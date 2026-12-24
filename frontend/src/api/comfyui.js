@@ -235,6 +235,16 @@ export async function connectComfyCloud(apiKey) {
 }
 
 /**
+ * The credits left on the connected Comfy Cloud account.
+ *
+ * @returns {Promise<{connected: boolean, credits: ?number}>} `credits` is null
+ *   when Comfy Cloud did not say.
+ */
+export async function getComfyCloudCredits() {
+  return unwrap(apiClient.get(comfyUrl("/connections/cloud/credits")));
+}
+
+/**
  * Send one LoRA on the model shelf to the connected Comfy Cloud account.
  * Answers at once; progress is `uploads` on GET /workers/progress.
  *

@@ -45,6 +45,10 @@ vi.mock("../../api/users", () => ({ setTokenLibraries: vi.fn() }));
 vi.mock("../../stores/useLibrariesStore", () => ({
   useLibrariesStore: () => ({ libraries: [], canManage: true }),
 }));
+const cloud = vi.hoisted(() => ({ refresh: vi.fn() }));
+vi.mock("../../stores/useComfyCloudStore", () => ({
+  useComfyCloudStore: () => cloud,
+}));
 const filter = vi.hoisted(() => ({ comfyuiUrl: "" }));
 vi.mock("../../stores/useFilterStore", () => ({ useFilterStore: () => filter }));
 vi.mock("../../stores/useUserPrefsStore", () => ({

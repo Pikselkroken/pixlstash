@@ -1000,8 +1000,8 @@ Seven rules the client must not re-derive:
    No model is `downloadable` there, because a download lands on the owner's
    computer. `upload_sha256`, on a LoRA the shelf has one file of (here and on
    `bypassed_loras`), is what `POST /comfyui/connections/cloud/loras` takes to
-   send it there, and `models_downloading` with `uploading: true` names one on
-   its way;
+   send it there, `upload_refused` says why a picked one cannot be, and
+   `models_downloading` with `uploading: true` names one on its way;
    `downloadable: true`, present only when true, means `POST
    /api/v1/model-downloads {file}` can fetch it, which the Workflow tab and the
    Run popup offer as a download icon beside the name. The download's row is
@@ -1783,6 +1783,7 @@ and Settings' radio both send.
 | `GET /comfyui/connections` | `owner_only` | `{connections: [{id, name, url, status, gpu, vram_mb, nodes, cloud, link}], current}`. `cloud` is true for Comfy Cloud, which has no nodes, link or address to edit. `status`, `gpu`, `vram_mb` and `nodes` are what the newest probe of that address said (`nodes`: whether the ComfyUI-PixlStash nodes can open a workflow there; null when not known). `link` is that connection's own link in `GET /comfyui/link`'s shape, `{linked: false, …}` when it has none. |
 | `POST /comfyui/connections` | `owner_only` | Adds `{url, name?}` without switching; the list. 400 for Comfy Cloud's address. |
 | `POST /comfyui/connections/cloud` | `local_owner_only` | `{api_key}`: checks the key with Comfy Cloud, keeps it on the server, and makes Comfy Cloud the current connection; the list, never the key. Again replaces the key. 400 when the key is refused (not 401, which signs the client out), 502 when Cloud does not answer; neither changes anything. |
+| `GET /comfyui/connections/cloud/credits` | `owner_only` | `{connected, credits}`: the credits left on the Comfy Cloud account, read there on each call. Nothing is asked without a key (`connected: false`); `credits` is null when Comfy Cloud did not say, never 0. |
 | `POST /comfyui/connections/cloud/loras` | `owner_only` | `{sha256}` of a LoRA on the shelf: starts sending it to the Comfy Cloud account and answers `{id, file, sha256, status, sent, total, percent, error}`, as `uploads` on `GET /workers/progress` lists it (an ended one for 30 s). 404 not on the shelf, 400 not a `.safetensors` LoRA, 409 not connected, no readable copy or already on its way. |
 | `POST /comfyui/connections/cloud/loras/{upload_id}/cancel` | `owner_only` | `{cancelled}`; false when none is running. Once Comfy Cloud has the whole file it may still add it: the upload then ends `failed` and says so. |
 | `PATCH /comfyui/connections/{id}` | `local_owner_only` | `{name?, url?}`; the list. A new `url` on a linked connection revokes its key first and leaves it unlinked (the client opens the Link dialog on it next). 400 bad address or blank name, 404 unknown id, 409 address taken. |

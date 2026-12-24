@@ -17087,6 +17087,14 @@ def test_a_shelf_lora_comfy_cloud_lacks_is_offered_for_upload(runnable):
     assert not any("upload_sha256" in m for m in said("missing_models", **picked))
 
     patch.setattr(workflows_routes, "_comfyui_url", lambda _user: comfy_cloud.URL)
+    # On the shelf's books, with no file behind it: said, and not offered.
+    [refused] = [
+        m for m in said("missing_models", **picked) if m["file"] == RUN_ADAPTER_FILENAME
+    ]
+    assert "upload_sha256" not in refused
+    assert refused["upload_refused"].startswith("No copy of that LoRA")
+    asked = []
+    patch.setattr(comfy_cloud_uploads, "why_not", lambda _hub, sha: asked.append(sha))
     offered = {
         "file": RUN_ADAPTER_FILENAME,
         "folder": "loras",
@@ -17095,6 +17103,7 @@ def test_a_shelf_lora_comfy_cloud_lacks_is_offered_for_upload(runnable):
         "upload_sha256": RUN_ADAPTER_DIGEST,
     }
     assert offered in said("missing_models", **picked)
+    assert set(asked) == {RUN_ADAPTER_DIGEST}
     # The workflow's own LoRA is on no shelf here: left out, and not offered.
     [left_out] = _preflight(runnable.owner, workflow_id=RUN_WF)["groups"][0][
         "bypassed_loras"
@@ -17146,6 +17155,7 @@ def test_an_added_lora_comfy_cloud_lacks_is_missing_not_uninstallable(loaderless
     Cloud: the LoRA is offered for upload there instead."""
     patch = loaderless.monkeypatch
     patch.setattr(workflows_routes, "_comfyui_url", lambda _user: comfy_cloud.URL)
+    patch.setattr(comfy_cloud_uploads, "why_not", lambda _hub, _sha: None)
 
     def said():
         payload = _preflight(
@@ -17164,6 +17174,33 @@ def test_an_added_lora_comfy_cloud_lacks_is_missing_not_uninstallable(loaderless
     patch.setattr(comfy_cloud_uploads, "running_upload", lambda _file: {"percent": 40})
     [coming] = said()["models_downloading"]["models"]
     assert (coming["percent"], coming["uploading"]) == (40, True)
+
+
+def test_the_credits_left_are_read_with_the_key_and_only_when_connected(
+    workflow_env, cloud_key, monkeypatch
+):
+    path = f"{API}/comfyui/connections/cloud/credits"
+    asked = []
+
+    def left():
+        asked.append(1)
+        return 422
+
+    monkeypatch.setattr(comfy_cloud, "credits_left", left)
+    r = workflow_env.owner.get(path)
+    assert r.json() == {"connected": False, "credits": None}, r.text
+    assert asked == [], "asked Comfy Cloud without a connection"
+
+    comfy_cloud.store_key(_CLOUD_KEY)
+    r = workflow_env.owner.get(path)
+    assert r.json() == {"connected": True, "credits": 422}, r.text
+
+    def refuse():
+        raise comfy_cloud.CloudRefused("Comfy Cloud did not answer.")
+
+    monkeypatch.setattr(comfy_cloud, "credits_left", refuse)
+    r = workflow_env.owner.get(path)
+    assert (r.status_code, r.json()) == (200, {"connected": True, "credits": None})
 
 
 def test_only_a_shelf_lora_can_be_uploaded_to_comfy_cloud(runnable, cloud_key):
@@ -21961,6 +21998,62 @@ def test_the_replacements_go_with_the_checkpoint_and_load_in_the_loader(cloneabl
         params={"replacing": "test-not-in-graph.safetensors"},
     )
     assert r.status_code == 409, r.text
+
+
+def test_comfy_clouds_own_checkpoints_are_offered_in_a_missing_ones_place(cloneable):
+    """The shelf has nothing that loads there; what Comfy Cloud lists does, the
+    same family alone, and the name most like the missing one's first."""
+    names = [
+        "krea2_raw_bf16.safetensors",
+        "wan2.2_t2v_high_noise_14B_fp16.safetensors",
+        "krea2_turbo_bf16.safetensors",
+        "krea2_turbo_int8_convrot.safetensors",
+    ]
+    missing = "krea2TurboINTXQuants_int8Mixed.safetensors"
+    graph = json.loads(json.dumps(cloneable.graph))
+    graph["1"]["inputs"]["ckpt_name"] = missing
+    info = json.loads(json.dumps(RUN_OBJECT_INFO))
+    # No file's name, and one that would take seconds to read a family off.
+    odd = ["krea2_\ud800.safetensors", "krea2_" + "a_" * 1000 + ".safetensors"]
+    info["CheckpointLoaderSimple"]["input"]["required"]["ckpt_name"][0] = odd + names
+    patch = cloneable.monkeypatch
+    patch.setattr(
+        workflows_routes,
+        "_load_embedded_api_prompt",
+        lambda server, pid, object_info=None: (graph, []),
+    )
+    patch.setattr(
+        workflows_routes, "_read_object_info", lambda url, cached=False: (info, None)
+    )
+
+    def offered(**params):
+        r = cloneable.owner.get(
+            f"{API}/workflows/{RUN_WF}/model-swap",
+            params={"replacing": missing, **params},
+        )
+        assert r.status_code == 200, r.text
+        return r.json()["replacements"]
+
+    assert not any(c["on_cloud_only"] for c in offered())
+    patch.setattr(workflows_routes, "_comfyui_url", lambda _user: comfy_cloud.URL)
+    found = offered()
+    assert found[0]["filename"] == "krea2_turbo_int8_convrot.safetensors", found
+    assert all(c["on_cloud_only"] and c["id"] is None for c in found)
+    assert {c["filename"] for c in offered(grouped="true")} == set(names)
+
+    # One this library hides is not offered under Comfy Cloud's name.
+    with cloneable.server.hub.transaction() as conn:
+        conn.execute(
+            "UPDATE model SET filename = ? WHERE id = ?",
+            (names[3], cloneable.checkpoint_id),
+        )
+    assert names[3] in {c["filename"] for c in offered()}
+    patch.setattr(
+        workflows_routes,
+        "hidden_model_ids",
+        lambda _hub, _library: {cloneable.checkpoint_id},
+    )
+    assert names[3] not in {c["filename"] for c in offered(grouped="true")}
 
 
 def test_a_replacement_the_loader_cannot_load_is_offered_through_our_loader(

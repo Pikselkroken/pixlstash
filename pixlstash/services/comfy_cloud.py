@@ -54,6 +54,10 @@ TASK_LIMIT_S = 1800.0
 # How often a job is asked about: Cloud limits how often a caller may ask.
 POLL_S = 2.0
 MAX_ERROR_CHARS = 300
+# Comfy's own rate for showing dollars as credits.
+CREDITS_PER_USD = 211
+# Past this an amount is no balance; NaN and infinity are not below it either.
+MAX_BALANCE_CENTS = 10**12
 MAX_SEARCHED_CHARS = 4000
 # A node's own error can be a long one, and its end is often what matters less.
 MAX_JOB_ERROR_CHARS = 4000
@@ -230,7 +234,7 @@ def _message_of(response: requests.Response, key: str) -> str:
     """
     try:
         body = response.json()
-    except ValueError:
+    except (ValueError, RecursionError):
         return ""
     if not isinstance(body, dict):
         return ""
@@ -310,7 +314,7 @@ def _call(
 def _json(response: requests.Response, doing: str) -> dict:
     try:
         body = response.json()
-    except ValueError as exc:
+    except (ValueError, RecursionError) as exc:
         raise CloudRefused(f"Comfy Cloud could not {doing}: no JSON.") from exc
     if not isinstance(body, dict):
         raise CloudRefused(f"Comfy Cloud could not {doing}: not a JSON object.")
@@ -367,6 +371,49 @@ def object_info_text(timeout: float) -> str:
         return _call("GET", "/api/object_info", "list its nodes", timeout=timeout).text
     except CloudRefused as exc:
         raise RuntimeError(str(exc)) from exc
+
+
+# ── Credits ──────────────────────────────────────────────────────────────────
+
+
+def credits_left() -> Optional[int]:
+    """The credits the account has left, rounded towards zero, or None when
+    Cloud names no balance.
+
+    Raises:
+        CloudRefused: Cloud did not say.
+    """
+    usage = _json(
+        _call(
+            "GET",
+            "/api/billing/usage/timeseries",
+            "say how many credits are left",
+            params={"months": 1, "group_by": "product"},
+            timeout=10,
+        ),
+        "say how many credits are left",
+    )
+    summary = usage.get("summary")
+    balance = summary.get("balance") if isinstance(summary, dict) else None
+    if not isinstance(balance, dict):
+        return None
+    # The total, then its parts: a total of 0 beside a part that is not has
+    # been seen, and is not an empty account. Cents, whatever the names say.
+    amounts = [
+        float(amount)
+        for field in (
+            "amount_micros",
+            "prepaid_balance_micros",
+            "cloud_credit_balance_micros",
+        )
+        if isinstance(amount := balance.get(field), (int, float))
+        and not isinstance(amount, bool)
+        and abs(amount) < MAX_BALANCE_CENTS
+    ]
+    if not amounts:
+        return None
+    cents = next((amount for amount in amounts if amount), 0)
+    return int(cents * CREDITS_PER_USD / 100)
 
 
 # ── The owner's own models ───────────────────────────────────────────────────

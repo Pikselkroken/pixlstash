@@ -31,7 +31,7 @@ from typing import Callable, Optional
 from pixlstash.hub.db import HubDatabase
 from pixlstash.pixl_logging import get_logger
 from pixlstash.services import comfy_cloud
-from pixlstash.services.model_folder_scanner import FILE_ADAPTER
+from pixlstash.services.model_folder_scanner import FILE_ADAPTER, FILE_UNKNOWN
 from pixlstash.services.model_shelf_service import (
     fetch_locations,
     fetch_model_by_hash,
@@ -103,6 +103,11 @@ def _shelf_file(hub: HubDatabase, sha256: str) -> tuple[str, str]:
     row = fetch_model_by_hash(hub, sha256)
     if row is None:
         raise UploadRefused("That LoRA is not on this PixlStash's shelf.", 404)
+    if row["file_kind"] == FILE_UNKNOWN:
+        raise UploadRefused(
+            "PixlStash has not recognised this file as a LoRA, and only a LoRA "
+            "can be uploaded to Comfy Cloud."
+        )
     if row["file_kind"] != FILE_ADAPTER:
         raise UploadRefused("Only a LoRA can be uploaded to Comfy Cloud.")
     name = os.path.basename(row["filename"] or "")
@@ -125,6 +130,15 @@ def _shelf_file(hub: HubDatabase, sha256: str) -> tuple[str, str]:
         if os.path.isfile(path):
             return path, name
     raise UploadRefused("No copy of that LoRA can be read right now.", 409)
+
+
+def why_not(hub: HubDatabase, sha256: str) -> Optional[str]:
+    """Why the shelf LoRA *sha256* cannot be uploaded, or None when it can."""
+    try:
+        _shelf_file(hub, sha256.strip().lower())
+    except UploadRefused as exc:
+        return str(exc)
+    return None
 
 
 def _check_file(handle, entry: dict) -> None:

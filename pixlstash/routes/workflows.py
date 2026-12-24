@@ -3004,7 +3004,8 @@ def _mark_not_on_cloud(groups: list[RunGroup], hub) -> None:
     Present only on Comfy Cloud: there the notice names it, and no folder of
     the owner's to put the file in. A LoRA the shelf has one file of also gets
     ``upload_sha256``, what ``POST /comfyui/connections/cloud/loras`` takes to
-    send it there.
+    send it there. One the owner picked was looked up by its digest already
+    (``_lora_missing``), and says ``upload_refused`` when it cannot be sent.
     """
     missing = [
         model
@@ -3023,6 +3024,8 @@ def _mark_not_on_cloud(groups: list[RunGroup], hub) -> None:
         if not isinstance(model, dict) or not model.get("file"):
             continue
         model["on_cloud"] = False
+        if model.get("upload_sha256") or model.get("upload_refused"):
+            continue
         if model.get("folder") != comfy_cloud_uploads.LORA_FOLDER:
             continue
         name = normalized_filename(str(model["file"]))
@@ -3633,9 +3636,19 @@ class SwapFlag(BaseModel):
 
 
 class ModelFixCandidate(BaseModel):
-    """A shelf model that can replace a missing one (``?replacing=``)."""
+    """A model that can replace a missing one (``?replacing=``)."""
 
-    id: int
+    id: int | None = Field(
+        None, description="The shelf model; null for a file only Comfy Cloud has."
+    )
+    on_cloud_only: bool = Field(
+        False,
+        description=(
+            "A checkpoint Comfy Cloud lists and the shelf does not have, its "
+            "base model read off its name. A run can load it there; `PUT "
+            "…/model-fix` takes shelf models alone."
+        ),
+    )
     filename: str
     display_name: str | None = None
     via: str | None = Field(
@@ -3706,7 +3719,8 @@ class ModelSwapOptions(BaseModel):
     replacements: list[ModelFixCandidate] | None = Field(
         None,
         description=(
-            "Only with `?replacing=`: the shelf models the Workflow tab may "
+            "Only with `?replacing=`: the shelf models, and on Comfy Cloud the "
+            "checkpoints it lists itself (`on_cloud_only`), the Workflow tab may "
             "offer in place of that file (`PUT …/model-fix`). A VAE or text "
             "encoder must go with the workflow's checkpoint (a workflow set "
             "grouping them, or recipes and ComfyUI runs that loaded them "
@@ -3778,6 +3792,11 @@ _VIA_VERDICTS = {
     VIA_FAMILY: "maybe",
     VIA_DECLARED: "unknown",
 }
+
+# How much of what Comfy Cloud lists is read for a stand-in: it ships a few
+# hundred checkpoints, and no file system takes a longer name.
+MAX_CLOUD_CHECKPOINTS = 1000
+MAX_CLOUD_NAME_CHARS = 255
 
 # Ceiling on one clone's swap map. A graph names a handful of model files; the
 # bound is here so a hand-made request cannot post an unbounded map.
@@ -6984,14 +7003,23 @@ def create_router(server) -> APIRouter:
         file = (adapter.get("filenames") or [""])[-1]
         # The shelf's own LoRA, by digest.
         model = {"file": file, "folder": "loras", "on_shelf": True}
-        live = comfy_cloud_uploads.running_upload(file)
-        if live is not None and comfy_cloud.is_cloud(
-            _comfyui_url(server.auth.get_user())
-        ):
-            return run_service.Reason(
-                run_service.MODELS_DOWNLOADING,
-                {"models": [{**model, "percent": live["percent"], "uploading": True}]},
-            )
+        if comfy_cloud.is_cloud(_comfyui_url(server.auth.get_user())):
+            live = comfy_cloud_uploads.running_upload(file)
+            if live is not None:
+                return run_service.Reason(
+                    run_service.MODELS_DOWNLOADING,
+                    {
+                        "models": [
+                            {**model, "percent": live["percent"], "uploading": True}
+                        ]
+                    },
+                )
+            # The very file picked, whatever else the shelf has of its name.
+            refusal = comfy_cloud_uploads.why_not(_hub(), adapter["sha256"])
+            if refusal is None:
+                model["upload_sha256"] = adapter["sha256"]
+            else:
+                model["upload_refused"] = refusal
         return run_service.Reason(run_service.MISSING_MODELS, {"models": [model]})
 
     def _apply_loras(
@@ -12755,6 +12783,56 @@ def create_router(server) -> APIRouter:
         family = family_of(base_model)
         return "maybe" if family and family == family_of(wanted) else "unlikely"
 
+    def _cloud_checkpoints(
+        loaders: list[tuple],
+        object_info: dict | None,
+        wanted: str,
+        base_model: str | None,
+        shelved: set[str],
+    ) -> list[ModelFixCandidate]:
+        """The checkpoints every one of *loaders* lists that are neither *wanted*
+        nor *shelved*, the ones named most like *wanted* first."""
+        listed = [
+            options
+            for cls, widget, _value, _kind, _node in loaders
+            if (options := listed_options(object_info, cls, widget)) is not None
+        ]
+        if not listed:
+            return []
+
+        def squeezed(name: str) -> str:
+            return re.sub(r"[^a-z0-9]", "", os.path.splitext(name)[0])
+
+        found = []
+        for name in listed[0][:MAX_CLOUD_CHECKPOINTS]:
+            # Cloud's own words: one no file could have breaks the answer, and
+            # reading the family off an endless one takes seconds.
+            if (
+                len(name) > MAX_CLOUD_NAME_CHARS
+                or name.encode("utf-8", "ignore").decode("utf-8") != name
+            ):
+                continue
+            plain = normalized_filename(name)
+            if plain == wanted or plain in shelved:
+                continue
+            if not all(name in options for options in listed[1:]):
+                continue
+            label, source = identify([], [name])
+            label = label if source == SOURCE_FILENAME else None
+            alike = SequenceMatcher(None, squeezed(wanted), squeezed(plain)).ratio()
+            found.append(
+                (
+                    -alike,
+                    ModelFixCandidate(
+                        filename=name,
+                        base_model=label,
+                        verdict=_checkpoint_verdict(label, base_model),
+                        on_cloud_only=True,
+                    ),
+                )
+            )
+        return [c for _alike, c in sorted(found, key=lambda entry: entry[0])]
+
     def _replaced_base_model(
         graph: dict, models: dict[int, SwapModel], index: tuple, wanted: str
     ) -> str | None:
@@ -13012,17 +13090,32 @@ def create_router(server) -> APIRouter:
             c for c in candidates if normalized_filename(c.filename) != wanted
         ]
         narrowed = base_model is not None if kind == FILE_CHECKPOINT else None
-        if not candidates and not wider:
+        comfyui_url = _comfyui_url(_user(request))
+        # Comfy Cloud ships checkpoints the shelf knows nothing of.
+        ships = kind == FILE_CHECKPOINT and comfy_cloud.is_cloud(comfyui_url)
+        if not candidates and not wider and not ships:
             return [], "none_go_with_it", narrowed, base_model
         if cached:
             # The inspector's ask, once per model row of every workflow it
             # selects: what each loader lists comes from the map already
             # held. A pick made from it is checked by the run that loads it.
-            object_info, error = _read_object_info(
-                _comfyui_url(_user(request)), cached=True
-            )
+            object_info, error = _read_object_info(comfyui_url, cached=True)
         else:
-            object_info, error = _read_object_info(_comfyui_url(_user(request)))
+            object_info, error = _read_object_info(comfyui_url)
+        if ships:
+            shelved = {normalized_filename(c.filename) for c in [*candidates, *wider]}
+            # Hidden in this library, so not offered as Comfy Cloud's either.
+            shelved |= {
+                normalized_filename(m.filename)
+                for m in models.values()
+                if m.id in hidden
+            }
+            for shipped in _cloud_checkpoints(
+                loaders, object_info, wanted, base_model, shelved
+            ):
+                # A name says the family more surely than the release.
+                same = grouped or held(shipped.verdict) or shipped.verdict == "maybe"
+                (candidates if same else wider).append(shipped)
 
         # A checkpoint loads off the shelf by row only where ComfyUI is on this
         # computer: the pack's checkpoint loader reads the file, it cannot

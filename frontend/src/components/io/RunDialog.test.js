@@ -33,6 +33,7 @@ const saveWorkflow = vi.fn();
 const saveWorkflowAsNew = vi.fn();
 const openWorkflowRun = vi.fn();
 const getPixlstashNode = vi.fn();
+const uploadCloudLora = vi.fn();
 
 const stackMemberIds = vi.fn();
 vi.mock("../../utils/stackMembers", () => ({
@@ -64,6 +65,7 @@ vi.mock("../../api/workflowOperations", () => ({
 vi.mock("../../api/comfyui", () => ({
   getPictureRecipe: (...args) => getPictureRecipe(...args),
   getPixlstashNode: (...args) => getPixlstashNode(...args),
+  uploadCloudLora: (...args) => uploadCloudLora(...args),
 }));
 const listAdapters = vi.fn();
 const fetchWorkflowSets = vi.fn();
@@ -7946,5 +7948,149 @@ describe("Detail face", () => {
       expect(body.add_loras).toHaveLength(1);
       expect(body.expression).toBe("a frown");
     });
+  });
+});
+
+describe("a LoRA Comfy Cloud does not have", () => {
+  const SHA = "c".repeat(64);
+  const upload = (status, extra = {}) => ({
+    id: "u1",
+    sha256: SHA,
+    file: "character.safetensors",
+    status,
+    error: "",
+    ...extra,
+  });
+  const answer = (...reasons) => ({
+    ok: !reasons.length,
+    runs: 1,
+    groups: [{ workflow_id: KEY, reasons }],
+  });
+  const missing = (extra = { upload_sha256: SHA }) =>
+    answer({
+      code: "missing_models",
+      models: [{ file: "character.safetensors", folder: "loras", on_cloud: false, ...extra }],
+    });
+  const uploading = () =>
+    answer({
+      code: "models_downloading",
+      models: [{ file: "character.safetensors", percent: 40, uploading: true }],
+    });
+
+  async function pressed() {
+    preflightWorkflowRun.mockResolvedValue(missing());
+    uploadCloudLora.mockResolvedValue(upload("running"));
+    const wrapper = await mountRun();
+    vi.spyOn(useTasksStore(), "nudge").mockImplementation(() => {});
+    expect(wrapper.vm.canRun).toBe(true);
+    expect(wrapper.vm.runLabel).toMatch(/^Upload and run/);
+    expect(wrapper.find('[data-testid="rund-upload-note"]').text()).toContain(
+      "to your Comfy Cloud account first",
+    );
+    await wrapper.vm.submit();
+    await flushPromises();
+    expect(uploadCloudLora.mock.calls).toEqual([[SHA]]);
+    expect(runWorkflowCard).not.toHaveBeenCalled();
+    expect(wrapper.vm.canRun).toBe(false);
+    return wrapper;
+  }
+
+  it("is uploaded by Run, which starts once it is there", async () => {
+    const wrapper = await pressed();
+    // A poll that does not list it yet: the server says it is on its way.
+    preflightWorkflowRun.mockResolvedValue(uploading());
+    useTasksStore().cloudUploads = [];
+    await flushPromises();
+    expect(runWorkflowCard).not.toHaveBeenCalled();
+    preflightWorkflowRun.mockResolvedValue(answer());
+    useTasksStore().cloudUploads = [upload("done")];
+    await flushPromises();
+    expect(runWorkflowCard).toHaveBeenCalledTimes(1);
+    expect(uploadCloudLora).toHaveBeenCalledTimes(1);
+    expect(wrapper.vm.submitError).toBe("");
+  });
+
+  it("runs nothing when the upload fails, and says why", async () => {
+    const wrapper = await pressed();
+    useTasksStore().cloudUploads = [upload("failed", { error: "No room." })];
+    await flushPromises();
+    expect(runWorkflowCard).not.toHaveBeenCalled();
+    expect(wrapper.vm.submitError).toBe("Nothing was run: No room.");
+    expect(wrapper.vm.canRun).toBe(true);
+  });
+
+  it("does not upload again when Comfy Cloud still does not list it", async () => {
+    const wrapper = await pressed();
+    useTasksStore().cloudUploads = [upload("done")];
+    await flushPromises();
+    expect(runWorkflowCard).not.toHaveBeenCalled();
+    expect(uploadCloudLora).toHaveBeenCalledTimes(1);
+    expect(wrapper.vm.submitError).toContain("does not list it yet");
+  });
+
+  it("runs nothing once the window is closed", async () => {
+    const wrapper = await pressed();
+    // Closed while the last check is still out.
+    let checked;
+    preflightWorkflowRun.mockReturnValue(new Promise((done) => (checked = done)));
+    useTasksStore().cloudUploads = [upload("done")];
+    await flushPromises();
+    wrapper.unmount();
+    checked(answer());
+    await flushPromises();
+    expect(runWorkflowCard).not.toHaveBeenCalled();
+  });
+
+  it("never uploads the last workflow's LoRA for the one just chosen", async () => {
+    preflightWorkflowRun.mockResolvedValue(missing());
+    const wrapper = await mountRun();
+    preflightWorkflowRun.mockReturnValue(new Promise(() => {}));
+    wrapper.vm.workflowId = OTHER;
+    await flushPromises();
+    expect(wrapper.vm.toUpload.size).toBe(0);
+    void wrapper.vm.submit();
+    await flushPromises();
+    expect(uploadCloudLora).not.toHaveBeenCalled();
+  });
+
+  it("asks again before it uploads, and sends no file it did not name", async () => {
+    preflightWorkflowRun.mockResolvedValue(missing());
+    const wrapper = await mountRun();
+    preflightWorkflowRun.mockResolvedValue(missing({ upload_sha256: "d".repeat(64) }));
+    await wrapper.vm.submit();
+    await flushPromises();
+    expect(uploadCloudLora).not.toHaveBeenCalled();
+    expect(runWorkflowCard).not.toHaveBeenCalled();
+    expect(wrapper.vm.submitError).toContain("have changed");
+  });
+
+  it("takes no edits while it uploads: what was pressed is what runs", async () => {
+    const wrapper = await pressed();
+    const fields = wrapper.findAllComponents({ name: "AppSelect" });
+    expect(fields.length).toBeGreaterThan(0);
+    expect(wrapper.vm.busy).toBe(true);
+    expect(fields.every((field) => field.attributes("disabled") === "true")).toBe(true);
+    // Closing ends the wait, so that one stays open.
+    expect(wrapper.vm.close()).toBe(true);
+    useTasksStore().cloudUploads = [upload("failed", { error: "No room." })];
+    await flushPromises();
+    expect(wrapper.vm.busy).toBe(false);
+  });
+
+  it("runs nothing for the account that signs in next", async () => {
+    await pressed();
+    preflightWorkflowRun.mockResolvedValue(answer());
+    // The task list drops its uploads with the session, which ends the wait.
+    notifySessionReset("logout");
+    await flushPromises();
+    expect(runWorkflowCard).not.toHaveBeenCalled();
+  });
+
+  it("still stops the run when one file cannot be uploaded", async () => {
+    preflightWorkflowRun.mockResolvedValue(missing({}));
+    const wrapper = await mountRun();
+    expect(wrapper.vm.canRun).toBe(false);
+    await wrapper.vm.submit();
+    expect(uploadCloudLora).not.toHaveBeenCalled();
   });
 });

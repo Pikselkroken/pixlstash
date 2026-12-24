@@ -26,6 +26,7 @@ import { useTasksStore } from "../stores/useTasksStore";
 import { useUserPrefsStore } from "../stores/useUserPrefsStore";
 import { useLightboxWindowStore } from "../stores/useLightboxWindowStore";
 import { isReadOnly } from "../utils/apiClient";
+import TitleBarCredits from "./TitleBarCredits.vue";
 import TitleBarLibraryPicker from "./TitleBarLibraryPicker.vue";
 import TitleBarTasks from "./TitleBarTasks.vue";
 import ProgressOverlay from "./widgets/ProgressOverlay.vue";
@@ -327,12 +328,16 @@ const close = () => desktop?.windowClose?.();
         }}</span>
       </template>
       <template v-else-if="activeLibraryName">
-        <span class="titlebar-divider" aria-hidden="true"></span>
+        <span
+          class="titlebar-divider titlebar-divider--library"
+          aria-hidden="true"
+        ></span>
         <TitleBarLibraryPicker
           :active-library-name="activeLibraryName"
           @open-settings="(tab) => emit('open-settings', tab)"
         />
       </template>
+      <TitleBarCredits v-if="!isReadOnly && !slim" :compact="narrow" />
     </div>
 
     <span v-if="slim" aria-hidden="true"></span>
@@ -627,6 +632,26 @@ const close = () => desktop?.windowClose?.();
      it the column cuts it off rather than painting it over the switch. Only
      across: a focus ring above or below still shows. */
   overflow-x: clip;
+}
+
+/* Comfy Cloud's credits take the wordmark's room: the end group is at its
+   widest just above the fold (1281px). */
+@media (max-width: 1500px) {
+  .titlebar-start:has(.tcc) .titlebar-name {
+    display: none;
+  }
+}
+
+/* Room for the picker and the credits in the narrowest windows. */
+@media (max-width: 1100px) {
+  .titlebar-start {
+    gap: var(--space-2);
+    padding-right: var(--space-2);
+  }
+
+  .titlebar-divider--library {
+    display: none;
+  }
 }
 
 /* Leave room for the native traffic lights on macOS. */

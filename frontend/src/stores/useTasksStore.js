@@ -1080,6 +1080,7 @@ export const useTasksStore = defineStore("tasks", () => {
     downloadStarted,
     cancelDownload,
     cancelUpload,
+    cloudUploads,
     runningUpload,
     uploadStarted,
     // gpu resources (VRAM orchestration)

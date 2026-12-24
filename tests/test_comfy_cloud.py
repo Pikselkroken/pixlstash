@@ -707,7 +707,7 @@ def test_only_a_file_inside_its_model_folder_is_the_shelfs(
             comfy_cloud_uploads._shelf_file(None, LORA_SHA)
     # Nor one the shelf has not told is a LoRA.
     row["file_kind"] = "unknown"
-    with pytest.raises(comfy_cloud_uploads.UploadRefused, match="Only a LoRA"):
+    with pytest.raises(comfy_cloud_uploads.UploadRefused, match="not recognised"):
         comfy_cloud_uploads._shelf_file(None, LORA_SHA)
 
 
@@ -968,3 +968,55 @@ def test_a_model_name_no_answer_can_hold_is_left_out(cloud):
         {"assets": [{"name": n, "tags": ["loras"]} for n in ("a\ud800", "b\u00e9")]},
     )
     assert comfy_cloud.own_models() == [("loras", "b\u00e9")]
+
+
+_USAGE = "/api/billing/usage/timeseries?months=1&group_by=product"
+
+
+@pytest.mark.parametrize(
+    "balance, expected",
+    [
+        ({"amount_micros": 1000}, 2110),
+        # Rounded towards zero, owed credits too.
+        ({"amount_micros": 1}, 2),
+        ({"amount_micros": -1}, -2),
+        # A total of 0 beside a part that is not is not an empty account.
+        ({"amount_micros": 0, "prepaid_balance_micros": 100}, 211),
+        ({"amount_micros": 0, "cloud_credit_balance_micros": 0}, 0),
+        # What is no amount is not known, and never 0.
+        ({}, None),
+        (None, None),
+        ({"amount_micros": True}, None),
+        ({"amount_micros": "5"}, None),
+        ({"amount_micros": float("nan")}, None),
+        ({"amount_micros": float("inf")}, None),
+    ],
+)
+def test_the_credits_left_are_read_off_the_balance(cloud, balance, expected):
+    cloud.answers[("GET", _USAGE)] = (200, {"summary": {"balance": balance}})
+    assert comfy_cloud.credits_left() == expected
+
+
+@pytest.mark.parametrize("answer", [(500, {}), (200, b"[" * 200_000)])
+def test_a_cloud_that_does_not_say_the_credits_is_refused_not_zero(cloud, answer):
+    cloud.answers[("GET", _USAGE)] = answer
+    with pytest.raises(comfy_cloud.CloudRefused):
+        comfy_cloud.credits_left()
+
+
+def test_why_a_lora_cannot_be_uploaded_is_said(cloud, monkeypatch):
+    row = {"id": 1, "file_kind": "unknown", "filename": "mine.safetensors"}
+    monkeypatch.setattr(
+        comfy_cloud_uploads, "fetch_model_by_hash", lambda _hub, _sha: row
+    )
+    monkeypatch.setattr(comfy_cloud_uploads, "fetch_locations", lambda _hub, _id: {})
+    why = comfy_cloud_uploads.why_not
+    assert "not recognised this file as a LoRA" in why(None, "a" * 64)
+    row["file_kind"] = "adapter"
+    assert why(None, "a" * 64).startswith("No copy of that LoRA")
+    row["filename"] = "mine.pt"
+    assert "is not a .safetensors file" in why(None, "a" * 64)
+
+
+def test_a_lora_that_can_be_uploaded_has_nothing_against_it(cloud, lora):
+    assert comfy_cloud_uploads.why_not(None, "a" * 64) is None

@@ -25,6 +25,7 @@ import ComfyuiLinkDialog from "./ComfyuiLinkDialog.vue";
 import SettingsSection from "./SettingsSection.vue";
 import SettingsUpstream from "./SettingsUpstream.vue";
 import { errorMessage } from "../../utils/apiError";
+import { useComfyCloudStore } from "../../stores/useComfyCloudStore";
 import { useFilterStore } from "../../stores/useFilterStore";
 
 const props = defineProps({
@@ -110,6 +111,8 @@ async function detectLocal() {
 function show(body) {
   connections.value = body?.connections || [];
   current.value = body?.current ?? null;
+  // Connected, given another key or removed: the title bar's credits follow.
+  void useComfyCloudStore().refresh();
   if (connections.value.length) {
     detectRun++;
     state.value = "table";

@@ -40,7 +40,13 @@ const restoreWorkflowVersion = vi.fn();
 const duplicateWorkflow = vi.fn();
 const openWorkflowVersion = vi.fn();
 
+const getWorkflowGraph = vi.fn();
+const saveJsonAs = vi.fn();
+vi.mock("../../utils/downloadFile", () => ({
+  saveJsonAs: (...args) => saveJsonAs(...args),
+}));
 vi.mock("../../api/workflows", () => ({
+  getWorkflowGraph: (...args) => getWorkflowGraph(...args),
   getWorkflowVersions: (...args) => getWorkflowVersions(...args),
   restoreWorkflowVersion: (...args) => restoreWorkflowVersion(...args),
   duplicateWorkflow: (...args) => duplicateWorkflow(...args),
@@ -3581,6 +3587,29 @@ describe("Open in ComfyUI", () => {
     // The flag the ComfyUI-PixlStash node reads; the button's link has none.
     expect(open).toHaveBeenCalledWith(
       `http://127.0.0.1:8188/?pixlstash_workflow=${ID_PARAM}&pixlstash_original=1`,
+      "_blank",
+      "noopener,noreferrer",
+    );
+  });
+
+  it("saves a copy to drop on Comfy Cloud, which opens no link of ours", async () => {
+    configure("https://cloud.comfy.org/");
+    getWorkflowGraph.mockResolvedValue({ name: "Mine", workflow: { 1: {} } });
+    saveJsonAs.mockResolvedValue(true);
+    const { wrapper } = await mountWith([ID], [card({ id: ID })]);
+    expect(wrapper.find('[data-testid="wftab-open-comfyui"]').exists()).toBe(false);
+
+    await wrapper.find('[data-testid="wftab-edit-on-cloud"]').trigger("click");
+    await flush(wrapper);
+
+    expect(getWorkflowGraph).toHaveBeenCalledWith(ID);
+    expect(saveJsonAs).toHaveBeenCalledWith({ 1: {} }, "Mine.json");
+    const notice = useNoticeStore().notices.at(-1);
+    expect(notice.text).toContain("Drop the file on the Comfy Cloud page");
+    expect(open).not.toHaveBeenCalled();
+    notice.action.handler();
+    expect(open).toHaveBeenCalledWith(
+      "https://cloud.comfy.org/",
       "_blank",
       "noopener,noreferrer",
     );

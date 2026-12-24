@@ -111,6 +111,21 @@ export async function patchWorkflowCard(workflowId, changes) {
 }
 
 /**
+ * The graph a run of this workflow would submit, with its own nodes and the
+ * changes waiting on it: `{name, workflow, draft, editor}`. `workflow` is null
+ * for a draft, whose `editor` is the template as it is.
+ *
+ * @param {string} workflowId
+ */
+export async function getWorkflowGraph(workflowId) {
+  return unwrap(
+    apiClient.get(wf(workflowId, "/graph"), {
+      params: { waiting: true, drafts: true },
+    }),
+  );
+}
+
+/**
  * Give a workflow a custom thumbnail, pinned over its pictures. Answers with
  * the card re-read; `patchWorkflowCard(id, {thumbnail_pinned})` toggles it.
  *

@@ -1904,6 +1904,10 @@ ROUTE_POLICIES: dict[tuple[str, str], RoutePolicy] = {
         _LOCAL,
         justification="Stores the owner's Comfy Cloud API key on this machine, where every later run spends that account's credits; no route reads it back; a local owner only, like POST /comfyui/link (§16.3)",
     ),
+    ("GET", "/api/v1/comfyui/connections/cloud/credits"): RoutePolicy(
+        _OWNER,
+        justification="Asks the owner's connected Comfy Cloud account for its balance and answers one number, never the key; names no address; owner only",
+    ),
     ("POST", "/api/v1/comfyui/connections/cloud/loras"): RoutePolicy(
         _OWNER,
         justification="Reads one LoRA file off the owner's shelf and sends it to the Comfy Cloud account the owner connected; the body is a digest looked up on the shelf, never a path or an address; writes nothing on this host; owner only, as a run that uploads its pictures there is",

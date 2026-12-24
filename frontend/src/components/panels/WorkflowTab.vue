@@ -1256,6 +1256,19 @@
         >
           <template #icon="{ size }"><ComfyuiIcon :size="size" /></template>
         </AppButton>
+        <!-- Comfy Cloud has no PixlStash nodes to read a link, so the workflow
+             goes there as a file, with its own nodes. -->
+        <AppButton
+          v-else-if="onComfyCloud && runTarget"
+          class="wftab-open"
+          icon-only
+          tooltip="Save a copy to edit on Comfy Cloud. Changes there do not come back here"
+          data-testid="wftab-edit-on-cloud"
+          :loading="copying"
+          @click="copyForCloud"
+        >
+          <template #icon="{ size }"><ComfyuiIcon :size="size" /></template>
+        </AppButton>
         <v-menu
           v-if="card"
           v-model="menuOpen"
@@ -1446,6 +1459,7 @@ import {
   getLoraChain,
   getLoraSummary,
   getWorkflowCard,
+  getWorkflowGraph,
   getWorkflowChanges,
   getWorkflowFormInputs,
   getWorkflowVersions,
@@ -1473,12 +1487,15 @@ import { usePixlstashPackUpdate } from "../../composables/usePixlstashPackUpdate
 import { useSectionCollapse } from "../../composables/useSectionCollapse";
 import { useWorkflowPictures } from "../../composables/useWorkflowPictures";
 import { useModelShelfStore } from "../../stores/useModelShelfStore";
+import { useFilterStore } from "../../stores/useFilterStore";
 import { useNoticeStore } from "../../stores/useNoticeStore";
 import { useSidebarStore } from "../../stores/useSidebarStore";
 import { useRunDialogStore } from "../../stores/useRunDialogStore";
 import { useTasksStore } from "../../stores/useTasksStore";
 import { useWorkflowsStore } from "../../stores/useWorkflowsStore";
 import { errorMessage } from "../../utils/apiError";
+import { COMFY_CLOUD_URL, isComfyCloud } from "../../utils/comfyCloud";
+import { saveJsonAs } from "../../utils/downloadFile";
 import { modelLabel } from "../../utils/filterChips";
 import {
   EDIT_LORAS,
@@ -4876,6 +4893,41 @@ function openInComfyui(original = false) {
   const target = runTarget.value;
   if (!target || comfyuiLacksNode.value || comfyuiDown.value) return;
   openWorkflowInComfyui(target.id, original);
+}
+
+const filterStore = useFilterStore();
+const onComfyCloud = computed(() => isComfyCloud(filterStore.comfyuiUrl));
+const copying = ref(false);
+
+/**
+ * Save the workflow as a file, and offer Comfy Cloud to drop it on. The page
+ * opens from the notice: a tab opened after the wait is a blocked pop-up.
+ */
+async function copyForCloud() {
+  if (copying.value) return;
+  copying.value = true;
+  try {
+    const graph = await getWorkflowGraph(runTarget.value.id);
+    const file = `${graph.name}.json`;
+    if (!(await saveJsonAs(graph.workflow ?? graph.editor, file))) return;
+    notices.push({
+      level: "info",
+      text: "Copy saved. Drop the file on the Comfy Cloud page to edit it.",
+      action: {
+        label: "Open Comfy Cloud",
+        handler: () => window.open(COMFY_CLOUD_URL, "_blank", "noopener,noreferrer"),
+      },
+      key: "workflow-for-comfy-cloud",
+    });
+  } catch (err) {
+    console.warn("[workflows] could not save a copy for Comfy Cloud", err);
+    notices.push({
+      level: "error",
+      text: errorMessage(err, "Could not save a copy of this workflow."),
+    });
+  } finally {
+    copying.value = false;
+  }
 }
 
 /** The More menu's *Open original in ComfyUI*. */

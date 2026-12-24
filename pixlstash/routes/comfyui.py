@@ -2399,6 +2399,15 @@ class ComfyCloudUpload(BaseModel):
     error: str | None = None
 
 
+class ComfyCloudCredits(BaseModel):
+    """``GET /comfyui/connections/cloud/credits``."""
+
+    connected: bool = Field(description="Whether Comfy Cloud is connected.")
+    credits: int | None = Field(
+        None, description="Null when not connected, or Comfy Cloud did not say."
+    )
+
+
 class ComfyCloudUploadCancelled(BaseModel):
     """Body of the cancel's answer."""
 
@@ -3315,6 +3324,26 @@ def create_router(server) -> APIRouter:
                 raise
             comfy_cloud_uploads.stop_uploads(key)
         return _connection_list(user)
+
+    @router.get(
+        "/comfyui/connections/cloud/credits",
+        summary="The credits left on Comfy Cloud",
+        description=(
+            "Asks Comfy Cloud how many credits the connected account has left. "
+            "`connected: false`, and nothing is asked, when it is not "
+            "connected. `credits: null` when Comfy Cloud did not say."
+        ),
+        response_model=ComfyCloudCredits,
+    )
+    def get_comfy_cloud_credits(request: Request):
+        server.auth.ensure_secure_when_required(request)
+        if comfy_cloud.read_key() is None:
+            return ComfyCloudCredits(connected=False)
+        try:
+            return ComfyCloudCredits(connected=True, credits=comfy_cloud.credits_left())
+        except comfy_cloud.CloudRefused as exc:
+            logger.warning("The Comfy Cloud credits are not known: %s", exc)
+            return ComfyCloudCredits(connected=True)
 
     @router.post(
         "/comfyui/connections/cloud/loras",

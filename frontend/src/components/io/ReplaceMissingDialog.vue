@@ -212,7 +212,10 @@ async function load() {
           slotKind: "checkpoint",
         });
         if (mine !== token) return;
-        row.options = replacementOptions(body.replacements);
+        // The shelf's own alone: what only Comfy Cloud has cannot be saved here.
+        row.options = replacementOptions(
+          body.replacements?.filter((model) => !model.on_cloud_only),
+        );
         row.unmatched = body.replacements_narrowed === false;
         row.reason =
           NO_REPLACEMENT_TEXT[body.replacements_reason] ||
