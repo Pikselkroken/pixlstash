@@ -13,7 +13,6 @@ from fastapi import (
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy import (
-    case,
     delete,
     update,
 )
@@ -798,14 +797,15 @@ def register_routes(router, server):
             # Loading full ORM rows here can be very expensive for large batches.
             score_rows = session.exec(
                 select(Picture.id, Picture.score)
-                .where(Picture.id.in_(picture_ids))
+                .where(Picture.id.in_(scope_id_subquery(session, picture_ids)))
                 .where(Picture.deleted.is_(False))
             ).all()
 
             found_ids: set[int] = set()
             updated_ids: list[int] = []
             skipped_ids: list[int] = []
-            score_updates: dict[int, int] = {}
+            # The new rating, then the pictures that take it.
+            score_updates: dict[int, list[int]] = {}
 
             for row in score_rows:
                 pic_id_raw, old_score = row
@@ -822,7 +822,7 @@ def register_routes(router, server):
                 if old_score == new_score:
                     continue
 
-                score_updates[pic_id] = new_score
+                score_updates.setdefault(new_score, []).append(pic_id)
                 updated_ids.append(pic_id)
 
             missing_ids = [pid for pid in picture_ids if pid not in found_ids]
@@ -834,18 +834,14 @@ def register_routes(router, server):
                 with invalidate_on_anchor_change(
                     session, context="rating pictures"
                 ) as anchors:
-                    session.exec(
-                        update(Picture)
-                        .where(Picture.id.in_(score_updates.keys()))
-                        .values(
-                            score=case(
-                                score_updates,
-                                value=Picture.id,
-                                else_=Picture.score,
-                            ),
-                            metadata_hash=None,
+                    for new_score, rated_ids in score_updates.items():
+                        session.exec(
+                            update(Picture)
+                            .where(
+                                Picture.id.in_(scope_id_subquery(session, rated_ids))
+                            )
+                            .values(score=new_score, metadata_hash=None)
                         )
-                    )
                 reset_triggered = anchors["reset"]
 
             return (
