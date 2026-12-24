@@ -3311,6 +3311,7 @@ def create_router(server) -> APIRouter:
                         "The Comfy Cloud connection could not be saved, and the "
                         "key file could not be put back: it holds the new key."
                     )
+                    comfy_cloud_uploads.stop_uploads(comfy_cloud.read_key())
                 raise
             comfy_cloud_uploads.stop_uploads(key)
         return _connection_list(user)

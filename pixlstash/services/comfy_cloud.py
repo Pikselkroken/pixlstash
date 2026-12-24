@@ -28,7 +28,7 @@ from urllib.parse import quote, urlsplit
 import requests
 from fastapi import HTTPException
 
-from pixlstash.pixl_logging import get_logger
+from pixlstash.pixl_logging import get_logger, redact_queries
 from pixlstash.trusted_sqlite import create_private_file
 
 logger = get_logger(__name__)
@@ -54,6 +54,7 @@ TASK_LIMIT_S = 1800.0
 # How often a job is asked about: Cloud limits how often a caller may ask.
 POLL_S = 2.0
 MAX_ERROR_CHARS = 300
+MAX_SEARCHED_CHARS = 4000
 # A node's own error can be a long one, and its end is often what matters less.
 MAX_JOB_ERROR_CHARS = 4000
 
@@ -64,7 +65,8 @@ _ASSET_PREFIX = "comfy-cloud-asset:"
 _ID_RE = re.compile(r"[0-9A-Za-z][0-9A-Za-z_-]{0,127}")
 # Cloud does not say what an upload's id looks like, so a few signs more.
 _UPLOAD_ID_RE = re.compile(r"[0-9A-Za-z][0-9A-Za-z_.:=~-]{0,511}")
-_ADDRESS_RE = re.compile(r"[A-Za-z][A-Za-z0-9+.-]*://\S+")
+# Bounded: a long run of letters is searched from each of them otherwise.
+_ADDRESS_RE = re.compile(r"(?<![A-Za-z0-9+.-])[A-Za-z][A-Za-z0-9+.-]{0,20}://\S+")
 _STORAGE_HEADER_RE = re.compile(
     r"(?i)content-(type|md5|disposition|encoding|language)|cache-control"
     r"|if-none-match|x-(goog|amz|ms)-[a-z0-9-]+"
@@ -205,14 +207,18 @@ class _KeyHeader(requests.auth.AuthBase):
         return request
 
 
-def _quoted(text: str, key: str) -> Optional[str]:
+def _quoted(
+    text: str, key: Optional[str], limit: int = MAX_ERROR_CHARS
+) -> Optional[str]:
     """Words of Cloud's as the log and the owner's screen may have them: short,
-    without an address (a signed one opens the file), and None when *key* is in
-    them."""
+    without an address or the values of a query (a signed one opens the file),
+    and None when *key* is in them."""
     text = text.encode("utf-8", "replace").decode("utf-8")
-    if key in text:
+    if key and key in text:
         return None
-    return " ".join(_ADDRESS_RE.sub("(address)", text).split())[:MAX_ERROR_CHARS]
+    # Cut before it is searched as well: Cloud decides how long it is.
+    text = _ADDRESS_RE.sub("(address)", text[:MAX_SEARCHED_CHARS])
+    return " ".join(redact_queries(text).split())[:limit]
 
 
 def _message_of(response: requests.Response, key: str) -> str:
@@ -416,7 +422,13 @@ def own_models() -> list[tuple[str, str]]:
             # What a loader takes for it, where Cloud says so.
             name = row.get("loader_path") or row.get("name")
             tags = row.get("tags")
-            if isinstance(name, str) and name and isinstance(tags, list):
+            # A name no text file could hold is no file's, and breaks an answer.
+            if (
+                isinstance(name, str)
+                and name
+                and name.encode("utf-8", "ignore").decode("utf-8") == name
+                and isinstance(tags, list)
+            ):
                 found += [(t, name) for t in tags if isinstance(t, str)]
         offset += len(rows)
         if not rows or page.get("has_more") is not True:
@@ -518,6 +530,8 @@ def take_in_model(
         CloudRefused: it did not, or not in time.
     """
     doing = "add the file to your models"
+    if stopped():
+        raise CloudRefused("Nobody waits for the file any more.")
     task_id = _json(
         _call(
             "POST",
@@ -657,19 +671,23 @@ def _failure(job: dict) -> tuple[str, list]:
         else "Comfy Cloud did not say why the run failed."
     )
     key = read_key()
-    if key and any(
-        key in str(said)
-        for said in (message, error.get("node_id"), error.get("class_type"))
+    node_id, node_type = (
+        None if error.get(k) is None else _quoted(str(error[k]), key)
+        for k in ("node_id", "class_type")
+    )
+    message = _quoted(str(message), key, MAX_JOB_ERROR_CHARS)
+    if message is None or (
+        key and any(key in str(error.get(k)) for k in ("node_id", "class_type"))
     ):
         message = "Comfy Cloud's reason is not shown: it has your API key in it."
-        error = {}
+        node_id = node_type = None
     return "error", [
         [
             "execution_error",
             {
-                "node_id": error.get("node_id"),
-                "node_type": error.get("class_type"),
-                "exception_message": str(message)[:MAX_JOB_ERROR_CHARS],
+                "node_id": node_id,
+                "node_type": node_type,
+                "exception_message": message,
             },
         ]
     ]

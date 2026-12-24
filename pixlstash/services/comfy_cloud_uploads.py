@@ -291,7 +291,12 @@ def stop_uploads(key: Optional[str]) -> None:
                     entry,
                     STATUS_FAILED,
                     "Comfy Cloud was disconnected, or its API key changed, "
-                    "before the file was added.",
+                    + (
+                        "after the whole file was sent, so Comfy Cloud may still "
+                        "add it to your models."
+                        if entry.get("_committed")
+                        else "before the file was added."
+                    ),
                 )
 
 

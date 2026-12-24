@@ -48,7 +48,7 @@ def _redact_query_token(match: re.Match) -> str:
     return f"{match[1]}{match[2]}=<redacted>"
 
 
-def _redact_queries(text: str) -> str:
+def redact_queries(text: str) -> str:
     """*text* without the value of any query parameter."""
     return _QUERY_PAIR.sub(r"\1\2=<redacted>", text)
 
@@ -113,7 +113,7 @@ class RedactTokenFilter(logging_.Filter):
             if record.name.startswith("urllib3"):
                 # It quotes the address it was given, and one a storage host
                 # signed opens the file under any parameter's name.
-                redacted = _redact_queries(redacted)
+                redacted = redact_queries(redacted)
             if redacted != msg:
                 record.msg = redacted
                 record.args = ()

@@ -17173,7 +17173,7 @@ def test_a_key_that_cannot_be_put_back_does_not_hide_what_failed(
 ):
     """The connection's own failure is raised; the key's is in the log."""
     comfy_cloud.store_key(_CLOUD_KEY)
-    real, stored = comfy_cloud.store_key, []
+    real, stored, ended = comfy_cloud.store_key, [], []
 
     def store(key):
         if stored:
@@ -17187,10 +17187,13 @@ def test_a_key_that_cannot_be_put_back_does_not_hide_what_failed(
     # Only for the request: the fixtures' clean-up saves connections too.
     with monkeypatch.context() as patched:
         patched.setattr(comfy_cloud, "store_key", store)
+        patched.setattr(comfy_cloud_uploads, "stop_uploads", ended.append)
         patched.setattr(comfyui_module.comfyui_connections, "save", save)
         with pytest.raises(RuntimeError, match="the hub is gone"):
             workflow_env.owner.post(_CLOUD_PATH, json={"api_key": _CLOUD_KEY})
     assert "could not be put back" in caplog.text
+    # An upload tied to the key that is gone does not go on.
+    assert ended == [_CLOUD_KEY]
     assert _CLOUD_KEY not in caplog.text
 
 

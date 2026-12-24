@@ -75,7 +75,9 @@ class _Server:
 
         self._httpd = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
         self.origin = f"http://127.0.0.1:{self._httpd.server_port}"
-        threading.Thread(target=self._httpd.serve_forever, daemon=True).start()
+        threading.Thread(
+            target=self._httpd.serve_forever, args=(0.01,), daemon=True
+        ).start()
 
     def close(self) -> None:
         self._httpd.shutdown()
@@ -731,6 +733,10 @@ def test_an_upload_ends_with_the_key_it_started_with(
     assert ended["status"] == "failed" and "disconnected" in ended["error"]
     if after == "send_model":
         assert not any(a.body for a in cloud.storage.asked)
+    else:
+        # The whole file is there: Cloud is not told to add it.
+        assert "may still" in ended["error"]
+        assert not _asked(cloud, "/api/assets/uploads/up-1/complete")
     # No request went out with the other account's key.
     assert {a.headers["x-api-key"] for a in cloud.asked} <= {KEY}
 
@@ -920,3 +926,41 @@ def test_the_wait_for_a_file_asks_as_the_account_that_sent_it(cloud, lora):
     comfy_cloud.take_in_model("up-1", "a.safetensors", "loras", KEY, lambda: False)
     assert len(cloud.asked) == 4
     assert {a.headers["x-api-key"] for a in cloud.asked} == {KEY}
+
+
+def test_a_long_reason_is_cut_before_it_is_searched():
+    """Searched whole, a megabyte of letters held every request for minutes."""
+    began = time.monotonic()
+    said = comfy_cloud._quoted("a" * 1_000_000, KEY)
+    assert time.monotonic() - began < 1
+    assert said == "a" * comfy_cloud.MAX_ERROR_CHARS
+    # The key is looked for in all of it.
+    assert comfy_cloud._quoted("a " * 50_000 + KEY, KEY) is None
+    began = time.monotonic()
+    comfy_cloud._ADDRESS_RE.sub("", "a" * 200_000)
+    assert time.monotonic() - began < 1
+
+
+def test_a_signed_address_in_a_reason_opens_nothing(cloud):
+    """As Python's own HTTP library words a failed fetch, without https://; for
+    an upload and for a run."""
+    said = (
+        "HTTPSConnectionPool(host='storage.example', port=443): Max retries "
+        "exceeded with url: /b/x?X-Goog-Signature=placeholder-signed&b=1 \ud800"
+    )
+    shown = comfy_cloud._quoted(said, KEY)
+    assert "Max retries" in shown and "placeholder-signed" not in shown
+    _status, [[_kind, told]] = comfy_cloud._failure(
+        {"status": "failed", "error": {"message": said, "node_id": 7}}
+    )
+    assert "placeholder-signed" not in told["exception_message"]
+    told["exception_message"].encode("utf-8")
+    assert (told["node_id"], told["node_type"]) == ("7", None)
+
+
+def test_a_model_name_no_answer_can_hold_is_left_out(cloud):
+    cloud.answers[("GET", f"{_OWN}0")] = (
+        200,
+        {"assets": [{"name": n, "tags": ["loras"]} for n in ("a\ud800", "b\u00e9")]},
+    )
+    assert comfy_cloud.own_models() == [("loras", "b\u00e9")]
