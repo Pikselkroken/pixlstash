@@ -2861,6 +2861,8 @@ alembic upgrade head
 
 Replaying `0086_add_operation_log` through `0090` is safe because all of them are guarded (they inspect existing tables / columns / indexes before creating anything, and 0090's backfill is `WHERE public_id IS NULL`), so the second pass is a no-op. `tests/test_migrations.py::test_a_pre_splice_dev_database_is_recovered_by_stamping_back_to_0085` is the check on that claim, `::test_0090_replay_does_not_reissue_existing_public_ids` is the check for 0090 specifically, and `::test_the_migration_chain_has_exactly_one_head` pins the splice itself.
 
+**Two revisions numbered 0173, resolved the same way.** `0173_add_undesired_tags` now follows `0173_rescore_text_where_it_scored_zero`. Both keep their ids, because a build refuses a library stamped with an id it does not know. The rescore comes first because it only asks for a recompute: a development library that already took `0173_add_undesired_tags` misses that recompute, while the other order would leave a library without a column the code reads.
+
 ### 12.2 `usertoken.public_id` — why the token table was *not* rebuilt (0090, #666)
 
 `usertoken.id` is declared `id: int = Field(default=None, primary_key=True)`, which SQLite emits as a plain `INTEGER PRIMARY KEY` — a rowid alias with no `AUTOINCREMENT`. SQLite hands out the lowest free value, so **a deleted token's id is reissued to the next token created**: with tokens 1–5 present, deleting all five and creating one more yields id 1 again. Anything holding that id then names a *different* token than the one it was given, silently. That is fail-open, and it is what 0090 closes. (Since 0156 the id itself is `AUTOINCREMENT`, §12.3; `public_id` is still what the session maps use, for the restore reason below.)
