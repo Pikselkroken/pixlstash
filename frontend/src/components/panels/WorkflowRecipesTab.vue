@@ -1294,7 +1294,7 @@ async function keepLook(look) {
     savingSource.value = {
       workflowId: recipe.workflow_id,
       prompt: look.prompt,
-      negative: recipe?.negative_prompt || "",
+      negative: recipe?.negative_prompt || null,
       loras: resolveRecipeLoras(
         look.loras.map((row) => row.filename),
         recipe?.model_slots || [],
