@@ -150,6 +150,10 @@ FACET_STACK = "stack"
 # out, which the restore rebuilds (:func:`_resequence_stacks`). A stack value
 # without it is written back as stored, as every older row is; older builds
 # read only ``id``, ``name`` and ``position`` and ignore it.
+# A cleared duplicate group's operation also keeps a copy of its verdict here,
+# under ``"dedup_verdict"`` in one picture's stack value
+# (``dedup_verdict_service._with_verdict``). A reader of stack values must
+# expect and skip keys it does not know.
 STACK_RESEQUENCE = "resequence"
 FACET_DELETED = "deleted"
 # The EXIF orientation tag, 1-8 (§21.5). The only facet whose applier writes a

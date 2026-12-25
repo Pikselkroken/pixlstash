@@ -2412,6 +2412,59 @@ def test_restored_person_does_not_take_over_another_reference_set(
     assert _restore() == (new_id, others_id, sets)
 
 
+@pytest.mark.parametrize("with_face", [True, False])
+@pytest.mark.parametrize("restored_as", ["parent", "batch_parent"])
+def test_restored_reference_picture_stays_out_of_another_reference_set(
+    server, restored_as, with_face
+):
+    """The picture's membership still names the old set id, which may be
+    another person's reference set by now. It must follow its own person to
+    their new set, or be left out when that person is not restored."""
+    _create_file(server, "ada_ref.jpg")
+    pic = _add_picture(server, filename="ada_ref.jpg")
+    ada, set_id = _add_person_with_reference_set(server, "Ada")
+
+    def _file(session):
+        session.add(PictureSetMember(set_id=set_id, picture_id=pic.id))
+        if with_face:
+            session.add(Face(picture_id=pic.id, face_index=0, character_id=ada))
+        session.commit()
+
+    server.vault.db.run_task(_file)
+    cp = server.vault.snapshot_service.create_snapshot("MANUAL")
+    _delete_person_with_reference_set(server, ada, set_id)
+    bob, _ = _add_person_with_reference_set(server, "Bob", set_id=set_id)
+
+    restore = server.vault.restore_service
+    if restored_as == "parent":
+        restore.restore_resource(
+            cp.id, "picture", pic.id, confirm_restore_dependencies=True
+        )
+    else:
+        report = restore.restore_batch(
+            cp.id,
+            [{"type": "picture", "id": pic.id}],
+            confirm_restore_dependencies=True,
+        )
+        assert not report.errors, f"errors: {report.errors}"
+
+    def _read(session):
+        person = session.get(Character, ada)
+        filed = session.exec(
+            select(PictureSetMember.set_id).where(PictureSetMember.picture_id == pic.id)
+        ).all()
+        return (person.reference_picture_set_id if person else None), filed
+
+    ada_set, filed = server.vault.db.run_immediate_read_task(_read)
+    assert set_id not in filed
+    if with_face:
+        assert ada_set not in (None, set_id)
+        assert filed == [ada_set]
+    else:
+        assert ada_set is None
+        assert filed == []
+
+
 def test_restored_person_renamed_since_keeps_their_reference_set(server):
     """A rename leaves the set as it is, so the person still gets their own."""
     person_id, set_id = _add_person_with_reference_set(server, "Ada")
@@ -2428,6 +2481,26 @@ def test_restored_person_renamed_since_keeps_their_reference_set(server):
         lambda s: (s.get(Character, person_id), s.exec(select(PictureSet.id)).all())
     )
     assert (person.name, person.reference_picture_set_id) == ("Ada", set_id)
+    assert sets == [set_id]
+
+
+def test_restored_person_keeps_their_reference_set_described_since(server):
+    """The person's own live set is theirs even when its description changed,
+    so no empty set is made beside it."""
+    person_id, set_id = _add_person_with_reference_set(server, "Ada")
+    cp = server.vault.snapshot_service.create_snapshot("MANUAL")
+
+    def _describe(session):
+        session.get(PictureSet, set_id).description = "Ada, 2024"
+        session.commit()
+
+    server.vault.db.run_task(_describe)
+    server.vault.restore_service.restore_resource(cp.id, "character", person_id)
+
+    person, sets = server.vault.db.run_immediate_read_task(
+        lambda s: (s.get(Character, person_id), s.exec(select(PictureSet.id)).all())
+    )
+    assert person.reference_picture_set_id == set_id
     assert sets == [set_id]
 
 
