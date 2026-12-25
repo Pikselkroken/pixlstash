@@ -20,7 +20,9 @@ from pixlstash.pixl_logging import get_logger
 from pixlstash.services.folder_structure_commit_service import root_import_answered
 from pixlstash.tasks.base_task_finder import BaseTaskFinder
 from pixlstash.tasks.reference_folder_scan_task import ReferenceFolderScanTask
+from pixlstash.utils.path_utils import LibraryRootsUnavailable
 from pixlstash.utils.reference_folder_validator import (
+    own_folder_refusal,
     validate_reference_folder_accessible,
     validate_reference_root,
 )
@@ -56,7 +58,12 @@ class ReferenceFolderScanFinder(BaseTaskFinder):
     """
 
     def __init__(
-        self, database, path_mapper, image_root=None, revoke_removed=None
+        self,
+        database,
+        path_mapper,
+        image_root=None,
+        revoke_removed=None,
+        own_folders=None,
     ) -> None:
         """Initialize the finder.
 
@@ -69,12 +76,18 @@ class ReferenceFolderScanFinder(BaseTaskFinder):
                 reference folder under the id ``None``. ``None`` disables the
                 root scan (tests that build the finder without a root).
             revoke_removed: Handed to each task; see ``ReferenceFolderScanTask``.
+            own_folders: Returns PixlStash's own folders (``Vault.own_folders``);
+                a reference folder that leads into or holds one is not scanned.
+                ``None`` protects only *image_root*.
         """
         super().__init__()
         self._db = database
         self._revoke_removed = revoke_removed
         self._path_mapper = path_mapper
         self._image_root = os.path.abspath(image_root) if image_root else None
+        self._own_folders = own_folders or (
+            lambda: [self._image_root] if self._image_root else []
+        )
         # None means "due now": the first scan after boot follows whatever the
         # owner renamed while the app was closed.
         self._root_last_scanned: float | None = None
@@ -169,6 +182,27 @@ class ReferenceFolderScanFinder(BaseTaskFinder):
                     rf.folder,
                     resolved,
                     blocklist_error,
+                )
+                self._mark_mount_error(rf.id)
+                continue
+
+            # A folder swapped for a link into PixlStash's own files is refused.
+            try:
+                own_error = own_folder_refusal(resolved, self._own_folders())
+            except LibraryRootsUnavailable as exc:
+                logger.warning(
+                    "Not scanning reference folder %s: PixlStash's own folders "
+                    "could not be listed: %s",
+                    rf.folder,
+                    exc,
+                )
+                continue
+            if own_error:
+                logger.warning(
+                    "Reference folder %s (resolved: %s) refused: %s",
+                    rf.folder,
+                    resolved,
+                    own_error,
                 )
                 self._mark_mount_error(rf.id)
                 continue

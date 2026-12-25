@@ -618,10 +618,12 @@ def register_routes(router, server):
                                     upload.filename,
                                 )
                     except _ZIP_MEMBER_ERRORS as exc:
-                        logger.error("Invalid zip file: %s: %s", upload.filename, exc)
+                        logger.error(
+                            "Could not read zip file: %s: %s", upload.filename, exc
+                        )
                         raise HTTPException(
                             status_code=400,
-                            detail="Invalid zip file",
+                            detail="Could not read the zip file",
                         ) from exc
                 else:
                     # Non-zip files are typically small; buffer normally.
@@ -1791,7 +1793,7 @@ def register_routes(router, server):
                     raise
                 except _ZIP_MEMBER_ERRORS as exc:
                     logger.error(
-                        "Staging %s: invalid zip file %s: %s",
+                        "Staging %s: could not read zip file %s: %s",
                         staging_id,
                         upload.filename,
                         exc,

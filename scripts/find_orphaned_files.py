@@ -16,7 +16,11 @@ What counts as "not orphaned" (kept):
   * its sidecar caption ``{stem}.txt`` / ``{stem}.caption``;
   * system content under image_root: ``vault.db`` (+ ``-wal``/``-shm``/
     ``-journal``), and the ``snapshots/``, ``.pixlstash-thumbnails/``,
-    ``.ref_thumbs/``, ``tmp/`` and ``.orphan_trash/`` directories.
+    ``.ref_thumbs/``, ``tmp/``, ``.pixlstash-share/``, ``.staging/`` and
+    ``.orphan_trash/`` directories;
+  * files PixlStash keeps for something other than a picture: a project's
+    uploaded files (``projects/<id>/attachments/``) and training runs
+    (``training/<run>/``).
 
 Reference-folder pictures have absolute ``file_path`` (outside image_root), so
 they are never scanned.
@@ -35,6 +39,7 @@ from __future__ import annotations
 
 import argparse
 import os
+import re
 import shutil
 import sqlite3
 import sys
@@ -50,8 +55,14 @@ _EXCLUDED_DIRS = {
     ".pixlstash-thumbnails",
     ".ref_thumbs",
     "tmp",
+    ".pixlstash-share",
+    ".staging",
     ".orphan_trash",
 }
+
+# Deeper folders that hold a project's uploaded files and training runs. Kept in
+# sync with pixlstash.utils.media_files.in_library_data_folder.
+_DATA_FOLDER = re.compile(r"projects/[0-9]+/attachments|training/[0-9a-f]{32}")
 
 # System files that legitimately live at the image_root top level.
 _EXCLUDED_FILES = {
@@ -108,7 +119,16 @@ def _iter_orphans(image_root: str, known: set[str]):
         # __pycache__ anywhere).
         if dirpath == image_root:
             dirnames[:] = [d for d in dirnames if d not in _EXCLUDED_DIRS]
-        dirnames[:] = [d for d in dirnames if d != "__pycache__"]
+        dirnames[:] = [
+            d
+            for d in dirnames
+            if d != "__pycache__"
+            and not _DATA_FOLDER.fullmatch(
+                os.path.relpath(os.path.join(dirpath, d), image_root).replace(
+                    os.sep, "/"
+                )
+            )
+        ]
 
         for fname in filenames:
             if dirpath == image_root and fname in _EXCLUDED_FILES:

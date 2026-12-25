@@ -16,20 +16,23 @@ filter inline via ``fetch_scope_allowed_picture_ids`` /
 """
 
 import asyncio
-from io import BytesIO
 from typing import Optional
 
 import cv2
 import numpy as np
-from PIL import Image
 from fastapi import Body, File, Form, HTTPException, Query, Request, UploadFile
 from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy import or_
 from sqlmodel import Session, select
 
-from pixlstash.database import DBPriority
 from pixlstash.db_models import Face, Picture, PictureSetMember
 from pixlstash.pixl_logging import get_logger
+from pixlstash.routes._helpers import (
+    SEARCH_UPLOAD_MAX_BYTES,
+    check_search_upload_bytes,
+    check_search_upload_count,
+    open_search_image,
+)
 from pixlstash.scoring import (
     compute_character_likeness_for_faces,
     find_pictures_by_character_likeness_sql,
@@ -37,7 +40,6 @@ from pixlstash.scoring import (
     select_reference_faces_for_character,
 )
 from pixlstash.services.face_clusters import comparable_faces, model_pack_of
-from pixlstash.utils.image_processing.pixel_depth import eight_bit
 from pixlstash.utils.query.predicate_filter import _SQLITE_MAX_INT, numeric_id
 from pixlstash.utils.service.filter_helpers import (
     VALID_COMBINE_MODES,
@@ -346,15 +348,14 @@ def register_routes(router, server):
         def fetch_faces(session, ids):
             return session.exec(select(Face).where(Face.id.in_(ids))).all()
 
-        candidate_faces = server.vault.db.run_task(fetch_faces, face_ids)
+        candidate_faces = server.vault.db.run_immediate_read_task(fetch_faces, face_ids)
         active_pack = model_pack_of(server.vault)
         reference_faces = comparable_faces(
-            server.vault.db.run_task(
+            server.vault.db.run_immediate_read_task(
                 select_reference_faces_for_character,
                 int(reference_character_id),
                 10,
                 model_pack=active_pack,
-                priority=DBPriority.IMMEDIATE,
             ),
             active_pack,
         )
@@ -472,12 +473,11 @@ def register_routes(router, server):
         # likeness_map is empty). We mirror that below.
         active_pack = model_pack_of(server.vault)
         reference_faces = comparable_faces(
-            server.vault.db.run_task(
+            server.vault.db.run_immediate_read_task(
                 select_reference_faces_for_character,
                 int(reference_character_id),
                 10,
                 model_pack=active_pack,
-                priority=DBPriority.IMMEDIATE,
             ),
             active_pack,
         )
@@ -592,7 +592,7 @@ def register_routes(router, server):
             in_set_ids,
             matched_ids,
             scorable_match_ids,
-        ) = server.vault.db.run_task(gather_signals, scoped_ids)
+        ) = server.vault.db.run_immediate_read_task(gather_signals, scoped_ids)
 
         # Single SQL scoring pass over the live candidate ids that have a
         # matching face with usable features. Reuses the registered
@@ -769,33 +769,33 @@ def register_routes(router, server):
                 status_code=400, detail="At least one file must be uploaded."
             )
 
+        check_search_upload_count(files)
+
         # ── Decode uploads to BGR numpy arrays ────────────────────────────
+        # Upright and within the per-image pixel limit, as the other upload
+        # searches are. The per-request total is left out: the ComfyUI gate
+        # sends 16 generated frames at a time, and upscaled ones pass it.
         bgr_images: list[np.ndarray] = []
         for idx, file in enumerate(files):
-            raw_bytes = await file.read()
+            raw_bytes = check_search_upload_bytes(
+                await file.read(SEARCH_UPLOAD_MAX_BYTES + 1), idx
+            )
             if not raw_bytes:
                 raise HTTPException(
                     status_code=400,
                     detail=f"File {idx + 1}: uploaded file is empty.",
                 )
-            try:
-                pil_image = eight_bit(Image.open(BytesIO(raw_bytes))).convert("RGB")
-            except Exception as exc:
-                raise HTTPException(
-                    status_code=400,
-                    detail=f"File {idx + 1}: could not decode uploaded image.",
-                ) from exc
+            pil_image, _ = open_search_image(raw_bytes, idx, 0)
             bgr_images.append(cv2.cvtColor(np.array(pil_image), cv2.COLOR_RGB2BGR))
 
         # ── Reference faces for the character ─────────────────────────────
         active_pack = model_pack_of(server.vault)
         reference_faces = comparable_faces(
-            server.vault.db.run_task(
+            server.vault.db.run_immediate_read_task(
                 select_reference_faces_for_character,
                 int(reference_character_id),
                 10,
                 model_pack=active_pack,
-                priority=DBPriority.IMMEDIATE,
             ),
             active_pack,
         )
