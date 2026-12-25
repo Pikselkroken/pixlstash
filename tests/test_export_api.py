@@ -854,6 +854,56 @@ def test_an_exclusive_folder_sink_never_replaces_a_file(tmp_path):
     assert (out / "image_00002.txt").read_bytes() == b"caption\n"
 
 
+def test_an_exclusive_folder_sink_removes_a_member_it_failed_to_finish(
+    tmp_path, monkeypatch
+):
+    """A write that fails part-way leaves no truncated file behind to pass
+    for a finished picture, and a file already there is still left alone."""
+    source = tmp_path / "source.png"
+    source.write_bytes(b"new picture bytes")
+    out = tmp_path / "out"
+    out.mkdir()
+
+    def copy_half_then_fail(src, dst):
+        dst.write(src.read(3))
+        raise OSError("test-induced disk full")
+
+    monkeypatch.setattr(export_utils.shutil, "copyfileobj", copy_half_then_fail)
+    with _FolderSink(str(out), exclusive=True) as sink:
+        with pytest.raises(OSError, match="disk full"):
+            sink.write(str(source), arcname="image_00001.png")
+
+    real_open = open
+
+    def open_that_fails_mid_write(file, mode="r", *args, **kwargs):
+        handle = real_open(file, mode, *args, **kwargs)
+        if "x" not in mode:
+            return handle
+
+        def write_half_then_fail(data):
+            real_write(data[:3])
+            raise OSError("test-induced write failure")
+
+        real_write = handle.write
+        handle.write = write_half_then_fail
+        return handle
+
+    monkeypatch.setattr(export_utils, "open", open_that_fails_mid_write, raising=False)
+    with _FolderSink(str(out), exclusive=True) as sink:
+        with pytest.raises(OSError, match="write failure"):
+            sink.writestr("image_00001.txt", "caption")
+        with pytest.raises(OSError, match="write failure"):
+            sink.writestr("image_00001.json", b"{}")
+    monkeypatch.undo()
+    assert os.listdir(out) == []
+
+    (out / "image_00002.png").write_bytes(b"old")
+    with _FolderSink(str(out), exclusive=True) as sink:
+        with pytest.raises(FileExistsError):
+            sink.write(str(source), arcname="image_00002.png")
+    assert (out / "image_00002.png").read_bytes() == b"old"
+
+
 def test_names_taken_in_a_folder_number_on_from_an_earlier_export(tmp_path):
     """Every stem in the folder is claimed, and only an export's own names,
     in any case, move the numbering: a camera's long date number does not."""

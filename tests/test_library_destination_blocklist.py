@@ -485,6 +485,26 @@ def test_a_folder_export_refuses_another_librarys_watch_and_reference_folders(
     assert unknown.status_code == 503, unknown.text
 
 
+def test_other_libraries_folders_skip_the_open_library(server, workspace):
+    """The open library's folders come from its open vault, so its vault file
+    is not read a second time: a library's folder is its image_root, which is
+    what the skip compares. Another library's vault file is read."""
+    from pixlstash.utils import library_roots
+
+    other = server.library_registry.create(
+        os.path.join(workspace, "library-read-from-its-file"), "ReadFromFile"
+    )
+    with mock.patch.object(
+        library_roots, "read_vault_folder_roots", return_value=[]
+    ) as reader:
+        library_roots.other_libraries_watch_and_reference_folders(
+            server.library_registry, server.vault
+        )
+    read = {os.path.realpath(call.args[0]) for call in reader.call_args_list}
+    assert os.path.realpath(server.vault.image_root) not in read
+    assert os.path.realpath(other.path) in read
+
+
 def test_a_reference_commit_refuses_a_folder_overlapping_a_library(
     client, server, workspace
 ):

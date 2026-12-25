@@ -11,7 +11,7 @@ import tempfile
 import threading
 import unicodedata
 import zipfile
-from contextlib import nullcontext
+from contextlib import contextmanager, nullcontext
 from io import BytesIO
 
 from PIL import Image, PngImagePlugin
@@ -262,6 +262,8 @@ class _FolderSink:
     ``FileExistsError`` rather than replacing it: the folder export writes
     into a folder that may hold an earlier export, and the names it picks
     avoid those files, so this only fires on a file that appeared since.
+    A member whose write fails part-way is removed: the sink created it, and a
+    truncated file would pass for a finished picture.
     """
 
     def __init__(self, root: str, exclusive: bool = False):
@@ -279,7 +281,7 @@ class _FolderSink:
         if not self.exclusive:
             shutil.copy2(full_path, target)
             return
-        with open(full_path, "rb") as src, open(target, "xb") as dst:
+        with open(full_path, "rb") as src, self._created(target, "xb") as dst:
             shutil.copyfileobj(src, dst)
         shutil.copystat(full_path, target)
 
@@ -290,8 +292,30 @@ class _FolderSink:
         # No newline translation: a ZIP member keeps the text as given, so a
         # caption written here on Windows must keep its LF too.
         kwargs = {} if "b" in mode else {"encoding": "utf-8", "newline": ""}
-        with open(os.path.join(self.root, arcname), mode, **kwargs) as f:
+        target = os.path.join(self.root, arcname)
+        opener = self._created if self.exclusive else open
+        with opener(target, mode, **kwargs) as f:
             f.write(data)
+
+    @staticmethod
+    @contextmanager
+    def _created(target: str, mode: str, **kwargs):
+        """*target* opened with exclusive create, and removed if the write fails."""
+        f = open(target, mode, **kwargs)
+        try:
+            with f:
+                yield f
+        except BaseException:
+            try:
+                os.unlink(target)
+            except OSError as exc:
+                logger.warning(
+                    "Could not remove the partial export file %s after a "
+                    "failed write: %s",
+                    target,
+                    exc,
+                )
+            raise
 
 
 _STRIPPABLE_EXTS = frozenset({".png", ".jpg", ".jpeg", ".webp"})
