@@ -195,6 +195,25 @@ describe("ImageGrid - plugin run whose output already exists", () => {
     wrapper.unmount();
   });
 
+  it("shows what a successful run left out, as information, once", async () => {
+    const sentence = "No ffmpeg on this install, so the filtered video has no sound.";
+    pluginResponses.blur = {
+      status: "success",
+      created_picture_ids: [9],
+      duplicate_picture_ids: [],
+      output_picture_ids: [9],
+      notices: [{ plugin: "blur", message: sentence }],
+    };
+    const wrapper = mountGrid();
+    await runPlugin(wrapper, "blur");
+    await runPlugin(wrapper, "blur");
+
+    const shown = notices().filter((n) => n.text === sentence);
+    expect(shown).toHaveLength(1);
+    expect(shown[0].level).toBe("info");
+    wrapper.unmount();
+  });
+
   it("says nothing when every output was new", async () => {
     pluginResponses.auto_crop = {
       status: "success",
@@ -259,6 +278,58 @@ describe("ImageGrid - plugin run whose output already exists", () => {
 
     expect(notices()).toHaveLength(1);
     expect(notices()[0].count).toBe(2);
+    wrapper.unmount();
+  });
+});
+
+// A filter leaves an animated picture it cannot keep whole out of the run and
+// filters the rest, so the pictures it left out are named only in the answer.
+describe("ImageGrid - animated pictures a plugin run left out", () => {
+  const cannotKeep = "Auto Crop cannot keep the frames of an animated picture";
+  const tooLarge = "the frames are too many or too large";
+
+  it("says how many and why, beside the pictures it made", async () => {
+    pluginResponses.auto_crop = {
+      status: "success",
+      created_picture_ids: [9],
+      duplicate_picture_ids: [],
+      output_picture_ids: [9, 43, 44],
+      skipped: [
+        { picture_id: 43, reason: cannotKeep },
+        { picture_id: 44, reason: cannotKeep },
+      ],
+    };
+    const wrapper = mountGrid();
+    await runPlugin(wrapper, "auto_crop", [42, 43, 44]);
+
+    expect(notices().map((n) => [n.level, n.text])).toEqual([
+      ["warning", `Skipped 2 animated pictures: ${cannotKeep}`],
+    ]);
+    // The notice rule: one sentence of at most 120 characters.
+    expect(notices()[0].text.length).toBeLessThanOrEqual(120);
+    wrapper.unmount();
+  });
+
+  it("gives each reason its own count", async () => {
+    pluginResponses.blur = {
+      status: "success",
+      created_picture_ids: [9],
+      duplicate_picture_ids: [],
+      output_picture_ids: [9, 43, 44, 45],
+      skipped: [
+        { picture_id: 43, reason: tooLarge },
+        { picture_id: 44, reason: "the frames could not be read" },
+        { picture_id: 45, reason: tooLarge },
+      ],
+    };
+    const wrapper = mountGrid();
+    await runPlugin(wrapper, "blur", [42, 43, 44, 45]);
+
+    expect(notices().map((n) => n.text)).toEqual([
+      `Skipped 2 animated pictures: ${tooLarge}`,
+      "Skipped 1 animated picture: the frames could not be read",
+    ]);
+    expect(notices().map((n) => n.count)).toEqual([1, 1]);
     wrapper.unmount();
   });
 });

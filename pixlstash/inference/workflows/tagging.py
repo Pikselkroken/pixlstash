@@ -31,7 +31,9 @@ from pixlstash.utils.accelerator import (
 )
 from pixlstash.utils.image_processing.orientation import exif_transposed
 from pixlstash.utils.image_processing.video_utils import VideoUtils
+from pixlstash.services.tag_group_defaults import normalise_tag
 from pixlstash.utils.service.caption_utils import merge_video_frame_tags
+from pixlstash.utils.vram_utils import is_vram_oom
 
 if TYPE_CHECKING:
     from pixlstash.inference.engine import InferenceEngine
@@ -78,6 +80,10 @@ class TaggingWorkflow:
         use_pixlstash_tagger: Whether the PixlStash tagger is enabled.
         threshold_offset: Score threshold adjustment applied to the PixlStash
             tagger at inference time (positive values raise the bar).
+        tagger_settings: The tagger plugin settings.
+        undesired_tags: Tags :meth:`tag_images` and :meth:`tag_quality_crops`
+            never return, whichever tagger ran, in the form tags are stored
+            (the user's ``undesired_tags``).
     """
 
     def __init__(
@@ -87,12 +93,14 @@ class TaggingWorkflow:
         use_pixlstash_tagger: bool,
         threshold_offset: float = 0.0,
         tagger_settings: dict | None = None,
+        undesired_tags: frozenset[str] = frozenset(),
     ) -> None:
         self._engine = engine
         self._use_wd14 = use_wd14
         self._use_pixlstash_tagger = use_pixlstash_tagger
         self._threshold_offset = threshold_offset
         self._tagger_settings = tagger_settings or {}
+        self._undesired_tags = frozenset(undesired_tags)
 
     # ------------------------------------------------------------------
     # Properties
@@ -107,6 +115,11 @@ class TaggingWorkflow:
     def tagger_settings(self) -> dict:
         """The tagger settings this workflow was built with."""
         return self._tagger_settings
+
+    @property
+    def undesired_tags(self) -> frozenset[str]:
+        """The tags this workflow's results never carry."""
+        return self._undesired_tags
 
     def whole_face_crop(self) -> bool:
         """Whether the quality crop covers the whole face (the user setting)."""
@@ -244,6 +257,7 @@ class TaggingWorkflow:
         preloaded_images=None,
         out_raw_scores: dict | None = None,
         engine_override: str | None = None,
+        out_failed_paths: set[str] | None = None,
     ) -> dict[str, list[str]]:
         """Tag a batch of images using the active tag plugin.
 
@@ -265,60 +279,29 @@ class TaggingWorkflow:
                 reports none (WD14 thresholds internally and reports none).
             engine_override: If given, run this specific plugin instead of the
                 configured ``active_tag_plugin``.
+            out_failed_paths: When provided, the paths a third-party plugin
+                failed on are added here. They are left out of the answer.
 
         Returns:
-            ``{path: [tag, ...]}`` mapping.
+            ``{path: [tag, ...]}`` mapping, without the undesired tags. The
+            raw scores keep them: they are the model's own calls, not tags.
 
         Raises:
             RuntimeError: The PixlStash tagger could not be loaded, or the
                 active plugin is not installed or does not tag.
-            Exception: Whatever a third-party plugin raised while loading or
-                tagging.
+            Exception: Whatever a third-party plugin raised while loading, or
+                while tagging when it failed on every one of two or more
+                pictures.
         """
-        active = self.active_plugin_name(engine_override)
-
-        if not active:
-            return {}
-
-        preloaded_map = preloaded_images or {}
-
-        if active == "wd14":
-            self._engine.lifecycle.ensure_tagging_ready(
-                self._engine.wd14_service,
-                self._engine.pixlstash_tagger_service,
-                True,
-                False,
-            )
-            results = self._engine.wd14_service.tag_images(
+        return self._drop_undesired(
+            self._tag_images_with(
                 image_paths,
                 stop_event=stop_event,
-                preloaded_map=preloaded_map,
-            )
-            return merge_video_frame_tags(results)
-
-        if active == "pixlstash_tagger":
-            success = self._engine.lifecycle.ensure_tagging_ready(
-                self._engine.wd14_service,
-                self._engine.pixlstash_tagger_service,
-                False,
-                True,
-            )
-            if not success:
-                # Not an empty answer: a caller would read that as "no tags"
-                # and treat the pictures as done.
-                raise RuntimeError("The PixlStash tagger could not be loaded")
-            return self._tag_images_custom(
-                image_paths,
-                stop_event=stop_event,
-                preloaded_images=preloaded_map,
+                preloaded_images=preloaded_images,
                 out_raw_scores=out_raw_scores,
+                engine_override=engine_override,
+                out_failed_paths=out_failed_paths,
             )
-
-        return self._tag_images_single_plugin(
-            active,
-            image_paths,
-            stop_event=stop_event,
-            out_raw_scores=out_raw_scores,
         )
 
     def tag_quality_crops(
@@ -347,12 +330,14 @@ class TaggingWorkflow:
         if not self._engine.pixlstash_tagger_service.is_loaded():
             logger.debug("PixlStash tagger not loaded; skipping quality crop pass.")
             return {}
-        return self._engine.pixlstash_tagger_service.tag_quality_crop_items(
-            items,
-            stop_event=stop_event,
-            threshold_offset=self._threshold_offset,
-            out_raw_scores=out_raw_scores,
-            image_size=self.pixlstash_tagger_image_size_quality_crop(),
+        return self._drop_undesired(
+            self._engine.pixlstash_tagger_service.tag_quality_crop_items(
+                items,
+                stop_event=stop_event,
+                threshold_offset=self._threshold_offset,
+                out_raw_scores=out_raw_scores,
+                image_size=self.pixlstash_tagger_image_size_quality_crop(),
+            )
         )
 
     def score_images_custom(
@@ -503,6 +488,77 @@ class TaggingWorkflow:
     # _tag_images_single_plugin().
     _BUILTIN_TAG_PLUGIN_NAMES = frozenset({"wd14", "pixlstash_tagger"})
 
+    def _drop_undesired(self, results: dict) -> dict:
+        """*results* (``{key: [tag, ...]}``) without the undesired tags.
+
+        A tag is compared in the form it is stored in, so the setting's
+        ``male focus`` also matches WD14's raw ``male_focus``. Both sides use
+        :func:`normalise_tag`, the form the setting is saved in.
+        """
+        if not self._undesired_tags:
+            return results
+        return {
+            key: [t for t in tags if normalise_tag(t) not in self._undesired_tags]
+            for key, tags in results.items()
+        }
+
+    def _tag_images_with(
+        self,
+        image_paths,
+        stop_event=None,
+        preloaded_images=None,
+        out_raw_scores: dict | None = None,
+        engine_override: str | None = None,
+        out_failed_paths: set[str] | None = None,
+    ) -> dict[str, list[str]]:
+        """Run :meth:`tag_images`'s plugin, undesired tags included."""
+        active = self.active_plugin_name(engine_override)
+
+        if not active:
+            return {}
+
+        preloaded_map = preloaded_images or {}
+
+        if active == "wd14":
+            self._engine.lifecycle.ensure_tagging_ready(
+                self._engine.wd14_service,
+                self._engine.pixlstash_tagger_service,
+                True,
+                False,
+            )
+            results = self._engine.wd14_service.tag_images(
+                image_paths,
+                stop_event=stop_event,
+                preloaded_map=preloaded_map,
+            )
+            return merge_video_frame_tags(results)
+
+        if active == "pixlstash_tagger":
+            success = self._engine.lifecycle.ensure_tagging_ready(
+                self._engine.wd14_service,
+                self._engine.pixlstash_tagger_service,
+                False,
+                True,
+            )
+            if not success:
+                # Not an empty answer: a caller would read that as "no tags"
+                # and treat the pictures as done.
+                raise RuntimeError("The PixlStash tagger could not be loaded")
+            return self._tag_images_custom(
+                image_paths,
+                stop_event=stop_event,
+                preloaded_images=preloaded_map,
+                out_raw_scores=out_raw_scores,
+            )
+
+        return self._tag_images_single_plugin(
+            active,
+            image_paths,
+            stop_event=stop_event,
+            out_raw_scores=out_raw_scores,
+            out_failed_paths=out_failed_paths,
+        )
+
     def _active_extra_plugin_vram_mb(self, image_count: int) -> int:
         """VRAM in MiB the active third-party tag plugin says a batch costs.
 
@@ -548,6 +604,7 @@ class TaggingWorkflow:
         image_paths,
         stop_event=None,
         out_raw_scores: dict | None = None,
+        out_failed_paths: set[str] | None = None,
     ) -> dict[str, list[str]]:
         """Dispatch tagging to a single named third-party plugin.
 
@@ -559,13 +616,19 @@ class TaggingWorkflow:
                 are written here as ``{path: {tag: float}}``.  A plugin that
                 returns ``TagResult.confidence=None`` contributes nothing, so
                 the caller cannot tell "no confidence" from "scored zero".
+            out_failed_paths: When provided, the paths the plugin failed on
+                are added here: it answered ``None``, or raised on that
+                picture alone.
 
         Returns:
-            ``{path: [tag, ...]}``.
+            ``{path: [tag, ...]}``, without the pictures that failed.
 
         Raises:
-            RuntimeError: No plugin of that name is loaded, or it does not tag.
-            Exception: Whatever the plugin raised while loading or tagging.
+            RuntimeError: No plugin of that name is loaded, it does not tag,
+                or it answered ``None`` for every one of two or more pictures.
+            Exception: Whatever the plugin raised while loading, or on every
+                one of two or more pictures. Then the plugin is at fault
+                rather than the pictures.
         """
         from pixlstash.tagger_plugins.registry import get_tagger_plugin_manager
 
@@ -589,10 +652,8 @@ class TaggingWorkflow:
             if hasattr(plugin, "setup"):
                 plugin.setup(self._engine.device)
             plugin.init(params)
-            raw = plugin.tag_images(
-                image_paths,
-                parameters=params,
-                stop_event=stop_event,
+            raw = self._call_plugin_tagger(
+                plugin, plugin_name, image_paths, params, stop_event
             )
         except ModuleNotFoundError as exc:
             # A missing optional dependency (e.g. bitsandbytes) means this plugin
@@ -619,8 +680,12 @@ class TaggingWorkflow:
             raise
 
         combined: dict[str, list[str]] = {}
+        failed: set[str] = set()
         for path, tag_results in raw.items():
             path_str = str(path)
+            if tag_results is None:
+                failed.add(path_str)
+                continue
             combined[path_str] = sorted(tr.tag for tr in tag_results)
             if out_raw_scores is not None:
                 scores = {
@@ -630,7 +695,82 @@ class TaggingWorkflow:
                 }
                 if scores:
                     out_raw_scores[path_str] = scores
+        if failed:
+            # Of the whole batch: a stop leaves pictures the plugin never saw.
+            if len(failed) == len(image_paths) > 1:
+                raise RuntimeError(
+                    f"Tagger plugin {plugin_name!r} failed on all {len(failed)} "
+                    "pictures of a batch"
+                )
+            logger.warning(
+                "[TaggingWorkflow] Plugin %r could not tag %d of %d picture(s): %s",
+                plugin_name,
+                len(failed),
+                len(image_paths),
+                sorted(failed),
+            )
+            if out_failed_paths is not None:
+                out_failed_paths |= failed
         return combined
+
+    def _call_plugin_tagger(
+        self, plugin, plugin_name: str, image_paths, params: dict, stop_event
+    ) -> dict:
+        """Run the loaded *plugin* on *image_paths*, one by one if the batch fails.
+
+        One picture a plugin cannot take fails the whole call, so the others
+        are asked for again alone.
+
+        Returns:
+            The plugin's answer, with ``None`` for each picture it raised on.
+
+        Raises:
+            Exception: The plugin's own error, when it ran out of GPU memory,
+                misses a module, or raised on every one of two or more pictures.
+        """
+        try:
+            return plugin.tag_images(
+                image_paths, parameters=params, stop_event=stop_event
+            )
+        except Exception as exc:
+            if isinstance(exc, ModuleNotFoundError) or is_vram_oom(exc):
+                raise
+            logger.warning(
+                "[TaggingWorkflow] Plugin %r failed on a batch of %d picture(s).",
+                plugin_name,
+                len(image_paths),
+                exc_info=True,
+            )
+            if len(image_paths) == 1:
+                return {image_paths[0]: None}
+        raw: dict = {}
+        last_error: Exception | None = None
+        for path in image_paths:
+            if stop_event is not None and stop_event.is_set():
+                return raw
+            try:
+                raw.update(
+                    plugin.tag_images([path], parameters=params, stop_event=stop_event)
+                )
+            except Exception as exc:
+                if is_vram_oom(exc):
+                    raise
+                logger.warning(
+                    "[TaggingWorkflow] Plugin %r failed on %s alone: %s",
+                    plugin_name,
+                    path,
+                    exc,
+                )
+                raw[path] = None
+                last_error = exc
+        # Of the whole batch: a stop leaves pictures the plugin never saw.
+        if (
+            last_error is not None
+            and len(raw) == len(image_paths)
+            and all(tags is None for tags in raw.values())
+        ):
+            raise last_error
+        return raw
 
     # ------------------------------------------------------------------
 

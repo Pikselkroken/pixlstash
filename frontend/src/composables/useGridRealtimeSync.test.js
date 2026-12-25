@@ -18,6 +18,7 @@ function makeHarness(overrides = {}) {
     isSearchResultsActive: vi.fn(() => false),
     isLightboxOpen: vi.fn(() => overrides.lightboxOpen === true),
     markLightboxDeferredRefresh: vi.fn(),
+    leaveDeletedLightboxPictures: vi.fn(),
     hasPendingGridImages: vi.fn(() => overrides.pendingGridImages === true),
     isScrapheapView: vi.fn(() => overrides.scrapheapView === true),
   };
@@ -803,6 +804,44 @@ describe("useGridRealtimeSync - pills deferred while the lightbox is open", () =
     expect(res.action).toBe("targeted");
     expect(res.reason).toBe("external-removed");
     expect(h.grid.removeImagesById).toHaveBeenCalledWith([40]);
+  });
+
+  // A picture moved to the Scrapheap by another window or a script stayed on
+  // screen in the lightbox, and took ratings, tags and descriptions.
+  it.each([
+    ["external", null],
+    ["ui", OTHER_ID],
+  ])("a %s removal also takes the pictures out of the open lightbox", (source, origin) => {
+    const h = makeHarness({ lightboxOpen: true });
+    h.sync.handleMessage({
+      type: "pictures_changed",
+      source,
+      origin_client_id: origin,
+      picture_ids: [40, 41],
+      change_kind: "removed",
+    });
+    expect(h.grid.leaveDeletedLightboxPictures).toHaveBeenCalledWith([40, 41]);
+  });
+
+  it("a removal leaves a closed lightbox and an empty removal alone", () => {
+    const closed = makeHarness();
+    closed.sync.handleMessage({
+      type: "pictures_changed",
+      source: "external",
+      origin_client_id: null,
+      picture_ids: [40],
+      change_kind: "removed",
+    });
+    expect(closed.grid.leaveDeletedLightboxPictures).not.toHaveBeenCalled();
+    const open = makeHarness({ lightboxOpen: true });
+    open.sync.handleMessage({
+      type: "pictures_changed",
+      source: "external",
+      origin_client_id: null,
+      picture_ids: [],
+      change_kind: "removed",
+    });
+    expect(open.grid.leaveDeletedLightboxPictures).not.toHaveBeenCalled();
   });
 });
 

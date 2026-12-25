@@ -87,11 +87,14 @@ vi.mock("./api/telemetry", () => ({
 import App from "./App.vue";
 import TelemetryConsentDialog from "./components/dialogs/TelemetryConsentDialog.vue";
 import ImageGrid from "./components/views/ImageGrid.vue";
+import { getInstallId } from "./api/telemetry";
 import { useFolderMappingStore } from "./stores/useFolderMappingStore";
+import { useGuideStore } from "./stores/useGuideStore";
 import CharacterSheetsDialog from "./components/io/CharacterSheetsDialog.vue";
 import LocationAnglesDialog from "./components/io/LocationAnglesDialog.vue";
 import { useLocationDrawStore } from "./stores/useLocationDrawStore";
 import { useNoticeStore } from "./stores/useNoticeStore";
+import { useOperationStore } from "./stores/useOperationStore";
 import {
   keepFullRestoreFailure,
   takeFullRestoreFailure,
@@ -203,6 +206,37 @@ describe("the privacy question", () => {
   });
 });
 
+describe("the Guide's welcome", () => {
+  it("waits for the privacy question to be answered", async () => {
+    // The config is in, but the dialog's own request is still on its way.
+    let answerInstallId;
+    getInstallId.mockImplementationOnce(
+      () => new Promise((resolve) => (answerInstallId = resolve)),
+    );
+    const wrapper = await mountApp();
+    wrapper
+      .findComponent(ImageGrid)
+      .vm.$emit("library-loaded", { empty: false, pictures: 12 });
+    await flushPromises();
+    await flushPromises();
+    expect(useGuideStore().welcome).toBeNull();
+
+    answerInstallId({ is_new_install: true });
+    await flushPromises();
+    expect(consentOpen(wrapper)).toBe(true);
+    expect(useGuideStore().welcome).toBeNull();
+
+    wrapper.findComponent(TelemetryConsentDialog).vm.$emit("decide", {
+      check_for_updates: false,
+      telemetry_consent_prompted: true,
+    });
+    await flushPromises();
+    expect(consentOpen(wrapper)).toBe(false);
+    expect(useGuideStore().welcome).not.toBeNull();
+    wrapper.unmount();
+  });
+});
+
 describe("the location draw", () => {
   it("passes the place to the location sheet for this opening only", async () => {
     const wrapper = await mountApp();
@@ -281,5 +315,48 @@ describe("a full restore that failed before the reload", () => {
     );
     // Shown once: the next reload finds nothing.
     expect(takeFullRestoreFailure()).toBeNull();
+  });
+});
+
+describe("the undo receipt across a route change", () => {
+  const receipt = () =>
+    useOperationStore().buildReceipt(
+      {
+        id: 10,
+        batch_id: null,
+        created_at: "2026-07-29T12:00:00",
+        op_type: "pictures.delete",
+        target_count: 1,
+        origin_client_id: "me",
+        undoable: true,
+        status: "applied",
+        summary: "Deleted 1 picture",
+      },
+      "did",
+    );
+
+  async function mountAt(fullPath) {
+    nav.route.fullPath = fullPath;
+    const wrapper = await mountApp();
+    useOperationStore().showReceipt(receipt());
+    return wrapper;
+  }
+
+  it("stays while the lightbox steps to the next picture", async () => {
+    // A delete in the lightbox steps on to the next picture, and the step
+    // writes that picture into ?overlay=. The receipt is the only way back.
+    const wrapper = await mountAt("/set/4?overlay=12&sort=date");
+    nav.route.fullPath = "/set/4?overlay=13&sort=date";
+    await flushPromises();
+    expect(useOperationStore().receipt).not.toBeNull();
+    wrapper.unmount();
+  });
+
+  it("goes when the view behind the lightbox changes", async () => {
+    const wrapper = await mountAt("/set/4?overlay=12");
+    nav.route.fullPath = "/set/5?overlay=13";
+    await flushPromises();
+    expect(useOperationStore().receipt).toBeNull();
+    wrapper.unmount();
   });
 });

@@ -28,6 +28,7 @@ from pixlstash.db_models import (
     PictureSet,
     PictureSetMember,
     PictureSetProjectMember,
+    PictureStack,
     Project,
     Tag,
 )
@@ -60,6 +61,9 @@ logger = get_logger(__name__)
 # exists only so the join rows travel with the parent from the snapshot session
 # to the live one (issue #125).
 _PROJECT_IDS_KEY = "__project_ids"
+
+# The same for a person's reference set, which is deleted along with them.
+_REFERENCE_SET_KEY = "__reference_set"
 
 # What tells a snapshot row from a different live row that took its id (SQLite
 # reuses a deleted row's id), first field both sides carry wins. Only projects
@@ -227,6 +231,100 @@ def _refuse_changes_to_locked_sets(
         enforce_set_not_locked(
             session, session.get(PictureSet, set_id), "add pictures to a locked set"
         )
+
+
+def _column_values(obj) -> dict | None:
+    """Return the columns of *obj* as a dict, or None for no object."""
+    if obj is None:
+        return None
+    return {
+        col.key: getattr(obj, col.key) for col in sa_inspect(type(obj)).column_attrs
+    }
+
+
+def _reference_set_fields(snap_session: Session, character: Character) -> dict | None:
+    """Return the columns of *character*'s reference set, or None for no set."""
+    if character.reference_picture_set_id is None:
+        return None
+    return _column_values(
+        snap_session.get(PictureSet, character.reference_picture_set_id)
+    )
+
+
+def _restore_reference_set(session: Session, person_id: int, fields: dict) -> int:
+    """Bring back a person's reference set when it was deleted with them.
+
+    The person's row names it, so without it that row cannot be written. The id
+    it had may belong to somebody else's set by now, so a live set is used only
+    if its name and description are the snapshot's and no other person has it.
+
+    Args:
+        session: Live writer session.
+        person_id: The person being restored.
+        fields: The set's columns in the snapshot.
+
+    Returns:
+        The id the person's row has to name.
+    """
+    person = session.get(Character, person_id)
+    for set_id in (person and person.reference_picture_set_id, fields["id"]):
+        live = session.get(PictureSet, set_id) if set_id is not None else None
+        if live is None or (live.name, live.description) != (
+            fields["name"],
+            fields["description"],
+        ):
+            continue
+        taken = select(Character.id).where(
+            Character.reference_picture_set_id == set_id, Character.id != person_id
+        )
+        if session.exec(taken).first() is None:
+            return set_id
+    # Its project may be gone as well, and nothing asked about that one.
+    restored = PictureSet(**{**fields, "project_id": None})
+    if session.get(PictureSet, fields["id"]) is not None:
+        restored.id = None
+    session.add(restored)
+    session.flush()
+    if restored.id != fields["id"]:
+        logger.info(
+            "RestoreService: set %s now belongs to somebody else; the reference "
+            "set of person %s is restored as set %s",
+            fields["id"],
+            person_id,
+            restored.id,
+        )
+    return restored.id
+
+
+def _drop_links_to_removed_rows(session: Session, picture: Picture) -> None:
+    """Make a snapshot picture's plain links fit the live library.
+
+    The stack or source picture it names may have been removed since, and a row
+    naming it could not be written. A picture whose stack is gone keeps the
+    stack it has now, if any.
+
+    Args:
+        session: Live writer session.
+        picture: The detached snapshot row, changed in place.
+    """
+    if (
+        picture.stack_id is not None
+        and session.get(PictureStack, picture.stack_id) is None
+    ):
+        live = session.get(Picture, picture.id)
+        logger.info(
+            "RestoreService: stack %s of picture %s was removed since the "
+            "snapshot; the picture is restored without it",
+            picture.stack_id,
+            picture.id,
+        )
+        picture.stack_id = live.stack_id if live else None
+        picture.stack_position = live.stack_position if live else None
+    if (
+        picture.source_picture_id is not None
+        and session.get(Picture, picture.source_picture_id) is None
+    ):
+        picture.source_picture_id = None
 
 
 class ResourceRestoreMixin:
@@ -784,12 +882,6 @@ class ResourceRestoreMixin:
             read model).
         """
 
-        def _as_dict(obj):
-            if obj is None:
-                return None
-            mapper = sa_inspect(type(obj))
-            return {col.key: getattr(obj, col.key) for col in mapper.column_attrs}
-
         char_ids = {
             f.character_id
             for f in snap_rows.get("faces", [])
@@ -818,19 +910,22 @@ class ResourceRestoreMixin:
             )
             return row
 
-        characters = [
-            _with_project_ids(
-                _as_dict(snap_session.get(Character, cid)),
+        characters = []
+        for cid in sorted(char_ids):
+            character = snap_session.get(Character, cid)
+            if character is None:
+                continue
+            row = _with_project_ids(
+                _column_values(character),
                 CharacterProjectMember,
                 CharacterProjectMember.character_id,
                 cid,
             )
-            for cid in sorted(char_ids)
-            if snap_session.get(Character, cid) is not None
-        ]
+            row[_REFERENCE_SET_KEY] = _reference_set_fields(snap_session, character)
+            characters.append(row)
         picture_sets = [
             _with_project_ids(
-                _as_dict(snap_session.get(PictureSet, sid)),
+                _column_values(snap_session.get(PictureSet, sid)),
                 PictureSetProjectMember,
                 PictureSetProjectMember.set_id,
                 sid,
@@ -839,12 +934,12 @@ class ResourceRestoreMixin:
             if snap_session.get(PictureSet, sid) is not None
         ]
         projects = [
-            _as_dict(snap_session.get(Project, pid))
+            _column_values(snap_session.get(Project, pid))
             for pid in sorted(proj_ids)
             if snap_session.get(Project, pid) is not None
         ]
         return {
-            "characters": [c for c in characters if c is not None],
+            "characters": characters,
             "picture_sets": [s for s in picture_sets if s is not None],
             "projects": [p for p in projects if p is not None],
         }
@@ -914,10 +1009,12 @@ class ResourceRestoreMixin:
         """
         restored = 0
         pending_memberships: list[tuple[type, str, int, list[int]]] = []
+        # Projects first: adding a reference set writes the people before it too,
+        # and their rows name a project.
         for plural, model in (
+            ("projects", Project),
             ("characters", Character),
             ("picture_sets", PictureSet),
-            ("projects", Project),
         ):
             wanted = set(missing_ids.get(plural, ()))
             if not wanted:
@@ -927,6 +1024,11 @@ class ResourceRestoreMixin:
                     continue
                 fields = dict(parent)
                 project_ids = fields.pop(_PROJECT_IDS_KEY, None)
+                reference_set = fields.pop(_REFERENCE_SET_KEY, None)
+                if reference_set is not None:
+                    fields["reference_picture_set_id"] = _restore_reference_set(
+                        live_session, fields["id"], reference_set
+                    )
                 live_session.merge(model(**fields))
                 restored += 1
                 if project_ids:
@@ -1017,6 +1119,7 @@ class ResourceRestoreMixin:
             "character_project_ids": [],
             "picture_set_project_ids": [],
             "character": None,
+            "reference_set": None,
             "picture_set": None,
             "project": None,
         }
@@ -1059,6 +1162,8 @@ class ResourceRestoreMixin:
         elif resource_type == "character":
             char = snap_session.get(Character, resource_id)
             rows["character"] = char
+            if char is not None:
+                rows["reference_set"] = _reference_set_fields(snap_session, char)
             rows["character_project_ids"] = sorted(
                 int(project_id)
                 for project_id in snap_session.exec(
@@ -1102,7 +1207,12 @@ class ResourceRestoreMixin:
         if snap_rows.get("picture_set"):
             _merge(snap_rows["picture_set"])
         if snap_rows.get("character"):
-            _merge(snap_rows["character"])
+            person = snap_rows["character"]
+            if snap_rows["reference_set"] is not None:
+                person.reference_picture_set_id = _restore_reference_set(
+                    session, person.id, snap_rows["reference_set"]
+                )
+            _merge(person)
 
         # Character/PictureSet project membership is a snapshot-owned
         # collection for root restores, just like a picture's Face/Tag rows.
@@ -1146,7 +1256,9 @@ class ResourceRestoreMixin:
         # migration 0079 backfills to the migration time: a restore is a fresh
         # start for the retention clock, never a resumed one.
         restore_stamp = datetime.now(timezone.utc)
-        for pic in snap_rows.get("pictures", []):
+        # Oldest first: a picture is made after the one it was made from.
+        for pic in sorted(snap_rows.get("pictures", []), key=lambda p: p.id):
+            _drop_links_to_removed_rows(session, pic)
             merged = session.merge(pic)
             count += 1
             if getattr(merged, "deleted", False):
@@ -1186,7 +1298,7 @@ class ResourceRestoreMixin:
             )
             count += 1
         for tag in snap_rows.get("tags", []):
-            session.add(Tag(picture_id=tag.picture_id, tag=tag.tag))
+            session.add(Tag(picture_id=tag.picture_id, tag=tag.tag, source=tag.source))
             count += 1
         for psm in snap_rows.get("picture_set_members", []):
             session.add(

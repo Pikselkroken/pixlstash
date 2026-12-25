@@ -1355,9 +1355,11 @@ def test_comfyui_keeps_the_least_it_held_and_quits_only_its_own_idle_process(
 
 def test_the_ledger_lists_one_cards_processes_without_its_own():
     mb = 1024 * 1024
+    # Counted from our own number: a fixed one is ours now and then.
+    own = os.getpid()
     on_card = {
-        0: [(os.getpid(), 900), (4242, 13254)],
-        1: [(5151, 800), (6161, None)],
+        0: [(own, 900), (own + 1, 13254)],
+        1: [(own + 2, 800), (own + 3, None)],
     }
     nvml = SimpleNamespace(
         nvmlInit=lambda: None,
@@ -1371,9 +1373,9 @@ def test_the_ledger_lists_one_cards_processes_without_its_own():
         NVML_VALUE_NOT_AVAILABLE=-1,
     )
     ledger = Ledger(nvml)
-    assert ledger.processes("GPU-0") == {4242: 13254}
-    assert ledger.processes("GPU-1") == {5151: 800}, "not available is no figure"
-    assert ledger.processes() == {4242: 13254, 5151: 800}
+    assert ledger.processes("GPU-0") == {own + 1: 13254}
+    assert ledger.processes("GPU-1") == {own + 2: 800}, "not available is no figure"
+    assert ledger.processes() == {own + 1: 13254, own + 2: 800}
     assert ledger.own_mb("GPU-0") == 900, "its own figure, only for itself"
     assert ledger.own_mb("GPU-1") is None
 
@@ -2223,14 +2225,14 @@ def _fake_nvml(calls):
 def _fake_smi(monkeypatch, runs):
     from pixlstash.resources import ledger as ledger_module
 
+    own = os.getpid()
+
     def run(command, **_kwargs):
         runs.append(command[1])
         if command[1].startswith("--query-gpu"):
             out = f"{CARD}, Test GPU, {TOTAL}, {TOTAL - 2300}\n"
         else:
-            out = (
-                f"{CARD}, 4242, 1500\n{CARD}, {os.getpid()}, 200\n{CARD}, 6161, [N/A]\n"
-            )
+            out = f"{CARD}, {own + 1}, 1500\n{CARD}, {own}, 200\n{CARD}, {own + 2}, [N/A]\n"
         return SimpleNamespace(stdout=out)
 
     monkeypatch.setattr(ledger_module.subprocess, "run", run)
@@ -2253,7 +2255,7 @@ def test_the_ledger_reads_nvidia_smi_while_cuda_is_suspended(monkeypatch):
         2300,
         TOTAL - 2300,
     )
-    assert ledger.processes(CARD) == {4242: 1500}, "not its own, nor N/A"
+    assert ledger.processes(CARD) == {os.getpid() + 1: 1500}, "not its own, nor N/A"
     assert calls == [], "NVML itself was never called while suspended"
     # The gpu picker reads through the ledger's binding.
     assert [g["free_mb"] for g in gpu_select.inventory(ledger.nvml())] == [TOTAL - 2300]

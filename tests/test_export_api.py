@@ -212,6 +212,32 @@ def _project_holding(client, pid) -> int:
     return project_id
 
 
+def test_a_picture_dated_before_1980_is_exported():
+    """A ZIP cannot hold a date before 1980. A file with one, such as a copy that
+    lost its date and reads 1970, is exported with the earliest date instead of
+    failing the whole export."""
+    temp_dir, client, server = _setup()
+    try:
+        pid = _upload_picture(client)
+        project_id = _project_holding(client, pid)
+        path = os.path.join(
+            server.vault.image_root,
+            server.vault.db.run_immediate_read_task(
+                lambda session: session.get(Picture, pid).file_path
+            ),
+        )
+        os.utime(path, (86400, 86400))
+        stored = Path(path).read_bytes()
+
+        exported = _exported_pictures(client, project_id)
+
+        assert exported == {"zip": stored, "project": stored}
+    finally:
+        server.close()
+        temp_dir.cleanup()
+        gc.collect()
+
+
 def _pixels(data: bytes) -> bytes:
     with Image.open(BytesIO(data)) as img:
         return img.convert("RGBA").tobytes()
@@ -547,6 +573,9 @@ def _export_at_half_size(folder, name):
         def writestr(self, arcname, data):
             members[arcname] = data
 
+        def write(self, path, arcname):
+            members[arcname] = Path(path).read_bytes()
+
     params = {
         "export_type_d": Picture.ExportType.FULL,
         "caption_mode_d": "none",
@@ -598,6 +627,26 @@ def test_a_half_size_export_keeps_every_frame_of_an_animated_picture(tmp_path, e
         ((40, 20), 200, (False, True)),
         ((40, 20), 300, (False, False)),
     ]
+
+
+@pytest.mark.parametrize(("count", "reduced"), [(8, True), (9, False)])
+def test_a_half_size_export_keeps_the_file_of_an_animation_over_the_pixel_limit(
+    tmp_path, monkeypatch, count, reduced
+):
+    """The limit counts the pixels of every frame at the exported size: eight
+    40x20 frames are at it, and one more puts the original in the zip."""
+    frames = [Image.new("RGB", (80, 40), (index * 25, 0, 0)) for index in range(count)]
+    source = tmp_path / "anim.gif"
+    frames[0].save(source, save_all=True, append_images=frames[1:], duration=100)
+    # The limit is twice this value; one 80x40 frame is under it on its own.
+    monkeypatch.setattr(Image, "MAX_IMAGE_PIXELS", 3200)
+
+    data = _export_at_half_size(tmp_path, "anim.gif")
+
+    assert (data == source.read_bytes()) is not reduced
+    with Image.open(BytesIO(data)) as out:
+        assert out.n_frames == count
+        assert out.size == ((40, 20) if reduced else (80, 40))
 
 
 def _apng_frames(data):
@@ -1235,6 +1284,13 @@ def test_a_search_view_exports_the_pictures_the_search_returns(monkeypatch):
         resp = client.get("/pictures/search", params=likeness)
         assert [row["id"] for row in resp.json()] == [lighthouse], resp.text
         assert _exported_stems(client, likeness) == ["Bad1"]
+        # A search ranks what the listing returns, so a key the listing
+        # refuses is refused for a search and its export alike.
+        refused = [("query", "lighthouse"), ("full_sha", "x")]
+        for path in ("/pictures/search", "/pictures/export"):
+            resp = client.get(path, params=refused)
+            assert resp.status_code == 400, (path, resp.text)
+            assert resp.json()["detail"] == "Cannot filter pictures by 'full_sha'"
         # Every export reads only_deleted, so a malformed one is still refused.
         for scope in ([("id", lighthouse)], [("query", "lighthouse")]):
             resp = client.get(
@@ -1312,11 +1368,39 @@ def test_a_search_view_in_a_set_person_project_or_filter_exports_what_search_ret
 
         server.vault.db.run_task(score_smartly)
 
+        def import_from_a_folder(session):
+            session.get(Picture, in_library).import_source_folder = "/imports/coast"
+            session.commit()
+
+        server.vault.db.run_task(import_from_a_folder)
+
+        lookout = client.post("/characters", json={"name": "Lookout"}).json()[
+            "character"
+        ]["id"]
+
+        def link_lookout(session):
+            session.add(
+                Face(
+                    picture_id=scored,
+                    frame_index=0,
+                    face_index=5,
+                    character_id=lookout,
+                    bbox=[0, 0, 64, 64],
+                )
+            )
+            session.commit()
+
+        server.vault.db.run_task(link_lookout)
+
         # Each view, and what its search answers. Before #3048 the set view
         # exported the whole set and the rest exported all three matches.
         views = {
             "set": ([("set_id", set_id)], [scored, in_person]),
             "person": ([("character_id", char_id)], [in_person]),
+            "person in a set": (
+                [("set_id", set_id), ("character_id", char_id)],
+                [in_person],
+            ),
             "project": ([("project_id", project_id)], [scored]),
             "min score": ([("min_score", 3)], [scored]),
             "max score": ([("max_score", 4)], [in_person]),
@@ -1328,6 +1412,21 @@ def test_a_search_view_in_a_set_person_project_or_filter_exports_what_search_ret
             "smart score": ([("smart_score_bucket", "4-5")], [in_library]),
             # Bad2.png is 1792x2304, the only one of 4 megapixels or more.
             "resolution": ([("resolution_bucket", "4-8mp")], [in_person]),
+            # A filter only the listing reads.
+            "import folder": (
+                [("import_source_folder", "/imports/coast")],
+                [in_library],
+            ),
+            # The grid takes a difference of people from the lowest id,
+            # whatever order the request names them in.
+            "people, difference": (
+                [
+                    ("character_ids", lookout),
+                    ("character_ids", char_id),
+                    ("character_mode", "difference"),
+                ],
+                [in_person],
+            ),
         }
         for name, (view, expected) in views.items():
             params = [("query", "lighthouse")] + view
@@ -1338,6 +1437,75 @@ def test_a_search_view_in_a_set_person_project_or_filter_exports_what_search_ret
             assert _exported_stems(client, params) == sorted(
                 stems[pid] for pid in searched
             ), name
+    finally:
+        server.close()
+        temp_dir.cleanup()
+        gc.collect()
+
+
+def test_a_search_in_a_large_set_stays_under_the_sqlite_variable_limit(monkeypatch):
+    """The search tests its candidates twice, and binds none of them inline.
+
+    SQLite builds differ in how many variables one statement may bind (32766
+    on most, 999 on old ones); this test pins the limit to 999, so a set of
+    600 bound twice would raise "too many SQL variables".
+    """
+    import sqlite3
+
+    from sqlalchemy import event as sa_event
+    from sqlalchemy import insert as sa_insert
+
+    from pixlstash.db_models import PictureSetMember
+
+    temp_dir, client, server = _setup()
+    try:
+        monkeypatch.setattr(server.vault, "generate_text_embedding", lambda q: None)
+        monkeypatch.setattr(
+            server.vault, "generate_clip_text_embedding", lambda q: None
+        )
+        lighthouse = _upload_picture(client, "Bad1.png")
+        # No sweep may pick up the seeded rows, whose files do not exist.
+        quiesce_background_work(server)
+        for tag in ["lighthouse", "cliff", "fog", "outdoors"]:
+            resp = client.post(f"/pictures/{lighthouse}/tags", json={"tag": tag})
+            assert resp.status_code == 200, resp.text
+        set_id = client.post("/picture_sets", json={"name": "Coast"}).json()[
+            "picture_set"
+        ]["id"]
+        others = range(lighthouse + 1, lighthouse + 601)
+
+        def seed(session):
+            session.execute(
+                sa_insert(Picture),
+                [
+                    {"id": i, "deleted": False, "file_path": f"/x/{i}.png"}
+                    for i in others
+                ],
+            )
+            session.execute(
+                sa_insert(PictureSetMember),
+                [{"set_id": set_id, "picture_id": i} for i in [lighthouse, *others]],
+            )
+            session.commit()
+
+        server.vault.db.run_task(seed)
+
+        engine = server.vault.db._engine
+
+        def _set_limit(dbapi_conn, _record):
+            dbapi_conn.setlimit(sqlite3.SQLITE_LIMIT_VARIABLE_NUMBER, 999)
+
+        sa_event.listen(engine, "connect", _set_limit)
+        engine.dispose()
+        try:
+            resp = client.get(
+                "/pictures/search", params={"query": "lighthouse", "set_id": set_id}
+            )
+        finally:
+            sa_event.remove(engine, "connect", _set_limit)
+            engine.dispose()
+        assert resp.status_code == 200, resp.text
+        assert [row["id"] for row in resp.json()] == [lighthouse]
     finally:
         server.close()
         temp_dir.cleanup()
@@ -1369,6 +1537,10 @@ def test_pictures_export_takes_stack_covers_unless_asked_for_whole_stacks():
         assert _exported_stems(client, [("offset", "abc")]) == ["Bad1", "Reference1"]
         assert _exported_stems(client, [("limit", "1")]) == ["Bad1", "Reference1"]
         assert _exported_stems(client, selection) == ["Bad1"]
+        # Members picked from an expanded stack are named one by one, and
+        # each of them is exported.
+        picked = [("id", cover), ("id", member)]
+        assert _exported_stems(client, picked) == ["Bad1", "Bad2"]
         assert _exported_stems(client, whole) == ["Bad1", "Bad2", "Reference1"]
         assert _exported_stems(client, selection + whole) == ["Bad1", "Bad2"]
         # The archive keeps the order the selection names, a cover in its

@@ -901,6 +901,7 @@ class TrainingService:
             self._update_job(info["uuid"], finished_unwatched=1)
         progress = backend.reconcile(handle)
         self._finalize(backend, handle, info, progress)
+        self._drop_pending_spec(info["uuid"])
 
     def _poll_and_finalize_reattached(
         self, backend: TrainerBackend, handle, info: dict, lease: Lease
@@ -958,6 +959,7 @@ class TrainingService:
                     self._active_job_uuid = None
             self._check_released(info["uuid"], lease, watch)
             lease.release()
+            self._drop_pending_spec(info["uuid"])
 
     # ------------------------------------------------------------------
     # Worker loop
@@ -1142,12 +1144,7 @@ class TrainingService:
                 self._waiting = None
             self._check_released(job_uuid, lease, watch)
             lease.release()
-            # A job still queued at shutdown runs on the next start, and needs
-            # its spec then, so only drop it once the job has left the queue.
-            if self._job_status(job_uuid) != "queued":
-                with self._pending_specs_lock:
-                    self._pending_specs.pop(job_uuid, None)
-                self._remove_pending_sidecar(job_uuid)
+            self._drop_pending_spec(job_uuid)
 
     def _train_under_lease(
         self,
@@ -1596,6 +1593,9 @@ class TrainingService:
         with self._pending_specs_lock:
             self._pending_specs[job_uuid] = pending
         self._write_pending_sidecar(job_uuid, pending)
+        if pending.get("caption_mode"):
+            # The resolver does not know the captions, and Retry reads them here.
+            settled = {**settled, "captions": pending["caption_mode"]}
         # The recipe may be a newer version than at enqueue (#2122): the row
         # names the one it now trains with.
         self._update_job(
@@ -1959,9 +1959,18 @@ class TrainingService:
             return "cancelled" if job_uuid in self._skip_previews else None
 
         checkpoints = [*progress.checkpoints, progress.final_checkpoint]
-        drawn: set[int] = set()
-        # A run trained longer drew the steps it had before then.
+        # A run trained longer already has the previews it drew before then. One
+        # stopped before it drew them has none, so those steps are drawn now.
         done = info.get("continued_from_step")
+        drawn: set[int] = (
+            set()
+            if done is None
+            else {
+                sample.step
+                for sample in read_run(handle.save_root).samples
+                if sample.step <= done
+            }
+        )
         for path in checkpoints:
             # The final is ``<job_name>.safetensors``, with no step to read: a
             # job name ending in digits would otherwise read as one.
@@ -1971,7 +1980,7 @@ class TrainingService:
                 else _CHECKPOINT_STEP_RE.search(os.path.basename(path))
             )
             step = int(match.group(1)) if match else int(progress.step)
-            if step in drawn or (done is not None and step <= done):
+            if step in drawn:
                 continue  # the final can share its step with the last save
             drawn.add(step)
             if stop() is not None:
@@ -2715,6 +2724,22 @@ class TrainingService:
                 exc,
             )
             return {}
+
+    def _drop_pending_spec(self, job_uuid: str) -> None:
+        """Forget the pending spec of a job that has ended.
+
+        A job still queued at shutdown runs on the next start, and one still
+        training is re-attached then and draws its deferred previews from the
+        spec, so both keep it.
+        """
+        if self._job_status(job_uuid) in (
+            "queued",
+            *training_runs.UNFINISHED_STATUSES,
+        ):
+            return
+        with self._pending_specs_lock:
+            self._pending_specs.pop(job_uuid, None)
+        self._remove_pending_sidecar(job_uuid)
 
     def _remove_pending_sidecar(self, job_uuid: str) -> None:
         """Delete the pending-spec sidecar once the job is done with it."""
