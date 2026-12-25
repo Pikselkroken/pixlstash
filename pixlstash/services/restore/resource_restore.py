@@ -1298,7 +1298,7 @@ class ResourceRestoreMixin:
             )
             count += 1
         for tag in snap_rows.get("tags", []):
-            session.add(Tag(picture_id=tag.picture_id, tag=tag.tag))
+            session.add(Tag(picture_id=tag.picture_id, tag=tag.tag, source=tag.source))
             count += 1
         for psm in snap_rows.get("picture_set_members", []):
             session.add(
