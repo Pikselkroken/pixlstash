@@ -131,10 +131,16 @@ watch(
   async (open) => {
     if (!open) return;
     const savesBefore = saveCount;
+    // Each opening reads again; until it does, the order shown may be older
+    // than the stored one, and a move would save over it.
+    loaded.value = false;
     try {
       const config = await getUserConfig();
       // A save made while this was loading is newer than what it read.
-      if (saveCount !== savesBefore) return;
+      if (saveCount !== savesBefore) {
+        loaded.value = true;
+        return;
+      }
       if (Array.isArray(config?.stack_cover_order)) {
         order.value = config.stack_cover_order;
       }

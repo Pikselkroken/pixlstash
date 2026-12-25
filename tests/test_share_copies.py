@@ -4,6 +4,7 @@ import datetime
 import functools
 import json
 import os
+import shutil
 import tempfile
 import time
 from io import BytesIO
@@ -677,6 +678,108 @@ def test_sweep_removes_only_old_batches(library):
     assert not os.path.exists(old)
     assert os.path.isdir(new)
     assert os.path.isdir(stranger)
+
+
+def _sweep_aged(root, batch_dir):
+    past = time.time() - 13 * 3600
+    os.utime(batch_dir, (past, past))
+    return sweep_share_copies(root)
+
+
+def _replace(path, data):
+    # How most editors save: a new file renamed over the old one.
+    with open(path + ".new", "wb") as fh:
+        fh.write(data)
+    os.replace(path + ".new", path)
+
+
+@pytest.mark.parametrize("linked", [False, True])
+@pytest.mark.parametrize("saved", ["a.xcf", "versions/a.png", "a.png"])
+def test_the_sweep_keeps_a_batch_an_app_saved_a_file_in(library, linked, saved):
+    library["add"](_a1111_png(), "aa.png", "a.png")
+    result = _link(library) if linked else _copy(library)
+    batch_dir = os.path.dirname(result["files"][0]["path"])
+    path = os.path.join(batch_dir, saved)
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    _replace(path, b"hours of work")
+
+    assert _sweep_aged(os.path.dirname(batch_dir), batch_dir) == 0
+    with open(path, "rb") as fh:
+        assert fh.read() == b"hours of work"
+
+
+def test_the_sweep_sees_a_save_of_the_same_size(library):
+    library["add"](_a1111_png(), "a.png")
+    entry = _copy(library)["files"][0]
+    later = time.time() + 60
+    _replace(entry["path"], b"x" * entry["size"])
+    os.utime(entry["path"], (later, later))
+
+    assert _sweep_aged(library["root"], os.path.dirname(entry["path"])) == 0
+
+
+def test_a_linked_batch_goes_when_only_the_library_changed(library):
+    library["add"](_a1111_png(), "a.png")
+    library["add"](_comfy_png(), "b.png")
+    result = _link(library)
+    batch_dir = os.path.dirname(result["files"][0]["path"])
+    # One original is edited in place, so its link shows the new content; the
+    # other is deleted, so its link is the last name of the file.
+    edited = os.path.join(library["image_root"], "a.png")
+    with open(edited, "ab") as fh:
+        fh.write(b"more")
+    os.utime(edited, (time.time() + 60, time.time() + 60))
+    os.unlink(os.path.join(library["image_root"], "b.png"))
+
+    assert _sweep_aged(os.path.dirname(batch_dir), batch_dir) == 1
+    assert not os.path.exists(batch_dir)
+    assert os.path.isfile(edited)
+
+
+def test_the_sweep_judges_a_batch_from_an_older_build_by_its_file_types(library):
+    # No record of what was put in it: only a picture or a video can be ours.
+    root = library["root"]
+    ours, saved = (os.path.join(root, letter * 32) for letter in "ab")
+    for folder in (ours, saved):
+        os.makedirs(folder)
+        with open(os.path.join(folder, "a.png"), "wb") as fh:
+            fh.write(_a1111_png())
+    with open(os.path.join(saved, "a.kra"), "wb") as fh:
+        fh.write(b"hours of work")
+
+    assert _sweep_aged(root, ours) == 1
+    assert _sweep_aged(root, saved) == 0
+    assert os.path.isfile(os.path.join(saved, "a.kra"))
+
+
+def test_the_sweep_takes_what_a_failed_copy_left_behind(library, monkeypatch):
+    def half(source, target):
+        with open(target, "wb") as fh:
+            fh.write(b"half of it")
+        raise OSError(28, "No space left on device")
+
+    monkeypatch.setattr(shutil, "copyfile", half)
+    library["add"](_a1111_png(), "a.png")
+    library["add"](b"a video", "b.mp4")
+    result = _copy(library)
+    assert [skip["reason"] for skip in result["skipped"]] == ["unreadable"]
+    batch_dir = os.path.dirname(result["files"][0]["path"])
+    assert os.path.isfile(os.path.join(batch_dir, "b.mp4"))
+
+    assert _sweep_aged(library["root"], batch_dir) == 1
+
+
+def test_a_batch_that_cannot_be_recorded_is_still_handed_over(library, monkeypatch):
+    def full(value, handle):
+        raise OSError(28, "No space left on device")
+
+    monkeypatch.setattr(json, "dump", full)
+    library["add"](_a1111_png(), "a.png")
+
+    result = _copy(library)
+
+    assert os.path.isfile(result["files"][0]["path"])
+    assert result["skipped"] == []
 
 
 def test_a_sweep_that_cannot_read_a_batch_logs_and_carries_on(tmp_path, monkeypatch):

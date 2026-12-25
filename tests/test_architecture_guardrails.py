@@ -182,6 +182,7 @@ def test_services_no_direct_db_calls():
         "pixlstash/services/restore/full_restore.py",  # vault-injection pattern; owns DB-swap lifecycle
         "pixlstash/services/restore/resource_restore.py",  # vault-injection pattern; per-resource upsert
         "pixlstash/services/restore/preview.py",  # vault-injection pattern; restore previews + hash compare
+        "pixlstash/services/restore/schema_upgrade.py",  # vault-injection pattern; two reads of where the live files and folders are, for the scratch copy every restore and preview reads
         "pixlstash/services/comfyui_service.py",  # vault-injection pattern; owns ComfyUI output-import orchestration
         "pixlstash/services/scrapheap_service.py",  # vault-injection pattern; thin wrappers around the *_in_session purge/retention functions
         # The op-log's whole point is that capture -> mutation -> capture ->
@@ -2307,8 +2308,22 @@ def test_authz_gate_keys_by_request_time_route_identity():
 # requirements.txt failed to start the server at all.
 
 
-def _parse_requirements_pins() -> dict:
-    """``{canonical name: pinned version}`` for every ``==`` line."""
+# macOS 14, the one system with dependency lines of its own (OpenCV). Everything
+# not named here keeps the value of the machine that runs the test.
+_MACOS_14 = {
+    "sys_platform": "darwin",
+    "platform_version": "Darwin Kernel Version 23.6.0: root:xnu-10063~1/RELEASE_ARM64",
+}
+
+
+def _parse_requirements_pins(environment: dict | None = None) -> dict:
+    """``{canonical name: pinned version}`` for every ``==`` line.
+
+    Args:
+        environment: Marker values that differ from this machine's. A line whose
+            marker does not match is left out, as pip leaves it out.
+    """
+    from packaging.requirements import Requirement
     from packaging.utils import canonicalize_name
 
     pins = {}
@@ -2317,14 +2332,14 @@ def _parse_requirements_pins() -> dict:
         line = raw.split("#", 1)[0].strip()
         if not line or "==" not in line:
             continue
-        name, _, version = line.partition("==")
-        # Drop any extras marker: ``uvicorn[standard]`` pins the same project.
-        name = name.split("[", 1)[0].strip()
-        pins[canonicalize_name(name)] = version.strip()
+        req = Requirement(line)
+        if req.marker is None or req.marker.evaluate(environment):
+            (pin,) = req.specifier
+            pins[canonicalize_name(req.name)] = pin.version
     return pins
 
 
-def _parse_pyproject_specifiers() -> dict:
+def _parse_pyproject_specifiers(environment: dict | None = None) -> dict:
     """``{canonical name: SpecifierSet}`` for every runtime dependency."""
     import tomli
     from packaging.requirements import Requirement
@@ -2334,19 +2349,21 @@ def _parse_pyproject_specifiers() -> dict:
     specs = {}
     for entry in data["project"]["dependencies"]:
         req = Requirement(entry)
-        specs[canonicalize_name(req.name)] = req.specifier
+        if req.marker is None or req.marker.evaluate(environment):
+            specs[canonicalize_name(req.name)] = req.specifier
     return specs
 
 
-def test_requirements_pins_satisfy_pyproject_specifiers():
+@pytest.mark.parametrize("environment", [None, _MACOS_14], ids=["here", "macos-14"])
+def test_requirements_pins_satisfy_pyproject_specifiers(environment):
     """Every pinned version must satisfy pyproject's declared range.
 
     Both files are hand-maintained, so they drift. When they drift *downward*
     the failure lands on a developer's machine at import time, long after CI
     said the branch was fine.
     """
-    pins = _parse_requirements_pins()
-    specs = _parse_pyproject_specifiers()
+    pins = _parse_requirements_pins(environment)
+    specs = _parse_pyproject_specifiers(environment)
 
     violations = []
     for name, pinned in sorted(pins.items()):
@@ -2362,6 +2379,33 @@ def test_requirements_pins_satisfy_pyproject_specifiers():
         "requirements.txt pins conflict with pyproject.toml:\n  "
         + "\n  ".join(violations)
     )
+
+
+@pytest.mark.parametrize(
+    ("platform_version", "has_fixed_wheel"),
+    [
+        ("#1 SMP PREEMPT_DYNAMIC Fri Dec 5 2026", True),
+        ("10.0.26100", True),
+        ("Darwin Kernel Version 24.6.0: root:xnu-11417~1/RELEASE_ARM64", True),
+        ("Darwin Kernel Version 25.0.0: root:xnu-12377~1/RELEASE_ARM64", True),
+        (_MACOS_14["platform_version"], False),
+    ],
+    ids=["linux", "windows", "macos-15", "macos-26", "macos-14"],
+)
+def test_opencv_floor_carries_the_fixed_ffmpeg(platform_version, has_fixed_wheel):
+    """An upgrade must replace an OpenCV whose FFmpeg has CVE-2026-8461.
+
+    pip leaves a dependency alone while it satisfies the range, so only the
+    floor moves an existing install to a fixed wheel. macOS 14 has no fixed
+    wheel: a floor it cannot meet would end its installs instead.
+    """
+    specifier = _parse_pyproject_specifiers({"platform_version": platform_version})[
+        "opencv-python"
+    ]
+
+    assert specifier.contains("5.1.0.95")
+    # The last release before the fix, which still has a wheel for macOS 14.
+    assert specifier.contains("5.0.0.93") is not has_fixed_wheel
 
 
 def test_fastapi_floor_covers_route_inventory_dependency():
