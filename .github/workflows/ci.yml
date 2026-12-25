@@ -103,6 +103,36 @@ jobs:
           retention-days: 5
           if-no-files-found: error
 
+  # The same wheel for the Windows jobs, which run only where they do: not on
+  # a draft pull request. A cold build takes several minutes on Windows; the
+  # cache makes later runs a restore.
+  libpixlstash_wheel_windows:
+    name: libpixlstash wheel (Windows)
+    if: ${{ (github.event_name != 'pull_request' || !github.event.pull_request.draft) }}
+    runs-on: windows-latest
+    timeout-minutes: 45
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          # The crate's native build runs here; it needs no git credentials.
+          persist-credentials: false
+
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.12'
+
+      - id: wheel
+        uses: ./.github/actions/libpixlstash-wheel
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: libpixlstash-wheel-windows
+          path: ${{ steps.wheel.outputs.wheel-dir }}/libpixlstash-*.whl
+          retention-days: 5
+          if-no-files-found: error
+
   # ---------------------------------------------------------------------------
   # Cheap, high-signal checks. Deliberately has no HF_TOKEN: it runs no pytest
   # step, so it needs no HuggingFace downloads, and the token is kept to the
@@ -438,6 +468,8 @@ jobs:
   # ---------------------------------------------------------------------------
   warm_models_windows:
     name: warm model cache (Windows)
+    # The prefetch imports PixlStash, which needs libpixlstash.
+    needs: libpixlstash_wheel_windows
     runs-on: windows-latest
     # A ceiling on the cold path. InsightFace fetches buffalo_l from a GitHub
     # release asset with `requests.get` and no timeout, so a stalled asset would
@@ -470,11 +502,22 @@ jobs:
         with:
           python-version: '3.12'
 
+      - name: Download the libpixlstash wheel
+        if: steps.models.outputs.hit != 'true' && github.event_name == 'push'
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: libpixlstash-wheel-windows
+          path: ${{ runner.temp }}/libpixlstash-wheel
+
       - name: Install dependencies
         if: steps.models.outputs.hit != 'true' && github.event_name == 'push'
+        shell: bash
         run: |
+          set -euo pipefail
           python -m pip install --upgrade pip
-          pip install .[test,dev]
+          pip install --no-deps "$RUNNER_TEMP"/libpixlstash-wheel/libpixlstash-*.whl
+          python -c "import libpixlstash"
+          pip install ".[test,dev]"
 
       - name: Download every model the Windows shards load
         if: steps.models.outputs.hit != 'true' && github.event_name == 'push'
@@ -1110,7 +1153,7 @@ jobs:
     # shards start cold together and re-run the very stampede the warm job
     # exists to absorb. On the warm path this costs the shards a checkout and a
     # cache restore they were doing anyway.
-    needs: warm_models_windows
+    needs: [warm_models_windows, libpixlstash_wheel_windows]
     if: ${{ (github.event_name != 'pull_request' || !github.event.pull_request.draft) }}
     runs-on: windows-latest
     strategy:
@@ -1170,10 +1213,21 @@ jobs:
           key: pip-${{ runner.os }}-py3.12-${{ hashFiles('setup.py', 'requirements.txt') }}
           restore-keys: pip-${{ runner.os }}-py3.12-
 
+      # The backend requires it; see the `libpixlstash_wheel_windows` job.
+      - name: Download the libpixlstash wheel
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: libpixlstash-wheel-windows
+          path: ${{ runner.temp }}/libpixlstash-wheel
+
       - name: Install dependencies
+        shell: bash
         run: |
+          set -euo pipefail
           python -m pip install --upgrade pip
-          pip install .[test,dev]
+          pip install --no-deps "$RUNNER_TEMP"/libpixlstash-wheel/libpixlstash-*.whl
+          python -c "import libpixlstash"
+          pip install ".[test,dev]"
 
       # Restore-only, through the same action every Linux job uses. This was an
       # inline read/write `actions/cache` with its own paths and a key hashing

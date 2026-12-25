@@ -15,7 +15,12 @@ description: >-
   `warm_models` in ci.yml). A pull request that changes the crate builds the
   wheel once per run, in the job that calls this.
 
-  Linux only. Needs Python 3.12 set up before it.
+  Linux and Windows, as the libpixlstash workflow builds them. On Windows
+  it puts MSVC's variables in the job's environment and removes Git Bash's
+  link.exe for the rest of the job: the runner is thrown away after it.
+  It builds code from the checkout, so a workflow must not call it from
+  `pull_request_target` or `workflow_run` with a pull request checked out.
+  Needs Python 3.12 set up before it.
 
 outputs:
   wheel-dir:
@@ -28,7 +33,13 @@ runs:
     - name: Wheel folder
       id: dir
       shell: bash
-      run: echo "path=$HOME/.cache/libpixlstash-wheel" >> "$GITHUB_OUTPUT"
+      run: |
+        set -euo pipefail
+        dir="$HOME/.cache/libpixlstash-wheel"
+        # Git Bash's $HOME is /c/Users/...; the steps that read this output
+        # are not Git Bash, so on Windows it is given as C:/Users/...
+        if [ "$RUNNER_OS" = Windows ]; then dir=$(cygpath -m "$dir"); fi
+        echo "path=$dir" >> "$GITHUB_OUTPUT"
 
     - name: Restore the wheel
       id: restore
@@ -38,11 +49,18 @@ runs:
         # This file is in the key too: it holds the build tools' versions.
         key: libpixlstash-wheel-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('.github/actions/libpixlstash-wheel/action.yml', 'libpixlstash/Cargo.toml', 'libpixlstash/Cargo.lock', 'libpixlstash/rust-toolchain.toml', 'libpixlstash/build.rs', 'libpixlstash/pyproject.toml', 'libpixlstash/src/**', 'libpixlstash/native/**', 'libpixlstash/README.md', 'libpixlstash/THIRD_PARTY_NOTICES*', 'libpixlstash/LICENSE*') }}
 
+    - name: Refuse a runner this does not build for
+      if: runner.os != 'Linux' && runner.os != 'Windows'
+      shell: bash
+      run: |
+        echo "::error::the libpixlstash wheel action builds on Linux and Windows, not $RUNNER_OS"
+        exit 1
+
     # cmake, git and a C and C++ compiler are on the runner image. meson,
     # ninja and nasm come from Ubuntu's signed archive. The runner image ships
     # rustup, and libpixlstash/rust-toolchain.toml pins the compiler.
-    - name: Install the build tools
-      if: steps.restore.outputs.cache-hit != 'true'
+    - name: Install the build tools (Linux)
+      if: steps.restore.outputs.cache-hit != 'true' && runner.os == 'Linux'
       shell: bash
       working-directory: libpixlstash
       run: |
@@ -51,6 +69,48 @@ runs:
         sudo apt-get install -y -q --no-install-recommends meson ninja-build nasm
         rustup show active-toolchain || rustup toolchain install
         python -m pip install maturin==1.16.0
+
+    # The same tools and pins as the libpixlstash workflow's Windows build:
+    # meson and ninja from PyPI, nasm from Chocolatey (dav1d needs it on
+    # x86-64).
+    - name: Install the build tools (Windows)
+      if: steps.restore.outputs.cache-hit != 'true' && runner.os == 'Windows'
+      shell: bash
+      working-directory: libpixlstash
+      run: |
+        set -euo pipefail
+        python -m pip install meson==1.6.1 ninja==1.13.0 maturin==1.16.0
+        choco install nasm --version 2.16.3 -y --no-progress
+        echo "C:\Program Files\NASM" >> "$GITHUB_PATH"
+        rustup show active-toolchain || rustup toolchain install
+
+    # cmake, meson and cargo find MSVC through the variables vcvars64.bat
+    # sets. Those it adds or changes are copied into the job's environment.
+    # The values come from the runner image. On a pull request the action
+    # file itself is the pull request's, so this write gives it nothing more.
+    - name: Set up MSVC (Windows)
+      if: steps.restore.outputs.cache-hit != 'true' && runner.os == 'Windows'
+      shell: pwsh
+      run: | # zizmor: ignore[github-env] vcvars64.bat output, see above
+        $vs = & "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe" -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
+        if (-not $vs) { throw "no Visual Studio with the C++ tools" }
+        $before = @{}
+        cmd /c set | ForEach-Object { $before[$_] = $true }
+        cmd /c "`"$vs\VC\Auxiliary\Build\vcvars64.bat`" && set" | ForEach-Object {
+          if (-not $before.ContainsKey($_) -and $_ -match '^([^=]+)=(.*)$') {
+            "$($matches[1])=$($matches[2])" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+          }
+        }
+
+    # Git Bash puts its own /usr/bin first, and its coreutils link.exe would
+    # stand in for MSVC's linker in meson and cargo.
+    - name: Remove Git Bash's link.exe (Windows)
+      if: steps.restore.outputs.cache-hit != 'true' && runner.os == 'Windows'
+      shell: bash
+      run: |
+        set -euo pipefail
+        rm -f /usr/bin/link.exe
+        command -v link.exe
 
     - name: Build the wheel
       if: steps.restore.outputs.cache-hit != 'true'
