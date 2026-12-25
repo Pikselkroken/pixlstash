@@ -37,6 +37,7 @@ from pixlstash.utils.service.filter_helpers import (
     fetch_scope_allowed_picture_ids,
     is_resource_scoped_request,
 )
+from pixlstash.utils.service.scope_table import scope_id_subquery
 from sqlmodel import select
 
 
@@ -852,17 +853,11 @@ class ExportUtils:
         """
 
         def _query(session, char_id):
-            face_pic_ids = {
-                int(r) if not isinstance(r, tuple) else int(r[0])
-                for r in session.exec(
-                    select(Face.picture_id).where(Face.character_id == char_id)
-                ).all()
-            }
-            if not face_pic_ids:
-                return []
             rows = session.exec(
                 select(Picture.id).where(
-                    Picture.id.in_(face_pic_ids),
+                    Picture.id.in_(
+                        select(Face.picture_id).where(Face.character_id == char_id)
+                    ),
                     Picture.deleted.is_(bool(only_deleted)),
                 )
             ).all()
@@ -1042,8 +1037,11 @@ class ExportUtils:
             from pixlstash.db_models.detection import Detection
 
             def fetch_detections(session, ids):
+                id_scope = scope_id_subquery(
+                    session, ids, name="_pixlstash_export_detection_ids"
+                )
                 rows = session.exec(
-                    select(Detection).where(Detection.picture_id.in_(ids))
+                    select(Detection).where(Detection.picture_id.in_(id_scope))
                 ).all()
                 grouped: dict = {}
                 for det in rows:
@@ -1526,7 +1524,13 @@ class ExportUtils:
                     set(
                         session.exec(
                             select(Face.picture_id).where(
-                                Face.picture_id.in_(ids),
+                                Face.picture_id.in_(
+                                    scope_id_subquery(
+                                        session,
+                                        ids,
+                                        name="_pixlstash_training_dataset_ids",
+                                    )
+                                ),
                                 Face.character_id.is_not(None),
                                 Face.character_id != int(character_id),
                             )
