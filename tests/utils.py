@@ -484,6 +484,28 @@ def bearer_client(server, token: str) -> TestClient:
     return client
 
 
+def backdate_token_expiry(server, token_id: int, expires_at) -> None:
+    """Move a token's ``expires_at`` to *expires_at*, past or not.
+
+    ``POST /users/me/token`` refuses an expiry in the past, so a test that
+    needs an expired token mints a valid one and moves its expiry here. The
+    token cache is flushed, as the API's own token changes do.
+    """
+
+    def _set(session):
+        result = session.exec(
+            update(UserToken)
+            .where(UserToken.id == token_id)
+            .values(expires_at=expires_at)
+        )
+        session.commit()
+        return result.rowcount
+
+    rowcount = server.hub_engine.run_task(_set)
+    assert rowcount == 1, f"no token row {token_id} to back-date"
+    server.auth._flush_token_cache()
+
+
 def reset_owner_auth(server):
     """Put auth back to first start-up: no password, no users, no tokens.
 

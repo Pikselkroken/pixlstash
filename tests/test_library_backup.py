@@ -23,6 +23,7 @@ from pixlstash.hub.registry import LibraryRegistry
 from pixlstash.services import library_backup_service as backup_module
 from pixlstash.services import model_mover as mover_module
 from pixlstash.services.library_backup_service import BackupError, create_backup
+from pixlstash.utils.service.share_copies import SHARE_LINKS_DIRNAME
 
 
 def make_vault(folder, *, pictures=3, reference_folders=()):
@@ -184,6 +185,36 @@ class TestWhatIsInTheArchive:
 
         assert tarfile.is_tarfile(result.path)
         assert "vault.db" in read_archive(result.path)
+
+    @pytest.mark.parametrize("compress", [True, False])
+    def test_a_file_with_two_names_is_stored_under_both(
+        self, registry, library, tmp_path, compress
+    ):
+        """tar stores a second name as a link, which no released restore reads."""
+        original = os.path.join(library.path, "0.png")
+        os.link(original, os.path.join(library.path, "twin.png"))
+        result = create_backup(
+            library, str(tmp_path / "out"), registry.hub_path, compress=compress
+        )
+
+        # ``read_archive`` holds the regular members only.
+        entries = read_archive(result.path)
+        assert entries["images/0.png"] == b"not really a png"
+        assert entries["images/twin.png"] == b"not really a png"
+
+    def test_the_folder_of_dragged_pictures_is_left_out(
+        self, registry, library, tmp_path
+    ):
+        """It holds second names of the originals, for up to one whole view."""
+        assert backup_module._SHARE_LINKS_DIR == SHARE_LINKS_DIRNAME
+        batch = os.path.join(library.path, SHARE_LINKS_DIRNAME, "ab" * 16)
+        os.makedirs(batch)
+        os.link(
+            os.path.join(library.path, "0.png"), os.path.join(batch, "PixlStash.png")
+        )
+        result = create_backup(library, str(tmp_path / "out"), registry.hub_path)
+
+        assert not [name for name in read_archive(result.path) if "share" in name]
 
 
 class TestLegacySnapshotIdentity:
@@ -591,6 +622,11 @@ class TestOrphanedFiles:
         os.makedirs(os.path.join(folder, "tmp"), exist_ok=True)
         with open(os.path.join(folder, "tmp", "cache.png"), "wb") as handle:
             handle.write(b"cache")
+        # Nor is a file that belongs to a project or a training run.
+        for data in ("projects/3/attachments", f"training/{'0a' * 16}/probe"):
+            os.makedirs(os.path.join(folder, data), exist_ok=True)
+            with open(os.path.join(folder, data, "kept.png"), "wb") as handle:
+                handle.write(b"not a picture of the library")
 
     def test_orphans_are_counted_and_included_by_default(
         self, registry, library, tmp_path
@@ -631,6 +667,8 @@ class TestOrphanedFiles:
         archive = read_archive(result.path)
         assert "images/stray.png" not in archive
         assert "images/0_oriented-v2.png" not in archive, "nor the renders"
+        assert "images/projects/3/attachments/kept.png" in archive
+        assert f"images/training/{'0a' * 16}/probe/kept.png" in archive
         assert "images/0.png" in archive, "catalogued pictures are untouched"
         assert not json.loads(archive["manifest.json"])["orphans_included"]
 

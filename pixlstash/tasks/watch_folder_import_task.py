@@ -16,7 +16,6 @@ from pixlstash.database import DBPriority
 from pixlstash.db_models.deleted_file_log import DeletedFileLog
 from pixlstash.db_models.import_folder import ImportFolder
 from pixlstash.db_models.picture import Picture
-from pixlstash.db_models.tag import Tag
 from pixlstash.utils.caption_file_utils import (
     SIDECAR_TYPE_DESCRIPTION,
     SIDECAR_TYPE_TAGS,
@@ -543,10 +542,9 @@ class WatchFolderImportTask(BaseTask):
                     session, pictures
                 )
                 for pic in fresh:
-                    for tag_str in plan.tags_to_write(
-                        getattr(pic, "_sidecar_tags", None)
-                    ):
-                        session.add(Tag(picture_id=pic.id, tag=tag_str))
+                    session.add_all(
+                        plan.tag_rows(pic.id, getattr(pic, "_sidecar_tags", None))
+                    )
                 fresh_ids = {id(pic) for pic in fresh}
                 for pic in pictures:
                     sidecar_tags = getattr(pic, "_sidecar_tags", None)

@@ -11,7 +11,12 @@ from sqlalchemy import delete, func
 from sqlmodel import Session, select
 
 from pixlstash.db_models import Face, Picture, Tag
-from pixlstash.db_models.tag import is_tag_sentinel, make_tag_sentinel
+from pixlstash.db_models.tag import (
+    TAG_SOURCE_HUMAN,
+    TAG_SOURCE_MODEL,
+    is_tag_sentinel,
+    make_tag_sentinel,
+)
 from pixlstash.db_models.tag_prediction import TagPrediction
 from pixlstash.pixl_logging import get_logger
 from pixlstash.services.set_lock_service import (
@@ -214,7 +219,12 @@ def confirm_tag_prediction_in_session(
             select(Tag).where(Tag.picture_id == pic_id, Tag.tag == tag)
         ).first()
         if existing_tag is None:
-            session.add(Tag(picture_id=pic_id, tag=tag))
+            session.add(Tag(picture_id=pic_id, tag=tag, source=TAG_SOURCE_HUMAN))
+        else:
+            # The tagger may have written the row already; once confirmed it
+            # is the person's tag, and Reset keeps it.
+            existing_tag.source = TAG_SOURCE_HUMAN
+            session.add(existing_tag)
 
         session.flush()
         recompute_anomaly_tag_uncertainty(session, pic_id)
@@ -399,7 +409,10 @@ def reset_pictures_tags(
     engine_name: str | None = None,
     origin_client_id: str | None = None,
 ) -> list[int]:
-    """Atomically delete all non-manual predictions and all tags, then restore the sentinel.
+    """Atomically delete all non-manual predictions and tags, then restore the sentinel.
+
+    The tags that go are the tagger's and those of unknown origin (``Tag.source``
+    NULL: older rows, sidecar tags). A tag a person added or confirmed stays.
 
     One transaction for the whole list: a bulk retag used to be one request
     and one urgent single-picture task per picture (#1162). Ids that name no
@@ -428,7 +441,7 @@ def reset_pictures_tags(
         reset_ids: list[int] = []
         # Chunked: a whole-library selection can exceed SQLite's parameter cap.
         for chunk in chunked(ids):
-            # Reset deletes ALL confirmed Tag rows and drops a retag sentinel -
+            # Reset deletes the tagger's Tag rows and drops a retag sentinel -
             # a destructive rewrite of frozen label data. Refuse on a locked
             # picture.
             enforce_pictures_not_locked(
@@ -454,7 +467,14 @@ def reset_pictures_tags(
                     .where(TagPrediction.picture_id.in_(present))
                     .where(not_human_labeled())
                 )
-                session.exec(delete(Tag).where(Tag.picture_id.in_(present)))
+                # A tag a person added stays. NULL is a row from before
+                # Tag.source existed, and goes as it always did.
+                session.exec(
+                    delete(Tag).where(
+                        Tag.picture_id.in_(present),
+                        Tag.source.is_(None) | (Tag.source == TAG_SOURCE_MODEL),
+                    )
+                )
                 for pic_id in present:
                     session.add(Tag(tag=sentinel, picture_id=pic_id))
             reset_ids.extend(present)
@@ -472,9 +492,10 @@ def retag_face_crops(vault: "Vault", dry_run: bool = False) -> list[int]:
 
     For the `whole_face_crop` setting (#1662): switching it changes how a face
     is cropped, so the library's existing crop tags were judged the old way.
-    Narrower than :func:`reset_pictures_tags` on purpose: that deletes EVERY
-    Tag row, and a tag added by hand outside the tagger's vocabulary has no
-    ledger row to bring it back, so a library-wide reset would lose them. Here
+    Narrower than :func:`reset_pictures_tags` on purpose: that deletes every
+    Tag row of unknown origin, and a tag added by hand before ``Tag.source``
+    existed has no ledger row to bring it back, so a library-wide reset would
+    lose them. Here
     only the crop-owned tags (and their non-human predictions) go, and a crop
     tag a human confirmed stays. The tagger never deletes a tag it did not
     write, so everything else survives and the retag sentinel makes the

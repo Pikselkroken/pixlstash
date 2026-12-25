@@ -333,7 +333,7 @@ class TaggerPlugin(ABC):
         parameters: dict[str, Any],
         preloaded: dict | None = None,
         stop_event=None,
-    ) -> dict[str, list[TagResult]]:
+    ) -> dict[str, list[TagResult] | None]:
         """Tag a batch of images.
 
         Only called when ``supports_tags`` is ``True``.
@@ -347,7 +347,8 @@ class TaggerPlugin(ABC):
                 inference mid-batch.
 
         Returns:
-            ``{path: [TagResult, ...]}`` for each processed image.
+            ``{path: [TagResult, ...]}`` for each processed image, or ``None``
+            for one it failed on.
         """
         raise NotImplementedError(f"{self.name} does not support tags")
 
