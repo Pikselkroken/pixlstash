@@ -1300,6 +1300,23 @@ describe("useGridRealtimeSync - restored (scrapheap comeback)", () => {
     });
   });
 
+  it("leaves an arriving picture to the reload after the lightbox closes in the Scrapheap view", () => {
+    const h = makeHarness({ scrapheapView: true, lightboxOpen: true });
+    const res = h.sync.handleMessage({
+      type: "pictures_changed",
+      source: "ui",
+      origin_client_id: OTHER_ID,
+      change_kind: "removed",
+      picture_ids: [3, 4],
+    });
+    expect(res.reason).toBe("scrapheap-view-arrived-lightbox-deferred");
+    // A card purged for good still goes at once. A card that arrived waits,
+    // because the open lightbox walks the grid's rows.
+    expect(h.grid.removeImagesById).toHaveBeenCalledWith([3, 4]);
+    expect(h.grid.insertGridImagesById).not.toHaveBeenCalled();
+    expect(h.grid.markLightboxDeferredRefresh).toHaveBeenCalledTimes(1);
+  });
+
   it("raises the pill for a restore that lands while the Scrapheap view loads", () => {
     // The streaming fetch can hand back the card the removal takes out.
     const h = makeHarness({ scrapheapView: true });
