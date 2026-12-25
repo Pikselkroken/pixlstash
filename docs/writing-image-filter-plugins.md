@@ -250,6 +250,35 @@ A video source reaching a plugin that only sets `supports_videos = True` without
 overriding `run_video` falls back to the still-image path on the extracted frame, rather
 than failing.
 
+### Animated GIF, WebP and PNG
+
+An animated picture is not a video: it reaches `run()`, not `run_video()`. Set
+`supports_animation = True` when `run()` can take **every frame of one animation as one
+batch**: whole frames (earlier frames already drawn in), all the same size and mode, each
+with the picture's caption. Return one output per frame, all the same size. The service
+writes them back as an animation in the source's format, with each frame's duration, the
+loop count and the transparency (`transparency` applies to each frame as it does to a
+still). A GIF keeps one bit of transparency: a pixel under half opacity is clear.
+
+Leave it `False` (the default) when the frames would not belong together, for example a
+filter that picks a random pattern per call. A one-frame GIF is a still and needs nothing.
+
+An animated picture the plugin cannot keep whole is **left out of the run**. It stays as it
+was, so the plugin never stores a still of the first frame in its place, and the rest of
+the selection is filtered. This happens when:
+
+- the plugin does not set `supports_animation`;
+- the frames together hold more pixels than Pillow opens in one picture (about 179
+  million: 86 frames at 1920x1080, or 716 at 500x500);
+- the file's frames cannot be read;
+- the plugin calls `report_error` for one of the frames;
+- the plugin returns frames of different sizes.
+
+The run's answer lists each one in `skipped` with its `picture_id` and a `reason`, and in
+`errors` with its place in the selection. When no other picture is selected, the run fails
+with that reason. With an animated picture in the selection, progress counts pictures, not
+frames.
+
 ## 6. What happens to your output
 
 Outputs are imported as new pictures, not written over the source. **An output whose
@@ -259,7 +288,7 @@ that finds nothing to change makes no copy. Per output imported:
 
 - **Format follows the source** — a JPEG in, a JPEG out — unless you returned
   `(bytes, ".ext")`, which is taken as-is, or an image with alpha, which is saved as a
-  PNG (§4).
+  PNG (§4). An animation stays an animation in its own format (§5).
 - **Placed in the source's stack** by default; the caller can pass `stack=false` to skip
   the stack placement while keeping every association below.
 - **Set and project memberships are copied** from the source.

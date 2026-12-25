@@ -102,6 +102,10 @@ def test_picture_plugins_list_and_run_colour_filter():
             assert "scaling" in names
             assert "brightness_contrast" in names
             assert "blur_sharpen" in names
+            animates = {
+                plugin["name"]: plugin["supports_animation"] for plugin in plugins
+            }
+            assert (animates["blur_sharpen"], animates["pixelate"]) == (True, False)
             colour_schema = next(
                 (plugin for plugin in plugins if plugin.get("name") == "colour_filter"),
                 None,
@@ -1499,6 +1503,470 @@ def test_a_plugin_that_does_not_keep_transparency_still_gets_rgb():
 
     with pytest.raises(TypeError, match="transparency"):
         Misspelt().plugin_schema()
+
+
+def _write_animation(path: str, fmt: str) -> None:
+    """Three 24x16 frames, each a colour of its own with a clear strip.
+
+    The strip is away from the edges: the WebP writer crops a clear edge off a
+    frame and its reader then reports no transparency at all.
+    """
+    frames = []
+    for colour in ((200, 40, 40), (40, 200, 40), (40, 40, 200)):
+        frame = Image.new("RGBA", (24, 16), (*colour, 255))
+        frame.paste((0, 0, 0, 0), (9, 0, 15, 16))
+        frames.append(frame)
+    frames[0].save(
+        path,
+        format=fmt,
+        save_all=True,
+        append_images=frames[1:],
+        duration=[100, 200, 300],
+        loop=2,
+        **({"disposal": 2} if fmt == "GIF" else {}),
+    )
+
+
+def _run_on_files(monkeypatch, plugin, sources: list[str], params: dict, **kwargs):
+    """Run *plugin* on the files as pictures 7, 8, ... and return its answer and
+    the encoded outputs. New pictures get the ids 101, 102, ..."""
+    from pixlstash.image_plugins import service
+
+    pictures = [
+        SimpleNamespace(
+            id=7 + place,
+            file_path=source,
+            format=os.path.splitext(source)[1][1:].upper(),
+            created_at=None,
+            description="",
+        )
+        for place, source in enumerate(sources)
+    ]
+    server = SimpleNamespace(
+        vault=SimpleNamespace(
+            db=SimpleNamespace(run_task=lambda _fn, _ids: pictures),
+            library_picture_path=lambda path: path,
+        )
+    )
+    imported = []
+
+    def fake_import(_server, _sources, entries, **_kwargs):
+        imported.extend(entries)
+        new_ids = [101 + place for place in range(len(entries))]
+        return new_ids, [], new_ids
+
+    monkeypatch.setattr(service, "import_derived_outputs", fake_import)
+    result = service.apply_plugin_to_pictures(
+        server, plugin, [pic.id for pic in pictures], params, **kwargs
+    )
+    return result, imported
+
+
+def _run_on_animation(monkeypatch, plugin, ext: str, fmt: str, params: dict):
+    with tempfile.TemporaryDirectory() as temp_dir:
+        source = os.path.join(temp_dir, f"moving{ext}")
+        _write_animation(source, fmt)
+        return _run_on_files(monkeypatch, plugin, [source], params)[1]
+
+
+@pytest.mark.parametrize(
+    ("ext", "fmt"), [(".gif", "GIF"), (".webp", "WEBP"), (".png", "PNG")]
+)
+def test_a_filter_keeps_every_frame_of_an_animated_picture(monkeypatch, ext, fmt):
+    """Rotate on an animated picture gives an animation in the same format
+    with every frame turned, each frame's duration, the loop count and the
+    clear strip, not a still of the first frame."""
+    from pixlstash.image_plugins.registry import get_image_plugin_manager
+
+    plugin = get_image_plugin_manager().get_plugin("rotate")
+    [(data, out_ext)] = _run_on_animation(
+        monkeypatch, plugin, ext, fmt, {"direction": "90_right"}
+    )
+
+    assert out_ext == ext
+    with Image.open(BytesIO(data)) as out:
+        assert out.format == fmt
+        assert out.n_frames == 3
+        assert out.info.get("loop") == 2
+        durations, colours, clear = [], [], []
+        for index in range(3):
+            out.seek(index)
+            frame = out.convert("RGBA")
+            durations.append(out.info.get("duration"))
+            # Turned right, the clear strip runs across rows 9 to 14.
+            assert frame.size == (16, 24)
+            clear.append(frame.getpixel((8, 11))[3])
+            colours.append(int(np.argmax(frame.getpixel((8, 20))[:3])))
+    assert durations == [100, 200, 300]
+    assert clear == [0, 0, 0]
+    assert colours == [0, 1, 2]
+
+
+def test_a_filter_that_cannot_animate_refuses_an_animated_picture(monkeypatch):
+    """A plugin that does not set ``supports_animation`` is not run on an
+    animated GIF, so it never stores a still in its place."""
+    from pixlstash.image_plugins.base import ImagePlugin
+
+    ran: list[int] = []
+
+    class Stills(ImagePlugin):
+        name = "test-stills-only"
+        display_name = "Stills only"
+
+        def parameter_schema(self):
+            return []
+
+        def run(self, images, parameters=None, progress_callback=None, **_):
+            ran.append(len(images))
+            return [image.rotate(90) for image in images]
+
+    with pytest.raises(ValueError, match="Stills only cannot keep the frames"):
+        _run_on_animation(monkeypatch, Stills(), ".gif", "GIF", {})
+    assert ran == []
+
+
+@pytest.mark.parametrize(
+    ("ext", "fmt"), [(".gif", "GIF"), (".webp", "WEBP"), (".png", "PNG")]
+)
+def test_a_colour_filter_keeps_the_transparency_of_every_frame(monkeypatch, ext, fmt):
+    """Brightness gets each frame without its alpha and the service puts that
+    frame's own alpha back, so the clear strip stays clear in every frame."""
+    from pixlstash.image_plugins.registry import get_image_plugin_manager
+
+    plugin = get_image_plugin_manager().get_plugin("brightness_contrast")
+    assert plugin.transparency == "restore"
+    [(data, out_ext)] = _run_on_animation(
+        monkeypatch, plugin, ext, fmt, {"brightness": 0.5, "contrast": 1.0}
+    )
+
+    assert out_ext == ext
+    with Image.open(BytesIO(data)) as out:
+        assert out.n_frames == 3
+        for index in range(3):
+            out.seek(index)
+            frame = out.convert("RGBA")
+            assert out.info.get("duration") == (index + 1) * 100
+            assert (frame.getpixel((12, 8))[3], frame.getpixel((4, 8))[3]) == (0, 255)
+            # 200 at half brightness.
+            assert abs(frame.getpixel((4, 8))[index] - 100) < 12
+
+
+@pytest.mark.parametrize("ext", [".gif", ".webp", ".png"])
+def test_a_filter_that_changes_no_frame_adds_no_animation(monkeypatch, tmp_path, ext):
+    """An animation a filter leaves as it was is its own output, as a still is."""
+    from pixlstash.image_plugins.registry import get_image_plugin_manager
+
+    source = str(tmp_path / f"moving{ext}")
+    _write_animation(source, ext[1:].upper())
+    result, entries = _run_on_files(
+        monkeypatch,
+        get_image_plugin_manager().get_plugin("brightness_contrast"),
+        [source],
+        {"brightness": 1.0, "contrast": 1.0},
+    )
+
+    assert entries == []
+    assert result["output_picture_ids"] == [7]
+    assert result["duplicate_picture_ids"] == [7]
+    assert result["skipped"] == []
+
+
+def test_a_filter_turns_an_animated_webp_by_its_orientation_once(monkeypatch, tmp_path):
+    """Every frame of a WebP stored on its side is filtered upright, and the
+    result does not carry the orientation that would turn it again."""
+    from pixlstash.image_plugins.registry import get_image_plugin_manager
+    from pixlstash.utils.image_processing.orientation import exif_transposed
+
+    frames = []
+    for colour in ((200, 40, 40), (40, 40, 200)):
+        # As stored: 24x16 with a white left edge, which is the top once turned.
+        frame = Image.new("RGB", (24, 16), colour)
+        frame.paste((250, 250, 250), (0, 0, 8, 16))
+        frames.append(frame)
+    exif = Image.Exif()
+    exif[0x0112] = 6
+    source = str(tmp_path / "side.webp")
+    frames[0].save(
+        source,
+        save_all=True,
+        append_images=frames[1:],
+        duration=[100, 200],
+        lossless=True,
+        exif=exif,
+    )
+    _result, [(data, ext)] = _run_on_files(
+        monkeypatch,
+        get_image_plugin_manager().get_plugin("brightness_contrast"),
+        [source],
+        {"brightness": 0.5, "contrast": 1.0},
+    )
+
+    assert ext == ".webp"
+    with Image.open(BytesIO(data)) as out:
+        assert out.n_frames == 2
+        for index, channel in enumerate((0, 2)):
+            out.seek(index)
+            frame = exif_transposed(out).convert("RGB")
+            assert frame.size == (16, 24)
+            assert min(frame.getpixel((8, 3))) > 100
+            assert int(np.argmax(frame.getpixel((8, 16)))) == channel
+
+
+def _gif_with_a_wider_last_frame(path: str, left: int) -> None:
+    """The animation of ``_write_animation`` with its last frame moved *left*
+    pixels right. Pillow then makes the picture wider when it gets there, and
+    the size and frame count it gives before that do not show it."""
+    solid = [Image.new("RGB", (24, 16), colour) for colour in ("red", "lime", "blue")]
+    solid[0].save(path, save_all=True, append_images=solid[1:], duration=100)
+    with open(path, "rb") as handle:
+        data = bytearray(handle.read())
+    # The image descriptor after the last graphic control block (8 bytes).
+    descriptor = data.rindex(b"\x21\xf9\x04") + 8
+    assert data[descriptor] == 0x2C
+    data[descriptor + 1 : descriptor + 3] = left.to_bytes(2, "little")
+    with open(path, "wb") as handle:
+        handle.write(data)
+
+
+def test_an_animation_over_the_pixel_limit_is_refused_before_it_is_read(
+    monkeypatch, tmp_path
+):
+    """The frame count and size are enough to refuse it: no frame is decoded."""
+    from pixlstash.utils.image_processing import animation
+
+    source = str(tmp_path / "moving.gif")
+    _write_animation(source, "GIF")
+    # Three 24x16 frames are 1152 pixels, and the limit is twice this value.
+    monkeypatch.setattr(Image, "MAX_IMAGE_PIXELS", 575)
+
+    with Image.open(source) as img:
+        monkeypatch.setattr(
+            animation.ImageSequence, "Iterator", lambda _img: pytest.fail("decoded")
+        )
+        with pytest.raises(animation.AnimationTooLargeError):
+            animation.animation_frames(img)
+    monkeypatch.undo()
+
+    monkeypatch.setattr(Image, "MAX_IMAGE_PIXELS", 576)
+    with Image.open(source) as img:
+        assert len(animation.animation_frames(img)[0]) == 3
+
+
+# 18: the wider last frame takes the total over the limit. 76: that frame alone
+# is over it, and Pillow refuses to open it.
+@pytest.mark.parametrize("left", [18, 76])
+def test_a_frame_that_makes_the_animation_too_large_stops_the_read(
+    monkeypatch, tmp_path, left
+):
+    """The size known before the read is under the limit, so the total is
+    counted again frame by frame."""
+    from pixlstash.image_plugins import service
+
+    source = str(tmp_path / "wider.gif")
+    _gif_with_a_wider_last_frame(source, left)
+    monkeypatch.setattr(Image, "MAX_IMAGE_PIXELS", 700)
+
+    with pytest.raises(ValueError, match="too many or too large"):
+        service._read_animation(source, 7)
+
+
+def _animation_filter(**attributes):
+    """A filter on whole animations that inverts, or does what *attributes* say."""
+    from pixlstash.image_plugins.base import ImagePlugin
+
+    class Inverts(ImagePlugin):
+        name = "test-inverts"
+        display_name = "Invert"
+        supports_animation = True
+
+        def parameter_schema(self):
+            return []
+
+        def run(self, images, parameters=None, progress_callback=None, **kwargs):
+            outputs = [image.point(lambda value: 255 - value) for image in images]
+            if len(images) == 3:
+                self.on_frames(outputs, kwargs.get("error_callback"))
+            for place in range(len(images)):
+                self.report_progress(
+                    progress_callback,
+                    current=place + 1,
+                    total=len(images),
+                    message=f"Inverted image {place + 1}/{len(images)}",
+                )
+            return outputs
+
+        def on_frames(self, outputs, error_callback):
+            """Three images are the frames of one animation in these tests."""
+
+    return type("Filter", (Inverts,), attributes)()
+
+
+def _fail_on_a_frame(self, outputs, error_callback):
+    self.report_error(
+        error_callback, index=1, message="Failed", details={"error": "bad pixels"}
+    )
+
+
+def _resize_a_frame(self, outputs, error_callback):
+    outputs[1] = outputs[1].resize((8, 8))
+
+
+@pytest.mark.parametrize(
+    ("attributes", "break_file", "reason"),
+    [
+        pytest.param(
+            {"supports_animation": False}, None, "cannot keep the frames", id="stills"
+        ),
+        pytest.param({}, "large", "too many or too large", id="too-large"),
+        pytest.param({}, "cut", "could not be read", id="unreadable"),
+        pytest.param(
+            {"on_frames": _fail_on_a_frame}, None, "failed on a frame", id="error"
+        ),
+        pytest.param(
+            {"on_frames": _resize_a_frame}, None, "different sizes", id="sizes"
+        ),
+    ],
+)
+def test_an_animated_picture_a_filter_cannot_keep_is_left_out_of_the_run(
+    monkeypatch, tmp_path, attributes, break_file, reason
+):
+    """The stills in the selection are filtered. The animated picture is left
+    as it was, and the answer says which one it is and why."""
+    stills = [str(tmp_path / name) for name in ("first.png", "last.png")]
+    for path in stills:
+        Image.new("RGB", (8, 8), (10, 20, 30)).save(path)
+    moving = str(tmp_path / "moving.gif")
+    _write_animation(moving, "GIF")
+    if break_file == "large":
+        monkeypatch.setattr(Image, "MAX_IMAGE_PIXELS", 575)
+    elif break_file == "cut":
+        with open(moving, "rb") as handle:
+            data = handle.read()
+        with open(moving, "wb") as handle:
+            # Inside the pixels of the second frame.
+            second = data.index(b"\x21\xf9\x04", data.index(b"\x21\xf9\x04") + 1)
+            handle.write(data[: second + 60])
+
+    plugin = _animation_filter(**attributes)
+    result, entries = _run_on_files(
+        monkeypatch, plugin, [stills[0], moving, stills[1]], {}
+    )
+
+    assert [ext for _data, ext in entries] == [".png", ".png"]
+    assert result["created_picture_ids"] == [101, 102]
+    assert result["output_picture_ids"] == [101, 8, 102]
+    # Not "already in your library": nothing was made of it.
+    assert result["duplicate_picture_ids"] == []
+    [skipped] = result["skipped"]
+    assert skipped["picture_id"] == 8
+    assert reason in skipped["reason"]
+    [error] = result["errors"]
+    assert error["index"] == 1
+    assert skipped["reason"] in error["message"]
+    if break_file is None and "on_frames" in attributes and reason.startswith("failed"):
+        assert error["details"]["error"] == "bad pixels"
+
+    # Nothing is left to run when it is the only picture.
+    with pytest.raises(ValueError, match=reason):
+        _run_on_files(monkeypatch, plugin, [moving], {})
+
+
+@pytest.mark.parametrize("cut", [4, 10])
+def test_a_gif_cut_in_its_second_frame_header_is_a_still(monkeypatch, tmp_path, cut):
+    """Pillow reads its first frame and fails only when it looks for a second,
+    so it is filtered as the one-frame picture it shows."""
+    source = str(tmp_path / "cut.gif")
+    _write_animation(source, "GIF")
+    with open(source, "rb") as handle:
+        data = handle.read()
+    second = data.index(b"\x21\xf9\x04", data.index(b"\x21\xf9\x04") + 1)
+    with open(source, "wb") as handle:
+        handle.write(data[: second + cut])
+
+    result, [(out_data, _ext)] = _run_on_files(
+        monkeypatch, _animation_filter(), [source], {}
+    )
+
+    assert result["skipped"] == []
+    with Image.open(BytesIO(out_data)) as out:
+        assert getattr(out, "n_frames", 1) == 1
+
+
+def test_an_error_names_the_picture_by_its_place_in_the_selection(
+    monkeypatch, tmp_path
+):
+    """A filter counts the images it was handed. Animations and videos run on
+    their own, so its place 0 is not the first picture of the selection."""
+
+    def run(self, images, parameters=None, error_callback=None, **_):
+        if len(images) == 1:
+            self.report_error(error_callback, index=0, message="still")
+        return [image.point(lambda value: 255 - value) for image in images]
+
+    def run_video(self, source_path, parameters=None, error_callback=None, **_):
+        self.report_error(error_callback, index=0, message="video")
+        return b"clip", ".mp4"
+
+    moving, still, video = (
+        str(tmp_path / name) for name in ("moving.gif", "still.png", "clip.mp4")
+    )
+    _write_animation(moving, "GIF")
+    Image.new("RGB", (8, 8), (10, 20, 30)).save(still)
+    _write_test_video(video, 32, 24, 3)
+    plugin = _animation_filter(run=run, run_video=run_video, supports_videos=True)
+
+    result, _entries = _run_on_files(monkeypatch, plugin, [moving, video, still], {})
+
+    places = {error["message"]: error["index"] for error in result["errors"]}
+    assert places == {"video": 1, "still": 2}
+
+
+def test_progress_counts_an_animation_as_one_picture(monkeypatch, tmp_path):
+    """Three pictures are three steps, however many frames one of them has."""
+    paths = [str(tmp_path / name) for name in ("a.gif", "b.png", "c.gif", "d.png")]
+    for path in paths:
+        if path.endswith(".gif"):
+            _write_animation(path, "GIF")
+        else:
+            Image.new("RGB", (8, 8), (10, 20, 30)).save(path)
+
+    result, _entries = _run_on_files(monkeypatch, _animation_filter(), paths, {})
+
+    steps = [(event["current"], event["total"]) for event in result["progress"]]
+    assert steps == [(1, 4), (2, 4), (3, 4), (4, 4)]
+    assert [event["progress"] for event in result["progress"]] == [25, 50, 75, 100]
+
+
+def test_a_notice_about_an_animation_names_its_picture(monkeypatch, tmp_path):
+    """The plugin counts frames; the notice counts the pictures of the run."""
+    from pixlstash.image_plugins.base import ImagePlugin
+
+    class DropsTheProfile(ImagePlugin):
+        name = "test-drops-the-profile"
+        supports_animation = True
+        reports_notices = True
+
+        def parameter_schema(self):
+            return []
+
+        def run(self, images, parameters=None, notice_callback=None, **_):
+            self.report_notice(
+                notice_callback, message=f"{len(images)} images.", index=0
+            )
+            return [image.convert("RGB").rotate(180) for image in images]
+
+    still, moving = str(tmp_path / "a.png"), str(tmp_path / "b.gif")
+    Image.new("RGB", (8, 8), (10, 20, 30)).save(still)
+    _write_animation(moving, "GIF")
+
+    result, _entries = _run_on_files(
+        monkeypatch, DropsTheProfile(), [still, moving], {}
+    )
+
+    assert result["notices"] == [
+        {"plugin": "test-drops-the-profile", "message": "3 images.", "index": 1},
+        {"plugin": "test-drops-the-profile", "message": "1 images.", "index": 0},
+    ]
 
 
 def test_encoded_plugin_output_is_returned_untouched():
