@@ -5,8 +5,8 @@ so a print-ready or scanned CMYK JPEG comes out in neon colours. A browser
 applies the embedded profile, so every picture PixlStash draws itself (a
 thumbnail, a turned or watermarked copy, a share or export copy) must too.
 
-This module imports only Pillow and logging, so any module can use it without
-an import cycle.
+This module imports only Pillow, logging and :mod:`.pixel_depth`, so any module
+can use it without an import cycle.
 """
 
 from io import BytesIO
@@ -14,6 +14,7 @@ from io import BytesIO
 from PIL import Image, ImageCms
 
 from pixlstash.pixl_logging import get_logger
+from pixlstash.utils.image_processing.pixel_depth import eight_bit
 
 logger = get_logger(__name__)
 
@@ -30,8 +31,8 @@ def convert_for_display(
     CMYK picture without a profile, or with one lcms cannot read, keeps the
     plain conversion; the unreadable case is logged with the file name. The
     result carries no ``icc_profile``: its pixels are sRGB, and the CMYK
-    profile would be wrong on them. Every other mode is a plain
-    ``img.convert(mode)``.
+    profile would be wrong on them. 16-bit grey is scaled to 8 bits first
+    (:func:`eight_bit`); every other mode is a plain ``img.convert(mode)``.
 
     Args:
         img: The picture to convert.
@@ -43,7 +44,7 @@ def convert_for_display(
         The converted picture.
     """
     if img.mode != "CMYK":
-        return img.convert(mode)
+        return eight_bit(img).convert(mode)
     icc = img.info.get("icc_profile")
     rgb = None
     if icc:

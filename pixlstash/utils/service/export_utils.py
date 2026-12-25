@@ -14,7 +14,7 @@ import zipfile
 from contextlib import nullcontext
 from io import BytesIO
 
-from PIL import Image, ImageSequence, PngImagePlugin
+from PIL import Image, PngImagePlugin
 
 from pixlstash.db_models.face import Face
 from pixlstash.db_models.picture import Picture, PictureSet
@@ -23,16 +23,23 @@ from pixlstash.db_models.tag import description_caption_content
 from pixlstash.services.share_service import get_user_watermark_bytes
 from pixlstash.services.workflow_composition import shown_size
 from pixlstash.utils.host_open import open_in_file_manager
+from pixlstash.utils.image_processing.animation import (
+    ANIMATED_FORMATS,
+    animation_frames,
+    save_animation,
+)
 from pixlstash.utils.image_processing.colour_profile import convert_for_display
 from pixlstash.utils.image_processing.generation_data import strip_generation_data
 from pixlstash.utils.image_processing.image_utils import ImageUtils
 from pixlstash.utils.image_processing.orientation import exif_transposed
+from pixlstash.utils.image_processing.pixel_depth import eight_bit
 from pixlstash.utils.image_processing.video_utils import VideoUtils
 from pixlstash.utils.service.caption_utils import CaptionUtils
 from pixlstash.utils.service.filter_helpers import (
     fetch_scope_allowed_picture_ids,
     is_resource_scoped_request,
 )
+from pixlstash.utils.service.scope_table import scope_id_subquery
 from sqlmodel import select
 
 
@@ -97,14 +104,6 @@ TRAINER_IMAGE_EXTS = frozenset({".jpg", ".jpeg", ".png", ".webp"})
 # trains the transparent area as whatever colour sits under it (often black).
 # A training dataset flattens alpha onto this neutral grey instead.
 TRAINER_ALPHA_BACKGROUND = (128, 128, 128)
-
-# The formats Pillow writes every frame of. A reduced-size export re-encodes
-# an animated picture in one of these frame by frame; any other multi-frame
-# file (a phone's MPO JPEG, a multi-page TIFF) is written as its first frame.
-_ANIMATED_SAVE_FORMATS = frozenset({"GIF", "WEBP", "PNG"})
-
-# The palette index an animated GIF export keeps for a transparent pixel.
-_GIF_CLEAR_INDEX = 255
 
 # The export's own query parameters, which the listing must not read as
 # filters. The export routes' pre-check excludes the same ones.
@@ -419,99 +418,29 @@ class ExportUtils:
         if fmt == "JPG":
             fmt = "JPEG"
         save_kwargs = dict(save_kwargs or {})
-        if getattr(img, "is_animated", False) and fmt in _ANIMATED_SAVE_FORMATS:
+        if getattr(img, "is_animated", False) and fmt in ANIMATED_FORMATS:
             img.seek(0)
+            # Read before the frames: walking them can change ``img.info``.
             loop = img.info.get("loop")
-            # An APNG can open on a still shown only where animation is not
-            # played: its first frame, which has no place in the timing.
             poster = fmt == "PNG" and bool(img.info.get("default_image"))
-            frames, durations = ExportUtils._resized_frames(img, scale)
-            save_kwargs.update(
-                save_all=True,
-                append_images=frames[1:],
-                duration=durations[1:] if poster else durations,
+            frames, durations = animation_frames(img, scale)
+            save_animation(
+                buffer,
+                frames,
+                durations,
+                fmt,
+                loop=loop,
+                poster=poster,
+                save_kwargs=save_kwargs,
             )
-            if fmt == "PNG":
-                # Each frame is already the whole picture, so it replaces the
-                # one before: blending it over that again, as the source's
-                # own blend and disposal would, changes a translucent frame.
-                save_kwargs.update(
-                    default_image=poster,
-                    blend=PngImagePlugin.Blend.OP_SOURCE,
-                    disposal=PngImagePlugin.Disposal.OP_NONE,
-                )
-            if loop is not None:
-                save_kwargs["loop"] = loop
-            if fmt == "GIF" and frames[0].mode == "RGBA":
-                # Each frame is the whole picture, so clear the last one
-                # before drawing it: a pixel that turns transparent must not
-                # keep showing the frame before. Clearing needs a transparent
-                # index from the first frame on, even an opaque first frame,
-                # and palette optimisation would drop it there as unused.
-                frames = [ExportUtils._gif_frame(frame) for frame in frames]
-                save_kwargs.update(
-                    append_images=frames[1:],
-                    disposal=2,
-                    transparency=_GIF_CLEAR_INDEX,
-                    optimize=False,
-                )
-            img = frames[0]
-        elif scale < 1.0:
+            zip_file.writestr(arcname, buffer.getvalue())
+            return
+        if scale < 1.0:
             new_width = max(1, int(img.width * scale))
             new_height = max(1, int(img.height * scale))
             img = img.resize((new_width, new_height), resample=Image.LANCZOS)
         img.save(buffer, format=fmt, **save_kwargs)
         zip_file.writestr(arcname, buffer.getvalue())
-
-    @staticmethod
-    def _gif_frame(frame):
-        """An RGBA frame as a GIF palette frame with a transparent index.
-
-        GIF transparency is one bit: a pixel under half opacity becomes
-        `_GIF_CLEAR_INDEX`, and the other 255 indices hold the frame's colours.
-        """
-        paletted = frame.convert("RGB").quantize(colors=_GIF_CLEAR_INDEX)
-        palette = paletted.getpalette() or []
-        paletted.putpalette(palette + [0] * (768 - len(palette)))
-        clear = frame.getchannel("A").point(lambda a: 255 if a < 128 else 0, "1")
-        paletted.paste(_GIF_CLEAR_INDEX, mask=clear)
-        paletted.info["transparency"] = _GIF_CLEAR_INDEX
-        return paletted
-
-    @staticmethod
-    def _resized_frames(img, scale):
-        """Every frame of animated *img*, scaled by *scale*, and its duration.
-
-        Pillow hands each frame over whole (earlier frames already drawn in),
-        so each is resized as a picture of its own. All frames share one mode,
-        RGBA when any of them has a transparent pixel and RGB otherwise, as
-        the PNG and WebP writers give every frame the first one's.
-
-        Args:
-            img: An open animated image.
-            scale: The export's resolution factor (1.0 keeps the size).
-
-        Returns:
-            ``(frames, durations)``: the frames in order, and each one's
-            display time in milliseconds (0 where the file gives none).
-        """
-        frames = []
-        durations = []
-        has_alpha = False
-        for frame in ImageSequence.Iterator(img):
-            rgba = frame.convert("RGBA")
-            # After the decode: the WebP reader sets a frame's duration then.
-            durations.append(frame.info.get("duration", 0))
-            if scale < 1.0:
-                rgba = rgba.resize(
-                    (max(1, int(rgba.width * scale)), max(1, int(rgba.height * scale))),
-                    resample=Image.LANCZOS,
-                )
-            has_alpha = has_alpha or rgba.getchannel("A").getextrema()[0] < 255
-            frames.append(rgba)
-        if not has_alpha:
-            frames = [frame.convert("RGB") for frame in frames]
-        return frames, durations
 
     @staticmethod
     def _needs_trainer_conversion(full_path, ext) -> bool:
@@ -573,12 +502,7 @@ class ExportUtils:
                 icc_profile = img.info.get("icc_profile")
                 if img.mode == "CMYK":
                     icc_profile = None
-                img = exif_transposed(img)
-                if img.mode.startswith("I;16"):
-                    # 16-bit grey: convert("RGB") clips every value above 255
-                    # to white, so scale it down first. Plain "I" is left
-                    # alone: a 32-bit file can hold 0-255 already.
-                    img = img.convert("I").point(lambda v: v / 256).convert("L")
+                img = eight_bit(exif_transposed(img))
                 if img.mode in {"RGBA", "LA", "PA"} or "transparency" in img.info:
                     rgba = img.convert("RGBA")
                     img = Image.new("RGB", rgba.size, TRAINER_ALPHA_BACKGROUND)
@@ -930,17 +854,11 @@ class ExportUtils:
         """
 
         def _query(session, char_id):
-            face_pic_ids = {
-                int(r) if not isinstance(r, tuple) else int(r[0])
-                for r in session.exec(
-                    select(Face.picture_id).where(Face.character_id == char_id)
-                ).all()
-            }
-            if not face_pic_ids:
-                return []
             rows = session.exec(
                 select(Picture.id).where(
-                    Picture.id.in_(face_pic_ids),
+                    Picture.id.in_(
+                        select(Face.picture_id).where(Face.character_id == char_id)
+                    ),
                     Picture.deleted.is_(bool(only_deleted)),
                 )
             ).all()
@@ -1120,8 +1038,11 @@ class ExportUtils:
             from pixlstash.db_models.detection import Detection
 
             def fetch_detections(session, ids):
+                id_scope = scope_id_subquery(
+                    session, ids, name="_pixlstash_export_detection_ids"
+                )
                 rows = session.exec(
-                    select(Detection).where(Detection.picture_id.in_(ids))
+                    select(Detection).where(Detection.picture_id.in_(id_scope))
                 ).all()
                 grouped: dict = {}
                 for det in rows:
@@ -1607,7 +1528,13 @@ class ExportUtils:
                     set(
                         session.exec(
                             select(Face.picture_id).where(
-                                Face.picture_id.in_(ids),
+                                Face.picture_id.in_(
+                                    scope_id_subquery(
+                                        session,
+                                        ids,
+                                        name="_pixlstash_training_dataset_ids",
+                                    )
+                                ),
                                 Face.character_id.is_not(None),
                                 Face.character_id != int(character_id),
                             )

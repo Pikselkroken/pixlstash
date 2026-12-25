@@ -44,6 +44,7 @@ from pixlstash.utils.image_processing.orientation import (
     opens_upright,
     readable_exif,
 )
+from pixlstash.utils.image_processing.pixel_depth import eight_bit
 
 MAX_STEPS = 200
 MAX_POINTS = 20000
@@ -351,7 +352,9 @@ def write_reference_picture(path: str, out_path: str) -> bool:
             return False
         scale = (REFERENCE_MAX_PIXELS / (width * height)) ** 0.5
         has_alpha = "A" in image.getbands() or "transparency" in image.info
-        upright = exif_transposed(image).convert("RGBA" if has_alpha else "RGB")
+        upright = eight_bit(exif_transposed(image)).convert(
+            "RGBA" if has_alpha else "RGB"
+        )
         size = (
             max(1, round(upright.width * scale)),
             max(1, round(upright.height * scale)),

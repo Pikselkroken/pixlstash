@@ -70,6 +70,7 @@ from pixlstash.services.workflow_identity import (
     reference_input_count,
 )
 from pixlstash.services.workflow_io import detect_workflow_io, is_picture_loader
+from pixlstash.utils.image_processing.pixel_depth import eight_bit
 
 logger = get_logger(__name__)
 
@@ -2043,7 +2044,7 @@ def _cut_of_file(
     cut again.
     """
     with Image.open(path) as image:
-        image = image.convert("RGB")
+        image = eight_bit(image).convert("RGB")
     cells, clean = sheet_cells(image, [list(box) for box in faces])
     width, height = image.size
     fractions = tuple(
@@ -2267,7 +2268,7 @@ def _cut(
         )
     try:
         with Image.open(path) as image:
-            rgb = image.convert("RGB")
+            rgb = eight_bit(image).convert("RGB")
             if boxes is not None:
                 count = PANEL_COUNT if kind == "character" else len(ITEM_ANGLES[kind])
                 panels = _hand_cut_panels(rgb, boxes, count)
@@ -2357,7 +2358,7 @@ def _item_rank_of_file(
     cuts cleanly, and each panel's :func:`colour_agreement`. Keyed by *stamp*
     (its mtime) as :func:`_cut_of_file` is."""
     with Image.open(path) as image:
-        image = image.convert("RGB")
+        image = eight_bit(image).convert("RGB")
     cells, clean = item_sheet_cells(image, kind)
     width, height = image.size
     fractions = tuple(

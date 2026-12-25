@@ -20,6 +20,7 @@ class RotatePlugin(ImagePlugin):
     models = []
     supports_images = True
     supports_videos = True
+    supports_animation = True
     transparency = "rgba"
 
     MODES = {

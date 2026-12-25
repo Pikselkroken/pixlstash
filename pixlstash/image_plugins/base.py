@@ -18,7 +18,11 @@ import cv2
 import numpy as np
 from PIL import Image
 
+from pixlstash.pixl_logging import get_logger
+from pixlstash.utils.image_processing import ffmpeg_utils
 from pixlstash.utils.image_processing.video_utils import VideoUtils
+
+logger = get_logger(__name__)
 
 ProgressCallback = Callable[[dict[str, Any]], None]
 ErrorCallback = Callable[[dict[str, Any]], None]
@@ -78,6 +82,12 @@ class ImagePlugin(ABC):
             weights it downloads.
         supports_images: Whether the plugin handles still images via ``run``.
         supports_videos: Whether the plugin handles video files via ``run_video``.
+        supports_animation: Whether ``run`` can be handed every frame of an
+            animated GIF, WebP or PNG, as one batch of whole frames. The
+            service then writes the outputs back as an animation with the
+            source's frame timings and loop count. False (the default) leaves
+            an animated picture out of the run, so the plugin never turns one
+            into a still.
         needs_picture_context: Whether ``run`` takes a ``picture_context``
             keyword. A plugin that sets this True is called with one context
             dict per image, in the same order as ``images``, built by the
@@ -114,6 +124,7 @@ class ImagePlugin(ABC):
     models: list[dict[str, str]] = []
     supports_images: bool = True
     supports_videos: bool = False
+    supports_animation: bool = False
     needs_picture_context: bool = False
     keeps_faces: bool = False
     transparency: str = ""
@@ -128,7 +139,7 @@ class ImagePlugin(ABC):
         Returns:
             A dict with keys ``name``, ``display_name``, ``description``,
             ``author``, ``license``, ``models``, ``supports_images``,
-            ``supports_videos``, and ``parameters``.
+            ``supports_videos``, ``supports_animation``, and ``parameters``.
 
         Raises:
             TypeError: If ``models`` is not a list of dicts, or
@@ -160,6 +171,7 @@ class ImagePlugin(ABC):
             "models": [dict(model) for model in models],
             "supports_images": bool(self.supports_images),
             "supports_videos": bool(self.supports_videos),
+            "supports_animation": bool(self.supports_animation),
             "parameters": self.parameter_schema(),
         }
 
@@ -394,6 +406,10 @@ class ImagePlugin(ABC):
         can never disagree with the frames it is given, and a mismatch makes OpenCV
         drop every write silently.
 
+        OpenCV writes frames only, so the source's first audio track is then
+        put back with ffmpeg (``ffmpeg_utils.add_source_audio``). With no ffmpeg
+        the output has no audio, and a warning says so.
+
         Args:
             source_path: Absolute path to the input video file.
             transform: Callable applied to each frame as an RGB PIL image; it
@@ -410,6 +426,8 @@ class ImagePlugin(ABC):
         Raises:
             ValueError: The source cannot be opened, reports invalid dimensions,
                 yields no frames, or no output writer could be opened.
+            RuntimeError: ffmpeg could not open the source, or could not put
+                its audio back.
         """
         cap = VideoUtils.open_capture(source_path)
         if not cap.isOpened():
@@ -426,6 +444,7 @@ class ImagePlugin(ABC):
             raise ValueError(f"Invalid video dimensions for {source_path}")
 
         temp_path = ""
+        audio_path = None
         writer = None
         output_ext = ".mp4"
         processed = 0
@@ -465,7 +484,18 @@ class ImagePlugin(ABC):
             writer = None
             cap.release()
 
-            with open(temp_path, "rb") as handle:
+            if ffmpeg_utils.ffmpeg_executable():
+                audio_path = ffmpeg_utils.add_source_audio(
+                    temp_path, source_path, processed / fps
+                )
+            else:
+                logger.warning(
+                    "No ffmpeg, so the %s output of %s has no audio, even where "
+                    "the source has some",
+                    self.name,
+                    source_path,
+                )
+            with open(audio_path or temp_path, "rb") as handle:
                 return handle.read(), output_ext
         except Exception as exc:
             self.report_error(
@@ -479,9 +509,10 @@ class ImagePlugin(ABC):
             if writer is not None:
                 writer.release()
             cap.release()
-            if temp_path and os.path.exists(temp_path):
-                with contextlib.suppress(OSError):
-                    os.remove(temp_path)
+            for path in (temp_path, audio_path):
+                if path and os.path.exists(path):
+                    with contextlib.suppress(OSError):
+                        os.remove(path)
 
     @staticmethod
     def _open_video_writer(

@@ -73,3 +73,27 @@ export function lightboxCloseTarget(
   }
   return { query: rest };
 }
+
+// Whether a route change only moves the open lightbox to another picture.
+//
+// Stepping through the lightbox rewrites `?overlay=` to the picture on screen,
+// so a reload or a copied address opens that picture. The view behind it is
+// the same, so App.vue's route watcher, which retires the undo receipt on a
+// navigation, must not treat the step as one. Opening and closing the
+// lightbox still count: there `?overlay=` comes or goes.
+export function isLightboxStep(prevFullPath, nextFullPath) {
+  const prev = new URL(prevFullPath, "http://app.invalid");
+  const next = new URL(nextFullPath, "http://app.invalid");
+  if (!prev.searchParams.has("overlay") || !next.searchParams.has("overlay")) {
+    return false;
+  }
+  for (const url of [prev, next]) {
+    url.searchParams.delete("overlay");
+    url.searchParams.sort();
+  }
+  return (
+    prev.pathname === next.pathname &&
+    prev.search === next.search &&
+    prev.hash === next.hash
+  );
+}
