@@ -149,6 +149,38 @@ describe("Lightbox follows a picture created while it was open", () => {
   });
 });
 
+// The URL names the picture on screen (`?overlay=`), and only the grid writes
+// it. Arrow steps moved the lightbox without telling the grid, so the URL kept
+// the first picture and a reload went back to it.
+describe("Lightbox tells the grid where it stepped", () => {
+  const arrow = async (key) => {
+    window.dispatchEvent(new KeyboardEvent("keydown", { key }));
+    await flush();
+  };
+
+  it("emits show-picture for each arrow step, and nothing on open", async () => {
+    setActivePinia(createPinia());
+    const wrapper = await openLightboxOn(374, [
+      { id: 374, tags: [] },
+      { id: 375, tags: [] },
+      { id: 376, tags: [] },
+    ]);
+    expect(wrapper.emitted("show-picture")).toBeUndefined();
+
+    await arrow("ArrowRight");
+    expect(shownId(wrapper)).toBe(375);
+    expect(wrapper.emitted("show-picture")?.at(-1)).toEqual([375]);
+    // The grid answers by moving `initialImageId` to the same picture.
+    await wrapper.setProps({ initialImageId: 375 });
+    await flush();
+
+    await arrow("ArrowRight");
+    expect(shownId(wrapper)).toBe(376);
+    expect(wrapper.emitted("show-picture")?.at(-1)).toEqual([376]);
+    expect(wrapper.emitted("show-picture")).toHaveLength(2);
+  });
+});
+
 // A run started from the grid ends while the lightbox is open (#1862). The
 // grid holds `picture_imported` inserts back until the lightbox closes, so the
 // result is in no list the lightbox has: `showRunResult` reads it by id, as

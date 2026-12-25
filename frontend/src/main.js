@@ -13,6 +13,7 @@ import * as components from "vuetify/components";
 import * as directives from "vuetify/directives";
 import router from "./router/index.js";
 import { markEnd, markStart } from "./utils/perfMarks.js";
+import { VMENU_DEFAULTS } from "./utils/menuKeyboard.js";
 
 import Root from "./Root.vue";
 
@@ -376,6 +377,8 @@ const vuetify = createVuetify({
       pixlStashDark,
     },
   },
+  // Enter presses a focused button in a menu (`keepEnterOnMenuButton`).
+  defaults: { VMenu: VMENU_DEFAULTS },
   components,
   directives,
 });

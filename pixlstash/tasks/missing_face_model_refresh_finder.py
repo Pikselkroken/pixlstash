@@ -31,6 +31,7 @@ from .task_type import TaskType
 from .missing_face_extraction_finder import (
     FACE_EXTRACTION_BATCH_LIMIT,
     RETRY_AFTER_FAILURE_S,
+    face_model_watch,
 )
 
 logger = get_logger(__name__)
@@ -44,6 +45,7 @@ class MissingFaceModelRefreshFinder(BaseTaskFinder):
         self._db = database
         self._engine_getter = engine_getter
         self._paused_until = 0.0
+        self._model_files = face_model_watch(engine_getter)
 
     def finder_name(self) -> str:
         return "MissingFaceModelRefreshFinder"
@@ -58,7 +60,9 @@ class MissingFaceModelRefreshFinder(BaseTaskFinder):
 
     def find_task(self):
         engine = self._engine_getter()
-        if engine is None or time.monotonic() < self._paused_until:
+        if engine is None:
+            return None
+        if time.monotonic() < self._paused_until and not self._model_files.changed():
             return None
 
         current_pack = getattr(engine, "insightface_model_pack", None)
@@ -92,6 +96,7 @@ class MissingFaceModelRefreshFinder(BaseTaskFinder):
             and not isinstance(error, TaskCancelledError)
             and not is_vram_oom(error)
         ):
+            self._model_files.note_failure()
             self._paused_until = time.monotonic() + RETRY_AFTER_FAILURE_S
             logger.warning(
                 "Face model refresh failed (%s); pausing it for %d s.",

@@ -249,7 +249,7 @@ def test_one_recorded_root_moves_the_download_dir_and_the_shelf_folder_together(
     """
     relocated = str(data_dir / "elsewhere")
     model_utils.set_insightface_root(relocated)
-    assert model_utils._pack_dir("auraface") == os.path.join(
+    assert model_utils.model_pack_dir("auraface") == os.path.join(
         relocated, "models", "auraface"
     )
     assert builtin_caches.insightface_models_dir() == os.path.join(relocated, "models")
@@ -397,7 +397,7 @@ def test_relocating_the_packs_moves_them_and_repoints_every_caller(face_env):
     # The root, recorded and in force - no restart.
     assert face_env.pointer.read_text() == str(face_env.target)
     assert model_utils.insightface_root() == str(face_env.target)
-    assert model_utils._pack_dir("buffalo_l") == str(moved)
+    assert model_utils.model_pack_dir("buffalo_l") == str(moved)
     assert builtin_caches.insightface_models_dir() == str(face_env.target / "models")
 
     # The shelf follows. `folder_id` re-resolves through the accessor, so this

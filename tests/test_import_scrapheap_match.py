@@ -1064,11 +1064,15 @@ def test_adopted_row_takes_the_staged_sidecar_captions(
     assert _picture_ids(srv) == scanned
 
     tags = srv.vault.db.run_task(
-        lambda s: set(s.exec(select(Tag.tag).where(Tag.picture_id == scanned[0])))
+        lambda s: {
+            row.tag: row.source
+            for row in s.exec(select(Tag).where(Tag.picture_id == scanned[0]))
+        }
     )
-    assert tags == {"hat", "sky"} | (
-        {TAG_PENDING_SENTINEL} if tagger_adds else set()
-    ), tags
+    expected = {"hat": "human", "sky": "human"}
+    if tagger_adds:
+        expected[TAG_PENDING_SENTINEL] = None
+    assert tags == expected, tags
     stored = srv.vault.db.run_task(lambda s: s.get(Picture, scanned[0]))
     assert stored.original_file_name == "a.png"
 

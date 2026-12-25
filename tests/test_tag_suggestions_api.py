@@ -53,12 +53,23 @@ def _upload_picture(client):
     return result["results"][0]["picture_id"]
 
 
-def _seed_tag(server, pic_id, tag):
+def _seed_tag(server, pic_id, tag, source=None):
     def insert(session):
-        session.add(Tag(picture_id=pic_id, tag=tag))
+        session.add(Tag(picture_id=pic_id, tag=tag, source=source))
         session.commit()
 
     server.vault.db.run_task(insert)
+
+
+def _tag_source(server, pic_id, tag):
+    """Return who added ``tag`` to the picture ("model", "human" or None)."""
+    return server.vault.db.run_immediate_read_task(
+        lambda s: (
+            s.exec(select(Tag).where(Tag.picture_id == pic_id, Tag.tag == tag))
+            .one()
+            .source
+        )
+    )
 
 
 def _seed_suggestion(server, pic_id, tag, direction, score=1.0, source="near_neighbor"):
@@ -164,7 +175,7 @@ def test_reopen_undoes_accepted_remove():
     temp_dir, client, server = _setup()
     try:
         pic_id = _upload_picture(client)
-        _seed_tag(server, pic_id, "malformed hand")
+        _seed_tag(server, pic_id, "malformed hand", source="human")
         sid = _seed_suggestion(server, pic_id, "malformed hand", "remove")
 
         # Accept the removal: the tag goes away.
@@ -176,6 +187,8 @@ def test_reopen_undoes_accepted_remove():
         assert resp.status_code == 200
         assert resp.json()["status"] == "reopened"
         assert _has_tag(client, pic_id, "malformed hand")
+        # The person typed this tag, so Reset tags must still keep it.
+        assert _tag_source(server, pic_id, "malformed hand") == "human"
         pending = client.get("/tag_suggestions").json()
         assert any(r["id"] == sid for r in pending)
     finally:
@@ -247,7 +260,7 @@ def test_swap_flips_both_labels_and_undoes():
     temp_dir, client, server = _setup()
     try:
         suspect = _upload_picture(client)  # tagged
-        _seed_tag(server, suspect, "malformed hand")
+        _seed_tag(server, suspect, "malformed hand", source="model")
         img_path = os.path.join(PICTURES_DIR, "Bad2.png")
         with open(img_path, "rb") as f:
             twin = upload_pictures_and_wait(
@@ -287,6 +300,8 @@ def test_swap_flips_both_labels_and_undoes():
         assert client.post(f"/tag_suggestions/{sid}/reopen").status_code == 200
         assert _has_tag(client, suspect, "malformed hand")
         assert not _has_tag(client, twin, "malformed hand")
+        # The tagger wrote it, so it is still the tagger's to retag.
+        assert _tag_source(server, suspect, "malformed hand") == "model"
     finally:
         server.close()
         temp_dir.cleanup()

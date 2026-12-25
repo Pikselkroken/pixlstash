@@ -65,6 +65,7 @@ from pixlstash.db_models import Picture
 from pixlstash.db_models.tag import (
     TAG_SENTINEL_ESCAPE_CHAR,
     TAG_SENTINEL_LIKE_PATTERN,
+    TAG_SOURCE_HUMAN,
     Tag,
 )
 from pixlstash.pixl_logging import get_logger
@@ -451,9 +452,9 @@ def add_caption_tags(
 ) -> None:
     """Give an existing picture caption *tags* in place of its pending sentinel.
 
-    Tags the picture already has are not added again, a picture in a locked
-    set keeps its tags, and a flaw tag added here clears the picture's stored
-    smart score. Uncommitted.
+    Tags the picture already has are not added again and keep their source, a
+    picture in a locked set keeps its tags, and a flaw tag added here clears
+    the picture's stored smart score. Uncommitted.
 
     Args:
         session: The writer's session.
@@ -488,7 +489,9 @@ def add_caption_tags(
         )
         for tag_str in tags:
             if tag_str not in existing:
-                session.add(Tag(picture_id=picture_id, tag=tag_str))
+                session.add(
+                    Tag(picture_id=picture_id, tag=tag_str, source=TAG_SOURCE_HUMAN)
+                )
 
 
 def save_full_shas(db, learned: LearnedShas) -> None:

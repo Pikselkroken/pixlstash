@@ -1961,6 +1961,38 @@ def test_photo_likeness_compares_only_faces_of_the_active_pack(pack_env, monkeyp
     assert (likeness(_E1), likeness(_E2)) == ((1.0, 1.0), (0.0, 0.0))
 
 
+def test_gate_score_reads_uploads_upright_and_within_the_pixel_cap(
+    pack_env, monkeypatch
+):
+    """The gate's uploads are turned by their EXIF orientation before faces are
+    looked for, as the other upload searches are, and an image over the
+    per-image pixel cap is refused before it is decoded."""
+    client, server, _ids, person = pack_env
+    shapes = []
+
+    def detect(task, _timeout):
+        shapes.extend(img.shape for img in task._bgr_images)
+        return [[] for _ in task._bgr_images]
+
+    monkeypatch.setattr(server.vault._task_runner, "submit_and_wait", detect)
+    r = client.post(
+        f"{API_PREFIX}/pictures/score_character_likeness",
+        files=[("files", ("side.jpg", _photo_stored_on_its_side(), "image/jpeg"))],
+        data={"reference_character_id": person},
+    )
+    assert r.status_code == 200, r.text
+    assert shapes == [(512, 384, 3)]
+
+    monkeypatch.setattr(search_helpers, "SEARCH_UPLOAD_MAX_PIXELS", 10_000)
+    r = client.post(
+        f"{API_PREFIX}/pictures/score_character_likeness",
+        files=[("files", ("wide.png", _png(200, 200), "image/png"))],
+        data={"reference_character_id": person},
+    )
+    assert r.status_code == 413, r.text
+    assert "too large in pixels" in r.json()["detail"]
+
+
 def test_stored_likeness_scores_no_face_across_packs(pack_env):
     """Stored faces compare within one pack: the person's references are their
     active-pack faces, and a candidate face of another pack scores as a face

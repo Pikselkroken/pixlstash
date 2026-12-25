@@ -201,9 +201,13 @@ def _safe_member_target(member: tarfile.TarInfo, root: str) -> Optional[str]:
     the one exception: the extraction creates parents itself, so they carry no
     information and are simply not written.
 
+    A hard link among the library files passes; what it links to is judged by
+    :func:`_extract`, which knows what is already unpacked.
+
     Raises:
-        RestoreError: The member is unsafe (absolute, traversing, or not a
-            regular file) or is not something a backup archive contains.
+        RestoreError: The member is unsafe (absolute, traversing, or neither a
+            regular file nor such a hard link) or is not something a backup
+            archive contains.
     """
     # Windows-authored archives can carry backslashes. Normalise before any
     # check, so traversal is evaluated against the name that will be used.
@@ -230,10 +234,11 @@ def _safe_member_target(member: tarfile.TarInfo, root: str) -> Optional[str]:
 
     if member.isdir():
         return None
-    if not member.isreg():
-        # Symlinks, hardlinks, devices and fifos. A backup writes none of them
+    if not member.isreg() and not (member.islnk() and name.startswith(_IMAGES_PREFIX)):
+        # Symlinks, devices and fifos. A backup writes none of them
         # (library_backup_service refuses them on the way in), so one here means
-        # the archive was built or edited by something else.
+        # the archive was built or edited by something else. The same goes for
+        # a manifest or a database that is a hard link.
         raise RestoreError(f"Refusing non-regular archive member: {member.name}")
 
     if name in (_MANIFEST_NAME, VAULT_FILENAME, _HUB_NAME):
@@ -284,6 +289,8 @@ def _extract(archive: str, scratch: str) -> int:
     staged = os.path.join(scratch, "library")
     os.makedirs(staged, exist_ok=True)
     count = 0
+    # The library files unpacked so far, by member name: all a hard link may name.
+    unpacked: dict[str, str] = {}
     try:
         archive_size = os.path.getsize(archive)
         with open(archive, "rb") as handle:
@@ -315,13 +322,28 @@ def _extract(archive: str, scratch: str) -> int:
                     if target is None:
                         continue
                     os.makedirs(os.path.dirname(target), exist_ok=True)
-                    source = tar.extractfile(member)
-                    if source is None:
-                        raise RestoreError(
-                            f"Could not read {member.name} from {archive}"
-                        )
-                    with source, open(target, "wb") as out:
-                        shutil.copyfileobj(source, out)
+                    if member.islnk():
+                        # PixlStash 2.1.1 and older stored a file's second name
+                        # this way. The linked name is only looked up, never
+                        # used as a path, and the file is copied, not linked.
+                        linked = unpacked.get(member.linkname)
+                        if linked is None:
+                            raise RestoreError(
+                                f"Refusing hard link {member.name} to "
+                                f"{member.linkname}, which is not a library file "
+                                "already unpacked from this archive"
+                            )
+                        shutil.copyfile(linked, target)
+                    else:
+                        source = tar.extractfile(member)
+                        if source is None:
+                            raise RestoreError(
+                                f"Could not read {member.name} from {archive}"
+                            )
+                        with source, open(target, "wb") as out:
+                            shutil.copyfileobj(source, out)
+                        if member.name.startswith(_IMAGES_PREFIX):
+                            unpacked[member.name] = target
                     os.chmod(target, RESTORED_FILE_MODE)
                     count += 1
     except RestoreError:
