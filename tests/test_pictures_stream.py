@@ -17,11 +17,13 @@ import tempfile
 import threading
 from concurrent.futures import Future, ThreadPoolExecutor, wait
 from datetime import datetime, timezone
+from io import BytesIO
 from types import SimpleNamespace
 
 import numpy as np
 import pytest
 from fastapi.testclient import TestClient
+from PIL import Image
 
 from pixlstash.database import DBPriority
 from pixlstash.db_models import Character, Face, Picture, PictureStack, Project
@@ -465,10 +467,10 @@ def test_text_search_and_tag_reads_answer_while_the_writer_is_held(
 def test_stack_folder_project_and_person_reads_answer_while_the_writer_is_held(
     shared_server,
 ):
-    """The stack, reference folder, project, person and training reads skip the writer.
+    """The stack, folder, project, person, likeness, undo and training reads skip the writer.
 
     They queued on the single writer thread, so during an import each one
-    waited for the batch in flight before it answered (#3254).
+    waited for the batch in flight before it answered (#3254, #4569).
     """
     client, server = shared_server
 
@@ -476,7 +478,8 @@ def test_stack_folder_project_and_person_reads_answer_while_the_writer_is_held(
         stack = PictureStack(name=None)
         project = Project(name="held writer project")
         character = Character(name="Held Writer Person")
-        session.add_all([stack, project, character])
+        stranger = Character(name="Held Writer Stranger")
+        session.add_all([stack, project, character, stranger])
         session.flush()
         cover, member = (
             Picture(
@@ -506,25 +509,67 @@ def test_stack_folder_project_and_person_reads_answer_while_the_writer_is_held(
             int(member.id),
             int(project.id),
             int(character.id),
+            int(stranger.id),
         )
 
-    stack_id, cover_id, member_id, project_id, character_id = server.vault.db.run_task(
-        _insert
+    stack_id, cover_id, member_id, project_id, character_id, stranger_id = (
+        server.vault.db.run_task(_insert)
     )
+    upload = BytesIO()
+    Image.new("RGB", (8, 8)).save(upload, format="PNG")
+    likeness = {"reference_character_id": character_id}
     reads = {
-        "stack": (f"/stacks/{stack_id}", None),
-        "stack pictures": (f"/stacks/{stack_id}/pictures", None),
-        "picture stack": (f"/pictures/{cover_id}/stack", None),
-        "reference folders": ("/reference-folders", None),
-        "project": (f"/projects/{project_id}", None),
-        "project sets": (f"/projects/{project_id}/picture_sets", None),
-        "attachments": (f"/projects/{project_id}/attachments", None),
-        "reference pictures": (f"/characters/{character_id}/reference_pictures", None),
-        "likeness": (
-            f"/pictures/{cover_id}/character_likeness",
-            {"reference_character_id": character_id, "character_id": "UNASSIGNED"},
+        "stack": ("get", f"/stacks/{stack_id}", {}),
+        "stack pictures": ("get", f"/stacks/{stack_id}/pictures", {}),
+        "picture stack": ("get", f"/pictures/{cover_id}/stack", {}),
+        "reference folders": ("get", "/reference-folders", {}),
+        "import folders": ("get", "/import-folders", {}),
+        "project": ("get", f"/projects/{project_id}", {}),
+        "project sets": ("get", f"/projects/{project_id}/picture_sets", {}),
+        "attachments": ("get", f"/projects/{project_id}/attachments", {}),
+        "reference pictures": (
+            "get",
+            f"/characters/{character_id}/reference_pictures",
+            {},
         ),
-        "training dataset": ("/training/dataset", {"character_id": character_id}),
+        "likeness unassigned": (
+            "get",
+            f"/pictures/{cover_id}/character_likeness",
+            {"params": {**likeness, "character_id": "UNASSIGNED"}},
+        ),
+        # Names the person on the face, so it reaches the face and reference reads.
+        "likeness": (
+            "get",
+            f"/pictures/{cover_id}/character_likeness",
+            {"params": {**likeness, "character_id": str(character_id)}},
+        ),
+        "likeness batch": (
+            "post",
+            "/pictures/character_likeness/batch",
+            {
+                "json": {
+                    **likeness,
+                    "picture_ids": [cover_id],
+                    "character_id": str(character_id),
+                }
+            },
+        ),
+        # A person with no faces answers before any face detection.
+        "upload likeness": (
+            "post",
+            "/pictures/score_character_likeness",
+            {
+                "data": {"reference_character_id": str(stranger_id)},
+                "files": [("files", ("held.png", upload.getvalue(), "image/png"))],
+            },
+        ),
+        "undo state": ("get", "/operations/undo-state", {}),
+        "operations": ("get", "/operations", {}),
+        "training dataset": (
+            "get",
+            "/training/dataset",
+            {"params": {"character_id": character_id}},
+        ),
     }
     release_writer = threading.Event()
     writer_started = threading.Event()
@@ -539,8 +584,8 @@ def test_stack_folder_project_and_person_reads_answer_while_the_writer_is_held(
         # Generous: the shared server's own background work may be queued ahead.
         assert writer_started.wait(timeout=20)
         pending = {
-            name: executor.submit(client.get, path, params=params)
-            for name, (path, params) in reads.items()
+            name: executor.submit(getattr(client, method), path, **kwargs)
+            for name, (method, path, kwargs) in reads.items()
         }
         _done, blocked = wait(pending.values(), timeout=5)
         assert [name for name, f in pending.items() if f in blocked] == []
@@ -553,7 +598,17 @@ def test_stack_folder_project_and_person_reads_answer_while_the_writer_is_held(
         assert answers["reference pictures"].json() == {
             "reference_picture_ids": [cover_id]
         }
-        assert answers["likeness"].json()["eligible"] is False
+        assert answers["likeness unassigned"].json()["eligible"] is False
+        assert answers["likeness"].json()["ready"] is True
+        assert answers["likeness"].json()["eligible"] is True
+        assert [
+            r["picture_id"] for r in answers["likeness batch"].json()["results"]
+        ] == [cover_id]
+        assert answers["upload likeness"].json()["results"] == [
+            {"index": 0, "character_likeness": None, "eligible": False}
+        ]
+        assert "can_undo" in answers["undo state"].json()
+        assert "folders" in answers["import folders"].json()
         assert answers["training dataset"].json()["character"]["id"] == character_id
         assert writer_future.done() is False
     finally:
