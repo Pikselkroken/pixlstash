@@ -15,7 +15,8 @@ description: >-
   `warm_models` in ci.yml). A pull request that changes the crate builds the
   wheel once per run, in the job that calls this.
 
-  Linux and Windows, as the libpixlstash workflow builds them. On Windows
+  Linux, Windows and Apple Silicon macOS, as the libpixlstash workflow
+  builds them. On Windows
   it puts MSVC's variables in the job's environment and removes Git Bash's
   link.exe for the rest of the job: the runner is thrown away after it.
   It builds code from the checkout, so a workflow must not call it from
@@ -50,10 +51,12 @@ runs:
         key: libpixlstash-wheel-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('.github/actions/libpixlstash-wheel/action.yml', 'libpixlstash/Cargo.toml', 'libpixlstash/Cargo.lock', 'libpixlstash/rust-toolchain.toml', 'libpixlstash/build.rs', 'libpixlstash/pyproject.toml', 'libpixlstash/src/**', 'libpixlstash/native/**', 'libpixlstash/README.md', 'libpixlstash/THIRD_PARTY_NOTICES*', 'libpixlstash/LICENSE*') }}
 
     - name: Refuse a runner this does not build for
-      if: runner.os != 'Linux' && runner.os != 'Windows'
+      if: >-
+        (runner.os != 'Linux' && runner.os != 'Windows' && runner.os != 'macOS')
+        || (runner.os == 'macOS' && runner.arch != 'ARM64')
       shell: bash
       run: |
-        echo "::error::the libpixlstash wheel action builds on Linux and Windows, not $RUNNER_OS"
+        echo "::error::the libpixlstash wheel action builds on Linux, Windows and Apple Silicon macOS, not $RUNNER_OS $RUNNER_ARCH"
         exit 1
 
     # cmake, git and a C and C++ compiler are on the runner image. meson,
@@ -70,18 +73,20 @@ runs:
         rustup show active-toolchain || rustup toolchain install
         python -m pip install maturin==1.16.0
 
-    # The same tools and pins as the libpixlstash workflow's Windows build:
-    # meson and ninja from PyPI, nasm from Chocolatey (dav1d needs it on
-    # x86-64).
-    - name: Install the build tools (Windows)
-      if: steps.restore.outputs.cache-hit != 'true' && runner.os == 'Windows'
+    # The same tools and pins as the libpixlstash workflow's Windows and macOS
+    # builds: meson, ninja and maturin from PyPI by hash, and on Windows nasm from Chocolatey
+    # (dav1d needs it on x86-64; Apple Silicon needs none).
+    - name: Install the build tools (Windows and macOS)
+      if: steps.restore.outputs.cache-hit != 'true' && runner.os != 'Linux'
       shell: bash
       working-directory: libpixlstash
       run: |
         set -euo pipefail
-        python -m pip install meson==1.6.1 ninja==1.13.0 maturin==1.16.0
-        choco install nasm --version 2.16.3 -y --no-progress
-        echo "C:\Program Files\NASM" >> "$GITHUB_PATH"
+        python -m pip install --require-hashes -r native/build-requirements.txt
+        if [ "$RUNNER_OS" = Windows ]; then
+          choco install nasm --version 2.16.3 -y --no-progress
+          echo "C:\Program Files\NASM" >> "$GITHUB_PATH"
+        fi
         rustup show active-toolchain || rustup toolchain install
 
     # cmake, meson and cargo find MSVC through the variables vcvars64.bat

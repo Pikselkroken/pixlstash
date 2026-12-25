@@ -46,7 +46,12 @@ from pixlstash.inference.graphs.builder import (
     session,
 )
 from pixlstash.inference.graphs.segformer import build_segformer, upsample_argmax
-from pixlstash.utils.accelerator import COREML_DISABLED_OPTIMIZERS, ShapeCompileError
+from pixlstash.utils.accelerator import (
+    COREML_DISABLED_OPTIMIZERS,
+    MPS,
+    ShapeCompileError,
+    onnx_execution_providers,
+)
 
 REFERENCE = Path(__file__).parent / "regression" / "onnx_graphs_reference.json"
 CPU = ["CPUExecutionProvider"]
@@ -397,6 +402,30 @@ def test_fixed_shape_sessions_key_the_coreml_cache_by_weights_and_size(reference
     coreml_options = {"MLComputeUnits": "CPUAndGPU", "RequireStaticInputShapes": "1"}
     assert first._providers[0] == ("CoreMLExecutionProvider", coreml_options)
     assert COREML[0][1] == {"MLComputeUnits": "CPUAndGPU"}  # the caller's own
+
+
+@pytest.mark.skipif(
+    "CoreMLExecutionProvider" not in ort.get_available_providers(),
+    reason="CoreML exists only on a Mac; the macOS CI job runs this",
+)
+def test_coreml_compiles_the_tagger_and_scores_as_the_cpu_does(reference, tmp_path):
+    """The real thing, not a stand-in. Wrong if CoreML refuses the graph (it
+    did with open sizes: "error code: -14" on an M1), compiles nothing, or if
+    float16 moves the scores."""
+    case, tensors = _dinov3(reference)
+    # What the app hands the tagger on a Mac.
+    providers = onnx_execution_providers(
+        MPS, ort.get_available_providers(), coreml_cache=str(tmp_path)
+    )
+    x = seeded_input([2, 3, 64, 64], 7)
+
+    tagger = dinov3.Dinov3Tagger(case["config"], tensors, providers)
+    logits = tagger.logits(x)
+
+    assert tagger.providers[0] == "CoreMLExecutionProvider"
+    assert any(tmp_path.iterdir()), "CoreML compiled nothing into its cache"
+    expected = dinov3.Dinov3Tagger(case["config"], tensors, CPU).logits(x)
+    assert np.allclose(logits, expected, atol=1e-2)  # float16 weights
 
 
 def test_a_size_the_provider_cannot_build_is_a_shape_compile_error(

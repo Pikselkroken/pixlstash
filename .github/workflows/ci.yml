@@ -133,6 +133,53 @@ jobs:
           retention-days: 5
           if-no-files-found: error
 
+  # Apple Silicon, not the full suite: Linux has no CoreML, so only here does
+  # ONNX Runtime really compile the tagger through CoreML. Runs the CoreML and
+  # provider-choice tests on the real providers (no --force-cpu). No HF_TOKEN:
+  # these tests download nothing. It runs on drafts too: it is small, and
+  # macOS minutes are free on a public repository.
+  backend_macos:
+    name: backend-macos (CoreML)
+    runs-on: macos-15
+    timeout-minutes: 45
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          # The crate's native build runs here; it needs no git credentials.
+          persist-credentials: false
+
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.12'
+
+      - id: wheel
+        uses: ./.github/actions/libpixlstash-wheel
+
+      - name: Install PixlStash and the wheel
+        env:
+          WHEEL_DIR: ${{ steps.wheel.outputs.wheel-dir }}
+        run: |
+          set -euo pipefail
+          python -m pip install --upgrade pip
+          pip install ".[test,dev]"
+          pip install --force-reinstall --no-deps "$WHEEL_DIR"/libpixlstash-*.whl
+
+      # The real-CoreML test skips where CoreML is missing; here that is a failure.
+      - name: Check ONNX Runtime has CoreML
+        run: |
+          python -c "import onnxruntime as o; p = o.get_available_providers(); print(p); assert 'CoreMLExecutionProvider' in p"
+
+      - name: CoreML and provider tests
+        run: |
+          python -m pytest -q -ra --log-level=INFO --fast-captions \
+            tests/test_onnx_graphs.py \
+            tests/test_pixlstash_tagger_dinov3.py \
+            tests/test_mps_device_check.py \
+            tests/test_mps_memory_and_providers.py \
+            tests/test_florence2_runtime.py
+
   # ---------------------------------------------------------------------------
   # Cheap, high-signal checks. Deliberately has no HF_TOKEN: it runs no pytest
   # step, so it needs no HuggingFace downloads, and the token is kept to the
