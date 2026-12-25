@@ -1003,9 +1003,10 @@ so it keeps working if you change any of them. If you have **Require SSL** on,
 it connects over https and trusts PixlStash's own self-signed certificate.
 The desktop app keeps a separate `server-config.json`, and its shim passes that
 path with `--server-config`; point a hand-written config at it the same way.
-Beside that file the desktop app records the address of its own window each
-time it starts, and `pixlstash-mcp` uses that address first, so the agent
-reaches the desktop app without remote access turned on. Pass `--url` (or set
+Beside that file PixlStash records its address each time it starts, and
+`pixlstash-mcp` uses that address first. So the agent reaches the desktop app
+without remote access turned on, and a server started with `PIXLSTASH_HOST` or
+`PIXLSTASH_PORT`. Pass `--url` (or set
 `PIXLSTASH_URL`) only to point it at a different machine. **Do not copy the
 address out of the desktop app's window** - its port can change between
 launches, so a copied address can stop working the next time PixlStash starts.
@@ -1109,10 +1110,12 @@ them: a ComfyUI workflow draws **character sheets**, one picture with four
 passport photos and two body photos of the same person, and the sheets you keep
 are cut into six pictures each. The Sheets step has two modes, **Text** and
 **Reference and text**, and each lists only the workflows that can draw a sheet
-in it. PixlStash ships six that can: `Qwen-Image 2.1 Sheet`,
-`FLUX.2 Klein 9B Sheet` and `MiniMax H3 Image Sheet (PixlStash)`, each with a
-`from Reference` twin. Your own workflow is listed too once it meets the
-rules below. Add it from Workflows (drop the `.json` on the screen) first.
+in it. PixlStash ships six that can: `Qwen-Image 2.1 Sheet` and
+`FLUX.2 Klein 9B Sheet`, each with a `from Reference` twin, and
+`MiniMax H3 Image T2I (PixlStash)` with
+`MiniMax H3 Image Sheet from Reference (PixlStash)`. Your own workflow is
+listed too once it meets the rules below. Add it from Workflows (drop the
+`.json` on the screen) first.
 Only MOSS-Image's text sheets have been probed for how well they hold the
 layout; the other models' sheets, and every sheet drawn from a reference, have
 not.
