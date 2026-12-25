@@ -479,6 +479,8 @@ class _HeldTask(BaseTask):
 
     def _run_task(self):
         self.started.set()
+        # Only a stop for a test that never releases it: the restore's own work
+        # before the drain can take over 10 s on a slow runner.
         self.release.wait(120)
 
 

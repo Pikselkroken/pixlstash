@@ -119,6 +119,13 @@ class TagSuggestion(LibraryScoped, table=True):
     # Never serialised to the queue, so a control card looks like any other.
     control_state: Optional[str] = Field(default=None)
 
+    # Who had added the Tag row this decision deleted (``Tag.source``), so a
+    # reopen puts the row back as the person's or the tagger's, as it was. NULL
+    # when the decision deleted nothing, when the row had no source, and for a
+    # decision made before migration 0174; a reopen then puts the row back with
+    # no source, as it always has.
+    removed_tag_source: Optional[str] = Field(default=None)
+
     __table_args__ = (
         UniqueConstraint("picture_id", "tag", "source"),
         # Drives the ranked review queue: WHERE status='PENDING' [AND tag=?] ORDER BY score DESC.

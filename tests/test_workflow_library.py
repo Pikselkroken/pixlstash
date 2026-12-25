@@ -1794,6 +1794,34 @@ def test_a_video_is_filed_exactly_as_a_picture_of_the_same_graph(store, writer):
     assert find_comfy_workflow(embedded) == workflow
 
 
+def test_a_comfyui_webp_is_filed_exactly_as_a_png_of_the_same_graph(store):
+    """ComfyUI's Save WebP writes both graphs into EXIF, as ``<key>:<json>``.
+
+    The API prompt goes into Model (0x0110) and the editor workflow into Make
+    (0x010F), where ComfyUI's own WebP writer puts them.
+    """
+    api, workflow = api_graph(TXT2IMG), ui_workflow(TXT2IMG)
+    exif = Image.Exif()
+    exif[0x0110] = "prompt:" + json.dumps(api)
+    exif[0x010F] = "workflow:" + json.dumps(workflow)
+    path = Path(store.image_root) / "comfy-exif.webp"
+    Image.new("RGB", (4, 4), "black").save(path, exif=exif)
+    still = write_png(Path(store.image_root), "comfy-exif.png", api=api)
+    webp_id, still_id = add_picture(store, path.name), add_picture(store, still)
+
+    result = run_extraction(store, [webp_id, still_id])
+
+    assert result["found_workflow"] == 2
+    assert result["found_comfyui"] == 2
+    webp, png = read_picture(store, webp_id), read_picture(store, still_id)
+    assert webp.workflow_instance_hash == instance_hash(api)
+    assert webp.comfyui_positive_prompt == png.comfyui_positive_prompt
+    assert webp.comfyui_models == png.comfyui_models != "[]"
+    assert find_comfy_workflow(ImageUtils.extract_embedded_metadata(str(path))) == (
+        workflow
+    )
+
+
 @pytest.mark.parametrize(
     "name, content",
     [
