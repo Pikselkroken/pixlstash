@@ -12973,6 +12973,49 @@ def test_a_model_only_inside_breaks_its_person_set_and_workflow(shelf_env, old_f
     assert plan["pictures"] == 2
 
 
+def test_the_removal_plan_and_lora_owner_reads_answer_while_the_writer_is_held(
+    shelf_env, old_folder
+):
+    """The removal dialog and the "whose LoRA is this" reads skip the writer.
+
+    They queued on the single writer thread, so during an import each one
+    waited for the batch in flight before it answered (#3254).
+    """
+    server = shelf_env.server
+    digest = _h("dirs-1-lost")
+    _attach(server, digest, "character", shelf_env.character_id)
+    release_writer = threading.Event()
+    writer_started = threading.Event()
+
+    def long_low_slice(_session):
+        writer_started.set()
+        assert release_writer.wait(timeout=20)
+
+    writer = server.vault.db.submit_task(long_low_slice, priority=DBPriority.LOW)
+    executor = ThreadPoolExecutor(max_workers=4)
+    try:
+        assert writer_started.wait(timeout=20)
+        plan = executor.submit(_plan_removal, shelf_env)
+        hashes = executor.submit(
+            model_shelf_service.character_lora_hashes, server.vault
+        )
+        people = executor.submit(
+            model_shelf_service.lora_people, server.vault, [digest]
+        )
+        owners = executor.submit(model_shelf_service.lora_owners, server.vault)
+        assert [p["id"] for p in plan.result(timeout=5)["breaks"]["people"]] == [
+            shelf_env.character_id
+        ]
+        assert digest in hashes.result(timeout=5)
+        assert people.result(timeout=5) == {shelf_env.character_id}
+        assert owners.result(timeout=5)[digest] == {shelf_env.character_id}
+        assert writer.done() is False
+    finally:
+        release_writer.set()
+        executor.shutdown(wait=True)
+        writer.result(timeout=5)
+
+
 def test_a_model_whose_only_row_inside_is_missing_still_breaks_its_person(
     shelf_env, old_folder
 ):

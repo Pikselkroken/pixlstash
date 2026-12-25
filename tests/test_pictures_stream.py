@@ -390,6 +390,19 @@ def test_text_search_and_tag_reads_answer_while_the_writer_is_held(
         session.add(pic)
         session.flush()
         session.add(Tag(picture_id=pic.id, tag="heldwriterteapot"))
+        # A named face, so the thumbnails also read the person's name.
+        character = Character(name="Held Writer Teapot Person")
+        session.add(character)
+        session.flush()
+        session.add(
+            Face(
+                picture_id=pic.id,
+                frame_index=0,
+                face_index=0,
+                character_id=character.id,
+                bbox=[0, 0, 10, 10],
+            )
+        )
         session.commit()
         return int(pic.id)
 
@@ -438,7 +451,10 @@ def test_text_search_and_tag_reads_answer_while_the_writer_is_held(
         assert scored.status_code == 200, scored.text
         thumbnails = thumbs.result(timeout=5)
         assert thumbnails.status_code == 200, thumbnails.text
-        assert str(picture_id) in thumbnails.json(), thumbnails.text
+        assert [
+            face["character_name"]
+            for face in thumbnails.json()[str(picture_id)]["faces"]
+        ] == ["Held Writer Teapot Person"], thumbnails.text
         assert writer_future.done() is False
     finally:
         release_writer.set()
