@@ -131,7 +131,8 @@ runs:
       shell: bash
       run: |
         set -euo pipefail
-        count=$(find ~/.cache/libpixlstash-wheel -name 'libpixlstash-*.whl' | wc -l)
+        # $(( )) drops the spaces macOS's wc pads the count with.
+        count=$(( $(find ~/.cache/libpixlstash-wheel -name 'libpixlstash-*.whl' | wc -l) ))
         if [ "$count" != 1 ]; then
           echo "::error::expected one libpixlstash wheel, found $count"
           exit 1
