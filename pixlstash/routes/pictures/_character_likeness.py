@@ -25,7 +25,6 @@ from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy import or_
 from sqlmodel import Session, select
 
-from pixlstash.database import DBPriority
 from pixlstash.db_models import Face, Picture, PictureSetMember
 from pixlstash.pixl_logging import get_logger
 from pixlstash.routes._helpers import (
@@ -349,15 +348,14 @@ def register_routes(router, server):
         def fetch_faces(session, ids):
             return session.exec(select(Face).where(Face.id.in_(ids))).all()
 
-        candidate_faces = server.vault.db.run_task(fetch_faces, face_ids)
+        candidate_faces = server.vault.db.run_immediate_read_task(fetch_faces, face_ids)
         active_pack = model_pack_of(server.vault)
         reference_faces = comparable_faces(
-            server.vault.db.run_task(
+            server.vault.db.run_immediate_read_task(
                 select_reference_faces_for_character,
                 int(reference_character_id),
                 10,
                 model_pack=active_pack,
-                priority=DBPriority.IMMEDIATE,
             ),
             active_pack,
         )
@@ -475,12 +473,11 @@ def register_routes(router, server):
         # likeness_map is empty). We mirror that below.
         active_pack = model_pack_of(server.vault)
         reference_faces = comparable_faces(
-            server.vault.db.run_task(
+            server.vault.db.run_immediate_read_task(
                 select_reference_faces_for_character,
                 int(reference_character_id),
                 10,
                 model_pack=active_pack,
-                priority=DBPriority.IMMEDIATE,
             ),
             active_pack,
         )
@@ -595,7 +592,7 @@ def register_routes(router, server):
             in_set_ids,
             matched_ids,
             scorable_match_ids,
-        ) = server.vault.db.run_task(gather_signals, scoped_ids)
+        ) = server.vault.db.run_immediate_read_task(gather_signals, scoped_ids)
 
         # Single SQL scoring pass over the live candidate ids that have a
         # matching face with usable features. Reuses the registered
@@ -794,12 +791,11 @@ def register_routes(router, server):
         # ── Reference faces for the character ─────────────────────────────
         active_pack = model_pack_of(server.vault)
         reference_faces = comparable_faces(
-            server.vault.db.run_task(
+            server.vault.db.run_immediate_read_task(
                 select_reference_faces_for_character,
                 int(reference_character_id),
                 10,
                 model_pack=active_pack,
-                priority=DBPriority.IMMEDIATE,
             ),
             active_pack,
         )
