@@ -618,6 +618,14 @@ def test_a_bare_drive_contains_a_reference_folder_on_it(
     )
 
 
+def test_a_whole_drive_holding_an_own_folder_is_refused(windows_validator):
+    """A whole drive ends in a separator already. Wrong if a second one is put
+    behind it: the drive then holds nothing, and a library on it is indexed as
+    reference pictures. Positive control: another drive."""
+    assert own_folder_refusal("E:\\", ["E:\\Library"])
+    assert own_folder_refusal("F:\\", ["E:\\Library"]) is None
+
+
 @pytest.mark.parametrize(
     "path",
     [
@@ -1712,9 +1720,10 @@ class _CaseInsensitiveDriveOs:
 
 def test_other_capitals_do_not_get_past_a_protected_folder(tmp_path, monkeypatch):
     """On a drive that ignores letter case, a path in other capitals names the
-    same folder. It is refused for a PixlStash folder and for a system folder.
-    Positive controls: a reference folder inside the protected one, in other
-    capitals too, and an unrelated folder."""
+    same folder. It is refused for a PixlStash folder and for a system folder,
+    for a link and for a whole reference folder. Positive controls: a reference
+    folder inside the protected one, in other capitals too, and an unrelated
+    folder."""
     library = tmp_path / "library"
     (library / "refs").mkdir(parents=True)
     (tmp_path / "elsewhere").mkdir()
@@ -1728,6 +1737,12 @@ def test_other_capitals_do_not_get_past_a_protected_folder(tmp_path, monkeypatch
         str(shouted / "REFS" / "a.png"), [str(library)], [str(library / "refs")]
     )
     assert not refusal(str(tmp_path / "elsewhere" / "a.png"), [str(library)])
+
+    # A reference folder that is, lies in or holds a PixlStash folder.
+    assert own_folder_refusal(str(shouted), [str(library)])
+    assert own_folder_refusal(str(shouted / "refs"), [str(library)])
+    assert own_folder_refusal(str(shouted), [str(library / "refs")])
+    assert own_folder_refusal(str(tmp_path / "elsewhere"), [str(library)]) is None
 
     monkeypatch.setattr(
         reference_folder_validator, "_get_blocklist", lambda: frozenset([str(library)])

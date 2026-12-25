@@ -3063,9 +3063,10 @@ and on the reads named in the list below:
   folders PixlStash keeps its own files in (`Vault.data_folders`: every
   registered library, the folder of `server-config.json` and `hub.db`, and
   the per-user configuration and data folders) and the reference-folder
-  blocklist (`validate_reference_folder_path`). A registered reference folder
-  that lies inside one of them stays readable, because the folder nearest to
-  the file decides.
+  blocklist (`validate_reference_folder_path`). The folder nearest to the file
+  decides, so a reference folder inside the folder of a custom
+  `--server-config` stays readable. One that overlaps any other of PixlStash's
+  folders is no reference root at all (`own_folder_refusal`, above).
   A share link's recipient (`/share/{slug}`, or a READ token tied to a picture,
   set, character or project: `filter_helpers.is_resource_scoped_request`) is
   sent an original only through `Vault.open_contained_picture`: with every link

@@ -1256,29 +1256,19 @@ class Vault:
         return (self.image_root, *self.reference_folder_roots())
 
     def data_folders(self) -> list[str]:
-        """Every folder PixlStash keeps its own files in, this library's first.
+        """Every folder a link in a reference folder may not lead into.
 
-        Every registered library's folder, the folder of ``server-config.json``
-        (``hub.db`` is beside it), and the per-user configuration and data
-        folders. A vault opened without a hub (the CLI, most tests) knows no
-        other library than its own.
+        :meth:`own_folders`, and the folder of ``server-config.json``, where
+        ``hub.db`` is. A reference folder inside that last one stays readable,
+        but a link from it to a file beside the configuration is refused.
 
         Raises:
             LibraryRootsUnavailable: The hub's library list could not be read.
         """
-        if self._hub is None:
-            folders = [self.image_root]
-        else:
-            folders = library_folders(LibraryRegistry(self._hub), self)
+        folders = self.own_folders()
         if self._server_config_path:
             folders.append(os.path.dirname(os.path.abspath(self._server_config_path)))
-        return [
-            *folders,
-            user_config_dir("pixlstash"),
-            # Electron keeps its folder in the roaming profile on Windows.
-            user_config_dir("pixlstash-desktop", appauthor=False, roaming=True),
-            user_data_dir("pixlstash"),
-        ]
+        return folders
 
     def picture_link_refusal(
         self, path: str, reference_folders: Optional[tuple[str, ...]] = None

@@ -444,7 +444,9 @@ def own_folder_refusal(path: str, own_folders: Iterable[str]) -> str | None:
 
     Compared where *path* leads, so a reference folder that was replaced by a
     link after it was added is judged by its target: a link into the hub or
-    config folder would otherwise serve and index PixlStash's own files.
+    config folder would otherwise serve and index PixlStash's own files. Both
+    ways round are asked of :func:`folder_holding`, as for a single link, so a
+    folder in other letter case and a whole drive are found too.
 
     Args:
         path: The reference folder. Any shape; resolved here.
@@ -453,14 +455,8 @@ def own_folder_refusal(path: str, own_folders: Iterable[str]) -> str | None:
     Returns:
         An error message, or ``None`` when *path* overlaps none of them.
     """
-    folder = canonical_path(path)
     for own in own_folders:
-        own_norm = canonical_path(own)
-        if (
-            folder == own_norm
-            or folder.startswith(own_norm + os.sep)
-            or own_norm.startswith(folder + os.sep)
-        ):
+        if folder_holding(path, [own]) or folder_holding(own, [path]):
             return f"It overlaps a folder PixlStash keeps its own files in ({own})."
     return None
 
