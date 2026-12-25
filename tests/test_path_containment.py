@@ -61,6 +61,7 @@ from pixlstash.tasks.anomaly_region_task import (
     AnomalyRegionOutcome,
     AnomalyRegionResult,
 )
+from pixlstash.tasks.reference_folder_scan_finder import ReferenceFolderScanFinder
 from pixlstash.tasks.reference_folder_scan_task import ReferenceFolderScanTask
 from pixlstash.tasks.missing_watch_folder_import_finder import (
     watch_folder_overlap_roots,
@@ -70,6 +71,7 @@ from pixlstash.services.scrapheap_service import (
     remove_picture_files_and_reconcile_ledger,
 )
 from pixlstash.utils.library_roots import watch_and_reference_folders
+from pixlstash.utils.path_mapper import PathMapper
 from pixlstash.utils.path_utils import LibraryRootsUnavailable
 from pixlstash.utils.caption_file_utils import SIDECAR_TYPE_TAGS, writeback_path
 from pixlstash.utils.image_processing.image_utils import (
@@ -88,6 +90,7 @@ from pixlstash.utils.path_utils import (
 )
 from pixlstash.utils.reference_folder_validator import (
     canonical_path,
+    own_folder_refusal,
     validate_reference_folder_accessible,
     validate_reference_folder_path,
     validate_reference_root,
@@ -960,6 +963,106 @@ def test_vault_supplies_the_reference_roots_the_purge_needs(server, tmp_path):
     os.makedirs(ref_root)
     _add_reference_folder(server, ref_root)
     assert ref_root in server.vault.reference_folder_roots()
+
+
+def test_a_reference_folder_overlapping_an_own_folder_is_refused(tmp_path):
+    """#4495. Inside, equal to or holding a folder of PixlStash's own, and
+    judged where a link leads. Positive control: an unrelated folder passes."""
+    own = tmp_path / "own"
+    (own / "inner").mkdir(parents=True)
+    elsewhere = tmp_path / "photos"
+    elsewhere.mkdir()
+    link = tmp_path / "link"
+    link.symlink_to(own / "inner")
+
+    for folder in (own, own / "inner", tmp_path, link):
+        assert own_folder_refusal(str(folder), [str(own)]), folder
+    assert own_folder_refusal(str(elsewhere), [str(own)]) is None
+
+
+def _swap_for_a_link(folder: Path, target: Path) -> None:
+    shutil.rmtree(folder)
+    folder.symlink_to(target, target_is_directory=True)
+
+
+def test_a_reference_folder_swapped_for_a_link_into_an_own_folder_is_not_served(
+    server, tmp_path, monkeypatch
+):
+    """#4495. A reference folder replaced by a link into PixlStash's data
+    folder after it was added is no longer a library root, so no picture is
+    served from it. Positive control: before the swap it is."""
+    own = tmp_path / "pixlstash-data"
+    _write_distinct_png(own / "private.png")
+    monkeypatch.setattr("pixlstash.vault.user_data_dir", lambda *a, **k: str(own))
+    folder = tmp_path / "swapped-refs"
+    _write_distinct_png(folder / "private.png")
+    _add_reference_folder(server, str(folder))
+    stored = str(folder / "private.png")
+
+    assert str(folder) in server.vault.reference_folder_roots()
+    assert server.vault.library_picture_path(stored) == stored
+
+    _swap_for_a_link(folder, own)
+
+    assert str(folder) not in server.vault.reference_folder_roots()
+    assert str(folder) in server.vault.reference_folder_roots(validated=False)
+    assert server.vault.library_picture_path(stored) is None
+    assert server.vault.contained_picture_path(stored) is None
+    with pytest.raises(OSError):
+        server.vault.open_contained_picture(stored)
+
+
+def test_a_mapped_reference_folder_swapped_for_a_link_into_an_own_folder_is_dropped(
+    server, tmp_path, monkeypatch
+):
+    """#4495, Docker. The stored host path does not exist in the container, so
+    the mapped folder is the one checked. Positive control: before the swap it
+    is a root."""
+    own = tmp_path / "mapped-pixlstash-data"
+    own.mkdir()
+    monkeypatch.setattr("pixlstash.vault.user_data_dir", lambda *a, **k: str(own))
+    folder = tmp_path / "mapped-refs"
+    folder.mkdir()
+    host = "/host-only/refs"
+    mapper = PathMapper({host: str(folder)})
+    monkeypatch.setattr(server.vault, "_path_mapper", mapper)
+    _add_reference_folder(server, host)
+    mapped = mapper.resolve(host)
+
+    assert mapped in server.vault.reference_folder_roots()
+
+    _swap_for_a_link(folder, own)
+
+    assert mapped not in server.vault.reference_folder_roots()
+    assert host not in server.vault.reference_folder_roots()
+
+
+def test_the_scan_refuses_a_reference_folder_swapped_for_a_link_into_an_own_folder(
+    server, tmp_path
+):
+    """#4495. The scan marks the swapped folder unreachable instead of indexing
+    PixlStash's own files. Positive control: before the swap it is scanned."""
+    own = tmp_path / "pixlstash-config"
+    own.mkdir()
+    folder = tmp_path / "scanned-refs"
+    folder.mkdir()
+    rf_id = _add_reference_folder(server, str(folder))
+    finder = ReferenceFolderScanFinder(
+        database=server.vault.db,
+        path_mapper=PathMapper(),
+        own_folders=lambda: [str(own)],
+    )
+
+    task = finder.find_task()
+    assert task is not None and task.params["folder_id"] == rf_id
+
+    _swap_for_a_link(folder, own)
+
+    assert finder.find_task() is None
+    status = server.vault.db.run_task(
+        lambda session: session.get(ReferenceFolder, rf_id).status
+    )
+    assert status == ReferenceFolderStatus.MOUNT_ERROR
 
 
 def test_an_unreadable_reference_folder_table_raises_rather_than_reporting_none(

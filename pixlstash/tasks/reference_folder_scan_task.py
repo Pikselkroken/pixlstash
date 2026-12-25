@@ -56,9 +56,11 @@ from pixlstash.utils.image_processing.image_utils import ImageUtils, THUMBNAIL_E
 from pixlstash.utils.image_processing.video_utils import VideoUtils
 from pixlstash.utils.media_files import (
     has_hidden_component,
+    in_library_data_folder,
     is_cached_render,
     is_hidden_entry,
     is_supported_media_file,
+    library_data_folders,
 )
 from pixlstash.pixl_logging import get_logger
 from pixlstash.services.layout_move_service import (
@@ -365,6 +367,7 @@ class ReferenceFolderScanTask(BaseTask):
                 skip_dirs |= {
                     os.path.join(resolved, name) for name in _ROOT_INTERNAL_DIRS
                 }
+                skip_dirs |= library_data_folders(resolved)
             detected = detect_folder_suffixes(resolved, skip_dirs=skip_dirs)
             seed: dict[str, str] = {}
             if self._tags_suffix is None:
@@ -456,8 +459,10 @@ class ReferenceFolderScanTask(BaseTask):
                     or is_hidden_entry(name)
                     or (
                         self._is_root
-                        and root == resolved
-                        and name in _ROOT_INTERNAL_DIRS
+                        and (
+                            (root == resolved and name in _ROOT_INTERNAL_DIRS)
+                            or in_library_data_folder(full, resolved)
+                        )
                     )
                 ):
                     unscanned_roots.append(full)
