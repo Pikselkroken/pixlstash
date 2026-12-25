@@ -170,8 +170,8 @@ export async function discardLibrary(uuid) {
  * The folders of the library root that pictures are filed in, for the Media
  * sidebar's Folders tree (#2458). Owner only.
  *
- * @param {{changed?: boolean}} [options] - `changed` to also read when each
- *   folder last changed, which looks at every folder on the disk.
+ * @param {{changed?: boolean}} [options] - `changed` to also read when a
+ *   picture in each folder last changed.
  * @returns {Promise<{folders: Array<{path: string, name: string, kind: string,
  *   entity_id: number|null, project_id: number|null, count: number,
  *   changed_at: number|null}>}>}
@@ -180,6 +180,17 @@ export async function listLibraryFolders({ changed = false } = {}) {
   return unwrap(
     apiClient.get("/library/folders", changed ? { params: { changed } } : undefined),
   );
+}
+
+/**
+ * When a picture of each person and set last changed, for the Media sidebar's
+ * Recently changed order. Owner only.
+ *
+ * @returns {Promise<{characters: Object<string, number>,
+ *   sets: Object<string, number>}>} Unix seconds by id.
+ */
+export async function listLibraryChanges() {
+  return unwrap(apiClient.get("/library/changes"));
 }
 
 /**

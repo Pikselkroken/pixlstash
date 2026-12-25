@@ -38,6 +38,10 @@ from pixlstash.services.layout_move_service import (
 )
 from pixlstash.services.library_settings_service import get_layout, set_layout
 from pixlstash.services.operation_log_service import request_context
+from pixlstash.services.picture_changes_service import (
+    library_changes,
+    library_folder_changes,
+)
 from pixlstash.pixl_logging import get_logger
 from pixlstash.utils.host_open import open_in_file_manager
 from pixlstash.utils.library_layout import (
@@ -356,14 +360,21 @@ class LibraryFolder(BaseModel):
     changed_at: Optional[float] = Field(
         default=None,
         description=(
-            "Unix seconds of the last change to the files here or below. Only "
-            "with `changed`; null when the disk could not be read."
+            "Unix seconds of the last change to a picture here or below. Only "
+            "with `changed`."
         ),
     )
 
 
 class LibraryFoldersResponse(BaseModel):
     folders: list[LibraryFolder]
+
+
+class LibraryChangesResponse(BaseModel):
+    characters: dict[int, float] = Field(
+        description="Unix seconds by person id; no entry for one with no picture."
+    )
+    sets: dict[int, float] = Field(description="The same, by set id.")
 
 
 class LibraryFolderPicturesResponse(BaseModel):
@@ -596,7 +607,7 @@ def create_router(server) -> APIRouter:
         description=(
             "Every folder of the library root that holds a picture, or holds a "
             "folder that does, read from the pictures' stored paths rather "
-            "than the disk (only `changed` reads the disk). Each level is read through the library's layout, "
+            "than the disk. Each level is read through the library's layout, "
             "so one naming a project, person or set carries its id. Backs the "
             "Media sidebar's Folders tree."
         ),
@@ -605,11 +616,30 @@ def create_router(server) -> APIRouter:
     def list_library_folders(
         changed: bool = Query(
             default=False,
-            description="Also read when each folder last changed, from the disk.",
+            description="Also say when a picture in each folder last changed.",
         ),
     ):
-        folders = library_folders(server.vault, changed=changed)
+        folders = library_folders(server.vault)
+        if changed and folders:
+            changes = library_folder_changes(server.vault)
+            for folder in folders:
+                folder["changed_at"] = changes.get(folder["path"])
         return LibraryFoldersResponse(folders=folders)
+
+    @router.get(
+        "/library/changes",
+        include_in_schema=False,
+        summary="When each person's and set's pictures last changed",
+        description=(
+            "The last time a picture of each person and set was imported or "
+            "edited: tags, caption, rating, assignments and so on, not what "
+            "PixlStash tags or captions by itself. Backs the Media sidebar's "
+            "Recently changed order."
+        ),
+        response_model=LibraryChangesResponse,
+    )
+    def list_library_changes():
+        return library_changes(server.vault)
 
     @router.get(
         "/library/folders/pictures",

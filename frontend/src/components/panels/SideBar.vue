@@ -16,6 +16,7 @@ import PictureSetEditor from "../editors/PictureSetEditor.vue";
 import ProjectEditor from "../editors/ProjectEditor.vue";
 import ProjectFiles from "./ProjectFiles.vue";
 import SidebarScopeSlot from "./SidebarScopeSlot.vue";
+import { useWsStore } from "../../stores/useWsStore";
 import SidebarOrderMenu from "./SidebarOrderMenu.vue";
 import SidebarResizeHandle from "./SidebarResizeHandle.vue";
 import UserSettingsDialog from "../settings/UserSettingsDialog.vue";
@@ -54,6 +55,7 @@ import {
 import {
   inspectLibraryPath,
   listLibraryFolderPictures,
+  listLibraryChanges,
   listLibraryFolders,
   openLibraryFolder,
 } from "../../api/libraries";
@@ -100,6 +102,7 @@ import {
   ancestorsOf,
   buildSetTree,
   flattenBranch,
+  treeChanges,
   treeGuideX,
   treeSpacerWidth,
 } from "../../utils/setTree.js";
@@ -169,6 +172,7 @@ const lockedSetsStore = useLockedSetsStore();
 // Failures and outcomes report through the notice surface rather than a
 // blocking native alert() (docs/design/notice-surface.md §1).
 const noticeStore = useNoticeStore();
+const wsStore = useWsStore();
 const { confirm } = useConfirm();
 
 /**
@@ -3042,6 +3046,10 @@ const [libraryOrder, setLibraryOrder] = rememberedPerLibrary("libraryOrder", [
   "people",
   "sets",
 ]);
+const [librarySort, setLibrarySort] = rememberedPerLibrary("librarySort", [
+  "name",
+  "changed",
+]);
 const [folderOrder, setFolderOrder] = rememberedPerLibrary("folderOrder", [
   "type",
   "name",
@@ -3103,9 +3111,13 @@ const TREE_MODE_OPTIONS = [
 
 // Narrower than this the two words do not fit beside the order button.
 const TREE_SWITCH_LABELS_FROM = 228;
-const LIBRARY_ORDER_OPTIONS = [
+const SECTION_ORDER_OPTIONS = [
   { id: "people", label: "People first" },
   { id: "sets", label: "Sets first" },
+];
+const LIBRARY_SORT_OPTIONS = [
+  { id: "name", label: "Name", hint: "A–Z" },
+  { id: "changed", label: "Recently changed" },
 ];
 const FOLDER_ORDER_OPTIONS = [
   { id: "type", label: "Type", hint: "projects, people, sets" },
@@ -3226,8 +3238,15 @@ const libraryScope = computed(() =>
  */
 function makeLibraryList(scope) {
   const inScope = (e) => scope === undefined || inProjectBranch(e, scope);
-  const allChars = sortedCharacters.value.filter(inScope);
-  const allSets = nonReferenceSets.value.filter(inScope);
+  let allChars = sortedCharacters.value.filter(inScope);
+  let allSets = nonReferenceSets.value.filter(inScope);
+  if (libraryByChange.value) {
+    const changed = treeChanges(allSets, libraryChanges.value);
+    // Sorting is stable, so a tie or no time at all keeps the name order.
+    const newest = (times) => (a, b) => (times[b.id] ?? 0) - (times[a.id] ?? 0);
+    allChars = allChars.sort(newest(changed.characters));
+    allSets = allSets.sort(newest(changed.sets));
+  }
   const query = findQuery.value;
   const finding = isFinding.value;
   const chars = finding
@@ -3318,8 +3337,65 @@ async function fetchLibraryFolders() {
 }
 
 watch(foldersMode, (on) => on && fetchLibraryFolders(), { immediate: true });
-// The dates are only read when this order needs them.
-watch(folderOrder, (order) => order === "changed" && fetchLibraryFolders());
+
+// The menu's groups for the drawing on screen.
+const orderGroups = computed(() =>
+  foldersMode.value
+    ? [{ label: "Order", options: FOLDER_ORDER_OPTIONS, value: folderOrder.value, pick: setFolderOrder }]
+    : [
+        { label: "Order", options: SECTION_ORDER_OPTIONS, value: libraryOrder.value, pick: setLibraryOrder },
+        { label: "Within each", options: LIBRARY_SORT_OPTIONS, value: librarySort.value, pick: setLibrarySort },
+      ],
+);
+
+// Recently changed: the times are only read while an order needs them.
+const libraryByChange = computed(
+  () => showsFolders.value && !foldersMode.value && librarySort.value === "changed",
+);
+const libraryChanges = ref({ characters: {}, sets: {} });
+let libraryChangesEpoch = 0;
+
+async function fetchLibraryChanges() {
+  if (!libraryByChange.value) return;
+  const epoch = (libraryChangesEpoch += 1);
+  try {
+    const changes = await listLibraryChanges();
+    if (epoch === libraryChangesEpoch) libraryChanges.value = changes;
+  } catch (e) {
+    if (epoch !== libraryChangesEpoch) return;
+    console.warn("Failed to read when people and sets last changed", e);
+    noticeStore.error(`Couldn't sort by recently changed. ${noticeDetail(e)}`, {
+      key: "library-changes",
+    });
+  }
+}
+
+const foldersByChange = computed(
+  () => foldersMode.value && folderOrder.value === "changed",
+);
+watch(libraryByChange, (on) => on && fetchLibraryChanges(), { immediate: true });
+watch(foldersByChange, (on) => on && fetchLibraryFolders());
+
+// These edits do not refresh the sidebar, but they are changes. Only this
+// tab's own: background tagging would read again all the while it runs.
+let changesTimer = null;
+watch(
+  () => [
+    wsStore.wsTagUpdate,
+    wsStore.wsDescriptionUpdate,
+    wsStore.wsOrientationUpdate,
+  ],
+  (now, before) => {
+    if (!libraryByChange.value && !foldersByChange.value) return;
+    if (now.every((signal, i) => signal === before[i] || signal.external)) return;
+    clearTimeout(changesTimer);
+    changesTimer = setTimeout(() => {
+      fetchLibraryChanges();
+      if (foldersByChange.value) fetchLibraryFolders();
+    }, 800);
+  },
+);
+onBeforeUnmount(() => clearTimeout(changesTimer));
 
 const folderRows = computed(() =>
   folderTreeRows({
@@ -4122,6 +4198,7 @@ function refreshSidebar(options = {}) {
   fetchSharedIds();
   fetchSidebarData();
   fetchLibraryFolders();
+  fetchLibraryChanges();
 }
 
 async function fetchCharacterThumbnail(characterId) {
@@ -5769,11 +5846,7 @@ defineExpose({
               @update:model-value="setTreeMode"
             />
             <SidebarOrderMenu
-              :options="foldersMode ? FOLDER_ORDER_OPTIONS : LIBRARY_ORDER_OPTIONS"
-              :model-value="foldersMode ? folderOrder : libraryOrder"
-              @update:model-value="
-                foldersMode ? setFolderOrder($event) : setLibraryOrder($event)
-              "
+              :groups="orderGroups"
             />
           </div>
           <div

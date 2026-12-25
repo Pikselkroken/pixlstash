@@ -1185,19 +1185,20 @@ def picture_exists(vault, picture_id: int) -> bool:
     )
 
 
-def _filed_folders(session: Session, root_path: str, *, deleted: bool = False):
+def filed_folders(session: Session, root_path: str, *, with_deleted: bool = False):
     """Each library picture filed in a folder of *root_path*, as ``(id, parts)``.
 
     ``parts`` are the folder's names from the root down. Read from the stored
     paths, never the disk. Reference-folder pictures are left out, deleted ones
-    too (or, with *deleted*, everything but the deleted ones), and so is a picture at the root itself or one that reaches the root only
-    through a symlink.
+    too unless *with_deleted*, and so is a picture at the root itself or one
+    that reaches the root only through a symlink.
     """
-    for picture_id, stored in session.exec(
-        select(Picture.id, Picture.file_path).where(
-            Picture.reference_folder_id.is_(None), Picture.deleted.is_(deleted)
-        )
-    ).all():
+    query = select(Picture.id, Picture.file_path).where(
+        Picture.reference_folder_id.is_(None)
+    )
+    if not with_deleted:
+        query = query.where(Picture.deleted.is_(False))
+    for picture_id, stored in session.exec(query).all():
         if not stored:
             continue
         absolute = os.path.abspath(
@@ -1246,7 +1247,7 @@ def library_folder_tree(session: Session, image_root: Optional[str]) -> list:
     vocabulary = library_vocabulary(session, [layout])
 
     counts: dict = {}
-    for _, parts in _filed_folders(session, root_path):
+    for _, parts in filed_folders(session, root_path):
         for depth in range(1, len(parts) + 1):
             path = "/".join(parts[:depth])
             counts[path] = counts.get(path, 0) + 1
@@ -1302,82 +1303,9 @@ def library_folder_tree(session: Session, image_root: Optional[str]) -> list:
     return folders
 
 
-def library_folders(vault, *, changed: bool = False) -> list:
-    """:func:`library_folder_tree` for the open library.
-
-    With *changed*, each folder also carries ``changed_at``
-    (:func:`stamp_folder_changes`), which reads every folder on the disk.
-    """
-    folders = vault.db.run_immediate_read_task(library_folder_tree, vault.image_root)
-    if changed and folders:
-        deletions = vault.db.run_immediate_read_task(
-            library_folder_deletions, vault.image_root
-        )
-        # Outside the read tasks: a slow drive must not hold a database reader.
-        stamp_folder_changes(vault.image_root, folders, deletions)
-    return folders
-
-
-def library_folder_deletions(session: Session, image_root: str) -> dict:
-    """When a picture in each folder, or below it, last went to the Scrapheap.
-
-    Its file stays where it is until the purge, so the folder's own modified
-    date does not show it.
-
-    Returns:
-        Unix seconds by folder path, for folders with such a picture.
-    """
-    deleted_at = dict(
-        session.exec(
-            select(Picture.id, Picture.deleted_at).where(
-                Picture.deleted.is_(True), Picture.deleted_at.is_not(None)
-            )
-        ).all()
-    )
-    latest: dict = {}
-    for picture_id, parts in _filed_folders(
-        session, os.path.abspath(image_root), deleted=True
-    ):
-        if picture_id not in deleted_at:
-            continue
-        when = deleted_at[picture_id].timestamp()
-        for depth in range(1, len(parts) + 1):
-            path = "/".join(parts[:depth])
-            latest[path] = max(latest.get(path, when), when)
-    return latest
-
-
-def stamp_folder_changes(image_root: str, folders: list, deletions: dict) -> None:
-    """Set ``changed_at`` on each folder of :func:`library_folder_tree`.
-
-    Unix seconds: the newest of the modified dates of the folder and the listed
-    folders below it, and of *deletions*. The disk's date moves when a file is
-    added, moved in or out, removed, or replaced, as a saved caption file is.
-    None when the folder cannot be read (an unplugged drive) and nothing else
-    dates it.
-    """
-    newest = dict(deletions)
-    unread = []
-    # Children before their parents, so each hands its date up.
-    for folder in sorted(folders, key=lambda f: f["path"].count("/"), reverse=True):
-        path = folder["path"]
-        try:
-            modified = os.stat(os.path.join(image_root, *path.split("/"))).st_mtime
-            newest[path] = max(newest.get(path, modified), modified)
-        except OSError as exc:
-            unread.append((path, exc))
-        folder["changed_at"] = newest.get(path)
-        parent = path.rpartition("/")[0]
-        if parent and path in newest:
-            newest[parent] = max(newest.get(parent, newest[path]), newest[path])
-    if unread:
-        logger.warning(
-            "Could not read the modified date of %d folder(s) under %r; they sort "
-            "without it. First: %r (%s)",
-            len(unread),
-            image_root,
-            *unread[0],
-        )
+def library_folders(vault) -> list:
+    """:func:`library_folder_tree` for the open library."""
+    return vault.db.run_immediate_read_task(library_folder_tree, vault.image_root)
 
 
 def library_folder_picture_ids(
@@ -1397,7 +1325,7 @@ def library_folder_picture_ids(
     wanted = path.split("/")
     return sorted(
         picture_id
-        for picture_id, parts in _filed_folders(session, os.path.abspath(image_root))
+        for picture_id, parts in filed_folders(session, os.path.abspath(image_root))
         if parts[: len(wanted)] == wanted
     )
 

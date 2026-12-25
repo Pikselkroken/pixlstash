@@ -102,7 +102,7 @@ describe("folderTreeRows", () => {
     expect(paths("count", "Portraits/")).toEqual([
       "Portraits/Courier", "Portraits/2024", "Portraits/Refs",
     ]);
-    // 2024 has no date (its drive could not be read): after the dated ones.
+    // 2024 has no date: after the dated ones.
     expect(paths("changed", "Portraits/")).toEqual([
       "Portraits/Courier", "Portraits/Refs", "Portraits/2024",
     ]);

@@ -365,6 +365,8 @@ READ_BLOCKED_GET_PATHS: frozenset[str] = frozenset(
         "/api/v1/favourites",
         "/api/v1/insights",
         "/api/v1/libraries",
+        # When each person's and set's pictures last changed.
+        "/api/v1/library/changes",
         # The Folders tree (#2458): the owner's folder names and counts.
         "/api/v1/library/folders",
         # The pictures one Folders-tree folder holds (#3831).

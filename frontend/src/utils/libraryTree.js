@@ -59,7 +59,7 @@ const FOLDER_ORDERS = {
   type: (a, b) => KIND_ORDER[a.kind] - KIND_ORDER[b.kind],
   name: () => 0,
   count: (a, b) => b.count - a.count,
-  // A folder the disk gave no date for sorts after the dated ones.
+  // A folder with no time yet sorts after the dated ones.
   changed: (a, b) => (b.changedAt ?? 0) - (a.changedAt ?? 0),
 };
 

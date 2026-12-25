@@ -2756,6 +2756,7 @@ Modules in [pixlstash/services/](../pixlstash/services/) contain business logic 
 | [services/tag_suggestion_service.py](../pixlstash/services/tag_suggestion_service.py) | Human half of the tag-suggestion review queue: list ranked suspects and apply (write through to `Tag`) or dismiss them |
 | [services/tag_scan_service.py](../pixlstash/services/tag_scan_service.py) | On-demand near-neighbour tag scan — finds one tag's suspects and appends them; reuses the shared `knn_disagreement_with_neighbors` kernel so CLI and UI can't drift. `scan_boundary` is the second candidate source (`source="model"`): the unreviewed pictures (`label_state` UNKNOWN) whose confidence is closest to the tag's effective threshold, nearest first, capped; both sources write through `_write_suspects`. A review scan tops its page up to `REVIEW_PAGE_SIZE` from the vote's uncut ranking (`_fill_review_page`), below every shipped card |
 | [services/review_service.py](../pixlstash/services/review_service.py) | Service layer for review sessions (one tag + a frozen scope + one scan's results): create, scan-once, append-only refresh, archive/abort, and per-item decisions. `Review.source` and `candidate_limit` freeze which candidate source fills the queue, so a refresh asks the same way |
+| [services/picture_changes_service.py](../pixlstash/services/picture_changes_service.py) | When each picture, person, set and Folders-tree folder last changed, derived on request from the operation log, the human label ledger and import times (§24.4) |
 | [services/operation_log_service.py](../pixlstash/services/operation_log_service.py) | The operation log (§21): snapshots the reversible metadata facets of the affected pictures before and after a mutation, records the diff as one append-only `Operation` row (with a batch id when it is part of a bulk action), and applies a recorded state back for undo/redo. `run_recorded_metadata_task` is the wrapper mutation sites call instead of `vault.db.run_task`, so capture, mutation and recording share one queued task |
 | [services/impossible_tag_clear_service.py](../pixlstash/services/impossible_tag_clear_service.py) | Bulk-clear the filter-implied wrong tags for the human-reviewed "Impossible tags" grid selection (recording a human NEG per removed tag), plus the symmetric undo; used by the impossible-tags routes |
 
@@ -10487,12 +10488,16 @@ left out.
 `GET /library/folders/pictures?path=` (owner only, #3831) answers the ids of
 the pictures one folder's count counts (`library_folder_picture_ids`, the same
 stored-path read), for the Folders row menu's Create set and Create person.
-`GET /library/folders?changed=true` adds `changed_at` (`stamp_folder_changes`):
-the newest of the folder's modified date on disk, the listed folders below it,
-and the last time a picture there went to the Scrapheap, whose file stays put.
-It is the one part that reads the disk, one `stat` per folder outside the
-database read, so it is only read when asked for. A folder that cannot be read
-answers null.
+`GET /library/folders?changed=true` adds `changed_at`, and `GET /library/changes`
+(owner only) gives the same time per person and set, for the sidebar's Recently
+changed order. `picture_changes_service` derives both on request, with nothing
+stored or cached: a picture's last change is the newest of its import, its
+operation-log rows (or their undo) and its human label-ledger rows, which tag
+reviews write without an operation. Background tagging and captioning write
+neither, so they do not count, and layout moves are left out. A person or set is
+dated by the pictures it holds now, so taking one out does not date it. For
+100k pictures and a million edits it takes about 1 s for people and sets and 2 s
+for folders, so it is only read while that order is selected.
 
 ### 24.5 Reconciling moves made outside PixlStash
 

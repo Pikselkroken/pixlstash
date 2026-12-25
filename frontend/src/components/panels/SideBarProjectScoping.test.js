@@ -88,6 +88,7 @@ vi.mock("vue-router", () => ({
 
 
 import { isReadOnly, sessionContext } from "../../utils/apiClient";
+import { useWsStore } from "../../stores/useWsStore";
 import { useSidebarStore } from "../../stores/useSidebarStore";
 import { useSelectionStore } from "../../stores/useSelectionStore";
 import { useFilterStore } from "../../stores/useFilterStore";
@@ -431,6 +432,11 @@ describe("the project dropdown under the switch (#2159, #2448)", () => {
 });
 
 describe("the order of the tree", () => {
+  const orderGroup = (wrapper, label) =>
+    wrapper
+      .findComponent({ name: "SidebarOrderMenu" })
+      .props("groups")
+      .find((group) => group.label === label);
   const heads = (wrapper) =>
     wrapper
       .findAll(".sidebar-section-title")
@@ -449,9 +455,7 @@ describe("the order of the tree", () => {
     await refreshAndSettle(wrapper);
     expect(heads(wrapper)).toEqual(["People", "Sets"]);
 
-    wrapper
-      .findComponent({ name: "SidebarOrderMenu" })
-      .vm.$emit("update:modelValue", "sets");
+    orderGroup(wrapper, "Order").pick("sets");
     await flushPromises();
     expect(heads(wrapper)).toEqual(["Sets", "People"]);
     // Enter opens the first match drawn: the set, not Ada.
@@ -485,17 +489,74 @@ describe("the order of the tree", () => {
     await flushPromises();
     expect(reads().at(-1)[1]?.params?.changed).toBeUndefined();
 
-    const menu = wrapper.findComponent({ name: "SidebarOrderMenu" });
-    expect(menu.props("options").map((o) => o.id)).toEqual([
+    expect(orderGroup(wrapper, "Order").options.map((o) => o.id)).toEqual([
       "type", "name", "count", "changed",
     ]);
-    menu.vm.$emit("update:modelValue", "changed");
+    orderGroup(wrapper, "Order").pick("changed");
     await flushPromises();
     expect(reads().at(-1)[1].params.changed).toBe(true);
     // Library keeps its own order.
     wrapper.vm.setTreeMode("library");
     await flushPromises();
-    expect(menu.props("modelValue")).toBe("people");
+    expect(orderGroup(wrapper, "Order").value).toBe("people");
+    expect(orderGroup(wrapper, "Within each").value).toBe("name");
+    wrapper.unmount();
+  });
+
+  it("sorts People and Sets by the last change, and reads it again after a tag edit", async () => {
+    let times = { characters: { 1: 10, 2: 20 }, sets: { 7: 10, 8: 20, 9: 30 } };
+    apiGet.mockImplementation((url) => {
+      const u = String(url);
+      if (u.includes("/library/changes")) return Promise.resolve({ data: times });
+      if (u.includes("/picture_sets"))
+        return Promise.resolve({
+          data: [
+            { id: 7, name: "Alps", picture_count: 1 },
+            { id: 8, name: "Bern", picture_count: 1 },
+            { id: 9, name: "Inner", picture_count: 1, parent_set_id: 7 },
+          ],
+        });
+      if (/\/characters(\?|$)/.test(u))
+        return Promise.resolve({
+          data: [{ id: 1, name: "Ada", image_count: 1 }, { id: 2, name: "Bo", image_count: 1 }],
+        });
+      return Promise.resolve(respond(url));
+    });
+    const reads = () =>
+      apiGet.mock.calls.filter(([url]) => String(url) === "/library/changes").length;
+    const wrapper = mountSidebar();
+    await refreshAndSettle(wrapper);
+    const drawn = () => {
+      const [list] = wrapper.vm.libraryBranches;
+      return [
+        list.characters.map((c) => c.name),
+        list.setSections.map((section) => section.root.name),
+      ];
+    };
+    expect(drawn()).toEqual([["Ada", "Bo"], ["Alps", "Bern"]]);
+    expect(reads()).toBe(0);
+
+    orderGroup(wrapper, "Within each").pick("changed");
+    await flushPromises();
+    // Alps leads Bern through the newer set inside it.
+    expect(drawn()).toEqual([["Bo", "Ada"], ["Alps", "Bern"]]);
+
+    vi.useFakeTimers();
+    try {
+      times = { characters: { 1: 40, 2: 20 }, sets: { 7: 10, 8: 50, 9: 30 } };
+      const before = reads();
+      const ws = useWsStore();
+      ws.wsTagUpdate = { key: 1, pictureIds: [5], external: true };
+      await vi.advanceTimersByTimeAsync(1000);
+      expect(reads()).toBe(before);
+      ws.wsTagUpdate = { key: 2, pictureIds: [5], external: false };
+      await vi.advanceTimersByTimeAsync(1000);
+      expect(reads()).toBe(before + 1);
+    } finally {
+      vi.useRealTimers();
+    }
+    await flushPromises();
+    expect(drawn()).toEqual([["Ada", "Bo"], ["Bern", "Alps"]]);
     wrapper.unmount();
   });
 });

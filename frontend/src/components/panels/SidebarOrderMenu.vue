@@ -1,6 +1,6 @@
 <template>
   <!-- How the tree under the Library / Folders switch is ordered. One button
-       for both drawings; the caller passes the orders the one on screen has. -->
+       for both drawings; the caller passes the choices the one on screen has. -->
   <v-menu v-model="open" location="bottom start" :offset="4">
     <template #activator="{ props: menuProps }">
       <AppBarButton
@@ -8,7 +8,7 @@
         icon="sort"
         icon-size="16"
         :open="open"
-        :tooltip="`Order: ${current.label.toLowerCase()}`"
+        :tooltip="`Order: ${summary}`"
         aria-haspopup="menu"
         data-testid="sidebar-order"
       />
@@ -21,23 +21,33 @@
       data-testid="sidebar-order-menu"
       @keydown="onMenuKeydown"
     >
-      <div class="section-label ctx-label" role="presentation">Order</div>
-      <button
-        v-for="option in options"
-        :key="option.id"
-        type="button"
-        class="ctx-item"
-        role="menuitemradio"
-        :aria-checked="option.id === modelValue ? 'true' : 'false'"
-        @click="pick(option.id)"
-      >
-        <v-icon v-if="option.id === modelValue" class="ctx-icon" aria-hidden="true"
-          >mdi-check</v-icon
-        >
-        <span v-else class="ctx-icon" aria-hidden="true"></span>
-        <span class="ctx-label-text">{{ option.label }}</span>
-        <span v-if="option.hint" class="ctx-meta">{{ option.hint }}</span>
-      </button>
+      <template v-for="(group, i) in groups" :key="group.label">
+        <div v-if="i" class="ctx-sep" role="separator"></div>
+        <div role="group" :aria-label="group.label">
+          <div class="section-label ctx-label" role="presentation">
+            {{ group.label }}
+          </div>
+          <button
+            v-for="option in group.options"
+            :key="option.id"
+            type="button"
+            class="ctx-item"
+            role="menuitemradio"
+            :aria-checked="option.id === group.value ? 'true' : 'false'"
+            @click="pick(group, option.id)"
+          >
+            <v-icon
+              v-if="option.id === group.value"
+              class="ctx-icon"
+              aria-hidden="true"
+              >mdi-check</v-icon
+            >
+            <span v-else class="ctx-icon" aria-hidden="true"></span>
+            <span class="ctx-label-text">{{ option.label }}</span>
+            <span v-if="option.hint" class="ctx-meta">{{ option.hint }}</span>
+          </button>
+        </div>
+      </template>
     </div>
   </v-menu>
 </template>
@@ -49,20 +59,21 @@ import AppBarButton from "../widgets/AppBarButton.vue";
 import { onMenuKeydown } from "../../utils/menuKeyboard.js";
 
 const props = defineProps({
-  // [{ id, label, hint? }]
-  options: { type: Array, required: true },
-  modelValue: { type: String, required: true },
+  // [{ label, options: [{ id, label, hint? }], value, pick(id) }]
+  groups: { type: Array, required: true },
 });
-const emit = defineEmits(["update:modelValue"]);
 
 const open = ref(false);
-const current = computed(() =>
-  props.options.find((option) => option.id === props.modelValue),
+const summary = computed(() =>
+  props.groups
+    .map(({ options, value }) => options.find((o) => o.id === value).label)
+    .join(", ")
+    .toLowerCase(),
 );
 
-function pick(id) {
+function pick(group, id) {
   open.value = false;
-  emit("update:modelValue", id);
+  group.pick(id);
 }
 </script>
 
