@@ -430,6 +430,76 @@ describe("the project dropdown under the switch (#2159, #2448)", () => {
   });
 });
 
+describe("the order of the tree", () => {
+  const heads = (wrapper) =>
+    wrapper
+      .findAll(".sidebar-section-title")
+      .map((head) => head.text())
+      .filter((text) => text !== "Review");
+
+  it("puts Sets over People, in Find too, and remembers it", async () => {
+    apiGet.mockImplementation((url) =>
+      Promise.resolve(
+        String(url).includes("/picture_sets")
+          ? { data: [{ id: 9, name: "Adriatic", picture_count: 2 }] }
+          : respond(url),
+      ),
+    );
+    let wrapper = mountSidebar();
+    await refreshAndSettle(wrapper);
+    expect(heads(wrapper)).toEqual(["People", "Sets"]);
+
+    wrapper
+      .findComponent({ name: "SidebarOrderMenu" })
+      .vm.$emit("update:modelValue", "sets");
+    await flushPromises();
+    expect(heads(wrapper)).toEqual(["Sets", "People"]);
+    // Enter opens the first match drawn: the set, not Ada.
+    wrapper.vm.findQuery = "ad";
+    await flushPromises();
+    wrapper.vm.findMatches[0]();
+    expect(wrapper.emitted("select-set")).toBeTruthy();
+    // Opening a set clears the person with a null; nothing opens Ada.
+    expect(
+      (wrapper.emitted("select-character") ?? []).some(([p]) => p?.id === 1),
+    ).toBe(false);
+    wrapper.unmount();
+
+    wrapper = mountSidebar();
+    await refreshAndSettle(wrapper);
+    expect(heads(wrapper)).toEqual(["Sets", "People"]);
+    // A read-only session has no button to change it back with.
+    isReadOnly.value = true;
+    await flushPromises();
+    expect(wrapper.findComponent({ name: "SidebarOrderMenu" }).exists()).toBe(false);
+    expect(heads(wrapper)).toEqual(["People", "Sets"]);
+    wrapper.unmount();
+  });
+
+  it("asks for the folders' dates only when Recently changed needs them", async () => {
+    const reads = () =>
+      apiGet.mock.calls.filter(([url]) => String(url) === "/library/folders");
+    const wrapper = mountSidebar();
+    await refreshAndSettle(wrapper);
+    wrapper.vm.setTreeMode("folders");
+    await flushPromises();
+    expect(reads().at(-1)[1]?.params?.changed).toBeUndefined();
+
+    const menu = wrapper.findComponent({ name: "SidebarOrderMenu" });
+    expect(menu.props("options").map((o) => o.id)).toEqual([
+      "type", "name", "count", "changed",
+    ]);
+    menu.vm.$emit("update:modelValue", "changed");
+    await flushPromises();
+    expect(reads().at(-1)[1].params.changed).toBe(true);
+    // Library keeps its own order.
+    wrapper.vm.setTreeMode("library");
+    await flushPromises();
+    expect(menu.props("modelValue")).toBe("people");
+    wrapper.unmount();
+  });
+});
+
 describe("the Folders tree (#2448, #2458)", () => {
   it("draws the folders pictures are filed in, and remembers the mode", async () => {
     const wrapper = mountSidebar();

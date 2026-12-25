@@ -353,6 +353,13 @@ class LibraryFolder(BaseModel):
         default=None, description="The nearest project level at or above it."
     )
     count: int = Field(description="Pictures filed in this folder and below it.")
+    changed_at: Optional[float] = Field(
+        default=None,
+        description=(
+            "Unix seconds of the last change to the files here or below. Only "
+            "with `changed`; null when the disk could not be read."
+        ),
+    )
 
 
 class LibraryFoldersResponse(BaseModel):
@@ -589,14 +596,19 @@ def create_router(server) -> APIRouter:
         description=(
             "Every folder of the library root that holds a picture, or holds a "
             "folder that does, read from the pictures' stored paths rather "
-            "than the disk. Each level is read through the library's layout, "
+            "than the disk (only `changed` reads the disk). Each level is read through the library's layout, "
             "so one naming a project, person or set carries its id. Backs the "
             "Media sidebar's Folders tree."
         ),
         response_model=LibraryFoldersResponse,
     )
-    def list_library_folders():
-        folders = library_folders(server.vault)
+    def list_library_folders(
+        changed: bool = Query(
+            default=False,
+            description="Also read when each folder last changed, from the disk.",
+        ),
+    ):
+        folders = library_folders(server.vault, changed=changed)
         return LibraryFoldersResponse(folders=folders)
 
     @router.get(

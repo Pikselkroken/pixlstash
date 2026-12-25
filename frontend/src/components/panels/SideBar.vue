@@ -16,6 +16,7 @@ import PictureSetEditor from "../editors/PictureSetEditor.vue";
 import ProjectEditor from "../editors/ProjectEditor.vue";
 import ProjectFiles from "./ProjectFiles.vue";
 import SidebarScopeSlot from "./SidebarScopeSlot.vue";
+import SidebarOrderMenu from "./SidebarOrderMenu.vue";
 import SidebarResizeHandle from "./SidebarResizeHandle.vue";
 import UserSettingsDialog from "../settings/UserSettingsDialog.vue";
 import AppButton from "../widgets/AppButton.vue";
@@ -3032,43 +3033,85 @@ async function handleDropOnScope(event) {
 
 // How the tree below the switch is drawn: a user preference, remembered per
 // library and never in the URL, so flipping it never moves the grid.
-const TREE_MODE_KEY = "pixlstash:sidebar:treeMode";
-const treeMode = ref("library");
-const treeModeKey = computed(
-  () => `${TREE_MODE_KEY}:${librariesStore.activeLibrary?.path ?? ""}`,
-);
-watch(
-  treeModeKey,
-  (key) => {
-    let stored = null;
+const [treeMode, setTreeMode] = rememberedPerLibrary("treeMode", [
+  "library",
+  "folders",
+]);
+// Each drawing keeps its own order (SidebarOrderMenu); the first is the default.
+const [libraryOrder, setLibraryOrder] = rememberedPerLibrary("libraryOrder", [
+  "people",
+  "sets",
+]);
+const [folderOrder, setFolderOrder] = rememberedPerLibrary("folderOrder", [
+  "type",
+  "name",
+  "count",
+  "changed",
+]);
+
+/**
+ * A sidebar choice kept in localStorage per library.
+ *
+ * @param {string} name - the key's name under `pixlstash:sidebar:`.
+ * @param {Array<string>} values - what it can be, the default first.
+ * @returns {[import("vue").Ref<string>, (value: string) => void]}
+ */
+function rememberedPerLibrary(name, values) {
+  const value = ref(values[0]);
+  const key = computed(
+    () => `pixlstash:sidebar:${name}:${librariesStore.activeLibrary?.path ?? ""}`,
+  );
+  watch(
+    key,
+    (storageKey) => {
+      let stored = null;
+      try {
+        stored = window.localStorage?.getItem(storageKey);
+      } catch (e) {
+        console.warn(
+          `Sidebar choice could not be read from localStorage (${storageKey}); using ${values[0]}.`,
+          e,
+        );
+      }
+      value.value = values.includes(stored) ? stored : values[0];
+    },
+    { immediate: true },
+  );
+  function set(next) {
+    value.value = next;
     try {
-      stored = window.localStorage?.getItem(key);
+      window.localStorage?.setItem(key.value, next);
     } catch (e) {
       console.warn(
-        `Sidebar tree mode could not be read from localStorage (${key}); showing Library.`,
+        `Sidebar choice could not be saved (${key.value}); it won't survive a reload.`,
         e,
       );
     }
-    treeMode.value = stored === "folders" ? "folders" : "library";
-  },
-  { immediate: true },
-);
-
-function setTreeMode(mode) {
-  treeMode.value = mode;
-  try {
-    window.localStorage?.setItem(treeModeKey.value, mode);
-  } catch (e) {
-    console.warn(
-      `Sidebar tree mode could not be saved (${treeModeKey.value}); it won't survive a reload.`,
-      e,
-    );
   }
+  return [value, set];
 }
+
+// A session with no order button keeps the default.
+const sectionOrder = computed(() =>
+  showsFolders.value && libraryOrder.value === "sets" ? ["sets", "people"] : ["people", "sets"],
+);
 
 const TREE_MODE_OPTIONS = [
   { id: "library", label: "Library", icon: "bookshelf", testid: "tree-mode-library" },
   { id: "folders", label: "Folders", icon: "folder-outline", testid: "tree-mode-folders" },
+];
+
+// Narrower than this the two words do not fit beside the order button.
+const TREE_SWITCH_LABELS_FROM = 228;
+const LIBRARY_ORDER_OPTIONS = [
+  { id: "people", label: "People first" },
+  { id: "sets", label: "Sets first" },
+];
+const FOLDER_ORDER_OPTIONS = [
+  { id: "type", label: "Type", hint: "projects, people, sets" },
+  { id: "name", label: "Name", hint: "A–Z" },
+  { id: "count", label: "Most pictures" },
+  { id: "changed", label: "Recently changed" },
 ];
 
 // A token for a person, a set or a picture gets no switch and no tree, only
@@ -3260,7 +3303,9 @@ async function fetchLibraryFolders() {
   if (!foldersMode.value) return;
   const epoch = (libraryFoldersEpoch += 1);
   try {
-    const { folders } = await listLibraryFolders();
+    const { folders } = await listLibraryFolders({
+      changed: folderOrder.value === "changed",
+    });
     if (epoch !== libraryFoldersEpoch) return;
     libraryFolders.value = folders ?? [];
     libraryFoldersRead.value = true;
@@ -3273,6 +3318,8 @@ async function fetchLibraryFolders() {
 }
 
 watch(foldersMode, (on) => on && fetchLibraryFolders(), { immediate: true });
+// The dates are only read when this order needs them.
+watch(folderOrder, (order) => order === "changed" && fetchLibraryFolders());
 
 const folderRows = computed(() =>
   folderTreeRows({
@@ -3280,6 +3327,7 @@ const folderRows = computed(() =>
     projects: sortedProjects.value,
     characters: sortedCharacters.value,
     sets: nonReferenceSets.value,
+    order: folderOrder.value,
     isOpen: isTreeOpen,
     query: findQuery.value,
   }),
@@ -3460,10 +3508,11 @@ const findMatches = computed(() => {
   }
   // Library: the people and sets of the dropdown's scope, opened in it.
   const [list] = libraryBranches.value;
-  return [
-    ...list.characters.map((c) => () => selectCharacter(c.id, c.name)),
-    ...list.sets.map((s) => () => selectSet(s.id, s.name)),
-  ];
+  const matches = {
+    people: list.characters.map((c) => () => selectCharacter(c.id, c.name)),
+    sets: list.sets.map((s) => () => selectSet(s.id, s.name)),
+  };
+  return sectionOrder.value.flatMap((section) => matches[section]);
 });
 
 function matchCountLabel(n) {
@@ -3564,6 +3613,7 @@ function folderNodeItems(node) {
     projects: sortedProjects.value,
     characters: sortedCharacters.value,
     sets: nonReferenceSets.value,
+    order: folderOrder.value,
     isOpen: () => true,
   }).filter(
     (row) =>
@@ -3616,6 +3666,10 @@ function libraryNodeItems() {
     run: () => selectSet(pset.id, pset.name),
   }));
   const project = scopedProjectObj.value;
+  const sections = {
+    people: people.length ? [{ key: "hp", section: "People" }, ...people] : [],
+    sets: sets.length ? [{ key: "hs", section: "Sets" }, ...sets] : [],
+  };
   return [
     // As the design opens it: all of the project in view comes first.
     ...(project
@@ -3629,8 +3683,7 @@ function libraryNodeItems() {
         ]
       : []),
     ...(scopedResourceType.value === "project" ? [] : scopeItems(scope)),
-    ...(people.length ? [{ key: "hp", section: "People" }, ...people] : []),
-    ...(sets.length ? [{ key: "hs", section: "Sets" }, ...sets] : []),
+    ...sectionOrder.value.flatMap((section) => sections[section]),
   ];
 }
 
@@ -3691,6 +3744,7 @@ const railNodes = computed(() => {
     projects: sortedProjects.value,
     characters: sortedCharacters.value,
     sets: nonReferenceSets.value,
+    order: folderOrder.value,
     isOpen: () => false,
   }).map((row) => {
     const node = {
@@ -5709,10 +5763,17 @@ defineExpose({
             <Segmented
               :options="TREE_MODE_OPTIONS"
               :model-value="treeMode"
-              variant="icon-label"
+              :variant="sidebarWidth < TREE_SWITCH_LABELS_FROM ? 'icon' : 'icon-label'"
               full
               aria-label="Show the library as"
               @update:model-value="setTreeMode"
+            />
+            <SidebarOrderMenu
+              :options="foldersMode ? FOLDER_ORDER_OPTIONS : LIBRARY_ORDER_OPTIONS"
+              :model-value="foldersMode ? folderOrder : libraryOrder"
+              @update:model-value="
+                foldersMode ? setFolderOrder($event) : setLibraryOrder($event)
+              "
             />
           </div>
           <div
@@ -5816,8 +5877,11 @@ defineExpose({
                 }}</span>
               </button>
               <div>
+              <!-- In the DOM's order, not CSS's, so Tab follows what is drawn. -->
+              <template v-for="section in sectionOrder" :key="section">
               <div
                 v-if="
+                  section === 'people' &&
                   scopedResourceType !== 'picture_set' &&
                   (!isFinding || branch.characters.length)
                 "
@@ -6257,6 +6321,7 @@ defineExpose({
 
               <div
                 v-if="
+                  section === 'sets' &&
                   scopedResourceType !== 'character' &&
                   (!isFinding || branch.sets.length)
                 "
@@ -6543,6 +6608,7 @@ defineExpose({
                   </div>
                 </div>
               </div>
+              </template>
                 <!-- A project's attached files, in the branch of the project
                      the grid is in. -->
                 <div

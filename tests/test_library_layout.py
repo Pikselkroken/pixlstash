@@ -9,6 +9,7 @@ path. The second half puts files on a disk and a session over them - still no
 import os
 import time
 import unicodedata
+from datetime import datetime, timezone
 
 import pytest
 from fastapi import HTTPException
@@ -3625,6 +3626,41 @@ def test_the_folders_tree_is_where_pictures_are_filed(library, tmp_path):
             "count": 1,
         },
     ]
+
+
+def test_a_folder_is_dated_by_the_last_change_in_it_or_below(library, caplog):
+    """A folder takes the newest date below it, a picture sent to the Scrapheap
+    dates its folder though its file has not moved, and a folder the disk cannot
+    read has no date rather than failing the tree."""
+    session, root = library["session"], library["root"]
+    _file(session, "Archive/a.png")
+    _file(session, "Unplugged/b.png")
+    deleted_at = datetime.fromtimestamp(5000, tz=timezone.utc)
+    _file(session, "Archive/Old/gone.png", deleted=True, deleted_at=deleted_at)
+    os.makedirs(os.path.join(root, "Archive"))
+    dates = {
+        "2024 Shoots/Mira/2026-08": 3000,
+        "2024 Shoots/Mira": 1000,
+        "2024 Shoots": 2000,
+        "Archive": 4000,
+    }
+    for path, when in dates.items():
+        os.utime(os.path.join(root, *path.split("/")), (when, when))
+
+    folders = engine.library_folder_tree(session, root)
+    with caplog.at_level("WARNING"):
+        engine.stamp_folder_changes(
+            root, folders, engine.library_folder_deletions(session, root)
+        )
+
+    assert {f["path"]: f["changed_at"] for f in folders} == {
+        "2024 Shoots": 3000,
+        "2024 Shoots/Mira": 3000,
+        "2024 Shoots/Mira/2026-08": 3000,
+        "Archive": 5000,
+        "Unplugged": None,
+    }
+    assert "Unplugged" in caplog.text
 
 
 def test_the_folders_tree_nests_by_the_librarys_own_layout(library):

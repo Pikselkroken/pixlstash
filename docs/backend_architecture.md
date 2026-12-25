@@ -10487,6 +10487,12 @@ left out.
 `GET /library/folders/pictures?path=` (owner only, #3831) answers the ids of
 the pictures one folder's count counts (`library_folder_picture_ids`, the same
 stored-path read), for the Folders row menu's Create set and Create person.
+`GET /library/folders?changed=true` adds `changed_at` (`stamp_folder_changes`):
+the newest of the folder's modified date on disk, the listed folders below it,
+and the last time a picture there went to the Scrapheap, whose file stays put.
+It is the one part that reads the disk, one `stat` per folder outside the
+database read, so it is only read when asked for. A folder that cannot be read
+answers null.
 
 ### 24.5 Reconciling moves made outside PixlStash
 
