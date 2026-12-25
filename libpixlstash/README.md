@@ -1,12 +1,19 @@
 # libpixlstash
 
-The first part of a Rust core for PixlStash: the image steps its models start
-with, reproduced byte for byte, and the first processing chain, from a
-picture's file to its CLIP vector. The plan for the rest is in
-`docs/libpixlstash-plan.md`.
+The first part of a Rust core for [PixlStash](https://github.com/pikselkroken/pixlstash):
+the image steps its models start with, reproduced byte for byte, and the
+first processing chains, from a picture's file to its CLIP vector or its
+WD14 tags. The plan for the rest is in `docs/libpixlstash-plan.md` in the
+PixlStash repository.
 
-The backend does not use it yet. This crate and its tests come first, so the
-switch can be made knowing the stored vectors, tags and scores stay valid.
+PixlStash needs it to start. It reads and prepares pictures with it, so the
+stored vectors, tags and scores match those made before. It is published on
+its own because it holds native code: one wheel per platform, built once,
+instead of a compiler on every machine that installs PixlStash.
+
+```
+pip install libpixlstash
+```
 
 ## What it does
 
@@ -182,8 +189,8 @@ Two changes bound that:
   working memory is checked before decoding. The rest is a ceiling that
   almost no picture comes near, so a small WebP does not need it free. A
   picture that needs more is valid but refused with a `ValueError`
-  ("libpixlstash does not decode this picture"), and the backend opens it
-  with Pillow. Pillow needs about 370 MB for the
+  ("libpixlstash does not decode this picture"), and the backend holds it
+  as undecodable until the file changes. Pillow needs about 370 MB for the
   1024x1024 example; here it would take about 670 MB.
 
 `test_huffman_tables_stay_within_the_webp_memory_limit` checks both files

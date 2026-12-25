@@ -5,10 +5,30 @@ build-backend = "maturin"
 [project]
 name = "libpixlstash"
 description = "PixlStash's image and ML preprocessing, byte for byte as Pillow and OpenCV do it"
+readme = "README.md"
 requires-python = ">=3.11"
 license = "GPL-3.0-only"
+# The wheel links libheif, libde265, libavif, dav1d and libyuv statically;
+# their licences are in the notices.
+license-files = ["LICENSE", "THIRD_PARTY_NOTICES.md"]
+authors = [
+    { name = "Gaute Lindkvist", email="lindkvis@gmail.com" }
+]
+classifiers = [
+    "Operating System :: Microsoft :: Windows",
+    "Operating System :: MacOS",
+    "Operating System :: POSIX :: Linux",
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Rust",
+    "Topic :: Multimedia :: Graphics",
+]
 dependencies = ["numpy>=2.0"]
 dynamic = ["version"]
+
+[project.urls]
+Homepage = "https://pikselkroken.github.io/pixlstash"
+Repository = "https://github.com/pikselkroken/pixlstash"
+"Bug Tracker" = "https://github.com/pikselkroken/pixlstash/issues"
 
 [tool.maturin]
 features = ["python"]

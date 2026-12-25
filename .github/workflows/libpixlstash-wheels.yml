@@ -1,0 +1,462 @@
+# Builds the libpixlstash wheels for PyPI, tests each on a clean machine, and
+# publishes them when the owner pushes a `libpixlstash-v<version>` tag.
+#
+# PixlStash imports libpixlstash at start-up (pixlstash/native.py), and the
+# crate holds C code (libheif, libde265, libavif, dav1d, libyuv), so it ships
+# as one wheel per platform rather than as source. There is no sdist on
+# purpose: a machine with no wheel would need cmake, meson, nasm and a C++
+# compiler to build one, and would fail halfway. pip says "no matching
+# distribution" instead.
+#
+# Platforms: Linux x86-64 and aarch64 (manylinux_2_28), macOS arm64, Windows
+# x64. No Intel Mac wheel: onnxruntime, which PixlStash needs, ships none, so
+# PixlStash cannot be installed there and the wheel could not be tested.
+#
+# A run from workflow_dispatch builds and tests but never publishes, so the
+# wheels can be checked before a tag is pushed.
+#
+# Publishing uses PyPI trusted publishing: no token is stored. Before the
+# first tag, the owner sets up:
+#   - the `pypi-libpixlstash` environment, allowed only for `libpixlstash-v*`
+#     tags, with a required reviewer;
+#   - a tag ruleset protecting `libpixlstash-v*` as `v*` is protected: a tag
+#     push runs the workflow file from the tagged commit;
+#   - a trusted publisher on PyPI for `libpixlstash`: this repository, this
+#     file, environment `pypi-libpixlstash`.
+# In that order: a job that names a missing environment makes GitHub create it
+# with no rules, and a PyPI publisher with no environment accepts any.
+#
+# No job here restores or saves a build cache: every wheel is built from the
+# tagged tree and pinned tools alone. The test jobs restore the model cache and
+# install PixlStash's dependencies, which are not pinned by hash. So the
+# publish job does not trust artifacts alone: each build job hands it its
+# wheel's file name and SHA-256 as job outputs, which no other job can set,
+# and it publishes only files that match them.
+
+name: libpixlstash wheels
+
+on:
+  push:
+    tags:
+      - "libpixlstash-v*"
+  workflow_dispatch:
+
+permissions: {}
+
+concurrency:
+  group: libpixlstash-wheels-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  version:
+    name: check the version
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: The tag names the crate's version
+        id: version
+        env:
+          REF_TYPE: ${{ github.ref_type }}
+          REF_NAME: ${{ github.ref_name }}
+        run: |
+          set -euo pipefail
+          version=$(python3 -c "import tomllib;print(tomllib.load(open('libpixlstash/Cargo.toml','rb'))['package']['version'])")
+          echo "Cargo.toml says ${version}"
+          if ! [[ $version =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo "::error::libpixlstash's version ${version} is not plain X.Y.Z" >&2
+            exit 1
+          fi
+          if [ "$REF_TYPE" = tag ] && [ "$REF_NAME" != "libpixlstash-v${version}" ]; then
+            echo "::error::tag ${REF_NAME} does not match libpixlstash ${version}" >&2
+            exit 1
+          fi
+          echo "version=${version}" >> "$GITHUB_OUTPUT"
+
+  # The two Linux builds are separate jobs, not a matrix, so that each has its
+  # own outputs: a matrix job keeps the outputs of one leg only.
+  linux_x86_64:
+    name: build (linux x86_64)
+    needs: version
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    permissions:
+      contents: read
+    outputs:
+      wheel: ${{ steps.hash.outputs.wheel }}
+      sha256: ${{ steps.hash.outputs.sha256 }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Build in the manylinux_2_28 image
+        env:
+          # 2026.12.19-1
+          IMAGE: quay.io/pypa/manylinux_2_28_x86_64@sha256:70ef1f19865cfe172f19bc340a8937d119f29a00822803ae3f1880a6e5ae4de7
+        run: |
+          set -euo pipefail
+          docker run --rm -v "$PWD:/io" -w /io "$IMAGE" \
+            bash libpixlstash/native/build_manylinux.sh dist
+      - name: Hash the wheel
+        id: hash
+        run: python3 scripts/hash_one_wheel.py dist >> "$GITHUB_OUTPUT"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: wheel-linux-x86_64
+          path: dist/libpixlstash-*.whl
+          retention-days: 7
+          if-no-files-found: error
+
+  linux_aarch64:
+    name: build (linux aarch64)
+    needs: version
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 60
+    permissions:
+      contents: read
+    outputs:
+      wheel: ${{ steps.hash.outputs.wheel }}
+      sha256: ${{ steps.hash.outputs.sha256 }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Build in the manylinux_2_28 image
+        env:
+          # 2026.12.19-1
+          IMAGE: quay.io/pypa/manylinux_2_28_aarch64@sha256:1f465d74b21124b939ef162897c89b92d97d287e3e82480618edd5a9ae5126a6
+        run: |
+          set -euo pipefail
+          docker run --rm -v "$PWD:/io" -w /io "$IMAGE" \
+            bash libpixlstash/native/build_manylinux.sh dist
+      - name: Hash the wheel
+        id: hash
+        run: python3 scripts/hash_one_wheel.py dist >> "$GITHUB_OUTPUT"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: wheel-linux-aarch64
+          path: dist/libpixlstash-*.whl
+          retention-days: 7
+          if-no-files-found: error
+
+  macos_arm64:
+    name: build (macos arm64)
+    needs: version
+    runs-on: macos-15
+    timeout-minutes: 60
+    permissions:
+      contents: read
+    outputs:
+      wheel: ${{ steps.hash.outputs.wheel }}
+      sha256: ${{ steps.hash.outputs.sha256 }}
+    defaults:
+      run:
+        shell: bash
+    env:
+      MACOSX_DEPLOYMENT_TARGET: "11.0"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+      - name: Install the build tools
+        working-directory: libpixlstash
+        run: |
+          set -euo pipefail
+          python -m pip install --require-hashes -r native/build-requirements.txt
+          rustup show active-toolchain || rustup toolchain install
+      - name: Build the wheel
+        working-directory: libpixlstash
+        run: |
+          set -euo pipefail
+          python native/build.py
+          maturin build --release --locked --out ../dist
+      - name: Hash the wheel
+        id: hash
+        run: python scripts/hash_one_wheel.py dist >> "$GITHUB_OUTPUT"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: wheel-macos-arm64
+          path: dist/libpixlstash-*.whl
+          retention-days: 7
+          if-no-files-found: error
+
+  windows_x86_64:
+    name: build (windows x86_64)
+    needs: version
+    runs-on: windows-latest
+    timeout-minutes: 60
+    permissions:
+      contents: read
+    outputs:
+      wheel: ${{ steps.hash.outputs.wheel }}
+      sha256: ${{ steps.hash.outputs.sha256 }}
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+      - name: Install the build tools
+        working-directory: libpixlstash
+        run: |
+          set -euo pipefail
+          python -m pip install --require-hashes -r native/build-requirements.txt
+          choco install nasm --version 2.16.3 -y --no-progress
+          echo "C:\Program Files\NASM" >> "$GITHUB_PATH"
+          rustup show active-toolchain || rustup toolchain install
+      # cmake, meson and cargo find MSVC through the variables vcvars64.bat
+      # sets, copied into the job's environment. The values come from the
+      # runner image, and this workflow runs only for a tag or a dispatch.
+      - name: Set up MSVC
+        shell: pwsh
+        run: |
+          $vs = & "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe" -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
+          if (-not $vs) { throw "no Visual Studio with the C++ tools" }
+          $before = @{}
+          cmd /c set | ForEach-Object { $before[$_] = $true }
+          cmd /c "`"$vs\VC\Auxiliary\Build\vcvars64.bat`" && set" | ForEach-Object {
+            if (-not $before.ContainsKey($_) -and $_ -match '^([^=]+)=(.*)$') {
+              "$($matches[1])=$($matches[2])" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+            }
+          }
+      # Git Bash's link.exe comes first on PATH and is not MSVC's linker.
+      - name: Remove Git Bash's link.exe
+        run: |
+          set -euo pipefail
+          rm -f /usr/bin/link.exe
+          command -v link.exe
+      - name: Build the wheel
+        working-directory: libpixlstash
+        run: |
+          set -euo pipefail
+          nasm -v
+          python native/build.py
+          maturin build --release --locked --out ../dist
+      - name: Hash the wheel
+        id: hash
+        run: python scripts/hash_one_wheel.py dist >> "$GITHUB_OUTPUT"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: wheel-windows-x86_64
+          path: dist/libpixlstash-*.whl
+          retention-days: 7
+          if-no-files-found: error
+
+  # Each wheel on a machine that did not build it: first alone in a clean venv,
+  # as `pip install libpixlstash` gets it, then the parity suite against Pillow
+  # and the backend's own Python. The Linux wheels run on Ubuntu 22.04, an
+  # older system than the runners that built them. The macOS leg has no model
+  # cache (the cache holds Linux and Windows entries), so it downloads models.
+  test:
+    name: test (${{ matrix.wheel }})
+    needs: [linux_x86_64, linux_aarch64, macos_arm64, windows_x86_64]
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - wheel: linux-x86_64
+            runner: ubuntu-22.04
+          - wheel: linux-aarch64
+            runner: ubuntu-22.04-arm
+          - wheel: macos-arm64
+            runner: macos-15
+          - wheel: windows-x86_64
+            runner: windows-latest
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 45
+    permissions:
+      contents: read
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: wheel-${{ matrix.wheel }}
+          path: ${{ runner.temp }}/wheel
+      - name: Install the wheel alone in a clean venv
+        run: |
+          set -euo pipefail
+          python -m venv "$RUNNER_TEMP/clean"
+          if [ "$RUNNER_OS" = Windows ]; then
+            py="$RUNNER_TEMP/clean/Scripts/python.exe"
+          else
+            py="$RUNNER_TEMP/clean/bin/python"
+          fi
+          "$py" -m pip install "$RUNNER_TEMP"/wheel/libpixlstash-*.whl
+          # -I: the checkout's folders stay off sys.path.
+          "$py" -I -c "import libpixlstash, numpy; print(libpixlstash.__file__)"
+      # PixlStash first, then the wheel over whatever its install brought, so
+      # the suite tests this wheel even once PixlStash depends on libpixlstash.
+      - name: Install PixlStash and the wheel
+        run: |
+          set -euo pipefail
+          python -m pip install --upgrade pip
+          pip install ".[test,dev]"
+          pip install --force-reinstall --no-deps "$RUNNER_TEMP"/wheel/libpixlstash-*.whl
+      - name: Restore the model cache
+        uses: ./.github/actions/model-cache
+      - name: Parity tests
+        run: python -m pytest -ra libpixlstash/tests
+
+  # The same check as publish, without its token or environment, on every run:
+  # a wrong file name or hash shows up on a dispatch run, before a tag.
+  # Its check step must stay identical to publish's (tests/test_ci_shards.py).
+  verify:
+    name: check the wheels against the build jobs
+    needs: [version, linux_x86_64, linux_aarch64, macos_arm64, windows_x86_64]
+    runs-on: ubuntu-latest
+    permissions: {}
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: wheel-linux-x86_64
+          path: artifacts/linux-x86_64
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: wheel-linux-aarch64
+          path: artifacts/linux-aarch64
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: wheel-macos-arm64
+          path: artifacts/macos-arm64
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: wheel-windows-x86_64
+          path: artifacts/windows-x86_64
+      # Only the four files the build jobs named, with the hashes they gave,
+      # go to dist/. Anything else in an artifact fails the job. The file
+      # names are checked against the version and platform too, so a wheel
+      # with a build tag or another platform cannot slip in.
+      - name: Check the wheels against the build jobs
+        env:
+          VERSION: ${{ needs.version.outputs.version }}
+          WHEEL_LINUX_X86_64: ${{ needs.linux_x86_64.outputs.wheel }}
+          SHA_LINUX_X86_64: ${{ needs.linux_x86_64.outputs.sha256 }}
+          WHEEL_LINUX_AARCH64: ${{ needs.linux_aarch64.outputs.wheel }}
+          SHA_LINUX_AARCH64: ${{ needs.linux_aarch64.outputs.sha256 }}
+          WHEEL_MACOS_ARM64: ${{ needs.macos_arm64.outputs.wheel }}
+          SHA_MACOS_ARM64: ${{ needs.macos_arm64.outputs.sha256 }}
+          WHEEL_WINDOWS_X86_64: ${{ needs.windows_x86_64.outputs.wheel }}
+          SHA_WINDOWS_X86_64: ${{ needs.windows_x86_64.outputs.sha256 }}
+        run: |
+          set -euo pipefail
+          mkdir dist
+          check() {
+            folder=$1 platform=$2 wheel=$3 sha=$4
+            expected="libpixlstash-${VERSION}-cp311-abi3-${platform}.whl"
+            if [ "$wheel" != "$expected" ]; then
+              echo "::error::${folder}: the build named ${wheel}, expected ${expected}" >&2
+              exit 1
+            fi
+            listing=$(ls -A "artifacts/${folder}")
+            if [ "$listing" != "$expected" ]; then
+              echo "::error::artifacts/${folder} holds something other than ${expected}: ${listing}" >&2
+              exit 1
+            fi
+            echo "${sha}  artifacts/${folder}/${expected}" | sha256sum -c -
+            mv "artifacts/${folder}/${expected}" dist/
+          }
+          check linux-x86_64 manylinux_2_28_x86_64 "$WHEEL_LINUX_X86_64" "$SHA_LINUX_X86_64"
+          check linux-aarch64 manylinux_2_28_aarch64 "$WHEEL_LINUX_AARCH64" "$SHA_LINUX_AARCH64"
+          check macos-arm64 macosx_11_0_arm64 "$WHEEL_MACOS_ARM64" "$SHA_MACOS_ARM64"
+          check windows-x86_64 win_amd64 "$WHEEL_WINDOWS_X86_64" "$SHA_WINDOWS_X86_64"
+          ls -l dist
+
+  publish:
+    name: publish to PyPI
+    needs:
+      [
+        version,
+        linux_x86_64,
+        linux_aarch64,
+        macos_arm64,
+        windows_x86_64,
+        test,
+        verify,
+      ]
+    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/libpixlstash-v')
+    runs-on: ubuntu-latest
+    environment:
+      name: pypi-libpixlstash
+      url: https://pypi.org/project/libpixlstash/
+    permissions:
+      id-token: write
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: wheel-linux-x86_64
+          path: artifacts/linux-x86_64
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: wheel-linux-aarch64
+          path: artifacts/linux-aarch64
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: wheel-macos-arm64
+          path: artifacts/macos-arm64
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: wheel-windows-x86_64
+          path: artifacts/windows-x86_64
+      # Only the four files the build jobs named, with the hashes they gave,
+      # go to dist/. Anything else in an artifact fails the job. The file
+      # names are checked against the version and platform too, so a wheel
+      # with a build tag or another platform cannot slip in.
+      - name: Check the wheels against the build jobs
+        env:
+          VERSION: ${{ needs.version.outputs.version }}
+          WHEEL_LINUX_X86_64: ${{ needs.linux_x86_64.outputs.wheel }}
+          SHA_LINUX_X86_64: ${{ needs.linux_x86_64.outputs.sha256 }}
+          WHEEL_LINUX_AARCH64: ${{ needs.linux_aarch64.outputs.wheel }}
+          SHA_LINUX_AARCH64: ${{ needs.linux_aarch64.outputs.sha256 }}
+          WHEEL_MACOS_ARM64: ${{ needs.macos_arm64.outputs.wheel }}
+          SHA_MACOS_ARM64: ${{ needs.macos_arm64.outputs.sha256 }}
+          WHEEL_WINDOWS_X86_64: ${{ needs.windows_x86_64.outputs.wheel }}
+          SHA_WINDOWS_X86_64: ${{ needs.windows_x86_64.outputs.sha256 }}
+        run: |
+          set -euo pipefail
+          mkdir dist
+          check() {
+            folder=$1 platform=$2 wheel=$3 sha=$4
+            expected="libpixlstash-${VERSION}-cp311-abi3-${platform}.whl"
+            if [ "$wheel" != "$expected" ]; then
+              echo "::error::${folder}: the build named ${wheel}, expected ${expected}" >&2
+              exit 1
+            fi
+            listing=$(ls -A "artifacts/${folder}")
+            if [ "$listing" != "$expected" ]; then
+              echo "::error::artifacts/${folder} holds something other than ${expected}: ${listing}" >&2
+              exit 1
+            fi
+            echo "${sha}  artifacts/${folder}/${expected}" | sha256sum -c -
+            mv "artifacts/${folder}/${expected}" dist/
+          }
+          check linux-x86_64 manylinux_2_28_x86_64 "$WHEEL_LINUX_X86_64" "$SHA_LINUX_X86_64"
+          check linux-aarch64 manylinux_2_28_aarch64 "$WHEEL_LINUX_AARCH64" "$SHA_LINUX_AARCH64"
+          check macos-arm64 macosx_11_0_arm64 "$WHEEL_MACOS_ARM64" "$SHA_MACOS_ARM64"
+          check windows-x86_64 win_amd64 "$WHEEL_WINDOWS_X86_64" "$SHA_WINDOWS_X86_64"
+          ls -l dist
+      # skip-existing lets a re-run finish an upload that stopped halfway. A
+      # re-run uses this run's artifacts and the same checks above.
+      - uses: pypa/gh-action-pypi-publish@7245906fb61fa33a13554f9d5fb856fe61758086 # v1.14.3
+        with:
+          skip-existing: true
