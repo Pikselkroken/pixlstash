@@ -389,6 +389,22 @@ def test_a_subfolder_that_does_not_exist_yet_is_created_for_the_import(shelf):
     assert_no_dangling_rows(shelf["hub"])
 
 
+def test_a_subfolder_made_for_an_import_from_another_drive_is_flushed(
+    shelf, monkeypatch
+):
+    """The import may delete the run's files next, and the new subfolder's name
+    is all that leads to their copies."""
+    flushed = []
+    monkeypatch.setattr(mover_module, "same_device", lambda *_: False)
+    monkeypatch.setattr(mover_module, "_fsync_directory", flushed.append)
+
+    RunImporter(shelf["hub"]).import_run(
+        str(shelf["run_dir"]), shelf["destination_id"], subfolder="loras"
+    )
+
+    assert flushed == [str(shelf["destination_dir"])]
+
+
 def test_a_refused_subfolder_import_creates_no_folder(shelf, monkeypatch):
     """The subfolder is made only once every check has passed."""
 

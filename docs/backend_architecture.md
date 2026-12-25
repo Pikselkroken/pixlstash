@@ -11285,8 +11285,8 @@ the owner picked, exactly as it does for the other two.
 no per-file row to repoint and no `sha256` to verify a copy against — packs are
 declared from a listing, never hashed. `model_mover.move_directory` keeps the
 guarantee that matters instead: **copy under `.pixlstash-partial` → rename into
-place → then remove the source**, so a *complete* pack survives at one end or the
-other. That is the shape of the per-file ordering and it is load-bearing for a
+place, flushed to disk → then remove the source**, so a *complete* pack
+survives at one end or the other. That is the shape of the per-file ordering and it is load-bearing for a
 different reason — a half-populated `buffalo_l/` is worse than none at all,
 because the pipeline would start, find the directory and then fail on a model
 that is not in it. Same-filesystem is `os.rename` and copies nothing.
@@ -14738,9 +14738,12 @@ parent with `new_name`; there is no rename route for a directory inside a folder
   beside the target (made first with `mkdir`, so a tree that appeared at that
   name after the plan is refused rather than discarded as ours), then every catalogued file in the copy is checked against
   its `sha256` (by size when nobody has hashed it yet), the partial is renamed
-  into place, the rows are repointed, and only then is the source removed. A
-  cancel is checked between files by the copy function, and again before the
-  publication; it removes the partial and repoints nothing. A failed check or
+  into place, the rows are repointed, and only then is the source removed.
+  Nothing orders writes across two drives, so before the repoint the copied
+  files, every folder in the copy and the folder it lands in are flushed to
+  disk (`publish_copied_tree`, shared with `move_directory`). A flush that
+  fails fails the move and drops the copy. A cancel is checked between files by
+  the copy function, and again before the publication; it removes the partial and repoints nothing. A failed check or
   copy removes the partial; a failed repoint removes the published copy if its
   path still resolves where the plan found it, and otherwise leaves it. The
   source is untouched in all three. The source is removed only when every file
