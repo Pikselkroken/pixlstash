@@ -719,6 +719,7 @@ _DESKTOP_WITH_REMOTE_ACCESS = """
 import sys
 from types import SimpleNamespace
 from pixlstash.listeners import ListenersMixin
+from pixlstash.utils.std_streams import force_utf8_streams
 
 async def app(scope, receive, send):
     if scope["type"] != "http":
@@ -733,6 +734,7 @@ class Backend(ListenersMixin):
     )
     _server_config = {"external_server_enabled": True, "port": int(sys.argv[2])}
 
+force_utf8_streams()  # as the app does; a Windows pipe takes no banner otherwise
 sys.stdout.reconfigure(line_buffering=True)  # the banner, before the kill
 Backend()._run_electron_listeners("0.0.0-test", "127.0.0.1", int(sys.argv[1]))
 """
@@ -780,7 +782,7 @@ def test_the_window_is_served_whoever_holds_the_remote_access_port(held):
         cwd=REPO_ROOT,
         stdout=subprocess.PIPE,
         stderr=subprocess.PIPE,
-        text=True,
+        encoding="utf-8",
     )
     try:
         window = _answer(window_port, backend)
