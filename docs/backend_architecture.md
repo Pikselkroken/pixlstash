@@ -13465,9 +13465,19 @@ an address of its choosing.
   http fail at once, and a body short of its `Content-Length` is raised by
   urllib3. Then, under `SHELF_IO_LOCK`
   (waited for, since the bytes are already here), `publish_no_clobber` and
-  `register_file` with that digest; bytes the scanner cannot read as a model
-  are removed again, and so is a published file the hub refuses to register
-  (its folder forgotten meanwhile), which would otherwise refuse every retry
+  `register_file` with that digest. **A folder moved while it waited is
+  followed** (`_follow`, #4490): a row renamed in place is followed by id,
+  and a relocated managed store or PixlStash's own download folder (whose
+  old row the relocation drops) by the row that took over its role
+  (`_moved_to`). The partial is renamed there, copied across drives and
+  checked against the digest, or taken where the move carried it if its
+  digest matches. The new name is claimed against the other running
+  downloads first. A folder forgotten meanwhile is not followed: the download
+  fails. A directory moved inside a folder (`model_dir_mover`) is not
+  followed either; the download fails on the missing partial.
+  Bytes the scanner cannot read as a model
+  are removed again, and so is a published file the hub refuses to register,
+  which would otherwise refuse every retry
   as "already there". Cancel, failure and refusal discard the partial file.
   **A cancel wins only before the publish**: once the file is committed under
   the lock, `cancel_download` answers `false` and the file lands.
