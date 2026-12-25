@@ -59,8 +59,12 @@ from pixlstash.utils.media_files import (
     in_library_data_folder,
     is_cached_render,
     is_hidden_entry,
+    is_in_system_folder,
     is_supported_media_file,
     library_data_folders,
+    walk_storable,
+    warn_missing_kept,
+    warn_search_incomplete,
 )
 from pixlstash.pixl_logging import get_logger
 from pixlstash.services.layout_move_service import (
@@ -410,12 +414,17 @@ class ReferenceFolderScanTask(BaseTask):
         # REMEMBERED, not merely skipped: a kept row costs one stale record
         # until the next scan, a wrong delete costs the pictures.
         unscanned_roots: list[str] = []
+        # Of those, the ones that belong to this folder and should have been
+        # looked at. A picture missing from anywhere in it may be in there now.
+        unsearched: list[str] = []
 
         def _walk_error(exc: OSError) -> None:
             # os.walk swallows listdir/scandir failures silently by default,
             # which turns an unreadable directory into an empty one.
             failed = getattr(exc, "filename", None) or resolved
             unscanned_roots.append(failed)
+            if not is_in_system_folder(failed, resolved):
+                unsearched.append(failed)
             logger.warning(
                 "Reference folder %s: could not list %s (%s); the records under "
                 "it are kept rather than removed.",
@@ -431,7 +440,10 @@ class ReferenceFolderScanTask(BaseTask):
         if not self._is_root and os.path.ismount(os.path.realpath(resolved)):
             found_mounts.add(".")
 
-        for root, dirs, files in os.walk(resolved, topdown=True, onerror=_walk_error):
+        unstorable: list[str] = []
+        for root, dirs, files in walk_storable(
+            resolved, onerror=_walk_error, left_out=unstorable
+        ):
             # Prune subdirectories that are roots of other reference folders so
             # their files are only indexed by their own scan task; dot-folders,
             # which are nobody's pictures - a vault's own caches or something
@@ -509,6 +521,8 @@ class ReferenceFolderScanTask(BaseTask):
             mount = os.path.normpath(os.path.join(resolved, relative))
             if not os.path.ismount(os.path.realpath(mount)):
                 unscanned_roots.append(mount)
+                if mount not in other_roots:
+                    unsearched.append(mount)
                 logger.warning(
                     "Reference folder %s: %s was a mount point and is not "
                     "mounted now; the records under it are kept rather than "
@@ -918,6 +932,13 @@ class ReferenceFolderScanTask(BaseTask):
                     self._folder_path,
                     deferred,
                 )
+            if still_missing and unstorable:
+                # After move matching and the journal, as with ``settling`` below.
+                warn_missing_kept(resolved, unstorable)
+                still_missing = []
+            if still_missing and unsearched:
+                warn_search_incomplete(resolved, unsearched[:5])
+                still_missing = []
             if still_missing and settling:
                 # After move matching and after the journal, so a rename is
                 # still followed and our own move is still repaired: what is
@@ -2056,8 +2077,8 @@ class ReferenceFolderScanTask(BaseTask):
         plain folder, so a scan that no longer sees it must not forget it.
         """
         # ponytail: a mount point removed for good stays recorded, so files
-        # deleted under the plain folder left behind keep their rows; add a
-        # way to forget one if that turns up in practice.
+        # deleted anywhere in this folder keep their rows; add a way to
+        # forget one if that turns up in practice.
         logger.info(
             "Reference folder %s: recording mount points %s",
             self._folder_path,

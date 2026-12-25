@@ -107,6 +107,7 @@ import threading
 import time
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
+from functools import cache
 from typing import Callable, Optional
 
 from sqlalchemy import and_, delete, or_, update
@@ -134,7 +135,14 @@ from pixlstash.services.workflow_ghost_service import (
     surviving_instance_hashes_in_session,
 )
 from pixlstash.utils.image_processing.image_utils import ImageUtils
-from pixlstash.utils.media_files import in_library_data_folder
+from pixlstash.utils.media_files import (
+    in_library_data_folder,
+    is_hidden_entry,
+    is_in_system_folder,
+    is_storable_name,
+    warn_missing_kept,
+    warn_search_incomplete,
+)
 from pixlstash.utils.path_utils import LibraryRootsUnavailable, path_is_within
 from pixlstash.utils.service.scope_table import scope_id_subquery
 from pixlstash.utils.service.source_links import clear_links_to_source_pictures
@@ -1606,6 +1614,85 @@ def picture_file_is_gone(
     return not os.path.isfile(file_path) and not file_location_is_unreachable(
         file_path, roots, mount_points
     )
+
+
+def unstorable_rename_check(
+    roots: tuple[str, ...], mount_points: tuple[str, ...] = ()
+) -> Callable[[str], bool]:
+    """A test for a picture that reads as gone but may only have been moved.
+
+    No scan lists a file under a name that cannot be stored (``walk_storable``),
+    so a picture moved to such a name, or into a folder with one, looks deleted.
+    Which picture it was cannot be told, so every picture missing from a library
+    folder is kept while there is such a name anywhere below that folder. The
+    same goes while part of the folder cannot be looked at, a drive that is not
+    mounted now included, since the picture may be there.
+
+    A linked or hidden folder is only searched for a picture whose path goes
+    through it: the rest of the library folder is searched without it.
+
+    For the callers that do not walk the library themselves. Ask only about a
+    picture that would be removed otherwise, and after every file was looked for:
+    the first ask in a library folder walks it, and later asks reuse the answer.
+
+    Args:
+        roots: As for :func:`file_location_is_unreachable`.
+        mount_points: Likewise.
+    """
+
+    def library_folder(path: str) -> str:
+        within = [root for root in roots if path_is_within(path, root)]
+        return max(within, key=len, default=os.path.dirname(path))
+
+    @cache
+    def may_hold_unstorable(top: str) -> bool:
+        def stop(exc: OSError) -> None:
+            if not is_in_system_folder(exc.filename or top, top):
+                raise exc
+
+        for mount in mount_points:
+            if library_folder(mount) == top and not os.path.ismount(
+                os.path.realpath(mount)
+            ):
+                warn_search_incomplete(top, f"{mount} is not mounted now")
+                return True
+
+        # The folders its scan goes into: not a hidden one, not another root.
+        # A linked one is not entered either, so a walk always ends.
+        try:
+            for folder, dirs, files in os.walk(top, onerror=stop):
+                odd = [n for n in dirs + files if not is_storable_name(n)]
+                if odd:
+                    warn_missing_kept(top, [os.path.join(folder, n) for n in odd])
+                    return True
+                dirs[:] = [
+                    name
+                    for name in dirs
+                    if not is_hidden_entry(name)
+                    and os.path.join(folder, name) not in roots
+                ]
+        except OSError as exc:
+            warn_search_incomplete(top, exc)
+            return True
+        return False
+
+    def may_be_renamed(file_path: str) -> bool:
+        folder = os.path.dirname(file_path)
+        root = library_folder(file_path)
+        if may_hold_unstorable(root):
+            return True
+        # Folders on the way to the file that the walk above did not enter.
+        while folder != root and path_is_within(folder, root):
+            if (
+                (os.path.islink(folder) or is_hidden_entry(os.path.basename(folder)))
+                and os.path.isdir(folder)
+                and may_hold_unstorable(folder)
+            ):
+                return True
+            folder = os.path.dirname(folder)
+        return False
+
+    return may_be_renamed
 
 
 def file_is_the_row_picture(file_path: str, pixel_sha: Optional[str]) -> bool:

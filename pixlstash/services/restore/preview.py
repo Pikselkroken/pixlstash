@@ -32,7 +32,10 @@ from pixlstash.db_models import (
 )
 from pixlstash.db_models.snapshot import Snapshot
 from pixlstash.pixl_logging import get_logger
-from pixlstash.services.scrapheap_service import picture_file_is_gone
+from pixlstash.services.scrapheap_service import (
+    picture_file_is_gone,
+    unstorable_rename_check,
+)
 from pixlstash.utils.path_utils import resolve_path_within
 from pixlstash.utils.snapshot_compression import is_compressed
 from pixlstash.utils.sql_chunking import chunked
@@ -687,6 +690,7 @@ class PreviewMixin:
 
         roots = (vault_root, *self._vault.reference_folder_roots())
         mounts = self._vault.reference_folder_mount_points()
+        may_be_renamed = unstorable_rename_check(roots, mounts)
         missing_ids: list[int] = []
         pictures_to_revert = 0
         pictures_unchanged = 0
@@ -702,7 +706,9 @@ class PreviewMixin:
             if file_path:
                 try:
                     resolved = ImageUtils.resolve_picture_path(vault_root, file_path)
-                    file_ok = not picture_file_is_gone(resolved, roots, mounts)
+                    file_ok = not picture_file_is_gone(
+                        resolved, roots, mounts
+                    ) or may_be_renamed(resolved)
                 except Exception:
                     file_ok = False
             if not file_ok:

@@ -75,6 +75,7 @@ from pixlstash.utils.media_files import (
     is_hidden_entry,
     is_pixlstash_thumbnail,
     is_supported_media_file,
+    walk_storable,
 )
 from pixlstash.utils.path_utils import require_regular_file
 from pixlstash.utils.reference_folder_validator import (
@@ -499,11 +500,9 @@ class FolderStructureRead:
                 exc,
             )
 
-        # followlinks=False is load-bearing: a symlink loop under a
+        # Not following links is load-bearing: a symlink loop under a
         # caller-supplied path would otherwise walk forever.
-        for dirpath, dirnames, filenames in os.walk(
-            root, followlinks=False, onerror=on_error
-        ):
+        for dirpath, dirnames, filenames in walk_storable(root, onerror=on_error):
             self._checkpoint()
             kept = []
             for name in sorted(dirnames):
