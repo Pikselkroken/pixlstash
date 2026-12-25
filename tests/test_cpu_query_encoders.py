@@ -229,6 +229,33 @@ def test_create_gives_the_engine_copies_only_on_metal(device, monkeypatch):
         assert engine.query_encoders is None
 
 
+def test_create_fetches_only_the_enabled_taggers(monkeypatch):
+    """WD14 is off by default. A tagger made active later fetches its model on
+    first use, so the engine build, which the first start waits for, fetches
+    only the enabled ones."""
+    from pixlstash.tagger_plugins.pixlstash_tagger import PixlStashTaggerService
+    from pixlstash.tagger_plugins.wd14 import WD14Service
+
+    fetched = []
+    for service_class, name in (
+        (WD14Service, "wd14"),
+        (PixlStashTaggerService, "pixlstash_tagger"),
+    ):
+        monkeypatch.setattr(service_class, "needs_download", lambda self: True)
+        monkeypatch.setattr(
+            service_class, "download", lambda self, _name=name: fetched.append(_name)
+        )
+
+    InferenceEngine.create(
+        force_cpu=True,
+        fast_captions=True,
+        wd14_enabled=False,
+        pixlstash_tagger_enabled=True,
+    )
+
+    assert fetched == ["pixlstash_tagger"]
+
+
 @pytest.mark.parametrize(
     "clip_loads,sbert_loads",
     [(False, True), (True, False)],

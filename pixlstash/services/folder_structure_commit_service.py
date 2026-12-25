@@ -74,7 +74,7 @@ from pixlstash.db_models.picture_project import PictureProjectMember
 from pixlstash.db_models.picture_set import PictureSet, PictureSetMember
 from pixlstash.db_models.project import Project
 from pixlstash.db_models.reference_folder import ReferenceFolder, ReferenceFolderStatus
-from pixlstash.db_models.tag import Tag
+from pixlstash.db_models.tag import Tag, TAG_SOURCE_HUMAN
 from pixlstash.pixl_logging import get_logger
 from pixlstash.services.library_settings_service import (
     caption_read_plan,
@@ -107,6 +107,7 @@ from pixlstash.utils.media_files import (
     is_cached_render,
     is_hidden_entry,
     is_supported_media_file,
+    library_data_folders,
 )
 from pixlstash.utils.library_roots import (
     holding_folder_overlap_lock,
@@ -763,7 +764,11 @@ def register_reference_folder(
 def library_own_folders(image_root: str) -> set[str]:
     """Realpaths of the folders under *image_root* that no walk may index."""
     return {
-        os.path.realpath(os.path.join(image_root, name)) for name in LIBRARY_OWN_FOLDERS
+        os.path.realpath(path)
+        for path in (
+            *(os.path.join(image_root, name) for name in LIBRARY_OWN_FOLDERS),
+            *library_data_folders(image_root),
+        )
     }
 
 
@@ -1060,11 +1065,10 @@ def local_import_pictures(
             # Sidecar tags land as real tags; a picture without any waits for
             # the tagger under the sentinel, as the scan's `_insert_pictures`
             # does, and so does a captioned one when the library says so.
-            session.add_all(
-                Tag(picture_id=pic.id, tag=tag)
-                for pic in built
-                for tag in plan.tags_to_write(getattr(pic, "_sidecar_tags", None))
-            )
+            for pic in built:
+                session.add_all(
+                    plan.tag_rows(pic.id, getattr(pic, "_sidecar_tags", None))
+                )
             session.commit()
             return [pic.id for pic in built] + list(taken.values())
 
@@ -1438,7 +1442,9 @@ def _link_pictures(
                 if (pic.id, tag_name) in existing_tags:
                     continue
                 existing_tags.add((pic.id, tag_name))
-                session.add(Tag(picture_id=pic.id, tag=tag_name))
+                session.add(
+                    Tag(picture_id=pic.id, tag=tag_name, source=TAG_SOURCE_HUMAN)
+                )
             session.add(pic)
 
 
