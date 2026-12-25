@@ -504,13 +504,6 @@ _LABEL_SINK_EXEMPT = {
     ("pixlstash/services/comfyui_service.py", "import_task"): (
         "sentinel Tag on freshly-imported ComfyUI pictures (new pics)"
     ),
-    ("pixlstash/tasks/watch_folder_import_task.py", "insert_pictures"): (
-        "watch-folder import of NEW pictures"
-    ),
-    ("pixlstash/tasks/picture_import_task.py", "insert_pictures"): (
-        "async staging import of NEW pictures (#459) - sentinel Tag on freshly "
-        "created rows that cannot yet be in a locked set"
-    ),
     ("pixlstash/vault.py", "import_default_data"): (
         "logo / default-data import (new pictures)"
     ),

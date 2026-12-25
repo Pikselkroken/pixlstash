@@ -74,7 +74,7 @@ from pixlstash.db_models.picture_project import PictureProjectMember
 from pixlstash.db_models.picture_set import PictureSet, PictureSetMember
 from pixlstash.db_models.project import Project
 from pixlstash.db_models.reference_folder import ReferenceFolder, ReferenceFolderStatus
-from pixlstash.db_models.tag import Tag
+from pixlstash.db_models.tag import Tag, TAG_SOURCE_HUMAN
 from pixlstash.pixl_logging import get_logger
 from pixlstash.services.library_settings_service import (
     caption_read_plan,
@@ -1060,11 +1060,10 @@ def local_import_pictures(
             # Sidecar tags land as real tags; a picture without any waits for
             # the tagger under the sentinel, as the scan's `_insert_pictures`
             # does, and so does a captioned one when the library says so.
-            session.add_all(
-                Tag(picture_id=pic.id, tag=tag)
-                for pic in built
-                for tag in plan.tags_to_write(getattr(pic, "_sidecar_tags", None))
-            )
+            for pic in built:
+                session.add_all(
+                    plan.tag_rows(pic.id, getattr(pic, "_sidecar_tags", None))
+                )
             session.commit()
             return [pic.id for pic in built] + list(taken.values())
 
@@ -1438,7 +1437,9 @@ def _link_pictures(
                 if (pic.id, tag_name) in existing_tags:
                     continue
                 existing_tags.add((pic.id, tag_name))
-                session.add(Tag(picture_id=pic.id, tag=tag_name))
+                session.add(
+                    Tag(picture_id=pic.id, tag=tag_name, source=TAG_SOURCE_HUMAN)
+                )
             session.add(pic)
 
 
