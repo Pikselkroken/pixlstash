@@ -3495,7 +3495,9 @@ def create_router(server) -> APIRouter:
                 server.auth.get_user_for_request(request), connection_id
             )
             user_id = server.auth.require_user_id(request)
-            if comfy_cloud.is_cloud(connection["url"]):
+            on_cloud = comfy_cloud.is_cloud(connection["url"])
+            before = comfy_cloud.read_key() if on_cloud else None
+            if on_cloud:
                 # First, so a key that cannot be deleted keeps its row, where the
                 # owner can see it and try again.
                 try:
@@ -3509,7 +3511,6 @@ def create_router(server) -> APIRouter:
                             f"kept: {exc.strerror}"
                         ),
                     ) from exc
-                comfy_cloud_uploads.stop_uploads(None)
 
             def drop():
                 return comfyui_connections.save(
@@ -3520,9 +3521,26 @@ def create_router(server) -> APIRouter:
 
             # Revoked and removed under one hold of the link lock, so a link
             # waiting on it cannot record a key for the removed connection.
-            user = _unlink_then(
-                request, connection_id, drop, kept="it was kept", doing="remove it"
-            )
+            try:
+                user = _unlink_then(
+                    request, connection_id, drop, kept="it was kept", doing="remove it"
+                )
+            except Exception:
+                # The connection stays, so its key does. One put back for a row
+                # that did go is deleted at the next start-up.
+                if before is not None:
+                    try:
+                        comfy_cloud.store_key(before)
+                    except OSError:
+                        # Logged, so what failed first is what is raised.
+                        logger.exception(
+                            "Comfy Cloud could not be removed, and its key could "
+                            "not be put back: it has to be connected again."
+                        )
+                        comfy_cloud_uploads.stop_uploads(None)
+                raise
+            if on_cloud:
+                comfy_cloud_uploads.stop_uploads(None)
         return _connection_list(user)
 
     @router.post(

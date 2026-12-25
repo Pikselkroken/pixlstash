@@ -305,11 +305,12 @@ def test_a_run_in_a_state_not_known_here_is_still_waited_for(cloud):
     assert [image["subfolder"] for image in images] == ["asset-1"]
 
 
+@pytest.mark.parametrize("status", ["timed_out", "", None, [], {"a": 1}])
 def test_an_ending_not_known_here_is_not_waited_for_for_ever(
-    cloud, monkeypatch, caplog
+    cloud, monkeypatch, caplog, status
 ):
     monkeypatch.setattr(comfy_cloud, "UNKNOWN_STATE_LIMIT_S", 0.2)
-    cloud.answers[("GET", "/api/v2/jobs/job-1")] = _job("timed_out")
+    cloud.answers[("GET", "/api/v2/jobs/job-1")] = _job(status)
     with pytest.raises(RuntimeError, match="no longer says") as ended:
         comfyui_service._wait_for_comfyui_outputs(
             cloud.origin, "job-1", ["9"], timeout_s=0.0, poll_s=0.01
@@ -338,8 +339,21 @@ def test_abort_ends_the_wait_for_a_run_in_a_state_not_known_here(
     assert comfy_cloud.going("job-2")
 
 
-@pytest.mark.parametrize("status", [*sorted(comfy_cloud._JOB_ENDED), None, [], ""])
-def test_an_ended_or_stateless_job_is_not_going(cloud, status):
+@pytest.mark.parametrize("stopped", [False, True])
+def test_a_job_cloud_no_longer_knows_ends_the_wait(live, stopped):
+    live.answers[("GET", "/api/v2/jobs/job-1")] = (404, {})
+    live.answers[("POST", "/api/v2/jobs/job-1/cancel")] = (404, {})
+    if stopped:
+        comfyui_service.cancel_runs(["job-1"])
+    with pytest.raises(RuntimeError, match="no longer says") as ended:
+        comfyui_service._wait_for_comfyui_outputs(
+            live.origin, "job-1", ["9"], timeout_s=0.1, poll_s=0.01
+        )
+    assert isinstance(ended.value, comfyui_service.ComfyUIRunStopped) is stopped
+
+
+@pytest.mark.parametrize("status", sorted(comfy_cloud._JOB_ENDED))
+def test_an_ended_job_is_not_going(cloud, status):
     cloud.answers[("GET", "/api/v2/jobs/job-1")] = _job(status)
     assert comfy_cloud.going("job-1") is False
 

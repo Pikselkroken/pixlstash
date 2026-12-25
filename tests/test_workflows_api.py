@@ -2059,6 +2059,38 @@ def test_no_key_is_left_behind_when_the_connection_cannot_be_saved(
     assert not cloud_key.exists()
 
 
+def test_a_remove_that_fails_keeps_the_key_and_the_uploads(
+    workflow_env, cloud_key, monkeypatch
+):
+    current = workflow_env.owner.post(_CLOUD_PATH, json={"api_key": _CLOUD_KEY}).json()[
+        "current"
+    ]
+    before, stopped = _connections(workflow_env), []
+
+    def fail(*_args):
+        raise HTTPException(status_code=503, detail="the hub is busy")
+
+    path = f"{API}/comfyui/connections/{current}"
+    with monkeypatch.context() as patched:
+        patched.setattr(comfy_cloud_uploads, "stop_uploads", stopped.append)
+        patched.setattr(comfyui_connections, "save", fail)
+        r = workflow_env.owner.delete(path)
+        assert r.status_code == 503, r.text
+        assert cloud_key.read_text() == _CLOUD_KEY
+        assert _connections(workflow_env) == before
+        assert stopped == []
+
+        # A key that cannot be put back runs nothing, and says what failed first.
+        def in_use(_key):
+            raise PermissionError(13, "in use")
+
+        patched.setattr(comfy_cloud, "store_key", in_use)
+        assert workflow_env.owner.delete(path).status_code == 503
+        assert stopped == [None]
+    assert workflow_env.owner.delete(path).status_code == 200
+    assert not cloud_key.exists()
+
+
 def test_connecting_during_a_remove_leaves_no_key_without_its_connection(
     workflow_env, cloud_key, monkeypatch
 ):

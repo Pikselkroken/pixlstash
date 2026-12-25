@@ -774,10 +774,17 @@ def _failure(job: dict) -> tuple[str, list]:
     ]
 
 
-def _unknown_since(job_id: str, status) -> float:
+def _state(job: dict) -> str:
+    """The job's state; empty when Cloud names none, which is a state not known
+    here like any other."""
+    status = job.get("status")
+    return status if isinstance(status, str) else ""
+
+
+def _unknown_since(job_id: str, status: str) -> float:
     """When the job was first seen in a state not known here; logged once for
     each state, as a run is polled every few seconds."""
-    said = _quoted(str(status), read_key()) or "(not shown)"
+    said = _quoted(status, read_key()) or "(not shown)"
     seen, since = _unknown_states.get(job_id, (None, time.monotonic()))
     if seen != said:
         logger.warning("Comfy Cloud job %s is in an unknown state: %r", job_id, said)
@@ -800,8 +807,11 @@ def history(job_id: str) -> tuple[dict, dict]:
     try:
         job = _job(job_id)
     except CloudRefused as exc:
+        if exc.status == 404:
+            # Gone, as `going` has it, and as ComfyUI answers for such an id.
+            return {}, {}
         raise _as_http(exc) from exc
-    status = job.get("status")
+    status = _state(job)
     if status in _JOB_GOING:
         _unknown_states.pop(job_id, None)
         return {}, job
@@ -835,13 +845,12 @@ def history(job_id: str) -> tuple[dict, dict]:
 def going(job_id: str) -> bool:
     """Whether the job has still to end; True when Cloud cannot be asked.
 
-    A state from a newer Cloud counts as going, as `history` has it, but not
+    A state not known here counts as going, as `history` has it, but not
     once the owner has asked for a stop or past ``UNKNOWN_STATE_LIMIT_S``.
     """
     try:
-        status = _job(job_id).get("status")
-        # No state at all is not one from a newer Cloud.
-        if not isinstance(status, str) or not status or status in _JOB_ENDED:
+        status = _state(_job(job_id))
+        if status in _JOB_ENDED:
             return False
         if status in _JOB_GOING:
             return True
