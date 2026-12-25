@@ -798,14 +798,10 @@ async function onSelectionMenuKeydown(event) {
     await openSubmenuAndFocus(groupWrap);
     return;
   }
-  // Enter: activate the focused button (Vuetify intercepts Enter in menu overlays)
-  if (key === "Enter") {
-    if (focused?.tagName === "BUTTON" && !focused.disabled) {
-      event.stopPropagation();
-      focused.click();
-    }
-    return;
-  }
+  // Any other Enter is the browser's: on a button it is that button's click,
+  // which `keepEnterOnMenuButton` keeps the v-menu from cancelling. Clicking
+  // here as well pressed the button twice.
+  if (key === "Enter") return;
   // For left/right in a text input, only intercept Left at cursor start
   if (focused?.tagName === "INPUT") {
     if (key === "ArrowRight") return;
