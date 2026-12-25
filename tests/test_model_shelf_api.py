@@ -5049,6 +5049,53 @@ def test_attachment_write_is_owner_only_in_both_directions(shelf_env):
         assert r.status_code == 403, f"{description}: {r.status_code} {r.text}"
 
 
+def test_a_trained_runs_move_touches_only_its_own_row_in_one_write(
+    shelf_env, monkeypatch
+):
+    """A finishing run moves its set's LoRA in one writer task. A read followed
+    by a full replacement wrote back the list it read, so an attachment edit
+    queued between the two was undone."""
+    server, set_entity = shelf_env.server, ("set", shelf_env.set_id)
+    _attach(server, ADAPTER_WITH_BASE, *set_entity)
+    _attach(server, ADAPTER_WITH_BASE, "character", shelf_env.character_id)
+    _attach(server, UNKNOWN_HASH, "character", shelf_env.character_id)
+    tasks = []
+    run_task = server.vault.db.run_task
+    monkeypatch.setattr(
+        server.vault.db,
+        "run_task",
+        lambda *a, **k: tasks.append(a) or run_task(*a, **k),
+    )
+
+    model_shelf_service.move_attachment(
+        server.vault, set_entity, [ADAPTER_WITH_BASE], UNKNOWN_HASH
+    )
+
+    assert len(tasks) == 1
+    monkeypatch.undo()
+    held = model_shelf_service.fetch_attachments(server.vault)
+    character = {"entity_type": "character", "entity_id": shelf_env.character_id}
+    assert held[ADAPTER_WITH_BASE] == [character]
+    assert sorted(held[UNKNOWN_HASH], key=lambda a: a["entity_type"]) == [
+        character,
+        {"entity_type": "set", "entity_id": shelf_env.set_id},
+    ]
+
+    # Again changes nothing; an unknown entity is refused and its delete rolls
+    # back. Its row has no foreign key, so it can outlive the set it names.
+    model_shelf_service.move_attachment(
+        server.vault, set_entity, [ADAPTER_WITH_BASE], UNKNOWN_HASH
+    )
+    _attach(server, UNKNOWN_HASH, "set", 999999)
+    held = model_shelf_service.fetch_attachments(server.vault)
+    assert {"entity_type": "set", "entity_id": 999999} in held[UNKNOWN_HASH]
+    with pytest.raises(model_shelf_service.UnknownAttachmentEntityError):
+        model_shelf_service.move_attachment(
+            server.vault, ("set", 999999), [UNKNOWN_HASH], ADAPTER_WITH_BASE
+        )
+    assert model_shelf_service.fetch_attachments(server.vault) == held
+
+
 # ===========================================================================
 # Sorting (B7) - the aggregates are in the list query, not per row
 # ===========================================================================
