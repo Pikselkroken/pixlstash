@@ -4912,12 +4912,16 @@ def test_a_seed_int_would_refuse_is_no_seed():
     ids=["spaces", "comma-then-spaces", "unclosed-tags"],
 )
 def test_a_crafted_long_prompt_is_read_quickly(prompt):
-    """The prompt has no length cap, so no pattern may be quadratic in it."""
+    """The prompt has no length cap, so no pattern may be quadratic in it.
+
+    A quadratic pattern needs about 30 s here and a linear one milliseconds, so
+    the limit leaves room for a slow runner.
+    """
     start = time.perf_counter()
     columns = extract_generation_columns(
         {"png": {"parameters": f"{prompt}\nSteps: 1, Sampler: Euler"}}
     )
-    assert time.perf_counter() - start < 1
+    assert time.perf_counter() - start < 5
     assert columns["positive_prompt"]
 
 
