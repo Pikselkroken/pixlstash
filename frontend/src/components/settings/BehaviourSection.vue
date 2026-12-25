@@ -320,7 +320,7 @@ watch(
 
     <SettingsSection
       title="Undesired Tags"
-      desc="Auto-tagging never adds these tags. Re-tagging a picture removes them."
+      desc="Auto-tagging never adds these tags. Re-tagging a picture removes the ones the tagger gave it."
     >
       <SettingsChipGrid
         class="undesired-tags__list"

@@ -573,6 +573,9 @@ def _export_at_half_size(folder, name):
         def writestr(self, arcname, data):
             members[arcname] = data
 
+        def write(self, path, arcname):
+            members[arcname] = Path(path).read_bytes()
+
     params = {
         "export_type_d": Picture.ExportType.FULL,
         "caption_mode_d": "none",
@@ -624,6 +627,26 @@ def test_a_half_size_export_keeps_every_frame_of_an_animated_picture(tmp_path, e
         ((40, 20), 200, (False, True)),
         ((40, 20), 300, (False, False)),
     ]
+
+
+@pytest.mark.parametrize(("count", "reduced"), [(8, True), (9, False)])
+def test_a_half_size_export_keeps_the_file_of_an_animation_over_the_pixel_limit(
+    tmp_path, monkeypatch, count, reduced
+):
+    """The limit counts the pixels of every frame at the exported size: eight
+    40x20 frames are at it, and one more puts the original in the zip."""
+    frames = [Image.new("RGB", (80, 40), (index * 25, 0, 0)) for index in range(count)]
+    source = tmp_path / "anim.gif"
+    frames[0].save(source, save_all=True, append_images=frames[1:], duration=100)
+    # The limit is twice this value; one 80x40 frame is under it on its own.
+    monkeypatch.setattr(Image, "MAX_IMAGE_PIXELS", 3200)
+
+    data = _export_at_half_size(tmp_path, "anim.gif")
+
+    assert (data == source.read_bytes()) is not reduced
+    with Image.open(BytesIO(data)) as out:
+        assert out.n_frames == count
+        assert out.size == ((40, 20) if reduced else (80, 40))
 
 
 def _apng_frames(data):
