@@ -22,7 +22,6 @@ from pixlstash.db_models.reference_folder import (
 )
 from pixlstash.db_models.tag import (
     Tag,
-    TAG_PENDING_SENTINEL,
     description_caption_content,
     is_tag_sentinel,
 )
@@ -72,6 +71,7 @@ from pixlstash.utils.library_layout import DEFAULT_LAYOUT, parse_layout
 from pixlstash.utils.reference_folder_watcher import ROOT_INTERNAL_DIRS, _DEBOUNCE_S
 from pixlstash.utils.path_utils import path_is_within
 from pixlstash.utils.reference_folder_validator import folder_unreadable
+from pixlstash.utils.service.caption_utils import replace_tags_from_caption_file
 from pixlstash.utils.service.smart_score_invalidation import (
     invalidate_on_anomaly_change,
 )
@@ -145,29 +145,6 @@ def _changed_since_read(session: Session, update: dict) -> bool:
     return (
         sorted(t for t in tags if t and not is_tag_sentinel(t)) != update["read_tags"]
     )
-
-
-def _merged_with_own_tags(
-    session: Session, picture_id: int, file_tags: list[str]
-) -> list[str]:
-    """*file_tags* added to the picture's own tags, which all stay.
-
-    For a caption file the picture never tracked. With the library's tags
-    switch off, the root indexes a picture without recording the file beside
-    it, and the tagger and the owner tag it. Switching tags on later must not
-    swap those tags for the file's. The pending-tag sentinel is not one of the
-    picture's own tags: a file with tags still stands in for the tagger, as on
-    first indexing.
-    """
-    own = [
-        tag
-        for tag in session.exec(select(Tag.tag).where(Tag.picture_id == picture_id))
-        if tag and not is_tag_sentinel(tag)
-    ]
-    if not own:
-        return file_tags
-    seen = set(own)
-    return own + [tag for tag in file_tags if tag not in seen]
 
 
 class ReferenceFolderScanTask(BaseTask):
@@ -1249,23 +1226,19 @@ class ReferenceFolderScanTask(BaseTask):
                             pic_db.description = u["new_description"]
                         session.add(pic_db)
                         if "new_tags" in u:
-                            tags = u["new_tags"]
-                            if u.get("merge_tags"):
-                                tags = _merged_with_own_tags(session, u["pic_id"], tags)
-                            # Replace tags - an empty list means all tags were removed.
-                            session.exec(
-                                delete(Tag).where(Tag.picture_id == u["pic_id"])
+                            # Replace tags - an empty list means all tags were
+                            # removed. A caption file the picture never tracked
+                            # only adds: with the library's tags switch off, the
+                            # root indexes a picture without recording the file
+                            # beside it, and the tagger and the owner tag it.
+                            # Switching tags on later must not swap those tags
+                            # for the file's.
+                            replace_tags_from_caption_file(
+                                session,
+                                u["pic_id"],
+                                u["new_tags"],
+                                keep_own=bool(u.get("merge_tags")),
                             )
-                            if tags:
-                                session.add_all(
-                                    [Tag(picture_id=u["pic_id"], tag=t) for t in tags]
-                                )
-                            else:
-                                session.add(
-                                    Tag(
-                                        picture_id=u["pic_id"], tag=TAG_PENDING_SENTINEL
-                                    )
-                                )
                         self._write_restored_captions(pic_db, u)
                         applied.append(u["pic_id"])
                     session.flush()
@@ -1886,26 +1859,18 @@ class ReferenceFolderScanTask(BaseTask):
             for pic in pictures_batch:
                 session.refresh(pic)
 
-            sidecar_tags_to_add = []
-            sentinel_tags_to_add = []
             imported_ids: list[int] = []
+            tags_to_add: list[Tag] = []
             for pic in pictures_batch:
-                if pic.id is not None:
-                    imported_ids.append(int(pic.id))
                 if pic.id is None:
                     continue
-                for tag_str in self._plan().tags_to_write(
-                    getattr(pic, "_sidecar_tags", None)
-                ):
-                    target = (
-                        sentinel_tags_to_add
-                        if tag_str == TAG_PENDING_SENTINEL
-                        else sidecar_tags_to_add
-                    )
-                    target.append(Tag(picture_id=pic.id, tag=tag_str))
+                imported_ids.append(int(pic.id))
+                tags_to_add += self._plan().tag_rows(
+                    pic.id, getattr(pic, "_sidecar_tags", None)
+                )
 
-            if sidecar_tags_to_add or sentinel_tags_to_add:
-                session.add_all(sidecar_tags_to_add + sentinel_tags_to_add)
+            if tags_to_add:
+                session.add_all(tags_to_add)
                 session.commit()
             return imported_ids
 
@@ -1922,12 +1887,16 @@ class ReferenceFolderScanTask(BaseTask):
         Returns:
             An unsaved Picture instance ready for insertion.
         """
-        with open(file_path, "rb") as fh:
-            image_bytes = fh.read()
-
-        created_at = ImageUtils.extract_created_at_from_metadata(
-            image_bytes, fallback_file_path=file_path
-        )
+        if VideoUtils.is_video_file(file_path):
+            created_at = VideoUtils.extract_created_at_from_file(
+                file_path
+            ) or datetime.fromtimestamp(os.path.getmtime(file_path), tz=timezone.utc)
+        else:
+            with open(file_path, "rb") as fh:
+                image_bytes = fh.read()
+            created_at = ImageUtils.extract_created_at_from_metadata(
+                image_bytes, fallback_file_path=file_path
+            )
 
         width = height = None
         img_format = None

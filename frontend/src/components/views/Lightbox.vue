@@ -35,249 +35,313 @@
            the picture sits in the view, then the picture's own tools and the
            rail toggle in the grid's place. No rating here: it heads the rail. -->
       <header class="lightbox-topbar" role="toolbar" aria-label="Picture">
-        <ViewBackButton
-          class="lightbox-back"
-          :label="viewLabel"
-          tooltip="Back to the grid (Esc)"
-          @click="emit('close')"
-        />
-        <span class="bar-separator" aria-hidden="true"></span>
-        <AppBarButton
-          icon="chevron-left"
-          tooltip="Previous (←)"
-          :disabled="!canStep"
-          @click.stop="showPrevImage"
-        />
-        <span class="lightbox-position num" aria-live="polite">{{
-          positionLabel
-        }}</span>
-        <AppBarButton
-          icon="chevron-right"
-          tooltip="Next (→)"
-          :disabled="!canStep"
-          @click.stop="showNextImage"
-        />
-        <!-- Where this picture sits in its stack, arrows to step through it
-             even while it is folded in the filmstrip, and the one-click way
-             to make it the cover. -->
-        <div
-          v-if="image && lightboxStackPlace"
-          class="lightbox-stack-chip"
-          :class="{ 'lightbox-stack-chip--tinted': lightboxStackTint }"
-          :style="
-            lightboxStackTint ? { '--stack-chip-tint': lightboxStackTint } : null
-          "
-        >
-          <button
-            type="button"
-            class="lightbox-stack-chip-step"
-            aria-label="Previous in this stack"
-            @click.stop="stepStack(-1)"
+        <!-- The picture's own tools. When even the folded bar is too wide
+             for them they scroll sideways, as the last link of the shrink
+             chain. The ⋯, undo and the rail toggle sit outside this
+             scroller, so no width or open rail pushes them off the bar. -->
+        <div class="lightbox-topbar-tools">
+          <ViewBackButton
+            class="lightbox-back"
+            :label="viewLabel"
+            tooltip="Back to the grid (Esc)"
+            @click="emit('close')"
+          />
+          <span class="bar-separator" aria-hidden="true"></span>
+          <AppBarButton
+            icon="chevron-left"
+            tooltip="Previous (←)"
+            :disabled="!canStep"
+            @click.stop="showPrevImage"
+          />
+          <span class="lightbox-position num" aria-live="polite">{{
+            positionLabel
+          }}</span>
+          <AppBarButton
+            icon="chevron-right"
+            tooltip="Next (→)"
+            :disabled="!canStep"
+            @click.stop="showNextImage"
+          />
+          <!-- Where this picture sits in its stack, arrows to step through it
+               even while it is folded in the filmstrip, and the one-click way
+               to make it the cover. -->
+          <div
+            v-if="image && lightboxStackPlace"
+            class="lightbox-stack-chip"
+            :class="{ 'lightbox-stack-chip--tinted': lightboxStackTint }"
+            :style="
+              lightboxStackTint ? { '--stack-chip-tint': lightboxStackTint } : null
+            "
           >
-            <Tooltip
-              text="Previous in this stack (Shift+←)"
-              activator="parent"
-              :describe="false"
-            />
-            <v-icon size="16">mdi-chevron-left</v-icon>
-          </button>
-          <v-icon size="16">mdi-layers-outline</v-icon>
-          <span class="lightbox-stack-chip-text num"
-            >{{ lightboxStackPlace.position + 1 }} of
-            {{ lightboxStackPlace.count }} in this stack</span
-          >
-          <button
-            type="button"
-            class="lightbox-stack-chip-step"
-            aria-label="Next in this stack"
-            @click.stop="stepStack(1)"
-          >
-            <Tooltip
-              text="Next in this stack (Shift+→)"
-              activator="parent"
-              :describe="false"
-            />
-            <v-icon size="16">mdi-chevron-right</v-icon>
-          </button>
-          <button
-            v-if="!isReadOnly && lightboxStackPlace.position > 0"
-            type="button"
-            class="lightbox-stack-chip-btn"
-            @click.stop="moveStackMember(image.id, 'cover')"
-          >
-            <Tooltip
-              text="Make this the cover of its stack"
-              activator="parent"
-              :describe="false"
-            />
-            <v-icon size="14" :icon="COVER_OUTLINE" />
-            Make cover
-          </button>
-        </div>
-        <Tooltip
-          v-if="image && isCurrentLocked"
-          location="bottom"
-          :text="currentLockReason"
-          :describe="false"
-        >
-          <template #activator="{ props: lockTipProps }">
-            <div
-              v-bind="lockTipProps"
-              class="lightbox-lock-chip"
-              role="img"
-              :aria-label="currentLockReason"
-            >
-              <v-icon size="16">mdi-lock-outline</v-icon>
-              <span class="lightbox-lock-chip-text">Locked</span>
-            </div>
-          </template>
-        </Tooltip>
-        <span class="lightbox-topbar-spacer"></span>
-
-        <!-- Set and Project float their menus (`float-menu`): the topbar
-             scrolls sideways, so it clips anything drawn in place below it. -->
-        <Tooltip
-          v-if="image && !isReadOnly"
-          :text="stackGroupingLockReason || lastSetHint"
-        >
-          <template #activator="{ props: setTipProps }">
-            <AddToEntityControl
-              v-bind="withRef(setTipProps, (el) => (addToSetControlRef = el))"
-              type="set"
-              float-menu
-              :key="addToSetControlKey"
-              :subject-ids="[image.id]"
-              :include-deleted-members="true"
-              :disabled="!!stackGroupingLockReason"
-              last-set-key="G"
-              :locked-set-ids="lockedSetsStore.lockedSetIds"
-              @added="(payload) => emit('added-to-set', payload)"
-            />
-          </template>
-        </Tooltip>
-        <Tooltip
-          v-if="image && !isReadOnly"
-          :text="stackGroupingLockReason || ''"
-        >
-          <template #activator="{ props: projectTipProps }">
-            <AddToEntityControl
-              v-bind="projectTipProps"
-              type="project"
-              float-menu
-              :subject-ids="[image.id]"
-              :include-deleted-members="true"
-              :expand-stacks="false"
-              :disabled="!!stackGroupingLockReason"
-              @selected="(payload) => emit('set-project', payload)"
-            />
-          </template>
-        </Tooltip>
-        <!-- Segmentation boxes stay on while this is pressed; starting a
-             Segment run presses it (`showSegmentation`). -->
-        <AppBarButton
-          v-if="image"
-          class="lightbox-segmentation-btn"
-          icon="shape-outline"
-          tooltip="Segmentation boxes"
-          :active="showDetections"
-          :aria-pressed="showDetections ? 'true' : 'false'"
-          @click.stop="showDetections = !showDetections"
-        />
-        <!-- Compare two pictures Ctrl-clicked in the filmstrip. Shown greyed
-             until there are two: the tip says how to pick them. -->
-        <AppBarButton
-          v-if="image"
-          class="lightbox-compare-btn"
-          icon="compare-horizontal"
-          :tooltip="filmstripCompareReason || 'Compare the two pictures picked'"
-          :aria-disabled="filmstripCompareReason ? 'true' : undefined"
-          @click.stop="compareFilmstripPicks"
-        />
-        <!-- The zoom readout lives ON the control (owner ruling): a live
-             whole-percent of natural size beside the retained icon. The
-             label width is reserved once (5ch, tabular numerals) so the
-             toolbar never jumps as the value changes. Click semantics match
-             Z: at fit → snap to 100%, otherwise → snap to fit. -->
-        <AppBarButton
-          class="zoom-btn"
-          data-guide="browse-inspect.zoom"
-          icon="magnify"
-          :aria-label="zoomButtonTitle"
-          :tooltip="zoomButtonTitle"
-          @click="toggleZoomSnap"
-        >
-          <span class="zoom-btn-label">{{ zoomButtonLabel }}</span>
-        </AppBarButton>
-        <!-- Full screen (F): the real one, title bar and sidebar gone. In it
-             this bar comes down from the top edge and ends in the way out. -->
-        <AppBarButton
-          v-if="!fullscreen"
-          class="lightbox-fullscreen-btn"
-          icon="fullscreen"
-          tooltip="Full screen (F)"
-          aria-keyshortcuts="F"
-          @click.stop="toggleFullscreen"
-        />
-        <!-- Windows of 720px or less have no rail, so the rating comes back
-             here as a menu. -->
-        <v-menu
-          v-if="image && railDropped"
-          v-model="starMenuOpen"
-          location="bottom end"
-          origin="top end"
-          transition="scale-transition"
-        >
-          <template #activator="{ props: menuProps }">
-            <AppBarButton
-              v-bind="menuProps"
-              class="lightbox-star-mobile-btn"
-              icon="star"
-              tooltip="Set rating (1–5)"
-              :open="starMenuOpen"
-            >
-              <span class="lightbox-star-mobile-label">{{
-                shownScore(image)
-              }}</span>
-            </AppBarButton>
-          </template>
-          <div class="lightbox-star-menu ctx-menu" role="menu" aria-label="Rating">
             <button
-              v-for="n in [0, 1, 2, 3, 4, 5]"
-              :key="n"
-              class="ctx-item"
-              role="menuitemradio"
-              :aria-checked="
-                shownScore(image) === n
-                  ? 'true'
-                  : 'false'
-              "
               type="button"
-              @click.stop="setScore(n)"
+              class="lightbox-stack-chip-step"
+              aria-label="Previous in this stack"
+              @click.stop="stepStack(-1)"
             >
-              <span class="lightbox-star-menu-stars" aria-hidden="true">
-                <v-icon
-                  v-for="s in 5"
-                  :key="s"
-                  size="16"
-                  :color="
-                    s <= n
-                      ? 'rgba(var(--v-theme-accent))'
-                      : 'rgba(var(--v-theme-on-surface), 0.2)'
-                  "
-                  >mdi-star</v-icon
-                >
-              </span>
-              <span class="ctx-label-text">{{
-                n === 0 ? "No rating" : n
-              }}</span>
-              <v-icon
-                v-if="shownScore(image) === n"
-                class="ctx-check"
-                >mdi-check</v-icon
-              >
+              <Tooltip
+                text="Previous in this stack (Shift+←)"
+                activator="parent"
+                :describe="false"
+              />
+              <v-icon size="16">mdi-chevron-left</v-icon>
+            </button>
+            <v-icon size="16">mdi-layers-outline</v-icon>
+            <span class="lightbox-stack-chip-text num"
+              >{{ lightboxStackPlace.position + 1 }} of
+              {{ lightboxStackPlace.count }} in this stack</span
+            >
+            <button
+              type="button"
+              class="lightbox-stack-chip-step"
+              aria-label="Next in this stack"
+              @click.stop="stepStack(1)"
+            >
+              <Tooltip
+                text="Next in this stack (Shift+→)"
+                activator="parent"
+                :describe="false"
+              />
+              <v-icon size="16">mdi-chevron-right</v-icon>
+            </button>
+            <button
+              v-if="!isReadOnly && lightboxStackPlace.position > 0"
+              type="button"
+              class="lightbox-stack-chip-btn"
+              @click.stop="moveStackMember(image.id, 'cover')"
+            >
+              <Tooltip
+                text="Make this the cover of its stack"
+                activator="parent"
+                :describe="false"
+              />
+              <v-icon size="14" :icon="COVER_OUTLINE" />
+              Make cover
             </button>
           </div>
-        </v-menu>
+          <Tooltip
+            v-if="image && isCurrentLocked"
+            location="bottom"
+            :text="currentLockReason"
+            :describe="false"
+          >
+            <template #activator="{ props: lockTipProps }">
+              <div
+                v-bind="lockTipProps"
+                class="lightbox-lock-chip"
+                role="img"
+                :aria-label="currentLockReason"
+              >
+                <v-icon size="16">mdi-lock-outline</v-icon>
+                <span class="lightbox-lock-chip-text">Locked</span>
+              </div>
+            </template>
+          </Tooltip>
+          <span class="lightbox-topbar-spacer"></span>
+
+          <!-- Set and Project float their menus (`float-menu`): the tools
+               scroll sideways, so they clip anything drawn in place below. -->
+          <Tooltip
+            v-if="image && !isReadOnly"
+            :text="stackGroupingLockReason || lastSetHint"
+          >
+            <template #activator="{ props: setTipProps }">
+              <AddToEntityControl
+                v-bind="withRef(setTipProps, (el) => (addToSetControlRef = el))"
+                type="set"
+                float-menu
+                :key="addToSetControlKey"
+                :subject-ids="[image.id]"
+                :include-deleted-members="true"
+                :disabled="!!stackGroupingLockReason"
+                last-set-key="G"
+                :locked-set-ids="lockedSetsStore.lockedSetIds"
+                @added="(payload) => emit('added-to-set', payload)"
+              />
+            </template>
+          </Tooltip>
+          <Tooltip
+            v-if="image && !isReadOnly"
+            :text="stackGroupingLockReason || ''"
+          >
+            <template #activator="{ props: projectTipProps }">
+              <AddToEntityControl
+                v-bind="projectTipProps"
+                type="project"
+                float-menu
+                :subject-ids="[image.id]"
+                :include-deleted-members="true"
+                :expand-stacks="false"
+                :disabled="!!stackGroupingLockReason"
+                @selected="(payload) => emit('set-project', payload)"
+              />
+            </template>
+          </Tooltip>
+          <!-- Segmentation boxes stay on while this is pressed; starting a
+               Segment run presses it (`showSegmentation`). -->
+          <AppBarButton
+            v-if="image"
+            class="lightbox-segmentation-btn"
+            icon="shape-outline"
+            tooltip="Segmentation boxes"
+            :active="showDetections"
+            :aria-pressed="showDetections ? 'true' : 'false'"
+            @click.stop="showDetections = !showDetections"
+          />
+          <!-- Compare two pictures Ctrl-clicked in the filmstrip. Shown greyed
+               until there are two: the tip says how to pick them. -->
+          <AppBarButton
+            v-if="image"
+            class="lightbox-compare-btn"
+            icon="compare-horizontal"
+            :tooltip="filmstripCompareReason || 'Compare the two pictures picked'"
+            :aria-disabled="filmstripCompareReason ? 'true' : undefined"
+            @click.stop="compareFilmstripPicks"
+          />
+          <!-- The zoom readout lives ON the control (owner ruling): a live
+               whole-percent of natural size beside the retained icon. The
+               label width is reserved once (5ch, tabular numerals) so the
+               toolbar never jumps as the value changes. Click semantics match
+               Z: at fit → snap to 100%, otherwise → snap to fit. -->
+          <AppBarButton
+            class="zoom-btn"
+            data-guide="browse-inspect.zoom"
+            icon="magnify"
+            :aria-label="zoomButtonTitle"
+            :tooltip="zoomButtonTitle"
+            @click="toggleZoomSnap"
+          >
+            <span class="zoom-btn-label">{{ zoomButtonLabel }}</span>
+          </AppBarButton>
+          <!-- Full screen (F): the real one, title bar and sidebar gone. In it
+               this bar comes down from the top edge and ends in the way out. -->
+          <AppBarButton
+            v-if="!fullscreen"
+            class="lightbox-fullscreen-btn"
+            icon="fullscreen"
+            tooltip="Full screen (F)"
+            aria-keyshortcuts="F"
+            @click.stop="toggleFullscreen"
+          />
+          <!-- Windows of 720px or less have no rail, so the rating comes back
+               here as a menu. -->
+          <v-menu
+            v-if="image && railDropped"
+            v-model="starMenuOpen"
+            location="bottom end"
+            origin="top end"
+            transition="scale-transition"
+          >
+            <template #activator="{ props: menuProps }">
+              <AppBarButton
+                v-bind="menuProps"
+                class="lightbox-star-mobile-btn"
+                icon="star"
+                tooltip="Set rating (1–5)"
+                :open="starMenuOpen"
+              >
+                <span class="lightbox-star-mobile-label">{{
+                  shownScore(image)
+                }}</span>
+              </AppBarButton>
+            </template>
+            <div class="lightbox-star-menu ctx-menu" role="menu" aria-label="Rating">
+              <button
+                v-for="n in [0, 1, 2, 3, 4, 5]"
+                :key="n"
+                class="ctx-item"
+                role="menuitemradio"
+                :aria-checked="
+                  shownScore(image) === n
+                    ? 'true'
+                    : 'false'
+                "
+                type="button"
+                @click.stop="setScore(n)"
+              >
+                <span class="lightbox-star-menu-stars" aria-hidden="true">
+                  <v-icon
+                    v-for="s in 5"
+                    :key="s"
+                    size="16"
+                    :color="
+                      s <= n
+                        ? 'rgba(var(--v-theme-accent))'
+                        : 'rgba(var(--v-theme-on-surface), 0.2)'
+                    "
+                    >mdi-star</v-icon
+                  >
+                </span>
+                <span class="ctx-label-text">{{
+                  n === 0 ? "No rating" : n
+                }}</span>
+                <v-icon
+                  v-if="shownScore(image) === n"
+                  class="ctx-check"
+                  >mdi-check</v-icon
+                >
+              </button>
+            </div>
+          </v-menu>
+        </div>
+        <!-- The bar's ⋯: the picture tools that fold first when the rail
+             takes the width (`@container lbbar`, Lightbox.css). Outside the
+             scroller, so its in-place panel is not clipped. Each row is its
+             bar button again, with the same v-if. -->
+        <TbOverflowMenu v-if="image" class="lightbox-overflow">
+          <template #default="{ close }">
+            <button
+              type="button"
+              class="ctx-item lightbox-overflow-segmentation"
+              role="menuitemcheckbox"
+              :aria-checked="showDetections ? 'true' : 'false'"
+              @click.stop="
+                showDetections = !showDetections;
+                close();
+              "
+            >
+              <v-icon class="ctx-icon">mdi-shape-outline</v-icon>
+              <span class="ctx-label-text">Segmentation boxes</span>
+              <v-icon v-if="showDetections" class="ctx-check">mdi-check</v-icon>
+            </button>
+            <button
+              type="button"
+              class="ctx-item lightbox-overflow-compare"
+              :class="{ 'ctx-item--disabled': !!filmstripCompareReason }"
+              role="menuitem"
+              :aria-disabled="filmstripCompareReason ? 'true' : undefined"
+              @click.stop="
+                if (!filmstripCompareReason) {
+                  close();
+                  compareFilmstripPicks();
+                }
+              "
+            >
+              <Tooltip
+                v-if="filmstripCompareReason"
+                :text="filmstripCompareReason"
+                activator="parent"
+              />
+              <v-icon class="ctx-icon">mdi-compare-horizontal</v-icon>
+              <span class="ctx-label-text">Compare the two pictures picked</span>
+            </button>
+            <button
+              v-if="!fullscreen"
+              type="button"
+              class="ctx-item lightbox-overflow-fullscreen"
+              role="menuitem"
+              aria-keyshortcuts="F"
+              @click.stop="
+                close({ focusTrigger: false });
+                toggleFullscreen();
+              "
+            >
+              <v-icon class="ctx-icon">mdi-fullscreen</v-icon>
+              <span class="ctx-label-text">Full screen</span>
+              <kbd class="ctx-shortcut" aria-hidden="true">F</kbd>
+            </button>
+          </template>
+        </TbOverflowMenu>
         <!-- The grid's rail toggle, in the grid's place, driving the
              lightbox's own open flag (`lightboxRailOpen`). -->
         <span v-if="!fullscreen" class="lightbox-topbar-sidebar-toggle">
@@ -395,7 +459,7 @@
                     playsinline
                     :draggable="!isZoomed"
                     @dragstart="handleMediaDragStart"
-                    @loadedmetadata="updateLightboxDims"
+                    @loadedmetadata="handleVideoMetadata"
                     @loadeddata="releaseHolds"
                     @error="handleVideoError"
                     @pointerover="notePointerOnClip"
@@ -1686,6 +1750,7 @@ import PaintOptionsBar from "./PaintOptionsBar.vue";
 import { useFacePick } from "../../composables/useFacePick";
 import { isApplePlatform } from "../../utils/shortcutHints";
 import TbGlobalActions from "../panels/TbGlobalActions.vue";
+import TbOverflowMenu from "../panels/TbOverflowMenu.vue";
 import {
   MODE_TOOLS,
   PAINT_TOOLS,
@@ -1823,8 +1888,8 @@ const props = defineProps({
   // been missed.
   resync: { type: Object, default: () => ({}) },
   showStacks: { type: Boolean, default: true },
-  // False when the grid lists every stack member on its own, as the Random
-  // sort does (#3822). The filmstrip then shows every member too.
+  // False when the grid lists every stack member on its own, as the Scrapheap
+  // and the Random sort do (#3822). The filmstrip then shows every member too.
   foldsStacks: { type: Boolean, default: true },
   // The grid's own stack colour for a picture, so a stack wears the same hue
   // here as in the grid. The grid numbers stacks by where they appear on it,
@@ -2155,10 +2220,10 @@ function onFullscreenChange() {
   noteFullscreenActivity();
 }
 
-/** A menu opened from the bar (Set, Project) keeps it down. */
+/** A menu opened from the bar (Set, Project, the ⋯) keeps it down. */
 function barMenuOpen() {
   return !!document.querySelector(
-    ".v-overlay--active.v-menu, .lightbox-topbar .ate.open",
+    ".v-overlay--active.v-menu, .lightbox-topbar .ate.open, .lightbox-topbar .tbo-panel",
   );
 }
 
@@ -2478,8 +2543,8 @@ function slotRowIn(row, anchorId) {
  * is usually in neither the frozen snapshot nor the live list, and a plain
  * `initialImageId` move found nothing and did nothing. Its grid row is read by
  * id and slotted in after the picture the run started from, so next/prev and
- * the filmstrip agree with what is on screen; then the grid is told, so the
- * URL follows. Its stack is re-read too, so every member's count and place
+ * the filmstrip agree with what is on screen; the move tells the grid, so
+ * the URL follows. Its stack is re-read too, so every member's count and place
  * match what the run left (the stack chip hides while they disagree). A run's own result comes through here too (`showRunResult`),
  * which first checks the reader is still on the picture it was made from.
  */
@@ -2520,15 +2585,13 @@ async function showEditResult(id, sourceId) {
   if (beforeSrc) {
     openCompare({ resultId: idKey, beforeSrc, beforeId: String(sourceId) });
   }
-  emit("show-picture", id);
 }
 
 /**
  * A run started from the grid has landed a newer member in the stack of the
  * picture it was made from (`useGridComfyuiRuns`): go to it as *Show it*
  * does, unless the reader has since moved off that picture and its stack.
- * Decided here because only the lightbox knows what is on screen: the grid's
- * `lightboxImageId` does not follow filmstrip steps.
+ * Decided here because only the lightbox knows what is on screen.
  */
 function showRunResult(id, sourceId, stackId) {
   const shown = image.value;
@@ -2555,7 +2618,8 @@ const emit = defineEmits([
   // the lightbox asks for it rather than hosting a second one.
   "run-recipe",
   "use-as-input",
-  // The Edit tab (#1381): step to its result, or open the Run popup on it.
+  // The picture on screen changed by the lightbox's own move (a step, the
+  // Edit tab's *Show it* #1381), so the grid moves `?overlay=` with it.
   "show-picture",
   "edit-more-options",
   // Delete / Backspace on the picture on screen (#2346).
@@ -3423,10 +3487,29 @@ const filmstripImages = computed(() => {
 watch(
   () => initialImageId.value,
   (newId) => {
+    // The grid catching up with a move this lightbox made (the watch below):
+    // the picture is already on screen, and setting it again from the snapshot
+    // would only redo the work.
+    if (newId != null && String(newId) === String(image.value?.id ?? "")) {
+      return;
+    }
     setLightboxImageById(newId);
     void ensureLightboxFilmstripForImage();
   },
   { immediate: true },
+);
+
+// Every move the lightbox makes by itself (arrow keys, the filmstrip, a
+// delete that steps on, *Show it*) is told to the grid, so `?overlay=` names
+// the picture on screen. Without it the URL kept the first picture and a
+// reload went back to it.
+watch(
+  () => image.value?.id,
+  (id) => {
+    if (!open.value || id == null) return;
+    if (String(id) === String(initialImageId.value ?? "")) return;
+    emit("show-picture", id);
+  },
 );
 
 const pendingAllImagesUpdate = ref(false);
@@ -3993,15 +4076,26 @@ function previewDelete(ids) {
 }
 
 /**
- * Pictures deleted from here have left the view: drop them from the sequence
- * and step to the next one in the lightbox's order, or the previous one at the
- * end. A member of a stack opened here steps within its stack first.
+ * Pictures deleted from here, or removed elsewhere, have left the view: drop
+ * them from the sequence and step to the next one in the lightbox's order, or
+ * the previous one at the end. A member of a stack opened here steps within its
+ * stack first.
  *
- * @param {Array<number|string>} ids - every picture the delete removed.
+ * @param {Array<number|string>} ids - every picture the delete removed. A
+ *   removal made elsewhere can name pictures this sequence never held; those
+ *   are ignored, so an undo of them cannot send the lightbox to one.
  * @returns {boolean} false when nothing is left to show; the caller closes.
  */
 function removePictures(ids) {
-  const gone = new Set((ids ?? []).map(String));
+  const held = new Set(lightboxImages.value.map((item) => String(item?.id)));
+  held.add(String(image.value?.id ?? ""));
+  for (const entry of lightboxExpandedStackMembers.value.values()) {
+    for (const id of entry?.ids ?? []) held.add(String(id));
+    for (const member of entry?.images ?? []) held.add(String(member?.id));
+  }
+  const gone = new Set(
+    (ids ?? []).map(String).filter((id) => held.has(id)),
+  );
   if (!gone.size) return true;
   if (compare.value?.versions?.some((v) => gone.has(v.id))) compare.value = null;
   filmstripPicks.value = filmstripPicks.value.filter((id) => !gone.has(id));
@@ -4073,7 +4167,8 @@ watch(
   (restore) => {
     const entry = deletedHere[deletedHere.length - 1];
     if (!open.value || !entry) return;
-    if (!(restore?.ids ?? []).some((id) => entry.ids.has(String(id)))) return;
+    const restored = new Set((restore?.ids ?? []).map(String));
+    if (![...entry.ids].some((id) => restored.has(id))) return;
     deletedHere.pop();
     // The order from before the delete, with each picture that stayed as it
     // is now: a rating or heart given since then is kept.
@@ -4099,7 +4194,16 @@ watch(
       signatures.set(key, getLightboxStackSignature(key));
     }
     lightboxStackSignatures.value = signatures;
-    setLightboxImageById(entry.shownId);
+    // A removal made elsewhere can hand over several operations at once. An
+    // undo of one of them brings back only its own pictures: the rest leave
+    // again, with a snapshot of their own for their own undo.
+    const still = [...entry.ids].filter((id) => !restored.has(id));
+    setLightboxImageById(
+      restored.has(entry.shownId)
+        ? entry.shownId
+        : [...entry.ids].find((id) => restored.has(id)),
+    );
+    if (still.length) removePictures(still);
   },
 );
 
@@ -4130,6 +4234,10 @@ function handleKeydown(e) {
   // The Run popup the Edit tab opened sits over the lightbox: its keys are its
   // own, and an arrow or Escape must not step or close the lightbox below.
   if (runDialogStore.source || runDialogStore.makeMore) return;
+  // The bar's ⋯ menu moves between its rows with the arrows and presses one
+  // with Enter or Space: those keys are the menu's, not a step or the chrome
+  // toggle. Its Escape never gets here (`TbOverflowMenu` stops it).
+  if (e.target?.closest?.(".lightbox-topbar .tbo-panel")) return;
   // So does a dialog over it (the Scrapheap's Delete forever confirm): an
   // arrow under it would move the picture its confirm is about.
   if (document.querySelector(".v-overlay--active.v-dialog")) return;
@@ -4718,6 +4826,7 @@ function handleLightboxPointerDown(event) {
   menuWasOpenOnPointerDown = !!(
     document.querySelector(".v-overlay--active") ||
     document.querySelector(".lightbox .ate.open") ||
+    document.querySelector(".lightbox-topbar .tbo-panel") ||
     // Our own right-click context menu (teleported to <body>). It closes itself
     // on this pointerdown, so it must be detected now, not at click time.
     document.querySelector(".image-ctx-menu") ||
@@ -7333,9 +7442,31 @@ function handleVideoError(event) {
   // MEDIA_ERR_SRC_NOT_SUPPORTED (code 4) is the most common - browser doesn't
   // support the container/codec (e.g. Firefox + .mov/ProRes).
   console.warn(`Video load error (code ${code}): ${msg}`);
+  refuseVideo(err ?? { code, message: msg });
+}
+
+// A browser with no decoder for the clip's picture (ProRes in Chromium, HEVC
+// without a system decoder) but one for its sound does not refuse the file: it
+// plays the sound under a 0 x 0 picture. The library knows the clip has a
+// picture, so this is the same refusal as MEDIA_ERR_SRC_NOT_SUPPORTED.
+function handleVideoMetadata(event) {
+  const video = event.target;
+  const known = image.value;
+  if (video?.videoWidth === 0 && video?.videoHeight === 0 && known?.width > 0) {
+    console.warn(
+      `Video ${known.id} (${video.currentSrc || video.src}) loaded without its ` +
+        `${known.width}x${known.height} picture: the browser cannot decode it`,
+    );
+    refuseVideo({ code: 4, message: "No decoder for the video's picture" });
+    return;
+  }
+  updateLightboxDims();
+}
+
+function refuseVideo(err) {
   releaseHolds();
-  videoError.value = err ?? { code, message: msg };
-  if (code === 4 && !videoCopy.value) void askForCopy(false);
+  videoError.value = err;
+  if (err.code === 4 && !videoCopy.value) void askForCopy(false);
 }
 
 // A mouse click on the clip's own controls (play, the seek bar, volume) leaves

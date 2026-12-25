@@ -1,8 +1,10 @@
 """Tests for TaggerPluginManager and first-party plugin schemas."""
 
 import json
+import threading
 from types import SimpleNamespace
 
+import numpy as np
 import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
@@ -17,6 +19,8 @@ from pixlstash.tagger_plugins import florence2
 from pixlstash.tagger_plugins.base import TaggerPlugin, TagResult
 from pixlstash.tagger_plugins.pixlstash_tagger import PixlStashTaggerPlugin
 from pixlstash.tagger_plugins.registry import TaggerPluginManager
+from pixlstash.tagger_plugins.wd14 import WD14Service
+from pixlstash.utils.service.caption_utils import normalize_undesired_tags
 
 
 EXPECTED_PLUGINS = {"wd14", "pixlstash_tagger", "florence2", "joycaption"}
@@ -292,7 +296,9 @@ class _StubTagger(TaggerPlugin):
         }
 
 
-def _workflow(monkeypatch, plugin, active="stub_tagger", tagger_version=43):
+def _workflow(
+    monkeypatch, plugin, active="stub_tagger", tagger_version=43, undesired=()
+):
     """A TaggingWorkflow whose registry resolves *plugin* by name."""
     manager = SimpleNamespace(get_plugin=lambda n: plugin if n == plugin.name else None)
     monkeypatch.setattr(
@@ -307,6 +313,7 @@ def _workflow(monkeypatch, plugin, active="stub_tagger", tagger_version=43):
         use_wd14=False,
         use_pixlstash_tagger=(active == "pixlstash_tagger"),
         tagger_settings={"active_tag_plugin": active},
+        undesired_tags=frozenset(undesired),
     )
 
 
@@ -334,6 +341,90 @@ def test_a_plugin_that_cannot_load_fails_rather_than_finding_no_tags(monkeypatch
     workflow = _workflow(monkeypatch, _Unloadable())
     with pytest.raises(OSError, match="weights missing"):
         workflow.tag_images(["/tmp/a.png"])
+
+
+@pytest.mark.parametrize("answers_none", [False, True])
+def test_one_picture_a_plugin_cannot_take_costs_the_others_nothing(
+    monkeypatch, answers_none
+):
+    """Wrong if one bad picture fails the batch: tagging with the plugin then
+    pauses for ten minutes, and the same batch fails again after that."""
+
+    class _Picky(_StubTagger):
+        def tag_images(self, image_paths, parameters, **_kwargs):
+            if "/tmp/bad.png" in image_paths and not answers_none:
+                raise ValueError("cannot take bad.png")
+            return {
+                path: None if "bad" in path else [TagResult(tag="cat")]
+                for path in image_paths
+            }
+
+    workflow = _workflow(monkeypatch, _Picky())
+    failed: set = set()
+    tags = workflow.tag_images(
+        ["/tmp/a.png", "/tmp/bad.png", "/tmp/c.png"], out_failed_paths=failed
+    )
+    assert tags == {"/tmp/a.png": ["cat"], "/tmp/c.png": ["cat"]}
+    assert failed == {"/tmp/bad.png"}
+
+    failed = set()
+    assert workflow.tag_images(["/tmp/bad.png"], out_failed_paths=failed) == {}
+    assert failed == {"/tmp/bad.png"}, "alone, it says nothing about the plugin"
+
+    # Every one of two or more: the plugin is at fault, not the pictures.
+    monkeypatch.setattr(
+        _Picky,
+        "tag_images",
+        lambda self, image_paths, **_kwargs: (
+            dict.fromkeys(image_paths) if answers_none else 1 / 0
+        ),
+    )
+    with pytest.raises(RuntimeError if answers_none else ZeroDivisionError):
+        workflow.tag_images(["/tmp/a.png", "/tmp/c.png"])
+
+
+@pytest.mark.parametrize("answers_none", [False, True])
+def test_a_stop_does_not_blame_the_plugin_for_the_pictures_it_never_saw(
+    monkeypatch, answers_none
+):
+    """Wrong if two bad pictures and a stop before the third read as "failed on
+    all": tagging then pauses for ten minutes, and the two are not set aside."""
+    stop = threading.Event()
+
+    class _Stopped(_StubTagger):
+        def tag_images(self, image_paths, parameters, **_kwargs):
+            if answers_none:
+                stop.set()
+                return {"/tmp/a.png": None, "/tmp/b.png": None}
+            if image_paths == ["/tmp/b.png"]:
+                stop.set()
+            raise ValueError("cannot take it")
+
+    failed: set = set()
+    tags = _workflow(monkeypatch, _Stopped()).tag_images(
+        ["/tmp/a.png", "/tmp/b.png", "/tmp/c.png"],
+        stop_event=stop,
+        out_failed_paths=failed,
+    )
+    assert tags == {}
+    assert failed == {"/tmp/a.png", "/tmp/b.png"}
+
+
+def test_a_plugin_that_finds_the_gpu_full_is_not_asked_picture_by_picture(
+    monkeypatch,
+):
+    """Wrong if the error is swallowed: the task runner waits and tries again
+    on a full GPU, and the pictures are not at fault."""
+    calls = []
+
+    class _NoRoom(_StubTagger):
+        def tag_images(self, image_paths, parameters, **_kwargs):
+            calls.append(image_paths)
+            raise RuntimeError("CUDA out of memory")
+
+    with pytest.raises(RuntimeError, match="out of memory"):
+        _workflow(monkeypatch, _NoRoom()).tag_images(["/tmp/a.png", "/tmp/b.png"])
+    assert calls == [["/tmp/a.png", "/tmp/b.png"]]
 
 
 def test_a_missing_tagger_plugin_fails_rather_than_finding_no_tags(monkeypatch):
@@ -386,6 +477,91 @@ def test_a_finished_tagger_download_resumes_its_tagging(monkeypatch, download_fa
 
     assert response.json() == {"status": "started"}
     assert resumed == ([] if download_fails else ["wd14"])
+
+
+def test_undesired_tags_are_dropped_from_a_plugins_tags_not_its_scores(monkeypatch):
+    """The setting removes a tag from what is applied (#4269). The score stays:
+    it is the model's own call, and the prediction row is resolved REJECTED
+    against the applied tags."""
+    workflow = _workflow(monkeypatch, _StubTagger(), undesired={"watermark"})
+    scores = {}
+
+    tags = workflow.tag_images(["/tmp/a.png"], out_raw_scores=scores)
+
+    assert tags["/tmp/a.png"] == ["sunset", "unscored"]
+    assert scores["/tmp/a.png"] == {"watermark": 0.8, "sunset": 0.25}
+
+
+def test_undesired_tags_match_wd14s_output_and_the_quality_crops(monkeypatch):
+    """WD14 and the crop pass go through their own code paths; the setting
+    applies to both, and ``male focus`` matches a raw ``male_focus``."""
+    engine = SimpleNamespace(
+        device="cpu",
+        lifecycle=SimpleNamespace(ensure_tagging_ready=lambda *_args: True),
+        wd14_service=SimpleNamespace(
+            tag_images=lambda paths, **_kwargs: {
+                path: ["male_focus", "1girl", "solo"] for path in paths
+            }
+        ),
+        pixlstash_tagger_service=SimpleNamespace(
+            is_loaded=lambda: True,
+            tag_quality_crop_items=lambda items, **_kwargs: {
+                key: ["blurry", "blocky"] for key, _image in items
+            },
+        ),
+    )
+    workflow = TaggingWorkflow(
+        engine=engine,
+        use_wd14=True,
+        use_pixlstash_tagger=False,
+        tagger_settings={"active_tag_plugin": "wd14"},
+        undesired_tags=frozenset({"male focus", "blurry"}),
+    )
+
+    assert workflow.tag_images(["/tmp/a.png"]) == {"/tmp/a.png": ["1girl", "solo"]}
+    assert workflow.tag_quality_crops([("face", None)]) == {"face": ["blocky"]}
+
+
+def test_an_undesired_tag_typed_with_a_double_space_still_matches():
+    """Wrong if ``male  focus`` is saved and shown but blocks nothing: the
+    saved form and the compared form must be the same."""
+    saved = normalize_undesired_tags(["male  focus", " Solo_ "])
+    engine = SimpleNamespace(
+        device="cpu",
+        lifecycle=SimpleNamespace(ensure_tagging_ready=lambda *_args: True),
+        wd14_service=SimpleNamespace(
+            tag_images=lambda paths, **_kwargs: {
+                path: ["male_focus", "solo", "1girl"] for path in paths
+            }
+        ),
+        pixlstash_tagger_service=None,
+    )
+    workflow = TaggingWorkflow(
+        engine=engine,
+        use_wd14=True,
+        use_pixlstash_tagger=False,
+        tagger_settings={"active_tag_plugin": "wd14"},
+        undesired_tags=frozenset(saved),
+    )
+
+    assert saved == ["male focus", "solo"]
+    assert workflow.tag_images(["/tmp/a.png"]) == {"/tmp/a.png": ["1girl"]}
+
+
+def test_wd14_no_longer_drops_tags_of_its_own(tmp_path):
+    """WD14 used to drop a built-in list (``male_focus``, ``solo``, ``meme``)
+    before anything else saw its output (#4269). It now returns every tag over
+    its threshold, and the user's setting decides."""
+    service = WD14Service("cpu", str(tmp_path), lambda: 1)
+    service._general_tags = ["male_focus", "solo", "meme", "1girl"]
+    service._input_name = "input"
+    service._ort_sess = SimpleNamespace(
+        run=lambda _outputs, _feeds: [np.array([[0.0] * 4 + [0.99, 0.98, 0.97, 0.1]])]
+    )
+
+    result = service._run_batch([("/tmp/a.png", np.zeros((448, 448, 3)))])
+
+    assert result == {"/tmp/a.png": ["male_focus", "solo", "meme"]}
 
 
 def test_plugin_predictions_are_stamped_with_the_plugin_and_version(monkeypatch):

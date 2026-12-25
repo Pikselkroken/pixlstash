@@ -376,6 +376,7 @@ export const useTrainingRunsStore = defineStore("trainingRuns", () => {
         subject: profile.subject,
         effort: profile.effort,
         fit: profile.fit,
+        captions: profile.captions,
         pins: detail.advanced_pins || null,
       };
       if (ref) body.preset = at > 0 ? ref.slice(0, at) : ref;
