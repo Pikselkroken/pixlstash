@@ -3021,7 +3021,15 @@ and on the reads named in the list below:
   That list is read from stored rows, so it drops any row that fails
   `validate_reference_root` (the filesystem root, `/home`, `/Users`, a system
   directory) before a consumer sees it: a restored archive can carry such a row,
-  and the add-time check never ran on it. `validate_reference_folder_path` itself
+  and the add-time check never ran on it. It also drops a row whose resolved
+  path lies inside, or holds, one of `Vault.own_folders()` (every library's
+  folder, the per-user config and data folders, the desktop app's folder; not
+  the folder of a custom `--server-config`, which is often the parent of the
+  owner's photos) via `own_folder_refusal` (#4495),
+  checked in both the stored and the path-mapped form: a reference folder swapped for a link into the
+  hub or config folder after it was added is then no root to serve, share or
+  delete from, and the reference scan marks it `mount_error` rather than
+  indexing it. `validate_reference_folder_path` itself
   is unchanged, because browsing has to walk the root.
   Containing against `image_root` alone would strand every reference-folder
   library's files; never do that. A refused path is reported as unconfirmed, so
