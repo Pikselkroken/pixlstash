@@ -117,12 +117,15 @@ def _read_source(session: Session, ids: list[int]):
             select(Picture).where(Picture.id.in_(ids), Picture.deleted.is_(False))
         ).all()
     }
-    tags: dict[int, list[str]] = {}
-    for picture_id, tag in session.exec(
-        select(Tag.picture_id, Tag.tag).where(Tag.picture_id.in_(list(pictures)))
+    # Each tag with its source, so a tag a person added stays theirs there.
+    tags: dict[int, list[tuple[str, str | None]]] = {}
+    for picture_id, tag, source in session.exec(
+        select(Tag.picture_id, Tag.tag, Tag.source).where(
+            Tag.picture_id.in_(list(pictures))
+        )
     ).all():
         if tag and not is_tag_sentinel(tag):
-            tags.setdefault(picture_id, []).append(tag)
+            tags.setdefault(picture_id, []).append((tag, source))
     rows = [
         SimpleNamespace(
             id=pic.id,
@@ -171,8 +174,8 @@ def _copy_into(target, source, row) -> str:
         session.flush()
         # No tags of its own: leave the marker the tagger looks for, as every
         # other import does.
-        for tag in row.tags or [TAG_PENDING_SENTINEL]:
-            session.add(Tag(tag=tag, picture_id=picture.id))
+        for tag, source in row.tags or [(TAG_PENDING_SENTINEL, None)]:
+            session.add(Tag(tag=tag, picture_id=picture.id, source=source))
         session.commit()
 
     try:
