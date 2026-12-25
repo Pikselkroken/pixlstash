@@ -52,7 +52,7 @@ from ._models import (
     _SUPPORTED_RESOURCE_TYPES,
     failure_detail,
 )
-from .schema_upgrade import snapshot_engine
+from .schema_upgrade import PICTURE_IDENTITY_FIELDS, snapshot_engine
 
 logger = get_logger(__name__)
 
@@ -72,7 +72,7 @@ _REFERENCE_SET_KEY = "__reference_set"
 # ``_live_sets_and_people_to_unshare`` instead of being refused.
 _IDENTITY_FIELDS = {
     Project: ("created_at",),
-    Picture: ("imported_at", "pixel_sha"),
+    Picture: PICTURE_IDENTITY_FIELDS,
 }
 
 
@@ -410,6 +410,7 @@ class ResourceRestoreMixin:
                     raise RuntimeError("Schema upgrade failed; aborting restore.")
 
                 try:
+                    self._follow_live_files(upgraded_snapshot)
                     report = self._restore_resource_from_snapshot(
                         upgraded_snapshot,
                         snapshot_id,
@@ -501,6 +502,7 @@ class ResourceRestoreMixin:
 
                 total = RestoreReport(snapshot_id=snapshot_id, resource_type="batch")
                 try:
+                    self._follow_live_files(upgraded_snapshot)
                     # Pre-flight: compute the union of parents referenced by
                     # any item in the batch but missing from live. Raise once
                     # for the whole batch if the caller hasn't confirmed -
