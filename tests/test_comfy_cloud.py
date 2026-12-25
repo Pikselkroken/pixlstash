@@ -6,6 +6,7 @@ a run is followed to its end. The routes are in ``test_workflows_api.py``.
 """
 
 import hashlib
+import io
 import json
 import os
 import stat
@@ -16,6 +17,7 @@ from types import SimpleNamespace
 
 import pytest
 from fastapi import HTTPException
+from PIL import Image
 
 from pixlstash.resources import comfyui_tenant
 from pixlstash.services import (
@@ -27,6 +29,7 @@ from pixlstash.services import (
     comfyui_templates,
     prompt_llm,
 )
+from pixlstash.studio_figures import shoot
 
 KEY = "test-comfy-cloud-key"
 PICTURE = b"\x89PNG stand-in"
@@ -350,6 +353,32 @@ def test_a_job_cloud_no_longer_knows_ends_the_wait(live, stopped):
             live.origin, "job-1", ["9"], timeout_s=0.1, poll_s=0.01
         )
     assert isinstance(ended.value, comfyui_service.ComfyUIRunStopped) is stopped
+
+
+@pytest.mark.parametrize("answer", [(404, {}), _job("timed_out")])
+def test_a_figure_shoot_gives_up_on_a_run_cloud_has_lost(cloud, monkeypatch, answer):
+    monkeypatch.setattr(comfy_cloud, "UNKNOWN_STATE_LIMIT_S", 0.1)
+    monkeypatch.setattr(shoot, "POLL_SECONDS", 0.01)
+    monkeypatch.setattr(shoot, "CHECK_SECONDS", 0.05)
+    monkeypatch.setattr(shoot, "WAIT_SECONDS", 5)
+    cloud.answers[("POST", "/api/v2/jobs")] = _job("queued")
+    cloud.answers[("GET", "/api/v2/jobs/job-1")] = answer
+    with pytest.raises(RuntimeError, match="no longer says"):
+        shoot._run_graph(cloud.origin, GRAPH, "render")
+
+
+def test_a_figure_shoot_reads_a_run_that_ends_as_it_is_checked(cloud, monkeypatch):
+    monkeypatch.setattr(shoot, "POLL_SECONDS", 0.01)
+    monkeypatch.setattr(shoot, "CHECK_SECONDS", 0.0)
+    cloud.answers[("POST", "/api/v2/jobs")] = _job("queued")
+    cloud.answers[("GET", "/api/v2/jobs/job-1")] = [
+        *[_job("running")] * 4,
+        _job("succeeded", outputs=[_output("asset-1")]),
+    ]
+    png = io.BytesIO()
+    Image.new("RGB", (4, 3)).save(png, format="PNG")
+    cloud.answers[("GET", "/api/v2/assets/asset-1/content")] = (200, png.getvalue())
+    assert shoot._run_graph(cloud.origin, GRAPH, "render").size == (4, 3)
 
 
 @pytest.mark.parametrize("status", sorted(comfy_cloud._JOB_ENDED))

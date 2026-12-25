@@ -83,6 +83,10 @@ _JOB_ENDED = {"succeeded", "failed", "canceled", "expired"}
 # A state neither of them names may be an ending as well, so a run is not
 # followed through one for ever.
 UNKNOWN_STATE_LIMIT_S = 1800.0
+LOST_RUN = (
+    "Comfy Cloud no longer says how this run is going. It may still go on there "
+    "and cost credits: look on the Comfy Cloud page."
+)
 # By job: the unknown state it was last seen in and since when, and the jobs
 # the owner asked to stop. Dropped as the job ends in a state known here; one
 # that never does leaves its id until a restart.
