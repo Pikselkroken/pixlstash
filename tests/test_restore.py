@@ -1963,7 +1963,7 @@ def test_upgrade_snapshot_schema_runs_alembic_on_old_snapshot(server):
 
 def test_an_old_snapshot_is_upgraded_against_the_librarys_own_files(server):
     """The scratch copy of a snapshot lies in a folder without pictures. A
-    migration that reads them (0174, 16-bit grey) must look in the library.
+    migration that reads them (0175, 16-bit grey) must look in the library.
     """
     grey = Image.fromarray(np.full((4, 6), 30000, dtype=np.uint16))
     grey.save(os.path.join(server.vault.image_root, "grey16.png"))

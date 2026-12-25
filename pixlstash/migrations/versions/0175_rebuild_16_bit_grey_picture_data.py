@@ -27,8 +27,8 @@ alone too: deleting them would drop character assignments.
 
 Data-only.
 
-Revision ID: 0174_rebuild_16_bit_grey_picture_data
-Revises: 0173_add_undesired_tags
+Revision ID: 0175_rebuild_16_bit_grey_picture_data
+Revises: 0174_add_tag_source
 Create Date: 2026-12-19
 """
 
@@ -41,8 +41,8 @@ from alembic import context, op
 from PIL import Image
 
 # revision identifiers, used by Alembic.
-revision: str = "0174_rebuild_16_bit_grey_picture_data"
-down_revision: Union[str, None] = "0173_add_undesired_tags"
+revision: str = "0175_rebuild_16_bit_grey_picture_data"
+down_revision: Union[str, None] = "0174_add_tag_source"
 branch_labels: Union[str, Sequence[str], None] = None
 depends_on: Union[str, Sequence[str], None] = None
 

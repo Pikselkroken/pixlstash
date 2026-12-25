@@ -2977,7 +2977,7 @@ def test_0158_clears_the_thumbnail_of_a_turned_tiff_only():
         }
 
 
-_PICTURE_DATA_0174_CLEARS = dict(
+_PICTURE_DATA_0175_CLEARS = dict(
     thumbnail_width=256,
     thumbnail_height=192,
     square_crop_x=32,
@@ -2993,7 +2993,7 @@ _PICTURE_DATA_0174_CLEARS = dict(
     ocr_words="[]",
     smart_score=3.5,
 )
-_QUALITY_0174_CLEARS = dict(
+_QUALITY_0175_CLEARS = dict(
     sharpness=0.1,
     edge_density=0.2,
     contrast=0.3,
@@ -3005,7 +3005,7 @@ _QUALITY_0174_CLEARS = dict(
 )
 
 
-def test_0174_clears_what_was_read_from_a_16_bit_grey_picture_only():
+def test_0175_clears_what_was_read_from_a_16_bit_grey_picture_only():
     """Only a 16-bit grey PNG or TIFF loses the thumbnail, embedding, scores,
     read text and quality metrics read from its pixels. Every other picture
     keeps them, and so does a file that is missing or damaged. Descriptions and
@@ -3043,17 +3043,17 @@ def test_0174_clears_what_was_read_from_a_16_bit_grey_picture_only():
                     file_path=path,
                     format=fmt,
                     description="A grey hill.",
-                    **_PICTURE_DATA_0174_CLEARS,
+                    **_PICTURE_DATA_0175_CLEARS,
                 )
                 (picture_id,) = conn.execute(
                     "SELECT id FROM picture WHERE file_path = ?", (path,)
                 ).fetchone()
                 insert_minimal_row(
-                    conn, "quality", picture_id=picture_id, **_QUALITY_0174_CLEARS
+                    conn, "quality", picture_id=picture_id, **_QUALITY_0175_CLEARS
                 )
                 insert_minimal_row(conn, "tag", picture_id=picture_id, tag="hill")
             conn.execute(
-                "UPDATE alembic_version SET version_num = '0173_add_undesired_tags'"
+                "UPDATE alembic_version SET version_num = '0174_add_tag_source'"
             )
             conn.commit()
         with open(os.path.join(tmp, "damaged.png"), "wb") as handle:
@@ -3062,8 +3062,8 @@ def test_0174_clears_what_was_read_from_a_16_bit_grey_picture_only():
         up = run_alembic(["upgrade", "head"], db_url, MIGRATIONS_DIR)
         assert up.returncode == 0, up.stderr
 
-        columns = [f"picture.{c}" for c in _PICTURE_DATA_0174_CLEARS]
-        columns += [f"quality.{c}" for c in _QUALITY_0174_CLEARS]
+        columns = [f"picture.{c}" for c in _PICTURE_DATA_0175_CLEARS]
+        columns += [f"quality.{c}" for c in _QUALITY_0175_CLEARS]
         with contextlib.closing(sqlite3.connect(db_path)) as conn:
             rows = {
                 row[0]: row[1:]
@@ -3075,8 +3075,8 @@ def test_0174_clears_what_was_read_from_a_16_bit_grey_picture_only():
                 )
             }
         as_seeded = (
-            *_PICTURE_DATA_0174_CLEARS.values(),
-            *_QUALITY_0174_CLEARS.values(),
+            *_PICTURE_DATA_0175_CLEARS.values(),
+            *_QUALITY_0175_CLEARS.values(),
         )
         assert rows == {
             path: ("A grey hill.", "hill")
@@ -3085,7 +3085,7 @@ def test_0174_clears_what_was_read_from_a_16_bit_grey_picture_only():
         }
 
 
-def test_0174_does_not_open_a_picture_scored_as_having_colour():
+def test_0175_does_not_open_a_picture_scored_as_having_colour():
     """A colour score above zero rules a file out, so a library of colour PNGs
     is not read through at start-up. The file here is damaged: opening it
     would log a warning.
@@ -3107,7 +3107,7 @@ def test_0174_does_not_open_a_picture_scored_as_having_colour():
                     conn, "quality", picture_id=picture_id, colorfulness=colour
                 )
             conn.execute(
-                "UPDATE alembic_version SET version_num = '0173_add_undesired_tags'"
+                "UPDATE alembic_version SET version_num = '0174_add_tag_source'"
             )
             conn.commit()
 
