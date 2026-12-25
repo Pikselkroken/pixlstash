@@ -436,3 +436,43 @@ describe("re-clicking the view already showing", () => {
     expect(wrapper.vm.cursorIdx).not.toBe(2);
   });
 });
+
+// Firefox and Safari refuse an address rewritten too often in a few seconds,
+// and the router answers that refusal by loading the page again.
+describe("the address while the lightbox steps from picture to picture", () => {
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  /** A lightbox opened on 1, stepped to 30 by a held arrow key. */
+  function steppedGrid() {
+    vi.useFakeTimers();
+    const wrapper = mountGrid();
+    wrapper.vm.openLightbox({ id: 1 });
+    replace.mockClear();
+    const lightbox = wrapper.findComponent({ name: "Lightbox" });
+    for (let id = 2; id <= 30; id += 1) {
+      lightbox.vm.$emit("show-picture", id);
+      vi.advanceTimersByTime(33);
+    }
+    return wrapper;
+  }
+
+  it("writes the picture the reader stops on, once", () => {
+    const wrapper = steppedGrid();
+    expect(wrapper.vm.lightboxImageId).toBe(30);
+
+    vi.advanceTimersByTime(1000);
+
+    expect(replace.mock.calls).toEqual([[{ query: { overlay: "30" } }]]);
+  });
+
+  it("does not put the picture back after the lightbox closes", () => {
+    const wrapper = steppedGrid();
+    wrapper.vm.closeLightbox();
+
+    vi.advanceTimersByTime(1000);
+
+    expect(replace.mock.calls).toEqual([[{ query: {} }]]);
+  });
+});

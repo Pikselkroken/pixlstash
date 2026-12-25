@@ -299,9 +299,15 @@ import { useSelectionStore } from "../../stores/useSelectionStore";
 import { ancestorsOf } from "../../utils/setTree.js";
 import { errorDetail } from "../../utils/apiError";
 import { API_BASE_URL } from "../../utils/apiClient";
+import {
+  assignmentMessage,
+  faceAssignmentOutcome,
+  idsThatJoined,
+} from "../../utils/faceAssignment.js";
 import Tooltip from "./Tooltip.vue";
 import { isImeKey } from "../../utils/keyboard";
 import { entityMenuWidth } from "../../utils/dom.js";
+import { fixedFrame } from "../../utils/submenuFit.js";
 const props = defineProps({
   // 'set' | 'project' | 'character' | 'face'.
   //
@@ -373,8 +379,9 @@ const props = defineProps({
   // instead of rendering it in place.
   //
   // The default (in place, `position: absolute`) is only safe when no ancestor
-  // clips or scrolls: the grid context menu is itself fixed and teleported,
-  // and SelectionMenu has no clipping ancestor. It is NOT true in the
+  // clips or scrolls. The `placement="right"` flyout is `position: fixed`
+  // instead, so the grid context menu and SelectionMenu, which scroll on a
+  // short window, do not clip it. It is NOT true in the
   // overlay's topbar, which scrolls sideways and so clips to its own band, nor
   // inside the Faces panel (`FacesPanel`), whose body is `overflow-y: auto`
   // inside an `overflow: hidden` sidebar: an absolutely positioned menu there
@@ -383,7 +390,7 @@ const props = defineProps({
   //
   // Host layout, not entity type, decides this, which is why it is a prop and
   // not tied to `type === "face"`. Incompatible with `placement="right"`: the
-  // `.ate--flyout` rules position the menu at `left: 100%` of the root, which
+  // flyout is placed beside its own row, inside the menu it is a row of, which
   // has no meaning once the node has left its parent. That is now ENFORCED and
   // not merely stated - see `floating`, which drops the request rather than
   // honouring a pair with no coherent behaviour.
@@ -586,19 +593,33 @@ function sizeMenu() {
       // A flyout hangs down from its row; with too little room below it opens
       // upwards, its bottom level with the row's, as `v-submenu-fit` does for
       // every `.ctx-submenu`. Measured off the row, never the menu, which the
-      // flip itself moves.
+      // flip itself moves. It is `position: fixed`, so a host menu that
+      // scrolls on a short window does not clip it, and is placed beside the
+      // row here, against the box a fixed element is placed in.
       const row = flyout.value ? rootRef.value?.getBoundingClientRect() : null;
       if (row) {
+        const frame = fixedFrame(el);
+        const side = flyoutFlipped.value
+          ? { left: "auto", right: `${Math.round(frame.right - row.left)}px` }
+          : { left: `${Math.round(row.right - frame.left)}px`, right: "auto" };
         const below = window.innerHeight - row.top - 12;
         const above = row.bottom - 12;
         if (below < MENU_MIN_HEIGHT_PX && above > below) {
           menuStyle.value = {
+            ...side,
             top: "auto",
-            bottom: "0",
+            bottom: `${Math.round(frame.bottom - row.bottom)}px`,
             maxHeight: `${Math.round(above)}px`,
           };
           return;
         }
+        menuStyle.value = {
+          ...side,
+          top: `${Math.round(row.top - frame.top)}px`,
+          bottom: "auto",
+          maxHeight: `${Math.max(MENU_MIN_HEIGHT_PX, Math.round(below))}px`,
+        };
+        return;
       }
       const top = row?.top ?? el.getBoundingClientRect().top;
       const avail = window.innerHeight - top - 12;
@@ -1079,8 +1100,10 @@ function onFlyoutMouseenter() {
   if (props.placement !== "right" || props.disabled) return;
   // Re-measured on a hover of an ALREADY-open menu too, which is the one case
   // `openMenu` cannot cover: the window may have been resized under it.
-  measureFlyoutSide();
-  if (menuOpen.value) return;
+  if (menuOpen.value) {
+    sizeMenu();
+    return;
+  }
   openMenu();
 }
 
@@ -1487,9 +1510,18 @@ async function toggleCharacter(item) {
     if (!idsToAdd.length) return;
     statusMessage.value = "Assigning...";
     try {
-      await addCharacterFaces(item.id, idsToAdd);
-      statusMessage.value = `Assigned to ${item.name}`;
-      emit("added", { characterId: item.id, pictureIds: ids });
+      const outcome = faceAssignmentOutcome(
+        await addCharacterFaces(item.id, idsToAdd),
+      );
+      statusMessage.value = assignmentMessage(outcome, item.name);
+      // A picture with no face was not assigned, so the host must not treat
+      // it as one (the Unassigned view would drop its tile).
+      if (outcome.joined) {
+        emit("added", {
+          characterId: item.id,
+          pictureIds: idsThatJoined(ids, outcome),
+        });
+      }
       // Only pictures that actually have faces - a faceless picture cannot be
       // a character member, so the optimistic update must not invent one.
       applyOptimisticMembership(
@@ -1945,11 +1977,12 @@ defineExpose({
   display: flex;
 }
 
+/* Fixed, so a host menu that scrolls on a short window does not clip it.
+   sizeMenu() places it beside its row, on the right or under `.ate--flip` on
+   the left. */
 .ate--flyout .ate-menu,
 .ate-menu.flyout {
-  position: absolute;
-  left: 100%;
-  top: 0;
+  position: fixed;
   transform: translateX(-4px);
   /* The submenu rung `styles/context-menu.css` gives a menu's own submenus.
      The flyout is never teleported: it lives inside the host menu's stacking
@@ -1959,11 +1992,9 @@ defineExpose({
   z-index: var(--z-dropdown);
 }
 
-/* Flip flyout menu leftward when near the right screen edge */
+/* A flyout flipped leftward slides in from the other side. */
 .ate--flip.ate--flyout .ate-menu,
 .ate--flip .ate-menu.flyout {
-  left: auto;
-  right: 100%;
   transform: translateX(4px);
 }
 
