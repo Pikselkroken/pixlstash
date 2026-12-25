@@ -31,6 +31,7 @@ from pixlstash.pixl_logging import get_logger
 from pixlstash.utils.media_files import (
     SUPPORTED_MEDIA_EXTS,
     has_hidden_component,
+    in_library_data_folder,
     is_cached_render,
 )
 
@@ -252,6 +253,7 @@ class _ChangeHandler(FileSystemEventHandler):
         return (
             has_hidden_component(path, self._root)
             or top in ROOT_INTERNAL_DIRS
+            or in_library_data_folder(path, self._root)
             or is_cached_render(path)
         )
 

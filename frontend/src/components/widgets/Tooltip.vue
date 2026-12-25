@@ -167,7 +167,10 @@ const host = () => parentEl.value ?? tipRef.value?.activatorEl ?? null;
 // and the tip paints over the rows. The attribute's value, when set, is the
 // side the tip opens on: away from where the surface opens its sub-menus, so
 // the tip covers neither the hovered row nor a sub-menu. The surface must not
-// clip (no `overflow`, no `transform`), or the tip is cut to its box.
+// have a `transform`, or the tip is cut to its box. Its `overflow` does not
+// clip the tip, whose overlay is `position: fixed`, but while the surface
+// really scrolls (a long menu on a short window) Vuetify keeps the tip inside
+// it.
 const layer = computed(() => host()?.closest("[data-tooltip-layer]") ?? null);
 // Read at render, not cached: the attribute is not reactive, and the side can
 // change while the tip stays mounted (the menu reopened nearer an edge). The

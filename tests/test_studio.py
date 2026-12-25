@@ -2232,6 +2232,21 @@ def _figure_scene(env, monkeypatch, *, boxed=True):
     return scene["id"], picture_id
 
 
+def _remove_faces(env, picture_id, face_indexes):
+    """Take out the faces a test added to the picture the figure scenes share."""
+
+    def remove(session):
+        for face in session.exec(
+            select(Face).where(
+                Face.picture_id == picture_id, Face.face_index.in_(face_indexes)
+            )
+        ).all():
+            session.delete(face)
+        session.commit()
+
+    env.server.vault.db.run_task(remove, priority=DBPriority.IMMEDIATE)
+
+
 def test_the_figure_route_says_whether_it_can_shoot_and_refuses_until_installed(
     env, monkeypatch
 ):
@@ -2281,7 +2296,7 @@ def test_a_figure_shoot_finds_a_small_face_at_the_picture_s_edge(env, monkeypatc
         session.add(
             Face(
                 picture_id=picture_id,
-                # The module's figure scenes share one picture; 0 to 2 are taken.
+                # The module's figure scenes share one picture.
                 face_index=3,
                 character_id=person,
                 bbox=Face.expand_face_bbox(own, 160, 90, 0.25),
@@ -2291,11 +2306,14 @@ def test_a_figure_shoot_finds_a_small_face_at_the_picture_s_edge(env, monkeypatc
         session.commit()
 
     vault.db.run_task(add_face, priority=DBPriority.IMMEDIATE)
-    plan = vault.db.run_immediate_read_task(
-        lambda session: figure_shoot.plan_scene(
-            session, vault, session.get(Scene, scene_id)
+    try:
+        plan = vault.db.run_immediate_read_task(
+            lambda session: figure_shoot.plan_scene(
+                session, vault, session.get(Scene, scene_id)
+            )
         )
-    )
+    finally:
+        _remove_faces(env, picture_id, [3])
     [boxes] = plan.cast[0].face_boxes.values()
     found = [SimpleNamespace(bbox=beside), SimpleNamespace(bbox=own)]
     assert figure_swap.own_face(found, boxes).bbox == own
@@ -2343,7 +2361,10 @@ def test_a_figure_shoot_starts_with_the_scene_and_both_workflows(env, monkeypatc
         return "job-1"
 
     monkeypatch.setattr(figure_shoot, "start", start)
-    resp = env.client.post(f"{API_PREFIX}/studio/scenes/{scene_id}/figure-shoot")
+    try:
+        resp = env.client.post(f"{API_PREFIX}/studio/scenes/{scene_id}/figure-shoot")
+    finally:
+        _remove_faces(env, picture_id, [0, 1, 2])
     assert resp.status_code == 200, resp.text
     assert resp.json() == {"job_id": "job-1"}
     plan = started["plan"]

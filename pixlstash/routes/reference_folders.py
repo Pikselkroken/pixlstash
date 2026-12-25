@@ -15,7 +15,6 @@ from sqlalchemy.exc import IntegrityError
 
 from pixlstash.database import DBPriority
 from pixlstash.db_models.tag import (
-    TAG_PENDING_SENTINEL,
     Tag,
     description_caption_content,
     is_tag_sentinel,
@@ -74,11 +73,12 @@ from pixlstash.utils.reference_folder_validator import (
 )
 from pixlstash.utils.image_processing.image_utils import ImageUtils
 from pixlstash.utils.path_utils import path_is_within, resolve_path_within
+from pixlstash.utils.service.caption_utils import replace_tags_from_caption_file
 from pixlstash.utils.service.smart_score_invalidation import (
     invalidate_on_anomaly_change,
 )
 from pixlstash.utils.service.source_links import clear_links_to_source_pictures
-from sqlmodel import Session, delete, select
+from sqlmodel import Session, select
 
 logger = get_logger(__name__)
 
@@ -1931,15 +1931,7 @@ def create_router(server) -> APIRouter:
                         # would parse to deletes the picture's tags.
                         if raw_tags is not None:
                             tags = parse_caption_tags(raw_tags)
-                            session.exec(delete(Tag).where(Tag.picture_id == pic.id))
-                            if tags:
-                                session.add_all(
-                                    [Tag(picture_id=pic.id, tag=tag) for tag in tags]
-                                )
-                            else:
-                                session.add(
-                                    Tag(picture_id=pic.id, tag=TAG_PENDING_SENTINEL)
-                                )
+                            replace_tags_from_caption_file(session, pic.id, tags)
                             pic.tags_file = tags_path
                             pic.tags_file_mtime = get_sidecar_mtime(tags_path)
                             tags_count += 1
