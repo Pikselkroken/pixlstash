@@ -10,7 +10,7 @@ import uuid
 from collections import OrderedDict, deque
 from collections.abc import Iterable
 from dataclasses import dataclass
-from datetime import datetime, timezone
+from datetime import date, datetime, timedelta, timezone
 from typing import Optional
 from urllib.parse import urlparse
 
@@ -706,6 +706,26 @@ def is_token_expired(token: UserToken, now: Optional[datetime] = None) -> bool:
     if token.expires_at is None:
         return False
     return token.expires_at <= (now if now is not None else datetime.now(timezone.utc))
+
+
+def latest_token_expiry(now: datetime) -> datetime:
+    """The latest ``expires_at`` a new token may be given at *now*.
+
+    The token and share dialogs offer dates up to the same date next year, in
+    the browser's time zone, and ``create_token`` reads a bare date as the end
+    of that day in UTC. A browser ahead of UTC can already be on tomorrow, so
+    the limit is the end of the day after the same date next year, in UTC.
+    From 29 February the same date next year is 1 March, as in the browser.
+    """
+    today = now.astimezone(timezone.utc).date()
+    try:
+        next_year = today.replace(year=today.year + 1)
+    except ValueError:
+        next_year = date(today.year + 1, 3, 1)
+    last_day = next_year + timedelta(days=1)
+    return datetime(
+        last_day.year, last_day.month, last_day.day, 23, 59, 59, tzinfo=timezone.utc
+    )
 
 
 def _first_verified(
@@ -2902,6 +2922,21 @@ class AuthService:
         # The column refuses a naive value; a client that sent no offset meant UTC.
         if expires_at is not None and expires_at.tzinfo is None:
             expires_at = expires_at.replace(tzinfo=timezone.utc)
+        # The dialogs hold an expiry between now and a year ahead; a client
+        # calling the API directly is held to the same. No expiry stays allowed:
+        # the dialogs offer it, and only the owner can mint a token.
+        if expires_at is not None:
+            now = datetime.now(timezone.utc)
+            # Inclusive, as is_token_expired reads it: that would be expired now.
+            if expires_at <= now:
+                raise HTTPException(
+                    status_code=400, detail="The expiry date must be in the future."
+                )
+            if expires_at > latest_token_expiry(now):
+                raise HTTPException(
+                    status_code=400,
+                    detail="The expiry date cannot be more than a year from now.",
+                )
 
         # A link only for an object that exists: one minted for a missing id
         # (a tab still showing something deleted) would open whatever object
