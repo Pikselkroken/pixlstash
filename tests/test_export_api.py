@@ -30,6 +30,7 @@ from pixlstash.utils.service.export_utils import (
     ExportUtils,
     safe_archive_stem,
     _FolderSink,
+    _names_taken_in,
     _unique_export_stem,
 )
 from tests.utils import (
@@ -825,6 +826,53 @@ def test_export_to_folder_writes_caption_files_with_lf_like_the_zip(
         from_zip = archive.read("bike.txt")
 
     assert (tmp_path / "bike.txt").read_bytes() == from_zip == caption.encode()
+
+
+def test_an_exclusive_folder_sink_never_replaces_a_file(tmp_path):
+    """The folder export's last guard (#4574): a name already in the folder,
+    taken after the export picked its names, is refused, not overwritten."""
+    source = tmp_path / "source.png"
+    source.write_bytes(b"new")
+    out = tmp_path / "out"
+    out.mkdir()
+    (out / "image_00001.png").write_bytes(b"old")
+    (out / "image_00001.txt").write_text("old")
+
+    with _FolderSink(str(out), exclusive=True) as sink:
+        with pytest.raises(FileExistsError):
+            sink.write(str(source), arcname="image_00001.png")
+        with pytest.raises(FileExistsError):
+            sink.writestr("image_00001.txt", "new")
+        with pytest.raises(FileExistsError):
+            sink.writestr("image_00001.png", b"new")
+        sink.write(str(source), arcname="image_00002.png")
+        sink.writestr("image_00002.txt", "caption\n")
+
+    assert (out / "image_00001.png").read_bytes() == b"old"
+    assert (out / "image_00001.txt").read_text() == "old"
+    assert (out / "image_00002.png").read_bytes() == b"new"
+    assert (out / "image_00002.txt").read_bytes() == b"caption\n"
+
+
+def test_names_taken_in_a_folder_number_on_from_an_earlier_export(tmp_path):
+    """Every stem in the folder is claimed, and only an export's own names
+    move the numbering: a camera's long date number does not."""
+    for name in (
+        "image_00003.png",
+        "image_00012_2.jpg",
+        "image_00020_face_001.png",
+        "image_20240101.jpg",
+        "IMAGE_00099.png",
+        "Café.txt",
+    ):
+        (tmp_path / name).write_bytes(b"")
+
+    claimed, highest = _names_taken_in(str(tmp_path))
+
+    assert highest == 20
+    assert _unique_export_stem("image_00003", claimed) == "image_00003_2"
+    assert _unique_export_stem("image_00021", claimed) == "image_00021"
+    assert _unique_export_stem("CAFÉ", claimed) == "CAFÉ_2"
 
 
 # The MS-DOS device names Win32 resolves ahead of the filesystem. Only the
@@ -1784,13 +1832,26 @@ def test_a_selection_named_in_the_body_exports_to_a_folder():
             _wait_for_export(client, resp.json()["task_id"])
 
         assert [os.path.splitext(n)[0] for n in os.listdir(destination)] == ["Bad1"]
-        # The folder export's checks on the destination still apply.
-        resp = client.post(
-            "/pictures/export/folder/selection",
-            params=params,
-            json={"picture_ids": [chosen]},
-        )
-        assert resp.status_code == 409, resp.text
+        (first,) = os.listdir(destination)
+        first_bytes = (Path(destination) / first).read_bytes()
+        # The same folder takes a second export (#4574), and the original
+        # name already there is kept: the new copy takes the next free one.
+        with mock.patch(
+            "pixlstash.utils.service.export_utils.open_in_file_manager",
+            return_value=True,
+        ):
+            resp = client.post(
+                "/pictures/export/folder/selection",
+                params=params,
+                json={"picture_ids": [chosen]},
+            )
+            assert resp.status_code == 200, resp.text
+            _wait_for_export(client, resp.json()["task_id"])
+        assert sorted(os.path.splitext(n)[0] for n in os.listdir(destination)) == [
+            "Bad1",
+            "Bad1_2",
+        ]
+        assert (Path(destination) / first).read_bytes() == first_bytes
     finally:
         server.close()
         temp_dir.cleanup()
@@ -1841,23 +1902,43 @@ def test_pictures_export_folder_rejects_missing_destination():
         gc.collect()
 
 
-def test_pictures_export_folder_rejects_non_empty_destination():
-    """A folder export writes plain files and silently overwrites a same-named
-    one already there (unlike a ZIP, which tolerates duplicate members) - a
-    non-empty destination must be refused rather than risk overwriting
-    something that isn't part of this export."""
+def test_pictures_export_folder_reuses_a_folder_without_overwriting():
+    """#4574: a folder holding an earlier export takes a second one.
+
+    Nothing already there is replaced: the new picture is numbered after the
+    highest image_NNNNN in the folder, and an unrelated file stays as it was.
+    """
+    from unittest import mock
+
     temp_dir, client, server = _setup()
     try:
         _upload_picture(client)
-        destination = os.path.join(temp_dir.name, "destination")
-        os.makedirs(destination, exist_ok=True)
-        with open(os.path.join(destination, "already-here.txt"), "w") as f:
-            f.write("not part of this export")
+        destination = Path(temp_dir.name) / "destination"
+        destination.mkdir()
+        earlier = {
+            "image_00001.png": b"earlier picture 1",
+            "image_00001.txt": b"earlier caption 1",
+            "image_00007.png": b"earlier picture 7",
+            "notes.txt": b"not part of any export",
+        }
+        for name, data in earlier.items():
+            (destination / name).write_bytes(data)
 
-        resp = client.post(
-            "/pictures/export/folder", params={"destination": destination}
-        )
-        assert resp.status_code == 409
+        with mock.patch(
+            "pixlstash.utils.service.export_utils.open_in_file_manager",
+            return_value=True,
+        ):
+            resp = client.post(
+                "/pictures/export/folder",
+                params={"destination": str(destination), "caption_mode": "tags"},
+            )
+            assert resp.status_code == 200, resp.text
+            _wait_for_export(client, resp.json()["task_id"])
+
+        for name, data in earlier.items():
+            assert (destination / name).read_bytes() == data, name
+        new = sorted(set(os.listdir(destination)) - set(earlier))
+        assert new and all(n.startswith("image_00008.") for n in new), new
     finally:
         server.close()
         temp_dir.cleanup()

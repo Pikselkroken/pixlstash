@@ -10826,9 +10826,7 @@ async function exportCurrentViewToFolder(options = {}) {
         ? "Exporting to a folder only works from the machine running PixlStash itself."
         : status === 404
           ? "That folder isn't available on the machine running PixlStash. Pick a different destination."
-          : status === 409
-            ? "That folder isn't empty. Pick or create an empty folder to export into."
-            : `Export failed. ${errorDetail(e)}`;
+          : `Export failed. ${errorDetail(e)}`;
     noticeStore.error(message, { key: "export-folder" });
     setTimeout(() => {
       exportProgress.visible = false;

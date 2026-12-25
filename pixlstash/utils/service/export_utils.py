@@ -216,6 +216,32 @@ def _unique_export_stem(stem: str, claimed: dict, sep: str = "_", ext: str = "")
     return candidate
 
 
+# An export's own names: image_00012, its _2 twin, its _face_001 crops.
+# shortcut: 5-6 digits, so an 8-digit camera date is not read as a number;
+# widen it if one folder ever holds a millionth exported picture.
+_EXPORT_NUMBER = re.compile(r"image_(\d{5,6})(?:_\d+|_face_\d+)?")
+
+
+def _names_taken_in(folder: str) -> tuple[dict, int]:
+    """The names an earlier export (or anything else) left in *folder*.
+
+    Returns:
+        A claimed dict for :func:`_unique_export_stem`, holding the stem of
+        every entry so no new member or sidecar lands on it, and the highest
+        ``image_NNNNN`` number in use, so a second export numbers on from the
+        first instead of being pushed to ``image_00001_2``.
+    """
+    claimed: dict = {}
+    highest = 0
+    for name in os.listdir(folder):
+        stem = os.path.splitext(name)[0]
+        claimed[unicodedata.normalize("NFC", stem).casefold()] = 1
+        match = _EXPORT_NUMBER.fullmatch(stem)
+        if match:
+            highest = max(highest, int(match.group(1)))
+    return claimed, highest
+
+
 class ExportCancelled(Exception):
     """Raised inside an export when its starter asked to stop it (Abort)."""
 
@@ -230,10 +256,16 @@ class _FolderSink:
     into a folder (:meth:`ExportUtils.generate_folder_export`). Member names
     are always bare filenames (``safe_archive_stem``), so no subdirectory
     ever needs creating.
+
+    With ``exclusive`` a member whose name is already in the folder raises
+    ``FileExistsError`` rather than replacing it: the folder export writes
+    into a folder that may hold an earlier export, and the names it picks
+    avoid those files, so this only fires on a file that appeared since.
     """
 
-    def __init__(self, root: str):
+    def __init__(self, root: str, exclusive: bool = False):
         self.root = root
+        self.exclusive = exclusive
 
     def __enter__(self):
         return self
@@ -242,13 +274,21 @@ class _FolderSink:
         return False
 
     def write(self, full_path: str, arcname: str) -> None:
-        shutil.copy2(full_path, os.path.join(self.root, arcname))
+        target = os.path.join(self.root, arcname)
+        if not self.exclusive:
+            shutil.copy2(full_path, target)
+            return
+        with open(full_path, "rb") as src, open(target, "xb") as dst:
+            shutil.copyfileobj(src, dst)
+        shutil.copystat(full_path, target)
 
     def writestr(self, arcname: str, data) -> None:
         mode = "wb" if isinstance(data, (bytes, bytearray)) else "w"
+        if self.exclusive:
+            mode = mode.replace("w", "x")
         # No newline translation: a ZIP member keeps the text as given, so a
         # caption written here on Windows must keep its LF too.
-        kwargs = {} if mode == "wb" else {"encoding": "utf-8", "newline": ""}
+        kwargs = {} if "b" in mode else {"encoding": "utf-8", "newline": ""}
         with open(os.path.join(self.root, arcname), mode, **kwargs) as f:
             f.write(data)
 
@@ -1172,10 +1212,14 @@ class ExportUtils:
         bbox_mode_d = params.get("bbox_mode_d", "none")
         copy_dir = params.get("contained_copy_dir")
         # Case-folded stem -> highest suffix tried; see _unique_export_stem.
-        used_names: dict = {}
+        # A folder export seeds it with the names already in the folder.
+        used_names: dict = dict(params.get("taken_names") or {})
+        # Numbers names after the highest one an earlier export used.
+        first_number = params.get("first_number", 0)
 
         for idx, pic in enumerate(pics, start=1):
             ExportUtils._stop_if_cancelled(export_tasks, task_id, idx - 1, len(pics))
+            number = first_number + idx
             full_path = server.vault.library_picture_path(
                 getattr(pic, "file_path", None)
             )
@@ -1190,7 +1234,7 @@ class ExportUtils:
                         # The stored name is attacker-influenced; keep
                         # only a safe bare component so the member name
                         # cannot escape the extraction directory.
-                        orig_stem = safe_archive_stem(orig_stem, f"image_{idx:05d}")
+                        orig_stem = safe_archive_stem(orig_stem, f"image_{number:05d}")
                         file_ext = safe_archive_stem(
                             orig_ext or ext,
                             ext.lstrip(".") or "bin",
@@ -1209,7 +1253,9 @@ class ExportUtils:
                         # export mixes the two whenever a picture has no
                         # original_file_name, so a picture literally called
                         # "image_00003" must not land on index 3's fallback.
-                        name_stem = _unique_export_stem(f"image_{idx:05d}", used_names)
+                        name_stem = _unique_export_stem(
+                            f"image_{number:05d}", used_names
+                        )
                         arcname = f"{name_stem}{ext}"
                     if params.get("trainer_images") and (
                         ExportUtils._needs_trainer_conversion(full_path, ext)
@@ -1333,7 +1379,7 @@ class ExportUtils:
                         with Image.open(full_path) as img:
                             # Face boxes are on the picture as shown.
                             img = exif_transposed(img)
-                            base_name = f"image_{idx:05d}"
+                            base_name = f"image_{number:05d}"
                             export_faces = export_type_d == Picture.ExportType.FACE
 
                             if export_faces:
@@ -1891,6 +1937,9 @@ class ExportUtils:
                 return
 
             params = ExportUtils._parse_export_params(request, background_data)
+            # The folder may hold an earlier export: its files keep their
+            # names and the new ones are numbered on from them.
+            params["taken_names"], params["first_number"] = _names_taken_in(destination)
 
             pics = ExportUtils._gather_export_pictures(
                 server, request, task_id, background_data, params
@@ -1909,7 +1958,7 @@ class ExportUtils:
             export_tasks[task_id]["total"] = total_items
             export_tasks[task_id]["processed"] = 0
 
-            with _FolderSink(destination) as sink:
+            with _FolderSink(destination, exclusive=True) as sink:
                 ExportUtils._write_export_pictures(
                     sink,
                     server,
