@@ -219,7 +219,8 @@ def _unique_export_stem(stem: str, claimed: dict, sep: str = "_", ext: str = "")
 # An export's own names: image_00012, its _2 twin, its _face_001 crops.
 # shortcut: 5-6 digits, so an 8-digit camera date is not read as a number;
 # widen it if one folder ever holds a millionth exported picture.
-_EXPORT_NUMBER = re.compile(r"image_(\d{5,6})(?:_\d+|_face_\d+)?")
+# Case-insensitive: on APFS and NTFS "Image_00030" is the same file.
+_EXPORT_NUMBER = re.compile(r"image_(\d{5,6})(?:_\d+|_face_\d+)?", re.IGNORECASE)
 
 
 def _names_taken_in(folder: str) -> tuple[dict, int]:

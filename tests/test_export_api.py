@@ -855,14 +855,14 @@ def test_an_exclusive_folder_sink_never_replaces_a_file(tmp_path):
 
 
 def test_names_taken_in_a_folder_number_on_from_an_earlier_export(tmp_path):
-    """Every stem in the folder is claimed, and only an export's own names
-    move the numbering: a camera's long date number does not."""
+    """Every stem in the folder is claimed, and only an export's own names,
+    in any case, move the numbering: a camera's long date number does not."""
     for name in (
         "image_00003.png",
         "image_00012_2.jpg",
         "image_00020_face_001.png",
         "image_20240101.jpg",
-        "IMAGE_00099.png",
+        "IMAGE_00019.png",
         "Café.txt",
     ):
         (tmp_path / name).write_bytes(b"")
@@ -871,7 +871,7 @@ def test_names_taken_in_a_folder_number_on_from_an_earlier_export(tmp_path):
 
     assert highest == 20
     assert _unique_export_stem("image_00003", claimed) == "image_00003_2"
-    assert _unique_export_stem("image_00021", claimed) == "image_00021"
+    assert _unique_export_stem("image_00019", claimed) == "image_00019_2"
     assert _unique_export_stem("CAFÉ", claimed) == "CAFÉ_2"
 
 
@@ -1939,6 +1939,28 @@ def test_pictures_export_folder_reuses_a_folder_without_overwriting():
             assert (destination / name).read_bytes() == data, name
         new = sorted(set(os.listdir(destination)) - set(earlier))
         assert new and all(n.startswith("image_00008.") for n in new), new
+
+        # The export's own last guard: with the name scan blinded, the export
+        # lands on image_00001 and must stop rather than replace it.
+        with (
+            mock.patch(
+                "pixlstash.utils.service.export_utils._names_taken_in",
+                return_value=({}, 0),
+            ),
+            mock.patch(
+                "pixlstash.utils.service.export_utils.open_in_file_manager",
+                return_value=True,
+            ),
+        ):
+            resp = client.post(
+                "/pictures/export/folder",
+                params={"destination": str(destination), "caption_mode": "tags"},
+            )
+            assert resp.status_code == 200, resp.text
+            with pytest.raises(AssertionError, match="failed"):
+                _wait_for_export(client, resp.json()["task_id"])
+        for name, data in earlier.items():
+            assert (destination / name).read_bytes() == data, name
     finally:
         server.close()
         temp_dir.cleanup()
