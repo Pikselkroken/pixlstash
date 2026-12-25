@@ -9,8 +9,8 @@ as faces on a still do.
 an OpenCV frame-number seek reads the face's frame at. So a build without this
 migration opens the vault and works as before.
 
-Revision ID: 0174_add_face_frame_ms
-Revises: 0173_add_undesired_tags
+Revision ID: 0175_add_face_frame_ms
+Revises: 0174_add_tag_source
 Create Date: 2026-12-24 00:00:00.000000
 
 """
@@ -21,8 +21,8 @@ from alembic import op
 import sqlalchemy as sa
 
 # revision identifiers, used by Alembic.
-revision: str = "0174_add_face_frame_ms"
-down_revision: Union[str, None] = "0173_add_undesired_tags"
+revision: str = "0175_add_face_frame_ms"
+down_revision: Union[str, None] = "0174_add_tag_source"
 branch_labels: Union[str, Sequence[str], None] = None
 depends_on: Union[str, Sequence[str], None] = None
 

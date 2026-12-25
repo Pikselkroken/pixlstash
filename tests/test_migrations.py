@@ -3337,7 +3337,7 @@ def test_0174_adds_tag_source_to_a_populated_vault():
         assert again.returncode == 0, again.stderr
 
 
-def test_0174_adds_the_frame_time_empty_and_keeps_every_face():
+def test_0175_adds_the_frame_time_empty_and_keeps_every_face():
     """A library from before the column gets it empty, and each face keeps its
     frame number."""
     with tempfile.TemporaryDirectory() as tmp:
@@ -3349,7 +3349,7 @@ def test_0174_adds_the_frame_time_empty_and_keeps_every_face():
         with contextlib.closing(sqlite3.connect(db_path)) as conn:
             conn.execute("ALTER TABLE face DROP COLUMN frame_ms")
             conn.execute(
-                "UPDATE alembic_version SET version_num = '0173_add_undesired_tags'"
+                "UPDATE alembic_version SET version_num = '0174_add_tag_source'"
             )
             insert_minimal_row(conn, "picture", id=1, file_path="clip.mp4")
             for frame in (0, 10, 20):
