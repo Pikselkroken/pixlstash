@@ -1778,9 +1778,12 @@ def test_pictures_export_folder_writes_files_and_opens_it():
             # host destination must not come back in that payload (#1177 item
             # 12). The caller supplied it; it has nothing to learn from it.
             assert "destination" not in status, status
+            # The route resolves the path; on macOS /var is /private/var.
+            resolved = os.path.realpath(destination)
             assert destination not in json.dumps(status)
+            assert resolved not in json.dumps(status)
 
-            opener.assert_called_once_with(destination)
+            opener.assert_called_once_with(resolved)
 
         written = [
             f

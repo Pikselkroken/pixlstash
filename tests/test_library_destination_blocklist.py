@@ -329,7 +329,8 @@ def test_repointing_a_reference_folder_into_its_own_subfolder_still_works(
 
     moved = client.patch(f"/reference-folders/{folder_id}", json={"folder": deeper})
     assert moved.status_code == 200, moved.text
-    assert moved.json()["folder"] == deeper
+    # The route stores the resolved path; on macOS /var is /private/var.
+    assert moved.json()["folder"] == os.path.realpath(deeper)
 
 
 def test_import_folder_refuses_when_the_library_list_cannot_be_read(
