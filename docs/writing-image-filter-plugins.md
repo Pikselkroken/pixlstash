@@ -240,8 +240,11 @@ def run_video(self, source_path, parameters=None, progress_callback=None,
 sizes the writer **from the first transformed frame** (so a transform that changes the
 frame size needs no arithmetic of its own), tries several container/codec pairs until one
 opens, keeps a `.webm` source in its own container where it can, reports per-frame
-progress, and cleans up its temporary file. Your callable must return the same size for
-every frame — OpenCV silently drops writes that disagree with the writer.
+progress, puts the source's audio back with ffmpeg, and cleans up its temporary files.
+Your callable must return the same size for every frame — OpenCV silently drops writes
+that disagree with the writer. Your callable must also return one frame for each frame it
+gets, so the sound stays in step. If you write your own encode loop instead, the sound
+is yours to keep.
 
 A video source reaching a plugin that only sets `supports_videos = True` without
 overriding `run_video` falls back to the still-image path on the extracted frame, rather

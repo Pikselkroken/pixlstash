@@ -297,7 +297,7 @@ Modules **off** the server import path (`tagger_plugins/wd14.py`, `tagger_plugin
 #### ffmpeg runs as a separate program, never in-process
 
 `utils/image_processing/ffmpeg_utils.py` runs ffmpeg for the playable video
-copies and the waveform (#2807). **ffmpeg is only ever a subprocess: never
+copies, the waveform (#2807) and the sound of a filtered video. **ffmpeg is only ever a subprocess: never
 `import` or link it** (no PyAV, no `ctypes` into `libav*`), in the core or in a
 plugin. PixlStash's licence is its owner's to choose and ffmpeg's is not; a
 program driven over pipes and the command line stays a separate work. PyAV is
@@ -321,6 +321,24 @@ so, and the waveform still works: it encodes nothing. Audio is ffmpeg's native
 `aac`. Every input is opened behind `-protocol_whitelist file` and a
 `-format_whitelist` derived from `VIDEO_EXTENSIONS`, so a crafted file cannot
 make ffmpeg fetch a URL or follow a playlist to other files.
+
+An image plugin's video output loses no sound. `ImagePlugin.transform_video`
+writes the filtered frames with OpenCV, which writes no audio, then calls
+`add_source_audio(video, source, seconds)`. That reads the source's stream list and
+the time of its first frame (ffmpeg's `showinfo` filter on one frame), and for
+a source with audio writes a new file: the filtered frames copied as they are,
+plus the source's first audio track. The track is copied when the output
+container takes its codec (`_COPYABLE_AUDIO`), and is otherwise encoded as AAC
+in an MP4 or Opus in a WebM. The frames are the source's, one for one at its
+frame rate, but OpenCV writes the first one at 0 s. So the track is read from
+the time of the source's first frame (`-ss`): each frame keeps the sound it
+had, and sound from before the first frame is dropped. It is read for the
+length of the filtered frames (`-t`), so a track that runs on after the picture
+does not make the output longer. A source ffmpeg cannot open has no stream
+list, unlike a source without sound. That and a failed mux both fail the
+plugin run: it never imports a silent copy. With no ffmpeg the output is
+silent and a warning is logged on each run, since without ffmpeg there is no
+way to tell whether the source had sound.
 
 ### Math & System
 

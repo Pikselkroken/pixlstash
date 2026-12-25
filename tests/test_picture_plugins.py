@@ -1,9 +1,11 @@
 import asyncio
 import logging
 import os
+import subprocess
 import sys
 import tempfile
 import threading
+import cv2
 import numpy as np
 import pytest
 from types import SimpleNamespace
@@ -17,6 +19,7 @@ from sqlmodel import Session, select
 
 from pixlstash.db_models import make_description_sentinel
 from pixlstash.db_models.picture_set import PictureSet, PictureSetMember
+from pixlstash.utils.image_processing import ffmpeg_utils
 from pixlstash.utils.image_processing.image_utils import ImageUtils
 from pixlstash.server import Server
 from pixlstash.services import plugin_service
@@ -341,6 +344,236 @@ def test_video_plugins_reencode_every_frame_and_size_output_from_the_transform()
             assert len(progress) == frames, (
                 f"{name} {params}: {len(progress)} progress events, want {frames}"
             )
+
+
+def _ffmpeg(*args: str) -> None:
+    exe = ffmpeg_utils.ffmpeg_executable()
+    assert exe, "No ffmpeg found: put ffmpeg on PATH or set PIXLSTASH_FFMPEG."
+    subprocess.run([exe, "-y", "-loglevel", "error", *args], check=True)
+
+
+def _tone_clip(path: str, sound: bool = True) -> str:
+    """A 1 s 64x48 MPEG-4 clip at 12 fps, with a 440 Hz AAC tone or silent."""
+    args = ["-f", "lavfi", "-i", "testsrc=d=1:s=64x48:r=12"]
+    if sound:
+        args += ["-f", "lavfi", "-i", "sine=f=440:d=1", "-c:a", "aac", "-shortest"]
+    _ffmpeg(*args, "-c:v", "mpeg4", path)
+    return path
+
+
+def _filtered(plugin_name: str, params: dict, source: str) -> str:
+    """Run a built-in video plugin over *source* and write its output beside it."""
+    from pixlstash.image_plugins.registry import get_image_plugin_manager
+
+    plugin = get_image_plugin_manager().get_plugin(plugin_name)
+    data, ext = plugin.run_video(source, params)
+    out_path = source + ".out" + ext
+    with open(out_path, "wb") as handle:
+        handle.write(data)
+    return out_path
+
+
+@pytest.mark.parametrize(
+    ("plugin_name", "params"),
+    [
+        ("brightness_contrast", {"brightness": 1.2, "contrast": 1.1}),
+        ("rotate", {"direction": "90_right"}),
+    ],
+)
+def test_a_filtered_video_keeps_the_sound_of_its_source(plugin_name, params, tmp_path):
+    out = _filtered(plugin_name, params, _tone_clip(str(tmp_path / "tone.mp4")))
+    # The whole tone is there: one second, at full level from start to end. An
+    # ffmpeg older than 7 also decodes the padding after an AAC track's end
+    # (0.02 s here), so the level is read up to 0.95 s.
+    found = ffmpeg_utils.audio_peaks(out)
+    assert found is not None, f"{plugin_name} dropped the audio track"
+    duration, peaks = found
+    assert abs(duration - 1.0) < 0.1
+    assert min(peaks[1 : int(len(peaks) * 0.95 / duration)]) > 0.5
+
+
+def _tone_onset_and_length(path: str) -> tuple[float, float]:
+    """When *path*'s tone starts and its audio ends, counted from 0 s."""
+    found = subprocess.run(
+        [
+            ffmpeg_utils.ffmpeg_executable(),
+            "-loglevel",
+            "error",
+            "-i",
+            path,
+            "-map",
+            "0:a:0",
+            # Pad with silence from 0 s, so a track that starts late shows it.
+            "-af",
+            "aresample=async=1:first_pts=0",
+            "-ac",
+            "1",
+            "-ar",
+            "8000",
+            "-f",
+            "s16le",
+            "-",
+        ],
+        capture_output=True,
+        check=True,
+    ).stdout
+    samples = np.abs(np.frombuffer(found, np.int16).astype(np.int32))
+    loud = np.flatnonzero(samples > samples.max() // 2)
+    return loud[0] / 8000, samples.size / 8000
+
+
+@pytest.mark.parametrize(
+    ("video_start", "audio_start"),
+    [
+        # Both from 0 s: the sound plays with the first frame, as before.
+        (0.0, 0.0),
+        # The picture starts 1 s after the sound: that first second is dropped.
+        (1.0, 0.0),
+        # The sound starts 0.5 s after the picture: it still starts 0.5 s in.
+        (0.0, 0.5),
+    ],
+)
+def test_a_filtered_video_keeps_its_sound_in_step_with_the_picture(
+    video_start, audio_start, tmp_path
+):
+    """Each frame plays with the sound it had in the source (#4237 review)."""
+    source = str(tmp_path / "offset.mp4")
+    # A 1 s picture from video_start. The sound runs from audio_start to the
+    # end of the picture: silent before the picture starts, a tone after.
+    silence = max(0.0, video_start - audio_start)
+    tone = video_start + 1 - max(video_start, audio_start)
+    _ffmpeg(
+        "-itsoffset",
+        str(video_start),
+        "-f",
+        "lavfi",
+        "-i",
+        "testsrc=d=1:s=64x48:r=12",
+        "-itsoffset",
+        str(audio_start),
+        "-f",
+        "lavfi",
+        "-i",
+        f"sine=f=440:d={tone},adelay={silence * 1000:.0f}:all=1",
+        # Keep the late start: an ffmpeg older than 7 otherwise repeats the
+        # first frame from 0 s on, and the clip no longer starts late.
+        "-fps_mode",
+        "passthrough",
+        "-c:v",
+        "mpeg4",
+        "-c:a",
+        "aac",
+        source,
+    )
+    onset, length = _tone_onset_and_length(_filtered("rotate", {}, source))
+    expected_onset = max(0.0, audio_start - video_start)
+    assert abs(onset - expected_onset) < 0.05, f"tone starts at {onset:.3f} s"
+    assert abs(length - 1.0) < 0.1, f"audio runs {length:.3f} s"
+
+
+@pytest.mark.parametrize("sound", [30.0, 0.4])
+def test_sound_of_another_length_leaves_the_filtered_video_as_long_as_its_picture(
+    sound, tmp_path
+):
+    """Sound longer than the 1 s picture is cut with it, and sound that ends
+    first does not cut the picture (#4237 review)."""
+    source = str(tmp_path / "uneven.mp4")
+    _ffmpeg(
+        *("-f", "lavfi", "-i", "testsrc=d=1:s=64x48:r=12"),
+        *("-f", "lavfi", "-i", f"sine=f=440:d={sound}"),
+        *("-c:v", "mpeg4", "-c:a", "aac", source),
+    )
+    out = _filtered("rotate", {}, source)
+    _onset, length = _tone_onset_and_length(out)
+    assert abs(length - min(sound, 1.0)) < 0.1, f"audio runs {length:.3f} s"
+    cap = cv2.VideoCapture(out)
+    frames = 0
+    while cap.read()[0]:
+        frames += 1
+    cap.release()
+    assert frames == 12
+
+
+def test_a_source_ffmpeg_cannot_open_fails_the_run_and_says_why(tmp_path, caplog):
+    """OpenCV reads an MPEG-TS recording named .mp4 and ffmpeg may not, so its
+    sound is unknown: no silent copy is made without a word (#4237 review)."""
+    clip = _tone_clip(str(tmp_path / "tone.mp4"))
+    source = str(tmp_path / "recording.mp4")
+    _ffmpeg(
+        *("-i", clip, "-c:v", "mpeg2video", "-r", "25", "-c:a", "copy"),
+        *("-f", "mpegts", source),
+    )
+    with caplog.at_level(logging.WARNING, logger=ffmpeg_utils.__name__):
+        with pytest.raises(RuntimeError, match="could not open"):
+            _filtered("rotate", {}, source)
+    assert any(source in record.getMessage() for record in caplog.records)
+
+
+def test_a_filtered_silent_video_stays_silent(tmp_path):
+    out = _filtered(
+        "colour_filter",
+        {"mode": "black_and_white"},
+        _tone_clip(str(tmp_path / "quiet.mp4"), sound=False),
+    )
+    assert ffmpeg_utils.audio_peaks(out) is None
+
+
+def test_with_no_ffmpeg_a_filtered_video_is_silent_and_says_so(
+    tmp_path, monkeypatch, caplog
+):
+    source = _tone_clip(str(tmp_path / "tone.mp4"))
+    monkeypatch.setattr(ffmpeg_utils, "ffmpeg_executable", lambda: None)
+    with caplog.at_level(logging.WARNING, logger="pixlstash.image_plugins.base"):
+        out = _filtered("rotate", {"direction": "180"}, source)
+    assert any(
+        "has no audio" in record.getMessage() and source in record.getMessage()
+        for record in caplog.records
+    ), "expected a warning that the output has no audio"
+    monkeypatch.undo()
+    assert ffmpeg_utils.audio_peaks(out) is None
+
+
+def test_a_track_the_webm_cannot_hold_is_encoded_as_opus(tmp_path):
+    """A WebM output gets an AAC source's tone as Opus, the WebM audio codec."""
+    frames_only = str(tmp_path / "frames.webm")
+    writer = cv2.VideoWriter(
+        frames_only, cv2.VideoWriter_fourcc(*"VP80"), 12.0, (64, 48)
+    )
+    if not writer.isOpened():
+        pytest.skip("no OpenCV WebM encoder available in this environment")
+    for _ in range(12):
+        writer.write(np.zeros((48, 64, 3), dtype=np.uint8))
+    writer.release()
+
+    out = ffmpeg_utils.add_source_audio(
+        frames_only, _tone_clip(str(tmp_path / "t.mp4")), 1.0
+    )
+    try:
+        assert out.endswith(".webm")
+        streams = subprocess.run(
+            [ffmpeg_utils.ffmpeg_executable(), "-hide_banner", "-i", out],
+            capture_output=True,
+        ).stderr.decode()
+        assert ": Audio: opus" in streams
+        assert ffmpeg_utils.audio_peaks(out) is not None
+    finally:
+        os.remove(out)
+
+
+def test_a_low_rate_mp3_track_fits_an_mp4_output(tmp_path):
+    """An old camera clip has MP3 sound at 11 kHz, which ffmpeg does not copy
+    into an MP4. The sound is kept, and the filter run does not fail."""
+    source = str(tmp_path / "camera.avi")
+    _ffmpeg(
+        *("-f", "lavfi", "-i", "testsrc=d=1:s=64x48:r=12"),
+        *("-f", "lavfi", "-i", "sine=f=440:d=1:r=11025"),
+        *("-c:v", "mpeg4", "-c:a", "libmp3lame", source),
+    )
+    frames_only = _tone_clip(str(tmp_path / "frames.mp4"), sound=False)
+    out = ffmpeg_utils.add_source_audio(frames_only, source, 1.0)
+    duration, _peaks = ffmpeg_utils.audio_peaks(out)
+    # An ffmpeg older than 7 keeps the MP3 and AAC padding, 0.2 s at this rate.
+    assert 0.9 < duration < 1.25
 
 
 # ----------------------------------------------------------------------
