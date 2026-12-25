@@ -23,6 +23,7 @@ from pixlstash.tagger_plugins.clip_service import CLIP_MODEL_NAME
 from pixlstash.utils.atomic_write import replace_file
 from pixlstash.utils.image_processing.image_utils import ImageUtils
 from pixlstash.utils.image_processing.orientation import exif_transposed
+from pixlstash.utils.image_processing.transparency import opaque_rgb
 from pixlstash.utils.image_processing.video_utils import VideoUtils
 from pixlstash.utils.path_utils import require_regular_file
 from pixlstash.utils.vram_utils import is_vram_oom
@@ -176,7 +177,7 @@ class ImageEmbeddingTask(BaseTask):
                 else:
                     require_regular_file(full_path)
                     # Embedded, scored and hashed as shown, not as stored.
-                    images = [exif_transposed(Image.open(full_path)).convert("RGB")]
+                    images = [opaque_rgb(exif_transposed(Image.open(full_path)))]
             except Exception as exc:
                 # A file the machine cannot read just now, MemoryError
                 # included, is left out of the batch, so nothing is written or

@@ -17,6 +17,7 @@ from starlette.types import ASGIApp, Receive, Scope, Send
 
 from pixlstash.pixl_logging import get_logger
 from pixlstash.utils.image_processing.orientation import exif_transposed
+from pixlstash.utils.image_processing.transparency import opaque_rgb
 from pixlstash.utils.service.filter_helpers import is_resource_scoped_request
 from pixlstash.db_models import (
     Character,
@@ -203,7 +204,7 @@ def open_search_image(
             ),
         )
     try:
-        rgb = probe.convert("RGB")
+        rgb = opaque_rgb(probe)
     except Exception as exc:
         _search_logger.warning(
             "similarity search: could not decode uploaded image %d (%s bytes): %s",

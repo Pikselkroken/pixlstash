@@ -1939,9 +1939,28 @@ An image with alpha (`Image.has_transparency_data`: `RGBA`, `LA`, `P` with a
 other output goes through, and a JPEG source would then give a JPEG. This is
 what lets a background-removal plugin (#2150) return a cut-out. It carries the
 source's PNG text chunks as any PNG output does. A JPEG or WebP source's EXIF
-is not written into it. Thumbnails flatten the alpha (`render_thumbnail`
-converts to RGB), so the grid shows whatever RGB the plugin left under the
-transparent pixels. The lightbox shows the PNG itself.
+is not written into it. Thumbnails flatten the alpha onto white
+(`opaque_rgb`, below), so the grid shows the cut-out on white, never the RGB
+the plugin left under the transparent pixels. The lightbox shows the PNG
+itself.
+
+**A library picture is flattened to RGB through `opaque_rgb`**
+(`utils/image_processing/transparency.py`). A fully transparent pixel still
+stores a colour, often black or the removed background, and a plain
+`convert("RGB")` shows it. `opaque_rgb` lays the picture over white
+(`ALPHA_BACKGROUND`) first. Its callers are the thumbnail (and so the colour
+shares taken from it), the `ImageUtils` loaders behind quality, plugins and
+faces, the tagger, caption and embedding inputs, search and likeness uploads,
+the dhash, the Edit tab selection, set covers, the anomaly overlay and the
+watermarked render. The thumbnail flattens after the resize, which
+premultiplies, so no hidden colour bleeds into an edge. White matches the colour
+shares' paper and the vLLM and kornia defaults. The trainer export keeps its
+own grey on purpose (`TRAINER_ALPHA_BACKGROUND`). Not covered: video and
+animated-GIF frames, which come from cv2/ffmpeg, and the Studio's own reads (3D
+figures, character sheet, location angles), which still use the plain
+conversion. A picture already processed keeps its old thumbnail, colours and
+tags until it is processed again. The watermarked render, the character
+thumbnail and the set cover take a new cache name or version instead.
 
 **Dropped on purpose**, because a plugin may legitimately change geometry
 (`scaling` upscales, `rotate` swaps the axes) and a carried-over measurement
@@ -2781,7 +2800,7 @@ This rule is enforced by **`tests/test_architecture_guardrails.py::test_services
 | [utils/request_origin.py](../pixlstash/utils/request_origin.py) | `OriginClientMiddleware` — captures the per-tab `X-Client-Id` for the real-time event envelope (see §15) |
 | [utils/comfyui_utilities.py](../pixlstash/utils/comfyui_utilities.py) | ComfyUI workflow parsing |
 | [utils/insightface_batched.py](../pixlstash/utils/insightface_batched.py) | Batched InsightFace wrapper |
-| utils/image_processing/ | `image_utils`, `face_utils`, `video_utils`, `ffmpeg_utils` (ffmpeg as a subprocess, §3) |
+| utils/image_processing/ | `image_utils`, `face_utils`, `video_utils`, `ffmpeg_utils` (ffmpeg as a subprocess, §3), `transparency` (`opaque_rgb`, a picture laid over white as RGB) |
 | utils/likeness/ | `likeness_utils`, `likeness_parameter_utils` |
 | utils/quality/ | `quality_utils`, `smart_score_utils` |
 | utils/stack/ | `stack_utils` |
@@ -6033,7 +6052,7 @@ this record and needs its own independent adversarial sign-off.
 | Character-likeness rankings | In-memory per vault (`scoring/likeness_ranking_cache.py`), 8-entry LRU, 60 s TTL | The whole ordered `(picture_id, likeness)` list for one sort, so the count and every stream page of a grid load slice one ranking (#2870). Keyed by every request input; invalidated by any vault event outside a deny-list of events that cannot reorder it, and cleared explicitly where faces or stacks change without an event (face extraction and its deferred writes, the stack routes, reference-folder removal, held ComfyUI outputs, workflow stack creation, the face-touching background tasks) |
 | Models | `~/.cache/huggingface/` + VRAM | Lazy load, idle unload |
 
-**Files derived from a picture follow its thumbnail.** Each kind in `DERIVED_MEDIA_KINDS` is named like the thumbnail, from the picture's STORED path, so `ImageUtils.remove_thumbnail` deletes every kind and `ImageUtils.carry_thumbnail` (which calls `carry_derived_media` first) renames every kind when a picture moves. Every move routes through `carry_thumbnail`: the layout engine and the reference-folder scan (their `_carry_thumbnail` delegate to it), and, after their rows commit, the reference-folder relocate, move-pictures and repoint (PATCH) routes, which until #2147 carried nothing and stranded thumbnails. A repoint whose new path holds a different file, none, or one the row has no hash to check against, removes the old cached files instead of carrying them. The renders the picture route caches beside a library picture (`{stem}_watermarked-v3{ext}`, `{stem}_oriented-v2{ext}`) are deleted at the old path, not carried: a render is valid by mtime alone, so a different, older file later given the old name would be served it. A file at a render's name can be a picture renamed there, so `carry_thumbnail` deletes only when its caller passes `is_picture` and keeps every name that answers true. The root scan, `record_moves` and `restore_location` answer through `layout_move_service.pictures_at_renders`: a name is a picture when this pass lands a file there (the scan adds the new files it will import), when a row names it, or when the file holds an indexed picture's bytes (sampled `pixel_sha` plus size), which is an owner's rename no scan has followed yet. The route re-encodes what it caches, so a render never matches a picture's bytes, and a file that cannot be read is kept. It looks up a whole batch of moves at once, a few hundred renders per query, since `lower(file_path)` reads the whole table. The directory rename (`_repoint_under`), the rollback and the reference-folder routes pass nothing: the renders moved with the directory, the rolled-back path was never committed, and a reference folder has no renders. Nothing sweeps `.pixlstash-thumbnails` except by a row's current path, so a move that skips the carry strands the files for good.
+**Files derived from a picture follow its thumbnail.** Each kind in `DERIVED_MEDIA_KINDS` is named like the thumbnail, from the picture's STORED path, so `ImageUtils.remove_thumbnail` deletes every kind and `ImageUtils.carry_thumbnail` (which calls `carry_derived_media` first) renames every kind when a picture moves. Every move routes through `carry_thumbnail`: the layout engine and the reference-folder scan (their `_carry_thumbnail` delegate to it), and, after their rows commit, the reference-folder relocate, move-pictures and repoint (PATCH) routes, which until #2147 carried nothing and stranded thumbnails. A repoint whose new path holds a different file, none, or one the row has no hash to check against, removes the old cached files instead of carrying them. The renders the picture route caches beside a library picture (`{stem}_watermarked-v6{ext}`, `{stem}_oriented-v2{ext}`) are deleted at the old path, not carried: a render is valid by mtime alone, so a different, older file later given the old name would be served it. A file at a render's name can be a picture renamed there, so `carry_thumbnail` deletes only when its caller passes `is_picture` and keeps every name that answers true. The root scan, `record_moves` and `restore_location` answer through `layout_move_service.pictures_at_renders`: a name is a picture when this pass lands a file there (the scan adds the new files it will import), when a row names it, or when the file holds an indexed picture's bytes (sampled `pixel_sha` plus size), which is an owner's rename no scan has followed yet. The route re-encodes what it caches, so a render never matches a picture's bytes, and a file that cannot be read is kept. It looks up a whole batch of moves at once, a few hundred renders per query, since `lower(file_path)` reads the whole table. The directory rename (`_repoint_under`), the rollback and the reference-folder routes pass nothing: the renders moved with the directory, the rolled-back path was never committed, and a reference folder has no renders. Nothing sweeps `.pixlstash-thumbnails` except by a row's current path, so a move that skips the carry strands the files for good.
 
 **Playable video copies are keyed by picture id, not path** (#2807). A video
 the browser refuses gets an H.264/AAC MP4 made by ffmpeg

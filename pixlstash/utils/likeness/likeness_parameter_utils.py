@@ -18,6 +18,7 @@ from pixlstash.db_models.picture_likeness import PictureLikeness, PictureLikenes
 from pixlstash.db_models.quality import Quality
 from pixlstash.utils.image_processing.image_utils import ImageUtils
 from pixlstash.utils.image_processing.orientation import exif_transposed
+from pixlstash.utils.image_processing.transparency import opaque_rgb
 from pixlstash.utils.image_processing.video_utils import VideoUtils
 from pixlstash.utils.service.scope_table import scope_id_subquery
 from pixlstash.pixl_logging import get_logger
@@ -451,7 +452,7 @@ class LikenessParameterUtils:
             with Image.open(full_path) as img:
                 # Hashed as shown, like the embedding stage's hash.
                 return LikenessParameterUtils.compute_dhash(
-                    exif_transposed(img).convert("RGB")
+                    opaque_rgb(exif_transposed(img))
                 )
         except Exception as exc:
             logger.warning(

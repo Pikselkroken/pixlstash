@@ -37,6 +37,7 @@ from pixlstash.scoring import (
     select_reference_faces_for_character,
 )
 from pixlstash.services.face_clusters import comparable_faces, model_pack_of
+from pixlstash.utils.image_processing.transparency import opaque_rgb
 from pixlstash.utils.query.predicate_filter import _SQLITE_MAX_INT, numeric_id
 from pixlstash.utils.service.filter_helpers import (
     VALID_COMBINE_MODES,
@@ -778,7 +779,7 @@ def register_routes(router, server):
                     detail=f"File {idx + 1}: uploaded file is empty.",
                 )
             try:
-                pil_image = Image.open(BytesIO(raw_bytes)).convert("RGB")
+                pil_image = opaque_rgb(Image.open(BytesIO(raw_bytes)))
             except Exception as exc:
                 raise HTTPException(
                     status_code=400,

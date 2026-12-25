@@ -37,6 +37,7 @@ from pixlstash.utils.image_processing.orientation import (
     exif_transposed,
     png_text_after_turn,
 )
+from pixlstash.utils.image_processing.transparency import opaque_rgb
 from pixlstash.utils.path_utils import LibraryRootsUnavailable, lexically_within
 from pixlstash.utils.service.filter_helpers import is_resource_scoped_request
 from pixlstash.utils.watermark import (
@@ -172,7 +173,7 @@ def derived_render(
         out_fmt = transcode_to or source_format or fmt_lower.upper()
         if out_fmt.upper() in ("JPG", "JPEG"):
             out_fmt = "JPEG"
-            pil_img = pil_img.convert("RGB")
+            pil_img = opaque_rgb(pil_img)
             save_kwargs = {"quality": 92}
         else:
             save_kwargs = {}

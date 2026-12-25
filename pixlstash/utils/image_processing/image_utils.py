@@ -39,6 +39,7 @@ from pixlstash.utils.image_processing.orientation import (
     opens_upright,
     readable_exif,
 )
+from pixlstash.utils.image_processing.transparency import opaque_rgb
 from pixlstash.utils.image_processing.video_utils import VideoUtils
 from pixlstash.utils.path_utils import lexically_within, require_regular_file
 
@@ -104,14 +105,19 @@ VIDEO_COPY_NAME = re.compile(r"^\d+\.mp4$")
 # hold changes, and none written by an earlier version is served.
 # "_watermarked" renders could be unmarked (#3047); "_watermarked-v2" and
 # "_oriented" ones could keep an orientation in their XMP or EXIF text, or
-# drop the EXIF (#3023, #3117).
-WATERMARK_CACHE_SUFFIX = "_watermarked-v3"
+# drop the EXIF (#3023, #3117). "_watermarked-v3" to "_watermarked-v5" ones
+# could show the colour hidden under a clear pixel ("-v4" and "-v5" are the
+# names the 16-bit grey fix in #3924 and the CMYK fix in #4252 write).
+WATERMARK_CACHE_SUFFIX = "_watermarked-v6"
 ORIENTED_CACHE_SUFFIX = "_oriented-v2"
 #: Every suffix a cached render has been written under. Only the first two are
 #: served; renders under the others stay on disk from earlier versions.
 RENDER_CACHE_SUFFIXES = (
     WATERMARK_CACHE_SUFFIX,
     ORIENTED_CACHE_SUFFIX,
+    "_watermarked-v5",
+    "_watermarked-v4",
+    "_watermarked-v3",
     "_watermarked-v2",
     "_watermarked",
     "_oriented",
@@ -811,13 +817,12 @@ class ImageUtils:
             # Opening reads only the header, where Pillow refuses a picture
             # past its pixel limit. OpenCV's own limit is far higher.
             with Image.open(file_path) as pil_img:
-                img = cv2.imread(file_path)
-                if img is not None:
-                    return img
-                pil_img = exif_transposed(pil_img)
-                if pil_img.mode not in ("RGB", "L"):
-                    pil_img = pil_img.convert("RGB")
-                rgb = np.array(pil_img)
+                # cv2 drops alpha and keeps the colour hidden under it.
+                if not pil_img.has_transparency_data:
+                    img = cv2.imread(file_path)
+                    if img is not None:
+                        return img
+                rgb = np.array(opaque_rgb(exif_transposed(pil_img)))
                 return cv2.cvtColor(rgb, cv2.COLOR_RGB2BGR)
         except Image.DecompressionBombError as exc:
             logger.warning("Could not load image %s: %s", file_path, exc)
@@ -1007,7 +1012,7 @@ class ImageUtils:
             try:
                 with Image.open(file_path) as img:
                     img = exif_transposed(img)
-                    return np.array(img.convert("RGB"))
+                    return np.array(opaque_rgb(img))
             except Image.DecompressionBombError:
                 raise
             except Exception as exc:
@@ -1043,7 +1048,7 @@ class ImageUtils:
                     # Must be called before load()/convert(); no-op for non-JPEG.
                     img.draft("RGB", (max_side, max_side))
                     img = exif_transposed(img)
-                    arr = np.array(img.convert("RGB"))
+                    arr = np.array(opaque_rgb(img))
             except Image.DecompressionBombError:
                 raise
             except Exception as exc:
@@ -1156,7 +1161,12 @@ class ImageUtils:
                 pil_img.draft(
                     None, tuple(_THUMBNAIL_REDUCING_GAP * s for s in raw_target)
                 )
-            if pil_img.mode not in ("RGB", "L"):
+            if pil_img.has_transparency_data:
+                # Laid over white after the resize: it premultiplies RGBA, so
+                # the colour under a clear pixel cannot bleed into its edge,
+                # and the composite then runs on the small bitmap only.
+                pil_img = pil_img.convert("RGBA")
+            elif pil_img.mode not in ("RGB", "L"):
                 pil_img = pil_img.convert("RGB")
             if pil_img.size != raw_target:
                 pil_img = pil_img.resize(
@@ -1164,6 +1174,8 @@ class ImageUtils:
                     resample=Image.LANCZOS,
                     reducing_gap=_THUMBNAIL_REDUCING_GAP,
                 )
+            if pil_img.mode == "RGBA":
+                pil_img = opaque_rgb(pil_img)
             if transpose is not None:
                 pil_img = pil_img.transpose(transpose)
 
@@ -1791,7 +1803,7 @@ class ImageUtils:
                 # for other formats.  Must be called before load()/convert().
                 img.draft("RGB", (max_side, max_side))
                 img = exif_transposed(img)
-                arr = np.array(img.convert("RGB"))
+                arr = np.array(opaque_rgb(img))
 
             h, w = arr.shape[:2]
             if max(h, w) > max_side:

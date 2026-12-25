@@ -18,6 +18,7 @@ import numpy as np
 from PIL import Image
 
 from pixlstash.pixl_logging import get_logger
+from pixlstash.utils.image_processing.transparency import opaque_rgb
 
 logger = get_logger(__name__)
 
@@ -128,13 +129,7 @@ def shares_from_bytes(data: bytes) -> list[float]:
     """
     with Image.open(BytesIO(data)) as img:
         img.load()
-        if img.mode in ("RGBA", "LA") or (
-            img.mode == "P" and "transparency" in img.info
-        ):
-            rgba = img.convert("RGBA")
-            background = Image.new("RGBA", rgba.size, (255, 255, 255, 255))
-            img = Image.alpha_composite(background, rgba)
-        rgb = np.asarray(img.convert("RGB"), dtype=np.uint8)
+        rgb = np.asarray(opaque_rgb(img), dtype=np.uint8)
     return shares_from_rgb(rgb)
 
 
