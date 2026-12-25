@@ -585,10 +585,9 @@ def test_the_sweep_keeps_a_session_with_a_folder_it_cannot_list(tmp_path, monkey
 
 
 def test_a_kept_session_is_logged_once_over_many_sweeps(tmp_path, caplog):
+    # A readable record, so the copy is known and the editor's file is the only
+    # one to name, whatever order the folder lists in.
     root, folder = _aged_session(tmp_path, files={"sunset.xcf": b"hours of work"})
-    with open(os.path.join(folder, SESSION_FILE), "w") as fh:
-        fh.write("[]")
-    _age(folder)
 
     with caplog.at_level("INFO"):
         for _ in range(3):
