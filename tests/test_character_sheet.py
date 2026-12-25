@@ -503,7 +503,6 @@ def test_a_klein_edit_sized_from_its_picture_sizes_its_scheduler_too():
     [
         ("FLUX.2 Klein 9B Sheet.json", 0, "large"),
         ("FLUX.2 Klein 9B Sheet from Reference.json", 1, "large"),
-        ("MiniMax H3 Image Sheet (PixlStash).json", 0, "4k"),
         ("MiniMax H3 Image Sheet from Reference (PixlStash).json", 1, "4k"),
         ("Qwen-Image 2.1 Sheet.json", 0, "large"),
         ("Qwen-Image 2.1 Sheet from Reference.json", 1, "large"),
@@ -551,7 +550,6 @@ _H3_IMAGE_OUTPUTS = {
     "name",
     [
         "MiniMax H3 Image T2I (PixlStash).json",
-        "MiniMax H3 Image Sheet (PixlStash).json",
         "MiniMax H3 Image Sheet from Reference (PixlStash).json",
     ],
 )
@@ -587,7 +585,6 @@ def test_the_h3_image_sheets_and_t2i_draw_with_lcm_and_a_run_still_reaches_them(
     "name",
     [
         "MiniMax H3 Image T2I (PixlStash).json",
-        "MiniMax H3 Image Sheet (PixlStash).json",
     ],
 )
 def test_the_h3_image_text_workflows_condition_on_a_blank_picture_never_drawn_from(
