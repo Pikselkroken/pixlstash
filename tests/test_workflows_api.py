@@ -2085,9 +2085,11 @@ def test_a_remove_that_fails_keeps_the_key_and_the_uploads(
             raise PermissionError(13, "in use")
 
         patched.setattr(comfy_cloud, "store_key", in_use)
-        assert workflow_env.owner.delete(path).status_code == 503
+        r = workflow_env.owner.delete(path)
+        assert r.status_code == 503, r.text
         assert stopped == [None]
-    assert workflow_env.owner.delete(path).status_code == 200
+    r = workflow_env.owner.delete(path)
+    assert r.status_code == 200, r.text
     assert not cloud_key.exists()
 
 
@@ -17212,6 +17214,8 @@ def test_the_credits_left_are_read_with_the_key_and_only_when_connected(
     workflow_env, cloud_key, monkeypatch
 ):
     path = f"{API}/comfyui/connections/cloud/credits"
+    # The token in ComfyUI's own settings must not read the balance.
+    assert not auth.comfyui_scope_admits("GET", path)
     asked = []
 
     def left():
