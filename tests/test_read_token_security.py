@@ -111,6 +111,7 @@ from pixlstash.utils.rate_limiter import RateLimitMiddleware
 from pixlstash.utils.service.picture_stats import clear_stats_cache
 from tests.authz_guard import assert_real_route
 from tests.utils import (
+    backdate_token_expiry,
     bearer_client,
     let_next_insert_reuse_id,
     mint_read_token,
@@ -5933,17 +5934,23 @@ class TestExpiredToken(_SharedPictureLibrary):
     """
 
     def test_expired_token_is_rejected(self, library_env):
-        past = (datetime.now(timezone.utc) - timedelta(days=1)).isoformat()
+        # Minting refuses a past expiry, so mint one and move it back.
+        soon = (datetime.now(timezone.utc) + timedelta(hours=1)).isoformat()
         r = library_env.owner_client.post(
             f"{API}/users/me/token",
             json={
                 "description": "expired",
                 "scope": "READ",
-                "expires_at": past,
+                "expires_at": soon,
             },
         )
         assert r.status_code == 200, r.text
         expired_token = r.json()["token"]
+        backdate_token_expiry(
+            library_env.server,
+            r.json()["token_id"],
+            datetime.now(timezone.utc) - timedelta(days=1),
+        )
 
         r = TestClient(library_env.server.api).get(
             f"{API}/pictures",

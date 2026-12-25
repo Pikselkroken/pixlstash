@@ -36,6 +36,7 @@ from pixlstash.utils.query.predicate_filter import (
     is_truthy_flag,
     numeric_id,
 )
+from pixlstash.utils.service.scope_table import scope_id_subquery
 from pixlstash.utils.watermark import request_requires_metadata_strip
 
 from ._helpers import (
@@ -311,15 +312,12 @@ def find_pictures_by_text(
         elif (person_id := numeric_id(str(character_id))) is not None:
 
             def fetch_character_ids(session, character_id_value):
-                faces = session.exec(
-                    select(Face).where(Face.character_id == character_id_value)
-                ).all()
-                picture_ids = {face.picture_id for face in faces}
-                if not picture_ids:
-                    return []
+                character_picture_ids = select(Face.picture_id).where(
+                    Face.character_id == character_id_value
+                )
                 rows = session.exec(
                     select(Picture.id).where(
-                        Picture.id.in_(picture_ids),
+                        Picture.id.in_(character_picture_ids),
                         Picture.deleted.is_(False),
                     )
                 ).all()
@@ -393,9 +391,12 @@ def find_pictures_by_text(
                     candidate_pids = list(union_pids)
                 if not candidate_pids:
                     return []
+                candidate_scope = scope_id_subquery(
+                    session, candidate_pids, name="_pixlstash_search_people_ids"
+                )
                 rows2 = session.exec(
                     select(Picture.id).where(
-                        Picture.id.in_(candidate_pids),
+                        Picture.id.in_(candidate_scope),
                         Picture.deleted.is_(False),
                     )
                 ).all()

@@ -22,7 +22,11 @@ from pixlstash.db_models.folder_mapping_commit import (
     FolderMappingCommit,
 )
 from pixlstash.db_models.library_settings import LibrarySettings
-from pixlstash.db_models.tag import TAG_PENDING_SENTINEL
+from pixlstash.db_models.tag import (
+    TAG_PENDING_SENTINEL,
+    TAG_SOURCE_HUMAN,
+    TAG_SOURCE_MODEL,
+)
 from pixlstash.server import Server
 from pixlstash.services.library_settings_service import (
     caption_read_plan,
@@ -132,10 +136,10 @@ def _picture(server, rel):
     return server.vault.db.run_immediate_read_task(read)
 
 
-def _give(server, pic_id, *tags, description=None):
+def _give(server, pic_id, *tags, description=None, source=None):
     def write(session: Session):
         session.exec(Tag.__table__.delete().where(Tag.picture_id == pic_id))
-        session.add_all(Tag(picture_id=pic_id, tag=t) for t in tags)
+        session.add_all(Tag(picture_id=pic_id, tag=t, source=source) for t in tags)
         if description is not None:
             session.get(Picture, pic_id).description = description
         session.commit()
@@ -205,7 +209,7 @@ def test_switching_tags_on_adds_a_files_tags_to_the_pictures_own(env):
     _run_root_scan(server)
     own_id, _, own_file, _ = _picture(server, "merge/own.png")
     assert own_file is None
-    _give(server, own_id, "dog", "beach")
+    _give(server, own_id, "dog", "beach", source=TAG_SOURCE_MODEL)
 
     _set_sync(server, sync_tags=True, tags_suffix=".txt")
     _run_root_scan(server)
@@ -213,6 +217,19 @@ def test_switching_tags_on_adds_a_files_tags_to_the_pictures_own(env):
     assert own_tags == ["beach", "calm", "cat", "dog"], (
         "the picture's own tags survive and the file's are added"
     )
+    sources = server.vault.db.run_immediate_read_task(
+        lambda session: dict(
+            session.exec(
+                select(Tag.tag, Tag.source).where(Tag.picture_id == own_id)
+            ).all()
+        )
+    )
+    assert sources == {
+        "beach": TAG_SOURCE_MODEL,
+        "dog": TAG_SOURCE_MODEL,
+        "calm": TAG_SOURCE_HUMAN,
+        "cat": TAG_SOURCE_HUMAN,
+    }, "the tagger's tags stay the tagger's, the file's count as a person's"
     assert own_file == os.path.join(root, "merge", "own.txt")
 
     _write(
