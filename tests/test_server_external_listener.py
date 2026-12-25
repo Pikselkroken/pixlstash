@@ -287,12 +287,10 @@ def test_a_held_port_stops_every_install_but_the_desktop(
     """We hold the configured port first, then ask the startup check about it."""
 
     monkeypatch.setenv("PIXLSTASH_INSTALL_TYPE", install_type)
-    blocker = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
-    blocker.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
-    blocker.bind(("127.0.0.1", 0))
-    busy_port = blocker.getsockname()[1]
-    blocker.listen(1)
-    try:
+    # create_server leaves SO_REUSEADDR off on Windows, where two sockets that
+    # both set it share one port and nothing is held.
+    with socket.create_server(("127.0.0.1", 0)) as blocker:
+        busy_port = blocker.getsockname()[1]
         config = {
             "host": "127.0.0.1",
             "port": busy_port,
@@ -301,8 +299,6 @@ def test_a_held_port_stops_every_install_but_the_desktop(
         outcome = _run_startup_port_check(
             config, os.path.join(tmp_path, "server-config.json"), logging.getLogger()
         )
-    finally:
-        blocker.close()
     if refused:
         [failure] = outcome.hard_failures
         assert f"Server cannot bind to 127.0.0.1:{busy_port}" in failure
