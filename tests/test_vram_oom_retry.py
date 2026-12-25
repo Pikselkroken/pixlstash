@@ -28,6 +28,7 @@ from pixlstash.resources.ledger import Ledger
 from pixlstash.task_runner import TaskRunner
 from pixlstash.tasks.base_task import BaseTask, QueueType, TaskStatus
 from pixlstash.tagger_plugins.joycaption import JoyCaptionPlugin
+from pixlstash.tagger_plugins.llama_server import LlamaServerError
 from pixlstash.tagger_plugins.wd14 import WD14Service
 from pixlstash.tasks.description_task import DescriptionTask
 from pixlstash.utils.vram_utils import is_vram_oom
@@ -438,30 +439,26 @@ def test_a_wd14_picture_that_runs_out_of_gpu_memory_on_its_own_is_raised():
     assert is_vram_oom(raised.value)
 
 
-class _ChatProcessor:
-    """Just enough of the LLaVA processor for JoyCaption to reach generate()."""
+class _FullCardServer:
+    """A running llama-server that answers every request as a full card does."""
 
-    tokenizer = SimpleNamespace(padding_side="right")
+    def is_running(self):
+        return True
 
-    def apply_chat_template(self, messages, **kwargs):
-        return "prompt"
-
-    def __call__(self, **kwargs):
-        return {}
+    def chat(self, messages, options, timeout_s):
+        raise LlamaServerError(
+            "llama-server answered 500: ggml_backend_cuda_buffer_type_alloc_buffer:"
+            " allocating 1024.00 MiB on device 0: cudaMalloc failed: out of memory"
+        )
 
 
 def _joycaption_on_a_full_card(tmp_path):
-    """A JoyCaption whose generate() fails as a full card does, and a picture."""
-
-    def generate(**kwargs):
-        raise _FakeOom()
-
+    """A JoyCaption whose server fails as a full card does, and a picture."""
     picture = tmp_path / "picture.png"
     Image.new("RGB", (8, 8)).save(picture)
     plugin = JoyCaptionPlugin()
     plugin.setup(device="cpu")
-    plugin.service._model = SimpleNamespace(generate=generate)
-    plugin.service._processor = _ChatProcessor()
+    plugin.service._server = _FullCardServer()
     return plugin, str(picture)
 
 
@@ -469,8 +466,9 @@ def test_a_joycaption_tag_batch_that_runs_out_of_gpu_memory_is_raised(tmp_path):
     """As no tags it would clear the pictures' retag sentinel; raised, they keep it."""
     plugin, picture = _joycaption_on_a_full_card(tmp_path)
 
-    with pytest.raises(_FakeOom):
+    with pytest.raises(LlamaServerError) as raised:
         plugin.tag_images([picture], {})
+    assert is_vram_oom(raised.value)
 
 
 def test_a_joycaption_tag_batch_that_runs_out_of_gpu_memory_mid_pass_ends_it(
@@ -487,7 +485,7 @@ def test_a_joycaption_tag_batch_that_runs_out_of_gpu_memory_mid_pass_ends_it(
 
     plugin.service.generate_captions_batch = counted
 
-    with pytest.raises(_FakeOom):
+    with pytest.raises(LlamaServerError):
         plugin.tag_images([picture] * 8, {"tag_batch_size": 4})
     assert batch_sizes == [4]
 
@@ -496,8 +494,9 @@ def test_a_joycaption_description_that_runs_out_of_gpu_memory_is_raised(tmp_path
     """Raised, for the task runner to retry: as None it is saved as a blank."""
     plugin, picture = _joycaption_on_a_full_card(tmp_path)
 
-    with pytest.raises(_FakeOom):
+    with pytest.raises(LlamaServerError) as raised:
         plugin.generate_descriptions([picture], {})
+    assert is_vram_oom(raised.value)
 
 
 def test_a_wd14_batch_too_large_for_gpu_memory_is_run_in_halves():

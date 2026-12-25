@@ -8,6 +8,7 @@ import logging
 import math
 import os
 import shutil
+import sqlite3
 import stat
 import struct
 import threading
@@ -126,11 +127,20 @@ _HASH_SKIP_COLS: frozenset = frozenset(
 
 # Maximum number of picture ids per ``IN (...)`` list when batching the
 # metadata-hash inputs. A bulk import or a library-wide task can dirty
-# thousands of pictures in one flush, and SQLite caps bind variables per
+# thousands of pictures in one commit, and SQLite caps bind variables per
 # statement (``SQLITE_LIMIT_VARIABLE_NUMBER``: 32766 on some builds, 999 on
-# older ones). 500 keeps every statement safely inside the smallest cap while
+# older ones). 500 keeps every statement inside the smallest default cap while
 # still collapsing a realistic 64-picture task batch into a single round trip.
+# A connection set to a lower cap gets chunks of its own cap
+# (``_bound_variable_limit``): the hashes are written once per commit, so one
+# commit can hash every picture it changed.
 _HASH_ID_CHUNK = 500
+
+
+def _bound_variable_limit(session: Session) -> int:
+    """The most values one statement on *session*'s connection may bind."""
+    driver = session.connection().connection.driver_connection
+    return driver.getlimit(sqlite3.SQLITE_LIMIT_VARIABLE_NUMBER)
 
 
 def _compute_picture_metadata_hashes(session: Session, picture_ids) -> dict[int, str]:
@@ -163,8 +173,7 @@ def _compute_picture_metadata_hashes(session: Session, picture_ids) -> dict[int,
     sets_by_pid: dict[int, list] = {}
     projects_by_pid: dict[int, list] = {}
 
-    for start in range(0, len(ids), _HASH_ID_CHUNK):
-        chunk = ids[start : start + _HASH_ID_CHUNK]
+    for chunk in chunked(ids, min(_HASH_ID_CHUNK, _bound_variable_limit(session))):
         # ORM entity select (NOT a Core column select): the returned instances
         # come from the session's identity map, so ``getattr`` below sees the
         # same in-memory values ``session.get`` used to return - including the

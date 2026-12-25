@@ -416,22 +416,27 @@ def test_a_finished_tagger_download_resumes_its_tagging(monkeypatch, download_fa
     tagging waiting out the rest of the pause, or if a failed one ends it."""
 
     class _Plugin:
-        def needs_download(self):
+        def needs_download(self, params=None):
             return True
 
-        def download(self):
+        def download(self, params=None):
             if download_fails:
                 raise OSError("the network is down")
 
     resumed = []
     server = SimpleNamespace(
-        auth=SimpleNamespace(ensure_secure_when_required=lambda _request: None),
+        auth=SimpleNamespace(
+            ensure_secure_when_required=lambda _request: None,
+            get_user_for_request=lambda _request: SimpleNamespace(tagger_settings="{}"),
+        ),
         vault=SimpleNamespace(resume_tagging=resumed.append),
     )
     monkeypatch.setattr(
         taggers_routes,
         "get_tagger_plugin_manager",
-        lambda: SimpleNamespace(get_plugin=lambda _name: _Plugin()),
+        lambda: SimpleNamespace(
+            get_plugin=lambda _name: _Plugin(), fill_defaults=lambda settings: settings
+        ),
     )
     monkeypatch.setattr(
         taggers_routes, "threading", SimpleNamespace(Thread=_ThreadThatRunsAtOnce)

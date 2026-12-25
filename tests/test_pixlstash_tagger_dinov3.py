@@ -7,6 +7,7 @@ PyTorch model; these tests cover what the service does around it.
 """
 
 import json
+import threading
 from types import SimpleNamespace
 
 import cv2
@@ -16,6 +17,7 @@ from PIL import Image
 from safetensors.numpy import save_file
 
 from pixlstash.inference.graphs import dinov3
+from pixlstash.inference.model_lifecycle import ModelLifecycleManager
 from pixlstash.tagger_plugins.pixlstash_tagger import (
     PIXLSTASH_TAGGER_CONFIG_FILENAME,
     PIXLSTASH_TAGGER_DINOV3_ARCH,
@@ -213,6 +215,94 @@ class _FailingModel:
     def logits(self, values, pad_to=None):
         self.calls += 1
         raise self.error
+
+
+def test_an_outdated_tagger_asks_for_its_update_once(tmp_path, monkeypatch):
+    """Wrong if the first load does not ask: a tagger that was off when the
+    server started keeps its old model until a restart. Wrong too if every
+    load asks: the tagger is unloaded when idle, and without a network each
+    tagging run waited for minutes."""
+    # A folder of its own: the module's model_dir is shared, and this test
+    # changes what is in it.
+    folder = _write_model(tmp_path)
+    asked = []
+
+    def offline(**kwargs):
+        asked.append(kwargs["filename"])
+        raise ConnectionError("no network")
+
+    monkeypatch.setattr("huggingface_hub.hf_hub_download", offline)
+    service = PixlStashTaggerService(
+        device="cpu", model_dir=str(folder), batch_size_fn=lambda: 2
+    )
+    manager = ModelLifecycleManager("cpu")
+    assert service.needs_download(), "the files do not count as out of date"
+
+    assert manager.ensure_tagging_ready(None, service, False, True)
+    assert service.is_loaded()
+    assert asked == [PIXLSTASH_TAGGER_FILENAME]
+
+    # Not again after an idle unload.
+    service.unload()
+    assert manager.ensure_tagging_ready(None, service, False, True)
+    assert asked == [PIXLSTASH_TAGGER_FILENAME]
+
+    # Files that are gone are still asked for.
+    service.unload()
+    (folder / PIXLSTASH_TAGGER_FILENAME).unlink()
+    assert not manager.ensure_tagging_ready(None, service, False, True)
+    assert asked == [PIXLSTASH_TAGGER_FILENAME] * 2
+
+
+def test_a_second_load_waits_for_the_update_in_progress(tmp_path, monkeypatch):
+    """Wrong if it loads the old files meanwhile: the tagger then keeps the
+    old model after the update, while its metadata names the new one."""
+    # A folder of its own: the module's model_dir is shared, and this test
+    # changes what is in it.
+    folder = _write_model(tmp_path)
+    downloading = threading.Event()
+    release = threading.Event()
+    loaded_during_download = threading.Event()
+
+    def slow_offline(**kwargs):
+        downloading.set()
+        assert release.wait(10), "the test never released the download"
+        raise ConnectionError("no network")
+
+    monkeypatch.setattr("huggingface_hub.hf_hub_download", slow_offline)
+    service = PixlStashTaggerService(
+        device="cpu", model_dir=str(folder), batch_size_fn=lambda: 2
+    )
+    load = service.init_or_cpu_fallback
+
+    def watched_load():
+        if downloading.is_set() and not release.is_set():
+            loaded_during_download.set()
+        return load()
+
+    monkeypatch.setattr(service, "init_or_cpu_fallback", watched_load)
+    manager = ModelLifecycleManager("cpu")
+    results = []
+
+    def ready():
+        results.append(manager.ensure_tagging_ready(None, service, False, True))
+
+    first = threading.Thread(target=ready)
+    first.start()
+    second = threading.Thread(target=ready)
+    try:
+        assert downloading.wait(5), "the update was never asked for"
+        second.start()
+        # Without a fix the second call reaches the load at once.
+        assert not loaded_during_download.wait(2), "loaded the old files meanwhile"
+    finally:
+        release.set()
+        first.join(10)
+        if second.ident is not None:
+            second.join(10)
+
+    assert results == [True, True]
+    assert service.is_loaded()
 
 
 def test_a_gpu_out_of_memory_reruns_the_batch_on_the_cpu(model_dir, monkeypatch):

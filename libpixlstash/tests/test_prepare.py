@@ -1,7 +1,7 @@
 """clip_prepare_files and clip_prepare_frames against the Python they replaced.
 
 Before libpixlstash, the image embedding task read each picture with Pillow,
-as stored, hashed the full frame (``_python_dhash`` below, the task's code as
+turned upright by ``exif_transposed``, hashed the full frame (``_python_dhash`` below, the task's code as
 it was), reduced it with CLIP's first resize and ran ``preprocess_image``.
 Libraries hold the hashes and vectors that made, so the crate must give the
 same hash and exactly the same CLIP input, from one decode, for every format
@@ -18,6 +18,7 @@ import pytest
 from PIL import Image
 
 from pixlstash.tagger_plugins.clip_service import _first_resize, preprocess_image
+from pixlstash.utils.image_processing.orientation import exif_transposed
 
 pillow_heif.register_heif_opener()
 
@@ -50,7 +51,7 @@ def _python_dhash(image: Image.Image, hash_size: int = 8) -> str:
 
 def _task(image: Image.Image) -> tuple[np.ndarray, str]:
     """What the task made from a decoded picture in Python."""
-    rgb = image.convert("RGB")
+    rgb = exif_transposed(image).convert("RGB")
     dhash = _python_dhash(rgb)
     small = _first_resize(rgb)
     reduced = rgb if small.width * small.height >= rgb.width * rgb.height else small

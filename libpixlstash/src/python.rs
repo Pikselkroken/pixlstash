@@ -629,7 +629,7 @@ fn prepared<'py>(
 }
 
 /// What the image embedding task makes from each picture file, from one
-/// decode, as stored (not turned upright): CLIP's input and the dHash.
+/// decode, turned upright by its EXIF orientation: CLIP's input and the dHash.
 ///
 /// Returns ``(inputs, hashes, errors)``: a ``float32`` array of shape
 /// ``(len(paths), 3, 224, 224)``, a list of 16-digit hex hashes, and a dict

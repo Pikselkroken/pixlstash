@@ -353,6 +353,7 @@ def _stand_in_vault(monkeypatch, seen):
         _keep_models_in_memory=False,
         _insightface_model_pack=None,
         _tagger_settings={},
+        _cpu_int8=True,
         _bind_engine_services=lambda: None,
         _reapply_engine_settings=lambda: None,
     )

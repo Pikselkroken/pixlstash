@@ -1,8 +1,9 @@
 //! What the image embedding task makes from each picture, from one decode:
 //! CLIP's input and the perceptual hash (dHash).
 //!
-//! The task reads a picture as `Image.open(path).convert("RGB")`, not turned
-//! upright, and makes both from that one frame:
+//! The task reads a picture as `exif_transposed(Image.open(path))
+//! .convert("RGB")`, turned upright as it is shown, and makes both from that
+//! one frame:
 //!
 //! - the dHash, `ImageEmbeddingTask._compute_dhash`: the frame as grey
 //!   (`convert("L")`), a LANCZOS resize to 9 by 8, and one bit per pair of
@@ -129,8 +130,9 @@ pub fn clip_prepare<'a>(picture: impl Into<ImageView<'a>>) -> Result<ClipPrepare
     Ok(ClipPrepared { input, dhash })
 }
 
-/// [`clip_prepare`] for the picture in the file at `path`, read as stored,
-/// not turned upright, as the image embedding task reads it.
+/// [`clip_prepare`] for the picture in the file at `path`, turned upright by
+/// its EXIF orientation, as the image embedding task reads it: a photo stored
+/// on its side is embedded and hashed as it is shown.
 ///
 /// # Errors
 ///
@@ -139,7 +141,7 @@ pub fn clip_prepare_file(path: &Path) -> Result<ClipPrepared, PrepareError> {
     let bytes = decode::read_file(path)?;
     let decoded = decode::decode(&bytes)?;
     drop(bytes);
-    clip_prepare(&decoded.image)
+    clip_prepare(&decoded.upright()?)
 }
 
 /// [`clip_prepare_file`] for each of `paths`, `workers` pictures at a time,

@@ -818,6 +818,37 @@ def test_a_clip_failure_on_the_cpu_is_not_retried(monkeypatch):
     assert service.device == CPU
 
 
+def test_a_tagger_that_fell_back_to_the_cpu_loads_on_its_device_after_an_unload(
+    tmp_path, monkeypatch
+):
+    """Wrong if the second load goes straight to the CPU: one full GPU would
+    then keep the tagger off the GPU until PixlStash restarts."""
+    from pixlstash.tagger_plugins import pixlstash_tagger as tagger_module
+
+    (tmp_path / tagger_module.PIXLSTASH_TAGGER_FILENAME).write_bytes(b"")
+    (tmp_path / tagger_module.PIXLSTASH_TAGGER_CONFIG_FILENAME).write_text("{}")
+    (tmp_path / tagger_module.PIXLSTASH_TAGGER_META_FILENAME).write_text(
+        '{"labels": ["blur"], "arch": "%s"}'
+        % tagger_module.PIXLSTASH_TAGGER_DINOV3_ARCH
+    )
+    service = tagger_module.PixlStashTaggerService(CUDA, str(tmp_path), lambda: 1)
+    built_on = []
+
+    def _build_model(device):
+        built_on.append(device)
+        if device == CUDA:
+            raise RuntimeError(_ORT_CUDA_OOM)
+        return types.SimpleNamespace(num_labels=1)
+
+    monkeypatch.setattr(service, "_build_model", _build_model)
+
+    assert service.init_or_cpu_fallback()
+    service.unload()
+    assert service.init_or_cpu_fallback()
+
+    assert built_on == [CUDA, CPU, CUDA, CPU]
+
+
 def test_the_cache_flush_accepts_the_device_being_spilled_from():
     """The seam itself, stated once so the callers above cannot be the only
     thing holding it: ``empty_device_cache`` takes the optional device that

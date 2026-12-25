@@ -365,9 +365,10 @@ class JoyCaptionService:
             this picture.
 
         Raises:
-            LlamaServerError: The server is no longer running. Every picture
-                after this one would fail too, and a None would clear their
-                captions, so the batch fails instead.
+            LlamaServerError: The server is no longer running, or it ran out
+                of GPU memory. Every picture after this one would fail too,
+                and a None would clear their captions, so the batch fails
+                instead.
         """
         server = self._server
         if server is None:
@@ -392,7 +393,8 @@ class JoyCaptionService:
         try:
             text = server.chat(messages, _sampling_options(parameters), timeout)
         except LlamaServerError as exc:
-            if not server.is_running():
+            # A full card says nothing about the picture; the task retries.
+            if not server.is_running() or is_vram_oom(exc):
                 raise
             logger.error("[JoyCaption] The server could not answer: %s", exc)
             return None
@@ -415,7 +417,8 @@ class JoyCaptionService:
             One string per image, in order, ``None`` for any that failed.
 
         Raises:
-            LlamaServerError: The server stopped running during the batch.
+            LlamaServerError: The server stopped running during the batch, or
+                ran out of GPU memory.
         """
         if not images:
             return []
@@ -428,7 +431,8 @@ class JoyCaptionService:
                     images[index], prompt, parameters
                 )
             except LlamaServerError as exc:
-                # The server is gone. Re-raised on the caller's thread.
+                # The server is gone or out of memory. Re-raised on the
+                # caller's thread.
                 errors.append(exc)
             except Exception as exc:
                 logger.exception(
@@ -934,7 +938,8 @@ class JoyCaptionPlugin(TaggerPlugin):
             ``{path: list[TagResult]}`` - empty list on per-image failure.
 
         Raises:
-            LlamaServerError: The server stopped running.
+            LlamaServerError: The server stopped running, or ran out of GPU
+                memory; the pass leaves the pictures to be tagged again.
         """
         tag_prompt = str(parameters.get("tag_prompt", _DEFAULT_TAG_PROMPT))
         tag_batch_size = max(1, int(parameters.get("tag_batch_size", 4)))
@@ -984,8 +989,6 @@ class JoyCaptionPlugin(TaggerPlugin):
                 image = Image.open(path_str).convert("RGB")
                 image = _resize_to_max_dim(image, max_dim=512)
             except Exception as exc:
-                if is_vram_oom(exc):
-                    raise
                 logger.warning(
                     "[JoyCaption] Failed to load image %s: %s", path_str, exc
                 )
@@ -1018,8 +1021,9 @@ class JoyCaptionPlugin(TaggerPlugin):
             ``{path: caption_str}`` - value is ``None`` on failure.
 
         Raises:
-            LlamaServerError: The server stopped running. A None for every
-                picture left would clear their captions for good.
+            LlamaServerError: The server stopped running, or ran out of GPU
+                memory. A None for every picture left would clear their
+                captions for good; the task retries instead.
         """
         desc_prompt = str(
             parameters.get("description_prompt", _DEFAULT_DESCRIPTION_PROMPT)
@@ -1044,8 +1048,6 @@ class JoyCaptionPlugin(TaggerPlugin):
                 image = Image.open(path_str).convert("RGB")
                 image = _resize_to_max_dim(image, max_dim=640)
             except Exception as exc:
-                if is_vram_oom(exc):
-                    raise
                 logger.warning(
                     "[JoyCaption] Description failed for %s: %s", path_str, exc
                 )
