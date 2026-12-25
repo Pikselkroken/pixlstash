@@ -16,12 +16,10 @@ filter inline via ``fetch_scope_allowed_picture_ids`` /
 """
 
 import asyncio
-from io import BytesIO
 from typing import Optional
 
 import cv2
 import numpy as np
-from PIL import Image
 from fastapi import Body, File, Form, HTTPException, Query, Request, UploadFile
 from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy import or_
@@ -30,6 +28,12 @@ from sqlmodel import Session, select
 from pixlstash.database import DBPriority
 from pixlstash.db_models import Face, Picture, PictureSetMember
 from pixlstash.pixl_logging import get_logger
+from pixlstash.routes._helpers import (
+    SEARCH_UPLOAD_MAX_BYTES,
+    check_search_upload_bytes,
+    check_search_upload_count,
+    open_search_image,
+)
 from pixlstash.scoring import (
     compute_character_likeness_for_faces,
     find_pictures_by_character_likeness_sql,
@@ -768,22 +772,23 @@ def register_routes(router, server):
                 status_code=400, detail="At least one file must be uploaded."
             )
 
+        check_search_upload_count(files)
+
         # ── Decode uploads to BGR numpy arrays ────────────────────────────
+        # Upright and within the per-image pixel limit, as the other upload
+        # searches are. The per-request total is left out: the ComfyUI gate
+        # sends 16 generated frames at a time, and upscaled ones pass it.
         bgr_images: list[np.ndarray] = []
         for idx, file in enumerate(files):
-            raw_bytes = await file.read()
+            raw_bytes = check_search_upload_bytes(
+                await file.read(SEARCH_UPLOAD_MAX_BYTES + 1), idx
+            )
             if not raw_bytes:
                 raise HTTPException(
                     status_code=400,
                     detail=f"File {idx + 1}: uploaded file is empty.",
                 )
-            try:
-                pil_image = Image.open(BytesIO(raw_bytes)).convert("RGB")
-            except Exception as exc:
-                raise HTTPException(
-                    status_code=400,
-                    detail=f"File {idx + 1}: could not decode uploaded image.",
-                ) from exc
+            pil_image, _ = open_search_image(raw_bytes, idx, 0)
             bgr_images.append(cv2.cvtColor(np.array(pil_image), cv2.COLOR_RGB2BGR))
 
         # ── Reference faces for the character ─────────────────────────────
