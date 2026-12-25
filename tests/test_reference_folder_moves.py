@@ -1013,6 +1013,44 @@ def test_an_odd_name_in_a_folder_no_walk_enters_keeps_its_picture(
     assert is_removed() == (removal != "scan")
 
 
+@pytest.mark.skipif(sys.platform != "linux", reason="needs a non-UTF-8 file name")
+def test_a_restore_looks_for_an_odd_name_where_the_picture_is_now(server, tmp_path):
+    """The snapshot has the folder the picture was in before. No odd name is in
+    that one, only in the folder the picture was moved to since."""
+    before, after = str(tmp_path / "before"), str(tmp_path / "after")
+    before_id = _make_folder(server, before)
+    after_id = _make_folder(server, after)
+    path = _make_image(os.path.join(before, "a.png"), (10, 20, 30))
+    for folder_dir in (before, after):
+        _make_image(os.path.join(folder_dir, "stays.png"), (200, 100, 50), 30)
+    _run_scan(server, before_id, before)
+    [pic] = [p for p in _pictures(server, before) if p.file_path == path]
+    snapshot = server.vault.snapshot_service.create_snapshot("MANUAL")
+
+    def missing():
+        preview = server.vault.restore_service.preview_full(snapshot.id)
+        return preview.summary["missing_files"]
+
+    # The server is shared, so other tests' pictures may be missing as well.
+    others = missing()
+
+    def move(session):
+        row = session.get(Picture, pic.id)
+        row.file_path = os.path.join(after, "a.png")
+        row.reference_folder_id = after_id
+        session.add(row)
+        session.commit()
+
+    server.vault.db.run_task(move)
+    odd = os.path.join(os.fsencode(after), b"caf\xe9.png")
+    os.rename(os.fsencode(path), odd)
+
+    assert missing() == others
+
+    os.remove(odd)
+    assert missing() == others + 1
+
+
 def test_a_sampled_hash_collision_of_a_different_size_is_not_a_move(server, tmp_path):
     """The size is part of the key, so an equal digest alone cannot pair two files.
 

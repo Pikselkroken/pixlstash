@@ -37,6 +37,7 @@ from pixlstash.services.portable_identity import sanitize_vault_file
 from pixlstash.services.scrapheap_service import (
     file_is_the_row_picture,
     picture_file_is_gone,
+    unstorable_rename_check,
 )
 from pixlstash.utils.image_processing.image_utils import ImageUtils
 from pixlstash.utils.path_utils import lexically_within, real_path
@@ -371,7 +372,8 @@ class SchemaUpgradeMixin:
         layout, a move in the file manager) has its new path on the live row
         only. By the old path it would count as deleted, and the restore would
         drop the picture. Only a row known to be the same picture is followed,
-        and only to a file that was not deleted.
+        and only to a file that was not deleted. One that may only have a name no
+        scan lists now (:func:`unstorable_rename_check`) was not.
 
         A live place that cannot be looked at now, on an unplugged drive, may be
         out of date as well: a file moved back by hand is where the snapshot has
@@ -394,6 +396,7 @@ class SchemaUpgradeMixin:
         image_root = self._vault.image_root
         roots = self._vault.library_picture_roots()
         mounts = self._vault.reference_folder_mount_points()
+        may_be_renamed = unstorable_rename_check(roots, mounts)
         folder, picture = ReferenceFolder.__table__, Picture.__table__
         followed = 0
         engine = snapshot_engine(snapshot_path)
@@ -427,8 +430,9 @@ class SchemaUpgradeMixin:
                     path = os.path.normpath(
                         ImageUtils.resolve_picture_path(image_root, live["file_path"])
                     )
-                    if not lexically_within(path, roots) or picture_file_is_gone(
-                        path, roots, mounts
+                    if not lexically_within(path, roots) or (
+                        picture_file_is_gone(path, roots, mounts)
+                        and not may_be_renamed(path)
                     ):
                         continue
                     old_path = ImageUtils.resolve_picture_path(
