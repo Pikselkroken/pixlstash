@@ -3336,14 +3336,14 @@ def test_0174_adds_tag_source_to_a_populated_vault():
         assert again.returncode == 0, again.stderr
 
 
-# 0174 hands back the fixture's pictures, none of which was ever scanned.
+# 0175 hands back the fixture's pictures, none of which was ever scanned.
 _VALUES_RESET_AFTER_0156 |= {
     ("picture", "comfyui_models"),
     ("picture", "workflow_hash_version"),
 }
 
 
-def test_0174_hands_back_a_filed_picture_whose_generation_columns_are_empty():
+def test_0175_hands_back_a_filed_picture_whose_generation_columns_are_empty():
     """An A1111 picture was filed on its recipe with no prompt, model or LoRA
     stored. It is re-offered. One with any of the three stored, and one filed
     on no recipe, keep both markers."""
@@ -3381,7 +3381,7 @@ def test_0174_hands_back_a_filed_picture_whose_generation_columns_are_empty():
             )
             insert_minimal_row(conn, "picture", file_path="photo.jpg", **scanned)
             conn.execute(
-                "UPDATE alembic_version SET version_num = '0173_add_undesired_tags'"
+                "UPDATE alembic_version SET version_num = '0174_add_tag_source'"
             )
             conn.commit()
 
@@ -3404,10 +3404,10 @@ def test_0174_hands_back_a_filed_picture_whose_generation_columns_are_empty():
         }
 
 
-def test_0174_hands_back_a_never_scanned_picture_whose_columns_are_empty():
+def test_0175_hands_back_a_never_scanned_picture_whose_columns_are_empty():
     """A picture checked once without a hub has empty generation columns and
     no scan marker. With a hub, the scan skips columns that are not NULL, so
-    its models and prompt were never read; 0174 clears them. A picture scanned
+    its models and prompt were never read; 0175 clears them. A picture scanned
     on no recipe, such as a photo, keeps both markers."""
     with tempfile.TemporaryDirectory() as tmp:
         db_path = os.path.join(tmp, "vault.db")
@@ -3440,7 +3440,7 @@ def test_0174_hands_back_a_never_scanned_picture_whose_columns_are_empty():
                 **empty,
             )
             conn.execute(
-                "UPDATE alembic_version SET version_num = '0173_add_undesired_tags'"
+                "UPDATE alembic_version SET version_num = '0174_add_tag_source'"
             )
             conn.commit()
 
