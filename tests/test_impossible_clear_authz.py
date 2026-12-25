@@ -51,11 +51,13 @@ def _upload(client, n: int) -> int:
     )["results"][0]["picture_id"]
 
 
-def _seed(server, pic_id: int, *, real_face: bool, tags: list[str]) -> None:
+def _seed(
+    server, pic_id: int, *, real_face: bool, tags: list[str], source=None
+) -> None:
     def ins(session):
         session.add(Face(picture_id=pic_id, face_index=0 if real_face else -1))
         for t in tags:
-            session.add(Tag(picture_id=pic_id, tag=t))
+            session.add(Tag(picture_id=pic_id, tag=t, source=source))
         session.commit()
 
     server.vault.db.run_task(ins)
@@ -97,7 +99,8 @@ def _env():
     )
     pic_a = _upload(client, 1)
     # No real face, carries a face-requiring tag -> a "no_face" impossible source.
-    _seed(server, pic_a, real_face=False, tags=[_FACE_TAG])
+    # A person typed it, so the undo must give it back as theirs.
+    _seed(server, pic_a, real_face=False, tags=[_FACE_TAG], source="human")
 
     set_a = client.post(f"{API}/picture_sets", json={"name": "Set A"}).json()[
         "picture_set"
@@ -175,6 +178,12 @@ def test_owner_can_clear_and_restore():
         assert r.status_code == 200, r.text
         assert r.json()["restored"] == 1
         assert _FACE_TAG in _tags(server, pic_a)
+        restored_source = server.vault.db.run_task(
+            lambda s: s.exec(
+                select(Tag.source).where(Tag.picture_id == pic_a, Tag.tag == _FACE_TAG)
+            ).one()
+        )
+        assert restored_source == "human"
     finally:
         server.close()
         temp_dir.cleanup()
