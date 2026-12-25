@@ -51,7 +51,7 @@
     @character-created="emit('refresh-sidebar')"
     @run-recipe="openRunForPicture"
     @use-as-input="runWorkflowOnPicture"
-    @show-picture="moveLightboxTo"
+    @show-picture="followLightboxStep"
     @delete-picture="handleLightboxDelete"
     @edit-more-options="openRunFromEditTab"
   />
@@ -6904,13 +6904,28 @@ function _pushLightboxRoute(id) {
 }
 
 // Moving the open lightbox is two writes, not one: the id the lightbox renders
-// from AND the `?overlay=` query the lightbox is addressable by (§7). Three
-// call sites move it - opening one, a plugin run creating a picture, a ComfyUI
-// run stacking one - and the two that only wrote the id left the URL pointing
-// at the previous picture, so a reload or a shared link went back to it.
+// from AND the `?overlay=` query the lightbox is addressable by (§7). It is
+// moved by opening one, a plugin run creating a picture, a ComfyUI run stacking
+// one, and every step the lightbox takes by itself (`followLightboxStep`). A
+// move that only wrote the id left the URL pointing at the previous picture, so a reload
+// or a shared link went back to it.
 function moveLightboxTo(id) {
+  _pushStepRoute.cancel();
   lightboxImageId.value = id;
   _pushLightboxRoute(id);
+}
+
+// A held arrow key or a spun wheel takes many steps a second, and Firefox and
+// Safari refuse an address written that often: the router then loads the page
+// again. So the address waits for the picture the reader stops on. Opening,
+// closing and leaving the grid drop a write still waiting.
+const LIGHTBOX_STEP_ROUTE_MS = 250;
+const _pushStepRoute = debounce(_pushLightboxRoute, LIGHTBOX_STEP_ROUTE_MS);
+onUnmounted(_pushStepRoute.cancel);
+
+function followLightboxStep(id) {
+  lightboxImageId.value = id;
+  _pushStepRoute(id);
 }
 
 // A run belongs to the app (the backend follows it, the Tasks tab shows it on
@@ -6966,6 +6981,7 @@ function _isLightboxReturnDestination(path) {
 }
 
 function _removeLightboxRoute(returnToOrigin) {
+  _pushStepRoute.cancel();
   _lightboxRoutePushPending = true;
   _lightboxRouter
     .replace(
@@ -7137,6 +7153,15 @@ function onGridVisibleMetadataReady(payload) {
 }
 
 function onGridFetchDone(payload) {
+  // Every load that finished on screen settles what the grid now shows: the
+  // selection and the New pictures pill keep only what still applies. A load
+  // parked under the open lightbox changed nothing on screen yet.
+  if (payload?.success === true && !lightboxOpen.value) {
+    dropSelectionNotShown();
+    wsStore.dropPendingExternalImportIds(
+      lastFetchedGridImages.value.map((img) => img?.id),
+    );
+  }
   const loadId = Number(payload?.loadId) || 0;
   const record = gridFetchTelemetryByLoadId.get(loadId);
   if (record) {
@@ -8269,13 +8294,12 @@ function clickedSelectionId() {
 }
 
 /**
- * After a new sort (#3823): drop selected pictures the rebuilt grid does not
- * show, such as members of a stack the reset closed, so an action on the
- * selection never reaches a picture the user cannot see. Then put the keyboard
- * cursor on the picture to follow, and answer with its grid index: the one
- * last clicked, else the first selected one in the new order, else -1.
+ * Keep only the selected pictures the grid shows, so an action on the
+ * selection never reaches a picture the user cannot see: members of a stack a
+ * reset closed (#3823), or pictures a filter no longer matches after a re-read.
+ * Returns the selection that is left.
  */
-function keepShownSelectionAfterSort() {
+function dropSelectionNotShown() {
   const shown = gridCardById.value;
   const kept = selectedImageIds.value.filter((id) => shown.has(String(id)));
   if (kept.length !== selectedImageIds.value.length) {
@@ -8287,6 +8311,17 @@ function keepShownSelectionAfterSort() {
   ) {
     lastSelectedImageId.value = null;
   }
+  return kept;
+}
+
+/**
+ * After a new sort (#3823): drop the selection the rebuilt grid does not show.
+ * Then put the keyboard cursor on the picture to follow, and answer with its
+ * grid index: the one last clicked, else the first selected one in the new
+ * order, else -1.
+ */
+function keepShownSelectionAfterSort() {
+  const kept = dropSelectionNotShown();
   const keptIds = new Set(kept.map(String));
   const anchor = String(lastSelectedImageId.value);
   const idx = allGridImages.value.findIndex((img) =>
