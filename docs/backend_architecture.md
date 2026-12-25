@@ -290,7 +290,7 @@ Modules **off** the server import path (`tagger_plugins/wd14.py`, `tagger_plugin
 | Capability | Library |
 |------------|---------|
 | Image I/O | **Pillow** ≥ 12.1, **pillow-heif** |
-| Computer vision | **opencv-python** ≥ 4.13 |
+| Computer vision | **opencv-python** ≥ 5.1.0.95, the first release whose bundled FFmpeg has the fix for CVE-2026-8461 on every platform. macOS 14 has no wheel of it and keeps ≥ 4.13 (still without the fix) |
 | EXIF | **piexif** |
 | Video transcode, audio | **ffmpeg**, an external program found at run time (below); never a Python dependency |
 
