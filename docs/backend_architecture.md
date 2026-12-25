@@ -3058,8 +3058,10 @@ and on the reads named in the list below:
   route normalises the stored path once and checks and opens that same value: a
   `..` cannot be checked in one spelling and opened in another. The reference
   and root scans index such links as they did before this change. What keeps the
-  link trustworthy is that restore refuses every non-regular archive member
-  (`_safe_member_target`), so PixlStash never creates a symlink from a backup.
+  link trustworthy is that restore creates regular files only: it refuses every
+  other archive member (`_safe_member_target`), except a hard link between two
+  library files, which it copies (see "A backup stores every file in full"
+  below). So PixlStash never creates a symlink from a backup.
   A sampled-hash delete of a reference original reads through the link and
   unlinks only the link (`os.remove` does not follow it). Other sinks that read or derive from an original go
   through `Vault.library_picture_path(stored)`, which is the same test and
@@ -3305,6 +3307,18 @@ scrub runs strictly **after** the vault guard, since opening the vault earlier
 would let SQLite consume a pre-positioned `-wal` sidecar that `_open_guarded_source`
 exists to refuse. A scrub that fails aborts the backup rather than writing a
 tarball holding credentials.
+
+**A backup stores every file in full, under each of its names.** A snapshot
+hard-links the live freckle maps (`_copy_skin_detail_maps`), and tar by default
+stores a file's second name as a link. `_write_archive` opens the tar with
+`dereference=True`, so the archive holds regular members only, as large as the
+size the space check and the progress count. Archives written by 2.1.1 and
+older can hold link members. `_extract` copies such a member when it is a
+library file and names one, by its member name, that the same restore has
+already unpacked. It refuses every other link and never uses the linked name as
+a path. The restored names are separate files. `_library_files` leaves out
+`.pixlstash-share/`, the hard links made for a drag or a copy: they are the
+originals again, and a later share removes them.
 
 New snapshots are scrubbed before compression and written mode `0600` on POSIX.
 All restore, preview, and resource-restore paths scrub their materialized scratch

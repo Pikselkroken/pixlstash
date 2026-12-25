@@ -23,6 +23,7 @@ from pixlstash.hub.registry import LibraryRegistry
 from pixlstash.services import library_backup_service as backup_module
 from pixlstash.services import model_mover as mover_module
 from pixlstash.services.library_backup_service import BackupError, create_backup
+from pixlstash.utils.service.share_copies import SHARE_LINKS_DIRNAME
 
 
 def make_vault(folder, *, pictures=3, reference_folders=()):
@@ -184,6 +185,36 @@ class TestWhatIsInTheArchive:
 
         assert tarfile.is_tarfile(result.path)
         assert "vault.db" in read_archive(result.path)
+
+    @pytest.mark.parametrize("compress", [True, False])
+    def test_a_file_with_two_names_is_stored_under_both(
+        self, registry, library, tmp_path, compress
+    ):
+        """tar stores a second name as a link, which no released restore reads."""
+        original = os.path.join(library.path, "0.png")
+        os.link(original, os.path.join(library.path, "twin.png"))
+        result = create_backup(
+            library, str(tmp_path / "out"), registry.hub_path, compress=compress
+        )
+
+        # ``read_archive`` holds the regular members only.
+        entries = read_archive(result.path)
+        assert entries["images/0.png"] == b"not really a png"
+        assert entries["images/twin.png"] == b"not really a png"
+
+    def test_the_folder_of_dragged_pictures_is_left_out(
+        self, registry, library, tmp_path
+    ):
+        """It holds second names of the originals, for up to one whole view."""
+        assert backup_module._SHARE_LINKS_DIR == SHARE_LINKS_DIRNAME
+        batch = os.path.join(library.path, SHARE_LINKS_DIRNAME, "ab" * 16)
+        os.makedirs(batch)
+        os.link(
+            os.path.join(library.path, "0.png"), os.path.join(batch, "PixlStash.png")
+        )
+        result = create_backup(library, str(tmp_path / "out"), registry.hub_path)
+
+        assert not [name for name in read_archive(result.path) if "share" in name]
 
 
 class TestLegacySnapshotIdentity:
