@@ -414,7 +414,7 @@ test.describe("rows as editors", () => {
     await page.keyboard.press("Space");
     await expect(stage(page, "Face detailer")).toHaveAttribute("aria-pressed", "true");
     await expect(bar(page)).toContainText("1 unsaved change");
-    expect(net.changePuts.at(-1).stages).toEqual({ face_detailer: true });
+    await expect.poll(() => net.changePuts.at(-1)?.stages).toEqual({ face_detailer: true });
 
     await openLoras(page);
     const field = strength(page, "detail_slider_v2");
@@ -452,7 +452,9 @@ test.describe("rows as editors", () => {
     const putBack = lorasDialog(page).getByRole("button", { name: "Put film-grain-35mm back" });
     await remove.click();
     await expect(putBack).toBeFocused();
-    expect(net.changePuts.at(-1).skip_loras).toEqual([{ node_id: "8", field: "lora_name" }]);
+    await expect
+      .poll(() => net.changePuts.at(-1)?.skip_loras)
+      .toEqual([{ node_id: "8", field: "lora_name" }]);
     // The row is still there, struck through and marked, in the dialog and
     // in the rail's list.
     const row = lorasDialog(page).getByTestId("wfl-row").nth(1);
@@ -768,7 +770,7 @@ test.describe("Change model set…", () => {
     await expect(menu).toBeHidden();
     await expect(button).toBeFocused();
     await expect(bar(page).getByTestId("wftab-draft-count")).toHaveText("2 unsaved changes");
-    expect(net.changePuts).toHaveLength(1);
+    await expect.poll(() => net.changePuts.length).toBe(1);
     expect(net.changePuts[0].models).toEqual([
       { address: CKPT, filename: "SDXL/juggernautXL_v9.safetensors" },
       { address: VAE, filename: "vae/sdxl-vae-fp16.safetensors" },
@@ -848,7 +850,7 @@ test.describe("Edit LoRAs…", () => {
     await expect(lorasDialog(page).getByRole("button", { name: "Put film-grain-35mm back" })).toBeFocused();
     // Written at once: the bar has it while the dialog is still open.
     await expect(bar(page).getByTestId("wftab-draft-count")).toHaveText("1 unsaved change");
-    expect(net.changePuts).toHaveLength(1);
+    await expect.poll(() => net.changePuts.length).toBe(1);
     expect(net.changePuts[0].skip_loras).toEqual([{ node_id: "8", field: "lora_name" }]);
     expect(net.changePuts[0].loras).toEqual([]);
     await expect(lorasDialog(page).getByTestId("wftab-lora-removed")).toHaveText("Removed");
@@ -948,7 +950,7 @@ test.describe("a save that is slow", () => {
     // And an edit can be made again, which is one write more.
     await stage(page, "Upscale").click();
     await expect(bar(page)).toContainText("1 unsaved change");
-    expect(net.changePuts).toHaveLength(2);
+    await expect.poll(() => net.changePuts.length).toBe(2);
     expect(net.changePuts[1].stages).toEqual({ upscale: false });
   });
 
