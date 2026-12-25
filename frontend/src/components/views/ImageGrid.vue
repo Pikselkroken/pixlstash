@@ -9947,6 +9947,9 @@ defineExpose({
   detachLightbox: () => detachedLightbox.detach(),
   attachLightboxToMain: () => detachedLightbox.attachToMain(),
   markLightboxDeferredRefresh,
+  // A picture removed elsewhere leaves the open lightbox the way one deleted
+  // there does: the realtime sync hands the removed ids here.
+  leaveDeletedLightboxPictures,
   hasPendingGridImages,
   clearFaceSelection,
   // Lets the sidebar's Scrapheap context menu reach the same consent-gated
