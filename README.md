@@ -258,7 +258,7 @@ Full breakdown, including a capability-by-capability comparison table:
 
 PixlStash is available as a **native desktop app for Windows, macOS (Apple
 Silicon), and Linux** (no Python or browser tab required), as a Docker image, or
-as a pip package that runs anywhere Python does (including Intel Macs). The
+as a pip package for Linux, Windows and Apple Silicon Macs. The
 desktop app ships a ready-to-run CPU runtime,
 so it works offline out of the box, and auto-detects your hardware to offer
 optional NVIDIA GPU acceleration, which it installs on demand straight from
