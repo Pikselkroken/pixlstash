@@ -78,17 +78,17 @@
 #      scripts/build_desktop_runtime.py.)
 #   6. Files that are not ours. The stock uninstaller runs `RMDir /r $INSTDIR`,
 #      on an update as well, so a photo library kept in the install folder was
-#      deleted with the app. Two-part fix:
+#      deleted with the app. Three-part fix:
 #      (a) customRemoveFiles removes the entries in pixlForEachAppEntry, and a
 #      folder that holds anything else stays;
 #      (b) versions up to 2.1.1 still have the stock uninstaller on disk, and an
 #      update runs it. A hidden section (customHeader) puts this build's
 #      uninstaller in its place first, or, when it cannot, clears the old
 #      UninstallString so the stock one is never started.
-#      Uninstalling such an old version directly still deletes the folder.
-#
-# NOTE: this file has NOT been built or run on Windows (authored on Linux). See
-# the PR notes for the exact Windows build + over-the-top-update smoke test.
+#      Uninstalling such an old version directly still deletes the folder;
+#      (c) `RMDir /r` and the stock un.atomicRMDir go into a folder link and
+#      empty its target. customRemoveFiles takes the links away before both, so
+#      a target always stays.
 # =============================================================================
 
 # ---------------------------------------------------------------------------
@@ -426,6 +426,60 @@
       Pop $5
       Pop $4
       Pop $3
+      Pop $2
+      Pop $1
+      Pop $0
+    FunctionEnd
+
+    # -----------------------------------------------------------------------
+    # un.PixlIsLink: takes a path from the stack and pushes 0, or another number
+    # when the path is a link to a folder (a junction or a directory symlink).
+    # OneDrive marks its real folders as reparse points too, so the reparse tag
+    # has to say that the entry stands for another folder.
+    # -----------------------------------------------------------------------
+    Function un.PixlIsLink
+      Exch $0
+      Push $1
+      Push $2
+      System::Call 'kernel32::GetFileAttributesW(w r0) i.r1'
+      IntOp $2 $1 & 0x410   # FILE_ATTRIBUTE_REPARSE_POINT | FILE_ATTRIBUTE_DIRECTORY
+      ${If} $1 <> -1        # INVALID_FILE_ATTRIBUTES: nothing there
+      ${AndIf} $2 = 0x410
+        System::Alloc 592   # WIN32_FIND_DATAW; its 10th DWORD is the reparse tag
+        Pop $1
+        System::Call 'kernel32::FindFirstFileW(w r0, p r1) p.r2'
+        System::Call 'kernel32::FindClose(p r2)'
+        System::Call '*$1(i, i, i, i, i, i, i, i, i, i.r2)'
+        System::Free $1
+        IntOp $0 $2 & 0x20000000   # the bit IsReparseTagNameSurrogate tests
+      ${Else}
+        StrCpy $0 0
+      ${EndIf}
+      Pop $2
+      Pop $1
+      Exch $0
+    FunctionEnd
+
+    # un.PixlRemoveLinks: pixlRemoveLink for the path on the stack and for
+    # everything below it. Pushes nothing.
+    Function un.PixlRemoveLinks
+      Exch $0
+      Push $1
+      Push $2
+      !insertmacro pixlRemoveLink $0
+      ${If} $1 = 0
+      ${AndIf} ${FileExists} "$0\*.*"
+        FindFirst $1 $2 "$0\*.*"
+        ${DoWhile} $2 != ""
+          ${If} $2 != "."
+          ${AndIf} $2 != ".."
+            Push "$0\$2"
+            Call un.PixlRemoveLinks
+          ${EndIf}
+          FindNext $1 $2
+        ${Loop}
+        FindClose $1
+      ${EndIf}
       Pop $2
       Pop $1
       Pop $0
@@ -787,6 +841,29 @@
   !insertmacro ${FILE_MACRO} "\vulkan-1.dll"
 !macroend
 
+# When PATH is a link to a folder, remove the link and leave its target alone. $1
+# is 0 when it is no link. $R0 stays 0 until a link cannot be removed.
+!macro pixlRemoveLink PATH
+  Push "${PATH}"
+  Call un.PixlIsLink
+  Pop $1
+  ${If} $1 <> 0
+    ClearErrors
+    RMDir "${PATH}"
+    ${If} ${Errors}
+      StrCpy $R0 "${PATH}"
+    ${EndIf}
+  ${EndIf}
+!macroend
+
+!macro pixlRemoveLinks ENTRY
+  Push "$INSTDIR${ENTRY}"
+  Call un.PixlRemoveLinks
+!macroend
+
+!macro pixlSkipFile ENTRY
+!macroend
+
 # Stage one entry for an update. $R0 stays 0 until a file turns out to be busy.
 !macro pixlStageDir ENTRY
   ${If} $R0 == 0
@@ -821,12 +898,22 @@
 # customRemoveFiles: in uninstaller.nsh, REPLACES the stock removal. Same two
 # steps as the stock body (on an update, move everything aside first so a busy
 # file can be undone; then delete), but over our own entries instead of all of
-# $INSTDIR. RMDir without /r removes a folder only when it is empty.
+# $INSTDIR. RMDir without /r removes a folder only when it is empty. Folder links
+# go first, because both steps would go into them (header, fix 6c).
 # ---------------------------------------------------------------------------
 !macro customRemoveFiles
+  StrCpy $R0 0
+  !insertmacro pixlRemoveLink "$INSTDIR\resources"
+  !insertmacro pixlRemoveLink "$INSTDIR\backends"
+  ${If} $R0 == 0
+    !insertmacro pixlForEachAppEntry pixlRemoveLinks pixlSkipFile
+  ${EndIf}
+  ${If} $R0 != 0
+    Abort `Can't remove the folder link "$R0". Remove it by hand and try again.`
+  ${EndIf}
+
   ${If} ${isUpdated}
     CreateDirectory "$PLUGINSDIR\old-install\resources"
-    StrCpy $R0 0
     !insertmacro pixlForEachAppEntry pixlStageDir pixlStageFile
 
     ${If} $R0 != 0
@@ -845,7 +932,14 @@
   Delete "$INSTDIR\${UNINSTALL_FILENAME}"
   RMDir "$INSTDIR\resources"
   RMDir "$INSTDIR\backends"
-  RMDir "$INSTDIR"
+  # An install folder that is itself a link stays: RMDir would remove the link
+  # although the folder behind it may still hold files.
+  Push $INSTDIR
+  Call un.PixlIsLink
+  Pop $1
+  ${If} $1 = 0
+    RMDir "$INSTDIR"
+  ${EndIf}
 !macroend
 
 # ---------------------------------------------------------------------------
@@ -855,6 +949,8 @@
 # overwritten (folder gone, read-only, locked, a path we cannot parse), drop the
 # registration: uninstallOldVersion finds nothing to run, the new files go over
 # the old ones, and registryAddInstallInfo registers the uninstaller again.
+# An elevated installer takes the HKCU path from the user as well, like the stock
+# uninstallOldVersion, which runs the uninstaller it finds there.
 # ---------------------------------------------------------------------------
 !macro pixlReplaceOldUninstaller ROOT
   ReadRegStr $0 ${ROOT} "${UNINSTALL_REGISTRY_KEY}" "UninstallString"

@@ -132,8 +132,9 @@ override is cleared, so the default keeps tracking the install dir across update
 > app's own entries under `<installDir>`, the overlays in `backends` included. The marker
 > goes with the overlay and the user re-installs it. Anything else in `<installDir>` stays,
 > such as a library kept there; the list is `pixlForEachAppEntry` in
-> `electron/assets/installer.nsh`. Users who want update-proof overlays can point the
-> location at a folder outside the install dir.
+> `electron/assets/installer.nsh`. A folder link (junction) in place of one of those
+> entries, or inside one, is removed as a link; the folder it leads to stays. Users who
+> want update-proof overlays can point the location at a folder outside the install dir.
 
 ## Code changes
 

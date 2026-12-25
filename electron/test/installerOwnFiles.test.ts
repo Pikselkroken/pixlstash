@@ -49,4 +49,23 @@ describe('Windows installer', () => {
       /Section "-PixlReplaceOldUninstaller"\s+!insertmacro pixlReplaceOldUninstaller HKCU/,
     );
   });
+
+  it('takes a folder link away before any step that would go into it', () => {
+    // `RMDir /r` and electron-builder's un.atomicRMDir both follow a junction,
+    // so a `backends` folder linked to another place lost what that place held.
+    const script = read('assets', 'installer.nsh');
+    const removal = macroBody(script, 'customRemoveFiles');
+    const intoFolders = removal.search(/pixlStageDir|pixlRemoveDir|RMDir/);
+    const links = removal.slice(0, intoFolders);
+    assert.match(links, /pixlForEachAppEntry pixlRemoveLinks /);
+    assert.match(links, /\$\{If\} \$R0 != 0\s+Abort/);
+    // An entry can also be reached through a link in place of its parent.
+    const parents = [
+      ...macroBody(script, 'pixlForEachAppEntry').matchAll(/_MACRO\} "(\\[^"\\]+)\\/gm),
+    ].map((match) => match[1]);
+    assert.ok(parents.includes('\\backends'));
+    for (const parent of parents) {
+      assert.ok(links.includes(`pixlRemoveLink "$INSTDIR${parent}"`), parent);
+    }
+  });
 });
