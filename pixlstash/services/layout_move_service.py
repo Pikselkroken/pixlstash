@@ -59,7 +59,11 @@ from pixlstash.database import DBPriority
 from pixlstash.pixl_logging import get_logger
 from pixlstash.services.model_mover import publish_no_clobber
 from pixlstash.utils.image_processing.image_utils import THUMBNAIL_EXTENSION, ImageUtils
-from pixlstash.utils.path_utils import path_is_within, resolve_path_within
+from pixlstash.utils.path_utils import (
+    may_be_file,
+    path_is_within,
+    resolve_path_within,
+)
 from pixlstash.utils.sql_chunking import SQLITE_ID_CHUNK, chunked
 from pixlstash.utils.library_layout import (
     DEFAULT_LAYOUT,
@@ -867,7 +871,7 @@ def pictures_at_renders(
             cached += [
                 (f"{stem}_thumb{THUMBNAIL_EXTENSION}", path)
                 for path in ImageUtils.legacy_thumbnail_paths(image_root, old_path)
-                if os.path.isfile(path)
+                if may_be_file(path)
             ]
         for stored, path in cached:
             if stored.casefold() in landing_names:
@@ -1718,14 +1722,14 @@ def _tail_under(path: str, directory: str, same: dict) -> Optional[str]:
         return None
     spelled = os.sep.join(parts[:depth])
     if spelled not in same:
-        same[spelled] = _match_key(spelled) == _match_key(directory) and is_same_path(
-            spelled, directory
-        )
+        same[spelled] = _match_key(spelled) == _match_key(
+            directory
+        ) and _is_same_directory(spelled, directory)
     return os.sep.join(parts[depth:]) if same[spelled] else None
 
 
-def is_same_path(left: str, right: str) -> bool:
-    """Whether two spellings reach one file or folder on this filesystem."""
+def _is_same_directory(left: str, right: str) -> bool:
+    """Whether two spellings reach one directory on this filesystem."""
     try:
         return os.path.samefile(left, right)
     except FileNotFoundError:
@@ -1733,8 +1737,8 @@ def is_same_path(left: str, right: str) -> bool:
         return False
     except OSError as exc:
         logger.warning(
-            "Cannot tell whether %s and %s are one file or folder (%s); they "
-            "are treated as two.",
+            "Layout rename: cannot tell whether %s and %s are one folder (%s); "
+            "pictures stored under the first are not repointed.",
             left,
             right,
             exc,

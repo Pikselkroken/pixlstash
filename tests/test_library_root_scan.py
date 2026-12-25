@@ -9,6 +9,7 @@ drops what they deleted - the same code path a reference folder gets, with
 """
 
 import builtins
+import errno
 import ntpath
 import os
 import shutil
@@ -39,6 +40,7 @@ from pixlstash.server import Server
 from pixlstash.services import folder_structure_commit_service as commit_service
 from pixlstash.services import move_reconciliation_service
 from pixlstash.services.folder_structure_service import FolderStructureRead
+from pixlstash.services.layout_move_service import pictures_at_renders
 from pixlstash.services.scrapheap_service import purge_scrapheap_pictures
 from pixlstash.tasks import TaskType, reference_folder_scan_task
 from pixlstash.tasks.missing_file_purge_finder import MissingFilePurgeFinder
@@ -487,6 +489,17 @@ def test_delete_forever_keeps_a_picture_renamed_to_its_render_name(server):
     assert not os.path.exists(render)
 
 
+def _file_removed(server, stored):
+    """What the ledger says of the file of a purged row that named *stored*."""
+    return server.vault.db.run_task(
+        lambda s: s.exec(
+            select(DeletedFileLog.file_removed).where(
+                DeletedFileLog.path_sha == DeletedFileLog.hash_path(stored)
+            )
+        ).one()
+    )
+
+
 def test_delete_forever_keeps_a_file_another_row_names_in_other_capitals(
     server, monkeypatch
 ):
@@ -507,18 +520,83 @@ def test_delete_forever_keeps_a_file_another_row_names_in_other_capitals(
     assert [p.id for p in _managed(server, "Doubled/")] == [kept.id]
     assert os.path.isfile(path)
     assert not os.path.exists(thumbnail), "the purged row's own thumbnail goes"
-    entry = server.vault.db.run_task(
-        lambda s: s.exec(
-            select(DeletedFileLog).where(
-                DeletedFileLog.path_sha == DeletedFileLog.hash_path(double)
-            )
-        ).one()
-    )
-    assert entry.file_removed is False, "recorded as kept"
+    assert _file_removed(server, double) is False, "recorded as kept"
 
     _bin(server, kept.id)
     purge_scrapheap_pictures(server.vault, [kept.id], include_protected=False)
     assert not os.path.exists(path)
+
+
+@pytest.mark.parametrize("unread", ["one.png", ""], ids=["file", "folder"])
+def test_delete_forever_keeps_a_file_when_the_disk_cannot_say_whose_it_is(
+    server, monkeypatch, unread
+):
+    """A network share can fail to answer for a moment. That says nothing about
+    whether the two names are one file, so nothing may be removed on it."""
+    root = server.vault.image_root
+    folder = f"Unread-{unread or 'folder'}"
+    path = _make_image(os.path.join(root, folder, "one.png"), (207, len(unread), 1))
+    _run_root_scan(server)
+    (kept,) = _managed(server, f"{folder}/")
+    double = f"{folder.lower()}/ONE.png"
+    double_id = _insert_managed(server, double, pixel_sha=kept.pixel_sha)
+    _ignore_capitals(monkeypatch, root)
+    silent = path if unread else os.path.dirname(path)
+    stat, asked = os.stat, []
+
+    def no_answer(name=".", *args, **kwargs):
+        if name == silent:
+            asked.append(name)
+            raise OSError(errno.EIO, "Input/output error", name)
+        return stat(name, *args, **kwargs)
+
+    _bin(server, double_id)
+    with monkeypatch.context() as disk:
+        disk.setattr(os, "stat", no_answer)
+        purge_scrapheap_pictures(server.vault, [double_id], include_protected=False)
+
+    assert asked, "the purge asked the disk about the other name"
+    assert os.path.isfile(path)
+    assert _file_removed(server, double) is False, "recorded as kept"
+
+
+def test_delete_forever_counts_a_file_that_is_gone_as_gone(server):
+    """A remaining row may name a file that is gone too. There is nothing to
+    keep for it, so the purge still records the file as removed."""
+    _make_image(os.path.join(server.vault.image_root, "Gone", "other.png"), (208, 1, 1))
+    _insert_managed(server, "Gone/one.png")
+    double_id = _insert_managed(server, "gone/ONE.png")
+
+    _bin(server, double_id)
+    purge_scrapheap_pictures(server.vault, [double_id], include_protected=False)
+
+    assert _file_removed(server, "gone/ONE.png") is True
+
+
+@pytest.mark.parametrize(
+    "name", [f"a{WATERMARK_CACHE_SUFFIX}.png", "a_thumb.webp"], ids=["render", "thumb"]
+)
+def test_a_file_at_a_render_name_the_disk_cannot_read_is_kept(
+    server, monkeypatch, name
+):
+    """No answer about a file at a render's name does not mean no picture is
+    there, so the purge has to be told to keep it."""
+    root = server.vault.image_root
+    path = _make_image(os.path.join(root, "unread-render", name), (209, 1, 1))
+    stat = os.stat
+
+    def no_answer(asked=".", *args, **kwargs):
+        if asked == path:
+            raise OSError(errno.EIO, "Input/output error", asked)
+        return stat(asked, *args, **kwargs)
+
+    with monkeypatch.context() as disk:
+        disk.setattr(os, "stat", no_answer)
+        pictures = server.vault.db.run_task(
+            pictures_at_renders, root, ["unread-render/a.png"]
+        )
+
+    assert pictures == {f"unread-render/{name}"}
 
 
 @pytest.mark.parametrize(

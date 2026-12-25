@@ -99,7 +99,6 @@ Retention policy (settled with the maintainer, do not redesign):
   ``auto_purge_exempt_reason`` names which exemption applies.
 """
 
-import errno
 import math
 import os
 import secrets
@@ -123,7 +122,7 @@ from pixlstash.db_models import (
 from pixlstash.event_types import EventType
 from pixlstash.pixl_logging import get_logger
 from pixlstash.services import operation_log_service
-from pixlstash.services.layout_move_service import is_same_path, pictures_at_renders
+from pixlstash.services.layout_move_service import pictures_at_renders
 from pixlstash.services.set_lock_service import locked_picture_ids
 from pixlstash.stacking import normalize_stack_positions
 from pixlstash.services.workflow_ghost_service import (
@@ -136,7 +135,12 @@ from pixlstash.services.workflow_ghost_service import (
 from pixlstash.utils.image_processing.image_utils import ImageUtils
 from pixlstash.utils.library_layout import _match_key
 from pixlstash.utils.media_files import in_library_data_folder
-from pixlstash.utils.path_utils import LibraryRootsUnavailable, path_is_within
+from pixlstash.utils.path_utils import (
+    NO_SUCH_FILE_ERRNOS,
+    LibraryRootsUnavailable,
+    may_be_file,
+    path_is_within,
+)
 from pixlstash.utils.service.scope_table import scope_id_subquery
 from pixlstash.utils.service.source_links import clear_links_to_source_pictures
 
@@ -1604,12 +1608,7 @@ def file_location_is_unreachable(
     try:
         os.stat(target)
     except OSError as exc:
-        if exc.errno not in (
-            errno.ENOENT,
-            errno.ENOTDIR,
-            errno.ELOOP,
-            errno.ENAMETOOLONG,
-        ):
+        if exc.errno not in NO_SUCH_FILE_ERRNOS:
             logger.warning("%s; the file counts as unreachable, not deleted", exc)
             return True
     location = next(
@@ -1665,22 +1664,27 @@ def _same_directory_entry(left: str, right: str) -> bool:
     """Whether two paths are one name in one folder, so removing one removes both.
 
     Hard links are one file under several names, and each name goes on its own.
+    Also ``True`` when the disk gives no answer: a file that may be a remaining
+    picture's is not removed.
     """
     left_dir, left_name = os.path.split(left)
     right_dir, right_name = os.path.split(right)
-    if not (is_same_path(left, right) and is_same_path(left_dir, right_dir)):
-        return False
-    if left_name == right_name:
-        return True
     try:
-        return not {left_name, right_name} <= set(os.listdir(left_dir))
+        if not os.path.samefile(left, right) or not os.path.samefile(
+            left_dir, right_dir
+        ):
+            return False
+        return left_name == right_name or not {left_name, right_name} <= set(
+            os.listdir(left_dir)
+        )
     except OSError as exc:
+        if exc.errno in NO_SUCH_FILE_ERRNOS:
+            return False
         logger.warning(
-            "Delete-forever: cannot list %s to tell whether %s and %s are one "
-            "name (%s); the file is kept.",
-            left_dir,
-            left_name,
-            right_name,
+            "Delete-forever: cannot tell whether %s and %s are one file (%s); the "
+            "file is kept.",
+            left,
+            right,
             exc,
         )
         return True
@@ -1766,9 +1770,10 @@ def remove_picture_files(
             )
             _unconfirmed(rel_path)
             continue
+        # Asked once, so the check and the removal below act on one answer.
+        on_disk = bool(file_path) and os.path.isfile(file_path)
         if (
-            file_path
-            and os.path.isfile(file_path)
+            on_disk
             and not path_is_within(file_path, image_root)
             and not file_is_the_row_picture(file_path, pixel_sha)
         ):
@@ -1805,7 +1810,7 @@ def remove_picture_files(
                 shared_with,
             )
             _unconfirmed(rel_path)
-        elif file_path and os.path.isfile(file_path):
+        elif on_disk:
             logger.info(
                 "Delete-forever: destroying file for picture id=%s "
                 "path=%s reference_protected=%s op=os.remove",
@@ -1835,10 +1840,11 @@ def remove_picture_files(
                     exc_info=True,
                 )
                 _unconfirmed(rel_path)
-        elif file_path and file_location_is_unreachable(
-            file_path, allowed_roots, mount_points
+        elif file_path and (
+            may_be_file(file_path)
+            or file_location_is_unreachable(file_path, allowed_roots, mount_points)
         ):
-            # Absent because the location is gone, not because the file is.
+            # The first look failed, or the location is gone and not the file.
             logger.error(
                 "Delete-forever: cannot reach the location of picture id=%s "
                 "path=%s (its library folder, or a link target's folder, is "
