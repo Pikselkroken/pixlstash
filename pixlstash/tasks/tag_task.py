@@ -18,6 +18,8 @@ from pixlstash.db_models import (
     Tag,
     TAG_SENTINEL_LIKE_PATTERN,
     TAG_SENTINEL_ESCAPE_CHAR,
+    TAG_SOURCE_HUMAN,
+    TAG_SOURCE_MODEL,
     is_tag_sentinel,
 )
 from pixlstash.db_models.tag_prediction import (
@@ -761,16 +763,18 @@ class TagTask(BaseTask):
 
         # Bulk-fetch existing tags for all pictures in the batch at once.
         existing_tags_rows = session.exec(
-            select(Tag.picture_id, Tag.tag).where(
+            select(Tag.picture_id, Tag.tag, Tag.source).where(
                 Tag.picture_id.in_(list(existing_picture_ids))
             )
         ).all()
         existing_tags_map: dict[int, set] = {}
-        for row in existing_tags_rows:
-            pid = row[0] if isinstance(row, tuple) else row.picture_id
-            tag_val = row[1] if isinstance(row, tuple) else row.tag
+        # Tags a person added: Reset keeps them, so finding them is expected.
+        hand_added_map: dict[int, set] = {}
+        for pid, tag_val, source in existing_tags_rows:
             if tag_val is not None:
                 existing_tags_map.setdefault(pid, set()).add(tag_val)
+                if source == TAG_SOURCE_HUMAN:
+                    hand_added_map.setdefault(pid, set()).add(tag_val)
 
         # Human labels outrank the tagger in the ground-truth Tag table (mirrors the
         # prediction-status invariant / not_human_labeled): a tag the user confirmed
@@ -798,10 +802,11 @@ class TagTask(BaseTask):
             target.setdefault(pid, set()).add(tag_val)
 
         # The tagger never deletes a tag it did not write (#1357). Every writer of
-        # a retag sentinel either creates the picture or deletes all of its Tag
-        # rows first (`reset_pictures_tags`, sidecar reconciliation), except
-        # `retag_face_crops` (#1662), which deletes only the crop-owned tags and
-        # keeps the rest on purpose - so after it, a kept tag the model did not
+        # a retag sentinel either creates the picture or deletes its Tag rows
+        # first (sidecar reconciliation deletes all of them), except two that
+        # keep some on purpose: `reset_pictures_tags` keeps the tags a person
+        # added (`Tag.source` "human"), and `retag_face_crops` (#1662) deletes
+        # only the crop-owned tags - so after it, a kept tag the model did not
         # reproduce is expected and the warning below is benign. And this
         # pass is the only thing that removes the sentinel, and a pass that read
         # the picture before such a reset is dropped by `_add_tags_unless_reset`
@@ -833,10 +838,13 @@ class TagTask(BaseTask):
             tags_to_add = effective_tags - existing
             if not tags_to_add and not any(is_tag_sentinel(t) for t in existing):
                 continue
+            hand_added = hand_added_map.get(pic_id, set())
             preserved = {
                 t
                 for t in existing
-                if not is_tag_sentinel(t) and t not in effective_tags
+                if not is_tag_sentinel(t)
+                and t not in effective_tags
+                and t not in hand_added
             }
             if preserved:
                 preserved_by_pic[pic_id] = len(preserved)
@@ -906,8 +914,14 @@ class TagTask(BaseTask):
                 .values(metadata_hash=None)
             )
             for pic_id, tags_to_add in batch:
+                human_pos = human_pos_by_pic.get(pic_id, set())
                 for tag_value in tags_to_add:
-                    session.add(Tag(picture_id=pic_id, tag=tag_value))
+                    # A tag a person confirmed stays theirs when the tagger
+                    # puts it back.
+                    source = (
+                        TAG_SOURCE_HUMAN if tag_value in human_pos else TAG_SOURCE_MODEL
+                    )
+                    session.add(Tag(picture_id=pic_id, tag=tag_value, source=source))
 
         try:
             with invalidate_on_anomaly_change(
