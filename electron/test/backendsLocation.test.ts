@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import {
+import fs, {
   existsSync,
   mkdirSync,
   mkdtempSync,
@@ -10,7 +10,7 @@ import {
 } from 'node:fs';
 import { rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
-import { describe, it, type TestContext } from 'node:test';
+import { describe, it, mock, type TestContext } from 'node:test';
 import { dirname, join, posix, resolve, sep, win32 } from 'node:path';
 import { requireSafeBackendsRoot } from '../src/backend/BackendManager';
 import { computeDefaultBackendsRoot, normalizeBackendsRoot } from '../src/config';
@@ -63,6 +63,40 @@ describe('requireSafeBackendsRoot refuses a location where files would be delete
       () => requireSafeBackendsRoot(join(rocm, 'rocm', 'torch'), rocm, def, ['rocm']),
       /is, holds or lies inside/,
     );
+    // No `rocm` folder is in the way there yet, and the second one is not made yet either.
+    for (const inside of [join(rocm, 'rocm'), join(rocm, 'rocm', 'new', 'folder')]) {
+      assert.throws(() => requireSafeBackendsRoot(inside, rocm, def, ['rocm']), /is, holds or lies inside/);
+    }
+  });
+
+  it('the pack itself on a drive that is another name for its folder', (t) => {
+    const { root, current, def } = setUp(t);
+    // Stands in for a mapped drive, a short name or letter case the drive ignores:
+    // no path shows that both are one folder, only the file's own number does.
+    const drive = root('drive', ['cu132/OVERLAY.json', 'cu132/torch/rocm/a.py']);
+    const stat = fs.statSync;
+    const onDisk = (path: string) => (path.startsWith(drive) ? current + path.slice(drive.length) : path);
+    const numbers = mock.method(fs, 'statSync', ((path: string, options: fs.StatSyncOptions) =>
+      stat(onDisk(path), options)) as typeof stat);
+    t.after(() => numbers.mock.restore());
+    for (const target of [drive, join(drive, 'cu132'), join(drive, 'cu132', 'torch')]) {
+      assert.throws(() => requireSafeBackendsRoot(target, current, def, ['cu132']), /is, holds or lies inside/);
+    }
+
+    // A drive that numbers no file: 0 for all of them does not make them one folder.
+    const older = root('older', ['cu132/OVERLAY.json']);
+    numbers.mock.mockImplementation(((path: string, options: fs.StatSyncOptions) =>
+      Object.assign(stat(path, options) as object, { dev: 0n, ino: 0n })) as typeof stat);
+    assert.doesNotThrow(() => requireSafeBackendsRoot(older, current, def, ['cu132']));
+    assert.throws(() => requireSafeBackendsRoot(current, current, def, ['cu132']), /is, holds or lies inside/);
+  });
+
+  it("a folder of the user's own where a pack would move, in the default location too", (t) => {
+    const { root, current, def } = setUp(t);
+    root('default', ['cu132/thesis/notes.txt']);
+    assert.throws(() => requireSafeBackendsRoot(def, current, def, ['cu132']), /already exists/);
+    // Setup without a GPU moves and installs nothing, so it goes on.
+    assert.doesNotThrow(() => requireSafeBackendsRoot(def, current, def, []));
   });
 
   it('but takes a new folder, an empty one, an older pack, and its own unfinished install', (t) => {
@@ -82,6 +116,8 @@ describe('requireSafeBackendsRoot refuses a location where files would be delete
     accepts(def);
     const retry = root('retry', ['rocm/constraints.txt']);
     assert.doesNotThrow(() => requireSafeBackendsRoot(retry, retry, def, []));
+    // An install or a move that was stopped in a location that is no longer in use.
+    accepts(root('stopped', ['cu132/constraints.txt', 'cu132/torch/a.py']));
   });
 });
 

@@ -15,7 +15,7 @@ import {
 } from 'electron';
 import { execFile, spawn } from 'node:child_process';
 import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
-import { cp, mkdir, rename, rm, writeFile } from 'node:fs/promises';
+import { rm, writeFile } from 'node:fs/promises';
 import { createServer } from 'node:net';
 import { homedir, networkInterfaces } from 'node:os';
 import { dirname, join, resolve, sep } from 'node:path';
@@ -26,6 +26,7 @@ import {
   BackendManager,
   OVERLAY_ACCELS,
   launchWithOverlayFallback,
+  moveDir,
   requireSafeBackendsRoot,
 } from './backend/BackendManager';
 import { uniqueDownloadPath } from './downloads';
@@ -963,34 +964,6 @@ function buildMenu(): void {
 /** Resolve the PYTHONPATH overlay for an accelerator, or null for the bundled env. */
 function overlayFor(accel: Accel | null): string | null {
   return accel && accel !== bundledAccel() ? overlayDir(accel) : null;
-}
-
-/**
- * Move a directory tree, falling back to copy-then-delete when `rename` can't
- * cross filesystems (EXDEV) - the common case here, since the whole point is
- * letting a user move the multi-GB overlay onto a *different* drive. A missing
- * source is a no-op; a stale destination is cleared first so the move is clean.
- */
-async function moveDir(from: string, to: string): Promise<void> {
-  if (!existsSync(from)) return;
-  await mkdir(dirname(to), { recursive: true });
-  await rm(to, { recursive: true, force: true });
-  try {
-    await rename(from, to);
-  } catch (e) {
-    if ((e as NodeJS.ErrnoException).code !== 'EXDEV') throw e;
-    // Cross-filesystem move: copy then delete the source. If the copy fails
-    // partway (e.g. the target drive fills up), clear the partial copy so we
-    // don't leave multiple GB of orphaned junk behind, then rethrow - the
-    // source is still intact for a retry.
-    try {
-      await cp(from, to, { recursive: true });
-    } catch (copyErr) {
-      await rm(to, { recursive: true, force: true });
-      throw copyErr;
-    }
-    await rm(from, { recursive: true, force: true });
-  }
 }
 
 /**
