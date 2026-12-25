@@ -1188,20 +1188,21 @@ def other_spellings_in_session(
     """Return the paths of rows that respell one of *plan*'s removal targets.
 
     Run after the DELETE, so every row still there is a remaining picture.
-    Compared here and not in SQL, because SQLite folds case for ASCII only. A
-    match is a candidate: whether the two are one file is the disk's answer,
-    asked by :func:`remove_picture_files` off the writer thread.
+    Compared here and not in SQL, because SQLite folds case for ASCII only. Both
+    separators count as one, since an older row may carry the other. A match is
+    a candidate: whether the two are one file is the disk's answer, asked by
+    :func:`remove_picture_files` off the writer thread.
     """
     targets: dict[str, list[str]] = {}
     for _, path, _, _ in plan.removal_targets:
-        targets.setdefault(_match_key(path), []).append(path)
+        targets.setdefault(_match_key(path.replace("\\", "/")), []).append(path)
     if not targets:
         return {}
     found: dict[str, list[str]] = {}
     for stored in session.exec(
         select(Picture.file_path).where(Picture.file_path.is_not(None))
     ):
-        for path in targets.get(_match_key(stored), ()):
+        for path in targets.get(_match_key(stored.replace("\\", "/")), ()):
             if stored != path:
                 found.setdefault(path, []).append(stored)
     return found
@@ -1867,7 +1868,10 @@ def remove_picture_files(
                 file_path,
                 was_reference_protected,
             )
-        ImageUtils.remove_thumbnail(image_root, rel_path, keep)
+        # An older version's thumbnail beside a shared file is that file's.
+        ImageUtils.remove_thumbnail(
+            image_root, rel_path, keep, sibling=shared_with is None
+        )
         if pic_id is not None:
             # Its row went with the picture's (ON DELETE CASCADE).
             ImageUtils.remove_video_copy(image_root, pic_id)

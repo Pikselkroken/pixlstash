@@ -41,7 +41,11 @@ from pixlstash.services import folder_structure_commit_service as commit_service
 from pixlstash.services import move_reconciliation_service
 from pixlstash.services.folder_structure_service import FolderStructureRead
 from pixlstash.services.layout_move_service import pictures_at_renders
-from pixlstash.services.scrapheap_service import purge_scrapheap_pictures
+from pixlstash.services.scrapheap_service import (
+    ScrapheapPurgePlan,
+    other_spellings_in_session,
+    purge_scrapheap_pictures,
+)
 from pixlstash.tasks import TaskType, reference_folder_scan_task
 from pixlstash.tasks.missing_file_purge_finder import MissingFilePurgeFinder
 from pixlstash.tasks.reference_folder_scan_finder import ReferenceFolderScanFinder
@@ -512,6 +516,8 @@ def test_delete_forever_keeps_a_file_another_row_names_in_other_capitals(
     double = "doubled/\u00e9t\u00e9.png"
     double_id = _insert_managed(server, double, pixel_sha=kept.pixel_sha)
     thumbnail = _make_image(ImageUtils.get_thumbnail_path(root, double), (205, 2, 2))
+    (beside,) = ImageUtils.legacy_thumbnail_paths(root, kept.file_path)
+    _make_image(beside, (205, 3, 3))
     _ignore_capitals(monkeypatch, root)
 
     _bin(server, double_id)
@@ -520,6 +526,7 @@ def test_delete_forever_keeps_a_file_another_row_names_in_other_capitals(
     assert [p.id for p in _managed(server, "Doubled/")] == [kept.id]
     assert os.path.isfile(path)
     assert not os.path.exists(thumbnail), "the purged row's own thumbnail goes"
+    assert os.path.isfile(beside), "the thumbnail beside the kept picture stays"
     assert _file_removed(server, double) is False, "recorded as kept"
 
     _bin(server, kept.id)
@@ -571,6 +578,17 @@ def test_delete_forever_counts_a_file_that_is_gone_as_gone(server):
     purge_scrapheap_pictures(server.vault, [double_id], include_protected=False)
 
     assert _file_removed(server, "gone/ONE.png") is True
+
+
+def test_the_purge_compares_paths_with_either_separator(server):
+    """An older row on Windows can hold ``\\`` where a newer one holds ``/``."""
+    _insert_managed(server, "separators/X.png")
+    double = "Separators\\x.png"
+    plan = ScrapheapPurgePlan(removal_targets=[(1, double, False, None)])
+
+    assert server.vault.db.run_task(other_spellings_in_session, plan) == {
+        double: ["separators/X.png"]
+    }
 
 
 @pytest.mark.parametrize(
