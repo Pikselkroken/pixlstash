@@ -591,6 +591,11 @@ class TestOrphanedFiles:
         os.makedirs(os.path.join(folder, "tmp"), exist_ok=True)
         with open(os.path.join(folder, "tmp", "cache.png"), "wb") as handle:
             handle.write(b"cache")
+        # Nor is a file that belongs to a project or a training run.
+        for data in ("projects/3/attachments", f"training/{'0a' * 16}/probe"):
+            os.makedirs(os.path.join(folder, data), exist_ok=True)
+            with open(os.path.join(folder, data, "kept.png"), "wb") as handle:
+                handle.write(b"not a picture of the library")
 
     def test_orphans_are_counted_and_included_by_default(
         self, registry, library, tmp_path
@@ -631,6 +636,8 @@ class TestOrphanedFiles:
         archive = read_archive(result.path)
         assert "images/stray.png" not in archive
         assert "images/0_oriented-v2.png" not in archive, "nor the renders"
+        assert "images/projects/3/attachments/kept.png" in archive
+        assert f"images/training/{'0a' * 16}/probe/kept.png" in archive
         assert "images/0.png" in archive, "catalogued pictures are untouched"
         assert not json.loads(archive["manifest.json"])["orphans_included"]
 

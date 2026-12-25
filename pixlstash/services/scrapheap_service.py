@@ -134,6 +134,7 @@ from pixlstash.services.workflow_ghost_service import (
     surviving_instance_hashes_in_session,
 )
 from pixlstash.utils.image_processing.image_utils import ImageUtils
+from pixlstash.utils.media_files import in_library_data_folder
 from pixlstash.utils.path_utils import LibraryRootsUnavailable, path_is_within
 from pixlstash.utils.service.scope_table import scope_id_subquery
 from pixlstash.utils.service.source_links import clear_links_to_source_pictures
@@ -1694,6 +1695,16 @@ def remove_picture_files(
                 rel_path,
                 file_path,
                 allowed_roots,
+            )
+            _unconfirmed(rel_path)
+            continue
+        if file_path and in_library_data_folder(file_path, image_root):
+            logger.warning(
+                "Delete-forever: keeping the file for picture id=%s at %s. It "
+                "belongs to a project's files or a training run, which an older "
+                "version also listed as a picture.",
+                pic_id,
+                file_path,
             )
             _unconfirmed(rel_path)
             continue
