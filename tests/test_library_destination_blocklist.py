@@ -407,6 +407,83 @@ def test_detached_libraries_are_still_in_the_blocklist(server, workspace):
     assert detached.path in library_roots.library_content_roots(server, server.vault)
 
 
+def _insert_folder_row(vault_db, table, folder):
+    """Record *folder* in another library's *table*, its other columns filled.
+
+    Raw SQL because that library's vault is not open; every NOT NULL column
+    without a default gets 0 or "".
+    """
+    conn = sqlite3.connect(vault_db)
+    try:
+        values = {"folder": folder}
+        for _cid, name, kind, notnull, default, pk in conn.execute(
+            f"PRAGMA table_info({table})"
+        ):
+            if notnull and default is None and not pk and name not in values:
+                values[name] = 0 if kind.upper() in {"INTEGER", "BOOLEAN"} else ""
+        conn.execute(
+            f"INSERT INTO {table} ({', '.join(values)}) "
+            f"VALUES ({', '.join('?' * len(values))})",
+            list(values.values()),
+        )
+        conn.commit()
+    finally:
+        conn.close()
+
+
+def test_a_folder_export_refuses_another_librarys_watch_and_reference_folders(
+    client, server, workspace
+):
+    """#4574: the folder export may write into a folder that is not empty, so
+    the empty-folder rule no longer stands in front of another library's
+    reference folder (which is never empty). Copies written there come back as
+    duplicates on that library's next scan; in its watch folder they are
+    imported there, or deleted after import.
+    """
+    from pixlstash.hub.registry import LibraryError
+
+    other = server.library_registry.create(
+        os.path.join(workspace, "library-with-folders-of-its-own"), "OtherFolders"
+    )
+    vault_db = os.path.join(other.path, "vault.db")
+    their_reference = _mkdir(workspace, "referenced-by-another-library")
+    their_watch = _mkdir(workspace, "export-target-watched-by-another-library")
+    _insert_folder_row(vault_db, "reference_folder", their_reference)
+    _insert_folder_row(vault_db, "import_folder", their_watch)
+
+    for destination in (
+        their_reference,
+        _mkdir(their_reference, "deeper"),
+        their_watch,
+    ):
+        refused = client.post(
+            "/pictures/export/folder", params={"destination": destination}
+        )
+        assert refused.status_code == 400, (destination, refused.text)
+        assert "part of your library" in refused.json().get("detail", "")
+
+    # Positive control: a folder beside them is accepted, so the check is not
+    # simply refusing everything under the workspace.
+    beside = _mkdir(workspace, "beside-another-librarys-folders")
+    with mock.patch(
+        "pixlstash.utils.service.export_utils.open_in_file_manager",
+        return_value=True,
+    ):
+        accepted = client.post(
+            "/pictures/export/folder", params={"destination": beside}
+        )
+    assert accepted.status_code == 200, accepted.text
+
+    # A vault that cannot be read just now leaves its folders unknown, and an
+    # unknown blocklist refuses.
+    with mock.patch(
+        "pixlstash.utils.library_roots.read_vault_folder_roots",
+        side_effect=LibraryError("test-induced vault read failure"),
+    ):
+        unknown = client.post("/pictures/export/folder", params={"destination": beside})
+    assert unknown.status_code == 503, unknown.text
+
+
 def test_a_reference_commit_refuses_a_folder_overlapping_a_library(
     client, server, workspace
 ):
