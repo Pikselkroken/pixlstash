@@ -87,7 +87,9 @@ vi.mock("./api/telemetry", () => ({
 import App from "./App.vue";
 import TelemetryConsentDialog from "./components/dialogs/TelemetryConsentDialog.vue";
 import ImageGrid from "./components/views/ImageGrid.vue";
+import { getInstallId } from "./api/telemetry";
 import { useFolderMappingStore } from "./stores/useFolderMappingStore";
+import { useGuideStore } from "./stores/useGuideStore";
 import CharacterSheetsDialog from "./components/io/CharacterSheetsDialog.vue";
 import LocationAnglesDialog from "./components/io/LocationAnglesDialog.vue";
 import { useLocationDrawStore } from "./stores/useLocationDrawStore";
@@ -199,6 +201,37 @@ describe("the privacy question", () => {
     mapping.closeWizard();
     await flushPromises();
     expect(consentOpen(wrapper)).toBe(true);
+    wrapper.unmount();
+  });
+});
+
+describe("the Guide's welcome", () => {
+  it("waits for the privacy question to be answered", async () => {
+    // The config is in, but the dialog's own request is still on its way.
+    let answerInstallId;
+    getInstallId.mockImplementationOnce(
+      () => new Promise((resolve) => (answerInstallId = resolve)),
+    );
+    const wrapper = await mountApp();
+    wrapper
+      .findComponent(ImageGrid)
+      .vm.$emit("library-loaded", { empty: false, pictures: 12 });
+    await flushPromises();
+    await flushPromises();
+    expect(useGuideStore().welcome).toBeNull();
+
+    answerInstallId({ is_new_install: true });
+    await flushPromises();
+    expect(consentOpen(wrapper)).toBe(true);
+    expect(useGuideStore().welcome).toBeNull();
+
+    wrapper.findComponent(TelemetryConsentDialog).vm.$emit("decide", {
+      check_for_updates: false,
+      telemetry_consent_prompted: true,
+    });
+    await flushPromises();
+    expect(consentOpen(wrapper)).toBe(false);
+    expect(useGuideStore().welcome).not.toBeNull();
     wrapper.unmount();
   });
 });
