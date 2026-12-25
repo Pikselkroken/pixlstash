@@ -1179,9 +1179,11 @@ class Vault:
     def own_folders(self) -> list[str]:
         """Every folder PixlStash keeps its own files in.
 
-        Every registered library's folder, the folder of ``server-config.json``
-        (``hub.db`` is beside it), and the per-user configuration and data
-        folders, the desktop app's included. A vault opened without a hub (the CLI, most tests)
+        Every registered library's folder, and the per-user configuration and
+        data folders, the desktop app's included. Not the folder of a custom
+        ``--server-config``: that is any folder the owner chose, often the
+        parent of their photos, and the files PixlStash keeps there beside a
+        library (``hub.db``, the config) are not pictures a scan would index. A vault opened without a hub (the CLI, most tests)
         knows no other library than its own.
 
         Raises:
@@ -1191,8 +1193,6 @@ class Vault:
             folders = [self.image_root]
         else:
             folders = library_folders(LibraryRegistry(self._hub), self)
-        if self._server_config_path:
-            folders.append(os.path.dirname(os.path.abspath(self._server_config_path)))
         return [
             *folders,
             user_config_dir("pixlstash"),

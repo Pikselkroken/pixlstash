@@ -3023,8 +3023,9 @@ and on the reads named in the list below:
   directory) before a consumer sees it: a restored archive can carry such a row,
   and the add-time check never ran on it. It also drops a row whose resolved
   path lies inside, or holds, one of `Vault.own_folders()` (every library's
-  folder, the `server-config.json` and `hub.db` folder, the per-user config and
-  data folders, the desktop app's folder) via `own_folder_refusal` (#4495),
+  folder, the per-user config and data folders, the desktop app's folder; not
+  the folder of a custom `--server-config`, which is often the parent of the
+  owner's photos) via `own_folder_refusal` (#4495),
   checked in both the stored and the path-mapped form: a reference folder swapped for a link into the
   hub or config folder after it was added is then no root to serve, share or
   delete from, and the reference scan marks it `mount_error` rather than
