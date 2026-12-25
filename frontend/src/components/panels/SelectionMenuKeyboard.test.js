@@ -13,9 +13,13 @@
 // it, so it closed the menu from inside any submenu.
 
 import { describe, it, expect, beforeEach, afterEach, vi } from "vitest";
-import { nextTick } from "vue";
+import { defineComponent, nextTick, ref } from "vue";
 import { setActivePinia, createPinia } from "pinia";
 import { mount, flushPromises } from "@vue/test-utils";
+import { createVuetify } from "vuetify";
+import * as vuetifyComponents from "vuetify/components";
+import * as vuetifyDirectives from "vuetify/directives";
+import { VMENU_DEFAULTS } from "../../utils/menuKeyboard.js";
 
 vi.mock("../../utils/apiClient", async () => {
   const { ref } = await import("vue");
@@ -116,6 +120,12 @@ const press = async (el, key) => {
   await nextTick();
 };
 
+/** The menu's own Tag… row. */
+const tagRow = (wrapper) =>
+  Array.from(wrapper.element.querySelectorAll(".ctx-item")).find((el) =>
+    el.textContent.trim().startsWith("Tag…"),
+  );
+
 const escapesThatReachedWindow = () =>
   reachedWindow.mock.calls.filter(([event]) => event.key === "Escape").length;
 
@@ -178,12 +188,7 @@ describe("the selection menu's submenus and the keyboard", () => {
     expect(wrap.querySelector(".ctx-submenu")).toBeNull();
   });
 
-  // Positive controls: what the fix must leave alone.
-  const tagRow = (wrapper) =>
-    Array.from(wrapper.element.querySelectorAll(".ctx-item")).find((el) =>
-      el.textContent.trim().startsWith("Tag…"),
-    );
-
+  // Positive control: what the fix must leave alone.
   it("leaves an Escape from a row of the menu itself to the v-menu, which closes it", async () => {
     const wrapper = await mountEverySubmenu();
     const tag = tagRow(wrapper);
@@ -191,12 +196,72 @@ describe("the selection menu's submenus and the keyboard", () => {
     await press(tag, "Escape");
     expect(escapesThatReachedWindow()).toBe(1);
   });
+});
 
-  it("still runs a top-level row on Enter", async () => {
-    const wrapper = await mountEverySubmenu();
-    const tag = tagRow(wrapper);
-    tag.focus();
-    await press(tag, "Enter");
-    expect(wrapper.emitted("open-tag-input")).toBeTruthy();
+// Enter on a top-level row, in the real `v-menu` the selection bar puts the
+// menu in, with the app's `VMENU_DEFAULTS`. jsdom does not turn an uncancelled
+// Enter into a click, so `pressEnter` does what the browser does: it clicks the
+// focused button unless something cancelled the key. The menu used to click the
+// row itself and stop the key, so the browser clicked it a second time.
+describe("Enter on a row of the selection menu in its v-menu", () => {
+  let host = null;
+
+  afterEach(() => {
+    host?.unmount();
+    host = null;
+  });
+
+  async function mountInVMenu() {
+    const vuetify = createVuetify({
+      defaults: { VMenu: VMENU_DEFAULTS },
+      components: vuetifyComponents,
+      directives: vuetifyDirectives,
+    });
+    const Host = defineComponent({
+      components: { SelectionMenu },
+      setup: () => ({ open: ref(true) }),
+      template: `
+        <v-menu v-model="open" :close-on-content-click="false">
+          <template #activator="{ props }">
+            <button v-bind="props" type="button">More</button>
+          </template>
+          <SelectionMenu
+            :open="true"
+            :selected-count="3"
+            :selected-image-ids="['10', '11', '12']"
+            :is-read-only="false"
+            :is-scrapheap-view="false"
+          />
+        </v-menu>`,
+    });
+    host = mount(Host, {
+      attachTo: document.body,
+      global: {
+        plugins: [vuetify],
+        stubs: { Tooltip: TooltipStub, "v-icon": true, AddToEntityControl: true },
+      },
+    });
+    await flushPromises();
+    return host.findComponent(SelectionMenu);
+  }
+
+  async function pressEnter(el) {
+    el.focus();
+    const event = new KeyboardEvent("keydown", {
+      key: "Enter",
+      bubbles: true,
+      cancelable: true,
+    });
+    el.dispatchEvent(event);
+    if (!event.defaultPrevented) el.click();
+    await flushPromises();
+  }
+
+  it("runs the row once", async () => {
+    const menu = await mountInVMenu();
+    const tag = tagRow(menu);
+    expect(tag).toBeTruthy();
+    await pressEnter(tag);
+    expect(menu.emitted("open-tag-input")).toHaveLength(1);
   });
 });
