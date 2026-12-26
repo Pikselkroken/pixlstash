@@ -328,6 +328,7 @@ def test_the_second_tagger_is_not_downloaded_after_the_close(closed, monkeypatch
 
     stand_in = _stand_in_vault(None)
     stand_in._closed = closed
+    stand_in._wd14_tagger_enabled = True
     stand_in.image_root = None
     stand_in._force_cpu = True
     stand_in._fast_captions = True
