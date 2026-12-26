@@ -19,6 +19,7 @@ library folder and the validated reference folders, followed through symlinks,
 so a false refusal is limited to a file that really lies outside them.
 """
 
+import errno
 import json
 import logging
 import ntpath
@@ -2394,6 +2395,59 @@ def test_scrapheap_purge_keeps_a_reference_file_whose_content_is_not_its_rows(
     assert unconfirmed == []
 
 
+def _miss_first_stats(monkeypatch, path, count):
+    """Make the first *count* ``os.stat`` of *path* fail and later ones work, as
+    on a network share that drops out for a moment. Returns the failed calls."""
+    stat, missed = os.stat, []
+
+    def flaky(name=".", *args, **kwargs):
+        if name == path and len(missed) < count:
+            missed.append(name)
+            raise OSError(errno.EIO, "Input/output error", name)
+        return stat(name, *args, **kwargs)
+
+    monkeypatch.setattr(os, "stat", flaky)
+    return missed
+
+
+def test_scrapheap_purge_checks_a_reference_file_the_disk_missed_once(
+    tmp_path, monkeypatch
+):
+    """A failed look at a reference file is not "no file there": taken as one it
+    skips the content check, and the next look, which works, removes a file that
+    is not the row's picture."""
+    folder = tmp_path / "photos"
+    ref = str(folder / "ref.png")
+    _write_png(ref)
+    image_root = str(tmp_path / "library")
+    os.makedirs(image_root)
+    missed = _miss_first_stats(monkeypatch, ref, 1)
+
+    unconfirmed = remove_picture_files(
+        image_root, [(1, ref, True, "another picture's hash")], (str(folder),)
+    )
+
+    assert missed
+    assert os.path.isfile(ref)
+    assert len(unconfirmed) == 1
+
+
+@pytest.mark.parametrize("count", [1, 2])
+def test_scrapheap_purge_does_not_report_a_file_the_disk_missed_as_gone(
+    tmp_path, monkeypatch, count
+):
+    """The file is there, so either it goes or it is reported as kept."""
+    image_root = str(tmp_path / "library")
+    doomed = os.path.join(image_root, "doomed.png")
+    _write_png(doomed)
+    missed = _miss_first_stats(monkeypatch, doomed, count)
+
+    unconfirmed = remove_picture_files(image_root, [(1, "doomed.png", False, None)])
+
+    assert missed
+    assert os.path.exists(doomed) == bool(unconfirmed)
+
+
 # ---------------------------------------------------------------------------
 # The public share link reads a stored path through the same containment
 # ---------------------------------------------------------------------------
@@ -3287,8 +3341,14 @@ def _folder_status(server, folder_id: int) -> str:
 
 
 def _picture_paths(server) -> dict[int, str]:
+    """The pictures of the library, without those in the Scrapheap."""
     return server.vault.db.run_immediate_read_task(
-        lambda session: {p.id: p.file_path for p in session.exec(select(Picture)).all()}
+        lambda session: {
+            p.id: p.file_path
+            for p in session.exec(
+                select(Picture).where(Picture.deleted.is_(False))
+            ).all()
+        }
     )
 
 
@@ -3778,6 +3838,13 @@ def test_a_scan_that_stops_part_way_announces_what_it_had_done(
             (EventType.CHANGED_PICTURES, [moved[name]]),
             (EventType.EXTERNAL_MOVES_PENDING, [moved[name]]),
         ]
+        if counts[0]:
+            to_scrapheap = {
+                "picture_ids": [gone[name]],
+                "origin_client_id": None,
+                "change_kind": "removed",
+            }
+            expected += [(EventType.CHANGED_PICTURES, to_scrapheap)]
         if counts[1]:
             expected += [
                 (EventType.CHANGED_PICTURES, new),
@@ -3832,7 +3899,7 @@ _SWEEPS = ("start-up cleanup", "purge")
 
 
 def _sweep(server, sweep: str, picture_ids) -> dict[int, str]:
-    """Run one of the sweeps for missing files; the picture rows that are left."""
+    """Run one of the sweeps for missing files; the pictures left in the library."""
     if sweep == "purge":
         pictures = server.vault.db.run_immediate_read_task(
             lambda session: [session.get(Picture, pid) for pid in picture_ids]
