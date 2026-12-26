@@ -1888,8 +1888,8 @@ const props = defineProps({
   // been missed.
   resync: { type: Object, default: () => ({}) },
   showStacks: { type: Boolean, default: true },
-  // False when the grid lists every stack member on its own, as the Random
-  // sort does (#3822). The filmstrip then shows every member too.
+  // False when the grid lists every stack member on its own, as the Scrapheap
+  // and the Random sort do (#3822). The filmstrip then shows every member too.
   foldsStacks: { type: Boolean, default: true },
   // The grid's own stack colour for a picture, so a stack wears the same hue
   // here as in the grid. The grid numbers stacks by where they appear on it,
@@ -2543,8 +2543,8 @@ function slotRowIn(row, anchorId) {
  * is usually in neither the frozen snapshot nor the live list, and a plain
  * `initialImageId` move found nothing and did nothing. Its grid row is read by
  * id and slotted in after the picture the run started from, so next/prev and
- * the filmstrip agree with what is on screen; then the grid is told, so the
- * URL follows. Its stack is re-read too, so every member's count and place
+ * the filmstrip agree with what is on screen; the move tells the grid, so
+ * the URL follows. Its stack is re-read too, so every member's count and place
  * match what the run left (the stack chip hides while they disagree). A run's own result comes through here too (`showRunResult`),
  * which first checks the reader is still on the picture it was made from.
  */
@@ -2585,15 +2585,13 @@ async function showEditResult(id, sourceId) {
   if (beforeSrc) {
     openCompare({ resultId: idKey, beforeSrc, beforeId: String(sourceId) });
   }
-  emit("show-picture", id);
 }
 
 /**
  * A run started from the grid has landed a newer member in the stack of the
  * picture it was made from (`useGridComfyuiRuns`): go to it as *Show it*
  * does, unless the reader has since moved off that picture and its stack.
- * Decided here because only the lightbox knows what is on screen: the grid's
- * `lightboxImageId` does not follow filmstrip steps.
+ * Decided here because only the lightbox knows what is on screen.
  */
 function showRunResult(id, sourceId, stackId) {
   const shown = image.value;
@@ -2620,7 +2618,8 @@ const emit = defineEmits([
   // the lightbox asks for it rather than hosting a second one.
   "run-recipe",
   "use-as-input",
-  // The Edit tab (#1381): step to its result, or open the Run popup on it.
+  // The picture on screen changed by the lightbox's own move (a step, the
+  // Edit tab's *Show it* #1381), so the grid moves `?overlay=` with it.
   "show-picture",
   "edit-more-options",
   // Delete / Backspace on the picture on screen (#2346).
@@ -3488,10 +3487,29 @@ const filmstripImages = computed(() => {
 watch(
   () => initialImageId.value,
   (newId) => {
+    // The grid catching up with a move this lightbox made (the watch below):
+    // the picture is already on screen, and setting it again from the snapshot
+    // would only redo the work.
+    if (newId != null && String(newId) === String(image.value?.id ?? "")) {
+      return;
+    }
     setLightboxImageById(newId);
     void ensureLightboxFilmstripForImage();
   },
   { immediate: true },
+);
+
+// Every move the lightbox makes by itself (arrow keys, the filmstrip, a
+// delete that steps on, *Show it*) is told to the grid, so `?overlay=` names
+// the picture on screen. Without it the URL kept the first picture and a
+// reload went back to it.
+watch(
+  () => image.value?.id,
+  (id) => {
+    if (!open.value || id == null) return;
+    if (String(id) === String(initialImageId.value ?? "")) return;
+    emit("show-picture", id);
+  },
 );
 
 const pendingAllImagesUpdate = ref(false);
@@ -4058,15 +4076,26 @@ function previewDelete(ids) {
 }
 
 /**
- * Pictures deleted from here have left the view: drop them from the sequence
- * and step to the next one in the lightbox's order, or the previous one at the
- * end. A member of a stack opened here steps within its stack first.
+ * Pictures deleted from here, or removed elsewhere, have left the view: drop
+ * them from the sequence and step to the next one in the lightbox's order, or
+ * the previous one at the end. A member of a stack opened here steps within its
+ * stack first.
  *
- * @param {Array<number|string>} ids - every picture the delete removed.
+ * @param {Array<number|string>} ids - every picture the delete removed. A
+ *   removal made elsewhere can name pictures this sequence never held; those
+ *   are ignored, so an undo of them cannot send the lightbox to one.
  * @returns {boolean} false when nothing is left to show; the caller closes.
  */
 function removePictures(ids) {
-  const gone = new Set((ids ?? []).map(String));
+  const held = new Set(lightboxImages.value.map((item) => String(item?.id)));
+  held.add(String(image.value?.id ?? ""));
+  for (const entry of lightboxExpandedStackMembers.value.values()) {
+    for (const id of entry?.ids ?? []) held.add(String(id));
+    for (const member of entry?.images ?? []) held.add(String(member?.id));
+  }
+  const gone = new Set(
+    (ids ?? []).map(String).filter((id) => held.has(id)),
+  );
   if (!gone.size) return true;
   if (compare.value?.versions?.some((v) => gone.has(v.id))) compare.value = null;
   filmstripPicks.value = filmstripPicks.value.filter((id) => !gone.has(id));
@@ -4138,7 +4167,8 @@ watch(
   (restore) => {
     const entry = deletedHere[deletedHere.length - 1];
     if (!open.value || !entry) return;
-    if (!(restore?.ids ?? []).some((id) => entry.ids.has(String(id)))) return;
+    const restored = new Set((restore?.ids ?? []).map(String));
+    if (![...entry.ids].some((id) => restored.has(id))) return;
     deletedHere.pop();
     // The order from before the delete, with each picture that stayed as it
     // is now: a rating or heart given since then is kept.
@@ -4164,7 +4194,16 @@ watch(
       signatures.set(key, getLightboxStackSignature(key));
     }
     lightboxStackSignatures.value = signatures;
-    setLightboxImageById(entry.shownId);
+    // A removal made elsewhere can hand over several operations at once. An
+    // undo of one of them brings back only its own pictures: the rest leave
+    // again, with a snapshot of their own for their own undo.
+    const still = [...entry.ids].filter((id) => !restored.has(id));
+    setLightboxImageById(
+      restored.has(entry.shownId)
+        ? entry.shownId
+        : [...entry.ids].find((id) => restored.has(id)),
+    );
+    if (still.length) removePictures(still);
   },
 );
 

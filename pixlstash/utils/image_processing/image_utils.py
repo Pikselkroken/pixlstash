@@ -40,7 +40,11 @@ from pixlstash.utils.image_processing.orientation import (
     readable_exif,
 )
 from pixlstash.utils.image_processing.video_utils import VideoUtils
-from pixlstash.utils.path_utils import lexically_within, require_regular_file
+from pixlstash.utils.path_utils import (
+    lexically_within,
+    may_be_file,
+    require_regular_file,
+)
 
 logger = get_logger(__name__)
 
@@ -215,7 +219,9 @@ class ImageUtils:
         """Extract embedded EXIF and PNG metadata from an image file.
 
         A video answers with the graphs its container's tags carry instead, as
-        ``{"comfyui": {"prompt": ..., "workflow": ...}}``.
+        ``{"comfyui": {"prompt": ..., "workflow": ...}}``. A WebP saved by
+        ComfyUI carries the same block beside its EXIF, read from the tags
+        ComfyUI writes its graphs into.
 
         Results are cached in memory keyed by (file_path, mtime) so repeated
         calls for the same unchanged file (e.g. on every overlay open) are free.
@@ -266,6 +272,9 @@ class ImageUtils:
                             exif_map["UserComment"] = comment
                         if exif_map:
                             metadata["exif"] = exif_map
+                        graphs = ImageUtils._comfyui_exif_graphs(exif_data)
+                        if graphs:
+                            metadata["comfyui"] = graphs
                 except Exception as exc:
                     logger.debug("Failed to extract EXIF tags from image: %s", exc)
         except Exception as exc:
@@ -295,6 +304,25 @@ class ImageUtils:
             # A comment with no encoding tag, or one piexif does not know.
             logger.debug("Failed to decode the EXIF UserComment: %s", exc)
             return None
+
+    @staticmethod
+    def _comfyui_exif_graphs(exif_data) -> dict:
+        """The graphs ComfyUI wrote into a WebP's EXIF, as their JSON text.
+
+        A WebP has no text chunks, so ComfyUI's Save WebP writes each graph as
+        ``"<key>:<json>"`` into a string tag of the main IFD: the API prompt
+        into Model (0x0110), the editor workflow into Make (0x010F). Returned
+        as ``{"prompt": ..., "workflow": ...}``, the block a video's graphs
+        use, so every reader that finds them there finds these too.
+        """
+        graphs = {}
+        for value in exif_data.values():
+            if not isinstance(value, str):
+                continue
+            key, colon, text = value.partition(":")
+            if colon and key in ("prompt", "workflow") and key not in graphs:
+                graphs[key] = text
+        return graphs
 
     @staticmethod
     def frame_count(file_path: str) -> Optional[int]:
@@ -625,7 +653,8 @@ class ImageUtils:
         """The renders the picture route cached for *file_path* that are on disk.
 
         Each is ``(stored, path)``: the name in *file_path*'s stored form, which
-        is what a picture row at that name holds, and where the file is.
+        is what a picture row at that name holds, and where the file is. One the
+        disk gives no answer about counts as there.
         """
         if not file_path:
             return []
@@ -633,7 +662,7 @@ class ImageUtils:
         found = []
         for suffix in (WATERMARK_CACHE_SUFFIX, ORIENTED_CACHE_SUFFIX):
             path = ImageUtils.render_cache_path(image_root, file_path, suffix)
-            if path and os.path.isfile(path):
+            if path and may_be_file(path):
                 found.append((f"{stem}{suffix}{ext}", path))
         return found
 

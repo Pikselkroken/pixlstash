@@ -1064,11 +1064,15 @@ def test_adopted_row_takes_the_staged_sidecar_captions(
     assert _picture_ids(srv) == scanned
 
     tags = srv.vault.db.run_task(
-        lambda s: set(s.exec(select(Tag.tag).where(Tag.picture_id == scanned[0])))
+        lambda s: {
+            row.tag: row.source
+            for row in s.exec(select(Tag).where(Tag.picture_id == scanned[0]))
+        }
     )
-    assert tags == {"hat", "sky"} | (
-        {TAG_PENDING_SENTINEL} if tagger_adds else set()
-    ), tags
+    expected = {"hat": "human", "sky": "human"}
+    if tagger_adds:
+        expected[TAG_PENDING_SENTINEL] = None
+    assert tags == expected, tags
     stored = srv.vault.db.run_task(lambda s: s.get(Picture, scanned[0]))
     assert stored.original_file_name == "a.png"
 
@@ -1099,7 +1103,10 @@ def test_an_import_leaves_the_tags_of_a_locked_adopted_row_alone(
     row still takes its caption."""
     srv, client = owner_server
     set_caption_sync(srv.vault.db, sync_tags=True)
-    real = ImageUtils.create_picture_from_bytes
+    builder = (
+        "create_picture_from_file" if path == "staging" else "create_picture_from_bytes"
+    )
+    real = getattr(ImageUtils, builder)
     scanned: list[int] = []
     locked: list[int] = []
 
@@ -1124,9 +1131,7 @@ def test_an_import_leaves_the_tags_of_a_locked_adopted_row_alone(
         scanned.append(srv.vault.db.run_task(index))
         return picture
 
-    monkeypatch.setattr(
-        ImageUtils, "create_picture_from_bytes", staticmethod(scan_gets_there_first)
-    )
+    monkeypatch.setattr(ImageUtils, builder, staticmethod(scan_gets_there_first))
     run_import = _staging_import if path == "staging" else _one_shot_import
     status = run_import(
         client,

@@ -22,7 +22,7 @@
     :ratingUpdate="wsStore.wsRatingUpdate"
     :resync="wsStore.wsResync"
     :showStacks="gridStore.showStacks"
-    :folds-stacks="loadFoldsStacks || isScrapheapView"
+    :folds-stacks="loadFoldsStacks"
     :stackColorFor="getStackCardColor"
     :showProblemIcon="gridStore.showProblemIcon"
     :favouritable="!isScrapheapView"
@@ -51,7 +51,7 @@
     @character-created="emit('refresh-sidebar')"
     @run-recipe="openRunForPicture"
     @use-as-input="runWorkflowOnPicture"
-    @show-picture="moveLightboxTo"
+    @show-picture="followLightboxStep"
     @delete-picture="handleLightboxDelete"
     @edit-more-options="openRunFromEditTab"
   />
@@ -1523,6 +1523,11 @@ import {
 } from "../../api/characters";
 import { listProjects } from "../../api/projects";
 import {
+  faceAssignmentOutcome,
+  idsThatJoined,
+  noFaceNote,
+} from "../../utils/faceAssignment.js";
+import {
   chooseCharacterAssignment,
   nextFreeCharacterName,
 } from "../../utils/characterCreateFlow.js";
@@ -2162,6 +2167,19 @@ async function runPluginWithParameters(
     const createdIds = Array.isArray(res?.created_picture_ids)
       ? res.created_picture_ids
       : [];
+    // An animated picture the plugin cannot keep whole is left as it was, and
+    // the rest of the selection still runs. One notice per reason, each with its
+    // own count, so the key carries the reason as well as the plugin.
+    const skippedByReason = new Map();
+    for (const { reason } of res?.skipped ?? []) {
+      skippedByReason.set(reason, (skippedByReason.get(reason) ?? 0) + 1);
+    }
+    for (const [reason, count] of skippedByReason) {
+      noticeStore.warning(
+        `Skipped ${count} animated picture${count === 1 ? "" : "s"}: ${reason}`,
+        { key: `plugin-run-skipped:${pluginName}:${reason}` },
+      );
+    }
     // A deterministic filter re-run produces a byte-identical output, which the
     // importer correctly refuses as a duplicate. Nothing is created and nothing
     // moves on screen, so without this the run is indistinguishable from one
@@ -4136,20 +4154,43 @@ async function handleCreatePersonSaved(savedCharacter) {
     return;
   }
   try {
+    let outcome = null;
     if (pending.mode === "faces") {
       await addCharacterFacesByFaceId(characterId, pending.ids);
     } else {
-      await addCharacterFaces(characterId, pending.ids);
+      outcome = faceAssignmentOutcome(
+        await addCharacterFaces(characterId, pending.ids),
+      );
     }
     const n = pending.ids.length;
     const unit = pending.mode === "faces" ? "face" : "picture";
-    noticeStore.success(
-      `Created ${name}, assigned ${n} ${unit}${n === 1 ? "" : "s"}.`,
-      { key: "create-person-assign" },
-    );
-    // Standard post-assign bookkeeping: prunes the Unassigned view when
-    // relevant and emits refresh-sidebar (characters, sets, sort options).
-    handleAddToCharacter({ characterId, pictureIds: pending.pictureIds });
+    if (outcome?.noFace && !outcome.joined) {
+      noticeStore.warning(`Created ${name}. ${noFaceNote(outcome)}.`, {
+        key: "create-person-assign",
+      });
+    } else if (outcome?.noFace) {
+      noticeStore.success(
+        `Created ${name}, assigned ${outcome.joined} of ${outcome.total} pictures; ${noFaceNote(outcome)}.`,
+        { key: "create-person-assign" },
+      );
+    } else {
+      noticeStore.success(
+        `Created ${name}, assigned ${n} ${unit}${n === 1 ? "" : "s"}.`,
+        { key: "create-person-assign" },
+      );
+    }
+    // A picture with no face was not assigned, so the Unassigned view keeps
+    // its tile. The new person still needs the sidebar refresh.
+    const assignedPictureIds = outcome
+      ? idsThatJoined(pending.pictureIds, outcome)
+      : pending.pictureIds;
+    if (assignedPictureIds.length) {
+      // Standard post-assign bookkeeping: prunes the Unassigned view when
+      // relevant and emits refresh-sidebar (characters, sets, sort options).
+      handleAddToCharacter({ characterId, pictureIds: assignedPictureIds });
+    } else {
+      emit("refresh-sidebar");
+    }
   } catch (e) {
     console.error("Failed to assign the selection to the new person", e);
     noticeStore.error(
@@ -6891,13 +6932,28 @@ function _pushLightboxRoute(id) {
 }
 
 // Moving the open lightbox is two writes, not one: the id the lightbox renders
-// from AND the `?overlay=` query the lightbox is addressable by (§7). Three
-// call sites move it - opening one, a plugin run creating a picture, a ComfyUI
-// run stacking one - and the two that only wrote the id left the URL pointing
-// at the previous picture, so a reload or a shared link went back to it.
+// from AND the `?overlay=` query the lightbox is addressable by (§7). It is
+// moved by opening one, a plugin run creating a picture, a ComfyUI run stacking
+// one, and every step the lightbox takes by itself (`followLightboxStep`). A
+// move that only wrote the id left the URL pointing at the previous picture, so a reload
+// or a shared link went back to it.
 function moveLightboxTo(id) {
+  _pushStepRoute.cancel();
   lightboxImageId.value = id;
   _pushLightboxRoute(id);
+}
+
+// A held arrow key or a spun wheel takes many steps a second, and Firefox and
+// Safari refuse an address written that often: the router then loads the page
+// again. So the address waits for the picture the reader stops on. Opening,
+// closing and leaving the grid drop a write still waiting.
+const LIGHTBOX_STEP_ROUTE_MS = 250;
+const _pushStepRoute = debounce(_pushLightboxRoute, LIGHTBOX_STEP_ROUTE_MS);
+onUnmounted(_pushStepRoute.cancel);
+
+function followLightboxStep(id) {
+  lightboxImageId.value = id;
+  _pushStepRoute(id);
 }
 
 // A run belongs to the app (the backend follows it, the Tasks tab shows it on
@@ -6953,6 +7009,7 @@ function _isLightboxReturnDestination(path) {
 }
 
 function _removeLightboxRoute(returnToOrigin) {
+  _pushStepRoute.cancel();
   _lightboxRoutePushPending = true;
   _lightboxRouter
     .replace(
@@ -7124,6 +7181,15 @@ function onGridVisibleMetadataReady(payload) {
 }
 
 function onGridFetchDone(payload) {
+  // Every load that finished on screen settles what the grid now shows: the
+  // selection and the New pictures pill keep only what still applies. A load
+  // parked under the open lightbox changed nothing on screen yet.
+  if (payload?.success === true && !lightboxOpen.value) {
+    dropSelectionNotShown();
+    wsStore.dropPendingExternalImportIds(
+      lastFetchedGridImages.value.map((img) => img?.id),
+    );
+  }
   const loadId = Number(payload?.loadId) || 0;
   const record = gridFetchTelemetryByLoadId.get(loadId);
   if (record) {
@@ -8256,13 +8322,12 @@ function clickedSelectionId() {
 }
 
 /**
- * After a new sort (#3823): drop selected pictures the rebuilt grid does not
- * show, such as members of a stack the reset closed, so an action on the
- * selection never reaches a picture the user cannot see. Then put the keyboard
- * cursor on the picture to follow, and answer with its grid index: the one
- * last clicked, else the first selected one in the new order, else -1.
+ * Keep only the selected pictures the grid shows, so an action on the
+ * selection never reaches a picture the user cannot see: members of a stack a
+ * reset closed (#3823), or pictures a filter no longer matches after a re-read.
+ * Returns the selection that is left.
  */
-function keepShownSelectionAfterSort() {
+function dropSelectionNotShown() {
   const shown = gridCardById.value;
   const kept = selectedImageIds.value.filter((id) => shown.has(String(id)));
   if (kept.length !== selectedImageIds.value.length) {
@@ -8274,6 +8339,17 @@ function keepShownSelectionAfterSort() {
   ) {
     lastSelectedImageId.value = null;
   }
+  return kept;
+}
+
+/**
+ * After a new sort (#3823): drop the selection the rebuilt grid does not show.
+ * Then put the keyboard cursor on the picture to follow, and answer with its
+ * grid index: the one last clicked, else the first selected one in the new
+ * order, else -1.
+ */
+function keepShownSelectionAfterSort() {
+  const kept = dropSelectionNotShown();
   const keptIds = new Set(kept.map(String));
   const anchor = String(lastSelectedImageId.value);
   const idx = allGridImages.value.findIndex((img) =>
@@ -9934,6 +10010,9 @@ defineExpose({
   detachLightbox: () => detachedLightbox.detach(),
   attachLightboxToMain: () => detachedLightbox.attachToMain(),
   markLightboxDeferredRefresh,
+  // A picture removed elsewhere leaves the open lightbox the way one deleted
+  // there does: the realtime sync hands the removed ids here.
+  leaveDeletedLightboxPictures,
   hasPendingGridImages,
   clearFaceSelection,
   // Lets the sidebar's Scrapheap context menu reach the same consent-gated
@@ -10747,9 +10826,7 @@ async function exportCurrentViewToFolder(options = {}) {
         ? "Exporting to a folder only works from the machine running PixlStash itself."
         : status === 404
           ? "That folder isn't available on the machine running PixlStash. Pick a different destination."
-          : status === 409
-            ? "That folder isn't empty. Pick or create an empty folder to export into."
-            : `Export failed. ${errorDetail(e)}`;
+          : `Export failed. ${errorDetail(e)}`;
     noticeStore.error(message, { key: "export-folder" });
     setTimeout(() => {
       exportProgress.visible = false;

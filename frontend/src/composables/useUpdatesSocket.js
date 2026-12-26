@@ -29,6 +29,7 @@ import { useModelFoldersStore } from "../stores/useModelFoldersStore";
 import { useModelShelfStore } from "../stores/useModelShelfStore";
 import { useWorkflowTemplatesStore } from "../stores/useWorkflowTemplatesStore";
 import { useLightboxWindowStore } from "../stores/useLightboxWindowStore";
+import { useFilterListsStore } from "../stores/useFilterListsStore";
 import { SKIN_DETAIL_CHANGED_EVENT } from "./useSkinDetail";
 import {
   isFullRestoreRequestInFlight,
@@ -194,6 +195,7 @@ export function useUpdatesSocket({
   const noticeStore = useNoticeStore();
   const workflowsStore = useWorkflowsStore();
   const modelShelfStore = useModelShelfStore();
+  const filterListsStore = useFilterListsStore();
 
   let updatesSocket = null;
   let updatesReconnectTimer = null;
@@ -323,6 +325,8 @@ export function useUpdatesSocket({
     isLightboxOpen: () => gridContainer.value?.isLightboxOpen?.() ?? false,
     markLightboxDeferredRefresh: () =>
       gridContainer.value?.markLightboxDeferredRefresh?.(),
+    leaveDeletedLightboxPictures: (ids) =>
+      gridContainer.value?.leaveDeletedLightboxPictures?.(ids),
   };
 
   function fullGridReload() {
@@ -610,6 +614,9 @@ export function useUpdatesSocket({
         );
         const nextKey = (wsStore.wsTagUpdate?.key || 0) + 1;
         wsStore.wsTagUpdate = { key: nextKey, pictureIds, external: !isOwn };
+        // The search field's tag suggestions carry counts, and an undo can
+        // bring back a tag the list no longer has: read it again on next use.
+        filterListsStore.markStale("tags");
       } else if (payload?.type === "descriptions_changed") {
         const pictureIds = Array.isArray(payload.picture_ids)
           ? payload.picture_ids
