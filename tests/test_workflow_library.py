@@ -131,7 +131,10 @@ from pixlstash.tasks.missing_file_purge_task import MissingFilePurgeTask
 from pixlstash.tasks.missing_comfyui_extraction_finder import (
     MissingComfyUIExtractionFinder,
 )
-from pixlstash.utils.comfyui_utilities import find_comfy_workflow
+from pixlstash.utils.comfyui_utilities import (
+    extract_generation_columns,
+    find_comfy_workflow,
+)
 from pixlstash.utils.image_processing.image_utils import ImageUtils
 from pixlstash.utils.known_base_models import KNOWN_BASE_MODELS
 from pixlstash.utils.query.predicate_filter import workflow_keys_predicate
@@ -2918,6 +2921,87 @@ def test_a1111_data_is_read_from_exif_too(store, name):
     assert generation(store, picture_id).seed == "18446744073709551615"
 
 
+# A LoRA tag between two commas, as A1111 users type it.
+A1111_WITH_A_LORA = (
+    "portrait, <lora:example-detail:0.75>, sharp focus\n"
+    "Negative prompt: blurry\n"
+    "Steps: 20, Sampler: Euler a, Seed: 42, Model: example-checkpoint, "
+    "Refiner: example-refiner [0123456789], Hires upscale: 2, "
+    "Hires checkpoint: example-checkpoint, Version: v1.10.1"
+)
+
+
+def assert_a1111_columns(picture):
+    """What Info, the model and LoRA filters and the text search read."""
+    # Each checkpoint the run loaded, once: the hires pass reused the base one.
+    assert json.loads(picture.comfyui_models) == [
+        "example-checkpoint.safetensors",
+        "example-refiner.safetensors",
+    ]
+    assert json.loads(picture.comfyui_loras) == ["example-detail.safetensors"]
+    assert picture.comfyui_positive_prompt == "portrait, sharp focus"
+
+
+def test_the_scan_stores_an_a1111_pictures_models_and_prompt(store):
+    """The same three columns a ComfyUI picture gets, from the A1111 text."""
+    name = write_png(
+        Path(store.image_root), "columns.png", parameters=A1111_WITH_A_LORA
+    )
+    picture_id = add_picture(store, name)
+
+    run_extraction(store, [picture_id])
+
+    assert_a1111_columns(read_picture(store, picture_id))
+
+
+def test_an_import_stores_an_a1111_pictures_models_and_prompt(tmp_path):
+    """The import path reads the same three columns, through the same helper."""
+    source = write_png(tmp_path, "source.png", parameters=A1111_WITH_A_LORA)
+    library = tmp_path / "library"
+    library.mkdir()
+
+    picture = ImageUtils.create_picture_from_bytes(
+        image_root_path=str(library),
+        image_bytes=(tmp_path / source).read_bytes(),
+        picture_uuid="imported.png",
+    )
+
+    assert_a1111_columns(picture)
+
+
+def test_an_a1111_picture_handed_back_by_0173_is_read_again(store):
+    """Filed before, with empty columns: migration 0173 clears both markers,
+    the finder offers it again, and the scan fills the columns and keeps its
+    workflow keys."""
+    name = write_png(Path(store.image_root), "before.png", parameters=A1111_WITH_A_LORA)
+    picture_id = add_picture(store, name)
+    run_extraction(store, [picture_id])
+    instance = read_picture(store, picture_id).workflow_instance_hash
+    assert instance is not None
+
+    def filed_before_and_handed_back(session):
+        picture = session.get(Picture, picture_id)
+        picture.comfyui_positive_prompt = None
+        picture.comfyui_loras = "[]"
+        # What 0173 writes over the "[]" the old scan left.
+        picture.comfyui_models = None
+        picture.workflow_hash_version = None
+        session.commit()
+
+    store.vault.run_task(filed_before_and_handed_back)
+    MissingComfyUIExtractionFinder(
+        database=store.vault,
+        image_root=store.image_root,
+        hub=store.hub,
+        library_uuid=LIBRARY,
+    ).find_task()._run_task()
+
+    picture = read_picture(store, picture_id)
+    assert_a1111_columns(picture)
+    assert picture.workflow_instance_hash == instance
+    assert picture.workflow_hash_version == HASH_VERSION
+
+
 def test_an_a1111_short_hash_is_verified_only_when_unambiguous(store):
     """One digest starting with it is that model; two leave it a filename match."""
     name = write_png(Path(store.image_root), "short.png", parameters=A1111_PARAMETERS)
@@ -4820,6 +4904,25 @@ def test_a_seed_int_would_refuse_is_no_seed():
     # The control: an ordinary seed still arrives, so the guard is not blanket.
     kept = reduce_a1111({"png": {"parameters": infotext(fields="Steps: 20, Seed: 7")}})
     assert kept.seed == "7"
+
+
+@pytest.mark.parametrize(
+    "prompt",
+    ["a" + " " * 200_000 + "b", "," + " " * 200_000 + "b", "<lora:a:" * 25_000],
+    ids=["spaces", "comma-then-spaces", "unclosed-tags"],
+)
+def test_a_crafted_long_prompt_is_read_quickly(prompt):
+    """The prompt has no length cap, so no pattern may be quadratic in it.
+
+    A quadratic pattern needs about 30 s here and a linear one milliseconds, so
+    the limit leaves room for a slow runner.
+    """
+    start = time.perf_counter()
+    columns = extract_generation_columns(
+        {"png": {"parameters": f"{prompt}\nSteps: 1, Sampler: Euler"}}
+    )
+    assert time.perf_counter() - start < 5
+    assert columns["positive_prompt"]
 
 
 def test_the_fields_regex_is_linear_in_the_line():

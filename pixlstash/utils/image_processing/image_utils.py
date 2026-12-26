@@ -32,15 +32,21 @@ from pixlstash.pixl_logging import get_logger
 from pixlstash.db_models.picture import Picture
 from pixlstash.services import model_mover
 from pixlstash.utils.atomic_write import replace_file
-from pixlstash.utils.comfyui_utilities import extract_comfy_workflow_info
+from pixlstash.utils.comfyui_utilities import extract_generation_columns
+from pixlstash.utils.image_processing.colour_profile import convert_for_display
 from pixlstash.utils.image_processing.orientation import (
     ORIENTATION_TAG,
     exif_transposed,
     opens_upright,
     readable_exif,
 )
+from pixlstash.utils.image_processing.pixel_depth import eight_bit
 from pixlstash.utils.image_processing.video_utils import VideoUtils
-from pixlstash.utils.path_utils import lexically_within, require_regular_file
+from pixlstash.utils.path_utils import (
+    lexically_within,
+    may_be_file,
+    require_regular_file,
+)
 
 logger = get_logger(__name__)
 
@@ -110,14 +116,18 @@ VIDEO_COPY_NAME = re.compile(r"^\d+\.mp4$")
 # hold changes, and none written by an earlier version is served.
 # "_watermarked" renders could be unmarked (#3047); "_watermarked-v2" and
 # "_oriented" ones could keep an orientation in their XMP or EXIF text, or
-# drop the EXIF (#3023, #3117).
-WATERMARK_CACHE_SUFFIX = "_watermarked-v3"
+# drop the EXIF (#3023, #3117). "_watermarked-v3" and "_watermarked-v4" ones
+# could show a CMYK picture in neon colours ("-v4" is the name the 16-bit grey
+# fix in #3924 writes).
+WATERMARK_CACHE_SUFFIX = "_watermarked-v5"
 ORIENTED_CACHE_SUFFIX = "_oriented-v2"
 #: Every suffix a cached render has been written under. Only the first two are
 #: served; renders under the others stay on disk from earlier versions.
 RENDER_CACHE_SUFFIXES = (
     WATERMARK_CACHE_SUFFIX,
     ORIENTED_CACHE_SUFFIX,
+    "_watermarked-v4",
+    "_watermarked-v3",
     "_watermarked-v2",
     "_watermarked",
     "_oriented",
@@ -714,7 +724,8 @@ class ImageUtils:
         """The renders the picture route cached for *file_path* that are on disk.
 
         Each is ``(stored, path)``: the name in *file_path*'s stored form, which
-        is what a picture row at that name holds, and where the file is.
+        is what a picture row at that name holds, and where the file is. One the
+        disk gives no answer about counts as there.
         """
         if not file_path:
             return []
@@ -722,7 +733,7 @@ class ImageUtils:
         found = []
         for suffix in (WATERMARK_CACHE_SUFFIX, ORIENTED_CACHE_SUFFIX):
             path = ImageUtils.render_cache_path(image_root, file_path, suffix)
-            if path and os.path.isfile(path):
+            if path and may_be_file(path):
                 found.append((f"{stem}{suffix}{ext}", path))
         return found
 
@@ -876,13 +887,16 @@ class ImageUtils:
         try:
             # Opening reads only the header, where Pillow refuses a picture
             # past its pixel limit. OpenCV's own limit is far higher.
+            # OpenCV reads a CMYK picture with no colour management, so that
+            # one goes through Pillow and its own profile.
             with Image.open(file_path) as pil_img:
-                img = cv2.imread(file_path)
-                if img is not None:
-                    return img
+                if pil_img.mode != "CMYK":
+                    img = cv2.imread(file_path)
+                    if img is not None:
+                        return img
                 pil_img = exif_transposed(pil_img)
                 if pil_img.mode not in ("RGB", "L"):
-                    pil_img = pil_img.convert("RGB")
+                    pil_img = convert_for_display(pil_img, source=file_path)
                 rgb = np.array(pil_img)
                 return cv2.cvtColor(rgb, cv2.COLOR_RGB2BGR)
         except Image.DecompressionBombError as exc:
@@ -1073,7 +1087,7 @@ class ImageUtils:
             try:
                 with Image.open(file_path) as img:
                     img = exif_transposed(img)
-                    return np.array(img.convert("RGB"))
+                    return np.array(convert_for_display(img, source=file_path))
             except Image.DecompressionBombError:
                 raise
             except Exception as exc:
@@ -1108,7 +1122,7 @@ class ImageUtils:
                 with Image.open(file_path) as img:
                     # Must be called before load()/convert(); no-op for non-JPEG.
                     img.draft("RGB", (max_side, max_side))
-                    img = exif_transposed(img)
+                    img = eight_bit(exif_transposed(img))
                     arr = np.array(img.convert("RGB"))
             except Image.DecompressionBombError:
                 raise
@@ -1222,8 +1236,9 @@ class ImageUtils:
                 pil_img.draft(
                     None, tuple(_THUMBNAIL_REDUCING_GAP * s for s in raw_target)
                 )
+            pil_img = eight_bit(pil_img)
             if pil_img.mode not in ("RGB", "L"):
-                pil_img = pil_img.convert("RGB")
+                pil_img = convert_for_display(pil_img)
             if pil_img.size != raw_target:
                 pil_img = pil_img.resize(
                     raw_target,
@@ -1759,9 +1774,9 @@ class ImageUtils:
         if not created_at:
             created_at = datetime.now(timezone.utc)
 
-        # Extract ComfyUI generation metadata once at import time so that
-        # text-embedding generation can read it from the DB without re-opening
-        # the file on every embedding run.
+        # Extract the generation metadata (a ComfyUI graph, else A1111 text)
+        # once at import time so that text-embedding generation can read it
+        # from the DB without re-opening the file on every embedding run.
         comfyui_positive_prompt = None
         # Always set to at least "[]" for non-video pictures so that
         # comfyui_models IS NULL can serve as the "not yet checked" sentinel.
@@ -1772,7 +1787,7 @@ class ImageUtils:
             loras = []
             try:
                 embedded_metadata = ImageUtils.extract_embedded_metadata(full_path)
-                workflow_info = extract_comfy_workflow_info(embedded_metadata)
+                workflow_info = extract_generation_columns(embedded_metadata)
                 if workflow_info:
                     comfyui_positive_prompt = (
                         workflow_info.get("positive_prompt") or None
@@ -1856,7 +1871,7 @@ class ImageUtils:
                 # draft() tells the JPEG decoder to use DCT subsampling - a no-op
                 # for other formats.  Must be called before load()/convert().
                 img.draft("RGB", (max_side, max_side))
-                img = exif_transposed(img)
+                img = eight_bit(exif_transposed(img))
                 arr = np.array(img.convert("RGB"))
 
             h, w = arr.shape[:2]

@@ -8,6 +8,7 @@ import json
 import os
 import tempfile
 
+import numpy as np
 from fastapi.testclient import TestClient
 from PIL import Image
 
@@ -16,6 +17,13 @@ from pixlstash.event_types import EventType
 from pixlstash.routes.characters import _face_thumbnail_crop_box
 from pixlstash.tasks.face_extraction_task import CROP_EXPAND_SCALE
 from pixlstash.server import Server
+from tests.cmyk_vectors import (
+    TOLERANCE,
+    cmyk_picture,
+    cmyk_profile,
+    left_and_right,
+    through_profile,
+)
 from tests.utils import upload_pictures_and_wait
 
 
@@ -604,6 +612,51 @@ def test_the_thumbnail_of_a_photo_stored_on_its_side_is_cut_as_shown():
             Image.open(io.BytesIO(resp.content)).convert("RGB").getpixel((128, 128))
         )
         assert r > 200 and b < 60, (r, g, b)
+    finally:
+        server.close()
+        temp_dir.cleanup()
+        gc.collect()
+
+
+def test_the_thumbnail_of_a_cmyk_photo_shows_the_colours_its_profile_gives():
+    """A face cut from a CMYK picture is in the colours its embedded profile
+    gives, as the picture itself shows, and carries no CMYK profile."""
+    temp_dir, client, server = _setup(workers=False)
+    try:
+        profile = cmyk_profile()
+        data = cmyk_picture(profile)
+        with open(os.path.join(server.vault.image_root, "print.jpg"), "wb") as fh:
+            fh.write(data)
+        char_id = client.post("/characters", json={"name": "Printed"}).json()[
+            "character"
+        ]["id"]
+
+        def _add(session):
+            picture = Picture(
+                file_path="print.jpg", format="jpg", width=1200, height=800
+            )
+            session.add(picture)
+            session.flush()
+            session.add(
+                Face(
+                    picture_id=picture.id,
+                    frame_index=0,
+                    face_index=0,
+                    character_id=char_id,
+                    bbox=[150, 300, 350, 500],
+                )
+            )
+            session.commit()
+
+        server.vault.db.run_task(_add)
+
+        resp = client.get(f"/characters/{char_id}/thumbnail")
+        assert resp.status_code == 200, resp.text
+        thumb = Image.open(io.BytesIO(resp.content))
+        assert "icc_profile" not in thumb.info
+        got = np.asarray(thumb.convert("RGB"))[96:160, 96:160].reshape(-1, 3)
+        cyan, _magenta = left_and_right(through_profile(data, profile))
+        assert np.abs(got.mean(axis=0) - cyan).max() < TOLERANCE, (got.mean(0), cyan)
     finally:
         server.close()
         temp_dir.cleanup()
