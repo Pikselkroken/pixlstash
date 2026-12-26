@@ -1692,12 +1692,15 @@ def _cmd_plugins_install(args: argparse.Namespace) -> int:
             print("Cancelled. Nothing was written.")
             return EXIT_REFUSED
 
-        plugin_install.install(plan, force=args.force)
         if changes:
+            # Before the plugin is copied, so a package that cannot be had
+            # leaves no plugin behind without it.
+            plugin_install.check_destination(plan, force=args.force)
             # The resolution that was shown and agreed to, not the file it came
             # from: re-reading the file would resolve it a second time and
             # could install something nobody was asked about.
             plugin_install.install_requirements(changes)
+        plugin_install.install(plan, force=args.force)
 
     print(f"Installed {plan.name} to {plan.destination}")
     if plan.kind == plugin_install.CAPTIONING:

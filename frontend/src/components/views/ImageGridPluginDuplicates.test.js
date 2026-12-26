@@ -80,6 +80,7 @@ function mountGrid() {
       // The lightbox, as far as a finished filter run reaches into it.
       stubs: {
         Lightbox: {
+          name: "Lightbox",
           template: "<div />",
           methods: { showRunResult, showPicture, removePictures: () => true },
         },
@@ -407,6 +408,82 @@ describe("ImageGrid - tidying the versions in a comparison", () => {
     const [url, options] = apiDelete.mock.calls.at(-1);
     expect(url).toBe("/pictures");
     expect(options.data.picture_ids).toEqual(["42"]);
+    wrapper.unmount();
+  });
+});
+
+// A filter installed in Settings (#3297). The server loads a new image filter
+// the next time its list is read, and nothing tells the grid when an install
+// ends: the pane may be closed by then, or in another window. So every menu
+// that offers Filters… reads the list again as it opens.
+describe("ImageGrid - a filter installed in Settings", () => {
+  const listReads = () =>
+    apiGet.mock.calls.filter(([url]) =>
+      String(url ?? "").endsWith("/pictures/plugins"),
+    ).length;
+  const settle = async () => {
+    for (let i = 0; i < 4; i++) await new Promise((r) => setTimeout(r, 0));
+  };
+  const listedNames = (wrapper) =>
+    wrapper.vm.availablePlugins.map((plugin) => plugin.name);
+  // The server now lists a filter installed since the grid mounted.
+  const serveSepiaToo = () => {
+    const served = apiGet.getMockImplementation();
+    apiGet.mockImplementation(async (url) => {
+      const answer = await served(url);
+      if (!String(url ?? "").endsWith("/pictures/plugins")) return answer;
+      const plugins = [...answer.data.plugins, { name: "sepia" }];
+      return { data: { plugins } };
+    });
+  };
+
+  it("shows in each Filters menu the next time it opens", async () => {
+    const wrapper = mountGrid();
+    await settle();
+    const before = listReads();
+    serveSepiaToo();
+
+    // The right-click menu.
+    wrapper.vm.contextMenuVisible = true;
+    await settle();
+    expect(listReads()).toBe(before + 1);
+    expect(listedNames(wrapper)).toEqual(["auto_crop", "blur", "sepia"]);
+    wrapper.vm.contextMenuVisible = false;
+    await settle();
+
+    // The selection pill's ⋯ menu.
+    wrapper.vm.toolbarSelectionMenuOpen = true;
+    await settle();
+    expect(listReads()).toBe(before + 2);
+
+    // The lightbox's Filters menu.
+    wrapper.findComponent({ name: "Lightbox" }).vm.$emit("filters-menu-open");
+    await settle();
+    expect(listReads()).toBe(before + 3);
+    wrapper.unmount();
+  });
+
+  it("keeps the list it has when the read fails", async () => {
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    const wrapper = mountGrid();
+    await settle();
+    const served = apiGet.getMockImplementation();
+    apiGet.mockImplementation(async (url) => {
+      if (String(url ?? "").endsWith("/pictures/plugins")) {
+        throw new Error("network down");
+      }
+      return served(url);
+    });
+
+    wrapper.vm.contextMenuVisible = true;
+    await settle();
+
+    expect(listedNames(wrapper)).toEqual(["auto_crop", "blur"]);
+    expect(warn).toHaveBeenCalledWith(
+      expect.stringContaining("Failed to load image plugins"),
+      expect.any(Error),
+    );
+    warn.mockRestore();
     wrapper.unmount();
   });
 });

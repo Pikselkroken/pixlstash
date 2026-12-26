@@ -2612,6 +2612,8 @@ const emit = defineEmits([
   "added-to-set",
   "set-project",
   "run-plugin",
+  // The grid reads the filter list again, so a new install shows (#3297).
+  "filters-menu-open",
   "request-context-menu",
   "character-created",
   // The Recipe tab's "Run…" (#1407). The Run popup is mounted in App.vue, so
@@ -2928,6 +2930,7 @@ watch(lightboxSelectedPluginName, () => {
 
 watch(pluginMenuOpen, (isOpen) => {
   if (!isOpen) return;
+  emit("filters-menu-open");
   if (!lightboxSelectedPluginName.value && lightboxPluginOptions.value.length) {
     lightboxSelectedPluginName.value = String(
       lightboxPluginOptions.value[0].name,

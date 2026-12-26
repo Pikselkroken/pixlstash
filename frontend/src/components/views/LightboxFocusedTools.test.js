@@ -916,3 +916,19 @@ describe("Extend's handles", () => {
     wrapper.unmount();
   });
 });
+
+// A filter installed in Settings shows here once the grid has read the list
+// again (#3297), and the grid does that when this menu opens.
+describe("the Filters menu", () => {
+  it("asks the grid to read the filter list again as it opens", async () => {
+    const wrapper = await openMeasured();
+    expect(wrapper.emitted("filters-menu-open")).toBeUndefined();
+    wrapper.vm.pluginMenuOpen = true;
+    await flush();
+    expect(wrapper.emitted("filters-menu-open")).toHaveLength(1);
+    wrapper.vm.pluginMenuOpen = false;
+    await flush();
+    expect(wrapper.emitted("filters-menu-open")).toHaveLength(1);
+    wrapper.unmount();
+  });
+});

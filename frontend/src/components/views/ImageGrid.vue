@@ -47,6 +47,7 @@
     @added-to-set="handleLightboxAddedToSet"
     @set-project="handleSetProjectForSelected"
     @run-plugin="handlePluginRunRequest"
+    @filters-menu-open="fetchAvailablePlugins"
     @request-context-menu="handleLightboxContextMenuRequest"
     @character-created="emit('refresh-sidebar')"
     @run-recipe="openRunForPicture"
@@ -2062,10 +2063,21 @@ async function fetchAvailablePlugins() {
     const plugins = Array.isArray(body?.plugins) ? body.plugins : [];
     availablePlugins.value = plugins.filter((plugin) => plugin && plugin.name);
   } catch (err) {
-    console.warn("Failed to load image plugins:", err);
-    availablePlugins.value = [];
+    // The menus keep the list they show until a read succeeds.
+    console.warn("Failed to load image plugins, keeping the last list:", err);
   }
 }
+
+// A filter installed in Settings loads on the server the next time its list
+// is read, however the install finished (the pane closed, another window).
+// So each surface that offers Filters… reads the list again as it opens: the
+// right-click menu, the pill's ⋯ menu and the lightbox's Filters menu.
+watch(
+  () => contextMenuVisible.value || toolbarSelectionMenuOpen.value,
+  (open) => {
+    if (open) fetchAvailablePlugins();
+  },
+);
 
 const allTaggerPlugins = ref([]);
 const taggerPlugins = computed(() =>
@@ -2822,6 +2834,8 @@ onMounted(() => {
 watch(
   () => props.backendUrl,
   () => {
+    // The list belongs to the server: a failed read must not keep another's.
+    availablePlugins.value = [];
     fetchAvailablePlugins();
   },
 );

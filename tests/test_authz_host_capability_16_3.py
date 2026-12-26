@@ -600,6 +600,12 @@ def test_host_capability_tier_split_is_49_local_7_loopback():
     /comfyui/pack/install``'s class, so loopback only. It takes no input.
     97 = 76 + 21 with ``POST /pictures/export/folder/selection`` (#3496):
     ``export/folder`` with the selection's ids in the body.
+    99 = 78 + 21 with ``POST`` and ``GET /plugins/install`` (#3297). The
+    POST runs pip and writes a plugin the server imports, the figures
+    install's class, but local rather than loopback, as the accepted design
+    for Settings > Plugins settled: it takes a catalogue name and nothing
+    else, so what can land is the reviewed repository at main. The GET is
+    its progress, kept on its tier.
 
     Arithmetic, not judgement."""
     loopback = {
@@ -614,7 +620,7 @@ def test_host_capability_tier_split_is_49_local_7_loopback():
     }
     assert loopback == _LOOPBACK_ROUTE_KEYS, loopback
     assert len(loopback) == 21, sorted(loopback)
-    assert len(local) == 76, sorted(local)
+    assert len(local) == 78, sorted(local)
 
 
 # ===========================================================================

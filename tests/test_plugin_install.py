@@ -20,9 +20,13 @@ import socket
 import subprocess
 import sys
 import tempfile
+import time
 import zipfile
+from importlib.metadata import version as metadata_version
 from pathlib import Path
+from types import SimpleNamespace
 
+import psutil
 import pytest
 
 from pixlstash import cli, plugin_install, tagger_plugins
@@ -1949,7 +1953,7 @@ def pip_report(monkeypatch, tmp_path):
                 return present[name]
             raise plugin_install.PackageNotFoundError(name)
 
-        monkeypatch.setattr(plugin_install.subprocess, "run", fake_run)
+        monkeypatch.setattr(plugin_install, "_run_to_end", fake_run)
         monkeypatch.setattr(plugin_install, "metadata_version", fake_version)
         return calls
 
@@ -2007,8 +2011,8 @@ def test_resolving_asks_pip_not_to_install_anything(pip_report, tmp_path):
 
 def test_a_pip_that_cannot_resolve_is_a_refusal_not_a_crash(monkeypatch, tmp_path):
     monkeypatch.setattr(
-        plugin_install.subprocess,
-        "run",
+        plugin_install,
+        "_run_to_end",
         lambda command, **kwargs: subprocess.CompletedProcess(
             command, 1, stdout="", stderr="ERROR: no matching distribution\n"
         ),
@@ -2018,6 +2022,222 @@ def test_a_pip_that_cannot_resolve_is_a_refusal_not_a_crash(monkeypatch, tmp_pat
 
     with pytest.raises(PluginError, match="no matching distribution"):
         plugin_install.resolve_requirements(requirements)
+
+
+def test_a_pip_that_hangs_is_stopped_with_what_it_started(monkeypatch, tmp_path):
+    """A build runs in processes of its own, which outlive a killed pip."""
+    started = tmp_path / "started"
+    build = (
+        "import os, pathlib, sys, time;"
+        "pathlib.Path(sys.argv[1]).write_text(str(os.getpid()));"
+        "time.sleep(60)"
+    )
+    # `python -m pip` runs this one: -m looks in the current folder first.
+    _write(
+        tmp_path / "pip.py",
+        "import subprocess, sys\n"
+        f"subprocess.run([sys.executable, '-c', {build!r}, {str(started)!r}])\n",
+    )
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr(plugin_install, "PIP_TIMEOUT_S", 5)
+
+    with pytest.raises(PluginError, match="did not finish"):
+        plugin_install._install_pins(["slow==1.0"], [])
+    pid = int(started.read_text())
+
+    def running() -> bool:
+        try:
+            return psutil.Process(pid).status() != psutil.STATUS_ZOMBIE
+        except psutil.NoSuchProcess:
+            return False
+
+    deadline = time.monotonic() + 5
+    while running() and time.monotonic() < deadline:
+        time.sleep(0.05)
+    assert not running()
+
+
+# ----------------------------------------------------------------------
+# Where packages go on the desktop app and in Docker
+# ----------------------------------------------------------------------
+#
+# The desktop app's bundled Python is read-only (AppImage), signed (macOS) or
+# replaced by every update (Windows). pip pointed at it fails, breaks the
+# signature, or falls back to a per-user folder other Pythons share.
+
+
+@pytest.fixture
+def bundled_runtime(monkeypatch, tmp_path, plugin_root):
+    """Run as the desktop app's Python, which has runtime.json beside it."""
+    resources = tmp_path / "resources"
+    _write(resources / "runtime.json", "{}")
+    monkeypatch.setattr(sys, "prefix", str(resources / "python"))
+    monkeypatch.setattr(sys, "path", list(sys.path))
+    version = f"py{sys.version_info.major}.{sys.version_info.minor}"
+    return plugin_root / "plugin-packages" / version
+
+
+def _pip_that_writes(module, monkeypatch, returncode=0) -> list[list[str]]:
+    """Stub pip with one that writes *module* to --target; return its argvs."""
+    commands: list[list[str]] = []
+
+    def fake_run(command, **_kwargs):
+        commands.append(command)
+        _write(Path(command[command.index("--target") + 1], module), "")
+        return subprocess.CompletedProcess(command, returncode, stderr="")
+
+    monkeypatch.setattr(plugin_install, "_run_to_end", fake_run)
+    return commands
+
+
+def test_the_desktop_app_installs_packages_into_the_user_data_folder(
+    bundled_runtime, monkeypatch
+):
+    change = plugin_install.DependencyChange(
+        "flask", "3.1.3", download_info=_entry("flask", "3.1.3")["download_info"]
+    )
+
+    commands = _pip_that_writes("flask.py", monkeypatch)
+    plugin_install.install_requirements([change])
+    assert commands[0][-1] == change.pin
+    assert [path.name for path in bundled_runtime.iterdir()] == ["1"]
+    assert (bundled_runtime / "1" / "flask.py").is_file()
+    # A filter that imports the package works without a restart.
+    assert sys.path[-1] == str(bundled_runtime / "1")
+
+
+def test_a_later_install_leaves_the_earlier_packages_alone(
+    bundled_runtime, monkeypatch
+):
+    """Two packages can share a top-level folder, as `google/` ones do."""
+    for module in ("google/first.py", "google/second.py"):
+        _pip_that_writes(module, monkeypatch)
+        plugin_install.install_requirements(
+            [plugin_install.DependencyChange("google-part", "1.0")]
+        )
+
+    assert (bundled_runtime / "1" / "google" / "first.py").is_file()
+    assert (bundled_runtime / "2" / "google" / "second.py").is_file()
+    # The newest comes first, so a newer version is the one that imports.
+    assert sys.path[-2:] == [str(bundled_runtime / "2"), str(bundled_runtime / "1")]
+
+
+def test_a_failed_install_leaves_no_partial_package(bundled_runtime, monkeypatch):
+    # Left by an install that was killed long ago.
+    abandoned = bundled_runtime / ".installing-old"
+    abandoned.mkdir(parents=True)
+    os.utime(abandoned, (0, 0))
+
+    _pip_that_writes("half.py", monkeypatch, returncode=1)
+    with pytest.raises(PluginError, match="The plugin was not installed"):
+        plugin_install.install_requirements(
+            [plugin_install.DependencyChange("half", "1.0")]
+        )
+    assert list(bundled_runtime.iterdir()) == []
+
+
+def test_a_package_that_needs_its_path_file_imports(bundled_runtime):
+    """pywin32 puts its modules in folders that its .pth file adds."""
+    _write(bundled_runtime / "1" / "zz_pth_dep.pth", "zz_pth_lib\n")
+    _write(bundled_runtime / "1" / "zz_pth_lib" / "zz_pth_module.py", "")
+
+    plugin_install.activate_packages()
+    plugin_install.activate_packages()
+    folder = str(bundled_runtime / "1")
+    added = str(bundled_runtime / "1" / "zz_pth_lib")
+    assert sys.path.count(added) == 1
+    # Still after the app's own packages.
+    assert sys.path.index(added) > sys.path.index(folder)
+
+
+def test_the_desktop_app_resolves_against_the_user_data_folder(
+    bundled_runtime, pip_report, tmp_path, monkeypatch
+):
+    """What earlier plugins put there is installed, not new."""
+    calls = pip_report(("flask", "3.1.3"), installed={})
+    requirements = _write(tmp_path / "requirements.txt", "flask\n")
+    for number in ("1", "2"):
+        (bundled_runtime / number).mkdir(parents=True)
+
+    plugin_install.resolve_requirements(requirements)
+    command = calls[0]
+    folders = command[command.index("-c") + 2]
+    assert folders.split(os.pathsep) == [
+        str(bundled_runtime / "2"),
+        str(bundled_runtime / "1"),
+    ]
+
+
+def test_the_resolver_finds_the_app_s_own_package_before_a_plugin_s(
+    bundled_runtime, tmp_path
+):
+    """A real pip, so its package search order is the one tested.
+
+    An app update can start shipping a package an earlier plugin installed.
+    The server imports the app's copy, so pip must judge a plan by that one.
+    """
+    shipped = metadata_version("pytest")
+    _write(
+        bundled_runtime / "1" / "pytest-0.0.1.dist-info" / "METADATA",
+        "Metadata-Version: 2.1\nName: pytest\nVersion: 0.0.1\n",
+    )
+    requirements = _write(
+        tmp_path / "requirements.txt", f"--no-index\npytest=={shipped}\n"
+    )
+
+    assert plugin_install.resolve_requirements(requirements) == []
+
+
+def test_the_desktop_app_refuses_to_replace_a_package_it_ships(
+    bundled_runtime, pip_report, tmp_path, monkeypatch
+):
+    """The folder comes last on sys.path, so the app's own copy would win."""
+    pip_report(("pillow", "11.0.0"), installed={"pillow": "12.3.0"})
+    requirements = _write(tmp_path / "requirements.txt", "pillow==11.0.0\n")
+
+    def found_in(folder):
+        return lambda _name: SimpleNamespace(locate_file=lambda _path: folder)
+
+    monkeypatch.setattr(
+        plugin_install, "distribution", found_in(tmp_path / "resources" / "python")
+    )
+    with pytest.raises(PluginError, match="cannot replace its own packages"):
+        plugin_install.resolve_requirements(requirements)
+
+    # One an earlier plugin put in the folder can be replaced.
+    monkeypatch.setattr(plugin_install, "distribution", found_in(bundled_runtime / "1"))
+    (change,) = plugin_install.resolve_requirements(requirements)
+    assert change.moves
+
+
+def test_the_desktop_app_checks_a_plugin_against_the_user_data_folder(
+    bundled_runtime, tmp_path, capsys
+):
+    """`plugins test` sees what the installer put there, as the server does."""
+    _write(bundled_runtime / "1" / "zz_plugin_dep" / "__init__.py", "")
+    plugin = _write(
+        tmp_path / "with_dep.py",
+        _template(
+            ("import TaggerPlugin\n", "import TaggerPlugin\nimport zz_plugin_dep\n")
+        ),
+    )
+
+    assert _check(plugin) == cli.EXIT_OK, capsys.readouterr().err
+
+
+def test_a_running_server_finds_packages_the_cli_installed(bundled_runtime, tmp_path):
+    """The CLI is another process, so the server has to look for new folders."""
+    from pixlstash.image_plugins.registry import ImagePluginManager
+
+    filters = tmp_path / "filters"
+    manager = ImagePluginManager(str(tmp_path / "built_in"), str(filters))
+    manager.reload()
+
+    _write(bundled_runtime / "1" / "zz_filter_dep.py", "")
+    _write(filters / "sepia.py", "import zz_filter_dep\n" + IMAGE_PLUGIN)
+    manager.reload()
+    assert manager.list_errors() == []
+    assert [plugin["name"] for plugin in manager.list_plugins()] == ["my_filter"]
 
 
 # ----------------------------------------------------------------------
@@ -2044,7 +2264,7 @@ def _installed_command(change, monkeypatch) -> list[str]:
         commands.append(command)
         return subprocess.CompletedProcess(command, 0)
 
-    monkeypatch.setattr(plugin_install.subprocess, "run", fake_run)
+    monkeypatch.setattr(plugin_install, "_run_to_end", fake_run)
     plugin_install.install_requirements(
         change if isinstance(change, list) else [change]
     )

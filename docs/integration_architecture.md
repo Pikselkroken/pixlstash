@@ -9,7 +9,7 @@
 ## Table of Contents
 
 1. [Single-Origin Model](#1-single-origin-model)
-2. [API Surface & URL Prefix](#2-api-surface--url-prefix) — incl. [2.13 The skin-detail contract](#213-the-skin-detail-contract)
+2. [API Surface & URL Prefix](#2-api-surface--url-prefix) — incl. [2.13 The skin-detail contract](#213-the-skin-detail-contract), [2.15 The plugin catalogue contract](#215-the-plugin-catalogue-contract-3297)
 3. [API Client (`apiClient.js`)](#3-api-client-apiclientjs)
 4. [Authentication & Session](#4-authentication--session)
 5. [Share Tokens (Public Read-Only Access)](#5-share-tokens-public-read-only-access)
@@ -2539,6 +2539,37 @@ restore applies what still has a target and lists the rest:
 - `nothing_applied` is true only when something was skipped and the restore
   changed no picture. The server works it out from what it wrote, without
   reading the pictures again.
+
+### 2.15 The plugin catalogue contract (#3297)
+
+Settings › Plugins lists the published plugins and installs one by name. The
+backend half is in backend §8.4.
+
+| Method | Path | Policy | Answer |
+|---|---|---|---|
+| GET | `/plugins/catalogue` | owner only | `{plugins: [{kind: "captioning"\|"image", name, display_name, summary, author, license, installed, problem}], can_install}`. 502 when the plugins repository cannot be downloaded |
+| POST | `/plugins/install` | local owner only | The install status, at once. Body `{name, skip_packages?, accept?: [key...]}`; any other field is a 422, so there is no URL, ref or path. 409 while another install runs |
+| GET | `/plugins/install` | local owner only | The install status |
+
+The install status is `{status: "idle"|"running"|"needs_confirmation"|"done"|"failed",
+name, display_name, kind, step, message, changes: [{name, version, installed,
+moves, url, key}], options, warnings, packages_skipped,
+restart_required, pending_restart: [display name...]}`.
+
+- **The client polls.** There is no WebSocket event; the pane reads
+  `GET /plugins/install` about once a second while `status` is `running`.
+- **Confirmation.** A plugin that needs any package stops at
+  `needs_confirmation`, with nothing written. The client shows the `changes`
+  and sends the same `name` again with every `key` in `accept` (or
+  `skip_packages: true`). A resolution that changed in between stops again.
+- **`failed`** means the plugin was not installed, so the same request can be
+  sent again.
+- **`can_install`** is the install route's own locality test. When it is false
+  the pane shows why instead of the buttons; the install routes would answer
+  403.
+- **`pending_restart`** lasts until the process restarts. An image filter is
+  never in it unless pip replaced a package or a loaded module; it loads on
+  the next `GET /pictures/plugins`.
 
 ---
 
