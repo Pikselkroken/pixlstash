@@ -2922,7 +2922,6 @@ export const useModelShelfStore = defineStore("modelShelf", () => {
     useOperationStore().showLocalReceipt({
       summary: text,
       icon: SET_RECEIPT_ICONS[verb],
-      destructive: verb === "delete",
       undo: async () => {
         try {
           // `false` is an undo that failed through a verb which already said
@@ -4787,7 +4786,6 @@ export const useModelShelfStore = defineStore("modelShelf", () => {
       useOperationStore().showLocalReceipt({
         summary: text,
         icon: "mdi-trash-can-outline",
-        destructive: true,
         undo: async () => {
           restored = await undoDelete(token);
           return restored.length > 0;

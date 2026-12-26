@@ -117,16 +117,22 @@ def test_a_newer_valid_recipe_replaces_the_shipped_one(site):
     result = preset_updates.check()
     assert result == {
         "checked": True,
-        "updated": [{"id": "zimage-turbo", "label": "Z-Image Turbo", "version": 2}],
+        "updated": [
+            {
+                "id": "zimage-turbo",
+                "label": "Z-Image Turbo",
+                "version": site["newer"]["version"],
+            }
+        ],
         "error": None,
     }
     in_use = presets.get_preset("zimage-turbo")
-    assert in_use["version"] == 2
+    assert in_use["version"] == site["newer"]["version"]
     assert in_use["effort"]["standard"]["train.lr"] == 0.00015
     # Kept beside the hub: a fresh read (the next start) still uses it.
     presets.reload()
-    assert presets.get_preset("zimage-turbo")["version"] == 2
-    # Checking again fetches the index only: version 2 is not above 2.
+    assert presets.get_preset("zimage-turbo")["version"] == site["newer"]["version"]
+    # Checking again fetches the index only: the version is not above itself.
     site["fetched"].clear()
     assert preset_updates.check()["updated"] == []
     assert site["fetched"] == ["index.json"]
@@ -137,14 +143,14 @@ def test_a_newer_valid_recipe_replaces_the_shipped_one(site):
     [
         {"sha256": "0" * 64},
         {"min_pixlstash": "1.14.0"},
-        {"version": 3},  # the file says 2
+        {"version": 99},  # the file says otherwise
         {"id": "unknown-family"},
     ],
 )
 def test_a_recipe_that_does_not_verify_is_ignored(site, entry):
     site["publish"](site["newer"], **entry)
     assert preset_updates.check()["updated"] == []
-    assert presets.get_preset("zimage-turbo")["version"] == 1
+    assert presets.get_preset("zimage-turbo")["version"] == _shipped()["version"]
 
 
 def test_a_recipe_that_changes_a_model_source_is_ignored(site):
@@ -163,7 +169,7 @@ def test_an_unreachable_site_changes_nothing_and_says_so(site):
     assert result["checked"] is True
     assert result["updated"] == []
     assert "pixlstash.dev" in result["error"]
-    assert presets.get_preset("zimage-turbo")["version"] == 1
+    assert presets.get_preset("zimage-turbo")["version"] == _shipped()["version"]
 
 
 def test_the_automatic_check_runs_at_most_once_a_day(site):
@@ -180,13 +186,13 @@ def test_the_automatic_check_runs_at_most_once_a_day(site):
 
 
 def test_a_cached_recipe_no_newer_than_the_shipped_one_is_ignored(site):
-    """After an app upgrade ships version 2, a cached version 2 is not used."""
+    """After an app upgrade ships the cached version, the cached one is not used."""
     preset_updates.check()
     shipped = copy.deepcopy(_shipped())
-    shipped["version"] = 2
+    shipped["version"] = site["newer"]["version"]
     cached = os.path.join(presets.cache_dir(), "zimage-turbo.json")
     with open(cached, encoding="utf-8") as handle:
-        assert json.load(handle)["version"] == 2
+        assert json.load(handle)["version"] == site["newer"]["version"]
     assert presets._cached(shipped) is None
 
 
@@ -199,7 +205,7 @@ def test_a_tampered_cache_file_falls_back_to_the_shipped_recipe(site):
     with open(cached, "w", encoding="utf-8") as handle:
         json.dump(preset, handle)
     presets.reload()
-    assert presets.get_preset("zimage-turbo")["version"] == 1
+    assert presets.get_preset("zimage-turbo")["version"] == _shipped()["version"]
 
 
 # ---------------------------------------------------------------------------

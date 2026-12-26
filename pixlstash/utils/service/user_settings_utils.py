@@ -19,6 +19,10 @@ logger = get_logger(__name__)
 LAST_SEEN_VERSION_MAX_LENGTH = 64
 WHATS_CHANGED_KEYS = frozenset({"done", "checklist", "card"})
 WHATS_CHANGED_MAX_DONE = 16
+# Only the owner writes the undesired tags; the caps keep a bad client from
+# storing a list every tagging run then has to compare against.
+UNDESIRED_TAGS_MAX = 500
+UNDESIRED_TAG_MAX_LENGTH = 100
 WHATS_CHANGED_STEP_RE = re.compile(r"[a-z0-9_-]{1,32}")
 
 
@@ -115,7 +119,10 @@ def serialize_user_config(user) -> dict:
         DEFAULT_SMART_SCORE_PENALIZED_TAG_WEIGHT,
     )
     from pixlstash.utils.quality.smart_score_utils import smart_score_penalised_tags
-    from pixlstash.utils.service.caption_utils import normalize_hidden_tags
+    from pixlstash.utils.service.caption_utils import (
+        normalize_hidden_tags,
+        stored_undesired_tags,
+    )
 
     default_user = User()
     source = user or default_user
@@ -212,6 +219,9 @@ def serialize_user_config(user) -> dict:
         default_weight=DEFAULT_SMART_SCORE_PENALIZED_TAG_WEIGHT,
     )
     config["hidden_tags"] = normalize_hidden_tags(getattr(source, "hidden_tags", None))
+    config["undesired_tags"] = stored_undesired_tags(
+        getattr(source, "undesired_tags", None)
+    )
     config["sort_order"] = config["sort"]
     if config.get("max_vram_gb") is None:
         config["max_vram_gb"] = default_max_vram_gb()
@@ -326,7 +336,10 @@ def apply_user_config_patch(user, patch_data) -> bool:
     """
     from pixlstash.db_models import DEFAULT_SMART_SCORE_PENALIZED_TAG_WEIGHT
     from pixlstash.utils.quality.smart_score_utils import smart_score_penalised_tags
-    from pixlstash.utils.service.caption_utils import normalize_hidden_tags
+    from pixlstash.utils.service.caption_utils import (
+        normalize_hidden_tags,
+        normalize_undesired_tags,
+    )
 
     allowed_fields = {
         "description",
@@ -363,6 +376,7 @@ def apply_user_config_patch(user, patch_data) -> bool:
         "smart_score_penalised_tags",
         "hidden_tags",
         "apply_tag_filter",
+        "undesired_tags",
         "keep_models_in_memory",
         "max_vram_gb",
         "check_for_updates",
@@ -496,6 +510,27 @@ def apply_user_config_patch(user, patch_data) -> bool:
             new_value = json.dumps(normalized)
             if user.hidden_tags != new_value:
                 user.hidden_tags = new_value
+                updated = True
+            continue
+        if key == "undesired_tags":
+            if value in ("", None, "null"):
+                normalized = []
+            else:
+                normalized = normalize_undesired_tags(value)
+                if normalized is None:
+                    raise ValueError("undesired_tags must be a JSON list of strings")
+                if len(normalized) > UNDESIRED_TAGS_MAX:
+                    raise ValueError(
+                        f"undesired_tags holds at most {UNDESIRED_TAGS_MAX} tags"
+                    )
+                if any(len(tag) > UNDESIRED_TAG_MAX_LENGTH for tag in normalized):
+                    raise ValueError(
+                        "an undesired tag is at most "
+                        f"{UNDESIRED_TAG_MAX_LENGTH} characters long"
+                    )
+            new_value = json.dumps(normalized)
+            if user.undesired_tags != new_value:
+                user.undesired_tags = new_value
                 updated = True
             continue
         if key == "apply_tag_filter":
