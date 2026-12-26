@@ -1022,10 +1022,9 @@ def convert_to_sheet(graph: dict) -> dict:
 def _save_with_save_image(nodes: dict) -> None:
     """Swap each ``SaveImageAdvanced`` in *nodes* for a ``SaveImage``.
 
-    PixlStash collects a run's pictures from the savers it knows, and the
-    advanced one is not among them (it can write EXR or AVIF too). A sheet is
-    a PNG either way. The advanced saver hands its picture on; whatever read
-    that reads the decoded picture instead.
+    The advanced one can write EXR or AVIF too, and a sheet is a PNG whatever
+    the workflow chose. It also hands its picture on; whatever read that reads
+    the decoded picture instead.
     """
     for node_id, node in nodes.items():
         if node["class_type"] != "SaveImageAdvanced":

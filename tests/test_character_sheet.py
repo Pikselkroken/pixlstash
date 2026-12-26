@@ -438,8 +438,8 @@ def test_converting_to_a_sheet_workflow_gives_the_canvas_a_size_of_its_own(laten
 
 def test_a_qwen_image_2_1_edit_takes_the_canvas_side_of_its_switch():
     """Qwen-Image 2.1's template switches between the picture's own latent
-    and an empty canvas, and saves through ``SaveImageAdvanced``, which
-    PixlStash collects nothing from (#2700)."""
+    and an empty canvas, and saves through ``SaveImageAdvanced``, which can
+    write EXR; a sheet is always a PNG (#2700)."""
     graph = {
         "1": {"class_type": "LoadImage", "inputs": {"image": "a.png"}},
         "2": {

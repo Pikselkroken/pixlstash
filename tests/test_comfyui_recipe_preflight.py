@@ -453,9 +453,16 @@ class TestFalsePositiveTraps:
 
 
 class TestSaveImageDetection:
-    def test_reports_a_graph_that_writes_an_image(self):
-        graph = {"9": {"class_type": "SaveImage", "inputs": {}}}
-        assert preflight_prompt(graph, {"SaveImage": {}})["has_save_image"] is True
+    @pytest.mark.parametrize("saver", ["SaveImage", "SaveImageAdvanced"])
+    def test_reports_a_graph_that_writes_an_image(self, saver):
+        graph = {"9": {"class_type": saver, "inputs": {}}}
+        assert preflight_prompt(graph, {saver: {}})["has_save_image"] is True
+
+    def test_a_saver_that_reports_no_file_does_not_count(self):
+        # It sends its picture over the websocket: nothing is in the history.
+        graph = {"9": {"class_type": "SaveImageWebsocket", "inputs": {}}}
+        info = {"SaveImageWebsocket": {}}
+        assert preflight_prompt(graph, info)["has_save_image"] is False
 
     def test_reports_a_graph_saved_by_the_pixlstash_node(self):
         # The PixlStash saver uploads into the vault itself instead of writing

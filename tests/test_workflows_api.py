@@ -15422,13 +15422,15 @@ def test_each_save_node_keeps_its_own_prefix_under_the_stack_tag(i2i):
         "SaveAnimatedWEBP",
         "SaveAnimatedPNG",
         "VHS_VideoCombine",
+        "SaveImageAdvanced",
     ],
 )
 def test_a_graph_that_saves_a_video_runs_and_its_saver_is_tagged(
     i2i, monkeypatch, saver
 ):
     """An image-to-video graph ends in a video saver and in no `SaveImage`: it
-    runs, that saver is the node collected, and its prefix carries the tags."""
+    runs, that saver is the node collected, and its prefix carries the tags.
+    So does a graph that ends in ComfyUI's advanced picture saver."""
     i2i.graph["4"] = {
         "class_type": saver,
         "inputs": {"filename_prefix": f"video/out__wf_{'c' * 32}", "video": ["3", 0]},

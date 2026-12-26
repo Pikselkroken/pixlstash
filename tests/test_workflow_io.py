@@ -75,6 +75,7 @@ BUILT_IN = (
     / "built-in"
 )
 UI_FIXTURES = pathlib.Path(__file__).parent / "comfyui_workflows"
+TEMPLATES = BUILT_IN.parents[1] / "workflow_templates"
 
 
 def _load(path: pathlib.Path) -> dict:
@@ -155,6 +156,27 @@ def test_a_video_save_is_a_save_node():
     found = detect_workflow_io(_load(UI_FIXTURES / "video_wan2_2_14B_t2v.json"))
     assert found.save_nodes == ("80",)
     assert found.valid
+
+
+def test_a_template_that_ends_in_the_advanced_saver_saves_a_picture():
+    """ComfyUI's own templates moved from ``SaveImage`` to it, and each was
+    refused as a graph that saves nothing. Every one of its savers counts, also
+    beside a ``SaveImage`` (one template has both)."""
+    seen = 0
+    for path in sorted(TEMPLATES.glob("*.json")):
+        document = _load(path)
+        savers = {
+            str(node["id"])
+            for node in document.get("nodes") or []
+            if node.get("type") == "SaveImageAdvanced" and node.get("mode", 0) == 0
+        }
+        if not savers:
+            continue
+        seen += 1
+        found = detect_workflow_io(document)
+        assert found.valid, path.name
+        assert savers <= set(found.save_nodes), path.name
+    assert seen
 
 
 def test_two_save_nodes_are_reported():
