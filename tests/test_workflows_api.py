@@ -17257,6 +17257,29 @@ def test_a_lora_comfy_cloud_lacks_by_name_says_why_it_cannot_be_sent(
     assert model.get("upload_sha256") == (None if why else RUN_ADAPTER_DIGEST)
 
 
+@pytest.mark.parametrize("state", ["present", "missing", "unreachable", "removed"])
+def test_a_lora_is_offered_wherever_the_shelf_has_it(runnable, monkeypatch, state):
+    """What the last scan could not reach may be back: the upload looks."""
+    conn = sqlite3.connect(":memory:")
+    conn.row_factory = sqlite3.Row
+    conn.execute("CREATE TABLE model (id, sha256, filename, file_kind)")
+    conn.execute("CREATE TABLE model_file (model_id, state)")
+    conn.execute(
+        "INSERT INTO model VALUES (1, ?, ?, 'adapter')",
+        (RUN_ADAPTER_DIGEST, RUN_ADAPTER_FILENAME),
+    )
+    conn.execute("INSERT INTO model_file VALUES (1, ?)", (state,))
+    hub = SimpleNamespace(fetchall=lambda *args: conn.execute(*args).fetchall())
+    monkeypatch.setattr(comfy_cloud_uploads, "why_not", lambda _hub, _sha: None)
+    model = {"file": RUN_ADAPTER_FILENAME, "folder": "loras"}
+    group = SimpleNamespace(
+        reasons=[{"code": "missing_models", "models": [model]}], bypassed_loras=[]
+    )
+    workflows_routes._mark_not_on_cloud([group], hub)
+    assert ("upload_sha256" in model) is (state != "removed")
+    conn.close()
+
+
 def test_an_added_lora_comfy_cloud_lacks_is_missing_not_uninstallable(loaderless):
     """The nodes the splice's own sentence asks for cannot be installed on Comfy
     Cloud: the LoRA is offered for upload there instead."""

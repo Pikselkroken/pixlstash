@@ -1019,15 +1019,19 @@ def put_back(
     placed = []
     moved: dict[str, dict] = {}
 
-    def put(target: dict, path: list, value) -> None:
-        holder = _holder_of(target, path)
-        if _at(holder, path[-1]) not in _NOTHING:
-            return
-        if isinstance(holder, dict) and isinstance(path[-1], str):
-            holder[path[-1]] = value
-        elif isinstance(holder, list) and isinstance(path[-1], int):
-            if path[-1] < len(holder):
-                holder[path[-1]] = value
+    def put(target: dict, path: list, value) -> bool:
+        """Whether *value* is there now, or what stands in for it."""
+        holder, step = _holder_of(target, path), path[-1]
+        if _at(holder, step) not in _NOTHING:
+            return True
+        if isinstance(holder, dict) and isinstance(step, str):
+            holder[step] = value
+        elif isinstance(holder, list) and step in range(len(holder)):
+            holder[step] = value
+        else:
+            # A slot, a group or a link that was deleted takes what it held along.
+            return path[0] not in ("properties", "widgets_values")
+        return True
 
     for entry in entries:
         where, node_id, kind, path, value, *place = entry
@@ -1055,18 +1059,22 @@ def put_back(
             same and switched <= {_same(list(key))},
         ):
             continue
-        placed.append(entry)
-        put(target, path, value)
+        if put(target, path, value):
+            placed.append(entry)
     for kind, gone in moved.items():
         # Settings of nodes that moved: theirs again where they all had the same.
         settings = [[entry[3:5] for entry in held] for held in gone.values()]
         if any(held != settings[0] for held in settings):
             continue
-        for held in gone.values():
-            placed.extend(held)
-        for node in new[kind]:
-            for path, value in deepcopy(settings[0]):
+        if all(
+            [
                 put(node, path, value)
+                for node in new[kind]
+                for path, value in deepcopy(settings[0])
+            ]
+        ):
+            for held in gone.values():
+                placed.extend(held)
     for where, node in removed.get("odd") or []:
         holder = holders.get(where) or {}
         if isinstance(holder.get("nodes"), list):

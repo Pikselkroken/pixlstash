@@ -3115,9 +3115,10 @@ def _mark_not_on_cloud(groups: list[RunGroup], hub) -> None:
         if model.get("folder") != comfy_cloud_uploads.LORA_FOLDER:
             continue
         name = normalized_filename(str(model["file"]))
+        # Whatever the last scan made of it: `why_not` looks in every place.
         rows = hub.fetchall(
             "SELECT DISTINCT m.sha256 FROM model m JOIN model_file f "
-            "ON f.model_id = m.id AND f.state = 'present' "
+            "ON f.model_id = m.id AND f.state != 'removed' "
             "WHERE lower(m.filename) = ? AND m.file_kind = ? "
             "AND m.sha256 IS NOT NULL",
             (name, FILE_ADAPTER),

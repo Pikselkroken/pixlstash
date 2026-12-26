@@ -2489,6 +2489,26 @@ def test_a_key_typed_in_a_plain_field_too_stays_here(as_object):
     assert SECRET not in json.dumps(document)
 
 
+@pytest.mark.parametrize("moved", [0, 10])
+def test_settings_with_no_place_to_go_are_kept_with_the_workflow_here(moved):
+    _layout, document, removed = _sent(
+        _bypassed(widgets_values=[], properties={"kept": SECRET})
+    )
+    document["nodes"][-1] |= {"id": 9 + moved, "properties": None}
+    _back, apart = put_back(document, removed, _KEYED)
+    assert apart is not None and SECRET not in json.dumps(apart)
+
+
+def test_what_a_deleted_slot_held_goes_with_it():
+    slots = [{"name": n, "type": "STRING", "link": None, "odd": 1} for n in "ab"]
+    _layout, document, removed = _sent(_bypassed(type="Gone", inputs=slots))
+    assert [e for e in removed["left"] if e[3][0] == "inputs"]
+    del document["nodes"][-1]["inputs"][1]
+    back, apart = put_back(document, removed, _KEYED)
+    assert apart is None
+    assert [s["odd"] for s in back["nodes"][-1]["inputs"]] == [1]
+
+
 def test_the_settings_of_a_moved_node_follow_it():
     """Unknown properties: many nodes have some, and most have the same."""
     ones = [_bypassed(id=i, widgets_values=[], properties={"p": "x"}) for i in (8, 9)]
