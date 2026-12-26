@@ -1319,7 +1319,10 @@ def test_overlapping_imports_of_one_new_file_add_it_once(
     first found no match. The second must find the first's row, not add one."""
     srv, client = owner_server
     data = _png_bytes(color=(5, 150, 220))
-    real = ImageUtils.create_picture_from_bytes
+    writer = (
+        "create_picture_from_file" if path == "staging" else "create_picture_from_bytes"
+    )
+    real = getattr(ImageUtils, writer)
     second: list[threading.Thread] = []
     second_result: list[tuple[list[int], list[int]]] = []
 
@@ -1337,9 +1340,7 @@ def test_overlapping_imports_of_one_new_file_add_it_once(
             second[0].join(timeout=1.0)
         return real(*args, **kwargs)
 
-    monkeypatch.setattr(
-        ImageUtils, "create_picture_from_bytes", staticmethod(second_import_starts)
-    )
+    monkeypatch.setattr(ImageUtils, writer, staticmethod(second_import_starts))
     _import_by(path, srv, client, data, os.path.realpath(tmp_path))
     second[0].join(timeout=30)
 
