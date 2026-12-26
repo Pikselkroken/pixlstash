@@ -594,7 +594,8 @@ def scrapheap_vanished_pictures_in_session(
     for pic_id, seen_path in decisions:
         if pic_id in locked:
             continue
-        pic = session.get(Picture, pic_id)
+        with session.no_autoflush:
+            pic = session.get(Picture, pic_id)
         if pic is None or pic.deleted:
             continue
         if pic.file_path != seen_path:
@@ -678,7 +679,8 @@ def restore_returned_pictures_in_session(
     restored: list[int] = []
     affected_stacks: set[int] = set()
     for pic_id, seen_path in decisions:
-        pic = session.get(Picture, pic_id)
+        with session.no_autoflush:
+            pic = session.get(Picture, pic_id)
         if pic is None or pic.file_path != seen_path or not is_vanished(pic):
             continue
         take_out_of_scrapheap(pic)
