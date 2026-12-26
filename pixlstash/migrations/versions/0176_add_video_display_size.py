@@ -13,8 +13,8 @@ which ones are stretched.
 
 Additive: an older build ignores the two columns.
 
-Revision ID: 0175_add_video_display_size
-Revises: 0174_add_tag_source
+Revision ID: 0176_add_video_display_size
+Revises: 0175_add_picture_vanished_at
 Create Date: 2026-12-19
 """
 
@@ -24,8 +24,8 @@ import sqlalchemy as sa
 from alembic import op
 
 # revision identifiers, used by Alembic.
-revision: str = "0175_add_video_display_size"
-down_revision: Union[str, None] = "0174_add_tag_source"
+revision: str = "0176_add_video_display_size"
+down_revision: Union[str, None] = "0175_add_picture_vanished_at"
 branch_labels: Union[str, Sequence[str], None] = None
 depends_on: Union[str, Sequence[str], None] = None
 

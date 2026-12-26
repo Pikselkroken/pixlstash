@@ -2727,6 +2727,7 @@ def test_the_models_declare_autoincrement_on_every_rowid_table():
 # Columns migrations after 0156 add. The 0156 test leaves exactly these out of
 # its comparison, so a column the rebuild itself added would still fail it.
 _COLUMNS_ADDED_AFTER_0156 = {
+    ("picture", "vanished_at"),
     ("reference_folder", "mount_points"),
     ("user", "stack_cover_order"),
 }
@@ -3340,8 +3341,8 @@ def test_0174_adds_tag_source_to_a_populated_vault():
         assert again.returncode == 0, again.stderr
 
 
-def test_0175_adds_the_display_size_and_clears_every_video_thumbnail():
-    """0175 adds the two display size columns, and clears the thumbnail size
+def test_0176_adds_the_display_size_and_clears_every_video_thumbnail():
+    """0176 adds the two display size columns, and clears the thumbnail size
     and square crop of every video so the sweep renders it again in the shape
     it plays at and fills them; a still keeps its thumbnail."""
     with tempfile.TemporaryDirectory() as tmp:
@@ -3366,7 +3367,9 @@ def test_0175_adds_the_display_size_and_clears_every_video_thumbnail():
             )
             conn.commit()
 
-        down = run_alembic(["downgrade", "0174_add_tag_source"], db_url, MIGRATIONS_DIR)
+        down = run_alembic(
+            ["downgrade", "0175_add_picture_vanished_at"], db_url, MIGRATIONS_DIR
+        )
         assert down.returncode == 0, down.stderr
         with contextlib.closing(sqlite3.connect(db_path)) as conn:
             columns = {row[1] for row in conn.execute("PRAGMA table_info(picture)")}
