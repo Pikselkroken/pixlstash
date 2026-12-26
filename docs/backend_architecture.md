@@ -5284,6 +5284,28 @@ A1111's 8-digit hash from 2022 is not a sha256 prefix and is dropped. Migration
 `0119` hands back every PNG, JPEG and WebP stamped scanned with no keys, so
 existing A1111 pictures are read once.
 
+**An A1111 picture's columns are filled from the same reduction.** Both writers
+of `comfyui_positive_prompt`, `comfyui_models` and `comfyui_loras` (the import
+path and `ComfyUIExtractionTask`) call `comfyui_utilities.extract_generation_columns`:
+a ComfyUI graph answers first, as before, and with none the A1111 reduction gives
+every checkpoint the run loaded (the base, the refiner and the hires one, each
+once, as a ComfyUI graph lists each loader's), the LoRA names and the prompt
+with its `<lora:…>` tags taken out (`a1111_recipe.readable_prompt`). Before
+this, both read ComfyUI only, so an A1111 picture had no Model row in Info, was
+in no model or LoRA filter, and its prompt never reached the text embedding
+search reads. Migration `0175` hands back the pictures with all three columns
+empty that are filed on a recipe or were never scanned
+(`workflow_hash_version IS NULL`: checked once with no hub, and the scan with a
+hub fills only NULL columns, so it kept the empty values), clearing
+`workflow_hash_version` and `comfyui_models` as `0129` and `0130` did, so the
+finder re-reads them with or without a hub. With a hub every A1111 picture is
+filed (`0119` handed back the ones scanned before the reduction, and a reduction
+is well formed by construction, so the hash layer does not refuse one), so a
+scanned photo, which carries no keys, is left alone. The
+condition also takes a ComfyUI picture whose graph has no prompt, model or LoRA;
+its re-read writes the same empty values, keeps its workflow keys and leaves the
+text embedding alone, so it costs one file read.
+
 **The rule the marker turns on: a property of the picture marks it scanned, a
 failure of our own machinery does not.** No graph, an unreadable file, a video
 and a graph the hash layer *refuses* are all facts about the picture that a
@@ -15463,8 +15485,8 @@ verdict, `looks_like_prompt`, is `prompt_match >= PROMPT_MATCH_THRESHOLD`
 migration that NULLs the column.
 
 - **Prompt source**: `picture.comfyui_positive_prompt`, the executed graph's
-  positive prompt. The negative prompt is never used. A1111 pictures carry no
-  stored prompt today, so they stay NULL.
+  positive prompt, or for an A1111 picture its infotext prompt without the
+  `<lora:…>` tags. The negative prompt is never used.
 - **Cleaning** (`clean_prompt`): `<lora:…>`-style tags, `embedding:x`
   references, attention weights and their brackets and `BREAK` / `AND` are
   dropped; every word stays, LoRA trigger words included. A prompt that cleans
