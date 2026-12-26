@@ -924,15 +924,17 @@
       </div>
       <div v-if="showShareOrMoveGroup" class="ctx-sep" />
 
-      <!-- ── Remove / Delete ───────────────────────────────────────────
-           The trailing danger group. Keep cover only lives under Edit stack ▸,
-           next to the other actions on a stack. -->
+      <!-- ── Restore / Delete ──────────────────────────────────────────
+           The trailing group. Keep cover only lives under Edit stack ▸, next
+           to the other actions on a stack. Restore undoes a delete, so it is
+           not drawn as one (as in the lightbox's Scrapheap menu above). -->
       <button
         v-if="showRemoveButton"
-        class="ctx-item ctx-item--danger"
+        class="ctx-item"
         :disabled="!selectedImageIds.length || isReadOnly"
         @click="onAction('remove-from-group')"
       >
+        <v-icon class="ctx-icon">mdi-backup-restore</v-icon>
         {{ removeButtonLabel }}
       </button>
       <button
