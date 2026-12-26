@@ -9,10 +9,15 @@ out on black in its thumbnail, its colour summary and its caption.
 Every reader that hands a picture to something without an alpha channel (the
 thumbnail, the ML loaders, the served watermark render) goes through
 :func:`opaque_rgb` instead. It lays the picture over :data:`ALPHA_BACKGROUND`
-first, so the result depends only on what the picture shows.
+first, so the result depends only on what the picture shows. It also scales
+16-bit grey and takes a CMYK picture through its profile
+(:func:`~pixlstash.utils.image_processing.colour_profile.convert_for_display`),
+so a reader that uses it needs no other conversion.
 """
 
 from PIL import Image
+
+from pixlstash.utils.image_processing.colour_profile import convert_for_display
 
 # White, as in vLLM's ``rgba_to_rgb`` and kornia's ``rgba_to_rgb`` defaults:
 # the paper a logo, sticker or cut-out is usually shown on, and the background
@@ -22,13 +27,14 @@ from PIL import Image
 ALPHA_BACKGROUND = (255, 255, 255)
 
 
-def opaque_rgb(img: Image.Image) -> Image.Image:
+def opaque_rgb(img: Image.Image, *, source: str | None = None) -> Image.Image:
     """Return *img* as a new RGB image, laid over white where it is transparent.
 
-    A picture without transparency data is converted as it is.
+    A picture without transparency data is converted as it is. *source* is the
+    file *img* was read from, for the warning about an unreadable profile.
     """
     if not img.has_transparency_data:
-        return img.convert("RGB")
-    rgba = img.convert("RGBA")
+        return convert_for_display(img, source=source)
+    rgba = convert_for_display(img, "RGBA", source=source)
     background = Image.new("RGBA", rgba.size, ALPHA_BACKGROUND + (255,))
     return Image.alpha_composite(background, rgba).convert("RGB")

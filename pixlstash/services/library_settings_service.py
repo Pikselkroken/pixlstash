@@ -22,7 +22,7 @@ from sqlmodel import Session, select
 
 from pixlstash.database import DBPriority
 from pixlstash.db_models.library_settings import LibrarySettings
-from pixlstash.db_models.tag import TAG_PENDING_SENTINEL
+from pixlstash.db_models.tag import TAG_PENDING_SENTINEL, TAG_SOURCE_HUMAN, Tag
 from pixlstash.utils.caption_file_utils import suffixes_collide
 from pixlstash.utils.service.smart_score_invalidation import invalidate_all_smart_scores
 from pixlstash.pixl_logging import get_logger
@@ -239,6 +239,17 @@ class CaptionReadPlan:
         if self.tagger_adds_to_captions:
             return [*caption_tags, TAG_PENDING_SENTINEL]
         return list(caption_tags)
+
+    def tag_rows(self, picture_id: int, caption_tags: Optional[list[str]]) -> list[Tag]:
+        """:meth:`tags_to_write` as rows. A caption file's tag is a person's."""
+        return [
+            Tag(
+                picture_id=picture_id,
+                tag=tag,
+                source=None if tag == TAG_PENDING_SENTINEL else TAG_SOURCE_HUMAN,
+            )
+            for tag in self.tags_to_write(caption_tags)
+        ]
 
 
 def caption_read_plan_in_session(session: Session) -> CaptionReadPlan:

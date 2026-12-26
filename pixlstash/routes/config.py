@@ -25,6 +25,7 @@ from pixlstash.pixl_logging import get_logger
 from pixlstash.routes._helpers import read_json_object, require_hub
 from pixlstash.routes.model_folders import register_comfyui_model_folders
 from pixlstash.utils.host_open import open_in_file_manager
+from pixlstash.utils.image_processing.colour_profile import convert_for_display
 from pixlstash.utils.path_utils import LibraryRootsUnavailable
 from pixlstash.utils.sql_chunking import chunked
 from pixlstash.services import (
@@ -350,9 +351,10 @@ def create_router(server) -> APIRouter:
         undesired_tags: Optional[list[str]] = Field(
             default=None,
             description=(
-                "Tags auto-tagging never adds, whichever tagger runs. A picture "
-                "loses them when it is re-tagged. At most 500 tags of up to 100 "
-                "characters. Null or an empty list clears it."
+                "Tags auto-tagging never adds, whichever tagger runs. A re-tag "
+                "removes the ones the tagger gave a picture and keeps the ones a "
+                "person added. At most 500 tags of up to 100 characters. Null or "
+                "an empty list clears it."
             ),
         )
         tagger_settings: Optional[dict] = None
@@ -1191,7 +1193,7 @@ def create_router(server) -> APIRouter:
             img = Image.open(BytesIO(data))
             img.verify()  # raises on corrupt/invalid data
             # Re-open after verify() (verify() leaves the file in an unusable state)
-            img = Image.open(BytesIO(data)).convert("RGBA")
+            img = convert_for_display(Image.open(BytesIO(data)), "RGBA")
             png_buf = BytesIO()
             img.save(png_buf, format="PNG")
             png_data = png_buf.getvalue()

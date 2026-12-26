@@ -51,6 +51,7 @@ from pixlstash.tasks.picture_import_task import (
 )
 from pixlstash.db_models.tag import (
     TAG_PENDING_SENTINEL,
+    TAG_SOURCE_HUMAN,
     is_tag_sentinel,
     TAG_SENTINEL_LIKE_PATTERN,
     TAG_SENTINEL_ESCAPE_CHAR,
@@ -63,6 +64,7 @@ from pixlstash.services.set_lock_service import locked_picture_ids, locked_set_i
 from pixlstash.services.library_settings_service import caption_read_plan
 from pixlstash.utils.caption_file_utils import _decode_caption
 from pixlstash.utils.media_files import SUPPORTED_MEDIA_EXTS
+from pixlstash.utils.service.caption_utils import replace_tags_from_caption_file
 from pixlstash.utils.service.smart_score_invalidation import (
     invalidate_on_anomaly_change,
 )
@@ -616,10 +618,12 @@ def register_routes(router, server):
                                     upload.filename,
                                 )
                     except _ZIP_MEMBER_ERRORS as exc:
-                        logger.error("Invalid zip file: %s: %s", upload.filename, exc)
+                        logger.error(
+                            "Could not read zip file: %s: %s", upload.filename, exc
+                        )
                         raise HTTPException(
                             status_code=400,
-                            detail="Invalid zip file",
+                            detail="Could not read the zip file",
                         ) from exc
                 else:
                     # Non-zip files are typically small; buffer normally.
@@ -1078,20 +1082,12 @@ def register_routes(router, server):
                                 if pic.id in replace_ids:
                                     # For duplicate imports with sidecar captions,
                                     # replace old tags with sidecar-provided tags.
-                                    session.exec(
-                                        delete(Tag).where(Tag.picture_id == pic.id)
+                                    replace_tags_from_caption_file(
+                                        session,
+                                        pic.id,
+                                        sorted(tag_values),
+                                        keep_pending=caption_plan.tagger_adds_to_captions,
                                     )
-                                    for tag_value in sorted(tag_values):
-                                        session.add(
-                                            Tag(tag=tag_value, picture_id=pic.id)
-                                        )
-                                    if caption_plan.tagger_adds_to_captions:
-                                        session.add(
-                                            Tag(
-                                                tag=TAG_PENDING_SENTINEL,
-                                                picture_id=pic.id,
-                                            )
-                                        )
                                     replaced_ids.append(pic.id)
                                     changed = True
                                 else:
@@ -1123,7 +1119,11 @@ def register_routes(router, server):
                                         if tag_value in existing_values:
                                             continue
                                         session.add(
-                                            Tag(tag=tag_value, picture_id=pic.id)
+                                            Tag(
+                                                tag=tag_value,
+                                                picture_id=pic.id,
+                                                source=TAG_SOURCE_HUMAN,
+                                            )
                                         )
                                         changed = True
                                 if changed:
@@ -1793,7 +1793,7 @@ def register_routes(router, server):
                     raise
                 except _ZIP_MEMBER_ERRORS as exc:
                     logger.error(
-                        "Staging %s: invalid zip file %s: %s",
+                        "Staging %s: could not read zip file %s: %s",
                         staging_id,
                         upload.filename,
                         exc,

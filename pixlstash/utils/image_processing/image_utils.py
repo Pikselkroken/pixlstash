@@ -33,15 +33,21 @@ from pixlstash.db_models.picture import Picture
 from pixlstash.services import model_mover
 from pixlstash.utils.atomic_write import replace_file
 from pixlstash.utils.comfyui_utilities import extract_comfy_workflow_info
+from pixlstash.utils.image_processing.colour_profile import convert_for_display
 from pixlstash.utils.image_processing.orientation import (
     ORIENTATION_TAG,
     exif_transposed,
     opens_upright,
     readable_exif,
 )
+from pixlstash.utils.image_processing.pixel_depth import eight_bit
 from pixlstash.utils.image_processing.transparency import opaque_rgb
 from pixlstash.utils.image_processing.video_utils import VideoUtils
-from pixlstash.utils.path_utils import lexically_within, require_regular_file
+from pixlstash.utils.path_utils import (
+    lexically_within,
+    may_be_file,
+    require_regular_file,
+)
 
 logger = get_logger(__name__)
 
@@ -87,11 +93,17 @@ STORYBOARD_FRAMES = 11
 STORYBOARD_TILE_HEIGHT = 160
 #: Files derived from a picture's file and kept beside its thumbnail, keyed by
 #: the same path hash: kind -> (file-name suffix, folder under the library
-#: root). Deleting and moving a picture handle every kind listed here.
+#: root). Deleting and moving a picture handle every kind listed here. A kind
+#: takes a new suffix whenever what its files hold changes, as the renders do
+#: below, so no file an earlier version wrote is served.
 DERIVED_MEDIA_KINDS = {
-    "storyboard": ("_storyboard.webp", THUMBNAIL_DIR_NAME),
+    # "-v2": tiles are the frame on screen at each tile's time.
+    "storyboard": ("_storyboard-v2.webp", THUMBNAIL_DIR_NAME),
     "waveform": ("_waveform.json", THUMBNAIL_DIR_NAME),
 }
+#: Derived files earlier versions wrote under names no version reads any more:
+#: (file-name suffix, folder). Deleting or moving a picture removes its own.
+RETIRED_DERIVED_MEDIA = (("_storyboard.webp", THUMBNAIL_DIR_NAME),)
 #: Playable copies of videos the browser refuses (#2807), one per picture and
 #: named by its id, so they are not a derived kind: a move needs no carry. Kept
 #: out of backups; their ``video_copy`` rows say which are still fresh.
@@ -221,7 +233,9 @@ class ImageUtils:
         """Extract embedded EXIF and PNG metadata from an image file.
 
         A video answers with the graphs its container's tags carry instead, as
-        ``{"comfyui": {"prompt": ..., "workflow": ...}}``.
+        ``{"comfyui": {"prompt": ..., "workflow": ...}}``. A WebP saved by
+        ComfyUI carries the same block beside its EXIF, read from the tags
+        ComfyUI writes its graphs into.
 
         Results are cached in memory keyed by (file_path, mtime) so repeated
         calls for the same unchanged file (e.g. on every overlay open) are free.
@@ -272,6 +286,9 @@ class ImageUtils:
                             exif_map["UserComment"] = comment
                         if exif_map:
                             metadata["exif"] = exif_map
+                        graphs = ImageUtils._comfyui_exif_graphs(exif_data)
+                        if graphs:
+                            metadata["comfyui"] = graphs
                 except Exception as exc:
                     logger.debug("Failed to extract EXIF tags from image: %s", exc)
         except Exception as exc:
@@ -303,6 +320,25 @@ class ImageUtils:
             return None
 
     @staticmethod
+    def _comfyui_exif_graphs(exif_data) -> dict:
+        """The graphs ComfyUI wrote into a WebP's EXIF, as their JSON text.
+
+        A WebP has no text chunks, so ComfyUI's Save WebP writes each graph as
+        ``"<key>:<json>"`` into a string tag of the main IFD: the API prompt
+        into Model (0x0110), the editor workflow into Make (0x010F). Returned
+        as ``{"prompt": ..., "workflow": ...}``, the block a video's graphs
+        use, so every reader that finds them there finds these too.
+        """
+        graphs = {}
+        for value in exif_data.values():
+            if not isinstance(value, str):
+                continue
+            key, colon, text = value.partition(":")
+            if colon and key in ("prompt", "workflow") and key not in graphs:
+                graphs[key] = text
+        return graphs
+
+    @staticmethod
     def frame_count(file_path: str) -> Optional[int]:
         """Number of frames in a video or image file, or ``None`` if unreadable.
 
@@ -310,6 +346,24 @@ class ImageUtils:
         A video's is the container's own figure, which some codecs estimate.
         Cached by (file_path, mtime) like :meth:`extract_embedded_metadata`.
         """
+        info = ImageUtils._frame_info(file_path)
+        return info[0] if info else None
+
+    @staticmethod
+    def video_duration(file_path: str) -> Optional[float]:
+        """A video's length in seconds, or ``None`` for anything else.
+
+        Its frame count over its frame rate, as ``VideoUtils.describe`` and
+        the storyboard (``VideoUtils.extract_storyboard_frames``) measure it,
+        so the lightbox seeks a tile to the moment the tile was taken at.
+        ``None`` when the file is not a video, cannot be read, or reports no
+        frame rate. Cached with :meth:`frame_count`.
+        """
+        info = ImageUtils._frame_info(file_path)
+        return info[1] if info else None
+
+    @staticmethod
+    def _frame_info(file_path: str) -> Optional[tuple[int, Optional[float]]]:
         if not file_path or not os.path.exists(file_path):
             return None
         try:
@@ -317,26 +371,33 @@ class ImageUtils:
         except OSError as exc:
             logger.warning("Failed to stat %s for its frame count: %s", file_path, exc)
             return None
-        return ImageUtils._frame_count_cached(file_path, mtime)
+        return ImageUtils._frame_info_cached(file_path, mtime)
 
     @staticmethod
     @functools.lru_cache(maxsize=512)
-    def _frame_count_cached(file_path: str, mtime: float) -> Optional[int]:
+    def _frame_info_cached(
+        file_path: str, mtime: float
+    ) -> Optional[tuple[int, Optional[float]]]:
+        """``(frame count, video length in seconds or None)``, or ``None``."""
+        duration = None
         try:
             require_regular_file(file_path)
             if VideoUtils.is_video_file(file_path):
                 cap = cv2.VideoCapture(file_path)
                 try:
                     count = int(cap.get(cv2.CAP_PROP_FRAME_COUNT))
+                    fps = cap.get(cv2.CAP_PROP_FPS)
                 finally:
                     cap.release()
+                if count > 0 and fps > 0:
+                    duration = count / fps
             else:
                 with Image.open(file_path) as img:
                     count = int(getattr(img, "n_frames", 1))
         except Exception as exc:
             logger.warning("Failed to count frames in %s: %s", file_path, exc)
             return None
-        return count if count > 0 else None
+        return (count, duration) if count > 0 else None
 
     @staticmethod
     def resolve_picture_path(
@@ -398,6 +459,39 @@ class ImageUtils:
         )
 
     @staticmethod
+    def _retired_derived_media_paths(
+        image_root: Optional[str], file_path: Optional[str]
+    ) -> list[str]:
+        """Where *file_path*'s derived files under retired names would be."""
+        if not file_path or not image_root:
+            return []
+        return [
+            os.path.join(image_root, folder, ImageUtils._hashed_name(file_path, suffix))
+            for suffix, folder in RETIRED_DERIVED_MEDIA
+        ]
+
+    @staticmethod
+    def _remove_retired_derived_media(
+        image_root: Optional[str], file_path: Optional[str]
+    ) -> None:
+        """Delete *file_path*'s derived files under retired names, if any.
+
+        A failure is logged, not raised: no version reads the file, so it is
+        only left on disk.
+        """
+        for path in ImageUtils._retired_derived_media_paths(image_root, file_path):
+            try:
+                os.remove(path)
+            except FileNotFoundError:
+                continue
+            except OSError as exc:
+                logger.warning(
+                    "Could not delete %s, a derived file under a retired name: %s",
+                    path,
+                    exc,
+                )
+
+    @staticmethod
     def video_copy_path(image_root: str, picture_id: int) -> str:
         """Where picture *picture_id*'s playable copy lives (``VIDEO_COPY_DIR``)."""
         return os.path.join(image_root, VIDEO_COPY_DIR, f"{picture_id}.mp4")
@@ -430,6 +524,7 @@ class ImageUtils:
         that fails is logged, because a derived file is regenerated on demand
         and nothing sweeps one stranded at the old name.
         """
+        ImageUtils._remove_retired_derived_media(image_root, old_stored)
         for kind in DERIVED_MEDIA_KINDS:
             old = ImageUtils.derived_media_path(image_root, old_stored, kind)
             new = ImageUtils.derived_media_path(image_root, new_stored, kind)
@@ -631,7 +726,8 @@ class ImageUtils:
         """The renders the picture route cached for *file_path* that are on disk.
 
         Each is ``(stored, path)``: the name in *file_path*'s stored form, which
-        is what a picture row at that name holds, and where the file is.
+        is what a picture row at that name holds, and where the file is. One the
+        disk gives no answer about counts as there.
         """
         if not file_path:
             return []
@@ -639,7 +735,7 @@ class ImageUtils:
         found = []
         for suffix in (WATERMARK_CACHE_SUFFIX, ORIENTED_CACHE_SUFFIX):
             path = ImageUtils.render_cache_path(image_root, file_path, suffix)
-            if path and os.path.isfile(path):
+            if path and may_be_file(path):
                 found.append((f"{stem}{suffix}{ext}", path))
         return found
 
@@ -681,6 +777,7 @@ class ImageUtils:
             ImageUtils.derived_media_path(image_root, file_path, kind)
             for kind in DERIVED_MEDIA_KINDS
         ]
+        candidates += ImageUtils._retired_derived_media_paths(image_root, file_path)
         for path in dict.fromkeys(p for p in candidates if p):
             if not os.path.isfile(path):
                 continue
@@ -792,13 +889,15 @@ class ImageUtils:
         try:
             # Opening reads only the header, where Pillow refuses a picture
             # past its pixel limit. OpenCV's own limit is far higher.
+            # OpenCV reads a CMYK picture with no colour management, and it
+            # drops alpha but keeps the colour hidden under it, so those two
+            # go through Pillow.
             with Image.open(file_path) as pil_img:
-                # cv2 drops alpha and keeps the colour hidden under it.
-                if not pil_img.has_transparency_data:
+                if pil_img.mode != "CMYK" and not pil_img.has_transparency_data:
                     img = cv2.imread(file_path)
                     if img is not None:
                         return img
-                rgb = np.array(opaque_rgb(exif_transposed(pil_img)))
+                rgb = np.array(opaque_rgb(exif_transposed(pil_img), source=file_path))
                 return cv2.cvtColor(rgb, cv2.COLOR_RGB2BGR)
         except Image.DecompressionBombError as exc:
             logger.warning("Could not load image %s: %s", file_path, exc)
@@ -988,7 +1087,7 @@ class ImageUtils:
             try:
                 with Image.open(file_path) as img:
                     img = exif_transposed(img)
-                    return np.array(opaque_rgb(img))
+                    return np.array(opaque_rgb(img, source=file_path))
             except Image.DecompressionBombError:
                 raise
             except Exception as exc:
@@ -1024,7 +1123,7 @@ class ImageUtils:
                     # Must be called before load()/convert(); no-op for non-JPEG.
                     img.draft("RGB", (max_side, max_side))
                     img = exif_transposed(img)
-                    arr = np.array(opaque_rgb(img))
+                    arr = np.array(opaque_rgb(img, source=file_path))
             except Image.DecompressionBombError:
                 raise
             except Exception as exc:
@@ -1141,9 +1240,11 @@ class ImageUtils:
                 # Laid over white after the resize: it premultiplies RGBA, so
                 # the colour under a clear pixel cannot bleed into its edge,
                 # and the composite then runs on the small bitmap only.
-                pil_img = pil_img.convert("RGBA")
-            elif pil_img.mode not in ("RGB", "L"):
-                pil_img = pil_img.convert("RGB")
+                pil_img = convert_for_display(pil_img, "RGBA")
+            else:
+                pil_img = eight_bit(pil_img)
+                if pil_img.mode not in ("RGB", "L"):
+                    pil_img = convert_for_display(pil_img)
             if pil_img.size != raw_target:
                 pil_img = pil_img.resize(
                     raw_target,
@@ -1779,7 +1880,7 @@ class ImageUtils:
                 # for other formats.  Must be called before load()/convert().
                 img.draft("RGB", (max_side, max_side))
                 img = exif_transposed(img)
-                arr = np.array(opaque_rgb(img))
+                arr = np.array(opaque_rgb(img, source=file_path))
 
             h, w = arr.shape[:2]
             if max(h, w) > max_side:

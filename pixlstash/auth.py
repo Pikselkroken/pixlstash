@@ -10,7 +10,7 @@ import uuid
 from collections import OrderedDict, deque
 from collections.abc import Iterable
 from dataclasses import dataclass
-from datetime import datetime, timezone
+from datetime import date, datetime, timedelta, timezone
 from typing import Optional
 from urllib.parse import urlparse
 
@@ -708,6 +708,26 @@ def is_token_expired(token: UserToken, now: Optional[datetime] = None) -> bool:
     return token.expires_at <= (now if now is not None else datetime.now(timezone.utc))
 
 
+def latest_token_expiry(now: datetime) -> datetime:
+    """The latest ``expires_at`` a new token may be given at *now*.
+
+    The token and share dialogs offer dates up to the same date next year, in
+    the browser's time zone, and ``create_token`` reads a bare date as the end
+    of that day in UTC. A browser ahead of UTC can already be on tomorrow, so
+    the limit is the end of the day after the same date next year, in UTC.
+    From 29 February the same date next year is 1 March, as in the browser.
+    """
+    today = now.astimezone(timezone.utc).date()
+    try:
+        next_year = today.replace(year=today.year + 1)
+    except ValueError:
+        next_year = date(today.year + 1, 3, 1)
+    last_day = next_year + timedelta(days=1)
+    return datetime(
+        last_day.year, last_day.month, last_day.day, 23, 59, 59, tzinfo=timezone.utc
+    )
+
+
 def _first_verified(
     tokens: Iterable[UserToken], token_value: str, now: datetime
 ) -> Optional[UserToken]:
@@ -773,6 +793,22 @@ class WebSocketAuth:
     session_id: Optional[str] = None
     token_public_id: Optional[str] = None
     expires_at: Optional[datetime] = None
+
+
+@dataclass(frozen=True)
+class LiveSession:
+    """What the session table holds for one session, read in one step.
+
+    Attributes:
+        user_id: The authenticated owner user id.
+        token_public_id: The token that signed in, None for a password login
+            and the desktop session.
+        library_uuid: The library the session is pinned to, if any.
+    """
+
+    user_id: int
+    token_public_id: Optional[str] = None
+    library_uuid: Optional[str] = None
 
 
 # A token check that misses the cache runs bcrypt and reads the hub, so the
@@ -856,7 +892,7 @@ class AuthService:
         # and ordinary browser/desktop sessions are absent and follow switches.
         self._library_uuid_by_session: dict[str, str] = {}
         # Token-derived sessions also keep the token's expiry, so the session
-        # ends when its credential would have. See _session_user_id.
+        # ends when its credential would have. See _live_session.
         self._expires_at_by_session: dict[str, datetime] = {}
         self._session_lock = threading.Lock()
         # The pre-authenticated Electron desktop owner session, if seeded (see
@@ -1443,13 +1479,22 @@ class AuthService:
                     self._expires_at_by_session[session_id] = token_expires_at
 
     def _session_user_id(self, session_id: Optional[str]) -> Optional[int]:
-        """The user a session cookie authenticates, or None.
+        """The user a session cookie authenticates, or None."""
+        live = self._live_session(session_id)
+        return None if live is None else live.user_id
+
+    def _live_session(self, session_id: Optional[str]) -> Optional[LiveSession]:
+        """The live session a cookie names, or None.
 
         The one read of the session table for authentication: HTTP, the
         WebSocket handshake and check-session all ask it, so a session made
         from an expiring token stops working everywhere at once. An expired
         session is forgotten here, which also closes any socket it opened that
         its expiry timer has not.
+
+        The session and its limits are read once, together. The middleware
+        records them when it lets the request in, and later checks use that
+        record.
         """
         if not session_id:
             return None
@@ -1457,10 +1502,11 @@ class AuthService:
             user_id = self.active_session_ids.get(session_id)
             expires_at = self._expires_at_by_session.get(session_id)
             token_public_id = self._token_public_id_by_session.get(session_id)
-        if user_id is None or expires_at is None:
-            return user_id
-        if expires_at > datetime.now(timezone.utc):
-            return user_id
+            library_uuid = self._library_uuid_by_session.get(session_id)
+        if user_id is None:
+            return None
+        if expires_at is None or expires_at > datetime.now(timezone.utc):
+            return LiveSession(user_id, token_public_id, library_uuid)
         self._logger.info(
             "Session from token %s ended: the token expired at %s.",
             token_public_id,
@@ -2775,12 +2821,12 @@ class AuthService:
         "this library only" and lift that itself, then switch library and
         carry on - the pivot the pin exists to close. Exchanging the token for
         a cookie first must not get round it, hence the session half.
+
+        Uses what the middleware recorded when it let the request in. A
+        request with nothing recorded, a token's included, is refused.
         """
-        matched = getattr(getattr(request, "state", None), "matched_token", None)
-        session_id = getattr(request, "cookies", {}).get("session_id")
-        with self._session_lock:
-            from_token = session_id in self._token_public_id_by_session
-        if matched is not None or from_token:
+        state = getattr(request, "state", None)
+        if getattr(state, "session_from_token", None) is not False:
             raise HTTPException(
                 status_code=403,
                 detail=(
@@ -2876,6 +2922,21 @@ class AuthService:
         # The column refuses a naive value; a client that sent no offset meant UTC.
         if expires_at is not None and expires_at.tzinfo is None:
             expires_at = expires_at.replace(tzinfo=timezone.utc)
+        # The dialogs hold an expiry between now and a year ahead; a client
+        # calling the API directly is held to the same. No expiry stays allowed:
+        # the dialogs offer it, and only the owner can mint a token.
+        if expires_at is not None:
+            now = datetime.now(timezone.utc)
+            # Inclusive, as is_token_expired reads it: that would be expired now.
+            if expires_at <= now:
+                raise HTTPException(
+                    status_code=400, detail="The expiry date must be in the future."
+                )
+            if expires_at > latest_token_expiry(now):
+                raise HTTPException(
+                    status_code=400,
+                    detail="The expiry date cannot be more than a year from now.",
+                )
 
         # A link only for an object that exists: one minted for a missing id
         # (a tab still showing something deleted) would open whatever object
@@ -3963,7 +4024,8 @@ class AuthService:
                 return await call_next(request)
 
             session_id = request.cookies.get("session_id")
-            user_id = self._session_user_id(session_id)
+            live_session = self._live_session(session_id)
+            user_id = None if live_session is None else live_session.user_id
 
             # The seeded Electron desktop owner session is loopback-only: the
             # window talks to the backend over 127.0.0.1, so this high-privilege
@@ -3987,7 +4049,10 @@ class AuthService:
             if user_id is not None:
                 # Cookie session - full owner access, no scope restriction
                 request.state.auth_user_id = user_id
-                session_library_uuid = self._library_uuid_by_session.get(session_id)
+                request.state.session_from_token = (
+                    live_session.token_public_id is not None
+                )
+                session_library_uuid = live_session.library_uuid
                 if session_library_uuid is not None:
                     request.state.session_library_uuid = session_library_uuid
                     lease = getattr(request.state, "library_lease", None)

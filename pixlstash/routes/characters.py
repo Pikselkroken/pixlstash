@@ -1781,7 +1781,7 @@ def create_router(server) -> APIRouter:
                     raw.load()  # force HEIF/lazy decoders to materialise before conversion
                     # Turned upright, as face boxes are on the picture as shown;
                     # the copy detaches it from any HEIF CtxImage context.
-                    image = opaque_rgb(exif_transposed(raw)).copy()
+                    image = opaque_rgb(exif_transposed(raw), source=picture_path).copy()
             except Exception:
                 raise HTTPException(
                     status_code=404, detail="Failed to crop face thumbnail"

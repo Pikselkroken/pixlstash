@@ -43,6 +43,7 @@ from pixlstash.utils.image_processing.orientation import (
     opens_upright,
     readable_exif,
 )
+from pixlstash.utils.image_processing.pixel_depth import eight_bit
 from pixlstash.utils.image_processing.transparency import opaque_rgb
 
 MAX_STEPS = 200
@@ -304,7 +305,7 @@ def _load_upright(path: str, mtime_ns: int) -> np.ndarray:
     """The picture as the browser shows it: EXIF-rotated RGB. Cached because
     the Edit tab asks again after every gesture."""
     with Image.open(path) as image:
-        return np.array(opaque_rgb(exif_transposed(image)))
+        return np.array(opaque_rgb(exif_transposed(image), source=path))
 
 
 def load_upright(path: str) -> np.ndarray:
@@ -351,7 +352,9 @@ def write_reference_picture(path: str, out_path: str) -> bool:
             return False
         scale = (REFERENCE_MAX_PIXELS / (width * height)) ** 0.5
         has_alpha = "A" in image.getbands() or "transparency" in image.info
-        upright = exif_transposed(image).convert("RGBA" if has_alpha else "RGB")
+        upright = eight_bit(exif_transposed(image)).convert(
+            "RGBA" if has_alpha else "RGB"
+        )
         size = (
             max(1, round(upright.width * scale)),
             max(1, round(upright.height * scale)),

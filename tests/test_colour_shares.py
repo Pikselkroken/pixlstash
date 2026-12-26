@@ -31,6 +31,7 @@ from pixlstash.utils.image_processing.image_utils import ImageUtils
 from pixlstash.utils.image_processing.transparency import opaque_rgb
 from pixlstash.utils.query.predicate_filter import PredicateFilter, parse_colour_entry
 from pixlstash.utils.watermark import apply_watermark
+from tests.cmyk_vectors import assert_shows_through_profile, cmyk_picture, cmyk_profile
 
 BLUE = "#3c66ae"
 
@@ -80,6 +81,19 @@ def test_transparent_pixels_read_as_white_not_black():
     Image.new("RGBA", (4, 4), (0, 0, 0, 0)).save(buffer, format="PNG")
     shares = shares_from_bytes(buffer.getvalue())
     assert shares[SWATCH_NAMES.index("white")] == 100.0
+
+
+def test_a_cmyk_thumbnail_shows_the_colours_its_profile_gives():
+    """The shares are read from the thumbnail, so a CMYK picture's thumbnail
+    must show it through its embedded profile, as the lightbox does, not in
+    Pillow's plain ink inversion."""
+    profile = cmyk_profile()
+    data = cmyk_picture(profile)
+    with Image.open(io.BytesIO(data)) as img:
+        thumbnail, _w, _h, _crop = ImageUtils.render_thumbnail(img)
+    with Image.open(io.BytesIO(thumbnail)) as thumb:
+        assert "icc_profile" not in thumb.info
+        assert_shows_through_profile(thumb, data, profile)
 
 
 def test_column_reader_treats_sentinel_and_null_as_no_summary():
@@ -158,6 +172,15 @@ def test_opaque_rgb_lays_a_clear_pixel_over_white(mode):
     assert out.mode == "RGB"
     _assert_white_not_red(np.asarray(out))
     assert out.getpixel((0, 0)) == BLUE_RGB
+
+
+def test_opaque_rgb_ignores_a_transparent_grey_of_a_16_bit_picture():
+    # The PNG's transparent grey is the 16-bit value 117, which no pixel holds;
+    # 30000 becomes 117 on the scaled picture and must stay visible.
+    buffer = io.BytesIO()
+    Image.new("I;16", (4, 4), 30000).save(buffer, "PNG", transparency=117)
+    out = opaque_rgb(Image.open(buffer))
+    assert out.getpixel((0, 0)) == (117, 117, 117)
 
 
 def test_opaque_rgb_leaves_an_opaque_picture_as_it_is():
