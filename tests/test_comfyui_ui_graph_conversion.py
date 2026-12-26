@@ -2240,6 +2240,12 @@ HIDDEN = {
         | {"widgets_values": ["k"]},
         _bypassed(inputs=[{"name": "api_key", "link": 51}], widgets_values=["n", ""]),
     ],
+    "by another pack's set and get": [
+        _PRIMITIVE | {"type": "Text", "widgets_values": [SECRET]},
+        {"id": 6, "type": "easy setNode", "mode": 0, "inputs": [{"link": 50}]},
+        {"id": 7, "type": "easy getNode", "mode": 0, "outputs": [{"links": [51]}]},
+        _bypassed(inputs=[{"name": "api_key", "link": 51}], widgets_values=["n", ""]),
+    ],
     "by a name of another node": [
         _bypassed(type="Gone", widgets_values={"text": SECRET})
     ],
@@ -2389,11 +2395,94 @@ def test_a_credential_never_comes_back_into_another_field(info):
     back = put_back(document, removed, info)
     assert back["nodes"][-1]["widgets_values"] == ["A", SECRET]
     node["widgets_values"] = ["B", ""]
-    with pytest.raises(TextUnplaced) as refused:
-        put_back(document, removed, info)
-    assert SECRET not in str(refused.value)
+    if "Choice" in info:
+        # Its field is gone, and it went with it.
+        assert SECRET not in json.dumps(put_back(document, removed, info))
+    else:
+        with pytest.raises(TextUnplaced) as refused:
+            put_back(document, removed, info)
+        assert SECRET not in str(refused.value)
     node["widgets_values"] = ["B", "a cat"]
     assert SECRET not in json.dumps(put_back(document, removed, info))
+
+
+def _value_node(target):
+    """A primitive whose text goes into *target* of a bypassed node."""
+    inputs = [{"name": n, "link": 50 if n == target else None} for n in _TARGET_NAMES]
+    outputs = [{"name": "S", "links": [50], "widget": {"name": target}}]
+    return [
+        _PRIMITIVE | {"outputs": outputs},
+        _bypassed(inputs=inputs, widgets_values=["n", ""]),
+    ], None
+
+
+_TARGET_NAMES = ("name", "api_key")
+
+
+def _instance(target, nested=False):
+    """A subgraph whose one widget goes into *target* of the node inside."""
+    inner = _bypassed(inputs=[{"name": target, "link": 1}], widgets_values=["n", ""])
+    definitions = _subgraph(inner, inputs=[{"name": "value", "linkIds": [1]}])
+    if nested:
+        [outer] = _subgraph(
+            _bypassed(type="sub", inputs=[{"name": "value", "link": 1}]),
+            inputs=[{"name": "value", "linkIds": [1]}],
+        )["subgraphs"]
+        definitions["subgraphs"].append(outer | {"id": "outer", "name": "Outer"})
+    kind = "outer" if nested else "sub"
+    return [_bypassed(type=kind, widgets_values=[SECRET])], definitions
+
+
+def _nested(target):
+    return _instance(target, nested=True)
+
+
+@pytest.mark.parametrize("build", [_value_node, _instance, _nested])
+def test_a_credential_does_not_follow_its_node_into_another_field(build):
+    """The node and its values are the same; what they go into is not."""
+    nodes, definitions = build("api_key")
+    more = {"definitions": definitions} if definitions else {}
+    _layout, document, removed = _sent(*nodes, **more)
+    assert SECRET not in json.dumps(document)
+    removed = json.loads(json.dumps(removed))
+    assert SECRET in json.dumps(put_back(document, removed, _KEYED))
+    nodes, definitions = build("name")
+    new = {n["id"]: n for n in nodes}
+    for node in document["nodes"]:
+        for side in ("inputs", "outputs"):
+            if node["id"] in new and side in new[node["id"]]:
+                node[side] = new[node["id"]][side]
+    if definitions:
+        for old, now in zip(
+            document["definitions"]["subgraphs"], definitions["subgraphs"]
+        ):
+            old["nodes"][0]["inputs"] = now["nodes"][0]["inputs"]
+    with pytest.raises(TextUnplaced, match="of a (PrimitiveNode|Sub|Outer) node"):
+        put_back(document, removed, _KEYED)
+
+
+@pytest.mark.parametrize("anew", [False, True], ids=["changed", "deleted and added"])
+@pytest.mark.parametrize("values", [["C"], ["B", ""]])
+def test_a_text_goes_with_the_field_it_was_in(values, anew):
+    """A choice without that field: nothing waits for the owner."""
+    info = _KEYED | deepcopy(_CHOICE)
+    options = info["Choice"]["input"]["required"]["way"][1]["options"]
+    options.append({"key": "C", "inputs": {}})
+    layout, _why = editor_graph(_RUNS, _KEYED)
+    layout["nodes"].append(_bypassed(type="Choice", widgets_values=["A", SECRET]))
+    document, _why, removed = cloud_document(
+        _RUNS, info, layout, SECRET_FIELD_RE.search
+    )
+    document["nodes"][-1] |= {"widgets_values": values} | ({"id": 77} if anew else {})
+    back = put_back(document, removed, info)
+    assert back["nodes"][-1]["widgets_values"] == values
+
+
+def test_a_copy_from_before_places_were_kept_is_refused_not_a_crash():
+    _layout, document, removed = _sent(_bypassed(widgets_values=["mine", SECRET]))
+    removed["left"] = [entry[:5] for entry in removed["left"]]
+    with pytest.raises(TextUnplaced):
+        put_back(document, removed, _KEYED)
 
 
 def test_the_other_text_of_a_moved_node_is_kept():

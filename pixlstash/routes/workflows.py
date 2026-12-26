@@ -16266,7 +16266,12 @@ def create_router(server) -> APIRouter:
                 return CloudCopyBack(state="unchanged", workflow_id=workflow_id)
             removed = json.loads(copy["removed"] or "{}")
             object_info = _owner_object_info()
-            document = put_back(document, removed, object_info or {})
+            if not object_info:
+                raise HTTPException(
+                    status_code=409,
+                    detail="Comfy Cloud did not list its nodes. Try again.",
+                )
+            document = put_back(document, removed, object_info)
             graph, problems = convert_ui_graph_to_api(document, object_info)
         except RecursionError as exc:
             logger.warning(
