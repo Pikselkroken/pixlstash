@@ -107,6 +107,9 @@ _HASH_SKIP_COLS: frozenset = frozenset(
         "pixel_sha",
         # The layout-check scheduler's due time: internal bookkeeping.
         "layout_check_due_at",
+        # The sweep's mark on a picture whose file vanished: internal bookkeeping.
+        # The move itself shows in ``deleted`` and ``deleted_at``.
+        "vanished_at",
         # Workflow fingerprints, recomputed from the embedded ComfyUI workflow.
         # ``run_workflow_version`` stays hashed: it records which version of a
         # workflow made the picture, and nothing can recompute that.
