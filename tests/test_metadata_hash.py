@@ -383,6 +383,7 @@ _HASHED_PICTURE_COLUMNS = frozenset(
         "source_picture_id",
         "stack_id",
         "stack_position",
+        "vanished_at",
         "width",
     }
 )

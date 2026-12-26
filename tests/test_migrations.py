@@ -2727,6 +2727,7 @@ def test_the_models_declare_autoincrement_on_every_rowid_table():
 # Columns migrations after 0156 add. The 0156 test leaves exactly these out of
 # its comparison, so a column the rebuild itself added would still fail it.
 _COLUMNS_ADDED_AFTER_0156 = {
+    ("picture", "vanished_at"),
     ("reference_folder", "mount_points"),
     ("user", "stack_cover_order"),
 }
@@ -3211,7 +3212,7 @@ def test_0165_clears_every_stored_metadata_hash():
         assert stored == [(None,)]
 
 
-def test_0175_clears_the_metadata_hash_of_a_picture_with_caption_files():
+def test_0176_clears_the_metadata_hash_of_a_picture_with_caption_files():
     """The hash leaves out the names and times of caption files, so a hash that
     covers them is cleared. Any other picture still matches its snapshots."""
     with tempfile.TemporaryDirectory() as tmp:
@@ -3232,7 +3233,7 @@ def test_0175_clears_the_metadata_hash_of_a_picture_with_caption_files():
                     conn, "picture", file_path=name, metadata_hash="ab" * 32, **mark
                 )
             conn.execute(
-                "UPDATE alembic_version SET version_num = '0174_add_tag_source'"
+                "UPDATE alembic_version SET version_num = '0175_add_picture_vanished_at'"
             )
             conn.commit()
 
