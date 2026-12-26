@@ -107,6 +107,10 @@ describe("StarRatingOverlay rating state", () => {
 
     await wrapper.setProps({ score: 0 });
     expect(row.attributes("aria-label")).toBe("Rating: not rated");
+
+    // A read-only strip is one labelled picture, with no group inside it.
+    await wrapper.setProps({ readonly: true });
+    expect(wrapper.find("[role='group']").exists()).toBe(false);
   });
 });
 
@@ -209,5 +213,61 @@ describe("StarRatingOverlay from the keyboard", () => {
       window.removeEventListener("keydown", onWindowKey);
       wrapper.unmount();
     }
+  });
+});
+
+// A deleted (Scrapheap) or locked picture shows its rating, but the server
+// takes no new one, so the strip offers none, whoever listens.
+describe("StarRatingOverlay readonly", () => {
+  it("is one labelled picture with no buttons in it", () => {
+    for (const props of [{ shortens: true }, { numberMode: true }]) {
+      const wrapper = mountStrip({ readonly: true, ...props });
+      expect(
+        wrapper.findAll("button, [role='button'], [tabindex]"),
+      ).toHaveLength(0);
+      const image = wrapper.findAll("[role='img']");
+      expect(image).toHaveLength(1);
+      expect(image[0].attributes("aria-label")).toBe("Rated 3");
+    }
+    const unrated = mountStrip({ readonly: true, score: 0 });
+    expect(unrated.find("[role='img']").attributes("aria-label")).toBe(
+      "Not rated",
+    );
+  });
+
+  it("offers no 'Set rating' and sets none when pressed", async () => {
+    for (const props of [{ shortens: true }, { numberMode: true }]) {
+      const wrapper = mountStrip({ readonly: true, ...props });
+      for (const el of wrapper.findAll("v-icon, .star-slot, span")) {
+        await el.trigger("click");
+      }
+      expect(wrapper.emitted("set-score")).toBeUndefined();
+      expect(wrapper.html()).not.toContain("Set rating");
+      expect(wrapper.html()).not.toContain("click to change");
+    }
+  });
+
+  it("keeps the heart a button, outside the labelled picture", async () => {
+    const wrapper = mountStrip({ readonly: true, favouritable: true });
+    const buttons = wrapper.findAll("button");
+    expect(buttons).toHaveLength(1);
+    expect(wrapper.find("[role='img'] button").exists()).toBe(false);
+    await buttons[0].trigger("click");
+    expect(wrapper.emitted("toggle-favourite")).toHaveLength(1);
+  });
+
+  it("still gives a live strip its buttons, and no picture role", async () => {
+    const wrapper = mountStrip({});
+    const stars = wrapper.findAll("button");
+    expect(stars.map((s) => s.attributes("aria-label"))).toEqual(
+      [1, 2, 3, 4, 5].map((n) => `Set rating ${n} (${n})`),
+    );
+    expect(wrapper.find("[role='img']").exists()).toBe(false);
+    await stars[4].trigger("click");
+
+    const number = mountStrip({ numberMode: true });
+    await number.find("button").trigger("click");
+    expect(wrapper.emitted("set-score")).toEqual([[5]]);
+    expect(number.emitted("set-score")).toEqual([[4]]);
   });
 });
