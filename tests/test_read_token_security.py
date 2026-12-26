@@ -2332,6 +2332,81 @@ class TestResourceScopedReadTokenIsolation:
             "out-of-scope pictures from set B may have been included"
         )
 
+    @pytest.mark.parametrize("caption_mode", ["description", "tags"])
+    def test_an_export_names_only_the_people_the_link_covers(self, env, caption_mode):
+        """``include_character_name`` puts names in the caption files.
+
+        ``pic_a`` shows two people, one of them in the project. A person link
+        covers its own person and a project link the project's people. A set link
+        covers everyone on the set's pictures, and the owner sees all.
+        """
+
+        def _seed(session: Session):
+            inside, outside = Character(name="Inside"), Character(name="Outside")
+            session.add_all([inside, outside])
+            session.flush()
+            for index, person in enumerate((inside, outside)):
+                session.add(
+                    Face(
+                        picture_id=env.pic_a,
+                        face_index=90 + index,
+                        character_id=person.id,
+                    )
+                )
+            session.add(
+                PictureProjectMember(picture_id=env.pic_a, project_id=env.project)
+            )
+            session.add(
+                CharacterProjectMember(character_id=inside.id, project_id=env.project)
+            )
+            session.commit()
+            return inside.id
+
+        inside_id = env.server.vault.db.run_task(_seed)
+
+        def _names(client) -> set[str]:
+            r = client.get(
+                f"{API}/pictures/export",
+                params={"include_character_name": "true", "caption_mode": caption_mode},
+            )
+            assert r.status_code == 200, r.text
+            task_id = r.json()["task_id"]
+            deadline = time.monotonic() + 30
+            while True:
+                status = client.get(
+                    f"{API}/pictures/export/status", params={"task_id": task_id}
+                ).json()
+                if status["status"] in ("completed", "failed"):
+                    break
+                assert time.monotonic() < deadline, status
+                time.sleep(0.1)
+            assert status["status"] == "completed", status
+            r = client.get(f"{API}/pictures/export/download/{task_id}")
+            assert r.status_code == 200, r.text
+            with zipfile.ZipFile(io.BytesIO(r.content)) as zf:
+                captions = " ".join(
+                    zf.read(name).decode()
+                    for name in zf.namelist()
+                    if name.endswith(".txt")
+                )
+            return {name for name in ("Inside", "Outside") if name in captions}
+
+        def _link(resource_type, resource_id):
+            return bearer_client(
+                env.server,
+                mint_read_token(
+                    env.owner_client,
+                    f"{resource_type} export",
+                    resource_type=resource_type,
+                    resource_id=resource_id,
+                ),
+            )
+
+        assert _names(env.owner_client) == {"Inside", "Outside"}
+        assert _names(_link("picture_set", env.set_a)) == {"Inside", "Outside"}
+        assert _names(_link("character", inside_id)) == {"Inside"}
+        assert _names(_link("project", env.project)) == {"Inside"}
+
     def test_an_export_answers_only_the_credential_that_started_it(self, env):
         """Export status and download answer only whoever started the export.
 

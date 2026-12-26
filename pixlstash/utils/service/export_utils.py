@@ -34,6 +34,7 @@ from pixlstash.utils.image_processing.orientation import exif_transposed
 from pixlstash.utils.image_processing.video_utils import VideoUtils
 from pixlstash.utils.service.caption_utils import CaptionUtils
 from pixlstash.utils.service.filter_helpers import (
+    fetch_scope_allowed_character_ids,
     fetch_scope_allowed_picture_ids,
     is_resource_scoped_request,
 )
@@ -1222,7 +1223,8 @@ class ExportUtils:
         they are. ``params["watermark_bytes"]`` (a watermark token's export)
         watermarks every picture member. With ``params["contained_copy_dir"]``
         (a share link's export) each picture is read from a copy made there by
-        :meth:`_contained_copy`.
+        :meth:`_contained_copy`. ``params["named_character_ids"]`` limits the
+        character names in the captions to the people a share link covers.
         """
         if not params.get("keep_generation_data", True):
             sink = _StripGenerationDataSink(sink)
@@ -1350,7 +1352,9 @@ class ExportUtils:
                         caption_text = CaptionUtils.build_tag_caption(pic, tag_format_d)
 
                     if include_character_name_enabled:
-                        character_names = CaptionUtils.build_character_caption(pic)
+                        character_names = CaptionUtils.build_character_caption(
+                            pic, params.get("named_character_ids")
+                        )
                         if character_names:
                             if caption_mode_d == "tags":
                                 caption_text = (
@@ -1833,6 +1837,10 @@ class ExportUtils:
                     export_tasks[task_id]["status"] = "failed"
                     return
                 params["watermark_bytes"] = watermark_bytes
+            # A picture can show people the link does not cover. None: name all.
+            params["named_character_ids"] = fetch_scope_allowed_character_ids(
+                server, request
+            )
 
             pics = ExportUtils._gather_export_pictures(
                 server, request, task_id, background_data, params
