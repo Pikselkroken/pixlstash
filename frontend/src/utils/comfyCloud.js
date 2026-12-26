@@ -5,9 +5,6 @@
 /** Where a Comfy account makes its API keys. */
 export const COMFY_CLOUD_KEYS_URL = "https://platform.comfy.org/login";
 
-/** Comfy Cloud itself: its ComfyUI. */
-export const COMFY_CLOUD_URL = "https://cloud.comfy.org/";
-
 /** The account's own page of what is left and where to buy more. */
 export const COMFY_CLOUD_BILLING_URL = "https://cloud.comfy.org/billing";
 

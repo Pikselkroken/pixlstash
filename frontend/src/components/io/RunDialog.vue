@@ -1719,6 +1719,17 @@
         <template #icon="{ size }"><ComfyuiIcon :size="size" /></template>
         Open in ComfyUI
       </AppButton>
+      <!-- Comfy Cloud reads no run of ours: the workflow opens as it is. -->
+      <AppButton
+        v-else-if="onComfyCloud && !faceDetail"
+        data-testid="rund-open-cloud"
+        tooltip="Opens the workflow on Comfy Cloud, without these settings. What you save there comes back here"
+        :disabled="!activeKey || !formRead || busy || Boolean(saving)"
+        @click="openWorkflowInComfyui(activeKey)"
+      >
+        <template #icon="{ size }"><ComfyuiIcon :size="size" /></template>
+        Open on Comfy Cloud
+      </AppButton>
       <span class="rund-sp" />
       <AppButton
         :disabled="submitting || Boolean(saving)"
@@ -1836,7 +1847,7 @@ import {
   setWorkflowPins,
   workflowCoverUrl,
 } from "../../api/workflows";
-import { useComfyuiOpen } from "../../composables/useComfyuiOpen";
+import { openWorkflowInComfyui, useComfyuiOpen } from "../../composables/useComfyuiOpen";
 import { useModelPickUp } from "../../composables/useModelPickUp";
 import { usePromptAssist } from "../../composables/usePromptAssist";
 import { useEntityListsStore } from "../../stores/useEntityListsStore";
@@ -1849,6 +1860,7 @@ import { useWorkflowsStore } from "../../stores/useWorkflowsStore";
 import { useWorkflowOperationsStore } from "../../stores/useWorkflowOperationsStore";
 import { onSessionReset } from "../../utils/apiClient";
 import { errorMessage } from "../../utils/apiError";
+import { isComfyCloud } from "../../utils/comfyCloud";
 import { comfyuiLink } from "../../utils/comfyuiLink";
 import { normalizeRunId } from "../../utils/gpuMemory";
 import { focusLater } from "../../utils/dom";
@@ -6691,6 +6703,7 @@ const filterStore = useFilterStore();
 // (`open_run.js`), so the link would open whatever ComfyUI had last.
 const { canOpenComfyui, comfyuiOpensNoRuns, comfyuiDown, comfyuiDownReason } =
   useComfyuiOpen();
+const onComfyCloud = computed(() => isComfyCloud(filterStore.comfyuiUrl));
 const opening = ref(false);
 const openError = ref("");
 /** Why Open in ComfyUI does nothing, or "". */

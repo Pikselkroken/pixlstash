@@ -11,6 +11,7 @@
 import { computed, onScopeDispose, ref, watch } from "vue";
 
 import { getPixlstashNode } from "../api/comfyui";
+import { bringCloudCopyBack, openCloudCopy } from "../api/workflows";
 import { useFilterStore } from "../stores/useFilterStore";
 import { useNoticeStore } from "../stores/useNoticeStore";
 import { errorMessage } from "../utils/apiError";
@@ -39,6 +40,10 @@ export function openWorkflowInComfyui(id, original = false) {
   const filterStore = useFilterStore();
   const notices = useNoticeStore();
   if (!id || !filterStore.comfyuiUrl) return;
+  if (isComfyCloud(filterStore.comfyuiUrl)) {
+    void openOnComfyCloud(id);
+    return;
+  }
   const url = comfyuiLink(filterStore.comfyuiUrl, {
     pixlstash_workflow: id,
     ...(original ? { pixlstash_original: "1" } : {}),
@@ -82,6 +87,7 @@ export function openWorkflowInComfyui(id, original = false) {
  * @param {() => Promise<Object>} hold
  * @param {string} failText
  * @param {(held: Object) => Object} [linkOf]
+ * @returns {Promise<boolean>} whether it was opened
  */
 export async function openHeldInComfyui(
   hold,
@@ -99,7 +105,7 @@ export async function openHeldInComfyui(
       level: "error",
       text: "The ComfyUI address in Settings is not a web address.",
     });
-    return;
+    return false;
   }
   const desktop = desktopBridge();
   const tab = desktop?.openComfyui ? null : window.open("", "_blank");
@@ -108,7 +114,7 @@ export async function openHeldInComfyui(
       level: "error",
       text: "The browser blocked the new tab. Allow pop-ups for PixlStash, then try again.",
     });
-    return;
+    return false;
   }
   if (tab) tab.opener = null;
   try {
@@ -118,11 +124,85 @@ export async function openHeldInComfyui(
     else if (!(await desktop.openComfyui(link))) {
       throw new Error("the shell refused the link");
     }
+    return true;
   } catch (err) {
     tab?.close();
     console.warn("[workflows] could not open a held graph in ComfyUI", err);
     notices.push({ level: "error", text: errorMessage(err, failText) });
+    return false;
   }
+}
+
+/** The workflows opened on Comfy Cloud from this window. */
+const onCloud = new Set();
+let bringingBack = false;
+
+/**
+ * Store what was saved on Comfy Cloud meanwhile. Asked when the window is
+ * focused again: Comfy Cloud has no PixlStash nodes to send a save back.
+ */
+async function bringBackFromCloud() {
+  if (bringingBack) return;
+  bringingBack = true;
+  const notices = useNoticeStore();
+  try {
+    for (const id of [...onCloud]) {
+      if (!isComfyCloud(useFilterStore().comfyuiUrl)) break;
+      try {
+        const back = await bringCloudCopyBack(id);
+        if (back.workflow_id !== id) {
+          onCloud.delete(id);
+          onCloud.add(back.workflow_id);
+        }
+        if (back.state !== "saved") continue;
+        const left = back.left_out
+          ? " A LoRA of a person was left out: it is picked for each run."
+          : "";
+        notices.push({
+          level: "success",
+          text:
+            (back.new_workflow
+              ? "Your Comfy Cloud changes replace the checkpoint, so they are saved as a new workflow."
+              : "Your Comfy Cloud changes are saved in this workflow.") + left,
+          key: "workflow-from-comfy-cloud",
+        });
+      } catch (err) {
+        console.warn(`[workflows] nothing came back from Comfy Cloud for ${id}`, err);
+        notices.push({
+          level: "warning",
+          text: errorMessage(err, "Could not read the workflow back from Comfy Cloud."),
+          key: "workflow-from-comfy-cloud",
+        });
+      }
+    }
+  } finally {
+    bringingBack = false;
+  }
+}
+
+/** Open workflow `id` on Comfy Cloud: a copy saved there, which comes back. */
+async function openOnComfyCloud(id) {
+  let unread = "";
+  const opened = await openHeldInComfyui(
+    async () => {
+      const copy = await openCloudCopy(id);
+      unread = copy.unread;
+      return copy;
+    },
+    "Could not open this workflow on Comfy Cloud.",
+    (copy) => ({ workflows: copy.folder }),
+  );
+  if (!opened) return;
+  onCloud.add(id);
+  // The same listener each time, so once however many are opened.
+  window.addEventListener("focus", bringBackFromCloud);
+  useNoticeStore().push({
+    level: unread ? "warning" : "info",
+    text:
+      unread ||
+      "Opened on Comfy Cloud. Save it there, then come back here: the changes come with you.",
+    key: "workflow-from-comfy-cloud",
+  });
 }
 
 /**

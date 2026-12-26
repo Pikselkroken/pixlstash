@@ -14,10 +14,13 @@ widget arrays this does not account for - each named in the report rather than
 papered over.
 """
 
+import json
 from copy import deepcopy
+from pathlib import Path
 
 import pytest
 
+from pixlstash.services.comfyui_editor_graph import editor_graph
 from pixlstash.services.comfyui_ui_graph import convert_ui_graph_to_api, is_ui_graph
 
 # ``seed`` carries control_after_generate, so the editor draws a SECOND widget
@@ -2034,3 +2037,64 @@ def test_an_upload_slot_holding_anything_but_the_buttons_value_is_refused():
     prompt, problems = convert_ui_graph_to_api(graph, OBJECT_INFO)
     assert prompt is None
     assert any("keeps a widget of its own" in p for p in problems)
+
+
+# ── The other way: an API graph laid out as an editor document ───────────────
+
+_SHIPPED = sorted(
+    (Path(__file__).parent.parent / "pixlstash/data/comfyui-workflows").rglob("*.json")
+)
+
+
+@pytest.mark.parametrize("path", _SHIPPED, ids=lambda path: path.stem)
+@pytest.mark.parametrize("known", [True, False], ids=["known", "all-missing"])
+def test_a_shipped_workflow_is_laid_out_and_reads_back_the_same(path, known):
+    """`editor_graph` refuses a document that does not read back as the graph."""
+    stages = Path(__file__).parent / "comfyui_object_info_stages.json"
+    info = json.loads(stages.read_text()) if known else {"Unused": {}}
+    graph = json.loads(path.read_text(encoding="utf-8"))
+    graph = graph.get("prompt", graph)
+    document, why = editor_graph(graph, info)
+    assert why is None
+    assert is_ui_graph(document)
+    # Two nodes in one place would hide one of them.
+    places = [tuple(node["pos"]) for node in document["nodes"]]
+    assert len(set(places)) == len(places)
+
+
+def test_a_layout_is_kept_until_the_graph_says_something_else():
+    graph = {
+        "1": {"class_type": "Text", "inputs": {"text": "a"}},
+        "2": {"class_type": "Show", "inputs": {"source": ["1", 0]}},
+    }
+    info = {
+        "Text": {
+            "input": {"required": {"text": ["STRING", {}]}},
+            "output": ["STRING"],
+        },
+        "Show": {"input": {"required": {"source": ["IMAGE", {}]}}, "output": []},
+    }
+    layout, _why = editor_graph(graph, info)
+    layout["nodes"][0]["pos"] = [900, 901]
+    layout["nodes"].append({"id": 7, "type": "Note", "pos": [0, 0]})
+    assert editor_graph(graph, info, layout) == (layout, None)
+
+    graph["1"]["inputs"]["text"] = "b"
+    changed, _why = editor_graph(graph, info, layout)
+    first = next(node for node in changed["nodes"] if node["id"] == 1)
+    assert (first["pos"], first["widgets_values"]) == ([900, 901], ["b"])
+    assert "Note" in [node["type"] for node in changed["nodes"]]
+
+
+def test_a_wire_from_an_output_the_node_lacks_is_refused():
+    graph = {
+        "1": {"class_type": "Text", "inputs": {}},
+        "2": {"class_type": "Show", "inputs": {"source": ["1", 3]}},
+    }
+    info = {
+        "Text": {"input": {}, "output": ["STRING"]},
+        "Show": {"input": {"required": {"source": ["IMAGE", {}]}}, "output": []},
+    }
+    document, why = editor_graph(graph, info)
+    assert document is None
+    assert "no output 3" in why

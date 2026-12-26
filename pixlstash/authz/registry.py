@@ -2408,6 +2408,14 @@ ROUTE_POLICIES: dict[tuple[str, str], RoutePolicy] = {
         _OWNER,
         justification="Store a whole graph over a workflow as its next version, or as a new workflow; PUT blocked for READ tokens; owner only",
     ),
+    ("POST", "/api/v1/workflows/{workflow_id}/cloud-copy"): RoutePolicy(
+        _OWNER,
+        justification="Save a copy of a workflow to the owner's own Comfy Cloud account; POST blocked for READ tokens; owner only",
+    ),
+    ("POST", "/api/v1/workflows/{workflow_id}/cloud-copy/bring-back"): RoutePolicy(
+        _OWNER,
+        justification="Store the owner's Comfy Cloud copy of a workflow as its next version; POST blocked for READ tokens; owner only",
+    ),
     ("GET", "/api/v1/workflows/{workflow_id}/people"): RoutePolicy(
         _OWNER,
         justification="Every person with a LoRA for a workflow's base model, read across the whole library and shelf; owner only",

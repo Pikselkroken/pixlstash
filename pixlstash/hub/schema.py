@@ -1781,6 +1781,24 @@ CREATE TABLE IF NOT EXISTS workflow_layout (
 )
 """
 
+# The copy of a workflow the owner last opened on Comfy Cloud, so that what is
+# saved there can come back as its next version. ``folder`` and ``name`` are
+# the file's on the account; ``seen`` is the hash of the document as PixlStash
+# last wrote or read it, so any other is a change made there. ``version`` and
+# ``waiting_applied`` are what the save is told of the graph that was opened,
+# and ``opening`` ties the saves of one opening together.
+_V2_WORKFLOW_CLOUD_COPY = """
+CREATE TABLE IF NOT EXISTS workflow_cloud_copy (
+    workflow_id      TEXT PRIMARY KEY,
+    folder           TEXT NOT NULL,
+    name             TEXT NOT NULL,
+    seen             TEXT NOT NULL,
+    version          INTEGER,
+    waiting_applied  INTEGER NOT NULL DEFAULT 0,
+    opening          TEXT NOT NULL
+)
+"""
+
 # A workflow's own picture (the custom thumbnail): the hash of an image in the
 # hub's icon store (``services/model_icons.py``), so it survives a library
 # switch as the workflow does. ``pinned`` 0 shows it only while the workflow
@@ -2006,6 +2024,7 @@ _V2_WORKFLOW_TABLES = (
     _V2_WORKFLOW_CHANGE,
     _V2_WORKFLOW_KEPT_VARIANT,
     _V2_WORKFLOW_LAYOUT,
+    _V2_WORKFLOW_CLOUD_COPY,
     _V2_WORKFLOW_THUMBNAIL,
     _V2_SHELF_IDENTITY,
     # Each operation's workflow menu.

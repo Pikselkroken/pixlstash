@@ -282,6 +282,29 @@ export async function openWorkflowRun(body) {
 }
 
 /**
+ * Save a copy of a workflow on Comfy Cloud, which opens it at
+ * `?workflows=<folder>`. `unread` says why changes saved in an earlier copy
+ * cannot come back yet; that copy is then opened as it is.
+ *
+ * @param {string} workflowId
+ * @returns {Promise<{folder: string, unread: ?string}>}
+ */
+export async function openCloudCopy(workflowId) {
+  return unwrap(apiClient.post(wf(workflowId, "/cloud-copy")));
+}
+
+/**
+ * Store what was saved in that copy as the workflow's next version.
+ *
+ * @param {string} workflowId
+ * @returns {Promise<{state: "none"|"unchanged"|"saved", workflow_id: string,
+ *   new_workflow: boolean, left_out: number}>}
+ */
+export async function bringCloudCopyBack(workflowId) {
+  return unwrap(apiClient.post(wf(workflowId, "/cloud-copy/bring-back")));
+}
+
+/**
  * Run a workflow card.
  *
  * Exactly ONE source: `picture_ids` ("run what made these"), `saved_recipe_id`

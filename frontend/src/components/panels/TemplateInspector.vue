@@ -50,15 +50,6 @@
               <span class="tpli-mono">{{ templates.comfyuiUrl }}</span>. Nothing
               is stored until you add it.
             </p>
-            <p
-              v-else-if="isComfyCloud(templates.comfyuiUrl)"
-              class="tpli-quiet"
-              data-testid="tpli-cloud"
-            >
-              Comfy Cloud does not list its templates, so the graph is the copy
-              PixlStash ships and the preview comes from ComfyUI's template
-              repository. Added now, it is a draft until your own ComfyUI runs.
-            </p>
             <p v-else class="tpli-quiet" data-testid="tpli-shipped">
               Nothing is answering at
               <span class="tpli-mono">{{ templates.comfyuiUrl }}</span>, so the
@@ -176,7 +167,6 @@ import { VIcon } from "vuetify/components";
 import { templateThumbnailUrl } from "../../api/comfyui";
 import { useSidebarStore } from "../../stores/useSidebarStore";
 import { isReadOnly } from "../../utils/apiClient";
-import { isComfyCloud } from "../../utils/comfyCloud";
 import {
   missingCount,
   templateFileLetter,

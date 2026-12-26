@@ -292,7 +292,8 @@ function knownWorkflowExtras(extras: [string, string][]): boolean {
  * text in here: it is short, and the node shows it as text.
  * The Run popup's *Open in ComfyUI* is the one other shape: `pixlstash_run`,
  * the run the backend holds, then `pixlstash_of`, the workflow it is of, and
- * nothing beside the two.
+ * nothing beside the two. Comfy Cloud, which has none of our nodes, is opened
+ * on the folder a workflow was saved to there: `workflows`, alone.
  * The host is not checked: ComfyUI is wherever the owner configured it, and
  * main cannot read that setting without the renderer's session. What this
  * stops is the channel being a general "open any link" door.
@@ -308,6 +309,12 @@ export function comfyuiOpenTarget(raw: unknown): string | null {
   if (url.protocol !== 'http:' && url.protocol !== 'https:') return null;
   if (url.username || url.password || url.hash) return null;
   const keys = [...url.searchParams.keys()];
+  // A workflow's copy on Comfy Cloud: its own site, and a folder we named.
+  if (keys[0] === 'workflows') {
+    const ours = /^PixlStash-[0-9a-f]{8}$/.test(url.searchParams.get('workflows') ?? '');
+    const onCloud = url.origin === 'https://cloud.comfy.org' && url.pathname === '/';
+    return keys.length === 1 && ours && onCloud ? url.toString() : null;
+  }
   if (keys[0] === 'pixlstash_run') {
     if (keys.length !== 2 || keys[1] !== 'pixlstash_of') return null;
     if (!RUN_OPENING_RE.test(url.searchParams.get('pixlstash_run') ?? '')) return null;

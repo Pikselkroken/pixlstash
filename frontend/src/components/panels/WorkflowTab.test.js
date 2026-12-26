@@ -40,13 +40,11 @@ const restoreWorkflowVersion = vi.fn();
 const duplicateWorkflow = vi.fn();
 const openWorkflowVersion = vi.fn();
 
-const getWorkflowGraph = vi.fn();
-const saveJsonAs = vi.fn();
-vi.mock("../../utils/downloadFile", () => ({
-  saveJsonAs: (...args) => saveJsonAs(...args),
-}));
+const openCloudCopy = vi.fn();
+const bringCloudCopyBack = vi.fn();
 vi.mock("../../api/workflows", () => ({
-  getWorkflowGraph: (...args) => getWorkflowGraph(...args),
+  openCloudCopy: (...args) => openCloudCopy(...args),
+  bringCloudCopyBack: (...args) => bringCloudCopyBack(...args),
   getWorkflowVersions: (...args) => getWorkflowVersions(...args),
   restoreWorkflowVersion: (...args) => restoreWorkflowVersion(...args),
   duplicateWorkflow: (...args) => duplicateWorkflow(...args),
@@ -3592,27 +3590,35 @@ describe("Open in ComfyUI", () => {
     );
   });
 
-  it("saves a copy to drop on Comfy Cloud, which opens no link of ours", async () => {
+  it("opens a copy on Comfy Cloud, and brings back what is saved there", async () => {
     configure("https://cloud.comfy.org/");
-    getWorkflowGraph.mockResolvedValue({ name: "Mine", workflow: { 1: {} } });
-    saveJsonAs.mockResolvedValue(true);
+    const tab = { opener: {}, location: { replace: vi.fn() }, close: vi.fn() };
+    open.mockReturnValue(tab);
+    openCloudCopy.mockResolvedValue({ folder: "PixlStash-0a1b2c3d", unread: null });
     const { wrapper } = await mountWith([ID], [card({ id: ID })]);
     expect(wrapper.find('[data-testid="wftab-open-comfyui"]').exists()).toBe(false);
+    window.dispatchEvent(new Event("focus"));
+    expect(bringCloudCopyBack).not.toHaveBeenCalled();
 
     await wrapper.find('[data-testid="wftab-edit-on-cloud"]').trigger("click");
     await flush(wrapper);
-
-    expect(getWorkflowGraph).toHaveBeenCalledWith(ID);
-    expect(saveJsonAs).toHaveBeenCalledWith({ 1: {} }, "Mine.json");
-    const notice = useNoticeStore().notices.at(-1);
-    expect(notice.text).toContain("Drop the file on the Comfy Cloud page");
-    expect(open).not.toHaveBeenCalled();
-    notice.action.handler();
-    expect(open).toHaveBeenCalledWith(
-      "https://cloud.comfy.org/",
-      "_blank",
-      "noopener,noreferrer",
+    expect(openCloudCopy).toHaveBeenCalledWith(ID);
+    expect(tab.opener).toBe(null);
+    expect(tab.location.replace).toHaveBeenCalledWith(
+      "https://cloud.comfy.org/?workflows=PixlStash-0a1b2c3d",
     );
+
+    const said = () => useNoticeStore().notices.at(-1).text;
+    bringCloudCopyBack.mockResolvedValue({ state: "unchanged", workflow_id: ID });
+    window.dispatchEvent(new Event("focus"));
+    await flush(wrapper);
+    expect(bringCloudCopyBack).toHaveBeenCalledWith(ID);
+    expect(said()).toContain("Opened on Comfy Cloud");
+
+    bringCloudCopyBack.mockResolvedValue({ state: "saved", workflow_id: ID });
+    window.dispatchEvent(new Event("focus"));
+    await flush(wrapper);
+    expect(said()).toBe("Your Comfy Cloud changes are saved in this workflow.");
   });
 
   it("offers the original only where Open in ComfyUI would open", async () => {

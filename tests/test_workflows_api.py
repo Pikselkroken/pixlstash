@@ -17184,6 +17184,22 @@ def test_a_picked_lora_the_slot_already_holds_is_named_missing_once(runnable):
     ], payload
 
 
+@pytest.mark.parametrize("why", [None, "No copy of that LoRA is on this computer."])
+def test_a_lora_comfy_cloud_lacks_by_name_says_why_it_cannot_be_sent(
+    runnable, monkeypatch, why
+):
+    """The workflow's own LoRA: offered only when the file can be read here."""
+    hub = SimpleNamespace(fetchall=lambda *_: [{"sha256": RUN_ADAPTER_DIGEST}])
+    monkeypatch.setattr(comfy_cloud_uploads, "why_not", lambda _hub, _sha: why)
+    model = {"file": RUN_ADAPTER_FILENAME, "folder": "loras"}
+    group = SimpleNamespace(
+        reasons=[{"code": "missing_models", "models": [model]}], bypassed_loras=[]
+    )
+    workflows_routes._mark_not_on_cloud([group], hub)
+    assert model.get("upload_refused") == why
+    assert model.get("upload_sha256") == (None if why else RUN_ADAPTER_DIGEST)
+
+
 def test_an_added_lora_comfy_cloud_lacks_is_missing_not_uninstallable(loaderless):
     """The nodes the splice's own sentence asks for cannot be installed on Comfy
     Cloud: the LoRA is offered for upload there instead."""
@@ -32081,3 +32097,108 @@ def test_the_templates_are_the_owners_alone(
         refused_everywhere("Owner-level")
     finally:
         server.authz._enforcing = previously_enforcing
+
+
+# ── A workflow's copy on Comfy Cloud ─────────────────────────────────────────
+
+
+@pytest.fixture
+def on_cloud(saving):
+    """``saving`` with Comfy Cloud connected; ``files`` is what is saved there."""
+    files = {}
+    patch = saving.monkeypatch
+    patch.setattr(workflows_routes, "_comfyui_url", lambda _user: comfy_cloud.URL)
+    patch.setattr(
+        comfy_cloud,
+        "save_workflow",
+        lambda folder, name, document: files.__setitem__(
+            (folder, name), json.loads(json.dumps(document))
+        ),
+    )
+    patch.setattr(
+        comfy_cloud,
+        "read_workflow",
+        lambda folder, name: json.loads(json.dumps(files.get((folder, name)))),
+    )
+    return SimpleNamespace(files=files, **vars(saving))
+
+
+def _cloud_copy(env, verb="", status=200):
+    r = env.owner.post(f"{API}/workflows/{env.manual}/cloud-copy{verb}")
+    assert r.status_code == status, r.text
+    return r.json()
+
+
+def _versions(env):
+    r = env.owner.get(f"{API}/workflows/{env.manual}/versions")
+    assert r.status_code == 200, r.text
+    return r.json()["versions"]
+
+
+def test_a_workflow_goes_to_comfy_cloud_and_its_changes_come_back(on_cloud):
+    assert _cloud_copy(on_cloud, "/bring-back")["state"] == "none"
+    opened = _cloud_copy(on_cloud)
+    [(folder, name)] = on_cloud.files
+    assert opened == {"folder": folder, "unread": None}
+    assert re.fullmatch(r"PixlStash-[0-9a-f]{8}", folder)
+    [document] = on_cloud.files.values()
+    assert _cloud_copy(on_cloud, "/bring-back")["state"] == "unchanged"
+    before = len(_versions(on_cloud))
+
+    lora = next(n for n in document["nodes"] if n["id"] == 5)
+    assert lora["widgets_values"] == ["Mystery_Style.safetensors", 0.5, 0.5]
+    lora["widgets_values"][1] = 0.25
+    back = _cloud_copy(on_cloud, "/bring-back")
+    assert (back["state"], back["workflow_id"]) == ("saved", on_cloud.manual)
+    assert _graph_of(on_cloud)["5"]["inputs"]["strength_model"] == 0.25
+    assert len(_versions(on_cloud)) == before + 1
+    # Once: the copy as it now is has been read.
+    row = on_cloud.server.hub.fetchone(
+        "SELECT seen FROM workflow_cloud_copy WHERE workflow_id = ?",
+        (on_cloud.manual,),
+    )
+    canvas = workflows_routes._as_a_canvas_writes(document)
+    assert row["seen"] == workflows_routes.workflow_inbox.content_hash(canvas)
+    assert _cloud_copy(on_cloud, "/bring-back")["state"] == "unchanged"
+    assert len(_versions(on_cloud)) == before + 1
+
+    # Saved there and never brought back: opening again does it first.
+    lora["widgets_values"][1] = 0.75
+    assert _cloud_copy(on_cloud)["folder"] == folder
+    assert _graph_of(on_cloud)["5"]["inputs"]["strength_model"] == 0.75
+    assert list(on_cloud.files) == [(folder, name)]
+
+
+def _graph_of(env):
+    r = env.owner.get(f"{API}/workflows/{env.manual}/graph")
+    assert r.status_code == 200, r.text
+    return r.json()["workflow"]
+
+
+def test_a_copy_that_cannot_come_back_yet_is_never_written_over(on_cloud):
+    """Half mended on Comfy Cloud: still a node PixlStash cannot read there."""
+    folder = _cloud_copy(on_cloud)["folder"]
+    [document] = on_cloud.files.values()
+    document["nodes"][0]["type"] = "NotOnComfyCloud"
+    mended = json.loads(json.dumps(document))
+    before = _versions(on_cloud)
+
+    refused = _cloud_copy(on_cloud, "/bring-back", status=409)
+    assert "NotOnComfyCloud" in refused["detail"]
+    opened = _cloud_copy(on_cloud)
+    assert opened["folder"] == folder
+    assert "NotOnComfyCloud" in opened["unread"]
+    assert list(on_cloud.files.values()) == [mended]
+    assert _versions(on_cloud) == before
+
+
+def test_a_workflow_goes_to_comfy_cloud_only_while_it_is_connected(on_cloud):
+    on_cloud.monkeypatch.setattr(
+        workflows_routes, "_comfyui_url", lambda _user: "http://127.0.0.1:8188"
+    )
+    for verb in ("", "/bring-back"):
+        assert "not the ComfyUI" in _cloud_copy(on_cloud, verb, status=409)["detail"]
+        # Nor with the token in ComfyUI's own settings.
+        path = f"{API}/workflows/{on_cloud.manual}/cloud-copy{verb}"
+        assert not auth.comfyui_scope_admits("POST", path)
+    assert on_cloud.files == {}

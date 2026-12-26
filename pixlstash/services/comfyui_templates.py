@@ -162,6 +162,9 @@ class Listing:
 
 _listings: dict[str, Listing] = {}
 _listings_lock = threading.Lock()
+# Held for a whole read; `_failures` is the last one, read and written under it.
+_reading_lock = threading.Lock()
+_failures: dict[str, tuple[float, str]] = {}
 
 
 def forget_listings() -> None:
@@ -190,8 +193,14 @@ def _get(url: str, *, max_bytes: int, proxies=NO_PROXY) -> requests.Response:
         return response
 
 
+def _proxies(url: str):
+    """The system's for Comfy Cloud, which is on the internet; none for the
+    owner's own ComfyUI. Cloud serves its templates to anyone: no key goes."""
+    return None if url.startswith(f"{comfy_cloud.ORIGIN}/") else NO_PROXY
+
+
 def _get_json(url: str):
-    return _get(url, max_bytes=MAX_GRAPH_BYTES).json()
+    return _get(url, max_bytes=MAX_GRAPH_BYTES, proxies=_proxies(url)).json()
 
 
 def _segment(value: str) -> str:
@@ -419,14 +428,35 @@ def read_listing(
     Raises:
         TemplatesUnavailable: Neither list could be read.
     """
-    now = time.monotonic()
-    with _listings_lock:
-        kept = _listings.get(base_url)
-    if kept is not None and not refresh and now - kept.read_at < LISTING_TTL_S:
-        return kept
-    if comfy_cloud.is_cloud(base_url):
-        # Its templates are not served to an API key; the shipped copy is used.
-        raise TemplatesUnavailable("Comfy Cloud does not list its templates")
+    asked = time.monotonic()
+
+    def kept_since(moment: float) -> Optional[Listing]:
+        with _listings_lock:
+            kept = _listings.get(base_url)
+        return kept if kept is not None and kept.read_at > moment else None
+
+    fresh = None if refresh else kept_since(asked - LISTING_TTL_S)
+    if fresh is not None:
+        return fresh
+    # The tab asks for the list and every picture at once: one read, or one
+    # failure, answers all that were waiting for it.
+    with _reading_lock:
+        fresh = kept_since(asked)
+        if fresh is not None:
+            return fresh
+        failed_at, why = _failures.get(base_url, (0.0, ""))
+        if failed_at > asked:
+            raise TemplatesUnavailable(why)
+        try:
+            return _read_listing(base_url, object_info)
+        except TemplatesUnavailable as exc:
+            _failures.clear()
+            _failures[base_url] = (time.monotonic(), str(exc))
+            raise
+
+
+def _read_listing(base_url: str, object_info: Optional[dict]) -> Listing:
+    """Read what :func:`read_listing` keeps."""
     problems = []
     index = listed = None
     try:
@@ -437,6 +467,16 @@ def read_listing(
         listed = _get_json(f"{base_url}/api/workflow_templates")
     except (requests.RequestException, ValueError) as exc:
         problems.append(f"api/workflow_templates: {exc}")
+    if comfy_cloud.is_cloud(base_url) and isinstance(index, list):
+        # Cloud's own page leaves out those marked for a ComfyUI of one's own.
+        for group in index:
+            if isinstance(group, dict) and isinstance(group.get("templates"), list):
+                group["templates"] = [
+                    entry
+                    for entry in group["templates"]
+                    if not isinstance(entry, dict)
+                    or "cloud" in (entry.get("includeOnDistributions") or ["cloud"])
+                ]
     if index is None and listed is None:
         raise TemplatesUnavailable("; ".join(problems))
     for problem in problems:
@@ -570,6 +610,7 @@ def fetch_thumbnail(base_url: Optional[str], template: Template) -> tuple[bytes,
             stem, proxies = BUNDLED_THUMBNAILS_URL, None
         else:
             stem = f"{base_url}/templates"
+            proxies = _proxies(f"{stem}/")
         candidates = [(f"{stem}/{_segment(template.name)}-1.{ext}", ext)]
     else:
         stem = (
