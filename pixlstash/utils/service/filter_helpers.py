@@ -751,12 +751,20 @@ def attach_picture_set_ids(server, request, payloads: Iterable[dict]) -> None:
         row["set_ids"] = sorted(membership.get(int(row["id"]), []))
 
 
-#: Picture columns read out of the file's generation data (#3143): what a share
-#: link that removes that data must not hand over as JSON either.
+#: Picture columns read out of the file's generation data, or made from it
+#: (#3143): what a share link that removes that data must not hand over as JSON
+#: either. The workflow keys say which pictures share a workflow and confirm a
+#: guessed model name; the text embedding is made from the prompt too.
 GENERATION_DATA_FIELDS = (
     "comfyui_positive_prompt",
     "comfyui_models",
     "comfyui_loras",
+    "workflow_topology_hash",
+    "workflow_structural_hash",
+    "workflow_instance_hash",
+    "run_workflow_id",
+    "run_workflow_version",
+    "text_embedding",
 )
 
 #: Why such a link is refused one of those fields, or the picture's graph.

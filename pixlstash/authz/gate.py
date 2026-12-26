@@ -69,6 +69,7 @@ from pixlstash.authz.membership import (
     SET_FILTER_QUERY_PARAMS,
     SIMILARITY_SOURCE_QUERY_PARAMS,
     enforce_character_scope,
+    enforce_generation_filter_allowed,
     enforce_picture_scope,
     enforce_project_filter_scope,
     enforce_project_scope,
@@ -487,7 +488,8 @@ class AuthzGate:
         of §16.2). It resolves project ids against the server, so it must run
         *after* the library checks have settled which vault is being read. The
         set-filter check follows it for the same reason, for a scoped token's
-        ``set_id`` / ``set_ids``.
+        ``set_id`` / ``set_ids``. The generation-data filters are refused here
+        too, for any token that gets no generation data.
         """
         self._admit_comfyui_scope(request)
 
@@ -517,6 +519,7 @@ class AuthzGate:
         ):
             # A project token's sets are a database read (D1).
             await run_in_threadpool(enforce_set_filter_scope, self._server, request)
+        enforce_generation_filter_allowed(request)
         if _is_resource_scoped(request) and any(
             param in request.query_params for param in SIMILARITY_SOURCE_QUERY_PARAMS
         ):
