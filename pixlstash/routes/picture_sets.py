@@ -79,6 +79,7 @@ from pixlstash.scoring import (
     get_smart_score_penalised_tags_from_request,
 )
 from pixlstash.utils.http_cache import conditional_file_response
+from pixlstash.utils.image_processing.colour_profile import convert_for_display
 from pixlstash.utils.image_processing.orientation import exif_transposed
 from pixlstash.utils.service.scope_table import scope_id_subquery
 from pixlstash.utils.service.smart_set_refresher import (
@@ -1188,9 +1189,10 @@ def create_router(server) -> APIRouter:
         responses={200: {"content": {"image/png": {}}}},
     )
     def get_picture_set_thumbnail(id: int, request: Request):
-        # 20: a share link's collage leaves out a picture whose links lead outside
-        # the library.
-        thumbnail_cache_version = 20
+        # 23: a CMYK picture keeps the colours its profile gives, not neon. (22
+        # is the 16-bit grey fix's, #3924; 20 left a picture whose links lead
+        # outside the library out of a share link's collage.)
+        thumbnail_cache_version = 23
         cache_dir = os.path.join(server.vault.image_root, "tmp", "set_thumbnails")
         os.makedirs(cache_dir, exist_ok=True)
         hidden_tags = _get_hidden_tags_from_request(server, request)
@@ -1323,7 +1325,9 @@ def create_router(server) -> APIRouter:
                 cards.append(build_card(None))
                 continue
             try:
-                img = exif_transposed(Image.open(resolved_path)).convert("RGB")
+                img = convert_for_display(
+                    exif_transposed(Image.open(resolved_path)), source=resolved_path
+                )
             except Exception:
                 img = None
             cards.append(build_card(img))

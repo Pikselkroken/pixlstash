@@ -19,6 +19,7 @@ from pixlstash.utils.accelerator import (
     is_apple_silicon,
     physical_memory_mb,
 )
+from pixlstash.utils.image_processing.pixel_depth import eight_bit
 from pixlstash.utils.model_utils import from_pretrained_local_first, locked_ml_import
 from pixlstash.utils.service.caption_utils import sanitise_tag
 from pixlstash.utils.vram_utils import is_vram_oom
@@ -979,7 +980,7 @@ class JoyCaptionPlugin(TaggerPlugin):
                 results[path_str] = []
                 continue
             try:
-                image = Image.open(path_str).convert("RGB")
+                image = eight_bit(Image.open(path_str)).convert("RGB")
                 image = _resize_to_max_dim(image, max_dim=512)
                 batch_paths.append(path_str)
                 batch_images.append(image)
@@ -1037,7 +1038,7 @@ class JoyCaptionPlugin(TaggerPlugin):
                 results[path_str] = None
                 continue
             try:
-                image = Image.open(path_str).convert("RGB")
+                image = eight_bit(Image.open(path_str)).convert("RGB")
                 image = _resize_to_max_dim(image, max_dim=640)
                 caption = self.service.generate_caption(image, desc_prompt, parameters)
                 logger.debug(

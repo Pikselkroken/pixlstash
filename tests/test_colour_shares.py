@@ -28,6 +28,7 @@ from pixlstash.utils.image_processing.colour_shares import (
 )
 from pixlstash.utils.image_processing.image_utils import ImageUtils
 from pixlstash.utils.query.predicate_filter import PredicateFilter, parse_colour_entry
+from tests.cmyk_vectors import assert_shows_through_profile, cmyk_picture, cmyk_profile
 
 BLUE = "#3c66ae"
 
@@ -77,6 +78,19 @@ def test_transparent_pixels_read_as_white_not_black():
     Image.new("RGBA", (4, 4), (0, 0, 0, 0)).save(buffer, format="PNG")
     shares = shares_from_bytes(buffer.getvalue())
     assert shares[SWATCH_NAMES.index("white")] == 100.0
+
+
+def test_a_cmyk_thumbnail_shows_the_colours_its_profile_gives():
+    """The shares are read from the thumbnail, so a CMYK picture's thumbnail
+    must show it through its embedded profile, as the lightbox does, not in
+    Pillow's plain ink inversion."""
+    profile = cmyk_profile()
+    data = cmyk_picture(profile)
+    with Image.open(io.BytesIO(data)) as img:
+        thumbnail, _w, _h, _crop = ImageUtils.render_thumbnail(img)
+    with Image.open(io.BytesIO(thumbnail)) as thumb:
+        assert "icc_profile" not in thumb.info
+        assert_shows_through_profile(thumb, data, profile)
 
 
 def test_column_reader_treats_sentinel_and_null_as_no_summary():

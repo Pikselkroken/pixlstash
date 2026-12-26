@@ -51,6 +51,7 @@ from pixlstash.utils.image_processing.video_utils import VideoUtils
 from pixlstash.utils.likeness.likeness_parameter_utils import LikenessParameterUtils
 from pixlstash.utils.unprocessable_image_registry import UnprocessableImageRegistry
 from pixlstash.vault import Vault
+from tests.cmyk_vectors import assert_shows_through_profile, cmyk_picture, cmyk_profile
 from tests.utils import (
     MIGRATIONS_DIR,
     insert_minimal_row,
@@ -225,6 +226,46 @@ def test_the_bgr_loader_reads_a_picture_under_pillows_limit(tmp_path, monkeypatc
 
     assert bgr.shape == (20, 40, 3)
     assert bgr[0, 0].tolist() == [0, 0, 255]
+
+
+@pytest.mark.parametrize(
+    "load",
+    [
+        ImageUtils.load_image_or_video,
+        lambda path: ImageUtils.load_image_or_video_bgr(path)[..., ::-1],
+    ],
+    ids=["load_image_or_video", "load_image_or_video_bgr"],
+)
+def test_a_loader_reads_a_cmyk_picture_through_its_colour_profile(tmp_path, load):
+    """A remade thumbnail, a plugin edit and skin detailing read the picture
+    through these loaders, so a CMYK picture must come out in the colours its
+    embedded profile gives, as the lightbox shows it."""
+    profile = cmyk_profile()
+    data = cmyk_picture(profile)
+    path = tmp_path / "print.jpg"
+    path.write_bytes(data)
+
+    assert_shows_through_profile(load(str(path)), data, profile)
+
+
+def test_a_cmyk_picture_whose_profile_does_not_read_loads_plainly(tmp_path, caplog):
+    """A profile lcms cannot read gives the plain conversion, and a warning
+    that names the file."""
+    path = tmp_path / "print.jpg"
+    path.write_bytes(cmyk_picture(b"not an ICC profile"))
+    with Image.open(path) as img:
+        plain = np.array(img.convert("RGB"))
+
+    with caplog.at_level(
+        logging.WARNING, logger="pixlstash.utils.image_processing.colour_profile"
+    ):
+        loaded = ImageUtils.load_image_or_video(str(path))
+
+    assert np.array_equal(loaded, plain)
+    assert any(
+        record.levelno == logging.WARNING and str(path) in record.getMessage()
+        for record in caplog.records
+    ), "expected a warning naming the picture"
 
 
 @pytest.mark.parametrize(
