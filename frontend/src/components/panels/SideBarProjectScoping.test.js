@@ -700,7 +700,9 @@ describe("a person made from a folder says what was assigned (F1)", () => {
 
   it("counts a picture still waiting for face detection as assigned", async () => {
     const notice = await personFromFolder({ pending_picture_ids: [7, 8] });
-    expect(notice.text).toBe("Created 2024 with 2 pictures from “2024”.");
+    expect(notice.text).toBe(
+      "Created 2024 with 2 pictures from “2024”; 2 pictures wait for face detection.",
+    );
     expect(notice.level).toBe("success");
   });
 });
