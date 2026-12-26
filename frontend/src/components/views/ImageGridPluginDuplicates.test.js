@@ -338,6 +338,29 @@ describe("ImageGrid - animated pictures a plugin run left out", () => {
     expect(notices().map((n) => n.count)).toEqual([1, 1]);
     wrapper.unmount();
   });
+
+  it("does not report a skipped picture as failed too", async () => {
+    // The server lists the skipped picture's error with the real failures.
+    pluginResponses.blur = {
+      status: "success",
+      created_picture_ids: [9],
+      duplicate_picture_ids: [44],
+      output_picture_ids: [9, 43, 44],
+      skipped: [{ picture_id: 43, reason: tooLarge }],
+      errors: [
+        { index: 1, message: `Skipped animated picture 43: ${tooLarge}` },
+        { index: 2, message: "Blur failed.", details: { error: "bad mask" } },
+      ],
+    };
+    const wrapper = mountGrid();
+    await runPlugin(wrapper, "blur", [42, 43, 44]);
+
+    expect(notices().map((n) => n.text)).toEqual([
+      `Skipped 1 animated picture: ${tooLarge}`,
+      expect.stringMatching(/ failed on 1 image\. bad mask$/),
+    ]);
+    wrapper.unmount();
+  });
 });
 
 // A plugin reads each picture's stored description as its caption. Grid rows

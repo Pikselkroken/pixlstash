@@ -2197,7 +2197,11 @@ async function runPluginWithParameters(
     // A picture the filter failed on comes back as itself, and the server lists
     // it as a duplicate too. An error on a picture that did come out is a part
     // left alone, such as a face Skin detail could not draw on.
-    const { places, why } = pluginRunErrors(res?.errors);
+    // A skipped animated picture has an error as well, and was reported above.
+    const skippedIds = new Set((res?.skipped ?? []).map((s) => s.picture_id));
+    const { places, why } = pluginRunErrors(
+      (res?.errors ?? []).filter((e) => !skippedIds.has(outputIds[e?.index])),
+    );
     const failed = new Set(
       [...places].filter(
         (i) => outputIds[i] == null || outputIds[i] === pictureIds[i],
