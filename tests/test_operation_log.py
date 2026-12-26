@@ -29,6 +29,7 @@ Covers the three things the design rests on:
 import gc
 import io
 import json
+import logging
 import os
 import sqlite3
 import tempfile
@@ -4071,6 +4072,21 @@ def test_tag_summary_counts_past_the_bulk_fetch_cap(client, server):
     assert body["total"] == 252
     counts = {t["tag"]: t["count"] for t in body["tags"]}
     assert counts == {"output": 2, "night": 1}
+
+
+def test_a_damaged_operation_is_not_written_to_the_log(caplog):
+    """An undo row holds descriptions, so only the size of a damaged one is logged."""
+    damaged = '{"1": {"description": "a very private note'
+    operation = Operation(op_type="test.damaged", before_state=damaged)
+
+    with caplog.at_level(
+        logging.DEBUG, logger="pixlstash.services.operation_log_service"
+    ):
+        data = operation_log_service.serialize(operation, include_state=True)
+
+    assert data["before"] == {}
+    assert f"Payload length: {len(damaged)}" in caplog.text
+    assert "a very private note" not in caplog.text
 
 
 def test_undo_reaches_past_the_bound_variable_limit():
