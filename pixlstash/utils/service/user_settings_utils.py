@@ -1,6 +1,7 @@
 """User settings serialisation and patching utilities."""
 
 import json
+import math
 import os
 import re
 
@@ -753,6 +754,35 @@ def apply_user_config_patch(user, patch_data) -> bool:
     return updated
 
 
+def _check_number_param(field: dict, value) -> None:
+    """Raise a ValueError when a numeric plugin setting breaks its own schema.
+
+    The limits are named in the unit the settings form shows (``scale``).
+    """
+    if field.get("type") not in ("number", "integer"):
+        return
+    if value is None and field.get("default") is None:
+        return
+    label = field.get("label") or field["name"]
+    if (
+        isinstance(value, bool)
+        or not isinstance(value, (int, float))
+        or not math.isfinite(value)
+    ):
+        raise ValueError(f"{label} must be a number")
+    low, high = field.get("min"), field.get("max")
+    if (low is None or value >= low) and (high is None or value <= high):
+        return
+    scale, unit = field.get("scale") or 1, field.get("unit") or ""
+    if high is None:
+        limits = f"at least {low * scale:g}{unit}"
+    elif low is None:
+        limits = f"at most {high * scale:g}{unit}"
+    else:
+        limits = f"between {low * scale:g}{unit} and {high * scale:g}{unit}"
+    raise ValueError(f"{label} must be {limits}")
+
+
 def _apply_tagger_settings_patch(user, patch_value) -> bool:
     """Deep-merge a ``tagger_settings`` patch into the user's stored settings.
 
@@ -768,8 +798,9 @@ def _apply_tagger_settings_patch(user, patch_value) -> bool:
         True if the stored value changed, False otherwise.
 
     Raises:
-        ValueError: If the patch references an unknown plugin or contains an
-            invalid ``active_description_plugin`` value.
+        ValueError: If the patch references an unknown plugin, contains an
+            invalid ``active_description_plugin`` value, or gives a numeric
+            parameter a value outside its schema's limits.
     """
     from pixlstash.tagger_plugins.registry import get_tagger_plugin_manager
 
@@ -837,6 +868,8 @@ def _apply_tagger_settings_patch(user, patch_value) -> bool:
                         raise ValueError(
                             f"Unknown parameter '{param_name}' for plugin '{plugin_name}'"
                         )
+                    if param_name in schema:
+                        _check_number_param(schema[param_name], param_value)
                     current_params[param_name] = param_value
 
     new_json = json.dumps(current)

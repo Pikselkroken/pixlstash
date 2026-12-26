@@ -13,7 +13,7 @@ from pixlstash.db_models.tag_prediction import feeds_anomaly_score
 from pixlstash.image_loading_dataset_prepper import ImageLoadingDatasetPrepper
 from pixlstash.inference.workflows.tagging import TaggingWorkflow
 from pixlstash.routes import taggers as taggers_routes
-from pixlstash.tagger_plugins import florence2
+from pixlstash.tagger_plugins import florence2, registry
 from pixlstash.tagger_plugins.base import TaggerPlugin, TagResult
 from pixlstash.tagger_plugins.pixlstash_tagger import PixlStashTaggerPlugin
 from pixlstash.tagger_plugins.registry import TaggerPluginManager
@@ -154,6 +154,49 @@ def test_fill_defaults_preserves_existing_values(manager):
     filled = manager.fill_defaults(partial)
     assert filled["plugins"]["wd14"]["enabled"] is True
     assert filled["plugins"]["wd14"]["params"]["threshold"] == 0.99
+
+
+@pytest.mark.parametrize("stored", ["", None, "abc", float("nan"), float("inf")])
+def test_fill_defaults_replaces_a_stored_value_that_is_no_number(
+    manager, monkeypatch, stored
+):
+    """An emptied box was once saved: the vault did ``float("")`` as it opened."""
+    logged = []
+    monkeypatch.setattr(
+        registry.logger, "warning", lambda text, *args: logged.append(text % args)
+    )
+    numbers = {
+        "wd14": "threshold",
+        "pixlstash_tagger": "threshold_offset",
+        "florence2": "max_new_tokens",
+        "joycaption": "top_k",
+    }
+    settings = {"plugins": {n: {"params": {p: stored}} for n, p in numbers.items()}}
+
+    manager.fill_defaults(settings)
+    filled = manager.fill_defaults(settings)["plugins"]
+
+    for name, param in numbers.items():
+        default = manager.get_plugin(name).default_params()[param]
+        assert filled[name]["params"][param] == default, name
+        # Once per value, not once per read.
+        about = [line for line in logged if f"'{name}'" in line]
+        assert len(about) == 1, about
+        assert f"'{param}'" in about[0] and repr(stored) in about[0]
+
+
+@pytest.mark.parametrize("stored", [35, 0, "0.35"])
+def test_fill_defaults_keeps_a_number_outside_its_limits(manager, stored):
+    settings = {"plugins": {"wd14": {"params": {"threshold": stored}}}}
+    filled = manager.fill_defaults(settings)
+    assert filled["plugins"]["wd14"]["params"]["threshold"] == stored
+
+
+def test_fill_defaults_keeps_an_emptied_text_box(manager):
+    """Only number fields are checked."""
+    settings = {"plugins": {"joycaption": {"params": {"tag_prompt": ""}}}}
+    filled = manager.fill_defaults(settings)
+    assert filled["plugins"]["joycaption"]["params"]["tag_prompt"] == ""
 
 
 def test_fill_defaults_preserves_unknown_plugin_names(manager):
