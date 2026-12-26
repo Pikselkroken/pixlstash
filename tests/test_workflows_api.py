@@ -17246,7 +17246,9 @@ def test_a_lora_comfy_cloud_lacks_by_name_says_why_it_cannot_be_sent(
     runnable, monkeypatch, why
 ):
     """The workflow's own LoRA: offered only when the file can be read here."""
-    hub = SimpleNamespace(fetchall=lambda *_: [{"sha256": RUN_ADAPTER_DIGEST}])
+    hub = SimpleNamespace(
+        fetchall=lambda *_: [{"sha256": RUN_ADAPTER_DIGEST, "present": 1}]
+    )
     monkeypatch.setattr(comfy_cloud_uploads, "why_not", lambda _hub, _sha: why)
     model = {"file": RUN_ADAPTER_FILENAME, "folder": "loras"}
     group = SimpleNamespace(
@@ -17277,6 +17279,17 @@ def test_a_lora_is_offered_wherever_the_shelf_has_it(runnable, monkeypatch, stat
     )
     workflows_routes._mark_not_on_cloud([group], hub)
     assert ("upload_sha256" in model) is (state != "removed")
+
+    # Another of that name, found by the last scan: that one, or neither.
+    conn.execute(
+        "INSERT INTO model VALUES (2, ?, ?, 'adapter')",
+        ("b" * 64, RUN_ADAPTER_FILENAME),
+    )
+    conn.execute("INSERT INTO model_file VALUES (2, 'present')")
+    model = {"file": RUN_ADAPTER_FILENAME, "folder": "loras"}
+    group.reasons[0]["models"] = [model]
+    workflows_routes._mark_not_on_cloud([group], hub)
+    assert model.get("upload_sha256") == (None if state == "present" else "b" * 64)
     conn.close()
 
 

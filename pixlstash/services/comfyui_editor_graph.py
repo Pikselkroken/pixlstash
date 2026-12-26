@@ -71,6 +71,7 @@ _PROPERTY_KEYS = (["Node name for S&R", "cnr_id", "aux_id", "ver"], [])
 _BOUNDARY_KEYS = ([], ["id", "bounding", "pinned"])
 # One row of a LoRA stack, which names its own values and no class declares.
 _LORA_ROW = frozenset({"on", "lora", "strength", "strengthTwo", "type"})
+_PARTS = ("inputs", "outputs", "groups", "links", "reroutes", "floatingLinks")
 _LORA_HEADER = {"type": "PowerLoraLoaderHeaderWidget"}
 _CONTROLS = frozenset({"fixed", "increment", "decrement", "randomize", "image"})
 # The node's id in the workflow, on one the editor had to number anew.
@@ -1030,7 +1031,7 @@ def put_back(
             holder[step] = value
         else:
             # A slot, a group or a link that was deleted takes what it held along.
-            return path[0] not in ("properties", "widgets_values")
+            return path[0] in _PARTS
         return True
 
     for entry in entries:

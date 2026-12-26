@@ -2497,6 +2497,9 @@ def test_settings_with_no_place_to_go_are_kept_with_the_workflow_here(moved):
     document["nodes"][-1] |= {"id": 9 + moved, "properties": None}
     _back, apart = put_back(document, removed, _KEYED)
     assert apart is not None and SECRET not in json.dumps(apart)
+    _layout, document, removed = _sent(extra={"kept": "x"})
+    document["extra"] = None
+    assert put_back(document, removed, _KEYED)[1] is not None
 
 
 def test_what_a_deleted_slot_held_goes_with_it():

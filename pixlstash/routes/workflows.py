@@ -3115,14 +3115,17 @@ def _mark_not_on_cloud(groups: list[RunGroup], hub) -> None:
         if model.get("folder") != comfy_cloud_uploads.LORA_FOLDER:
             continue
         name = normalized_filename(str(model["file"]))
-        # Whatever the last scan made of it: `why_not` looks in every place.
         rows = hub.fetchall(
-            "SELECT DISTINCT m.sha256 FROM model m JOIN model_file f "
+            "SELECT m.sha256, MAX(f.state = 'present') AS present "
+            "FROM model m JOIN model_file f "
             "ON f.model_id = m.id AND f.state != 'removed' "
             "WHERE lower(m.filename) = ? AND m.file_kind = ? "
-            "AND m.sha256 IS NOT NULL",
+            "AND m.sha256 IS NOT NULL GROUP BY m.sha256",
             (name, FILE_ADAPTER),
         )
+        # An older one the last scan did not find leaves no doubt which is meant.
+        # With none found, any may be back: `why_not` looks in every place.
+        rows = [row for row in rows if row["present"]] or rows
         # Two files of one name: which was meant is not known, so neither.
         if len(rows) == 1 and name.endswith(comfy_cloud_uploads.SUFFIX):
             refusal = comfy_cloud_uploads.why_not(hub, rows[0]["sha256"])
