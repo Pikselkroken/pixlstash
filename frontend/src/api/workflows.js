@@ -299,7 +299,7 @@ export async function openCloudCopy(workflowId) {
  *
  * @param {string} workflowId
  * @returns {Promise<{state: "none"|"gone"|"unchanged"|"saved",
- *   workflow_id: string, new_workflow: boolean, replaced_newer: boolean,
+ *   workflow_id: string, new_workflow: boolean, kept_apart: boolean, replaced_newer: boolean,
  *   left_out: number, not_saved: string[]}>}
  */
 export async function bringCloudCopyBack(workflowId) {

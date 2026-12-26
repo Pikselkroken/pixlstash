@@ -32345,6 +32345,29 @@ def test_what_was_not_sent_is_still_here_after_a_round_trip(on_cloud):
     kept = on_cloud.owner.get(f"{API}/workflows/{on_cloud.manual}/graph").json()
     assert _node(kept["editor"], 90)["widgets_values"] == [text]
 
+    # Its node is another one now: stored beside this workflow, not over it.
+    _node(document, 90)["id"] = 91
+    _node(document, 5)["widgets_values"][1] = 0.35
+    back = _cloud_copy(on_cloud, "/bring-back")
+    assert (back["state"], back["kept_apart"]) == ("saved", True)
+    assert back["new_workflow"] is True
+    assert back["workflow_id"] != on_cloud.manual
+    url = f"{API}/workflows/{on_cloud.manual}/graph"
+    assert on_cloud.owner.get(url).json() == kept
+    new = f"{API}/workflows/{back['workflow_id']}/graph"
+    stored = on_cloud.owner.get(new).json()
+    assert text not in json.dumps(stored)
+    assert stored["workflow"]["5"]["inputs"]["strength_model"] == 0.35
+    # The copy is the new one's from here on, and opens no third.
+    _node(document, 5)["widgets_values"][1] = 0.45
+    r = on_cloud.owner.post(
+        f"{API}/workflows/{back['workflow_id']}/cloud-copy/bring-back"
+    )
+    assert r.status_code == 200, r.text
+    assert (r.json()["state"], r.json()["kept_apart"]) == ("saved", False)
+    assert r.json()["workflow_id"] == back["workflow_id"]
+    assert _cloud_copy(on_cloud, "/bring-back")["state"] == "none"
+
 
 def _graph_of(env):
     r = env.owner.get(f"{API}/workflows/{env.manual}/graph")

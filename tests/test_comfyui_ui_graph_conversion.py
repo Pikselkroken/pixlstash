@@ -24,7 +24,6 @@ import pytest
 from pixlstash.services.comfyui_editor_graph import (
     _depths,
     cloud_document,
-    TextUnplaced,
     editor_graph,
     put_back,
     with_own_ids,
@@ -2277,7 +2276,8 @@ def test_no_text_leaves_that_nothing_vouches_for(nodes, graph):
     if "rebuilt" in removed:
         return
     # As it was, once it is back: through JSON, as the hub keeps it.
-    back = put_back(document, json.loads(json.dumps(removed)), _KEYED)
+    back, apart = put_back(document, json.loads(json.dumps(removed)), _KEYED)
+    assert apart is None
     for key, value in layout.items():
         if key != "nodes":
             assert back[key] == value, key
@@ -2335,31 +2335,14 @@ def test_a_credential_fed_into_a_subgraph_stays(fed):
         ),
     )
     assert SECRET not in json.dumps(document)
-    back = put_back(document, json.loads(json.dumps(removed)), _KEYED)
+    back, apart = put_back(document, json.loads(json.dumps(removed)), _KEYED)
+    assert apart is None
     assert back["definitions"] == layout["definitions"] | {
         "subgraphs": [
             d | {"nodes": back["definitions"]["subgraphs"][0]["nodes"]}
             for d in layout["definitions"]["subgraphs"]
         ]
     }
-
-
-def test_a_text_kept_here_follows_a_node_that_moved():
-    _layout, document, removed = _sent(_bypassed(widgets_values=["mine", SECRET]))
-    [node] = [n for n in document["nodes"] if n["id"] == 9]
-    # Deleted: its text goes with it.
-    document["nodes"].remove(node)
-    assert SECRET not in json.dumps(put_back(document, removed, _KEYED))
-    # Put in a subgraph, with another id.
-    document["definitions"] = _subgraph(node | {"id": 4})
-    back = put_back(document, removed, _KEYED)
-    [moved] = back["definitions"]["subgraphs"][0]["nodes"]
-    assert moved["widgets_values"] == ["mine", SECRET]
-    # One of two: PixlStash cannot tell which, and guesses none.
-    document["nodes"].append(node | {"id": 5})
-    with pytest.raises(TextUnplaced, match="Keyed") as refused:
-        put_back(document, removed, _KEYED)
-    assert SECRET not in str(refused.value)
 
 
 _CHOICE = {
@@ -2380,30 +2363,6 @@ _CHOICE = {
         "output": [],
     }
 }
-
-
-@pytest.mark.parametrize("info", [_KEYED | _CHOICE, _KEYED], ids=["read", "unknown"])
-def test_a_credential_never_comes_back_into_another_field(info):
-    """The place it had may be another widget's by then."""
-    layout, _why = editor_graph(_RUNS, _KEYED)
-    layout["nodes"].append(_bypassed(type="Choice", widgets_values=["A", SECRET]))
-    document, _why, removed = cloud_document(
-        _RUNS, info, layout, SECRET_FIELD_RE.search
-    )
-    node = document["nodes"][-1]
-    node["title"] = "renamed"
-    back = put_back(document, removed, info)
-    assert back["nodes"][-1]["widgets_values"] == ["A", SECRET]
-    node["widgets_values"] = ["B", ""]
-    if "Choice" in info:
-        # Its field is gone, and it went with it.
-        assert SECRET not in json.dumps(put_back(document, removed, info))
-    else:
-        with pytest.raises(TextUnplaced) as refused:
-            put_back(document, removed, info)
-        assert SECRET not in str(refused.value)
-    node["widgets_values"] = ["B", "a cat"]
-    assert SECRET not in json.dumps(put_back(document, removed, info))
 
 
 def _value_node(target):
@@ -2437,7 +2396,25 @@ def _nested(target):
     return _instance(target, nested=True)
 
 
-@pytest.mark.parametrize("build", [_value_node, _instance, _nested])
+def _swapped(target):
+    """Two widgets, whose values trade fields inside the subgraph."""
+    names = ("api_key", "name") if target == "api_key" else ("name", "api_key")
+    inner = _bypassed(
+        inputs=[{"name": n, "link": i + 1} for i, n in enumerate(names)],
+        widgets_values=["n", ""],
+    )
+    inputs = [{"name": n, "linkIds": [i + 1]} for i, n in enumerate("ab")]
+    links = [
+        {"id": i + 1, "origin_id": -10, "origin_slot": i, "target_id": 9}
+        | {"target_slot": i}
+        for i in range(2)
+    ]
+    return [_bypassed(type="sub", widgets_values=[SECRET, "x"])], _subgraph(
+        inner, inputs=inputs, links=links
+    )
+
+
+@pytest.mark.parametrize("build", [_value_node, _instance, _nested, _swapped])
 def test_a_credential_does_not_follow_its_node_into_another_field(build):
     """The node and its values are the same; what they go into is not."""
     nodes, definitions = build("api_key")
@@ -2445,7 +2422,9 @@ def test_a_credential_does_not_follow_its_node_into_another_field(build):
     _layout, document, removed = _sent(*nodes, **more)
     assert SECRET not in json.dumps(document)
     removed = json.loads(json.dumps(removed))
-    assert SECRET in json.dumps(put_back(document, removed, _KEYED))
+    back, apart = put_back(document, removed, _KEYED)
+    assert SECRET in json.dumps(back)
+    assert apart is None
     nodes, definitions = build("name")
     new = {n["id"]: n for n in nodes}
     for node in document["nodes"]:
@@ -2457,54 +2436,81 @@ def test_a_credential_does_not_follow_its_node_into_another_field(build):
             document["definitions"]["subgraphs"], definitions["subgraphs"]
         ):
             old["nodes"][0]["inputs"] = now["nodes"][0]["inputs"]
-    with pytest.raises(TextUnplaced, match="of a (PrimitiveNode|Sub|Outer) node"):
-        put_back(document, removed, _KEYED)
+    back, apart = put_back(document, removed, _KEYED)
+    assert SECRET not in json.dumps(back["nodes"])
+    assert not [entry for entry in apart["left"] if entry[4] == SECRET]
+    # Stored beside it once: its next changes go over the new one.
+    assert put_back(document, json.loads(json.dumps(apart)), _KEYED)[1] is None
 
 
-@pytest.mark.parametrize("anew", [False, True], ids=["changed", "deleted and added"])
-@pytest.mark.parametrize("values", [["C"], ["B", ""]])
-def test_a_text_goes_with_the_field_it_was_in(values, anew):
-    """A choice without that field: nothing waits for the owner."""
-    info = _KEYED | deepcopy(_CHOICE)
-    options = info["Choice"]["input"]["required"]["way"][1]["options"]
-    options.append({"key": "C", "inputs": {}})
+def _choice(info, values=("A", SECRET)):
     layout, _why = editor_graph(_RUNS, _KEYED)
-    layout["nodes"].append(_bypassed(type="Choice", widgets_values=["A", SECRET]))
+    layout["nodes"].append(_bypassed(type="Choice", widgets_values=list(values)))
     document, _why, removed = cloud_document(
         _RUNS, info, layout, SECRET_FIELD_RE.search
     )
-    document["nodes"][-1] |= {"widgets_values": values} | ({"id": 77} if anew else {})
-    back = put_back(document, removed, info)
+    assert SECRET not in json.dumps(document)
+    return document, removed
+
+
+@pytest.mark.parametrize("info", [_KEYED | _CHOICE, _KEYED], ids=["read", "unknown"])
+@pytest.mark.parametrize("values", [["B", ""], ["B", "typed"], ["B"]])
+def test_a_text_whose_field_is_gone_stays_with_the_workflow_here(info, values):
+    document, removed = _choice(info)
+    node = document["nodes"][-1]
+    node["title"] = "renamed"
+    back, apart = put_back(document, removed, info)
+    assert (back["nodes"][-1]["widgets_values"], apart) == (["A", SECRET], None)
+    node["widgets_values"] = values
+    back, apart = put_back(document, removed, info)
     assert back["nodes"][-1]["widgets_values"] == values
+    assert SECRET not in json.dumps(apart)
+    assert apart is not None
 
 
-def test_a_copy_from_before_places_were_kept_is_refused_not_a_crash():
+def test_a_text_goes_with_a_deleted_node_but_not_with_a_moved_one():
+    _layout, document, removed = _sent(_bypassed(widgets_values=["mine", SECRET]))
+    node = document["nodes"].pop()
+    assert node["id"] == 9
+    back, apart = put_back(document, removed, _KEYED)
+    assert SECRET not in json.dumps(back)
+    assert apart is None
+    document["nodes"].append(node | {"id": 5})
+    back, apart = put_back(document, removed, _KEYED)
+    assert SECRET not in json.dumps([back, apart])
+    assert apart is not None
+
+
+def test_what_a_rebuilt_document_lacks_stays_with_the_workflow_here():
+    """Its layout only opens while the wires are as they were."""
+    nodes = [_bypassed(widgets_values=["mine", SECRET])]
+    graph = _RUNS | {"3": {"class_type": "Text", "inputs": {"text": "new"}}}
+    _layout, document, removed = _sent(*nodes, graph=graph)
+    assert removed["rebuilt"]
+    assert put_back(document, removed, _KEYED)[1] is None
+    document["nodes"] = [n for n in document["nodes"] if n["id"] != 3]
+    assert put_back(document, removed, _KEYED)[1] == {}
+
+
+def test_a_bypassed_lora_stack_goes_along_and_comes_back():
+    row = {"on": True, "lora": "one.safetensors", "strength": 1, "strengthTwo": None}
+    values = [{}, {"type": "PowerLoraLoaderHeaderWidget"}, row, {"api_key": SECRET}, ""]
+    _layout, document, removed = _sent(_bypassed(type="Gone", widgets_values=values))
+    node = document["nodes"][-1]
+    assert node["widgets_values"] == [*values[:3], {}, ""]
+    # Its rows are its own to drop: the one kept here has no sure place then.
+    assert put_back(document, removed, _KEYED)[1] is None
+    node["widgets_values"].pop(2)
+    assert put_back(document, removed, _KEYED)[1] is not None
+
+
+def test_a_copy_from_before_places_were_kept_is_no_crash():
     _layout, document, removed = _sent(_bypassed(widgets_values=["mine", SECRET]))
     removed["left"] = [entry[:5] for entry in removed["left"]]
-    with pytest.raises(TextUnplaced):
-        put_back(document, removed, _KEYED)
-
-
-def test_the_other_text_of_a_moved_node_is_kept():
-    _layout, document, removed = _sent(
-        _bypassed(type="Gone", widgets_values=["a", "b"])
-    )
-    node = document["nodes"].pop()
-    assert node["widgets_values"] == ["", ""]
-    node["widgets_values"][1] = "typed"
-    document["definitions"] = _subgraph(node | {"id": 4})
-    back = put_back(document, removed, _KEYED)
-    [moved] = back["definitions"]["subgraphs"][0]["nodes"]
-    assert moved["widgets_values"] == ["a", "typed"]
-
-
-def test_a_subgraph_with_another_id_gets_its_own_back():
-    inner = [_bypassed(id=i, widgets_values=["mine", SECRET]) for i in (4, 5)]
-    _layout, document, removed = _sent(definitions=_subgraph(*inner))
-    document["definitions"]["subgraphs"][0]["id"] = "another"
-    [back] = put_back(document, removed, _KEYED)["definitions"]["subgraphs"]
-    assert back["extra"] == {"kept": SECRET}
-    assert [n["widgets_values"][1] for n in back["nodes"]] == [SECRET, SECRET]
+    del removed["skeleton"]
+    back, apart = put_back(document, removed, _KEYED)
+    assert SECRET not in json.dumps(back)
+    assert apart is not None
 
 
 def test_a_value_that_does_not_fit_is_never_quoted(caplog):
@@ -2524,7 +2530,7 @@ def test_a_text_typed_over_an_emptied_one_stands():
     [node] = [n for n in document["nodes"] if n["id"] == 9]
     assert node["widgets_values"] == ["mine", ""]
     node["widgets_values"] = ["theirs", "typed"]
-    [now] = [n for n in put_back(document, removed, _KEYED)["nodes"] if n["id"] == 9]
+    [now] = [n for n in put_back(document, removed, _KEYED)[0]["nodes"] if n["id"] == 9]
     assert now["widgets_values"] == ["theirs", "typed"]
 
 

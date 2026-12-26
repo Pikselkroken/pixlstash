@@ -359,7 +359,6 @@ from pixlstash.services.workflow_inputs import (
 )
 from pixlstash.services.comfyui_editor_graph import (
     cloud_document,
-    TextUnplaced,
     put_back,
     with_own_ids,
 )
@@ -2740,7 +2739,19 @@ class CloudCopyBack(BaseModel):
     )
     workflow_id: str = Field(description="The workflow it was stored on.")
     new_workflow: bool = Field(
-        False, description="It replaces a base model, so it is a workflow of its own."
+        False,
+        description=(
+            "It replaces a base model, or is `kept_apart`, so it is a workflow of "
+            "its own."
+        ),
+    )
+    kept_apart: bool = Field(
+        False,
+        description=(
+            "Text that was not sent to Comfy Cloud has no field it surely belongs "
+            "to in what came back. The workflow the copy was made of is as it was, "
+            "with that text."
+        ),
     )
     replaced_newer: bool = Field(
         False, description="A version made here meanwhile is one step back."
@@ -16271,7 +16282,7 @@ def create_router(server) -> APIRouter:
                     status_code=409,
                     detail="Comfy Cloud did not list its nodes. Try again.",
                 )
-            document = put_back(document, removed, object_info)
+            document, apart = put_back(document, removed, object_info)
             graph, problems = convert_ui_graph_to_api(document, object_info)
         except RecursionError as exc:
             logger.warning(
@@ -16282,8 +16293,6 @@ def create_router(server) -> APIRouter:
             raise HTTPException(
                 status_code=409, detail=f"{unreadable}it is nested too deeply."
             ) from exc
-        except TextUnplaced as exc:
-            raise HTTPException(status_code=409, detail=f"{unreadable}{exc}.") from exc
         if graph is None:
             raise HTTPException(
                 status_code=409,
@@ -16295,12 +16304,14 @@ def create_router(server) -> APIRouter:
             WorkflowGraphSave(
                 workflow=with_own_ids(graph, document),
                 # One laid out anew lacks what the layout kept here has.
-                editor=None if removed.get("rebuilt") else document,
+                editor=None if removed.get("rebuilt") and apart is None else document,
+                as_new=apart is not None,
                 opening=copy["opening"],
                 read_version=copy["version"],
                 # Only what was in the copy is cleared: what the owner changed
                 # here since keeps waiting.
-                waiting_applied=copy["waiting"] is not None
+                waiting_applied=apart is None
+                and copy["waiting"] is not None
                 and copy["waiting"] == _waiting_hash(hub, workflow_id),
             ),
         )
@@ -16318,12 +16329,14 @@ def create_router(server) -> APIRouter:
                 "version": saved.version,
                 "waiting": None,
                 "graph": _hash_as_it_opens(request, hub, saved.workflow_id),
+                "removed": copy["removed"] if apart is None else json.dumps(apart),
             },
         )
         return CloudCopyBack(
             state="unchanged" if saved.unchanged else "saved",
             workflow_id=saved.workflow_id,
             new_workflow=saved.new_workflow,
+            kept_apart=apart is not None,
             replaced_newer=saved.replaced_newer,
             left_out=len(saved.left_out),
             not_saved=saved.not_saved,

@@ -144,7 +144,9 @@ function saidOfCopy(back) {
   const said = [];
   if (back?.state === "saved") {
     said.push(
-      back.new_workflow
+      back.kept_apart
+        ? "Your Comfy Cloud changes are saved as a new workflow. The one here is unchanged, because it has text that was not sent to Comfy Cloud and has no sure place in the changed version."
+        : back.new_workflow
         ? "Your Comfy Cloud changes replace the checkpoint, so they are saved as a new workflow."
         : "Your Comfy Cloud changes are saved in this workflow.",
     );
@@ -167,6 +169,7 @@ function saidOfCopy(back) {
 /** Whether something was left on Comfy Cloud, or replaced here. */
 const needsCare = (back) =>
   back?.state === "gone" ||
+  back?.kept_apart ||
   Boolean(back?.not_saved?.length || back?.left_out || back?.replaced_newer);
 
 /** The workflows opened on Comfy Cloud from this window. */
