@@ -88,6 +88,7 @@ vi.mock("vue-router", () => ({
 
 
 import { isReadOnly, sessionContext } from "../../utils/apiClient";
+import { useWsStore } from "../../stores/useWsStore";
 import { useSidebarStore } from "../../stores/useSidebarStore";
 import { useSelectionStore } from "../../stores/useSelectionStore";
 import { useFilterStore } from "../../stores/useFilterStore";
@@ -426,6 +427,136 @@ describe("the project dropdown under the switch (#2159, #2448)", () => {
       .filter((u) => u.startsWith("/pictures/count"));
     expect(counts.at(-1)).toBe("/pictures/count?favourite=1");
 
+    wrapper.unmount();
+  });
+});
+
+describe("the order of the tree", () => {
+  const orderGroup = (wrapper, label) =>
+    wrapper
+      .findComponent({ name: "SidebarOrderMenu" })
+      .props("groups")
+      .find((group) => group.label === label);
+  const heads = (wrapper) =>
+    wrapper
+      .findAll(".sidebar-section-title")
+      .map((head) => head.text())
+      .filter((text) => text !== "Review");
+
+  it("puts Sets over People, in Find too, and remembers it", async () => {
+    apiGet.mockImplementation((url) =>
+      Promise.resolve(
+        String(url).includes("/picture_sets")
+          ? { data: [{ id: 9, name: "Adriatic", picture_count: 2 }] }
+          : respond(url),
+      ),
+    );
+    let wrapper = mountSidebar();
+    await refreshAndSettle(wrapper);
+    expect(heads(wrapper)).toEqual(["People", "Sets"]);
+
+    orderGroup(wrapper, "Order").pick("sets");
+    await flushPromises();
+    expect(heads(wrapper)).toEqual(["Sets", "People"]);
+    // Enter opens the first match drawn: the set, not Ada.
+    wrapper.vm.findQuery = "ad";
+    await flushPromises();
+    wrapper.vm.findMatches[0]();
+    expect(wrapper.emitted("select-set")).toBeTruthy();
+    // Opening a set clears the person with a null; nothing opens Ada.
+    expect(
+      (wrapper.emitted("select-character") ?? []).some(([p]) => p?.id === 1),
+    ).toBe(false);
+    wrapper.unmount();
+
+    wrapper = mountSidebar();
+    await refreshAndSettle(wrapper);
+    expect(heads(wrapper)).toEqual(["Sets", "People"]);
+    // A read-only session has no button to change it back with.
+    isReadOnly.value = true;
+    await flushPromises();
+    expect(wrapper.findComponent({ name: "SidebarOrderMenu" }).exists()).toBe(false);
+    expect(heads(wrapper)).toEqual(["People", "Sets"]);
+    wrapper.unmount();
+  });
+
+  it("asks for the folders' dates only when Recently changed needs them", async () => {
+    const reads = () =>
+      apiGet.mock.calls.filter(([url]) => String(url) === "/library/folders");
+    const wrapper = mountSidebar();
+    await refreshAndSettle(wrapper);
+    wrapper.vm.setTreeMode("folders");
+    await flushPromises();
+    expect(reads().at(-1)[1]?.params?.changed).toBeUndefined();
+
+    expect(orderGroup(wrapper, "Order").options.map((o) => o.id)).toEqual([
+      "type", "name", "count", "changed",
+    ]);
+    orderGroup(wrapper, "Order").pick("changed");
+    await flushPromises();
+    expect(reads().at(-1)[1].params.changed).toBe(true);
+    // Library keeps its own order.
+    wrapper.vm.setTreeMode("library");
+    await flushPromises();
+    expect(orderGroup(wrapper, "Order").value).toBe("people");
+    expect(orderGroup(wrapper, "Within each").value).toBe("name");
+    wrapper.unmount();
+  });
+
+  it("sorts People and Sets by the last change, and reads it again after a tag edit", async () => {
+    let times = { characters: { 1: 10, 2: 20 }, sets: { 7: 10, 8: 20, 9: 30 } };
+    apiGet.mockImplementation((url) => {
+      const u = String(url);
+      if (u.includes("/library/changes")) return Promise.resolve({ data: times });
+      if (u.includes("/picture_sets"))
+        return Promise.resolve({
+          data: [
+            { id: 7, name: "Alps", picture_count: 1 },
+            { id: 8, name: "Bern", picture_count: 1 },
+            { id: 9, name: "Inner", picture_count: 1, parent_set_id: 7 },
+          ],
+        });
+      if (/\/characters(\?|$)/.test(u))
+        return Promise.resolve({
+          data: [{ id: 1, name: "Ada", image_count: 1 }, { id: 2, name: "Bo", image_count: 1 }],
+        });
+      return Promise.resolve(respond(url));
+    });
+    const reads = () =>
+      apiGet.mock.calls.filter(([url]) => String(url) === "/library/changes").length;
+    const wrapper = mountSidebar();
+    await refreshAndSettle(wrapper);
+    const drawn = () => {
+      const [list] = wrapper.vm.libraryBranches;
+      return [
+        list.characters.map((c) => c.name),
+        list.setSections.map((section) => section.root.name),
+      ];
+    };
+    expect(drawn()).toEqual([["Ada", "Bo"], ["Alps", "Bern"]]);
+    expect(reads()).toBe(0);
+
+    orderGroup(wrapper, "Within each").pick("changed");
+    await flushPromises();
+    // Alps leads Bern through the newer set inside it.
+    expect(drawn()).toEqual([["Bo", "Ada"], ["Alps", "Bern"]]);
+
+    vi.useFakeTimers();
+    try {
+      times = { characters: { 1: 40, 2: 20 }, sets: { 7: 10, 8: 50, 9: 30 } };
+      const before = reads();
+      const ws = useWsStore();
+      ws.wsTagUpdate = { key: 1, pictureIds: [5], external: true };
+      await vi.advanceTimersByTimeAsync(1000);
+      expect(reads()).toBe(before);
+      ws.wsTagUpdate = { key: 2, pictureIds: [5], external: false };
+      await vi.advanceTimersByTimeAsync(1000);
+      expect(reads()).toBe(before + 1);
+    } finally {
+      vi.useRealTimers();
+    }
+    await flushPromises();
+    expect(drawn()).toEqual([["Ada", "Bo"], ["Bern", "Alps"]]);
     wrapper.unmount();
   });
 });

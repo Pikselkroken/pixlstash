@@ -1189,19 +1189,20 @@ def picture_exists(vault, picture_id: int) -> bool:
     )
 
 
-def _filed_folders(session: Session, root_path: str):
+def filed_folders(session: Session, root_path: str, *, with_deleted: bool = False):
     """Each library picture filed in a folder of *root_path*, as ``(id, parts)``.
 
     ``parts`` are the folder's names from the root down. Read from the stored
-    paths, never the disk. Deleted and reference-folder pictures are left out,
-    and so is a picture at the root itself or one that reaches the root only
-    through a symlink.
+    paths, never the disk. Reference-folder pictures are left out, deleted ones
+    too unless *with_deleted*, and so is a picture at the root itself or one
+    that reaches the root only through a symlink.
     """
-    for picture_id, stored in session.exec(
-        select(Picture.id, Picture.file_path).where(
-            Picture.reference_folder_id.is_(None), Picture.deleted.is_(False)
-        )
-    ).all():
+    query = select(Picture.id, Picture.file_path).where(
+        Picture.reference_folder_id.is_(None)
+    )
+    if not with_deleted:
+        query = query.where(Picture.deleted.is_(False))
+    for picture_id, stored in session.exec(query).all():
         if not stored:
             continue
         absolute = os.path.abspath(
@@ -1250,7 +1251,7 @@ def library_folder_tree(session: Session, image_root: Optional[str]) -> list:
     vocabulary = library_vocabulary(session, [layout])
 
     counts: dict = {}
-    for _, parts in _filed_folders(session, root_path):
+    for _, parts in filed_folders(session, root_path):
         for depth in range(1, len(parts) + 1):
             path = "/".join(parts[:depth])
             counts[path] = counts.get(path, 0) + 1
@@ -1328,7 +1329,7 @@ def library_folder_picture_ids(
     wanted = path.split("/")
     return sorted(
         picture_id
-        for picture_id, parts in _filed_folders(session, os.path.abspath(image_root))
+        for picture_id, parts in filed_folders(session, os.path.abspath(image_root))
         if parts[: len(wanted)] == wanted
     )
 
