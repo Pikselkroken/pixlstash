@@ -362,7 +362,14 @@ describe("FaceClustersDialog", () => {
   });
 
   it("starts the centred slider at the strictness and saves the faces above it", async () => {
-    api.getFaceClusters.mockImplementation(async (_id, _t, centre) => answer(true, centre));
+    let stored = [1, 2, 3];
+    api.getFaceClusters.mockImplementation(async (_id, _t, centre) => ({
+      ...answer(true, centre),
+      reference_cluster: stored,
+    }));
+    api.setReferenceCluster.mockImplementation(async (_id, ids) => {
+      stored = ids;
+    });
     const wrapper = mountDialog();
     await flushPromises();
     await centreOn12(wrapper);
@@ -374,8 +381,48 @@ describe("FaceClustersDialog", () => {
     await flushPromises();
     // Face 2 is Cluster 1's: the centred view reaches across clusters.
     expect(api.setReferenceCluster).toHaveBeenLastCalledWith(7, [12, 11, 2, 13]);
-    // Saving reloads: back on the clusters.
-    expect(wrapper.find('[data-testid="fc-uncentre"]').exists()).toBe(false);
+    // Saving stays on the chosen face, now shown as the reference.
+    const badge = () => wrapper.find('[data-testid="fc-centred-saved"]').exists();
+    expect(badge()).toBe(true);
+    expect(wrapper.find('[data-testid="fc-count"]').text()).toContain("4 of Wren's 8 faces");
+    expect(pick.attributes("disabled")).toBeDefined();
+    // A moved slider is something to save, and stays where it was put.
+    await wrapper.find('[data-testid="fc-cut"]').setValue("0.55");
+    expect(badge()).toBe(false);
+    await pick.trigger("click");
+    await flushPromises();
+    expect(api.setReferenceCluster).toHaveBeenLastCalledWith(7, [12, 11, 2]);
+    expect(wrapper.find('[data-testid="fc-cut"]').element.value).toBe("0.55");
+    expect(badge()).toBe(true);
+    expect(pick.attributes("disabled")).toBeDefined();
+    wrapper.unmount();
+  });
+
+  it("reopens on exactly the saved faces, whatever cut they were picked at", async () => {
+    // Picked round another face: 1 and 3 are above and below 2, which is out,
+    // and 12 is in the other cluster.
+    api.getFaceClusters.mockResolvedValue({
+      ...clusters({ reference: true }),
+      reference_cluster: [1, 3, 12],
+    });
+    const wrapper = mountDialog();
+    await flushPromises();
+    await wrapper.setProps({ open: false });
+    await wrapper.setProps({ open: true });
+    await flushPromises();
+    const out = () =>
+      wrapper
+        .findAll('[data-testid="fc-face"]')
+        .map((f) => f.classes().includes("fc-face--out"));
+    const save = () => wrapper.find('[data-testid="fc-save"]');
+    expect(out()).toEqual([false, true, false, true]);
+    expect(wrapper.find('[data-testid="fc-count"]').text()).toContain("2 of 4");
+    expect(wrapper.text()).toContain("3 in the reference");
+    expect(save().attributes("disabled")).toBeDefined();
+    // Moving the slider goes back to a plain cut.
+    await wrapper.find('[data-testid="fc-cut"]').setValue("0.75");
+    expect(out()).toEqual([false, false, true, true]);
+    expect(save().attributes("disabled")).toBeUndefined();
     wrapper.unmount();
   });
 
