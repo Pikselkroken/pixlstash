@@ -5,7 +5,7 @@ import ntpath
 import os
 import socket
 import sys
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Iterable
 
 from sqlmodel import select
 
@@ -314,6 +314,32 @@ def data_folder_conflict_detail(
             f"The PixlStash data folder ({image_root}) is inside this folder. "
             "Pick a folder that does not contain your library."
         )
+    return None
+
+
+def own_folder_refusal(path: str, own_folders: Iterable[str]) -> str | None:
+    """Refuse a reference folder that overlaps a folder PixlStash keeps its files in.
+
+    Compared where *path* leads, so a reference folder that was replaced by a
+    link after it was added is judged by its target: a link into the hub or
+    config folder would otherwise serve and index PixlStash's own files.
+
+    Args:
+        path: The reference folder. Any shape; resolved here.
+        own_folders: PixlStash's own folders (``Vault.own_folders``).
+
+    Returns:
+        An error message, or ``None`` when *path* overlaps none of them.
+    """
+    folder = canonical_path(path)
+    for own in own_folders:
+        own_norm = canonical_path(own)
+        if (
+            folder == own_norm
+            or folder.startswith(own_norm + os.sep)
+            or own_norm.startswith(folder + os.sep)
+        ):
+            return f"It overlaps a folder PixlStash keeps its own files in ({own})."
     return None
 
 
