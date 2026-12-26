@@ -55,6 +55,10 @@ from pixlstash.db_models import (
 from pixlstash.db_models.snapshot import Snapshot
 from pixlstash.db_models.tag import Tag
 from pixlstash.server import Server
+from pixlstash.services.scrapheap_service import (
+    restore_returned_pictures_in_session,
+    scrapheap_vanished_pictures_in_session,
+)
 from pixlstash.tasks.text_score_task import TextScoreTask
 from tests.utils import wipe_tables
 
@@ -562,6 +566,32 @@ def test_a_writer_job_rehashes_its_pictures_in_one_flush(server):
         server.vault.db.run_task(TextScoreTask._persist_text_scores, scores)
 
     assert _hash_writes_during(server, _score) == 1
+
+
+def test_a_sweep_rehashes_its_vanished_pictures_in_one_flush(server):
+    """The sweep's move to the Scrapheap, and the way back, look up one by one."""
+    picture_ids = _create_pictures(server, 5)
+    decisions = server.vault.db.run_immediate_read_task(
+        lambda session: [
+            (pid, session.get(Picture, pid).file_path) for pid in picture_ids
+        ]
+    )
+
+    def _sweep(move):
+        assert server.vault.db.run_task(move, decisions, "sweep") == picture_ids
+
+    assert (
+        _hash_writes_during(
+            server, lambda: _sweep(scrapheap_vanished_pictures_in_session)
+        )
+        == 1
+    )
+    assert (
+        _hash_writes_during(
+            server, lambda: _sweep(restore_returned_pictures_in_session)
+        )
+        == 1
+    )
 
 
 def test_a_bulk_edit_rehashes_its_pictures_in_one_flush(server):
