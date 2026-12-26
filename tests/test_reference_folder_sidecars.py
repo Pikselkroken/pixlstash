@@ -3472,7 +3472,9 @@ def _assert_curated_at(server, pic_id, path):
 
     def _read(session: Session):
         return (
-            session.exec(select(Picture.id).where(Picture.file_path == path)).all(),
+            session.exec(
+                select(Picture.id, Picture.deleted).where(Picture.file_path == path)
+            ).all(),
             session.exec(
                 select(Picture.score, PictureSet.name)
                 .join(PictureSetMember, PictureSetMember.picture_id == Picture.id)
@@ -3484,7 +3486,11 @@ def _assert_curated_at(server, pic_id, path):
             ).all(),
         )
 
-    assert server.vault.db.run_task(_read) == ([pic_id], [(5, "best")], [])
+    assert server.vault.db.run_task(_read) == (
+        [(pic_id, False)],
+        [(5, "best")],
+        [],
+    )
     assert _picture_tags(server, pic_id) == ["mine"]
     assert os.path.isfile(path)
     assert os.path.isfile(ImageUtils.get_thumbnail_path(server.vault.image_root, path))
@@ -3562,7 +3568,7 @@ def test_a_scan_during_a_relocation_keeps_the_pictures_data(
     deleted, kept = paths
     os.remove(paths[deleted])
     _run_scan(server, folder_id, root)
-    assert _picture(server, deleted) is None
+    assert _picture(server, deleted).deleted
     _assert_curated_at(server, kept, paths[kept])
 
 
@@ -3597,7 +3603,7 @@ def test_a_scan_during_move_pictures_keeps_the_pictures_data(
     os.remove(path)
     for folder in folders:
         _run_scan(server, *folder)
-    assert _picture(server, pic_id) is None
+    assert _picture(server, pic_id).deleted
 
 
 def test_a_move_taken_back_gives_a_picture_the_name_and_thumbnail_it_had(
@@ -3808,13 +3814,13 @@ def test_a_picture_whose_moved_file_went_away_keeps_its_data(
 
     assert resp.status_code == 500, resp.text
     _run_scan(server, source_id, source_dir)
-    assert _picture(server, pic_id) is not None, "read as a deletion"
+    assert not _picture(server, pic_id).deleted, "read as a deletion"
     if file_is == "away":
         os.rename(*reversed(gone))
     _run_scan(server, source_id, source_dir)
     _run_scan(server, dest_id, dest_dir)
     picture = _picture(server, pic_id)
-    assert picture is not None, "read as a deletion"
+    assert not picture.deleted, "read as a deletion"
     assert picture.file_path == (landed if file_is == "away" else img)
     assert (picture.score, _picture_tags(server, pic_id)) == (5, ["mine"])
 
@@ -3898,13 +3904,13 @@ def test_a_picture_that_cannot_be_put_back_keeps_its_data(
     _run_scan(server, source_id, source_dir)
 
     picture = _picture(server, pic_id)
-    assert picture is not None, "read as a deletion"
+    assert not picture.deleted, "read as a deletion"
     assert picture.file_path == os.path.join(dest_dir, "cat.png")
     assert (picture.score, _picture_tags(server, pic_id)) == (5, ["mine"])
     assert picture.reference_folder_id == dest_id
     resp = client.delete(f"/reference-folders/{source_id}")
     assert resp.status_code == 200, resp.text
-    assert _picture(server, pic_id) is not None
+    assert not _picture(server, pic_id).deleted
 
 
 def test_a_move_a_crash_left_open_holds_its_name_back_only_until_it_expires(
