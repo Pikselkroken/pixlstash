@@ -6,7 +6,7 @@ import time
 import warnings
 import weakref
 from concurrent.futures import ThreadPoolExecutor, as_completed
-from typing import List
+from typing import Callable, List
 
 import cv2
 import numpy as np
@@ -153,11 +153,11 @@ class FaceExtractionTask(BaseTask):
         """Load every picture in the batch from disk into memory (background thread).
 
         Stills are stored as ``(bgr_image, inv_scale)``; videos as
-        ``(frames, 1.0)`` where ``frames`` is the ``(frame_index, bgr_frame)``
-        list :meth:`_read_video_frames` selects. Each call opens its own
-        ``cv2.VideoCapture`` - the thread-safety concern is sharing one capture,
-        not decoding in parallel. A video that fails to decode here gets no
-        entry, so the batch loop reads it synchronously instead.
+        ``(frames, inv_scale)`` as :meth:`_read_video_frames` returns them. Each
+        call opens its own ``cv2.VideoCapture`` - the thread-safety concern is
+        sharing one capture, not decoding in parallel. A video that fails to
+        decode here gets no entry, so the batch loop reads it synchronously
+        instead.
         """
 
         def _load_one(pic):
@@ -651,67 +651,68 @@ class FaceExtractionTask(BaseTask):
         return ext in cls._VIDEO_EXTS or VideoUtils.is_animated_gif(file_path)
 
     @staticmethod
-    def _read_video_frames(
-        file_path: str,
-    ) -> tuple[list[tuple[int, np.ndarray]], float]:
-        """Return ``(frames, inv_scale)`` - the frames face detection samples.
+    def _sampled_video_frames(
+        file_path: str, transform: Callable[[np.ndarray], np.ndarray]
+    ) -> list[tuple[int, float, np.ndarray]]:
+        """The frames faces are searched for in, as ``(frame_index, frame_ms,
+        transform(bgr))``: ``Face.frame_index`` and ``Face.frame_ms`` for the
+        faces on each.
 
-        ``frames`` is ``(frame_index, bgr_frame)`` pairs, each reduced so its
-        longest side is at most ``INFERENCE_MAX_SIDE`` (as stills are);
-        ``inv_scale`` maps a reduced-frame coordinate back to source pixels and
-        is one number per clip because every frame shares the clip's size.
-        Frame 0 plus every ``max(1, frame_count // 3)``-th frame after it, read
-        by seeking. Sequential decode was measured against this on real HEVC
-        clips: ~25 % faster on clips under ~100 frames, but linear in clip
-        length (12 s for a 14k-frame clip against 0.17 s seeking), and it
-        returns different pixels on HEVC than the seek does. Seeking keeps the
-        frames the detector has always received.
+        Frame 0 plus every ``max(1, frame_count // 3)``-th frame after it.
+        Frame ``n`` is the one nearest ``n / (frame_count - 1)`` of the way
+        through the clip, so a phone clip whose frame rate varies is sampled
+        across its whole length, as one with a fixed rate is. Of the frames
+        there it is one that a frame-number seek reaches, and
+        ``frame_index`` is that number: releases up to 2.1.1 read a sample
+        by its number, so they read the frame the face is on
+        (``VideoUtils.frames_near_numbers``). Extraction and the face model
+        refresh both read these.
+
+        Frames are sought rather than decoded in order. Sequential decode was
+        measured against seeking on real HEVC clips: ~25 % faster on clips
+        under ~100 frames, but linear in clip length (12 s for a 14k-frame
+        clip against 0.17 s seeking).
         """
         cap = VideoUtils.open_capture(file_path)
         try:
             frame_count = int(cap.get(cv2.CAP_PROP_FRAME_COUNT))
-            frames: list[tuple[int, np.ndarray]] = []
-            inv_scale = 1.0
-
-            def reduced(frame: np.ndarray) -> np.ndarray:
-                nonlocal inv_scale
-                h, w = frame.shape[:2]
-                if max(h, w) <= FaceExtractionTask.INFERENCE_MAX_SIDE:
-                    return frame
-                scale = FaceExtractionTask.INFERENCE_MAX_SIDE / float(max(h, w))
-                new_w, new_h = max(1, round(w * scale)), max(1, round(h * scale))
-                inv_scale = w / float(new_w)
-                return cv2.resize(frame, (new_w, new_h), interpolation=cv2.INTER_AREA)
-
-            cap.set(cv2.CAP_PROP_POS_FRAMES, 0)
-            ret, frame = cap.read()
-            if ret and frame is not None:
-                frames.append((0, reduced(frame)))
-            elif frame_count < 1:
-                # Checked after reading frame 0: a clip saved without its
-                # length reports no frame count but still has that frame.
-                logger.warning("No frames found in video: %s", file_path)
-                return [], 1.0
             step = max(1, frame_count // 3)
-            for frame_index in range(step, frame_count, step):
-                cap.set(cv2.CAP_PROP_POS_FRAMES, frame_index)
-                ret, frame = cap.read()
-                if not ret or frame is None:
-                    # DEBUG, not WARNING: CAP_PROP_FRAME_COUNT is an estimate
-                    # for HEVC - a 47-frame iPhone clip reports 47 and cannot
-                    # read frame 45 - so the last sample often lands past the
-                    # end. The clip still gets its other frames.
-                    logger.debug(
-                        "Could not read frame %s of %s from video %s",
-                        frame_index,
-                        frame_count,
-                        file_path,
-                    )
-                    continue
-                frames.append((frame_index, reduced(frame)))
-            return frames, inv_scale
+            frames = VideoUtils.frames_near_numbers(
+                cap, file_path, range(step, frame_count, step), transform
+            )
         finally:
             cap.release()
+        if not frames:
+            logger.warning("No frames found in video: %s", file_path)
+        return frames
+
+    @staticmethod
+    def _read_video_frames(
+        file_path: str,
+    ) -> tuple[list[tuple[int, float, np.ndarray]], float]:
+        """Return ``(frames, inv_scale)`` - the frames face detection samples.
+
+        ``frames`` is what ``_sampled_video_frames`` gives, each reduced so its
+        longest side is at most ``INFERENCE_MAX_SIDE`` (as stills are) as
+        soon as it is read, so an 8K clip's samples are not all held at full
+        size at once; ``inv_scale`` maps a reduced-frame coordinate
+        back to source pixels and is one number per clip because every frame
+        shares the clip's size.
+        """
+        inv_scale = 1.0
+
+        def reduced(frame: np.ndarray) -> np.ndarray:
+            nonlocal inv_scale
+            h, w = frame.shape[:2]
+            if max(h, w) <= FaceExtractionTask.INFERENCE_MAX_SIDE:
+                return frame
+            scale = FaceExtractionTask.INFERENCE_MAX_SIDE / float(max(h, w))
+            new_w, new_h = max(1, round(w * scale)), max(1, round(h * scale))
+            inv_scale = w / float(new_w)
+            return cv2.resize(frame, (new_w, new_h), interpolation=cv2.INTER_AREA)
+
+        frames = FaceExtractionTask._sampled_video_frames(file_path, reduced)
+        return frames, inv_scale
 
     def _extract_features(
         self, pics, *, semaphore_wait_s: float = 0.0, preload_wait_s: float = 0.0
@@ -928,13 +929,13 @@ class FaceExtractionTask(BaseTask):
                         # A clip is exactly as able to be tiny, or to arrive
                         # while the card is full, as a still is.
                         per_frame_faces = FaceExtractionTask.detect_faces_in_images(
-                            self._insightface_app, [f for _, f in frames]
+                            self._insightface_app, [f for _, _, f in frames]
                         )
                         inference_s += time.time() - _infer_start
                     else:
                         per_frame_faces = []
                     face_expand_fraction = max(0.0, CROP_EXPAND_SCALE - 1.0)
-                    for (frame_index, frame), frame_faces in zip(
+                    for (frame_index, frame_ms, frame), frame_faces in zip(
                         frames, per_frame_faces
                     ):
                         if frame_index == 0:
@@ -984,6 +985,7 @@ class FaceExtractionTask(BaseTask):
                                     frame_index=frame_index,
                                     features=features_bytes,
                                     model_pack=model_pack,
+                                    frame_ms=frame_ms,
                                 )
                             )
                     if first_frame is not None and first_bboxes:

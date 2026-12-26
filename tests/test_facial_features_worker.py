@@ -303,8 +303,8 @@ def test_video_preload_picks_the_frames_the_batch_loop_seeked():
             frames, inv_scale = task._preloaded_images[path]
             assert inv_scale == 1.0
             expected_indices = [0] + list(range(step, frame_count, step))
-            assert [i for i, _ in frames] == expected_indices, name
-            for (index, frame), (ref_index, ref_frame) in zip(
+            assert [i for i, _ms, _ in frames] == expected_indices, name
+            for (index, _ms, frame), (ref_index, ref_frame) in zip(
                 frames, _seek_frames_like_before(path)
             ):
                 assert index == ref_index
@@ -413,7 +413,7 @@ def test_video_face_rows_identical_with_and_without_preload():
             assert big_inv_scale == 1280 / FaceExtractionTask.INFERENCE_MAX_SIDE
             assert all(
                 max(f.shape[:2]) <= FaceExtractionTask.INFERENCE_MAX_SIDE
-                for _, f in big_frames
+                for _, _ms, f in big_frames
             )
             preloaded_rows = rows(preloaded_task)
 
@@ -456,7 +456,7 @@ def test_video_face_rows_identical_with_and_without_preload():
             frames, _ = preloaded_task._preloaded_images[
                 os.path.join(image_root, "faces.mp4")
             ]
-            for index, frame in frames:
+            for index, _ms, frame in frames:
                 per_frame = runner.run_batch([frame])[0]
                 stored = [
                     r for r in preloaded_rows if r[0] == faces_id and r[1] == index

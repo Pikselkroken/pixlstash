@@ -67,7 +67,7 @@ class TrainingPreviewFacesTask(BaseTask):
                         exc,
                     )
                     frames = []
-                images = [frame for _, frame in frames]
+                images = [frame for _, _, frame in frames]
             else:
                 img, _ = ImageUtils.load_image_bgr_reduced(
                     path, FaceExtractionTask.INFERENCE_MAX_SIDE

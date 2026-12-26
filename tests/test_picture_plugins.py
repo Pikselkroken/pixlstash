@@ -27,6 +27,12 @@ from pixlstash.services.library_generation_coordinator import (
     LibraryGenerationCoordinator,
 )
 from tests.utils import exif_that_does_not_write_back, quiesce_background_work
+from tests.test_video_derivatives import (
+    _VARIABLE_RATES,
+    _Untimed,
+    _shade,
+    _write_variable_rate_clip,
+)
 
 API_PREFIX = "/api/v1"
 
@@ -2023,6 +2029,44 @@ def test_extract_frame_takes_the_frame_on_screen_at_the_time():
                 plugin.run_video(source, {"time": bad})
         with pytest.raises(ValueError, match="videos only"):
             plugin.run([Image.new("RGB", (8, 8))])
+
+
+@pytest.mark.parametrize("kind", sorted(_VARIABLE_RATES))
+def test_extract_frame_on_a_variable_rate_clip_takes_the_frame_on_screen(
+    tmp_path, kind
+):
+    """A phone clip's frame rate varies. The frame at t is still the last one
+    that started at or before t after the first frame, as the lightbox shows
+    it, not the one OpenCV's frame-number seek lands on."""
+    from pixlstash.image_plugins.registry import get_image_plugin_manager
+
+    plugin = get_image_plugin_manager().get_plugin("extract_frame")
+    clip = _write_variable_rate_clip(tmp_path, kind)
+    at_ms = _VARIABLE_RATES[kind][1]
+    for seconds in (0.0, 0.3, 0.76, 1.21, 1.4, 5.0):
+        shown = max(n for n in range(30) if at_ms(n) <= seconds * 1000 + 0.5)
+        frame = plugin.run_video(clip, {"time": seconds})
+        assert abs(_mean_grey(frame) - _shade(shown)) < 4, (seconds, shown)
+
+
+def test_extract_frame_refuses_a_video_whose_frames_carry_no_times(monkeypatch, caplog):
+    """No time can be placed on such a clip, so the plugin says so rather
+    than return some other frame."""
+    from pixlstash.image_plugins.registry import get_image_plugin_manager
+    from pixlstash.utils.image_processing.video_utils import VideoUtils
+
+    class Untimed(_Untimed):
+        def isOpened(self):
+            return True
+
+        def release(self):
+            return None
+
+    monkeypatch.setattr(VideoUtils, "open_capture", staticmethod(lambda _p: Untimed()))
+    plugin = get_image_plugin_manager().get_plugin("extract_frame")
+    with pytest.raises(ValueError, match="carry no times"):
+        plugin.run_video("untimed.mp4", {"time": 0.5})
+    assert "untimed.mp4: its frames carry no usable times" in caplog.text
 
 
 def test_extracted_frame_is_saved_as_a_jpeg_dated_like_the_video(monkeypatch):

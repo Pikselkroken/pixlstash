@@ -1850,6 +1850,62 @@ def test_restore_resource_picture_replaces_dependents(server):
     )
 
 
+def test_restore_gives_a_video_face_its_frame_back(server, tmp_path):
+    """A face's frame time comes back with it. A snapshot from before
+    ``face.frame_ms`` has none, and its faces keep their frame numbers."""
+    _create_file(server, "video_face.jpg")
+    pic = _add_picture(server, filename="video_face.jpg")
+
+    def _add_faces(session):
+        for frame_index, frame_ms in ((0, None), (10, 1700.0)):
+            session.add(
+                Face(
+                    picture_id=pic.id,
+                    frame_index=frame_index,
+                    frame_ms=frame_ms,
+                    face_index=0,
+                )
+            )
+        session.commit()
+
+    server.vault.db.run_task(_add_faces)
+    cp = server.vault.snapshot_service.create_snapshot("MANUAL")
+
+    def _restored() -> list:
+        def _drop(session):
+            session.exec(delete(Face).where(Face.picture_id == pic.id))
+            session.commit()
+
+        server.vault.db.run_task(_drop)
+        report = server.vault.restore_service.restore_resource(cp.id, "picture", pic.id)
+        assert not report.errors, f"restore_resource errors: {report.errors}"
+        return server.vault.db.run_immediate_read_task(
+            lambda session: [
+                tuple(row)
+                for row in session.exec(
+                    select(Face.frame_index, Face.frame_ms)
+                    .where(Face.picture_id == pic.id)
+                    .order_by(Face.frame_index)
+                ).all()
+            ]
+        )
+
+    assert _restored() == [(0, None), (10, 1700.0)]
+
+    archive = os.path.join(server.vault.image_root, cp.relative_path)
+    plain = str(tmp_path / "older.sqlite")
+    materialize_snapshot(archive, plain)
+    with closing(sqlite3.connect(plain)) as conn:
+        conn.execute("ALTER TABLE face DROP COLUMN frame_ms")
+        conn.execute(
+            "UPDATE alembic_version SET version_num = '0173_add_undesired_tags'"
+        )
+        conn.commit()
+    compress_snapshot(plain, archive)
+
+    assert _restored() == [(0, None), (10, None)]
+
+
 # ---------------------------------------------------------------------------
 # Per-resource restore: picture_set restores members
 # ---------------------------------------------------------------------------

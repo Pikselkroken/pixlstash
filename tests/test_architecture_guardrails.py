@@ -4091,11 +4091,13 @@ def test_sqlite_connection_string_guardrail_has_teeth():
 # Guardrail: video frames are read through VideoUtils.open_capture (#3267)
 # ---------------------------------------------------------------------------
 
-# open_capture itself, and the openers that read properties, never a frame.
+# open_capture itself, reopen_capture, which makes the same checks, and the
+# openers that read properties, never a frame.
 _DIRECT_CAPTURE_SITES = {
     ("pixlstash/utils/image_processing/video_utils.py", "open_capture"),
+    ("pixlstash/utils/image_processing/video_utils.py", "reopen_capture"),
     ("pixlstash/utils/image_processing/video_utils.py", "describe"),
-    ("pixlstash/utils/image_processing/image_utils.py", "_frame_count_cached"),
+    ("pixlstash/utils/image_processing/image_utils.py", "_frame_info_cached"),
 }
 
 
@@ -4103,9 +4105,40 @@ _DIRECT_CAPTURE_SITES = {
 _FRAME_READS = {"read", "grab", "retrieve"}
 
 
-def _calls_to(source: str, names: set[str]) -> list[tuple[int, str]]:
+def _last_name(node) -> str | None:
+    """``x`` for both ``x`` and ``y.x``."""
+    return getattr(node, "attr", None) or getattr(node, "id", None)
+
+
+def _is_capture_call(node) -> bool:
+    return isinstance(node, ast.Call) and _last_name(node.func) in {
+        "VideoCapture",
+        "open_capture",
+    }
+
+
+def _capture_names(source: str) -> set[str]:
+    """The names a file gives its captures: what it assigns one to, what it
+    annotates as one, and the two names they usually have."""
+    names = {"cap", "capture"}
+    for node in ast.walk(ast.parse(source)):
+        if isinstance(node, ast.Assign) and _is_capture_call(node.value):
+            names |= {_last_name(target) for target in node.targets}
+        elif isinstance(node, (ast.AnnAssign, ast.NamedExpr)):
+            if node.value is not None and _is_capture_call(node.value):
+                names.add(_last_name(node.target))
+        elif isinstance(node, ast.arg) and node.annotation is not None:
+            if "VideoCapture" in ast.unparse(node.annotation):
+                names.add(node.arg)
+    return names - {None}
+
+
+def _calls_to(
+    source: str, names: set[str], receivers: set[str] | None = None
+) -> list[tuple[int, str]]:
     """Return (line, enclosing function) for every ``name(...)`` or
-    ``x.name(...)`` call to one of ``names``.
+    ``x.name(...)`` call to one of ``names``. With ``receivers``, only calls
+    on one of those (``x``) or on a capture just made.
 
     The enclosing function is the outermost one, so a call in a function
     nested inside an allowed site counts as the site's own. Calls are
@@ -4118,11 +4151,14 @@ def _calls_to(source: str, names: set[str]) -> list[tuple[int, str]]:
             if isinstance(child, (ast.FunctionDef, ast.AsyncFunctionDef)):
                 visit(child, child.name if owner == "<module>" else owner)
                 continue
-            if isinstance(child, ast.Call) and (
-                getattr(child.func, "attr", None) in names
-                or getattr(child.func, "id", None) in names
-            ):
-                hits.append((child.lineno, owner))
+            if isinstance(child, ast.Call) and _last_name(child.func) in names:
+                on = getattr(child.func, "value", None)
+                if (
+                    receivers is None
+                    or _last_name(on) in receivers
+                    or _is_capture_call(on)
+                ):
+                    hits.append((child.lineno, owner))
             visit(child, owner)
 
     visit(ast.parse(source), "<module>")
@@ -4130,11 +4166,13 @@ def _calls_to(source: str, names: set[str]) -> list[tuple[int, str]]:
 
 
 def _video_capture_offenders(rel: str, source: str) -> list[str]:
-    """Return a line for each VideoCapture call outside the allowed sites and
-    for each frame read inside one."""
+    """Return a line for each VideoCapture call and each ``.open(...)`` on a
+    capture outside the allowed sites, and for each frame read inside one."""
+    opens = _calls_to(source, {"VideoCapture"})
+    opens += _calls_to(source, {"open"}, _capture_names(source))
     return [
         f"  {rel}:{lineno} opens a capture in {owner}"
-        for lineno, owner in _calls_to(source, {"VideoCapture"})
+        for lineno, owner in opens
         if (rel, owner) not in _DIRECT_CAPTURE_SITES
     ] + [
         f"  {rel}:{lineno} reads a frame in {owner}"
@@ -4152,8 +4190,9 @@ def test_video_frames_are_read_through_open_capture():
         rel = path.relative_to(REPO_ROOT).as_posix()
         offenders += _video_capture_offenders(rel, path.read_text("utf-8"))
     assert not offenders, (
-        "Open a video with VideoUtils.open_capture, which refuses frames "
-        "larger than a picture:\n" + "\n".join(offenders)
+        "Open a video with VideoUtils.open_capture, or again with "
+        "reopen_capture, which refuse frames larger than a picture:\n"
+        + "\n".join(offenders)
     )
 
 
@@ -4186,6 +4225,21 @@ def test_video_capture_guardrail_has_teeth():
         f"  {rel}:8 opens a capture in first_frame",
         f"  {rel}:6 reads a frame in describe",
     ]
+    # A capture opens a file through its own ``open`` too.
+    for planted in (
+        "def frame_at(cap, p):\n    return cap.open(p)\n",
+        "def frame_at(clip: cv2.VideoCapture, p):\n    return clip.open(p)\n",
+        "def frame_at(p):\n    clip = cv2.VideoCapture(); clip.open(p)\n",
+        "def frame_at(p):\n    return cv2.VideoCapture().open(p)\n",
+        "def frame_at(self, p):\n    self.capture.open(p)\n",
+    ):
+        assert f"  {rel}:2 opens a capture in frame_at" in _video_capture_offenders(
+            rel, planted
+        ), planted
+    planted = "def load(p):\n    open(p), Image.open(p), p.open(), archive.open(p)\n"
+    assert not _video_capture_offenders(rel, planted)
+    planted = "def reopen_capture(cap, p):\n    return cap.open(p)\n"
+    assert not _video_capture_offenders(rel, planted)
 
 
 # ---------------------------------------------------------------------------
