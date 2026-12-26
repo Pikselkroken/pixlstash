@@ -12,6 +12,13 @@ from pixlstash.utils.vram_utils import is_vram_oom
 logger = get_logger(__name__)
 
 
+# Kept here, not in task_runner: task_runner imports the tasks package, whose
+# finders import this error, so from task_runner they would find it half-built.
+class TaskCancelledError(RuntimeError):
+    """Raised by ``TaskRunner.submit_and_wait`` when a task is cancelled
+    before it had a chance to complete (e.g. the runner was stopped)."""
+
+
 class TaskStatus(str, Enum):
     PENDING = "pending"
     RUNNING = "running"

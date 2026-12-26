@@ -236,6 +236,9 @@ def create_router(server) -> APIRouter:
                 plugin.download()
             except Exception as exc:
                 logger.error("Download failed for plugin '%s': %s", name, exc)
+                return
+            # Its tagging may have paused on the missing files: start it now.
+            server.vault.resume_tagging(name)
 
         thread = threading.Thread(target=_run, daemon=True, name=f"download-{name}")
         thread.start()

@@ -28,6 +28,7 @@ from pixlstash.inference.workflows.tagging import TaggingWorkflow
 from pixlstash.task_runner import TaskCancelledError
 from pixlstash.tasks import missing_tag_prediction_finder
 from pixlstash.tasks.base_task import TaskStatus
+from pixlstash.tasks.task_type import TaskType
 from pixlstash.tasks.missing_tag_prediction_finder import MissingTagPredictionFinder
 from pixlstash.tasks.tag_prediction_backfill_task import (
     TAGGER_FAILURE_LIMIT,
@@ -194,6 +195,8 @@ class _FakeDB:
 
 def _pixlstash_workflow(tagger):
     """A real `TaggingWorkflow` around a stand-in PixlStash tagger service."""
+    # `ensure_tagging_ready` fetches the model first when due; this one is current.
+    tagger.download_if_due = lambda: None
     inference = SimpleNamespace(
         lifecycle=ModelLifecycleManager("cpu"),
         wd14_service=None,
@@ -597,10 +600,10 @@ def test_a_file_that_stays_unreadable_is_held_rather_than_scored_zero(
     held until its file changes."""
     Image.new("RGB", (8, 8)).save(tmp_path / "busy.png")
 
-    def open_out_of_handles(fp, *args, **kwargs):
-        raise OSError(errno.EMFILE, "Too many open files", str(fp))
+    def open_busy(fp, *args, **kwargs):
+        raise OSError(errno.EBUSY, "Device or resource busy", str(fp))
 
-    monkeypatch.setattr(Image, "open", open_out_of_handles)
+    monkeypatch.setattr(Image, "open", open_busy)
     engine = _make_engine(tmp_path)
     with Session(engine) as session:
         busy = _add_picture(session, "busy.png", tags=["dog"])
@@ -625,6 +628,50 @@ def test_a_file_that_stays_unreadable_is_held_rather_than_scored_zero(
         rows = session.exec(select(TagPrediction)).all()
         held = db.unprocessable_images.active_suppressed_ids()
         assert (rows, held) == ([], {busy})
+
+
+def test_failed_reads_with_a_good_read_between_them_do_not_hold_the_picture(
+    tmp_path, monkeypatch
+):
+    """A network mount that fails now and then fails a few reads of the same
+    picture over a long session. Only failures with no good read between them
+    hold it."""
+    Image.new("RGB", (8, 8)).save(tmp_path / "flaky.png")
+    real_open = Image.open
+    reads_fail = True
+
+    def open_flaky(fp, *args, **kwargs):
+        if reads_fail:
+            raise OSError(errno.EIO, "Input/output error", str(fp))
+        return real_open(fp, *args, **kwargs)
+
+    monkeypatch.setattr(Image, "open", open_flaky)
+    engine = _make_engine(tmp_path)
+    with Session(engine) as session:
+        flaky = _add_picture(session, "flaky.png", tags=["dog"])
+
+        class _Db(_FakeDB):
+            image_root = str(tmp_path)
+
+            def run_task(self, func, *args, priority=None, **kwargs):
+                return func(session, *args)
+
+        def answer_all(items, **kwargs):
+            keys = [key for key, _ in items]
+            return {k: ["dog"] for k in keys}, {k: {"dog": 0.9} for k in keys}
+
+        tagger = SimpleNamespace(
+            is_loaded=lambda: True, _image_size_full=8, tag_and_score_items=answer_all
+        )
+        workflow = _pixlstash_workflow(tagger)
+        db = _Db()
+        limit = UnprocessableImageRegistry.TRANSIENT_MISS_LIMIT
+        for fail in [True, False] + [True] * (limit - 1):
+            reads_fail = fail
+            pictures = [session.get(Picture, flaky)]
+            TagPredictionBackfillTask(db, workflow, pictures).run()
+
+        assert db.unprocessable_images.active_suppressed_ids() == set()
 
 
 def test_a_picture_that_is_not_handed_out_again_leaves_the_failure_count(tmp_path):
@@ -666,9 +713,34 @@ def test_a_picture_that_is_not_handed_out_again_leaves_the_failure_count(tmp_pat
         assert (counted, failures) == ({ids["bad.png"]: 1}, {})
 
 
+def test_saving_the_tagger_settings_ends_a_tagging_pause(tmp_path):
+    """Wrong if turning a tagger or captioner back on in the settings leaves
+    its work waiting out the rest of a pause a failed load put on it. A
+    captioner that failed three times would wait until a restart."""
+    with Vault(image_root=str(tmp_path)) as vault:
+        tagging = vault._planner_work_finders[TaskType.TAGGER]
+        backfill = vault._planner_work_finders[TaskType.TAG_PREDICTION_BACKFILL]
+        tagging._paused_until = {"pixlstash_tagger": float("inf")}
+        backfill._paused_until = float("inf")
+        captioning = vault._planner_work_finders[TaskType.DESCRIPTION]
+        captioning._failed_tries = {"florence2": 3, "joycaption": 3}
+        captioning._waits_until = dict.fromkeys(captioning._failed_tries, float("inf"))
+
+        # A finished download ends the wait of the plugin it was for.
+        vault.resume_tagging("florence2")
+        assert captioning._failed_tries == {"joycaption": 3}
+        assert captioning._waits_until == {"joycaption": float("inf")}
+
+        vault.set_tagger_settings({"active_tag_plugin": "pixlstash_tagger"})
+
+        assert (tagging._paused_until, backfill._paused_until) == ({}, 0.0)
+        assert (captioning._failed_tries, captioning._waits_until) == ({}, {})
+
+
 def test_a_failed_backfill_pauses_the_finder_but_a_stopped_one_does_not():
     """Retrying a tagger that cannot load on every planner sweep would load it
-    over and over; a stop to make room on the GPU says nothing about it."""
+    over and over; a stop to make room on the GPU, or a GPU that was full for
+    a moment, says nothing about it."""
     picture = SimpleNamespace(id=1, file_path="a.jpg")
 
     class _Db:
@@ -687,7 +759,14 @@ def test_a_failed_backfill_pauses_the_finder_but_a_stopped_one_does_not():
     finder = MissingTagPredictionFinder(_Db(), engine_getter=lambda: engine)
 
     finder.on_task_complete(finder.find_task(), TaskCancelledError("preempted"))
+    finder.on_task_complete(finder.find_task(), RuntimeError("CUDA out of memory"))
     task = finder.find_task()
-    assert task is not None
+    assert task is not None, "a GPU that was full for a moment is no pause"
     finder.on_task_complete(task, RuntimeError("the tagger could not be loaded"))
     assert finder.find_task() is None
+
+    # Wrong if another tagger's download, or nothing at all, ends the pause.
+    finder.resume("wd14")
+    assert finder.find_task() is None
+    finder.resume("pixlstash_tagger")
+    assert finder.find_task() is not None, "the tagger's files arrived"

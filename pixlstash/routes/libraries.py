@@ -58,7 +58,7 @@ from pixlstash.hub.registry import (
     validate_vault_folder,
 )
 from pixlstash.pixl_logging import get_logger
-from pixlstash.services.library_downgrade import downgrade_target
+from pixlstash.services.library_downgrade import LAST_RELEASE, downgrade_target
 from pixlstash.services.library_switch_service import LibrarySwitchError
 from pixlstash.utils.media_files import count_media_files, has_media_files
 from pixlstash.utils.reference_folder_validator import (
@@ -890,12 +890,12 @@ def create_router(server) -> APIRouter:
 
     @router.post(
         "/libraries/active/downgrade",
-        summary="Downgrade the open library to the last release",
+        summary="Downgrade the open library to 2.0.4",
         description=(
-            "Dev and rc builds only. Closes the open library, saves a copy of "
-            "its database beside it, and migrates it down so the last release "
-            "can open it. The library stays closed until this server stops: "
-            "opening it again here would upgrade it again."
+            "Every build after 2.0.4. Closes the open library, saves a copy of "
+            "its database beside it, and migrates it down so 2.0.4 can open "
+            "it. The library stays closed until this server stops: opening it "
+            "again here would upgrade it again."
         ),
         tags=["libraries"],
         response_model=DowngradeLibraryResponse,
@@ -906,7 +906,7 @@ def create_router(server) -> APIRouter:
         if version is None:
             raise HTTPException(
                 status_code=409,
-                detail="Only a dev or rc build can downgrade a library.",
+                detail=f"This version cannot downgrade a library to {LAST_RELEASE}.",
             )
         try:
             library, backup = server.library_switch.downgrade_active_library()

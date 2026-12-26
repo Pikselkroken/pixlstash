@@ -180,11 +180,18 @@
                     class="ate-item-lock"
                     >mdi-lock-outline</v-icon
                   >
-                  <span v-else-if="isLastUsedItem(item)" class="ate-item-shortcut"
+                  <span v-else-if="isLastUsedItem(item)" class="ate-item-last"
                     ><Tooltip
-                      text="Press A to add to this set"
+                      :text="
+                        lastSetKey
+                          ? `Last added to. ${lastSetKey} adds this picture.`
+                          : 'Last added to'
+                      "
                       activator="parent"
-                    />A</span
+                    /><v-icon size="16">mdi-history</v-icon
+                    ><kbd v-if="lastSetKey" class="ate-item-key">{{
+                      lastSetKey
+                    }}</kbd></span
                   >
                 </span>
               </button>
@@ -292,9 +299,15 @@ import { useSelectionStore } from "../../stores/useSelectionStore";
 import { ancestorsOf } from "../../utils/setTree.js";
 import { errorDetail } from "../../utils/apiError";
 import { API_BASE_URL } from "../../utils/apiClient";
+import {
+  assignmentMessage,
+  faceAssignmentOutcome,
+  idsThatJoined,
+} from "../../utils/faceAssignment.js";
 import Tooltip from "./Tooltip.vue";
 import { isImeKey } from "../../utils/keyboard";
 import { entityMenuWidth } from "../../utils/dom.js";
+import { fixedFrame } from "../../utils/submenuFit.js";
 const props = defineProps({
   // 'set' | 'project' | 'character' | 'face'.
   //
@@ -343,6 +356,10 @@ const props = defineProps({
   // The key that opens this picker from where it is mounted, drawn after the
   // label (the selection pill's S, #2160). The host binds the key itself.
   keyHint: { type: String, default: "" },
+  // Sets: the key that adds to the last used set from where this menu is
+  // mounted (the lightbox's G), drawn beside the clock that marks that set.
+  // Empty where no key does: the grid's G jumps to the first picture.
+  lastSetKey: { type: String, default: "" },
   includeDeletedMembers: { type: Boolean, default: false },
   expandStacks: { type: Boolean, default: true },
   placement: { type: String, default: "bottom" },
@@ -362,8 +379,9 @@ const props = defineProps({
   // instead of rendering it in place.
   //
   // The default (in place, `position: absolute`) is only safe when no ancestor
-  // clips or scrolls: the grid context menu is itself fixed and teleported,
-  // and SelectionMenu has no clipping ancestor. It is NOT true in the
+  // clips or scrolls. The `placement="right"` flyout is `position: fixed`
+  // instead, so the grid context menu and SelectionMenu, which scroll on a
+  // short window, do not clip it. It is NOT true in the
   // overlay's topbar, which scrolls sideways and so clips to its own band, nor
   // inside the Faces panel (`FacesPanel`), whose body is `overflow-y: auto`
   // inside an `overflow: hidden` sidebar: an absolutely positioned menu there
@@ -372,7 +390,7 @@ const props = defineProps({
   //
   // Host layout, not entity type, decides this, which is why it is a prop and
   // not tied to `type === "face"`. Incompatible with `placement="right"`: the
-  // `.ate--flyout` rules position the menu at `left: 100%` of the root, which
+  // flyout is placed beside its own row, inside the menu it is a row of, which
   // has no meaning once the node has left its parent. That is now ENFORCED and
   // not merely stated - see `floating`, which drops the request rather than
   // honouring a pair with no coherent behaviour.
@@ -519,7 +537,11 @@ const entityKind = computed(() =>
 const isLoading = computed(() => entityLists.isLoading(entityKind.value));
 
 // Set-only state
-const lastUsedItem = ref(null); // { id, name }
+// { id, name }, shared by every Set menu.
+const lastUsedItem = computed({
+  get: () => entityLists.lastUsedSet,
+  set: (set) => (entityLists.lastUsedSet = set),
+});
 
 // Character-only state
 const picturesWithFaces = ref(new Set());
@@ -571,19 +593,33 @@ function sizeMenu() {
       // A flyout hangs down from its row; with too little room below it opens
       // upwards, its bottom level with the row's, as `v-submenu-fit` does for
       // every `.ctx-submenu`. Measured off the row, never the menu, which the
-      // flip itself moves.
+      // flip itself moves. It is `position: fixed`, so a host menu that
+      // scrolls on a short window does not clip it, and is placed beside the
+      // row here, against the box a fixed element is placed in.
       const row = flyout.value ? rootRef.value?.getBoundingClientRect() : null;
       if (row) {
+        const frame = fixedFrame(el);
+        const side = flyoutFlipped.value
+          ? { left: "auto", right: `${Math.round(frame.right - row.left)}px` }
+          : { left: `${Math.round(row.right - frame.left)}px`, right: "auto" };
         const below = window.innerHeight - row.top - 12;
         const above = row.bottom - 12;
         if (below < MENU_MIN_HEIGHT_PX && above > below) {
           menuStyle.value = {
+            ...side,
             top: "auto",
-            bottom: "0",
+            bottom: `${Math.round(frame.bottom - row.bottom)}px`,
             maxHeight: `${Math.round(above)}px`,
           };
           return;
         }
+        menuStyle.value = {
+          ...side,
+          top: `${Math.round(row.top - frame.top)}px`,
+          bottom: "auto",
+          maxHeight: `${Math.max(MENU_MIN_HEIGHT_PX, Math.round(below))}px`,
+        };
+        return;
       }
       const top = row?.top ?? el.getBoundingClientRect().top;
       const avail = window.innerHeight - top - 12;
@@ -824,7 +860,10 @@ function getItemState(item) {
 
 function isLastUsedItem(item) {
   return Boolean(
-    isSet.value && lastUsedItem.value && item?.id === lastUsedItem.value.id,
+    isSet.value &&
+      !writesAreHosted.value &&
+      lastUsedItem.value &&
+      item?.id === lastUsedItem.value.id,
   );
 }
 
@@ -1061,8 +1100,10 @@ function onFlyoutMouseenter() {
   if (props.placement !== "right" || props.disabled) return;
   // Re-measured on a hover of an ALREADY-open menu too, which is the one case
   // `openMenu` cannot cover: the window may have been resized under it.
-  measureFlyoutSide();
-  if (menuOpen.value) return;
+  if (menuOpen.value) {
+    sizeMenu();
+    return;
+  }
   openMenu();
 }
 
@@ -1469,9 +1510,18 @@ async function toggleCharacter(item) {
     if (!idsToAdd.length) return;
     statusMessage.value = "Assigning...";
     try {
-      await addCharacterFaces(item.id, idsToAdd);
-      statusMessage.value = `Assigned to ${item.name}`;
-      emit("added", { characterId: item.id, pictureIds: ids });
+      const outcome = faceAssignmentOutcome(
+        await addCharacterFaces(item.id, idsToAdd),
+      );
+      statusMessage.value = assignmentMessage(outcome, item.name);
+      // A picture with no face was not assigned, so the host must not treat
+      // it as one (the Unassigned view would drop its tile).
+      if (outcome.joined) {
+        emit("added", {
+          characterId: item.id,
+          pictureIds: idsThatJoined(ids, outcome),
+        });
+      }
       // Only pictures that actually have faces - a faceless picture cannot be
       // a character member, so the optimistic update must not invent one.
       applyOptimisticMembership(
@@ -1518,6 +1568,8 @@ async function addToLastSet() {
     statusMessage.value = String(detail).includes("already in set")
       ? `Already in ${item.name}`
       : reportToggleFailure(e, "Failed to add");
+    // The set is gone: the next press opens the menu instead.
+    if (e?.response?.status === 404) lastUsedItem.value = null;
     scheduleStatusClear();
     return { error: detail };
   }
@@ -1553,6 +1605,7 @@ function focusTrigger() {
 defineExpose({
   addToLastSet,
   lastUsedSet: lastUsedItem,
+  toggleMenu,
   closeMenu,
   focusTrigger,
 });
@@ -1690,7 +1743,7 @@ defineExpose({
   color: rgb(var(--v-theme-on-dark-surface));
 }
 
-.ate-menu.force-dark .ate-item-shortcut {
+.ate-menu.force-dark .ate-item-key {
   border-color: rgba(var(--v-theme-on-dark-surface), 0.32);
   color: rgba(var(--v-theme-on-dark-surface), 0.9);
   background: rgba(var(--v-theme-on-dark-surface), 0.08);
@@ -1789,10 +1842,17 @@ defineExpose({
   color: rgba(var(--v-theme-on-dark-surface), 0.7);
 }
 
-.ate-item-shortcut {
+/* The clock on the set last added to, and the key that adds to it. */
+.ate-item-last {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-2);
+}
+
+.ate-item-key {
   border: 1px solid rgba(var(--v-theme-on-surface), 0.32);
   border-radius: var(--radius-sm);
-  padding: var(--kbd-pad);
+  padding: var(--kbd-pad-tight);
   font-size: var(--text-2xs);
   line-height: var(--kbd-leading);
   color: rgba(var(--v-theme-on-surface), 0.9);
@@ -1917,11 +1977,12 @@ defineExpose({
   display: flex;
 }
 
+/* Fixed, so a host menu that scrolls on a short window does not clip it.
+   sizeMenu() places it beside its row, on the right or under `.ate--flip` on
+   the left. */
 .ate--flyout .ate-menu,
 .ate-menu.flyout {
-  position: absolute;
-  left: 100%;
-  top: 0;
+  position: fixed;
   transform: translateX(-4px);
   /* The submenu rung `styles/context-menu.css` gives a menu's own submenus.
      The flyout is never teleported: it lives inside the host menu's stacking
@@ -1931,11 +1992,9 @@ defineExpose({
   z-index: var(--z-dropdown);
 }
 
-/* Flip flyout menu leftward when near the right screen edge */
+/* A flyout flipped leftward slides in from the other side. */
 .ate--flip.ate--flyout .ate-menu,
 .ate--flip .ate-menu.flyout {
-  left: auto;
-  right: 100%;
   transform: translateX(4px);
 }
 

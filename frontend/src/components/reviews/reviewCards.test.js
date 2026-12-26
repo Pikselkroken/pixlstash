@@ -121,7 +121,11 @@ beforeEach(() => {
   appendShareToken.mockImplementation((url) => url);
   apiClient.get.mockResolvedValue({ data: [] });
   apiClient.post.mockResolvedValue({ data: {} });
+  appendShareToken.mockImplementation((url) => url);
 });
+
+// Stands in for an active share token, so a test can see which URLs carry it.
+const withToken = (url) => `${url}${url.includes("?") ? "&" : "?"}token=t`;
 
 describe("ReviewBinaryCard", () => {
   it("mounts a remove suggestion with neighbours and the tagger line", () => {
@@ -231,7 +235,7 @@ describe("ReviewBinaryCard", () => {
     let answer;
     apiClient.post.mockReturnValue(new Promise((resolve) => (answer = resolve)));
     const w = mount(ReviewBinaryCard, { props: { item: binaryItem() }, global: globalOpts });
-    expect(w.find(".rs-bin-img").attributes("src")).toBe("http://backend.test/pictures/10.jpg");
+    expect(w.find(".rs-bin-img").attributes("src")).toBe("/api/v1/pictures/10.jpg");
     await w.find(".rs-bin-img").trigger("error");
     answer({ data: { 10: { thumbnail: "/pictures/thumbnails/10.webp?v=a" } } });
     await flushPromises();
@@ -272,7 +276,7 @@ describe("ReviewBinaryCard", () => {
     });
     await flushPromises();
     expect(w.find(".rs-bin-img").attributes("src")).toBe(
-      "http://backend.test/pictures/10.jpg?token=t",
+      "/api/v1/pictures/10.jpg?token=t",
     );
     expect(w.findAll(".rs-thumb-img")[0].attributes("src")).toBe(
       "http://backend.test/pictures/thumbnails/11.webp?token=t",
@@ -290,6 +294,23 @@ describe("ReviewBinaryCard", () => {
       "http://backend.test/pictures/thumbnails/13.webp",
     ]);
     warn.mockRestore();
+  });
+
+  it("puts the share token on the picture and thumbnail URLs", async () => {
+    appendShareToken.mockImplementation(withToken);
+    apiClient.post.mockResolvedValue({
+      data: { 11: { thumbnail: "/pictures/thumbnails/11.webp?v=b" } },
+    });
+    const w = mount(ReviewBinaryCard, { props: { item: binaryItem() }, global: globalOpts });
+    await flushPromises();
+    expect(w.find(".rs-bin-img").attributes("src")).toBe(
+      "/api/v1/pictures/10.jpg?token=t",
+    );
+    expect(w.findAll(".rs-thumb-img").map((img) => img.attributes("src"))).toEqual([
+      "http://backend.test/pictures/thumbnails/11.webp?v=b&token=t",
+      "http://backend.test/pictures/thumbnails/12.webp?token=t",
+      "http://backend.test/pictures/thumbnails/13.webp?token=t",
+    ]);
   });
 });
 
@@ -374,6 +395,23 @@ describe("ReviewPairCard", () => {
     await suspect.trigger("error");
     expect(suspect.attributes("src")).toBe(
       "http://backend.test/pictures/thumbnails/20.webp?v=a",
+    );
+  });
+
+  it("puts the share token on both panes' URLs", async () => {
+    appendShareToken.mockImplementation(withToken);
+    apiClient.post.mockResolvedValue({
+      data: { 21: { thumbnail: "/pictures/thumbnails/21.webp?v=b" } },
+    });
+    const w = mount(ReviewPairCard, {
+      props: { item: pairItem({ twin_ext: null }) },
+      global: globalOpts,
+    });
+    await flushPromises();
+    const [suspect, twin] = w.findAll(".rs-pair-img");
+    expect(suspect.attributes("src")).toBe("/api/v1/pictures/20.jpg?token=t");
+    expect(twin.attributes("src")).toBe(
+      "http://backend.test/pictures/thumbnails/21.webp?v=b&token=t",
     );
   });
 });

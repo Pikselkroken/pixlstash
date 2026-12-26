@@ -3,10 +3,12 @@
 import cv2
 import functools
 import hashlib
+import logging
 import os
 import piexif
 import piexif.helper
 import re
+import shutil
 import tempfile
 import uuid
 
@@ -19,7 +21,7 @@ from io import BytesIO
 from typing import BinaryIO, Optional
 
 import numpy as np
-from PIL import ExifTags, Image
+from PIL import ExifTags, Image, ImageFile, PngImagePlugin
 
 try:
     from PIL.TiffImagePlugin import IFDRational
@@ -29,6 +31,7 @@ except Exception:  # pragma: no cover - optional import
 from pixlstash.pixl_logging import get_logger
 from pixlstash.db_models.picture import Picture
 from pixlstash.services import model_mover
+from pixlstash.utils.atomic_write import replace_file
 from pixlstash.utils.comfyui_utilities import extract_comfy_workflow_info
 from pixlstash.utils.image_processing.orientation import (
     ORIENTATION_TAG,
@@ -37,7 +40,11 @@ from pixlstash.utils.image_processing.orientation import (
     readable_exif,
 )
 from pixlstash.utils.image_processing.video_utils import VideoUtils
-from pixlstash.utils.path_utils import lexically_within, require_regular_file
+from pixlstash.utils.path_utils import (
+    lexically_within,
+    may_be_file,
+    require_regular_file,
+)
 
 logger = get_logger(__name__)
 
@@ -83,11 +90,17 @@ STORYBOARD_FRAMES = 11
 STORYBOARD_TILE_HEIGHT = 160
 #: Files derived from a picture's file and kept beside its thumbnail, keyed by
 #: the same path hash: kind -> (file-name suffix, folder under the library
-#: root). Deleting and moving a picture handle every kind listed here.
+#: root). Deleting and moving a picture handle every kind listed here. A kind
+#: takes a new suffix whenever what its files hold changes, as the renders do
+#: below, so no file an earlier version wrote is served.
 DERIVED_MEDIA_KINDS = {
-    "storyboard": ("_storyboard.webp", THUMBNAIL_DIR_NAME),
+    # "-v2": tiles are the frame on screen at each tile's time.
+    "storyboard": ("_storyboard-v2.webp", THUMBNAIL_DIR_NAME),
     "waveform": ("_waveform.json", THUMBNAIL_DIR_NAME),
 }
+#: Derived files earlier versions wrote under names no version reads any more:
+#: (file-name suffix, folder). Deleting or moving a picture removes its own.
+RETIRED_DERIVED_MEDIA = (("_storyboard.webp", THUMBNAIL_DIR_NAME),)
 #: Playable copies of videos the browser refuses (#2807), one per picture and
 #: named by its id, so they are not a derived kind: a move needs no carry. Kept
 #: out of backups; their ``video_copy`` rows say which are still fresh.
@@ -113,6 +126,59 @@ RENDER_CACHE_SUFFIXES = (
     "_watermarked",
     "_oriented",
 )
+
+
+class _PngStreamSkippingLargeText(PngImagePlugin.PngStream):
+    """Pillow's PNG chunk reader, but it skips a compressed text chunk whose
+    text is over ``PngImagePlugin.MAX_TEXT_CHUNK`` instead of failing.
+
+    Pillow refuses the whole picture over such a chunk, such as a large
+    workflow a generation tool wrote as ``zTXt`` or ``iTXt``, so every reader
+    here refused a valid picture. Pillow still stops decompressing at the
+    limit, so its guard against decompression bombs holds. Only that chunk's
+    text is missing from ``info``. Pillow's own way to skip it,
+    ``ImageFile.LOAD_TRUNCATED_IMAGES``, also accepts truncated pixel data in
+    the whole process.
+    """
+
+    def chunk_zTXt(self, pos: int, length: int) -> bytes:
+        return self._skip_text_over_limit("zTXt", super().chunk_zTXt, pos, length)
+
+    def chunk_iTXt(self, pos: int, length: int) -> bytes:
+        return self._skip_text_over_limit("iTXt", super().chunk_iTXt, pos, length)
+
+    def _skip_text_over_limit(
+        self,
+        chunk_type: str,
+        read_chunk: Callable[[int, int], bytes],
+        pos: int,
+        length: int,
+    ) -> bytes:
+        try:
+            return read_chunk(pos, length)
+        except ValueError as exc:
+            if "MAX_TEXT_CHUNK" not in str(exc):
+                raise
+        # Read again: the CRC check that follows needs the chunk's bytes.
+        self.fp.seek(pos)
+        data = ImageFile._safe_read(self.fp, length)
+        keyword = data[:80].split(b"\0", 1)[0].decode("latin-1")
+        name = getattr(self.fp, "name", None)
+        # A picture read from memory is read again from its file, which names it.
+        logger.log(
+            logging.WARNING if name else logging.DEBUG,
+            "Skipped the %s text chunk %r of %s: its text is over Pillow's "
+            "limit of %d bytes once decompressed",
+            chunk_type,
+            keyword,
+            name or "a PNG read from memory",
+            PngImagePlugin.MAX_TEXT_CHUNK,
+        )
+        return data
+
+
+# Every Pillow open of a PNG in this process reads its chunks through this.
+PngImagePlugin.PngStream = _PngStreamSkippingLargeText
 
 
 class ImageUtils:
@@ -159,7 +225,9 @@ class ImageUtils:
         """Extract embedded EXIF and PNG metadata from an image file.
 
         A video answers with the graphs its container's tags carry instead, as
-        ``{"comfyui": {"prompt": ..., "workflow": ...}}``.
+        ``{"comfyui": {"prompt": ..., "workflow": ...}}``. A WebP saved by
+        ComfyUI carries the same block beside its EXIF, read from the tags
+        ComfyUI writes its graphs into.
 
         Results are cached in memory keyed by (file_path, mtime) so repeated
         calls for the same unchanged file (e.g. on every overlay open) are free.
@@ -210,6 +278,9 @@ class ImageUtils:
                             exif_map["UserComment"] = comment
                         if exif_map:
                             metadata["exif"] = exif_map
+                        graphs = ImageUtils._comfyui_exif_graphs(exif_data)
+                        if graphs:
+                            metadata["comfyui"] = graphs
                 except Exception as exc:
                     logger.debug("Failed to extract EXIF tags from image: %s", exc)
         except Exception as exc:
@@ -241,6 +312,25 @@ class ImageUtils:
             return None
 
     @staticmethod
+    def _comfyui_exif_graphs(exif_data) -> dict:
+        """The graphs ComfyUI wrote into a WebP's EXIF, as their JSON text.
+
+        A WebP has no text chunks, so ComfyUI's Save WebP writes each graph as
+        ``"<key>:<json>"`` into a string tag of the main IFD: the API prompt
+        into Model (0x0110), the editor workflow into Make (0x010F). Returned
+        as ``{"prompt": ..., "workflow": ...}``, the block a video's graphs
+        use, so every reader that finds them there finds these too.
+        """
+        graphs = {}
+        for value in exif_data.values():
+            if not isinstance(value, str):
+                continue
+            key, colon, text = value.partition(":")
+            if colon and key in ("prompt", "workflow") and key not in graphs:
+                graphs[key] = text
+        return graphs
+
+    @staticmethod
     def frame_count(file_path: str) -> Optional[int]:
         """Number of frames in a video or image file, or ``None`` if unreadable.
 
@@ -248,6 +338,24 @@ class ImageUtils:
         A video's is the container's own figure, which some codecs estimate.
         Cached by (file_path, mtime) like :meth:`extract_embedded_metadata`.
         """
+        info = ImageUtils._frame_info(file_path)
+        return info[0] if info else None
+
+    @staticmethod
+    def video_duration(file_path: str) -> Optional[float]:
+        """A video's length in seconds, or ``None`` for anything else.
+
+        Its frame count over its frame rate, as ``VideoUtils.describe`` and
+        the storyboard (``VideoUtils.extract_storyboard_frames``) measure it,
+        so the lightbox seeks a tile to the moment the tile was taken at.
+        ``None`` when the file is not a video, cannot be read, or reports no
+        frame rate. Cached with :meth:`frame_count`.
+        """
+        info = ImageUtils._frame_info(file_path)
+        return info[1] if info else None
+
+    @staticmethod
+    def _frame_info(file_path: str) -> Optional[tuple[int, Optional[float]]]:
         if not file_path or not os.path.exists(file_path):
             return None
         try:
@@ -255,26 +363,33 @@ class ImageUtils:
         except OSError as exc:
             logger.warning("Failed to stat %s for its frame count: %s", file_path, exc)
             return None
-        return ImageUtils._frame_count_cached(file_path, mtime)
+        return ImageUtils._frame_info_cached(file_path, mtime)
 
     @staticmethod
     @functools.lru_cache(maxsize=512)
-    def _frame_count_cached(file_path: str, mtime: float) -> Optional[int]:
+    def _frame_info_cached(
+        file_path: str, mtime: float
+    ) -> Optional[tuple[int, Optional[float]]]:
+        """``(frame count, video length in seconds or None)``, or ``None``."""
+        duration = None
         try:
             require_regular_file(file_path)
             if VideoUtils.is_video_file(file_path):
                 cap = cv2.VideoCapture(file_path)
                 try:
                     count = int(cap.get(cv2.CAP_PROP_FRAME_COUNT))
+                    fps = cap.get(cv2.CAP_PROP_FPS)
                 finally:
                     cap.release()
+                if count > 0 and fps > 0:
+                    duration = count / fps
             else:
                 with Image.open(file_path) as img:
                     count = int(getattr(img, "n_frames", 1))
         except Exception as exc:
             logger.warning("Failed to count frames in %s: %s", file_path, exc)
             return None
-        return count if count > 0 else None
+        return (count, duration) if count > 0 else None
 
     @staticmethod
     def resolve_picture_path(
@@ -336,6 +451,39 @@ class ImageUtils:
         )
 
     @staticmethod
+    def _retired_derived_media_paths(
+        image_root: Optional[str], file_path: Optional[str]
+    ) -> list[str]:
+        """Where *file_path*'s derived files under retired names would be."""
+        if not file_path or not image_root:
+            return []
+        return [
+            os.path.join(image_root, folder, ImageUtils._hashed_name(file_path, suffix))
+            for suffix, folder in RETIRED_DERIVED_MEDIA
+        ]
+
+    @staticmethod
+    def _remove_retired_derived_media(
+        image_root: Optional[str], file_path: Optional[str]
+    ) -> None:
+        """Delete *file_path*'s derived files under retired names, if any.
+
+        A failure is logged, not raised: no version reads the file, so it is
+        only left on disk.
+        """
+        for path in ImageUtils._retired_derived_media_paths(image_root, file_path):
+            try:
+                os.remove(path)
+            except FileNotFoundError:
+                continue
+            except OSError as exc:
+                logger.warning(
+                    "Could not delete %s, a derived file under a retired name: %s",
+                    path,
+                    exc,
+                )
+
+    @staticmethod
     def video_copy_path(image_root: str, picture_id: int) -> str:
         """Where picture *picture_id*'s playable copy lives (``VIDEO_COPY_DIR``)."""
         return os.path.join(image_root, VIDEO_COPY_DIR, f"{picture_id}.mp4")
@@ -368,6 +516,7 @@ class ImageUtils:
         that fails is logged, because a derived file is regenerated on demand
         and nothing sweeps one stranded at the old name.
         """
+        ImageUtils._remove_retired_derived_media(image_root, old_stored)
         for kind in DERIVED_MEDIA_KINDS:
             old = ImageUtils.derived_media_path(image_root, old_stored, kind)
             new = ImageUtils.derived_media_path(image_root, new_stored, kind)
@@ -569,7 +718,8 @@ class ImageUtils:
         """The renders the picture route cached for *file_path* that are on disk.
 
         Each is ``(stored, path)``: the name in *file_path*'s stored form, which
-        is what a picture row at that name holds, and where the file is.
+        is what a picture row at that name holds, and where the file is. One the
+        disk gives no answer about counts as there.
         """
         if not file_path:
             return []
@@ -577,7 +727,7 @@ class ImageUtils:
         found = []
         for suffix in (WATERMARK_CACHE_SUFFIX, ORIENTED_CACHE_SUFFIX):
             path = ImageUtils.render_cache_path(image_root, file_path, suffix)
-            if path and os.path.isfile(path):
+            if path and may_be_file(path):
                 found.append((f"{stem}{suffix}{ext}", path))
         return found
 
@@ -619,6 +769,7 @@ class ImageUtils:
             ImageUtils.derived_media_path(image_root, file_path, kind)
             for kind in DERIVED_MEDIA_KINDS
         ]
+        candidates += ImageUtils._retired_derived_media_paths(image_root, file_path)
         for path in dict.fromkeys(p for p in candidates if p):
             if not os.path.isfile(path):
                 continue
@@ -706,7 +857,7 @@ class ImageUtils:
                 handle.write(data)
                 handle.flush()
                 os.fsync(handle.fileno())
-            os.replace(tmp_path, path)
+            replace_file(tmp_path, path)
             return path
         except Exception as exc:
             logger.warning("Failed to write %s: %s", path, exc)
@@ -1337,6 +1488,9 @@ class ImageUtils:
         """
         Create a Picture from a file path, using metadata for created_at if available.
 
+        A video is read and copied a piece at a time, never whole; a picture
+        is read whole for its EXIF date.
+
         Args:
             subfolder: Relative folder under ``image_root_path`` to write into,
                 for a library whose root has a v1.11 layout. See
@@ -1346,21 +1500,30 @@ class ImageUtils:
         """
         if not os.path.exists(source_file_path):
             raise ValueError(f"Source file path does not exist: {source_file_path}")
-        with open(source_file_path, "rb") as f:
-            image_bytes = f.read()
-        created_at = ImageUtils.extract_created_at_from_metadata(
-            image_bytes, fallback_file_path=source_file_path
-        )
-        return ImageUtils.create_picture_from_bytes(
-            image_root_path=image_root_path,
-            image_bytes=image_bytes,
-            picture_uuid=picture_uuid,
-            pixel_sha=pixel_sha,
-            created_at=created_at,
-            original_file_name=os.path.basename(source_file_path),
-            subfolder=subfolder,
-            move_from=source_file_path if move_source else None,
-        )
+        if VideoUtils.is_video_file(source_file_path):
+            created_at = VideoUtils.extract_created_at_from_file(
+                source_file_path
+            ) or datetime.fromtimestamp(
+                os.path.getmtime(source_file_path), tz=timezone.utc
+            )
+        else:
+            with open(source_file_path, "rb") as f:
+                image_bytes = f.read()
+            created_at = ImageUtils.extract_created_at_from_metadata(
+                image_bytes, fallback_file_path=source_file_path
+            )
+        with open(source_file_path, "rb") as source:
+            return ImageUtils._create_picture(
+                image_root_path,
+                source,
+                pixel_sha=pixel_sha
+                or ImageUtils.calculate_hash_from_file(source, source_file_path),
+                created_at=created_at,
+                picture_uuid=picture_uuid,
+                original_file_name=os.path.basename(source_file_path),
+                subfolder=subfolder,
+                move_from=source_file_path if move_source else None,
+            )
 
     @staticmethod
     def create_picture_from_bytes(
@@ -1373,7 +1536,6 @@ class ImageUtils:
         output_dir: Optional[str] = None,
         reference_folder_id: Optional[int] = None,
         subfolder: Optional[str] = None,
-        move_from: Optional[str] = None,
     ) -> Picture:
         """Create a Picture from raw bytes, deriving metadata and saving the file.
 
@@ -1399,16 +1561,49 @@ class ImageUtils:
                 a library picture and its thumbnail is still a sibling file;
                 only ``output_dir`` makes a path absolute, and that means a
                 reference folder. Ignored when *output_dir* is given.
-            move_from: A file holding *image_bytes* to move into place instead
-                of writing them out again, when it is on the destination's
-                filesystem.
         """
-        if not pixel_sha:
-            pixel_sha = ImageUtils.calculate_hash_from_bytes(image_bytes)
+        return ImageUtils._create_picture(
+            image_root_path,
+            BytesIO(image_bytes),
+            pixel_sha=pixel_sha or ImageUtils.calculate_hash_from_bytes(image_bytes),
+            created_at=created_at
+            or ImageUtils.extract_created_at_from_metadata(image_bytes),
+            picture_uuid=picture_uuid,
+            original_file_name=original_file_name,
+            output_dir=output_dir,
+            reference_folder_id=reference_folder_id,
+            subfolder=subfolder,
+        )
 
+    @staticmethod
+    def _create_picture(
+        image_root_path: str,
+        source: BinaryIO,
+        pixel_sha: str,
+        created_at: Optional[datetime],
+        picture_uuid: Optional[str] = None,
+        original_file_name: Optional[str] = None,
+        output_dir: Optional[str] = None,
+        reference_folder_id: Optional[int] = None,
+        subfolder: Optional[str] = None,
+        move_from: Optional[str] = None,
+    ) -> Picture:
+        """:meth:`create_picture_from_bytes`, reading the picture from *source*,
+        a binary file open for reading. A picture with no *created_at* is dated
+        now.
+
+        Args:
+            move_from: The file *source* reads, to move into place instead of
+                copying it when it is on the destination's filesystem.
+                *source* is closed before the move.
+        """
+        # A video's container is known only by its name: the staged and
+        # watch-folder imports pass no ``picture_uuid``, so the source's name
+        # says it. Without one a video falls back to MP4 below.
         inferred_ext = ""
-        if picture_uuid:
-            inferred_ext = os.path.splitext(str(picture_uuid))[1].lower().lstrip(".")
+        named = picture_uuid or original_file_name
+        if named:
+            inferred_ext = os.path.splitext(str(named))[1].lower().lstrip(".")
 
         img_format = None
         width = height = None
@@ -1420,7 +1615,7 @@ class ImageUtils:
         thumb_cols: dict = {}
         is_video = False
         try:
-            with Image.open(BytesIO(image_bytes)) as img:
+            with Image.open(source) as img:
                 img_format = img.format or "PNG"
                 width, height = img.size
                 # Read here, from the image that is already open, rather than
@@ -1499,9 +1694,15 @@ class ImageUtils:
         try:
             with claim as f:
                 if not move:
-                    f.write(image_bytes)
+                    source.seek(0)
+                    # The watcher of the library folder takes every write as an
+                    # event, so the default pieces of 64 KiB slow a large copy.
+                    shutil.copyfileobj(source, f, 1024 * 1024)
             if move:
-                os.replace(move_from, full_path)
+                # Windows refuses to rename a file that is still open: Python
+                # opens files without FILE_SHARE_DELETE.
+                source.close()
+                replace_file(move_from, full_path)
         except BaseException:
             # An empty or half-written claim would stay in the library as a
             # picture with no row.
@@ -1519,7 +1720,7 @@ class ImageUtils:
             # file younger than its settle window to the import that put
             # it there, until the import has saved the file's row.
             os.utime(full_path)
-        size_bytes = len(image_bytes)
+        size_bytes = os.path.getsize(full_path)
 
         if is_video:
             # The first frame comes from the library copy just written rather
@@ -1560,10 +1761,6 @@ class ImageUtils:
             if not saved_thumb:
                 logger.warning("Failed to persist thumbnail for %s", file_name)
 
-        if not created_at:
-            created_at = ImageUtils.extract_created_at_from_metadata(
-                image_bytes, fallback_file_path=full_path
-            )
         if not created_at:
             created_at = datetime.now(timezone.utc)
 

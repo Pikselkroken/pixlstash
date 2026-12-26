@@ -17,13 +17,16 @@ classified by its name (and, for an ambiguous bare ``.txt``, by its content).
 import codecs
 import os
 import re
-import tempfile
+import shutil
+import stat
 import threading
+import uuid
 from collections import Counter
 from collections.abc import Collection
 
 from pixlstash.pixl_logging import get_logger
 from pixlstash.services.tag_group_defaults import normalise_tag
+from pixlstash.utils.atomic_write import replace_file
 from pixlstash.utils.image_processing.video_utils import VIDEO_EXTENSIONS
 from pixlstash.utils.media_files import SUPPORTED_IMAGE_EXTS, is_hidden_entry
 from pixlstash.utils.path_utils import (
@@ -44,6 +47,9 @@ SIDECAR_TYPE_DESCRIPTION = "description"
 # no explicit suffix configured and no existing convention to inherit.
 DEFAULT_TAGS_SUFFIX = "_tags.txt"
 DEFAULT_DESCRIPTION_SUFFIX = "_description.txt"
+
+# What an earlier read put in a caption for each byte it could not decode.
+REPLACEMENT_CHARACTER = "\ufffd"
 
 # Known suffixes probed (in priority order) when a folder has no suffix
 # configured for the given type.  ``.txt`` is last for both because it is
@@ -275,12 +281,18 @@ def sniff_caption(
     return kind, excerpt
 
 
+def known_sidecar_suffixes(sidecar_type: str) -> tuple[str, ...]:
+    """The known suffixes of a *sidecar_type* sidecar, in the order
+    `resolve_typed_sidecar` probes them."""
+    return _KNOWN_SUFFIXES.get(sidecar_type, ())  # type: ignore[arg-type]
+
+
 def known_sidecar_paths(image_path: str, sidecar_type: str) -> list[str]:
     """The paths the known conventions give a *sidecar_type* sidecar of
     *image_path*, in the order `resolve_typed_sidecar` probes them."""
     return [
         sidecar_path(image_path, suffix)
-        for suffix in _KNOWN_SUFFIXES.get(sidecar_type, ())  # type: ignore[arg-type]
+        for suffix in known_sidecar_suffixes(sidecar_type)
     ]
 
 
@@ -447,17 +459,24 @@ def read_caption_text(path: str, folder: str, *, resolved: bool = False) -> str 
     leads outside *folder*, the folder being read, or into a restricted system
     directory *folder* is not in. *resolved*: *folder* is already resolved.
     """
+    raw = _read_caption_bytes(path, folder, resolved=resolved)
+    return None if raw is None else _decode_caption(raw, path)
+
+
+def _read_caption_bytes(
+    path: str, folder: str, *, resolved: bool = False
+) -> bytes | None:
+    """The bytes of a caption file, by the rules of `read_caption_text`."""
     if _out_of_bounds(path, folder, resolved=resolved):
         return None
     try:
         # Checked on the handle as well, so a link swapped in since the check
         # above is not read through.
         with open_within(path, _bound(folder, resolved)) as handle:
-            raw = handle.read()
+            return handle.read()
     except OSError as exc:
         logger.warning("Could not read sidecar %s: %s", path, exc)
         return None
-    return _decode_caption(raw, path)
 
 
 def _decode_caption(raw: bytes, path: str, *, final: bool = True) -> str:
@@ -499,6 +518,132 @@ def parse_caption_tags(raw_text: str) -> list[str]:
             seen.add(normalised)
             result.append(normalised)
     return result
+
+
+def _decode_misfit(exc: UnicodeError) -> tuple[str, int]:
+    """Decode the bytes UTF-8 refused as Windows-1252, else as Latin-1."""
+    if not isinstance(exc, UnicodeDecodeError):
+        raise exc
+    misfit = exc.object[exc.start : exc.end]
+    try:
+        return misfit.decode("cp1252"), exc.end
+    except UnicodeDecodeError:
+        return misfit.decode("latin-1"), exc.end
+
+
+codecs.register_error("pixlstash-misfit", _decode_misfit)
+
+
+def _misread_caption(
+    path: str, folder: str, pattern: bytes
+) -> tuple[str, list[tuple[str, str]]] | None:
+    """Caption file *path* as an older build read it, and what it got wrong.
+
+    Captions used to be decoded as UTF-8 with U+FFFD for each byte that did not
+    fit. Only those bytes are decoded again here: a character the old read got
+    right in the same file is not read as Windows-1252.
+
+    Args:
+        path: The caption file.
+        folder: The folder it is in, as for `read_caption_text`.
+        pattern: What one piece of the caption is. It must end at ASCII bytes
+            only, so that it never splits a character.
+
+    Returns:
+        ``(text, pieces)``, *pieces* being ``(as misread, as written)`` for
+        each damaged piece in file order, or ``None`` when the file could not
+        be read.
+    """
+    raw = _read_caption_bytes(path, folder)
+    if raw is None:
+        return None
+    raw = raw.removeprefix(codecs.BOM_UTF8)
+    text = raw.decode("utf-8", errors="replace")
+    pieces = [
+        (piece.decode("utf-8", errors="replace"), written)
+        for piece in re.findall(pattern, raw)
+        if (written := piece.decode("utf-8", errors="pixlstash-misfit"))
+        != piece.decode("utf-8", errors="replace")
+    ]
+    return text.replace("\r\n", "\n").replace("\r", "\n"), pieces
+
+
+def restore_misread_tags(
+    tags: list[str], path: str, folder: str
+) -> tuple[list[str], bool] | None:
+    """*tags* with the characters an earlier read of tags file *path* lost.
+
+    Only a tag holding U+FFFD that the file accounts for is changed, so tags
+    added or removed since stay that way. Two tags the read turned into one
+    both come back.
+
+    Returns:
+        ``(tags, edited)``, *edited* telling whether *tags* were changed since
+        the file was read, or ``None`` when there is nothing to restore.
+    """
+    if not any(REPLACEMENT_CHARACTER in tag for tag in tags):
+        return None
+    misread = _misread_caption(path, folder, rb"[^,\r\n]+")
+    if misread is None:
+        return None
+    text, pieces = misread
+    written: dict[str, list[str]] = {}
+    for old, new in pieces:
+        # A piece that is only a no-break space is no tag.
+        written.setdefault(normalise_tag(old), []).extend(parse_caption_tags(new))
+    # Keyed by the normalised tag: the owner may have added the right one since.
+    restored = {normalise_tag(t): t for t in tags if normalise_tag(t) not in written}
+    if len(restored) == len({normalise_tag(t) for t in tags}):
+        return None
+    for tag in tags:
+        for new in written.get(normalise_tag(tag), []):
+            restored.setdefault(new, new)
+    edited = {normalise_tag(t) for t in tags} != set(parse_caption_tags(text))
+    return list(restored.values()), edited
+
+
+def restore_misread_description(
+    description: str, path: str, folder: str
+) -> tuple[str, bool] | None:
+    """*description* with the characters an earlier read of *path* lost.
+
+    Works word by word, so an edit made since stays. A damaged word that
+    stands for several different words of the file is left as it is, unless
+    the damaged words are still exactly the file's, in its order.
+
+    Returns:
+        ``(description, edited)`` as `restore_misread_tags` does.
+    """
+    if REPLACEMENT_CHARACTER not in description:
+        return None
+    word = r"(?:[0-9A-Za-z]|[^\x00-\x7f])+"
+    misread = _misread_caption(path, folder, word.encode())
+    if misread is None:
+        return None
+    text, pieces = misread
+    damaged = [w for w in re.findall(word, description) if REPLACEMENT_CHARACTER in w]
+    if damaged == [old for old, _ in pieces]:
+        in_order = iter([new for _, new in pieces])
+
+        def written(old: str) -> str:
+            return next(in_order)
+    else:
+        candidates: dict[str, set[str]] = {}
+        for old, new in pieces:
+            candidates.setdefault(old, set()).add(new)
+
+        def written(old: str) -> str:
+            news = candidates.get(old, ())
+            return next(iter(news)) if len(news) == 1 else old
+
+    restored = re.sub(
+        word,
+        lambda m: written(m[0]) if REPLACEMENT_CHARACTER in m[0] else m[0],
+        description,
+    )
+    if restored == description:
+        return None
+    return restored, description.strip() != text.strip()
 
 
 def read_tags_sidecar(path: str, folder: str) -> list[str]:
@@ -626,7 +771,7 @@ def write_sidecar(path: str, content: str, folder: str) -> float | None:
             raw = fh.read()
         if _decode_caption(raw, path) == content:
             return get_sidecar_mtime(path)
-        if "\ufffd" in content:
+        if REPLACEMENT_CHARACTER in content:
             try:
                 raw.decode("utf-8")
             except UnicodeDecodeError:
@@ -646,13 +791,57 @@ def write_sidecar(path: str, content: str, folder: str) -> float | None:
             "Could not read sidecar %s for compare (will rewrite): %s", path, exc
         )
 
-    dir_path = os.path.dirname(path)
+    # Not ``mkstemp``: its file is for this user only, and the caption would keep
+    # that mode, so no other user or container could read it.
+    tmp_path = os.path.join(os.path.dirname(path), f"{uuid.uuid4().hex}.tmp")
+    # A caption that is there keeps its permissions. A new one, or one that
+    # replaces a link, gets those of any new file.
+    keep = os.name == "posix" and os.path.isfile(path) and not os.path.islink(path)
+    # Private until it has them, so nobody reads a private caption meanwhile.
+    create_mode = 0o600 if keep else 0o666
     try:
-        fd, tmp_path = tempfile.mkstemp(dir=dir_path, suffix=".tmp")
+        fh = open(
+            tmp_path,
+            "x",
+            encoding="utf-8",
+            opener=lambda name, flags: os.open(name, flags, create_mode),
+        )
         try:
-            with os.fdopen(fd, "w", encoding="utf-8") as fh:
+            with fh:
                 fh.write(content)
-            os.replace(tmp_path, path)
+            if keep:
+                same_group = True
+                try:
+                    # Its group first: the mode says what that group may do.
+                    os.chown(tmp_path, -1, os.stat(path).st_gid)
+                except OSError as exc:
+                    # Only a member may give a file to a group.
+                    same_group = False
+                    logger.warning(
+                        "Could not keep the group of caption file %s: %s", path, exc
+                    )
+                try:
+                    if same_group:
+                        # The mode, and on Linux the access list with it.
+                        shutil.copystat(path, tmp_path)
+                    else:
+                        # To the group it is in now, the old file gave only what
+                        # it gave everyone. Its access list is not copied
+                        # either, so users it named lose their extra access;
+                        # that errs on the safe side.
+                        mode = stat.S_IMODE(os.stat(path).st_mode)
+                        os.chmod(tmp_path, mode & ~0o070 | (mode & 0o007) << 3)
+                except OSError as exc:
+                    # Some network and FAT drives refuse it. The text matters
+                    # more than the mode, so the write goes on.
+                    logger.warning(
+                        "Could not keep the permissions of caption file %s: %s",
+                        path,
+                        exc,
+                    )
+                # ``copystat`` copies the old modification time too.
+                os.utime(tmp_path)
+            replace_file(tmp_path, path)
         except Exception:
             try:
                 os.unlink(tmp_path)

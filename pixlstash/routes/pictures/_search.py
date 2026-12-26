@@ -1,5 +1,6 @@
 import re
 import sys
+import unicodedata
 
 from fastapi import (
     HTTPException,
@@ -17,6 +18,7 @@ from pixlstash.db_models import (
 )
 from pixlstash.inference.cpu_query_encoders import CpuQueryEncodersNotReadyError
 from pixlstash.pixl_logging import get_logger
+from pixlstash.utils.service.export_utils import EXPORT_OPTION_PARAMS
 from pixlstash.utils.service.filter_helpers import (
     collect_set_filter_ids,
     fetch_assignment_scope,
@@ -34,6 +36,8 @@ from pixlstash.utils.query.predicate_filter import (
     is_truthy_flag,
     numeric_id,
 )
+from pixlstash.utils.service.scope_table import scope_id_subquery
+from pixlstash.utils.watermark import request_requires_metadata_strip
 
 from ._helpers import (
     MAX_LISTING_PAGINATION,
@@ -42,9 +46,38 @@ from ._helpers import (
     _narrow_stack_fields,
     _token_scope_clause,
 )
+from ._listing import select_pictures_for_listing
 
 
 logger = get_logger(__name__)
+
+# Keys of a search or a search export that are not the listing's filters.
+_NOT_LISTING_FILTERS = EXPORT_OPTION_PARAMS | {
+    "top_n",
+    "offset",
+    "limit",
+    "sort",
+    "descending",
+    "fields",
+    "apply_tag_filter",
+    "reference_character_id",
+    "guest_session_id",
+}
+# The selection the search reads into its own candidates; the listing reads
+# it too when it runs, but alone it is no reason to run it.
+_SEARCH_SCOPE_KEYS = {
+    "set_id",
+    "set_ids",
+    "set_mode",
+    "base_set_id",
+    "character_id",
+    "unassigned_by",
+    "inbox",
+    "project_id",
+    "face_cluster",
+    "face_cluster_threshold",
+    "only_deleted",
+}
 
 
 class PictureMetadataResponse(BaseModel):
@@ -61,6 +94,29 @@ class PictureMetadataResponse(BaseModel):
     score: Optional[int] = None
     likeness_score: Optional[float] = None
     text_match: bool = False
+
+
+# What separates two words of a search query for the tag match: whitespace,
+# and the commas, semicolons and slashes people type between words, in the
+# forms other scripts and keyboards type them: the Arabic comma and semicolon,
+# the ideographic comma, and the full-width, half-width and small forms.
+_QUERY_WORD_SEPARATORS = re.compile(
+    "[\\s,;/\u060c\u061b\u3001\ufe50\ufe51\ufe54\uff0c\uff0f\uff1b\uff64]+"
+)
+
+
+def _trim_punctuation(token: str) -> str:
+    """Return ``token`` without the punctuation at its start and end.
+
+    Punctuation inside the word ("x-ray", "it's") and symbols such as emoji
+    stay, so the word still matches a tag written that way.
+    """
+    start, end = 0, len(token)
+    while start < end and unicodedata.category(token[start]).startswith("P"):
+        start += 1
+    while end > start and unicodedata.category(token[end - 1]).startswith("P"):
+        end -= 1
+    return token[start:end]
 
 
 def find_pictures_by_text(
@@ -85,7 +141,9 @@ def find_pictures_by_text(
     Args:
         server: The server (or a pinned vault server) to search.
         request: The request whose query parameters carry the view: set,
-            person, project and filter params. Unknown params are ignored.
+            person, project and filter params. The search ranks only the
+            pictures the listing returns for them, so a key the listing
+            refuses is refused here too.
         query: The text to search for; ``query`` in the params wins.
         offset: Results to skip.
         limit: Most results to return.
@@ -254,15 +312,12 @@ def find_pictures_by_text(
         elif (person_id := numeric_id(str(character_id))) is not None:
 
             def fetch_character_ids(session, character_id_value):
-                faces = session.exec(
-                    select(Face).where(Face.character_id == character_id_value)
-                ).all()
-                picture_ids = {face.picture_id for face in faces}
-                if not picture_ids:
-                    return []
+                character_picture_ids = select(Face.picture_id).where(
+                    Face.character_id == character_id_value
+                )
                 rows = session.exec(
                     select(Picture.id).where(
-                        Picture.id.in_(picture_ids),
+                        Picture.id.in_(character_picture_ids),
                         Picture.deleted.is_(False),
                     )
                 ).all()
@@ -283,6 +338,9 @@ def find_pictures_by_text(
                     "Ignoring invalid character_ids value %r in /pictures/search request",
                     _v,
                 )
+        # In id order, as the listing reads them, so that a difference starts
+        # from the same person in both.
+        search_character_id_list = sorted(set(search_character_id_list))
         if search_character_id_list:
             search_character_mode_raw = query_params.get("character_mode", "union")
             search_character_mode = (
@@ -333,9 +391,12 @@ def find_pictures_by_text(
                     candidate_pids = list(union_pids)
                 if not candidate_pids:
                     return []
+                candidate_scope = scope_id_subquery(
+                    session, candidate_pids, name="_pixlstash_search_people_ids"
+                )
                 rows2 = session.exec(
                     select(Picture.id).where(
-                        Picture.id.in_(candidate_pids),
+                        Picture.id.in_(candidate_scope),
                         Picture.deleted.is_(False),
                     )
                 ).all()
@@ -405,6 +466,28 @@ def find_pictures_by_text(
             else candidate_ids & project_candidate_ids
         )
 
+    # With a set, the branch above leaves the person out; the listing takes both.
+    if (set_filter_ids and character_id is not None) or (
+        request.query_params.keys() - _NOT_LISTING_FILTERS - _SEARCH_SCOPE_KEYS
+    ):
+        listed_ids = set(
+            select_pictures_for_listing(
+                server=server,
+                request=request,
+                sort=None,
+                descending=True,
+                offset=0,
+                limit=sys.maxsize,
+                metadata_fields=["id"],
+                return_ids_only=True,
+                exclude_query_params=_NOT_LISTING_FILTERS,
+                only_deleted=only_deleted,
+            )
+        )
+        candidate_ids = (
+            listed_ids if candidate_ids is None else candidate_ids & listed_ids
+        )
+
     # Token scope enforcement: restrict candidate_ids to the pictures
     # allowed by the token's resource scope.  This prevents a scoped
     # token (e.g. picture_set, project, character) from seeing pictures
@@ -431,7 +514,19 @@ def find_pictures_by_text(
         ) from exc
 
     def find_by_text(session, query, offset, limit):
-        words = re.findall(r"\b\w+\b", query.lower())
+        # Split on whitespace, as the tag match splits the tags, and on the
+        # separators between words ("woman,beach"), then trim the punctuation
+        # around each word. Split on all punctuation, "x-ray" and "it's" no
+        # longer match their own tag and an emoji is no word at all; untrimmed,
+        # "cat," no longer matches "cat".
+        words = [
+            word
+            for word in (
+                _trim_punctuation(token)
+                for token in _QUERY_WORD_SEPARATORS.split(query.lower())
+            )
+            if word
+        ]
         semantic_offset = 0 if sort_mech else offset
         semantic_limit = sys.maxsize if sort_mech else limit
         candidate_size = len(candidate_ids) if candidate_ids else None
@@ -476,6 +571,7 @@ def find_pictures_by_text(
             query,
             words,
             **search_arguments,
+            match_prompts=not request_requires_metadata_strip(request),
             offset=semantic_offset,
             limit=semantic_limit,
             threshold=threshold,

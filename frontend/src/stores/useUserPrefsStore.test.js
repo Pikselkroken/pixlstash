@@ -81,6 +81,26 @@ describe("font size", () => {
   });
 });
 
+describe("the tags for Q and R (#3898)", () => {
+  it("are loaded, saved together and put back when a save is refused", async () => {
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    patchUserConfig.mockResolvedValue({});
+    const prefs = useUserPrefsStore();
+    expect(prefs.tagShortcutsLoaded).toBe(false);
+    prefs.hydrateTagShortcuts({ tag_shortcuts: ["portfolio", ""] });
+    expect(prefs.tagShortcutsLoaded).toBe(true);
+
+    expect(await prefs.setTagShortcut(1, " retouch ")).toBe(true);
+    expect(patchUserConfig).toHaveBeenLastCalledWith({
+      tag_shortcuts: ["portfolio", "retouch"],
+    });
+
+    patchUserConfig.mockRejectedValue(new Error("refused"));
+    expect(await prefs.setTagShortcut(0, "__tag")).toBe(false);
+    expect(prefs.tagShortcuts).toEqual(["portfolio", "retouch"]);
+  });
+});
+
 describe("Smart score turns", () => {
   it("runs the next turn after a failed one, and the caller sees the failure", async () => {
     const prefs = useUserPrefsStore();
@@ -91,5 +111,20 @@ describe("Smart score turns", () => {
 
     await expect(failed).rejects.toThrow("save failed");
     await expect(next).resolves.toBe("read");
+  });
+});
+
+describe("reduced motion", () => {
+  it("is put on the page and saved, once per change", async () => {
+    patchUserConfig.mockResolvedValue({});
+    const prefs = useUserPrefsStore();
+    const root = document.documentElement;
+    await prefs.setReducedMotion(true);
+    await prefs.setReducedMotion(true);
+    expect(patchUserConfig).toHaveBeenCalledTimes(1);
+    expect(patchUserConfig).toHaveBeenCalledWith({ reduced_motion: true });
+    expect(root.hasAttribute("data-reduced-motion")).toBe(true);
+    await prefs.setReducedMotion(false);
+    expect(root.hasAttribute("data-reduced-motion")).toBe(false);
   });
 });

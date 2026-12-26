@@ -30,6 +30,7 @@ import urllib3
 
 from pixlstash.pixl_logging import get_logger
 from pixlstash.training import presets
+from pixlstash.utils.atomic_write import replace_file
 
 logger = get_logger(__name__)
 
@@ -208,7 +209,7 @@ def _take(entry: dict, cache: str) -> dict | None:
     try:
         with os.fdopen(fd, "wb") as handle:
             handle.write(raw)
-        os.replace(tmp, os.path.join(cache, f"{pid}.json"))
+        replace_file(tmp, os.path.join(cache, f"{pid}.json"))
     except OSError:
         if os.path.exists(tmp):
             os.unlink(tmp)

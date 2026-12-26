@@ -23,6 +23,7 @@ from pixlstash.utils.image_processing.image_utils import (
     ImageUtils,
 )
 from pixlstash.utils.service.scope_table import scope_id_subquery
+from pixlstash.utils.service.source_links import clear_links_to_source_pictures
 
 logger = get_logger(__name__)
 
@@ -79,6 +80,7 @@ class MaintenanceMixin:
                     "Startup missing-file cleanup removing %s stale picture records.",
                     len(ids) - len(locked),
                 )
+            clear_links_to_source_pictures(session, set(ids) - locked)
             deleted = []
             stale_ids = scope_id_subquery(session, ids, name="_pixlstash_cleanup_ids")
             pictures = session.exec(

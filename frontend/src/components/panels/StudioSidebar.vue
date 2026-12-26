@@ -262,7 +262,10 @@ function sectionEntries(id) {
       },
       {
         key: "draw-sheets",
-        label: `Draw ${STUDIO_KINDS[kind].label.toLowerCase()} sheets…`,
+        label:
+          kind === "location"
+            ? "Create location…"
+            : `Draw ${STUDIO_KINDS[kind].label.toLowerCase()} sheets…`,
         icon: "mdi-draw",
         run: () => emit("item-sheets", { kind }),
       },
