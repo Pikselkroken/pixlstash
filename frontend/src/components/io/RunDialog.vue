@@ -1459,7 +1459,7 @@
         <div
           v-if="runNotes.length"
           class="rund-f rund-f--4 rund-reasons"
-          :role="shownRefusals.length ? 'alert' : 'status'"
+          :role="reasonsBlock(reasons) && runBlocker ? 'alert' : 'status'"
         >
         <RunReasonNotice
           v-for="(reason, index) in runNotes"
@@ -1911,6 +1911,7 @@ import {
   STAGE_LABELS,
   repairNotices,
   unplacedNotice,
+  withCloudLoras,
 } from "../../utils/runReasons";
 import PersonPicker from "./PersonPicker.vue";
 import SaveRecipeDialog from "./SaveRecipeDialog.vue";
@@ -4583,7 +4584,7 @@ function onlyNeedsUpload(reason) {
  */
 const toUpload = computed(() => {
   const files = new Map();
-  for (const note of runNotes.value) {
+  for (const note of [...shownRefusals.value, ...bypassed.value]) {
     for (const model of note.models || []) {
       if (model.upload_sha256) files.set(model.upload_sha256, model.file);
     }
@@ -4594,12 +4595,10 @@ const toUpload = computed(() => {
 let allAsked = false;
 
 const uploadNote = computed(() => {
-  const files = [...(sending.value || toUpload.value).values()].map(loraStem);
-  if (!files.length) return "";
-  const names = files.join(", ");
-  return sending.value
+  const names = [...(sending.value || new Map()).values()].map(loraStem).join(", ");
+  return names
     ? `Uploading ${names} to Comfy Cloud. The run starts when it is there. Closing this window stops the run, not the upload.`
-    : `Run uploads ${names} from your model shelf to your Comfy Cloud account first.`;
+    : "";
 });
 
 const runBlocker = computed(() => {
@@ -4663,7 +4662,9 @@ const shownRefusals = computed(() =>
   reasons.value.filter((reason) => reason?.code !== PICTURE_INPUT_UNFILLED),
 );
 /** One list on screen: the refusals first, then what the run will do anyway. */
-const runNotes = computed(() => [...shownRefusals.value, ...bypassed.value]);
+const runNotes = computed(() =>
+  withCloudLoras([...shownRefusals.value, ...bypassed.value]),
+);
 
 // ── The other models (#1850) ──────────────────────────────────────────────
 
@@ -5748,6 +5749,7 @@ const bypassedFiles = computed(
       bypassed.value
         .filter((note) => note.code === LORAS_BYPASSED)
         .flatMap((note) => note.models || [])
+        .filter((model) => !model?.upload_sha256)
         .map((model) => loraBase(model?.file)),
     ),
 );
@@ -5773,7 +5775,9 @@ function loraFlag(row) {
   if (row.added || row.skipped) return "";
   const file = loraBase(row.graphValue);
   if (file && bypassedFiles.value.has(file)) {
-    return "Not in this ComfyUI. The run leaves this loader out.";
+    return onComfyCloud.value
+      ? "Not on Comfy Cloud. The run leaves this loader out."
+      : "Not in this ComfyUI. The run leaves this loader out.";
   }
   if (!row.baseSha && row.graphValue && row.sha256 === row.baseSha) {
     return "Not on your model shelf: PixlStash cannot identify this file.";

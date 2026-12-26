@@ -3619,6 +3619,24 @@ describe("Open in ComfyUI", () => {
     window.dispatchEvent(new Event("focus"));
     await flush(wrapper);
     expect(said()).toBe("Your Comfy Cloud changes are saved in this workflow.");
+
+    bringCloudCopyBack.mockResolvedValue({
+      state: "unchanged",
+      workflow_id: ID,
+      not_saved: ["prompt"],
+      left_out: 1,
+    });
+    window.dispatchEvent(new Event("focus"));
+    await flush(wrapper);
+    expect(said()).toContain("The prompt and the LoRA of a person stayed on Comfy Cloud");
+
+    bringCloudCopyBack.mockResolvedValue({ state: "gone", workflow_id: ID });
+    window.dispatchEvent(new Event("focus"));
+    await flush(wrapper);
+    expect(said()).toContain("renamed or deleted");
+    bringCloudCopyBack.mockClear();
+    window.dispatchEvent(new Event("focus"));
+    expect(bringCloudCopyBack).not.toHaveBeenCalled();
   });
 
   it("offers the original only where Open in ComfyUI would open", async () => {

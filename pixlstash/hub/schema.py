@@ -1781,12 +1781,11 @@ CREATE TABLE IF NOT EXISTS workflow_layout (
 )
 """
 
-# The copy of a workflow the owner last opened on Comfy Cloud, so that what is
-# saved there can come back as its next version. ``folder`` and ``name`` are
-# the file's on the account; ``seen`` is the hash of the document as PixlStash
-# last wrote or read it, so any other is a change made there. ``version`` and
-# ``waiting_applied`` are what the save is told of the graph that was opened,
-# and ``opening`` ties the saves of one opening together.
+# The copy of a workflow the owner last opened on Comfy Cloud. ``seen`` is the
+# hash of its document as last written or read, ``graph`` that of the graph
+# here which says the same (NULL: not known), ``version`` the one it was made
+# of, ``waiting`` the hash of the waiting changes in it, and ``opening`` ties
+# the saves of one opening together.
 _V2_WORKFLOW_CLOUD_COPY = """
 CREATE TABLE IF NOT EXISTS workflow_cloud_copy (
     workflow_id      TEXT PRIMARY KEY,
@@ -1794,7 +1793,8 @@ CREATE TABLE IF NOT EXISTS workflow_cloud_copy (
     name             TEXT NOT NULL,
     seen             TEXT NOT NULL,
     version          INTEGER,
-    waiting_applied  INTEGER NOT NULL DEFAULT 0,
+    waiting          TEXT,
+    graph            TEXT,
     opening          TEXT NOT NULL
 )
 """
@@ -2222,6 +2222,14 @@ def _apply_v2(conn: sqlite3.Connection) -> None:
     # An export keeps the workflow (#2417): NULL reads as strip.
     if "keep_workflow_on_export" not in user_columns:
         conn.execute("ALTER TABLE user ADD COLUMN keep_workflow_on_export INTEGER")
+    # Copies on Comfy Cloud, for a hub that got the table while it was made:
+    # NULL reads as not known, so the workflow opens there as a new copy.
+    copy_columns = {
+        row[1] for row in conn.execute("PRAGMA table_info(workflow_cloud_copy)")
+    }
+    for column in ("waiting", "graph"):
+        if copy_columns and column not in copy_columns:
+            conn.execute(f"ALTER TABLE workflow_cloud_copy ADD COLUMN {column} TEXT")
     # "What's changed" panel (#2145): NULL reads as never seen / nothing done.
     for column in ("last_seen_version", "whats_changed"):
         if column not in user_columns:

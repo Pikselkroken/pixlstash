@@ -133,6 +133,42 @@ export async function openHeldInComfyui(
   }
 }
 
+/** What came back from Comfy Cloud, and what did not, or "". */
+function saidOfCopy(back) {
+  if (back?.state === "gone") {
+    return (
+      "The copy on Comfy Cloud was renamed or deleted, so changes in it no " +
+      "longer come back. Open the workflow there again for a new copy."
+    );
+  }
+  const said = [];
+  if (back?.state === "saved") {
+    said.push(
+      back.new_workflow
+        ? "Your Comfy Cloud changes replace the checkpoint, so they are saved as a new workflow."
+        : "Your Comfy Cloud changes are saved in this workflow.",
+    );
+    if (back.replaced_newer) {
+      said.push("They replace a newer version made here, which is in its versions.");
+    }
+  }
+  const runs = [
+    back?.not_saved?.length ? back.not_saved.join(" and ") : "",
+    back?.left_out ? "LoRA of a person" : "",
+  ].filter(Boolean);
+  if (runs.length) {
+    said.push(
+      `The ${runs.join(" and the ")} stayed on Comfy Cloud: here you choose that for each run.`,
+    );
+  }
+  return said.join(" ");
+}
+
+/** Whether something was left on Comfy Cloud, or replaced here. */
+const needsCare = (back) =>
+  back?.state === "gone" ||
+  Boolean(back?.not_saved?.length || back?.left_out || back?.replaced_newer);
+
 /** The workflows opened on Comfy Cloud from this window. */
 const onCloud = new Set();
 let bringingBack = false;
@@ -154,16 +190,12 @@ async function bringBackFromCloud() {
           onCloud.delete(id);
           onCloud.add(back.workflow_id);
         }
-        if (back.state !== "saved") continue;
-        const left = back.left_out
-          ? " A LoRA of a person was left out: it is picked for each run."
-          : "";
+        if (back.state === "gone") onCloud.delete(id);
+        const text = saidOfCopy(back);
+        if (!text) continue;
         notices.push({
-          level: "success",
-          text:
-            (back.new_workflow
-              ? "Your Comfy Cloud changes replace the checkpoint, so they are saved as a new workflow."
-              : "Your Comfy Cloud changes are saved in this workflow.") + left,
+          level: needsCare(back) ? "warning" : "success",
+          text,
           key: "workflow-from-comfy-cloud",
         });
       } catch (err) {
@@ -182,24 +214,24 @@ async function bringBackFromCloud() {
 
 /** Open workflow `id` on Comfy Cloud: a copy saved there, which comes back. */
 async function openOnComfyCloud(id) {
-  let unread = "";
+  let copy = null;
   const opened = await openHeldInComfyui(
     async () => {
-      const copy = await openCloudCopy(id);
-      unread = copy.unread;
+      copy = await openCloudCopy(id);
       return copy;
     },
     "Could not open this workflow on Comfy Cloud.",
-    (copy) => ({ workflows: copy.folder }),
+    (held) => ({ workflows: held.folder }),
   );
   if (!opened) return;
   onCloud.add(id);
   // The same listener each time, so once however many are opened.
   window.addEventListener("focus", bringBackFromCloud);
+  const said = copy.unread || saidOfCopy(copy.back);
   useNoticeStore().push({
-    level: unread ? "warning" : "info",
+    level: copy.unread || needsCare(copy.back) ? "warning" : "info",
     text:
-      unread ||
+      said ||
       "Opened on Comfy Cloud. Save it there, then come back here: the changes come with you.",
     key: "workflow-from-comfy-cloud",
   });

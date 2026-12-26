@@ -1341,7 +1341,7 @@ def convert_ui_graph_to_api(workflow, object_info) -> tuple[dict | None, list[st
                 seen.append(problem)
         logger.info(
             "[comfyui] Editor graph could not be converted to an API prompt: %s",
-            "; ".join(seen),
+            "; ".join(seen)[:2000],
         )
         return None, seen
     if not prompt:

@@ -8,6 +8,9 @@ export const COMFY_CLOUD_KEYS_URL = "https://platform.comfy.org/login";
 /** The account's own page of what is left and where to buy more. */
 export const COMFY_CLOUD_BILLING_URL = "https://cloud.comfy.org/billing";
 
+/** The plans, and where to sign up for one that takes the owner's own LoRAs. */
+export const COMFY_CLOUD_PLANS_URL = "https://www.comfy.org/cloud/pricing";
+
 /** Whether `url` is Comfy Cloud's own address. */
 export function isComfyCloud(url) {
   try {

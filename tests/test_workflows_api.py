@@ -98,6 +98,7 @@ from pixlstash.hub.workflow_card_reads import (
     workflow_index,
 )
 from pixlstash.hub import workflow_card_reads
+from pixlstash.hub.schema import apply_migrations
 from pixlstash.hub.workflow_card_reads import (
     _manual_facts_of,
     manual_document,
@@ -247,6 +248,8 @@ _WORKFLOW_ROUTES = (
     ("POST", "/api/v1/workflows/{workflow_id}/versions/{version}/restore"),
     ("POST", "/api/v1/workflows/{workflow_id}/versions/{version}/opening"),
     ("PUT", "/api/v1/workflows/{workflow_id}/graph"),
+    ("POST", "/api/v1/workflows/{workflow_id}/cloud-copy"),
+    ("POST", "/api/v1/workflows/{workflow_id}/cloud-copy/bring-back"),
     ("GET", "/api/v1/workflows/{workflow_id}/people"),
     ("GET", "/api/v1/workflows/{workflow_id}"),
     ("GET", "/api/v1/workflows/{workflow_id}/pictures"),
@@ -8767,6 +8770,18 @@ _EVERY_WORKFLOW_ROUTE = (
     ),
     ("GET", "/workflows/{workflow_id}/export", f"/workflows/{BUSY_WF}/export", None),
     ("GET", "/workflows/{workflow_id}/graph", f"/workflows/{BUSY_WF}/graph", None),
+    (
+        "POST",
+        "/workflows/{workflow_id}/cloud-copy",
+        f"/workflows/{BUSY_WF}/cloud-copy",
+        None,
+    ),
+    (
+        "POST",
+        "/workflows/{workflow_id}/cloud-copy/bring-back",
+        f"/workflows/{BUSY_WF}/cloud-copy/bring-back",
+        None,
+    ),
     # How a run ended (#1839). The owner's answer is a 404 here, since nobody
     # queued this prompt: reached, which is all the positive control asks.
     ("GET", "/workflows/runs/{prompt_id}", "/workflows/runs/gate-probe", None),
@@ -17135,6 +17150,7 @@ def test_a_shelf_lora_comfy_cloud_lacks_is_offered_for_upload(runnable):
         "on_shelf": True,
         "on_cloud": False,
         "upload_sha256": RUN_ADAPTER_DIGEST,
+        "upload_unsure": True,
     }
     assert offered in said("missing_models", **picked)
     assert set(asked) == {RUN_ADAPTER_DIGEST}
@@ -17182,6 +17198,45 @@ def test_a_picked_lora_the_slot_already_holds_is_named_missing_once(runnable):
     assert [[m["file"] for m in r["models"]] for r in missing] == [
         [RUN_ADAPTER_FILENAME]
     ], payload
+
+
+@pytest.mark.parametrize(
+    "refused, allowed, said",
+    [
+        (None, True, {}),
+        (None, None, {"upload_unsure": True}),
+        (comfy_cloud.NO_OWN_MODELS, False, {"upload_needs_plan": True}),
+        ("Gone.", None, {}),
+    ],
+)
+def test_what_the_plan_takes_is_told_apart_from_the_file(
+    monkeypatch, refused, allowed, said
+):
+    monkeypatch.setattr(comfy_cloud, "own_models_allowed", lambda: allowed)
+    model = {"file": "x.safetensors", "folder": "loras"}
+    model |= {"upload_refused": refused} if refused else {"upload_sha256": "a" * 64}
+    before = dict(model)
+    group = SimpleNamespace(
+        reasons=[{"code": "missing_models", "models": [model]}], bypassed_loras=[]
+    )
+    workflows_routes._mark_not_on_cloud([group], None)
+    assert model == before | {"on_cloud": False} | said
+
+
+def test_a_hub_with_the_first_table_of_cloud_copies_gets_its_columns(tmp_path):
+    conn = sqlite3.connect(tmp_path / "hub.db")
+    apply_migrations(conn)
+    conn.execute("DROP TABLE workflow_cloud_copy")
+    conn.execute(
+        "CREATE TABLE workflow_cloud_copy (workflow_id TEXT PRIMARY KEY, "
+        "folder TEXT NOT NULL, name TEXT NOT NULL, seen TEXT NOT NULL, "
+        "version INTEGER, waiting_applied INTEGER NOT NULL DEFAULT 0, "
+        "opening TEXT NOT NULL)"
+    )
+    apply_migrations(conn)
+    columns = {r[1] for r in conn.execute("PRAGMA table_info(workflow_cloud_copy)")}
+    assert {"waiting", "graph"} <= columns
+    conn.close()
 
 
 @pytest.mark.parametrize("why", [None, "No copy of that LoRA is on this computer."])
@@ -32139,7 +32194,7 @@ def test_a_workflow_goes_to_comfy_cloud_and_its_changes_come_back(on_cloud):
     assert _cloud_copy(on_cloud, "/bring-back")["state"] == "none"
     opened = _cloud_copy(on_cloud)
     [(folder, name)] = on_cloud.files
-    assert opened == {"folder": folder, "unread": None}
+    assert (opened["folder"], opened["unread"]) == (folder, None)
     assert re.fullmatch(r"PixlStash-[0-9a-f]{8}", folder)
     [document] = on_cloud.files.values()
     assert _cloud_copy(on_cloud, "/bring-back")["state"] == "unchanged"
@@ -32167,6 +32222,77 @@ def test_a_workflow_goes_to_comfy_cloud_and_its_changes_come_back(on_cloud):
     assert _cloud_copy(on_cloud)["folder"] == folder
     assert _graph_of(on_cloud)["5"]["inputs"]["strength_model"] == 0.75
     assert list(on_cloud.files) == [(folder, name)]
+
+
+def _node(document, node_id):
+    return next(n for n in document["nodes"] if n["id"] == node_id)
+
+
+def test_what_a_workflow_does_not_keep_stays_in_the_copy(on_cloud):
+    """The prompt is a run's: said to be left there, and never written over."""
+    folder = _cloud_copy(on_cloud)["folder"]
+    [document] = on_cloud.files.values()
+    _node(document, 6)["widgets_values"] = ["a dog"]
+    back = _cloud_copy(on_cloud, "/bring-back")
+    assert back["not_saved"] == ["prompt"]
+    opened = _cloud_copy(on_cloud)
+    assert opened["folder"] == folder
+    assert _node(on_cloud.files[next(iter(on_cloud.files))], 6)["widgets_values"] == [
+        "a dog"
+    ]
+
+    # Changed here since: another copy, and that one is as it was.
+    _put_changes(on_cloud, on_cloud.manual, **SKIP_FIVE)
+    other = _cloud_copy(on_cloud)["folder"]
+    assert other != folder
+    assert [name for name, _ in on_cloud.files] == [folder, other]
+    assert _node(next(iter(on_cloud.files.values())), 6)["widgets_values"] == ["a dog"]
+    # Opened again with nothing new on either side: the same one.
+    assert _cloud_copy(on_cloud)["folder"] == other
+
+
+def test_a_save_on_cloud_while_opening_is_not_written_over(on_cloud):
+    _cloud_copy(on_cloud)
+    _put_changes(on_cloud, on_cloud.manual, **SKIP_FIVE)
+    [(first, document)] = on_cloud.files.items()
+    read = comfy_cloud.read_workflow
+
+    def read_then_saved(folder, name):
+        was = read(folder, name)
+        _node(document, 5)["widgets_values"][1] = 0.125
+        return was
+
+    on_cloud.monkeypatch.setattr(comfy_cloud, "read_workflow", read_then_saved)
+    assert _cloud_copy(on_cloud)["folder"] != first[0]
+    assert _node(on_cloud.files[first], 5)["widgets_values"][1] == 0.125
+
+
+def test_changes_made_here_after_opening_keep_waiting(on_cloud):
+    """Bringing a copy back clears only the waiting changes that were in it."""
+    _cloud_copy(on_cloud)
+    _put_changes(on_cloud, on_cloud.manual, **SKIP_FIVE)
+    [document] = on_cloud.files.values()
+    _node(document, 5)["widgets_values"][1] = 0.25
+    assert _cloud_copy(on_cloud, "/bring-back")["state"] == "saved"
+    assert _changes(on_cloud, on_cloud.manual)["waiting"]["skip_loras"]
+
+
+def test_waiting_changes_in_a_copy_are_saved_with_it(on_cloud):
+    _put_changes(on_cloud, on_cloud.manual, **SKIP_FIVE)
+    _cloud_copy(on_cloud)
+    [document] = on_cloud.files.values()
+    assert not [n for n in document["nodes"] if n["id"] == 5 and n["mode"] == 0]
+    _node(document, 2)["widgets_values"][1] = 0.25
+    assert _cloud_copy(on_cloud, "/bring-back")["state"] == "saved"
+    assert _changes(on_cloud, on_cloud.manual)["count"] == 0
+
+
+def test_a_copy_renamed_there_is_said_once_and_opened_anew(on_cloud):
+    first = _cloud_copy(on_cloud)["folder"]
+    on_cloud.files.clear()
+    assert _cloud_copy(on_cloud, "/bring-back")["state"] == "gone"
+    assert _cloud_copy(on_cloud, "/bring-back")["state"] == "none"
+    assert _cloud_copy(on_cloud)["folder"] != first
 
 
 def _graph_of(env):

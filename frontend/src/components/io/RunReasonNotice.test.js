@@ -29,6 +29,7 @@ import {
   installComfyuiPack,
   installNodePack,
 } from "../../api/comfyui";
+import { withCloudLoras } from "../../utils/runReasons";
 import RunReasonNotice from "./RunReasonNotice.vue";
 
 function mountNotice(reason, subject = "Cinematic portrait") {
@@ -547,5 +548,45 @@ describe("ComfyUI-PixlStash too old to load a shelf model", () => {
     const wrapper = mountOutdated({ reason: { ...reason, can_update: false } });
     expect(update(wrapper).exists()).toBe(false);
     expect(wrapper.text()).toContain("Update ComfyUI-PixlStash, then restart ComfyUI.");
+  });
+});
+
+describe("a LoRA for Comfy Cloud", () => {
+  const model = { file: "mine.safetensors", folder: "loras", on_cloud: false };
+  const drawn = (extra, code = "missing_models") =>
+    withCloudLoras([{ code, models: [{ ...model, ...extra }] }]).map((reason) =>
+      mountNotice(reason, ""),
+    );
+
+  it("is a check when Run can upload it", () => {
+    const [wrapper] = drawn({ upload_sha256: "a".repeat(64) });
+    expect(rail(wrapper)).toContain("rrn--ok");
+    expect(wrapper.text()).toContain("mdi-check-circle-outline");
+    expect(wrapper.text()).toContain("LoRA supported: mine.safetensors.");
+    expect(wrapper.text()).not.toContain("not on Comfy Cloud");
+  });
+
+  it("claims no support it could not check", () => {
+    const [wrapper] = drawn({ upload_sha256: "a".repeat(64), upload_unsure: true });
+    expect(rail(wrapper)).not.toContain("rrn--ok");
+    expect(wrapper.text()).toContain("could not check your plan");
+  });
+
+  it("is a warning with the plans to sign up for", async () => {
+    const open = vi.spyOn(window, "open").mockImplementation(() => null);
+    const [wrapper] = drawn({ upload_refused: "x", upload_needs_plan: true });
+    expect(rail(wrapper)).toContain("rrn--notice");
+    expect(wrapper.text()).toContain("LoRA not supported:");
+    await wrapper.find('[data-testid="rrn-cloud-plans"]').trigger("click");
+    expect(open.mock.calls[0][0]).toBe("https://www.comfy.org/cloud/pricing");
+    open.mockRestore();
+  });
+
+  it("says what else is in the way, and leaves other models missing", () => {
+    const [wrapper] = drawn({ upload_refused: "Not on this computer." }, "loras_bypassed");
+    expect(wrapper.text()).toContain("LoRA cannot be uploaded:");
+    expect(wrapper.text()).toContain("Not on this computer. Until then the run goes");
+    expect(wrapper.find('[data-testid="rrn-cloud-plans"]').exists()).toBe(false);
+    expect(drawn({})[0].text()).toContain("not on Comfy Cloud");
   });
 });

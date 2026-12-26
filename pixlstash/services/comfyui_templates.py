@@ -475,7 +475,8 @@ def _read_listing(base_url: str, object_info: Optional[dict]) -> Listing:
                     entry
                     for entry in group["templates"]
                     if not isinstance(entry, dict)
-                    or "cloud" in (entry.get("includeOnDistributions") or ["cloud"])
+                    or not (only := _str_list(entry.get("includeOnDistributions")))
+                    or "cloud" in only
                 ]
     if index is None and listed is None:
         raise TemplatesUnavailable("; ".join(problems))

@@ -13,6 +13,7 @@ page shows it as missing.
 
 from __future__ import annotations
 
+from collections.abc import Iterable
 from copy import deepcopy
 
 from pixlstash.services.comfyui_ui_graph import (
@@ -35,6 +36,11 @@ _GAP_PX = 60
 _WIDTH_PX = 340
 _ROW_PX = 26
 _NOTES = frozenset({"Note", "MarkdownNote"})
+# A graph from elsewhere may name any number: a class laid out from its wires
+# gets no more outputs than this, and a chain no more columns.
+_MAX_OUTPUTS = 128
+_MAX_COLUMNS = 200
+_NOT_RUN = (2, 4)
 
 
 def _wire(value, graph: dict) -> tuple[str, int] | None:
@@ -75,7 +81,9 @@ def _with_missing_classes(graph: dict, object_info: dict) -> dict:
             wire = _wire(value, graph)
             if wire:
                 source = graph[wire[0]]["class_type"]
-                slots[source] = max(slots.get(source, 0), wire[1] + 1)
+                slots[source] = max(
+                    slots.get(source, 0), min(wire[1] + 1, _MAX_OUTPUTS)
+                )
     for node in graph.values():
         name = node["class_type"]
         if name in object_info:
@@ -152,7 +160,7 @@ def _depths(graph: dict) -> dict[str, int]:
     }
     depths = dict.fromkeys(graph, 0)
     # As many passes as the longest chain; a circle stops at the last one.
-    for _ in graph:
+    for _ in range(min(len(graph), _MAX_COLUMNS)):
         moved = False
         for node_id, before in sources.items():
             depth = 1 + max((depths[s] for s in before), default=-1)
@@ -161,6 +169,79 @@ def _depths(graph: dict) -> dict[str, int]:
         if not moved:
             break
     return depths
+
+
+def _place(node: dict) -> list | None:
+    """Where the editor document put *node*, if it says so."""
+    pos = node.get("pos")
+    if (
+        isinstance(pos, list)
+        and len(pos) >= 2
+        and all(type(at) in (int, float) and abs(at) < 1e9 for at in pos[:2])
+    ):
+        return pos
+    return None
+
+
+def without_credentials(
+    layout: dict, nodes: Iterable[dict], object_info: dict, is_secret
+) -> dict | None:
+    """*layout* with each credential in it emptied in place, or ``None``.
+
+    An editor document names its widgets by position, so each of *nodes* (all
+    of *layout*'s, its subgraphs' too) is read alone, as if it ran. One of a
+    class this ComfyUI lacks cannot be: bypassed, its texts all go; running,
+    its values are the graph's, and *layout* is refused if a name says it may
+    hold one.
+    """
+    for node in nodes:
+        values = node.get("widgets_values")
+        if isinstance(values, dict):
+            for name, value in values.items():
+                if isinstance(value, str) and is_secret(str(name)):
+                    values[name] = ""
+            continue
+        if not isinstance(values, list):
+            continue
+        if not any(isinstance(value, str) and value for value in values):
+            continue
+        if node.get("type") in _NOTES:
+            continue
+        inputs = [i for i in node.get("inputs") or [] if isinstance(i, dict)]
+        held = None
+        if node.get("type") in object_info:
+            alone = node | {
+                "id": 1,
+                "mode": 0,
+                "inputs": [i | {"link": None} for i in inputs],
+            }
+            read, _why = convert_ui_graph_to_api(
+                {"nodes": [alone], "links": []}, object_info
+            )
+            if read:
+                held = {
+                    value
+                    for name, value in read["1"]["inputs"].items()
+                    if isinstance(value, str) and value and is_secret(name)
+                }
+        if held is not None:
+            node["widgets_values"] = ["" if _in(v, held) else v for v in values]
+        elif node.get("mode") in _NOT_RUN:
+            node["widgets_values"] = ["" if isinstance(v, str) else v for v in values]
+        else:
+            properties = node.get("properties")
+            shown = (
+                properties.get("proxyWidgets") if isinstance(properties, dict) else []
+            )
+            names = [str(i.get("name")) for i in inputs]
+            names += [str(entry) for entry in shown or []]
+            if any(is_secret(name) for name in names):
+                return None
+    return layout
+
+
+def _in(value, texts: set[str]) -> bool:
+    return isinstance(value, str) and value in texts
 
 
 def _difference(graph: dict, back: dict, ids: dict[str, object]) -> str | None:
@@ -236,9 +317,9 @@ def editor_graph(
     # Beside what kept its place, not on top of it.
     left = max(
         (
-            node["pos"][0] + _COLUMN_PX
+            pos[0] + _COLUMN_PX
             for i, node in placed.items()
-            if i in graph and isinstance(node.get("pos"), list) and node["pos"]
+            if i in graph and (pos := _place(node))
         ),
         default=0,
     )
@@ -251,8 +332,8 @@ def editor_graph(
         rows = max(len(sockets), len(types)) + len(values)
         size = [_WIDTH_PX, 40 + rows * _ROW_PX]
         old = placed.get(node_id)
-        if old and old.get("type") == node["class_type"] and old.get("pos"):
-            pos, size = old["pos"], old.get("size") or size
+        if old and old.get("type") == node["class_type"] and _place(old):
+            pos, size = _place(old), old.get("size") or size
         else:
             top = heights.get(depths[node_id], 0)
             pos = [left + depths[node_id] * _COLUMN_PX, top]

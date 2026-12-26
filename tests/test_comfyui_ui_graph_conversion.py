@@ -15,13 +15,19 @@ papered over.
 """
 
 import json
+import time
 from copy import deepcopy
 from pathlib import Path
 
 import pytest
 
-from pixlstash.services.comfyui_editor_graph import editor_graph
+from pixlstash.services.comfyui_editor_graph import (
+    _depths,
+    editor_graph,
+    without_credentials,
+)
 from pixlstash.services.comfyui_ui_graph import convert_ui_graph_to_api, is_ui_graph
+from pixlstash.services.workflow_hash import SECRET_FIELD_RE
 
 # ``seed`` carries control_after_generate, so the editor draws a SECOND widget
 # after it and ``widgets_values`` is one longer than the inputs that take a
@@ -2098,3 +2104,80 @@ def test_a_wire_from_an_output_the_node_lacks_is_refused():
     document, why = editor_graph(graph, info)
     assert document is None
     assert "no output 3" in why
+
+
+def test_a_graph_naming_a_huge_output_is_refused_at_once():
+    graph = {
+        "1": {"class_type": "Gone", "inputs": {}},
+        "2": {"class_type": "Gone", "inputs": {"source": ["1", 10**9]}},
+    }
+    started = time.monotonic()
+    document, why = editor_graph(graph, {"Unused": {}})
+    assert document is None
+    assert "no output 1000000000" in why
+    assert time.monotonic() - started < 5
+
+
+def test_a_ring_of_nodes_is_laid_out_in_reasonable_time():
+    size = 4000
+    graph = {
+        str(i): {"class_type": "Gone", "inputs": {"s": [str((i + 1) % size), 0]}}
+        for i in range(size)
+    }
+    started = time.monotonic()
+    _depths(graph)
+    assert time.monotonic() - started < 5
+
+
+def test_an_odd_place_on_the_canvas_is_not_kept():
+    graph = {"1": {"class_type": "Text", "inputs": {"text": "a"}}}
+    info = {
+        "Text": {
+            "input": {"required": {"text": ["STRING", {}]}},
+            "output": ["STRING"],
+            "output_node": True,
+        }
+    }
+    layout, _why = editor_graph(graph, info)
+    layout["nodes"][0]["pos"] = ["x", None]
+    graph["1"]["inputs"]["text"] = "b"
+    document, why = editor_graph(graph, info, layout)
+    assert why is None
+    assert document["nodes"][0]["pos"] == [0, 0]
+
+
+_KEYED = {
+    "Keyed": {
+        "input": {"required": {"name": ["STRING", {}], "api_key": ["STRING", {}]}},
+        "output": ["STRING"],
+    }
+}
+
+
+def _blanked(*nodes):
+    layout = {"nodes": list(nodes), "links": []}
+    return without_credentials(layout, nodes, _KEYED, SECRET_FIELD_RE.search)
+
+
+@pytest.mark.parametrize("mode", [0, 2, 4])
+def test_a_credential_on_any_node_is_emptied_by_its_name(mode):
+    node = {
+        "id": 1,
+        "type": "Keyed",
+        "mode": mode,
+        "inputs": [],
+        "widgets_values": ["mine", "test-secret-value"],
+    }
+    [kept] = _blanked(node)["nodes"]
+    assert kept["widgets_values"] == ["mine", ""]
+
+
+def test_a_node_that_cannot_be_read_gives_no_credential_away():
+    gone = {"id": 1, "type": "Gone", "widgets_values": ["test-secret-value", 3]}
+    [bypassed] = _blanked(gone | {"mode": 4})["nodes"]
+    assert bypassed["widgets_values"] == ["", 3]
+    named = {"mode": 0, "inputs": [{"name": "token", "widget": {"name": "token"}}]}
+    assert _blanked(gone | named) is None
+    by_name = gone | {"mode": 0, "widgets_values": {"token": "test-secret-value"}}
+    [kept] = _blanked(by_name)["nodes"]
+    assert kept["widgets_values"] == {"token": ""}

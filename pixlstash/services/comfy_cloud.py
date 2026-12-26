@@ -455,6 +455,7 @@ _PLANS_WITH_OWN_MODELS = {"CREATOR", "PRO"}
 # Asked on every pre-flight, so remembered; long enough to spare Cloud, short
 # enough that an upgrade shows soon.
 PLAN_KEEP_S = 300.0
+PLAN_REFUSED_KEEP_S = 10.0
 # What Cloud answers an upload when the plan has no private models.
 _PRIVATE_MODELS_DISABLED = "PRIVATE_MODELS_DISABLED"
 NO_OWN_MODELS = (
@@ -473,8 +474,11 @@ def own_models_allowed() -> Optional[bool]:
     if key is None:
         return None
     known = _own_models_by_key.get(key)
-    if known is not None and time.monotonic() - known[1] < PLAN_KEEP_S:
-        return known[0]
+    if known is not None:
+        # Soon asked again when the answer was no: the owner may have signed up.
+        keep = PLAN_REFUSED_KEEP_S if known[0] is False else PLAN_KEEP_S
+        if time.monotonic() - known[1] < keep:
+            return known[0]
     allowed = None
     try:
         tier = _json(
@@ -487,7 +491,9 @@ def own_models_allowed() -> Optional[bool]:
             ),
             "say which plan it has",
         ).get("subscription_tier")
-        if tier in _PLANS_WITHOUT_OWN_MODELS:
+        if not isinstance(tier, str):
+            pass
+        elif tier in _PLANS_WITHOUT_OWN_MODELS:
             allowed = False
         elif tier in _PLANS_WITH_OWN_MODELS:
             allowed = True
@@ -500,6 +506,7 @@ def own_models_allowed() -> Optional[bool]:
 # ── Saved workflows ──────────────────────────────────────────────────────────
 
 MAX_WORKFLOW_BYTES = 16 * 1024 * 1024
+READ_WORKFLOW_S = 60.0
 
 
 def _workflow_path(folder: str, name: str) -> str:
@@ -512,12 +519,16 @@ def save_workflow(folder: str, name: str, document: dict) -> None:
     Raises:
         CloudRefused: Cloud did not take it.
     """
+    body = json.dumps(document).encode("utf-8")
+    if len(body) > MAX_WORKFLOW_BYTES:
+        # It could not be read back.
+        raise CloudRefused("This workflow is too large to open on Comfy Cloud.")
     _call(
         "POST",
         _workflow_path(folder, name),
         "save the workflow",
         params={"overwrite": "true"},
-        data=json.dumps(document).encode("utf-8"),
+        data=body,
         headers={"Content-Type": "application/octet-stream"},
     )
 
@@ -536,15 +547,21 @@ def read_workflow(folder: str, name: str) -> Optional[dict]:
             return None
         raise
     body = bytearray()
+    give_up_at = time.monotonic() + READ_WORKFLOW_S
     try:
         with response:
             for chunk in response.iter_content(64 * 1024):
                 body += chunk
                 if len(body) > MAX_WORKFLOW_BYTES:
                     raise CloudRefused(f"Comfy Cloud could not {doing}: too large.")
+                if time.monotonic() > give_up_at:
+                    raise CloudRefused(f"Comfy Cloud could not {doing}: too slow.")
     except requests.RequestException as exc:
         logger.warning("Comfy Cloud stopped sending a workflow: %s", type(exc).__name__)
         raise CloudRefused("Comfy Cloud did not answer.") from exc
+    # Its words are shown and logged, and the key is in neither.
+    if (key := read_key()) and key.encode("utf-8") in body:
+        raise CloudRefused("The workflow on Comfy Cloud holds your API key.")
     response._content = bytes(body)
     return _json(response, doing)
 

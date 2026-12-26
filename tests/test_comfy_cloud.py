@@ -627,12 +627,13 @@ def test_clouds_own_templates_are_listed_without_the_key(cloud, monkeypatch):
                     entry | {"name": "both"},
                     entry | {"name": "here", "includeOnDistributions": ["local"]},
                     entry | {"name": "there", "includeOnDistributions": ["cloud"]},
+                    entry | {"name": "odd", "includeOnDistributions": 5},
                 ],
             }
         ],
     )
     listing = comfyui_templates.read_listing(cloud.origin)
-    assert [t.name for t in listing.templates] == ["both", "there"]
+    assert [t.name for t in listing.templates] == ["both", "there", "odd"]
     assert not any("x-api-key" in asked.headers for asked in cloud.asked)
     comfyui_templates.forget_listings()
 
@@ -686,6 +687,24 @@ def test_a_workflow_too_large_is_not_read_back(cloud, monkeypatch):
     cloud.answers[("GET", path)] = (200, {"nodes": []})
     with pytest.raises(comfy_cloud.CloudRefused, match="too large"):
         comfy_cloud.read_workflow("f", "big")
+    asked = len(cloud.asked)
+    with pytest.raises(comfy_cloud.CloudRefused, match="too large"):
+        comfy_cloud.save_workflow("f", "big", {"nodes": []})
+    assert len(cloud.asked) == asked
+
+
+def test_a_workflow_with_the_key_in_it_is_not_read_back(cloud, caplog):
+    path = "/api/userdata/workflows%2Ff%2Fx.json"
+    cloud.answers[("GET", path)] = (200, {"nodes": [{"type": KEY}]})
+    with pytest.raises(comfy_cloud.CloudRefused) as refused:
+        comfy_cloud.read_workflow("f", "x")
+    assert KEY not in str(refused.value) + caplog.text
+
+
+@pytest.mark.parametrize("tier", [["pro"], {"a": 1}, 5, None])
+def test_an_odd_plan_is_a_plan_not_known(cloud, tier):
+    cloud.answers[("GET", "/api/billing/status")] = (200, {"subscription_tier": tier})
+    assert comfy_cloud.own_models_allowed() is None
 
 
 # ── The connection list ──────────────────────────────────────────────────────
@@ -1274,3 +1293,14 @@ def test_why_a_lora_cannot_be_uploaded_is_said(cloud, monkeypatch):
 
 def test_a_lora_that_can_be_uploaded_has_nothing_against_it(cloud, lora):
     assert comfy_cloud_uploads.why_not(None, "a" * 64) is None
+
+
+def test_a_plan_just_signed_up_for_is_soon_known(cloud, monkeypatch):
+    path = ("GET", "/api/billing/status")
+    cloud.answers[path] = (200, {"subscription_tier": "STANDARD"})
+    monkeypatch.setattr(comfy_cloud, "PLAN_REFUSED_KEEP_S", 0.0)
+    assert comfy_cloud.own_models_allowed() is False
+    cloud.answers[path] = (200, {"subscription_tier": "CREATOR"})
+    assert comfy_cloud.own_models_allowed() is True
+    cloud.answers[path] = (500, {})
+    assert comfy_cloud.own_models_allowed() is True

@@ -131,6 +131,7 @@ import { useRunDialogStore } from "../../stores/useRunDialogStore";
 import { useTasksStore } from "../../stores/useTasksStore";
 import { notifySessionReset } from "../../utils/apiClient";
 import { pictureThumbnailUrl } from "../../api/pictures";
+import { FIX_CLOUD_PLAN, readReason } from "../../utils/runReasons";
 
 const KEY = `auto:${"a".repeat(64)}`;
 const OTHER = `auto:${"b".repeat(64)}`;
@@ -8007,9 +8008,9 @@ describe("a LoRA Comfy Cloud does not have", () => {
     vi.spyOn(useTasksStore(), "nudge").mockImplementation(() => {});
     expect(wrapper.vm.canRun).toBe(true);
     expect(wrapper.vm.runLabel).toMatch(/^Upload and run/);
-    expect(wrapper.find('[data-testid="rund-upload-note"]').text()).toContain(
-      "to your Comfy Cloud account first",
-    );
+    const [note] = wrapper.vm.runNotes;
+    expect(readReason(note)).toMatchObject({ lead: "LoRA supported:", ok: true });
+    expect(wrapper.vm.runNotes).toHaveLength(1);
     await wrapper.vm.submit();
     await flushPromises();
     expect(uploadCloudLora.mock.calls).toEqual([[SHA]]);
@@ -8107,6 +8108,18 @@ describe("a LoRA Comfy Cloud does not have", () => {
     notifySessionReset("logout");
     await flushPromises();
     expect(runWorkflowCard).not.toHaveBeenCalled();
+  });
+
+  it("says a plan without own LoRAs, not a missing file, and how to fix it", async () => {
+    preflightWorkflowRun.mockResolvedValue(
+      missing({ upload_refused: "Your plan.", upload_needs_plan: true }),
+    );
+    const wrapper = await mountRun();
+    expect(wrapper.vm.canRun).toBe(false);
+    const said = wrapper.vm.runNotes.map(readReason);
+    expect(said).toHaveLength(1);
+    expect(said[0]).toMatchObject({ lead: "LoRA not supported:", fix: FIX_CLOUD_PLAN });
+    expect(said[0].text).toContain("Sign up for Creator or Pro");
   });
 
   it("still stops the run when one file cannot be uploaded", async () => {

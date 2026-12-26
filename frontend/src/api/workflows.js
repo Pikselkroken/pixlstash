@@ -284,10 +284,10 @@ export async function openWorkflowRun(body) {
 /**
  * Save a copy of a workflow on Comfy Cloud, which opens it at
  * `?workflows=<folder>`. `unread` says why changes saved in an earlier copy
- * cannot come back yet; that copy is then opened as it is.
+ * cannot come back yet; that copy is then opened as it is. `back` is what did.
  *
  * @param {string} workflowId
- * @returns {Promise<{folder: string, unread: ?string}>}
+ * @returns {Promise<{folder: string, unread: ?string, back: ?Object}>}
  */
 export async function openCloudCopy(workflowId) {
   return unwrap(apiClient.post(wf(workflowId, "/cloud-copy")));
@@ -297,8 +297,9 @@ export async function openCloudCopy(workflowId) {
  * Store what was saved in that copy as the workflow's next version.
  *
  * @param {string} workflowId
- * @returns {Promise<{state: "none"|"unchanged"|"saved", workflow_id: string,
- *   new_workflow: boolean, left_out: number}>}
+ * @returns {Promise<{state: "none"|"gone"|"unchanged"|"saved",
+ *   workflow_id: string, new_workflow: boolean, replaced_newer: boolean,
+ *   left_out: number, not_saved: string[]}>}
  */
 export async function bringCloudCopyBack(workflowId) {
   return unwrap(apiClient.post(wf(workflowId, "/cloud-copy/bring-back")));
