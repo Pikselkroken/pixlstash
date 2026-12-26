@@ -144,6 +144,7 @@ import {
   faceAssignmentOutcome,
   idsThatJoined,
   noFaceNote,
+  waitingNote,
 } from "../../utils/faceAssignment.js";
 import { buildLine, liveBuildRuns } from "../../utils/trainingSetBuild";
 import { smartSetDescription } from "../../utils/smartSets";
@@ -3398,6 +3399,7 @@ async function fillFromFolder(row, kind, entity) {
     if (ids.length && kind === "set") await bulkAddPicturesToSet(entity.id, ids);
     else if (ids.length)
       outcome = faceAssignmentOutcome(await addCharacterFaces(entity.id, ids));
+    const waiting = outcome?.pending ? `; ${waitingNote(outcome)}` : "";
     if (outcome?.noFace && !outcome.joined) {
       noticeStore.warning(
         `Created ${entity.name}. ${noFaceNote(outcome)} from “${row.name}”.`,
@@ -3405,12 +3407,12 @@ async function fillFromFolder(row, kind, entity) {
       );
     } else if (outcome?.noFace) {
       noticeStore.warning(
-        `Created ${entity.name} with ${outcome.joined} of ${outcome.total} pictures from “${row.name}”; ${noFaceNote(outcome)}.`,
+        `Created ${entity.name} with ${outcome.joined} of ${outcome.total} pictures from “${row.name}”; ${noFaceNote(outcome)}${waiting}.`,
         { key: "sidebar-folder-fill" },
       );
     } else {
       noticeStore.success(
-        `Created ${entity.name} with ${ids.length} picture${ids.length === 1 ? "" : "s"} from “${row.name}”.`,
+        `Created ${entity.name} with ${ids.length} picture${ids.length === 1 ? "" : "s"} from “${row.name}”${waiting}.`,
         { key: "sidebar-folder-fill" },
       );
     }
@@ -4434,6 +4436,9 @@ const dropRejected = ref(false);
  * preventDefault() before the handler runs, which accepts every payload on the
  * page. preventDefault() therefore belongs here, only for the kinds listed.
  *
+ * No row takes a picture dragged out of the Scrapheap: the server files no
+ * deleted picture.
+ *
  * @param {DragEvent} event
  * @param {string[]} kinds - any of "pictures", "faces", "files".
  * @returns {"accept"|"reject"|"ignore"} - "ignore" means the drag is not ours
@@ -4442,6 +4447,13 @@ const dropRejected = ref(false);
  */
 function acceptDrop(event, kinds) {
   const dt = event?.dataTransfer;
+  // Before the kinds: on the desktop such a drag carries files as well.
+  if (
+    isPictureDrag(dt) &&
+    selectionStore.selectedCharacter === SCRAPHEAP_PICTURES_ID
+  ) {
+    return "reject";
+  }
   const accepted =
     (kinds.includes("pictures") && isPictureDrag(dt)) ||
     (kinds.includes("faces") && isFaceDrag(dt)) ||
@@ -4563,7 +4575,7 @@ async function onCharacterDrop(characterId, event) {
     const outcome = faceAssignmentOutcome(
       await addCharacterFaces(characterId, imageIds),
     );
-    if (outcome.noFace || !outcome.total) {
+    if (outcome.noFace || outcome.pending || !outcome.total) {
       const name =
         characters.value.find((c) => Number(c.id) === Number(characterId))
           ?.name ?? "this person";
