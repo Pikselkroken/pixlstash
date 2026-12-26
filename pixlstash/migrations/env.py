@@ -71,15 +71,22 @@ def _database_is_at_script_head() -> bool:
 
 
 def _foreign_key_violations(connection) -> Counter:
-    """Count dangling foreign keys per (child table, parent table, FK id).
+    """Count dangling foreign keys per (child table, parent table, column).
 
     ``PRAGMA foreign_key_check`` reports one row per violation as
     ``(table, rowid, parent, fkid)``. The rowid is dropped: a batch rebuild
     renumbers rowids of any table without an ``INTEGER PRIMARY KEY``, so the
-    same pre-existing orphan would otherwise look like a new one.
+    same pre-existing orphan would otherwise look like a new one. A rebuild
+    renumbers the foreign keys too, because it writes them back in any order,
+    so the key is named by its column (no key here spans two).
     """
     rows = connection.execute(text("PRAGMA foreign_key_check")).all()
-    return Counter((row[0], row[2], row[3]) for row in rows)
+    columns = {
+        (table, key[0]): key[3]
+        for table in {row[0] for row in rows}
+        for key in connection.execute(text(f'PRAGMA foreign_key_list("{table}")'))
+    }
+    return Counter((row[0], row[2], columns[row[0], row[3]]) for row in rows)
 
 
 @contextmanager

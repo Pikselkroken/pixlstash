@@ -2378,6 +2378,111 @@ def test_a_library_carrying_dangling_rows_still_opens():
             db.close()
 
 
+def _rows_by_table(conn):
+    """Every row of every table, without the column migration 0052 drops."""
+    conn.row_factory = sqlite3.Row
+    tables = conn.execute("SELECT name FROM sqlite_master WHERE type = 'table'")
+    rows = {}
+    for (table,) in tables.fetchall():
+        rows[table] = [dict(row) for row in conn.execute(f'SELECT * FROM "{table}"')]
+        for row in rows[table]:
+            row.pop("import_excluded", None)
+    return rows
+
+
+def test_a_library_with_deleted_protected_pictures_opens():
+    """0052 takes the rows of the pictures it converts along, and no others.
+
+    v1.1.0 to v1.5.3 kept a picture that was deleted for good from a protected
+    reference folder as a hidden row, with its tags, faces and scores. 0052
+    turns such a row into a deletion record. Foreign keys are off during a
+    migration run, so the child rows stayed behind, the check at the end of the
+    run refused them, and the library could not be opened.
+
+    Both directions: every other row is the same after 0052, and a library that
+    is past 0052 keeps what the person entered when it goes on to head.
+
+    The committed fixture is a library of that age with rows in the tables that
+    point at ``picture``, all but the likeness queue.
+    """
+    from pixlstash.database import VaultDatabase
+
+    converted = {123, 133}
+    with tempfile.TemporaryDirectory() as tmp:
+        db_path = os.path.join(tmp, "vault.db")
+        db_url = f"sqlite:///{db_path}"
+        shutil.copyfile(_E2E_FIXTURE, db_path)
+        result = run_alembic(
+            ["upgrade", "0051_deleted_file_log_path_sha"], db_url, MIGRATIONS_DIR
+        )
+        assert result.returncode == 0, result.stderr
+
+        with contextlib.closing(sqlite3.connect(db_path)) as conn:
+            conn.execute(
+                "UPDATE picture SET deleted = 1, import_excluded = 1 "
+                "WHERE id IN (123, 133)"
+            )
+            # In the Scrapheap, but not deleted for good: it stays.
+            conn.execute("UPDATE picture SET deleted = 1 WHERE id = 127")
+            conn.execute("UPDATE picture SET source_picture_id = 133 WHERE id = 134")
+            insert_minimal_row(conn, "picturelikenessqueue", picture_id=133)
+            conn.commit()
+            before = _rows_by_table(conn)
+
+        expected = {}
+        for table, rows in before.items():
+            link = "id" if table == "picture" else "picture_id"
+            expected[table] = [
+                row
+                for row in rows
+                if converted.isdisjoint(
+                    {row.get(link), row.get("picture_id_a"), row.get("picture_id_b")}
+                )
+            ]
+            if rows and {"picture_id", "picture_id_a"} & rows[0].keys():
+                assert len(expected[table]) < len(rows), (
+                    f"no {table} row of a converted picture, so it tests nothing"
+                )
+        for row in expected["picture"]:
+            if row["source_picture_id"] in converted:
+                row["source_picture_id"] = None
+
+        result = run_alembic(
+            ["upgrade", "0052_drop_import_excluded_sentinel"], db_url, MIGRATIONS_DIR
+        )
+        assert result.returncode == 0, result.stderr
+
+        with contextlib.closing(sqlite3.connect(db_path)) as conn:
+            after = _rows_by_table(conn)
+        logged = {row["path_sha"] for row in after.pop("deleted_file_log")}
+        assert {
+            hashlib.sha256(row["file_path"].encode()).hexdigest()
+            for row in before["picture"]
+            if row["id"] in converted
+        } <= logged
+        del expected["deleted_file_log"], expected["alembic_version"]
+        del after["alembic_version"]
+        assert after.keys() == expected.keys()
+        for table, rows in expected.items():
+            assert after[table] == rows, f"0052 changed other rows of {table}"
+
+        VaultDatabase(db_path).close()
+        with contextlib.closing(sqlite3.connect(db_path)) as conn:
+            at_head = _rows_by_table(conn)
+        for table, columns in {
+            "picture": "id file_path description score deleted source_picture_id",
+            "tag": "id picture_id tag",
+            "face": "id picture_id character_id",
+            "picturesetmember": "set_id picture_id",
+            "pictureprojectmember": "project_id picture_id",
+        }.items():
+            past, head = (
+                [[row[column] for column in columns.split()] for row in rows[table]]
+                for rows in (after, at_head)
+            )
+            assert head == past, f"a library past 0052 lost or changed {table} rows"
+
+
 _BREAKING_MIGRATION = '''"""Orphan a character by deleting its project (test fixture only)."""
 
 from alembic import op
@@ -2417,6 +2522,37 @@ def upgrade() -> None:
 
 def downgrade() -> None:
     op.drop_column("project", "half_applied")
+'''
+
+
+_RENUMBERING_MIGRATION = '''"""Rebuild a table, its two keys the other way round (test fixture only)."""
+
+from alembic import op
+
+revision = "9999_renumber_foreign_keys"
+down_revision = "{head}"
+branch_labels = None
+depends_on = None
+__all__ = ["revision", "down_revision", "branch_labels", "depends_on"]
+
+
+def upgrade() -> None:
+    op.execute(
+        "CREATE TABLE rebuilt (id INTEGER PRIMARY KEY,"
+        " second_id REFERENCES project(id), first_id REFERENCES project(id))"
+    )
+    op.execute(
+        "INSERT INTO rebuilt (id, first_id, second_id)"
+        " SELECT id, first_id, second_id FROM two_keys"
+    )
+    op.execute("DROP TABLE two_keys")
+    op.execute("ALTER TABLE rebuilt RENAME TO two_keys")
+    # Row 2 only: mend the key that dangled and break the other one.
+    op.execute("UPDATE two_keys SET first_id = NULL, second_id = 8 WHERE id = 2")
+
+
+def downgrade() -> None:
+    pass
 '''
 
 
@@ -2580,6 +2716,50 @@ def test_the_standalone_engine_refuses_a_broken_foreign_key_too():
             f"the broken migration was accepted:\nstdout: {result.stdout}"
         )
         assert "introduced dangling foreign keys" in result.stderr, result.stderr
+
+
+def test_a_rebuild_that_renumbers_foreign_keys_is_judged_by_the_column():
+    """A dangling row keeps its identity when a rebuild renumbers its key.
+
+    SQLite numbers a table's foreign keys by the order they are written in, and
+    a batch rebuild writes them in any order (0080 does so to ``picture``). A
+    row that dangled before the run must not count as new for that, or its
+    library is refused on some starts and opens on others. Nor may a row the
+    run did break pass for the old one because its key took over the number.
+    """
+    with tempfile.TemporaryDirectory() as tmp:
+        kept_path = os.path.join(tmp, "kept.db")
+        _database_at_head_with_a_character_in_a_project(kept_path)
+        with contextlib.closing(sqlite3.connect(kept_path)) as conn:
+            conn.execute(
+                "CREATE TABLE two_keys (id INTEGER PRIMARY KEY,"
+                " first_id REFERENCES project(id), second_id REFERENCES project(id))"
+            )
+            conn.execute("INSERT INTO two_keys VALUES (1, 7, 1)")
+            conn.commit()
+            before = conn.execute("PRAGMA foreign_key_check").fetchall()
+        broken_path = os.path.join(tmp, "broken.db")
+        shutil.copyfile(kept_path, broken_path)
+        with contextlib.closing(sqlite3.connect(broken_path)) as conn:
+            conn.execute("UPDATE two_keys SET id = 2")
+            conn.commit()
+
+        with _migration_tree_with(_RENUMBERING_MIGRATION) as tree:
+            kept, broken = (
+                run_alembic(["upgrade", "head"], f"sqlite:///{path}", tree)
+                for path in (kept_path, broken_path)
+            )
+
+        assert kept.returncode == 0, (
+            f"refused for a row the run did not break:\n{kept.stderr}"
+        )
+        with contextlib.closing(sqlite3.connect(kept_path)) as conn:
+            after = conn.execute("PRAGMA foreign_key_check").fetchall()
+        assert [row[:3] for row in after] == [row[:3] for row in before]
+        assert after != before, "the key must be renumbered to test anything"
+
+        assert broken.returncode != 0, "a row the run broke passed for the old one"
+        assert "introduced dangling foreign keys (1 rows)" in broken.stderr
 
 
 def _scope_triggers(conn):
