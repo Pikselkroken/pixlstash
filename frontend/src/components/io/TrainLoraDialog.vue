@@ -274,7 +274,10 @@
       </span>
     </div>
 
-    <div class="tld-field">
+    <!-- #4581: on Vast.ai PixlStash picks the machine, so the quote takes
+         the place of fitting the run to this GPU. -->
+    <RentedQuote v-if="computer.onVast" :run="rentedRun" />
+    <div v-else class="tld-field">
       <div class="tld-label-row">
         <FieldLabel>Fit to this GPU</FieldLabel>
         <PinnedChip :keys="pinnedBy.fit" @unpin="store.unpin" />
@@ -698,10 +701,12 @@ import FieldLabel from "../widgets/FieldLabel.vue";
 import Segmented from "../widgets/Segmented.vue";
 import PinnedChip from "./TrainLoraPinnedChip.vue";
 import ComfyQuitConfirm from "./ComfyQuitConfirm.vue";
+import RentedQuote from "./RentedQuote.vue";
 import { useRouter } from "vue-router";
 import { characterThumbnailUrl } from "../../api/characters";
 import { pictureSetThumbnailUrl } from "../../api/pictureSets";
 import { useEntityListsStore } from "../../stores/useEntityListsStore";
+import { useTrainingComputerStore } from "../../stores/useTrainingComputerStore";
 import { useTrainingRunsStore } from "../../stores/useTrainingRunsStore";
 import { useTrainingStore } from "../../stores/useTrainingStore";
 import { arrowStep, tabStopId } from "../../utils/radioGroup.js";
@@ -741,6 +746,9 @@ import {
 const emit = defineEmits(["started"]);
 
 const store = useTrainingStore();
+// Where the run goes (#4581): the Models sidebar slot sets it.
+const computer = useTrainingComputerStore();
+computer.ensureLoaded();
 const lists = useEntityListsStore();
 const router = useRouter();
 
@@ -1399,15 +1407,30 @@ const checks = computed(() => {
   return out;
 });
 
+/** The run the Vast.ai quote prices, or null until it can be asked. */
+const rentedRun = computed(() => {
+  if (!store.effectiveSubject || !store.dataset || !store.pictureCount) return null;
+  const run = {
+    subject: store.effectiveSubject,
+    effort: store.effort,
+    picture_count: store.pictureCount,
+  };
+  if (store.selectedPreset) run.preset = store.selectedPreset;
+  if (Object.keys(store.allPins).length) run.pins = store.allPins;
+  return run;
+});
+
 /** The first reason Start is unavailable, said in the footer. */
 const blocker = computed(() => {
-  if (store.configLoaded && !store.aiToolkitConfigured)
+  if (!computer.onVast && store.configLoaded && !store.aiToolkitConfigured)
     return "Set up AI-toolkit to train.";
   if (store.pickable && !store.scopeType) return "Pick a person or a set to train on.";
   if (!store.dataset) return store.datasetLoading ? "" : "Nothing to train on.";
   if (store.pictureCount === 0) return "There are no pictures to train on.";
   if (!store.effectiveSubject) return "Say what the set is of.";
   if (!store.triggerWord.trim()) return "Give the LoRA a trigger word.";
+  // #4581: renting needs the PixlStash worker on the machine, not built yet.
+  if (computer.onVast) return computer.vast?.not_ready || "Training on Vast.ai is not ready yet.";
   if (presetVerdict.value === "needs_checkout")
     return "This AI-toolkit checkout cannot train this model. Update it first.";
   if (store.prompts.length && !store.prompts.some((l) => l.text.trim()))

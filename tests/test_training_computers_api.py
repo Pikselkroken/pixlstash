@@ -1,0 +1,319 @@
+"""The training-computer routes and the Vast.ai connection (#4581).
+
+One server for the module. Vast.ai itself is faked at ``vast_ai._call``, so
+nothing leaves the machine; the request shape is tested in test_vast_ai.
+"""
+
+import contextlib
+import json
+import os
+import tempfile
+
+import pytest
+from starlette.testclient import TestClient
+
+from pixlstash.server import Server
+from pixlstash.services import training_computers, vast_ai
+from tests.authz_guard import no_spa_fallback  # noqa: F401
+from tests.utils import (
+    authz_enforcing,
+    bearer_client,
+    ensure_share_target,
+    mint_read_token,
+    remote_host_ops,
+)
+
+API = "/api/v1"
+BASE = f"{API}/training/computers"
+KEY = "test-vast-key-0123456789"
+
+pytestmark = pytest.mark.usefixtures("no_spa_fallback")
+
+
+def _offer(offer_id, gpu, dph, country="DE", **over):
+    offer = {
+        "id": offer_id,
+        "gpu_name": gpu,
+        "geolocation": f"Somewhere, {country}",
+        "num_gpus": 1,
+        "dph_total": dph,
+        "gpu_ram": 24564,
+        "cpu_ram": 64000,
+        "reliability": 0.995,
+        "inet_down": 800,
+        "inet_up": 400,
+        "inet_down_cost": 0.001,
+        "inet_up_cost": 0.001,
+        "storage_cost": 0.1,
+        "duration": 30 * 86400,
+    }
+    offer.update(over)
+    return offer
+
+
+class FakeVast:
+    """Answers ``vast_ai._call`` as Vast.ai would, and records what was asked."""
+
+    def __init__(self):
+        self.accept = True
+        self.offers = []
+        self.calls = []
+
+    def __call__(self, method, path, key, body=None):
+        self.calls.append((method, path, key, body))
+        if not self.accept:
+            raise vast_ai.VastRefused("Vast.ai did not accept this API key.", 401)
+        if path == "/api/v0/users/current":
+            return {"balance": 18.4, "id": 1}
+        if path == "/api/v0/bundles/":
+            return {"offers": list(self.offers)}
+        raise AssertionError(f"unexpected Vast.ai call {method} {path}")
+
+
+@pytest.fixture(scope="module")
+def env():
+    tmp = tempfile.TemporaryDirectory()
+    cfg = os.path.join(tmp.name, "server-config.json")
+    with open(cfg, "w") as fh:
+        json.dump({"port": 8000, "trusted_proxies": ["testclient"]}, fh)
+    server = Server(cfg)
+    server.__enter__()
+    try:
+        owner = TestClient(server.api, raise_server_exceptions=True)
+        r = owner.post(
+            f"{API}/login",
+            json={"username": "owner", "password": "example-owner-password"},
+        )
+        assert r.status_code == 200, r.text
+        yield {"server": server, "owner": owner, "folder": tmp.name}
+    finally:
+        server.__exit__(None, None, None)
+        tmp.cleanup()
+
+
+@pytest.fixture(autouse=True)
+def fresh(env, monkeypatch):
+    """No key, default terms and a fresh fake for every test."""
+    vast_ai.forget_key()
+    path = os.path.join(env["folder"], training_computers.FILENAME)
+    with contextlib.suppress(FileNotFoundError):
+        os.unlink(path)
+    fake = FakeVast()
+    monkeypatch.setattr(vast_ai, "_call", fake)
+    vast_ai._balance_cache.update(at=0.0, key=None, usd=None)
+    yield fake
+    vast_ai.forget_key()
+
+
+def _connect(owner):
+    r = owner.post(f"{BASE}/vastai/key", json={"api_key": KEY})
+    assert r.status_code == 200, r.text
+    return r.json()
+
+
+def test_the_listing_starts_on_this_computer_with_vast_not_connected(env):
+    body = env["owner"].get(BASE).json()
+    assert body["default"] == "this"
+    assert body["vast"]["connected"] is False
+    assert body["vast"]["countries"] == []
+    assert body["vast"]["limit_usd"] == 5.0
+    assert body["vast"]["referral_url"].startswith("https://cloud.vast.ai/?ref_id=")
+    assert body["vast"]["not_ready"]
+
+
+def test_connecting_checks_the_key_and_never_answers_it(env, fresh):
+    body = _connect(env["owner"])
+    assert body["vast"]["connected"] is True
+    assert body["vast"]["balance_usd"] == 18.4
+    assert KEY not in json.dumps(body)
+    assert KEY not in env["owner"].get(BASE).text
+    assert fresh.calls[0][:3] == ("GET", "/api/v0/users/current", KEY)
+    assert vast_ai.read_key() == KEY
+
+
+def test_a_refused_key_is_a_400_and_stores_nothing(env, fresh):
+    fresh.accept = False
+    r = env["owner"].post(f"{BASE}/vastai/key", json={"api_key": KEY})
+    # 400 rather than 401: a 401 would sign the owner out of PixlStash.
+    assert r.status_code == 400, r.text
+    assert vast_ai.read_key() is None
+
+
+def test_disconnecting_deletes_the_key_and_moves_back_here(env):
+    owner = env["owner"]
+    _connect(owner)
+    assert (
+        owner.put(f"{BASE}/default", json={"computer": "vastai"}).json()["default"]
+        == "vastai"
+    )
+    body = owner.delete(f"{BASE}/vastai/key").json()
+    assert body["vast"]["connected"] is False
+    assert body["default"] == "this"
+    assert vast_ai.read_key() is None
+
+
+def test_the_terms_are_saved_and_checked(env):
+    owner = env["owner"]
+    body = owner.patch(
+        f"{BASE}/vastai/settings",
+        json={"countries": ["de", "nl"], "preference": "fastest", "limit_usd": 7.5},
+    ).json()
+    assert body["vast"]["countries"] == ["DE", "NL"]
+    assert body["vast"]["preference"] == "fastest"
+    assert body["vast"]["limit_usd"] == 7.5
+    # Anywhere is chosen with null; leaving the key out keeps the choice.
+    body = owner.patch(f"{BASE}/vastai/settings", json={"countries": None}).json()
+    assert body["vast"]["countries"] is None
+    assert body["vast"]["limit_usd"] == 7.5
+    bad = owner.patch(f"{BASE}/vastai/settings", json={"limit_usd": 0})
+    assert bad.status_code == 400
+
+
+def test_a_quote_needs_a_key_and_chosen_places(env):
+    owner = env["owner"]
+    ask = {"subject": "person", "picture_count": 30}
+    assert owner.post(f"{BASE}/vastai/quote", json=ask).status_code == 409
+    _connect(owner)
+    r = owner.post(f"{BASE}/vastai/quote", json=ask)
+    assert r.status_code == 409
+    assert "Choose where" in r.json()["detail"]
+
+
+def test_the_quote_picks_one_machine_on_the_owners_terms(env, fresh):
+    owner = env["owner"]
+    _connect(owner)
+    owner.patch(
+        f"{BASE}/vastai/settings",
+        json={"countries": ["DE"], "preference": "cheapest", "limit_usd": 5},
+    )
+    fresh.offers = [
+        _offer(1, "RTX 4090", 0.60),
+        _offer(2, "RTX 3090", 0.25),
+        # Not chosen however cheap: outside the countries, interruptible, or a
+        # card PixlStash cannot estimate.
+        _offer(3, "RTX 3090", 0.01, country="US"),
+        _offer(4, "RTX 3090", 0.01, is_bid=True),
+        _offer(5, "Imaginary RTX 9999", 0.01),
+    ]
+    body = owner.post(
+        f"{BASE}/vastai/quote", json={"subject": "person", "picture_count": 30}
+    ).json()
+    pick = body["recommendation"]
+    assert pick is not None, body
+    assert pick["offer_id"] == 2
+    assert pick["country"] == "DE"
+    assert pick["gpu_name"] == "RTX 3090"
+    assert 0 < pick["cost_usd"] <= 5
+    assert pick["basis"] == "rough"
+    query = next(c[3] for c in fresh.calls if c[1] == "/api/v0/bundles/")
+    assert query["geolocation"] == {"in": ["DE"]}
+    assert query["datacenter"] == {"eq": True}
+    assert KEY not in json.dumps(body)
+
+
+def test_a_quote_over_the_limit_says_so_and_picks_nothing(env, fresh):
+    owner = env["owner"]
+    _connect(owner)
+    owner.patch(f"{BASE}/vastai/settings", json={"countries": None, "limit_usd": 0.01})
+    fresh.offers = [_offer(1, "RTX 4090", 0.60)]
+    body = owner.post(
+        f"{BASE}/vastai/quote", json={"subject": "person", "picture_count": 30}
+    ).json()
+    assert body["recommendation"] is None
+    assert body["cheapest_usd"] > 0.01
+    assert "over your $0.01 limit" in body["reason"]
+
+
+def test_a_quote_with_no_offers_explains_and_rents_nothing(env, fresh):
+    owner = env["owner"]
+    _connect(owner)
+    owner.patch(f"{BASE}/vastai/settings", json={"countries": ["DE"]})
+    body = owner.post(
+        f"{BASE}/vastai/quote", json={"subject": "person", "picture_count": 30}
+    ).json()
+    assert body["recommendation"] is None
+    assert "No machine" in body["reason"]
+    assert all(c[0] != "PUT" for c in fresh.calls)
+
+
+def test_the_key_routes_refuse_a_remote_owner_and_admit_a_local_one(env):
+    server, owner = env["server"], env["owner"]
+    remote = {"X-Forwarded-For": "8.8.8.8"}
+    with authz_enforcing(server), remote_host_ops(server, False):
+        for method, path, body in (
+            ("POST", f"{BASE}/vastai/key", {"api_key": KEY}),
+            ("DELETE", f"{BASE}/vastai/key", None),
+            ("PATCH", f"{BASE}/vastai/settings", {"limit_usd": 9}),
+        ):
+            r = owner.request(method, path, json=body, headers=remote)
+            assert r.status_code == 403, (method, path, r.text)
+        assert vast_ai.read_key() is None
+        # The same owner on this machine is admitted.
+        assert (
+            owner.post(f"{BASE}/vastai/key", json={"api_key": KEY}).status_code == 200
+        )
+        assert (
+            owner.patch(f"{BASE}/vastai/settings", json={"limit_usd": 9}).status_code
+            == 200
+        )
+        # The owner-only reads still answer a remote owner.
+        assert owner.get(BASE, headers=remote).status_code == 200
+
+
+def test_nobody_signed_out_reads_or_connects(env):
+    # The routes exist: a refusal below is the gate's, not a missing path's.
+    assert env["owner"].get(BASE).status_code == 200
+    stranger = TestClient(env["server"].api)
+    with authz_enforcing(env["server"]):
+        assert stranger.get(BASE).status_code in (401, 403)
+        r = stranger.post(f"{BASE}/vastai/key", json={"api_key": KEY})
+        assert r.status_code in (401, 403)
+    assert vast_ai.read_key() is None
+
+
+_EVERY_ROUTE = (
+    ("GET", BASE, None),
+    ("PUT", f"{BASE}/default", {"computer": "vastai"}),
+    ("POST", f"{BASE}/vastai/key", {"api_key": KEY}),
+    ("DELETE", f"{BASE}/vastai/key", None),
+    ("PATCH", f"{BASE}/vastai/settings", {"limit_usd": 9}),
+    ("POST", f"{BASE}/vastai/quote", {"subject": "person", "picture_count": 3}),
+)
+
+
+def test_share_tokens_reach_none_of_the_routes_and_the_owner_reaches_them(env, fresh):
+    server, owner = env["server"], env["owner"]
+    ensure_share_target(server, "character", 1)
+    tokens = {
+        "read": mint_read_token(owner, "test-read"),
+        "scoped": mint_read_token(
+            owner, "test-scoped", resource_type="character", resource_id=1
+        ),
+    }
+    _connect(owner)
+    owner.patch(f"{BASE}/vastai/settings", json={"countries": ["DE"]})
+    fresh.calls.clear()
+    with authz_enforcing(server):
+        for name, token in tokens.items():
+            client = bearer_client(server, token)
+            for method, path, body in _EVERY_ROUTE:
+                r = client.request(method, path, json=body)
+                assert r.status_code == 403, (name, method, path, r.status_code)
+        # Nothing reached Vast.ai with the owner's key, and the key stayed.
+        assert fresh.calls == []
+        assert vast_ai.read_key() == KEY
+        # The unscoped owner reaches every one of them, the key's delete last.
+        for method, path, body in sorted(_EVERY_ROUTE, key=lambda r: r[0] == "DELETE"):
+            r = owner.request(method, path, json=body)
+            assert r.status_code == 200, (method, path, r.text)
+
+
+def test_a_read_token_cannot_read_the_listing_even_with_the_gate_rolled_back(env):
+    server, owner = env["server"], env["owner"]
+    client = bearer_client(server, mint_read_token(owner, "test-read-belt"))
+    prev = server.authz._enforcing
+    server.authz._enforcing = False
+    try:
+        assert client.get(BASE).status_code == 403
+    finally:
+        server.authz._enforcing = prev

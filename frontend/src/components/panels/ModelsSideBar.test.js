@@ -1,5 +1,5 @@
-// The Models workspace sidebar (#2168, #2203): the Model folders slot opens
-// Manage model folders, the places and the Folders tree drive the shelf store,
+// The Models workspace sidebar (#2168, #2203): the training computer slot
+// (#4581), the Folders heading's gear opens Manage model folders, the places and the Folders tree drive the shelf store,
 // and the Add band asks the shelf for its dialogs.
 
 import { beforeEach, describe, expect, it, vi } from "vitest";
@@ -61,6 +61,11 @@ vi.mock("../../api/training", async (importOriginal) => ({
   ]),
 }));
 
+vi.mock("../../api/trainingComputers", async (importOriginal) => ({
+  ...(await importOriginal()),
+  getTrainingComputers: vi.fn(async () => COMPUTERS),
+}));
+
 import ModelsSideBar from "./ModelsSideBar.vue";
 import SidebarResizeHandle from "./SidebarResizeHandle.vue";
 import { useUserPrefsStore } from "../../stores/useUserPrefsStore";
@@ -68,6 +73,12 @@ import { useLibrariesStore } from "../../stores/useLibrariesStore";
 import { useModelShelfStore } from "../../stores/useModelShelfStore";
 import { useTasksStore } from "../../stores/useTasksStore";
 import { useTrainingStore } from "../../stores/useTrainingStore";
+
+const COMPUTERS = {
+  default: "vastai",
+  this: { gpu_name: "RTX 3060", vram_mb: 12288 },
+  vast: { connected: true, balance_usd: 18.4, countries: ["DE"], limit_usd: 5 },
+};
 
 const FOLDERS = [
   { id: 1, path: "/home/me/ComfyUI/models", kind: "user", movable: "per_item", present_bytes: 9e9 },
@@ -101,6 +112,7 @@ function mountBar(options = {}) {
         "v-icon": true,
         Tooltip: true,
         AiToolkitIcon: true,
+        VastSettingsDialog: true,
         "v-menu": {
           template:
             "<div><slot name='activator' :props='{}' /><slot /></div>",
@@ -144,16 +156,22 @@ describe("ModelsSideBar", () => {
     expect(useUserPrefsStore().sidebarWidth).toBe(280);
   });
 
-  it("keeps the slot as one Model folders button that opens Manage", async () => {
+  it("opens Manage model folders from the Folders heading's gear", async () => {
     const wrapper = mountBar();
     await flushPromises();
-    const slot = wrapper.find('[data-testid="models-folder-slot"]');
-    // Just the name: the tree below shows the drives and folders (#2203).
-    expect(slot.text()).toBe("Model folders");
-    expect(slot.attributes("aria-label")).toBe("Manage model folders");
-    await slot.trigger("click");
+    expect(wrapper.find('[data-testid="models-folder-slot"]').exists()).toBe(false);
+    const gear = wrapper.find('[data-testid="models-folder-settings"]');
+    expect(gear.attributes("aria-label")).toBe("Manage model folders");
+    await gear.trigger("click");
     expect(store.shellRequest.what).toBe("manage-folders");
-    expect(store.shellRequest.el).toBe(slot.element);
+    expect(store.shellRequest.el).toBe(gear.element);
+  });
+
+  it("puts the training computer in the top slot", async () => {
+    const wrapper = mountBar();
+    await flushPromises();
+    const slot = wrapper.find('[data-testid="models-computer-slot"]');
+    expect(slot.text()).toContain("Run on Vast.ai");
   });
 
   it("has no Limit to folder menu and no Type or Base model rows", async () => {
@@ -366,7 +384,11 @@ describe("ModelsSideBar", () => {
     const wrapper = mountBar();
     await flushPromises();
     const verb = wrapper.find("[data-testid='models-sidebar-new-run']");
-    expect(verb.text()).toBe("Train a LoRA…");
+    expect(verb.text()).toContain("Train a LoRA…");
+    // Where the next run goes, so a default left on Vast.ai shows here.
+    expect(
+      verb.find("[data-testid='models-sidebar-new-run-where']").text(),
+    ).toBe("On Vast.ai · limit $5.00 a run");
     expect(verb.classes()).toContain("sidebar-list-item");
     await verb.trigger("click");
     expect(training.openToPick).toHaveBeenCalled();

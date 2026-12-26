@@ -35,7 +35,7 @@
 22. [Tiered Duplicate Detection](#22-tiered-duplicate-detection)
 23. [Opt-in telemetry](#23-opt-in-telemetry-the-install-id-and-the-consent-flags)
 24. [Folder structure: read, commit, layout and moves](#24-folder-structure-read-commit-layout-and-moves) — incl. [24.1 The folder-structure read](#241-the-folder-structure-read), [24.2 The folder-structure commit](#242-the-folder-structure-commit), [24.3 The library layout](#243-the-library-layout), [24.4 The layout and the move engine](#244-the-layout-and-the-move-engine), [24.5 Reconciling moves made outside PixlStash](#245-reconciling-moves-made-outside-pixlstash)
-25. [Model Shelf](#25-model-shelf), incl. [25.1 The shelf's five verbs (shelf plan F3)](#251-the-shelfs-five-verbs-shelf-plan-f3), [25.2 The built-in model folder: declared, never scanned](#252-the-built-in-model-folder-declared-never-scanned), [25.3 The other two roots: InsightFace packs and the HuggingFace cache](#253-the-other-two-roots-insightface-packs-and-the-huggingface-cache), [25.4 What a cached model is FOR: the feature classifier and `model_capability`](#254-what-a-cached-model-is-for-the-feature-classifier-and-model_capability), [25.5 The managed model store (shelf plan B7)](#255-the-managed-model-store-shelf-plan-b7), [25.6 `Add file`: one loose model onto the shelf (shelf plan F6)](#256-add-file-one-loose-model-onto-the-shelf-shelf-plan-f6), [25.7 A trained model's previews: `<stem>_samples/`](#257-a-trained-models-previews-stem_samples), [25.8 `Delete`: models off the shelf and off the disk (#933)](#258-delete-models-off-the-shelf-and-off-the-disk-933), [25.9 `Keep one copy`: merging duplicate models (#1439)](#259-keep-one-copy-merging-duplicate-models-1439), [25.10 The Downloads folder and the default folder](#2510-the-downloads-folder-and-the-default-folder), [25.11 The kind a workflow loads a model as (#1962)](#2511-the-kind-a-workflow-loads-a-model-as-1962), [25.12 Downloading a model a workflow is missing](#2512-downloading-a-model-a-workflow-is-missing), [25.13 Folders scan themselves, and picking up a model before they do (#1985)](#2513-folders-scan-themselves-and-picking-up-a-model-before-they-do-1985), [25.14 Training runs: the record a trained model names](#2514-training-runs-the-record-a-trained-model-names), [25.15 The ai-toolkit install: find, check, and where runs land](#2515-the-ai-toolkit-install-find-check-and-where-runs-land), [25.16 Training recipes and the memory-profile resolver (#2116)](#2516-training-recipes-and-the-memory-profile-resolver-2116), [25.17 Sample prompts written from the dataset (#2117)](#2517-sample-prompts-written-from-the-dataset-2117), [25.18 Watching a run live (#2118)](#2518-watching-a-run-live-2118), [25.19 The Train dialog's preview: dataset checks and resolve (#2119)](#2519-the-train-dialogs-preview-dataset-checks-and-resolve-2119), [25.20 Checking memory and speed, and learning from runs (#2120)](#2520-checking-memory-and-speed-and-learning-from-runs-2120), [25.21 Recipe updates from pixlstash.dev (#2122)](#2521-recipe-updates-from-pixlstashdev-2122), [25.22 Dataset snapshots: what a LoRA was trained on (#2123)](#2522-dataset-snapshots-what-a-lora-was-trained-on-2123), [25.23 Browsing a model folder by directory (#2203)](#2523-browsing-a-model-folder-by-directory-2203), [25.24 Moving into a subfolder, and when a file is already there (#2204)](#2524-moving-into-a-subfolder-and-when-a-file-is-already-there-2204), [25.25 Where ComfyUI loads each kind from (#2205)](#2525-where-comfyui-loads-each-kind-from-2205), [25.26 Creating, renaming and moving a folder inside a model folder (#2206)](#2526-creating-renaming-and-moving-a-folder-inside-a-model-folder-2206), [25.27 Removing a folder inside a model folder (#2207)](#2527-removing-a-folder-inside-a-model-folder-2207), [25.28 Training set picker](#2528-training-set-picker), [25.29 Character sheets: drawing a training set](#2529-character-sheets-drawing-a-training-set), [25.30 Face clusters and the reference cluster](#2530-face-clusters-and-the-reference-cluster), [25.31 The prompt assist: curated prompt text per model family](#2531-the-prompt-assist-curated-prompt-text-per-model-family)
+25. [Model Shelf](#25-model-shelf), incl. [25.1 The shelf's five verbs (shelf plan F3)](#251-the-shelfs-five-verbs-shelf-plan-f3), [25.2 The built-in model folder: declared, never scanned](#252-the-built-in-model-folder-declared-never-scanned), [25.3 The other two roots: InsightFace packs and the HuggingFace cache](#253-the-other-two-roots-insightface-packs-and-the-huggingface-cache), [25.4 What a cached model is FOR: the feature classifier and `model_capability`](#254-what-a-cached-model-is-for-the-feature-classifier-and-model_capability), [25.5 The managed model store (shelf plan B7)](#255-the-managed-model-store-shelf-plan-b7), [25.6 `Add file`: one loose model onto the shelf (shelf plan F6)](#256-add-file-one-loose-model-onto-the-shelf-shelf-plan-f6), [25.7 A trained model's previews: `<stem>_samples/`](#257-a-trained-models-previews-stem_samples), [25.8 `Delete`: models off the shelf and off the disk (#933)](#258-delete-models-off-the-shelf-and-off-the-disk-933), [25.9 `Keep one copy`: merging duplicate models (#1439)](#259-keep-one-copy-merging-duplicate-models-1439), [25.10 The Downloads folder and the default folder](#2510-the-downloads-folder-and-the-default-folder), [25.11 The kind a workflow loads a model as (#1962)](#2511-the-kind-a-workflow-loads-a-model-as-1962), [25.12 Downloading a model a workflow is missing](#2512-downloading-a-model-a-workflow-is-missing), [25.13 Folders scan themselves, and picking up a model before they do (#1985)](#2513-folders-scan-themselves-and-picking-up-a-model-before-they-do-1985), [25.14 Training runs: the record a trained model names](#2514-training-runs-the-record-a-trained-model-names), [25.15 The ai-toolkit install: find, check, and where runs land](#2515-the-ai-toolkit-install-find-check-and-where-runs-land), [25.16 Training recipes and the memory-profile resolver (#2116)](#2516-training-recipes-and-the-memory-profile-resolver-2116), [25.17 Sample prompts written from the dataset (#2117)](#2517-sample-prompts-written-from-the-dataset-2117), [25.18 Watching a run live (#2118)](#2518-watching-a-run-live-2118), [25.19 The Train dialog's preview: dataset checks and resolve (#2119)](#2519-the-train-dialogs-preview-dataset-checks-and-resolve-2119), [25.20 Checking memory and speed, and learning from runs (#2120)](#2520-checking-memory-and-speed-and-learning-from-runs-2120), [25.21 Recipe updates from pixlstash.dev (#2122)](#2521-recipe-updates-from-pixlstashdev-2122), [25.22 Dataset snapshots: what a LoRA was trained on (#2123)](#2522-dataset-snapshots-what-a-lora-was-trained-on-2123), [25.23 Browsing a model folder by directory (#2203)](#2523-browsing-a-model-folder-by-directory-2203), [25.24 Moving into a subfolder, and when a file is already there (#2204)](#2524-moving-into-a-subfolder-and-when-a-file-is-already-there-2204), [25.25 Where ComfyUI loads each kind from (#2205)](#2525-where-comfyui-loads-each-kind-from-2205), [25.26 Creating, renaming and moving a folder inside a model folder (#2206)](#2526-creating-renaming-and-moving-a-folder-inside-a-model-folder-2206), [25.27 Removing a folder inside a model folder (#2207)](#2527-removing-a-folder-inside-a-model-folder-2207), [25.28 Training set picker](#2528-training-set-picker), [25.29 Character sheets: drawing a training set](#2529-character-sheets-drawing-a-training-set), [25.30 Face clusters and the reference cluster](#2530-face-clusters-and-the-reference-cluster), [25.31 The prompt assist: curated prompt text per model family](#2531-the-prompt-assist-curated-prompt-text-per-model-family), [25.32 Training computers: this one or a rented GPU on Vast.ai (#4581)](#2532-training-computers-this-one-or-a-rented-gpu-on-vastai-4581)
 26. [Prompt match](#26-prompt-match)
 27. [The Studio](#27-the-studio)
 
@@ -15439,6 +15439,66 @@ prompt box, and keeps the two apart in the picture.
   graph that takes no picture.
 - **Choices live in the client** (browser storage) for now; the run carries
   them, never a reference to stored state. Contract: integration §2.
+
+### 25.32 Training computers: this one or a rented GPU on Vast.ai (#4581)
+
+The Models sidebar's top slot picks where training runs: **this computer** or
+**Vast.ai**. Vast.ai is one choice, never a marketplace. PixlStash searches its
+offers on the owner's terms and quotes one machine.
+
+**Files.**
+
+- `services/training_computers.py`: `training-computers.json` beside the hub
+  (`update()` reads, changes and writes it under one lock),
+  `{default, vast: {countries, preference, limit_usd}}`. The machine's choice,
+  not a library's. `countries` null is "anywhere", chosen on purpose; `[]` is
+  the starting state and refuses a quote until the owner picks.
+- `services/vast_ai.py`: the key in `vast-ai.key` beside the hub, created by
+  `create_private_file(strict=True)` and moved over the old one. No route reads
+  it back; the listing says only `connected`. It goes to
+  `https://console.vast.ai` in a `Bearer` header and nowhere else. Also the
+  offer search (`POST /api/v0/bundles/`), the credit (`GET
+  /api/v0/users/current`: `credit`, else `balance`; an answer or a refusal is
+  kept a minute, so the sidebar never waits on a Vast.ai that is down) and
+  `choose`.
+- `training/rented_quote.py`: the whole-run estimate for one offer.
+- `routes/training_computers.py`: the routes (integration §2).
+
+**The trust terms** (`vast_ai.offer_query`): verified, a datacenter host, one
+on-demand GPU (no `bid` offer), reliability at least 0.99, CUDA 12.4, at
+least 100 Mbit/s down, a direct port, the disk the run needs, the owner's
+countries, and a host rentable for the retrieval window. `clean_offer` and
+`search_offers` check again only what an offer carries reliably: not
+interruptible, one GPU, a price, the reliability floor and the country. The
+estimate drops a host whose remaining rental time would not cover the run and
+a day to collect it. The rest is Vast's filter alone.
+
+**Speeds** are read as Mbit/s, though Vast's API page says MB/s: the console
+shows Mbps, and the smaller unit can only make a transfer estimate longer.
+
+**The estimate.** A rented card has no measurement here. `reference` takes the
+newest `training_profile_measurement` row for the same recipe and profile on a
+card in `RELATIVE_SPEED` and scales it to an RTX 3090; with none the time per
+update is guessed from the profile's memory and the quote says `basis:
+rough`. The route resolves the recipe once per offered card size with `fit:
+auto` (the quality the owner chose stays fixed) and drops sizes no profile
+fits. The total is the GPU hours for worker start, model download, training
+and previews, and collecting results, plus Vast's per-GB bandwidth. Storage
+while results wait on a stopped machine is quoted apart, per day.
+
+**Choosing** (`vast_ai.choose`), within the per-run limit only (the limit
+covers the run's GPU time and bandwidth; storage while results wait is quoted
+apart): Cheapest is the
+lowest total; Fastest the shortest time; Balanced the fastest within 10% of the
+cheapest total if it saves at least 15% of its time, else the cheapest. Totals
+equal to the cent and times equal to the minute are a tie the more reliable
+machine wins. Nothing over the limit is ever picked, and the search is never
+widened: the answer is `recommendation: null` with a `reason`.
+
+**Not built yet.** Renting needs the PixlStash worker (#4583) on the machine to
+take the dataset, train and stop its own instance. Until then the quote is
+the whole Vast.ai path: the listing and the quote carry `not_ready`, and the
+Train dialog keeps Start off while Vast.ai is the default.
 
 ## 26. Prompt match
 

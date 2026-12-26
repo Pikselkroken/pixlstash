@@ -440,6 +440,9 @@ READ_BLOCKED_GET_PATHS: frozenset[str] = frozenset(
         # folder are on this machine, and the discovery that finds them.
         "/api/v1/training/ai-toolkit/discover",
         "/api/v1/training/ai-toolkit/status",
+        # Whether Vast.ai is connected, its credit and the spending limit
+        # (#4581).
+        "/api/v1/training/computers",
     }
 )
 
