@@ -149,6 +149,8 @@ async function refresh() {
   const mine = ++seq;
   loading.value = true;
   error.value = "";
+  // The last answer was for other terms; say it is asking rather than show it.
+  quote.value = null;
   try {
     const answer = await quoteVast(props.run);
     if (mine === seq) quote.value = answer;

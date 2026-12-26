@@ -31,6 +31,8 @@ NOT_READY = (
     "which is not ready yet. The quote shows what a run would cost."
 )
 MAX_PICTURE_COUNT = 1_000_000
+CREDIT_KEY_REFUSED = "Vast.ai did not accept this API key. Check it on the Keys page."
+CREDIT_UNREADABLE = "Vast.ai's credit could not be read. Try again soon."
 
 
 class DefaultBody(BaseModel):
@@ -199,7 +201,13 @@ def create_router(server) -> APIRouter:
             try:
                 out["balance_usd"] = vast_ai.balance(key)
             except vast_ai.VastRefused as exc:
-                out["balance_error"] = str(exc)
+                # Fixed text, not the exception's: nothing of the call reaches
+                # the answer.
+                out["balance_error"] = (
+                    CREDIT_KEY_REFUSED
+                    if exc.status in (401, 403)
+                    else CREDIT_UNREADABLE
+                )
         return out
 
     def _listing() -> dict:
@@ -291,6 +299,14 @@ def create_router(server) -> APIRouter:
     )
     def disconnect_vast(request: Request):
         _ensure_secure(request)
+
+        # The default moves first: a failed delete then leaves a working key,
+        # never a default that points at a missing one.
+        def change(settings):
+            if settings["default"] == "vastai":
+                settings["default"] = "this"
+
+        _save(change)
         try:
             vast_ai.forget_key()
         except OSError as exc:
@@ -298,12 +314,6 @@ def create_router(server) -> APIRouter:
             raise HTTPException(
                 status_code=500, detail="The key could not be deleted."
             ) from exc
-
-        def change(settings):
-            if settings["default"] == "vastai":
-                settings["default"] = "this"
-
-        _save(change)
         logger.info("Vast.ai is disconnected; its key is deleted.")
         return _listing()
 
@@ -416,7 +426,14 @@ def create_router(server) -> APIRouter:
                     logger.debug("Offer card %s MB does not fit: %s", room[0], exc)
                     resolutions[room] = None
                 except (TunableOverrideError, ValueError) as exc:
-                    raise HTTPException(status_code=400, detail=str(exc)) from exc
+                    # The pins passed above, so this is the offer's figures.
+                    logger.warning(
+                        "Offer card %s MB could not be resolved for %s: %s",
+                        room[0],
+                        payload.preset,
+                        exc,
+                    )
+                    resolutions[room] = None
             resolution = resolutions[room]
             if resolution is None:
                 continue

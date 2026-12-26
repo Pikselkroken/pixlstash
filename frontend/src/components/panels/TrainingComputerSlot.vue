@@ -144,9 +144,10 @@ const vastLine = computed(() => {
   const vast = store.vast;
   if (!vast?.connected) return "Rent a GPU by the hour";
   const credit = usd(vast.balance_usd);
+  const limit = usd(vast.limit_usd);
   return [
     credit ? `${credit} credit` : null,
-    `limit ${usd(vast.limit_usd)} a run`,
+    limit ? `limit ${limit} a run` : null,
   ]
     .filter(Boolean)
     .join(" · ");

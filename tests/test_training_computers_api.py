@@ -12,8 +12,10 @@ import tempfile
 import pytest
 from starlette.testclient import TestClient
 
+from pixlstash.routes import training_computers as routes
 from pixlstash.server import Server
 from pixlstash.services import training_computers, vast_ai
+from pixlstash.training import presets
 from tests.authz_guard import no_spa_fallback  # noqa: F401
 from tests.utils import (
     authz_enforcing,
@@ -152,6 +154,39 @@ def test_disconnecting_deletes_the_key_and_moves_back_here(env):
     assert vast_ai.read_key() is None
 
 
+def test_a_failed_save_on_disconnect_keeps_the_key(env, monkeypatch):
+    owner = env["owner"]
+    _connect(owner)
+    owner.put(f"{BASE}/default", json={"computer": "vastai"})
+
+    def broken(change):
+        raise OSError("test-disk-full")
+
+    monkeypatch.setattr(training_computers, "update", broken)
+    assert owner.delete(f"{BASE}/vastai/key").status_code == 500
+    # Still whole: the default points at a key that is still there.
+    assert vast_ai.read_key() == KEY
+
+
+def test_the_credit_error_is_fixed_text_never_the_exception(env, fresh, monkeypatch):
+    owner = env["owner"]
+    _connect(owner)
+    vast_ai._balance_cache.update(at=0.0, key=None, usd=None)
+    fresh.accept = False
+    vast = owner.get(BASE).json()["vast"]
+    assert vast["connected"] is True
+    assert vast["balance_error"] == routes.CREDIT_KEY_REFUSED
+
+    def down(method, path, key, body=None):
+        raise vast_ai.VastRefused("test-detail-from-the-call", 503)
+
+    monkeypatch.setattr(vast_ai, "_call", down)
+    vast_ai._balance_cache.update(at=0.0, key=None, usd=None)
+    vast = owner.get(BASE).json()["vast"]
+    assert vast["balance_error"] == routes.CREDIT_UNREADABLE
+    assert "test-detail-from-the-call" not in json.dumps(vast)
+
+
 def test_the_terms_are_saved_and_checked(env):
     owner = env["owner"]
     body = owner.patch(
@@ -209,6 +244,29 @@ def test_the_quote_picks_one_machine_on_the_owners_terms(env, fresh):
     assert query["geolocation"] == {"in": ["DE"]}
     assert query["datacenter"] == {"eq": True}
     assert KEY not in json.dumps(body)
+
+
+def test_an_offer_the_recipe_cannot_resolve_is_skipped(env, fresh, monkeypatch):
+    owner = env["owner"]
+    _connect(owner)
+    owner.patch(f"{BASE}/vastai/settings", json={"countries": ["DE"]})
+    fresh.offers = [
+        _offer(1, "RTX 4090", 0.30, gpu_ram=48000),
+        _offer(2, "RTX 4090", 0.60),
+    ]
+    resolve = presets.resolve
+
+    def odd(preset, **kw):
+        if kw["vram_mb"] == 48000:
+            raise ValueError("test-odd-offer")
+        return resolve(preset, **kw)
+
+    monkeypatch.setattr(presets, "resolve", odd)
+    r = owner.post(
+        f"{BASE}/vastai/quote", json={"subject": "person", "picture_count": 30}
+    )
+    assert r.status_code == 200, r.text
+    assert r.json()["recommendation"]["offer_id"] == 2
 
 
 def test_a_quote_over_the_limit_says_so_and_picks_nothing(env, fresh):

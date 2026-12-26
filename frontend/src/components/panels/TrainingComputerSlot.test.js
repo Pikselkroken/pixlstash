@@ -86,6 +86,17 @@ describe("TrainingComputerSlot", () => {
     );
   });
 
+  it("leaves the limit out of the Vast.ai line when it is unknown", async () => {
+    getTrainingComputers.mockResolvedValue(
+      listing({ vast: { connected: true, balance_usd: 18.4, countries: ["DE"] } }),
+    );
+    const wrapper = mountSlot();
+    await flushPromises();
+    expect(wrapper.find("[data-testid='models-computer-vast-line']").text()).toBe(
+      "$18.40 credit",
+    );
+  });
+
   it("sends an unconnected Vast.ai row to the connect step, with the disclosure", async () => {
     getTrainingComputers.mockResolvedValue(
       listing({ vast: { connected: false, limit_usd: 5, countries: [] } }),

@@ -91,6 +91,23 @@ describe("RentedQuote", () => {
     expect(quoteVast).toHaveBeenCalledTimes(1);
   });
 
+  it("drops the last answer while it asks again on new terms", async () => {
+    setVast({ connected: true, countries: ["DE"], limit_usd: 0.5 });
+    quoteVast.mockResolvedValueOnce({
+      recommendation: null,
+      reason: "The cheapest machine would cost about $0.74, over your $0.50 limit.",
+      limit_usd: 0.5,
+    });
+    const wrapper = await mountQuote();
+    expect(wrapper.text()).toContain("over your $0.50 limit");
+    quoteVast.mockReturnValueOnce(new Promise(() => {}));
+    useTrainingComputerStore().listing.vast.limit_usd = 5;
+    await vi.advanceTimersByTimeAsync(700);
+    await flushPromises();
+    expect(wrapper.text()).not.toContain("over your $0.50 limit");
+    expect(wrapper.text()).toContain("Asking Vast.ai for a machine");
+  });
+
   it("asks to connect before quoting, and asks nothing of Vast.ai", async () => {
     setVast({ connected: false, countries: [], limit_usd: 5 });
     const wrapper = await mountQuote();

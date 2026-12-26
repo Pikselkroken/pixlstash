@@ -11,6 +11,7 @@ answers with it; the listing says only whether one is stored. It is sent only
 to :data:`API_ORIGIN`, in a header.
 """
 
+import math
 import os
 import re
 import threading
@@ -360,8 +361,8 @@ def _number(value) -> Optional[float]:
         number = float(value)
     except (TypeError, ValueError):
         return None
-    # NaN is not equal to itself; infinity is no price or size.
-    if number != number or number in (float("inf"), float("-inf")):
+    # NaN and infinity are no price or size.
+    if not math.isfinite(number):
         return None
     return number
 
