@@ -1025,6 +1025,12 @@ Public guest scoring and shared-link endpoints.
 | GET    | /api/v1/training/ai-toolkit/discover                                          |                 | Find an ai-toolkit checkout on this computer                  |
 | GET    | /api/v1/training/ai-toolkit/status                                            |                 | The configured ai-toolkit install and its folders             |
 | GET    | /api/v1/training/character_set_suggestion                                     |                 | Suggest a training set for a character LoRA                   |
+| GET    | /api/v1/training/computers                                                    |                 | Where training runs, and Vast.ai's connection                 |
+| PUT    | /api/v1/training/computers/default                                            |                 | Choose the computer training runs on                          |
+| POST   | /api/v1/training/computers/vastai/key                                         |                 | Connect Vast.ai with an API key                               |
+| DELETE | /api/v1/training/computers/vastai/key                                         |                 | Disconnect Vast.ai and delete its key                         |
+| POST   | /api/v1/training/computers/vastai/quote                                       |                 | The machine PixlStash would rent for a run, and its cost      |
+| PATCH  | /api/v1/training/computers/vastai/settings                                    |                 | Change where and how PixlStash rents on Vast.ai               |
 | GET    | /api/v1/training/dataset                                                      |                 | What a training run of a set or character would hold          |
 | POST   | /api/v1/training/jobs                                                         |                 | Enqueue a training job                                        |
 | GET    | /api/v1/training/jobs                                                         |                 | List training jobs                                            |
