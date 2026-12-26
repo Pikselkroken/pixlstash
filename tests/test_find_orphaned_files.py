@@ -200,6 +200,7 @@ def test_hard_delete_without_an_answer_deletes_nothing(vault):
         text=True,
         encoding="utf-8",
         env={**os.environ, "PYTHONIOENCODING": "utf-8"},
+        check=False,
     )
 
     assert "Traceback" not in result.stderr
