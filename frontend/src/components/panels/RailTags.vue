@@ -10,63 +10,70 @@
       class="rail-tags__compose"
       :class="{ 'rail-tags__compose--keys': tagKeys }"
     >
-      <div
-        class="rail-tags__field"
-        :class="{ 'rail-tags__field--focus': focused }"
-        @mousedown.self.prevent="focus()"
-      >
-        <v-icon size="16" aria-hidden="true">mdi-tag-plus-outline</v-icon>
-        <input
-          ref="inputRef"
-          v-model="draft"
-          class="rail-tags__input"
-          :placeholder="many ? `Add a tag to all ${n}` : 'Add a tag'"
-          :aria-label="many ? `Add a tag to all ${n}` : 'Add a tag'"
-          aria-keyshortcuts="T"
-          autocomplete="off"
-          spellcheck="false"
-          role="combobox"
-          aria-autocomplete="list"
-          :aria-controls="listId"
-          :aria-expanded="suggestionsOpen ? 'true' : 'false'"
-          :aria-activedescendant="activeId"
-          @focus="onFocus"
-          @blur="focused = false"
-          @keydown="onKey"
-        />
-        <template v-if="focused && draft.trim()">
-          <span v-if="many" class="rail-tags__to">to all {{ n }}</span>
-          <KeyCap k="Enter" class="fm-kbd" aria-hidden="true" />
-        </template>
-        <kbd v-else-if="!focused" class="fm-kbd" aria-hidden="true">T</kbd>
-      </div>
-      <div
-        v-if="suggestionsOpen"
-        :id="listId"
-        class="rail-tags__sugg"
-        role="listbox"
-        aria-label="Tag suggestions"
-      >
-        <!-- mousedown only keeps the field focused; the click picks. -->
-        <span
-          v-for="(item, i) in suggestions"
-          :id="`${listId}-${i}`"
-          :key="item.tag"
-          class="rail-chip rail-chip--sugg"
-          :class="{ 'rail-chip--on': i === suggestionIndex }"
-          role="option"
-          :aria-selected="i === suggestionIndex ? 'true' : 'false'"
-          @mousedown.prevent
-          @click="pick(item)"
+      <!-- The list lies over what follows, so it never moves the tags: a
+           press on one closes it, and a list in the flow pulled the tag up
+           from under the pointer before the click. -->
+      <div class="rail-tags__combo">
+        <div
+          class="rail-tags__field"
+          :class="{ 'rail-tags__field--focus': focused }"
+          @mousedown.self.prevent="focus()"
         >
+          <v-icon size="16" aria-hidden="true">mdi-tag-plus-outline</v-icon>
+          <input
+            ref="inputRef"
+            v-model="draft"
+            class="rail-tags__input"
+            :placeholder="many ? `Add a tag to all ${n}` : 'Add a tag'"
+            :aria-label="many ? `Add a tag to all ${n}` : 'Add a tag'"
+            aria-keyshortcuts="T"
+            autocomplete="off"
+            spellcheck="false"
+            role="combobox"
+            aria-autocomplete="list"
+            :aria-controls="listId"
+            :aria-expanded="suggestionsOpen ? 'true' : 'false'"
+            :aria-activedescendant="activeId"
+            @focus="onFocus"
+            @blur="focused = false"
+            @keydown="onKey"
+          />
+          <template v-if="focused && draft.trim()">
+            <span v-if="many" class="rail-tags__to">to all {{ n }}</span>
+            <KeyCap k="Enter" class="fm-kbd" aria-hidden="true" />
+          </template>
+          <kbd v-else-if="!focused" class="fm-kbd" aria-hidden="true">T</kbd>
+        </div>
+        <div
+          v-if="suggestionsOpen"
+          :id="listId"
+          class="rail-tags__sugg"
+          role="listbox"
+          :aria-label="query ? 'Tag suggestions' : 'Recent tags'"
+        >
+          <!-- mousedown only keeps the field focused; the click picks. -->
           <span
-            ><mark>{{ item.tag.slice(0, query.length) }}</mark
-            >{{ item.tag.slice(query.length) }}</span
+            v-for="(item, i) in suggestions"
+            :id="`${listId}-${i}`"
+            :key="item.tag"
+            class="rail-chip rail-chip--sugg"
+            :class="{ 'rail-chip--on': i === suggestionIndex }"
+            role="option"
+            :aria-selected="i === suggestionIndex ? 'true' : 'false'"
+            @mousedown.prevent
+            @click="pick(item)"
           >
-          <span class="rail-chip__n">{{ item.note }}</span>
-          <!-- The completion Tab will take, marked on the chip itself. -->
-          <kbd v-if="i === tabTarget" class="fm-kbd" aria-hidden="true">Tab</kbd>
-        </span>
+            <span
+              ><mark>{{ item.tag.slice(0, query.length) }}</mark
+              >{{ item.tag.slice(query.length) }}</span
+            >
+            <span class="rail-chip__n">{{ item.note }}</span>
+            <!-- The completion Tab will take, marked on the chip itself. -->
+            <kbd v-if="query && i === tabTarget" class="fm-kbd" aria-hidden="true"
+              >Tab</kbd
+            >
+          </span>
+        </div>
       </div>
       <p v-if="tagError" class="rail-tags__note rail-tags__note--error" role="alert">
         {{ tagError }}
@@ -667,6 +674,7 @@ import {
   useTagClipboardStore,
 } from "../../stores/useTagClipboardStore";
 import { useFilterListsStore } from "../../stores/useFilterListsStore";
+import { useLibrariesStore } from "../../stores/useLibrariesStore";
 import { useSidebarStore } from "../../stores/useSidebarStore";
 import { useTagGroupsStore } from "../../stores/useTagGroupsStore";
 import { useUserPrefsStore } from "../../stores/useUserPrefsStore";
@@ -677,6 +685,7 @@ import { hasNativeCopyContext, isTypingTarget } from "../../utils/dom.js";
 import { formatSentinelTag, isSentinelTag } from "../../utils/tags.js";
 import { chipText, colourKey, NEUTRAL_KEYS } from "../../utils/tagColour.js";
 import { onMenuKeydown } from "../../utils/menuKeyboard.js";
+import { withRecent } from "../../utils/recentValues";
 import { vSubmenuFit } from "../../utils/submenuFit";
 import { useTagShortcuts } from "../../composables/useTagShortcuts";
 import KeyCap from "../widgets/KeyCap.vue";
@@ -714,6 +723,8 @@ const emit = defineEmits(["tags-applied", "leave", "hover-tag"]);
 // reads wait for it to settle rather than going out for every step of it.
 const SETTLE_MS = 250;
 const SUGGESTIONS = 6;
+// The tags last added from the field, newest first, one list per library.
+const RECENT_TAGS_KEY = "pixlstash:recentTags:";
 // Rejections fainter than this are folded behind a link; anomalies never are.
 const FAINT_PCT = 25;
 
@@ -1441,7 +1452,9 @@ async function onGroupDrop(block, event) {
 const inputRef = ref(null);
 const draft = ref("");
 const focused = ref(false);
-const suggestionIndex = ref(-1);
+// The arrowed completion, by name: an earlier add that lands reshapes the
+// list under it, and a row number would then point at another tag.
+const highlighted = ref(null);
 // The text the completions were dismissed for (Esc or a pick); typing on
 // brings them back.
 const dismissedFor = ref(null);
@@ -1449,23 +1462,78 @@ const listId = `rail-tag-suggestions-${(listSerial.n += 1)}`;
 
 const query = computed(() => draft.value.trim().toLowerCase());
 
+// Per library: a switch reloads the page, and the next library has its own
+// key. With no library known (a share or read-only session) nothing is kept.
+const librariesStore = useLibrariesStore();
+const recentKey = computed(() => {
+  const uuid = librariesStore.activeLibrary?.uuid;
+  return uuid ? `${RECENT_TAGS_KEY}${uuid}` : "";
+});
+const recentTags = ref([]);
+
+function readRecentTags() {
+  if (!recentKey.value) return [];
+  try {
+    const list = JSON.parse(localStorage.getItem(recentKey.value) || "[]");
+    return Array.isArray(list) ? list.filter((v) => typeof v === "string" && v) : [];
+  } catch (e) {
+    console.warn(`Couldn't read the recent tags under ${recentKey.value}`, e);
+    return [];
+  }
+}
+
+/** Put *tags* first among the recent tags, the first of them newest. */
+function rememberTags(tags) {
+  if (!recentKey.value) return;
+  let list = readRecentTags();
+  for (const tag of [...tags].reverse()) list = withRecent(list, tag);
+  recentTags.value = list;
+  try {
+    localStorage.setItem(recentKey.value, JSON.stringify(list));
+  } catch (e) {
+    console.warn(`Couldn't remember the recent tags under ${recentKey.value}`, e);
+  }
+}
+
 /**
  * Library tags that start with what is typed, none the whole selection
- * already has. Each says how much of the selection has it, or else how many
- * pictures in the library do.
+ * already has. With nothing typed, the tags last added from the field,
+ * newest first, among those the library still has. Each says how much of the
+ * selection has it, or else how many pictures in the library do.
  */
 const suggestions = computed(() => {
-  if (!query.value) return [];
   const coverage = new Map(
     applied.value.map((t) => [t.name.toLowerCase(), t.count]),
   );
   const total = totalWithTagData.value;
-  return library.value
-    .filter((item) => {
-      const tag = String(item?.tag || "").toLowerCase();
-      return tag.startsWith(query.value) && coverage.get(tag) !== total;
-    })
-    .sort((a, b) => (b.count || 0) - (a.count || 0))
+  const wanted = (item) =>
+    coverage.get(String(item?.tag || "").toLowerCase()) !== total;
+  let items;
+  if (query.value) {
+    items = library.value
+      .filter(
+        (item) =>
+          String(item?.tag || "").toLowerCase().startsWith(query.value) &&
+          wanted(item),
+      )
+      .sort((a, b) => (b.count || 0) - (a.count || 0));
+  } else {
+    // A tag no picture has any more is gone from the library list. The
+    // spelling added is looked up first, then any case of it.
+    const byTag = new Map(library.value.map((item) => [item?.tag, item]));
+    const byFold = new Map(
+      [...library.value].reverse().map((item) => [fold(item?.tag), item]),
+    );
+    const seen = new Set();
+    items = recentTags.value
+      .map((tag) => byTag.get(tag) ?? byFold.get(fold(tag)))
+      .filter((item) => {
+        if (!item || seen.has(item.tag) || !wanted(item)) return false;
+        seen.add(item.tag);
+        return true;
+      });
+  }
+  return items
     .slice(0, SUGGESTIONS)
     .map((item) => {
       const on = coverage.get(item.tag.toLowerCase());
@@ -1482,8 +1550,14 @@ const suggestionsOpen = computed(
     suggestions.value.length > 0 &&
     dismissedFor.value !== draft.value,
 );
-// Tab takes the arrowed completion, or else the first. Clamped: a refetched
-// library can shorten the list under a held index.
+// The arrowed completion's row, or -1 when nothing is arrowed or the list no
+// longer has it.
+const suggestionIndex = computed(() =>
+  highlighted.value === null
+    ? -1
+    : suggestions.value.findIndex((item) => item.tag === highlighted.value),
+);
+// Tab takes the arrowed completion, or else the first.
 const tabTarget = computed(() =>
   Math.min(Math.max(0, suggestionIndex.value), suggestions.value.length - 1),
 );
@@ -1494,11 +1568,15 @@ const activeId = computed(() =>
 );
 
 watch(draft, () => {
-  suggestionIndex.value = -1;
+  highlighted.value = null;
 });
 
 function onFocus() {
   focused.value = true;
+  // An Esc on the recent tags lasts until the field is left.
+  if (!draft.value) dismissedFor.value = null;
+  // Read again each time: another rail or window may have added tags since.
+  recentTags.value = readRecentTags();
   fetchLibrary();
 }
 
@@ -1527,11 +1605,16 @@ async function commit() {
   // Empty at once, so the next tag can be typed while this one is written;
   // a failed add gives its text back unless something new was typed.
   draft.value = "";
+  // Reset here: an arrowed recent tag takes the draft from empty back to
+  // empty in one tick, which the draft watcher never sees.
+  highlighted.value = null;
   dismissedFor.value = null;
   retagNote.value = "";
   keepInSight(tags);
-  if (await addTagsToAll(tags)) void fetchLibrary({ force: true });
-  else if (!draft.value) draft.value = sent;
+  if (await addTagsToAll(tags)) {
+    rememberTags(tags);
+    void fetchLibrary({ force: true });
+  } else if (!draft.value) draft.value = sent;
 }
 
 function onKey(event) {
@@ -1544,18 +1627,19 @@ function onKey(event) {
     event.preventDefault();
     if (!suggestionsOpen.value) {
       dismissedFor.value = null;
-      suggestionIndex.value = 0;
+      highlighted.value = list[0].tag;
       return;
     }
-    suggestionIndex.value = Math.min(suggestionIndex.value + 1, list.length - 1);
+    highlighted.value =
+      list[Math.min(suggestionIndex.value + 1, list.length - 1)].tag;
   } else if (event.key === "ArrowUp" && !isImeKey(event)) {
     if (!suggestionsOpen.value) return;
     event.preventDefault();
-    suggestionIndex.value = Math.max(suggestionIndex.value - 1, -1);
+    highlighted.value = list[suggestionIndex.value - 1]?.tag ?? null;
   } else if (event.key === "Tab" && !isImeKey(event)) {
-    // Tab completes, never writes. With nothing to complete it falls through
-    // and focus moves on (WCAG 2.1.2).
-    if (!suggestionsOpen.value) return;
+    // Tab completes, never writes. With nothing to complete, or nothing typed
+    // (the recent tags), it falls through and focus moves on (WCAG 2.1.2).
+    if (!suggestionsOpen.value || !query.value) return;
     event.preventDefault();
     fill(list[tabTarget.value]);
   } else if (event.key === "Escape") {
@@ -1566,7 +1650,7 @@ function onKey(event) {
     if (isImeKey(event)) return;
     if (suggestionsOpen.value) {
       dismissedFor.value = draft.value;
-      suggestionIndex.value = -1;
+      highlighted.value = null;
       return;
     }
     inputRef.value?.blur();
@@ -1775,9 +1859,12 @@ defineExpose({
   grid-template-columns: minmax(0, 1fr) auto;
 }
 
-.rail-tags__compose--keys > .rail-tags__sugg,
 .rail-tags__compose--keys > .rail-tags__note {
   grid-column: 1 / -1;
+}
+
+.rail-tags__combo {
+  position: relative;
 }
 
 .rail-tags__field {
@@ -1825,11 +1912,23 @@ defineExpose({
   white-space: nowrap;
 }
 
+/* A dropdown under the field, over the tags rather than pushing them down.
+   `--rail-pop` is a host's way to give it a dark ground, as `--rail-field`
+   re-inks the field. */
 .rail-tags__sugg {
+  position: absolute;
+  top: calc(100% + var(--space-1));
+  left: 0;
+  right: 0;
+  z-index: var(--z-dropdown);
   display: flex;
   flex-wrap: wrap;
   gap: var(--space-2);
-  margin-top: var(--space-3);
+  padding: var(--space-2);
+  border: 1px solid var(--rail-line, rgb(var(--v-theme-border)));
+  border-radius: var(--radius-md);
+  background: var(--rail-pop, rgb(var(--v-theme-surface)));
+  box-shadow: var(--elevation-2);
 }
 
 .rail-tags__sugg mark {

@@ -753,6 +753,7 @@ defineExpose({
   --active-wash: rgba(var(--v-theme-dark-surface-primary), 0.2);
   --rail-line: rgba(var(--v-theme-on-dark-surface), 0.16);
   --rail-field: rgba(var(--v-theme-on-dark-surface), 0.05);
+  --rail-pop: rgb(var(--v-theme-dark-surface));
   color: rgb(var(--v-theme-on-dark-surface));
 }
 
