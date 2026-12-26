@@ -1107,7 +1107,7 @@ def test_a_row_spelled_unlike_its_folder_follows_the_rename(
     """A move into a folder already there under another spelling stores the
     project's spelling, and the rename must still take that row along.
 
-    Windows and macOS read both spellings as one folder; ``_is_same_directory``
+    Windows and macOS read both spellings as one folder; ``is_same_path``
     is replaced so a case-sensitive runner does too.
     """
     session, root = library["session"], library["root"]
@@ -1123,7 +1123,7 @@ def test_a_row_spelled_unlike_its_folder_follows_the_rename(
     session.add_all([picture, project])
     monkeypatch.setattr(
         engine,
-        "_is_same_directory",
+        "is_same_path",
         lambda left, right: left.casefold() == right.casefold(),
     )
 
