@@ -128,9 +128,12 @@ replaces the "move it manually + symlink" workaround users were doing. The chose
 persisted to `userData/backends-location.json`; when it equals the computed default the
 override is cleared, so the default keeps tracking the install dir across updates.
 
-> Caveat: on Windows an in-place app update runs the NSIS uninstaller, which can remove
-> files under `<installDir>`. If that wipes an overlay the marker disappears and the user
-> re-installs it (no data loss — model weights and the library live elsewhere). Users who
+> Caveat: on Windows an in-place app update runs the NSIS uninstaller, which removes the
+> app's own entries under `<installDir>`, the overlays in `backends` included. The marker
+> goes with the overlay and the user re-installs it. Anything else in `<installDir>` stays,
+> such as a library kept there; the list is `pixlForEachAppEntry` in
+> `electron/assets/installer.nsh`. A folder link (junction) in place of one of those
+> entries, or inside one, is removed as a link; the folder it leads to stays. Users who
 > want update-proof overlays can point the location at a folder outside the install dir.
 
 ## Code changes
@@ -197,6 +200,15 @@ two ephemeral signals come from the launcher:
 - `PIXLSTASH_DEFAULT_DEVICE` — the device the *active runtime* provides (CPU bundle vs
   GPU overlay), so the config's `default_device` can't request a device this runtime
   lacks. (The earlier shared-config + force-SSL-off approach is dropped.)
+
+`image_root` in this file is the library the first run chose, not the library open
+now: switching library in the app changes the hub's active library and leaves the
+file alone. So anything that needs the open library asks the running server.
+Settings → Open library folder reads `GET /api/v1/libraries` with the session
+cookie the window holds at that moment (a password change ends the seeded
+session, and signing in again replaces the cookie), and opens the active entry's `path`, or `importing_path` while a
+first import runs, the same rule the sidebar uses
+(`electron/src/backend/ActiveLibraryFolder.ts`).
 
 Dev (`PIXLSTASH_DESKTOP_DEV=1`) runs the checkout's interpreter against the same
 userData config as a packaged run. With no `server-config.json` it shows first-run
