@@ -9,6 +9,7 @@ import { createPinia, setActivePinia } from "pinia";
 import { useSidebarStore } from "../../stores/useSidebarStore";
 
 import Lightbox from "./Lightbox.vue";
+import SkinDetailSection from "../skinDetail/SkinDetailSection.vue";
 
 enableAutoUnmount(afterEach);
 
@@ -73,7 +74,7 @@ const STUBS = {
 
 const flush = () => new Promise((r) => setTimeout(r, 0));
 
-async function openMeasured() {
+async function openMeasured(stubs = {}) {
   const wrapper = mount(Lightbox, {
     props: {
       open: false,
@@ -87,7 +88,7 @@ async function openMeasured() {
       descriptionUpdate: { key: 0, pictureIds: [] },
       smartScoreUpdate: { key: 0, pictureIds: [] },
     },
-    global: { stubs: STUBS },
+    global: { stubs: { ...STUBS, ...stubs } },
     attachTo: document.body,
   });
   await wrapper.setProps({ open: true });
@@ -169,6 +170,44 @@ afterEach(() => {
   vi.useRealTimers();
 });
 
+describe("X, Q and R under a comparison on the Edit tab (#3898)", () => {
+  it("do nothing: the tools are out of reach, so X must not delete", async () => {
+    const wrapper = await openMeasured();
+    press("e");
+    await flush();
+    wrapper.vm.compare = { resultId: "7", beforeSrc: "b.jpg", beforeId: "8" };
+    await flush();
+    expect(wrapper.vm.paintActive).toBe(true);
+    expect(wrapper.vm.compareShown).toBe(true);
+    for (const key of ["x", "q", "r"]) press(key);
+    expect(wrapper.emitted("delete-picture")).toBeUndefined();
+  });
+});
+
+describe("the Skin pane's Apply", () => {
+  it("has a foot outside the Edit tab's scroll area, only while Skin is chosen", async () => {
+    const wrapper = await openMeasured({
+      LightboxEditPanel: { template: "<div class='edit-pane'><slot name='skin' /></div>" },
+      SkinDetailSection: true,
+    });
+    wrapper.vm.sidebarTab = "edit";
+    await flush();
+    expect(wrapper.find(".lightbox-skin-foot").exists()).toBe(false);
+    wrapper.vm.editWhat = "skin";
+    await flush();
+    const foot = wrapper.get(".lightbox-skin-foot").element;
+    expect(foot.closest(".edit-pane")).toBe(null);
+    expect(wrapper.findComponent(SkinDetailSection).props("foot")).toBe(foot);
+
+    // Apply opens the comparison on Info, so the keyboard goes to the picture and not to nowhere.
+    const apply = foot.appendChild(document.createElement("button"));
+    apply.focus();
+    expect(document.activeElement).toBe(apply);
+    wrapper.vm.openCompare({ before: 1, after: 2 });
+    expect(document.activeElement).toBe(wrapper.vm.lightboxCanvasRef);
+  });
+});
+
 describe("the lightbox toolbar is navigation, filing and view", () => {
   it("leaves the picture's tools to the inspector", async () => {
     const wrapper = await openMeasured();
@@ -186,6 +225,121 @@ describe("the lightbox toolbar is navigation, filing and view", () => {
     expect(bar.find(".zoom-btn").exists()).toBe(true);
     expect(bar.find(".lightbox-compare-btn").exists()).toBe(true);
     expect(bar.find(".lightbox-fullscreen-btn").exists()).toBe(true);
+  });
+});
+
+// The open rail takes 288px from the bar. The bar used to scroll sideways as a
+// whole, with no scrollbar, so the rail toggle and undo scrolled off its end
+// at the default window. jsdom evaluates no container query, so the mounted
+// tests hold the DOM contract and the last one holds the CSS halves together.
+describe("the lightbox toolbar on a narrow column", () => {
+  const openMenu = async (wrapper) => {
+    await wrapper.find(".lightbox-overflow .tbo-trigger").trigger("click");
+    await flush();
+  };
+
+  it("keeps the ⋯, undo and the rail toggle outside the scrolling tools", async () => {
+    const wrapper = await openMeasured();
+    const bar = wrapper.find(".lightbox-topbar");
+    const tools = bar.find(".lightbox-topbar-tools");
+    expect(tools.exists()).toBe(true);
+    expect(tools.find(".lightbox-back").exists()).toBe(true);
+    expect(tools.find(".lightbox-segmentation-btn").exists()).toBe(true);
+    for (const kept of [".tb-stats-btn", ".uc-btn--undo", ".tbo-trigger"]) {
+      expect(bar.find(kept).exists(), kept).toBe(true);
+      expect(tools.find(kept).exists(), kept).toBe(false);
+    }
+  });
+
+  it("gives each folded tool a row that does what its button does", async () => {
+    const wrapper = await openMeasured();
+    await openMenu(wrapper);
+    const panel = wrapper.find(".lightbox-overflow .tbo-panel");
+    const labels = panel
+      .findAll(".ctx-item .ctx-label-text")
+      .map((label) => label.text());
+    expect(labels).toEqual([
+      "Segmentation boxes",
+      "Compare the two pictures picked",
+      "Full screen",
+    ]);
+    const button = wrapper.find(".lightbox-segmentation-btn");
+    const row = panel.find(".lightbox-overflow-segmentation");
+    expect(row.attributes("aria-checked")).toBe(
+      button.attributes("aria-pressed"),
+    );
+    await row.trigger("click");
+    await flush();
+    expect(button.attributes("aria-pressed")).toBe("true");
+    expect(wrapper.find(".lightbox-overflow .tbo-panel").exists()).toBe(false);
+
+    await openMenu(wrapper);
+    const compare = wrapper.find(".lightbox-overflow-compare");
+    expect(compare.attributes("aria-disabled")).toBe("true");
+    await compare.trigger("click");
+    await flush();
+    // Nothing picked: the row stays put, as its greyed button does.
+    expect(wrapper.find(".lightbox-overflow .tbo-panel").exists()).toBe(true);
+
+    await wrapper.find(".lightbox-overflow-fullscreen").trigger("click");
+    await flush();
+    expect(document.documentElement.requestFullscreen).toHaveBeenCalledTimes(1);
+  });
+
+  it("moves between the ⋯ rows with the arrows, not between pictures", async () => {
+    const wrapper = await openMeasured();
+    const before = wrapper.find(".lightbox-position").text();
+    await openMenu(wrapper);
+    const rows = wrapper.findAll(".lightbox-overflow .ctx-item");
+    expect(document.activeElement).toBe(rows[0].element);
+    // Compare is greyed with nothing picked, so the arrow passes over it.
+    press("ArrowDown", { target: rows[0].element });
+    await flush();
+    expect(document.activeElement).toBe(rows[2].element);
+    expect(wrapper.find(".lightbox-position").text()).toBe(before);
+  });
+
+  it("gives Escape back to the lightbox once the ⋯ menu is closed", async () => {
+    const wrapper = await openMeasured();
+    await openMenu(wrapper);
+    const row = wrapper.find(".lightbox-overflow .ctx-item").element;
+    press("Escape", { target: row });
+    await flush();
+    expect(wrapper.find(".lightbox-overflow .tbo-panel").exists()).toBe(false);
+    expect(wrapper.emitted("close")).toBeUndefined();
+
+    const trigger = wrapper.find(".lightbox-overflow .tbo-trigger").element;
+    expect(document.activeElement).toBe(trigger);
+    press("Escape", { target: trigger });
+    await flush();
+    expect(wrapper.emitted("close")).toHaveLength(1);
+  });
+
+  it("hides each folded button in the rung that shows the ⋯", async () => {
+    const { readFileSync } = await import("node:fs");
+    const css = readFileSync(
+      `${process.cwd()}/src/components/views/Lightbox.css`,
+      "utf8",
+    );
+    const block = (selector) => {
+      const start = css.indexOf(`${selector} {`);
+      expect(start, selector).toBeGreaterThanOrEqual(0);
+      return css.slice(start, css.indexOf("\n}", start));
+    };
+    // The shrink chain: the bar never scrolls, its tools do.
+    expect(block("\n.lightbox-topbar")).not.toMatch(/overflow/);
+    expect(block(".lightbox-topbar-tools")).toMatch(/min-width: 0;/);
+    expect(block(".lightbox-topbar-tools")).toMatch(/overflow-x: auto;/);
+    const rung = block("@container lbbar (max-width: 820px)");
+    for (const folded of [
+      // With the bar's class: the button's own loses to App.css's `.bar-btn`.
+      ".lightbox-topbar .lightbox-segmentation-btn",
+      ".lightbox-topbar .lightbox-compare-btn",
+      ".lightbox-topbar .lightbox-fullscreen-btn",
+      ".lightbox-overflow",
+    ]) {
+      expect(rung, folded).toContain(folded);
+    }
   });
 });
 
@@ -287,6 +441,44 @@ describe("boxes are drawn while asked about or switched on", () => {
     );
   });
 
+  // The top bar's buttons too: Space on the focused zoom or full-screen button
+  // presses it, and only Space with focus on the picture hides the chrome.
+  it("leaves Space on a focused top-bar button to the button", async () => {
+    const wrapper = await openMeasured();
+    for (const selector of [".zoom-btn", ".lightbox-fullscreen-btn"]) {
+      const button = wrapper.find(`.lightbox-topbar ${selector}`).element;
+      button.focus({ focusVisible: true });
+      const event = press(" ", { target: button });
+      await flush();
+      expect(event.defaultPrevented, selector).toBe(false);
+      expect(wrapper.find(".lightbox-shell").classes()).not.toContain(
+        "chrome-hidden",
+      );
+    }
+    // With focus back on the page, Space still hides the chrome.
+    document.activeElement?.blur();
+    press(" ");
+    await flush();
+    expect(wrapper.find(".lightbox-shell").classes()).toContain("chrome-hidden");
+  });
+
+  // The lightbox stops every key from reaching the page's other listeners,
+  // but `?` is the app's: the shortcuts help opens over the lightbox too.
+  it("lets ? through to the app's help shortcut, and nothing else", async () => {
+    await openMeasured();
+    const later = vi.fn();
+    window.addEventListener("keydown", later);
+    try {
+      press("?", { shiftKey: true });
+      expect(later).toHaveBeenCalledTimes(1);
+      press("ArrowRight");
+      press("?", { ctrlKey: true });
+      expect(later).toHaveBeenCalledTimes(1);
+    } finally {
+      window.removeEventListener("keydown", later);
+    }
+  });
+
   it("lets a face's box go when the inspector shuts under the pointer", async () => {
     const wrapper = await openMeasured();
     await wrapper.find(".rail-face").trigger("mouseenter");
@@ -308,21 +500,91 @@ describe("boxes are drawn while asked about or switched on", () => {
     expect(shownBoxes(wrapper)).toEqual([]);
   });
 
-  it("draws every box while Shift is held, but not for a capital typed", async () => {
+  // Each way the key can come up. Caps Lock or Shift changed while B is held
+  // makes the keyup a "B"; macOS sends none for a letter let go under ⌘, so
+  // the ⌘ itself has to do; a window that loses focus sends none at all.
+  it.each([
+    ["b let go", () => press("b", {}, "keyup")],
+    ["B let go", () => press("B", {}, "keyup")],
+    ["⌘ let go", () => press("Meta", {}, "keyup")],
+    ["the window losing focus", () => window.dispatchEvent(new Event("blur"))],
+  ])("draws every box while B is held, until %s", async (_name, release) => {
     const wrapper = await openMeasured();
-    press("Shift");
+    press("b");
     await flush();
     expect(shownBoxes(wrapper)).toEqual(["Face 1", "dragon"]);
-    press("Shift", {}, "keyup");
+    // Another key coming up is not B coming up.
+    press("ArrowRight", {}, "keyup");
+    await flush();
+    expect(shownBoxes(wrapper)).toEqual(["Face 1", "dragon"]);
+    release();
     await flush();
     expect(shownBoxes(wrapper)).toEqual([]);
+  });
 
+  it("draws the boxes for B with Caps Lock on", async () => {
+    const wrapper = await openMeasured();
+    press("B");
+    await flush();
+    expect(shownBoxes(wrapper)).toEqual(["Face 1", "dragon"]);
+  });
+
+  it.each([
+    ["Shift alone (#3811)", "Shift", { shiftKey: true }],
+    ["Ctrl+B", "b", { ctrlKey: true }],
+    ["⌘B", "b", { metaKey: true }],
+    ["Alt+B", "b", { altKey: true }],
+    ["Shift+B", "B", { shiftKey: true }],
+  ])("draws no box for %s", async (_name, key, init) => {
+    const wrapper = await openMeasured();
+    press(key, init);
+    await flush();
+    expect(shownBoxes(wrapper)).toEqual([]);
+  });
+
+  it("draws no box for a b typed into a field", async () => {
+    const wrapper = await openMeasured();
     const input = document.createElement("input");
     document.body.appendChild(input);
-    press("Shift", { target: input });
+    press("b", { target: input });
     await flush();
     expect(shownBoxes(wrapper)).toEqual([]);
     input.remove();
+  });
+
+  it("draws no box for B under an open menu, whose keys are its own", async () => {
+    const wrapper = await openMeasured();
+    const menu = document.createElement("div");
+    menu.className = "v-overlay--active v-menu";
+    document.body.appendChild(menu);
+    press("b");
+    await flush();
+    expect(shownBoxes(wrapper)).toEqual([]);
+    menu.remove();
+    press("b");
+    await flush();
+    expect(shownBoxes(wrapper)).toEqual(["Face 1", "dragon"]);
+  });
+
+  it("leaves the chrome hidden for Shift alone", async () => {
+    const wrapper = await openMeasured();
+    press(" ");
+    await flush();
+    press("Shift", { shiftKey: true });
+    await flush();
+    expect(wrapper.find(".lightbox-shell").classes()).toContain("chrome-hidden");
+  });
+
+  it("draws the boxes on a bare picture and leaves the chrome hidden", async () => {
+    const wrapper = await openMeasured();
+    const shell = () => wrapper.find(".lightbox-shell").classes();
+    press(" ");
+    await flush();
+    expect(shell()).toContain("chrome-hidden");
+    press("b");
+    await flush();
+    expect(shownBoxes(wrapper)).toEqual(["Face 1", "dragon"]);
+    expect(shell()).toContain("chrome-hidden");
   });
 
   it("keeps the detection boxes on while Segmentation boxes is pressed", async () => {
@@ -425,6 +687,46 @@ describe("boxes are drawn while asked about or switched on", () => {
     await draw.trigger("click");
     expect(wrapper.find(".lightbox-draw-layer").exists()).toBe(true);
     expect(wrapper.find(".faces-panel").exists()).toBe(false);
+  });
+});
+
+describe("keys inside a menu over the lightbox", () => {
+  // The History popover teleports to the body, outside the lightbox, as every
+  // Vuetify menu does. A stand-in with the same overlay content class.
+  function openPopover() {
+    const content = document.createElement("div");
+    content.className = "v-overlay__content";
+    const row = document.createElement("button");
+    content.appendChild(row);
+    document.body.appendChild(content);
+    row.focus();
+    return { row, remove: () => content.remove() };
+  }
+
+  it("are the menu's, not the picture's", async () => {
+    const wrapper = await openMeasured();
+    const src = wrapper.find(".lightbox-img").attributes("src");
+    const { row, remove } = openPopover();
+    try {
+      const arrow = press("ArrowRight", { target: row });
+      press("Delete", { target: row });
+      press(" ", { target: row });
+      await flush();
+      await flush();
+      expect(arrow.defaultPrevented).toBe(false);
+      expect(wrapper.find(".lightbox-img").attributes("src")).toBe(src);
+      expect(wrapper.emitted("delete-picture")).toBeUndefined();
+      expect(wrapper.find(".lightbox-shell").classes()).not.toContain(
+        "chrome-hidden",
+      );
+    } finally {
+      remove();
+    }
+    // Outside the menu the arrow still steps the picture.
+    press("ArrowRight");
+    await flush();
+    await flush();
+    expect(wrapper.find(".lightbox-img").attributes("src")).not.toBe(src);
   });
 });
 
@@ -595,6 +897,11 @@ describe("Extend's handles", () => {
     // The picture's right edge, which is where the frame starts, drawn at
     // Extend's fit (the stubbed rect does not move with it).
     const { scale } = wrapper.vm.extendFitted;
+    // Vue drops an event stamped no later than the listener was attached, and
+    // the lightbox's own capture listener stamps this one on its way down. So
+    // the layer, attached just now, needs the clock to have moved on.
+    const attachedBy = Date.now();
+    while (Date.now() <= attachedBy) await flush();
     layer.element.dispatchEvent(
       new MouseEvent("pointermove", {
         clientX: 800 * scale,

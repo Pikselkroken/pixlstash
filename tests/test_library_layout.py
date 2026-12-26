@@ -7,6 +7,7 @@ path. The second half puts files on a disk and a session over them - still no
 """
 
 import os
+import time
 import unicodedata
 
 import pytest
@@ -1091,6 +1092,87 @@ def test_a_folder_spelled_differently_is_renamed_under_its_real_name(library):
     )
 
 
+@pytest.mark.parametrize(
+    ("on_disk", "stored"),
+    [
+        ("2024 shoots", "2024 Shoots"),
+        ("ørsted", "Ørsted"),
+        # The Kelvin sign, which normalises to a plain K.
+        ("Kelvin", "\u212aelvin"),
+    ],
+)
+def test_a_row_spelled_unlike_its_folder_follows_the_rename(
+    library, monkeypatch, on_disk, stored
+):
+    """A move into a folder already there under another spelling stores the
+    project's spelling, and the rename must still take that row along.
+
+    Windows and macOS read both spellings as one folder; ``_is_same_directory``
+    is replaced so a case-sensitive runner does too.
+    """
+    session, root = library["session"], library["root"]
+    _spell_the_project_folder(library, on_disk)
+    folder = os.path.join(root, on_disk, "Mira", "2026-08")
+    with open(os.path.join(folder, "0412.txt"), "w", encoding="utf-8") as handle:
+        handle.write("a caption")
+    picture = session.get(Picture, library["picture_id"])
+    picture.file_path = f"{stored}/Mira/2026-08/0412.png"
+    picture.description_file = os.path.join(root, stored, "Mira", "2026-08", "0412.txt")
+    project = session.get(Project, library["project_id"])
+    project.name = "Archive"
+    session.add_all([picture, project])
+    monkeypatch.setattr(
+        engine,
+        "_is_same_directory",
+        lambda left, right: left.casefold() == right.casefold(),
+    )
+
+    renamed = engine.rename_entity_folders(
+        session,
+        Facet.PROJECT,
+        stored,
+        "Archive",
+        entity_id=library["project_id"],
+        image_root=root,
+    )
+
+    assert renamed == 1
+    picture = session.get(Picture, library["picture_id"])
+    assert picture.file_path == "Archive/Mira/2026-08/0412.png"
+    assert os.path.isfile(os.path.join(root, picture.file_path))
+    assert os.path.isfile(picture.description_file)
+
+
+def test_a_rename_leaves_rows_of_a_second_folder_spelled_alike(library):
+    """On a case-sensitive filesystem the two spellings are two folders."""
+    session, root = library["session"], library["root"]
+    other = os.path.join(root, "2024 shoots")
+    if os.path.exists(other):
+        pytest.skip("this filesystem reads both spellings as one folder")
+    os.makedirs(other)
+    with open(os.path.join(other, "0500.png"), "wb") as handle:
+        handle.write(b"pixels of another picture")
+    neighbour = Picture(file_path="2024 shoots/0500.png", original_file_name="0500.png")
+    session.add(neighbour)
+    session.commit()
+    neighbour_id = neighbour.id
+
+    engine.rename_entity_folders(
+        session,
+        Facet.PROJECT,
+        "2024 Shoots",
+        "Archive",
+        entity_id=library["project_id"],
+        image_root=root,
+    )
+
+    assert (
+        session.get(Picture, library["picture_id"]).file_path
+        == "Archive/Mira/2026-08/0412.png"
+    )
+    assert session.get(Picture, neighbour_id).file_path == "2024 shoots/0500.png"
+
+
 def test_a_rename_that_only_changes_case_is_made_not_refused(library):
     """``2024 shoots`` -> ``2024 SHOOTS`` is the entity's own folder, not a rival."""
     session, root = library["session"], library["root"]
@@ -1610,6 +1692,45 @@ def test_nothing_is_stamped_in_a_library_with_no_layout(stamped):
     assert _due(session, stamped["picture_id"]) is None
 
 
+def test_a_flush_changing_more_pictures_than_sqlite_binds_stamps_them_all(stamped):
+    """One flush can change more pictures than SQLite binds values in one statement.
+
+    A smart set whose rule matches that many pictures adds every membership in
+    one flush. The tracker counts project and set memberships alike, so project
+    memberships stand in here. 32766 is SQLite's default cap, which the Python
+    bundled with the desktop app is built with; Debian's SQLite raises it, so
+    the test sets it.
+    """
+    import sqlite3
+
+    from sqlalchemy import func, insert
+
+    session = stamped["session"]
+    cap = 32766
+    session.connection().connection.driver_connection.setlimit(
+        sqlite3.SQLITE_LIMIT_VARIABLE_NUMBER, cap
+    )
+    session.connection().execute(
+        insert(Picture.__table__),
+        [
+            {"file_path": f"bulk/{i}.png", "original_file_name": f"{i}.png"}
+            for i in range(cap)
+        ],
+    )
+    session.add_all(
+        PictureProjectMember(picture_id=pid, project_id=stamped["other_project_id"])
+        for pid in session.exec(select(Picture.id)).all()
+    )
+    session.commit()
+
+    unstamped = session.exec(
+        select(func.count())
+        .select_from(Picture)
+        .where(Picture.layout_check_due_at.is_(None))
+    ).one()
+    assert unstamped == 0
+
+
 def test_a_person_landing_on_a_picture_stamps_it(stamped):
     """How an unfiled drop-to-person import leaves ``Unassigned`` on its own."""
     session = stamped["session"]
@@ -1677,6 +1798,38 @@ def test_the_task_finds_only_what_is_due(stamped):
     assert LayoutMoveTask.find_due_pictures(session, 10, due_at - 1) == []
     found = LayoutMoveTask.find_due_pictures(session, 10, due_at + 1)
     assert [picture.id for picture in found] == [stamped["picture_id"]]
+
+
+def test_a_move_that_did_not_land_is_offered_again_later(stamped, monkeypatch):
+    """A file sitting where the destination folder must go makes the rename
+    fail and the picture keeps its old folder. The check has to stay owed, or
+    the finder never offers the picture again and its folder stays untrue."""
+    from pixlstash.tasks.layout_move_finder import LayoutMoveFinder
+
+    session, root = stamped["session"], stamped["root"]
+    picture_id = stamped["picture_id"]
+    _swap_project(stamped)
+    blocker = os.path.join(root, "Client · Nordvik")
+    with open(blocker, "wb") as handle:
+        handle.write(b"not a folder")
+    clock = [_due(session, picture_id)]
+    monkeypatch.setattr(time, "time", lambda: clock[0])
+    finder = LayoutMoveFinder(_StubVault(session, root))
+
+    task = finder.find_task()
+    task.run()
+    finder.on_task_complete(task, None)
+    assert finder.find_task() is None, "not again on the very next cycle"
+
+    os.remove(blocker)
+    clock[0] += 3600
+    task = finder.find_task()
+    assert task is not None, "the move that did not land is never tried again"
+    task.run()
+    session.expire_all()
+    assert session.get(Picture, picture_id).file_path == (
+        "Client · Nordvik/Mira/2026-08/0412.png"
+    )
 
 
 # ---------------------------------------------------------------------------

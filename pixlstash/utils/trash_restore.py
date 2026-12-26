@@ -38,10 +38,13 @@ from urllib.parse import unquote_to_bytes
 from pixlstash.pixl_logging import get_logger
 from pixlstash.services.model_mover import (
     PARTIAL_SUFFIX,
+    _give_claim_back,
+    copy_flushed,
     discard_partial,
     discard_partial_tree,
     publish_no_clobber,
 )
+from pixlstash.services.portable_identity import _fsync_directory
 
 if sys.platform not in ("win32", "darwin"):
     # Where send2trash's own freedesktop code puts things; it reads os.getuid at
@@ -121,7 +124,12 @@ def _put_back(data: str, original: str) -> None:
             if exc.errno != errno.EXDEV:
                 raise
         try:
-            shutil.copytree(data, original, symlinks=True)  # refuses an existing one
+            shutil.copytree(  # refuses an existing one
+                data, original, symlinks=True, copy_function=copy_flushed
+            )
+            for folder, _dirs, _files in os.walk(original, topdown=False):
+                _fsync_directory(folder)
+            _fsync_directory(os.path.dirname(original))
         except FileExistsError:
             raise
         except OSError:
@@ -139,10 +147,16 @@ def _put_back(data: str, original: str) -> None:
     # original, then publish that copy the same no-clobber way.
     partial = original + PARTIAL_SUFFIX
     try:
-        shutil.copy2(data, partial)
+        copy_flushed(data, partial)
+        restored = os.lstat(partial)
         publish_no_clobber(partial, original)
     except OSError:
         discard_partial(partial)
+        raise
+    try:
+        _fsync_directory(os.path.dirname(original))
+    except OSError:
+        _give_claim_back(original, restored)  # it is in the way of a retry
         raise
     os.remove(data)
 

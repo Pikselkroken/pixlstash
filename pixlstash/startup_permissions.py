@@ -18,6 +18,7 @@ from typing import Iterable
 
 from platformdirs import user_config_dir
 
+from pixlstash.pixl_logging import get_logger
 from pixlstash.trusted_sqlite import (
     TrustedSQLiteLocation,
     TrustedSQLiteLocationError,
@@ -26,7 +27,12 @@ from pixlstash.trusted_sqlite import (
 from pixlstash.utils.sqlite_uri import sqlite_file_uri
 
 
+logger = get_logger(__name__)
+
 PERMISSION_REPAIR_ENV = "PIXLSTASH_REPAIR_PERMISSIONS"
+
+# What :func:`active_library_root` raises for a hub that could not be read.
+HUB_READ_ERRORS = (sqlite3.Error, TrustedSQLiteLocationError, OSError)
 
 _SQLITE_SIDECARS = ("-wal", "-shm", "-journal")
 
@@ -215,8 +221,17 @@ def _deduplicated(issues: Iterable[PermissionIssue]) -> list[PermissionIssue]:
     return unique
 
 
-def _active_library_root(hub_path: str) -> str | None:
-    """Read the active registered library after the hub has passed its guard."""
+def active_library_root(hub_path: str) -> str | None:
+    """Read the active registered library after the hub has passed its guard.
+
+    Returns:
+        The library's folder, or ``None`` when the hub names no active library.
+
+    Raises:
+        HUB_READ_ERRORS: The hub is there but could not be read, for example
+            because another process has it locked, so which library is active is
+            not known.
+    """
 
     if not os.path.isfile(hub_path):
         return None
@@ -232,15 +247,18 @@ def _active_library_root(hub_path: str) -> str | None:
             sqlite_file_uri(guard.path, read_only=True), uri=True, timeout=5
         )
         guard.verify_after_open()
+        if not connection.execute(
+            "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'library'"
+        ).fetchone():
+            return None
+        # A hub from before detaching existed has no ``attached`` column yet;
+        # every library in it is attached, and the hub is migrated right after.
+        columns = {info[1] for info in connection.execute("PRAGMA table_info(library)")}
+        attached = " AND attached = 1" if "attached" in columns else ""
         row = connection.execute(
-            "SELECT path FROM library WHERE is_active = 1 AND attached = 1 LIMIT 1"
+            f"SELECT path FROM library WHERE is_active = 1{attached} LIMIT 1"
         ).fetchone()
         return str(row[0]) if row and row[0] else None
-    except (sqlite3.Error, TrustedSQLiteLocationError, OSError):
-        # A missing/legacy schema simply has no registered active library yet.
-        # Non-mode trust failures are left to the authoritative startup guard;
-        # they are intentionally not converted into a chmod offer.
-        return None
     finally:
         if connection is not None:
             connection.close()
@@ -284,7 +302,18 @@ def find_startup_permission_issues(
     # A second discovery pass after repair then picks up a switched active library.
     roots = [configured_image_root] if configured_image_root else []
     if not issues:
-        active = _active_library_root(hub_path)
+        try:
+            active = active_library_root(hub_path)
+        except HUB_READ_ERRORS as exc:
+            # Left to the authoritative startup guard; intentionally not
+            # converted into a chmod offer.
+            logger.warning(
+                "Could not read the active library from %s, so its permissions "
+                "are not checked: %s",
+                hub_path,
+                exc,
+            )
+            active = None
         if active:
             roots.append(active)
 

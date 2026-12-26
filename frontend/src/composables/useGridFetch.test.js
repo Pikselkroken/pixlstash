@@ -93,6 +93,7 @@ function makeHarness({
     collapseStackImages: (x) => x,
     mapGridImages: (x) => x,
     syncExpandAllStacksFromFetchedImages: vi.fn(),
+    reloadStackMembers: vi.fn(),
     refreshExpandedStacksAfterFetch: vi.fn(),
     resetThumbnailState: vi.fn(),
     triggerNewImageHighlight: vi.fn(),
@@ -153,6 +154,18 @@ describe("useGridFetch: the first load lands under an open lightbox", () => {
 
     expect(refs.allGridImages.value.map((r) => r.id)).toEqual([11, 12, 13]);
     expect(refs.pendingLightboxGridRefresh.value).toBe(false);
+  });
+
+  it("answers success once the streamed grid is complete", async () => {
+    const pics = [{ id: 11 }, { id: 12 }, { id: 13 }];
+    getPictureCount.mockResolvedValue({ count: pics.length });
+    streamPictures.mockResolvedValue({ pictures: pics });
+    const { grid, refs } = makeHarness();
+
+    const outcome = await grid.fetchAllGridImages({ force: true });
+
+    expect(outcome).toEqual({ success: true, fetchMode: "stream", error: null });
+    expect(refs.allGridImages.value.map((r) => r.id)).toEqual([11, 12, 13]);
   });
 
   it("writes a search's rows to the grid, not to the parked list", async () => {
@@ -230,6 +243,35 @@ describe("useGridFetch streaming path", () => {
 
     selection.selectedCharacter = "7";
     await grid.fetchAllGridImages({ force: true });
+    expect(grid.loadFoldsStacks.value).toBe(true);
+  });
+
+  it("keeps every stack member under the Random sort, with its seed on every request (#3822)", async () => {
+    getPictureCount.mockResolvedValue({ count: 2 });
+    streamPictures.mockResolvedValue({
+      pictures: [
+        { id: 1, stack_id: 7 },
+        { id: 2, stack_id: 7 },
+      ],
+      done: true,
+      next_offset: 2,
+    });
+    const { grid } = makeHarness({
+      selectedSort: "RANDOM",
+      storeOverrides: { randomSeed: 4242 },
+    });
+
+    await grid.fetchAllGridImages({ force: true });
+    const streamQuery = streamPictures.mock.calls[0][0];
+    expect(streamQuery).toContain("sort=RANDOM");
+    expect(streamQuery).toContain("sort_seed=4242");
+    expect(getPictureCount.mock.calls[0][0]).toContain("sort_seed=4242");
+    expect(grid.loadFoldsStacks.value).toBe(false);
+    expect(grid.buildPictureIdsQueryParams()).toContain("sort_seed=4242");
+
+    useSortStore().selectedSort = "DATE";
+    await grid.fetchAllGridImages({ force: true });
+    expect(streamPictures.mock.calls.at(-1)[0]).not.toContain("sort_seed");
     expect(grid.loadFoldsStacks.value).toBe(true);
   });
 
@@ -1121,5 +1163,37 @@ describe("useGridFetch: a refetch that keeps the place on a large library (#3417
 
     const modes = callbacks.onGridFetchDone.mock.calls.map((c) => c[0].fetchMode);
     expect(modes).toEqual(["stream-in-place", "stream"]);
+  });
+
+  it("hands a new sort's swap over whole, and leaves the scroll to it", async () => {
+    const { grid, refs, callbacks } = loadedHarness();
+    const old = refs.allGridImages.value;
+    refs.preserveScrollOnNextFetch.value = true;
+    const swapImages = vi.fn((apply) => {
+      expect(refs.allGridImages.value).toBe(old);
+      apply();
+      expect(refs.allGridImages.value).toHaveLength(TOTAL);
+    });
+
+    await grid.fetchAllGridImages({ force: true, swapImages });
+
+    expect(swapImages).toHaveBeenCalledTimes(1);
+    expect(callbacks.onGridFetchDone.mock.calls[0][0].fetchMode).toBe(
+      "stream-in-place",
+    );
+    expect(refs.pendingScrollTop.value).toBe(null);
+  });
+
+  it("empties the grid when a new sort fails, so no old order stays under it", async () => {
+    vi.spyOn(console, "warn").mockImplementation(() => {});
+    const { grid, refs } = loadedHarness();
+    streamPictures.mockRejectedValue(new Error("down"));
+    const swapImages = vi.fn();
+
+    const result = await grid.fetchAllGridImages({ force: true, swapImages });
+
+    expect(result.success).toBe(false);
+    expect(swapImages).not.toHaveBeenCalled();
+    expect(refs.allGridImages.value).toEqual([]);
   });
 });

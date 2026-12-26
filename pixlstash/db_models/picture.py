@@ -1,4 +1,5 @@
 import base64
+import hashlib
 import json
 import sys
 import numpy as np
@@ -7,7 +8,7 @@ from dataclasses import dataclass
 from datetime import datetime
 
 from enum import Enum, auto, IntEnum
-from sqlalchemy import Float, Index, String, desc, func, or_, text
+from sqlalchemy import Float, Index, Select, String, desc, func, or_, text
 from sqlalchemy.orm import aliased, load_only, selectinload
 from sqlalchemy.sql.elements import ColumnElement
 from sqlalchemy.types import LargeBinary
@@ -40,7 +41,7 @@ from .tag import Tag
 from .tag_prediction import TagPrediction
 
 from pixlstash.pixl_logging import get_logger
-from pixlstash.utils.sql_chunking import chunked
+from pixlstash.utils.sql_chunking import SQLITE_ID_CHUNK, chunked
 from .library import LibraryScoped
 
 if TYPE_CHECKING:
@@ -67,6 +68,11 @@ class SortMechanism:
         SMART_SCORE = auto()
         TEXT_CONTENT = auto()
         STACK_UPDATED_AT = auto()
+        RANDOM = auto()
+
+    # The random order works mod this prime (2**31 - 1), so every product
+    # stays below 2**62 and SQLite keeps integer arithmetic.
+    RANDOM_PRIME = 2_147_483_647
 
     MECHANISMS = {
         Keys.DATE: {
@@ -97,6 +103,10 @@ class SortMechanism:
             "field": None,  # Special case, orders through PictureStack
             "description": "Recently changed stacks",
         },
+        Keys.RANDOM: {
+            "field": None,  # Special case, a seeded hash of the picture id
+            "description": "Random",
+        },
         Keys.CHARACTER_LIKENESS: {
             "field": "character_likeness",
             "description": "Similarity to ...",
@@ -107,13 +117,31 @@ class SortMechanism:
         },
     }
 
-    def __init__(self, key, descending: bool = True):
+    def __init__(self, key, descending: bool = True, seed: int = 0):
         self.key = key
         self.descending = descending
+        self.seed = seed
 
     @property
     def field(self):
         return self.MECHANISMS[self.key]["field"]
+
+    def random_key(self, id_column) -> ColumnElement:
+        """The random order's sort key for *id_column*, fixed by the seed.
+
+        A random cubic polynomial over the integers mod a prime: a 4-wise
+        independent hash (Carter and Wegman), written with Horner's rule so
+        SQL can compute it. The same seed gives the same order on every page
+        and reload; another seed gives an unrelated order. Two ids can share
+        a key, so callers break ties by id.
+        """
+        digest = hashlib.blake2b(str(self.seed).encode(), digest_size=32).digest()
+        prime = self.RANDOM_PRIME
+        a0, a1, a2, a3 = (
+            int.from_bytes(digest[i : i + 8], "little") % prime for i in range(0, 32, 8)
+        )
+        x = id_column % prime
+        return ((((a3 * x + a2) % prime) * x + a1) % prime * x + a0) % prime
 
     @classmethod
     def all(cls):
@@ -124,10 +152,12 @@ class SortMechanism:
         return mechanisms
 
     @classmethod
-    def from_string(cls, key_string: str, descending: bool = True) -> "SortMechanism":
+    def from_string(
+        cls, key_string: str, descending: bool = True, seed: int = 0
+    ) -> "SortMechanism":
         # Try by name
         if key_string in cls.Keys.__members__:
-            return SortMechanism(cls.Keys[key_string], descending=descending)
+            return SortMechanism(cls.Keys[key_string], descending=descending, seed=seed)
 
         raise ValueError(f"{key_string!r} is not a valid SortMechanism")
 
@@ -218,6 +248,38 @@ def _scope_predicates_for_leaders(
         created_from=created_from, created_before=created_before
     ).created_predicates()
     return predicates
+
+
+def _picture_id_filter(session, ids, *, repeated: bool):
+    """Return an ``id`` filter value one statement can test for any number of ids.
+
+    A list, tuple or set becomes a list of ints; an entry that is not an
+    integer is dropped, since it matches no picture. A list longer than
+    ``SQLITE_ID_CHUNK`` would pass SQLite's bound-variable limit, so it is
+    written to a temp table and a SELECT over that table is returned.
+    ``repeated`` says the statement tests the ids more than once (the
+    stack-leader and ComfyUI member tests repeat the scope), so the ids always
+    go to the table then. A scalar id or a SELECT is returned unchanged.
+    """
+    if not isinstance(ids, (list, tuple, set, frozenset)):
+        return ids
+    id_list: list[int] = []
+    for raw in ids:
+        try:
+            id_list.append(int(raw))
+        except (TypeError, ValueError):
+            logger.warning(
+                "Ignoring picture id %r in an id filter: it is not an integer, "
+                "so it matches no picture",
+                raw,
+            )
+    if not repeated and len(id_list) <= SQLITE_ID_CHUNK:
+        return id_list
+    # Imported lazily: pixlstash.utils.service imports the export utilities,
+    # which import this module.
+    from pixlstash.utils.service.scope_table import scope_id_subquery
+
+    return scope_id_subquery(session, id_list, name="_pixlstash_find_id_scope")
 
 
 @dataclass(frozen=True)
@@ -766,6 +828,19 @@ class Picture(LibraryScoped, table=True):
             "id",
             sqlite_where=text("drawn_faces_checked IS NULL"),
         ),
+        # Match the grid's default date order. The trailing columns cover
+        # the unscored id list and count without reading wide picture rows.
+        Index(
+            "ix_picture_unscored",
+            "deleted",
+            "created_at",
+            "id",
+            "score",
+            "imported_at",
+            "stack_id",
+            "stack_position",
+            sqlite_where=text("score IS NULL OR score = 0"),
+        ),
         # "Favourites only": a few hundred rows out of tens of thousands, so
         # only the favourites are in the index.
         Index(
@@ -839,6 +914,7 @@ class Picture(LibraryScoped, table=True):
         fuzzy_weight: float = 0.5,
         embedding_weight: float = 0.5,
         text_match_weight: float = 0.0,
+        match_prompts: bool = False,
         match_floors: Optional[dict[str, float]] = None,
         threshold: float = 0.0,
         offset: int = 0,
@@ -872,14 +948,18 @@ class Picture(LibraryScoped, table=True):
         Text read out of a picture adds ``text_match_weight`` when every query
         word appears in it (``ocr_text_match``), and nothing otherwise, so a
         picture full of words gains nothing on searches its words do not answer.
-        The search route passes ``database.OCR_TEXT_MATCH_WEIGHT``.
+        So does a description that holds every query word
+        (``description_text_match``) and, with ``match_prompts``, a prompt that
+        does (``prompt_text_match``). The search route passes
+        ``database.OCR_TEXT_MATCH_WEIGHT``, and ``match_prompts`` for a request
+        that may read the prompt: a match tells which words it holds.
 
         ``match_floors`` keeps only the pictures that answer the query: a row
         stays when its CLIP cosine, SBERT cosine or tag match reaches that
-        signal's floor, or its text matches. No floor on the combined score
-        can do this, because a tagged or captioned picture scores more for
-        nonsense than an untagged one does for a true visual match. The search
-        route passes ``database.SEARCH_MATCH_FLOORS``.
+        signal's floor, or its text, description or prompt words match. No
+        floor on the combined score can do this, because a tagged or captioned
+        picture scores more for nonsense than an untagged one does for a true
+        visual match. The search route passes ``database.SEARCH_MATCH_FLOORS``.
 
         The query embeddings come in as values, not as encoder callables,
         because this runs inside a database task: an encode here would hold the
@@ -894,6 +974,13 @@ class Picture(LibraryScoped, table=True):
             return []
         # Imported lazily to avoid a circular import (predicate_filter imports Picture).
         from pixlstash.utils.query.predicate_filter import PredicateFilter
+
+        # The statement tests the candidates twice (tags and pictures).
+        candidate_scope = (
+            _picture_id_filter(session, candidate_ids, repeated=True)
+            if candidate_ids
+            else None
+        )
 
         # 1. SBERT embedding for tag search (Text-to-Text)
         if query_embedding is None:
@@ -920,8 +1007,8 @@ class Picture(LibraryScoped, table=True):
             ).label("min_tag_dist"),
         ).group_by(Tag.picture_id)
 
-        if candidate_ids:
-            tag_query = tag_query.where(Tag.picture_id.in_(candidate_ids))
+        if candidate_scope is not None:
+            tag_query = tag_query.where(Tag.picture_id.in_(candidate_scope))
 
         tag_subq = tag_query.subquery()
 
@@ -958,9 +1045,15 @@ class Picture(LibraryScoped, table=True):
         )
         fuzzy_score = func.pow(raw_fuzzy_score, 1.5)
         # Skipped outright at weight 0 rather than evaluated and multiplied away.
-        text_match_score = (
-            func.ocr_text_match(cls.ocr_text, query) if text_match_weight else 0.0
-        )
+        text_matches = [
+            func.ocr_text_match(cls.ocr_text, query),
+            func.description_text_match(cls.description, query),
+        ]
+        if match_prompts:
+            text_matches.append(
+                func.prompt_text_match(cls.comfyui_positive_prompt, query)
+            )
+        text_match_score = func.max(*text_matches) if text_match_weight else 0.0
 
         # Main query: join pictures with tag_subq, compute combined score
         stmt = (
@@ -1017,8 +1110,8 @@ class Picture(LibraryScoped, table=True):
             for rel_attr in rel_attrs:
                 stmt = stmt.options(selectinload(rel_attr))
 
-        if candidate_ids:
-            stmt = stmt.where(cls.id.in_(candidate_ids))
+        if candidate_scope is not None:
+            stmt = stmt.where(cls.id.in_(candidate_scope))
 
         # Lifecycle + intrinsic predicates via the shared compiler.  semantic_search
         # carries a subset of the vocabulary (no hidden-tags / confidence / face /
@@ -1226,6 +1319,11 @@ class Picture(LibraryScoped, table=True):
         # was redundant (idempotent AND, no row drift) and is removed so the
         # filter has a single owner.
 
+        if "id" in search:
+            search["id"] = _picture_id_filter(
+                session, search["id"], repeated=stack_leaders_only
+            )
+
         for attr, value in search.items():
             if attr == "project_id":
                 membership_query = select(PictureProjectMember.picture_id).where(
@@ -1251,7 +1349,7 @@ class Picture(LibraryScoped, table=True):
                     )
                 continue
             if hasattr(cls, attr):
-                if isinstance(value, list):
+                if isinstance(value, (list, Select)):
                     query = query.where(getattr(cls, attr).in_(value))
                 else:
                     query = query.where(getattr(cls, attr) == value)
@@ -1295,14 +1393,6 @@ class Picture(LibraryScoped, table=True):
         leader_scope: list = []
         if stack_leaders_only:
             project_scope = search.get("project_id", _NO_PROJECT_SCOPE)
-            id_scope: list[int] = []
-            raw_id_scope = search.get("id")
-            if isinstance(raw_id_scope, (list, tuple, set)):
-                for raw in raw_id_scope:
-                    try:
-                        id_scope.append(int(raw))
-                    except (TypeError, ValueError):
-                        continue
 
             # Every narrowing that can hide a stack's global position-0 member,
             # collected in ONE list and answered by ONE rule
@@ -1312,20 +1402,10 @@ class Picture(LibraryScoped, table=True):
             # grid silently dropped every stack whose cover sat in a sibling
             # folder. The predicates must be the same ones the outer query
             # applies, so each is compiled from the same source.
-            if id_scope:
+            if isinstance(search.get("id"), Select):
                 # An id filter (a picture set, a share token's scope, a split).
-                # Read from a temp table: the leader and ComfyUI member tests
-                # each repeat the scope, and bound inline every repeat would
-                # bind every id again.
-                from pixlstash.utils.service.scope_table import scope_id_subquery
-
-                leader_scope.append(
-                    cls.id.in_(
-                        scope_id_subquery(
-                            session, id_scope, name="_pixlstash_leader_scope_ids"
-                        )
-                    )
-                )
+                # A single id is a lookup, not a scope, so it does not narrow.
+                leader_scope.append(cls.id.in_(search["id"]))
             if project_scope is not _NO_PROJECT_SCOPE and not isinstance(
                 project_scope, (list, tuple)
             ):
@@ -1406,6 +1486,12 @@ class Picture(LibraryScoped, table=True):
                     changed_at.desc() if sort_mech.descending else changed_at.asc(),
                     cls.id.desc() if sort_mech.descending else cls.id.asc(),
                 )
+            elif sort_mech.key == SortMechanism.Keys.RANDOM:
+                random_key = sort_mech.random_key(cls.id)
+                if sort_mech.descending:
+                    query = query.order_by(random_key.desc(), cls.id.desc())
+                else:
+                    query = query.order_by(random_key.asc(), cls.id.asc())
             elif sort_mech.key == SortMechanism.Keys.SCORE and guest_session_id:
                 # Guest session: sort by the guest's own score, falling back to
                 # picture.score when no guest_score row exists for this picture.
@@ -1606,6 +1692,9 @@ class Picture(LibraryScoped, table=True):
         )
 
         if picture_ids is not None:
+            picture_ids = _picture_id_filter(
+                session, picture_ids, repeated=stack_leaders_only
+            )
             query = query.where(Picture.id.in_(picture_ids))
 
         project_membership_query = select(PictureProjectMember.picture_id).where(
@@ -1667,16 +1756,7 @@ class Picture(LibraryScoped, table=True):
             # `stack_leader_filter`. This branch used to be a fourth private
             # copy of it, and the copy was the slow shape.
             if picture_ids is not None:
-                # A temp table, as in `find`.
-                from pixlstash.utils.service.scope_table import scope_id_subquery
-
-                leader_scope.append(
-                    cls.id.in_(
-                        scope_id_subquery(
-                            session, picture_ids, name="_pixlstash_leader_scope_ids"
-                        )
-                    )
-                )
+                leader_scope.append(cls.id.in_(picture_ids))
             if project_id is not None or only_unassigned_project:
                 project_members = select(PictureProjectMember.picture_id).where(
                     PictureProjectMember.picture_id == cls.id
@@ -1759,6 +1839,12 @@ class Picture(LibraryScoped, table=True):
                 query = query.order_by(
                     loose.asc(),
                     changed_at.desc() if sort_mech.descending else changed_at.asc(),
+                    Picture.id.desc() if sort_mech.descending else Picture.id.asc(),
+                )
+            elif sort_mech.key == SortMechanism.Keys.RANDOM:
+                random_key = sort_mech.random_key(Picture.id)
+                query = query.order_by(
+                    random_key.desc() if sort_mech.descending else random_key.asc(),
                     Picture.id.desc() if sort_mech.descending else Picture.id.asc(),
                 )
             elif sort_mech.key == SortMechanism.Keys.SCORE and guest_session_id:
@@ -2116,7 +2202,8 @@ class Picture(LibraryScoped, table=True):
         Returns:
             faces_by_pic: dict[picture_id, list[Face]]
         """
-        faces = session.exec(select(Face).where(Face.picture_id.in_(picture_ids))).all()
+        id_scope = _picture_id_filter(session, picture_ids, repeated=False)
+        faces = session.exec(select(Face).where(Face.picture_id.in_(id_scope))).all()
 
         faces_by_pic = {}
         for face in faces:

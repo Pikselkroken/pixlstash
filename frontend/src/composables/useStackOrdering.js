@@ -1,12 +1,14 @@
-import { ref, computed, toRaw } from "vue";
+import { ref, computed, toRaw, watch } from "vue";
 import {
   applyStackOrderToList,
   buildStackLeaderMap,
   buildStackReorderedMembers,
   getStackBadgeCount,
   getPictureStackId,
+  indexCardsById,
   moveStackMemberInOrder,
   normalizeStackIdValue,
+  rawRows,
   sortStackMembers,
 } from "../utils/stack.js";
 import { useNoticeStore } from "../stores/useNoticeStore";
@@ -31,12 +33,13 @@ import {
   getStack,
   listStackPictures,
   createStack,
-  setStackOrder,
+  setStackMemberPosition,
   removeStackMembers,
 } from "../api/stacks";
 import { useGridStore } from "../stores/useGridStore";
 import { useSortStore } from "../stores/useSortStore";
 import { errorDetail } from "../utils/apiError";
+import { isReadOnly } from "../utils/apiClient";
 
 const LIKENESS_GROUPS_SORT_KEY = "LIKENESS_GROUPS";
 
@@ -67,6 +70,7 @@ export function useStackOrdering(
     preserveScrollOnNextFetch,
     loadFoldsStacks,
     imagesLoading = ref(false),
+    dragSourceImageIds = ref(new Set()),
   },
   props,
   emit,
@@ -210,7 +214,7 @@ export function useStackOrdering(
 
   function mapGridImages(images) {
     const existingById = new Map(
-      allGridImages.value
+      rawRows(allGridImages.value)
         .filter((img) => img && img.id != null)
         .map((img) => [getPictureId(img.id), img]),
     );
@@ -271,11 +275,9 @@ export function useStackOrdering(
       .map((item) => String(item.id));
   }
 
-  function getLocalStackMembers(stackId) {
+  function getLocalStackMembers(stackId, rows = lastFetchedGridImages.value) {
     if (!stackId) return [];
-    const source = Array.isArray(lastFetchedGridImages.value)
-      ? lastFetchedGridImages.value
-      : [];
+    const source = Array.isArray(rows) ? rows : [];
     if (!source.length) return [];
     // An open stack is laid out in its own order, cover first, under any sort:
     // the sort places the stack, the stack orders its members. That is the
@@ -532,7 +534,9 @@ export function useStackOrdering(
   }
 
   function emitStackStats() {
-    const expandable = collectExpandableStackIds(lastFetchedGridImages.value);
+    const expandable = collectExpandableStackIds(
+      rawRows(lastFetchedGridImages.value),
+    );
     const expandableSet = new Set(expandable);
     let expanded = 0;
     for (const stackId of expandedStackIds.value || []) {
@@ -547,7 +551,9 @@ export function useStackOrdering(
   }
 
   function syncExpandAllStacksFromFetchedImages() {
-    const autoIds = collectExpandableStackIds(lastFetchedGridImages.value);
+    const autoIds = collectExpandableStackIds(
+      rawRows(lastFetchedGridImages.value),
+    );
     const autoIdSet = new Set(autoIds);
     const currentIds = Array.from(expandedStackIds.value || []);
     const nextIds = new Set(currentIds.filter((id) => autoIdSet.has(id)));
@@ -575,10 +581,8 @@ export function useStackOrdering(
    * @returns {Array<Object>}
    */
   function rebuildSource() {
-    const fetched = Array.isArray(lastFetchedGridImages.value)
-      ? lastFetchedGridImages.value
-      : [];
-    const grid = Array.isArray(allGridImages.value) ? allGridImages.value : [];
+    const fetched = rawRows(lastFetchedGridImages.value);
+    const grid = rawRows(allGridImages.value);
     if (!grid.some((img) => img?.id == null)) return fetched;
     const fetchedIds = new Set(fetched.map((img) => getPictureId(img?.id)));
     // Placeholders by the last still-fetched picture before them (null: none).
@@ -624,12 +628,24 @@ export function useStackOrdering(
     updateVisibleThumbnails();
   }
 
-  async function ensureStackMembersLoaded(stackId, expectedCount = null) {
+  /**
+   * @param {string} stackId
+   * @param {number|null} [expectedCount] - the stack's size, when known.
+   * @param {Object} [options]
+   * @param {Array<Object>} [options.freshRows] - the rows a grid read has just
+   *   brought. Members held from before it are out of date, so they are taken
+   *   from these rows, or read again when the rows do not hold them all.
+   */
+  async function ensureStackMembersLoaded(
+    stackId,
+    expectedCount = null,
+    { freshRows = null } = {},
+  ) {
     if (!stackId) return false;
     const expected = Number(expectedCount ?? 0);
     const minExpected =
       Number.isFinite(expected) && expected > 0 ? expected : 0;
-    const localMembers = getLocalStackMembers(stackId);
+    const localMembers = getLocalStackMembers(stackId, freshRows ?? undefined);
     if (
       localMembers.length &&
       (minExpected <= 0 || localMembers.length >= minExpected)
@@ -637,13 +653,13 @@ export function useStackOrdering(
       cacheExpandedStackMembers(stackId, localMembers);
       return true;
     }
-    const existing = expandedStackMembers.value.get(stackId);
+    const existing = freshRows ? null : expandedStackMembers.value.get(stackId);
     if (existing && Array.isArray(existing.images) && existing.images.length) {
       if (minExpected <= 0 || existing.images.length >= minExpected) {
         return true;
       }
     }
-    const inFlight = expandedStackLoadPromises.get(stackId);
+    const inFlight = freshRows ? null : expandedStackLoadPromises.get(stackId);
     if (inFlight) {
       await inFlight;
       const afterWait = expandedStackMembers.value.get(stackId);
@@ -659,7 +675,19 @@ export function useStackOrdering(
       nextLoading.add(stackId);
       expandedStackLoading.value = nextLoading;
       try {
-        const picsData = await listStackPictures(stackId);
+        // A read made while a move is being saved can miss that move: wait for
+        // the save, and read again when another started meanwhile.
+        let picsData;
+        let save;
+        do {
+          save = latestOrderSave.get(stackId);
+          await save;
+          picsData = await listStackPictures(stackId);
+        } while (latestOrderSave.get(stackId) !== save);
+        // A newer read of the same stack writes the list, not this one.
+        if (expandedStackLoadPromises.get(stackId) !== loadPromise) {
+          return await expandedStackLoadPromises.get(stackId);
+        }
         const pics = Array.isArray(picsData) ? picsData : [];
         const ordered = sortStackMembers(pics)
           .filter((img) => img && img.id != null)
@@ -680,15 +708,71 @@ export function useStackOrdering(
         console.error("Failed to load stack members:", e);
         return false;
       } finally {
-        const cleared = new Set(expandedStackLoading.value);
-        cleared.delete(stackId);
-        expandedStackLoading.value = cleared;
-        expandedStackLoadPromises.delete(stackId);
+        if (expandedStackLoadPromises.get(stackId) === loadPromise) {
+          const cleared = new Set(expandedStackLoading.value);
+          cleared.delete(stackId);
+          expandedStackLoading.value = cleared;
+          expandedStackLoadPromises.delete(stackId);
+        }
       }
     })();
 
     expandedStackLoadPromises.set(stackId, loadPromise);
     return await loadPromise;
+  }
+
+  /**
+   * Replace the member lists held from before a grid read (#4015). Runs before
+   * the new rows go on screen, so they are laid out once, in the new order.
+   *
+   * Only the open stacks on screen are read now. Every other list is dropped: a
+   * stack is read again when it is scrolled to or opened.
+   *
+   * @param {Array<Object>} freshRows - the rows the read brought.
+   */
+  async function reloadStackMembers(freshRows) {
+    const stillThere = new Set((freshRows ?? []).map(getPictureStackId));
+    const onScreen = new Map();
+    for (const img of allGridImages.value.slice(
+      visibleStart.value,
+      visibleEnd.value,
+    )) {
+      const stackId = getPictureStackId(img);
+      if (expandedStackIds.value.has(stackId) && stillThere.has(stackId)) {
+        onScreen.set(
+          stackId,
+          Math.max(onScreen.get(stackId) || 0, getStackBadgeCount(img)),
+        );
+      }
+    }
+    expandedStackMembers.value = new Map(
+      [...expandedStackMembers.value].filter(([id]) => onScreen.has(id)),
+    );
+    await Promise.all(
+      [...onScreen].map(([stackId, count]) =>
+        ensureStackMembersLoaded(stackId, count, { freshRows }),
+      ),
+    );
+  }
+
+  /**
+   * Read again the held member lists of the stacks these rows belong to. A
+   * cover that an undo brings back is missing from the list its stack was left
+   * with, and the rebuild would lay it out behind the others.
+   *
+   * @param {Array<Object>} rows - the rows about to join the grid.
+   */
+  async function rereadHeldStacks(rows) {
+    const held = new Set(
+      rows
+        .map(getPictureStackId)
+        .filter((stackId) => expandedStackMembers.value.has(stackId)),
+    );
+    await Promise.all(
+      [...held].map((stackId) =>
+        ensureStackMembersLoaded(stackId, null, { freshRows: [] }),
+      ),
+    );
   }
 
   async function refreshExpandedStacksAfterFetch() {
@@ -810,9 +894,27 @@ export function useStackOrdering(
     await refreshExpandedStacksAfterFetch();
   }
 
+  /**
+   * Run *close*, then deselect the pictures it took off the grid, so an action
+   * on the selection never reaches a picture the user cannot see.
+   */
+  function closeAndDeselectHidden(close) {
+    const gridIds = () =>
+      new Set(allGridImages.value.map((img) => String(img?.id)));
+    const before = gridIds();
+    close();
+    const after = gridIds();
+    const kept = selectedImageIds.value.filter(
+      (id) => after.has(String(id)) || !before.has(String(id)),
+    );
+    if (kept.length !== selectedImageIds.value.length) {
+      selectedImageIds.value = kept;
+    }
+  }
+
   async function collapseAllStacks() {
     expandedStackIds.value = new Set();
-    rebuildGridImagesFromLastFetch();
+    closeAndDeselectHidden(rebuildGridImagesFromLastFetch);
     await refreshExpandedStacksAfterFetch();
   }
 
@@ -823,7 +925,7 @@ export function useStackOrdering(
       const nextIds = new Set(expandedStackIds.value);
       nextIds.delete(stackId);
       expandedStackIds.value = nextIds;
-      removeExpandedStackMembers(stackId);
+      closeAndDeselectHidden(() => removeExpandedStackMembers(stackId));
       return;
     }
     const nextIds = new Set(expandedStackIds.value);
@@ -956,6 +1058,89 @@ export function useStackOrdering(
     return { stackId, imageId: String(sourceId) };
   }
 
+  // ── Drop pictures onto a stack (#3324) ────────────────────────────────────
+  // The tile a drag would add its pictures to; drawn as a drop ring.
+  const stackAddHoverId = ref(null);
+  // Built once per grid change, not on every dragover event.
+  const gridImageById = computed(
+    () =>
+      new Map(
+        allGridImages.value
+          .filter((item) => item?.id != null)
+          .map((item) => [String(item.id), item]),
+      ),
+  );
+  // A drag cancelled over a tile ends without a dragleave in some browsers.
+  watch(dragSourceImageIds, (ids) => {
+    if (!ids?.size) stackAddHoverId.value = null;
+  });
+
+  /**
+   * The pictures a drag would add to `img`'s stack, or null when the drop is
+   * not an add: `img` is loose, every dragged picture is already in the stack
+   * (that is a reorder), or one of them is a member of another OPEN stack. The
+   * server stacks a picture's whole stack with it, so dragging one member out
+   * of an open stack would pull all its siblings along; a collapsed tile stands
+   * for its whole stack, so dragging one merges the two stacks, as Stack does.
+   *
+   * @param {Object} img - the tile under the pointer.
+   * @param {Array<string|number>} ids - the dragged pictures.
+   * @returns {Array<string>|null}
+   */
+  function getStackAddIds(img, ids) {
+    if (isReadOnly.value || img?.id == null) return null;
+    const stackId = getPictureStackId(img);
+    if (!stackId || !ids?.length) return null;
+    const byId = gridImageById.value;
+    const adding = [];
+    for (const id of ids) {
+      const source = byId.get(String(id));
+      // Not on screen: which stack it is in is unknown, and it may be one
+      // whose siblings the server would pull along. Refuse.
+      if (!source) return null;
+      const sourceStackId = getPictureStackId(source);
+      if (sourceStackId === stackId) continue;
+      if (sourceStackId && expandedStackIds.value.has(sourceStackId)) {
+        return null;
+      }
+      adding.push(String(id));
+    }
+    return adding.length ? adding : null;
+  }
+
+  function getDragIdsFromEvent(event) {
+    const payload = readInternalDragPayload(event?.dataTransfer);
+    if (payload?.type === "image-ids" && Array.isArray(payload.imageIds)) {
+      return payload.imageIds;
+    }
+    // During dragover the JSON body is protected; the grid's own drag says
+    // which pictures it carries.
+    return [...dragSourceImageIds.value];
+  }
+
+  async function addPicturesToStack(img, adding) {
+    try {
+      // The target leads, so the server keeps its stack when it merges.
+      await createStack([img.id, ...adding].map(Number));
+      const selected = new Set((selectedImageIds.value || []).map(String));
+      if (adding.some((id) => selected.has(id))) clearSelection();
+    } catch (err) {
+      console.error("Failed to add pictures to a stack", {
+        targetId: img.id,
+        pictureIds: adding,
+        err,
+      });
+      noticeStore.error(
+        isLockedRefusal(err) && lockedSetsSentence(lockedSets(err))
+          ? `Couldn't add to the stack: ${lockedSetsSentence(lockedSets(err))}`
+          : `Couldn't add to the stack. ${errorDetail(err) || err?.message || ""}`.trim(),
+        { key: "stack-add" },
+      );
+    }
+    preserveScrollOnNextFetch.value = true;
+    debouncedFetchAllGridImages();
+  }
+
   function handleStackReorderDragOver(img, event) {
     let drag = stackReorderDrag.value;
     if (!drag) {
@@ -965,9 +1150,21 @@ export function useStackOrdering(
         stackReorderDrag.value = drag;
       }
     }
-    if (!drag || !img?.id) return;
+    if (!img?.id) return;
     const stackId = getPictureStackId(img);
-    if (!stackId || stackId !== drag.stackId) return;
+    if (!drag || !stackId || stackId !== drag.stackId) {
+      if (!getStackAddIds(img, getDragIdsFromEvent(event))) {
+        stackAddHoverId.value = null;
+        return;
+      }
+      event.preventDefault();
+      event.stopPropagation();
+      stackAddHoverId.value = String(img.id);
+      if (event?.dataTransfer) {
+        event.dataTransfer.dropEffect = dropEffectFor(event.dataTransfer);
+      }
+      return;
+    }
     event.preventDefault();
     event.stopPropagation();
     setStackReorderHoverId(img.id);
@@ -987,6 +1184,13 @@ export function useStackOrdering(
   }
 
   function handleStackReorderDragLeave(img, event) {
+    if (
+      img?.id != null &&
+      stackAddHoverId.value === String(img.id) &&
+      !event?.currentTarget?.contains?.(event?.relatedTarget)
+    ) {
+      stackAddHoverId.value = null;
+    }
     if (!stackReorderHoverId.value || !img?.id) return;
     if (String(img.id) !== stackReorderHoverId.value) return;
     const nextTarget = event?.relatedTarget;
@@ -1032,33 +1236,58 @@ export function useStackOrdering(
     lastFetchedGridImages.value = nextFetched;
   }
 
-  // The latest save per stack. A failed save only puts its previous order back
-  // when nothing newer was sent: a later move was made on top of this one, and
-  // its own save is what decides the stack's order now.
+  // The latest save per stack, as its promise. A failed save only puts its
+  // previous order back when nothing newer was sent: a later move was made on
+  // top of this one, and its own save is what decides the stack's order now.
   const latestOrderSave = new Map();
 
-  async function persistStackOrder(stackId, orderedIds, previousIds) {
-    if (!stackId || !orderedIds.length) return;
-    const token = (latestOrderSave.get(stackId) || 0) + 1;
-    latestOrderSave.set(stackId, token);
+  /**
+   * Save one picture's new place. Only that picture is sent, so a screen that
+   * shows an old order cannot write the rest of it back (#4015). The answer is
+   * the order the server holds: when it is not the one on screen, the screen
+   * was out of date and the grid is read again.
+   */
+  function persistStackMove(stackId, pictureId, orderedIds, previousIds) {
+    const isLatest = () => latestOrderSave.get(stackId) === save;
+    const save = saveStackMove(
+      stackId,
+      pictureId,
+      orderedIds,
+      previousIds,
+      isLatest,
+    );
+    latestOrderSave.set(stackId, save);
+  }
+
+  async function saveStackMove(
+    stackId,
+    pictureId,
+    orderedIds,
+    previousIds,
+    isLatest,
+  ) {
     try {
-      await setStackOrder(
+      const saved = await setStackMemberPosition(
         stackId,
-        orderedIds.map((id) => Number(id)).filter(Number.isFinite),
+        Number(pictureId),
+        orderedIds.indexOf(String(pictureId)),
       );
+      const savedIds = saved?.picture_ids;
+      if (
+        isLatest() &&
+        Array.isArray(savedIds) &&
+        // Scrapheap members follow the live ones.
+        !arraysEqualByString(savedIds.slice(0, orderedIds.length), orderedIds)
+      ) {
+        refetchAfterStackWrite();
+      }
     } catch (err) {
       console.error(`Failed to save the order of stack ${stackId}`, err);
       noticeStore.error(
         `Couldn't save the stack order. ${errorDetail(err) || err?.message || "The previous order was restored."}`,
         { key: "stack-order-save" },
       );
-      if (
-        latestOrderSave.get(stackId) === token &&
-        Array.isArray(previousIds) &&
-        previousIds.length
-      ) {
-        applyStackOrderLocal(stackId, previousIds);
-      }
+      if (isLatest()) applyStackOrderLocal(stackId, previousIds);
     }
   }
 
@@ -1068,13 +1297,21 @@ export function useStackOrdering(
     const hoverSide = stackReorderHoverSide.value;
     setStackReorderHoverId(null);
     setStackReorderHoverSide(null);
+    stackAddHoverId.value = null;
     if (!drag) {
       const sourceId = getDragImageIdFromEvent(event);
       drag = buildStackReorderDragState(sourceId);
     }
-    if (!drag || !img?.id) return;
+    if (!img?.id) return;
     const stackId = getPictureStackId(img);
-    if (!stackId || stackId !== drag.stackId) return;
+    if (!drag || !stackId || stackId !== drag.stackId) {
+      const adding = getStackAddIds(img, getDragIdsFromEvent(event));
+      if (!adding) return;
+      event.preventDefault();
+      event.stopPropagation();
+      void addPicturesToStack(img, adding);
+      return;
+    }
     event.preventDefault();
     event.stopPropagation();
     const sourceId = String(drag.imageId);
@@ -1101,7 +1338,7 @@ export function useStackOrdering(
     nextIds.splice(insertIndex, 0, moved);
 
     applyStackOrderLocal(stackId, nextIds);
-    void persistStackOrder(stackId, nextIds, currentIds);
+    persistStackMove(stackId, sourceId, nextIds, currentIds);
   }
 
   // ── Make cover / Move earlier / Move later ────────────────────────────────
@@ -1173,7 +1410,7 @@ export function useStackOrdering(
     const nextIds = moveStackMemberInOrder(currentIds, pictureId, where);
     if (!nextIds) return false;
     applyStackOrderLocal(place.stackId, nextIds);
-    void persistStackOrder(place.stackId, nextIds, currentIds);
+    persistStackMove(place.stackId, pictureId, nextIds, currentIds);
     return true;
   }
 
@@ -1548,13 +1785,9 @@ export function useStackOrdering(
   // 40k-card walk per click is what made switching the selection take seconds
   // in a large library (#3336). ImageGrid keeps its own copy of this index for
   // its own computeds.
-  const gridCardById = computed(() => {
-    const byId = new Map();
-    for (const img of allGridImages.value || []) {
-      if (img?.id != null) byId.set(String(img.id), img);
-    }
-    return byId;
-  });
+  const gridCardById = computed(() =>
+    indexCardsById(rawRows(allGridImages.value)),
+  );
 
   const selectedStackId = computed(() => {
     const ids = Array.isArray(selectedImageIds.value)
@@ -1618,6 +1851,8 @@ export function useStackOrdering(
     isStackExpandedForImage,
     // Stack expand / collapse
     rebuildGridImagesFromLastFetch,
+    reloadStackMembers,
+    rereadHeldStacks,
     refreshExpandedStacksAfterFetch,
     loadExpandedStacksInView,
     expandAllStacks,
@@ -1627,7 +1862,8 @@ export function useStackOrdering(
     emitStackStats,
     syncExpandAllStacksFromFetchedImages,
     collectExpandableStackIds,
-    // Stack reorder drag
+    // Stack reorder drag, and dropping pictures onto a stack
+    stackAddHoverId,
     handleStackReorderDragOver,
     handleStackReorderDragLeave,
     handleStackReorderDrop,

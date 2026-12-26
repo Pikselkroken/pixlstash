@@ -61,7 +61,8 @@ function makeNav({
     searchResultsActive: ref(searchResultsActive),
     filtersActive: ref(filtersActive),
     selectedImageIds,
-    lastSelectedImageId,
+    // A ref, as ImageGrid passes useMultiSelect's: the anchor clicks set too.
+    lastSelectedImageId: ref(lastSelectedImageId),
     cursorIdx: ref(cursorIdx),
     isMultiCharacterView: ref(false),
     isSetOverlapView: ref(false),
@@ -205,6 +206,151 @@ describe("useGridKeyboardNav - keys pressed in a dialog or menu", () => {
     }
 
     expect(deleteSelected).toHaveBeenCalledTimes(1);
+  });
+
+  // Up and Down on a menu's trigger open the menu or step into it, and the
+  // arrows inside a menu move between its rows. A menu has no scrim, and its
+  // trigger sits outside the overlay, so neither guard above catches them.
+  it("leaves the arrows to a menu trigger and to a menu outside an overlay", () => {
+    const { handleKeyDown, deps, focusCursor } = makeNav({ cursorIdx: 1 });
+    const page = document.createElement("div");
+    page.innerHTML =
+      '<button type="button" class="sort" aria-haspopup="menu" aria-expanded="true">Sort</button>' +
+      '<button type="button" class="more" aria-haspopup="true" aria-expanded="false">More</button>' +
+      '<div class="ctx-menu" role="menu"><button type="button" class="row">Item</button></div>';
+    document.body.appendChild(page);
+    try {
+      for (const [selector, keys] of [
+        [".sort", ["ArrowDown", "ArrowUp"]],
+        [".more", ["ArrowDown", "ArrowUp"]],
+        [".row", ["ArrowDown", "ArrowUp", "ArrowLeft", "ArrowRight"]],
+      ]) {
+        for (const key of keys) {
+          const e = keyEvent({ key, target: page.querySelector(selector) });
+          handleKeyDown(e);
+          expect(e.preventDefault, `${key} on ${selector}`).not.toHaveBeenCalled();
+        }
+      }
+    } finally {
+      page.remove();
+    }
+
+    expect(deps.cursorIdx.value).toBe(1);
+    expect(focusCursor).not.toHaveBeenCalled();
+  });
+
+  it("still moves the cursor from a plain button or from the page", () => {
+    const { handleKeyDown, deps } = makeNav({ cursorIdx: 0 });
+    const page = document.createElement("div");
+    page.innerHTML =
+      '<button type="button" class="plain">Filter</button>' +
+      '<button type="button" class="sort" aria-haspopup="menu">Sort</button>';
+    document.body.appendChild(page);
+    try {
+      handleKeyDown(
+        keyEvent({ key: "ArrowRight", target: page.querySelector(".plain") }),
+      );
+      expect(deps.cursorIdx.value).toBe(1);
+      // Left and Right are not a menu trigger's keys, so they stay the grid's.
+      handleKeyDown(
+        keyEvent({ key: "ArrowRight", target: page.querySelector(".sort") }),
+      );
+      expect(deps.cursorIdx.value).toBe(2);
+      handleKeyDown(keyEvent({ key: "ArrowLeft", target: document.body }));
+    } finally {
+      page.remove();
+    }
+
+    expect(deps.cursorIdx.value).toBe(1);
+  });
+});
+
+// Enter and Space on a focused control outside the grid are that control's:
+// they press a toolbar button or a sidebar row, and the grid listens on the
+// window. With focus on a tile or on the page they stay the grid's. Delete and
+// Backspace do nothing on a button, so they stay the grid's there too.
+describe("useGridKeyboardNav - activation keys on a focused control", () => {
+  const KEYS = ["Enter", " "];
+
+  /** One page: a toolbar button, a sidebar row and a checkbox, then the grid. */
+  function mountPage() {
+    const page = document.createElement("div");
+    page.innerHTML =
+      '<button type="button" class="toolbar-btn">Filter</button>' +
+      '<div role="button" tabindex="0" class="tree-row">Folder</div>' +
+      '<input type="checkbox" class="check" />' +
+      '<div role="grid"><div role="row" tabindex="0" class="tile">' +
+      '<button type="button" tabindex="-1" class="in-tile">Move</button>' +
+      "</div></div>";
+    document.body.appendChild(page);
+    return page;
+  }
+
+  it("leaves the keys to a focused button, button row or checkbox", () => {
+    const { handleKeyDown, deps, deleteSelected, openLightbox } = makeNav({
+      cursorIdx: 2,
+    });
+    const page = mountPage();
+    try {
+      for (const selector of [".toolbar-btn", ".tree-row", ".check"]) {
+        const target = page.querySelector(selector);
+        for (const key of KEYS) {
+          const e = keyEvent({ key, target });
+          handleKeyDown(e);
+          expect(
+            e.preventDefault,
+            `${key} on ${selector}`,
+          ).not.toHaveBeenCalled();
+        }
+      }
+    } finally {
+      page.remove();
+    }
+
+    expect(openLightbox).not.toHaveBeenCalled();
+    expect(deleteSelected).not.toHaveBeenCalled();
+    expect(deps.selectedImageIds.value).toEqual(["a", "b"]);
+  });
+
+  // A toolbar button keeps focus after a mouse click; Delete then still
+  // deletes the selection, as it did before.
+  it("still deletes with focus on a button or a button row", () => {
+    const { handleKeyDown, deleteSelected } = makeNav({ cursorIdx: 2 });
+    const page = mountPage();
+    const button = page.querySelector(".toolbar-btn");
+    const row = page.querySelector(".tree-row");
+    try {
+      handleKeyDown(keyEvent({ key: "Delete", target: button }));
+      handleKeyDown(keyEvent({ key: "Backspace", target: row }));
+      // A widget that took the key itself (a folder row's own Delete) keeps it.
+      handleKeyDown(
+        keyEvent({ key: "Delete", target: row, defaultPrevented: true }),
+      );
+    } finally {
+      page.remove();
+    }
+
+    expect(deleteSelected).toHaveBeenCalledTimes(2);
+  });
+
+  it("still acts with focus on a tile or on the page", () => {
+    const { handleKeyDown, deps, deleteSelected, openLightbox } = makeNav({
+      cursorIdx: 2,
+    });
+    const page = mountPage();
+    try {
+      const tile = page.querySelector(".tile");
+      handleKeyDown(keyEvent({ key: " ", target: tile }));
+      expect(deps.selectedImageIds.value).toContain("c");
+      handleKeyDown(keyEvent({ key: "Enter", target: document.body }));
+      expect(openLightbox).toHaveBeenCalledTimes(1);
+      handleKeyDown(keyEvent({ key: "Delete", target: tile }));
+      handleKeyDown(keyEvent({ key: "Backspace", target: null }));
+    } finally {
+      page.remove();
+    }
+
+    expect(deleteSelected).toHaveBeenCalledTimes(2);
   });
 });
 
@@ -398,6 +544,40 @@ describe("useGridKeyboardNav - ghosted tiles", () => {
     const before = [...deps.selectedImageIds.value];
     handleKeyDown(keyEvent({ key: " " }));
     expect(deps.selectedImageIds.value).toEqual(before);
+  });
+});
+
+// The Shift range anchor is useMultiSelect's ref, the one a click sets. Every
+// key that sets the selection writes it there, so a click can extend from it.
+describe("useGridKeyboardNav - selection anchor", () => {
+  it("keys that set the selection move the shared anchor", () => {
+    const { handleKeyDown, deps } = makeNav({
+      images: NINE_IMAGES,
+      cursorIdx: 0,
+      lastSelectedImageId: "a",
+    });
+    handleKeyDown(keyEvent({ key: "ArrowRight" }));
+    expect(deps.lastSelectedImageId.value).toBe("b");
+    handleKeyDown(keyEvent({ key: "ArrowRight", ctrlKey: true }));
+    handleKeyDown(keyEvent({ key: " " }));
+    expect(deps.lastSelectedImageId.value).toBe("c");
+    handleKeyDown(keyEvent({ key: "a", ctrlKey: true }));
+    expect(deps.lastSelectedImageId.value).toBeNull();
+    handleKeyDown(keyEvent({ key: "g" }));
+    expect(deps.lastSelectedImageId.value).toBe("a");
+    handleKeyDown(keyEvent({ key: "Escape" }));
+    expect(deps.lastSelectedImageId.value).toBeNull();
+  });
+
+  it("with no anchor, Shift+arrow anchors where it lands and then extends", () => {
+    const { handleKeyDown, deps } = makeNav({
+      images: NINE_IMAGES,
+      cursorIdx: 2,
+    });
+    handleKeyDown(keyEvent({ key: "ArrowRight", shiftKey: true }));
+    expect(deps.selectedImageIds.value).toEqual(["d"]);
+    handleKeyDown(keyEvent({ key: "ArrowRight", shiftKey: true }));
+    expect(deps.selectedImageIds.value).toEqual(["d", "e"]);
   });
 });
 

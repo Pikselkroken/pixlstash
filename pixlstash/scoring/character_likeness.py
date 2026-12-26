@@ -12,9 +12,9 @@ from collections import defaultdict
 from datetime import datetime, timezone
 
 import numpy as np
-from sqlalchemy import asc, desc, exists, func, text
+from sqlalchemy import Select, asc, desc, exists, func, text
 from sqlalchemy.orm import aliased
-from sqlmodel import Session, select
+from sqlmodel import Session, case, or_, select
 
 from pixlstash.db_models import (
     DEFAULT_SMART_SCORE_PENALIZED_TAGS,
@@ -24,10 +24,15 @@ from pixlstash.db_models import (
     PictureSetMember,
     Tag,
 )
-from pixlstash.services.face_clusters import reference_cluster_faces
+from pixlstash.services.face_clusters import (
+    comparable_faces,
+    model_pack_of,
+    reference_cluster_faces,
+)
 from pixlstash.utils.quality.smart_score_utils import smart_score_penalised_tags
 from pixlstash.utils.query.predicate_filter import numeric_id
 from pixlstash.utils.service.filter_helpers import combine_likeness_scores
+from pixlstash.utils.service.scope_table import scope_id_subquery
 from pixlstash.utils.serialization_utils import safe_model_dict
 from pixlstash.pixl_logging import get_logger
 
@@ -38,25 +43,35 @@ def select_reference_faces_for_character(
     session: Session,
     character_id: int,
     max_refs: int = 10,
+    model_pack: str | None = None,
 ) -> list[Face]:
     """Select reference faces for a character using simple, deterministic rules.
 
     With a reference cluster (``services/face_clusters.py``) the references
-    are the person's faces on it, most central first. Without one: 5-star
+    are the person's faces on it, most central first, and none while all of
+    them are of another pack than *model_pack*. Without one: 5-star
     pictures, then 4-star, then the rest, oldest first.
 
     Args:
         session: Database session to query faces and pictures.
         character_id: Character id to select reference faces for.
         max_refs: Maximum number of reference faces to return.
+        model_pack: The active InsightFace pack. Faces of another pack are left
+            out before the limits apply, so they take no reference's place;
+            faces that record no pack stay only while none of the person's
+            faces records one, as in ``comparable_faces``.
 
     Returns:
         A list of Face objects to use as reference faces.
     """
 
-    chosen = reference_cluster_faces(session, character_id, max_refs)
+    chosen = reference_cluster_faces(session, character_id, max_refs, model_pack)
     if chosen:
         return chosen
+    if model_pack and reference_cluster_faces(session, character_id, max_refs):
+        # The face refresh has not reached the cluster yet; faces outside it
+        # may be another identity, so they do not stand in for it.
+        return []
 
     min_refs = min(5, max_refs)
 
@@ -69,6 +84,13 @@ def select_reference_faces_for_character(
             Picture.deleted.is_(False),
         )
     )
+    if (
+        model_pack
+        and session.exec(
+            base_query.where(Face.model_pack.is_not(None)).limit(1)
+        ).first()
+    ):
+        base_query = base_query.where(Face.model_pack == model_pack)
 
     rows = session.exec(
         base_query.where(Picture.score >= 5)
@@ -134,12 +156,15 @@ def select_reference_faces_for_character(
         penalised_tag_set = {
             str(tag).strip().lower() for tag in penalised_tags.keys() if tag
         }
-        remaining_picture_ids = [picture.id for _, picture in remaining_rows]
         tag_weights = defaultdict(float)
-        if penalised_tag_set and remaining_picture_ids:
+        if penalised_tag_set:
             tag_rows = session.exec(
                 select(Tag.picture_id, Tag.tag)
-                .where(Tag.picture_id.in_(remaining_picture_ids))
+                .where(
+                    Tag.picture_id.in_(
+                        select(Face.picture_id).where(Face.character_id == character_id)
+                    )
+                )
                 .where(Tag.tag.is_not(None))
                 .where(func.lower(Tag.tag).in_(penalised_tag_set))
             ).all()
@@ -281,15 +306,16 @@ def match_faces_to_characters(
 
     Liberal on purpose: the run loaded these people, so they are in it. Each
     person is scored against every face that names nobody yet, by likeness to
-    their reference faces, and the strongest pair is taken first, then the
+    their reference faces of that face's model pack (embeddings of two packs
+    are not comparable), and the strongest pair is taken first, then the
     strongest of what is left, and so on: the obvious face settles its person
     and the less obvious ones take what remains. A person gets at most one
     face, a face at most one person, and a person some face already names is
     left out.
 
-    Whoever is still without a face (no reference faces to score, or no face
-    with features left) takes the largest face nobody took, in turn, until
-    the people or the faces run out.
+    Whoever is still without a face (no reference faces of a face's pack to
+    score, or no face with features left) takes the largest face nobody took,
+    in turn, until the people or the faces run out.
 
     Args:
         session: Database session to read reference faces with.
@@ -305,13 +331,19 @@ def match_faces_to_characters(
     candidates = [face for face in free if face.features]
     scored = []
     for character_id in people:
-        likeness = compute_character_likeness_for_faces(
-            select_reference_faces_for_character(session, character_id),
-            candidates,
-        )
-        scored.extend(
-            (score, character_id, face_id) for face_id, score in likeness.items()
-        )
+        for pack in {face.model_pack for face in candidates}:
+            likeness = compute_character_likeness_for_faces(
+                comparable_faces(
+                    select_reference_faces_for_character(
+                        session, character_id, model_pack=pack
+                    ),
+                    pack,
+                ),
+                [face for face in candidates if face.model_pack == pack],
+            )
+            scored.extend(
+                (score, character_id, face_id) for face_id, score in likeness.items()
+            )
 
     pairs: dict[int, int] = {}
     for _score, character_id, face_id in sorted(scored, reverse=True):
@@ -353,10 +385,15 @@ def find_pictures_by_character_likeness(
 
     timing_start = time.perf_counter()
 
-    reference_faces = server.vault.db.run_immediate_read_task(
-        select_reference_faces_for_character,
-        reference_character_id,
-        10,
+    active_pack = model_pack_of(server.vault)
+    reference_faces = comparable_faces(
+        server.vault.db.run_immediate_read_task(
+            select_reference_faces_for_character,
+            reference_character_id,
+            10,
+            model_pack=active_pack,
+        ),
+        active_pack,
     )
     timing_after_refs = time.perf_counter()
 
@@ -378,7 +415,13 @@ def find_pictures_by_character_likeness(
         if candidate_ids is not None:
             if not candidate_ids:
                 return []
-            query = query.where(Face.picture_id.in_(candidate_ids))
+            query = query.where(
+                Face.picture_id.in_(
+                    scope_id_subquery(
+                        session, candidate_ids, name="_pixlstash_likeness_candidate_ids"
+                    )
+                )
+            )
         return session.exec(query).all()
 
     candidate_faces = server.vault.db.run_immediate_read_task(
@@ -391,13 +434,12 @@ def find_pictures_by_character_likeness(
 
     character_likeness_map = compute_character_likeness_for_faces(
         reference_faces,
-        candidate_faces,
+        [
+            face
+            for face in candidate_faces
+            if face.model_pack in (reference_faces[0].model_pack, active_pack)
+        ],
     )
-    if not character_likeness_map:
-        logger.warning(
-            "No reference face features found for character id=%s", character_id
-        )
-        return []
     timing_after_likeness = time.perf_counter()
 
     picture_likeness_map = {}
@@ -434,7 +476,15 @@ def find_pictures_by_character_likeness(
             )
             rows = session.exec(
                 select(Picture.id)
-                .where(Picture.id.in_(picture_ids))
+                .where(
+                    Picture.id.in_(
+                        scope_id_subquery(
+                            session,
+                            picture_ids,
+                            name="_pixlstash_likeness_unassigned_ids",
+                        )
+                    )
+                )
                 .where(~assigned_faces)
                 .where(~in_set)
                 .where(Picture.deleted.is_(False))
@@ -511,7 +561,7 @@ def pack_reference_blobs(reference_faces: list) -> bytes | None:
     return header + matrix_norm.tobytes()
 
 
-def _scoped_stack_leader_clause(character_id, candidate_ids: list[int] | None):
+def _scoped_stack_leader_clause(character_id, candidate_scope: Select | None):
     """Build the scoped-leader stack-collapse clause for CHARACTER_LIKENESS queries.
 
     A stack is represented by its best-ranked live member *inside the filtered
@@ -526,13 +576,14 @@ def _scoped_stack_leader_clause(character_id, candidate_ids: list[int] | None):
     (#2869).
 
     The scope is: has a Face row satisfying the same character filter the outer
-    query applies, and (when ``candidate_ids`` is given) is in the candidate
+    query applies, and (when ``candidate_scope`` is given) is in the candidate
     set - the candidate list carries token-scope narrowing, so omitting it
     would let a share-scoped stack be represented by an out-of-scope sibling.
 
     Args:
         character_id: Character filter (int, None/""/"ALL", or "UNASSIGNED").
-        candidate_ids: Optional picture-id restriction (token scope / filters).
+        candidate_scope: Optional picture-id restriction (token scope /
+            filters), as a SELECT of ids.
 
     Returns:
         A SQLAlchemy boolean clause to apply with ``.where()``.
@@ -569,8 +620,8 @@ def _scoped_stack_leader_clause(character_id, candidate_ids: list[int] | None):
         scope = [
             exists(select(member_face.id).where(member_face.picture_id == Picture.id))
         ]
-    if candidate_ids is not None:
-        scope.append(Picture.id.in_(candidate_ids))
+    if candidate_scope is not None:
+        scope.append(Picture.id.in_(candidate_scope))
     return Picture.stack_leader_filter(scope)
 
 
@@ -617,10 +668,15 @@ def find_pictures_by_character_likeness_sql(
     reference_character_id = int(reference_character_id)
     timing_start = time.perf_counter()
 
-    reference_faces = server.vault.db.run_immediate_read_task(
-        select_reference_faces_for_character,
-        reference_character_id,
-        10,
+    active_pack = model_pack_of(server.vault)
+    reference_faces = comparable_faces(
+        server.vault.db.run_immediate_read_task(
+            select_reference_faces_for_character,
+            reference_character_id,
+            10,
+            model_pack=active_pack,
+        ),
+        active_pack,
     )
     if not reference_faces:
         logger.warning(
@@ -638,9 +694,29 @@ def find_pictures_by_character_likeness_sql(
 
     timing_after_refs = time.perf_counter()
 
+    # A face of another pack scores as a face without features does:
+    # embeddings of two packs are not comparable. References that record
+    # no pack are compared with faces of the active pack too.
+    features = case(
+        (
+            or_(
+                Face.model_pack == reference_faces[0].model_pack,
+                Face.model_pack == active_pack,
+            ),
+            Face.features,
+        )
+    )
+
     def run_query(session: Session):
+        candidate_scope = (
+            None
+            if candidate_ids is None
+            else scope_id_subquery(
+                session, candidate_ids, name="_pixlstash_likeness_candidate_ids"
+            )
+        )
         max_likeness = func.max(
-            func.character_face_likeness(Face.features, refs_blob)
+            func.character_face_likeness(features, refs_blob)
         ).label("likeness_score")
         order_expr = (
             desc(text("likeness_score")) if descending else asc(text("likeness_score"))
@@ -660,7 +736,7 @@ def find_pictures_by_character_likeness_sql(
             query = query.limit(limit).offset(offset)
         if stack_leaders_only:
             query = query.where(
-                _scoped_stack_leader_clause(character_id, candidate_ids)
+                _scoped_stack_leader_clause(character_id, candidate_scope)
             )
         if character_id == "UNASSIGNED":
             other_face = aliased(Face)
@@ -677,15 +753,18 @@ def find_pictures_by_character_likeness_sql(
             )
         elif character_id is not None and character_id != "" and character_id != "ALL":
             query = query.where(Face.character_id == int(character_id))
-        if candidate_ids is not None:
-            query = query.where(Face.picture_id.in_(candidate_ids))
+        if candidate_scope is not None:
+            query = query.where(Face.picture_id.in_(candidate_scope))
         return session.exec(query).all()
 
     if use_cache:
         # Keyed on every ranking input; the reference blob stands in for the
         # reference faces, so a changed reference set is a different key.
+        # Their pack and the active pack decide which faces run_query scores.
         key = (
             refs_blob,
+            reference_faces[0].model_pack,
+            active_pack,
             character_id,
             bool(descending),
             bool(deleted_only),
@@ -799,6 +878,13 @@ def count_pictures_by_character_likeness(
     """
 
     def run_count(session: Session) -> int:
+        candidate_scope = (
+            None
+            if candidate_ids is None
+            else scope_id_subquery(
+                session, candidate_ids, name="_pixlstash_likeness_candidate_ids"
+            )
+        )
         deleted_filter = (
             Picture.deleted.is_(True) if deleted_only else Picture.deleted.is_(False)
         )
@@ -809,7 +895,7 @@ def count_pictures_by_character_likeness(
         )
         if stack_leaders_only:
             query = query.where(
-                _scoped_stack_leader_clause(character_id, candidate_ids)
+                _scoped_stack_leader_clause(character_id, candidate_scope)
             )
         if character_id == "UNASSIGNED":
             inner_face = aliased(Face)
@@ -826,8 +912,8 @@ def count_pictures_by_character_likeness(
             )
         elif character_id is not None and character_id != "" and character_id != "ALL":
             query = query.where(Face.character_id == int(character_id))
-        if candidate_ids is not None:
-            query = query.where(Face.picture_id.in_(candidate_ids))
+        if candidate_scope is not None:
+            query = query.where(Face.picture_id.in_(candidate_scope))
         result = session.exec(query).first()
         return int(result) if result is not None else 0
 

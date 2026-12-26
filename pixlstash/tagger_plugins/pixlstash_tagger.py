@@ -207,6 +207,10 @@ class PixlStashTaggerService:
         import torch
 
         self._device = device
+        # What ``unload`` puts back: an out-of-memory error moves ``_device``
+        # to the CPU, and the next load would otherwise stay there. The load
+        # sets ``_dtype`` from the device, so that needs no restoring.
+        self._configured_device = device
         self._model_path = os.path.join(model_dir, PIXLSTASH_TAGGER_FILENAME)
         self._meta_path = os.path.join(model_dir, PIXLSTASH_TAGGER_META_FILENAME)
         self._rev_path = os.path.join(model_dir, PIXLSTASH_TAGGER_REV_FILENAME)
@@ -233,6 +237,13 @@ class PixlStashTaggerService:
         # is still writing into. Reentrant because ``reload_on_cpu`` calls
         # ``unload`` from its own failure path. See test_model_unload_race.py.
         self._load_lock = threading.RLock()
+        # Set by the first `download()`: files from another revision are
+        # asked for once, not again at each load after an idle unload.
+        self._update_tried = False
+        # Held over the check and the download in `download_if_due`, so a
+        # second load waits for the files instead of loading the old ones.
+        # Never the load lock: a download must not hold up an unload.
+        self._download_lock = threading.Lock()
 
     # ------------------------------------------------------------------ #
     # State queries
@@ -275,6 +286,30 @@ class PixlStashTaggerService:
             )
         return 0
 
+    def files_missing(self) -> bool:
+        """Return True if the model, meta or DINOv3 config file is missing."""
+        return not all(
+            os.path.isfile(path)
+            for path in (self._model_path, self._meta_path, self._config_path)
+        )
+
+    def download_due(self) -> bool:
+        """Return True if a load must call :meth:`download` first.
+
+        Missing files always are. Files from another revision are only until
+        an update has been tried: without a network, each load after an idle
+        unload would wait for it again.
+        """
+        if self.files_missing():
+            return True
+        return not self._update_tried and self.needs_download()
+
+    def download_if_due(self) -> None:
+        """Call :meth:`download` if :meth:`download_due`; a second caller waits."""
+        with self._download_lock:
+            if self.download_due():
+                self.download()
+
     def needs_download(self) -> bool:
         """Return True if the model or meta file must be (re-)downloaded.
 
@@ -283,9 +318,8 @@ class PixlStashTaggerService:
         - The revision sidecar is absent or records a different revision than
           ``PIXLSTASH_TAGGER_REVISION``, indicating the pinned version has changed.
         """
-        for path in (self._model_path, self._meta_path, self._config_path):
-            if not os.path.isfile(path):
-                return True
+        if self.files_missing():
+            return True
         # Only enforce revision check for explicit commit SHAs.
         if PIXLSTASH_TAGGER_REVISION == "main":
             return False
@@ -309,6 +343,7 @@ class PixlStashTaggerService:
         to a specific git commit SHA.  After a successful download the resolved
         revision is written to a sidecar file for future staleness checks.
         """
+        self._update_tried = True
         try:
             from huggingface_hub import hf_hub_download
 
@@ -518,6 +553,7 @@ class PixlStashTaggerService:
             self._label_to_idx = None
             self._transform = None
             self._transform_cache = {}
+            self._device = self._configured_device
 
     # ------------------------------------------------------------------ #
     # Inference

@@ -1,5 +1,6 @@
 import asyncio
 import functools
+import lzma
 import os
 import posixpath
 import shutil
@@ -7,6 +8,7 @@ import threading
 import time
 import uuid
 import zipfile
+import zlib
 from collections import defaultdict
 from datetime import datetime, timezone
 from types import SimpleNamespace
@@ -21,6 +23,7 @@ from fastapi import (
 )
 from sqlalchemy import (
     delete,
+    update,
 )
 from pydantic import BaseModel, ConfigDict, Field
 from sqlmodel import select, Session
@@ -48,6 +51,7 @@ from pixlstash.tasks.picture_import_task import (
 )
 from pixlstash.db_models.tag import (
     TAG_PENDING_SENTINEL,
+    TAG_SOURCE_HUMAN,
     is_tag_sentinel,
     TAG_SENTINEL_LIKE_PATTERN,
     TAG_SENTINEL_ESCAPE_CHAR,
@@ -56,16 +60,19 @@ from pixlstash.db_models.tag import (
 from pixlstash.db_models.character import Character
 from pixlstash.db_models.picture_set import PictureSet
 from pixlstash.db_models.project import Project
-from pixlstash.services.set_lock_service import locked_set_ids
+from pixlstash.services.set_lock_service import locked_picture_ids, locked_set_ids
+from pixlstash.services.library_settings_service import caption_read_plan
+from pixlstash.utils.caption_file_utils import _decode_caption
 from pixlstash.utils.media_files import SUPPORTED_MEDIA_EXTS
+from pixlstash.utils.service.caption_utils import replace_tags_from_caption_file
 from pixlstash.utils.service.smart_score_invalidation import (
     invalidate_on_anomaly_change,
 )
 
 from ._helpers import (
     _create_picture_imports,
+    _match_sidecar_tags,
     _normalise_sidecar_stem,
-    _parse_sidecar_tags,
 )
 
 
@@ -99,6 +106,22 @@ FILE_NOT_WRITTEN_REASON = "The file could not be written to the library."
 # Bytes asked for per read while a zip member is decompressed, so the budget is
 # checked as the bytes arrive rather than after the whole member is in memory.
 _ZIP_READ_CHUNK_BYTES = 1024 * 1024
+
+
+# What reading a zip or one member of it raises when the file, not the request, is
+# at fault: a bad checksum, damaged compressed data, a member cut short, a name
+# that is not the UTF-8 it claims to be, or a member that needs a password or a
+# compression method Python lacks (``RuntimeError`` and its subclass
+# ``NotImplementedError``).
+_ZIP_MEMBER_ERRORS = (
+    zipfile.BadZipFile,
+    zlib.error,
+    lzma.LZMAError,
+    EOFError,
+    OSError,
+    RuntimeError,
+    UnicodeDecodeError,
+)
 
 
 class _ZipReadBudget:
@@ -137,6 +160,18 @@ class _ZipReadBudget:
                 chunks.append(chunk)
         self._remaining -= size
         return b"".join(chunks)
+
+
+def _zip_files(zip_file: zipfile.ZipFile) -> list[zipfile.ZipInfo]:
+    """Return the zip's files, without the ``__MACOSX`` ones Finder adds.
+
+    Those are named like the pictures beside them but hold only file metadata.
+    """
+    return [
+        info
+        for info in zip_file.infolist()
+        if not info.is_dir() and not info.filename.startswith("__MACOSX/")
+    ]
 
 
 # Reaper bounds. An opened-but-never-committed session leaks its .staging/ dir
@@ -295,7 +330,8 @@ class StagingFilesResponse(BaseModel):
 
     staging_id: str
     staged: int
-    """Total files staged in this session so far."""
+    """Total files staged in this session so far. Counts a zip's files that could
+    not be read, which the import then reports as failed."""
 
     received: list[str]
     """Original filenames accepted in this request (media files staged, zips
@@ -531,7 +567,7 @@ def register_routes(router, server):
                         )
                     try:
                         with zipfile.ZipFile(upload_file) as zip_file:
-                            entries = [i for i in zip_file.infolist() if not i.is_dir()]
+                            entries = _zip_files(zip_file)
                             if len(entries) > _MAX_ZIP_ENTRIES:
                                 raise HTTPException(
                                     status_code=413,
@@ -570,7 +606,7 @@ def register_routes(router, server):
                                 if inner_ext in allowed_caption_exts:
                                     sidecar_text_by_key.setdefault(
                                         sidecar_key,
-                                        data.decode("utf-8", errors="ignore"),
+                                        _decode_caption(data, info.filename),
                                     )
                                     continue
                                 uploaded_files.append((data, inner_ext, base_name))
@@ -581,11 +617,13 @@ def register_routes(router, server):
                                     "No valid media files found in zip: %s",
                                     upload.filename,
                                 )
-                    except zipfile.BadZipFile as exc:
-                        logger.error("Invalid zip file: %s", upload.filename)
+                    except _ZIP_MEMBER_ERRORS as exc:
+                        logger.error(
+                            "Could not read zip file: %s: %s", upload.filename, exc
+                        )
                         raise HTTPException(
                             status_code=400,
-                            detail="Invalid zip file",
+                            detail="Could not read the zip file",
                         ) from exc
                 else:
                     # Non-zip files are typically small; buffer normally.
@@ -603,7 +641,7 @@ def register_routes(router, server):
                     if ext in allowed_caption_exts:
                         sidecar_text_by_key.setdefault(
                             ("", _normalise_sidecar_stem(upload.filename)),
-                            contents.decode("utf-8", errors="ignore"),
+                            _decode_caption(contents, upload.filename),
                         )
                         continue
                     if ext not in STAGING_ALLOWED_MEDIA_EXTS:
@@ -636,17 +674,25 @@ def register_routes(router, server):
             total_import_bytes_log,
         )
 
+        # Caption files are read only while the library's tags switch is on
+        # (Settings, Libraries, Caption files): a ComfyUI save node writes its
+        # prompt to a ``.txt`` beside the picture, and that is not a caption.
+        caption_plan = caption_read_plan(server.vault.db)
         sidecar_tags_by_key: dict[tuple[str, str], list[str]] = {}
-        if sidecar_text_by_key:
-            media_key_set = set(uploaded_file_keys)
-            for sidecar_key, raw_text in sidecar_text_by_key.items():
-                # Only consume caption sidecars that have a media file with the
-                # same stem in the same folder.
-                if sidecar_key not in media_key_set:
-                    continue
-                parsed_tags = _parse_sidecar_tags(raw_text)
-                if parsed_tags:
-                    sidecar_tags_by_key[sidecar_key] = parsed_tags
+        if sidecar_text_by_key and not caption_plan.reads_tags:
+            logger.info(
+                "Import: %d caption file(s) not read; the library's caption "
+                "tags switch is off",
+                len(sidecar_text_by_key),
+            )
+        elif sidecar_text_by_key:
+            # Only caption files named for a media file in the same folder are
+            # read, by the library's tag suffix as on every other path.
+            sidecar_tags_by_key, _ = _match_sidecar_tags(
+                set(uploaded_file_keys),
+                sidecar_text_by_key,
+                caption_plan.tags_suffixes,
+            )
 
         total_import_bytes = sum(len(data) for data, *_ in uploaded_files)
         free_bytes = shutil.disk_usage(dest_folder).free
@@ -1006,9 +1052,11 @@ def register_routes(router, server):
                     ):
                         if not mapping:
                             return []
+                        # A picture in a locked set keeps its tags.
+                        locked = locked_picture_ids(session, mapping.keys())
                         pics = session.exec(
                             select(Picture)
-                            .where(Picture.id.in_(list(mapping.keys())))
+                            .where(Picture.id.in_(list(mapping.keys() - locked)))
                             .where(Picture.deleted.is_(False))
                         ).all()
                         changed_ids = []
@@ -1034,17 +1082,21 @@ def register_routes(router, server):
                                 if pic.id in replace_ids:
                                     # For duplicate imports with sidecar captions,
                                     # replace old tags with sidecar-provided tags.
-                                    session.exec(
-                                        delete(Tag).where(Tag.picture_id == pic.id)
+                                    replace_tags_from_caption_file(
+                                        session,
+                                        pic.id,
+                                        sorted(tag_values),
+                                        keep_pending=caption_plan.tagger_adds_to_captions,
                                     )
-                                    for tag_value in sorted(tag_values):
-                                        session.add(
-                                            Tag(tag=tag_value, picture_id=pic.id)
-                                        )
                                     replaced_ids.append(pic.id)
                                     changed = True
                                 else:
-                                    if any(is_tag_sentinel(v) for v in existing_values):
+                                    # The tagger also runs on a captioned
+                                    # picture when the library says so: its
+                                    # pending sentinel stays.
+                                    if not caption_plan.tagger_adds_to_captions and any(
+                                        is_tag_sentinel(v) for v in existing_values
+                                    ):
                                         session.exec(
                                             delete(Tag).where(
                                                 Tag.picture_id == pic.id,
@@ -1054,12 +1106,24 @@ def register_routes(router, server):
                                                 ),
                                             )
                                         )
+                                        # The flush hook does not see a Core
+                                        # delete, and a picture that already
+                                        # has every caption tag gets none added.
+                                        session.exec(
+                                            update(Picture)
+                                            .where(Picture.id == pic.id)
+                                            .values(metadata_hash=None)
+                                        )
                                         changed = True
                                     for tag_value in sorted(tag_values):
                                         if tag_value in existing_values:
                                             continue
                                         session.add(
-                                            Tag(tag=tag_value, picture_id=pic.id)
+                                            Tag(
+                                                tag=tag_value,
+                                                picture_id=pic.id,
+                                                source=TAG_SOURCE_HUMAN,
+                                            )
                                         )
                                         changed = True
                                 if changed:
@@ -1501,11 +1565,9 @@ def register_routes(router, server):
         folders += [""] * (len(file) - len(folders))
         current_folder = ""
 
-        def _stage_media_bytes(data: bytes, ext: str, original_name: str) -> bool:
-            """Write already-read media bytes into the staging dir (zip entries)."""
-            if not data:
-                return False
-            if len(staged_files) >= _STAGING_MAX_FILES:
+        def _check_file_limit(adding: int = 1) -> None:
+            """Refuse more staged files than one session may hold."""
+            if len(staged_files) + adding > _STAGING_MAX_FILES:
                 raise HTTPException(
                     status_code=413,
                     detail=(
@@ -1513,6 +1575,12 @@ def register_routes(router, server):
                         f"{_STAGING_MAX_FILES:,} files"
                     ),
                 )
+
+        def _stage_media_bytes(data: bytes, ext: str, original_name: str) -> bool:
+            """Write already-read media bytes into the staging dir (zip entries)."""
+            if not data:
+                return False
+            _check_file_limit()
             dest_path = os.path.join(staging_dir, f"{uuid.uuid4()}{ext}")
             try:
                 with open(dest_path, "wb") as out:
@@ -1542,11 +1610,14 @@ def register_routes(router, server):
             meanwhile, and removes the staging dir itself: the cancel's own
             rmtree can lose the race with a file written as it ran.
 
+            An entry that cannot be read or written does not stop the others. It
+            is staged without a file, which the import counts as failed.
+
             Returns:
                 True when at least one media entry was staged.
             """
             with zipfile.ZipFile(upload_file) as zip_file:
-                entries = [i for i in zip_file.infolist() if not i.is_dir()]
+                entries = _zip_files(zip_file)
                 if len(entries) > _STAGING_MAX_ZIP_ENTRIES:
                     raise HTTPException(
                         status_code=413,
@@ -1574,6 +1645,7 @@ def register_routes(router, server):
                     per_member_bytes=_STAGING_MAX_FILE_BYTES,
                 )
                 added = 0
+                unreadable: list[str] = []
                 for info in entries:
                     if session["stage"] != "staging":
                         logger.info(
@@ -1601,27 +1673,51 @@ def register_routes(router, server):
                     session["last_update_epoch_ms"] = int(time.time() * 1000)
                     inner_ext = os.path.splitext(info.filename)[1].lower()
                     base_name = os.path.basename(info.filename)
-                    if inner_ext in STAGING_ALLOWED_CAPTION_EXTS:
+                    is_caption = inner_ext in STAGING_ALLOWED_CAPTION_EXTS
+                    if not is_caption and inner_ext not in STAGING_ALLOWED_MEDIA_EXTS:
+                        continue
+                    try:
                         data = budget.read_member(zip_file, info)
+                    except _ZIP_MEMBER_ERRORS as exc:
+                        logger.error(
+                            "Staging %s: could not read %s in zip %s: %s",
+                            staging_id,
+                            info.filename,
+                            zip_name,
+                            exc,
+                        )
+                        unreadable.append(info.filename)
+                        continue
+                    if is_caption:
                         if data:
                             sidecar_text_by_key.setdefault(
                                 (
                                     _zip_member_folder(current_folder, info.filename),
                                     _normalise_sidecar_stem(base_name),
                                 ),
-                                data.decode("utf-8", errors="ignore"),
+                                _decode_caption(data, info.filename),
                             )
                         continue
-                    if inner_ext not in STAGING_ALLOWED_MEDIA_EXTS:
-                        continue
-                    data = budget.read_member(zip_file, info)
                     if _stage_media_bytes(data, inner_ext, info.filename):
                         added += 1
+                    else:
+                        unreadable.append(info.filename)
             if not added:
                 logger.warning(
                     "Staging %s: no valid media in zip %s", staging_id, zip_name
                 )
-            return added > 0
+                return False
+            _check_file_limit(len(unreadable))
+            staged_files.extend(
+                {
+                    "file_path": None,
+                    "original_file_name": os.path.basename(name),
+                    "client_key": current_key,
+                    "sidecar_folder": _zip_member_folder(current_folder, name),
+                }
+                for name in unreadable
+            )
+            return True
 
         for upload_index, upload in enumerate(file):
             if session["stage"] != "staging":
@@ -1650,7 +1746,7 @@ def register_routes(router, server):
                     raw = await upload.read()
                     sidecar_text_by_key.setdefault(
                         (current_folder, _normalise_sidecar_stem(upload.filename)),
-                        raw.decode("utf-8", errors="ignore"),
+                        _decode_caption(raw, upload.filename),
                     )
                     received.append(upload.filename)
                 except Exception as exc:
@@ -1695,11 +1791,12 @@ def register_routes(router, server):
                         skipped.append(upload.filename)
                 except HTTPException:
                     raise
-                except zipfile.BadZipFile:
+                except _ZIP_MEMBER_ERRORS as exc:
                     logger.error(
-                        "Staging %s: invalid zip file %s",
+                        "Staging %s: could not read zip file %s: %s",
                         staging_id,
                         upload.filename,
+                        exc,
                     )
                     skipped.append(upload.filename)
                 continue
@@ -1713,14 +1810,7 @@ def register_routes(router, server):
                 )
                 skipped.append(upload.filename)
                 continue
-            if len(staged_files) >= _STAGING_MAX_FILES:
-                raise HTTPException(
-                    status_code=413,
-                    detail=(
-                        f"Staging session exceeds the maximum of "
-                        f"{_STAGING_MAX_FILES:,} files"
-                    ),
-                )
+            _check_file_limit()
             dest_name = f"{uuid.uuid4()}{ext}"
             dest_path = os.path.join(staging_dir, dest_name)
             written = 0
@@ -1835,10 +1925,15 @@ def register_routes(router, server):
         # The checks below can outlast a proxy's or the client's timeout. A
         # poll meanwhile reads "committing", so a client whose commit got no
         # answer waits instead of taking it for one that never started and
-        # discarding the files it hands off. A refused commit is put back.
+        # discarding the files it hands off. A refused commit is put back, and
+        # the status gives its reason to a client that never got the answer.
         session["stage"] = "committing"
+        session.pop("error", None)
         try:
             return _hand_off_staging_session(request, session, staging_id)
+        except HTTPException as exc:
+            session["error"] = exc.detail
+            raise
         finally:
             if session["stage"] == "committing":
                 session["stage"] = "staging"
@@ -1867,9 +1962,19 @@ def register_routes(router, server):
         # lists). A caption only matches an image in its own folder; one at the
         # top of the drop only matches an image there. Orphan sidecars (no
         # matching staged image) are logged and skipped, not applied.
+        # Read only while the library's caption tags switch is on, as in the
+        # one-shot import.
         sidecar_text_by_key: dict[tuple[str, str], str] = session["sidecar_text_by_key"]
+        caption_plan = caption_read_plan(server.vault.db)
         sidecar_tags_by_key: dict[tuple[str, str], list[str]] = {}
-        if sidecar_text_by_key:
+        if sidecar_text_by_key and not caption_plan.reads_tags:
+            logger.info(
+                "Staging %s: %d caption file(s) not read; the library's "
+                "caption tags switch is off",
+                staging_id,
+                len(sidecar_text_by_key),
+            )
+        elif sidecar_text_by_key:
             media_keys = {
                 (
                     entry["sidecar_folder"],
@@ -1877,19 +1982,17 @@ def register_routes(router, server):
                 )
                 for entry in staged_files
             }
-            for sidecar_key, raw_text in sidecar_text_by_key.items():
-                if sidecar_key not in media_keys:
-                    logger.info(
-                        "Staging %s: caption sidecar %r in folder %r has no "
-                        "matching image; skipping",
-                        staging_id,
-                        sidecar_key[1],
-                        sidecar_key[0],
-                    )
-                    continue
-                parsed = _parse_sidecar_tags(raw_text)
-                if parsed:
-                    sidecar_tags_by_key[sidecar_key] = parsed
+            sidecar_tags_by_key, read_keys = _match_sidecar_tags(
+                media_keys, sidecar_text_by_key, caption_plan.tags_suffixes
+            )
+            for sidecar_key in sidecar_text_by_key.keys() - read_keys:
+                logger.info(
+                    "Staging %s: caption sidecar %r in folder %r has no "
+                    "matching image under the library's tag suffix; skipping",
+                    staging_id,
+                    sidecar_key[1],
+                    sidecar_key[0],
+                )
 
         # Guard against committing more than the vault can hold. The background
         # import moves each staged file into the library, so the files need no
@@ -1936,6 +2039,7 @@ def register_routes(router, server):
             set_id=session["set_id"],
             character_id=session["character_id"],
             sidecar_tags_by_key=sidecar_tags_by_key,
+            tagger_adds_to_captions=caption_plan.tagger_adds_to_captions,
             staging_id=staging_id,
             staging_dir=session["staging_dir"],
             origin_client_id=session["origin_client_id"],

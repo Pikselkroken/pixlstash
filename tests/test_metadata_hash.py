@@ -15,6 +15,7 @@ import json
 import tempfile
 
 import pytest
+from fastapi.testclient import TestClient
 from sqlalchemy import inspect as sa_inspect
 from sqlmodel import select
 
@@ -28,10 +29,14 @@ from pixlstash.db_models import (
     PictureSetMember,
     Project,
 )
-from pixlstash.db_models.tag import Tag
+from pixlstash.db_models.tag import TAG_PENDING_SENTINEL, Tag
 from pixlstash.db_models.snapshot import Snapshot
 from pixlstash.server import Server
+from pixlstash.tasks.tag_task import TagTask
+from pixlstash.tasks.text_embedding_task import TextEmbeddingTask
 from tests.utils import wipe_tables
+
+API = "/api/v1"
 
 
 @pytest.fixture(scope="module")
@@ -42,6 +47,16 @@ def server():
             json.dump({"disable_background_workers": True}, fh)
         with Server(config_path) as srv:
             yield srv
+
+
+@pytest.fixture(scope="module")
+def client(server):
+    client = TestClient(server.api)
+    resp = client.post(
+        f"{API}/login", json={"username": "testuser", "password": "testpassword"}
+    )
+    assert resp.status_code == 200, resp.text
+    return client
 
 
 @pytest.fixture(autouse=True)
@@ -103,6 +118,67 @@ def test_picture_description_change_changes_hash(server):
         "Picture-column mutation must produce a new metadata_hash; "
         f"got identical hashes before={initial!r} after={after!r}"
     )
+
+
+def test_description_change_clears_text_embedding(server):
+    """Search reads a description only through its text embedding, so an edit
+    must clear it for the finder to embed the new text. Other edits keep it."""
+    pic = _add_picture(server)
+    stored = b"\x01" * 16
+
+    def _set(session, **fields):
+        p = session.get(Picture, pic.id)
+        for name, value in fields.items():
+            setattr(p, name, value)
+        session.commit()
+
+    def _embedding():
+        return server.vault.db.run_immediate_read_task(
+            lambda s: s.get(Picture, pic.id).text_embedding
+        )
+
+    server.vault.db.run_task(_set, description="old")
+    server.vault.db.run_task(_set, text_embedding=stored)
+    assert _embedding() == stored
+
+    server.vault.db.run_task(_set, description="old", score=3)
+    assert _embedding() == stored, "an unchanged description keeps the embedding"
+
+    server.vault.db.run_task(_set, description="a red bicycle")
+    assert _embedding() is None, "an edited description must clear the embedding"
+
+
+def test_embedding_of_a_replaced_description_is_not_stored(server):
+    """An edit that lands while a batch encodes the old text keeps the
+    embedding empty, so the finder embeds the new text next."""
+    pic = _add_picture(server)
+    stored = b"\x02" * 16
+
+    def _set_description(session, text):
+        session.get(Picture, pic.id).description = text
+        session.commit()
+
+    class _Workflow:
+        def __init__(self, edit_to=None):
+            self.edit_to = edit_to
+
+        def encode(self, pictures):
+            if self.edit_to is not None:
+                server.vault.db.run_task(_set_description, self.edit_to)
+            return [stored for _ in pictures]
+
+    def _run(workflow):
+        snapshot = server.vault.db.run_immediate_read_task(
+            lambda s: s.get(Picture, pic.id)
+        )
+        TextEmbeddingTask(server.vault.db, workflow, [snapshot])._run_task()
+        return server.vault.db.run_immediate_read_task(
+            lambda s: s.get(Picture, pic.id).text_embedding
+        )
+
+    server.vault.db.run_task(_set_description, "old caption")
+    assert _run(_Workflow(edit_to="a red bicycle")) is None
+    assert _run(_Workflow()) == stored, "an unchanged description is stored"
 
 
 # ---------------------------------------------------------------------------
@@ -319,3 +395,140 @@ _HASHED_PICTURE_COLUMNS = frozenset(
 def test_every_picture_column_is_hashed_or_skipped():
     columns = {attr.key for attr in sa_inspect(Picture).column_attrs}
     assert columns - _HASH_SKIP_COLS == _HASHED_PICTURE_COLUMNS
+
+
+# ---------------------------------------------------------------------------
+# Writes the flush hook never sees: each must clear the hash
+# ---------------------------------------------------------------------------
+
+
+def _rate(session, pic_id):
+    return (
+        "POST",
+        "/pictures/apply-scores",
+        {"scores": {str(pic_id): 5}, "only_unscored": False},
+    )
+
+
+def _favourite(session, pic_id):
+    return "POST", "/pictures/favourite", {"picture_ids": [pic_id], "favourite": True}
+
+
+def _reset_description(session, pic_id):
+    return "POST", "/pictures/reset_description", {"picture_ids": [pic_id]}
+
+
+def _remove_tag_in_bulk(session, pic_id):
+    session.add(Tag(picture_id=pic_id, tag="drop"))
+    session.commit()
+    return (
+        "POST",
+        "/pictures/tags/bulk_remove",
+        {"picture_ids": [pic_id], "tag": "drop"},
+    )
+
+
+def _delete_second_project(session, pic_id):
+    kept, deleted = Project(name="kept"), Project(name="deleted")
+    session.add_all([kept, deleted])
+    session.flush()
+    session.add_all(
+        PictureProjectMember(picture_id=pic_id, project_id=project.id)
+        for project in (kept, deleted)
+    )
+    session.get(Picture, pic_id).project_id = kept.id
+    session.commit()
+    return "DELETE", f"/projects/{deleted.id}", None
+
+
+def _delete_pending_character(session, pic_id):
+    character = Character(name="pending")
+    session.add(character)
+    session.flush()
+    session.get(Picture, pic_id).pending_character_id = character.id
+    session.commit()
+    return "DELETE", f"/characters/{character.id}", None
+
+
+def _delete_set(session, pic_id):
+    picture_set = PictureSet(name="s")
+    session.add(picture_set)
+    session.flush()
+    session.add(PictureSetMember(picture_id=pic_id, set_id=picture_set.id))
+    session.commit()
+    return "DELETE", f"/picture_sets/{picture_set.id}", None
+
+
+def _remove_tag_everywhere(session, pic_id):
+    session.add(Tag(picture_id=pic_id, tag="drop"))
+    session.commit()
+    return "POST", f"/pictures/{pic_id}/tags/remove_all", {"tag": "drop"}
+
+
+def _clear_tags(session, pic_id):
+    session.add(Tag(picture_id=pic_id, tag="drop"))
+    session.commit()
+    return "DELETE", f"/pictures/{pic_id}/tags", None
+
+
+def _changed_since_snapshot(server, pic_id, change) -> bool:
+    """Snapshot the library, run ``change``, and ask the snapshot compare.
+
+    The compare is what greys out Restore from snapshot, and it computes a
+    ``NULL`` live hash, so a cleared hash passes only if it differs too.
+    """
+    snapshot = server.vault.snapshot_service.create_snapshot("MANUAL")
+    change()
+    result = server.vault.restore_service.compare_hashes(snapshot.id, [pic_id])
+    return result["changed_ids"] == [pic_id]
+
+
+@pytest.mark.parametrize(
+    "prepare",
+    [
+        _rate,
+        _favourite,
+        _reset_description,
+        _remove_tag_in_bulk,
+        _remove_tag_everywhere,
+        _clear_tags,
+        _delete_second_project,
+        _delete_pending_character,
+        _delete_set,
+    ],
+)
+def test_core_write_does_not_leave_the_old_hash(server, client, prepare):
+    """Each of these requests changes a hashed input the flush hook cannot see."""
+    pic_id = _add_picture(server).id
+    method, url, body = server.vault.db.run_task(prepare, pic_id)
+
+    def _request():
+        resp = client.request(method, f"{API}{url}", json=body)
+        assert resp.status_code == 200, resp.text
+
+    assert _changed_since_snapshot(server, pic_id, _request), (
+        "the snapshot compare still reports the picture as unchanged"
+    )
+
+
+def test_a_tagger_pass_that_only_drops_the_pending_marker_changes_the_picture(
+    server,
+):
+    """A pass that finds no tags removes only the marker, with a Core delete."""
+    pic_id = _add_picture(server).id
+
+    def _mark_pending(session):
+        session.add(Tag(picture_id=pic_id, tag=TAG_PENDING_SENTINEL))
+        session.commit()
+
+    server.vault.db.run_task(_mark_pending)
+
+    def _tag_nothing():
+        updated = server.vault.db.run_task(
+            TagTask._add_tags_bulk, [{"pic_id": pic_id, "tags": []}]
+        )
+        assert updated == [pic_id]
+
+    assert _changed_since_snapshot(server, pic_id, _tag_nothing), (
+        "the snapshot compare still reports the picture as unchanged"
+    )

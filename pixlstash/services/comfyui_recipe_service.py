@@ -33,6 +33,7 @@ from typing import Any, Callable
 import requests
 
 from pixlstash.pixl_logging import get_logger
+from pixlstash.services.comfyui_ui_graph import control_by_name
 from pixlstash.services.workflow_hash import (
     MODEL_EXTENSIONS,
     SHELF_ID_FIELD,
@@ -1206,7 +1207,9 @@ def detect_seed_targets(prompt_graph: dict, object_info: dict) -> list[dict]:
     covers core samplers and every custom node pack for free, with no list to
     maintain. Both serialisations count: legacy nodes emit ``true``, V3-schema
     nodes emit the string ``"fixed"`` / ``"randomize"``, so truthiness is the
-    test, not identity.
+    test, not identity. Most packs (Impact's ``FaceDetailer``, rgthree's
+    ``Seed``) declare no flag, and the frontend then goes by the input's name
+    (:func:`control_by_name`), so this does too.
 
     :data:`SEED_PASSTHROUGH_CLASSES` are the exception and are reached **only**
     by following a link from a real seed consumer. ``PrimitiveInt`` carries
@@ -1242,7 +1245,9 @@ def detect_seed_targets(prompt_graph: dict, object_info: dict) -> list[dict]:
             type_field, opts = found
             if type_field != "INT":
                 continue
-            if not opts.get("control_after_generate"):
+            if not opts.get("control_after_generate") and not control_by_name(
+                field, type_field, opts
+            ):
                 continue
             if isinstance(value, bool):
                 continue
@@ -2643,8 +2648,8 @@ def bypass_stage(prompt_graph: dict, group: str, object_info: dict) -> list[dict
     The intermediate-save stage is the exception to the next paragraph: its
     nodes are :func:`~pixlstash.services.workflow_identity.intermediate_saves`'.
 
-    Every node :func:`~pixlstash.services.workflow_identity.node_groups` puts in
-    *group* goes through :func:`bypass_node`, consumers before what they read,
+    Every node :func:`~pixlstash.services.workflow_identity.stage_groups` puts
+    in *group* goes through :func:`bypass_node`, consumers before what they read,
     so a FaceDetailer reading another's pipe is taken out first. A node with no
     linked input (``UpscaleModelLoader``, ``SAMLoader``, a detector provider)
     is not bypassed: it has nothing to stand in for it, and once what read it
@@ -2681,8 +2686,10 @@ def bypass_stage(prompt_graph: dict, group: str, object_info: dict) -> list[dict
     from pixlstash.services.workflow_identity import (
         INTERMEDIATE_SAVE,
         SEED_VARIANCE,
+        UPSCALE,
+        seedvr2_upscalers,
         intermediate_saves,
-        node_groups,
+        stage_groups,
     )
 
     graph = deepcopy(prompt_graph)
@@ -2695,9 +2702,13 @@ def bypass_stage(prompt_graph: dict, group: str, object_info: dict) -> list[dict
         intermediate_saves(reduced)
         if group == INTERMEDIATE_SAVE
         else {
-            n for n, node_group in node_groups(reduced).items() if node_group == group
+            n for n, node_group in stage_groups(reduced).items() if node_group == group
         }
     )
+    # The SeedVR2 nodes `special_groups` shows the stage for. Their loaders are
+    # pruned once unread.
+    seedvr2 = seedvr2_upscalers(reduced) if group == UPSCALE else set()
+    staged |= seedvr2
     in_stage = {n for n in staged if live_before is None or n in live_before}
     reads = {
         str(node_id): {
@@ -2731,10 +2742,13 @@ def bypass_stage(prompt_graph: dict, group: str, object_info: dict) -> list[dict
         return seen
 
     def samplers(nodes: set[str]) -> set[str]:
+        # ComfyUI runs only what an output reads, so a dead sampler is no pass.
         return {
             n
             for n in nodes
-            if n not in in_stage and _samples(graph[n].get("class_type"))
+            if n not in in_stage
+            and (live_before is None or n in live_before)
+            and _samples(graph[n].get("class_type"))
         }
 
     # A stage runs after the picture is made. A node of the group that feeds a
@@ -2743,14 +2757,16 @@ def bypass_stage(prompt_graph: dict, group: str, object_info: dict) -> list[dict
     # space whose re-encode and second sampler `node_groups` does not claim,
     # so taking only the upscale out would leave a pass nobody asked for.
     # Seed variance works on the conditioning, so it feeds its sampler by
-    # definition and the rule does not apply.
+    # definition and the rule does not apply. SeedVR2 shows the stage wherever
+    # it runs, so one that feeds a sampler is refused rather than left in
+    # place, which would make the switch do nothing.
     for node_id in sorted(
         in_stage if group != SEED_VARIANCE else (), key=_node_order_key
     ):
         feeds = samplers(reach(node_id, read_by))
         if not feeds:
             continue
-        if not samplers(reach(node_id, reads)):
+        if not samplers(reach(node_id, reads)) and node_id not in seedvr2:
             in_stage.discard(node_id)
             continue
         raise LookupError(

@@ -152,8 +152,18 @@ def run(self, images, parameters=None, progress_callback=None,
 ```
 
 - `images` are PIL images, already EXIF-oriented (`ImageOps.exif_transpose`) and
-  **converted to RGB** — there is no alpha channel on the way in, whatever the source
-  file had.
+  **converted to RGB** by default — there is no alpha channel on the way in, whatever
+  the source file had, and the output of a transparent picture is opaque. Set the
+  class attribute `transparency` to keep it:
+  - `transparency = "restore"`: `images` are still RGB, and PixlStash puts the
+    source's alpha back on each output of the input's size. Use it for a filter that
+    changes colours and never moves a pixel (Brightness, Blur, Colour filter).
+  - `transparency = "rgba"`: a picture with transparency comes in `RGBA`, and the
+    plugin must return it with the alpha moved the way it moved the pixels. Use it for
+    a plugin that moves pixels (Crop, Scaling, Rotate). Opaque pictures still come in
+    RGB.
+
+  Any other value is a load error.
 - **The returned list must be the same length as `images`, in the same order.** A
   mismatch raises and the whole run fails, so on a per-image failure append a fallback
   (usually `image.copy()`) and report the error rather than dropping the entry.
@@ -162,6 +172,10 @@ def run(self, images, parameters=None, progress_callback=None,
   it as "the text for this image".
 - Return a **different size** freely; nothing downstream assumes the output matches the
   input.
+- Return an image **with alpha** (`RGBA`, `LA`, or `P` with transparency) and it is
+  saved as a PNG that keeps the alpha. Anything else is flattened to RGB in the source's
+  format. Thumbnails ignore the alpha, so put a plain colour under the fully transparent
+  pixels if the grid should not show the old background there.
 
 Report progress and failures through the two helpers rather than by hand, so the payload
 shape stays consistent — they become `PLUGIN_PROGRESS` WebSocket events that drive the
@@ -175,6 +189,26 @@ self.report_error(error_callback, index=idx, message="Failed",
 ```
 
 Both are no-ops when the callback is `None`, so they are always safe to call.
+
+**A run that worked but left something out is a notice, not an error.** An error
+marks its output as failed: the Studio drops that take. When the output is good
+but missing something, such as the sound of a video, set `reports_notices = True`
+and declare a `notice_callback` keyword in `run` (and `run_video`, if you have it):
+
+```python
+class MyPlugin(ImagePlugin):
+    reports_notices = True
+
+    def run_video(self, source_path, parameters=None, progress_callback=None,
+                  error_callback=None, notice_callback=None):
+        ...
+        self.report_notice(notice_callback, message=(
+            "No ffmpeg on this install, so the filtered video has no sound."))
+```
+
+The person sees the sentence as it is, once per run however often you report it,
+and the output still counts as done. Plugins that leave `reports_notices` at its
+default `False` are called without the keyword.
 
 `run()` executes on a worker thread (`asyncio.to_thread`), so it may block; it must not
 assume an event loop.
@@ -206,12 +240,44 @@ def run_video(self, source_path, parameters=None, progress_callback=None,
 sizes the writer **from the first transformed frame** (so a transform that changes the
 frame size needs no arithmetic of its own), tries several container/codec pairs until one
 opens, keeps a `.webm` source in its own container where it can, reports per-frame
-progress, and cleans up its temporary file. Your callable must return the same size for
-every frame — OpenCV silently drops writes that disagree with the writer.
+progress, puts the source's audio back with ffmpeg, and cleans up its temporary files.
+Your callable must return the same size for every frame — OpenCV silently drops writes
+that disagree with the writer. Your callable must also return one frame for each frame it
+gets, so the sound stays in step. If you write your own encode loop instead, the sound
+is yours to keep.
 
 A video source reaching a plugin that only sets `supports_videos = True` without
 overriding `run_video` falls back to the still-image path on the extracted frame, rather
 than failing.
+
+### Animated GIF, WebP and PNG
+
+An animated picture is not a video: it reaches `run()`, not `run_video()`. Set
+`supports_animation = True` when `run()` can take **every frame of one animation as one
+batch**: whole frames (earlier frames already drawn in), all the same size and mode, each
+with the picture's caption. Return one output per frame, all the same size. The service
+writes them back as an animation in the source's format, with each frame's duration, the
+loop count and the transparency (`transparency` applies to each frame as it does to a
+still). A GIF keeps one bit of transparency: a pixel under half opacity is clear.
+
+Leave it `False` (the default) when the frames would not belong together, for example a
+filter that picks a random pattern per call. A one-frame GIF is a still and needs nothing.
+
+An animated picture the plugin cannot keep whole is **left out of the run**. It stays as it
+was, so the plugin never stores a still of the first frame in its place, and the rest of
+the selection is filtered. This happens when:
+
+- the plugin does not set `supports_animation`;
+- the frames together hold more pixels than Pillow opens in one picture (about 179
+  million: 86 frames at 1920x1080, or 716 at 500x500);
+- the file's frames cannot be read;
+- the plugin calls `report_error` for one of the frames;
+- the plugin returns frames of different sizes.
+
+The run's answer lists each one in `skipped` with its `picture_id` and a `reason`, and in
+`errors` with its place in the selection. When no other picture is selected, the run fails
+with that reason. With an animated picture in the selection, progress counts pictures, not
+frames.
 
 ## 6. What happens to your output
 
@@ -221,7 +287,8 @@ picture's own id in `output_picture_ids` and lists it in `duplicate_picture_ids`
 that finds nothing to change makes no copy. Per output imported:
 
 - **Format follows the source** — a JPEG in, a JPEG out — unless you returned
-  `(bytes, ".ext")`, which is taken as-is.
+  `(bytes, ".ext")`, which is taken as-is, or an image with alpha, which is saved as a
+  PNG (§4). An animation stays an animation in its own format (§5).
 - **Placed in the source's stack** by default; the caller can pass `stack=false` to skip
   the stack placement while keeping every association below.
 - **Set and project memberships are copied** from the source.

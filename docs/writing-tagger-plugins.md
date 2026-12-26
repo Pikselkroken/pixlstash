@@ -239,7 +239,11 @@ def tag_images(self, image_paths, parameters, preloaded=None, stop_event=None):
   you cannot handle them.
 - `parameters` arrives already merged over your `default_params()`.
 - **Map a path to `None` to report a per-image failure.** That is the documented signal;
-  the rest of the batch is still stored. Raising instead loses the whole batch.
+  the rest of the batch is still stored. If `tag_images` raises instead, it is called
+  again with one image at a time, which is slower. An image it fails on is not sent to
+  your plugin again until PixlStash restarts, a `download()` of your plugin finishes or
+  the tagger settings are saved. If it fails on every image of a batch of two or more,
+  tagging with your plugin pauses for ten minutes. The same three events end the pause.
 - `stop_event` is a `threading.Event` set when the user cancels or the server shuts
   down. **Check it between images and return what you have** — a batch that runs to
   the end regardless holds up shutdown for as long as your slowest image takes.

@@ -77,6 +77,8 @@ import pytest
 from fastapi.testclient import TestClient
 from PIL import Image
 from sqlmodel import Session, delete, select, update
+from starlette.datastructures import URL
+from starlette.requests import HTTPConnection
 
 import pixlstash.authz.membership as membership_module
 import pixlstash.routes.pictures._character_likeness as likeness_module
@@ -109,6 +111,7 @@ from pixlstash.utils.rate_limiter import RateLimitMiddleware
 from pixlstash.utils.service.picture_stats import clear_stats_cache
 from tests.authz_guard import assert_real_route
 from tests.utils import (
+    backdate_token_expiry,
     bearer_client,
     let_next_insert_reuse_id,
     mint_read_token,
@@ -1049,6 +1052,22 @@ class TestReadTokenBlocksWrites(_SharedPictureLibrary):
             f"READ token should not PATCH user config, got {r.status_code}: {r.text}"
         )
 
+    def test_can_export_a_selection_but_not_to_a_host_folder(self, library_env):
+        """POST /pictures/export carries the ids the GET export takes in its
+        query, so a READ token may start it; the folder form writes to the
+        host and stays closed."""
+        folder = f"{API}/pictures/export/folder/selection"
+        assert_real_route(library_env.server.api, "POST", folder)
+        reader = bearer_client(library_env.server, library_env.read_token)
+        body = {"picture_ids": library_env.picture_ids}
+
+        r = reader.post(f"{API}/pictures/export", json=body)
+        assert r.status_code == 200, r.text
+
+        r = reader.post(folder, params={"destination": "/nonexistent"}, json=body)
+        assert r.status_code == 403, r.text
+        assert r.json()["detail"] == "Token is read-only"
+
     def test_cannot_restore_deleted_pictures(self, library_env):
         r = TestClient(library_env.server.api).post(
             f"{API}/pictures/scrapheap/restore",
@@ -1058,6 +1077,42 @@ class TestReadTokenBlocksWrites(_SharedPictureLibrary):
         assert r.status_code == 403, (
             f"READ token should not restore pictures, got {r.status_code}: {r.text}"
         )
+
+    def test_a_post_is_judged_by_the_path_the_router_matches(self, library_env):
+        """A shortened ``request.url.path`` must not make a POST read-safe."""
+        client = TestClient(library_env.server.api)
+        headers = {"Authorization": f"Bearer {library_env.read_token}"}
+        body = {"picture_ids": library_env.picture_ids}
+        with patch.object(
+            HTTPConnection, "url", property(_url_as_starlette_1_8_built_it)
+        ):
+            allowed = client.post(
+                f"{API}/pictures/thumbnails", json=body, headers=headers
+            )
+            refused = client.post(
+                f"{API}/pictures/thumbnails%3F", json=body, headers=headers
+            )
+        assert allowed.status_code == 200, allowed.text
+        assert refused.status_code == 403, (
+            "a POST whose routed path is not read-safe passed the READ check, "
+            f"got {refused.status_code}: {refused.text}"
+        )
+        assert refused.json()["detail"] == "Token is read-only"
+
+
+def _url_as_starlette_1_8_built_it(connection) -> URL:
+    """``request.url`` as Starlette 1.6.0 to 1.8.x built it.
+
+    Those releases joined the decoded path to the query string and split the
+    result, so a decoded ``?`` or ``#`` ended ``request.url.path`` early while
+    ``scope["path"]``, the path the router matches, stayed whole. The pinned
+    release escapes both characters, so this stands in for the older ones.
+    """
+    url = f"http://testserver{connection.scope['path']}"
+    query = connection.scope.get("query_string", b"")
+    if query:
+        url += "?" + query.decode()
+    return URL(url)
 
 
 # ---------------------------------------------------------------------------
@@ -1082,6 +1137,17 @@ class TestReadTokenBlocksOwnerData(_SharedPictureLibrary):
             f"READ token should not read user config (contains secrets), "
             f"got {r.status_code}: {r.text}"
         )
+
+    def test_a_blocked_get_is_judged_by_the_path_the_router_matches(self, library_env):
+        """The router runs a literal route for its path plus one trailing newline."""
+        r = TestClient(library_env.server.api).get(
+            f"{API}/filesystem/browse%0A",
+            headers={"Authorization": f"Bearer {library_env.read_token}"},
+        )
+        assert r.status_code == 403, r.text
+        # The gate refuses this path as well, with its own detail, so the
+        # detail is what shows the READ belt refused it.
+        assert r.json()["detail"] == "Token is read-only"
 
     def test_cannot_list_tokens(self, library_env):
         """READ token must not enumerate the owner's other token metadata."""
@@ -2205,6 +2271,34 @@ class TestResourceScopedReadTokenIsolation:
             f"a grant that carries include_attachments must still open: {r.text}"
         )
 
+    def test_an_attachment_downloads_by_url_token_only_with_the_grant(self, env):
+        """Project Files downloads through a plain link, so a share link's token
+        rides in ``?token=``; the grant decides it there as in a header."""
+        r = env.owner_client.post(
+            f"{API}/projects/{env.project}/attachments",
+            files={"file": ("brief.txt", b"brief", "text/plain")},
+        )
+        assert r.status_code == 200, r.text
+        path = f"{API}/projects/{env.project}/attachments/{r.json()['id']}"
+
+        def download(include_attachments):
+            token = mint_read_token(
+                env.owner_client,
+                f"project token, include_attachments={include_attachments}",
+                resource_type="project",
+                resource_id=env.project,
+                include_attachments=include_attachments,
+            )
+            return TestClient(env.server.api).get(path, params={"token": token})
+
+        try:
+            r = download(include_attachments=True)
+            assert r.status_code == 200 and r.content == b"brief", r.text
+            r = download(include_attachments=False)
+            assert r.status_code == 403, r.text
+        finally:
+            assert env.owner_client.delete(path).status_code == 200
+
     def test_export_cannot_include_out_of_scope_pictures(self, env):
         """GET /pictures/export must not package pictures outside the token's set."""
         scoped = TestClient(env.server.api)
@@ -2313,6 +2407,63 @@ class TestResourceScopedReadTokenIsolation:
             with zipfile.ZipFile(io.BytesIO(r.content)) as zf:
                 assert zf.namelist(), "the creator's export came back empty"
 
+    def test_only_the_starter_can_cancel_an_export(self, env):
+        """Abort on an export reaches only the export its sender started.
+
+        A share token cannot send the POST at all. The owner cancelling a
+        share token's export gets the unknown-id 404, and that export is
+        still there to download. The owner can cancel the owner's own.
+        """
+        api = env.server.api
+        status_path = f"{API}/pictures/export/status"
+        cancel = f"{API}/pictures/export/cancel/{{task_id}}"
+        assert_real_route(
+            api,
+            "POST",
+            cancel.format(task_id="x"),
+            template=f"{API}/pictures/export/cancel/{{task_id}}",
+        )
+        owner = env.owner_client
+        token_a = bearer_client(env.server, env.token_a)
+
+        def completed_export(client) -> str:
+            r = client.get(f"{API}/pictures/export")
+            assert r.status_code == 200, r.text
+            task_id = r.json()["task_id"]
+            deadline = time.monotonic() + 30
+            while time.monotonic() < deadline:
+                sr = client.get(status_path, params={"task_id": task_id})
+                assert sr.status_code == 200, sr.text
+                if sr.json()["status"] in ("completed", "failed"):
+                    break
+                time.sleep(0.1)
+            assert sr.json()["status"] == "completed", sr.json()
+            return task_id
+
+        owners = completed_export(owner)
+        tokens = completed_export(token_a)
+
+        for task_id in (owners, tokens):
+            r = token_a.post(cancel.format(task_id=task_id))
+            assert r.status_code == 403, r.text
+        unknown = owner.post(
+            cancel.format(task_id="00000000-0000-4000-8000-000000000000")
+        )
+        assert unknown.status_code == 404, unknown.text
+        r = owner.post(cancel.format(task_id=tokens))
+        assert (r.status_code, r.json()) == (unknown.status_code, unknown.json())
+
+        r = token_a.get(f"{API}/pictures/export/download/{tokens}")
+        assert r.status_code == 200, r.text
+        with zipfile.ZipFile(io.BytesIO(r.content)) as zf:
+            assert zf.namelist(), "the share token's export came back empty"
+
+        r = owner.post(cancel.format(task_id=owners))
+        assert r.status_code == 200, r.text
+        assert r.json() == {"status": "completed"}
+        r = owner.get(status_path, params={"task_id": owners})
+        assert r.status_code == 404, r.text
+
     def test_an_export_with_no_starter_is_refused_not_recorded(self, env, monkeypatch):
         """A request that names no starter cannot start an export.
 
@@ -2337,6 +2488,31 @@ class TestResourceScopedReadTokenIsolation:
     # from the "block non-GET for READ tokens" rule.  A scoped token must only
     # ever receive data for ids inside its grant; posting an out-of-scope id
     # (pic_b) must never leak it back.  Regression guard for the BOLA fix.
+
+    def test_an_export_named_in_the_body_cannot_include_out_of_scope_pictures(
+        self, env
+    ):
+        """The owner's export of both pictures takes both; the set-A token's
+        takes only pic_a."""
+        body = {"picture_ids": [env.pic_a, env.pic_b]}
+        for client, total in (
+            (env.owner_client, 2),
+            (bearer_client(env.server, env.token_a), 1),
+        ):
+            r = client.post(f"{API}/pictures/export", json=body)
+            assert r.status_code == 200, r.text
+            task_id = r.json()["task_id"]
+            deadline = time.monotonic() + 30
+            while time.monotonic() < deadline:
+                sr = client.get(
+                    f"{API}/pictures/export/status", params={"task_id": task_id}
+                )
+                assert sr.status_code == 200, sr.text
+                if sr.json()["status"] in ("completed", "failed"):
+                    break
+                time.sleep(0.1)
+            assert sr.json()["status"] == "completed", sr.json()
+            assert sr.json()["total"] == total, sr.json()
 
     def test_bulk_fetch_tags_cannot_leak_out_of_scope_pictures(self, env):
         r = TestClient(env.server.api).post(
@@ -3358,7 +3534,9 @@ class TestResourceScopedReadTokenIsolation:
         # Positive: in-scope picture still readable (no over-block).
         # Stub the ML helpers so any face-bearing path is deterministic
         # and never touches the GPU.
-        def _fake_select_reference_faces(session, character_id, max_refs=10):
+        def _fake_select_reference_faces(
+            session, character_id, max_refs=10, model_pack=None
+        ):
             return []
 
         def _fake_compute_likeness(reference_faces, candidate_faces):
@@ -3432,7 +3610,7 @@ class TestResourceScopedReadTokenIsolation:
                 patch.object(
                     likeness_module,
                     "select_reference_faces_for_character",
-                    lambda session, character_id, max_refs=10: [],
+                    lambda session, character_id, max_refs=10, model_pack=None: [],
                 ),
                 patch.object(
                     likeness_module,
@@ -3508,7 +3686,7 @@ class TestResourceScopedReadTokenIsolation:
                 patch.object(
                     likeness_module,
                     "select_reference_faces_for_character",
-                    lambda session, character_id, max_refs=10: [],
+                    lambda session, character_id, max_refs=10, model_pack=None: [],
                 ),
                 patch.object(
                     likeness_module,
@@ -5750,17 +5928,23 @@ class TestExpiredToken(_SharedPictureLibrary):
     """
 
     def test_expired_token_is_rejected(self, library_env):
-        past = (datetime.now(timezone.utc) - timedelta(days=1)).isoformat()
+        # Minting refuses a past expiry, so mint one and move it back.
+        soon = (datetime.now(timezone.utc) + timedelta(hours=1)).isoformat()
         r = library_env.owner_client.post(
             f"{API}/users/me/token",
             json={
                 "description": "expired",
                 "scope": "READ",
-                "expires_at": past,
+                "expires_at": soon,
             },
         )
         assert r.status_code == 200, r.text
         expired_token = r.json()["token"]
+        backdate_token_expiry(
+            library_env.server,
+            r.json()["token_id"],
+            datetime.now(timezone.utc) - timedelta(days=1),
+        )
 
         r = TestClient(library_env.server.api).get(
             f"{API}/pictures",

@@ -1,14 +1,20 @@
 """Tests for scripts/find_orphaned_files.py - the disk→DB orphan scanner.
 
+Also covers what scripts/split_library_by_project.py does when its own delete
+question gets no answer, since both scripts ask one the same way.
+
 Builds a minimal image_root (a sqlite ``picture`` table plus files on disk)
 without booting a full Vault, so these stay fast and stdlib-only.
 """
 
 import importlib.util
+import io
+import logging
 import os
 import sqlite3
 import subprocess
 import sys
+from unittest.mock import MagicMock
 
 import pytest
 
@@ -19,8 +25,9 @@ _SCRIPT = os.path.join(
 )
 
 
-def _load_module():
-    spec = importlib.util.spec_from_file_location("find_orphaned_files", _SCRIPT)
+def _load_module(path: str = _SCRIPT):
+    name = os.path.splitext(os.path.basename(path))[0]
+    spec = importlib.util.spec_from_file_location(name, path)
     mod = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(mod)
     return mod
@@ -65,6 +72,7 @@ def vault(tmp_path):
     _touch(os.path.join(root, "2026/05/31/orphan_thumb.webp"))
     _touch(os.path.join(root, "2026/05/31/orphan.caption"))
     _touch(os.path.join(root, "stray.bin"))
+    _touch(os.path.join(root, "training/2024/stray.jpg"))
 
     # System content that must be ignored.
     _touch(os.path.join(root, "vault.db-wal"))
@@ -72,6 +80,10 @@ def vault(tmp_path):
     _touch(os.path.join(root, ".ref_thumbs/ref_thumb.webp"))
     _touch(os.path.join(root, ".pixlstash-thumbnails/keep_0123456789abcdef_thumb.webp"))
     _touch(os.path.join(root, "tmp/set_thumbnails/cache.webp"))
+    _touch(os.path.join(root, "projects/3/attachments/notes.pdf"))
+    _touch(os.path.join(root, f"training/{'0a' * 16}/output/lora.safetensors"))
+    _touch(os.path.join(root, ".pixlstash-share/batch/shared.jpg"))
+    _touch(os.path.join(root, ".staging/upload.part"))
     return root
 
 
@@ -85,6 +97,7 @@ def test_detects_exactly_the_orphans(vault):
         os.path.join("2026", "05", "31", "orphan_thumb.webp"),
         os.path.join("2026", "05", "31", "orphan.caption"),
         "stray.bin",
+        os.path.join("training", "2024", "stray.jpg"),
     }, f"unexpected orphan set: {orphans}"
 
 
@@ -172,3 +185,55 @@ def test_clean_vault_reports_nothing(tmp_path):
     )
     assert result.returncode == 0
     assert "No orphaned files found" in result.stdout, result.stdout
+
+
+def test_hard_delete_without_an_answer_deletes_nothing(vault):
+    """Run with no terminal (cron, a closed pipe), the question reads end of
+    input. That is a refusal, not a crash."""
+    result = subprocess.run(
+        [sys.executable, _SCRIPT, vault, "--hard-delete"],
+        stdin=subprocess.DEVNULL,
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        env={**os.environ, "PYTHONIOENCODING": "utf-8"},
+    )
+
+    assert "Traceback" not in result.stderr
+    assert result.returncode == 0
+    assert "nothing deleted" in result.stdout
+    assert os.path.exists(os.path.join(vault, "2026/05/31/orphan.jpg"))
+
+
+def test_library_split_without_an_answer_deletes_nothing(monkeypatch, caplog):
+    mod = _load_module(
+        os.path.join(os.path.dirname(_SCRIPT), "split_library_by_project.py")
+    )
+    plan = {
+        "project": {"name": "Holiday"},
+        "delete": {"picture_ids": [1], "sets": [], "characters": []},
+    }
+    monkeypatch.setattr(mod, "PixlStashClient", MagicMock())
+    monkeypatch.setattr(mod, "build_plan", lambda *a, **k: plan)
+    monkeypatch.setattr(mod, "check_locked", lambda *a, **k: {"sets_to_unlock": []})
+    monkeypatch.setattr(mod, "print_report", lambda *a, **k: None)
+    execute = MagicMock()
+    monkeypatch.setattr(mod, "execute_plan", execute)
+    monkeypatch.setattr(sys, "stdin", io.StringIO(""))
+
+    with caplog.at_level(logging.INFO):
+        code = mod.main(
+            [
+                "--project",
+                "Holiday",
+                "--mode",
+                mod.MODE_REMOVE_IN,
+                "--token",
+                "test-token",
+                "--apply",
+            ]
+        )
+
+    assert code == 1
+    execute.assert_not_called()
+    assert "nothing was deleted" in caplog.text

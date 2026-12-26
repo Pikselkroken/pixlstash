@@ -11,12 +11,14 @@ function makeHarness(overrides = {}) {
     refreshStackFacets: vi.fn(),
     refreshSetIds: vi.fn(),
     applyRotatedCards: vi.fn(),
+    refetchInPlace: vi.fn(),
     refreshSmartScoreForImage: vi.fn(),
     removeImagesById: vi.fn(),
     isImagesLoading: vi.fn(() => false),
     isSearchResultsActive: vi.fn(() => false),
     isLightboxOpen: vi.fn(() => overrides.lightboxOpen === true),
     markLightboxDeferredRefresh: vi.fn(),
+    leaveDeletedLightboxPictures: vi.fn(),
     hasPendingGridImages: vi.fn(() => overrides.pendingGridImages === true),
   };
   const wsStore = {
@@ -645,8 +647,37 @@ describe("useGridRealtimeSync: stack membership changes (stack_id)", () => {
     );
     expect(res.action).toBe("reload");
     expect(res.reason).toBe("foreign-ui-stack-membership");
-    expect(h.reload).toHaveBeenCalledTimes(1);
+    expect(h.grid.refetchInPlace).toHaveBeenCalledTimes(1);
+    expect(h.reload).not.toHaveBeenCalled();
     expect(h.grid.refreshStackFacets).not.toHaveBeenCalled();
+  });
+
+  // An undo or redo names no tab (#4015): the tab that pressed it has not
+  // applied the change either, so it must not take this for its own echo.
+  it("the tab that pressed Undo re-reads its grid too", () => {
+    const h = makeHarness();
+    h.sync.handleMessage(membership({ source: "ui", origin_client_id: null }));
+    expect(h.grid.refetchInPlace).toHaveBeenCalledTimes(1);
+  });
+
+  it("a reorder re-reads the grid in another tab, and nothing in its own", () => {
+    const reorder = (origin) => {
+      const h = makeHarness();
+      const res = h.sync.handleMessage(
+        membership({
+          source: "ui",
+          origin_client_id: origin,
+          fields: ["stack_position"],
+        }),
+      );
+      return { h, res };
+    };
+    expect(reorder(OTHER_ID).h.grid.refetchInPlace).toHaveBeenCalledTimes(1);
+
+    const own = reorder(MY_ID);
+    expect(own.res.action).toBe("suppressed");
+    expect(own.h.grid.refetchInPlace).not.toHaveBeenCalled();
+    expect(own.h.grid.refreshStackFacets).not.toHaveBeenCalled();
   });
 
   it("the acting tab does not reload: it patches badges only", () => {
@@ -674,7 +705,7 @@ describe("useGridRealtimeSync: stack membership changes (stack_id)", () => {
       membership({ source: "ui", origin_client_id: OTHER_ID }),
     );
     expect(res.action).toBe("reload");
-    expect(h.reload).toHaveBeenCalledTimes(1);
+    expect(h.grid.refetchInPlace).toHaveBeenCalledTimes(1);
   });
 
   it("a change from outside the UI raises the pill, never a reload", () => {
@@ -694,7 +725,7 @@ describe("useGridRealtimeSync: stack membership changes (stack_id)", () => {
       membership({ source: "ui", origin_client_id: OTHER_ID }),
     );
     expect(res.action).toBe("deferred");
-    expect(h.reload).not.toHaveBeenCalled();
+    expect(h.grid.refetchInPlace).not.toHaveBeenCalled();
     expect(h.grid.markLightboxDeferredRefresh).toHaveBeenCalledTimes(1);
   });
 });
@@ -772,6 +803,44 @@ describe("useGridRealtimeSync - pills deferred while the lightbox is open", () =
     expect(res.action).toBe("targeted");
     expect(res.reason).toBe("external-removed");
     expect(h.grid.removeImagesById).toHaveBeenCalledWith([40]);
+  });
+
+  // A picture moved to the Scrapheap by another window or a script stayed on
+  // screen in the lightbox, and took ratings, tags and descriptions.
+  it.each([
+    ["external", null],
+    ["ui", OTHER_ID],
+  ])("a %s removal also takes the pictures out of the open lightbox", (source, origin) => {
+    const h = makeHarness({ lightboxOpen: true });
+    h.sync.handleMessage({
+      type: "pictures_changed",
+      source,
+      origin_client_id: origin,
+      picture_ids: [40, 41],
+      change_kind: "removed",
+    });
+    expect(h.grid.leaveDeletedLightboxPictures).toHaveBeenCalledWith([40, 41]);
+  });
+
+  it("a removal leaves a closed lightbox and an empty removal alone", () => {
+    const closed = makeHarness();
+    closed.sync.handleMessage({
+      type: "pictures_changed",
+      source: "external",
+      origin_client_id: null,
+      picture_ids: [40],
+      change_kind: "removed",
+    });
+    expect(closed.grid.leaveDeletedLightboxPictures).not.toHaveBeenCalled();
+    const open = makeHarness({ lightboxOpen: true });
+    open.sync.handleMessage({
+      type: "pictures_changed",
+      source: "external",
+      origin_client_id: null,
+      picture_ids: [],
+      change_kind: "removed",
+    });
+    expect(open.grid.leaveDeletedLightboxPictures).not.toHaveBeenCalled();
   });
 });
 

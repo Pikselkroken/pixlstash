@@ -24,6 +24,7 @@ from sqlmodel import delete, select
 from pixlstash.db_models import (
     Face,
     Picture,
+    PictureProjectMember,
     PictureSetMember,
     PictureStack,
     ReferenceFolder,
@@ -1157,6 +1158,8 @@ def test_description_regeneration_skips_locked_pic():
 
         # (2) Write-side: even if a task is handed both, the locked pic is skipped.
         class _StubWorkflow:
+            tagger_settings = {"active_description_plugin": "florence2"}
+
             def generate_batch(self, pictures, engine_override=None, stop_event=None):
                 return {p.id: "regenerated-caption" for p in pictures}
 
@@ -1442,6 +1445,44 @@ def test_comfyui_view_context_assignment_skips_locked_set():
         open_id = _create_set(client, "ViewOpen")
         _assign_pictures_to_view_context(server, [output_pic], open_id, None, None)
         assert _set_member_ids(server, open_id) == {output_pic}
+    finally:
+        server.close()
+        temp_dir.cleanup()
+        gc.collect()
+
+
+def test_comfyui_view_context_assignment_survives_a_deleted_target():
+    """A set or project deleted while a run is out costs the run only itself."""
+    from pixlstash.services.comfyui_service import _assign_pictures_to_view_context
+
+    temp_dir, client, server = _setup()
+    try:
+        (output_pic,) = _first_n_pictures(server, 1)
+        gone_set = _create_set(client, "RunGone")
+        assert client.delete(f"/picture_sets/{gone_set}").status_code == 200
+        kept_set = _create_set(client, "RunKept")
+        resp = client.post("/projects", json={"name": "RunProject"})
+        assert resp.status_code in (200, 201), resp.text
+        kept_project = resp.json()["id"]
+
+        # Each target that is left still takes the picture.
+        _assign_pictures_to_view_context(
+            server, [output_pic], gone_set, kept_project, None
+        )
+        projects = server.vault.db.run_immediate_read_task(
+            lambda session: session.exec(
+                select(PictureProjectMember.project_id).where(
+                    PictureProjectMember.picture_id == output_pic
+                )
+            ).all()
+        )
+        assert kept_project in projects
+
+        assert client.delete(f"/projects/{kept_project}").status_code == 200
+        _assign_pictures_to_view_context(
+            server, [output_pic], kept_set, kept_project, None
+        )
+        assert _set_member_ids(server, kept_set) == {output_pic}
     finally:
         server.close()
         temp_dir.cleanup()

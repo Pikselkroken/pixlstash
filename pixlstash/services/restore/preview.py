@@ -95,6 +95,7 @@ class PreviewMixin:
         try:
             snap_engine = snapshot_engine(upgraded_snapshot)
             try:
+                self._follow_live_files(upgraded_snapshot, installs_folders=True)
                 with Session(snap_engine) as snap_session:
                     self._compute_full_preview(
                         snap_session, preview, vault_root, snapshot_id
@@ -106,7 +107,9 @@ class PreviewMixin:
                     exc,
                     exc_info=True,
                 )
-                preview.warnings.append(f"Preview computation error: {exc}")
+                preview.warnings.append(
+                    "Preview computation error. The server log says why."
+                )
             finally:
                 snap_engine.dispose()
         finally:
@@ -169,6 +172,7 @@ class PreviewMixin:
         try:
             snap_engine = snapshot_engine(upgraded_snapshot)
             try:
+                self._follow_live_files(upgraded_snapshot)
                 with Session(snap_engine) as snap_session:
                     self._compute_resource_preview(
                         snap_session,
@@ -186,7 +190,9 @@ class PreviewMixin:
                     exc,
                     exc_info=True,
                 )
-                preview.warnings.append(f"Preview computation error: {exc}")
+                preview.warnings.append(
+                    "Preview computation error. The server log says why."
+                )
             finally:
                 snap_engine.dispose()
         finally:
@@ -239,6 +245,7 @@ class PreviewMixin:
         try:
             snap_engine = snapshot_engine(upgraded_snapshot)
             try:
+                self._follow_live_files(upgraded_snapshot)
                 with Session(snap_engine) as snap_session:
                     for item in resources:
                         self._compute_resource_preview(
@@ -255,7 +262,9 @@ class PreviewMixin:
                     exc,
                     exc_info=True,
                 )
-                preview.warnings.append(f"Preview computation error: {exc}")
+                preview.warnings.append(
+                    "Preview computation error. The server log says why."
+                )
             finally:
                 snap_engine.dispose()
         finally:
@@ -544,7 +553,7 @@ class PreviewMixin:
 
         Opens a standalone SQLite session on *db_path* (independent of the
         vault DB), computes SHA-256 metadata hashes, and commits the results.
-        This is the **only** restore path that writes to a snapshot file; it
+        This is the **only** restore path that writes to a snapshot itself; it
         uses ``snapshot_engine`` (non-WAL, see there) and checkpoints/converts
         the file back to a rollback journal afterwards, because the caller may
         ``copy2`` the main file by name over the real snapshot.
@@ -624,8 +633,8 @@ class PreviewMixin:
         counted but never fill the resource table, so the cap is spent on the
         rows the user cares about. Only id/path/hash columns are scanned - the
         now-retained embeddings are never pulled into memory for the full set.
-        A live picture with no stored hash is the exception: it is loaded
-        whole, in chunks, to compute one.
+        A picture with no stored hash is the exception: it is loaded whole, in
+        chunks, to compute one; on the snapshot side only when it looks changed.
 
         Args:
             snap_session: Read session on the (upgraded) snapshot.
@@ -659,11 +668,22 @@ class PreviewMixin:
         # Snapshot hashes: prefer the complete sidecar (legacy snapshots fall
         # back to the per-row metadata_hash scanned above).
         sidecar = self._vault.snapshot_service.load_picture_hashes(snapshot_id)
-
-        def _snap_hash(pid: int, scanned_hash) -> "str | None":
-            if sidecar:
-                return sidecar.get(str(pid))
-            return scanned_hash
+        snap_hash: dict[int, str | None] = {
+            pid: sidecar.get(str(pid)) if sidecar else scanned_hash
+            for pid, _, scanned_hash in snap_rows
+        }
+        # The sidecar has a picture as the snapshot does, and the restore writes
+        # the row in this copy: for a moved file that is another one, left
+        # without a stored hash (``_follow_live_files``).
+        unhashed = [
+            pid
+            for pid, _, scanned_hash in snap_rows
+            if scanned_hash is None
+            and pid in live_ids
+            and snap_hash[pid] != live_hash[pid]
+        ]
+        for chunk in chunked(unhashed):
+            snap_hash.update(_compute_picture_metadata_hashes(snap_session, chunk))
 
         roots = (vault_root, *self._vault.reference_folder_roots())
         mounts = self._vault.reference_folder_mount_points()
@@ -674,7 +694,7 @@ class PreviewMixin:
         pictures_to_delete = 0
         shown_reverts: list = []  # (ResourcePreview, picture_id) for tag diffing
 
-        for pid, file_path, scanned_hash in snap_rows:
+        for pid, file_path, _ in snap_rows:
             # File presence - a picture whose file vanished is dropped on
             # restore unless a locked set holds it, so it counts as a change
             # regardless of its hash.
@@ -721,7 +741,7 @@ class PreviewMixin:
 
             # Present in both - changed iff the metadata hash differs (a NULL
             # on either side is treated as "can't confirm identical" → changed).
-            s_hash = _snap_hash(pid, scanned_hash)
+            s_hash = snap_hash[pid]
             l_hash = live_hash.get(pid)
             if s_hash is not None and l_hash is not None and s_hash == l_hash:
                 pictures_unchanged += 1

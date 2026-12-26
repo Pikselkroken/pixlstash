@@ -10,12 +10,16 @@ vi.mock("../api/stacks", () => ({
   getStack: vi.fn(),
   listStackPictures: vi.fn(),
   createStack: vi.fn(),
-  setStackOrder: vi.fn(() => Promise.resolve({})),
+  setStackMemberPosition: vi.fn(() => Promise.resolve({})),
   removeStackMembers: vi.fn(),
 }));
 
 import { useStackOrdering } from "./useStackOrdering.js";
-import { listStackPictures } from "../api/stacks";
+import {
+  createStack,
+  listStackPictures,
+  setStackMemberPosition,
+} from "../api/stacks";
 import { useSortStore } from "../stores/useSortStore";
 import {
   resetShareDragForTests,
@@ -25,7 +29,7 @@ import {
 function makeStack(
   images,
   fetched = images,
-  { loadFoldsStacks = ref(true) } = {},
+  { loadFoldsStacks = ref(true), ...extraDeps } = {},
 ) {
   const deps = {
     allGridImages: ref(images),
@@ -43,11 +47,20 @@ function makeStack(
     selectedImageIds: ref([]),
     preserveScrollOnNextFetch: ref(false),
     loadFoldsStacks,
+    ...extraDeps,
   };
-  const callbacks = new Proxy({}, { get: () => vi.fn(() => []) });
+  const refetch = vi.fn();
+  const callbacks = new Proxy(
+    {},
+    {
+      get: (_, name) =>
+        name === "debouncedFetchAllGridImages" ? refetch : vi.fn(() => []),
+    },
+  );
   const stack = useStackOrdering(deps, {}, vi.fn(), callbacks);
   stack.expandedStackIds.value = new Set(["7"]);
   return Object.assign(stack, {
+    refetch,
     grid: deps.allGridImages,
     lastFetchedGridImages: deps.lastFetchedGridImages,
     selection: deps.selectedImageIds,
@@ -96,6 +109,67 @@ describe("useStackOrdering: the order an open stack offers", () => {
       ["7", { ids: ["1", "2", "3"], images: [] }],
     ]);
     expect(stack.getOpenStackPlace({ id: 2, stack_id: 7 })).toBeNull();
+  });
+});
+
+// The screen can be behind the server: another tab, a heart or an undo moved
+// something (#4015). A move must not write the old order back, and the next
+// grid read must bring the new one.
+describe("useStackOrdering: an open stack that is out of date (#4015)", () => {
+  const rows = () => [member(1, 0, { stackCount: 3 }), member(2, 1), member(3, 2)];
+  const flush = () => new Promise((resolve) => setTimeout(resolve));
+
+  beforeEach(() => {
+    setStackMemberPosition.mockReset();
+    setStackMemberPosition.mockResolvedValue({});
+    listStackPictures.mockReset();
+  });
+
+  it("saves only the moved picture, and re-reads when the server differs", async () => {
+    const stack = makeStack(rows());
+    setStackMemberPosition.mockResolvedValueOnce({ picture_ids: [3, 2, 1] });
+    stack.moveStackMember(1, "later");
+    await flush();
+    expect(setStackMemberPosition.mock.calls).toEqual([["7", 1, 1]]);
+    expect(stack.refetch).toHaveBeenCalledTimes(1);
+  });
+
+  it("does not re-read when only Scrapheap members follow", async () => {
+    const stack = makeStack(rows());
+    setStackMemberPosition.mockResolvedValueOnce({ picture_ids: [2, 1, 3, 9] });
+    stack.moveStackMember(1, "later");
+    await flush();
+    expect(stack.refetch).not.toHaveBeenCalled();
+  });
+
+  it("reads the open stack's members again with the grid", async () => {
+    const stack = makeStack(rows());
+    stack.expandedStackMembers.value = new Map([
+      ["7", { ids: ["1", "2", "3"], images: rows() }],
+      ["8", { ids: ["4"], images: [{ id: 4, stack_id: 8 }] }],
+    ]);
+    listStackPictures.mockResolvedValue([member(3, 0), member(1, 1), member(2, 2)]);
+    await stack.reloadStackMembers([member(3, 0, { stack_count: 3 })]);
+    const held = stack.expandedStackMembers.value;
+    expect(held.get("7").ids).toEqual(["3", "1", "2"]);
+    // A closed stack's list is as old: opening the stack reads it again.
+    expect(held.has("8")).toBe(false);
+  });
+
+  it("waits for a move being saved before it reads the members", async () => {
+    const stack = makeStack(rows());
+    let saved;
+    setStackMemberPosition.mockReturnValueOnce(
+      new Promise((resolve) => (saved = resolve)),
+    );
+    listStackPictures.mockResolvedValue([member(2, 0), member(1, 1), member(3, 2)]);
+    stack.moveStackMember(1, "later");
+    const reload = stack.reloadStackMembers([member(2, 0, { stack_count: 3 })]);
+    await flush();
+    expect(listStackPictures).not.toHaveBeenCalled();
+    saved({});
+    await reload;
+    expect(listStackPictures).toHaveBeenCalledTimes(1);
   });
 });
 
@@ -198,6 +272,29 @@ describe("useStackOrdering: an open stack's layout under a sort", () => {
     await stack.toggleStackExpand(member(1, 0));
     expect(ids(stack)).toEqual([100, 1, 101]);
     expect(badges(stack)).toEqual([1]);
+  });
+
+  it.each([
+    ["the stack", (stack) => stack.toggleStackExpand(member(1, 0))],
+    ["every stack", (stack) => stack.collapseAllStacks()],
+  ])("closing %s takes the pictures it hides out of the selection", async (_name, close) => {
+    const loose = (id) => ({ id, stack_id: null });
+    const run = [member(2, 1), member(3, 2), member(1, 0)];
+    const stack = openOnDateSort(member(2, 1, { stackCount: 3 }), [
+      loose(100),
+      ...run,
+      loose(101),
+    ]);
+    await stack.toggleStackExpand(member(2, 1, { stackCount: 3 }));
+    const drawn = ids(stack);
+    // 555 was never in this grid, so closing a stack says nothing about it.
+    stack.selection.value = [...drawn, 555];
+    await close(stack);
+    const hidden = drawn.filter((id) => !ids(stack).includes(id));
+    expect(hidden).toHaveLength(2);
+    expect(stack.selection.value).toEqual(
+      [...drawn, 555].filter((id) => !hidden.includes(id)),
+    );
   });
 
   it("keeps a tile the members list does not know, at the end of the run", async () => {
@@ -535,5 +632,98 @@ describe("useStackOrdering: stack colours depend on the grid, not each row", () 
     expect(stack.getStackCardColor(second)).toBe(
       stack.getStackCardColor(stack.grid.value[0]),
     );
+  });
+});
+
+describe("useStackOrdering: dropping pictures onto a stack (#3324)", () => {
+  // Stack 7 is open (makeStack); stack 9 is collapsed behind its tile 20.
+  const grid = () => [
+    member(1, 0, { stackCount: 2 }),
+    member(2, 1),
+    { id: 20, stack_id: 9, stack_position: 0, stackCount: 3 },
+    { id: 30 },
+    { id: 31 },
+  ];
+  const drag = (ids, { protectedBody = false } = {}) => {
+    const json = JSON.stringify({ type: "image-ids", imageIds: ids });
+    const dataTransfer = {
+      types: ["application/json"],
+      files: [],
+      effectAllowed: "move",
+      dropEffect: "",
+      getData: (type) =>
+        type === "application/json" && !protectedBody ? json : "",
+    };
+    return {
+      dataTransfer,
+      preventDefault: vi.fn(),
+      stopPropagation: vi.fn(),
+    };
+  };
+
+  beforeEach(() => {
+    createStack.mockReset();
+    createStack.mockResolvedValue({});
+  });
+
+  it("adds a loose picture to the open stack it is dropped on", () => {
+    const stack = makeStack(grid());
+    const event = drag([30]);
+    stack.handleStackReorderDrop(member(2, 1), event);
+    expect(event.preventDefault).toHaveBeenCalled();
+    // The target leads, so the server keeps the target's stack.
+    expect(createStack).toHaveBeenCalledWith([2, 30]);
+  });
+
+  it("adds a dragged selection to a collapsed stack's tile", () => {
+    const stack = makeStack(grid());
+    stack.handleStackReorderDrop(grid()[2], drag([30, 31]));
+    expect(createStack).toHaveBeenCalledWith([20, 30, 31]);
+  });
+
+  it("leaves out the dragged pictures that are already in the stack", () => {
+    const stack = makeStack(grid());
+    stack.handleStackReorderDrop(member(1, 0), drag([2, 30]));
+    expect(createStack).toHaveBeenCalledWith([1, 30]);
+  });
+
+  it("refuses one member of another open stack, which would pull its siblings along", () => {
+    const stack = makeStack(grid());
+    const event = drag([2]);
+    stack.handleStackReorderDrop(grid()[2], event);
+    expect(createStack).not.toHaveBeenCalled();
+    expect(event.preventDefault).not.toHaveBeenCalled();
+  });
+
+  it("does nothing when dropped on a loose picture", () => {
+    const stack = makeStack(grid());
+    stack.handleStackReorderDrop({ id: 31 }, drag([30]));
+    expect(createStack).not.toHaveBeenCalled();
+  });
+
+  it("still reorders a member dropped within its own open stack", () => {
+    setStackMemberPosition.mockClear();
+    const stack = makeStack([member(1, 0), member(2, 1, { stackCount: 2 })]);
+    stack.handleStackReorderDrop(member(1, 0), drag([2]));
+    expect(createStack).not.toHaveBeenCalled();
+    expect(setStackMemberPosition).toHaveBeenCalledWith("7", 2, 0);
+  });
+
+  it("refuses a picture it cannot see, whose stack is unknown", () => {
+    const stack = makeStack(grid());
+    stack.handleStackReorderDrop(member(1, 0), drag([30, 999]));
+    expect(createStack).not.toHaveBeenCalled();
+  });
+
+  it("rings the target during dragover from the grid's own drag", () => {
+    const dragSourceImageIds = ref(new Set(["30"]));
+    const stack = makeStack(grid(), grid(), { dragSourceImageIds });
+    const event = drag([30], { protectedBody: true });
+    stack.handleStackReorderDragOver(grid()[2], event);
+    expect(event.preventDefault).toHaveBeenCalled();
+    expect(stack.stackAddHoverId.value).toBe("20");
+
+    stack.handleStackReorderDragOver({ id: 31 }, drag([30], { protectedBody: true }));
+    expect(stack.stackAddHoverId.value).toBe(null);
   });
 });

@@ -7,12 +7,14 @@ import json
 import logging
 import math
 import os
+import shutil
 import stat
 import struct
 import threading
 import queue
 import re
 import time
+import unicodedata
 import traceback
 from contextlib import contextmanager
 from pathlib import Path
@@ -26,8 +28,9 @@ from sqlalchemy import (
     update as sa_update,
     select as sa_select,
 )
+from sqlalchemy.exc import TimeoutError as PoolTimeoutError
 from sqlalchemy.orm.util import identity_key
-from sqlmodel import create_engine, Session
+from sqlmodel import create_engine, select, Session
 from fastapi import HTTPException
 from rapidfuzz import process
 from rapidfuzz.distance import Levenshtein
@@ -37,9 +40,10 @@ import numpy as np
 from pixlstash import schema_compat
 from pixlstash.pixl_logging import get_logger
 from pixlstash.trusted_sqlite import TrustedSQLiteLocationError, create_private_file
+from pixlstash.upgrade_notice import UpgradeNotice
 from pixlstash.utils.image_processing.image_utils import ImageUtils
 from pixlstash.utils.tag_reset_registry import TagResetRegistry
-from pixlstash.utils.sql_chunking import SQLITE_ID_CHUNK
+from pixlstash.utils.sql_chunking import SQLITE_ID_CHUNK, chunked
 from pixlstash.utils.sqlite_uri import sqlite_url
 from pixlstash.utils.unprocessable_image_registry import UnprocessableImageRegistry
 
@@ -54,6 +58,7 @@ from pixlstash.db_models import PictureProjectMember, PictureSetMember
 from pixlstash.db_models import LibrarySettings, ReferenceFolder  # noqa: F401
 from pixlstash.db_models.picture_move import CHECK_DEBOUNCE_S
 from pixlstash.db_models.picture_move import PictureMove  # noqa: F401
+from pixlstash.db_models.tag import description_caption_content
 
 
 # ---------------------------------------------------------------------------
@@ -465,11 +470,12 @@ def _after_flush_layout_marker(session, flush_context) -> None:
     with session.no_autoflush:
         # Core UPDATE against the Table for the same reason the hash hook uses
         # one: it must not re-enter the ORM flush cycle that called it.
-        session.execute(
-            sa_update(Picture.__table__)
-            .where(Picture.__table__.c.id.in_(sorted(dirty_pids)))
-            .values(layout_check_due_at=due_at)
-        )
+        for chunk in chunked(sorted(dirty_pids)):
+            session.execute(
+                sa_update(Picture.__table__)
+                .where(Picture.__table__.c.id.in_(chunk))
+                .values(layout_check_due_at=due_at)
+            )
         for pid in dirty_pids:
             cached = session.identity_map.get((Picture, (pid,)))
             if cached is not None:
@@ -505,28 +511,44 @@ def _after_flush_smart_score_reset(session, flush_context) -> None:
     with session.no_autoflush:
         # Core UPDATE, as in the hooks above, so the flush cycle is not re-entered.
         table = Picture.__table__
-        session.execute(
-            sa_update(table)
-            .where(table.c.id.in_(sorted(dirty_pids)))
-            .where(table.c.smart_score.is_not(None))
-            .values(smart_score=None)
-        )
+        for chunk in chunked(sorted(dirty_pids)):
+            session.execute(
+                sa_update(table)
+                .where(table.c.id.in_(chunk))
+                .where(table.c.smart_score.is_not(None))
+                .values(smart_score=None)
+            )
         for pid in dirty_pids:
             cached = session.identity_map.get(identity_key(Picture, pid))
             if cached is not None:
                 session.expire(cached, ["smart_score"])
 
 
+def _before_flush_text_embedding_reset(session, flush_context, instances) -> None:
+    """Clear the text embedding of pictures whose description changed.
+
+    Search finds a description only through ``Picture.text_embedding``, and
+    ``MissingTextEmbeddingFinder`` embeds only rows where it is NULL. The
+    description is written by the picture route, undo and redo, caption
+    sidecars, the reference-folder scan and captioning, so the reset sits here
+    rather than at each writer.
+    """
+    for obj in session.dirty:
+        if isinstance(obj, Picture) and _attribute_changed(obj, "description"):
+            obj.text_embedding = None
+
+
 def _attach_session_hooks(session: Session) -> None:
     """Attach per-session before_flush / after_flush event listeners.
 
     Three pairs: the metadata-hash hooks, the v1.11 layout tracker, and the
-    face-box tracker. The writer thread runs every task inside a session with
-    these listeners, so any picture mutation (or tag/face mutation that affects
-    a picture) refreshes the ``metadata_hash`` column in the same transaction,
-    any change to a picture's project / set / person membership stamps it as
-    owing a layout check, and any change to its face boxes clears its smart
-    score.
+    face-box tracker, plus the text-embedding reset. The writer thread runs
+    every task inside a session with these listeners, so any picture mutation
+    (or tag/face mutation that affects a picture) refreshes the
+    ``metadata_hash`` column in the same transaction, any change to a picture's
+    project / set / person membership stamps it as owing a layout check, any
+    change to its face boxes clears its smart score, and any change to its
+    description clears its text embedding.
     """
     event.listen(session, "before_flush", _before_flush_hash_tracker)
     event.listen(session, "after_flush", _after_flush_hash_updater)
@@ -534,6 +556,7 @@ def _attach_session_hooks(session: Session) -> None:
     event.listen(session, "after_flush", _after_flush_layout_marker)
     event.listen(session, "before_flush", _before_flush_face_box_tracker)
     event.listen(session, "after_flush", _after_flush_smart_score_reset)
+    event.listen(session, "before_flush", _before_flush_text_embedding_reset)
 
 
 class _EngineRWLock:
@@ -760,9 +783,10 @@ def levenshtein_with_id(concatenated_tags, query, picture_id):
     return _levenshtein_internal(concatenated_tags, query, picture_id)
 
 
-# The most a text-in-picture match adds to a search score (#1197). A match is
-# worth about as much as a good caption match, never enough on its own to lift a
-# picture over one that matches in both.
+# The most a text-in-picture match, or a match of the words in a picture's
+# description or prompt, adds to a search score (#1197). A match is worth about
+# as much as a good caption match, never enough on its own to lift a picture
+# over one that matches in both.
 OCR_TEXT_MATCH_WEIGHT = 0.35
 
 # The least each search signal reaches when a picture answers the query: the
@@ -775,6 +799,17 @@ SEARCH_MATCH_FLOORS = {"clip": 0.25, "sbert": 0.45, "tags": 0.45}
 
 
 @functools.lru_cache(maxsize=64)
+def _query_words(query: str) -> tuple[tuple[str, ...], tuple[str, ...]]:
+    """The lower-cased words of a query: all of them, and the significant ones.
+
+    A significant word is no stopword and has more than two letters.
+    """
+    words = re.findall(r"\w+", str(query or "").lower())
+    return tuple(words), tuple(
+        word for word in words if len(word) > 2 and word not in LEVENSHTEIN_STOPWORDS
+    )
+
+
 def ocr_query_terms(query: str) -> tuple[str, ...]:
     """Return the query words text in a picture is matched against.
 
@@ -785,11 +820,8 @@ def ocr_query_terms(query: str) -> tuple[str, ...]:
         Lower-cased words, without stopwords and words of two letters or fewer
         unless that would leave none.
     """
-    words = re.findall(r"\w+", str(query or "").lower())
-    significant = [
-        word for word in words if len(word) > 2 and word not in LEVENSHTEIN_STOPWORDS
-    ]
-    return tuple(significant or words)
+    words, significant = _query_words(query)
+    return significant or words
 
 
 def _ocr_term_matches_token(term: str, token: str) -> bool:
@@ -852,6 +884,79 @@ def ocr_text_match(ocr_text, query) -> float:
         for term in terms
     )
     return 1.0 if matched else 0.0
+
+
+def _folded(text) -> str:
+    """*text* without case, with each accented letter as one character, and
+    with a space for "_", which joins the words of a tag ("long_hair")."""
+    return unicodedata.normalize("NFC", str(text or "")).casefold().replace("_", " ")
+
+
+def _holds_query_words(text, query) -> bool:
+    """Whether every significant word of *query* is a whole word of *text*.
+
+    "the" is in nearly every text, so a query without a significant word is
+    held by none. Each word is looked up in place: an ordinary prompt word is
+    in most prompts, so splitting every text that holds it is slow.
+    """
+    text = _folded(text)
+    terms = _query_words(_folded(query))[1]
+    return bool(terms) and all(_has_word(text, term) for term in terms)
+
+
+def _has_word(text: str, word: str) -> bool:
+    """Whether *word* is in *text* with no letter or digit next to it."""
+    end = 0
+    while (start := text.find(word, end)) >= 0:
+        end = start + len(word)
+        if not (text[start - 1 : start].isalnum() or text[end : end + 1].isalnum()):
+            return True
+    return False
+
+
+def description_text_match(description, query) -> float:
+    """SQLite scalar: 1.0 when every query term is a word of the description.
+
+    The caption embedding finds a description by its meaning, and misses a
+    single word that does not carry it ("savanna" in a caption about a lion).
+    Words must match exactly here: a captioner writes a description, so there
+    are no misread letters to forgive, and "bench" must not answer "beach".
+
+    Args:
+        description: ``Picture.description``; NULL, empty or a pending-caption
+            sentinel never matches.
+        query: The search text.
+
+    Returns:
+        1.0 on a match, else 0.0.
+    """
+    return float(_holds_query_words(description_caption_content(description), query))
+
+
+# The parts of a prompt that name a file: an extra network, "<lora:name:0.8>",
+# and a ComfyUI embedding, "embedding:name".
+_PROMPT_NETWORK_RE = re.compile(r"<\w+:[^<>]*>")
+_PROMPT_EMBEDDING_RE = re.compile(r"\bembedding:[^\s,()\[\]]+", re.IGNORECASE)
+
+
+def prompt_text_match(prompt, query) -> float:
+    """SQLite scalar: 1.0 when every query term is a word of the prompt.
+
+    The text embedding reads the prompt after the description, and stops at
+    256 tokens, so it holds nothing of the prompt of a picture with a long
+    description. The names of LoRA and embedding files are not words of the
+    prompt and do not match.
+
+    Args:
+        prompt: ``Picture.comfyui_positive_prompt``; NULL or empty never matches.
+        query: The search text.
+
+    Returns:
+        1.0 on a match, else 0.0.
+    """
+    text = _PROMPT_NETWORK_RE.sub(" ", str(prompt or ""))
+    text = _PROMPT_EMBEDDING_RE.sub(" ", text)
+    return float(_holds_query_words(text, query))
 
 
 def character_face_likeness(candidate_blob: bytes, refs_blob: bytes) -> float:
@@ -931,6 +1036,12 @@ SQLITE_CACHE_SIZE_KIB = -16384
 # file and only a pinned burst is truncated.
 SQLITE_JOURNAL_SIZE_LIMIT_BYTES = 4 * 1024 * 1024
 
+# The engine's QueuePool, at SQLAlchemy's defaults. Named because VaultDatabase
+# lets immediate reads hold one connection fewer than their sum, so the writer
+# always finds one free.
+SQLITE_POOL_SIZE = 5
+SQLITE_POOL_MAX_OVERFLOW = 10
+
 
 def _apply_sqlite_settings(dbapi_conn, *, wal: bool, foreign_keys: bool) -> None:
     """Apply the documented SQLite connection settings to a raw DBAPI connection.
@@ -953,6 +1064,8 @@ def _apply_sqlite_settings(dbapi_conn, *, wal: bool, foreign_keys: bool) -> None
     dbapi_conn.create_function("cosine_similarity", 2, ImageUtils.cosine_similarity)
     dbapi_conn.create_function("character_face_likeness", 2, character_face_likeness)
     dbapi_conn.create_function("ocr_text_match", 2, ocr_text_match)
+    dbapi_conn.create_function("description_text_match", 2, description_text_match)
+    dbapi_conn.create_function("prompt_text_match", 2, prompt_text_match)
 
     cursor = dbapi_conn.cursor()
     if wal:
@@ -1009,6 +1122,8 @@ def create_configured_engine(
         sqlite_url(db_path),
         echo=echo,
         connect_args={"timeout": SQLITE_BUSY_TIMEOUT_S},
+        pool_size=SQLITE_POOL_SIZE,
+        max_overflow=SQLITE_POOL_MAX_OVERFLOW,
     )
     # A flush whose rows need a server-filled value read back (``library_id``)
     # goes out as one multi-row INSERT ... RETURNING. SQLAlchemy sizes those
@@ -1023,6 +1138,49 @@ def create_configured_engine(
 
         event.listen(engine, "connect", _listener)
     return engine
+
+
+# The free space a migration needs beyond the database's own size: half that
+# size again, but never more than this.
+_MIGRATION_MARGIN_CAP_BYTES = 100 * 1024 * 1024
+
+
+def _refuse_migration_without_room(connection, config, db_path: str) -> None:
+    """Refuse to migrate when the database's volume cannot hold a rebuild.
+
+    Migrations run on the only copy of the library, and a table rebuild and
+    the WAL both grow beside the database file. The volume needs the
+    database's size plus half again, at most
+    ``_MIGRATION_MARGIN_CAP_BYTES`` more. The size is the connection's page
+    count times its page size, which includes committed pages still in the
+    WAL. A database already at the newest revision migrates nothing and is
+    not checked.
+
+    Raises:
+        StartupCheckError: The volume has less free space than that.
+    """
+    from alembic.runtime.migration import MigrationContext
+    from alembic.script import ScriptDirectory
+
+    current = set(MigrationContext.configure(connection).get_current_heads())
+    if current == set(ScriptDirectory.from_config(config).get_heads()):
+        return
+    page_size = connection.exec_driver_sql("PRAGMA page_size").scalar()
+    size = page_size * connection.exec_driver_sql("PRAGMA page_count").scalar()
+    needed = size + min(size // 2, _MIGRATION_MARGIN_CAP_BYTES)
+    folder = os.path.dirname(os.path.abspath(db_path))
+    free = shutil.disk_usage(folder).free
+    if free < needed:
+        from pixlstash.startup_checks import StartupCheckError
+
+        mib = 1024 * 1024
+        raise StartupCheckError(
+            [
+                f"Insufficient disk space at '{folder}' to upgrade the library "
+                f"database: {free // mib} MB free, requires >= "
+                f"{math.ceil(needed / mib)} MB."
+            ]
+        )
 
 
 def _run_migrations(connection, db_path: str, db_exists: bool) -> None:
@@ -1097,24 +1255,33 @@ def _run_migrations(connection, db_path: str, db_exists: bool) -> None:
                 schema_compat.record_older_open(connection, script.get_heads())
                 connection.commit()
                 return
-            command.upgrade(config, "head")
-            schema_compat.write_floor(connection, known)
-            # Alembic is running on our already-open, security-validated
-            # SQLAlchemy connection. Introspection above may have started
-            # an implicit SQLAlchemy 2.x transaction before Alembic enters
-            # its own context; without this explicit commit, upgrades of an
-            # existing vault can be rolled back when the connection closes.
-            connection.commit()
+            _refuse_migration_without_room(connection, config, db_path)
+            with UpgradeNotice("the library database") as notice:
+                if set(schema_compat.library_revisions(connection)) != set(
+                    script.get_heads()
+                ):
+                    notice.start()
+                command.upgrade(config, "head")
+                schema_compat.write_floor(connection, known)
+                # Alembic is running on our already-open, security-validated
+                # SQLAlchemy connection. Introspection above may have started
+                # an implicit SQLAlchemy 2.x transaction before Alembic enters
+                # its own context; without this explicit commit, upgrades of an
+                # existing vault can be rolled back when the connection closes.
+                connection.commit()
             return
         if table_names:
+            _refuse_migration_without_room(connection, config, db_path)
             logger.info(
                 "Existing database without Alembic version table detected; "
                 "stamping baseline and upgrading to head to apply missing columns."
             )
-            command.stamp(config, "0001_baseline")
-            command.upgrade(config, "head")
-            schema_compat.write_floor(connection, known)
-            connection.commit()
+            with UpgradeNotice("the library database") as notice:
+                notice.start()
+                command.stamp(config, "0001_baseline")
+                command.upgrade(config, "head")
+                schema_compat.write_floor(connection, known)
+                connection.commit()
             return
 
     command.upgrade(config, "head")
@@ -1231,6 +1398,11 @@ class VaultDatabase:
         # Fences immediate reads against the live-DB file swap (see
         # exclusive_engine_access / run_immediate_read_task).
         self._engine_rwlock = _EngineRWLock()
+        # Immediate reads may hold every pooled connection but one. The writer
+        # is the pool's only other user, so its checkout never waits on reads.
+        self._read_slots = threading.BoundedSemaphore(
+            SQLITE_POOL_SIZE + SQLITE_POOL_MAX_OVERFLOW - 1
+        )
         self._closed = False
         self._task_worker = threading.Thread(target=self._task_worker_loop, daemon=True)
         self._task_worker.start()
@@ -1377,6 +1549,35 @@ class VaultDatabase:
         """Submit a control task and wait for it to complete. See ``submit_control_task``."""
         return self.result_or_throw(self.submit_control_task(func, *args, **kwargs))
 
+    def picture_moved_from(
+        self, image_root: str, picture_id: int, file_path: str
+    ) -> bool:
+        """Whether PixlStash moved the picture from *file_path*, or is doing so.
+
+        The files move before their rows are repointed, so for a moment only the
+        journal, committed ahead of the first rename, says where one went.
+        *image_root* is the one the stages resolve their paths with.
+        """
+
+        def read(session: Session) -> bool:
+            stored = session.exec(
+                select(Picture.file_path).where(Picture.id == picture_id)
+            ).first()
+            if stored is None:
+                return False
+            if ImageUtils.resolve_picture_path(image_root, stored) != file_path:
+                return True
+            return (
+                session.exec(
+                    select(PictureMove.id)
+                    .where(PictureMove.picture_id == picture_id)
+                    .where(PictureMove.old_path == stored)
+                ).first()
+                is not None
+            )
+
+        return self.run_immediate_read_task(read)
+
     def run_immediate_read_task(self, func, *args, **kwargs):
         """
         Run a database read operation without queuing.
@@ -1395,8 +1596,16 @@ class VaultDatabase:
         with self._engine_rwlock.read():
             if self._closed or self._engine is None:
                 raise RuntimeError("VaultDatabase is closed.")
-            with Session(self._engine) as session:
-                return func(session, *args, **kwargs)
+            timeout = self._engine.pool.timeout()
+            if not self._read_slots.acquire(timeout=timeout):
+                raise PoolTimeoutError(
+                    f"Every immediate-read connection stayed busy for {timeout} s."
+                )
+            try:
+                with Session(self._engine) as session:
+                    return func(session, *args, **kwargs)
+            finally:
+                self._read_slots.release()
 
     @contextmanager
     def exclusive_engine_access(self):

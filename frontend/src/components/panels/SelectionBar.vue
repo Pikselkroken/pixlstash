@@ -200,7 +200,7 @@
           <span class="pill-verb-label">Train LoRA</span>
         </AppBarButton>
         <!-- Upscale… (#1868): the keepers picked after a run, upscaled and
-             added to the end of their own stacks. Pictures only: a video has no
+             put first in their own stacks. Pictures only: a video has no
              picture loader to go behind. -->
         <AppBarButton
           v-if="canUpscale"
@@ -364,6 +364,11 @@ import { favouriteVerb } from "../../stores/useFavouritesStore";
 const props = defineProps({
   selectedCount: Number,
   selectedExpandedCount: { type: Number, default: 0 },
+  // What Scrapheap will take: a collapsed stack counts as all its pictures.
+  deleteCount: { type: Number, default: 0 },
+  // What Export will write, as { covers, all }: a stack counts once, or as
+  // all its pictures when the Export panel includes stack members.
+  exportCount: { type: Object, default: () => ({ covers: 0, all: 0 }) },
   selectedFaceCount: { type: Number, default: 0 },
   selectedGroupName: String,
   selectedSort: { type: String, default: "" },
@@ -576,7 +581,9 @@ const addToSetTitle = computed(
 // The live label names what lands in the zip before the panel is open (whose
 // count is only refreshed once it is).
 const exportTitle = computed(() => {
-  const n = props.selectedCount;
+  const n = exportStore.exportIncludeStackMembers
+    ? props.exportCount.all
+    : props.exportCount.covers;
   return `Export ${n} picture${n === 1 ? "" : "s"}`;
 });
 
@@ -588,7 +595,7 @@ const clearTitle = computed(() =>
 // scrapheap the action moves pictures there, records to the operation log and
 // raises an undoable receipt. Inside it, it is the irreversible one.
 const deleteTitle = computed(() => {
-  const n = props.selectedCount;
+  const n = props.deleteCount;
   return isScrapheapView.value
     ? `Delete ${n} forever (Del)`
     : `Move ${n} to Scrapheap (Del)`;

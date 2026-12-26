@@ -2,6 +2,7 @@ import { spawn } from 'node:child_process';
 import { createWriteStream, mkdirSync } from 'node:fs';
 import { mkdir, readdir, rm, rmdir, readFile, writeFile, access } from 'node:fs/promises';
 import { dirname, join, resolve, sep } from 'node:path';
+import { SAFE_PATH } from './pythonFlags';
 import {
   Accel,
   ACCEL_LABELS,
@@ -117,7 +118,7 @@ export function buildOverlayPipArgs(
   availableTorch: readonly string[],
   userIndexUrl: string | undefined,
 ): { args: string[]; usedFallback: boolean } {
-  const args = ['-m', 'pip', 'install', '--no-cache-dir', '--target', dir, '-c', constraints];
+  const args = [SAFE_PATH, '-m', 'pip', 'install', '--no-cache-dir', '--target', dir, '-c', constraints];
   const index = TORCH_INDEX[accel];
   if (index) {
     args.push('--index-url', index, '--extra-index-url', userIndexUrl ?? 'https://pypi.org/simple');
@@ -152,7 +153,10 @@ export function buildOverlayPipArgs(
       // the incident above, so fail loudly at install time instead.
       throw new Error(`No onnxruntime-gpu pin recorded for ${accel} - add it to ORT_GPU_PIN`);
     }
-    args.push(`onnxruntime-gpu==${ortPin}`);
+    // [cuda] because ORT needs CUDA libraries torch does not always bring: the
+    // Linux torch 2.16 wheel has no nvidia-curand, and without it ORT's CUDA
+    // provider cannot load and every ONNX model runs on the CPU.
+    args.push(`onnxruntime-gpu[cuda]==${ortPin}`);
   }
   return { args, usedFallback };
 }
@@ -636,7 +640,7 @@ export class BackendManager {
    * pins and the prune can never disagree about what the bundle holds.
    */
   private async bundledFreeze(): Promise<{ constraints: string; versions: Map<string, string> }> {
-    const frozen = await this.capture(bundledInterpreter(), ['-m', 'pip', 'freeze']);
+    const frozen = await this.capture(bundledInterpreter(), [SAFE_PATH, '-m', 'pip', 'freeze']);
     const versions = parseFreezeVersions(frozen);
     if (versions.size === 0) {
       // Every bundled env has dependencies; an empty freeze means we did not read
@@ -651,6 +655,7 @@ export class BackendManager {
   private async indexVersions(pkg: string, index: string): Promise<string[]> {
     try {
       const out = await this.capture(bundledInterpreter(), [
+        SAFE_PATH,
         '-m',
         'pip',
         'index',

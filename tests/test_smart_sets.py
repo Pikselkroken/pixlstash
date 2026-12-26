@@ -20,9 +20,11 @@ import numpy as np
 import pytest
 from fastapi.testclient import TestClient
 from sqlalchemy import event
+from sqlmodel import select
 
 from pixlstash.db_models import (
     Face,
+    Operation,
     Picture,
     PictureProjectMember,
     PictureSet,
@@ -287,6 +289,112 @@ def test_putting_back_a_removed_picture_lets_the_filter_keep_it(env):
     refresh_smart_sets(server)
     assert _members(client, set_id) == {a}
     assert _row(client, set_id)["smart"]["removed"] == []
+
+
+def test_undoing_a_removal_gives_the_picture_back_to_the_rule(env):
+    server, client = env
+    (a,) = _pictures(server, "smart-undo-removal", [5])
+    set_id = _smart(client, "Undo removal", "tag=smart-undo-removal&min_score=4")
+    assert client.delete(f"/picture_sets/{set_id}/members/{a}").status_code == 200
+
+    r = client.post("/operations/undo")
+    assert r.status_code == 200, r.text
+    assert _members(client, set_id) == {a}
+    assert _row(client, set_id)["smart"]["removed"] == []
+    assert _row(client, set_id)["smart"]["custom"] is False
+
+    r = client.post("/operations/redo")
+    assert r.status_code == 200, r.text
+    assert _members(client, set_id) == set()
+    assert _row(client, set_id)["smart"]["removed"] == [a]
+    client.post("/operations/undo")
+
+    # The row is the rule's again, so it leaves when the rule stops matching.
+    _set_score(server, a, 1)
+    refresh_smart_sets(server)
+    assert _members(client, set_id) == set()
+
+
+def test_undoing_a_hand_add_of_a_rule_row_gives_it_back_to_the_rule(env, monkeypatch):
+    server, client = env
+    (a,) = _pictures(server, "smart-undo-claim", [5])
+    set_id = _smart(client, "Undo claim", "tag=smart-undo-claim&min_score=4")
+    r = client.post(f"/picture_sets/{set_id}/members", json={"picture_ids": [a]})
+    assert r.status_code == 200, r.text
+    assert _row(client, set_id)["smart"]["custom"] is True
+
+    r = client.post("/operations/undo")
+    assert r.status_code == 200, r.text
+    assert _row(client, set_id)["smart"]["custom"] is False
+    _set_score(server, a, 1)
+    refresh_smart_sets(server)
+    assert _members(client, set_id) == set()
+
+    # Redo puts back the owner's row the rule took out after the undo, and
+    # tells the grid to draw the card's set tabs again.
+    announced = []
+    real_notify = server.vault.notify
+
+    def _capture(event_type, data=None):
+        if isinstance(data, dict) and data.get("fields") == ["set_ids"]:
+            announced.append(data["picture_ids"])
+        return real_notify(event_type, data)
+
+    monkeypatch.setattr(server.vault, "notify", _capture)
+    r = client.post("/operations/redo")
+    assert r.status_code == 200, r.text
+    assert _members(client, set_id) == {a}
+    assert announced == [[a]]
+    assert _row(client, set_id)["smart"]["custom"] is True
+
+
+def test_undoing_a_claim_on_a_deleted_smart_set_says_it_was_skipped(env):
+    server, client = env
+    (a,) = _pictures(server, "smart-undo-gone", [5])
+    set_id = _smart(client, "Undo gone", "tag=smart-undo-gone&min_score=4")
+    r = client.post(f"/picture_sets/{set_id}/members", json={"picture_ids": [a]})
+    assert r.status_code == 200, r.text
+    assert client.delete(f"/picture_sets/{set_id}").status_code == 200
+
+    r = client.post("/operations/undo")
+    assert r.status_code == 200, r.text
+    assert r.json()["skipped"] == [{"kind": "set", "count": 1, "target_ids": [set_id]}]
+    assert r.json()["nothing_applied"] is True
+
+
+def test_an_ordinary_set_is_not_recorded_as_a_smart_set(env):
+    server, client = env
+    (a,) = _pictures(server, "smart-plain-set", [5])
+    r = client.post("/picture_sets", json={"name": "Plain"})
+    assert r.status_code == 200, r.text
+    set_id = r.json()["picture_set"]["id"]
+    r = client.post(f"/picture_sets/{set_id}/members", json={"picture_ids": [a]})
+    assert r.status_code == 200, r.text
+
+    recorded = server.vault.db.run_task(
+        lambda session: (
+            session.exec(select(Operation).order_by(Operation.id.desc()))
+            .first()
+            .after_state
+        )
+    )
+    assert json.loads(recorded) == {str(a): {"sets": [set_id]}}
+
+
+def test_an_undo_leaves_a_smart_set_it_did_not_touch_alone(env):
+    server, client = env
+    (a,) = _pictures(server, "smart-undo-other", [5])
+    claimed = _smart(client, "Undo claimed", "tag=smart-undo-other")
+    r = client.post(f"/picture_sets/{claimed}/members", json={"picture_ids": [a]})
+    assert r.status_code == 200, r.text
+    # A rule row the refresh writes after the hand edit stays the rule's.
+    other = _smart(client, "Undo other", "tag=smart-undo-other")
+    assert _members(client, other) == {a}
+
+    r = client.post("/operations/undo")
+    assert r.status_code == 200, r.text
+    assert _row(client, claimed)["smart"]["custom"] is False
+    assert _row(client, other)["smart"]["custom"] is False
 
 
 def test_a_locked_smart_set_is_a_snapshot(env):
@@ -976,7 +1084,7 @@ def test_a_failed_refresh_after_a_project_delete_is_logged(env, monkeypatch, cap
         client, "Refresh fails", "tag=smart-refresh-fails", project_ids=[project_id]
     )
 
-    def fail(server_, set_ids=None):
+    def fail(server_, set_ids=None, origin_client_id=None):
         raise RuntimeError("refresh broke")
 
     monkeypatch.setattr("pixlstash.routes.projects.refresh_smart_sets", fail)
@@ -988,3 +1096,84 @@ def test_a_failed_refresh_after_a_project_delete_is_logged(env, monkeypatch, cap
     [record] = [r for r in caplog.records if "refresh broke" in r.getMessage()]
     assert f"[{set_id}]" in record.getMessage()
     assert f"project {project_id}" in record.getMessage()
+
+
+def _refresh_events(monkeypatch, server):
+    """The CHANGED_PICTURES events smart-set refreshes send from now on."""
+    events = []
+    real_notify = server.vault.notify
+
+    def capture(event_type, data=None):
+        if (
+            event_type == EventType.CHANGED_PICTURES
+            and isinstance(data, dict)
+            and data.get("source") == smart_set_refresher.SMART_SET_SOURCE
+        ):
+            events.append(data)
+        return real_notify(event_type, data)
+
+    monkeypatch.setattr(server.vault, "notify", capture)
+    return events
+
+
+def test_a_refresh_a_route_runs_names_the_tab_that_asked(env, monkeypatch):
+    """Creating, resetting and the project delete each refresh smart sets, and
+    the tab that asked sees its own change: the events carry its client id, so
+    it does not take its own change for one from outside the app."""
+    server, client = env
+    tab = {"X-Client-Id": "test-tab-smart-origin"}
+    a, b = _pictures(server, "smart-origin", [5, 5])
+    project_id = client.post("/projects", json={"name": "Origin scope"}).json()["id"]
+    r = client.patch(
+        "/pictures/project", json={"picture_ids": [a], "project_id": project_id}
+    )
+    assert r.status_code == 200, r.text
+    events = _refresh_events(monkeypatch, server)
+
+    r = client.post(
+        "/picture_sets",
+        json={
+            "name": "Origin",
+            "smart_filter": "tag=smart-origin",
+            "project_ids": [project_id],
+        },
+        headers=tab,
+    )
+    assert r.status_code == 200, r.text
+    set_id = r.json()["picture_set"]["id"]
+    assert _members(client, set_id) == {a}
+    created = list(events)
+
+    assert client.delete(f"/picture_sets/{set_id}/members/{a}").status_code == 200
+    events.clear()
+    r = client.patch(f"/picture_sets/{set_id}", json={"smart_reset": True}, headers=tab)
+    assert r.status_code == 200, r.text
+    assert _members(client, set_id) == {a}
+    reset = list(events)
+
+    events.clear()
+    r = client.delete(f"/projects/{project_id}", headers=tab)
+    assert r.status_code == 200, r.text
+    assert _members(client, set_id) == {a, b}
+    deleted = list(events)
+
+    for route, sent in (("create", created), ("reset", reset), ("delete", deleted)):
+        assert sent, f"{route} sent no refresh event"
+        assert {e.get("origin_client_id") for e in sent} == {"test-tab-smart-origin"}, (
+            route,
+            sent,
+        )
+
+
+def test_a_background_refresh_names_no_tab(env, monkeypatch):
+    server, client = env
+    (a,) = _pictures(server, "smart-no-origin", [1])
+    set_id = _smart(client, "No origin", "tag=smart-no-origin&min_score=4")
+    events = _refresh_events(monkeypatch, server)
+    _set_score(server, a, 5)
+
+    refresh_smart_sets(server)
+
+    assert _members(client, set_id) == {a}
+    assert events
+    assert all(e.get("origin_client_id") is None for e in events)

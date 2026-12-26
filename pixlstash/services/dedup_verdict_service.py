@@ -106,7 +106,7 @@ from pixlstash.db_models.dedup import (
 )
 from pixlstash.db_models.face import Face
 from pixlstash.db_models.operation import STATUS_APPLIED, Operation
-from pixlstash.db_models.tag import Tag, is_tag_sentinel
+from pixlstash.db_models.tag import TAG_SOURCE_HUMAN, Tag, is_tag_sentinel
 from pixlstash.event_types import EventType
 from pixlstash.pixl_logging import get_logger
 from pixlstash.services import operation_log_service
@@ -138,6 +138,7 @@ from pixlstash.services.stack_membership import (
 from pixlstash.stacking import normalize_stack_positions
 from pixlstash.utils.service.scope_table import scope_id_subquery
 from pixlstash.utils.service.smart_score_invalidation import (
+    InteractiveRescoreRegistry,
     invalidate_on_anchor_change,
     invalidate_on_anomaly_change,
 )
@@ -165,6 +166,19 @@ logger = get_logger(__name__)
 OP_TYPE_STACK = "dedup.stack"
 OP_TYPE_KEEP_SEPARATE = "dedup.keep_separate"
 OP_TYPE_REOPEN = "dedup.reopen"
+
+# The decision a clear belongs to, as its operation keeps it.
+_STATE_VERDICT_KEY = "dedup_verdict"
+_VERDICT_DECISION_FIELDS = (
+    "signature",
+    "verdict",
+    "picture_ids",
+    "excluded_picture_ids",
+    "cover_picture_id",
+    "stack_id",
+    "batch_id",
+    "reopen_batch_id",
+)
 
 # Per-group outcome vocabulary for a bulk auto-stack. Closed set; the response
 # reports every group under exactly one of these, so a partial run is legible
@@ -369,7 +383,11 @@ def _upsert_verdict(
 
 
 def apply_metadata_union_in_session(
-    session: Session, picture_ids: list[int], stack_id: int
+    session: Session,
+    picture_ids: list[int],
+    stack_id: int,
+    registry: Optional[InteractiveRescoreRegistry] = None,
+    origin_client_id: Optional[str] = None,
 ) -> dict[str, Any]:
     """Union tags, membership, score and (where safe) characters across a stack.
 
@@ -382,6 +400,11 @@ def apply_metadata_union_in_session(
         picture_ids: The stack's members.
         stack_id: The stack they were just placed in; the project / set union
             reconciles over the whole stack, not only over the group.
+        registry: The vault's interactive rescore registry, when a user's
+            action runs the union. A member whose smart score the tag copy
+            clears is refreshed in the asking tab as soon as it is scored
+            again, rather than when the whole scoring backlog finishes.
+        origin_client_id: The asking tab, recorded with each such member.
 
     Returns:
         A summary of what changed, for the action receipt.
@@ -403,23 +426,34 @@ def apply_metadata_union_in_session(
 
     # --- Tags: every member gains every real tag any member carries ---
     tag_rows = session.exec(
-        select(Tag.picture_id, Tag.tag).where(Tag.picture_id.in_(picture_ids))
+        select(Tag.picture_id, Tag.tag, Tag.source).where(
+            Tag.picture_id.in_(picture_ids)
+        )
     ).all()
     tags_by_picture: dict[int, set[str]] = {pid: set() for pid in picture_ids}
     union: set[str] = set()
-    for picture_id, tag in tag_rows:
+    # A copied tag keeps its source, so Reset treats every copy alike. If one
+    # member's copy is the person's, so is each new copy.
+    source_of: dict[str, str | None] = {}
+    for picture_id, tag, source in tag_rows:
         if is_tag_sentinel(tag):
             continue
         tags_by_picture.setdefault(int(picture_id), set()).add(str(tag))
         union.add(str(tag))
+        if source_of.get(str(tag)) != TAG_SOURCE_HUMAN:
+            source_of[str(tag)] = source
     tags_added = 0
     # A copied flaw tag lets the scorer charge that member's prediction for it.
     with invalidate_on_anomaly_change(
-        session, picture_ids, context="union duplicate tags"
+        session,
+        picture_ids,
+        context="union duplicate tags",
+        registry=registry,
+        origin_client_id=origin_client_id,
     ):
         for picture_id in picture_ids:
             for tag in sorted(union - tags_by_picture.get(picture_id, set())):
-                session.add(Tag(picture_id=picture_id, tag=tag))
+                session.add(Tag(picture_id=picture_id, tag=tag, source=source_of[tag]))
                 tags_added += 1
 
     # --- Score: lift every member to the highest rating in the group ---
@@ -841,6 +875,7 @@ def apply_stack_verdict_in_session(
     actor: Optional[str] = None,
     source: str = "external",
     origin_client_id: Optional[str] = None,
+    registry: Optional[InteractiveRescoreRegistry] = None,
     commit: bool = True,
 ) -> VerdictResult:
     """Stack a group's members and remember the decision.
@@ -864,6 +899,9 @@ def apply_stack_verdict_in_session(
         source: WS-envelope source, likewise read from the request (§21 origin
             discipline: never from a contextvar, which is dead on this thread).
         origin_client_id: WS-envelope per-tab origin, likewise.
+        registry: Receives the members whose score
+            :func:`apply_metadata_union_in_session` clears, once the verdict
+            is recorded.
 
     Returns:
         The :class:`VerdictResult` behind the action receipt. ``skipped`` names
@@ -984,7 +1022,13 @@ def apply_stack_verdict_in_session(
     undo_targets = _undo_targets(session, included)
     before = _capture_state(session, undo_targets)
     stack_id = _stack_members(session, included, cover_id)
-    union = apply_metadata_union_in_session(session, included, stack_id)
+    # Recording the operation can still refuse the verdict (409, a stale batch
+    # id), and the rollback then restores the scores the union cleared, so its
+    # members reach `registry` only once the verdict is recorded.
+    staged = InteractiveRescoreRegistry()
+    union = apply_metadata_union_in_session(
+        session, included, stack_id, staged, origin_client_id
+    )
     _upsert_verdict(
         session,
         signature=signature,
@@ -1014,6 +1058,8 @@ def apply_stack_verdict_in_session(
     )
     if commit:
         session.commit()
+    if registry is not None:
+        registry.record(staged.snapshot().keys(), origin_client_id)
     logger.info(
         "[dedup-verdict] stacked %d picture(s) (%d named by the group) into "
         "stack %s (cover=%s, excluded=%s, signature=%s, batch=%s)",
@@ -1268,6 +1314,24 @@ def _recorded_stack_state(operation: Operation, signature: str) -> dict[str, dic
     return state
 
 
+def _members_of_stacks(session: Session, stack_state: dict[str, dict]) -> list[int]:
+    """The current members of every stack *stack_state* puts a picture into."""
+    stack_ids = {
+        int(facets[operation_log_service.FACET_STACK]["id"])
+        for facets in stack_state.values()
+        if isinstance(facets[operation_log_service.FACET_STACK], dict)
+        and facets[operation_log_service.FACET_STACK].get("id") is not None
+    }
+    if not stack_ids:
+        return []
+    return [
+        int(picture_id)
+        for picture_id in session.exec(
+            select(Picture.id).where(Picture.stack_id.in_(stack_ids))
+        ).all()
+    ]
+
+
 def reopen_verdict_in_session(
     session: Session,
     signature: str,
@@ -1362,13 +1426,19 @@ def reopen_verdict_in_session(
         stack_state = _recorded_stack_state(operation, signature)
         target_ids = sorted(int(pid) for pid in stack_state)
         clear_batch = batch_id or new_batch_id()
-        before = _capture_state(session, target_ids)
+        # The recorded state leaves out members the verdict only renumbered,
+        # and the restore renumbers them back, so the clear's own snapshot
+        # covers every stack it can touch, as the verdict's did.
+        capture_ids = _undo_targets(
+            session, target_ids + _members_of_stacks(session, stack_state)
+        )
+        before = _capture_state(session, capture_ids)
         # apply_state_in_session is the same guarded sink undo uses: the
         # locked-set freeze applies (423 rather than a half-cleared stack) and
         # a vanished picture is skipped with a warning, exactly as a restore
         # would.
         vacated: set[int] = set()
-        operation_log_service.apply_state_in_session(
+        touched = operation_log_service.apply_state_in_session(
             session,
             stack_state,
             "clear a duplicate decision",
@@ -1378,6 +1448,7 @@ def reopen_verdict_in_session(
         operation_log_service.delete_emptied_stacks(session, vacated)
         unstacked = target_ids
         event_ids.update(target_ids)
+        event_ids.update(touched)
 
     row.reopened_at = datetime.now(timezone.utc)
     if clear_batch:
@@ -1391,7 +1462,7 @@ def reopen_verdict_in_session(
         session.add(group)
 
     if clear_batch:
-        after = _capture_state(session, target_ids)
+        after = _capture_state(session, capture_ids)
         recorded = _record_operation(
             session,
             op_type=OP_TYPE_REOPEN,
@@ -1419,6 +1490,9 @@ def reopen_verdict_in_session(
             session.add(row)
             clear_batch = None
             unstacked = []
+        else:
+            recorded.before_state = _with_verdict(recorded.before_state, row)
+            session.add(recorded)
     session.commit()
     logger.info(
         "[dedup-verdict] reopened verdict for signature=%s (previous=%s, "
@@ -1437,6 +1511,60 @@ def reopen_verdict_in_session(
         "unstacked_picture_ids": unstacked,
         "event_picture_ids": sorted(event_ids),
     }
+
+
+def _with_verdict(state_json: Optional[str], row: DedupVerdict) -> str:
+    """Return a clear operation's state with the decision on *row* added to it.
+
+    There is one verdict row per signature, so deciding a cleared group again
+    overwrites the decision the clear belongs to. The clear keeps its own copy,
+    inside one of its stack facets, where a restore of the pictures ignores it.
+    """
+    state = json.loads(state_json or "{}")
+    for facets in state.values():
+        stack = facets.get(operation_log_service.FACET_STACK)
+        if isinstance(stack, dict):
+            stack[_STATE_VERDICT_KEY] = {
+                name: getattr(row, name) for name in _VERDICT_DECISION_FIELDS
+            }
+            break
+    return json.dumps(state)
+
+
+def _verdict_in_state(state_json: Optional[str]) -> Optional[dict[str, Any]]:
+    """The decision :func:`_with_verdict` added, or None on an older operation."""
+    for facets in json.loads(state_json or "{}").values():
+        stack = facets.get(operation_log_service.FACET_STACK)
+        if isinstance(stack, dict) and _STATE_VERDICT_KEY in stack:
+            return stack[_STATE_VERDICT_KEY]
+    return None
+
+
+def _swap_verdict_of_clear(
+    session: Session, operation: Operation, is_undo: bool
+) -> None:
+    """Put back the decision *operation* cleared, or on redo the one after it.
+
+    Without this, undoing past a clear leaves the row describing the later
+    decision. The undo of the first decision then finds no verdict to reopen,
+    and the group never returns to the queue.
+    """
+    recorded = _verdict_in_state(
+        operation.before_state if is_undo else operation.after_state
+    )
+    if recorded is None:
+        return
+    row = session.exec(
+        select(DedupVerdict).where(DedupVerdict.signature == recorded["signature"])
+    ).first()
+    if row is None:
+        return
+    if is_undo:
+        operation.after_state = _with_verdict(operation.after_state, row)
+        session.add(operation)
+    for name, value in recorded.items():
+        setattr(row, name, value)
+    session.add(row)
 
 
 def restore_verdicts_in_session(
@@ -1560,7 +1688,9 @@ def restore_reopens_in_session(
     Correlation is by ``DedupVerdict.reopen_batch_id`` - stamped by
     :func:`reopen_verdict_in_session` whenever a clear records an operation -
     NOT by ``batch_id``, which keeps pointing at the verdict's own operation
-    so undoing the original stack still finds its verdict.
+    so undoing the original stack still finds its verdict. A group decided again
+    after the clear carries the later decision, so the cleared one is put back
+    from the operation first (:func:`_swap_verdict_of_clear`).
 
     On undo, ``decided_at`` is re-stamped to now, matching the redo semantics
     of the verdict hook (§22.10): the stamp means "when this decision last
@@ -1584,6 +1714,9 @@ def restore_reopens_in_session(
 
     is_undo = direction == operation_log_service.RESTORE_UNDO
     now = datetime.now(timezone.utc)
+    if is_undo:
+        for operation in operations:
+            _swap_verdict_of_clear(session, operation, is_undo)
     signatures: list[str] = []
     for start in range(0, len(batch_ids), ID_CHUNK):
         chunk = batch_ids[start : start + ID_CHUNK]
@@ -1612,6 +1745,10 @@ def restore_reopens_in_session(
         ).all():
             group.resolved = is_undo
             session.add(group)
+    if not is_undo:
+        # After the lookup above, which needs the row to still name this clear.
+        for operation in operations:
+            _swap_verdict_of_clear(session, operation, is_undo)
     logger.info(
         "[dedup-verdict] %s of clear returned %d verdict(s) to %s across batch(es) %s",
         direction,
@@ -1654,6 +1791,8 @@ def _touched_stack_leader(
     The touched stacks are read from the run's stacked verdicts rather than
     from what this request applied: the dialog pages a long run over several
     requests under one batch id, and an earlier page's stack is touched too.
+    Only live verdicts count: an undo of the run reopens them, and what they
+    stacked is then undone.
 
     Args:
         session: The run's session.
@@ -1670,6 +1809,7 @@ def _touched_stack_leader(
             DedupVerdict.stack_id == Picture.stack_id,
             DedupVerdict.batch_id == batch_id,
             DedupVerdict.verdict == VERDICT_STACKED,
+            DedupVerdict.reopened_at.is_(None),
         )
         .exists()
     )
@@ -1703,6 +1843,7 @@ def bulk_auto_stack_in_session(
     source: str = "external",
     origin_client_id: Optional[str] = None,
     skip_signatures: Optional[Iterable[str]] = None,
+    registry: Optional[InteractiveRescoreRegistry] = None,
 ) -> dict[str, Any]:
     """Stack every unresolved **exact** group under one batch id.
 
@@ -1733,6 +1874,7 @@ def bulk_auto_stack_in_session(
         skip_signatures: Groups to leave out. A paged run passes the ones an
             earlier page failed on: a refused group stays unresolved, so it
             would otherwise head every later page.
+        registry: Passed to :func:`apply_stack_verdict_in_session`.
 
     Raises:
         HTTPException: ``409`` before anything is written when ``batch_id``
@@ -1834,6 +1976,7 @@ def bulk_auto_stack_in_session(
                 actor=actor,
                 source=source,
                 origin_client_id=origin_client_id,
+                registry=registry,
             )
         except (DedupVerdictError, HTTPException) as exc:
             # One unstackable group must never abort the run: every earlier group
@@ -1972,6 +2115,7 @@ def apply_stack_verdict(
         actor,
         source,
         origin_client_id,
+        registry=vault.interactive_rescore_registry,
     )
     _notify_pictures_changed(vault, result.event_picture_ids, origin_client_id, source)
     return result
@@ -2010,6 +2154,7 @@ def apply_verdict_batch_in_session(
     actor: Optional[str] = None,
     source: str = "external",
     origin_client_id: Optional[str] = None,
+    registry: Optional[InteractiveRescoreRegistry] = None,
 ) -> dict[str, Any]:
     """Apply one frontend bulk gesture as one transaction and undo unit.
 
@@ -2025,6 +2170,11 @@ def apply_verdict_batch_in_session(
     batch_id = batch_id or new_batch_id()
     results: list[VerdictResult] = []
     event_picture_ids: set[int] = set()
+    # The union records a member whose score it clears before the commit. A
+    # later refused action rolls that score back, and nothing would then take
+    # the member out of the registry, so the actions record into a staging
+    # registry that is handed over only after the commit.
+    staged = InteractiveRescoreRegistry()
     try:
         for action in actions:
             verdict = action["verdict"]
@@ -2038,6 +2188,7 @@ def apply_verdict_batch_in_session(
                     actor,
                     source,
                     origin_client_id,
+                    registry=staged,
                     commit=False,
                 )
             elif verdict == VERDICT_KEEP_SEPARATE:
@@ -2058,6 +2209,8 @@ def apply_verdict_batch_in_session(
     except Exception:
         session.rollback()
         raise
+    if registry is not None:
+        registry.record(staged.snapshot().keys(), origin_client_id)
 
     return {
         "batch_id": batch_id,
@@ -2082,6 +2235,7 @@ def apply_verdict_batch(
         actor,
         source,
         origin_client_id,
+        registry=vault.interactive_rescore_registry,
     )
     event_picture_ids = report.pop("event_picture_ids", [])
     _notify_pictures_changed(vault, event_picture_ids, origin_client_id, source)
@@ -2150,6 +2304,7 @@ def bulk_auto_stack(
         source,
         origin_client_id,
         list(skip_signatures or []),
+        registry=vault.interactive_rescore_registry,
     )
     if not report.get("dry_run"):
         event_picture_ids = report.pop("event_picture_ids", [])

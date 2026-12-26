@@ -1,14 +1,15 @@
-from typing import Optional
+from typing import Literal, Optional
 
 from fastapi import APIRouter, BackgroundTasks, Body, HTTPException, Request
 from pydantic import BaseModel, ConfigDict, Field
-from sqlmodel import Session, delete, select
+from sqlmodel import Session, delete, select, update
 
 from pixlstash.db_models import (
     Picture,
     Tag,
     TAG_SENTINEL_LIKE_PATTERN,
     TAG_SENTINEL_ESCAPE_CHAR,
+    TAG_SOURCE_HUMAN,
     is_tag_sentinel,
 )
 from pixlstash.event_types import EventType
@@ -99,6 +100,13 @@ class ClearedTagPair(BaseModel):
 
     picture_id: int = Field(..., description="Picture the tag was removed from.")
     tag: str = Field(..., description="The removed tag value.")
+    source: Optional[Literal["model", "human"]] = Field(
+        None,
+        description=(
+            "Who added the removed tag (the tagger or a person). Restore puts it "
+            "back with the same source; omitted means unknown."
+        ),
+    )
 
 
 class ClearImpossibleTagsRequest(BaseModel):
@@ -303,7 +311,9 @@ def create_router(server) -> APIRouter:
                         if sentinel is not None:
                             session.delete(sentinel)
                         if not any(t.tag == tag for t in pic.tags):
-                            pic.tags.append(Tag(tag=tag, picture_id=pic_id))
+                            pic.tags.append(
+                                Tag(tag=tag, picture_id=pic_id, source=TAG_SOURCE_HUMAN)
+                            )
                         session.add(pic)
                         # Manually applying an anomaly tag is a human POS decision.
                         record_human_label_if_relevant(session, pic_id, tag, POS)
@@ -516,6 +526,12 @@ def create_router(server) -> APIRouter:
                     # Explicit single-tag removal is a human NEG decision; record it.
                     record_human_label_if_relevant(session, pic_id, tag_value, NEG)
                     session.exec(delete(Tag).where(Tag.id.in_(tag_ids)))
+                    # The flush hook does not see a Core delete.
+                    session.exec(
+                        update(Picture)
+                        .where(Picture.id == pic_id)
+                        .values(metadata_hash=None)
+                    )
                 session.flush()
                 recompute_anomaly_tag_uncertainty(session, pic_id)
             session.flush()
@@ -783,6 +799,12 @@ def create_router(server) -> APIRouter:
                 origin_client_id=origin_client_id,
             ):
                 session.exec(delete(Tag).where(Tag.picture_id == pic_id))
+                # The flush hook does not see a Core delete.
+                session.exec(
+                    update(Picture)
+                    .where(Picture.id == pic_id)
+                    .values(metadata_hash=None)
+                )
                 session.flush()
                 recompute_anomaly_tag_uncertainty(session, pic_id)
             session.flush()
@@ -872,10 +894,10 @@ def create_router(server) -> APIRouter:
         request: Request, payload: RestoreClearedTagsRequest
     ):
         origin_client_id = getattr(request.state, "origin_client_id", None)
-        pairs = [(int(p.picture_id), p.tag) for p in payload.pairs]
+        pairs = [(int(p.picture_id), p.tag, p.source) for p in payload.pairs]
         allowed = fetch_scope_allowed_picture_ids(server, request)
         if allowed is not None:
-            pairs = [(p, t) for (p, t) in pairs if p in allowed]
+            pairs = [row for row in pairs if row[0] in allowed]
         if not pairs:
             return {"status": "success", "restored": 0}
 
@@ -891,7 +913,7 @@ def create_router(server) -> APIRouter:
                 },
             )
             for pid in touched:
-                _sync_sidecar(server, pid, [t for p, t in pairs if p == pid])
+                _sync_sidecar(server, pid, [t for p, t, _s in pairs if p == pid])
         return {"status": "success", "restored": result["restored"]}
 
     @router.get(

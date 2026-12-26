@@ -43,10 +43,11 @@ from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
 
-from PIL import Image, ImageOps
+from PIL import Image
 from platformdirs import user_cache_dir
+from sqlmodel import select
 
-from pixlstash.db_models import Picture
+from pixlstash.db_models import Face, Picture
 from pixlstash.db_models.studio import Scene, SceneTake
 from pixlstash.event_types import EventType
 from pixlstash.image_plugins.service import _import_output_images
@@ -62,6 +63,7 @@ from pixlstash.services.comfyui_service import (
 )
 from pixlstash.services.workflow_composition import aspect_crop
 from pixlstash.studio_figures import extra, grain, graphs, prompt, swap
+from pixlstash.utils.image_processing.orientation import exif_transposed
 
 logger = get_logger(__name__)
 
@@ -86,6 +88,9 @@ class CastPlan:
     outfit: str = ""
     looks: str = ""
     doing: str = ""
+    # Their stored face boxes in each reference picture, [x0, y0, x1, y1] pixels
+    # as shown; a picture with none (a thumbnail standing in) is left out.
+    face_boxes: dict[Path, list[list[float]]] = field(default_factory=dict)
 
 
 @dataclass
@@ -230,11 +235,24 @@ def plan_scene(session, vault, scene: Scene) -> Plan:
             raise NotReady(
                 f"Place {who.name} on the stage first: every person needs a box."
             )
-        paths = [
-            p for p in (_file(session, vault, pid) for pid in who.reference_ids) if p
-        ]
+        files = {pid: _file(session, vault, pid) for pid in who.reference_ids}
+        paths = [p for p in files.values() if p]
         if not paths:
             raise NotReady(f"{who.name} has no reference picture to take a face from.")
+        face_boxes: dict[Path, list[list[float]]] = {}
+        for face in session.exec(
+            select(Face)
+            .where(
+                Face.character_id == member.get("character_id"),
+                Face.picture_id.in_([pid for pid, p in files.items() if p]),
+            )
+            .order_by(Face.face_index)
+        ).all():
+            # `bbox` is rounded up to 64 px steps: a small face at the picture's
+            # edge can be further from its centre than the neighbour's is.
+            near = face.detail_bbox or face.bbox
+            if near:
+                face_boxes.setdefault(files[face.picture_id], []).append(near)
         outfit = studio.item(session, member.get("outfit_set_id"))
         cast.append(
             CastPlan(
@@ -244,6 +262,7 @@ def plan_scene(session, vault, scene: Scene) -> Plan:
                 outfit=(outfit.description or outfit.name) if outfit else "",
                 looks=who.description,
                 doing=(member.get("doing") or "").strip(),
+                face_boxes=face_boxes,
             )
         )
     if not cast:
@@ -280,7 +299,7 @@ def frame_of(path: Path, aspect: str | None) -> Image.Image:
     """The location picture as the shot frames it: upright, cut to the
     camera's aspect, its long side at most ROOM_SIDE."""
     with Image.open(path) as opened:
-        im = ImageOps.exif_transpose(opened).convert("RGB")
+        im = exif_transposed(opened).convert("RGB")
     if aspect:
         w, h, x, y = aspect_crop(im.size, aspect)
         im = im.crop((x, y, x + w, y + h))
@@ -395,6 +414,7 @@ def _shoot(
         figures.CastMember(
             name=m.name,
             reference_paths=m.reference_paths,
+            face_boxes=m.face_boxes,
             cx_px=(m.box[0] + m.box[2] / 2) * fw,
             feet_px=(m.box[1] + m.box[3]) * fh,
         )
@@ -448,7 +468,8 @@ def _shoot(
 
         heads = []
         for i, m in enumerate(plan.cast):
-            heads.append(upload(swap.head_picture(faces[i]), f"head{i}"))
+            near = m.face_boxes.get(faces[i])
+            heads.append(upload(swap.head_picture(faces[i], near=near), f"head{i}"))
         graph = graphs.render_graph(
             render_base,
             canvas=upload(canvas, "canvas"),
@@ -475,7 +496,9 @@ def _shoot(
                 )
                 continue
             crop = swap.crop_box(face, *size)
-            ref = swap.head_picture(faces[i], swap.REF_SIDE)
+            ref = swap.head_picture(
+                faces[i], swap.REF_SIDE, near=m.face_boxes.get(faces[i])
+            )
             graph = graphs.face_graph(
                 face_base,
                 crop=upload(swap.close_crop(render, crop), f"crop{i}"),
@@ -535,7 +558,7 @@ def _face_reference(member: CastPlan) -> Path:
     """
     for path in member.reference_paths:
         try:
-            swap.head_picture(path)
+            swap.head_picture(path, near=member.face_boxes.get(path))
         except ValueError as exc:
             logger.info("Skipping reference picture %s: %s", path, exc)
             continue

@@ -58,6 +58,7 @@ from pixlstash.auth import (
 )
 from pixlstash.database import DBPriority
 from pixlstash.db_models import UserToken
+from pixlstash.listeners import listen_address
 from pixlstash.pixl_logging import get_logger
 from pixlstash.server_config_io import persist_server_config
 from pixlstash.services import comfyui_connections
@@ -220,8 +221,17 @@ def _is_desktop() -> bool:
 
 
 def _loopback_port(server) -> int:
-    port = os.environ.get("PIXLSTASH_PORT", "").strip()
-    return int(port) if port else int(server._server_config.get("port", 9537))
+    return listen_address(server._server_config)[1]
+
+
+def reached_on_the_windows_port(server, request) -> bool:
+    """Whether *request* came in on the desktop window's own port.
+
+    That port is this install's and can change, so nothing a person follows or
+    keeps may name it: only the configured port may be linked to.
+    """
+    port = (request.scope.get("server") or (None, None))[1]
+    return _is_desktop() and port != int(server._server_config.get("port", 9537))
 
 
 def _external_listener_up(server) -> bool:
@@ -292,6 +302,9 @@ def link_target(server, where: str, pinned_url: str) -> tuple[str, Optional[str]
         # listener, always plain HTTP, re-sent each session (`reannounce`).
         return f"http://127.0.0.1:{_loopback_port(server)}", None
 
+    # The desktop serves another computer on the config's own port, never on the
+    # window's.
+    port = int(config.get("port", 9537))
     if _is_desktop():
         # Password first: remote access will not bind without one, so turning
         # it on before there is a password only moves the refusal.
@@ -306,19 +319,20 @@ def link_target(server, where: str, pinned_url: str) -> tuple[str, Optional[str]
                 "ComfyUI is on another computer, so it reaches PixlStash over "
                 "your network, and remote access is off.",
             )
-    elif str(config.get("host", "127.0.0.1")) in ("127.0.0.1", "localhost", "::1"):
-        raise LinkRefused(
-            "remote_access_off",
-            "PixlStash only listens on this computer, so ComfyUI on another "
-            "computer cannot reach it.",
-        )
+    else:
+        host, port = listen_address(config)
+        if host in ("127.0.0.1", "localhost", "::1"):
+            raise LinkRefused(
+                "remote_access_off",
+                "PixlStash only listens on this computer, so ComfyUI on another "
+                "computer cannot reach it.",
+            )
     if not https:
         raise LinkRefused(
             "https_off",
             "Remote access is on without HTTPS. A ComfyUI on your network is "
             "only linked over HTTPS.",
         )
-    port = int(config.get("port", 9537))
     comfy = urlsplit(pinned_url)
     comfy_host = (comfy.hostname or "").strip("[]")
     comfy_port = comfy.port or (443 if comfy.scheme == "https" else 80)

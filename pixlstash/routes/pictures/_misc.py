@@ -35,12 +35,13 @@ from pixlstash.services.comfyui_recipe_service import read_lora_chain_untyped
 from pixlstash.services.edit_copies import create_session, edit_copies_root
 from pixlstash.utils import open_with
 from pixlstash.utils.comfyui_utilities import find_comfy_api_prompt
-from pixlstash.utils.host_open import open_in_file_manager
+from pixlstash.utils.host_open import open_in_file_manager, show_in_file_manager
 from pixlstash.utils.image_processing.video_utils import VideoUtils
 from pixlstash.utils.library_roots import refuse_path_inside_a_library
 from pixlstash.utils.image_processing.image_utils import ImageUtils
 from pixlstash.utils.quality.smart_score_utils import SmartScoreUtils
 from pixlstash.utils.serialization_utils import safe_model_dict
+from pixlstash.utils.service.scope_table import scope_id_subquery
 from pixlstash.utils.sql_chunking import chunked
 from pixlstash.services import plugin_service
 from pixlstash.services import skin_detail_service
@@ -68,7 +69,7 @@ from pixlstash.utils.query.predicate_filter import (
     numeric_id,
 )
 
-from ._crud import scrapheap_pictures
+from pixlstash.routes._helpers import picture_path_for
 from ._helpers import (
     _face_cluster_ids,
     _fetch_hidden_picture_ids,
@@ -194,7 +195,7 @@ class PictureWorkflowResponse(BaseModel):
     variants: list[PictureWorkflowVariant]
 
 
-def _embedded_loras(server, pic_id: int) -> list[dict] | None:
+def _embedded_loras(server, request: Request, pic_id: int) -> list[dict] | None:
     """The LoRA loaders in *pic_id*'s own ``prompt`` chunk, along the model path.
 
     The API chunk only: rebuilding an editor graph needs ComfyUI's node
@@ -204,11 +205,7 @@ def _embedded_loras(server, pic_id: int) -> list[dict] | None:
     pics = server.vault.db.run_immediate_read_task(
         Picture.find, id=pic_id, select_fields=["id", "file_path"]
     )
-    path = (
-        ImageUtils.resolve_picture_path(server.vault.image_root, pics[0].file_path)
-        if pics
-        else None
-    )
+    path = picture_path_for(server.vault, request, pics[0].file_path) if pics else None
     if not path:
         return None
     try:
@@ -349,6 +346,21 @@ def register_routes(router, server):
         # the historical behaviour; when false, outputs skip the stack but still
         # inherit the source's set/project/face associations.
         stack = bool(payload.get("stack", True))
+        if name == skin_detail_service.PLUGIN_NAME:
+            people = parameters.get("people")
+            if not isinstance(people, str):
+                # The object form is measured as the text it is kept as.
+                try:
+                    people = json.dumps(people) if people is not None else ""
+                except (TypeError, ValueError, RecursionError) as exc:
+                    raise HTTPException(
+                        status_code=422, detail="The people setting is not valid JSON."
+                    ) from exc
+            if len(people) > skin_detail_service.MAX_PEOPLE_TEXT:
+                raise HTTPException(
+                    status_code=422,
+                    detail="The people setting is too long to draw.",
+                )
 
         raw_captions = payload.get("captions")
         captions: list[str] | None = None
@@ -375,24 +387,13 @@ def register_routes(router, server):
         except RuntimeError as exc:
             raise HTTPException(status_code=500, detail=f"Plugin failed: {exc}")
         if name == skin_detail_service.PLUGIN_NAME:
-            # One result per original: the new one replaces the earlier ones,
-            # which go to the Scrapheap (one undoable move).
-            replaced = skin_detail_service.take_over_renders(
+            skin_detail_service.record_renders(
                 server,
                 picture_ids,
                 result.get("output_picture_ids") or [],
                 result.get("created_picture_ids") or [],
-                allowed=scope_allowed,
+                people=skin_detail_service.people_text(parameters.get("people")),
             )
-            moved, kept = (
-                scrapheap_pictures(server, request, replaced) if replaced else ([], [])
-            )
-            if kept:
-                logger.info(
-                    "Skin detail: earlier results %s are in a locked set and stay",
-                    kept,
-                )
-            result["replaced_picture_ids"] = moved
         return result
 
     @router.get(
@@ -526,7 +527,7 @@ def register_routes(router, server):
                 {
                     "picture_count": len(ids),
                     "example_picture_id": max(ids),
-                    "loras": _embedded_loras(server, max(ids)),
+                    "loras": _embedded_loras(server, request, max(ids)),
                 }
                 for ids in variants.values()
             ]
@@ -644,15 +645,13 @@ def register_routes(router, server):
             elif (person_id := numeric_id(character_id)) is not None:
 
                 def fetch_character_ids(session, character_id):
-                    faces = session.exec(
-                        select(Face).where(Face.character_id == character_id)
-                    ).all()
-                    picture_ids = {face.picture_id for face in faces}
-                    if not picture_ids:
-                        return []
                     rows = session.exec(
                         select(Picture.id).where(
-                            Picture.id.in_(picture_ids),
+                            Picture.id.in_(
+                                select(Face.picture_id).where(
+                                    Face.character_id == character_id
+                                )
+                            ),
                             Picture.deleted.is_(False),
                         )
                     ).all()
@@ -825,8 +824,11 @@ def register_routes(router, server):
         if groups:
 
             def fetch_stack_map(session, ids, deleted_only: bool):
+                id_scope = scope_id_subquery(
+                    session, ids, name="_pixlstash_likeness_group_ids"
+                )
                 query = select(Picture.id, Picture.stack_id).where(
-                    Picture.id.in_(ids),
+                    Picture.id.in_(id_scope),
                 )
                 if deleted_only:
                     query = query.where(Picture.deleted.is_(True))
@@ -846,8 +848,11 @@ def register_routes(router, server):
             def fetch_stack_members(session, stack_ids, deleted_only: bool):
                 if not stack_ids:
                     return []
+                stack_scope = scope_id_subquery(
+                    session, stack_ids, name="_pixlstash_likeness_group_stack_ids"
+                )
                 query = select(Picture.id, Picture.stack_id).where(
-                    Picture.stack_id.in_(stack_ids),
+                    Picture.stack_id.in_(stack_scope),
                 )
                 if deleted_only:
                     query = query.where(Picture.deleted.is_(True))
@@ -955,7 +960,12 @@ def register_routes(router, server):
                 created_from_value=None,
                 created_before_value=None,
             ):
-                query = select(Picture.id).where(Picture.id.in_(candidate_ids_list))
+                id_scope = scope_id_subquery(
+                    session,
+                    candidate_ids_list,
+                    name="_pixlstash_likeness_group_filter_ids",
+                )
+                query = select(Picture.id).where(Picture.id.in_(id_scope))
                 # This post-filter narrows an already-id-bounded set; only the
                 # deleted lifecycle clause plus score/comfyui/tag predicates apply
                 # (no format/buckets/face - those were handled when the candidate
@@ -1104,7 +1114,10 @@ def register_routes(router, server):
         "/pictures/{id}/open-location",
         include_in_schema=False,
         summary="Open picture location",
-        description="Opens the containing folder of a picture in the OS file manager.",
+        description=(
+            "Opens the containing folder of a picture in the OS file manager, "
+            "the file selected where the file manager can."
+        ),
         response_model=OpenLocationResponse,
     )
     def open_picture_location(id: str):
@@ -1123,15 +1136,20 @@ def register_routes(router, server):
 
         # A library picture's path is relative to the library; a reference
         # picture's is already absolute.
-        folder = os.path.dirname(
-            ImageUtils.resolve_picture_path(server.vault.image_root, file_path)
-        )
+        path = ImageUtils.resolve_picture_path(server.vault.image_root, file_path)
+        folder = os.path.dirname(path)
         if not os.path.isdir(folder):
             raise HTTPException(status_code=404, detail="Location not found on disk")
 
         # The shared opener reads xdg-open's exit status, so a host with no
-        # desktop is a refusal rather than an "ok" that opened nothing.
-        if not open_in_file_manager(folder):
+        # desktop is a refusal rather than an "ok" that opened nothing. A file
+        # gone from a folder still there opens the folder, as it always did.
+        opened = (
+            show_in_file_manager(path)
+            if os.path.isfile(path)
+            else open_in_file_manager(folder)
+        )
+        if not opened:
             raise HTTPException(status_code=500, detail="Failed to open location")
 
         return {"status": "ok"}

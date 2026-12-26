@@ -58,8 +58,13 @@
       <!-- The camera band: how close, from which of the location's pictures,
            and how far the camera may move from it. Pictures only; each name
            is its tooltip and its radio's name. -->
-      <div v-if="draft" class="scene-camera" data-testid="scene-camera">
+      <div
+        v-if="draft && (showShot || viewOptions.length)"
+        class="scene-camera"
+        data-testid="scene-camera"
+      >
         <Segmented
+          v-if="showShot"
           v-model="draft.camera.shot"
           variant="media"
           :options="SHOTS"
@@ -91,9 +96,9 @@
           </template>
         </Segmented>
         <template v-if="viewOptions.length">
-          <span class="scene-camera__div" aria-hidden="true"></span>
+          <span v-if="showShot" class="scene-camera__div" aria-hidden="true"></span>
           <Segmented
-            :model-value="draft.camera.view"
+            :model-value="cameraView"
             variant="media"
             :options="viewOptions"
             aria-label="Seen from"
@@ -132,7 +137,7 @@
                     type="button"
                     role="menuitemradio"
                     class="ctx-item"
-                    :aria-checked="view.id === draft.camera.view ? 'true' : 'false'"
+                    :aria-checked="view.id === cameraView ? 'true' : 'false'"
                     @click="setView(view.id)"
                   >
                     <img class="scene-camera__view" :src="view.src" alt="" draggable="false" />
@@ -143,8 +148,9 @@
             </template>
           </Segmented>
           <!-- The hold is how far from the picture: no picture, nothing to hold. -->
-          <span class="scene-camera__div" aria-hidden="true"></span>
+          <span v-if="showHold" class="scene-camera__div" aria-hidden="true"></span>
           <Segmented
+            v-if="showHold"
             v-model="draft.camera.hold"
             variant="media"
             :options="HOLDS"
@@ -348,7 +354,6 @@
           :in-scene="castInScene"
           :prop-counts="propCounts"
           :landing="landing"
-          :narrowed="store.scope === 'any'"
           @add="shelfAdd"
           @recast="shelfRecast"
           @new="shelfNew"
@@ -497,18 +502,32 @@
           <details class="studio-group" open>
             <summary>What it is doing</summary>
             <div class="studio-group__body">
-              <AppInput v-model="draft.setting.weather" label="Weather" placeholder="heavy rain" @blur="save(['setting'])" />
-              <AppInput v-model="draft.setting.time" label="Time" placeholder="night" @blur="save(['setting'])" />
+              <AppInput
+                v-model="draft.setting.weather"
+                label="Weather"
+                placeholder="heavy rain"
+                @update:model-value="saveSoon(['setting'])"
+                @blur="save(['setting'])"
+              />
+              <AppInput
+                v-model="draft.setting.time"
+                label="Time"
+                placeholder="night"
+                @update:model-value="saveSoon(['setting'])"
+                @blur="save(['setting'])"
+              />
               <AppInput
                 v-model="draft.setting.happening"
                 label="Happening"
                 placeholder="a taxi pulling up, steam from a grate"
+                @update:model-value="saveSoon(['setting'])"
                 @blur="save(['setting'])"
               />
               <AppInput
                 v-model="draft.setting.light"
                 label="Light on the cast"
                 placeholder="pink neon from the left"
+                @update:model-value="saveSoon(['setting'])"
                 @blur="save(['setting'])"
               />
             </div>
@@ -821,7 +840,7 @@ import {
 } from "../../utils/studioWorkflows";
 import { useNoticeStore } from "../../stores/useNoticeStore";
 import { useStudioStore } from "../../stores/useStudioStore";
-import { errorMessage } from "../../utils/apiError";
+import { errorMessage, noServerAnswer } from "../../utils/apiError";
 import { runKey } from "../../utils/gpuMemory";
 import {
   LOCATION_VIEWS,
@@ -891,6 +910,10 @@ let alive = true;
 let pollTimer = null;
 let saveTimer = null;
 let pendingFields = new Set();
+// Each field's last save sent: a failed save is sent again only if no later one carries its field.
+const lastSent = new Map();
+// Settles once every save sent so far has answered; the next save waits for it.
+let saved = Promise.resolve();
 // The drag in progress lets go of the window when the lightbox closes under it.
 let stopDrag = null;
 
@@ -953,13 +976,14 @@ function schedulePoll() {
   }
 }
 
-/** Write the fields changed; the answer is the scene, the draft stays. */
+/** Write the fields changed; the answer is the scene, the draft stays.
+ * Returns `saved`, so a shot asked for after it reads the scene as saved. */
 async function save(fields) {
   for (const f of fields) pendingFields.add(f);
   clearTimeout(saveTimer);
   const sending = [...pendingFields];
   pendingFields = new Set();
-  if (!draft.value || !sending.length) return;
+  if (!draft.value || !sending.length) return saved;
   const body = {};
   for (const f of sending) {
     if (f === "name") {
@@ -973,13 +997,26 @@ async function save(fields) {
       body[f] = draft.value[f];
     }
   }
-  if (!Object.keys(body).length) return;
+  if (!Object.keys(body).length) return saved;
+  for (const f of Object.keys(body)) lastSent.set(f, body);
   try {
-    const answer = await patchScene(props.sceneId, body);
+    // One save at a time: two out together can reach the server out of
+    // order, and the older one would then be the one stored.
+    const sent = saved.then(() => patchScene(props.sceneId, body));
+    // Settled to nothing: the barrier must not keep each answer (a whole
+    // scene) reachable from the next one. A field whose save got no answer
+    // waits for the next save, which sends what the draft holds by then; one
+    // the server refused would only be refused again.
+    saved = sent.then(
+      () => {},
+      (e) => {
+        if (!noServerAnswer(e)) return;
+        for (const f of Object.keys(body)) if (lastSent.get(f) === body) pendingFields.add(f);
+      },
+    );
+    const answer = await sent;
     if (!alive) return;
     scene.value = { ...scene.value, ...answer };
-    // A cast change can put a prop down: take the props back.
-    if (body.cast && !body.props) draft.value.props = answer.props.map((p) => ({ ...p }));
     emit("changed");
     refreshShot();
   } catch (e) {
@@ -987,6 +1024,7 @@ async function save(fields) {
       key: "studio-scene-save",
     });
   }
+  return saved;
 }
 
 function saveSoon(fields) {
@@ -995,15 +1033,33 @@ function saveSoon(fields) {
   saveTimer = setTimeout(() => save([]), 600);
 }
 
+/** Send what is waiting and wait for every save; a change still not saved
+ * stops the shot, which would be written without it. */
+async function saveForShot() {
+  await save([]);
+  if (pendingFields.size) throw new Error("The scene's last change isn't saved.");
+}
+
 // ── who and what ──────────────────────────────────────────────────────────
 const location = computed(() =>
   draft.value?.location_set_id != null
     ? store.byKey.get(`location:${draft.value.location_set_id}`) || null
     : null,
 );
+// The location's stills, the views a shot can be taken from: a shot never
+// starts from one of its videos.
+const locationStills = computed(() => {
+  const videos = new Set(location.value?.video_ids);
+  return (location.value?.picture_ids || []).filter((id) => !videos.has(id));
+});
+// The view the camera takes: the scene's, when the location has a picture for
+// it, else the first. The shot takes the same one.
+const cameraView = computed(() => {
+  const view = Math.max(0, draft.value?.camera.view ?? 0);
+  return view < locationStills.value.length ? view : 0;
+});
 const stageUrl = computed(() => {
-  const ids = location.value?.picture_ids || [];
-  const id = ids[draft.value?.camera.view ?? 0] ?? ids[0];
+  const id = locationStills.value[cameraView.value];
   return id ? pictureThumbnailUrl(id) : "";
 });
 // The stage's shape is its picture's, "w / h", once the picture has loaded:
@@ -1062,12 +1118,12 @@ const framePixels = computed(() => {
   const width = Math.round(Math.sqrt(area * ratio) / 32) * 32;
   return { width, height: Math.round(area / width / 32) * 32 };
 });
-// Every picture the location has is a view to shoot from. Past six the track
+// Every still the location has is a view to shoot from. Past six the track
 // shows five, the fifth being the chosen one when it is further on, and "+n"
 // lists the rest.
 const VIEWS_SHOWN = 6;
 const allViews = computed(() =>
-  (location.value?.picture_ids || []).map((pid, i) => ({
+  locationStills.value.map((pid, i) => ({
     id: i,
     label: LOCATION_VIEWS[i] ?? `Picture ${i + 1}`,
     tip: "Click to shoot from this picture.",
@@ -1077,7 +1133,7 @@ const allViews = computed(() =>
 const viewOptions = computed(() => {
   const views = allViews.value;
   if (views.length <= VIEWS_SHOWN) return views;
-  const fifth = Math.max(VIEWS_SHOWN - 2, draft.value?.camera.view ?? 0);
+  const fifth = Math.max(VIEWS_SHOWN - 2, cameraView.value);
   return [...views.slice(0, VIEWS_SHOWN - 2), views[fifth] ?? views[VIEWS_SHOWN - 2]];
 });
 const moreViews = computed(() => {
@@ -1120,23 +1176,16 @@ const propCounts = computed(() => {
   return counts;
 });
 const shelfFind = ref("");
-// One project's cast and props fit the shelf; Any project's would not, so
-// there it lists favourites, whoever is in the scene and the scene's project,
-// until Find asks for everyone.
-const shelfKeeps = (item, inScene) => {
-  if (store.scope !== "any" || shelfFind.value.trim()) return true;
-  const project = scene.value?.project_id;
-  return item.favourite || inScene || (project != null && (item.project_ids || []).includes(project));
-};
+// Everyone and every prop in the scope; Find is the only filter.
 const shelfCast = computed(() =>
-  store.overview.cast
-    .filter((c) => shelfKeeps(c, castInScene.value.has(c.id)))
-    .map((c) => ({ id: c.id, name: c.name, picture: c.thumbnail_picture_id ?? c.headshot_ids?.[0] ?? null })),
+  store.overview.cast.map((c) => ({
+    id: c.id,
+    name: c.name,
+    picture: c.thumbnail_picture_id ?? c.headshot_ids?.[0] ?? null,
+  })),
 );
 const shelfProps = computed(() =>
-  store.overview.props
-    .filter((p) => shelfKeeps(p, propCounts.value.has(p.id)))
-    .map((p) => ({ id: p.id, name: p.name, picture: p.picture_ids?.[0] ?? null })),
+  store.overview.props.map((p) => ({ id: p.id, name: p.name, picture: p.picture_ids?.[0] ?? null })),
 );
 const shelfName = (drag) => (drag.kind === "cast" ? personName(drag.id) : propName(drag.id));
 
@@ -1695,7 +1744,12 @@ function onPickerKey(event) {
 
 // ── the prompt and the shoot ──────────────────────────────────────────────
 const cards = ref([]);
-const stillWorkflow = ref(readChoice("still"));
+// "loading", "read" or "failed": until the cards answer, an empty list says
+// nothing about which workflows there are.
+const cardsState = ref("loading");
+// Set from the kept choice once the cards are read: only a card says whether
+// a workflow is the 3D-figure route, which Shoot must not run as a workflow.
+const stillWorkflow = ref(null);
 const clipWorkflow = ref(readChoice("clip"));
 
 function readChoice(kind) {
@@ -1713,7 +1767,10 @@ function keepChoice(kind, id) {
     console.warn("Couldn't keep the Studio's workflow choice; it resets on reload", kind, e);
   }
 }
-watch(stillWorkflow, (id) => keepChoice("still", id));
+watch(stillWorkflow, (id) => {
+  keepChoice("still", id);
+  refreshShot();
+});
 const showOutlines = ref(readOutlines());
 function readOutlines() {
   try {
@@ -1730,18 +1787,24 @@ watch(showOutlines, (on) => {
     console.warn("Couldn't keep the Studio's box outline choice; it resets on reload", e);
   }
 });
-// The workflow's own size, as its pre-flight reports its canvas.
+// The workflow's own size, as its pre-flight reports its canvas, and whether
+// it reads box lines (Krea 2 BBOX), as `shoot` asks it.
 const ownMegapixels = ref(null);
+const stillReadsBoxes = ref(false);
 watch(
   () => stillWorkflow.value,
   async (id) => {
     ownMegapixels.value = null;
+    stillReadsBoxes.value = false;
     if (!id) return;
     try {
       const check = await preflightWorkflowRun({ workflow_id: id, count: 1, prompt: "a scene" }, { cached: true });
       if (stillWorkflow.value !== id) return;
       const canvas = (check?.groups || []).map((g) => g.canvas).find(Boolean);
       ownMegapixels.value = canvas?.megapixels ?? null;
+      stillReadsBoxes.value = (check?.groups || [])
+        .flatMap((g) => g.picture_inputs || [])
+        .some((input) => input.mode !== "fixed" && input.box_lines);
     } catch (e) {
       console.warn("Couldn't read the workflow's own frame size", id, e);
     }
@@ -1789,7 +1852,17 @@ const stillOptions = computed(() =>
           : `${c.name} · ${c.reference_inputs} ${c.reference_inputs === 1 ? "picture" : "pictures"} in`,
         value: c.id,
       }))
-    : [{ label: "No workflow here takes reference pictures in", value: "", disabled: true }],
+    : [
+        {
+          label: {
+            loading: "Loading workflows…",
+            failed: "Couldn't list the workflows",
+            read: "No workflow here takes reference pictures in",
+          }[cardsState.value],
+          value: "",
+          disabled: true,
+        },
+      ],
 );
 // A clip starts from a still: a video workflow that takes a picture, as its
 // pre-flight says (a card cannot). Each is asked once.
@@ -1830,9 +1903,11 @@ async function loadCards() {
     const { cards: list } = await listWorkflowCards();
     if (!alive) return;
     cards.value = list;
+    cardsState.value = "read";
     // A choice kept from before that is no longer offered gives way.
     const stills = new Set(stillCards.value.map((c) => c.id));
-    if (!stills.has(stillWorkflow.value)) stillWorkflow.value = stillCards.value[0]?.id ?? null;
+    const kept = readChoice("still");
+    stillWorkflow.value = stills.has(kept) ? kept : stillCards.value[0]?.id ?? null;
     if (!SCENE_CLIPS) return;
     await weighClipWorkflows(list);
     if (!alive) return;
@@ -1843,17 +1918,23 @@ async function loadCards() {
     }
   } catch (e) {
     console.warn("Couldn't list the workflows for the Studio", e);
+    cardsState.value = "failed";
+    shootError.value = `Couldn't list the workflows, so Shoot is off. ${errorMessage(e, "Please open the scene again.")}`;
   }
 }
 
 let shotEpoch = 0;
 async function refreshShot() {
   const asked = (shotEpoch += 1);
+  const workflowId = stillWorkflow.value;
   try {
-    const answer = await writeShot(props.sceneId, { kind: "still" });
+    const ask = workflowId ? shotAsk("still", await pictureInputs(workflowId)) : { kind: "still" };
+    const answer = await writeShot(props.sceneId, ask);
     if (alive && asked === shotEpoch) shot.value = answer;
   } catch (e) {
-    console.warn("Couldn't write the scene's prompt", props.sceneId, e);
+    console.warn("Couldn't write the scene's prompt", props.sceneId, workflowId, e);
+    // The prompt shown before is no longer the one Shoot would send.
+    if (alive && asked === shotEpoch) shot.value = null;
   }
 }
 
@@ -1866,6 +1947,30 @@ async function pictureInputs(workflowId) {
   return (check?.groups || [])
     .flatMap((g) => g.picture_inputs || [])
     .filter((input) => input.mode !== "fixed");
+}
+
+/** The shot to ask the scene for, to run through a workflow with *inputs*:
+ * as many references as they take, named in their tag. */
+function shotAsk(kind, inputs) {
+  // An input that fans out takes more pictures than its one slot. A still
+  // through one such input of a MiniMax workflow (its <Picture N> tags)
+  // also gets a rough collage of the boxes, built in the run's graph, which
+  // MiniMax follows for placement. Krea 2 and MOSS-Image paste a collage in
+  // as content instead (tried on the same scene), so they get none.
+  const fans =
+    kind === "still" &&
+    inputs.length === 1 &&
+    (inputs[0].more_pictures || 0) > 0 &&
+    inputs[0].picture_tag === "<Picture {n}>";
+  // A model trained on box lines (Krea 2 BBOX) is told each box as one.
+  const grounded = kind === "still" && inputs.some((input) => input.box_lines);
+  return {
+    kind,
+    max_references: inputs.reduce((n, input) => n + 1 + (input.more_pictures || 0), 0),
+    picture_tag: inputs[0]?.picture_tag || "picture {n}",
+    ...(fans ? { composition: true } : {}),
+    ...(grounded ? { grounded: true } : {}),
+  };
 }
 
 /** The run's picture inputs for *references*, in order: one each, then the
@@ -1894,33 +1999,18 @@ async function shoot(kind, fromPictureId = null) {
   shootError.value = "";
   try {
     // Whatever is being typed goes in first.
-    await save([]);
+    await saveForShot();
     const inputs = await pictureInputs(workflowId);
     if (fromPictureId != null && !inputs.length) {
       throw new Error("That video workflow takes no picture, so it can't start from a still. Pick an image-to-video workflow.");
     }
-    // An input that fans out takes more pictures than its one slot. A still
-    // through one such input of a MiniMax workflow (its <Picture N> tags)
-    // also gets a rough collage of the boxes, built in the run's graph, which
-    // MiniMax follows for placement. Krea 2 and MOSS-Image paste a collage in
-    // as content instead (tried on the same scene), so they get none.
-    const fans =
-      kind === "still" &&
-      inputs.length === 1 &&
-      (inputs[0].more_pictures || 0) > 0 &&
-      inputs[0].picture_tag === "<Picture {n}>";
-    // A model trained on box lines (Krea 2 BBOX) is told each box as one.
-    const grounded = kind === "still" && inputs.some((input) => input.box_lines);
+    const ask = shotAsk(kind, inputs);
     const written = await writeShot(props.sceneId, {
-      kind,
+      ...ask,
       ...(fromPictureId != null ? { from_picture_id: fromPictureId } : {}),
-      max_references: inputs.reduce((n, input) => n + 1 + (input.more_pictures || 0), 0),
-      picture_tag: inputs[0]?.picture_tag || "picture {n}",
-      ...(fans ? { composition: true } : {}),
-      ...(grounded ? { grounded: true } : {}),
     });
     const fills = fillInputs(inputs, written.references);
-    if (fans && fills[0] && written.composition?.length) fills[0].composition = written.composition;
+    if (ask.composition && fills[0] && written.composition?.length) fills[0].composition = written.composition;
     const camera = draft.value.camera;
     const canvas =
       kind === "still" && (camera.aspect || camera.megapixels)
@@ -1958,6 +2048,19 @@ async function shoot(kind, fromPictureId = null) {
 const figuresRoute = computed(() =>
   isFiguresWorkflow(cards.value.find((c) => c.id === stillWorkflow.value)),
 );
+// The camera band offers only what the shot will say (services/studio.py).
+// The 3D-figure route says neither: it draws over the location picture from
+// its own camera. A laid-out still (the location pictured, something unheld
+// in a box) does not say the shot size, since the boxes frame it, unless the
+// model reads box lines.
+const laidOut = computed(
+  () =>
+    !!draft.value &&
+    !!stageUrl.value &&
+    [...draft.value.cast, ...draft.value.props].some((e) => e.box && e.held_by == null),
+);
+const showShot = computed(() => !figuresRoute.value && (!laidOut.value || stillReadsBoxes.value));
+const showHold = computed(() => !figuresRoute.value);
 const figures = ref(null);
 const figureJob = ref(null);
 let figureTimer = null;
@@ -2010,7 +2113,7 @@ async function figureShoot() {
   shooting.value = true;
   shootError.value = "";
   try {
-    await save([]);
+    await saveForShot();
     const { job_id: jobId } = await startFigureShoot(props.sceneId);
     figureJob.value = { job_id: jobId, state: "running", step: "Starting", notes: [] };
     figureReadFailures = 0;
@@ -2350,12 +2453,20 @@ function onEscape(event) {
 
 function onKey(event) {
   if (event.defaultPrevented) return;
+  // A dialog open over the scene keeps its keys, Ctrl+Enter included, also
+  // when nothing in it has focus: Vuetify draws a scrim for every open dialog.
+  if (
+    event.target?.closest?.("[role=dialog]") ||
+    document.querySelector(".v-overlay--active .v-overlay__scrim")
+  ) {
+    return;
+  }
   if (event.key === "Enter" && (event.ctrlKey || event.metaKey)) {
     event.preventDefault();
     shoot("still");
     return;
   }
-  if (event.target?.closest?.("input, textarea, [role=dialog], [role=listbox]")) return;
+  if (event.target?.closest?.("input, textarea, [role=listbox]")) return;
   // With the menu open its keys are its own.
   if (takeMenu.value || moreViewsOpen.value) return;
   if ((event.key === "Delete" || event.key === "Backspace") && selectedTakes.value.length) {
@@ -2392,10 +2503,9 @@ onBeforeUnmount(() => {
   clearTimeout(installTimer);
   stopDrag?.();
   clearTimeout(pollTimer);
-  if (saveTimer) {
-    clearTimeout(saveTimer);
-    save([]);
-  }
+  // Typing not sent yet, or a change whose save failed.
+  clearTimeout(saveTimer);
+  save([]);
   window.removeEventListener("keydown", onEscape, true);
   window.removeEventListener("keydown", onKey);
   document.removeEventListener("mousedown", onOutside);

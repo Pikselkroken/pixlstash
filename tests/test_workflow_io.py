@@ -112,14 +112,12 @@ def _t2i_graph() -> dict:
         # The character sheet workflows (#2700); a zeroed negative again.
         ("FLUX.2 Klein 9B Sheet.json", (("18",), (), ("6",), ())),
         ("FLUX.2 Klein 9B Sheet from Reference.json", (("18",), ("1",), ("6",), ())),
-        ("MiniMax H3 Image Sheet (PixlStash).json", (("11",), (), ("22", "6"), ())),
         (
             "MiniMax H3 Image Sheet from Reference (PixlStash).json",
             (("11",), ("1",), ("6",), ()),
         ),
         ("Qwen-Image 2.1 Sheet.json", (("18",), (), ("9",), ())),
         ("Qwen-Image 2.1 Sheet from Reference.json", (("18",), ("1",), ("9",), ())),
-        ("RealESRGAN Upscale 2x.json", (("4",), ("3",), (), ())),
     ],
 )
 def test_built_in_api_workflows(name, expected):
@@ -779,7 +777,6 @@ def test_an_unlistable_folder_does_not_stop_start_up(tmp_path, caplog):
         ),
         # Both encoders read the one prompt node.
         ("MiniMax H3 Image T2I (PixlStash).json", [], [["21", "inputs", "value"]]),
-        ("MiniMax H3 Image Sheet (PixlStash).json", [], [["21", "inputs", "value"]]),
         (
             "MiniMax H3 Image Sheet from Reference (PixlStash).json",
             [["1", "inputs", "image"]],
@@ -791,7 +788,6 @@ def test_an_unlistable_folder_does_not_stop_start_up(tmp_path, caplog):
             [["1", "inputs", "image"]],
             [["9", "inputs", "prompt"]],
         ),
-        ("RealESRGAN Upscale 2x.json", [["3", "inputs", "image"]], []),
     ],
 )
 def test_built_ins_carry_no_token_and_are_filled_by_detection(name, image, caption):
@@ -2510,20 +2506,16 @@ def test_a_built_in_t2i_run_keeps_its_one_prompt_after_it_is_written():
 def test_the_built_in_blank_picture_is_read_as_no_picture():
     """EmptyImage feeds the blank step's encoder and nothing else, so the
     workflow is text to image with no picture input to fill."""
-    for name in (
-        "MiniMax H3 Image T2I (PixlStash).json",
-        "MiniMax H3 Image Sheet (PixlStash).json",
-    ):
-        graph = _load(BUILT_IN / name)
-        found = detect_workflow_io(graph)
-        assert found.picture_inputs == ()
-        assert found.workflow_type == "t2i"
-        readers = [
-            key
-            for key, node in graph.items()
-            if any(v == ["20", 0] for v in node["inputs"].values())
-        ]
-        assert readers == ["6"]
+    graph = _load(BUILT_IN / "MiniMax H3 Image T2I (PixlStash).json")
+    found = detect_workflow_io(graph)
+    assert found.picture_inputs == ()
+    assert found.workflow_type == "t2i"
+    readers = [
+        key
+        for key, node in graph.items()
+        if any(v == ["20", 0] for v in node["inputs"].values())
+    ]
+    assert readers == ["6"]
 
 
 def _lightning_graph(

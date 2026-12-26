@@ -1,8 +1,9 @@
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from datetime import datetime, timezone
-from sqlalchemy import func
+from sqlalchemy import func, update as sa_update
 from sqlmodel import Session, select, delete
 import os
+import shutil
 import threading
 import time
 from sqlalchemy.exc import IntegrityError
@@ -17,6 +18,8 @@ from pixlstash.db_models import (
     Tag,
     TAG_SENTINEL_LIKE_PATTERN,
     TAG_SENTINEL_ESCAPE_CHAR,
+    TAG_SOURCE_HUMAN,
+    TAG_SOURCE_MODEL,
     is_tag_sentinel,
 )
 from pixlstash.db_models.tag_prediction import (
@@ -27,6 +30,7 @@ from pixlstash.db_models.tag_prediction import (
 from pixlstash.utils.image_processing.image_utils import ImageUtils
 from pixlstash.utils.image_processing.video_utils import VideoUtils
 from pixlstash.utils.image_processing.face_utils import expand_bbox_to_square
+from pixlstash.utils.path_utils import require_regular_file
 from pixlstash.utils.service.smart_score_invalidation import (
     anomaly_state_signature,
     invalidate_changed_anomaly_scores,
@@ -43,6 +47,7 @@ from pixlstash.tagger_plugins.pixlstash_tagger import (
 from pixlstash.pixl_logging import get_logger
 from pixlstash.resources import cuda_checkpoint
 from pixlstash.services.set_lock_service import locked_picture_ids
+from pixlstash.tagger_plugins.registry import plugin_allows_cpu_spillover
 from pixlstash.tasks.base_task import BaseTask, QueueType, TaskPriority
 from pixlstash.utils.unprocessable_image_registry import read_error_is_transient
 
@@ -132,6 +137,7 @@ class TagTask(BaseTask):
         interactive: bool = False,
         engine_override: str | None = None,
         reset_generation: int | None = None,
+        tagger: str | None = None,
     ):
         picture_ids = [pic.id for pic in (pictures or []) if getattr(pic, "id", None)]
         super().__init__(
@@ -146,6 +152,9 @@ class TagTask(BaseTask):
         self._pictures = pictures or []
         self._interactive = interactive
         self._engine_override = engine_override
+        # The tagger the batch was handed out for: a failure pauses that one,
+        # even when the active tagger has changed since.
+        self.tagger = tagger
         # `reset_generation` is `database.tag_resets.current()` read BEFORE the
         # pictures were: a picture reset after it gets no write from this task
         # (#1361). The default, "now", is only right when they were read just
@@ -155,6 +164,8 @@ class TagTask(BaseTask):
         if reset_generation is None and self._tag_resets is not None:
             reset_generation = self._tag_resets.current()
         self._reset_generation = reset_generation
+        # The pictures the tagger failed on, for the finder to leave out.
+        self._failed_picture_ids: list[int] = []
         # What the preload keeps (#2745): the image the full pass reads, already
         # reduced to it, and each picture's quality crop, already cut from the
         # original. The original itself is dropped once both are made.
@@ -173,6 +184,7 @@ class TagTask(BaseTask):
         self._model_preload_error: Exception | None = None
 
     def on_queued(self) -> None:
+        self._leave_out_special_files()
         # Start image preloading immediately so it overlaps with model loading.
         if self._preload_thread is None or not self._preload_thread.is_alive():
             self._preload_cancel.clear()
@@ -196,6 +208,41 @@ class TagTask(BaseTask):
             )
             self._model_preload_thread.start()
         self._model_preload_done.wait()
+
+    def _leave_out_special_files(self) -> None:
+        """Take each picture whose file is not a regular file out of the batch,
+        marked unprocessable, before anything opens it.
+
+        The preload, the batch and the tag plugins each open a picture by its
+        path, and opening a named pipe to read waits for a writer: one pipe
+        would hold the GPU worker, which waits for the preload, and every task
+        queued behind it.
+        """
+        kept = []
+        for pic in self._pictures:
+            file_path = ImageUtils.resolve_picture_path(
+                self._db.image_root, pic.file_path
+            )
+            try:
+                if file_path:
+                    require_regular_file(file_path)
+            except shutil.SpecialFileError as exc:
+                self._mark_unprocessable(
+                    pic,
+                    file_path,
+                    reason="tag source is not a regular file",
+                    error=exc,
+                )
+                continue
+            except OSError as exc:
+                # A missing or unreadable file is the loaders' to report.
+                logger.debug(
+                    "TagTask: could not check %s before loading it: %s",
+                    file_path,
+                    exc,
+                )
+            kept.append(pic)
+        self._pictures = kept
 
     def _preload_model(self) -> None:
         t_start = time.perf_counter()
@@ -469,20 +516,28 @@ class TagTask(BaseTask):
             reason="tag source location is not mounted",
         )
 
-    def _mark_unprocessable(self, pic, file_path, error) -> None:
+    def _mark_unprocessable(
+        self,
+        pic,
+        file_path,
+        error,
+        *,
+        reason: str = "tag source could not be decoded",
+    ) -> None:
         """Record *pic* as undecodable so the finders stop re-selecting it (#585).
 
         Mirrors `thumbnail_generation_task` / `quality_task`: the registry is
         optional on the database object, and its absence degrades to a warning
-        rather than a crash. *error* is `_load_pic`'s ``read_error``; the
-        registry reads the picture again while that error can clear by itself.
+        rather than a crash. *error* is `_load_pic`'s ``read_error``, or for a
+        file that is not a regular file the error that says so; the registry
+        reads the picture again while that error can clear by itself.
         """
         registry = getattr(self._db, "unprocessable_images", None)
         if registry is not None:
             registry.mark_unprocessable(
                 getattr(pic, "id", None),
                 str(file_path),
-                reason="tag source could not be decoded",
+                reason=reason,
                 error=error,
             )
         else:
@@ -619,6 +674,7 @@ class TagTask(BaseTask):
         return {
             "changed_count": len(changed),
             "changed": changed,
+            "deferred": self._failed_picture_ids,
         }
 
     def estimated_vram_mb(self) -> int:
@@ -648,14 +704,17 @@ class TagTask(BaseTask):
         return QueueType.GPU
 
     def allow_cpu_spillover(self) -> bool:
-        return True
+        return plugin_allows_cpu_spillover(
+            self._tagging_workflow.active_plugin_name(self._engine_override),
+            self._tagging_workflow.tagger_settings,
+        )
 
     def enable_cpu_spillover(self) -> None:
         self._cpu_spillover_enabled = True
 
     @classmethod
     def _acquire_cpu_spillover_engine(
-        cls, image_root: str, tagger_settings: dict
+        cls, image_root: str, tagger_settings: dict, undesired_tags=()
     ) -> InferenceEngine:
         with cls._cpu_spillover_lock:
             if cls._cpu_spillover_engine is None:
@@ -665,6 +724,7 @@ class TagTask(BaseTask):
                 )
             # The configured plugin and crop settings, not the defaults (#2748).
             cls._cpu_spillover_engine.set_tagger_settings(tagger_settings)
+            cls._cpu_spillover_engine.set_undesired_tags(undesired_tags)
             cls._cpu_spillover_last_used_at = time.perf_counter()
             return cls._cpu_spillover_engine
 
@@ -703,16 +763,18 @@ class TagTask(BaseTask):
 
         # Bulk-fetch existing tags for all pictures in the batch at once.
         existing_tags_rows = session.exec(
-            select(Tag.picture_id, Tag.tag).where(
+            select(Tag.picture_id, Tag.tag, Tag.source).where(
                 Tag.picture_id.in_(list(existing_picture_ids))
             )
         ).all()
         existing_tags_map: dict[int, set] = {}
-        for row in existing_tags_rows:
-            pid = row[0] if isinstance(row, tuple) else row.picture_id
-            tag_val = row[1] if isinstance(row, tuple) else row.tag
+        # Tags a person added: Reset keeps them, so finding them is expected.
+        hand_added_map: dict[int, set] = {}
+        for pid, tag_val, source in existing_tags_rows:
             if tag_val is not None:
                 existing_tags_map.setdefault(pid, set()).add(tag_val)
+                if source == TAG_SOURCE_HUMAN:
+                    hand_added_map.setdefault(pid, set()).add(tag_val)
 
         # Human labels outrank the tagger in the ground-truth Tag table (mirrors the
         # prediction-status invariant / not_human_labeled): a tag the user confirmed
@@ -740,10 +802,11 @@ class TagTask(BaseTask):
             target.setdefault(pid, set()).add(tag_val)
 
         # The tagger never deletes a tag it did not write (#1357). Every writer of
-        # a retag sentinel either creates the picture or deletes all of its Tag
-        # rows first (`reset_pictures_tags`, sidecar reconciliation), except
-        # `retag_face_crops` (#1662), which deletes only the crop-owned tags and
-        # keeps the rest on purpose - so after it, a kept tag the model did not
+        # a retag sentinel either creates the picture or deletes its Tag rows
+        # first (sidecar reconciliation deletes all of them), except two that
+        # keep some on purpose: `reset_pictures_tags` keeps the tags a person
+        # added (`Tag.source` "human"), and `retag_face_crops` (#1662) deletes
+        # only the crop-owned tags - so after it, a kept tag the model did not
         # reproduce is expected and the warning below is benign. And this
         # pass is the only thing that removes the sentinel, and a pass that read
         # the picture before such a reset is dropped by `_add_tags_unless_reset`
@@ -775,19 +838,26 @@ class TagTask(BaseTask):
             tags_to_add = effective_tags - existing
             if not tags_to_add and not any(is_tag_sentinel(t) for t in existing):
                 continue
+            hand_added = hand_added_map.get(pic_id, set())
             preserved = {
                 t
                 for t in existing
-                if not is_tag_sentinel(t) and t not in effective_tags
+                if not is_tag_sentinel(t)
+                and t not in effective_tags
+                and t not in hand_added
             }
             if preserved:
                 preserved_by_pic[pic_id] = len(preserved)
             pics_to_update.append((pic_id, tags_to_add))
 
         if preserved_by_pic:
-            logger.warning(
+            # Expected for a picture imported with caption tags while the
+            # library lets the tagger add to captions (`tagger_adds_to_captions`),
+            # so not a warning.
+            logger.info(
                 "Tagger: kept %d tag(s) the model did not produce on %d picture(s) "
-                "(added while tagging was pending); per picture: %s",
+                "(from a caption file, or added while tagging was pending); per "
+                "picture: %s",
                 sum(preserved_by_pic.values()),
                 len(preserved_by_pic),
                 preserved_by_pic,
@@ -827,17 +897,31 @@ class TagTask(BaseTask):
         update_pic_ids = [pid for pid, _ in pics_to_update]
 
         def _write(batch: list[tuple[int, set]]) -> None:
+            batch_ids = [pid for pid, _ in batch]
             session.exec(
                 delete(Tag).where(
-                    Tag.picture_id.in_([pid for pid, _ in batch]),
+                    Tag.picture_id.in_(batch_ids),
                     Tag.tag.like(
                         TAG_SENTINEL_LIKE_PATTERN, escape=TAG_SENTINEL_ESCAPE_CHAR
                     ),
                 )
             )
+            # The flush hook does not see a Core delete, and a pass that found
+            # no tags adds none for it to see either; the sentinel is hashed.
+            session.exec(
+                sa_update(Picture)
+                .where(Picture.id.in_(batch_ids))
+                .values(metadata_hash=None)
+            )
             for pic_id, tags_to_add in batch:
+                human_pos = human_pos_by_pic.get(pic_id, set())
                 for tag_value in tags_to_add:
-                    session.add(Tag(picture_id=pic_id, tag=tag_value))
+                    # A tag a person confirmed stays theirs when the tagger
+                    # puts it back.
+                    source = (
+                        TAG_SOURCE_HUMAN if tag_value in human_pos else TAG_SOURCE_MODEL
+                    )
+                    session.add(Tag(picture_id=pic_id, tag=tag_value, source=source))
 
         try:
             with invalidate_on_anomaly_change(
@@ -1018,7 +1102,9 @@ class TagTask(BaseTask):
         if self._cpu_spillover_enabled:
             logger.debug("TagTask %s using CPU spillover mode", self.id)
             cpu_spillover_engine = self._acquire_cpu_spillover_engine(
-                self._db.image_root, self._tagging_workflow.tagger_settings
+                self._db.image_root,
+                self._tagging_workflow.tagger_settings,
+                self._tagging_workflow.undesired_tags,
             )
             active_workflow = cpu_spillover_engine.tagging_workflow
         if preload_key != self._crop_settings(active_workflow):
@@ -1066,12 +1152,24 @@ class TagTask(BaseTask):
                 # model. The crop pass is always the built-in tagger, so the
                 # full pass's identity is the whole question.
                 crop_is_full_pass_model = full_pass == "pixlstash_tagger"
+                failed_paths: set[str] = set()
                 inference_start = time.perf_counter()
                 tag_results = active_workflow.tag_images(
                     image_paths,
                     preloaded_images=preloaded_images,
                     out_raw_scores=full_scores_by_path,
                     engine_override=self._engine_override,
+                    out_failed_paths=failed_paths,
+                )
+                # A picture on an unplugged drive says nothing about the tagger,
+                # and comes back by itself when the drive does.
+                self._failed_picture_ids = sorted(
+                    pic.id
+                    for path, pic in pic_by_path.items()
+                    if path in failed_paths
+                    and not self._db.unprocessable_images.hold_if_unreachable(
+                        pic.id, path, reason="tag source location is not mounted"
+                    )
                 )
                 inference_s = time.perf_counter() - inference_start
                 logger.debug("Got tag results for %s images.", len(tag_results))

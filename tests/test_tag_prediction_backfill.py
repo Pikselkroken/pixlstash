@@ -28,6 +28,7 @@ from pixlstash.inference.workflows.tagging import TaggingWorkflow
 from pixlstash.task_runner import TaskCancelledError
 from pixlstash.tasks import missing_tag_prediction_finder
 from pixlstash.tasks.base_task import TaskStatus
+from pixlstash.tasks.task_type import TaskType
 from pixlstash.tasks.missing_tag_prediction_finder import MissingTagPredictionFinder
 from pixlstash.tasks.tag_prediction_backfill_task import (
     TAGGER_FAILURE_LIMIT,
@@ -194,6 +195,8 @@ class _FakeDB:
 
 def _pixlstash_workflow(tagger):
     """A real `TaggingWorkflow` around a stand-in PixlStash tagger service."""
+    # `ensure_tagging_ready` fetches the model first when due; this one is current.
+    tagger.download_if_due = lambda: None
     inference = SimpleNamespace(
         lifecycle=ModelLifecycleManager("cpu"),
         wd14_service=None,
@@ -710,9 +713,34 @@ def test_a_picture_that_is_not_handed_out_again_leaves_the_failure_count(tmp_pat
         assert (counted, failures) == ({ids["bad.png"]: 1}, {})
 
 
+def test_saving_the_tagger_settings_ends_a_tagging_pause(tmp_path):
+    """Wrong if turning a tagger or captioner back on in the settings leaves
+    its work waiting out the rest of a pause a failed load put on it. A
+    captioner that failed three times would wait until a restart."""
+    with Vault(image_root=str(tmp_path)) as vault:
+        tagging = vault._planner_work_finders[TaskType.TAGGER]
+        backfill = vault._planner_work_finders[TaskType.TAG_PREDICTION_BACKFILL]
+        tagging._paused_until = {"pixlstash_tagger": float("inf")}
+        backfill._paused_until = float("inf")
+        captioning = vault._planner_work_finders[TaskType.DESCRIPTION]
+        captioning._failed_tries = {"florence2": 3, "joycaption": 3}
+        captioning._waits_until = dict.fromkeys(captioning._failed_tries, float("inf"))
+
+        # A finished download ends the wait of the plugin it was for.
+        vault.resume_tagging("florence2")
+        assert captioning._failed_tries == {"joycaption": 3}
+        assert captioning._waits_until == {"joycaption": float("inf")}
+
+        vault.set_tagger_settings({"active_tag_plugin": "pixlstash_tagger"})
+
+        assert (tagging._paused_until, backfill._paused_until) == ({}, 0.0)
+        assert (captioning._failed_tries, captioning._waits_until) == ({}, {})
+
+
 def test_a_failed_backfill_pauses_the_finder_but_a_stopped_one_does_not():
     """Retrying a tagger that cannot load on every planner sweep would load it
-    over and over; a stop to make room on the GPU says nothing about it."""
+    over and over; a stop to make room on the GPU, or a GPU that was full for
+    a moment, says nothing about it."""
     picture = SimpleNamespace(id=1, file_path="a.jpg")
 
     class _Db:
@@ -731,7 +759,14 @@ def test_a_failed_backfill_pauses_the_finder_but_a_stopped_one_does_not():
     finder = MissingTagPredictionFinder(_Db(), engine_getter=lambda: engine)
 
     finder.on_task_complete(finder.find_task(), TaskCancelledError("preempted"))
+    finder.on_task_complete(finder.find_task(), RuntimeError("CUDA out of memory"))
     task = finder.find_task()
-    assert task is not None
+    assert task is not None, "a GPU that was full for a moment is no pause"
     finder.on_task_complete(task, RuntimeError("the tagger could not be loaded"))
     assert finder.find_task() is None
+
+    # Wrong if another tagger's download, or nothing at all, ends the pause.
+    finder.resume("wd14")
+    assert finder.find_task() is None
+    finder.resume("pixlstash_tagger")
+    assert finder.find_task() is not None, "the tagger's files arrived"

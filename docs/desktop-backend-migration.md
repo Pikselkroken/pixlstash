@@ -45,10 +45,18 @@ elevation. So GPU wheels must land in a **writable overlay under `userData/`**.
 <bundled python> -m pip install --no-cache-dir \
     --target <userData>/backends/<accel> \
     torch==<bundled-ver> torchvision==<bundled-ver> --index-url <accel index> \
-    onnxruntime-gpu==<pinned>
+    onnxruntime-gpu[cuda]==<pinned>
 # launch: PYTHONPATH=<userData>/backends/<accel> prepended so the GPU torch
 # shadows the bundled CPU torch (PYTHONPATH precedes base site-packages).
 ```
+On Windows the launch also prepends the overlay's CUDA DLL folders to `PATH`
+(`ServerProcess.overlayDllDirs`). From 2.16 torch's Windows wheel leaves the CUDA
+DLLs to the `nvidia-*` wheels and finds them through cuda-pathfinder, which
+searches the interpreter's own site-packages and `PATH` but not `PYTHONPATH`.
+The `[cuda]` extra brings the libraries only ONNX Runtime needs
+(`nvidia-curand` on Linux). ONNX Runtime does not look for them itself, so
+`onnx_execution_providers` loads them before a CUDA session.
+
 `--target` is chosen over `python -m venv --system-site-packages` because it has
 **no hard-coded path to the base interpreter**, so it survives app updates/moves
 without re-downloading multi-GB torch. (venv is the fallback if `--target` shadowing
@@ -189,6 +197,15 @@ two ephemeral signals come from the launcher:
 - `PIXLSTASH_DEFAULT_DEVICE` — the device the *active runtime* provides (CPU bundle vs
   GPU overlay), so the config's `default_device` can't request a device this runtime
   lacks. (The earlier shared-config + force-SSL-off approach is dropped.)
+
+`image_root` in this file is the library the first run chose, not the library open
+now: switching library in the app changes the hub's active library and leaves the
+file alone. So anything that needs the open library asks the running server.
+Settings → Open library folder reads `GET /api/v1/libraries` with the session
+cookie the window holds at that moment (a password change ends the seeded
+session, and signing in again replaces the cookie), and opens the active entry's `path`, or `importing_path` while a
+first import runs, the same rule the sidebar uses
+(`electron/src/backend/ActiveLibraryFolder.ts`).
 
 Dev (`PIXLSTASH_DESKTOP_DEV=1`) runs the checkout's interpreter against the same
 userData config as a packaged run. With no `server-config.json` it shows first-run
@@ -334,6 +351,26 @@ will not open, a declined permission repair), returns to the screen with a
 note; a permission repair is offered first, as `boot()` does. Only an unrelated
 failure goes to the splash. The overlay fallback is skipped, for the same
 reason as the database case.
+
+**A start has 120 seconds to answer `/version`, except while the library is
+upgraded.** Stopping an upgrade does not help: the vault's Alembic upgrade
+runs in one transaction and rolls back, so the next start begins it again. So
+before the backend upgrades an existing vault or hub it prints
+`PIXLSTASH_LIBRARY_UPGRADE=started` on stderr, and `...=finished` when the
+upgrade is over (`pixlstash/upgrade_notice.py`; only under
+`PIXLSTASH_INSTALL_TYPE=electron`, and only when an upgrade is pending, so a
+new library or one that is up to date prints nothing). `ServerProcess` reads
+the record line by line on both streams (`UpgradeMarkerReader`), not from the
+4000-character output tail, which a long upgrade's log pushes it out of. While
+the record says an upgrade runs, `pollHealth` moves its deadline forward, so the
+upgrade is never cut off and the start has its full 120 seconds after it. The
+splash and the setup screen show "Upgrading your library" in that time (phase
+`upgrading`, then `starting` again). A crash still ends the wait at once, and
+Quit stops the backend and exits. A start that runs out of time with no upgrade
+running fails with `StartupTimeoutError`, and with a GPU overlay active it
+falls back to the CPU like a crash, because a GPU runtime that hangs looks
+exactly like that. Only the three typed errors above skip the fallback
+(`overlayMayBeAtFault`).
 
 Subsequent launches see the config exists → no steps to run → straight into the
 library.

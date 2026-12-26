@@ -36,6 +36,8 @@ from pixlstash.startup_permissions import (  # noqa: E402
     repair_permission_issues,
 )
 from pixlstash.trusted_sqlite import TrustedSQLiteLocationError  # noqa: E402
+from pixlstash.utils.atomic_write import write_json_atomic  # noqa: E402
+from pixlstash.utils.std_streams import force_utf8_streams  # noqa: E402
 
 logger = get_logger(__name__)
 
@@ -449,10 +451,23 @@ def _should_prompt_bootstrap(server_config_path: str, force: bool) -> bool:
         return True
 
 
+def _ask_or_default(prompt: str) -> str:
+    """Ask on the terminal, reading the end of the input as a bare Enter.
+
+    ``isatty()`` does not mean somebody can answer: on Windows ``NUL`` says it
+    is a terminal, and there the input ends at once.
+    """
+    try:
+        return input(prompt).strip()
+    except EOFError:
+        print("\nNo answer could be read. Keeping the default.")
+        return ""
+
+
 def _bootstrap_server_config(server_config_path: str, force: bool = False) -> bool:
     if not _should_prompt_bootstrap(server_config_path, force):
         return False
-    if not sys.stdin.isatty():
+    if not getattr(sys.stdin, "isatty", lambda: False)():
         return False
 
     config = Server.init_server_config(server_config_path)
@@ -461,7 +476,7 @@ def _bootstrap_server_config(server_config_path: str, force: bool = False) -> bo
     print("Press Enter to keep defaults.\n")
 
     image_root_default = str(config.get("image_root") or "")
-    image_root_input = input(f"Image storage path [{image_root_default}]: ").strip()
+    image_root_input = _ask_or_default(f"Image storage path [{image_root_default}]: ")
     image_root = (
         os.path.abspath(os.path.expanduser(image_root_input))
         if image_root_input
@@ -471,7 +486,7 @@ def _bootstrap_server_config(server_config_path: str, force: bool = False) -> bo
     port_default = int(config.get("port", 9537))
     port = port_default
     while True:
-        port_input = input(f"Server port [{port_default}]: ").strip()
+        port_input = _ask_or_default(f"Server port [{port_default}]: ")
         if not port_input:
             break
         try:
@@ -487,15 +502,14 @@ def _bootstrap_server_config(server_config_path: str, force: bool = False) -> bo
 
     ssl_default = bool(config.get("require_ssl", False))
     ssl_hint = "Y/n" if ssl_default else "y/N"
-    ssl_input = input(f"Use HTTPS? [{ssl_hint}]: ").strip()
+    ssl_input = _ask_or_default(f"Use HTTPS? [{ssl_hint}]: ")
     require_ssl = _parse_yes_no(ssl_input, ssl_default)
 
     config["image_root"] = image_root
     config["port"] = port
     config["require_ssl"] = require_ssl
     config["cookie_secure"] = require_ssl
-    with open(server_config_path, "w", encoding="utf-8") as handle:
-        json.dump(config, handle, indent=2)
+    write_json_atomic(server_config_path, config)
 
     print(f"\nSaved setup to: {server_config_path}")
     print("You can rerun this wizard later with --bootstrap.\n")
@@ -503,15 +517,27 @@ def _bootstrap_server_config(server_config_path: str, force: bool = False) -> bo
 
 
 def _prompt_bootstrap_credentials(server) -> None:
-    """Ask for the owner's credentials, on a screen the boot log is not writing to.
+    """Ask for the owner's credentials, and start without them if nobody answers."""
+    if not getattr(sys.stdin, "isatty", lambda: False)():
+        return
+    try:
+        _ask_for_credentials(server)
+    except EOFError:
+        print()
+        logger.info(
+            "No answer could be read from the terminal, so the username and "
+            "password were not changed. Without a password, PixlStash asks for "
+            "one in the browser."
+        )
+
+
+def _ask_for_credentials(server) -> None:
+    """Ask on a screen the boot log is not writing to.
 
     This runs after ``Server.__init__``, so the whole boot log and the first
     background tasks are already going past. Held output and a heading of its
     own are what make it a question rather than another line of start-up.
     """
-    if not sys.stdin.isatty():
-        return
-
     user = server.auth.user or server.auth.ensure_user()
     has_existing_credentials = bool(user and user.username and user.password_hash)
 
@@ -562,37 +588,6 @@ def _prompt_bootstrap_credentials(server) -> None:
         server.auth.set_username(username)
         server.auth.set_password_hash(bcrypt.hash(password))
         print("Bootstrap credentials saved.\n")
-
-
-def _force_utf8_streams():
-    """Force UTF-8 on stdout/stderr so non-ASCII output never crashes startup.
-
-    On Windows the standard streams default to the legacy ANSI codepage
-    (typically ``cp1252``) rather than UTF-8. Any ``print`` of non-Latin-1
-    characters - e.g. the box-drawing glyphs in the startup banner or the
-    arrows in log messages - then raises ``UnicodeEncodeError`` and takes the
-    whole backend down before the server can serve a request. Reconfiguring the
-    streams to UTF-8 (with ``backslashreplace`` as a never-crash safety net for
-    any stream that still can't encode a glyph) removes that failure class.
-
-    Best-effort: in frozen/packaged builds ``sys.stdout`` may be ``None`` or a
-    stream without ``reconfigure`` (Python < 3.7 semantics); any such case is
-    logged and skipped rather than allowed to abort startup.
-    """
-    for name in ("stdout", "stderr"):
-        stream = getattr(sys, name, None)
-        reconfigure = getattr(stream, "reconfigure", None)
-        if reconfigure is None:
-            continue
-        try:
-            reconfigure(encoding="utf-8", errors="backslashreplace")
-        except Exception as exc:
-            logger.warning(
-                "Could not reconfigure sys.%s to UTF-8 (%s); non-ASCII output "
-                "may be mangled on this platform.",
-                name,
-                exc,
-            )
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -687,7 +682,7 @@ def _configure_logging(server_config: dict) -> None:
 
 def main():
     _boot_t0 = time.perf_counter()
-    _force_utf8_streams()
+    force_utf8_streams()
     args = build_parser().parse_args()
 
     # First, before the bootstrap wizard or init_server_config can write the
@@ -779,14 +774,11 @@ def main():
         vault.db.run_task(clear_embeddings, priority=1)
         return None
 
-    _t_engine = time.perf_counter()
-    server.vault.ensure_ready()
+    # In the background, so the server answers while a first start downloads
+    # its taggers; the desktop app gives up on a server that does not answer.
+    server.vault.start_engine_build()
     logger.info(
-        "[boot] inference engine ready (models loaded): %.3fs",
-        time.perf_counter() - _t_engine,
-    )
-    logger.info(
-        "[boot] total before serving (config + Server() + engine warm-up): %.3fs",
+        "[boot] total before serving (config + Server()): %.3fs",
         time.perf_counter() - _boot_t0,
     )
     server.run()

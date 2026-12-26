@@ -8,8 +8,10 @@ import re
 import shutil
 import sys
 import tempfile
+import threading
 import unicodedata
 import zipfile
+from contextlib import contextmanager, nullcontext
 from io import BytesIO
 
 from PIL import Image, PngImagePlugin
@@ -21,19 +23,30 @@ from pixlstash.db_models.tag import description_caption_content
 from pixlstash.services.share_service import get_user_watermark_bytes
 from pixlstash.services.workflow_composition import shown_size
 from pixlstash.utils.host_open import open_in_file_manager
+from pixlstash.utils.image_processing.animation import (
+    ANIMATED_FORMATS,
+    animation_frames,
+    save_animation,
+)
 from pixlstash.utils.image_processing.generation_data import strip_generation_data
 from pixlstash.utils.image_processing.image_utils import ImageUtils
 from pixlstash.utils.image_processing.orientation import exif_transposed
 from pixlstash.utils.image_processing.video_utils import VideoUtils
-from pixlstash.utils.query.predicate_filter import is_truthy_flag
 from pixlstash.utils.service.caption_utils import CaptionUtils
 from pixlstash.utils.service.filter_helpers import (
     fetch_scope_allowed_picture_ids,
+    is_resource_scoped_request,
 )
+from pixlstash.utils.service.scope_table import scope_id_subquery
 from sqlmodel import select
 
 
 logger = logging.getLogger(__name__)
+
+# Held by an export's last cancel check together with the change that follows
+# it, and by the cancel route while it reads the status and records the cancel.
+# So a cancel is either seen by that check or told it came too late.
+EXPORT_CANCEL_LOCK = threading.Lock()
 
 # Characters that must never survive into a zip member name. A member name is
 # interpreted as a *relative path* by the extracting tool, so a stored
@@ -72,6 +85,13 @@ _WINDOWS_DEVICE_NAME_RE = re.compile(
     r"(?:con|prn|aux|nul|com[1-9¹²³]|lpt[1-9¹²³])\Z",
     re.IGNORECASE,
 )
+
+# The longest name one folder entry may have: 255 UTF-16 units on NTFS, 255
+# bytes on ext4. A name of at most 255 UTF-8 bytes fits both.
+_MAX_NAME_BYTES = 255
+# A suffixed name keeps room for this many digits: more pictures than one
+# export can hold.
+_MAX_SUFFIX_DIGITS = 10
 
 # What ai-toolkit's data loader lists (``image_extensions`` in
 # ``toolkit/data_loader.py``). Anything else in a dataset folder is skipped
@@ -135,14 +155,20 @@ def safe_archive_stem(name: str, fallback: str, *, is_extension: bool = False) -
     return candidate
 
 
-def _unique_export_stem(stem: str, claimed: dict, sep: str = "_") -> str:
+def _unique_export_stem(stem: str, claimed: dict, sep: str = "_", ext: str = "") -> str:
     """Return a member-name stem no earlier member of this export has taken.
 
     Args:
         stem: The candidate stem, already through :func:`safe_archive_stem`.
-        claimed: Case-folded stem -> highest suffix tried for it. Updated in
-            place, so one dict per export run is the whole bookkeeping.
+        claimed: Case-folded stem -> highest suffix tried for it, and one such
+            count per cut head that long stems share. Updated in place, so one
+            dict per export run is the whole bookkeeping.
         sep: What goes between the stem and the suffix (``photo_2``).
+        ext: The longest extension the caller will add to the stem. A
+            suffixed stem is cut short so that stem and extension stay within
+            :data:`_MAX_NAME_BYTES`: a picture whose original name is already
+            near that limit would otherwise get a ``_2`` name the folder
+            cannot hold, and the export stops there.
 
     Returns:
         A stem that is free, ``stem`` itself the first time it is asked for.
@@ -171,14 +197,54 @@ def _unique_export_stem(stem: str, claimed: dict, sep: str = "_") -> str:
         return unicodedata.normalize("NFC", value).casefold()
 
     key = _key(stem)
-    suffix = claimed.get(key, 1)
+    # Leave room for the longest suffix an export can reach, so the cut does
+    # not move as the suffix grows. Cut on a byte count without splitting a
+    # multi-byte character.
+    room = _MAX_NAME_BYTES - len(f"{sep}{'9' * _MAX_SUFFIX_DIGITS}{ext}".encode())
+    head = stem.encode()[:room].decode("utf-8", "ignore")
+    # Stems that differ only past the cut get the same suffixed names, so they
+    # share one counter. It is kept under a key no stem can spell, because
+    # safe_archive_stem removes control characters.
+    counter = key if head == stem else f"\0{_key(head)}"
+    suffix = claimed.get(counter, 1)
     candidate = stem
     while _key(candidate) in claimed:
         suffix += 1
-        candidate = f"{stem}{sep}{suffix}"
-    claimed[key] = suffix
+        candidate = f"{head}{sep}{suffix}"
+    claimed[counter] = suffix
     claimed[_key(candidate)] = suffix
     return candidate
+
+
+# An export's own names: image_00012, its _2 twin, its _face_001 crops.
+# shortcut: 5-6 digits, so an 8-digit camera date is not read as a number;
+# widen it if one folder ever holds a millionth exported picture.
+# Case-insensitive: on APFS and NTFS "Image_00030" is the same file.
+_EXPORT_NUMBER = re.compile(r"image_(\d{5,6})(?:_\d+|_face_\d+)?", re.IGNORECASE)
+
+
+def _names_taken_in(folder: str) -> tuple[dict, int]:
+    """The names an earlier export (or anything else) left in *folder*.
+
+    Returns:
+        A claimed dict for :func:`_unique_export_stem`, holding the stem of
+        every entry so no new member or sidecar lands on it, and the highest
+        ``image_NNNNN`` number in use, so a second export numbers on from the
+        first instead of being pushed to ``image_00001_2``.
+    """
+    claimed: dict = {}
+    highest = 0
+    for name in os.listdir(folder):
+        stem = os.path.splitext(name)[0]
+        claimed[unicodedata.normalize("NFC", stem).casefold()] = 1
+        match = _EXPORT_NUMBER.fullmatch(stem)
+        if match:
+            highest = max(highest, int(match.group(1)))
+    return claimed, highest
+
+
+class ExportCancelled(Exception):
+    """Raised inside an export when its starter asked to stop it (Abort)."""
 
 
 class _FolderSink:
@@ -191,10 +257,18 @@ class _FolderSink:
     into a folder (:meth:`ExportUtils.generate_folder_export`). Member names
     are always bare filenames (``safe_archive_stem``), so no subdirectory
     ever needs creating.
+
+    With ``exclusive`` a member whose name is already in the folder raises
+    ``FileExistsError`` rather than replacing it: the folder export writes
+    into a folder that may hold an earlier export, and the names it picks
+    avoid those files, so this only fires on a file that appeared since.
+    A member whose write fails part-way is removed: the sink created it, and a
+    truncated file would pass for a finished picture.
     """
 
-    def __init__(self, root: str):
+    def __init__(self, root: str, exclusive: bool = False):
         self.root = root
+        self.exclusive = exclusive
 
     def __enter__(self):
         return self
@@ -203,13 +277,45 @@ class _FolderSink:
         return False
 
     def write(self, full_path: str, arcname: str) -> None:
-        shutil.copy2(full_path, os.path.join(self.root, arcname))
+        target = os.path.join(self.root, arcname)
+        if not self.exclusive:
+            shutil.copy2(full_path, target)
+            return
+        with open(full_path, "rb") as src, self._created(target, "xb") as dst:
+            shutil.copyfileobj(src, dst)
+        shutil.copystat(full_path, target)
 
     def writestr(self, arcname: str, data) -> None:
         mode = "wb" if isinstance(data, (bytes, bytearray)) else "w"
-        kwargs = {} if mode == "wb" else {"encoding": "utf-8"}
-        with open(os.path.join(self.root, arcname), mode, **kwargs) as f:
+        if self.exclusive:
+            mode = mode.replace("w", "x")
+        # No newline translation: a ZIP member keeps the text as given, so a
+        # caption written here on Windows must keep its LF too.
+        kwargs = {} if "b" in mode else {"encoding": "utf-8", "newline": ""}
+        target = os.path.join(self.root, arcname)
+        opener = self._created if self.exclusive else open
+        with opener(target, mode, **kwargs) as f:
             f.write(data)
+
+    @staticmethod
+    @contextmanager
+    def _created(target: str, mode: str, **kwargs):
+        """*target* opened with exclusive create, and removed if the write fails."""
+        f = open(target, mode, **kwargs)
+        try:
+            with f:
+                yield f
+        except BaseException:
+            try:
+                os.unlink(target)
+            except OSError as exc:
+                logger.warning(
+                    "Could not remove the partial export file %s after a "
+                    "failed write: %s",
+                    target,
+                    exc,
+                )
+            raise
 
 
 _STRIPPABLE_EXTS = frozenset({".png", ".jpg", ".jpeg", ".webp"})
@@ -363,19 +469,39 @@ class ExportUtils:
     def _write_image_to_zip(
         img, arcname, zip_file, ext=None, scale=1.0, save_kwargs=None
     ):
-        """Resize and write an image to a zip file, preserving metadata if possible."""
+        """Resize and write an image to a zip file, preserving metadata if possible.
+
+        An animated GIF, WebP or PNG keeps every frame, with its frame
+        durations and loop count.
+        """
         from io import BytesIO
 
-        if scale < 1.0:
-            new_width = max(1, int(img.width * scale))
-            new_height = max(1, int(img.height * scale))
-            img = img.resize((new_width, new_height), resample=Image.LANCZOS)
         buffer = BytesIO()
         fmt = ext.lstrip(".").upper() if ext else (img.format or "PNG")
         if fmt == "JPG":
             fmt = "JPEG"
-        if save_kwargs is None:
-            save_kwargs = {}
+        save_kwargs = dict(save_kwargs or {})
+        if getattr(img, "is_animated", False) and fmt in ANIMATED_FORMATS:
+            img.seek(0)
+            # Read before the frames: walking them can change ``img.info``.
+            loop = img.info.get("loop")
+            poster = fmt == "PNG" and bool(img.info.get("default_image"))
+            frames, durations = animation_frames(img, scale)
+            save_animation(
+                buffer,
+                frames,
+                durations,
+                fmt,
+                loop=loop,
+                poster=poster,
+                save_kwargs=save_kwargs,
+            )
+            zip_file.writestr(arcname, buffer.getvalue())
+            return
+        if scale < 1.0:
+            new_width = max(1, int(img.width * scale))
+            new_height = max(1, int(img.height * scale))
+            img = img.resize((new_width, new_height), resample=Image.LANCZOS)
         img.save(buffer, format=fmt, **save_kwargs)
         zip_file.writestr(arcname, buffer.getvalue())
 
@@ -570,7 +696,11 @@ class ExportUtils:
             "background": "",
             "elements": elements,
         }
-        zip_file.writestr(f"{name_stem}.json", json.dumps(caption, indent=2) + "\n")
+        # Ideogram's training tools expect compact, unescaped UTF-8 JSON.
+        zip_file.writestr(
+            f"{name_stem}.json",
+            json.dumps(caption, ensure_ascii=False, separators=(",", ":")),
+        )
 
     @staticmethod
     def _parse_export_params(request, background_data):
@@ -605,7 +735,7 @@ class ExportUtils:
         # Strip unless asked to keep (#2417): the export is a way out like any
         # other share.
         keep_generation_data = bool(background_data.get("keep_generation_data", False))
-        # A stack exports its cover alone unless asked for all of it.
+        # A view's stack exports its cover alone unless asked for all of it.
         include_stack_members = bool(
             background_data.get("include_stack_members", False)
         )
@@ -643,6 +773,10 @@ class ExportUtils:
             bbox_mode_d = "none"
         if export_type_d != Picture.ExportType.FULL:
             bbox_mode_d = "none"
+
+        # Imported here: predicate_filter imports pixlstash.utils.service,
+        # whose __init__ imports this module.
+        from pixlstash.utils.query.predicate_filter import is_truthy_flag
 
         only_deleted = (
             is_truthy_flag(request.query_params.get("only_deleted"))
@@ -784,23 +918,17 @@ class ExportUtils:
         """
 
         def _query(session, char_id):
-            face_pic_ids = {
-                int(r) if not isinstance(r, tuple) else int(r[0])
-                for r in session.exec(
-                    select(Face.picture_id).where(Face.character_id == char_id)
-                ).all()
-            }
-            if not face_pic_ids:
-                return []
             rows = session.exec(
                 select(Picture.id).where(
-                    Picture.id.in_(face_pic_ids),
+                    Picture.id.in_(
+                        select(Face.picture_id).where(Face.character_id == char_id)
+                    ),
                     Picture.deleted.is_(bool(only_deleted)),
                 )
             ).all()
             return [int(r) if not isinstance(r, tuple) else int(r[0]) for r in rows]
 
-        return server.vault.db.run_task(_query, int(character_id))
+        return server.vault.db.run_immediate_read_task(_query, int(character_id))
 
     @staticmethod
     def _gather_export_pictures(server, request, task_id, background_data, params):
@@ -812,8 +940,9 @@ class ExportUtils:
         written straight into a folder.
 
         Returns:
-            The pictures to export, scope-filtered and stack-deduplicated
-            (each stack whole instead with ``include_stack_members``).
+            The pictures to export, scope-filtered; a view's stacks are
+            deduplicated, pictures named by id are kept as named (each stack
+            whole instead with ``include_stack_members``).
             Empty when nothing matched or the caller's token cannot see any of
             it.
         """
@@ -861,7 +990,7 @@ class ExportUtils:
                     select_fields=select_fields,
                 )
 
-            pics = server.vault.db.run_task(fetch_members, set_id)
+            pics = server.vault.db.run_immediate_read_task(fetch_members, set_id)
         elif background_data.get("character_id") is not None:
             character_id = background_data["character_id"]
             logger.debug("Exporting pictures for character %s", character_id)
@@ -869,7 +998,7 @@ class ExportUtils:
                 server, character_id, only_deleted
             )
             if char_pic_ids:
-                pics = server.vault.db.run_task(
+                pics = server.vault.db.run_immediate_read_task(
                     Picture.find,
                     id=char_pic_ids,
                     select_fields=select_fields,
@@ -939,8 +1068,10 @@ class ExportUtils:
         )
 
         # The Scrapheap lists every binned picture on its own, so only live
-        # stacks collapse to their cover.
-        if not params.get("include_stack_members"):
+        # stacks collapse to their cover. Pictures named by id stay as named:
+        # the grid names a collapsed stack by its cover, and each member
+        # picked from an expanded one.
+        if not params.get("include_stack_members") and not picture_ids:
             binned = [p for p in pics if p.deleted]
             live = [p for p in pics if not p.deleted]
             pics = ExportUtils._deduplicate_stacks(live) + binned
@@ -971,8 +1102,11 @@ class ExportUtils:
             from pixlstash.db_models.detection import Detection
 
             def fetch_detections(session, ids):
+                id_scope = scope_id_subquery(
+                    session, ids, name="_pixlstash_export_detection_ids"
+                )
                 rows = session.exec(
-                    select(Detection).where(Detection.picture_id.in_(ids))
+                    select(Detection).where(Detection.picture_id.in_(id_scope))
                 ).all()
                 grouped: dict = {}
                 for det in rows:
@@ -1019,6 +1153,51 @@ class ExportUtils:
         return feature_faces_by_pic, face_tags_by_face, detections_by_pic, total_items
 
     @staticmethod
+    def _remove_unfinished_zip(task_id, temp_export_dir) -> None:
+        """Remove the private folder of a ZIP export that will never be served.
+
+        A cancelled or failed task records no ``private_dir``, so no later
+        sweep removes this folder; a failure is logged rather than ignored.
+        """
+        if temp_export_dir is None:
+            return
+        try:
+            shutil.rmtree(temp_export_dir)
+        except OSError as exc:
+            logger.warning(
+                "Export task %s: could not remove the unfinished export folder "
+                "%s; it stays in the temp folder: %s",
+                task_id,
+                temp_export_dir,
+                exc,
+            )
+
+    @staticmethod
+    def _stop_if_cancelled(export_tasks, task_id, written: int, total: int) -> None:
+        """Raise :class:`ExportCancelled` once Abort has asked to stop the task.
+
+        Abort sets ``cancel_requested`` through ``POST
+        /pictures/export/cancel``. The writers check before each picture and
+        again after the last one, so a cancel taken while the last picture was
+        written still stops the ZIP from being published or the folder opened.
+        """
+        if export_tasks[task_id].get("cancel_requested"):
+            raise ExportCancelled(f"stopped after {written} of {total}")
+
+    @staticmethod
+    def _pass_last_cancel_point(export_tasks, task_id, total: int, **fields) -> None:
+        """Check for a cancel one last time, then record *fields* on the task.
+
+        Both happen under :data:`EXPORT_CANCEL_LOCK`, which the cancel route
+        also holds. A cancel that comes later reads the recorded fields and
+        answers that it came too late, so it is never accepted and then left
+        unseen.
+        """
+        with EXPORT_CANCEL_LOCK:
+            ExportUtils._stop_if_cancelled(export_tasks, task_id, total, total)
+            export_tasks[task_id].update(fields)
+
+    @staticmethod
     def _write_export_pictures(
         sink,
         server,
@@ -1041,7 +1220,9 @@ class ExportUtils:
         ``params["keep_generation_data"]`` false strips every image member; a
         caller that never sets it (the training dataset) keeps the files as
         they are. ``params["watermark_bytes"]`` (a watermark token's export)
-        watermarks every picture member.
+        watermarks every picture member. With ``params["contained_copy_dir"]``
+        (a share link's export) each picture is read from a copy made there by
+        :meth:`_contained_copy`.
         """
         if not params.get("keep_generation_data", True):
             sink = _StripGenerationDataSink(sink)
@@ -1054,13 +1235,21 @@ class ExportUtils:
         use_original_file_names = params.get("use_original_file_names", False)
         tag_format_d = params.get("tag_format_d", "spaces")
         bbox_mode_d = params.get("bbox_mode_d", "none")
+        copy_dir = params.get("contained_copy_dir")
         # Case-folded stem -> highest suffix tried; see _unique_export_stem.
-        used_names: dict = {}
+        # A folder export seeds it with the names already in the folder.
+        used_names: dict = dict(params.get("taken_names") or {})
+        # Numbers names after the highest one an earlier export used.
+        first_number = params.get("first_number", 0)
 
         for idx, pic in enumerate(pics, start=1):
+            ExportUtils._stop_if_cancelled(export_tasks, task_id, idx - 1, len(pics))
+            number = first_number + idx
             full_path = server.vault.library_picture_path(
                 getattr(pic, "file_path", None)
             )
+            if full_path and copy_dir is not None:
+                full_path = ExportUtils._contained_copy(server, pic, copy_dir)
             if full_path and os.path.exists(full_path):
                 ext = os.path.splitext(full_path)[1]
                 if export_type_d == Picture.ExportType.FULL:
@@ -1070,21 +1259,28 @@ class ExportUtils:
                         # The stored name is attacker-influenced; keep
                         # only a safe bare component so the member name
                         # cannot escape the extraction directory.
-                        orig_stem = safe_archive_stem(orig_stem, f"image_{idx:05d}")
+                        orig_stem = safe_archive_stem(orig_stem, f"image_{number:05d}")
                         file_ext = safe_archive_stem(
                             orig_ext or ext,
                             ext.lstrip(".") or "bin",
                             is_extension=True,
                         )
                         file_ext = f".{file_ext.lstrip('.')}"
-                        name_stem = _unique_export_stem(orig_stem, used_names)
+                        # The .json sidecar shares the stem, so make room for it.
+                        name_stem = _unique_export_stem(
+                            orig_stem,
+                            used_names,
+                            ext=max(file_ext, ".json", key=len),
+                        )
                         arcname = f"{name_stem}{file_ext}"
                     else:
                         # Claimed from the same set as the original names: one
                         # export mixes the two whenever a picture has no
                         # original_file_name, so a picture literally called
                         # "image_00003" must not land on index 3's fallback.
-                        name_stem = _unique_export_stem(f"image_{idx:05d}", used_names)
+                        name_stem = _unique_export_stem(
+                            f"image_{number:05d}", used_names
+                        )
                         arcname = f"{name_stem}{ext}"
                     if params.get("trainer_images") and (
                         ExportUtils._needs_trainer_conversion(full_path, ext)
@@ -1208,7 +1404,7 @@ class ExportUtils:
                         with Image.open(full_path) as img:
                             # Face boxes are on the picture as shown.
                             img = exif_transposed(img)
-                            base_name = f"image_{idx:05d}"
+                            base_name = f"image_{number:05d}"
                             export_faces = export_type_d == Picture.ExportType.FACE
 
                             if export_faces:
@@ -1234,6 +1430,29 @@ class ExportUtils:
                             full_path,
                             exc,
                         )
+
+    @staticmethod
+    def _contained_copy(server, pic, folder: str) -> str | None:
+        """*pic*'s file copied into *folder* for a share link's recipient, or
+        ``None`` when it is not one of this library's pictures once every link
+        in its path is resolved (§13).
+
+        Copied from the handle ``Vault.open_contained_picture`` checked, so the
+        file exported is the file that was checked. Each copy replaces the last
+        one with the same extension.
+        """
+        stored = getattr(pic, "file_path", None)
+        try:
+            with server.vault.open_contained_picture(stored) as source:
+                copy = os.path.join(folder, f"original{os.path.splitext(stored)[1]}")
+                with open(copy, "wb") as target:
+                    shutil.copyfileobj(source, target)
+        except OSError as exc:
+            logger.warning(
+                "Left picture id=%s out of a share link's export: %s", pic.id, exc
+            )
+            return None
+        return copy
 
     @staticmethod
     def _training_pictures(server, set_id, character_id, params, clips=False):
@@ -1376,7 +1595,13 @@ class ExportUtils:
                     set(
                         session.exec(
                             select(Face.picture_id).where(
-                                Face.picture_id.in_(ids),
+                                Face.picture_id.in_(
+                                    scope_id_subquery(
+                                        session,
+                                        ids,
+                                        name="_pixlstash_training_dataset_ids",
+                                    )
+                                ),
                                 Face.character_id.is_not(None),
                                 Face.character_id != int(character_id),
                             )
@@ -1385,7 +1610,7 @@ class ExportUtils:
                 )
             return len(near), others
 
-        near, others = server.vault.db.run_task(near_and_others)
+        near, others = server.vault.db.run_immediate_read_task(near_and_others)
         return {
             "count": len(ids),
             "clips": len(rows) - len(pics),
@@ -1652,7 +1877,23 @@ class ExportUtils:
             export_tasks[task_id]["total"] = total_items
             export_tasks[task_id]["processed"] = 0
 
-            with zipfile.ZipFile(zip_path, "w", zipfile.ZIP_DEFLATED) as zip_file:
+            # A share link's recipient is sent a picture only when every link
+            # in its path leads inside the library's folders (§13).
+            copies = (
+                tempfile.TemporaryDirectory(dir=temp_export_dir)
+                if is_resource_scoped_request(request)
+                else nullcontext()
+            )
+            # A ZIP holds dates from 1980 to 2107. A file outside that range gets
+            # the nearest one instead of failing the export.
+            with (
+                zipfile.ZipFile(
+                    zip_path, "w", zipfile.ZIP_DEFLATED, strict_timestamps=False
+                ) as zip_file,
+                copies as copy_dir,
+            ):
+                if copy_dir is not None:
+                    params["contained_copy_dir"] = copy_dir
                 ExportUtils._write_export_pictures(
                     zip_file,
                     server,
@@ -1664,20 +1905,30 @@ class ExportUtils:
                     face_tags_by_face,
                     detections_by_pic,
                 )
-
             zip_size = os.path.getsize(zip_path)
             logger.debug(
                 f"Export task {task_id}: ZIP file created with size {zip_size} bytes."
             )
 
-            export_tasks[task_id]["status"] = "completed"
-            export_tasks[task_id]["file_path"] = zip_path
-            export_tasks[task_id]["private_dir"] = temp_export_dir
+            # A cancel after this sees "completed" and drops the task with its
+            # private_dir, so the paths are recorded in the same step.
+            ExportUtils._pass_last_cancel_point(
+                export_tasks,
+                task_id,
+                len(pics),
+                file_path=zip_path,
+                private_dir=temp_export_dir,
+                status="completed",
+            )
+        except ExportCancelled as exc:
+            # Nobody will download a part-built ZIP, so it goes now.
+            export_tasks[task_id]["status"] = "cancelled"
+            logger.info("Export task %s cancelled: %s", task_id, exc)
+            ExportUtils._remove_unfinished_zip(task_id, temp_export_dir)
         except Exception as exc:
             export_tasks[task_id]["status"] = "failed"
-            if temp_export_dir is not None:
-                shutil.rmtree(temp_export_dir, ignore_errors=True)
             logger.error(f"Export task {task_id} failed: {exc}")
+            ExportUtils._remove_unfinished_zip(task_id, temp_export_dir)
 
     @staticmethod
     def generate_folder_export(server, request, task_id, export_tasks, background_data):
@@ -1711,6 +1962,9 @@ class ExportUtils:
                 return
 
             params = ExportUtils._parse_export_params(request, background_data)
+            # The folder may hold an earlier export: its files keep their
+            # names and the new ones are numbered on from them.
+            params["taken_names"], params["first_number"] = _names_taken_in(destination)
 
             pics = ExportUtils._gather_export_pictures(
                 server, request, task_id, background_data, params
@@ -1729,7 +1983,7 @@ class ExportUtils:
             export_tasks[task_id]["total"] = total_items
             export_tasks[task_id]["processed"] = 0
 
-            with _FolderSink(destination) as sink:
+            with _FolderSink(destination, exclusive=True) as sink:
                 ExportUtils._write_export_pictures(
                     sink,
                     server,
@@ -1741,6 +1995,11 @@ class ExportUtils:
                     face_tags_by_face,
                     detections_by_pic,
                 )
+            # Every picture is written. From here the folder is opened, which
+            # can take a while, and a cancel is answered as too late.
+            ExportUtils._pass_last_cancel_point(
+                export_tasks, task_id, len(pics), finishing=True
+            )
 
             logger.debug(
                 f"Export task {task_id}: {len(pics)} pictures written to {destination}."
@@ -1761,6 +2020,11 @@ class ExportUtils:
 
             export_tasks[task_id]["status"] = "completed"
             export_tasks[task_id]["opened"] = opened
+        except ExportCancelled as exc:
+            # The files already written stay: they are in a folder the person
+            # chose, and the app tells them so. The folder is not opened.
+            export_tasks[task_id]["status"] = "cancelled"
+            logger.info("Export task %s to %s cancelled: %s", task_id, destination, exc)
         except Exception as exc:
             export_tasks[task_id]["status"] = "failed"
             logger.error(f"Export task {task_id} failed: {exc}")

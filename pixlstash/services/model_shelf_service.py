@@ -30,7 +30,7 @@ import json
 import time
 import uuid
 from datetime import datetime, timezone
-from typing import Optional
+from typing import Iterable, Optional
 
 from sqlalchemy import func
 from sqlmodel import Session, delete, select
@@ -2242,6 +2242,53 @@ def replace_attachments(
     return vault.db.run_task(write, priority=DBPriority.IMMEDIATE)
 
 
+def move_attachment(
+    vault, entity: tuple[str, int], old_shas: Iterable[str], new_sha: str
+) -> None:
+    """Attach *entity* to *new_sha* and detach it from each of *old_shas*.
+
+    Only *entity*'s own rows are touched, in one writer task. A read followed by
+    a :func:`replace_attachments` would write back the list it read, undoing any
+    attachment edit queued between the two.
+
+    Raises:
+        UnknownAttachmentEntityError: *new_sha* lacks the attachment and
+            *entity* names no row in this library.
+    """
+    entity_type, entity_id = entity
+    olds = [sha for sha in old_shas if sha != new_sha]
+
+    def write(session: Session):
+        is_entity = (AdapterAttachment.entity_type == entity_type) & (
+            AdapterAttachment.entity_id == entity_id
+        )
+        if olds:
+            session.exec(
+                delete(AdapterAttachment).where(
+                    AdapterAttachment.adapter_sha256.in_(olds), is_entity
+                )
+            )
+        held = session.exec(
+            select(AdapterAttachment).where(
+                AdapterAttachment.adapter_sha256 == new_sha, is_entity
+            )
+        ).first()
+        if held is None:
+            if session.get(_ENTITY_MODELS[entity_type], entity_id) is None:
+                raise UnknownAttachmentEntityError(entity_type, entity_id)
+            session.add(
+                AdapterAttachment(
+                    adapter_sha256=new_sha,
+                    entity_type=entity_type,
+                    entity_id=entity_id,
+                    created_at=datetime.now(timezone.utc),
+                )
+            )
+        session.commit()
+
+    vault.db.run_task(write, priority=DBPriority.IMMEDIATE)
+
+
 # The columns a person may edit, and the only ones the verb layer writes. Every
 # one of them is upserted with COALESCE by the scanner, so a correction made
 # here is never re-derived away on the next pass.
@@ -2755,7 +2802,7 @@ def _purge(conn, ids: list[int]) -> None:
     # Every library's hide of them: an id is never reissued, so the rows would
     # only ever name nothing.
     conn.execute(f"DELETE FROM model_hidden WHERE model_id IN ({marks})", tuple(ids))
-    repair_stacks(conn, stack_ids)
+    repair_stacks(conn, stack_ids, delete_empty=True)
 
 
 def folder_removal_consequences(

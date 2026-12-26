@@ -24,10 +24,12 @@ Either way the unlink is last, so an interruption leaves a duplicate.
 found on disk by the scanner and says so; a run PixlStash imported from a trainer
 it can read is the one case where the shelf knows where the file came from.
 
-An interrupted import can leave an ``adapter_stack`` row with no members. It is
-inert - nothing reads a stack except through a ``model.stack_id`` pointing at it -
-so it is left rather than cleaned up by a rollback the rest of this module
-deliberately does not have.
+An import none of whose files lands in the stack it made (each failed, was
+cancelled, or was already in another stack) deletes that stack at the end. One
+stopped by an exception or a crash can still leave an ``adapter_stack`` row with
+no members. It is inert - nothing reads a stack except through a
+``model.stack_id`` pointing at it - so it is left rather than cleaned up by a
+rollback the rest of this module deliberately does not have.
 
 The stack mirrors ``PictureStack`` exactly, so nothing new is invented for
 presentation: ``stack_position`` 0 is the cover and is the **final** checkpoint
@@ -59,13 +61,16 @@ from pixlstash.services.model_mover import (
     MoveRefused,
     copy_and_digest,
     discard_partial,
+    discard_publication,
     file_digest,
     file_signature,
+    make_folders,
     publish_no_clobber,
     require_as_planned,
     require_space,
     unlink_source,
 )
+from pixlstash.services.portable_identity import _fsync_directory
 from pixlstash.utils.adapter_header import FILE_ADAPTER, describe_adapter
 from pixlstash.utils.path_utils import real_path, resolve_path_within
 from pixlstash.utils.training_run_folder import Checkpoint, read_run
@@ -172,7 +177,8 @@ class RunImporter:
                 after an existing stack's members, so its cover stays.
 
         Returns:
-            An :class:`ImportReport`, with the stack the run landed in.
+            An :class:`ImportReport`, with the stack the run landed in, or
+            None when no file joined it.
 
         Raises:
             MoveRefused: The destination is unusable, the run holds nothing to
@@ -198,7 +204,7 @@ class RunImporter:
             # Containment was checked against the destination above, so this
             # cannot create a folder outside it. Made only after every check has
             # passed, so a refused batch leaves nothing behind.
-            os.makedirs(os.path.join(destination, subfolder), exist_ok=True)
+            make_folders(os.path.join(destination, subfolder), run_dir)
 
         report = ImportReport(run_name=run.name)
         report.stack_id = stack_id or self._create_stack(run.name)
@@ -227,6 +233,15 @@ class RunImporter:
             report.outcomes.append(outcome)
             if on_progress is not None:
                 on_progress(outcome)
+
+        with self._hub.transaction() as conn:
+            emptied = conn.execute(
+                "DELETE FROM adapter_stack WHERE id = ? AND NOT EXISTS "
+                "(SELECT 1 FROM model WHERE stack_id = adapter_stack.id)",
+                (report.stack_id,),
+            ).rowcount
+        if emptied:
+            report.stack_id = None
 
         logger.info(
             "Imported %s into folder %s: %d file(s), stack %s%s.",
@@ -381,7 +396,13 @@ class RunImporter:
             # ComfyUI or a trainer is under no lock of ours. A symlink that
             # appeared at the name is refused too: publication never replaces an
             # existing name, whatever kind of thing is standing at it.
+            published = os.lstat(partial)
             publish_no_clobber(partial, target)
+            try:
+                _fsync_directory(os.path.dirname(target))
+            except OSError:
+                discard_publication(target, published)
+                raise
         except (OSError, ValueError) as exc:
             discard_partial(partial)
             logger.error(
