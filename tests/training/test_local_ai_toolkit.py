@@ -147,8 +147,11 @@ def test_submit_spawns_and_records_pid(tmp_path):
         backend.cancel(handle)
 
 
-def test_full_run_progresses_to_completed(tmp_path):
+def test_full_run_progresses_to_completed(tmp_path, monkeypatch):
     """Polling shows running→completed, advancing step, loss curve, artifacts."""
+    # At the default 1ms a step the whole run lasts ~90ms, so one late poll
+    # misses every running snapshot; 50ms a step keeps it running ~0.6s.
+    monkeypatch.setenv("FAKE_RUN_STEP_DELAY", "0.05")
     backend = make_backend()
     spec = make_spec(tmp_path)
     handle = backend.prepare(spec)
