@@ -3610,6 +3610,56 @@ def test_a_folder_replaced_while_it_is_scanned_keeps_its_pictures(
     assert kept["ordinary"] not in left
 
 
+def test_a_vanished_picture_is_not_forgotten_for_a_file_behind_a_link(
+    server, swapped, monkeypatch
+):
+    """The files of two pictures in the Scrapheap are back, and one folder is
+    replaced by a link after the walk. The other file behind the link says
+    nothing about the picture, whose record waits on. Positive control: the
+    picture in the ordinary folder leaves the Scrapheap."""
+    paths = {
+        name: str(swapped.folders[name] / "private.png")
+        for name in ("replaced", "ordinary")
+    }
+    real = ImageUtils.calculate_hash_from_file_path
+
+    def vanish(session):
+        now = datetime.now(timezone.utc)
+        for name, path in paths.items():
+            picture = session.get(Picture, swapped.picture_ids[name])
+            picture.pixel_sha = real(path)
+            picture.size_bytes = os.path.getsize(path)
+            picture.deleted = True
+            picture.deleted_at = picture.vanished_at = now
+        session.commit()
+
+    server.vault.db.run_task(vanish)
+
+    def swap_before_the_read(path):
+        if path == paths["replaced"] and not os.path.islink(
+            swapped.folders["replaced"]
+        ):
+            swapped.swap()
+        return real(path)
+
+    monkeypatch.setattr(
+        ImageUtils, "calculate_hash_from_file_path", staticmethod(swap_before_the_read)
+    )
+    status = {
+        name: _scan(server, swapped.folder_ids[name], swapped.folders[name])["status"]
+        for name in paths
+    }
+
+    assert status == {"replaced": "mount_error", "ordinary": "active"}
+    waiting = server.vault.db.run_immediate_read_task(
+        lambda session: session.exec(
+            select(Picture.file_path).where(Picture.vanished_at.is_not(None))
+        ).all()
+    )
+    assert waiting == [paths["replaced"]]
+    assert _picture_paths(server)[swapped.picture_ids["ordinary"]] == paths["ordinary"]
+
+
 @pytest.mark.parametrize("swapped", ["library"], indirect=True)
 @pytest.mark.parametrize("sync", [False, True])
 @pytest.mark.parametrize("when", ["before the walk", "at the captions"])

@@ -1417,6 +1417,11 @@ class ReferenceFolderScanTask(BaseTask):
             else:
                 different.append((picture.id, picture.file_path, path))
 
+        # Asked again: in a folder replaced by a link meanwhile, the files just
+        # read are not the ones its records name.
+        if (same or different) and self._folder_refused():
+            return [], set()
+
         who = f"Reference folder {self._folder_path}"
         restored: list[int] = []
         if same:

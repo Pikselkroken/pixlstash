@@ -3149,7 +3149,8 @@ and on the reads named in the list below:
   check and stays inside it. The scan resolves the folder at its start, reads and
   writes caption files inside that place only, and gives up when the folder leads
   elsewhere before the walk's finds are recorded, before the captions, or before
-  the removals. A scan that gives up still reports what it had committed, so
+  the removals. It asks as well before it restores or forgets a picture in the
+  Scrapheap. A scan that gives up still reports what it had committed, so
   that it is announced, and records the caption files it had written. The
   metadata export and import also stay in the place they judged. Serving judges
   the folder by the resolved path it opens (`reference_link_refusal`,
