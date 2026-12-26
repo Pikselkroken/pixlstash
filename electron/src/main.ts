@@ -1078,7 +1078,15 @@ async function startAndLoad(
     },
     (upgrading) => sendPhase({ phase: upgrading ? 'upgrading' : 'starting' }),
   );
-  const running = await serverProcess.start(overlayFor(accel), deviceFor(accel), recovery);
+  const overlay = overlayFor(accel);
+  const running = await serverProcess.start(
+    overlay,
+    deviceFor(accel),
+    recovery,
+    // A GPU runtime can hang, and then the fallback to the CPU is the way on:
+    // asking would hold it back. Without one, only the user can decide.
+    overlay ? undefined : askKeepWaiting,
+  );
   // Setup reads the library folder through this server after the launch
   // returns, so where it is and how to authenticate to it outlive this
   // function.
@@ -1208,6 +1216,34 @@ async function startFromSetup(accel: Accel | null, navigate: boolean): Promise<v
     // ownership, type and inode before changing any recorded path.
     await startWithOverlayFallback(accel, { repairPermissions: true }, navigate);
   }
+}
+
+/**
+ * Ask, when the start window closes with the server still starting (a library
+ * upgrade holds the window open), whether to keep waiting or quit. `settled`
+ * closes the box when the start ends another way while it is up. With no window
+ * (on macOS the user can close it and leave the app running) the start just
+ * goes on, and the question waits for the next deadline: a box without a parent
+ * blocks the main process there, and with it the polling and the log pipes.
+ */
+async function askKeepWaiting(settled: AbortSignal): Promise<boolean> {
+  if (!mainWindow) return true;
+  const result = await dialog.showMessageBox(mainWindow, {
+    type: 'question',
+    title: 'PixlStash',
+    message: 'PixlStash is still starting',
+    detail:
+      'A start can take several minutes on a slow computer or drive. ' +
+      `The log shows the step it is on.\n\nFull log: ${serverLogPath()}`,
+    buttons: ['Keep Waiting', 'Quit'],
+    defaultId: 0,
+    cancelId: 1,
+    noLink: true,
+    signal: settled,
+  });
+  if (settled.aborted) return false;
+  if (result.response === 1) app.quit();
+  return result.response === 0;
 }
 
 /**

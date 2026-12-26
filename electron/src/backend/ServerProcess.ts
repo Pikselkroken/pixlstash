@@ -269,10 +269,12 @@ export class UpgradeMarkerReader {
  * window with its preload bridge, so it must echo the per-launch nonce that
  * only our child was given in its environment.
  *
- * Rejects with a {@link StartupTimeoutError} naming `logPath` once `timeoutMs`
- * has passed. While `keepWaiting()` is true the deadline moves on with the
- * clock, so a library upgrade is never cut off and the server still has the
- * whole window once the upgrade ends.
+ * While `keepWaiting()` is true the deadline moves on with the clock, so a
+ * library upgrade is never cut off and the server still has the whole window
+ * once the upgrade ends. When `timeoutMs` has passed without one it asks
+ * `askAtDeadline`, and keeps polling meanwhile, so a server that comes up while
+ * the question is open still passes. Yes gives another `timeoutMs`, no rejects
+ * with a {@link StartupTimeoutError} naming `logPath`.
  */
 export function pollHealth(
   url: string,
@@ -280,10 +282,18 @@ export function pollHealth(
   nonce: string,
   logPath: string,
   keepWaiting: () => boolean = () => false,
+  askAtDeadline: () => Promise<boolean> = async () => false,
 ): Promise<void> {
   let deadline = Date.now() + timeoutMs;
+  let asking = false;
+  let gaveUp = false;
   return new Promise((resolve, reject) => {
+    const giveUp = (e: Error) => {
+      gaveUp = true;
+      reject(e);
+    };
     const attempt = () => {
+      if (gaveUp) return;
       const req = httpGet(url, (res) => {
         if (res.statusCode !== 200) {
           res.resume();
@@ -317,9 +327,16 @@ export function pollHealth(
     };
     const retry = () => {
       if (keepWaiting()) deadline = Math.max(deadline, Date.now() + timeoutMs);
-      if (Date.now() > deadline) {
-        reject(new StartupTimeoutError(timeoutMs, logPath));
-        return;
+      if (Date.now() > deadline && !asking) {
+        asking = true;
+        askAtDeadline().then(
+          (wait) => {
+            asking = false;
+            deadline = Date.now() + timeoutMs;
+            if (!wait) giveUp(new StartupTimeoutError(timeoutMs, logPath));
+          },
+          (e) => giveUp(e),
+        );
       }
       setTimeout(attempt, 500);
     };
@@ -533,6 +550,8 @@ export class ServerProcess {
   private stopping = false;
   /** Whether the backend was spawned in its own process group (see `start`). */
   private detached = false;
+  /** Aborted when the start in flight ends, or by stop(); see `start`. */
+  private startSettled: AbortController | null = null;
 
   /**
    * @param onExit Called when the backend dies after a healthy start.
@@ -554,11 +573,16 @@ export class ServerProcess {
    * PYTHONPATH so its torch/onnxruntime shadow the bundled CPU build, and on
    * Windows its CUDA DLL folders to PATH (see {@link overlayDllDirs}). `null`
    * runs the bundled CPU/Metal env as-is.
+   *
+   * `askAtDeadline` is asked when the start window closes with the backend still
+   * running; true waits another window. Its signal aborts once the start has
+   * succeeded or failed, so a question still on screen can be closed.
    */
   async start(
     overlayDir: string | null,
     device?: string,
     recovery: StartupRecovery = {},
+    askAtDeadline: (settled: AbortSignal) => Promise<boolean> = async () => false,
   ): Promise<RunningServer> {
     const python = isDevBackend() ? devInterpreter() : bundledInterpreter();
     if (!existsSync(python)) {
@@ -690,6 +714,13 @@ export class ServerProcess {
       }
     });
 
+    // A backend that crashed after the question went up must not be asked
+    // about again: the poll outlives a lost race. stop() aborts it too, since a
+    // stopped start's poll runs on to its deadline.
+    const settled = new AbortController();
+    this.startSettled = settled;
+    const askUnlessSettled = async () =>
+      !settled.signal.aborted && (await askAtDeadline(settled.signal));
     try {
       // The first launch loads torch and runs startup checks; allow a generous
       // window, held open during a library upgrade. /version is auth-excluded
@@ -698,13 +729,22 @@ export class ServerProcess {
       // timeout.
       const keepWaiting = () => upgrading && !this.exited && !this.stopping;
       await Promise.race([
-        pollHealth(`${url}/version`, 120_000, healthNonce, serverLogPath(), keepWaiting),
+        pollHealth(
+          `${url}/version`,
+          120_000,
+          healthNonce,
+          serverLogPath(),
+          keepWaiting,
+          askUnlessSettled,
+        ),
         startupCrash,
       ]);
     } catch (e) {
       failStartup = null; // the kill below must not re-reject settled startup
       void this.stop(); // best-effort cleanup; don't delay surfacing the error
       throw e;
+    } finally {
+      settled.abort();
     }
 
     ready = true;
@@ -720,6 +760,7 @@ export class ServerProcess {
    */
   async stop(): Promise<void> {
     this.stopping = true;
+    this.startSettled?.abort();
     const child = this.child;
     const stream = this.logStream;
     this.child = null;

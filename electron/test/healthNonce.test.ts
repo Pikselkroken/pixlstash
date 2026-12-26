@@ -63,6 +63,47 @@ describe('pollHealth trusts only the backend it started', () => {
   });
 });
 
+describe('pollHealth at the start deadline', () => {
+  const servers: Server[] = [];
+  after(() => servers.forEach((s) => s.close()));
+
+  it('keeps polling when told to keep waiting', async () => {
+    const body: { version: string; desktop_nonce?: string } = { version: '1' };
+    const { url, server } = await serve(body);
+    servers.push(server);
+    let asked = 0;
+    await pollHealth(url, 600, 'test-nonce', 'server.log', () => false, async () => {
+      asked += 1;
+      body.desktop_nonce = 'test-nonce'; // the server came up while the question was up
+      return true;
+    });
+    assert.equal(asked, 1);
+  });
+
+  it('passes a server that comes up while the question is still open', async () => {
+    const { url, server } = await serveAfter(1_000);
+    servers.push(server);
+    const unanswered = () => new Promise<boolean>(() => {});
+    const ready = pollHealth(url, 300, 'test-nonce', 'server.log', () => false, unanswered);
+    const late = new Promise((_, reject) => {
+      setTimeout(() => reject(new Error('it stopped polling behind the question')), 5_000).unref();
+    });
+    await Promise.race([ready, late]);
+  });
+
+  it('gives up at the deadline when told to quit', async () => {
+    const { url, server } = await serve({ version: '1' });
+    servers.push(server);
+    let asked = 0;
+    const quit = async () => {
+      asked += 1;
+      return false;
+    };
+    await assert.rejects(pollHealth(url, 600, 'test-nonce', 'server.log', () => false, quit), StartupTimeoutError);
+    assert.equal(asked, 1, 'the deadline must ask before giving up');
+  });
+});
+
 /** Answers /version without the nonce until `readyAfterMs`, then with it. */
 function serveAfter(readyAfterMs: number): Promise<{ url: string; server: Server }> {
   const readyAt = Date.now() + readyAfterMs;
