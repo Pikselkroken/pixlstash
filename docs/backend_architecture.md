@@ -3040,7 +3040,7 @@ and on the reads named in the list below:
   path lies inside, or holds, one of `Vault.own_folders()` (every library's
   folder, the per-user config and data folders, the desktop app's folder; not
   the folder of a custom `--server-config`, which is often the parent of the
-  owner's photos) via `own_folder_refusal` (#4495),
+  owner's photos) via `OwnFolders.refusal` (#4495),
   checked in both the stored and the path-mapped form: a reference folder swapped for a link into the
   hub or config folder after it was added is then no root to serve, share or
   delete from, and the reference scan marks it `mount_error` rather than
@@ -3078,7 +3078,9 @@ and on the reads named in the list below:
   blocklist (`validate_reference_folder_path`). The folder nearest to the file
   decides, so a reference folder inside the folder of a custom
   `--server-config` stays readable. One that overlaps any other of PixlStash's
-  folders is no reference root at all (`own_folder_refusal`, above).
+  folders is no reference root at all (`OwnFolders`, above). Every read of a
+  reference picture asks this of every reference folder, so `OwnFolders` looks
+  PixlStash's own folders up once for all of them.
   A share link's recipient (`/share/{slug}`, or a READ token tied to a picture,
   set, character or project: `filter_helpers.is_resource_scoped_request`) is
   sent an original only through `Vault.open_contained_picture`: with every link

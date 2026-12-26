@@ -114,9 +114,9 @@ from pixlstash.utils.path_utils import (
     real_path,
 )
 from pixlstash.utils.reference_folder_validator import (
+    OwnFolders,
     folder_holding,
     open_reference_picture,
-    own_folder_refusal,
     reference_link_refusal,
     validate_reference_root,
 )
@@ -1137,7 +1137,7 @@ class Vault:
                 f"Could not read the reference folders of {self.image_root}: {exc}"
             ) from exc
 
-        own = self.own_folders() if validated else ()
+        own = OwnFolders(self.own_folders() if validated else ())
         roots: list[str] = []
         for folder in folders:
             mapped = (
@@ -1152,10 +1152,10 @@ class Vault:
             # swapped for a link after it was added.
             refusal = (
                 validate_reference_root(folder)
-                or own_folder_refusal(folder, own)
+                or own.refusal(folder)
                 # In Docker the stored host path does not exist; its mapped form
                 # is where a link would lead.
-                or own_folder_refusal(mapped, own)
+                or (own.refusal(mapped) if mapped != folder else None)
                 if validated
                 else None
             )

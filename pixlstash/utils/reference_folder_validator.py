@@ -6,7 +6,7 @@ import os
 import socket
 import sys
 from functools import cache
-from typing import TYPE_CHECKING, BinaryIO, Iterable
+from typing import TYPE_CHECKING, BinaryIO, Iterable, Iterator
 
 from sqlmodel import select
 
@@ -161,15 +161,22 @@ def folder_holding(path: str, folders: Iterable[str]) -> tuple[str, str] | None:
         keys = _system_folder_keys if folder in _SYSTEM_FOLDERS else _folder_keys
         for key in keys(folder):
             order.setdefault(key, index)
-    step = os.path.realpath(os.path.normpath(path))
-    while True:
-        keys = (os.path.normcase(plain_path(step)), _file_number(step))
+    for step, keys in _folders_above(path):
         found = [order[key] for key in keys if key in order]
         if found:
             return folders[min(found)], step
+    return None
+
+
+def _folders_above(path: str) -> Iterator[tuple[str, tuple[object, ...]]]:
+    """Where *path* leads, then each folder above that, with what it is matched on."""
+    step = os.path.realpath(os.path.normpath(path))
+    while True:
+        spelling, number = os.path.normcase(plain_path(step)), _file_number(step)
+        yield step, (spelling,) if number is None else (spelling, number)
         parent = os.path.dirname(step)
         if parent == step:
-            return None
+            return
         step = parent
 
 
@@ -439,26 +446,56 @@ def _is_below(path: str, folder: str) -> bool:
     return path.startswith(os.path.join(folder, ""))
 
 
-def own_folder_refusal(path: str, own_folders: Iterable[str]) -> str | None:
-    """Refuse a reference folder that overlaps a folder PixlStash keeps its files in.
+class OwnFolders:
+    """The folders PixlStash keeps its files in, to compare reference folders with.
 
-    Compared where *path* leads, so a reference folder that was replaced by a
-    link after it was added is judged by its target: a link into the hub or
-    config folder would otherwise serve and index PixlStash's own files. Both
-    ways round are asked of :func:`folder_holding`, as for a single link, so a
-    folder in other letter case and a whole drive are found too.
+    They are looked up once, here, because every read of a reference picture
+    compares every reference folder with them.
 
     Args:
-        path: The reference folder. Any shape; resolved here.
-        own_folders: PixlStash's own folders (``Vault.own_folders``).
-
-    Returns:
-        An error message, or ``None`` when *path* overlaps none of them.
+        folders: PixlStash's own folders (``Vault.own_folders``).
     """
-    for own in own_folders:
-        if folder_holding(path, [own]) or folder_holding(own, [path]):
-            return f"It overlaps a folder PixlStash keeps its own files in ({own})."
-    return None
+
+    def __init__(self, folders: Iterable[str]):
+        self._folders = list(folders)
+        # What each of them, and each folder above one, is matched on.
+        self._own: dict[object, int] = {}
+        self._above: dict[object, int] = {}
+        for index, folder in enumerate(self._folders):
+            above = [keys for _, keys in _folders_above(folder)]
+            for key in above[0]:
+                self._own.setdefault(key, index)
+            for keys in above:
+                for key in keys:
+                    self._above.setdefault(key, index)
+
+    def refusal(self, path: str) -> str | None:
+        """Refuse a reference folder that is, lies in or holds one of them.
+
+        Compared where *path* leads, so a reference folder that was replaced by
+        a link after it was added is judged by its target: a link into the hub
+        or config folder would otherwise serve and index PixlStash's own files.
+        Folders are matched as :func:`folder_holding` does, so one in other
+        letter case and a whole drive are found too.
+
+        Args:
+            path: The reference folder. Any shape; resolved here.
+
+        Returns:
+            An error message, or ``None`` when *path* overlaps none of them.
+        """
+        above = [keys for _, keys in _folders_above(path)]
+        found = [self._above[key] for key in above[0] if key in self._above]
+        found += [self._own[key] for keys in above for key in keys if key in self._own]
+        if not found:
+            return None
+        own = self._folders[min(found)]
+        return f"It overlaps a folder PixlStash keeps its own files in ({own})."
+
+
+def own_folder_refusal(path: str, own_folders: Iterable[str]) -> str | None:
+    """:meth:`OwnFolders.refusal` for a single reference folder."""
+    return OwnFolders(own_folders).refusal(path)
 
 
 def validate_reference_folder_conflicts(

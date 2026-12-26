@@ -993,8 +993,33 @@ def test_a_reference_folder_overlapping_an_own_folder_is_refused(tmp_path):
     link.symlink_to(own / "inner")
 
     for folder in (own, own / "inner", tmp_path, link):
-        assert own_folder_refusal(str(folder), [str(own)]), folder
+        assert str(own) in own_folder_refusal(str(folder), ["/nowhere", str(own)])
     assert own_folder_refusal(str(elsewhere), [str(own)]) is None
+
+
+def test_own_folders_are_looked_up_once_for_all_reference_folders(
+    server, tmp_path, monkeypatch
+):
+    """Every read of a reference picture lists the reference folders, so a lookup
+    of PixlStash's own folders for each of them slows every picture down."""
+    looked_up = []
+    real = reference_folder_validator._file_number
+    monkeypatch.setattr(
+        reference_folder_validator,
+        "_file_number",
+        lambda path: looked_up.append(path) or real(path),
+    )
+    library = os.path.realpath(server.vault.image_root)
+    folders, lookups = [], []
+    for name in ("one", "two", "three"):
+        (tmp_path / name).mkdir()
+        folders.append(str(tmp_path / name))
+        _add_reference_folder(server, folders[-1])
+        looked_up.clear()
+        assert server.vault.reference_folder_roots() == tuple(folders)
+        lookups.append(looked_up.count(library))
+
+    assert lookups[0] and lookups == lookups[:1] * 3
 
 
 def _swap_for_a_link(folder: Path, target: Path) -> None:
