@@ -1242,6 +1242,15 @@ def test_staging_txt_sidecar_sets_tags(owner_server):
     pic_id = _only_picture_id(srv)
     tags = _tags_for(srv, pic_id)
     assert {"cat", "cute", "fluffy"} <= tags, f"Sidecar tags missing: {tags}"
+    # #3910: a caption file's tag is a person's, so Reset tags keeps it.
+    sources = srv.vault.db.run_task(
+        lambda s: s.exec(
+            select(Tag.source).where(
+                Tag.picture_id == pic_id, Tag.tag.in_(["cat", "cute", "fluffy"])
+            )
+        ).all()
+    )
+    assert set(sources) == {"human"}
 
 
 def test_staging_orphan_sidecar_is_skipped_gracefully(owner_server):

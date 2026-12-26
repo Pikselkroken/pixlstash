@@ -614,18 +614,19 @@ def test_local_import_reads_the_confirmed_caption_files(owner_env):
             )
         }
         tags = {
-            name: sorted(
-                t.tag for t in session.exec(select(Tag).where(Tag.picture_id == pic.id))
-            )
+            name: {
+                t.tag: t.source
+                for t in session.exec(select(Tag).where(Tag.picture_id == pic.id))
+            }
             for name, pic in pics.items()
         }
         return pics, tags
 
     pics, tags = server.vault.db.run_task(read_rows)
-    assert tags["a.jpg"] == ["1girl", "red hair", "solo"]
+    assert tags["a.jpg"] == {"1girl": "human", "red hair": "human", "solo": "human"}
     assert pics["a.jpg"].tags_file == os.path.join(root, "a.txt")
     assert pics["a.jpg"].description is None, "an ignored pattern is never read"
-    assert tags["b.jpg"] == [TAG_PENDING_SENTINEL]
+    assert tags["b.jpg"] == {TAG_PENDING_SENTINEL: None}
     assert pics["b.jpg"].description == "A woman by a window."
 
 
