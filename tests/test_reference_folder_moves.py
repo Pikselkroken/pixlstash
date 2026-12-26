@@ -148,12 +148,13 @@ def _make_image(path, color, size=8, *, settled=True):
     return path
 
 
-def _run_scan(server, folder_id, folder_dir, database=None):
+def _run_scan(server, folder_id, folder_dir, database=None, revoke_removed=None):
     task = ReferenceFolderScanTask(
         database=database or server.vault.db,
         folder_id=folder_id,
         folder_path=folder_dir,
         resolved_path=folder_dir,
+        revoke_removed=revoke_removed,
     )
     return task._run_task()
 
@@ -768,6 +769,53 @@ def test_a_file_renamed_onto_a_vanished_pictures_path_keeps_its_own_picture(
         other_pic.id
     ]
     assert _scrapheap_state(server, other_pic.id)[0] is False
+
+
+def test_a_replaced_vanished_picture_has_its_share_links_ended(server, tmp_path):
+    """A link can be minted while a picture is in the Scrapheap. Deleting the
+    row frees its id for the file imported in the same pass, so the link must
+    end with the row."""
+    folder_id, folder_dir, pic_id, _set_id, home, _away = _vanish_curated(
+        server, tmp_path
+    )
+    _run_scan(server, folder_id, folder_dir)
+    assert _scrapheap_state(server, pic_id)[0] is True
+
+    revoked = []
+    _make_image(home, (250, 1, 1))
+    _run_scan(
+        server,
+        folder_id,
+        folder_dir,
+        revoke_removed=lambda kind, ids: revoked.append((kind, list(ids))),
+    )
+
+    assert _curation(server, pic_id) is None
+    assert ("picture", [pic_id]) in revoked, revoked
+
+
+def test_a_vanished_picture_with_no_hash_comes_back_with_its_file(server, tmp_path):
+    """A row never hashed cannot be told from its own file come back. It is
+    restored, not deleted with its curation."""
+    folder_id, folder_dir, pic_id, set_id, home, away = _vanish_curated(
+        server, tmp_path
+    )
+    _run_scan(server, folder_id, folder_dir)
+    assert _scrapheap_state(server, pic_id)[0] is True
+
+    def _unhash(session: Session):
+        row = session.get(Picture, pic_id)
+        row.pixel_sha = None
+        session.add(row)
+        session.commit()
+
+    server.vault.db.run_task(_unhash)
+    os.rename(away, home)
+    result = _run_scan(server, folder_id, folder_dir)
+
+    assert result["returned_picture_ids"] == [pic_id], result
+    assert _scrapheap_state(server, pic_id) == (False, None, None)
+    assert _curation(server, pic_id)["set_ids"] == [set_id]
 
 
 def test_a_replaced_vanished_picture_with_a_generated_child_gives_up_its_path(

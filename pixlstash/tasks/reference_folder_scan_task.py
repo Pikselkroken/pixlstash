@@ -237,7 +237,8 @@ class ReferenceFolderScanTask(BaseTask):
         # "no layout", same as an unset column (v1.11 Phase 5).
         self._layout = None
         # ``Vault.revoke_share_links``, called the moment pictures are moved to
-        # the Scrapheap: a share link does not follow a picture there.
+        # the Scrapheap (a share link does not follow a picture there) and when
+        # a binned row gives its path up to a different file.
         self._revoke_removed = revoke_removed
         # Files the watcher saw change since the folder's last scan; see
         # _rehash_changed_files(). Left holding only the files it could not
@@ -1297,10 +1298,11 @@ class ReferenceFolderScanTask(BaseTask):
 
         A vanished picture (``is_vanished``) whose path holds a file again is
         restored when the file has its bytes, by the same ``(pixel_sha,
-        size_bytes)`` key a followed move uses. A different file there is not
-        the picture's: the row is deleted and its cached renders with it, so
-        the new file is imported in this pass instead of hiding behind the
-        binned row.
+        size_bytes)`` key a followed move uses, or when the row has no hash to
+        compare. A different file there is not the picture's: the row is
+        deleted, its share links ended and its cached renders removed, so the
+        new file is imported in this pass instead of hiding behind the binned
+        row.
 
         Returns:
             ``(restored_ids, replaced_paths)``: the pictures taken out of the
@@ -1329,7 +1331,12 @@ class ReferenceFolderScanTask(BaseTask):
                     exc,
                 )
                 continue
-            if picture.pixel_sha and key == (picture.pixel_sha, picture.size_bytes):
+            # A row never hashed, or with no size, cannot be told apart from
+            # its own file come back. Restore it: deleting it loses its
+            # curation, and leaving it binned hides the file behind the row.
+            if not picture.pixel_sha or (
+                key[0] == picture.pixel_sha and picture.size_bytes in (None, key[1])
+            ):
                 same.append((picture.id, picture.file_path))
             else:
                 different.append((picture.id, picture.file_path, path))
@@ -1365,6 +1372,10 @@ class ReferenceFolderScanTask(BaseTask):
                     priority=DBPriority.LOW,
                 )
             )
+            # A link can be minted for a picture in the Scrapheap, and the new
+            # file imported below may take the freed id.
+            if self._revoke_removed is not None and deleted:
+                self._revoke_removed("picture", sorted(deleted))
             for pic_id, stored, path in different:
                 if pic_id not in deleted:
                     continue
