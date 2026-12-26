@@ -10186,8 +10186,8 @@ drop the source name, carry the thumbnail and sidecars, write the row.
   Everything after `apply_moves` can raise — two state captures, the operation
   row, the flag clear, the commit — and the writer thread then rolls the session
   back. A row left naming a path with no file at it is not a cosmetic
-  inconsistency: `MissingFilePurgeFinder` deletes that row within the hour and
-  takes the picture's tags, sets and score with it. So the caller passes its own
+  inconsistency: `MissingFilePurgeFinder` moves that picture to the Scrapheap
+  within the hour, and retention later deletes it with its tags, sets and score. So the caller passes its own
   `applied` list, every move is appended as it reaches the disk, and
   `rollback_applied_moves` puts them back — the thumbnail included, because a
   bitmap left at the new name is stranded while the restored row still claims

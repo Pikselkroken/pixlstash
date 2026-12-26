@@ -719,6 +719,18 @@ class ReferenceFolderScanTask(BaseTask):
                 cleared,
             )
 
+        # --- Bring back vanished pictures whose files have returned ---
+        # A sweep moves a picture whose file vanished into the Scrapheap. Once
+        # a file is back at its path the scan knows the path and imports
+        # nothing. Without this the picture would stay binned until retention
+        # empties it and removes the file the owner put back.
+        returned_picture_ids, replaced_paths = self._settle_returned_paths(
+            existing_by_path, disk_paths
+        )
+        # Before move pairing: a file renamed onto a replaced path is a move of
+        # its own picture, which pairing only sees once the path is new.
+        new_paths |= replaced_paths
+
         # --- Follow moved files before anything is deleted ---
         # A file moved inside the folder is one path in ``removed_paths`` and
         # another in ``new_paths``, same bytes.  Handled in that order it is a
@@ -893,16 +905,6 @@ class ReferenceFolderScanTask(BaseTask):
                 existing_by_path[new_path] = picture
             removed_paths -= moved_paths.keys()
             new_paths -= set(moved_paths.values())
-
-        # --- Bring back vanished pictures whose files have returned ---
-        # A sweep moves a picture whose file vanished into the Scrapheap. Once
-        # a file is back at its path the scan knows the path and imports
-        # nothing. Without this the picture would stay binned until retention
-        # empties it and removes the file the owner put back.
-        returned_picture_ids, replaced_paths = self._settle_returned_paths(
-            existing_by_path, disk_paths
-        )
-        new_paths |= replaced_paths
 
         # --- Handle removed files ---
         removed_ids: list[int] = []

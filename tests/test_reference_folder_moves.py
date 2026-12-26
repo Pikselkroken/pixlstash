@@ -747,6 +747,62 @@ def test_a_different_file_at_a_vanished_pictures_path_is_imported(server, tmp_pa
     assert os.path.isfile(home)
 
 
+def test_a_file_renamed_onto_a_vanished_pictures_path_keeps_its_own_picture(
+    server, tmp_path
+):
+    """Renumbering a sequence after deleting one of it: the renamed file is a
+    move of its own picture, not a new import plus a vanished picture."""
+    folder_id, folder_dir, pic_id, _set_id, home, _away = _vanish_curated(
+        server, tmp_path
+    )
+    other = _make_image(os.path.join(folder_dir, "other.png"), (5, 5, 200))
+    _run_scan(server, folder_id, folder_dir)
+    assert _scrapheap_state(server, pic_id)[0] is True
+    [other_pic] = [p for p in _live(server, folder_dir) if p.file_path == other]
+
+    os.rename(other, home)
+    _run_scan(server, folder_id, folder_dir)
+
+    assert _curation(server, pic_id) is None, "the binned row gave up the path"
+    assert [p.id for p in _live(server, folder_dir) if p.file_path == home] == [
+        other_pic.id
+    ]
+    assert _scrapheap_state(server, other_pic.id)[0] is False
+
+
+def test_a_replaced_vanished_picture_with_a_generated_child_gives_up_its_path(
+    server, tmp_path
+):
+    """source_picture_id has no ON DELETE action, so the row's children must
+    let go of it first, or the delete fails and the folder never imports."""
+    folder_id, folder_dir, pic_id, _set_id, home, _away = _vanish_curated(
+        server, tmp_path
+    )
+    child_path = _make_image(os.path.join(folder_dir, "child.png"), (5, 200, 5))
+    _run_scan(server, folder_id, folder_dir)
+    assert _scrapheap_state(server, pic_id)[0] is True
+    [child] = [p for p in _live(server, folder_dir) if p.file_path == child_path]
+
+    def _link(session: Session):
+        row = session.get(Picture, child.id)
+        row.source_picture_id = pic_id
+        session.add(row)
+        session.commit()
+
+    server.vault.db.run_task(_link)
+    _make_image(home, (250, 1, 1))
+    _run_scan(server, folder_id, folder_dir)
+
+    assert _curation(server, pic_id) is None, "the binned row gave up the path"
+    assert [p.id for p in _live(server, folder_dir) if p.file_path == home]
+    assert (
+        server.vault.db.run_task(
+            lambda session: session.get(Picture, child.id).source_picture_id
+        )
+        is None
+    )
+
+
 def test_a_picture_the_owner_binned_stays_binned_beside_its_file(server, tmp_path):
     """Only a picture a sweep binned for a missing file comes back by itself.
 
@@ -1703,7 +1759,8 @@ def test_removing_a_folder_deletes_its_pictures_and_keeps_its_files(server, tmp_
 def test_removing_a_picture_keeps_the_one_made_from_it(server, tmp_path, removal):
     """A generated picture names the picture it was made from until a face is
     matched, so for good when it has no face. Every way a vanished picture's row
-    is deleted must let go of that link instead of failing on it."""
+    is deleted must let go of that link instead of failing on it. The scan and
+    the purge only move the row to the Scrapheap, so the link stays with it."""
     source_dir = str(tmp_path / "refs-source")
     made_dir = str(tmp_path / "refs-made")
     source_folder = _make_folder(server, source_dir)
@@ -1737,9 +1794,13 @@ def test_removing_a_picture_keeps_the_one_made_from_it(server, tmp_path, removal
         else:
             server._cleanup_missing_pictures()
 
-    assert server.vault.db.run_task(lambda s: s.get(Picture, source.id)) is None
     kept = server.vault.db.run_task(lambda s: s.get(Picture, made.id))
     assert kept is not None
+    if removal in ("scan", "purge"):
+        assert _scrapheap_state(server, source.id)[0] is True
+        assert kept.source_picture_id == source.id
+        return
+    assert server.vault.db.run_task(lambda s: s.get(Picture, source.id)) is None
     assert kept.source_picture_id is None
 
 

@@ -725,15 +725,32 @@ def forget_replaced_vanished_pictures_in_session(
         The ids deleted.
     """
     locked = locked_picture_ids(session, [pic_id for pic_id, _ in decisions])
-    deleted: list[int] = []
+    doomed: list[Picture] = []
     for pic_id, seen_path in decisions:
         if pic_id in locked:
             continue
         pic = session.get(Picture, pic_id)
         if pic is None or pic.file_path != seen_path or not is_vanished(pic):
             continue
+        doomed.append(pic)
+    deleted = [int(pic.id) for pic in doomed]
+    if deleted:
+        # As purge_rows_in_session does: the new file is imported in this same
+        # pass and can take a freed id, and source_picture_id is a foreign key
+        # with no ON DELETE action, so a generated child would fail the delete.
+        session.exec(
+            update(Character)
+            .where(Character.thumbnail_picture_id.in_(deleted))
+            .values(thumbnail_picture_id=None)
+        )
+        session.exec(
+            delete(CharacterReferenceMember).where(
+                CharacterReferenceMember.picture_id.in_(deleted)
+            )
+        )
+        clear_links_to_source_pictures(session, deleted)
+    for pic in doomed:
         session.delete(pic)
-        deleted.append(int(pic_id))
     session.commit()
     if deleted:
         logger.warning(
