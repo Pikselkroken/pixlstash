@@ -116,8 +116,7 @@ def _shelf_file(hub: HubDatabase, sha256: str) -> tuple[str, str]:
             f"{name} is not a {SUFFIX} file, the only kind Comfy Cloud takes."
         )
     model_id = int(row["id"])
-    copies = fetch_locations(hub, model_id).get(model_id, [])
-    for copy in copies:
+    for copy in fetch_locations(hub, model_id).get(model_id, []):
         path = os.path.join(copy["folder_path"], copy["relpath"])
         if copy["state"] != "present":
             continue
@@ -130,18 +129,7 @@ def _shelf_file(hub: HubDatabase, sha256: str) -> tuple[str, str]:
             continue
         if os.path.isfile(path):
             return path, name
-    # A library used on two computers knows the files of both.
-    known = copies[0]["folder_path"] if copies else ""
-    raise UploadRefused(
-        "No copy of that LoRA is on this computer, so there is nothing to upload."
-        + (
-            f" PixlStash knows it from {known}. Copy the file to a model folder "
-            "on this computer."
-            if known
-            else ""
-        ),
-        409,
-    )
+    raise UploadRefused("No copy of that LoRA can be read right now.", 409)
 
 
 def why_not(hub: HubDatabase, sha256: str) -> Optional[str]:

@@ -8,6 +8,3 @@
   use your own LoRAs, so on another plan PixlStash says so before you run.
   For a missing checkpoint, PixlStash offers the
   ones of the same family that Comfy Cloud has.
-  *Open on Comfy Cloud* opens a workflow in Comfy Cloud's own editor. What you
-  save there comes back as the workflow's next version. Comfy Cloud's own
-  templates are listed under Templates.

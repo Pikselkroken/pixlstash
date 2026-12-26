@@ -18,7 +18,6 @@ along a redirect: a picture's bytes come from a signed address on a storage
 host, which is asked without it.
 """
 
-import json
 import os
 import re
 import threading
@@ -495,58 +494,6 @@ def own_models_allowed() -> Optional[bool]:
         pass
     _own_models_by_key[key] = (allowed, time.monotonic())
     return allowed
-
-
-# ── Saved workflows ──────────────────────────────────────────────────────────
-
-MAX_WORKFLOW_BYTES = 16 * 1024 * 1024
-
-
-def _workflow_path(folder: str, name: str) -> str:
-    return f"/api/userdata/{quote(f'workflows/{folder}/{name}.json', safe='')}"
-
-
-def save_workflow(folder: str, name: str, document: dict) -> None:
-    """Save *document* among the account's workflows, over the one there.
-
-    Raises:
-        CloudRefused: Cloud did not take it.
-    """
-    _call(
-        "POST",
-        _workflow_path(folder, name),
-        "save the workflow",
-        params={"overwrite": "true"},
-        data=json.dumps(document).encode("utf-8"),
-        headers={"Content-Type": "application/octet-stream"},
-    )
-
-
-def read_workflow(folder: str, name: str) -> Optional[dict]:
-    """A workflow saved on the account, or ``None`` when it is not there.
-
-    Raises:
-        CloudRefused: Cloud did not answer, or not with a workflow.
-    """
-    doing = "read the workflow back"
-    try:
-        response = _call("GET", _workflow_path(folder, name), doing, stream=True)
-    except CloudRefused as exc:
-        if exc.status == 404:
-            return None
-        raise
-    body = bytearray()
-    try:
-        with response:
-            for chunk in response.iter_content(64 * 1024):
-                body += chunk
-                if len(body) > MAX_WORKFLOW_BYTES:
-                    raise CloudRefused(f"Comfy Cloud could not {doing}: too large.")
-    except requests.RequestException as exc:
-        logger.warning("Comfy Cloud stopped sending a workflow: %s", type(exc).__name__)
-        raise CloudRefused("Comfy Cloud did not answer.") from exc
-    response._content = bytes(body)
-    return _json(response, doing)
 
 
 # ── The owner's own models ───────────────────────────────────────────────────

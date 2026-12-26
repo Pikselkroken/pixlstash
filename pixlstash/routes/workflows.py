@@ -357,7 +357,6 @@ from pixlstash.services.workflow_inputs import (
     card_input_modes,
     resolve_fills,
 )
-from pixlstash.services.comfyui_editor_graph import editor_graph
 from pixlstash.services.comfyui_ui_graph import convert_ui_graph_to_api, is_ui_graph
 from pixlstash.services.workflow_io import (
     api_graph,
@@ -2723,42 +2722,6 @@ class WorkflowGraphSaved(BaseModel):
     )
 
 
-class CloudCopyOpened(BaseModel):
-    """``POST /workflows/{workflow_id}/cloud-copy``: the copy to open."""
-
-    folder: str = Field(
-        description=(
-            "The folder of the account's saved workflows the copy is alone in. "
-            "Comfy Cloud opens it at `?workflows=<folder>`."
-        )
-    )
-    unread: str | None = Field(
-        None,
-        description=(
-            "Why the changes already saved in the copy cannot come back yet. "
-            "The copy is then left as it is, so opening it loses none of them."
-        ),
-    )
-
-
-class CloudCopyBack(BaseModel):
-    """``POST /workflows/{workflow_id}/cloud-copy/bring-back``."""
-
-    state: Literal["none", "unchanged", "saved"] = Field(
-        description=(
-            "`none`: there is no copy on the account. `unchanged`: nothing was "
-            "saved in it since. `saved`: what was is stored here now."
-        )
-    )
-    workflow_id: str = Field(description="The workflow it was stored on.")
-    new_workflow: bool = Field(
-        False, description="It replaces a base model, so it is a workflow of its own."
-    )
-    left_out: int = Field(
-        0, description="How many LoRAs attached to a person were left out."
-    )
-
-
 class FitLora(BaseModel):
     """One LoRA of a person that is for the workflow's base model."""
 
@@ -3079,11 +3042,10 @@ def _mark_not_on_cloud(groups: list[RunGroup], hub) -> None:
         )
         # Two files of one name: which was meant is not known, so neither.
         if len(rows) == 1 and name.endswith(comfy_cloud_uploads.SUFFIX):
-            refusal = comfy_cloud_uploads.why_not(hub, rows[0]["sha256"])
-            if refusal is None:
-                model["upload_sha256"] = rows[0]["sha256"]
+            if comfy_cloud.own_models_allowed() is False:
+                model["upload_refused"] = comfy_cloud.NO_OWN_MODELS
             else:
-                model["upload_refused"] = refusal
+                model["upload_sha256"] = rows[0]["sha256"]
 
 
 # ComfyUI's model folder, as `missing_models` names it -> the shelf's kind of
@@ -16140,220 +16102,6 @@ def create_router(server) -> APIRouter:
         return WorkflowGraphSaved(
             workflow_id=workflow_id, version=version, left_out=left_out
         )
-
-    # ── A copy on Comfy Cloud ───────────────────────────────────────────────
-
-    # Two at once would each bring the same change back.
-    cloud_copy_lock = threading.Lock()
-
-    def _require_cloud(request: Request) -> None:
-        if not comfy_cloud.is_cloud(_comfyui_url(_user(request))):
-            raise HTTPException(
-                status_code=409,
-                detail="Comfy Cloud is not the ComfyUI workflows run on now.",
-            )
-
-    def _cloud_document_hash(document: dict) -> str:
-        return workflow_inbox.content_hash(_as_a_canvas_writes(document))
-
-    def _keep_cloud_copy(hub, workflow_id: str, copy: dict) -> None:
-        with hub.transaction() as conn:
-            conn.execute(
-                "INSERT OR REPLACE INTO workflow_cloud_copy (workflow_id, folder, "
-                "name, seen, version, waiting_applied, opening) "
-                "VALUES (?, ?, ?, ?, ?, ?, ?)",
-                (
-                    workflow_id,
-                    copy["folder"],
-                    copy["name"],
-                    copy["seen"],
-                    copy["version"],
-                    int(copy["waiting_applied"]),
-                    copy["opening"],
-                ),
-            )
-
-    def _bring_back(request: Request, hub, workflow_id: str) -> CloudCopyBack:
-        """Store what was saved in *workflow_id*'s copy, if anything was."""
-        row = hub.fetchone(
-            "SELECT * FROM workflow_cloud_copy WHERE workflow_id = ?", (workflow_id,)
-        )
-        if row is None:
-            return CloudCopyBack(state="none", workflow_id=workflow_id)
-        copy = dict(row)
-        try:
-            document = comfy_cloud.read_workflow(copy["folder"], copy["name"])
-        except comfy_cloud.CloudRefused as exc:
-            raise HTTPException(status_code=502, detail=str(exc)) from exc
-        if document is None:
-            return CloudCopyBack(state="none", workflow_id=workflow_id)
-        unreadable = "The workflow saved on Comfy Cloud cannot come back yet: "
-        try:
-            seen = _cloud_document_hash(document)
-            if seen == copy["seen"]:
-                return CloudCopyBack(state="unchanged", workflow_id=workflow_id)
-            graph, problems = convert_ui_graph_to_api(document, _owner_object_info())
-        except RecursionError as exc:
-            logger.warning(
-                "The Comfy Cloud copy of workflow %s nests too deeply: %s",
-                workflow_id,
-                exc,
-            )
-            raise HTTPException(
-                status_code=409, detail=f"{unreadable}it is nested too deeply."
-            ) from exc
-        if graph is None:
-            raise HTTPException(
-                status_code=409, detail=f"{unreadable}{'; '.join(problems)}."
-            )
-        saved = save_graph_over(
-            request,
-            workflow_id,
-            WorkflowGraphSave(
-                workflow=graph,
-                editor=document,
-                opening=copy["opening"],
-                read_version=copy["version"],
-                waiting_applied=bool(copy["waiting_applied"]),
-            ),
-        )
-        # The copy goes with the workflow it was stored on, a new one included.
-        with hub.transaction() as conn:
-            conn.execute(
-                "DELETE FROM workflow_cloud_copy WHERE workflow_id = ?", (workflow_id,)
-            )
-        _keep_cloud_copy(
-            hub,
-            saved.workflow_id,
-            copy | {"seen": seen, "version": saved.version, "waiting_applied": False},
-        )
-        return CloudCopyBack(
-            state="unchanged" if saved.unchanged else "saved",
-            workflow_id=saved.workflow_id,
-            new_workflow=saved.new_workflow,
-            left_out=len(saved.left_out),
-        )
-
-    @router.post(
-        "/workflows/{workflow_id}/cloud-copy",
-        summary="Save a copy of a workflow on Comfy Cloud, to open there",
-        description=(
-            "Saves the workflow, with its waiting changes and its own nodes, "
-            "among the saved workflows of the connected Comfy Cloud account, "
-            "alone in a folder Comfy Cloud opens at `?workflows=<folder>`. "
-            "What was saved in an earlier copy is brought back first; where it "
-            "cannot be yet, the copy is left as it is and `unread` says why."
-        ),
-        response_model=CloudCopyOpened,
-        responses={
-            404: {"description": "This machine has no such workflow."},
-            409: {
-                "description": (
-                    "Comfy Cloud is not the current connection, did not list "
-                    "its nodes, or the workflow cannot be laid out."
-                )
-            },
-            502: {"description": "Comfy Cloud did not take the copy."},
-        },
-    )
-    def open_cloud_copy(request: Request, workflow_id: str):
-        server.auth.ensure_secure_when_required(request)
-        hub = _hub()
-        workflow, _card = _require_base(hub, workflow_id)
-        workflow_id = workflow.workflow_id
-        _require_cloud(request)
-        with cloud_copy_lock:
-            before = hub.fetchone(
-                "SELECT folder, name FROM workflow_cloud_copy WHERE workflow_id = ?",
-                (workflow_id,),
-            )
-            try:
-                back = _bring_back(request, hub, workflow_id)
-            except HTTPException as exc:
-                if exc.status_code != 409:
-                    raise
-                return CloudCopyOpened(folder=before["folder"], unread=str(exc.detail))
-            if back.new_workflow:
-                # That copy is the new workflow's now.
-                before = None
-            elif back.state == "saved":
-                workflow, _card = _require_base(hub, workflow_id)
-            object_info = _owner_object_info()
-            if not object_info:
-                raise HTTPException(
-                    status_code=409,
-                    detail="Comfy Cloud did not list its nodes. Try again.",
-                )
-            waiting_applied = False
-            try:
-                graph, source, card, waiting_applied, _info = _opening_graph(
-                    request, workflow, waiting=True, all_stages=True
-                )
-            except HTTPException as exc:
-                if exc.status_code != 409 or not is_draft(hub, workflow_id):
-                    raise
-                draft = _draft_opening(hub, workflow, True, exc)
-                document, name, version = draft.editor, draft.name, draft.version
-            else:
-                document, why = editor_graph(
-                    graph, object_info, _layout_for(hub, workflow_id, graph)
-                )
-                if document is None:
-                    raise HTTPException(
-                        status_code=409,
-                        detail=f"PixlStash cannot lay this workflow out: {why}.",
-                    )
-                name = _file_stem(card, workflow.name)
-                version = source.workflow_version
-            copy = {
-                # Its own folder: Comfy Cloud opens every workflow in one.
-                "folder": before["folder"]
-                if before
-                else f"PixlStash-{secrets.token_hex(4)}",
-                # Kept through a rename here, or the folder would hold two.
-                "name": before["name"]
-                if before
-                else re.sub(r"[^\w .()+-]", "_", name).strip(" .")[:80] or "Workflow",
-                "seen": _cloud_document_hash(document),
-                "version": version,
-                "waiting_applied": waiting_applied,
-                "opening": secrets.token_hex(16),
-            }
-            try:
-                comfy_cloud.save_workflow(copy["folder"], copy["name"], document)
-            except comfy_cloud.CloudRefused as exc:
-                raise HTTPException(status_code=502, detail=str(exc)) from exc
-            _keep_cloud_copy(hub, workflow_id, copy)
-        return CloudCopyOpened(folder=copy["folder"])
-
-    @router.post(
-        "/workflows/{workflow_id}/cloud-copy/bring-back",
-        summary="Store what was saved in a workflow's copy on Comfy Cloud",
-        description=(
-            "Reads the copy `POST …/cloud-copy` saved and, where it was changed "
-            "and saved there, stores it as `PUT …/graph` stores a save from "
-            "ComfyUI: this workflow's next version, or a new workflow when it "
-            "replaces a base model."
-        ),
-        response_model=CloudCopyBack,
-        responses={
-            404: {"description": "This machine has no such workflow."},
-            409: {
-                "description": (
-                    "Comfy Cloud is not the current connection, or the copy "
-                    "cannot be read as a graph yet: the sentence says why."
-                )
-            },
-            502: {"description": "Comfy Cloud did not answer."},
-        },
-    )
-    def bring_cloud_copy_back(request: Request, workflow_id: str):
-        server.auth.ensure_secure_when_required(request)
-        hub = _hub()
-        workflow, _card = _require_base(hub, workflow_id)
-        _require_cloud(request)
-        with cloud_copy_lock:
-            return _bring_back(request, hub, workflow.workflow_id)
 
     # ── Who fits a workflow ─────────────────────────────────────────────────
 

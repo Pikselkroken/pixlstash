@@ -5,7 +5,6 @@ requests carry the key, that a picture's bytes are fetched without it, and that
 a run is followed to its end. The routes are in ``test_workflows_api.py``.
 """
 
-import contextlib
 import hashlib
 import io
 import json
@@ -13,7 +12,6 @@ import os
 import stat
 import threading
 import time
-from concurrent.futures import ThreadPoolExecutor
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from types import SimpleNamespace
 
@@ -603,6 +601,8 @@ def test_the_other_readers_know_comfy_cloud(cloud):
 
     assert comfyui_service.comfyui_can_open_workflows(cloud.origin) is False
     assert comfyui_service.comfyui_shelf_loader_current(cloud.origin) is False
+    with pytest.raises(comfyui_templates.TemplatesUnavailable):
+        comfyui_templates.read_listing(cloud.origin)
     with pytest.raises(prompt_llm.PromptLlmUnavailable):
         prompt_llm.embellish(cloud.origin, {}, "a cat")
     # Nothing of Cloud's is on a card here, so no memory is asked about.
@@ -611,81 +611,6 @@ def test_the_other_readers_know_comfy_cloud(cloud):
     assert watched.base_url is None
     assert watched.device() is None
     assert cloud.asked == []
-
-
-def test_clouds_own_templates_are_listed_without_the_key(cloud, monkeypatch):
-    """It serves them to anyone, those for a ComfyUI of one's own among them."""
-    comfyui_templates.forget_listings()
-    entry = {"title": "T", "mediaType": "image", "mediaSubtype": "webp"}
-    cloud.answers[("GET", "/templates/index.json")] = (
-        200,
-        [
-            {
-                "moduleName": "default",
-                "title": "Image",
-                "templates": [
-                    entry | {"name": "both"},
-                    entry | {"name": "here", "includeOnDistributions": ["local"]},
-                    entry | {"name": "there", "includeOnDistributions": ["cloud"]},
-                ],
-            }
-        ],
-    )
-    listing = comfyui_templates.read_listing(cloud.origin)
-    assert [t.name for t in listing.templates] == ["both", "there"]
-    assert not any("x-api-key" in asked.headers for asked in cloud.asked)
-    comfyui_templates.forget_listings()
-
-
-@pytest.mark.parametrize("status", [200, 500])
-def test_requests_at_once_share_one_read_of_the_templates(cloud, status):
-    """The tab asks for the list and each picture together."""
-    comfyui_templates.forget_listings()
-    path = "/templates/index.json"
-    cloud.answers[("GET", path)] = (status, [])
-    read = comfyui_templates._read_listing
-    started = threading.Barrier(6)
-
-    def slow(*args):
-        time.sleep(0.2)
-        return read(*args)
-
-    def ask(_):
-        started.wait()
-        try:
-            return comfyui_templates.read_listing(cloud.origin, refresh=True)
-        except comfyui_templates.TemplatesUnavailable as exc:
-            return str(exc)
-
-    with pytest.MonkeyPatch.context() as patch, ThreadPoolExecutor(6) as pool:
-        patch.setattr(comfyui_templates, "_read_listing", slow)
-        answers = list(pool.map(ask, range(6)))
-    assert len([asked for asked in cloud.asked if asked.path == path]) == 1
-    assert len({id(a) if status == 200 else a for a in answers}) == 1
-    # A later refresh reads again.
-    with contextlib.suppress(comfyui_templates.TemplatesUnavailable):
-        comfyui_templates.read_listing(cloud.origin, refresh=True)
-    assert len([asked for asked in cloud.asked if asked.path == path]) == 2
-    comfyui_templates.forget_listings()
-
-
-def test_a_workflow_is_saved_on_the_account_and_read_back(cloud):
-    path = "/api/userdata/workflows%2FPixlStash-1%2FMy%20flow.json"
-    cloud.answers[("POST", f"{path}?overwrite=true")] = (200, {"path": "x"})
-    cloud.answers[("GET", path)] = (200, {"nodes": []})
-    comfy_cloud.save_workflow("PixlStash-1", "My flow", {"nodes": []})
-    assert json.loads(cloud.asked[-1].body) == {"nodes": []}
-    assert cloud.asked[-1].headers["x-api-key"] == KEY
-    assert comfy_cloud.read_workflow("PixlStash-1", "My flow") == {"nodes": []}
-    assert comfy_cloud.read_workflow("PixlStash-1", "Gone") is None
-
-
-def test_a_workflow_too_large_is_not_read_back(cloud, monkeypatch):
-    monkeypatch.setattr(comfy_cloud, "MAX_WORKFLOW_BYTES", 5)
-    path = "/api/userdata/workflows%2Ff%2Fbig.json"
-    cloud.answers[("GET", path)] = (200, {"nodes": []})
-    with pytest.raises(comfy_cloud.CloudRefused, match="too large"):
-        comfy_cloud.read_workflow("f", "big")
 
 
 # ── The connection list ──────────────────────────────────────────────────────
