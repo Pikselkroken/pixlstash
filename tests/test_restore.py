@@ -13,7 +13,9 @@ import shutil
 import tempfile
 from contextlib import closing
 
+import numpy as np
 import pytest
+from PIL import Image
 from sqlalchemy import event, text, update as sa_update
 from sqlalchemy.engine import Engine
 from sqlalchemy.exc import IntegrityError, SQLAlchemyError
@@ -2677,6 +2679,44 @@ def test_upgrade_snapshot_schema_runs_alembic_on_old_snapshot(server):
     finally:
         shutil.rmtree(os.path.dirname(upgraded), ignore_errors=True)
         shutil.rmtree(work_dir, ignore_errors=True)
+
+
+def test_an_old_snapshot_is_upgraded_against_the_librarys_own_files(server):
+    """The scratch copy of a snapshot lies in a folder without pictures. A
+    migration that reads them (0175, 16-bit grey) must look in the library.
+    """
+    grey = Image.fromarray(np.full((4, 6), 30000, dtype=np.uint16))
+    grey.save(os.path.join(server.vault.image_root, "grey16.png"))
+    pic = _add_picture(server, filename="grey16.png")
+
+    def _score(session):
+        row = session.get(Picture, pic.id)
+        row.format = "PNG"
+        row.aesthetic_score = 0.5
+        session.commit()
+
+    server.vault.db.run_task(_score)
+    cp = server.vault.snapshot_service.create_snapshot("MANUAL")
+    with tempfile.TemporaryDirectory() as work_dir:
+        old = os.path.join(work_dir, "snapshot.sqlite")
+        materialize_snapshot(
+            os.path.join(server.vault.image_root, cp.relative_path), old
+        )
+        with closing(sqlite3.connect(old)) as conn:
+            conn.execute(
+                "UPDATE alembic_version SET version_num = '0172_update_saved_freckle_rules'"
+            )
+            conn.commit()
+
+        upgraded = server.vault.restore_service._upgrade_snapshot_schema(old)
+        assert upgraded is not None
+        try:
+            with closing(sqlite3.connect(upgraded)) as conn:
+                assert conn.execute(
+                    "SELECT id, aesthetic_score FROM picture"
+                ).fetchall() == [(pic.id, None)]
+        finally:
+            shutil.rmtree(os.path.dirname(upgraded), ignore_errors=True)
 
 
 def test_restore_schema_scratch_removes_portable_identity(server):

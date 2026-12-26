@@ -643,6 +643,9 @@ class SchemaUpgradeMixin:
                 )
             else:
                 config = _alembic_config(sqlite_url(tmp_snapshot))
+                # The scratch folder holds no pictures: a migration that reads
+                # them (0175) looks in the library.
+                config.attributes["image_root"] = self._vault.image_root
                 with _ALEMBIC_UPGRADE_LOCK:
                     command.upgrade(config, "head")
             # The upgraded scratch is the only file eligible for a live swap.

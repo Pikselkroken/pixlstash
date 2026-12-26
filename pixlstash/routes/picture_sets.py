@@ -80,6 +80,7 @@ from pixlstash.scoring import (
 )
 from pixlstash.utils.http_cache import conditional_file_response
 from pixlstash.utils.image_processing.orientation import exif_transposed
+from pixlstash.utils.image_processing.pixel_depth import eight_bit
 from pixlstash.utils.service.scope_table import scope_id_subquery
 from pixlstash.utils.service.smart_set_refresher import (
     refresh_smart_sets,
@@ -1188,9 +1189,10 @@ def create_router(server) -> APIRouter:
         responses={200: {"content": {"image/png": {}}}},
     )
     def get_picture_set_thumbnail(id: int, request: Request):
-        # 20: a share link's collage leaves out a picture whose links lead outside
-        # the library.
-        thumbnail_cache_version = 20
+        # 22: a 16-bit grey picture is scaled to 8 bits, not clipped to white.
+        # (20 left a picture whose links lead outside the library out of a share
+        # link's collage.)
+        thumbnail_cache_version = 22
         cache_dir = os.path.join(server.vault.image_root, "tmp", "set_thumbnails")
         os.makedirs(cache_dir, exist_ok=True)
         hidden_tags = _get_hidden_tags_from_request(server, request)
@@ -1323,7 +1325,9 @@ def create_router(server) -> APIRouter:
                 cards.append(build_card(None))
                 continue
             try:
-                img = exif_transposed(Image.open(resolved_path)).convert("RGB")
+                img = eight_bit(exif_transposed(Image.open(resolved_path))).convert(
+                    "RGB"
+                )
             except Exception:
                 img = None
             cards.append(build_card(img))
