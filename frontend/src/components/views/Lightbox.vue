@@ -6056,7 +6056,8 @@ function releaseHolds() {
 }
 // Each load of the <video> (a new picture, a copy, a reopen) reads its first
 // shown frame's time. The app does not seek the video before then, so that
-// frame is the clip's first. Neither `currentTime` at load (0) nor `seekable`
+// frame is the clip's first; only a place handed over by the other window is
+// sought earlier, and it brings the start with it (`applyPendingVideo`). Neither `currentTime` at load (0) nor `seekable`
 // (from 0) says where the stream starts. A seek from the video's own controls
 // before that frame shows puts the sought frame first, so the time it reports
 // is not the start, and the strip stays unseekable for this load.
@@ -6079,6 +6080,7 @@ function watchVideoOrigin(event) {
     el.removeEventListener("seeking", onSeeking);
     if (load !== videoOriginLoad) return;
     if (sought) {
+      if (videoOrigin.value !== null) return;
       console.warn(
         "The video was sought before its first frame was shown, so where it starts is unknown; the storyboard does not seek until the video loads again",
       );
@@ -9291,6 +9293,7 @@ function handoffState() {
           id: image.value.id,
           time: el.currentTime,
           playing: !el.paused && !el.ended,
+          origin: videoOrigin.value,
         },
       }),
   };
@@ -9317,6 +9320,11 @@ function applyPendingVideo() {
   if (!el || !want || String(want.id) !== String(image.value?.id)) return;
   if (el.readyState < HTMLMediaElement.HAVE_METADATA) return;
   pendingVideo = null;
+  // This seek comes before the first frame, whose time would say where the
+  // clip starts, so the start comes from the window that showed it.
+  if (videoOrigin.value === null && Number.isFinite(want.origin)) {
+    videoOrigin.value = want.origin;
+  }
   // The window may already show this clip, playing or elsewhere in it.
   if (Number.isFinite(want.time) && want.time >= 0) el.currentTime = want.time;
   if (!want.playing) {

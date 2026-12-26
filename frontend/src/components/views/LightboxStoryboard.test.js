@@ -198,6 +198,44 @@ describe("the clip in the filmstrip band", () => {
     }
   });
 
+  it("keeps where the clip starts when its place moves to the other window", async () => {
+    // The other window seeks to the place before it shows a frame, so it
+    // cannot measure the start itself: the place carries it.
+    const frames = [];
+    HTMLVideoElement.prototype.requestVideoFrameCallback = (cb) =>
+      frames.push(cb);
+    const ready = vi
+      .spyOn(HTMLMediaElement.prototype, "readyState", "get")
+      .mockReturnValue(1);
+    const play = vi
+      .spyOn(HTMLMediaElement.prototype, "play")
+      .mockResolvedValue(undefined);
+    const pause = vi
+      .spyOn(HTMLMediaElement.prototype, "pause")
+      .mockImplementation(() => {});
+    try {
+      const from = await openOn(9);
+      from.find("video").element.dispatchEvent(new Event("loadstart"));
+      frames.at(-1)(0, { mediaTime: 5 });
+      const state = from.vm.handoffState();
+      from.unmount();
+
+      const to = await openOn(9);
+      const video = to.find("video").element;
+      video.dispatchEvent(new Event("loadstart"));
+      to.vm.restoreHandoff(state);
+      video.dispatchEvent(new Event("seeking"));
+      frames.at(-1)(0, { mediaTime: 12 });
+      await flush();
+      expect(board(to).props("origin")).toBe(5);
+    } finally {
+      ready.mockRestore();
+      play.mockRestore();
+      pause.mockRestore();
+      delete HTMLVideoElement.prototype.requestVideoFrameCallback;
+    }
+  });
+
   it("keeps the server's length when the grid hands over a new list", async () => {
     const w = await openOn(9);
     expect(board(w).props("length")).toBe(12.5);

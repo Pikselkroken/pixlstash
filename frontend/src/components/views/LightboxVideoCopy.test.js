@@ -250,7 +250,12 @@ describe("a clip's sound and place", () => {
     el.muted = true;
     el.dispatchEvent(new Event("volumechange"));
     const state = from.vm.handoffState();
-    expect(state.video).toEqual({ id: 9, time: 12.5, playing: true });
+    expect(state.video).toEqual({
+      id: 9,
+      time: 12.5,
+      playing: true,
+      origin: null,
+    });
     expect(state.sound).toEqual({ muted: true, volume: 1 });
     from.unmount();
 
