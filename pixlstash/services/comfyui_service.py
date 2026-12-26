@@ -2782,9 +2782,9 @@ def _cloud_abort(base_url: str) -> dict:
             if run["base_url"] == base_url and run.get("prompt_id")
         ]
     refused = [prompt_id for prompt_id in ids if not cancel_runs([prompt_id])]
-    with _run_outcomes_lock:
-        # One that ended meanwhile needed no stopping.
-        done = not any(prompt_id in _live_runs for prompt_id in refused)
+    # One that finished meanwhile needed no stopping. One that failed here may
+    # only have been given up on, and still run there.
+    done = all((run_outcome(p) or {}).get("status") == "completed" for p in refused)
     return {"interrupted": done, "queue_cleared": done, "held_cancelled": held}
 
 

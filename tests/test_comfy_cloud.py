@@ -562,16 +562,17 @@ def test_abort_stops_pixlstashs_own_jobs_there_and_nothing_else(live):
     assert [a.path for a in live.asked] == ["/api/v2/jobs/job-1/cancel"]
 
 
-@pytest.mark.parametrize("ended", [True, False])
-def test_abort_counts_a_run_that_ended_meanwhile_as_stopped(live, monkeypatch, ended):
+@pytest.mark.parametrize("ended", ["completed", "failed", "running"])
+def test_abort_counts_only_a_run_that_finished_meanwhile(live, monkeypatch, ended):
+    """A failed one may only have been given up on, and still cost credits."""
+
     def cancel(prompt_id):
-        if ended:
-            with comfyui_service._run_outcomes_lock:
-                comfyui_service._live_runs.pop(prompt_id)
+        comfyui_service.record_run_outcome(prompt_id, ended)
         return False
 
     monkeypatch.setattr(comfy_cloud, "cancel", cancel)
-    assert comfyui_service._comfyui_abort(live.origin)["interrupted"] is ended
+    answer = comfyui_service._comfyui_abort(live.origin)
+    assert answer["interrupted"] is (ended == "completed")
 
 
 def test_a_cancel_cloud_refuses_is_not_counted(live):
