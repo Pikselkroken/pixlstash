@@ -125,5 +125,13 @@ describe("lightbox Info properties", () => {
     expect(text).toContain("832 × 1216");
     expect(text).toMatch(/Size\s*3\.8 MB/);
     expect(text).toMatch(/Model\s*zImageTurbo_turbo\.safetensors/);
+
+    // A heart, a rating or a refresh replaces the grid's list. The lightbox
+    // then takes the card again without a new metadata read.
+    await wrapper.setProps({ allImages: [{ ...wrapper.props("allImages")[0] }] });
+    await flush();
+    const after = wrapper.find('section[aria-label="Properties"]').text();
+    expect(after).toMatch(/Size\s*3\.8 MB/);
+    expect(after).toMatch(/Model\s*zImageTurbo_turbo\.safetensors/);
   });
 });
