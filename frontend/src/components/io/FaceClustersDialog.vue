@@ -166,6 +166,12 @@
                 alt=""
                 @dblclick="zoomIn('field', centred.picture_id)"
               />
+              <span
+                v-if="!changed"
+                class="fc-badge fc-badge--ref"
+                data-testid="fc-centred-saved"
+                ><v-icon size="12">mdi-check</v-icon>Reference</span
+              >
             </h3>
             <h3 v-else class="fc-title">
               {{ rowLabel(selected) }}
@@ -199,7 +205,7 @@
               <AppButton
                 variant="primary"
                 :loading="saving"
-                :disabled="!kept.length"
+                :disabled="!changed || !kept.length"
                 data-testid="fc-save-centred"
                 @click="save(kept)"
                 >Make these {{ name }}'s reference</AppButton
@@ -358,8 +364,12 @@
                       : picked.pinned
                         ? "Picked by you: always counts."
                         : isOut(focusRank)
-                          ? "Left out at this cut."
-                          : "Counts at this cut."
+                          ? asSaved
+                            ? "Not in the saved reference."
+                            : "Left out at this cut."
+                          : asSaved
+                            ? "In the saved reference."
+                            : "Counts at this cut."
                   }}</span>
                   <button
                     type="button"
@@ -431,7 +441,8 @@
                   <span>{{ fixed(axis.min, 1) }}</span><span>{{ fixed(axis.max, 1) }}</span>
                 </div>
                 <label class="fc-floor" :for="`${uid}-cut`"
-                  >Accept down to <output>{{ fixed(cut) }}</output></label
+                  >{{ asSaved ? "Saved faces go down to" : "Accept down to" }}
+                  <output>{{ fixed(cut) }}</output></label
                 >
                 <input
                   :id="`${uid}-cut`"
@@ -728,7 +739,8 @@ const saved = computed(() => new Set(data.value?.reference_cluster || []));
 const subtitle = computed(() => {
   if (!data.value) return "";
   const n = clusters.value.length;
-  return `${data.value.faces} pictures with a face · ${n} ${n === 1 ? "person" : "people"} at ${strictnessLabel.value}`;
+  const inReference = saved.value.size ? ` · ${saved.value.size} in the reference` : "";
+  return `${data.value.faces} pictures with a face · ${n} ${n === 1 ? "person" : "people"} at ${strictnessLabel.value}${inReference}`;
 });
 
 function fixed(v, digits = 2) {
@@ -768,23 +780,34 @@ const cutPercent = computed(
   () => ((cut.value - axis.value.min) / (axis.value.max - axis.value.min)) * 100,
 );
 
+// The reference cluster, its slider not moved: exactly the saved faces count.
+// They may have been picked round another face, so no cut here gives them back.
+const asSaved = computed(
+  () =>
+    !centred.value &&
+    !!current.value?.is_reference &&
+    cuts.value[selected.value] === undefined,
+);
+
 // A pick is never cut; a probable face is cut but never kept: it is not the
 // person's yet, and the reference holds only their faces.
+function counts(m) {
+  if (m.pinned) return true;
+  return asSaved.value ? saved.value.has(m.picture_id) : m.centrality >= cut.value - 1e-9;
+}
+
 function isOut(rank) {
-  const m = shown.value[rank];
-  return !m.pinned && m.centrality < cut.value - 1e-9;
+  return !counts(shown.value[rank]);
 }
 
 const kept = computed(() =>
   (current.value?.members || [])
-    .filter((m) => m.pinned || (!m.probable && m.centrality >= cut.value - 1e-9))
+    .filter((m) => m.pinned || (!m.probable && counts(m)))
     .map((m) => m.picture_id),
 );
 // Most typical first, so the faces just under the cut lead.
 const leftOut = computed(() =>
-  (current.value?.members || []).filter(
-    (m) => !m.pinned && !m.probable && m.centrality < cut.value - 1e-9,
-  ),
+  (current.value?.members || []).filter((m) => !m.probable && !counts(m)),
 );
 const probables = computed(() =>
   onSeeded.value && !centred.value ? current.value.members.filter((m) => m.probable) : [],
@@ -799,10 +822,12 @@ const ignoredNote = computed(() => {
     ? `1 of the ${total} pictures you picked has no face of ${name.value}, so it is left out.`
     : `${n} of the ${total} pictures you picked have no face of ${name.value}, so they are left out.`;
 });
+// As saved is unchanged even when some of the reference sits in other clusters.
 const changed = computed(
   () =>
-    kept.value.length !== saved.value.size ||
-    kept.value.some((id) => !saved.value.has(id)),
+    !asSaved.value &&
+    (kept.value.length !== saved.value.size ||
+      kept.value.some((id) => !saved.value.has(id))),
 );
 const median = computed(() => {
   const c = (current.value?.members || []).map((m) => m.centrality).sort((a, b) => a - b);
@@ -1064,12 +1089,12 @@ function onFieldKey(event) {
 }
 
 // ── Load and save ──────────────────────────────────────────────────────────
-async function load() {
+async function load({ keepCentre = false } = {}) {
   const id = props.character?.id;
   if (id == null) return;
   const mine = ++seq;
   error.value = "";
-  uncentre();
+  if (!keepCentre) uncentre();
   try {
     const seeds = props.seeds || [];
     const result = seeds.length
@@ -1079,7 +1104,7 @@ async function load() {
     data.value = result;
     cuts.value = {};
     selected.value = 0; // the seeded row, else the reference cluster, comes first
-    focusRank.value = 0;
+    if (!centred.value) focusRank.value = 0;
   } catch (e) {
     if (mine !== seq) return;
     const detail = errorDetail(e);
@@ -1097,7 +1122,7 @@ async function save(ids) {
   try {
     await setReferenceCluster(props.character.id, ids);
     emit("changed");
-    await load();
+    await load({ keepCentre: true }); // the saved faces stay as they were picked
   } catch (e) {
     error.value = `Couldn't save the reference. ${errorDetail(e) || "Please try again."}`;
   } finally {

@@ -2158,8 +2158,11 @@ up).
   from what is saved; on
   another, the amber *Make this {name}'s reference cluster*. Both send only
   the faces above the cut (`PUT /characters/{id}/reference-cluster`) and
-  reload. On open the slider sits at the lowest saved face of the reference
-  cluster.
+  reload. Until its slider moves, the reference cluster counts exactly the
+  saved faces (`asSaved`), not the ones above a cut: a reference picked round
+  another face matches no cut here. The slider then sits at the lowest saved
+  face. The subtitle gives the size of the whole reference, which may reach into
+  other clusters.
 - **Save as set…** (secondary, beside the reference buttons on every cluster,
   disabled when no face counts): asks for a name in an `AppDialog size="sm"`
   (mounted per opening so the field takes focus), then creates a set under the
@@ -2178,9 +2181,10 @@ up).
   reads "to the chosen face". The pane header wraps, its count on a line of its
   own under the title and buttons, so the labels never squeeze it into a
   column. The slider starts at the strictness threshold,
-  not at every face. Back, any rail row, a strictness change or a save leave
-  it; the cluster's own slider value is kept. Nothing about the centre is
-  stored.
+  not at every face. Back, any rail row or a strictness change leave it; the
+  cluster's own slider value is kept. A save stays on it, with the *Reference*
+  badge in the title and the button disabled until the faces differ from the
+  saved ones. Nothing about the centre is stored.
 - **Seeded from picked pictures** (#2738): *Start a cluster from these…* in
   *Find & compare ▸* of both grid selection menus (`SelectionMenu.vue`, via
   `SelectionBar.vue`, and `ImageGridContextMenu.vue`), greyed with its reason
