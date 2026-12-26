@@ -14,6 +14,7 @@ import { getPixlstashNode } from "../api/comfyui";
 import { bringCloudCopyBack, openCloudCopy } from "../api/workflows";
 import { useFilterStore } from "../stores/useFilterStore";
 import { useNoticeStore } from "../stores/useNoticeStore";
+import { onSessionReset } from "../utils/apiClient";
 import { errorMessage } from "../utils/apiError";
 import { isComfyCloud } from "../utils/comfyCloud";
 import { comfyuiLink } from "../utils/comfyuiLink";
@@ -175,6 +176,8 @@ const needsCare = (back) =>
 /** The workflows opened on Comfy Cloud from this window. */
 const onCloud = new Set();
 let bringingBack = false;
+// Another account's from here on, or nobody's.
+onSessionReset(() => onCloud.clear());
 
 /**
  * Store what was saved on Comfy Cloud meanwhile. Asked when the window is
@@ -187,8 +190,10 @@ async function bringBackFromCloud() {
   try {
     for (const id of [...onCloud]) {
       if (!isComfyCloud(useFilterStore().comfyuiUrl)) break;
+      if (!onCloud.has(id)) continue;
       try {
         const back = await bringCloudCopyBack(id);
+        if (!onCloud.has(id)) continue;
         if (back.workflow_id !== id) {
           onCloud.delete(id);
           onCloud.add(back.workflow_id);
@@ -202,6 +207,7 @@ async function bringBackFromCloud() {
           key: "workflow-from-comfy-cloud",
         });
       } catch (err) {
+        if (!onCloud.has(id)) continue;
         console.warn(`[workflows] nothing came back from Comfy Cloud for ${id}`, err);
         notices.push({
           level: "warning",

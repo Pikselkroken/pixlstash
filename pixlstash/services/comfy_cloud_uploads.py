@@ -210,13 +210,22 @@ def start_upload(
     path, name = _shelf_file(hub, digest)
     if comfy_cloud.own_models_allowed() is False:
         raise UploadRefused(comfy_cloud.NO_OWN_MODELS, 403)
+    try:
+        total = os.path.getsize(path)
+    except OSError as exc:
+        logger.warning("Could not look at LoRA copy %s: %s", path, exc)
+        raise UploadRefused(
+            f"Your model shelf has it at {path}, but PixlStash cannot open that "
+            "file on this computer.",
+            409,
+        ) from exc
     entry = {
         "id": uuid.uuid4().hex,
         "file": name,
         "sha256": digest,
         "status": STATUS_RUNNING,
         "sent": 0,
-        "total": os.path.getsize(path),
+        "total": total,
         "error": None,
         "ended_at": None,
         "_path": path,

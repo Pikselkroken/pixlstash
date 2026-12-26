@@ -683,14 +683,15 @@ def _shareable(
             ]
             for side in ("inputs", "outputs")
         }
-        fine, own_names = in_graph, set()
+        fine, held, own_names = in_graph, in_secrets, set()
         info = object_info.get(kind)
         feeds = (where, str(node.get("id"))) in feeding
         if feeds:
             fine = in_graph - in_secrets
         elif isinstance(info, dict):
             read = _read_alone(node, object_info)
-            own, held = _vouched(read, is_secret)
+            own, own_secrets = _vouched(read, is_secret)
+            held = in_secrets | own_secrets
             fine = (in_graph | own) - held
             wanted = info.get("input")
             wanted = wanted if isinstance(wanted, dict) else {}
@@ -733,7 +734,10 @@ def _shareable(
         elif isinstance(values, dict):
             values = {
                 k: v
-                if isinstance(v, str) and k in own_names and not is_secret(k)
+                if isinstance(v, str)
+                and k in own_names
+                and not is_secret(k)
+                and _same(v) not in held
                 else emptied(v, k)
                 for k, v in values.items()
                 if k in own_names

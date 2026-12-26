@@ -1047,6 +1047,8 @@ Public guest scoring and shared-link endpoints.
 | PUT    | /api/v1/workflows/{workflow_id}/changes                                       | workflows       | Replace a workflow's unsaved changes                          |
 | DELETE | /api/v1/workflows/{workflow_id}/changes                                       | workflows       | Discard a workflow's unsaved changes                          |
 | POST   | /api/v1/workflows/{workflow_id}/clone-with-models                             | workflows       | Clone a workflow onto other models                            |
+| POST   | /api/v1/workflows/{workflow_id}/cloud-copy                                    | workflows       | Save a copy of a workflow on Comfy Cloud, to open there       |
+| POST   | /api/v1/workflows/{workflow_id}/cloud-copy/bring-back                         | workflows       | Store what was saved in a workflow's copy on Comfy Cloud      |
 | PUT    | /api/v1/workflows/{workflow_id}/default-lora                                  | workflows       | Put one LoRA in or out of a workflow's default recipe         |
 | PUT    | /api/v1/workflows/{workflow_id}/defaults                                      | workflows       | Set a workflow's parameter defaults                           |
 | POST   | /api/v1/workflows/{workflow_id}/duplicate                                     | workflows       | Duplicate a workflow                                          |

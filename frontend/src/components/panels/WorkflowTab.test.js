@@ -117,6 +117,7 @@ import { useSelectionStore } from "../../stores/useSelectionStore";
 import { useSidebarStore } from "../../stores/useSidebarStore";
 import { useTasksStore } from "../../stores/useTasksStore";
 import { useWorkflowsStore } from "../../stores/useWorkflowsStore";
+import { notifySessionReset } from "../../utils/apiClient";
 import {
   COMFYUI_RECHECK_MAX_MS,
   COMFYUI_RECHECK_MS,
@@ -3647,6 +3648,22 @@ describe("Open in ComfyUI", () => {
     expect(said()).toContain("renamed or deleted");
     bringCloudCopyBack.mockClear();
     window.dispatchEvent(new Event("focus"));
+    expect(bringCloudCopyBack).not.toHaveBeenCalled();
+  });
+
+  it("asks for no copy of the account that was signed in before", async () => {
+    configure("https://cloud.comfy.org/");
+    open.mockReturnValue({ opener: {}, location: { replace: vi.fn() }, close: vi.fn() });
+    openCloudCopy.mockResolvedValue({ folder: "PixlStash-0a1b2c3d", unread: null });
+    const { wrapper } = await mountWith([ID], [card({ id: ID })]);
+    await wrapper.find('[data-testid="wftab-edit-on-cloud"]').trigger("click");
+    await flush(wrapper);
+    bringCloudCopyBack.mockClear();
+    bringCloudCopyBack.mockResolvedValue({ state: "unchanged", workflow_id: ID });
+    notifySessionReset("login");
+    configure("https://cloud.comfy.org/");
+    window.dispatchEvent(new Event("focus"));
+    await flush(wrapper);
     expect(bringCloudCopyBack).not.toHaveBeenCalled();
   });
 

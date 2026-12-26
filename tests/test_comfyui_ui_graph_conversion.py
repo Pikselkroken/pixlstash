@@ -2481,6 +2481,14 @@ def test_a_text_goes_with_a_deleted_node_but_not_with_a_moved_one():
     assert apart is not None
 
 
+@pytest.mark.parametrize("as_object", [True, False])
+def test_a_key_typed_in_a_plain_field_too_stays_here(as_object):
+    keyed = {"name": SECRET, "api_key": SECRET}
+    values = keyed if as_object else list(keyed.values())
+    _layout, document, _removed = _sent(_bypassed(widgets_values=values))
+    assert SECRET not in json.dumps(document)
+
+
 def test_the_settings_of_a_moved_node_follow_it():
     """Unknown properties: many nodes have some, and most have the same."""
     ones = [_bypassed(id=i, widgets_values=[], properties={"p": "x"}) for i in (8, 9)]

@@ -562,6 +562,18 @@ def test_abort_stops_pixlstashs_own_jobs_there_and_nothing_else(live):
     assert [a.path for a in live.asked] == ["/api/v2/jobs/job-1/cancel"]
 
 
+@pytest.mark.parametrize("ended", [True, False])
+def test_abort_counts_a_run_that_ended_meanwhile_as_stopped(live, monkeypatch, ended):
+    def cancel(prompt_id):
+        if ended:
+            with comfyui_service._run_outcomes_lock:
+                comfyui_service._live_runs.pop(prompt_id)
+        return False
+
+    monkeypatch.setattr(comfy_cloud, "cancel", cancel)
+    assert comfyui_service._comfyui_abort(live.origin)["interrupted"] is ended
+
+
 def test_a_cancel_cloud_refuses_is_not_counted(live):
     live.answers[("POST", "/api/v2/jobs/job-1/cancel")] = (500, {})
     assert comfyui_service.cancel_runs(["job-1"]) == 0
@@ -1007,6 +1019,17 @@ def test_an_upload_ends_with_the_key_it_started_with(
         assert not _asked(cloud, "/api/assets/uploads/up-1/complete")
     # No request went out with the other account's key.
     assert {a.headers["x-api-key"] for a in cloud.asked} <= {KEY}
+
+
+def test_a_file_gone_before_the_upload_starts_is_refused(cloud, lora, monkeypatch):
+    gone = str(lora) + ".gone"
+    monkeypatch.setattr(
+        comfy_cloud_uploads, "_shelf_file", lambda *_args: (gone, "x.safetensors")
+    )
+    with pytest.raises(comfy_cloud_uploads.UploadRefused, match="cannot open") as why:
+        comfy_cloud_uploads.start_upload(None, LORA_SHA)
+    assert why.value.status_code == 409
+    assert comfy_cloud_uploads.live_uploads() == []
 
 
 def test_an_upload_goes_on_when_the_same_key_is_stored_again(cloud, lora, monkeypatch):
