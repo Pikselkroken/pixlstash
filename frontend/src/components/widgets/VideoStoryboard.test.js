@@ -9,7 +9,7 @@ const SRC = "/api/v1/pictures/storyboards/7.webp";
 
 function mountBoard(props = {}) {
   return mount(VideoStoryboard, {
-    props: { src: SRC, duration: 5, media: video(), ...props },
+    props: { src: SRC, length: 5, origin: 0, media: video(), ...props },
   });
 }
 
@@ -32,8 +32,8 @@ async function loadSprite(wrapper, width = 11 * 320, height = 180) {
 }
 
 describe("VideoStoryboard", () => {
-  it("draws eleven tiles, and tile i seeks the video to duration * i / 10", async () => {
-    const w = mountBoard({ duration: 5 });
+  it("draws eleven tiles, and tile i seeks the video to length * i / 10", async () => {
+    const w = mountBoard({ length: 5 });
     const media = w.props("media");
     const tiles = w.findAll("button.storyboard-tile");
     expect(tiles).toHaveLength(11);
@@ -46,8 +46,52 @@ describe("VideoStoryboard", () => {
     expect(tiles[6].attributes("aria-label")).toBe("Seek to 0:03");
   });
 
+  it("counts a clip that starts after 0 s from its first frame", async () => {
+    // The browser keeps the stream's own times: this clip's first frame is
+    // at 5 s and its last at 15 s, and a seek to t shows the frame at t.
+    const w = mountBoard({ length: 10, origin: 5 });
+    const media = w.props("media");
+    const tiles = w.findAll("button.storyboard-tile");
+    const seeks = [];
+    for (const i of [0, 6, 10]) {
+      await tiles[i].trigger("click");
+      seeks.push(media.currentTime);
+    }
+    expect(seeks).toEqual([5, 11, 15]);
+    expect(tiles[6].attributes("aria-label")).toBe("Seek to 0:06");
+    await playTo(w, 9.6);
+    const current = tiles.findIndex(
+      (t) => t.attributes("aria-current") === "true",
+    );
+    expect(current).toBe(5);
+    expect(w.find(".storyboard-playhead").attributes("style")).toContain(
+      `--at: ${4.6 / 10}`,
+    );
+  });
+
+  it("spaces the tiles over the server's length, not the browser's duration", async () => {
+    // The browser can report a clip short of its end until it has played;
+    // the tiles were made over the whole clip.
+    const w = mountBoard({ length: 10, origin: 5 });
+    const media = w.props("media");
+    Object.defineProperty(media, "duration", { value: 10 });
+    await w.findAll("button.storyboard-tile")[10].trigger("click");
+    expect(media.currentTime).toBe(15);
+  });
+
+  it("does not seek until the video has shown its first frame", async () => {
+    const w = mountBoard({ length: 10, origin: null });
+    const tiles = w.findAll("button.storyboard-tile");
+    await tiles[4].trigger("click");
+    expect(w.props("media").currentTime).toBe(0);
+    expect(tiles[4].attributes("aria-disabled")).toBe("true");
+    await w.setProps({ origin: 5 });
+    await tiles[4].trigger("click");
+    expect(w.props("media").currentTime).toBe(9);
+  });
+
   it("marks the tile nearest the playing time as current", async () => {
-    const w = mountBoard({ duration: 10 });
+    const w = mountBoard({ length: 10 });
     const current = () =>
       w
         .findAll("button.storyboard-tile")
@@ -59,8 +103,8 @@ describe("VideoStoryboard", () => {
     expect(current()).toBe(10);
   });
 
-  it("does not seek, focus or mark a tile while the clip has no duration", async () => {
-    const w = mountBoard({ duration: null });
+  it("does not seek, focus or mark a tile while the clip has no length", async () => {
+    const w = mountBoard({ length: null });
     const tiles = w.findAll("button.storyboard-tile");
     await tiles[4].trigger("click");
     expect(w.props("media").currentTime).toBe(0);
@@ -88,7 +132,7 @@ describe("VideoStoryboard", () => {
   });
 
   it("lifts the hovered tile's whole frame with its time and place", async () => {
-    const w = mountBoard({ duration: 5 });
+    const w = mountBoard({ length: 5 });
     await loadSprite(w);
     await w.findAll("button.storyboard-tile")[8].trigger("mouseenter");
     const preview = w.find(".storyboard-preview");
@@ -99,7 +143,7 @@ describe("VideoStoryboard", () => {
   });
 
   it("stops following a video it no longer has", async () => {
-    const w = mountBoard({ duration: 10 });
+    const w = mountBoard({ length: 10 });
     const old = w.props("media");
     await w.setProps({ media: video() });
     old.currentTime = 9;
@@ -121,14 +165,33 @@ describe("VideoStoryboard", () => {
     }
 
     it("seeks the video to the clicked point of the clip's length", async () => {
-      const w = mountBoard({ duration: 10, waveform: WAVE });
+      const w = mountBoard({ length: 10, waveform: WAVE });
       laneAt(w, 100, 500);
       await lane(w).trigger("click", { clientX: 225 });
       expect(w.props("media").currentTime).toBe(2.5);
     });
 
+    it("counts the lane from the first frame of a clip that starts after 0 s", async () => {
+      const w = mountBoard({ length: 10, origin: 5, waveform: WAVE });
+      laneAt(w, 100, 500);
+      await lane(w).trigger("click", { clientX: 225 });
+      expect(w.props("media").currentTime).toBe(7.5);
+      await lane(w).trigger("keydown", { key: "ArrowRight" });
+      expect(w.props("media").currentTime).toBe(8.5);
+      await lane(w).trigger("keydown", { key: "End" });
+      expect(w.props("media").currentTime).toBe(15);
+      await lane(w).trigger("keydown", { key: "Home" });
+      expect(w.props("media").currentTime).toBe(5);
+      await playTo(w, 11);
+      expect(lane(w).attributes()).toMatchObject({
+        "aria-valuenow": "6",
+        "aria-valuemax": "10",
+        "aria-valuetext": "0:06",
+      });
+    });
+
     it("steps a second with the arrows, and the keys stop at the lane", async () => {
-      const w = mountBoard({ duration: 10, waveform: WAVE });
+      const w = mountBoard({ length: 10, waveform: WAVE });
       await playTo(w, 3);
       const right = new KeyboardEvent("keydown", {
         key: "ArrowRight",
@@ -153,7 +216,7 @@ describe("VideoStoryboard", () => {
     });
 
     it("is a slider that says where the clip is, as m:ss", async () => {
-      const w = mountBoard({ duration: 75, waveform: WAVE });
+      const w = mountBoard({ length: 75, waveform: WAVE });
       await playTo(w, 62);
       expect(lane(w).attributes()).toMatchObject({
         role: "slider",
@@ -165,7 +228,7 @@ describe("VideoStoryboard", () => {
     });
 
     it("spans the audio's share of the video's length, played bars first", async () => {
-      const w = mountBoard({ duration: 10, waveform: WAVE });
+      const w = mountBoard({ length: 10, waveform: WAVE });
       await playTo(w, 2);
       expect(w.find("svg.storyboard-wave").attributes("style")).toContain("width: 40%");
       const bars = w.findAll("svg.storyboard-wave rect");
@@ -188,7 +251,12 @@ describe("VideoStoryboard", () => {
     });
 
     it("draws a refused clip's lane on its copy's length, and never seeks", async () => {
-      const w = mountBoard({ duration: null, clipLength: 8, waveform: WAVE });
+      const w = mountBoard({
+        length: null,
+        origin: null,
+        clipLength: 8,
+        waveform: WAVE,
+      });
       expect(lane(w).attributes("aria-disabled")).toBe("true");
       expect(w.find("svg.storyboard-wave").attributes("style")).toContain("width: 50%");
       laneAt(w, 0, 100);
