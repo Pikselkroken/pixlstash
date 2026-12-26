@@ -2,7 +2,6 @@ import os
 import tempfile
 import insightface
 import gc
-import torch
 
 from time import time
 
@@ -83,8 +82,6 @@ def test_face_extraction_speed_cpu():
                 )
                 del task
                 gc.collect()
-                if torch.cuda.is_available():
-                    torch.cuda.empty_cache()
         finally:
             if previous_profile is None:
                 os.environ.pop("PIXLSTASH_FEATURE_TIMING", None)
@@ -164,8 +161,6 @@ def test_face_extraction_speed_gpu():
                 )
                 del task
                 gc.collect()
-                if torch.cuda.is_available():
-                    torch.cuda.empty_cache()
         finally:
             if previous_profile is None:
                 os.environ.pop("PIXLSTASH_FEATURE_TIMING", None)

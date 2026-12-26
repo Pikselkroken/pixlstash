@@ -36,7 +36,6 @@ import logging
 import os
 import sys
 
-from huggingface_hub import snapshot_download
 from platformdirs import user_data_dir
 
 from pixlstash.tagger_plugins.clip_service import ClipService
@@ -44,6 +43,7 @@ from pixlstash.tagger_plugins.florence2 import (
     DEFAULT_FLORENCE_VARIANT,
     FLORENCE_MODEL_VARIANTS,
 )
+from pixlstash.tagger_plugins.florence2_runtime import ONNX_FILES
 from pixlstash.tagger_plugins.pixlstash_tagger import PixlStashTaggerService
 from pixlstash.tagger_plugins.sbert import SBertService
 from pixlstash.tagger_plugins.wd14 import WD14Service
@@ -51,6 +51,7 @@ from pixlstash.utils.insightface_model_utils import (
     DEFAULT_MODEL_PACK,
     insightface_root,
 )
+from pixlstash.utils.model_utils import hub_files_local_first
 
 logger = logging.getLogger("prefetch_ci_models")
 
@@ -106,9 +107,11 @@ def main() -> int:
 
     # Only the default Florence variant: the other variant is exercised solely
     # by tests/test_florence_model_variant.py, which never loads a model.
+    # Only the files the service reads: the repo also holds eight quantised
+    # copies of every graph, several GB that nothing loads.
     florence = FLORENCE_MODEL_VARIANTS[DEFAULT_FLORENCE_VARIANT]
     logger.info("Florence-2 (%s) ...", florence["model"])
-    snapshot_download(florence["model"], revision=florence["revision"])
+    hub_files_local_first(florence["model"], list(ONNX_FILES), florence["revision"])
 
     # Both taggers report readiness with a pure file-existence check, and
     # PixlStashTaggerService.download() logs and swallows its own failures, so

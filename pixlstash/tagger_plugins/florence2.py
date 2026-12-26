@@ -1,4 +1,8 @@
-"""Florence-2 captioning service, extracted from picture_tagger.py."""
+"""Florence-2 captioning, object detection and text reading on ONNX Runtime.
+
+The model runs as four ONNX graphs (see :mod:`florence2_runtime`), with no
+torch or transformers in the process.
+"""
 
 from __future__ import annotations
 
@@ -7,37 +11,48 @@ import re
 import threading
 import time
 import traceback
-from typing import TYPE_CHECKING, Callable, Optional
+from typing import Callable, Optional
 
 from PIL import Image
 
-if TYPE_CHECKING:  # annotations only - see the function-local import note below
-    import torch
-
+from pixlstash.inference.vram_budget import ORT_ARENA_SHARE, VramBudget
 from pixlstash.pixl_logging import get_logger
 from pixlstash.tagger_plugins.base import TaggerPlugin
-from pixlstash.utils.accelerator import is_accelerated, is_device_error
-from pixlstash.utils.model_utils import from_pretrained_local_first, locked_ml_import
-from pixlstash.utils.vram_utils import empty_device_cache, is_vram_oom
+from pixlstash.tagger_plugins.florence2_runtime import (
+    ONNX_FILES,
+    Florence2Onnx,
+    onnx_run_failures,
+    post_process_generation,
+)
+from pixlstash.utils.accelerator import (
+    coreml_cache_dir,
+    is_accelerated,
+    is_device_error,
+    normalise_device,
+    onnx_execution_providers,
+    without_shape_compiling,
+)
+from pixlstash.utils.model_utils import hub_files_local_first
+from pixlstash.utils.vram_utils import is_vram_oom
 from pixlstash.utils.image_processing.orientation import exif_transposed
 from pixlstash.utils.image_processing.video_utils import VideoUtils
-
-# ML imports (torch / torchvision) are deliberately FUNCTION-LOCAL throughout
-# this module. They cost seconds to import, and this module sits on the API
-# server's import path - so importing them at module scope would make server
-# startup and every single test pay that cost before doing any work.
 
 logger = get_logger(__name__)
 
 FLORENCE_BATCH_SIZE_GPU = 32
 FLORENCE_BATCH_SIZE_CPU = 2
-FLORENCE_BASE_VRAM_MB = 900  # Florence-2-base model footprint (fp16 on GPU)
-FLORENCE_LARGE_FT_VRAM_MB = 2600  # Florence-2-large-ft footprint (0.77B, fp16 on GPU)
-FLORENCE_PER_IMAGE_VRAM_MB = 40  # Activation scratch per image in a GPU mini-batch
+# Footprints of the float32 exports on a GPU: the four graphs' weights plus
+# room for ONNX Runtime's own workspace. Estimated from the file sizes, not
+# measured on a card yet; torch's float16 figures were 900 and 2600.
+FLORENCE_BASE_VRAM_MB = 1300  # Florence-2-base (0.23B), ~1.1 GB of weights
+FLORENCE_LARGE_FT_VRAM_MB = 3900  # Florence-2-large-ft (0.77B), ~3.3 GB
+# Activation scratch per image in a GPU mini-batch. Doubled from torch's
+# float16 figure of 40 for float32; not measured on a card yet.
+FLORENCE_PER_IMAGE_VRAM_MB = 80
 FLORENCE_OCR_NUM_BEAMS = (
     3  # Beams text reading decodes with; the VRAM gate charges per beam
 )
-FLORENCE_MODEL_REVISION = "00921df66db728a9ceb750f5eca43e5c203a2051"
+FLORENCE_MODEL_REVISION = "d59e079711c57174f29265539fb4cc9f0f335916"
 
 # Selectable Florence-2 checkpoints. One setting drives BOTH captioning and
 # object detection (Segment) - the service is shared, and loading two variants
@@ -45,23 +60,28 @@ FLORENCE_MODEL_REVISION = "00921df66db728a9ceb750f5eca43e5c203a2051"
 # pins a revision: an unpinned HuggingFace ref is a silent supply-chain change.
 # `vram_mb` is the model footprint the VRAM gate charges before a batch runs;
 # it MUST follow the chosen variant or the gate under-counts and we spill.
+# `stage_depths` is the vision encoder's blocks per stage, which names the
+# constants florence2_runtime.channel_attention_scales corrects.
 FLORENCE_MODEL_VARIANTS: dict[str, dict] = {
     "base": {
-        "model": "florence-community/Florence-2-base",
+        "model": "onnx-community/Florence-2-base",
         "revision": FLORENCE_MODEL_REVISION,
         "vram_mb": FLORENCE_BASE_VRAM_MB,
-        "label": "Base (0.23B, ~900 MB)",
+        "stage_depths": (1, 1, 9, 1),
+        "label": "Base (0.23B, ~1.1 GB)",
     },
     "large-ft": {
-        "model": "florence-community/Florence-2-large-ft",
-        "revision": "26b734a54fdfbf9c398351eedfabb7f27fc470b7",
+        "model": "onnx-community/Florence-2-large-ft",
+        "revision": "04ace74913c28d7ec94af32cee5c111a10126b6f",
         "vram_mb": FLORENCE_LARGE_FT_VRAM_MB,
-        "label": "Large fine-tuned (0.77B, ~2.6 GB)",
+        "stage_depths": (1, 1, 9, 1),
+        "label": "Large fine-tuned (0.77B, ~3.3 GB)",
     },
 }
 DEFAULT_FLORENCE_VARIANT = "base"
 
 _VIDEO_EXTS = frozenset({".mp4", ".avi", ".mov", ".mkv", ".webm", ".flv", ".wmv"})
+_CAPTION_TASK = "<MORE_DETAILED_CAPTION>"
 
 
 def _resize_to_max_dim(image: Image.Image, max_dim: int) -> Image.Image:
@@ -152,20 +172,23 @@ def _words_from_ocr_regions(quad_boxes, labels, image_size) -> list:
     return [words for _, _, words in lines]
 
 
-def _move_inputs_to_device(inputs: dict, device, dtype) -> dict:
-    """Move a HuggingFace processor output dict to *device*/*dtype*."""
-    import torch
+def _coreml_cache() -> str | None:
+    """Directory CoreML compiles the vision encoder into, or ``None``.
 
-    return {
-        k: (
-            v.to(device=device, dtype=dtype)
-            if torch.is_tensor(v) and v.is_floating_point()
-            else v.to(device)
-            if torch.is_tensor(v)
-            else v
+    Without it ONNX Runtime recompiles the encoder on every start-up.
+    """
+    cache_dir = coreml_cache_dir()
+    try:
+        os.makedirs(cache_dir, exist_ok=True)
+        return cache_dir
+    except OSError as exc:
+        logger.warning(
+            "Could not create the CoreML model cache at %s (%s); Florence-2 "
+            "will be recompiled on every start-up.",
+            cache_dir,
+            exc,
         )
-        for k, v in inputs.items()
-    }
+        return None
 
 
 class Florence2Service:
@@ -176,12 +199,10 @@ class Florence2Service:
         _force_cpu_fn: Callable returning True when CPU-only inference is required.
         _max_concurrent_fn: Callable returning the max concurrent image count.
         _vram_cap_fn: Callable(base_mb, per_item_mb) returning VRAM-capped batch size.
-        _model: Loaded Florence-2 model or None.
-        _processor: Loaded Florence-2 processor or None.
-        _model_device: torch.device the model is currently resident on.
-        _dtype: torch dtype the model is loaded with.
+        _model: The loaded :class:`Florence2Onnx`, or None.
+        _model_device: Device string the vision encoder runs on, or None.
         _model_variant: Key into :data:`FLORENCE_MODEL_VARIANTS`.
-        _model_name: HuggingFace model identifier.
+        _model_name: HuggingFace repo of the active variant's export.
         _model_revision: Pinned HuggingFace revision for ``_model_name``.
         _base_vram_mb: Model footprint in MB for the active variant.
         _batch_size: Active batch size for GPU inference.
@@ -207,14 +228,11 @@ class Florence2Service:
         )
         self._vram_cap_fn = vram_cap_fn or (lambda base_mb, per_item_mb: 32)
 
-        self._model = None
-        self._processor = None
-        self._model_device = None
-        self._dtype = None
+        self._model: Florence2Onnx | None = None
+        self._model_device: str | None = None
         # Serialises loading against unloading. ``aggressive_unload`` runs from
         # the idle sweep and from shutdown, neither of which knows a load is in
-        # flight, and dropping the model mid-load frees device memory the
-        # loader is still writing into. See test_model_unload_race.py.
+        # flight. See test_model_unload_race.py.
         self._load_lock = threading.RLock()
         self._model_variant = DEFAULT_FLORENCE_VARIANT
         variant = FLORENCE_MODEL_VARIANTS[DEFAULT_FLORENCE_VARIANT]
@@ -287,14 +305,11 @@ class Florence2Service:
         self._base_vram_mb = spec["vram_mb"]
         if was_loaded:
             # Drop the resident checkpoint; ensure_ready() reloads the new one.
-            self._model = None
-            self._processor = None
-            self._model_device = None
-            self._dtype = None
+            self.unload()
 
     def is_loaded(self) -> bool:
-        """Return True if the model and processor are both loaded."""
-        return self._model is not None and self._processor is not None
+        """Return True if the model is loaded."""
+        return self._model is not None
 
     def ensure_ready(self) -> None:
         """Load Florence-2 if not already loaded (idempotent)."""
@@ -304,16 +319,14 @@ class Florence2Service:
             self._init()
 
     def unload(self) -> None:
-        """Release the model and processor, waiting for any in-flight load.
+        """Release the model, waiting for any in-flight load.
 
-        The plugin used to clear ``_model``/``_processor`` from outside, which
-        could land in the middle of :meth:`_init`. Freeing device memory the
-        loader is still writing into crashes the process, so the drop belongs
-        here, under the same lock the load takes.
+        Freeing a session the loader is still building crashes the process, so
+        the drop takes the same lock the load does.
         """
         with self._load_lock:
             self._model = None
-            self._processor = None
+            self._model_device = None
 
     def description_batch_size(self) -> int:
         """Return the VRAM-constrained batch size for caption generation."""
@@ -370,7 +383,7 @@ class Florence2Service:
                 )
                 for idx, pil_img in enumerate(frames):
                     pil_img = _resize_to_max_dim(pil_img, max_dim=512)
-                    caption = self._infer_single(pil_img)
+                    caption = self._caption_images([pil_img])[0]
                     if caption:
                         logger.debug(
                             "Florence-2 caption (frame %d): %d characters",
@@ -381,7 +394,7 @@ class Florence2Service:
             else:
                 image = Image.open(image_path).convert("RGB")
                 image = _resize_to_max_dim(image, max_dim=640)
-                caption = self._infer_single(image)
+                caption = self._caption_images([image])[0]
                 if caption:
                     logger.debug("Florence-2 caption: %d characters", len(caption))
 
@@ -419,8 +432,6 @@ class Florence2Service:
         Returns:
             Dict mapping file path → caption string (or None on failure).
         """
-        import torch
-
         logger.debug(
             "_generate_florence_captions_batch called: %d images", len(image_paths)
         )
@@ -450,40 +461,17 @@ class Florence2Service:
             if not valid_items:
                 return {}
 
-            images = [img for _, img in valid_items]
-            inputs = self._processor(
-                text=["<MORE_DETAILED_CAPTION>"] * len(images),
-                images=images,
-                return_tensors="pt",
-                padding=True,
-            )
-            inputs = _move_inputs_to_device(inputs, self._model_device, self._dtype)
-            logger.debug("Batch inputs moved to %s", self._model_device)
-
             if stop_event and stop_event.is_set():
                 logger.debug(
                     "Florence-2 generate captions batch stop-event reached, ending early"
                 )
                 return {}
 
-            with torch.inference_mode():
-                generated_ids = self._model.generate(
-                    input_ids=inputs["input_ids"],
-                    pixel_values=inputs["pixel_values"],
-                    max_new_tokens=self._max_tokens,
-                    early_stopping=False,
-                    do_sample=False,
-                    num_beams=1,
-                    pad_token_id=self._processor.tokenizer.pad_token_id,
-                )
-            generated_texts = self._processor.batch_decode(
-                generated_ids, skip_special_tokens=False
-            )
-
-            captions = {}
-            for (image_path, _), generated_text in zip(valid_items, generated_texts):
-                captions[image_path] = self._parse_caption(generated_text)
-            return captions
+            captions = self._caption_images([img for _, img in valid_items])
+            return {
+                image_path: caption
+                for (image_path, _), caption in zip(valid_items, captions)
+            }
 
         except Exception as e:
             if _retry_on_cpu and self._is_device_error(e):
@@ -614,9 +602,9 @@ class Florence2Service:
         def parse(text: str, _original, fed: tuple) -> list:
             # Boxes come back in the size handed over here; they are stored
             # as fractions, so the resized size is the right one.
-            parsed = self._processor.post_process_generation(
-                text, task=task_token, image_size=fed
-            ).get(task_token, {})
+            parsed = post_process_generation(text, task=task_token, image_size=fed).get(
+                task_token, {}
+            )
             return _words_from_ocr_regions(
                 parsed.get("quad_boxes"), parsed.get("labels"), fed
             )
@@ -651,19 +639,19 @@ class Florence2Service:
         """Run one Florence-2 task over a batch of still images.
 
         Returns ``{path: parse(generated text, original size, fed size)}``; a
-        path that fails to load is omitted, and a failed batch is ``{}`` after
-        one retry on CPU when the failure was the GPU's.
+        path that fails to load or whose answer fails to parse is omitted, and
+        a failed batch is ``{}`` after one retry on CPU when the failure was
+        the GPU's.
         """
-        import torch
-
         retry_on_cpu = True
         while True:
-            if self._model is None:
+            model = self._model
+            if model is None:
                 logger.error("Florence-2 model is not initialised")
                 return {}
             try:
                 # (path, original size, fed image) - the fed image is the
-                # resized copy handed to the processor.
+                # resized copy handed to the model.
                 valid_items = []
                 for image_path in image_paths:
                     try:
@@ -683,32 +671,28 @@ class Florence2Service:
                 if not valid_items:
                     return {}
 
-                images = [fed for _, _, fed in valid_items]
-                inputs = self._processor(
-                    text=[text_prompt] * len(images),
-                    images=images,
-                    return_tensors="pt",
-                    padding=True,
+                generated_texts = model.generate(
+                    [fed for _, _, fed in valid_items],
+                    text_prompt,
+                    max_new_tokens=max_new_tokens,
+                    num_beams=num_beams,
                 )
-                inputs = _move_inputs_to_device(inputs, self._model_device, self._dtype)
-                with torch.inference_mode():
-                    generated_ids = self._model.generate(
-                        input_ids=inputs["input_ids"],
-                        pixel_values=inputs["pixel_values"],
-                        max_new_tokens=max_new_tokens,
-                        early_stopping=False,
-                        # Keep do_sample=False so runs stay repeatable.
-                        do_sample=False,
-                        num_beams=num_beams,
-                        pad_token_id=self._processor.tokenizer.pad_token_id,
-                    )
-                generated_texts = self._processor.batch_decode(
-                    generated_ids, skip_special_tokens=False
-                )
-                return {
-                    path: parse(text, original, fed.size)
-                    for (path, original, fed), text in zip(valid_items, generated_texts)
-                }
+                results = {}
+                for (path, original, fed), text in zip(valid_items, generated_texts):
+                    try:
+                        results[path] = parse(text, original, fed.size)
+                    except Exception as parse_error:
+                        # One odd answer (a polygon where boxes were asked
+                        # for) leaves that picture out, not the whole batch.
+                        logger.error(
+                            "Florence-2 %s answer for %s could not be parsed "
+                            "(%s); leaving it out. Answer: %r",
+                            what,
+                            path,
+                            parse_error,
+                            text[:500],
+                        )
+                return results
             except Exception as e:
                 if raise_oom and is_vram_oom(e):
                     raise
@@ -733,128 +717,86 @@ class Florence2Service:
     # ------------------------------------------------------------------
 
     def _init(self) -> None:
-        """Load Florence-2 onto the best available device."""
-        import torch
+        """Load Florence-2 onto the best available device.
 
+        A failure on the accelerator falls back to the CPU; a failure there is
+        logged and leaves the model unloaded, as the torch version did.
+        """
+        device = "cpu" if self._force_cpu_fn() else normalise_device(self._device)
         try:
-            with locked_ml_import():
-                import transformers
-
-            logger.debug("Loading Florence-2 model for captioning...")
-            logger.debug("Transformers version: %s", transformers.__version__)
-
-            requested_device = (
-                self._device
-                if isinstance(self._device, torch.device)
-                else torch.device(self._device)
-            )
-            use_cpu = self._force_cpu_fn() or requested_device.type == "cpu"
-
-            if use_cpu:
-                logger.debug(
-                    "Device set to CPU, loading Florence-2 on CPU with FP32..."
-                )
-                self._load_model(torch.device("cpu"), torch.float32)
-                self._batch_size = FLORENCE_BATCH_SIZE_CPU
-                logger.debug("Florence-2 loaded successfully on CPU")
-            elif self._accelerator_available(requested_device):
-                # MPS was held on the CPU in fp32 until #1786: fp32 on Metal was
-                # only 1.15x. fp16 is both checkpoints' own dtype, so this load
-                # casts nothing, and it is the path CUDA has always taken.
-                # Not measured on Metal yet: fp16 speed or output, detection's
-                # num_beams=3, OCR, large-ft, and whether the CUDA-measured
-                # per-image VRAM figure holds; scripts/bench_florence_mps.py
-                # times the first four.
-                try:
-                    logger.debug(
-                        "Attempting to load Florence-2 on %s with FP16...",
-                        requested_device.type,
-                    )
-                    self._load_model(requested_device, torch.float16)
-                    self._batch_size = FLORENCE_BATCH_SIZE_GPU
-                    logger.debug(
-                        "Florence-2 loaded successfully on %s", requested_device.type
-                    )
-                except Exception as gpu_error:
-                    self._record_fallback("init_gpu_load_failed", gpu_error)
-                    logger.warning(
-                        "GPU loading failed, falling back to CPU: %s", gpu_error
-                    )
-                    self._load_model(torch.device("cpu"), torch.float32)
-                    self._batch_size = FLORENCE_BATCH_SIZE_CPU
-                    logger.debug("Florence-2 loaded successfully on CPU")
-            else:
-                unavailable = RuntimeError(
-                    f"{requested_device.type} was explicitly requested but is "
-                    "not available on this host"
-                )
-                self._record_fallback(
-                    f"{requested_device.type}_unavailable", unavailable
-                )
-                logger.warning(
-                    "%s was explicitly requested but is unavailable; loading "
-                    "Florence-2 on CPU with FP32",
-                    requested_device.type,
-                )
-                self._load_model(torch.device("cpu"), torch.float32)
-                self._batch_size = FLORENCE_BATCH_SIZE_CPU
-                logger.debug("Florence-2 loaded successfully on CPU")
-
-        except Exception as e:
-            logger.error("Failed to load Florence-2: %s", e)
-            logger.error("Try: pip install --upgrade transformers")
-
-    def _load_model(self, device: torch.device, dtype) -> None:
-        import torch
-
-        with locked_ml_import():
-            from transformers import (
-                Florence2Processor,
-                Florence2ForConditionalGeneration,
-            )
-
-        if not isinstance(device, torch.device):
-            device = torch.device(device)
-
-        # device_map routes loading through Accelerate, which correctly handles
-        # Florence-2's tied weights (lm_head / embed_tokens) and places all
-        # tensors on the target device during from_pretrained - no post-load
-        # .to() call is needed, eliminating "Cannot copy out of meta tensor".
-        device_map = str(device)
-
-        self._processor = from_pretrained_local_first(
-            Florence2Processor,
-            self._model_name,
-            revision=self._model_revision,
-        )
-
-        for attn_impl in ("sdpa", "eager"):
-            try:
-                model = from_pretrained_local_first(
-                    Florence2ForConditionalGeneration,
+            self._load(device)
+        except Exception as error:
+            if not is_accelerated(device):
+                logger.error(
+                    "Failed to load Florence-2 (%s at %s) on the CPU: %s",
                     self._model_name,
-                    torch_dtype=dtype,
-                    device_map=device_map,
-                    attn_implementation=attn_impl,
-                    revision=self._model_revision,
+                    self._model_revision,
+                    error,
+                    exc_info=True,
                 )
-                break
-            except (TypeError, AttributeError, NotImplementedError) as e:
-                if attn_impl == "eager":
-                    raise
-                logger.debug(
-                    "SDPA not supported, falling back to eager attention: %s", e
+                return
+            self._record_fallback("init_gpu_load_failed", error)
+            logger.warning("GPU loading failed, falling back to CPU: %s", error)
+            try:
+                self._load("cpu")
+            except Exception as cpu_error:
+                logger.error(
+                    "Failed to load Florence-2 (%s at %s) on the CPU: %s",
+                    self._model_name,
+                    self._model_revision,
+                    cpu_error,
+                    exc_info=True,
                 )
 
-        # lm_head and embed_tokens are tied weights absent from the checkpoint.
-        # Accelerate leaves them on the meta device after dispatch; tie_weights()
-        # resolves their references to the already-materialised shared embedding.
-        model.tie_weights()
-        model.eval()
+    def _load(self, device: str) -> None:
+        """Build the four sessions for the active variant on *device*.
 
+        Under CoreML (Apple) and MIGraphX (AMD) only the vision encoder goes to
+        the GPU. Both compile the graph for each input shape, and the text
+        graphs take a sequence that grows by one token per step, so they would
+        recompile at every token; they stay on the CPU there.
+        """
+        # Local import: see backend_architecture §3, "ML import discipline".
+        import onnxruntime as ort
+
+        spec = FLORENCE_MODEL_VARIANTS[self._model_variant]
+        paths = hub_files_local_first(
+            self._model_name, list(ONNX_FILES), self._model_revision
+        )
+        accelerated = is_accelerated(device)
+        providers = onnx_execution_providers(
+            device,
+            ort.get_available_providers(),
+            cuda_options=VramBudget(device).ort_cuda_provider_options(
+                ORT_ARENA_SHARE["florence"]
+            ),
+            coreml_cache=_coreml_cache() if accelerated else None,
+        )
+        text_providers = without_shape_compiling(providers)
+        model = Florence2Onnx(paths, providers, spec["stage_depths"], text_providers)
+        loaded_on = device
+        if accelerated and model.providers[0] == "CPUExecutionProvider":
+            self._record_fallback(
+                f"{device}_unavailable",
+                RuntimeError(
+                    f"ONNX Runtime gave Florence-2 only the CPU for {device} "
+                    f"(asked for {providers})"
+                ),
+            )
+            loaded_on = "cpu"
         self._model = model
-        self._model_device = device
-        self._dtype = dtype
+        self._model_device = loaded_on
+        self._batch_size = (
+            FLORENCE_BATCH_SIZE_GPU
+            if is_accelerated(loaded_on)
+            else FLORENCE_BATCH_SIZE_CPU
+        )
+        logger.info(
+            "Florence-2 %s loaded on %s (providers %s)",
+            self._model_variant,
+            loaded_on,
+            model.providers,
+        )
 
     def _record_fallback(self, phase: str, error: Exception) -> None:
         reason = f"{phase}: {type(error).__name__}: {error}"
@@ -863,62 +805,34 @@ class Florence2Service:
         logger.warning("[FLORENCE_FALLBACK] %s", reason)
 
     def _reload_on_cpu(self, cause: Optional[Exception] = None) -> bool:
-        import torch
-
         logger.warning(
             "Florence-2 GPU inference failed; attempting to reload on CPU..."
         )
         if cause is not None:
             self._record_fallback("runtime_gpu_inference_failed", cause)
-        try:
-            self._model = None
-            self._processor = None
-            # Release whichever accelerator's cache is actually holding the
-            # weights we just dropped, not CUDA's by name.
-            empty_device_cache()
-            self._load_model(torch.device("cpu"), torch.float32)
-            self._batch_size = FLORENCE_BATCH_SIZE_CPU
-            logger.debug("Florence-2 reloaded on CPU")
-            return True
-        except Exception as cpu_error:
-            logger.error(
-                "Failed to reload Florence-2 on CPU: %s", cpu_error, exc_info=True
-            )
-            return False
+        with self._load_lock:
+            try:
+                self._model = None
+                self._load("cpu")
+                logger.debug("Florence-2 reloaded on CPU")
+                return True
+            except Exception as cpu_error:
+                logger.error(
+                    "Failed to reload Florence-2 on CPU: %s", cpu_error, exc_info=True
+                )
+                return False
 
-    def _infer_single(self, image: Image.Image) -> Optional[str]:
-        """Run inference on a single PIL image and return the caption."""
-        import torch
-
-        inputs = self._processor(
-            text="<MORE_DETAILED_CAPTION>",
-            images=image,
-            return_tensors="pt",
+    def _caption_images(self, images: list) -> list[Optional[str]]:
+        """Caption *images* greedily, one result per image."""
+        texts = self._model.generate(
+            images, _CAPTION_TASK, max_new_tokens=self._max_tokens, num_beams=1
         )
-        inputs = _move_inputs_to_device(inputs, self._model_device, self._dtype)
-        logger.debug("Inputs moved to %s", self._model_device)
-
-        with torch.inference_mode():
-            generated_ids = self._model.generate(
-                input_ids=inputs["input_ids"],
-                pixel_values=inputs["pixel_values"],
-                max_new_tokens=self._max_tokens,
-                early_stopping=False,
-                do_sample=False,
-                num_beams=1,
-                pad_token_id=self._processor.tokenizer.pad_token_id,
-            )
-        generated_text = self._processor.batch_decode(
-            generated_ids, skip_special_tokens=False
-        )[0]
-        return self._parse_caption(generated_text)
+        return [self._parse_caption(text) for text in texts]
 
     def _parse_caption(self, generated_text: str) -> Optional[str]:
         """Post-process a raw generated text into a clean caption string."""
-        parsed = self._processor.post_process_generation(
-            generated_text, task="<MORE_DETAILED_CAPTION>"
-        )
-        caption = parsed.get("<MORE_DETAILED_CAPTION>", "").strip()
+        parsed = post_process_generation(generated_text, task=_CAPTION_TASK)
+        caption = parsed.get(_CAPTION_TASK, "").strip()
         if not caption:
             return None
         return _truncate_at_sentence(caption)
@@ -928,8 +842,9 @@ class Florence2Service:
 
         Args:
             generated_text: Raw decoded model output.
-            task_token: ``"<OD>"`` or ``"<OPEN_VOCABULARY_DETECTION>"`` - the
-                key ``post_process_generation`` returns results under.
+            task_token: ``"<OD>"``, ``"<DENSE_REGION_CAPTION>"`` or
+                ``"<OPEN_VOCABULARY_DETECTION>"`` - the key
+                ``post_process_generation`` returns results under.
             image_size: ``(width, height)`` of the original picture in pixels;
                 Florence's normalised bins dequantise directly to these pixels.
 
@@ -938,7 +853,7 @@ class Florence2Service:
             clamped to image bounds (CLAUDE.md) and degenerate boxes dropped.
         """
         width, height = image_size
-        parsed = self._processor.post_process_generation(
+        parsed = post_process_generation(
             generated_text, task=task_token, image_size=(width, height)
         )
         result = parsed.get(task_token, {}) or {}
@@ -972,20 +887,17 @@ class Florence2Service:
     def _is_device_error(self, error: Exception) -> bool:
         """True when *error* came from the accelerator the model is on.
 
-        Accelerator-blind, so a Metal OOM falls back to the CPU as a CUDA one
-        does.
+        Accelerator-blind, so a Metal or CoreML failure falls back to the CPU
+        as a CUDA one does. Any ONNX Runtime run failure counts while the model
+        is on an accelerator: its messages name the operator, not the device.
         """
         if self._model_device is None or not is_accelerated(self._model_device):
             return False
-        return is_vram_oom(error) or is_device_error(error, self._model_device)
-
-    @staticmethod
-    def _accelerator_available(device) -> bool:
-        import torch
-
-        if device.type == "cuda":
-            return torch.cuda.is_available()
-        return device.type == "mps" and torch.backends.mps.is_available()
+        return (
+            is_vram_oom(error)
+            or is_device_error(error, self._model_device)
+            or isinstance(error, onnx_run_failures())
+        )
 
 
 class Florence2Plugin(TaggerPlugin):
@@ -1012,8 +924,8 @@ class Florence2Plugin(TaggerPlugin):
     # One entry per selectable checkpoint (FLORENCE_MODEL_VARIANTS) - the user
     # picks which one is downloaded.
     models: list[dict[str, str]] = [
-        {"name": "florence-community/Florence-2-base", "license": "MIT"},
-        {"name": "florence-community/Florence-2-large-ft", "license": "MIT"},
+        {"name": "onnx-community/Florence-2-base", "license": "MIT"},
+        {"name": "onnx-community/Florence-2-large-ft", "license": "MIT"},
     ]
     supports_tags: bool = False
     supports_descriptions: bool = True

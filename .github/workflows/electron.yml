@@ -4,8 +4,8 @@ name: Build Electron Desktop App
 #   1. build the pixlstash wheel once (shared, also published to PyPI),
 #   2. per OS: build the bundled CPU/Metal Python runtime, embed it via
 #      electron-builder extraResources, and build the installers.
-# GPU acceleration (CUDA/ROCm) is NOT bundled or hosted. The desktop app adds it
-# on demand by pip-installing the heavy wheels straight from PyPI / PyTorch.
+# NVIDIA GPU acceleration is NOT bundled or hosted. The desktop app adds it on
+# demand by pip-installing onnxruntime-gpu and CUDA's wheels straight from PyPI.
 on:
   push:
     tags:
@@ -198,7 +198,7 @@ jobs:
         with:
           path: .build-cache
           # Keyed per platform; the build script's hash busts it when pins
-          # (CPython / torch index / deps) change. restore-keys reuses the most
+          # (CPython / deps) change. restore-keys reuses the most
           # recent cache for this platform even after a bust.
           key: build-runtime-${{ matrix.os }}-${{ matrix.arch }}-${{ matrix.accel }}-${{ hashFiles('scripts/build_desktop_runtime.py') }}
           restore-keys: |
@@ -279,8 +279,8 @@ jobs:
           APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
         run: |
           set -euo pipefail
-          # macOS signs the bundled Python/torch tree (tens of thousands of files,
-          # thousands of torch headers in one directory) and the runner's default
+          # macOS signs the bundled Python tree (tens of thousands of files) and the
+          # runner's default
           # descriptor limit trips codesign with EMFILE. On macOS ulimit is capped by
           # the kernel kern.maxfilesperproc, so a bare `ulimit -n` silently stays low.
           # Raise the kernel caps (passwordless sudo on GitHub runners) first, then

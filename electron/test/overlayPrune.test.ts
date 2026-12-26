@@ -8,6 +8,7 @@ import {
   DistInfo,
   normalizeDistName,
   overlayOwns,
+  overlayRetires,
   parseDistInfoDir,
   parseFreezeVersions,
   planOverlayPrune,
@@ -35,10 +36,10 @@ describe('planOverlayPrune', () => {
     // PYTHONPATH puts the overlay first, so the bundle's own anyio imported 4.15
     // and raised ImportError: cannot import name 'sentinel' - which exists only
     // in 4.16+ - killing the backend during the fastapi import chain.
-    const overlay = [dist('typing_extensions', '4.15.0'), dist('torch', '2.13.0+cu128')];
+    const overlay = [dist('typing_extensions', '4.15.0'), dist('onnxruntime_gpu', '1.32.0')];
     const bundled = new Map([
       ['typing-extensions', '4.16.0'],
-      ['torch', '2.13.0+cpu'],
+      ['onnxruntime', '1.24.3'],
     ]);
 
     const { remove, keep } = planOverlayPrune(overlay, bundled);
@@ -50,41 +51,33 @@ describe('planOverlayPrune', () => {
     );
     assert.deepEqual(
       keep.map((d) => d.name),
-      ['torch'],
-      'torch is what the overlay exists for, even though the bundle also has one',
+      ['onnxruntime_gpu'],
+      'onnxruntime-gpu is what the overlay exists for',
     );
   });
 
   it('keeps every GPU wheel and drops every shared dependency', () => {
-    // The real closure of `pip install --target torch torchvision onnxruntime-gpu`:
-    // three wheels asked for, a dozen dependencies that duplicate the bundle.
+    // The closure of `pip install --target onnxruntime-gpu[cuda,cudnn]`: one
+    // package asked for, its CUDA wheels, and dependencies that duplicate the
+    // bundle.
     const overlay = [
-      dist('torch', '2.13.0'),
-      dist('torchvision', '0.27.1'),
-      dist('onnxruntime_gpu', '1.26.0'),
-      dist('nvidia_cublas_cu12', '12.8.0'),
-      dist('nvidia_cudnn_cu12', '9.7.0'),
-      dist('triton', '3.5.0'),
+      dist('onnxruntime_gpu', '1.32.0'),
+      dist('nvidia_cuda_runtime', '13.5.76'),
+      dist('nvidia_cuda_nvrtc', '13.5.79'),
+      dist('nvidia_cublas', '13.11.0.59'),
+      dist('nvidia_cudnn_cu13', '9.29.0.40'),
+      dist('nvidia_cufft', '12.5.0.65'),
+      dist('nvidia_curand', '10.4.5'),
+      dist('nvidia_nvjitlink', '13.5.80'),
       dist('numpy', '2.5.2'),
-      dist('sympy', '1.14.0'),
-      dist('jinja2', '3.1.6'),
-      dist('filelock', '3.32.5'),
-      dist('fsspec', '2026.7.0'),
-      dist('networkx', '3.6.1'),
-      dist('typing_extensions', '4.16.0'),
+      dist('protobuf', '6.33.0'),
+      dist('packaging', '26.0'),
+      dist('flatbuffers', '25.9.23'),
     ];
     const bundled = new Map(
-      [
-        'torch',
-        'torchvision',
-        'numpy',
-        'sympy',
-        'jinja2',
-        'filelock',
-        'fsspec',
-        'networkx',
-        'typing-extensions',
-      ].map((n) => [n, '1.0.0'] as [string, string]),
+      ['numpy', 'protobuf', 'packaging', 'flatbuffers', 'onnxruntime'].map(
+        (n) => [n, '1.0.0'] as [string, string],
+      ),
     );
 
     const { remove, keep } = planOverlayPrune(overlay, bundled);
@@ -92,20 +85,56 @@ describe('planOverlayPrune', () => {
     assert.deepEqual(
       keep.map((d) => d.name).sort(),
       [
-        'nvidia_cublas_cu12',
-        'nvidia_cudnn_cu12',
+        'nvidia_cublas',
+        'nvidia_cuda_nvrtc',
+        'nvidia_cuda_runtime',
+        'nvidia_cudnn_cu13',
+        'nvidia_cufft',
+        'nvidia_curand',
+        'nvidia_nvjitlink',
         'onnxruntime_gpu',
-        'torch',
-        'torchvision',
-        'triton',
       ],
       'the GPU stack stays whole',
     );
-    assert.equal(remove.length, 7, 'every shared dependency is removed');
+    assert.deepEqual(
+      remove.map((d) => d.name).sort(),
+      ['flatbuffers', 'numpy', 'packaging', 'protobuf'],
+      'every shared dependency is removed',
+    );
+  });
+
+  it('removes the PyTorch an overlay from before the move to ONNX Runtime still holds', () => {
+    // A cu132 overlay written by an older app: torch and its Triton compiler
+    // were what it existed for. The bundle no longer has them, so without the
+    // retired list they would read as "not in the bundle" and be kept, putting
+    // an old torch on the backend's PYTHONPATH.
+    const overlay = [
+      dist('torch', '2.13.0+cu132'),
+      dist('torchvision', '0.28.0+cu132'),
+      dist('triton', '3.5.0'),
+      dist('pytorch_triton_rocm', '3.5.0'),
+      dist('onnxruntime_gpu', '1.32.0'),
+      dist('nvidia_cublas', '13.1.0.3'),
+      dist('sympy', '1.14.0'),
+      dist('typing_extensions', '4.15.0'),
+    ];
+    const bundled = new Map([['typing-extensions', '4.16.0']]);
+
+    const { remove, keep } = planOverlayPrune(overlay, bundled);
+
+    assert.deepEqual(
+      remove.map((d) => d.name).sort(),
+      ['pytorch_triton_rocm', 'torch', 'torchvision', 'triton', 'typing_extensions'],
+    );
+    assert.deepEqual(
+      keep.map((d) => d.name).sort(),
+      ['nvidia_cublas', 'onnxruntime_gpu', 'sympy'],
+      'the GPU stack the overlay still needs stays, and so does what shadows nothing',
+    );
   });
 
   it('keeps a package the bundle does not have at all', () => {
-    // Nothing shadows it, and deleting it would break the overlay's torch.
+    // Nothing shadows it, and a GPU wheel in the overlay may need it.
     const { keep, remove } = planOverlayPrune([dist('mpmath', '1.3.0')], new Map());
     assert.deepEqual(
       keep.map((d) => d.name),
@@ -132,22 +161,44 @@ describe('planOverlayPrune', () => {
 describe('overlayOwns', () => {
   it('claims the GPU stack, including per-library CUDA wheels', () => {
     for (const name of [
-      'torch',
-      'torchvision',
       'onnxruntime-gpu',
       'onnxruntime_gpu',
+      'nvidia-cuda-runtime',
+      'nvidia_cublas',
+      'nvidia_cudnn_cu13',
       'nvidia-cublas-cu12',
-      'nvidia_cudnn_cu12',
-      'triton',
-      'pytorch-triton',
     ]) {
       assert.ok(overlayOwns(name), `${name} must be treated as overlay-owned`);
     }
   });
 
-  it('claims nothing the bundle is responsible for', () => {
-    for (const name of ['numpy', 'typing_extensions', 'jinja2', 'onnxruntime', 'pillow']) {
+  it('claims nothing the bundle is responsible for, and no PyTorch', () => {
+    for (const name of [
+      'numpy',
+      'typing_extensions',
+      'jinja2',
+      'onnxruntime',
+      'pillow',
+      'torch',
+      'torchvision',
+      'triton',
+      'pytorch-triton',
+    ]) {
       assert.ok(!overlayOwns(name), `${name} must not be treated as overlay-owned`);
+    }
+  });
+});
+
+describe('overlayRetires', () => {
+  it('names PyTorch and its Triton builds in every spelling', () => {
+    for (const name of ['torch', 'torchvision', 'triton', 'pytorch-triton', 'pytorch_triton_rocm', 'Torch']) {
+      assert.ok(overlayRetires(name), `${name} must be removed from an overlay`);
+    }
+  });
+
+  it('leaves the GPU stack and everything else alone', () => {
+    for (const name of ['onnxruntime_gpu', 'nvidia_cublas', 'numpy', 'sympy', 'typing_extensions']) {
+      assert.ok(!overlayRetires(name), `${name} must not be removed as retired`);
     }
   });
 });
@@ -235,7 +286,10 @@ describe('BackendManager.pruneOverlay', () => {
   it('deletes a shadowing duplicate\'s files and metadata, and nothing else', async () => {
     const dir = await fakeOverlay({
       typing_extensions: { version: '4.15.0', files: ['typing_extensions.py'] },
-      torch: { version: '2.13.0', files: ['torch/__init__.py', 'torch/lib/c10.dll'] },
+      onnxruntime_gpu: {
+        version: '1.32.0',
+        files: ['onnxruntime/__init__.py', 'onnxruntime/capi/onnxruntime_providers_cuda.dll'],
+      },
       mpmath: { version: '1.3.0', files: ['mpmath/__init__.py'] },
     });
 
@@ -243,7 +297,7 @@ describe('BackendManager.pruneOverlay', () => {
       dir,
       new Map([
         ['typing-extensions', '4.16.0'],
-        ['torch', '2.13.0+cpu'],
+        ['onnxruntime', '1.24.3'],
         // mpmath deliberately absent: the bundle does not ship it.
       ]),
     );
@@ -255,8 +309,27 @@ describe('BackendManager.pruneOverlay', () => {
       'the shadowing module must be gone - this is the whole point',
     );
     assert.equal(await exists(join(dir, 'typing_extensions-4.15.0.dist-info')), false);
-    assert.equal(await exists(join(dir, 'torch', 'lib', 'c10.dll')), true, 'torch is untouched');
+    assert.equal(
+      await exists(join(dir, 'onnxruntime', 'capi', 'onnxruntime_providers_cuda.dll')),
+      true,
+      'onnxruntime-gpu is untouched',
+    );
     assert.equal(await exists(join(dir, 'mpmath', '__init__.py')), true, 'unshared deps stay');
+  });
+
+  it('deletes an older overlay\'s torch whole, leaving no empty torch package behind', async () => {
+    // An empty torch/ on sys.path would still import, as a namespace package.
+    const dir = await fakeOverlay({
+      torch: { version: '2.13.0+cu132', files: ['torch/__init__.py', 'torch/lib/c10.dll'] },
+      nvidia_cublas: { version: '13.1.0.3', files: ['nvidia/cublas/lib/libcublas.so.13'] },
+    });
+
+    const removed = await new BackendManager().pruneOverlay(dir, new Map([['numpy', '2.5.2']]));
+
+    assert.deepEqual(removed, ['torch 2.13.0+cu132']);
+    assert.equal(await exists(join(dir, 'torch')), false, 'no torch directory is left');
+    assert.equal(await exists(join(dir, 'torch-2.13.0+cu132.dist-info')), false);
+    assert.equal(await exists(join(dir, 'nvidia', 'cublas', 'lib', 'libcublas.so.13')), true);
   });
 
   it('is idempotent - a second prune finds nothing left to do', async () => {

@@ -6,8 +6,8 @@ from typing import TYPE_CHECKING
 
 from pixlstash.pixl_logging import get_logger
 from pixlstash.resources import cuda_checkpoint
+from pixlstash.resources.ledger import ledger
 from pixlstash.task_runner import TaskCancelledError
-from pixlstash.utils.model_utils import loaded_module
 
 if TYPE_CHECKING:
     from pixlstash.tasks.task_type import TaskType
@@ -284,7 +284,6 @@ class WorkPlanner:
         # start, and "may be idle" is not a number anyone can act on.
         self._stalled_since: dict[str, float] = {}
         self._gpu_util_unavailable = False
-        self._gpu_util_torch_missing_logged = False
         # Who holds the planner, and until when (monotonic; ``inf`` for a hold
         # with no end). A lease, not a switch: a timed holder renews it while it
         # works, and one that stalls or dies lets background work back in by
@@ -768,56 +767,41 @@ class WorkPlanner:
         """Add one GPU-utilisation sample to every burst currently in flight.
 
         Runs once per planner cycle, so it costs one NVML query while any
-        finder has work out and nothing at all when the planner is idle. torch
-        is looked up in ``sys.modules`` rather than imported: it is kept off
-        the boot path on purpose, and a GPU that no engine has touched yet has
-        nothing worth sampling.
+        finder has work out and nothing at all when the planner is idle.
         """
         with self._lock:
             active = list(self._pass_stats.values())
         if not active or self._gpu_util_unavailable:
             return
-        torch = loaded_module("torch")
-        if torch is None:
-            # Not sticky: torch arrives with the first model load, and a burst
-            # that started before it simply has fewer samples.
-            if not self._gpu_util_torch_missing_logged:
-                self._gpu_util_torch_missing_logged = True
-                logger.info(
-                    "[PIPELINE_PASS] GPU-busy sampling waiting for torch to be "
-                    "imported (no model loaded yet); bursts until then read n/a"
-                )
+        # NVML blocks while the CUDA context is suspended for a training run:
+        # no sample then, and none starts once a suspend has begun.
+        if not cuda_checkpoint.enter_device_call():
             return
         try:
-            # CUDA-only on purpose: the sample is `torch.cuda.utilization()`,
-            # an NVML reading with no equivalent on any other backend. So this
-            # is a missing *metric*, not a missing GPU, and the message has to
-            # say which - the old wording quoted `torch.cuda.is_available()`,
-            # which on a machine whose GPU is working fine reads as a fault.
-            if not torch.cuda.is_available():
-                self._gpu_util_unavailable = True
-                logger.info(
-                    "[PIPELINE_PASS] GPU-busy sampling unavailable, reporting n/a: "
-                    "utilisation sampling needs NVML and this host has no CUDA "
-                    "device (any other accelerator is unaffected and still used)"
-                )
-                return
-            # torch reads NVML itself, which blocks until the training run
-            # ends while the CUDA context is suspended: no sample then.
-            if not cuda_checkpoint.enter_device_call():
-                return
-            try:
-                utilization = float(torch.cuda.utilization())
-            finally:
-                cuda_checkpoint.leave_device_call()
+            device = ledger().pixlstash_device()
+            utilization = ledger().utilization(device) if device else None
         except Exception as exc:
-            # ModuleNotFoundError when pynvml is not installed, or an NVML
-            # error; either way the fraction is reported as n/a for the run.
+            # An NVML error; the fraction is reported as n/a for the run.
             self._gpu_util_unavailable = True
             logger.info(
                 "[PIPELINE_PASS] GPU-busy sampling unavailable, reporting n/a: %s: %s",
                 type(exc).__name__,
                 exc,
+            )
+            return
+        finally:
+            cuda_checkpoint.leave_device_call()
+        if utilization is None and cuda_checkpoint.suspended():
+            # A suspend began during the sample: none this cycle, and the
+            # next one after the restore samples again.
+            return
+        if utilization is None:
+            # A missing *metric*, not a missing GPU: NVML answers for NVIDIA
+            # cards only, and any other accelerator is still used.
+            self._gpu_util_unavailable = True
+            logger.info(
+                "[PIPELINE_PASS] GPU-busy sampling unavailable, reporting n/a: "
+                "utilisation sampling needs NVML and an NVIDIA card"
             )
             return
         with self._lock:

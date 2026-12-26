@@ -12,10 +12,6 @@ starts:
 - **Electron logic** — the `node --test` suite in `electron/test/` (overlay
   install and fallback, backends location, setup, IPC validation, MCP shim and
   more), run by `npm test` in both `ci.yml` and `electron.yml`.
-- **ROCm GPU overlay install** — `rocm-overlay-install.yml` (weekly) installs
-  the ROCm torch overlay with the app's pip arguments and asserts a real HIP
-  build imports. The cu132 overlay has no CI equivalent — it is covered by the
-  Desktop section below.
 
 **Automated-coverage map** (sections removed from previous editions of this
 plan; legacy § numbers are still cited in spec titles):
@@ -312,8 +308,9 @@ the install smoke, also takes `release_tag` on its own, to rebuild just one
 part.
 
 Overlay expectations per OS: **Windows/Linux** offer the cu132 (CUDA 13, driver 580+) overlay
-from Settings (ROCm where applicable on Linux); **macOS has no overlay UI at
-all** — Metal is bundled in the runtime.
+from Settings: `onnxruntime-gpu` with CUDA's and cuDNN's libraries, no PyTorch. There is no
+ROCm overlay any more; an AMD GPU runs JoyCaption through llama.cpp's Vulkan build. **macOS
+has no overlay UI at all** — Metal is bundled in the runtime.
 
 ### 3.1 Install & first run
 
@@ -342,14 +339,16 @@ $ProgressPreference = 'SilentlyContinue'; Invoke-WebRequest $a.browser_download_
 | Check | Windows (cu132) | Linux (cu132) |
 |-------|-----------------|---------------|
 | Settings → compute backends: install the GPU overlay — download/install completes and the backend activates | | |
-| After restart on the GPU backend, JoyCaption **nf4** produces a caption for a newly imported picture **on the GPU** (check logs: no CPU fallback) | | |
+| After restart on the GPU backend, JoyCaption **Q4_K** produces a caption for a newly imported picture **on the GPU** (log says `[JoyCaption] Ready on cuda`, not `on cpu`) | | |
 | ONNX runtime loads on the overlay (no `libcudart`/DLL import errors and no `Failed to create CUDAExecutionProvider` warning in logs — regression: per-accel ORT pin) | | |
 | Upgrading from an app with a CUDA 12.8 overlay: it still starts on the GPU; Settings lists it as replaced, installing CUDA 13 removes it | | |
+| Upgrading from an app whose overlay holds PyTorch: the overlay is replaced, and its `torch` folder is gone afterwards | | |
+| The start-up log has no "cannot load its CUDA libraries" warning | | |
 
 ### 3.3 Broken-overlay resilience (Windows/Linux)
 
-Make the active overlay unloadable (e.g. rename a core torch library file
-inside the overlay directory), then launch:
+Make the active overlay unloadable (e.g. rename `onnxruntime/capi/` inside
+the overlay directory), then launch:
 
 | Check | Windows | Linux |
 |-------|---------|-------|

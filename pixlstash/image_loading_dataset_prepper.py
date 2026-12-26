@@ -1,8 +1,12 @@
-import cv2
-from PIL import Image
-import numpy as np
 import os
-import torch
+from collections import deque
+from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import TimeoutError as FutureTimeoutError
+from typing import Iterator
+
+import cv2
+import numpy as np
+from PIL import Image
 
 from pixlstash.pixl_logging import get_logger
 from pixlstash.utils.image_processing.orientation import exif_transposed
@@ -14,7 +18,16 @@ IMAGE_SIZE = 448
 logger = get_logger(__name__)
 
 
-class ImageLoadingDatasetPrepper(torch.utils.data.Dataset):
+class ImageLoadingDatasetPrepper:
+    """Decodes and preprocesses images for WD14, one path per index.
+
+    An item is ``(image, path)``, a list of them for a video, or ``None`` when
+    the file cannot be read.
+
+    Args:
+        image_paths: The files to load.
+    """
+
     def __init__(self, image_paths):
         self.images = image_paths
 
@@ -91,3 +104,59 @@ class ImageLoadingDatasetPrepper(torch.utils.data.Dataset):
         )
 
         return image.astype(np.float32)
+
+
+def iter_batches(
+    dataset, batch_size: int, workers: int = 0, timeout: float = 0
+) -> Iterator[list]:
+    """Yield *dataset*'s items in order, *batch_size* at a time, without ``None``.
+
+    With *workers* above zero the items load on that many threads, at most two
+    batches ahead of the consumer. Decoding and resizing release the GIL, so
+    threads overlap the way worker processes did, without starting any.
+
+    Args:
+        dataset: Anything with ``__len__`` and ``__getitem__``.
+        batch_size: Items per batch; the last batch may be shorter.
+        workers: Loader threads; ``0`` loads on the calling thread.
+        timeout: Seconds to wait for one item when *workers* is above zero;
+            ``0`` waits for ever.
+
+    Raises:
+        RuntimeError: An item took longer than *timeout*.
+    """
+    batch_size = max(1, int(batch_size))
+    if workers <= 0:
+        batch: list = []
+        for index in range(len(dataset)):
+            batch.append(dataset[index])
+            if len(batch) == batch_size:
+                yield [item for item in batch if item is not None]
+                batch = []
+        if batch:
+            yield [item for item in batch if item is not None]
+        return
+
+    executor = ThreadPoolExecutor(max_workers=workers, thread_name_prefix="tag-load")
+    pending: deque = deque()
+    next_index = 0
+    window = 2 * batch_size
+    try:
+        batch = []
+        while next_index < len(dataset) or pending:
+            while next_index < len(dataset) and len(pending) < window:
+                pending.append(executor.submit(dataset.__getitem__, next_index))
+                next_index += 1
+            try:
+                batch.append(pending.popleft().result(timeout=timeout or None))
+            except FutureTimeoutError:
+                raise RuntimeError(
+                    f"a loader thread took more than {timeout} s to load one item"
+                ) from None
+            if len(batch) == batch_size or not (next_index < len(dataset) or pending):
+                yield [item for item in batch if item is not None]
+                batch = []
+    finally:
+        # A consumer that stops early, or a stalled item, must not wait for
+        # the rest to load.
+        executor.shutdown(wait=False, cancel_futures=True)

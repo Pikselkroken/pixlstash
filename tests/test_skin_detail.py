@@ -10,7 +10,6 @@ the approved limits are enforced, and every stored drawing number is read.
 
 import copy
 import hashlib
-import io
 import json
 import os
 import threading
@@ -18,7 +17,6 @@ import threading
 import cv2
 import numpy as np
 import pytest
-import torch
 
 from pixlstash.skin_detail import apply as A
 from pixlstash.skin_detail import colour as C
@@ -1737,18 +1735,18 @@ def test_the_parser_reads_a_square_round_the_face_and_maps_hair_back(
 ):
     """The network sees a square of CROP x the face's height round the face, scaled to 512 px; its answer is
     scaled back onto the picture. The stand-in network calls the square's top half hair."""
-    assert sum(p.numel() for p in FP.BiSeNet(19).parameters()) == 13_300_416
-    assert (
-        len(FP.BiSeNet(19).state_dict()) == 191
-    )  # facexlib's parsing_bisenet.pth, loaded strictly
+    seen = []
 
-    def net(x):
-        out = torch.zeros((1, 19) + tuple(x.shape[2:]))
-        out[:, 1] = 1.0  # skin
-        out[:, 17, : x.shape[2] // 2] = 2.0  # hair over the top half
-        return out
+    class Net:
+        def run(self, outputs, feeds):
+            x = feeds["pixel_values"]
+            seen.append(x.shape)
+            out = np.zeros((1, 19) + tuple(x.shape[2:]), np.float32)
+            out[:, 1] = 1.0  # skin
+            out[:, 17, : x.shape[2] // 2] = 2.0  # hair over the top half
+            return [out]
 
-    monkeypatch.setattr(FP, "_net", lambda: net)
+    monkeypatch.setattr(FP, "_net", lambda: Net())
     face, img = scene["face"], scene["img"]
     hair = FP.parse_hair(img, face, [17, 18])
     p = face.pts
@@ -1759,6 +1757,7 @@ def test_the_parser_reads_a_square_round_the_face_and_maps_hair_back(
     assert hair[max(y0, 0) : mid - 2].all()
     assert not hair[mid + 2 :].any()
     assert not FP.parse_hair(img, face, [16]).any()
+    assert seen[0] == (1, 3, FP.PARSER_SIZE, FP.PARSER_SIZE)
 
 
 def test_the_hairline_fade_without_the_centre_rule_adds_upper_freckles_too(tall):
@@ -1797,6 +1796,38 @@ def test_a_parser_that_cannot_be_had_is_not_fetched_again_at_once(
     assert len(calls) == 2
 
 
+def test_a_parser_session_that_fails_to_build_waits_before_it_is_tried_again(
+    tmp_path, monkeypatch
+):
+    """ONNX Runtime's errors are not RuntimeErrors. Wrong if one escapes the
+    retry wait: then every face repeats the whole load."""
+
+    class OrtFail(Exception):
+        pass
+
+    path = tmp_path / FP.PARSER_FILENAME
+    path.write_bytes(b"example-weights")
+    builds = []
+
+    def fail(model, providers):
+        builds.append(model)
+        raise OrtFail("[ONNXRuntimeError] : 1 : FAIL")
+
+    monkeypatch.setattr(FP, "_NET", [])
+    monkeypatch.setattr(FP, "_FAILED", {})
+    monkeypatch.setattr(FP, "model_path", lambda: str(path))
+    monkeypatch.setattr(
+        FP, "PARSER_SHA256", hashlib.sha256(b"example-weights").hexdigest()
+    )
+    monkeypatch.setattr(FP, "read_state_dict", lambda data: {})
+    monkeypatch.setattr(FP, "build_bisenet", lambda tensors: "graph")
+    monkeypatch.setattr(FP, "session", fail)
+    for _ in range(3):
+        with pytest.raises(ValueError, match="FAIL"):
+            FP._net()
+    assert builds == ["graph"]
+
+
 def _parser_file(tmp_path, monkeypatch, weights):
     """Serve weights as the parser's file, pinned to their own SHA-256, with nothing loaded or failed yet."""
     (tmp_path / FP.PARSER_FILENAME).write_bytes(weights)
@@ -1804,24 +1835,6 @@ def _parser_file(tmp_path, monkeypatch, weights):
     monkeypatch.setattr(FP, "_FAILED", {})
     monkeypatch.setattr(FP, "model_path", lambda: str(tmp_path / FP.PARSER_FILENAME))
     monkeypatch.setattr(FP, "PARSER_SHA256", hashlib.sha256(weights).hexdigest())
-
-
-def test_the_parsers_weights_load_in_torchs_format_from_before_1_6(
-    tmp_path, monkeypatch
-):
-    """facexlib's parsing_bisenet.pth was saved before torch 1.6, a format torch 2.16 no longer loads with
-    weights_only=True. The safe reader reads it, so the parser loads on any torch, with every tensor as saved."""
-    torch.manual_seed(0)
-    saved = FP.BiSeNet(19).state_dict()
-    buf = io.BytesIO()
-    torch.save(saved, buf, _use_new_zipfile_serialization=False)
-    _parser_file(tmp_path, monkeypatch, buf.getvalue())
-    loaded = FP._net().state_dict()
-    assert loaded.keys() == saved.keys()
-    for key, tensor in saved.items():
-        assert loaded[key].dtype == tensor.dtype and torch.equal(loaded[key], tensor), (
-            key
-        )
 
 
 def test_a_parser_file_that_is_not_the_pinned_one_is_deleted_unread(

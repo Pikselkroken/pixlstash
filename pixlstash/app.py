@@ -12,7 +12,7 @@ from passlib.hash import bcrypt
 
 # First of PixlStash's own imports, and applied at once: the GPU PixlStash runs
 # on is chosen by CUDA_VISIBLE_DEVICES, which only works if it is set before
-# anything below loads torch (``pixlstash.server`` does). See gpu_select.py.
+# anything starts CUDA. See gpu_select.py.
 from pixlstash import gpu_select
 
 gpu_select.apply()

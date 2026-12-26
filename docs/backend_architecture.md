@@ -208,7 +208,7 @@ PixlStash is a **single-process image vault** built on FastAPI. Despite running 
 - A **REST + WebSocket API** for the Vue 3 frontend
 - A **threaded task runner** with separate CPU and GPU queues
 - A **SQLite database** wrapped in a threaded work queue (`VaultDatabase`) — a single dedicated writer thread serialises mutations while reads can bypass the queue via `run_immediate_read_task` meant for interactive tasks that needs a quick response
-- A **ML pipeline** (CLIP, WD14, InsightFace, PixlStash tagger, SentenceTransformer)
+- A **ML pipeline** (CLIP, WD14, InsightFace, PixlStash tagger, SBERT)
 - A **plugin system** for image transformations
 - A **file vault** rooted at a configured `image_root` directory
 
@@ -250,16 +250,23 @@ Background processing is **data-driven**: each task type has a *finder* that que
 
 | Capability | Library |
 |------------|---------|
-| Deep learning | **PyTorch** ≥ 2.10, **torchvision** ≥ 0.25 |
-| Image-text embeddings | **open_clip_torch** ≥ 3.3 (CLIP ViT-B-32) |
-| Model loading | **transformers** ≥ 5.3, **accelerate** ≥ 1.13 |
-| Inference runtime | **onnxruntime** ≥ 1.24 |
+| Image-text embeddings | CLIP ViT-B-32 (laion2b_s34b_b79k) on **onnxruntime**, from Immich's pinned ONNX export; text cleaned by **ftfy** and tokenized by **tokenizers** |
+| Inference runtime | **onnxruntime** ≥ 1.24; on NVIDIA, **onnxruntime-gpu** with CUDA's and cuDNN's libraries (below) |
+| Graph building | **onnx** ≥ 1.24 writes the graphs built from a checkpoint's weights; **safetensors** ≥ 0.8 reads those weights into numpy |
+| Captioning (JoyCaption) | **llama.cpp**'s `llama-server`, a pinned build run as a child process |
 | Face detection | **insightface** ≥ 0.7.3 |
-| Text embeddings | **sentence_transformers** ≥ 5.2 |
+| Text embeddings | SBERT all-MiniLM-L6-v2 on **onnxruntime**, tokenized by **tokenizers** ≥ 0.22 |
+| Segmentation | SegFormer (ADE20K B5, clothes B2, face B3) and facexlib's BiSeNet face parser on **onnxruntime**, as graphs built from their own weights (*Networks built as ONNX graphs* below) |
+| Depth | Depth-Anything-V2-Small and Apple Depth Pro on **onnxruntime**, from the onnx-community exports (`inference/depth.py`) |
+| Anomaly tagging | The PixlStash tagger (DINOv3 ViT-B/16 and a linear head) on **onnxruntime**, as a graph built from its own weights (*Networks built as ONNX graphs* below) |
+
+**No PyTorch.** PyTorch, torchvision, transformers and accelerate are not dependencies, and CI fails if a dependency brings torch back (`.github/actions/setup-backend`). A third-party plugin that needs them installs them itself. The code still copes with a torch a plugin loaded: the cache flush and the out-of-memory classifier look it up in `sys.modules` and never import it.
+
+**CUDA's libraries.** Torch used to load CUDA, cuBLAS and cuDNN into the process, and ONNX Runtime's CUDA provider found them there. Now `StartupChecks._check_device_and_vram` calls `accelerator.load_cuda_libraries` once, before the first session, when the device is CUDA and the provider is compiled in. It runs `onnxruntime.preload_dlls()`, which loads them from the `nvidia` wheels next to the onnxruntime package (`onnxruntime-gpu[cuda,cudnn]`, or the desktop's GPU download) and otherwise from the system library path (the GPU Docker image). Then it opens the provider library itself; if that fails, the start-up warning names the missing library and the fix. Opening the library starts no CUDA context.
 
 #### ML import discipline — these libraries are imported *inside functions*
 
-**Never `import torch` (or `torchvision` / `transformers` / `sentence_transformers` / `open_clip` / `insightface` / `onnxruntime`) at module scope in any module reachable from `pixlstash.server`.** Import it in the function that uses it.
+**Never `import torch` (or `torchvision` / `transformers` / `tokenizers` / `open_clip` / `insightface` / `onnxruntime`) at module scope in any module reachable from `pixlstash.server`.** Import it in the function that uses it.
 
 The reason is measured, not stylistic. The ML stack costs **~2.8 s** to import; the web stack (FastAPI, SQLModel, PIL, NumPy, cv2) costs **0.29 s**. Because `tests/conftest.py` imports `Server`, *every* test process paid the full ML cost before running a single assertion:
 
@@ -273,17 +280,32 @@ This is explicitly the exception the import policy in `CLAUDE.md` allows ("to re
 
 - **The cost is shared, so partial fixes buy nothing.** These libraries pull a common base — deferring only `sentence_transformers` saved 0.15 s, because `open_clip` still dragged in torch, torchvision *and* transformers. The win only appears when **no** ML library loads.
 - **Watch the indirect pullers.** The last offenders found were not obvious: `clip_service.py` imported `open_clip` merely so another module could read the `CLIP_MODEL_NAME` *string constant*, and `startup_checks.py` hid `import torch` inside a module-scope `try:` block (invisible to a column-0 grep). Scan with an AST walk over module-level statements, descending into `try`/`if`, not with `grep '^import'`.
-- **Annotations.** Signatures referencing ML types need `from __future__ import annotations` plus an `if TYPE_CHECKING:` import. `pixlstash/utils/model_utils.py`, `tagger_plugins/florence2.py` and `tagger_plugins/pixlstash_tagger.py` are the worked examples.
+- **Annotations.** Signatures referencing ML types need `from __future__ import annotations` plus an `if TYPE_CHECKING:` import. `tagger_plugins/pixlstash_tagger.py` is the worked example.
 
-The first import of the ML stack at a model entry point (`load_sentence_transformer`, `ClipService`, Florence-2, JoyCaption) and in the tagger plugin loader runs under `MODEL_CONSTRUCTION_LOCK`, through `utils/model_utils.locked_ml_import()` where only the import needs it: `accelerate`'s modules import each other, and two threads importing them at once hand one thread a half-initialised module. `transformers` imports a model's code, and `accelerate` with it, at `from transformers import <ModelClass>`, so that statement is the one inside the block. The image plugin loader does not take the lock: the built-in image plugins import no ML library, and holding it would keep the plugin routes waiting behind a model download.
+The first import of the ML stack at a model entry point (Florence-2) and in the tagger plugin loader runs under `MODEL_CONSTRUCTION_LOCK`, through `utils/model_utils.locked_ml_import()` where only the import needs it: `accelerate`'s modules import each other, and two threads importing them at once hand one thread a half-initialised module. `transformers` imports a model's code, and `accelerate` with it, at `from transformers import <ModelClass>`, so that statement is the one inside the block. The image plugin loader does not take the lock: the built-in image plugins import no ML library, and holding it would keep the plugin routes waiting behind a model download.
 
-No model download runs under `MODEL_CONSTRUCTION_LOCK`. `from_pretrained_local_first` and `load_sentence_transformer` try a `local_files_only=True` build first, under the lock. On a miss they fetch the repo with `huggingface_hub.snapshot_download`, without the lock, then take it again only to build from the cache. So another load waits for a build from local files, never for a download. The fetch skips weight formats a PyTorch load never reads (TensorFlow, Flax, Rust, ONNX, OpenVINO, TFLite, Core ML), and `*.bin` when the repo has safetensors. The lock is reentrant, so a caller must not wrap these helpers in `locked_ml_import()`: the outer hold would stay through the download. Import inside the block, then call the helper after it, as `studio_figures/room.py` and `figures.py` do. CLIP, the PixlStash tagger and WD14 fetch their weights on their own paths, not through these helpers. `ModelLifecycleManager` keeps one init lock for tagging (WD14, the PixlStash tagger) and another for captioning (Florence-2), because Florence-2's first load includes its download and a tagger load must not wait for it.
+No model download runs under `MODEL_CONSTRUCTION_LOCK`. `from_pretrained_local_first` tries a `local_files_only=True` build first, under the lock. On a miss they fetch the repo with `huggingface_hub.snapshot_download`, without the lock, then take it again only to build from the cache. So another load waits for a build from local files, never for a download. The ONNX Runtime loads (SBERT, CLIP) fetch single files through `hub_files_local_first`, cache first, at a pinned commit, and take no lock at all: building an ONNX session does not go through PyTorch's process-wide empty-weights mode. The fetch skips weight formats a PyTorch load never reads (TensorFlow, Flax, Rust, ONNX, OpenVINO, TFLite, Core ML), and `*.bin` when the repo has safetensors. The lock is reentrant, so a caller must not wrap these helpers in `locked_ml_import()`: the outer hold would stay through the download. Import inside the block, then call the helper after it. No app code calls `from_pretrained_local_first` now: the Studio's SegFormers and depth models, the last `transformers` loads, run on ONNX Runtime. The PixlStash tagger and WD14 fetch their weights on their own paths, not through these helpers. `ModelLifecycleManager` keeps one init lock for tagging (WD14, the PixlStash tagger) and another for captioning (Florence-2), because Florence-2's first load includes its download and a tagger load must not wait for it.
+
+#### Networks built as ONNX graphs
+
+SegFormer, the BiSeNet face parser and the PixlStash tagger have no ONNX export we can pin, so `pixlstash/inference/graphs/` builds their graphs from the original weights when they load. `builder.GraphBuilder` emits ONNX nodes with `onnx.helper` (opset 17): convolutions with their batch norm folded in, linear layers, LayerNorm, exact GELU, and the bilinear and nearest resizes in PyTorch's two corner conventions. `builder.Weights` reads the checkpoint's own `state_dict` names and refuses a missing weight (`KeyError`) or one the graph never reads (`ValueError`), as `load_state_dict(strict=True)` does. Nothing is converted ahead of time and nothing is written to disk: the session is built from the serialised graph. `GraphBuilder` writes each weight straight into the model it builds, and the checker reads a copy of the graph with each weight as an input of its shape. `helper.make_graph`, `helper.make_model` and a check of the full model would each copy the weights again: for the tagger that took its load from 1.2 GB to 2.2 GB.
+
+- **`segformer.py`** follows `transformers`' `SegformerForSemanticSegmentation` in eval mode and reads any SegFormer checkpoint on the Hub, `.safetensors` or `.bin`. `upsample_argmax` brings the quarter-size logits to the picture's size one class at a time with OpenCV, so 150 classes at 24 megapixels never sit in memory at once. Users: the Studio room's floor (`room.py`), its clothes parser (`figures.py`) and the Saturation match plugin, which runs on the GPU providers less the ones that compile per input shape (`accelerator.without_shape_compiling`).
+- **`bisenet.py`** is facexlib's face parser (ResNet-18 context path and feature fusion). Its `.pth` is the pre-1.6 PyTorch format, which `torch.load(weights_only=True)` refuses since torch 2.6. `utils/torch_checkpoint.read_state_dict` reads that format too, with the same refusal of anything but plain tensors.
+- **`dinov3.py`** is the PixlStash tagger: `transformers`' `DINOv3ViTModel` in eval mode (CLS and four register tokens, 2D rotary embedding on the patch tokens only, layer scale) and the trainer's head, `Linear(LayerNorm([CLS, mean patch token]))`. The rotary tables depend only on the patch grid, so `rope_tables` computes them in numpy and they are graph inputs: one graph runs the 576 px full pass and the 512 and 320 px quality crops. The graph also returns the final layer norm's tokens, for Grad-CAM. Between those tokens and a logit there is only a mean, a layer norm and a linear layer, so every patch has the same gradient, and `head_gradient` works it out in closed form. No autograd is needed, and the map is the one PyTorch's backward pass gave. `pixel_values` is the trainer's transform: Pillow's bilinear resize (what torchvision uses for a Pillow picture) and ImageNet's mean and deviation. On the CPU the session runs without the memory arena and without prepacked weights, and `logits` runs two pictures at a time (`CPU_BATCH`). Each layer's attention scores for eight 576 px pictures take 650 MB, twice over around the softmax, and the CPU is no faster per picture on eight. Together these took the service's peak for a batch of eight on the CPU from 4.1 GB to 1.9 GB (PyTorch: 1.8 GB), at the same speed.
+- **`float16.py`** makes a float16 export compute in float32: a `Cast` after each float16 weight, and every float16 type, `Cast` target and constant turned to float32, in subgraphs too. ONNX Runtime's CPU kernels mostly lack float16. The weights stay float16 in the file, so the model stays under protobuf's 2 GB limit. `float32_copy` writes the result once under the user cache dir (`onnx-float32/`, named by repo revision and `CONVERSION_VERSION`), through a temporary file renamed into place.
+- **Depth** (`inference/depth.py`) uses the onnx-community exports as they are, with the processors' pre- and post-processing ported: Depth-Anything's aspect-keeping resize to about 518 px in multiples of 14, and Depth Pro's 1536 px input with its inverse depth resized back and the focal length scaled to the picture's width. Depth Pro loads from its float32 copy with ONNX Runtime's memory arena off: a run peaks at about 6.6 GB with it off and 10.5 GB with it on. It takes about a minute on the CPU, and 4 to 5 times longer than `transformers` ran it in float16 on a CPU with float16 hardware.
+- **Parity.** `tests/test_onnx_graphs.py` fills SegFormer, BiSeNet and the tagger with seeded random weights and compares their outputs to what `transformers`, the PyTorch BiSeNet and the PyTorch tagger gave, stored in `tests/regression/onnx_graphs_reference.json`; for the tagger that includes Grad-CAM maps made by autograd. On the real checkpoints the SegFormer and BiSeNet logits agree to 7e-5 and the class maps on 99.9999 % of pixels; Depth Pro's metric depth agrees to under 1 % (median) and its focal length to 0.4 %. The real tagger's scores agree to 8e-6 at 576, 512 and 320 px, its tags are identical on the pictures in `test-data/`, and so are its localisation boxes.
+
+#### libpixlstash: the Rust module that decodes and prepares pictures
+
+`libpixlstash` is PixlStash's own Rust module with Python bindings (PyO3), built and published to PyPI from its own repository, github.com/pikselkroken/libpixlstash. PixlStash requires it as a pip dependency (`libpixlstash>=0.1.0,<0.2` in `pyproject.toml`), so Docker, the desktop runtime and CI install the PyPI wheel like any other package. Its wheels are for Linux x86-64 and aarch64, Apple Silicon macOS and Windows x64. It reproduces, byte for byte, the image steps whose output is already stored in libraries: decoding JPEG, PNG, WebP, GIF, BMP, TIFF, HEIC, HEIF and AVIF as Pillow does, the orientation `exif_transposed` turns by, Pillow's `Image.resize`, OpenCV's `INTER_AREA` resize, and the CLIP and WD14 preprocessing above. Its own repository holds the parity tests against Pillow, OpenCV and PixlStash's Python paths. A change to either Python preprocessing path, or to `exif_transposed`, must be matched there. The backend imports it only through `pixlstash/native.py`, which says how to install it when it is missing; nothing falls back to Pillow. The image embedding task prepares its pictures with `clip_prepare_files` and `clip_prepare_frames`, and `VideoUtils.is_animated_gif` asks `gif_is_animated`. The parallelism is across pictures, with the GIL released per call, never inside one picture. The plan and what is still to do are in `docs/libpixlstash-plan.md`.
 
 `utils/vram_utils.empty_cuda_cache()` is the shared cache-flush helper and deliberately asks `loaded_module("torch")` instead of importing: if torch was never imported, the process cannot hold CUDA allocations, so there is nothing to free and importing torch to learn that would cost seconds on every teardown.
 
 Code that wants an ML package only if something else already loaded it asks `utils/model_utils.loaded_module(name)`, not `sys.modules`: while another thread is still importing torch, its `sys.modules` entry is the half-built module, and `loaded_module` answers None for it.
 
-Modules **off** the server import path (`tagger_plugins/wd14.py`, `tagger_plugins/joycaption.py`, `image_loading_dataset_prepper.py`) may still import ML at module scope; they are only ever reached through function-local imports. `image_loading_dataset_prepper.py` in particular *must* keep its module-scope `torch`, since it subclasses `torch.utils.data.Dataset`.
+Modules **off** the server import path (`tagger_plugins/wd14.py`) may still import ML at module scope; they are only ever reached through function-local imports. JoyCaption imports no ML library at all: it runs in a `llama-server` child process (§ *JoyCaption runs in llama.cpp's server*).
 
 ### Image & Video
 
@@ -350,7 +372,7 @@ way to tell whether the source had sound.
 | HTTP client | **httpx** ≥ 0.28, **requests** |
 | GPU monitor | **nvidia-ml-py** |
 | Config dirs | **platformdirs** |
-| Logging | **colorlog** |
+| Logging | Standard `logging`; colours from **uvicorn**'s `ColourizedFormatter` |
 
 **Python**: 3.11+
 
@@ -1514,7 +1536,7 @@ The write path has to tell the two apart. Blanking a description is how a pictur
 | `TAGGER` | GPU | `MissingTagFinder` | All enabled tag plugins (union). A batch a third-party plugin raises on is tried again one picture at a time; a picture it raises on alone, or answers `None` for, is set aside for that tagger (`_deferred`), and the task succeeds. Failing on every one of two or more pictures fails the task, and two tasks of one picture that fail in a row pause the tagger too. A failed task pauses the work of its tagger 10 min; an active plugin that is not installed fails the task too. A cancel or a GPU out-of-memory error is no pause. `Vault.resume_tagging` ends the pause early and tries the set-aside pictures again: a tagger settings save ends every tagger's, a finished `POST /taggers/{name}/download` ends that tagger's. |
 | `TAG_PREDICTION_BACKFILL` | GPU | `MissingTagPredictionFinder` | Recover `tag_prediction` rows for pictures with tags but no predictions (runs the PixlStash tagger for raw scores only; never re-tags). Gated on the PixlStash tagger being active; depends on `FACE_EXTRACTION` + `TAGGER` so live work runs first. Pauses 10 min after a failed task, by the `TAGGER` rule, and `Vault.resume_tagging` ends that pause too. |
 | `DESCRIPTION` | GPU | `MissingDescriptionFinder` | Image caption generation |
-| `TEXT_EMBEDDING` | GPU | `MissingTextEmbeddingFinder` | SentenceTransformer on captions. Search finds a description by its meaning through this embedding, and by its exact words through `database.description_text_match`. The embedding reads the first 256 tokens only and the prompt comes after the description, so search also matches the prompt's exact words (`database.prompt_text_match`). A flush that changes a picture's description empties the embedding (`database._before_flush_text_embedding_reset`) and the finder embeds the new text. The task stores an embedding only if the description is still the one it encoded. |
+| `TEXT_EMBEDDING` | GPU | `MissingTextEmbeddingFinder` | SBERT on captions. Search finds a description by its meaning through this embedding, and by its exact words through `database.description_text_match`. The embedding reads the first 256 tokens only and the prompt comes after the description, so search also matches the prompt's exact words (`database.prompt_text_match`). A flush that changes a picture's description empties the embedding (`database._before_flush_text_embedding_reset`) and the finder embeds the new text. The task stores an embedding only if the description is still the one it encoded. |
 | `IMAGE_EMBEDDING` | GPU | `MissingImageEmbeddingFinder` | CLIP image embedding. Only `EmbeddingBackendError` pauses the finder 10 min: no backend loads, or CLIP fails on each of two or more pictures alone. A batch CLIP fails on is encoded one image at a time, and a picture none of whose images goes through is set aside for the session (`_deferred`), also when it is alone in its batch. The frames of one video count as one picture. Any other failed batch is set aside the same way. A cancel or a GPU out-of-memory error neither pauses nor sets aside. The pause ends only on its timer. |
 | `LIKENESS` | GPU | `MissingLikenessFinder` | Pairwise CLIP similarity |
 | `LIKENESS_PARAMETERS` | CPU | `MissingLikenessParametersFinder` | Per-character similarity params |
@@ -1542,7 +1564,9 @@ The write path has to tell the two apart. Blanking a description is how a pictur
 
 **Re-processing**: setting a work column to `NULL` (e.g. via an Alembic migration) makes the corresponding finder pick the row up on the next pass — this is how data regenerations are triggered.
 
-**An image-embedding preload holds no decoded original (#2748).** `ImageEmbeddingTask._preload_images_task` decodes each picture, takes the perceptual hash from the full frame, and keeps only the image put through CLIP's own first resize (`ClipService.reduce_for_preprocess`: shortest side to 224 px, bicubic; an image that would be enlarged, such as a thin strip, is kept as it is), plus the preprocessed tensor when CLIP is already loaded. The resize that opens the preprocessing then leaves the image as it is, so the tensor is bit-identical to the original's. Before CLIP is loaded the resize is built from open_clip's config without the model (`_unloaded_first_resize`), which `tests/test_image_embedding_worker.py` holds to the transform a real load returns. Preloading 64 × 24 MP photos held 6.6 GB of RSS before, 0.5 GB after. **The decode applies the EXIF orientation** (`exif_transposed`), so the CLIP embedding, the aesthetic score and the dHash all describe the picture as shown, not the stored frame. `LikenessParameterUtils.compute_phash_from_file_static`, which fills a missing dHash for the likeness-parameter stage, decodes the same way, so both writers of `perceptual_hash` agree. `open_search_image` turns a picture uploaded to the similarity searches the same way, so it is compared as shown with the library's embeddings and faces.
+**The image-embedding preload reads pictures in Rust and holds no decoded picture (#2748).** `ImageEmbeddingTask._preload_images_task` hands the batch's pictures to `libpixlstash.clip_prepare_files`, which decodes each once without the GIL, four at a time, and returns CLIP's `(3, 224, 224)` input and the perceptual hash of the full frame. **The decode applies the EXIF orientation**, as `exif_transposed` does, so the CLIP embedding, the aesthetic score and the dHash all describe the picture as shown, not the stored frame. `LikenessParameterUtils.compute_phash_from_file_static`, which fills a missing dHash for the likeness-parameter stage, decodes the same way, so both writers of `perceptual_hash` agree. `open_search_image` turns a picture uploaded to the similarity searches the same way. The task holds only those: preloading 64 × 24 MP photos held 6.6 GB of RSS when the decoded originals were kept, 0.5 GB once they were reduced, and holds 0.6 MB a picture now. Videos and animated GIFs are read frame by frame with OpenCV (`_preload_frames`), and their frames prepared by `libpixlstash.clip_prepare_frames`. The GPU worker reads no file: it stacks the inputs and calls `ClipEmbeddingWorkflow.encode_inputs`. **There is no Pillow fallback.** A picture libpixlstash refuses is judged by its error (`_read_failed`), as one Pillow refused was: a read that can clear by itself (`read_error_is_transient`) is left for a later pass, a cancelled batch's unread pictures are dropped, and anything else is held as undecodable until the file changes; a `libpixlstash.InternalError` is logged as an error. The module is required (`pixlstash/native.py`), and `libpixlstash/tests/test_prepare.py` holds its input and hash to the Python preprocessing they replace.
+
+**The aesthetic scorer runs without torch.** It is one linear layer over the CLIP image embedding, shipped as a `torch.save` file. `utils/torch_checkpoint.read_state_dict` reads that zip format into numpy arrays with an unpickler that resolves only the names a state dict of tensors uses (`collections.OrderedDict`, `torch._utils._rebuild_tensor_v2` and `_rebuild_parameter`, the `torch.*Storage` classes), so a file that names any other function is refused before it runs, as `torch.load(weights_only=True)` refused it. It also reads the pre-1.6 format (the BiSeNet face parser's). The pickles go through Python's pure-Python unpickler so that `BUILD`, which sets attributes on an object the file made, can be refused; only a state dict's `_metadata` is let through, and dropped. A tensor with more elements than its storage is refused, so a small file cannot ask for a large array, and a compressed archive entry is refused, as `torch.save` never compresses. Every way a bad file fails is raised as `CheckpointError`. `AestheticHead` checks the layer's shape and scores a batch as one matrix product on the CPU. `tests/regression/torch_checkpoints/` holds files torch wrote, including the pinned scorer and the scores `torch.nn.Linear` gave with it.
 
 **A failed aesthetic-scorer load is tried again after a wait.** When `ImageEmbeddingTask._ensure_model` cannot download or read the scorer it sets `_aesthetic_retry_at` to `AESTHETIC_RETRY_AFTER_FAILURE_S` (300 s) from now. Until then `_is_aesthetic_disabled` is true, so pictures are embedded without a score and `fetch_work` leaves out those that need only a score. The first pass after the wait loads the scorer again. While the scorer is wanted but not loaded, `_run_task` drops the pictures that already have an embedding from its batch, so a scorer that fails again does not embed them again, clear their `prompt_match` and queue them for likeness after every wait. Only a CLIP model with no scorer turns scoring off for the life of the process.
 
@@ -1575,9 +1599,9 @@ PixlStash, a ComfyUI on the same machine and (later) AI-toolkit do not fit in on
 | `resources/cuda_checkpoint.py` | Suspends this process's CUDA context while another tenant has the card to itself (#2557); the rollback constant `CUDA_SUSPEND_ENABLED`. |
 | `resources/aitoolkit_tenant.py` | `AiToolkitProbe`, the `TenantProbe` for a local ai-toolkit trainer (§25.20). |
 | `services/vram_history.py` | Learned peaks, the "runs alone" policy and the owner's `auto_exclusive_after_oom`, in the hub. |
-| `gpu_select.py` | Which GPU PixlStash itself runs on, applied before torch loads. |
+| `gpu_select.py` | Which GPU PixlStash itself runs on, applied before CUDA starts. |
 
-**Per-process attribution only as a supplement.** NVML reports per-process memory as NOT_AVAILABLE on Windows WDDM and inside Docker. Each tenant measures itself instead: ComfyUI through `/system_stats` `devices[].torch_vram_total` (its allocator, cache included), PixlStash through `torch.cuda.memory_reserved()`. What nobody claims is "other apps" (`unattributed`). The exception is a ComfyUI mapped to a card here: its figure is the larger of `torch_vram_total` and its process's memory from `Ledger.processes(uuid)`, the process being the one on that card that listens on ComfyUI's port. ComfyUI's dynamic VRAM (`comfy-aimdo`) keeps model weights outside torch's allocator, so `torch_vram_total` alone read 0.16 GB while ComfyUI held 13 GB, and the Tasks tab drew all of it as other apps'. Where NVML cannot attribute, the allocator figure stands alone.
+**Per-process attribution only as a supplement.** NVML reports per-process memory as NOT_AVAILABLE on Windows WDDM and inside Docker. Each tenant measures itself instead: ComfyUI through `/system_stats` `devices[].torch_vram_total` (its allocator, cache included), PixlStash through NVML's figure for its own process on its card (`ledger.pixlstash_usage_mb`), because ONNX Runtime's arenas have no counter to read. The figure includes the CUDA context. Where NVML cannot attribute, PixlStash's row shows what its granted leases reserved. What nobody claims is "other apps" (`unattributed`). The exception is a ComfyUI mapped to a card here: its figure is the larger of `torch_vram_total` and its process's memory from `Ledger.processes(uuid)`, the process being the one on that card that listens on ComfyUI's port. ComfyUI's dynamic VRAM (`comfy-aimdo`) keeps model weights outside torch's allocator, so `torch_vram_total` alone read 0.16 GB while ComfyUI held 13 GB, and the Tasks tab drew all of it as other apps'. Where NVML cannot attribute, the allocator figure stands alone.
 
 **Lease kinds.** `LIGHT` is one PixlStash task, decided on the spot by `try_light` and never queued: refused, the task spills to the CPU (`allow_cpu_spillover`, recorded with `note_on_cpu`) or goes back on its queue after a backoff (`TaskRunner.VRAM_REQUEUE_BASE_S`, doubling to 15 s) while the worker takes the next task. **The single GPU worker never blocks on a lease**: URGENT interactive tasks queue behind it. `HEAVY` is a ComfyUI run, queued FIFO per device (see admission rule 3). `EXCLUSIVE` must have the card to itself. Every GPU-queue task asks for a lease, even with no estimate, so an exclusive lease can keep it off the card; a CPU-queue task asks only when `estimated_vram_mb()` says it needs VRAM. `task_runner._wait_for_vram_budget` (the old gate, which gave up after 1.5 s and gated almost nothing) and the nvidia-smi helpers are gone.
 
@@ -1606,18 +1630,18 @@ A device with no NVML (`measurable: false`: Metal, ROCm) runs heavy work one at 
 
 **State and controls.** `arbiter().snapshot()` is the `resources` block of `GET /workers/progress` (owner only). Every heavy lease's state change, every preemption and every warning is a `resource_lease` event (`integration_architecture.md` §8). `routes/resources.py` holds run-anyway, cancel (which also cancels the held run) and `POST /resources/comfyui/free` (OWNER_ONLY), and the GPU picker (LOCAL_OWNER_ONLY). The ladder's ComfyUI rung records what it freed on the lease (`Lease.comfyui_clear`), which the snapshot reports as the lease's `comfyui_clear` phase.
 
-**Picking PixlStash's GPU (G1-G5).** `gpu_select.apply()` runs first in `app.py`, before anything imports torch: with two or more NVIDIA GPUs it resolves `compute_gpu` (`auto` or a UUID, in `server-config.json`) and sets `CUDA_VISIBLE_DEVICES` to that UUID, so torch and ONNX Runtime see one card as device 0 and every `"cuda"` string keeps working. Auto takes a spare: the biggest card of at least 4 GB that ComfyUI is not on (`comfyui_gpu_uuid`, remembered whenever the GPU list is read; never seen, ComfyUI is taken to be on the first card), else shares the biggest. A `CUDA_VISIBLE_DEVICES` the owner set wins. NVML ignores the variable, so the arbiter still sees every card. `ponytail:` NVIDIA only; AMD and integrated GPUs are not listed.
+**Picking PixlStash's GPU (G1-G5).** `gpu_select.apply()` runs first in `app.py`, before anything starts CUDA (it refuses once `libcuda` is in the process): with two or more NVIDIA GPUs it resolves `compute_gpu` (`auto` or a UUID, in `server-config.json`) and sets `CUDA_VISIBLE_DEVICES` to that UUID, so ONNX Runtime sees one card as device 0 and every `"cuda"` string keeps working. Auto takes a spare: the biggest card of at least 4 GB that ComfyUI is not on (`comfyui_gpu_uuid`, remembered whenever the GPU list is read; never seen, ComfyUI is taken to be on the first card), else shares the biggest. A `CUDA_VISIBLE_DEVICES` the owner set wins. NVML ignores the variable, so the arbiter still sees every card. `ponytail:` NVIDIA only; AMD and integrated GPUs are not listed.
 
 **Start-up.** Little free VRAM at boot no longer pins the session to the CPU in auto mode, nor fails boot with an explicit device; the start-up note names who holds the card. `min_free_vram_mb` is retired.
 
-**Suspending PixlStash's CUDA context (#2557).** `unload_models()` cannot free the CUDA context itself (about 650 MB on an RTX 5090). While another tenant's `EXCLUSIVE` lease is granted on PixlStash's measurable card (a training run; a ComfyUI workflow that runs alone), the poll thread's `_suspend_step` has the Vault queue a `SuspendCuda` `DeviceReleaseTask` on the GPU worker. Once no other PixlStash GPU lease is live (`wants_suspend`), it runs `unload_models()` and then `ResourceArbiter.suspend_pixlstash()`. That reads what the process holds on the card from NVML (`Ledger.own_mb`). Inside a container NVML lists host pids, so none is ours (#2818): the card's used memory is then read through `nvidia-smi` before and after the checkpoint, and the figure is the larger of that difference and an estimate, torch's reserved memory plus `CUDA_CONTEXT_ESTIMATE_MB`, since a training run allocating meanwhile shrinks the difference (the estimate alone when the second read fails). Memory held outside torch's allocator beyond the estimate is left to the restore's safety margin. A card `nvidia-smi` cannot read before the checkpoint is not suspended. It then calls NVIDIA's checkpoint driver API through ctypes (`cuCheckpointProcessLock` + `Checkpoint`; Linux, driver 570+). The process then leaves the card, and what it held moves to host RAM. `_suspend_step` restores it (`Restore` + `Unlock`) once no such lease holds the card (released, or shrunk to `HEAVY` at its first checkpoint). The restore needs a strict fresh reading (`Ledger.devices(strict=True)`, never the last reading) with `_budget_locked` room for that figure, and runs under the arbiter's lock so nothing is granted between the check and the restore. A restore into a full card fails out of memory and cannot be retried: the context is gone until a restart (`cuda_restore_failed` warning), and PixlStash's work stays off the GPU. Measured while suspended: allocations, kernels, `empty_cache` and `torch.cuda.utilization` block until the restore, `mem_get_info` raises, `torch.cuda.synchronize` kills the process, and **every NVML call made in the process blocks**. So while `cuda_checkpoint.suspended()`:
+**Suspending PixlStash's CUDA context (#2557).** `unload_models()` cannot free the CUDA context itself (about 650 MB on an RTX 5090). While another tenant's `EXCLUSIVE` lease is granted on PixlStash's measurable card (a training run; a ComfyUI workflow that runs alone), the poll thread's `_suspend_step` has the Vault queue a `SuspendCuda` `DeviceReleaseTask` on the GPU worker. Once no other PixlStash GPU lease is live (`wants_suspend`), it runs `unload_models()` and then `ResourceArbiter.suspend_pixlstash()`. That reads what the process holds on the card from NVML (`Ledger.own_mb`). Inside a container NVML lists host pids, so none is ours (#2818): the card's used memory is then read through `nvidia-smi` before and after the checkpoint, and the figure is the larger of that difference and an estimate, `CUDA_CONTEXT_ESTIMATE_MB` plus anything still loaded, since a training run allocating meanwhile shrinks the difference (the estimate alone when the second read fails). Memory beyond the estimate is left to the restore's safety margin. A card `nvidia-smi` cannot read before the checkpoint is not suspended. It then calls NVIDIA's checkpoint driver API through ctypes (`cuCheckpointProcessLock` + `Checkpoint`; Linux, driver 570+). The process then leaves the card, and what it held moves to host RAM. `_suspend_step` restores it (`Restore` + `Unlock`) once no such lease holds the card (released, or shrunk to `HEAVY` at its first checkpoint). The restore needs a strict fresh reading (`Ledger.devices(strict=True)`, never the last reading) with `_budget_locked` room for that figure, and runs under the arbiter's lock so nothing is granted between the check and the restore. A restore into a full card fails out of memory and cannot be retried: the context is gone until a restart (`cuda_restore_failed` warning), and PixlStash's work stays off the GPU. Measured while suspended: allocations, kernels, `empty_cache` and `torch.cuda.utilization` block until the restore, `mem_get_info` raises, `torch.cuda.synchronize` kills the process, and **every NVML call made in the process blocks**. So while `cuda_checkpoint.suspended()`:
 
 - `try_light` refuses every lease, URGENT included.
 - `empty_accelerator_cache` (which JoyCaption's unload now goes through) and `unload_models` do nothing.
 - `Vault.stop` leaves the models where they are.
 - The ledger's NVML binding (`_GatedNvml`) answers from `nvidia-smi` (`SmiNvml`). `HardwareMonitor` and the GPU picker read through the same binding.
 
-The device calls made outside a lease are counted in flight with `cuda_checkpoint.enter_device_call`: NVML through the ledger, a search's query encode (on CPU copies while suspended, `InferenceEngine.query_services`), `TagTask`'s model preload and the planner's utilisation sample. A suspend waits for them to drain and turns new ones away. A drain or lock that times out is retried on the next pass; a failed checkpoint is not retried for that lease. A driver that refuses the lock as unsupported (CUresult 801, WSL's libcuda) is treated as one without the API until a restart. The process is not suspended where the card cannot be measured or torch has no CUDA context. UVM and CUDA IPC memory cannot be checkpointed, and nothing in the server uses either; `expandable_segments` allocations restore fine.
+The device calls made outside a lease are counted in flight with `cuda_checkpoint.enter_device_call`: NVML through the ledger, a search's query encode (on CPU copies while suspended, `InferenceEngine.query_services`), `TagTask`'s model preload and the planner's utilisation sample. A suspend waits for them to drain and turns new ones away. It then unloads every model once more (`Vault._release_models`, passed as `release`), because a search may have loaded its encoders onto the GPU since the first unload. ONNX Runtime frees a session's memory with the session, so after that only the context is left, which is what the estimate counts. The context check in `cuda_checkpoint.available()` is itself such a call: made after the lock, it would block until the restore, which runs on the same poll thread. A drain or lock that times out is retried on the next pass; a failed checkpoint is not retried for that lease. A driver that refuses the lock as unsupported (CUresult 801, WSL's libcuda) is treated as one without the API until a restart. The process is not suspended where the card cannot be measured or it has no CUDA context: `cuda_checkpoint.available()` asks the driver whether any device's primary context is active (`cuDevicePrimaryCtxGetState`), which is the context ONNX Runtime's CUDA provider works in, and only once `libcuda` is in the process. The measurements above were taken with a torch context; an ONNX Runtime context is checkpointed by the same driver call, verified by `test_the_driver_suspends_and_restores_a_real_context` on a machine that has the API. UVM and CUDA IPC memory cannot be checkpointed, and nothing in the server uses either; `expandable_segments` allocations restore fine.
 
 **Rollback:** `VRAM_ORCHESTRATION_ENFORCING = False` in `resources/arbiter.py` grants every request at once; decisions are still computed and logged. `CUDA_SUSPEND_ENABLED = False` in `resources/cuda_checkpoint.py` keeps the CUDA context on the card during training.
 
@@ -1625,7 +1649,7 @@ The device calls made outside a lease are counted in flight with `cuda_checkpoin
 
 ### Multi-frame sampling: videos and animated GIFs
 
-A video is sampled across frames at every per-picture stage: `IMAGE_EMBEDDING` averages the CLIP embedding and aesthetic score over 3 evenly spaced frames (`VideoUtils.extract_representative_video_frames`) and keeps frame 0's dHash; `FACE_EXTRACTION` and `FACE_MODEL_REFRESH` detect on frame 0 plus every `frame_count // 3`-th frame; the Florence-2 captioner (`DescriptionWorkflow` and the plugin) tries up to 3 frames for a non-empty caption; the taggers read frame 0 through the cv2 sampler. A clip whose container reports no frame count (a WebM or MKV that a browser's recorder saved without its duration) is sampled at frame 0 alone at each of these stages. **An animated GIF takes the same path** (#1487), through `VideoUtils.is_animated_gif` (a `.gif` whose Pillow `is_animated` is true) or `is_multiframe_file` (video or animated GIF), and cv2 reads and seeks a GIF like a clip. It is consulted **only at those sampling sites**: `.gif` stays in `SUPPORTED_IMAGE_EXTS`, not `VIDEO_EXTENSIONS`, so thumbnails, export, `picture.is_video` and the player still treat it as a picture, and a one-frame GIF is a still everywhere. Export at a reduced size and the image plugins re-encode an animated GIF, WebP or PNG frame by frame through `utils/image_processing/animation.py` (§8). `.gif` is an image extension, so in the face tasks the multi-frame test has to run before the image-extension branch. The perceptual hash stays frame 0's, as a video's does, so tier-2 near-duplicates still compare first frames; the averaged embedding is what changes likeness. Faces found on a later frame have boxes measured on that frame, so every site that crops a face from the decoded first frame (face export, the tagger's quality crop, the character thumbnail) takes `frame_index == 0` faces only. **The lightbox storyboard** (#2147) is the one sampling site that refuses a partial result: `VideoUtils.extract_storyboard_frames` reads `STORYBOARD_FRAMES` (11) frames, tile `i` being frame `round(i * (total - 1) / 10)`, and returns `[]` (logged, naming the frame) if any one of them cannot be read or the clip reports one frame or none, because a strip with a tile missing would put every later tile at the wrong time. Migration `0123` NULLs `image_embedding`, `perceptual_hash`, `aesthetic_score` and `size_bin_index` on every `.gif`, so existing GIFs re-embed and their likeness pairs are rebuilt; their `Face` rows are kept, because deleting them would drop character assignments, so an existing GIF gains later-frame faces only on a manual re-scan or a face-model-pack refresh.
+A video is sampled across frames at every per-picture stage: `IMAGE_EMBEDDING` averages the CLIP embedding and aesthetic score over 3 evenly spaced frames (`VideoUtils.extract_representative_video_frames`) and keeps frame 0's dHash; `FACE_EXTRACTION` and `FACE_MODEL_REFRESH` detect on frame 0 plus every `frame_count // 3`-th frame; the Florence-2 captioner (`DescriptionWorkflow` and the plugin) tries up to 3 frames for a non-empty caption; the taggers read frame 0 through the cv2 sampler. A clip whose container reports no frame count (a WebM or MKV that a browser's recorder saved without its duration) is sampled at frame 0 alone at each of these stages. **An animated GIF takes the same path** (#1487), through `VideoUtils.is_animated_gif` (a `.gif` that `libpixlstash.gif_is_animated` finds a second frame in, as Pillow's `is_animated` does) or `is_multiframe_file` (video or animated GIF), and cv2 reads and seeks a GIF like a clip. It is consulted **only at those sampling sites**: `.gif` stays in `SUPPORTED_IMAGE_EXTS`, not `VIDEO_EXTENSIONS`, so thumbnails, export, `picture.is_video` and the player still treat it as a picture, and a one-frame GIF is a still everywhere. Export at a reduced size and the image plugins re-encode an animated GIF, WebP or PNG frame by frame through `utils/image_processing/animation.py` (§8). `.gif` is an image extension, so in the face tasks the multi-frame test has to run before the image-extension branch. The perceptual hash stays frame 0's, as a video's does, so tier-2 near-duplicates still compare first frames; the averaged embedding is what changes likeness. Faces found on a later frame have boxes measured on that frame, so every site that crops a face from the decoded first frame (face export, the tagger's quality crop, the character thumbnail) takes `frame_index == 0` faces only. **The lightbox storyboard** (#2147) is the one sampling site that refuses a partial result: `VideoUtils.extract_storyboard_frames` reads `STORYBOARD_FRAMES` (11) frames, tile `i` being frame `round(i * (total - 1) / 10)`, and returns `[]` (logged, naming the frame) if any one of them cannot be read or the clip reports one frame or none, because a strip with a tile missing would put every later tile at the wrong time. Migration `0123` NULLs `image_embedding`, `perceptual_hash`, `aesthetic_score` and `size_bin_index` on every `.gif`, so existing GIFs re-embed and their likeness pairs are rebuilt; their `Face` rows are kept, because deleting them would drop character assignments, so an existing GIF gains later-frame faces only on a manual re-scan or a face-model-pack refresh.
 
 ---
 
@@ -2168,14 +2192,15 @@ combined, 0 pixels different.
   drawn on hair: the whole layer is multiplied by `hair_clear` (0 on hair, feathered outside it). The hairline is
   `hairline_row`: per central map column the lowest row of hair above the brows, median over the columns. The hair
   comes from `skin_detail/face_parser.py`: facexlib's BiSeNet face parser (CelebAMask-HQ, classes 17 hair and 18
-  hat; architecture vendored, Apache-2.0), run on the CPU on a square of 2.4 x the face's height scaled to 512 px.
+  hat; Apache-2.0, built as an ONNX graph), run on the CPU on a square of 2.4 x the face's height scaled to 512 px.
   Its 53 MB weights are a declared built-in engine (`face-parser-bisenet`), downloaded from facexlib's release on
-  first use and checked against their SHA-256 before they are renamed into place. They are in torch's format from
-  before 1.6, which `torch.load(weights_only=True)` no longer reads (torch 2.16 refuses it), so
-  `utils/torch_checkpoint.read_state_dict` reads them into numpy arrays, handed to the network as tensors. Its
-  unpickler resolves only the names a state dict of tensors uses (`collections.OrderedDict`, torch's tensor and
-  parameter rebuild functions, the `torch.*Storage` classes), so a file that names any other function is refused
-  before it runs, as `weights_only` refused it. It runs the pickles through Python's pure-Python unpickler so that
+  first use, checked against their SHA-256 before they are renamed into place and again on every load (a file
+  that does not match is deleted unread), and read by `utils/torch_checkpoint.read_state_dict` into an ONNX graph (§3 *Networks built as ONNX graphs*). The file is in
+  the pre-1.6 PyTorch format, which `torch.load(weights_only=True)` refused from torch 2.6, so the hair finder
+  failed on every face until the parser moved to ONNX Runtime. The reader's unpickler resolves only the names a state
+  dict of tensors uses (`collections.OrderedDict`, torch's tensor and parameter rebuild functions, the
+  `torch.*Storage` classes), so a file that names any other function is refused before it runs, as `weights_only`
+  refused it. It runs the pickles through Python's pure-Python unpickler so that
   `BUILD` can be refused (only a state dict's `_metadata` is let through, and dropped), and refuses extension codes
   (copyreg's cache of them is shared by the process and skips `find_class`) and the buffer opcodes (`BYTEARRAY8`
   makes its bytearray at the length the file names before reading a byte). A tensor is built only on a storage the
@@ -2190,7 +2215,7 @@ combined, 0 pixels different.
   holds files torch wrote, in both formats. A
   failed download (offline) skips the face with a plain reason, like any other face that cannot be drawn, and is
   not tried again for `RETRY_AFTER_FAILURE_S` (5 minutes). Only the part of the parser's square inside the picture
-  is scaled, both ways, so a large face costs no more memory than its picture. `apply.parse_hair` imports the parser (and torch) only
+  is scaled, both ways, so a large face costs no more memory than its picture. `apply.parse_hair` imports the parser only
   when a layer has the entry. The hair is measured on the whole picture (the parser's square is larger than the
   crop) and cached like the blur. When neither a saved nor a local hairline is available, the renderer skips
   the fade, draws every outer freckle and still keeps hair clear. In the original parser checks on 7 library faces, the hairline is within 1 map row of the
@@ -2372,11 +2397,24 @@ All taggers and captioners are implemented as `TaggerPlugin` subclasses ([pixlst
 | `wd14` | `WD14Plugin` | `tagger_plugins/wd14.py` | Tags | `SmilingWolf/wd-convnext-tagger-v3` ONNX |
 | `pixlstash_tagger` | `PixlStashTaggerPlugin` | `tagger_plugins/pixlstash_tagger.py` | Tags | `PersonalJeebus/pixlvault-anomaly-tagger` (HF, pinned) |
 | `florence2` | `Florence2Plugin` | `tagger_plugins/florence2.py` | Descriptions | Florence-2 captions **and** the Segment action's detector — see the variant note below |
-| `joycaption` | `JoyCaptionPlugin` | `tagger_plugins/joycaption.py` | Tags + Descriptions | LLaVA-style LLM; `bitsandbytes` optional dep |
+| `joycaption` | `JoyCaptionPlugin` | `tagger_plugins/joycaption.py` | Tags + Descriptions | LLaVA-style LLM as GGUF, run by a pinned `llama-server` (see below) |
 
 **Undesired tags are the owner's, not a plugin's (#4269).** `User.undesired_tags` (a JSON list, NULL reads as none) names tags auto-tagging never adds. `TaggingWorkflow.tag_images` and `tag_quality_crops` drop them from every tagger's result, comparing each tag in its stored form (`normalise_tag`, so `male focus` matches WD14's `male_focus` and a typed `male  focus` is saved as `male focus`). The raw scores keep them: they are the model's calls, and `_resolve_pending_predictions` resolves such a prediction REJECTED because the tag was not applied. Anything that reads prediction rows still sees them: a blocked anomaly tag still lowers the smart score, and the tag scan can propose a blocked tag as missing. A stored value that does not parse reads as none and is logged (`stored_undesired_tags`). The list reaches the engine like the other tagger settings: `Server.apply_user_settings_to_vault` and the config PATCH call `Vault.set_undesired_tags`, `_reapply_engine_settings` hands it to a new engine, and a tag task hands it to the CPU spillover engine. The PATCH takes at most 500 tags of up to 100 characters. Pictures already tagged keep their tags until a re-tag, which first deletes the picture's tags except the ones with `Tag.source` `"human"`, so a listed tag a person added stays. WD14 used to drop a built-in list (`solo`, `male_focus`, `meme`, and two rating names it never emits) itself; it drops nothing now.
 
 **A tag task's preload holds no decoded original (#2745).** It decodes each picture once, cuts the quality crop from the full-resolution image and resizes it to the crop size, reduces the image to what the full pass reads (`TaggingWorkflow.full_pass_input`: the PixlStash tagger's 576 px bilinear square, or WD14's padded 448 px area resize), and drops the original. Each reduction is the model's own first resize, so the tensors are bit-identical to those the preloaded originals produced. The crop is cut for the faces read at queue time, stored with their signature, and cut again from disk when the batch reads different faces. Holding the originals, three tasks of 64 at a time, filled 30 GB on a photo library: 64 × 24 MP held 5.9 GB per task, now 0.1 GB of images. A third-party plugin reads its own files and gets no preloaded image. A batch whose workflow differs from the one the preload was made for (the settings changed while it was queued) preloads again rather than loading originals. Image embeddings are reduced the same way (§7, *An image-embedding preload holds no decoded original*).
+
+#### JoyCaption runs in llama.cpp's server
+
+JoyCaption needs no ML library in the backend. `tagger_plugins/llama_server.py` runs a pinned build of llama.cpp's `llama-server` as a child process, and `JoyCaptionService` sends it OpenAI-style chat requests with the picture as a PNG data URL.
+
+- **The build is pinned by content.** `LLAMA_CPP_BUILD` names one upstream release, and `BUILDS` holds the SHA-256 and size of every archive. `select_build` picks one by platform and device: Metal on an Apple Silicon Mac, CUDA 12 on an NVIDIA card (with upstream's CUDA runtime archive beside it), Vulkan on an AMD card on Linux (upstream has no Linux ROCm build), and the CPU build otherwise. Other platforms are refused by name.
+- **Install is all or nothing.** `install()` streams each archive to a staging folder, refuses it on any size or hash mismatch, and unpacks it allowing only files, folders and, in a tarball, a link to a sibling file. A marker file is written last and the folder is renamed into place, so a cut-off install is never taken for a finished one. A finished install another backend made first is kept, not replaced. The builds live in `user_data_dir("pixlstash")/llama.cpp/`, created private (0700), and **never in the model folder**: the owner can move that folder to a drive other accounts can write to, and this one holds a program we run. `PIXLSTASH_LLAMA_CPP_DIR` moves it for a container. The plugin's own artifact list shows the builds as "llama.cpp server".
+- **The server is reachable only by us.** It binds `127.0.0.1` on a free port and every request but `/health` needs a key made at each start. The key reaches the child in `LLAMA_API_KEY`, never on its command line. The web UI and the `/slots` endpoint are off, CORS allows no real origin, and `--offline` stops it from fetching anything.
+- **Only the command line sets its options.** llama-server also reads `LLAMA_ARG_*` variables and a `config.ini` from `/etc/llama.cpp` and the user's config folder, and either could switch on shell tools, a remote backend or a second API key. So every `LLAMA_*` variable is removed, `XDG_CONFIG_HOME` and `APPDATA` point at an empty folder of ours, and a start whose log says `using config file:` (the `/etc` one, which no variable hides) is stopped with a message naming the file. Variables that look like credentials (`TOKEN`, `SECRET`, `PASSWORD`, `API_KEY`) are not passed on either.
+- **A server is not left behind.** `unload()` stops it, and so does an `atexit` hook. A backend that is killed outright cannot run either, so each start leaves an empty `llama-server-<parent>-<child>.pid` file; the next start stops a child whose parent is gone, but only if the child's executable is still our binary.
+- **The model is a GGUF from the Hub cache.** `concedo/llama-joycaption-beta-one-hf-llava-mmproj-gguf` at a pinned revision: Q4_K (4.9 GB, the default) or Q8_0 (8.5 GB), plus the 0.9 GB vision projector. Each file's SHA-256 is checked on download **and** on load, since the shared Hub cache may already hold a copy from another tool. A match is remembered in `verified-gguf.json` by path, size and modification time, so the 5-9 GB hash runs once per file. A file that does not match is deleted, blob as well as link: the Hub client relinks a blob it still has rather than download it again. A load downloads the files on a miss, as the transformers build did, and `POST /taggers/{name}/download` passes the owner's saved parameters, so the precision they chose is what gets fetched. A `precision` saved by the transformers build (`nf4`, `int8`, `bf16`, `fp16`) maps to the nearest file.
+- **A dead server or a full card fails the batch.** A request the server refuses gives that picture no caption, unless its answer says the card is out of memory (`is_vram_oom`): that raises, as it did for the transformers build, and the task tries the pictures again. A server that has exited raises `LlamaServerError`, because a `None` for every picture left would clear their captions for good (§ *The consequence for callers: an OOM must be allowed to propagate*). The error carries the end of the server's log, so a full card reads as an OOM to `is_vram_oom`: CUDA's "out of memory" and Vulkan's `ErrorOutOfDeviceMemory` both match.
+- **Tags run in parallel slots.** On a GPU the server starts with `tag_batch_size` slots and a batch is sent as that many concurrent requests. On the CPU it has one slot. Each slot holds 2048 tokens: the picture's 729, the prompt and the answer.
 
 #### User-supplied plugins (issue #326)
 
@@ -2484,8 +2522,8 @@ declared":
   answer* and charged the Florence figure. For a CPU-only plugin that is a harmless
   over-charge; for a GPU model that returned 0 merely because it was not resident yet it
   is the under-charge the budget exists to prevent, which is exactly what
-  `JoyCaptionPlugin` used to do — it now bills its full 8 GB footprint until its weights
-  are actually on the CPU. The three docstrings that authors read (`base.py`,
+  `JoyCaptionPlugin` used to do — it now bills its full footprint (~6 GB at Q4_K) until
+  its server is actually running on the CPU. The three docstrings that authors read (`base.py`,
   `plugin_template.py`, `docs/writing-tagger-plugins.md`) state the ambiguity rather than
   leaving it to be discovered. Distinguishing "unknown" from "genuinely zero" would need
   a new sentinel in the published MIT contract, which is a decision for a separate
@@ -2506,10 +2544,20 @@ declared":
 Three things have to move together, and the tests in `tests/test_florence_model_variant.py` pin each:
 
 - **The revision follows the variant.** Every entry pins a HuggingFace commit; an unpinned ref is a silent supply-chain change.
-- **The VRAM figure follows the variant** (`Florence2Service.base_vram_mb`, ~900 MB base vs ~2.6 GB large-ft). A constant pinned to base would under-count the gate and spill.
+- **The VRAM figure follows the variant** (`Florence2Service.base_vram_mb`, ~1.3 GB base vs ~3.9 GB large-ft, float32 weights plus the ONNX Runtime arena; estimates, not yet measured on a GPU). A constant pinned to base would under-count the gate and spill.
 - **The variant is applied at one chokepoint**, `InferenceEngine.ensure_captioning_ready()`, not only in `Florence2Plugin.init()` — `DescriptionWorkflow` and `detect_objects` reach the service directly and never run the plugin's `init`. Switching variants unloads the resident checkpoint so the next load picks up the new one.
 
 No migration is needed: the value is read from `tagger_settings` with a `base` fallback, so existing installs are unchanged.
+
+#### Florence-2 on ONNX Runtime
+
+Florence-2 runs on ONNX Runtime with no PyTorch or `transformers`. The weights are the onnx-community float32 exports, four graphs: `vision_encoder`, `embed_tokens`, `encoder_model` and `decoder_model_merged` (with its key/value cache). `pixlstash/tagger_plugins/florence2_runtime.py` holds everything `transformers` used to do: the prompt for each task token, preprocessing, greedy and beam search, and the post-processor that turns `<loc_N>` tokens into boxes.
+
+- **The export has a bug that the runtime corrects.** The vision tower's channel attention scales by `N ** -0.5`, where `N` is the number of patches. The export traced it at 224 px and froze the four values as constants (1/56, 1/28, 1/14, 1/7). At the 768 px the model runs at they must be 1/192, 1/96, 1/48 and 1/24. `channel_attention_scales()` computes them and the vision session overrides the initializers with `SessionOptions.add_initializer`. Unfixed, captions are fluent but wrong. ORT accepts an unknown initializer name without complaint, so a wrong name would leave the bug in place silently. The parity tests in `tests/test_florence2_runtime.py` catch that: with the override off, they fail.
+- **Generation copies `transformers` 5 exactly**: decoder start `</s>`, `<s>` forced first, `</s>` forced at the last step, `no_repeat_ngram_size=3`, and the beam search's early-stopping heuristic and length normalisation. Each was shown to matter by mutation.
+- **Parity.** `tests/regression/florence2_reference.json` holds 40 answers from the torch model in float32 on the CPU (25 base, 15 large-ft) across five tasks: detailed captions, `<OD>`, dense region captions, `<OCR_WITH_REGION>` and open-vocabulary detection. The ONNX runtime reproduces every large-ft answer exactly and 23 of 25 base answers. The other two move one box edge by one bin. That comes from preprocessing: Pillow's bicubic resize differs from torchvision's by up to two levels per pixel. The test allows two bins.
+- **Accelerators.** On CUDA all four graphs run on the CUDA execution provider. CoreML (Apple) and MIGraphX (AMD) compile a graph for each input shape, and the text graphs see a new sequence length at every token, so under them only the vision encoder goes to the GPU. A failed run on the accelerator moves the service to the CPU, as before.
+- **CPU memory.** A session on the CPU runs without ONNX Runtime's memory arena and its memory pattern (`_session_options`). Both keep memory sized for every shape seen so far, and the decoder sees a new shape at every token. With them the base model took 9.5 GB for eight pictures, against 3.6 GB for `transformers`; without them it takes about 4.3 GB at about the same speed.
 
 ### `TaggerPlugin` ABC
 
@@ -2563,17 +2611,47 @@ Before it, the question was spelled `torch.cuda.is_available()` in seventeen
 places, so "has a GPU" and "has CUDA" were the same sentence and an Apple
 Silicon Mac — whose GPU is real and roughly twenty times faster than its CPU at
 tagging — was told it had none. **No code path may infer "CPU" from "not
-CUDA".** A fourth backend is an entry in `_ACCELERATOR_PROBES` plus a dtype,
-cache and provider answer in the three functions that switch on the name.
+CUDA".**
+
+The host is read without any ML library. `read_host()` returns a `Host`: the
+NVIDIA cards `CUDA_VISIBLE_DEVICES` leaves this process (from the ledger's NVML
+readings, in the variable's order, with each card's compute capability),
+whether ROCm drives an AMD GPU and its cards' memory from the `amdgpu`
+driver's `sysfs` files, and whether this is Apple Silicon. The variable is
+read as CUDA reads it, up to the first entry that matches no card, a card
+named twice, or a UUID prefix that fits two. A MIG slice is not matched: NVML
+lists whole cards here, so PixlStash logs that it runs on the CPU and asks
+for the whole GPU's index or UUID. `/dev/kfd` exists wherever `amdgpu` loads,
+integrated GPUs included, so an AMD card counts only with
+`AMD_MIN_VRAM_MB` (4 GB) of its own memory; where `sysfs` lists no AMD card
+at all, `/dev/kfd` alone is trusted. NVIDIA and
+AMD are both `cuda`, as they were under torch's ROCm build; the provider list
+decides which execution provider runs the session. `device_memory(device)`
+names the card PixlStash runs on with its free memory, and on Apple Silicon
+gives Metal's working set (two thirds of RAM) as both total and free. Every
+function that depends on the hardware takes an optional `Host`, which is how
+`tests/test_rocm_device_check.py` and `tests/test_mps_device_check.py`
+describe CUDA, ROCm and Metal hosts on a CPU-only runner. A fourth backend is a
+field of `Host`, an entry in `_ACCELERATOR_PROBES` and a provider answer in
+`onnx_execution_providers`.
+
+The start-up check (`StartupChecks._check_device_and_vram`) warns when the GPU
+is there but ONNX Runtime's build cannot reach it: no CUDA provider on NVIDIA,
+no MIGraphX or ROCm provider on AMD, no CoreML on a Mac. The models then run
+on the CPU while the device stays set, so JoyCaption's own llama.cpp build can
+still use the GPU. The settings screen's device memory comes from NVML per
+process; where Windows hides that figure it shows the card's own use, on AMD
+the card's `sysfs` figures, and on a Mac this process's resident memory
+against the working set.
 
 | Model | CUDA | Apple Silicon | Notes |
 |---|---|---|---|
-| `pixlstash_tagger` | fp16 | **MPS, fp16** | Measured on the ConvNeXt-B tagger: 23.7x over CPU, fp16 tag-identical to fp32 and to CPU (max confidence drift 0.0019, no label moved >0.01), ~45 % less device memory. The DINOv3 ViT-B/16 that replaced it is tag-identical in fp16 on CUDA against fp32 on CPU (max drift 0.003); its MPS speed and fp16 parity are not yet measured |
+| `pixlstash_tagger` | ONNX CUDA EP, fp32 | **CoreML EP, fp16 weights** | Runs on ONNX Runtime as a graph built from its weights (`inference/graphs/dinov3.py`). Under MIGraphX each batch is padded to the batch size, so the provider sees one shape per picture size. CoreML could not build the graph with its sizes open ("error code: -14" on an M1), so under CoreML the graph gets float16 weights (`float16.float16_copy`; the attention scores stay float32, one passed 65,504) and `graphs.builder.FixedShapeSessions` builds one session per picture size, each for one picture, with `RequireStaticInputShapes`. It holds two: the full picture and one crop size. The full size is built at load. Each session's graph carries `COREML_CACHE_KEY`, a digest of the graph's bytes and the sizes: ONNX Runtime otherwise keys the compiled-model cache of a graph built in memory on its names, so a new checkpoint would load the old one's compiled model. Measured on an M1: 216 ms a picture at 576 px against 1,041 ms on the CPU, 169 MB of compiled weights. A size CoreML cannot build raises `ShapeCompileError`; at load or in a run the tagger then moves to the CPU, and stays there for later loads, rather than stop. An out-of-memory on the GPU also rebuilds the session on the CPU and runs the batch again there |
 | `wd14` | ONNX CUDA EP | **CoreML EP** | 3.4x. `ModelFormat: MLProgram` is mandatory — the provider's `NeuralNetwork` default fails on this model outright |
-| CLIP (`clip_service`) | fp16 | **MPS, fp32** | 1.8x. fp16 not adopted: embedding drift under cosine search is unmeasured |
-| SBERT (`sbert`) | inherits device | **MPS** | 2.1x, no code change — the device string passes straight through |
-| `florence2` | fp16 | **MPS, fp16** | Held on the CPU until #1786: fp32 on MPS was correct (6/6 captions byte-identical) but only 1.15x. fp16 is the checkpoint's own dtype, so the load casts nothing. The fp16 speed-up is not yet measured; `scripts/bench_florence_mps.py` times captions and detection against the CPU |
-| `joycaption` | nf4 / fp16 | **CPU** | Blocked: its default `nf4` precision needs `bitsandbytes`, which has no MPS backend |
+| CLIP (`clip_service`) | ONNX CUDA EP | **CoreML EP** | Runs on ONNX Runtime, fp32. Immich's export takes a batch of one at a fixed shape (224 px, 77 tokens), so each half is compiled once and images run one at a time. `tests/regression/clip_reference_vectors.json` holds it to open_clip's vectors within 1e-5 on the CPU. CoreML speed and parity, and the CUDA throughput of batch-of-one, are not yet measured. A failed run on the accelerator moves the service to the CPU |
+| SBERT (`sbert`) | ONNX CUDA EP | **CPU** | Runs on ONNX Runtime. Held on the CPU on a Mac: every batch of texts has a new length, and the CoreML EP compiles a graph per input shape (see InsightFace below). The model is 90 MB. |
+| `florence2` | ONNX CUDA EP | **CoreML EP (vision encoder only)** | Runs on ONNX Runtime, fp32. The text graphs stay on the CPU under CoreML because their input shape changes at every token. Speed and parity on CoreML and CUDA are not yet measured; `scripts/bench_florence_mps.py` times captions and detection against the CPU |
+| `joycaption` | GGUF Q4_K / Q8_0 on llama.cpp CUDA (Vulkan on AMD) | **Metal (llama.cpp)** | Runs in a `llama-server` child process with every layer on the GPU. Its memory is system RAM that the description workflow's VRAM charge does not cover. Speed on Metal is not yet measured |
 | InsightFace (face pipeline) | ONNX CUDA EP | **CPU** | Blocked, measured: `det_10g` has a dynamic input shape and CoreML raises "Invalid shape for output feature `_448`" on the first detection |
 
 The safety nets are per-accelerator, not CUDA-only, and that matters more than
@@ -2636,13 +2714,13 @@ library switch do not preload, so neither waits for the models.
 tagger load and the Grad-CAM pass to an `AnomalyRegionTask`
 (`tasks/anomaly_region_task.py`) on the GPU queue at `URGENT` priority and waits
 for it with `submit_and_wait`; the request thread only checks the cache, finds
-the file and decodes it. On the DINOv3 ViT tagger the CAM hooks the encoder's
-final layernorm and reshapes the patch tokens (CLS and the four registers
-dropped) to the `H/16 x W/16` grid. The head mean-pools those tokens, so their
-gradient is the same everywhere and the map is the plain class-activation map of
-that half of the head. This runs on every host, not only Metal: Grad-CAM casts
-the shared tagger to fp32 in place for its backward pass, so on CUDA too a tag
-batch beside it would have met fp32 weights. A request that times out (503
+the file and decodes it. The CAM reads the final layer norm's patch tokens (CLS
+and the four registers dropped) on the `H/16 x W/16` grid. The head mean-pools
+those tokens, so their gradient is the same everywhere and the map is the plain
+class-activation map of that half of the head, worked out in closed form from
+the head's weights (*Networks built as ONNX graphs*). It is one forward pass on
+the shared session and changes nothing on it, so it needs no lock against a tag
+batch. The task still runs on the GPU queue. A request that times out (503
 after 120 s) cancels its task, as every `submit_and_wait` timeout does, so a
 burst of abandoned hints never reaches the worker.
 
@@ -2675,31 +2753,25 @@ unified memory it would hand a small machine half its total RAM. The ceiling the
 slider offers stays `max_vram_budget_gb()`, i.e. Metal's working set, so the
 owner can raise the budget but not past what the driver will honour.
 
-Batch sizing charges a memory model per device *and* per dtype.
-`PIXLSTASH_TAGGER_MPS_*` (450 MB + 340 MB/image, 280 MB/image in fp16) are an
-**estimate** for the DINOv3 ViT tagger: the ConvNeXt tagger's measured MPS peak
-plus what the ViT's unfused attention adds at batch 8 on CUDA, since MPS is
-assumed to materialise the attention matrix. They are kept beside the CUDA pair
-(`700 + 90n`, which the ViT measures under with fused attention) rather than
-replacing it; neither was measured against the other's hardware. **WD14's figures are CUDA
+Batch sizing charges a memory model per device. The tagger runs float32 on
+ONNX Runtime everywhere, with attention unfused. `PIXLSTASH_TAGGER_MPS_*`
+(450 MB + 340 MB/image) are an **estimate**: the ConvNeXt tagger's measured
+fp32 MPS peak plus what the ViT's unfused attention adds at batch 8.
+`PIXLSTASH_TAGGER_CUDA_*` (800 MB + 170 MB/image) are an **estimate** too: the
+graph's arena grew about 160 MB per 576 px picture on the CPU, on top of the
+CUDA context and 345 MB of float32 weights. torch's fp16 path with fused
+attention measured 700 + 90n; neither new pair is measured on its hardware. **WD14's figures are CUDA
 measurements reused unverified on the CoreML path**, where ORT's arena
 accounting is not comparable; the concurrency cap binds first on Apple Silicon,
 but a batch sized from them there is not sized from evidence.
 
 **JoyCaption stays selectable on Apple Silicon and says what it costs.** It
-bills ~8 GB for weights plus ~0.5 GB per image, taken from the same RAM the OS
-and everything else is using — so an 8 GB machine cannot run it at all and a
-16 GB one is tight. The warning is surfaced in the `precision` parameter's own
+needs ~6 GB at Q4_K plus ~0.25 GB per parallel slot, taken from the same RAM
+the OS and everything else is using — so an 8 GB machine cannot run it at all
+and a 16 GB one is tight. The warning is surfaced in the `precision` parameter's own
 help text (computed per host, so the Auto-tagging screen renders it where the
-choice is made) and in the plugin `description`, not only in a log line.
-
-Note what the constraint is *not*: bitsandbytes supports Apple Silicon.
-`supported_torch_devices` lists `mps`, and upstream marks both LLM.int8() and
-QLoRA 4-bit as supported on macOS arm64 — only the 8-bit *optimizers* are
-unimplemented, and those are a training feature nothing here uses. NF4 and INT8
-quantisation run on MPS through the device-agnostic `default` backend rather
-than tuned Metal kernels, so they work but may be slow. This paragraph
-originally asserted the opposite; the claim was never measured and was wrong.
+choice is made) and in the plugin `description`, not only in a log line. It
+runs on Metal: llama.cpp's Mac build has the Metal backend in the same binary.
 
 The `InferenceEngine` also exposes workflow accessor properties that wrap the tagger services:
 
@@ -2707,7 +2779,7 @@ The `InferenceEngine` also exposes workflow accessor properties that wrap the ta
 |----------|---------------|---------|
 | `tagging_workflow` | `inference/workflows/tagging.py` | All enabled tag plugins (union) |
 | `description_workflow` | `inference/workflows/description.py` | Active description plugin (Florence-2 fallback) |
-| `text_embedding_workflow` | `inference/workflows/text_embedding.py` | SentenceTransformer + CLIP text |
+| `text_embedding_workflow` | `inference/workflows/text_embedding.py` | SBERT + CLIP text |
 | `face_embedding_workflow` | `inference/workflows/face_embedding.py` | InsightFace 512-d embeddings |
 | `clip_embedding_workflow` | `inference/workflows/clip_embedding.py` | CLIP image embeddings |
 
@@ -6768,7 +6840,7 @@ The authz refactor (§16.2) moved this class off `require_user_id` and onto decl
 
 ### 16.4 How authentication reaches the database (issue #651)
 
-**Authentication reads run on the read path, never the serialised writer queue.** `VaultDatabase` has a single writer thread (§13); `run_task` enqueues onto it and `run_immediate_read_task` bypasses it entirely (opening its own `Session` under the `_EngineRWLock` read side). `DBPriority.IMMEDIATE` only wins queue *ordering* — the worker loop still runs the in-flight task's session to completion before it dequeues anything — so every authenticated request used to inherit the full duration of whatever background batch happened to be committing (amplified by the `metadata_hash` after-flush hook, which issues several queries per dirty picture inside the write transaction). The four auth reads therefore use `run_immediate_read_task`:
+**Authentication reads run on the read path, never the serialised writer queue.** `VaultDatabase` has a single writer thread (§13); `run_task` enqueues onto it and `run_immediate_read_task` bypasses it entirely (opening its own `Session` under the `_EngineRWLock` read side). `DBPriority.IMMEDIATE` only wins queue *ordering* — the worker loop still runs the in-flight task's session to completion before it dequeues anything — so every authenticated request used to inherit the full duration of whatever background batch happened to be committing (amplified by the `metadata_hash` hook, which then issued several queries per dirty picture at every flush; see §18.3). The four auth reads therefore use `run_immediate_read_task`:
 
 | Read | `auth.py` |
 |---|---|
@@ -7026,7 +7098,7 @@ Four rules sit beside the registry and the gate. Each is a property of a token o
 3. **Face extraction** *(GPU)* — InsightFace populates `Face` rows.
 4. **Quality** *(CPU)* — OpenCV metrics → `Quality` row; emits `QUALITY_UPDATED` internally (used to invalidate server stats cache; not currently pushed to WS clients).
 5. **Description** *(GPU)* — Caption text written to sidecar `.txt`; emits `CHANGED_DESCRIPTIONS`, which clients receive as `descriptions_changed`.
-6. **Embeddings** *(GPU)* — CLIP image embedding + SentenceTransformer caption embedding stored as BLOBs on `Picture`.
+6. **Embeddings** *(GPU)* — CLIP image embedding + SBERT caption embedding stored as BLOBs on `Picture`.
 7. **Tagging** *(GPU)* — WD14 + PixlStash tagger write `TagPrediction` rows; emits `CHANGED_TAGS`.
 8. **Smart score** *(GPU)* — Combines image embedding, anchors, and penalised tags into `Picture.smart_score`.
 9. **Likeness** — Pairwise CLIP similarity (`PictureLikeness`) + per-character likeness parameters.
@@ -7091,7 +7163,13 @@ it. The whole schedule is gated by the
 
 ### 18.3 `metadata_hash`
 
-Every `Picture` row carries a `metadata_hash` column — a SHA-256 fingerprint of its user-visible columns plus its tag list. The hash is recomputed by an `after_flush` hook (`_after_flush_hash_updater` in `database.py`) on any write that mutates a picture or its tags/faces, using a Core SQL `UPDATE` so the change commits with the same transaction without re-firing the hook. The hook sees only ORM objects, so a write it cannot see (a Core `UPDATE` or `DELETE`, or membership rows removed with their set) sets `metadata_hash` to `NULL` instead, and `compare_hashes`, the snapshot manifest and `preview_full` compute a `NULL` hash when they read it.
+Every `Picture` row carries a `metadata_hash` column — a SHA-256 fingerprint of its user-visible columns plus its tag list. It is recomputed on any write that mutates a picture or its tags/faces, using a Core SQL `UPDATE` so the change commits with the same transaction without re-firing the flush hooks.
+
+The recompute happens **once per commit, not once per flush.** Each flush only notes the dirty picture ids (`_after_flush_hash_updater` in `database.py`). A `before_commit` hook (`_before_commit_hash_writer`) flushes once more and then hashes them all in one batched read and one executemany `UPDATE`. A writer task that looks pictures up one at a time with `session.get` autoflushes once per picture. When every flush hashed, a 32-picture batch cost about 256 statements. Each statement lets go of the GIL and waits to get it back, so such writes took seconds under load, with every other write queued behind them. `before_commit` also fires when a savepoint is released. There the hashes are written but the ids stay pending, because an enclosing savepoint rolled back later would undo those writes. The real commit hashes them again. For the same reason pending ids are never dropped on a rollback. Hashing a picture whose change was rolled back writes its current hash, which is correct.
+
+Even so, a writer task should load its batch with one query before it changes anything, as `ComfyUIExtractionTask`'s `persist` does: each `session.get` that misses the identity map still costs a flush and a SELECT.
+
+The hooks see only ORM objects, so a write they cannot see (a Core `UPDATE` or `DELETE`, or membership rows removed with their set) sets `metadata_hash` to `NULL` instead, and `compare_hashes`, the snapshot manifest and `preview_full` compute a `NULL` hash when they read it.
 
 The hash is used to:
 
@@ -7485,7 +7563,7 @@ flowchart LR
         WD14[WD14 Tagger]
         PixlStash[PixlStash Tagger]
         Insight[InsightFace]
-        ST[SentenceTransformer]
+        ST[SBERT]
     end
 
     UI -->|REST| Routes
@@ -7670,7 +7748,7 @@ sequenceDiagram
 3. **CPU / GPU queue separation** — `TaskRunner` keeps GPU work single-threaded to avoid CUDA contention while keeping CPU work parallel.
 4. **VRAM gating** — GPU-heavy tasks are blocked when free VRAM is below a threshold (`User.max_vram_gb`).
 5. **Lazy ML loading** — models are loaded on first use and may be unloaded after idle, controlled by `keep_models_in_memory`.
-5b. **Lazy ML *imports*** — the ML libraries themselves (`torch`, `torchvision`, `transformers`, `sentence_transformers`, `open_clip`, `insightface`, `onnxruntime`) are **never imported at module scope on the server's import path**. They are imported inside the function that first needs them; annotations that reference their types use `from __future__ import annotations` plus a `TYPE_CHECKING` block. See §3 → *ML import discipline*.
+5b. **Lazy ML *imports*** — the ML libraries themselves (`torch`, `torchvision`, `transformers`, `tokenizers`, `open_clip`, `insightface`, `onnxruntime`) are **never imported at module scope on the server's import path**. They are imported inside the function that first needs them; annotations that reference their types use `from __future__ import annotations` plus a `TYPE_CHECKING` block. See §3 → *ML import discipline*.
 6. **Event bus** — `EventType`-tagged broadcasts let the frontend stay reactive without polling.
 7. **Embeddings in-database** — all vectors live in SQLite as `BLOB`s; similarity search is in-process NumPy.
 8. **Plugin extensibility** — image plugins are discovered through `PluginRegistry`; new transformations drop into `image_plugins/built-in/` (or a user directory) and become available automatically.
@@ -15730,11 +15808,23 @@ resolved on each call so a library switch is seen. A scene PATCH's `camera` and
   does, with `PreviewImage` outputs, so only the finished picture is imported
   (`_import_output_images`) and filed as a still take; a scene deleted
   meanwhile keeps nothing. Everything but the
-  renders runs on the CPU. The body model's packages (anny, roma, trimesh,
-  warp-lang, rtmlib) are not dependencies: `POST /studio/figures/install`
-  (`LOOPBACK_OWNER_ONLY`) pip-installs them, wheels only, hash-pinned,
-  `--no-deps`, into a folder per pin set under the user data dir, which
-  `extra.activate` puts last on `sys.path`.
+  renders runs on the CPU. The body is Anny's (NAVER, Apache-2.0, on
+  MakeHuman's CC0 assets) without Anny, PyTorch or roma: the Studio's one
+  build (fixed age, muscle, weight and proportions) is linear in the height
+  phenotype for each gender, so `scripts/bake_anny_body.py` stores it in
+  `data/studio_figures/anny_body.npz` (0.8 MB, float32) as the body at
+  height 0 and its change per unit of height, with the rig, skinning weights
+  and faces. `studio_figures/body.py` poses it as Anny's `local-bone`
+  parameterisation with Blender bone frames does, to 2e-7 m of Anny's own
+  output (`tests/test_studio_figures_body_model.py`). The pose fit is
+  `scipy.optimize.least_squares` (Levenberg-Marquardt) on the old Adam loss's
+  terms, about 0.2 s instead of 11 s. It meets the same targets; it settles
+  further where only the weak pull to rest holds the pose (the hands' roll,
+  the standing knee), up to 4 cm from where 600 Adam steps had stopped. The
+  pose detector's package (rtmlib) is not a dependency:
+  `POST /studio/figures/install` (`LOOPBACK_OWNER_ONLY`) pip-installs it,
+  wheels only, hash-pinned, `--no-deps`, into a folder per pin set under the
+  user data dir, which `extra.activate` puts last on `sys.path`.
 - **No Workbench.** The Workbench (a set per project that takes landed on)
   was taken out. A library that had one keeps it as a plain picture set; its
   `studio_item` row of kind `workbench` is read by nothing, since the

@@ -1,33 +1,43 @@
-"""JoyCaption tagger/captioner plugin (Milestone 1.3b)."""
+"""JoyCaption tagger and captioner, run by llama.cpp's ``llama-server``.
+
+The model is JoyCaption Beta One as GGUF: a quantised Llama 3.1 8B and a
+SigLIP vision projector, pinned by revision and by SHA-256. A pinned
+``llama-server`` build runs it in a child process (see :mod:`llama_server`),
+so the plugin needs neither torch, transformers nor bitsandbytes.
+"""
 
 from __future__ import annotations
 
+import base64
+import hashlib
+import io
+import json
 import os
+import tempfile
 import threading
 import time
-import traceback
+from dataclasses import dataclass
 from typing import Any, Optional
 
-import torch
 from PIL import Image
 
 from pixlstash.pixl_logging import get_logger
 from pixlstash.resources.ledger import fits_in_ram
+from pixlstash.tagger_plugins import llama_server
 from pixlstash.tagger_plugins.base import TagResult, TaggerPlugin
-from pixlstash.utils.accelerator import (
-    empty_accelerator_cache,
-    is_apple_silicon,
-    physical_memory_mb,
-)
-from pixlstash.utils.model_utils import from_pretrained_local_first, locked_ml_import
+from pixlstash.tagger_plugins.llama_server import LlamaServer, LlamaServerError
+from pixlstash.utils.accelerator import is_apple_silicon, physical_memory_mb
+from pixlstash.utils.atomic_write import replace_file
+from pixlstash.utils.model_utils import hub_files_local_first
 from pixlstash.utils.service.caption_utils import sanitise_tag
 from pixlstash.utils.vram_utils import is_vram_oom
 
 logger = get_logger(__name__)
 
-_MODEL_NAME = "fancyfeast/llama-joycaption-beta-one-hf-llava"
-_MODEL_REVISION = "ebf414ea497a020da0f82df3913e5b6cb8e9663a"  # Pinned; avoids a HF network round-trip on every load.
+GGUF_REPO = "concedo/llama-joycaption-beta-one-hf-llava-mmproj-gguf"
+GGUF_REVISION = "acfe6bf78ae4e411cd5c7c8f4a71ba01f26a5b97"
 
+_SYSTEM_PROMPT = "You are a helpful image analysis assistant."
 _DEFAULT_DESCRIPTION_PROMPT = "Write a long detailed description for this image."
 _DEFAULT_TAG_PROMPT = (
     "Generate only comma-separated Danbooru tags. "
@@ -37,12 +47,82 @@ _DEFAULT_TAG_PROMPT = (
     "Use precise Danbooru syntax. No extra text."
 )
 
-_BASE_VRAM_MB = 8_000  # NF4/INT8 quantised footprint
-_PER_IMAGE_VRAM_MB = 512
-# On the CPU the model loads in float32 whatever the precision: 8.5B x 4 bytes.
-_CPU_RAM_MB = 34_000
+
+@dataclass(frozen=True)
+class GgufFile:
+    """One file of the GGUF repo, pinned by content."""
+
+    filename: str
+    sha256: str
+    size: int
+
+    @property
+    def size_mb(self) -> int:
+        return self.size // (1024 * 1024)
+
+
+_PROJECTOR = GgufFile(
+    "llama-joycaption-beta-one-llava-mmproj-model-f16.gguf",
+    "94002cb5c354c7c9e538e64f37d593db9eceeca2e94573bae6cd3b2bd8bb1952",
+    877771808,
+)
+_WEIGHTS: dict[str, GgufFile] = {
+    "q4_k": GgufFile(
+        "Llama-Joycaption-Beta-One-Hf-Llava-Q4_K.gguf",
+        "e8ae55dd07e61d541ab741d6ed63e7810192cea65d7ef8cda69b2a99fb06dc15",
+        4920735936,
+    ),
+    "q8_0": GgufFile(
+        "Llama-Joycaption-Beta-One-Hf-Llava-Q8_0.gguf",
+        "914fccbc28d0bdf87bab2937f58707bbc33556021664cd16a9666607d4058b99",
+        8540772544,
+    ),
+}
+DEFAULT_PRECISION = "q4_k"
+# What a setting saved by the transformers build means now. NF4 was the 4-bit
+# default; the 8-bit and 16-bit choices get the 8-bit file, the closest one
+# that is still downloaded.
+_LEGACY_PRECISIONS = {"nf4": "q4_k", "int8": "q8_0", "bf16": "q8_0", "fp16": "q8_0"}
+
+# Each slot holds one picture (729 tokens from the projector), the prompt and
+# the answer, which is at most 1024 tokens by the schema below.
+_CONTEXT_PER_SLOT = 2048
+# The KV cache of one slot: 32 layers x 8 heads x 128 dims x 2 (K and V) x
+# 2 bytes, 128 KiB a token.
+_PER_IMAGE_VRAM_MB = _CONTEXT_PER_SLOT * 128 // 1024
+# The compute buffers llama.cpp allocates beside the weights.
+_COMPUTE_MB = 600
+_BASE_VRAM_MB = _WEIGHTS[DEFAULT_PRECISION].size_mb + _PROJECTOR.size_mb + _COMPUTE_MB
+# On the CPU every layer runs there, so the most a description waits is longer.
+_CPU_ANSWER_TIMEOUT_S = 1800.0
+_GPU_ANSWER_TIMEOUT_S = 300.0
+_ALL_LAYERS = 999
 
 _VIDEO_EXTS = frozenset({".mp4", ".avi", ".mov", ".mkv", ".webm", ".flv", ".wmv"})
+
+
+def resolve_precision(value: Any) -> str:
+    """The GGUF quantisation a saved ``precision`` setting asks for."""
+    text = str(value or DEFAULT_PRECISION).strip().lower()
+    if text in _WEIGHTS:
+        return text
+    if text in _LEGACY_PRECISIONS:
+        return _LEGACY_PRECISIONS[text]
+    logger.warning(
+        "[JoyCaption] Unknown precision %r; using %s.", value, DEFAULT_PRECISION
+    )
+    return DEFAULT_PRECISION
+
+
+def footprint_mb(precision: str, slots: int) -> int:
+    """Memory the server takes for *precision* with *slots* parallel requests."""
+    weights = _WEIGHTS[resolve_precision(precision)]
+    return (
+        weights.size_mb
+        + _PROJECTOR.size_mb
+        + _COMPUTE_MB
+        + _PER_IMAGE_VRAM_MB * max(1, slots)
+    )
 
 
 def _resize_to_max_dim(image: Image.Image, max_dim: int) -> Image.Image:
@@ -54,59 +134,217 @@ def _resize_to_max_dim(image: Image.Image, max_dim: int) -> Image.Image:
     return image.resize(new_size, Image.LANCZOS)
 
 
+def _image_url(image: Image.Image) -> str:
+    """*image* as a PNG data URL, the form the chat API takes."""
+    buffer = io.BytesIO()
+    image.save(buffer, format="PNG")
+    return "data:image/png;base64," + base64.b64encode(buffer.getvalue()).decode()
+
+
+def _sha256_of(path: str) -> str:
+    digest = hashlib.sha256()
+    with open(path, "rb") as fh:
+        for block in iter(lambda: fh.read(8 * 1024 * 1024), b""):
+            digest.update(block)
+    return digest.hexdigest()
+
+
+# Which GGUF files were hashed and matched, so the 5-9 GB hash runs once per file.
+_STAMPS_FILE = "verified-gguf.json"
+_STAMPS_LOCK = threading.Lock()
+
+
+def _stamps_path() -> str:
+    return os.path.join(llama_server.engine_root(), _STAMPS_FILE)
+
+
+def _read_stamps() -> dict[str, list]:
+    try:
+        with open(_stamps_path(), encoding="utf-8") as fh:
+            stamps = json.load(fh)
+    except FileNotFoundError:
+        return {}
+    except (OSError, ValueError) as exc:
+        logger.warning(
+            "[JoyCaption] Could not read %s (%s); the model files are hashed again.",
+            _stamps_path(),
+            exc,
+        )
+        return {}
+    return stamps if isinstance(stamps, dict) else {}
+
+
+def _write_stamps(stamps: dict[str, list]) -> None:
+    path = _stamps_path()
+    fd, partial = tempfile.mkstemp(
+        prefix=_STAMPS_FILE, suffix=".partial", dir=os.path.dirname(path)
+    )
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as fh:
+            json.dump(stamps, fh)
+        replace_file(partial, path)
+    except OSError as exc:
+        logger.warning(
+            "[JoyCaption] Could not record which model files were checked (%s); "
+            "they are hashed again on the next load.",
+            exc,
+        )
+        if os.path.exists(partial):
+            os.remove(partial)
+
+
+def _discard(path: str) -> None:
+    """Delete a cached file: the blob it resolves to, then the link to it.
+
+    Deleting only the link is not enough. The Hub client relinks a blob it
+    still has instead of downloading it again.
+    """
+    for target in dict.fromkeys((os.path.realpath(path), path)):
+        try:
+            os.remove(target)
+        except FileNotFoundError:
+            logger.debug("[JoyCaption] %s was already gone", target)
+
+
+def _verify(path: str, gguf: GgufFile) -> None:
+    """Refuse *path* unless it is *gguf*. A refused file is deleted.
+
+    The full hash runs once per file and is remembered by path, size and
+    modification time, so a file that changes is hashed again.
+    """
+    real = os.path.realpath(path)
+    size = os.stat(real).st_size
+    if size != gguf.size:
+        _discard(path)
+        raise RuntimeError(
+            f"{GGUF_REPO}/{gguf.filename} is {size} bytes, not the pinned "
+            f"{gguf.size}. It was deleted; it is downloaded again on the next try."
+        )
+    with _STAMPS_LOCK:
+        stat = os.stat(real)
+        stamp = [stat.st_size, stat.st_mtime_ns, gguf.sha256]
+        stamps = _read_stamps()
+        if stamps.get(real) == stamp:
+            return
+        logger.info("[JoyCaption] Checking the SHA-256 of %s …", gguf.filename)
+        got = _sha256_of(real)
+        if got != gguf.sha256:
+            _discard(path)
+            raise RuntimeError(
+                f"{GGUF_REPO}/{gguf.filename} has SHA-256 {got}, not the pinned "
+                f"{gguf.sha256}. It was deleted; it is downloaded again on the "
+                "next try."
+            )
+        stamps[real] = stamp
+        _write_stamps(stamps)
+
+
+def _verified_gguf(files: list[GgufFile]) -> list[str]:
+    """Paths to *files*, downloaded on a miss, each checked against its pin."""
+    paths = hub_files_local_first(
+        GGUF_REPO, [gguf.filename for gguf in files], GGUF_REVISION
+    )
+    for gguf, path in zip(files, paths):
+        _verify(path, gguf)
+    return paths
+
+
+def _cached_gguf(files: list[GgufFile]) -> list[str] | None:
+    """Paths to *files* in the Hub cache, or None when any is missing."""
+    # Local import: huggingface_hub is only needed to find the files.
+    from huggingface_hub import try_to_load_from_cache
+
+    paths = []
+    for gguf in files:
+        try:
+            path = try_to_load_from_cache(
+                GGUF_REPO, gguf.filename, revision=GGUF_REVISION
+            )
+        except (OSError, ValueError) as exc:
+            logger.warning(
+                "[JoyCaption] Could not look up %s in the Hub cache: %s",
+                gguf.filename,
+                exc,
+            )
+            return None
+        if not isinstance(path, str) or not os.path.isfile(path):
+            return None
+        paths.append(path)
+    return paths
+
+
+def _sampling_options(parameters: dict[str, Any]) -> dict[str, Any]:
+    """The chat request's sampling fields from the plugin parameters.
+
+    ``min_p`` is turned off because llama.cpp's default of 0.05 is a filter
+    the transformers build never applied.
+    """
+    options: dict[str, Any] = {
+        "temperature": max(0.0, float(parameters.get("temperature", 0.1))),
+        "top_k": max(0, int(parameters.get("top_k", 0))),
+        "top_p": float(parameters.get("top_p", 0.3)),
+        "min_p": 0.0,
+        "max_tokens": int(parameters.get("max_new_tokens", 256)),
+    }
+    suppress = _parse_suppress_tokens(parameters.get("suppress_tokens", ""))
+    if suppress:
+        options["logit_bias"] = [[token, False] for token in suppress]
+    return options
+
+
 class JoyCaptionService:
-    """Self-contained JoyCaption inference service.
+    """One JoyCaption model, served by one ``llama-server``.
 
     Attributes:
         _device: Inference device string.
-        _precision: One of ``"nf4"``, ``"int8"``, ``"bf16"``, ``"fp16"``.
-        _model: Loaded LLaVA model or None.
-        _processor: Loaded processor or None.
-        _model_device: Device the model is resident on.
-        _load_lock: Serialises loading against unloading. Freeing CUDA state
-            while a load is still allocating into it is memory-unsafe: it
-            crashed the process (SIGSEGV in isolation, SIGABRT with
-            "terminate called without an active exception" during server
-            shutdown). ``ModelLifecycleManager.aggressive_unload`` calls
-            ``unload`` from the idle and shutdown paths, which know nothing
-            about a load in flight, so the guard has to live here.
+        _precision: A key of ``_WEIGHTS``.
+        _slots: Requests the server runs at the same time.
+        _server: The running server, or None.
+        _model_device: Where the model runs once loaded: ``cpu`` when no layer
+            is offloaded, else the device. None before a load.
+        _load_lock: Serialises loading against unloading.
+            ``ModelLifecycleManager.aggressive_unload`` calls ``unload`` from
+            the idle and shutdown paths, which know nothing about a load in
+            flight. Stopping a server another thread is still starting would
+            leave one running that nothing owns.
     """
 
-    def __init__(self, device: str, precision: str = "nf4") -> None:
+    def __init__(self, device: str, precision: str = DEFAULT_PRECISION) -> None:
         self._device = device
-        self._precision = precision
+        self._precision = resolve_precision(precision)
+        self._slots = 1
         self._load_lock = threading.RLock()
-        self._model = None
-        self._processor = None
-        self._model_device: Optional[torch.device] = None
+        self._server: LlamaServer | None = None
+        self._model_device: Optional[str] = None
 
     def is_loaded(self) -> bool:
-        """Return True if the model and processor are both in memory."""
-        return self._model is not None and self._processor is not None
+        """Return True if the server is running with the model loaded."""
+        return self._server is not None and self._server.is_running()
 
-    def ensure_ready(self, precision: str | None = None) -> None:
-        """Load the model if not already loaded, re-loading on precision change."""
+    def ensure_ready(
+        self, precision: str | None = None, slots: int | None = None
+    ) -> None:
+        """Start the server if it is not running, restarting it on a change."""
         with self._load_lock:
-            if precision is not None and precision != self._precision:
+            wanted = resolve_precision(precision) if precision is not None else None
+            wanted_slots = self._slots_for(slots) if slots is not None else None
+            if (wanted is not None and wanted != self._precision) or (
+                wanted_slots is not None and wanted_slots != self._slots
+            ):
                 self.unload()
-                self._precision = precision
+                self._precision = wanted or self._precision
+                self._slots = wanted_slots or self._slots
             if self.is_loaded():
                 return
             self._init()
 
     def unload(self) -> None:
-        """Release model and processor from memory.
-
-        Blocks while a load is in flight rather than freeing underneath it.
-        Waiting costs a few seconds on shutdown; the alternative is
-        ``torch.cuda.empty_cache()`` releasing memory that ``from_pretrained``
-        is still writing into, which takes the whole process down.
-        """
+        """Stop the server. Blocks while a load is in flight."""
         with self._load_lock:
-            self._model = None
-            self._processor = None
-            if torch.cuda.is_available():
-                empty_accelerator_cache("cuda")
+            server, self._server = self._server, None
+            self._model_device = None
+            if server is not None:
+                server.stop()
 
     def generate_caption(
         self,
@@ -123,94 +361,44 @@ class JoyCaptionService:
                 max_new_tokens, suppress_tokens).
 
         Returns:
-            Generated text string, or None on failure.
+            The generated text, or None when the server could not answer for
+            this picture.
 
         Raises:
-            Exception: An out-of-GPU-memory error, rather than returning None.
+            LlamaServerError: The server is no longer running, or it ran out
+                of GPU memory. Every picture after this one would fail too,
+                and a None would clear their captions, so the batch fails
+                instead.
         """
-        if self._model is None or self._processor is None:
-            logger.error("JoyCaption model not loaded - call ensure_ready() first")
-            return None
+        server = self._server
+        if server is None:
+            raise LlamaServerError(
+                "JoyCaption is not loaded; call ensure_ready() first"
+            )
+        messages = [
+            {"role": "system", "content": _SYSTEM_PROMPT},
+            {
+                "role": "user",
+                "content": [
+                    {"type": "image_url", "image_url": {"url": _image_url(image)}},
+                    {"type": "text", "text": prompt},
+                ],
+            },
+        ]
+        timeout = (
+            _CPU_ANSWER_TIMEOUT_S
+            if self._model_device == "cpu"
+            else _GPU_ANSWER_TIMEOUT_S
+        )
         try:
-            messages = [
-                {
-                    "role": "system",
-                    "content": "You are a helpful image analysis assistant.",
-                },
-                {"role": "user", "content": "<image>\n" + prompt},
-            ]
-            text = self._processor.apply_chat_template(
-                messages, tokenize=False, add_generation_prompt=True
-            )
-            inputs = self._processor(
-                text=text,
-                images=[image],
-                return_tensors="pt",
-            )
-            # pixel_values must be cast to the model's compute dtype (the
-            # processor may output them as uint8 / Byte which the model rejects).
-            # Integer tensors for token IDs are left as-is.
-            _compute_dtype = (
-                torch.float32
-                if str(self._model_device) == "cpu"
-                else torch.bfloat16
-                if self._precision in ("nf4", "int8", "bf16")
-                else torch.float16
-            )
-            inputs_moved = {}
-            for k, v in inputs.items():
-                if not hasattr(v, "to"):
-                    inputs_moved[k] = v
-                elif k == "pixel_values":
-                    inputs_moved[k] = v.to(
-                        device=self._model_device, dtype=_compute_dtype
-                    )
-                else:
-                    inputs_moved[k] = v.to(self._model_device)
-            inputs = inputs_moved
-            logger.debug(
-                "[JoyCaption] inputs dtypes: %s",
-                {k: v.dtype for k, v in inputs.items() if hasattr(v, "dtype")},
-            )
-
-            temperature = float(parameters.get("temperature", 0.6))
-            top_k = int(parameters.get("top_k", 0))
-            top_p = float(parameters.get("top_p", 0.9))
-            max_new_tokens = int(parameters.get("max_new_tokens", 256))
-            suppress_tokens = _parse_suppress_tokens(
-                parameters.get("suppress_tokens", "")
-            )
-
-            gen_kwargs: dict[str, Any] = {
-                "max_new_tokens": max_new_tokens,
-                "do_sample": temperature > 0,
-                "temperature": temperature if temperature > 0 else 1.0,
-            }
-            if top_k > 0:
-                gen_kwargs["top_k"] = top_k
-            if top_p < 1.0:
-                gen_kwargs["top_p"] = top_p
-            if suppress_tokens:
-                gen_kwargs["suppress_tokens"] = suppress_tokens
-
-            with torch.inference_mode():
-                output_ids = self._model.generate(
-                    **inputs,
-                    **gen_kwargs,
-                )
-
-            input_len = inputs["input_ids"].shape[1]
-            new_ids = output_ids[0, input_len:]
-            text = self._processor.decode(new_ids, skip_special_tokens=True)
-            return text.strip() or None
-        except Exception as exc:
-            if is_vram_oom(exc):
-                # A full card says nothing about the picture; None would be
-                # saved as its result.
+            text = server.chat(messages, _sampling_options(parameters), timeout)
+        except LlamaServerError as exc:
+            # A full card says nothing about the picture; the task retries.
+            if not server.is_running() or is_vram_oom(exc):
                 raise
-            logger.error("JoyCaption inference error: %s", exc)
-            logger.error(traceback.format_exc())
+            logger.error("[JoyCaption] The server could not answer: %s", exc)
             return None
+        return text.strip() or None
 
     def generate_captions_batch(
         self,
@@ -218,286 +406,109 @@ class JoyCaptionService:
         prompt: str,
         parameters: dict[str, Any],
     ) -> list[Optional[str]]:
-        """Generate captions for a batch of images in a single model.generate() call.
-
-        Uses left-padding so all samples in the batch share the same input
-        length, allowing the new-token slice ``output[:, input_len:]`` to be
-        applied uniformly across all items.
+        """Caption *images* as parallel requests, one per server slot.
 
         Args:
             images: RGB PIL images to caption.
             prompt: Shared user-role prompt (same for every image in the batch).
-            parameters: Plugin parameters (temperature, top_k, top_p,
-                max_new_tokens, suppress_tokens).
+            parameters: Plugin parameters.
 
         Returns:
-            List of generated strings (same length as *images*); ``None`` for
-            any image that failed.
+            One string per image, in order, ``None`` for any that failed.
 
         Raises:
-            Exception: An out-of-GPU-memory error, rather than returning None.
+            LlamaServerError: The server stopped running during the batch, or
+                ran out of GPU memory.
         """
         if not images:
             return []
-        if self._model is None or self._processor is None:
-            logger.error("JoyCaption model not loaded - call ensure_ready() first")
-            return [None] * len(images)
-        try:
-            messages = [
-                {
-                    "role": "system",
-                    "content": "You are a helpful image analysis assistant.",
-                },
-                {"role": "user", "content": "<image>\n" + prompt},
-            ]
-            text = self._processor.apply_chat_template(
-                messages, tokenize=False, add_generation_prompt=True
-            )
-            texts = [text] * len(images)
+        results: list[Optional[str]] = [None] * len(images)
+        errors: list[BaseException] = []
 
-            # Decoder-only models require *left* padding so that generated
-            # tokens are not mixed with pad tokens on the right.
-            orig_padding_side = self._processor.tokenizer.padding_side
-            self._processor.tokenizer.padding_side = "left"
+        def _one(index: int) -> None:
             try:
-                inputs = self._processor(
-                    text=texts,
-                    images=images,
-                    return_tensors="pt",
-                    padding=True,
+                results[index] = self.generate_caption(
+                    images[index], prompt, parameters
                 )
-            finally:
-                self._processor.tokenizer.padding_side = orig_padding_side
+            except LlamaServerError as exc:
+                # The server is gone or out of memory. Re-raised on the
+                # caller's thread.
+                errors.append(exc)
+            except Exception as exc:
+                logger.exception(
+                    "[JoyCaption] Picture %d of %d in the batch failed: %s",
+                    index + 1,
+                    len(images),
+                    exc,
+                )
 
-            _compute_dtype = (
-                torch.float32
-                if str(self._model_device) == "cpu"
-                else torch.bfloat16
-                if self._precision in ("nf4", "int8", "bf16")
-                else torch.float16
-            )
-            inputs_moved = {}
-            for k, v in inputs.items():
-                if not hasattr(v, "to"):
-                    inputs_moved[k] = v
-                elif k == "pixel_values":
-                    inputs_moved[k] = v.to(
-                        device=self._model_device, dtype=_compute_dtype
-                    )
-                else:
-                    inputs_moved[k] = v.to(self._model_device)
-            inputs = inputs_moved
-
-            temperature = float(parameters.get("temperature", 0.6))
-            top_k = int(parameters.get("top_k", 0))
-            top_p = float(parameters.get("top_p", 0.9))
-            max_new_tokens = int(parameters.get("max_new_tokens", 256))
-            suppress_tokens = _parse_suppress_tokens(
-                parameters.get("suppress_tokens", "")
-            )
-
-            gen_kwargs: dict[str, Any] = {
-                "max_new_tokens": max_new_tokens,
-                "do_sample": temperature > 0,
-                "temperature": temperature if temperature > 0 else 1.0,
-            }
-            if top_k > 0:
-                gen_kwargs["top_k"] = top_k
-            if top_p < 1.0:
-                gen_kwargs["top_p"] = top_p
-            if suppress_tokens:
-                gen_kwargs["suppress_tokens"] = suppress_tokens
-
-            with torch.inference_mode():
-                output_ids = self._model.generate(**inputs, **gen_kwargs)
-
-            # All inputs share the same padded length due to left-padding.
-            input_len = inputs["input_ids"].shape[1]
-            results = []
-            for i in range(len(images)):
-                new_ids = output_ids[i, input_len:]
-                decoded = self._processor.decode(new_ids, skip_special_tokens=True)
-                results.append(decoded.strip() or None)
-            return results
-        except Exception as exc:
-            if is_vram_oom(exc):
-                raise
-            logger.error("JoyCaption batch inference error: %s", exc)
-            logger.error(traceback.format_exc())
-            return [None] * len(images)
+        workers = [
+            threading.Thread(target=_one, args=(index,), daemon=True)
+            for index in range(len(images))
+        ]
+        for worker in workers:
+            worker.start()
+        for worker in workers:
+            worker.join()
+        if errors:
+            raise errors[0]
+        return results
 
     # ------------------------------------------------------------------
     # Private helpers
     # ------------------------------------------------------------------
 
+    def _slots_for(self, requested: int) -> int:
+        """Parallel slots: one on the CPU, where they only share the cores."""
+        if self._device == "cpu":
+            return 1
+        return max(1, int(requested))
+
     def _init(self) -> None:
-        """Load the JoyCaption model with the configured precision."""
-
+        """Install the server build if needed and start it with the model."""
         t_start = time.perf_counter()
-        try:
-            # bitsandbytes is required for NF4/INT8 quantisation.
-            if self._precision in ("nf4", "int8"):
-                import bitsandbytes  # noqa: F401 - validates availability
-
-            with locked_ml_import():
-                from transformers import (
-                    AutoProcessor,
-                    BitsAndBytesConfig,
-                    LlavaForConditionalGeneration,
-                )
-
-            logger.info(
-                "[JoyCaption] Loading model %s (precision=%s, device=%s) …",
-                _MODEL_NAME,
-                self._precision,
-                self._device,
+        build = llama_server.select_build(self._device)
+        gpu = build.gpu and self._device != "cpu"
+        need_mb = footprint_mb(self._precision, self._slots)
+        # A model that does not fit is swapped through, which stalls the whole
+        # machine. Refused here, the caller falls back.
+        if not gpu and not fits_in_ram(need_mb, "JoyCaption"):
+            raise RuntimeError(
+                f"JoyCaption ({self._precision}) needs about {need_mb} MB of RAM "
+                "to run on the CPU and this machine does not have that free"
             )
-
-            quantization_config = None
-            torch_dtype = None
-            device_map: str | None = None
-
-            use_cpu = self._device == "cpu"
-
-            if use_cpu:
-                # A load that does not fit is a native abort of the whole
-                # server, not an exception. Raised here, the caller falls back.
-                if not fits_in_ram(_CPU_RAM_MB, "JoyCaption"):
-                    raise RuntimeError(
-                        f"JoyCaption needs about {_CPU_RAM_MB} MB of RAM to run "
-                        "on the CPU and this machine does not have that free"
-                    )
-                torch_dtype = torch.float32
-                device_map = "cpu"
-            elif self._precision == "nf4":
-                # Skip the vision tower and projector - bitsandbytes incorrectly
-                # quantizes SigLIP's NonDynamicallyQuantizableLinear layers to
-                # uint8.  The skip-module names must be full dotted prefixes so
-                # that should_convert_module's re.match check reaches all child
-                # linear layers (e.g. "model.vision_tower" matches
-                # "model.vision_tower.vision_model.head.attention.out_proj").
-                _skip_modules = ["model.vision_tower", "model.multi_modal_projector"]
-                quantization_config = BitsAndBytesConfig(
-                    load_in_4bit=True,
-                    bnb_4bit_quant_type="nf4",
-                    bnb_4bit_use_double_quant=True,
-                    bnb_4bit_compute_dtype=torch.bfloat16,
-                    llm_int8_skip_modules=_skip_modules,
-                )
-                device_map = "auto"
-            elif self._precision == "int8":
-                _skip_modules = ["model.vision_tower", "model.multi_modal_projector"]
-                quantization_config = BitsAndBytesConfig(
-                    load_in_8bit=True,
-                    llm_int8_skip_modules=_skip_modules,
-                )
-                device_map = "auto"
-            elif self._precision == "bf16":
-                torch_dtype = torch.bfloat16
-                device_map = "auto"
-            else:  # fp16
-                torch_dtype = torch.float16
-                device_map = "auto"
-
-            t_proc = time.perf_counter()
-            self._processor = from_pretrained_local_first(
-                AutoProcessor,
-                _MODEL_NAME,
-                revision=_MODEL_REVISION,
+        # Downloaded here on a miss, as the transformers build did.
+        paths = _verified_gguf([_WEIGHTS[self._precision], _PROJECTOR])
+        llama_server.install(build)
+        server = LlamaServer(
+            llama_server.server_binary(build),
+            paths[0],
+            paths[1],
+            gpu_layers=_ALL_LAYERS if gpu else 0,
+            slots=self._slots,
+            context_per_slot=_CONTEXT_PER_SLOT,
+        )
+        logger.info(
+            "[JoyCaption] Starting llama.cpp %s (%s) with %s, %d slot(s), on the %s",
+            llama_server.LLAMA_CPP_BUILD,
+            build.variant,
+            self._precision,
+            self._slots,
+            "GPU" if gpu else "CPU",
+        )
+        server.start()
+        self._server = server
+        self._model_device = self._device if gpu else "cpu"
+        logger.info(
+            "[JoyCaption] Ready on %s (%s) in %.1fs",
+            self._model_device,
+            self._precision,
+            time.perf_counter() - t_start,
+        )
+        if not gpu:
+            logger.warning(
+                "[JoyCaption] Running on the CPU. Expect about a minute per picture."
             )
-            logger.info(
-                "[JoyCaption] Processor loaded in %.1fs",
-                time.perf_counter() - t_proc,
-            )
-
-            # LLaMA tokenizers have no pad token by default; set it to EOS so
-            # that batched inference with padding=True works correctly.
-            _tok = getattr(self._processor, "tokenizer", None)
-            if _tok is not None and _tok.pad_token is None:
-                _tok.pad_token = _tok.eos_token
-                logger.debug(
-                    "[JoyCaption] Set tokenizer pad_token = eos_token for batch padding"
-                )
-
-            # PyTorch's F.interpolate does not support LANCZOS - patch the
-            # image processor to use BICUBIC so inference doesn't crash.
-            _ip = getattr(self._processor, "image_processor", None)
-            if _ip is not None and hasattr(_ip, "resample"):
-                from PIL.Image import Resampling
-
-                if _ip.resample == Resampling.LANCZOS:
-                    _ip.resample = Resampling.BICUBIC
-                    logger.debug(
-                        "[JoyCaption] Patched image processor resample: LANCZOS → BICUBIC"
-                    )
-
-            load_kwargs: dict[str, Any] = {
-                "device_map": device_map,
-                "revision": _MODEL_REVISION,
-            }
-            if quantization_config is not None:
-                load_kwargs["quantization_config"] = quantization_config
-            if torch_dtype is not None:
-                load_kwargs["torch_dtype"] = torch_dtype
-
-            t_weights = time.perf_counter()
-            model = from_pretrained_local_first(
-                LlavaForConditionalGeneration,
-                _MODEL_NAME,
-                **load_kwargs,
-            )
-            logger.info(
-                "[JoyCaption] Weights loaded in %.1fs",
-                time.perf_counter() - t_weights,
-            )
-            model.eval()
-
-            # The vision tower and projector are excluded from quantization
-            # (to avoid the SigLIP uint8 bug) so we must cast them explicitly
-            # to the compute dtype.  In this version of transformers,
-            # vision_tower and multi_modal_projector live under model.model.
-            if self._precision in ("nf4", "int8"):
-                _vision_dtype = torch.bfloat16
-                _inner = getattr(model, "model", model)
-                _vt = getattr(_inner, "vision_tower", None)
-                _proj = getattr(_inner, "multi_modal_projector", None)
-                if _vt is not None:
-                    _vt.to(dtype=_vision_dtype)
-                if _proj is not None:
-                    _proj.to(dtype=_vision_dtype)
-
-            self._model = model
-            # CUDA or the CPU, and Metal is deliberately the CPU for now. The
-            # hold is on *memory*, not on capability: bitsandbytes does support
-            # mps, but ~8 GB of weights would come out of the machine's only
-            # RAM, and the quantised kernels are generic PyTorch ops there
-            # rather than tuned Metal ones. That is what `_precision_help()`
-            # warns about at the point the precision is chosen; the plugin
-            # stays selectable and simply runs where it is least likely to take
-            # the machine with it. Routing it to mps is a measurement someone
-            # has to make first, the way the tagger's 23.7x was made.
-            self._model_device = (
-                torch.device("cpu")
-                if use_cpu
-                else torch.device("cuda" if torch.cuda.is_available() else "cpu")
-            )
-            logger.info(
-                "[JoyCaption] Model loaded successfully on %s (precision=%s) - total load time %.1fs",
-                self._model_device,
-                self._precision,
-                time.perf_counter() - t_start,
-            )
-            if str(self._model_device) == "cpu":
-                logger.warning(
-                    "[JoyCaption] Running on CPU - inference will be very slow (~100s/image). "
-                    "Set default_device=cuda in server-config.json to use the GPU."
-                )
-
-        except Exception as exc:
-            self._model = None
-            self._processor = None
-            logger.error("Failed to load JoyCaption: %s", exc)
-            raise
 
 
 def _parse_suppress_tokens(value: Any) -> list[int]:
@@ -527,21 +538,14 @@ def _precision_help() -> str:
     the guidance is a straight VRAM trade against a dedicated resource. On
     Apple Silicon the memory being spent is the machine's only RAM, shared with
     the OS and everything else running, so the same numbers mean something much
-    worse - which is worth saying where the choice is made rather than in a log
-    nobody reads.
-
-    NF4 and INT8 **do** work on Apple Silicon: bitsandbytes lists mps among its
-    supported devices and upstream marks both LLM.int8() and QLoRA 4-bit as
-    supported on macOS arm64. They run through device-agnostic PyTorch ops
-    rather than tuned Metal kernels, which upstream flags as possibly lacking
-    performance optimisation, and only the 8-bit *optimizers* are unimplemented
-    - a training feature this plugin never uses. An earlier version of this text
-    claimed bitsandbytes had no Metal backend at all and that NF4/INT8 would not
-    load; that was wrong, and the constraint that actually bites is memory.
+    worse, which is worth saying where the choice is made.
     """
+    q4 = footprint_mb("q4_k", 1) / 1024.0
+    q8 = footprint_mb("q8_0", 1) / 1024.0
     base = (
-        "Quantisation precision. NF4/INT8 use bitsandbytes and require less "
-        "device memory; BF16/FP16 require more but are faster."
+        f"Quantisation of the model file. Q4_K needs about {q4:.0f} GB of "
+        f"device memory and Q8_0 about {q8:.0f} GB. Q8_0 is a little more "
+        "accurate and a larger download."
     )
     if not is_apple_silicon():
         return base
@@ -549,22 +553,18 @@ def _precision_help() -> str:
     machine = f"this {ram_gb:.0f} GB machine" if ram_gb > 0 else "this machine"
     return (
         base + "  WARNING: device memory is system RAM on "
-        f"{machine}, shared with the OS and everything else running. NF4 needs "
-        "~8 GB for the weights alone and BF16/FP16 need ~16 GB, so the larger "
-        "precisions are out of reach on most Macs and NF4 itself needs a 16 GB "
-        "machine or better. NF4/INT8 do run here, but through generic PyTorch "
-        "ops rather than tuned Metal kernels, so expect them to be slow."
+        f"{machine}, shared with the OS and everything else running. Q4_K "
+        "needs a 16 GB machine or better, and Q8_0 is out of reach on most "
+        "Macs. Both run on the GPU through Metal."
     )
 
 
 class JoyCaptionPlugin(TaggerPlugin):
-    """TaggerPlugin for fancyfeast/llama-joycaption-beta-one-hf-llava.
+    """TaggerPlugin for JoyCaption Beta One, run by llama.cpp.
 
     Supports both tag generation and natural-language description generation.
-    Uses ``bitsandbytes`` for NF4/INT8 quantisation; the import is lazy so a
-    broken ``bitsandbytes`` install only disables this plugin and does not
-    prevent the rest of the application from starting.  ``bitsandbytes`` is
-    installed as a regular dependency and supports Linux, macOS, and Windows.
+    The GGUF files come from the Hub cache; the ``llama-server`` build is
+    downloaded into the built-in model folder on first use.
 
     Attributes:
         name: Plugin identifier used in ``tagger_settings``.
@@ -581,31 +581,29 @@ class JoyCaptionPlugin(TaggerPlugin):
     display_name: str = "JoyCaption"
     description: str = (
         "LLaVA-style LLM captioner - generates detailed descriptions and "
-        "Danbooru tags. HEAVY: needs ~8 GB of device memory for the weights "
-        "alone (NF4) plus ~0.5 GB per image, and the NF4/INT8 options need "
-        "bitsandbytes. On a shared-memory machine (Apple Silicon) that is "
-        "taken from the same RAM the OS and everything else is using, so an "
-        "8 GB machine cannot run it at all and a 16 GB one will be tight."
+        "Danbooru tags. HEAVY: needs ~6 GB of device memory (Q4_K) plus "
+        "~0.25 GB per picture captioned at once, and a ~5.8 GB download. On a "
+        "shared-memory machine (Apple Silicon) that is taken from the same RAM "
+        "the OS and everything else is using, so an 8 GB machine cannot run it "
+        "and a 16 GB one will be tight."
     )
     author: str = "Gaute Lindkvist <lindkvis@gmail.com>"
     license: str = "GPL-3.0-only"
     models: list[dict[str, str]] = [
         {
-            "name": "fancyfeast/llama-joycaption-beta-one-hf-llava",
-            # Not an SPDX id and not a declared one: the repo carries no
-            # `license` field at all, and this is the licence file it actually
-            # ships. Saying so is the point - a user weighing these terms has
-            # to read them, and "MIT" here would be a confident lie. The
-            # checkpoint is a composite (Llama-3.1-8B-Instruct plus a
-            # google/siglip2 vision tower, Apache-2.0, bundled in the same
-            # snapshot); the Llama terms are the restrictive half.
-            "license": "Llama 3.1 Community License (per LLAMA_LICENSE in the repo)",
+            # A literal, not GGUF_REPO: the header is read without importing.
+            "name": "concedo/llama-joycaption-beta-one-hf-llava-mmproj-gguf",
+            # Not an SPDX id: the repo declares none. The weights are a GGUF
+            # conversion of fancyfeast/llama-joycaption-beta-one-hf-llava, a
+            # composite of Llama-3.1-8B-Instruct and a google/siglip2 vision
+            # tower (Apache-2.0). The Llama terms are the restrictive half.
+            "license": "Llama 3.1 Community License (inherited from the source model)",
         },
     ]
     supports_tags: bool = True
     supports_descriptions: bool = True
     requires_download: bool = True
-    # Never spilled: ~100 s per image on the CPU, and _CPU_RAM_MB of RAM.
+    # Never spilled: about a minute per picture on the CPU.
     cpu_spillover: bool = False
     default_enabled: bool = False
 
@@ -620,15 +618,17 @@ class JoyCaptionPlugin(TaggerPlugin):
         """Create the underlying :class:`JoyCaptionService`, or reuse the existing one.
 
         Calling this method repeatedly is safe: if a service already exists for
-        the same device the existing instance - and any model loaded into it -
-        is preserved.  A new service is only created when the device changes (in
-        which case the old model is unloaded automatically via garbage collection).
+        the same device the existing instance, and any server it runs, is
+        kept. A new service is only created when the device changes, and the
+        old one's server is stopped.
 
         Args:
-            device: Inference device string (``"cuda"`` or ``"cpu"``).
+            device: Inference device string (``"cuda"``, ``"mps"`` or ``"cpu"``).
         """
         if self._service is not None and self._service._device == device:
             return
+        if self._service is not None:
+            self._service.unload()
         self._service = JoyCaptionService(device=device)
 
     @property
@@ -644,18 +644,18 @@ class JoyCaptionPlugin(TaggerPlugin):
 
     def parameter_schema(self) -> list[dict[str, Any]]:
         """Return parameter definitions for JoyCaption."""
+        q4 = footprint_mb("q4_k", 1) / 1024.0
+        q8 = footprint_mb("q8_0", 1) / 1024.0
         return [
             {
                 "name": "precision",
                 "label": "Precision",
                 "type": "select",
-                "default": "nf4",
+                "default": DEFAULT_PRECISION,
                 "description": _precision_help(),
                 "options": [
-                    {"value": "nf4", "label": "NF4 (~5 GB VRAM)"},
-                    {"value": "int8", "label": "INT8 (~8 GB VRAM)"},
-                    {"value": "bf16", "label": "BF16 (~16 GB VRAM)"},
-                    {"value": "fp16", "label": "FP16 (~16 GB VRAM)"},
+                    {"value": "q4_k", "label": f"Q4_K (~{q4:.0f} GB)"},
+                    {"value": "q8_0", "label": f"Q8_0 (~{q8:.0f} GB)"},
                 ],
             },
             {
@@ -716,7 +716,7 @@ class JoyCaptionPlugin(TaggerPlugin):
                 "min": 1,
                 "max": 16,
                 "step": 1,
-                "description": "Number of images to process in one GPU batch during tagging. Higher = faster but more VRAM.",
+                "description": "Number of pictures the GPU works on at once. Higher = faster but more VRAM. On the CPU it is always 1.",
             },
             {
                 "name": "suppress_tokens",
@@ -749,101 +749,88 @@ class JoyCaptionPlugin(TaggerPlugin):
         ]
 
     def needs_download(self, parameters: dict[str, Any] | None = None) -> bool:
-        """Return ``True`` if the base model is not yet in the HF cache."""
-        try:
-            from huggingface_hub import try_to_load_from_cache  # type: ignore[import]
+        """Return ``True`` if the GGUF files for the chosen precision are missing.
 
-            result = try_to_load_from_cache(
-                _MODEL_NAME, "config.json", revision=_MODEL_REVISION
-            )
-            return result is None
-        except Exception:
-            # Best-effort cache probe: if we cannot tell, assume the model needs
-            # downloading. True IS the safe default; download() surfaces real errors.
-            return True
+        The ``llama-server`` build is not counted: it is small next to the
+        model and is installed when the plugin first loads.
+        """
+        precision = resolve_precision((parameters or {}).get("precision"))
+        return _cached_gguf([_WEIGHTS[precision], _PROJECTOR]) is None
 
     def download(
         self,
         parameters: dict[str, Any] | None = None,
         progress_callback=None,
     ) -> None:
-        """Download JoyCaption model files into the HuggingFace cache.
+        """Download the GGUF files for the chosen precision and check them.
 
-        Args:
-            parameters: Unused (all precisions share the same base repo).
-            progress_callback: Optional progress reporting callback.
-        """
-        try:
-            from huggingface_hub import snapshot_download  # type: ignore[import]
-
-            logger.info("[JoyCaption] Starting download of %s …", _MODEL_NAME)
-            snapshot_download(
-                _MODEL_NAME,
-                revision=_MODEL_REVISION,
-                ignore_patterns=["*.msgpack", "*.h5", "flax_model*"],
-            )
-            logger.info("[JoyCaption] Download complete: %s", _MODEL_NAME)
-        except Exception as exc:
-            logger.error("[JoyCaption] Download failed: %s", exc)
-            raise
-
-    def init(self, parameters: dict[str, Any]) -> None:
-        """Load the model into memory with the requested precision.
+        Each file is checked against its pinned SHA-256. A file that does not
+        match is deleted from the cache, blob and all.
 
         Args:
             parameters: Plugin parameters (uses ``precision``).
+            progress_callback: Unused; the Hub client reports its own progress.
         """
-        precision = str(parameters.get("precision", "nf4"))
-        already_loaded = self.is_loaded()
+        precision = resolve_precision((parameters or {}).get("precision"))
+        logger.info("[JoyCaption] Downloading %s (%s) …", GGUF_REPO, precision)
+        _verified_gguf([_WEIGHTS[precision], _PROJECTOR])
+        logger.info("[JoyCaption] Download complete: %s (%s)", GGUF_REPO, precision)
+
+    def init(self, parameters: dict[str, Any]) -> None:
+        """Start the server with the requested precision.
+
+        Args:
+            parameters: Plugin parameters (uses ``precision`` and
+                ``tag_batch_size``).
+        """
+        precision = resolve_precision(parameters.get("precision"))
+        slots = max(1, int(parameters.get("tag_batch_size", 4)))
         logger.info(
             "[JoyCaption] init() called - precision=%s, already_loaded=%s",
             precision,
-            already_loaded,
+            self.is_loaded(),
         )
         if is_apple_silicon():
             logger.warning(
-                "[JoyCaption] Apple Silicon: this model needs ~%d MB for its "
-                "weights plus ~%d MB per image, taken from system RAM rather "
-                "than a card (this machine has %d MB). Precision %r will run, "
-                "but bitsandbytes has no tuned Metal kernels, so expect it to "
-                "be slow as well as large.",
-                _BASE_VRAM_MB,
-                _PER_IMAGE_VRAM_MB,
+                "[JoyCaption] Apple Silicon: this model needs ~%d MB, taken from "
+                "system RAM rather than a card (this machine has %d MB).",
+                footprint_mb(precision, slots),
                 physical_memory_mb(),
-                precision,
             )
-        self.service.ensure_ready(precision=precision)
+        self.service.ensure_ready(precision=precision, slots=slots)
         logger.info("[JoyCaption] init() complete - loaded=%s", self.is_loaded())
 
     def unload(self) -> None:
-        """Unload JoyCaption from memory."""
+        """Stop the server."""
         if self._service is not None:
             self._service.unload()
 
     def is_loaded(self) -> bool:
-        """Return ``True`` if the model is in memory."""
+        """Return ``True`` if the server is running with the model."""
         if self._service is None:
             return False
         return self._service.is_loaded()
 
     def list_downloaded_artifacts(self) -> list[dict[str, Any]]:
-        """Return one entry per downloaded artifact in the HF cache."""
+        """The GGUF repo in the Hub cache and the llama.cpp builds."""
         from huggingface_hub import (  # type: ignore[import]
             CacheNotFound,
             scan_cache_dir,
         )
 
+        artifacts: list[dict[str, Any]] = []
         try:
-            cache_info = scan_cache_dir()
-            for repo in cache_info.repos:
-                if repo.repo_id == _MODEL_NAME:
-                    return [
+            for repo in scan_cache_dir().repos:
+                if repo.repo_id == GGUF_REPO:
+                    artifacts.append(
                         {
+                            # "name" is what the delete route matches on.
+                            "name": "base",
                             "id": "base",
-                            "label": "Base model",
+                            "label": "Model (GGUF)",
                             "size_bytes": repo.size_on_disk,
                         }
-                    ]
+                    )
         except CacheNotFound as exc:
             # The usual case before the first download.
             logger.debug("No HuggingFace cache yet, so no JoyCaption: %s", exc)
@@ -852,16 +839,31 @@ class JoyCaptionPlugin(TaggerPlugin):
                 "Could not read the HuggingFace cache; JoyCaption is shown as "
                 "not downloaded"
             )
-        return []
+        folders = llama_server.installed_folders()
+        if folders:
+            artifacts.append(
+                {
+                    "name": "engine",
+                    "id": "engine",
+                    "label": "llama.cpp server",
+                    "size_bytes": sum(llama_server.folder_size(f) for f in folders),
+                }
+            )
+        return artifacts
 
     def delete_artifact(self, artifact_id: str) -> None:
-        """Delete the downloaded base model from the HF cache.
+        """Delete the GGUF files from the Hub cache, or the llama.cpp builds.
 
         Args:
-            artifact_id: Must be ``"base"`` (the only supported artifact).
+            artifact_id: ``"base"`` or ``"engine"``.
         """
-        if artifact_id != "base":
+        if artifact_id not in ("base", "engine"):
             raise ValueError(f"Unknown JoyCaption artifact: {artifact_id!r}")
+        # Neither can go while the server reads from it.
+        self.unload()
+        if artifact_id == "engine":
+            llama_server.remove_installs()
+            return
         try:
             from huggingface_hub import scan_cache_dir  # type: ignore[import]
 
@@ -870,7 +872,7 @@ class JoyCaptionPlugin(TaggerPlugin):
                 *[
                     rev.commit_hash
                     for repo in cache_info.repos
-                    if repo.repo_id == _MODEL_NAME
+                    if repo.repo_id == GGUF_REPO
                     for rev in repo.revisions
                 ]
             )
@@ -887,20 +889,25 @@ class JoyCaptionPlugin(TaggerPlugin):
 
         A model that is *not yet resident* is charged in full, because the host
         asks this before it loads and only on a CUDA engine: returning 0 for a
-        cold start would bill nothing for the 8 GB that is about to be
+        cold start would bill nothing for the GBs that are about to be
         allocated, which is the OOM the budget exists to prevent (#967). Only a
-        model already sitting on the CPU costs nothing.
+        model already running on the CPU costs nothing.
 
         Args:
-            image_count: Number of images.
-            parameters: Plugin parameters (uses ``precision``).
+            image_count: Number of images. Unused: the cost is set by the
+                server's slots, not by the batch.
+            parameters: Plugin parameters (uses ``precision`` and
+                ``tag_batch_size``).
 
         Returns:
             Estimated VRAM in MB.
         """
-        if self._service is not None and str(self._service._model_device) == "cpu":
+        if self._service is not None and self._service._model_device == "cpu":
             return 0
-        return _BASE_VRAM_MB + _PER_IMAGE_VRAM_MB * max(1, image_count)
+        precision = resolve_precision((parameters or {}).get("precision"))
+        # The server sets aside every slot's cache when it starts, however many
+        # pictures a batch then sends.
+        return footprint_mb(precision, self.effective_batch_size(parameters))
 
     def effective_batch_size(self, parameters: dict[str, Any] | None = None) -> int:
         """Return the GPU inference batch size (``tag_batch_size`` parameter)."""
@@ -917,10 +924,9 @@ class JoyCaptionPlugin(TaggerPlugin):
     ) -> dict[str, list[TagResult]]:
         """Generate Danbooru-style tags for each image.
 
-        Images are processed in GPU batches (controlled by ``tag_batch_size``)
-        for significantly higher throughput than one-at-a-time inference.
-        LLM output has no per-tag confidence score; all ``TagResult`` entries
-        carry ``confidence=None``.
+        Pictures go to the server in batches of ``tag_batch_size``, one request
+        per server slot. LLM output has no per-tag confidence score; all
+        ``TagResult`` entries carry ``confidence=None``.
 
         Args:
             image_paths: Absolute paths to image files.
@@ -932,7 +938,8 @@ class JoyCaptionPlugin(TaggerPlugin):
             ``{path: list[TagResult]}`` - empty list on per-image failure.
 
         Raises:
-            Exception: An out-of-GPU-memory error, rather than empty lists.
+            LlamaServerError: The server stopped running, or ran out of GPU
+                memory; the pass leaves the pictures to be tagged again.
         """
         tag_prompt = str(parameters.get("tag_prompt", _DEFAULT_TAG_PROMPT))
         tag_batch_size = max(1, int(parameters.get("tag_batch_size", 4)))
@@ -981,17 +988,16 @@ class JoyCaptionPlugin(TaggerPlugin):
             try:
                 image = Image.open(path_str).convert("RGB")
                 image = _resize_to_max_dim(image, max_dim=512)
-                batch_paths.append(path_str)
-                batch_images.append(image)
-                if len(batch_paths) >= tag_batch_size:
-                    _flush_batch()
             except Exception as exc:
-                if is_vram_oom(exc):
-                    raise
                 logger.warning(
                     "[JoyCaption] Failed to load image %s: %s", path_str, exc
                 )
                 results[path_str] = []
+                continue
+            batch_paths.append(path_str)
+            batch_images.append(image)
+            if len(batch_paths) >= tag_batch_size:
+                _flush_batch()
 
         _flush_batch()  # process any remaining images
 
@@ -1015,7 +1021,9 @@ class JoyCaptionPlugin(TaggerPlugin):
             ``{path: caption_str}`` - value is ``None`` on failure.
 
         Raises:
-            Exception: An out-of-GPU-memory error, which the task retries.
+            LlamaServerError: The server stopped running, or ran out of GPU
+                memory. A None for every picture left would clear their
+                captions for good; the task retries instead.
         """
         desc_prompt = str(
             parameters.get("description_prompt", _DEFAULT_DESCRIPTION_PROMPT)
@@ -1039,20 +1047,20 @@ class JoyCaptionPlugin(TaggerPlugin):
             try:
                 image = Image.open(path_str).convert("RGB")
                 image = _resize_to_max_dim(image, max_dim=640)
-                caption = self.service.generate_caption(image, desc_prompt, parameters)
-                logger.debug(
-                    "[JoyCaption] Described %s → %d characters",
-                    path_str,
-                    len(caption or ""),
-                )
-                results[path_str] = caption
             except Exception as exc:
-                if is_vram_oom(exc):
-                    raise
                 logger.warning(
                     "[JoyCaption] Description failed for %s: %s", path_str, exc
                 )
                 results[path_str] = None
+                continue
+            caption = self.service.generate_caption(image, desc_prompt, parameters)
+            # The text stays out of the log: a description can be private.
+            logger.debug(
+                "[JoyCaption] Described %s → %d characters",
+                path_str,
+                len(caption or ""),
+            )
+            results[path_str] = caption
 
         logger.debug(
             "[JoyCaption] generate_descriptions() complete - %d results", len(results)

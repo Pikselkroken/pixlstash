@@ -70,6 +70,46 @@ env:
     --durations=0 --durations-min=0
 
 jobs:
+  # Apple Silicon, not the full suite: Linux has no CoreML, so only here does
+  # ONNX Runtime really compile the tagger through CoreML. Runs the CoreML and
+  # provider-choice tests on the real providers (no --force-cpu). No HF_TOKEN:
+  # these tests download nothing. It runs on drafts too: it is small, and
+  # macOS minutes are free on a public repository.
+  backend_macos:
+    name: backend-macos (CoreML)
+    runs-on: macos-15
+    timeout-minutes: 45
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.12'
+
+      - name: Install PixlStash
+        run: |
+          set -euo pipefail
+          python -m pip install --upgrade pip
+          pip install ".[test,dev]"
+
+      # The real-CoreML test skips where CoreML is missing; here that is a failure.
+      - name: Check ONNX Runtime has CoreML
+        run: |
+          python -c "import onnxruntime as o; p = o.get_available_providers(); print(p); assert 'CoreMLExecutionProvider' in p"
+
+      - name: CoreML and provider tests
+        run: |
+          python -m pytest -q -ra --log-level=INFO --fast-captions \
+            tests/test_onnx_graphs.py \
+            tests/test_pixlstash_tagger_dinov3.py \
+            tests/test_mps_device_check.py \
+            tests/test_mps_memory_and_providers.py \
+            tests/test_florence2_runtime.py
+
   # ---------------------------------------------------------------------------
   # Cheap, high-signal checks. Deliberately has no HF_TOKEN: it runs no pytest
   # step, so it needs no HuggingFace downloads, and the token is kept to the
@@ -433,9 +473,11 @@ jobs:
 
       - name: Install dependencies
         if: steps.models.outputs.hit != 'true' && github.event_name == 'push'
+        shell: bash
         run: |
+          set -euo pipefail
           python -m pip install --upgrade pip
-          pip install .[test,dev]
+          pip install ".[test,dev]"
 
       - name: Download every model the Windows shards load
         if: steps.models.outputs.hit != 'true' && github.event_name == 'push'
@@ -572,6 +614,7 @@ jobs:
           tests/test_finder_pixel_budget.py
           tests/test_finder_query_cost.py
           tests/test_florence.py
+          tests/test_florence2_runtime.py
           tests/test_florence_model_variant.py
           tests/test_folder_structure_commit.py
           tests/test_folder_structure_read.py
@@ -612,6 +655,7 @@ jobs:
           tests/test_likeness_and_face_search.py
           tests/test_likeness_worker.py
           tests/test_listing_ids_within_view.py
+          tests/test_llama_server.py
           tests/test_log_token_redaction.py
           tests/test_managed_model_store.py
           tests/test_many_to_many_face_data.py
@@ -635,6 +679,7 @@ jobs:
           tests/test_mps_memory_and_providers.py
           tests/test_node_pack_install.py
           tests/test_ocr_text.py
+          tests/test_onnx_graphs.py
           tests/test_open_with.py
           tests/test_open_with_windows.py
           tests/test_openapi_response_schemas.py
@@ -664,6 +709,7 @@ jobs:
           tests/test_projects_api.py
           tests/test_prompt_assist.py
           tests/test_prompt_match.py
+          tests/test_quantize_graph.py
           tests/test_rate_limiter.py
           tests/test_read_token_security.py
           tests/test_reference_folder_moves.py
@@ -714,6 +760,7 @@ jobs:
           tests/test_studio.py
           tests/test_studio_figures.py
           tests/test_studio_figures_body.py
+          tests/test_studio_figures_body_model.py
           tests/test_studio_figures_room.py
           tests/test_system_utils.py
           tests/test_tag_groups.py
@@ -949,40 +996,23 @@ jobs:
         run: |
           set -euo pipefail
           python -m pip install --upgrade pip
-          # CPU-only torch, CI ONLY — same treatment the setup-backend
-          # composite got, which this job cannot share because it has its own
-          # inline Python setup. This runner only drives Chromium against a
-          # browse-only backend (workers disabled, no ML models), so the CUDA
-          # payload PyPI's torch drags in (nvidia-*-cu13, triton, ~2.5 GB
-          # unpacked) is pure cost: it was most of the 92 s install and the
-          # reason this job's pip cache was 2.79 GB.
-          # The specifiers are pyproject.toml's own, so CI resolves exactly
-          # the version it resolves today and just takes the +cpu build of it.
-          # --index-url, not --extra-index-url: it confines this one
-          # invocation to PyTorch's own index instead of letting a second
-          # index shadow PyPI names. Nothing a user installs changes —
-          # `pip install -e .` still resolves the GPU build.
-          pip install --index-url https://download.pytorch.org/whl/cpu \
-            "torch~=2.12" "torchvision~=0.27"
-          # Only torch and torchvision may come from that index: its mirrors
-          # of their dependencies lag PyPI. Re-resolve the rest from PyPI
-          # (eager), holding torch to the +cpu builds just installed. Same as
-          # .github/actions/setup-backend.
-          pip freeze | grep -E '^torch(vision)?==' > "$RUNNER_TEMP/torch-pins.txt"
-          pip install --upgrade --upgrade-strategy eager \
-            -c "$RUNNER_TEMP/torch-pins.txt" .
+          pip install .
           df -h /
-          # Fail loudly if a pin change ever lets PyPI's CUDA torch win again.
-          # sed, not `grep -q`: under `pipefail` an early-exiting grep SIGPIPEs
-          # pip and the guard fires on its own plumbing instead of the version.
-          torch_version="$(pip show torch | sed -n 's/^Version: //p')"
-          case "$torch_version" in
-            *+cpu) echo "torch $torch_version" ;;
-            *)
-              echo "::error::torch is $torch_version, not a +cpu build; the CUDA wheels are back."
-              exit 1
-              ;;
-          esac
+          # No PyTorch: every model runs on ONNX Runtime. Same guard as
+          # .github/actions/setup-backend.
+          python - <<'PY'
+          import importlib.metadata as metadata
+
+          found = []
+          for name in ("torch", "torchvision", "triton", "transformers", "accelerate"):
+              try:
+                  found.append(f"{name} {metadata.version(name)}")
+              except metadata.PackageNotFoundError:
+                  continue
+          if found:
+              print(f"::error::{', '.join(found)} installed; a dependency pulls PyTorch in again.")
+              raise SystemExit(1)
+          PY
 
       - name: Set up Node
         if: steps.fixture.outputs.present == 'true'
@@ -1051,12 +1081,6 @@ jobs:
   # tests + 3.6 min setup = ~12 min per shard, and doubling again would buy ~4
   # min of test time per runner while paying 3.6 min of setup for it. Measured
   # after the resize (run 31302551327): 12.3 / 13.2 / 13.7 / 13.9 min.
-  #
-  # Note that #801's CPU-only-torch install fix does NOT apply here: the
-  # `nvidia-*-cu13` / `cuda-toolkit` wheels are gated `platform_system ==
-  # "Linux"`, and the caches agree (pip-Windows-py3.12 0.37 GB against
-  # pip-Linux-py3.12 2.79 GB). There is no CUDA payload on this runner to
-  # remove, so the 160 s install above is the floor.
   #
   # It was 2 until 2026-08-09. Half of that argument was the 20-slot
   # concurrency cap; the move to the GitHub Team plan (60 concurrent jobs)
@@ -1136,9 +1160,11 @@ jobs:
           restore-keys: pip-${{ runner.os }}-py3.12-
 
       - name: Install dependencies
+        shell: bash
         run: |
+          set -euo pipefail
           python -m pip install --upgrade pip
-          pip install .[test,dev]
+          pip install ".[test,dev]"
 
       # Restore-only, through the same action every Linux job uses. This was an
       # inline read/write `actions/cache` with its own paths and a key hashing

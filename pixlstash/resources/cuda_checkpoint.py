@@ -1,7 +1,7 @@
 """Suspend this process's CUDA context while a training run has the card (#2557).
 
-PyTorch cannot release a live CUDA context, and the context alone costs about
-700 MB. NVIDIA's checkpoint driver API (``cuCheckpointProcess*``, Linux, driver
+A CUDA context cannot be released while its sessions live, and the context
+alone costs about 700 MB. NVIDIA's checkpoint driver API (``cuCheckpointProcess*``, Linux, driver
 570+) can: :func:`suspend` locks the process's CUDA work and copies everything
 it holds on the device to host memory, after which the process no longer
 appears on the card; :func:`resume` copies it back.
@@ -30,8 +30,8 @@ import os
 import sys
 import threading
 
+from pixlstash.gpu_select import cuda_driver_loaded
 from pixlstash.pixl_logging import get_logger
-from pixlstash.utils.model_utils import loaded_module
 
 logger = get_logger(__name__)
 
@@ -105,15 +105,41 @@ def generation() -> int:
 def available() -> bool:
     """Whether :func:`suspend` can work now: enabled, the API is there and
     this process has a CUDA context to suspend."""
-    torch = loaded_module("torch")
-    if not CUDA_SUSPEND_ENABLED or _failed or _unsupported or torch is None:
+    if not CUDA_SUSPEND_ENABLED or _failed or _unsupported or not cuda_driver_loaded():
+        return False
+    cuda = _cuda()
+    # Counted in flight: once a suspend has locked the process, a driver
+    # call blocks until the restore, which runs on the same poll thread.
+    if cuda is None or not enter_device_call():
         return False
     try:
-        initialized = torch.cuda.is_initialized()
-    except Exception as exc:
-        logger.debug("Could not ask torch whether CUDA is initialised: %s", exc)
+        return _has_context(cuda)
+    finally:
+        leave_device_call()
+
+
+def _has_context(cuda) -> bool:
+    """Whether a CUDA context of this process is live on any card.
+
+    ONNX Runtime's CUDA provider works in each device's primary context, so
+    that is the one asked about. Before anything started CUDA here, the driver
+    answers ``CUDA_ERROR_NOT_INITIALIZED`` and there is nothing to suspend.
+    """
+    count = ctypes.c_int(0)
+    if cuda.cuDeviceGetCount(ctypes.byref(count)) != 0:
         return False
-    return initialized and _cuda() is not None
+    for index in range(count.value):
+        device = ctypes.c_int(0)
+        flags = ctypes.c_uint(0)
+        active = ctypes.c_int(0)
+        if cuda.cuDeviceGet(ctypes.byref(device), index) != 0:
+            continue
+        state = cuda.cuDevicePrimaryCtxGetState(
+            device, ctypes.byref(flags), ctypes.byref(active)
+        )
+        if state == 0 and active.value:
+            return True
+    return False
 
 
 def begin() -> None:

@@ -1,0 +1,11 @@
+anny_body.npz is the Studio's 3D-figure body: Anny's full-body model at fixed
+age, muscle, weight and proportions, for each gender at height 0 and its change
+per unit of height, with its rig, skinning weights and faces. It was made by
+running Anny 0.6.2 (https://github.com/naver/anny), Copyright 2025 NAVER Corp.,
+licensed under the Apache License, Version 2.0:
+https://www.apache.org/licenses/LICENSE-2.0
+
+Anny's body data comes from MakeHuman's MPFB2 assets, released under
+Creative Commons CC0 1.0 Universal.
+
+scripts/bake_anny_body.py makes the file again from the pinned Anny release.

@@ -61,9 +61,9 @@
 #   5. MAX_PATH update failures. When run with --updated, the OLD version's
 #      uninstaller (stock uninstaller.nsh) renames EVERY installed file into
 #      %TEMP%\ns?????.tmp\old-install\ before deleting, which makes each path
-#      ~10+ characters longer. The bundled torch ships license texts nested
-#      ~190 chars deep, so on machines where those paths sit near the Windows
-#      260-char limit the rename overflows, the old uninstaller Aborts (exit
+#      ~10+ characters longer. Versions that bundled torch ship its license
+#      texts nested ~190 chars deep, so on machines where those paths sit near
+#      the Windows 260-char limit the rename overflows, the old uninstaller Aborts (exit
 #      code 2), and installSection.nsh's handleUninstallResult quits the whole
 #      update -- after a misleading "PixlStash cannot be closed" retry dialog.
 #      Every update away from such a version fails forever. Two-part fix:

@@ -514,7 +514,7 @@ function renderCompute(defaultUseGpu) {
     {
       value: 'gpu',
       label: gpu.label || 'GPU acceleration',
-      sub: `Faster tagging and search using ${gpu.name || 'your GPU'}. Downloads ~2.5 GB now.`,
+      sub: `Faster tagging and search using ${gpu.name || 'your GPU'}. Downloads ~1.5 GB now.`,
     },
   ];
   els.computeOptions.innerHTML = '';

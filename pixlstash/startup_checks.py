@@ -21,44 +21,41 @@ from pixlstash.utils.accelerator import (
     CUDA,
     MPS,
     VALID_DEVICE_SETTINGS,
-    accelerator_total_memory_mb,
+    Host,
     available_accelerator,
     is_accelerated,
     device_display_name,
+    device_memory,
+    load_cuda_libraries,
     normalise_device,
+    read_host,
     resolve_device,
 )
 
 _UNSET: Any = object()
-_torch_mod: Any = _UNSET
+_host_mod: Host | None = None
 _ort_mod: Any = _UNSET
 
 
-def _torch():
-    """Return the ``torch`` module, or ``None`` when it cannot be imported.
+def _host() -> Host:
+    """This machine's GPUs, read once per process.
 
-    Imported on demand rather than at module scope. ``torch`` costs seconds to
-    import and this module is reached from ``pixlstash.server``, so importing
-    it eagerly would make server startup - and every test - pay for it before a
-    single check runs. A ``None`` result is never swallowed: callers surface it
-    as a hard failure or a forced-CPU note.
+    Cached so that a test can seed it with a simulated CUDA, ROCm or Apple
+    Silicon host, and the checks then answer for that host rather than for the
+    CI runner they run on.
     """
-    global _torch_mod
-    if _torch_mod is _UNSET:
-        try:
-            import torch
-        except Exception:
-            _torch_mod = None
-        else:
-            _torch_mod = torch
-    return _torch_mod
+    global _host_mod
+    if _host_mod is None:
+        _host_mod = read_host()
+    return _host_mod
 
 
 def _ort():
     """Return the ``onnxruntime`` module, or ``None`` when unavailable.
 
-    Deferred for the same reason as :func:`_torch`; a ``None`` result is
-    reported by the caller as a hard startup failure.
+    Deferred because it costs a fraction of a second and this module is on
+    the server's import path; a ``None`` result is reported by the caller as a
+    hard startup failure.
     """
     global _ort_mod
     if _ort_mod is _UNSET:
@@ -380,7 +377,7 @@ class StartupChecks:
         # is the machine - and warning about it on every boot taught Apple
         # Silicon owners that PixlStash's start-up warnings are noise to scroll
         # past, which is the last thing this check wants to teach.
-        if available_accelerator() != MPS and not shutil.which("nvidia-smi"):
+        if available_accelerator(_host()) != MPS and not shutil.which("nvidia-smi"):
             outcome.warnings.append(
                 "Optional GPU utility missing: nvidia-smi (GPU telemetry may be reduced)."
             )
@@ -416,7 +413,7 @@ class StartupChecks:
         return cpu_installed and gpu_installed
 
     def _check_device_and_vram(self, outcome: StartupCheckOutcome) -> None:
-        torch = _torch()
+        host = _host()
         ort = _ort()
 
         # This function is the real device gate, not InferenceEngine.create():
@@ -434,20 +431,12 @@ class StartupChecks:
         # asked for the GPU should be told there is none, not quietly booted on
         # the CPU.
         is_explicit_gpu = device_value in {CUDA, MPS, "gpu"}
-        # The torch handle is passed down rather than re-found: _torch() is the
-        # cache the simulated-host fixtures seed, so probing through it is what
-        # lets a CPU-only runner verify the CUDA and ROCm paths.
-        requested = resolve_device(device_value, torch_module=torch)
+        requested = resolve_device(device_value, host=host)
 
-        # PyTorch's ROCm build drives the AMD GPU through the CUDA API (torch.cuda.*
-        # works, HIP masquerades as CUDA), so the checks below run unchanged; only
-        # torch.version.hip distinguishes it. ROCm is experimental and unverified,
-        # and we ship the CPU ONNX Runtime alongside it, so the ONNX models run on
-        # CPU by design while torch uses the GPU.
-        is_rocm = (
-            torch is not None
-            and getattr(getattr(torch, "version", None), "hip", None) is not None
-        )
+        # An AMD GPU is a "cuda"-class device, as it was under torch's ROCm
+        # build, and ONNX Runtime reaches it through MIGraphX (or ROCm before
+        # ORT 1.23). ROCm is experimental and unverified.
+        is_rocm = host.rocm and not host.nvidia
         # Name what was *asked for*, not what resolution settled on. When a
         # host-resolved setting finds nothing, `requested` is "cpu", and saying
         # "CPU is unavailable; forcing CPU inference" is nonsense.
@@ -466,21 +455,7 @@ class StartupChecks:
             outcome.forced_cpu = True
             return
 
-        if torch is None:
-            self._handle_gpu_check_failure(
-                outcome,
-                is_auto_mode,
-                is_explicit_gpu,
-                "PyTorch is unavailable; forcing CPU inference.",
-                "PyTorch is unavailable while default_device is set to "
-                f"{device_value}.",
-            )
-            return
-
-        # available_accelerator() wraps its own probes and answers "none" for a
-        # broken install rather than raising, which is what the bare
-        # torch.cuda.is_available() call here needed a try/except for.
-        detected = available_accelerator(torch)
+        detected = available_accelerator(host)
         gpu_available = detected is not None and requested == detected
         if not gpu_available:
             if detected is not None:
@@ -515,13 +490,10 @@ class StartupChecks:
                 "models will run on CPU.",
                 exc,
             )
+        # Every model runs on ONNX Runtime, so a GPU its build cannot reach is
+        # a GPU nothing but JoyCaption (llama.cpp, with its own GPU build) uses.
+        # That is a warning, and it says which package fixes it.
         if is_rocm:
-            # We bundle the CPU ORT on ROCm: the AMD build (`onnxruntime-migraphx`)
-            # needs MIGraphX from the system ROCm install, which a torch wheel does
-            # not carry. With the CPU build the InsightFace face-extraction and
-            # WD14 ONNX models run on CPU while PyTorch (HIP) uses the GPU. That is
-            # expected on ROCm, so it's a note rather than a warning; an owner who
-            # installed an AMD ORT build gets both models on the GPU (#458).
             amd_provider = next(
                 (
                     p
@@ -531,45 +503,37 @@ class StartupChecks:
                 None,
             )
             if amd_provider:
-                onnx_note = (
-                    f"the ONNX face-extraction and WD14 tagger models will try "
-                    f"{amd_provider}."
+                outcome.notes.append(
+                    "AMD GPU (ROCm) is experimental and unverified. The models "
+                    f"will try {amd_provider}."
                 )
             else:
-                onnx_note = (
-                    "the ONNX face-extraction and WD14 tagger models run on CPU "
-                    "(for the GPU: pip uninstall -y onnxruntime && pip install "
+                outcome.warnings.append(
+                    "AMD GPU (ROCm) is experimental and unverified. This ONNX "
+                    "Runtime has no AMD provider, so the models run on CPU (for "
+                    "the GPU: pip uninstall -y onnxruntime && pip install "
                     "onnxruntime-migraphx, which needs MIGraphX from your ROCm "
                     "install)."
                 )
-            outcome.notes.append(
-                "AMD GPU (ROCm) is experimental and unverified. PyTorch will use the "
-                f"GPU; {onnx_note}"
-            )
         elif requested == MPS:
-            # CoreML is how ONNX Runtime reaches the same GPU torch reaches
-            # through MPS. Its absence is the exact analogue of a missing
-            # CUDAExecutionProvider: torch still uses the GPU, the ONNX models
-            # (WD14, InsightFace) do not.
+            # CoreML is how ONNX Runtime reaches the Apple GPU.
             if "CoreMLExecutionProvider" not in providers:
                 provider_list = ", ".join(providers) if providers else "none"
                 outcome.warnings.append(
                     "ONNX CoreMLExecutionProvider unavailable "
                     f"(available providers: {provider_list}; package: "
-                    f"{self._detect_onnxruntime_package()}). PyTorch will still "
-                    "use Metal for all non-ONNX inference; the WD14 tagger ONNX "
-                    "model will run on CPU. Fix with: pip install --upgrade "
-                    "onnxruntime."
+                    f"{self._detect_onnxruntime_package()}). The models will run "
+                    "on CPU. Fix with: pip install --upgrade onnxruntime."
                 )
             else:
                 outcome.notes.append(
-                    "ONNX CoreMLExecutionProvider is available; the WD14 tagger "
-                    "will run on the GPU."
+                    "ONNX CoreMLExecutionProvider is available; the models that "
+                    "support it will run on the GPU."
                 )
         elif "CUDAExecutionProvider" not in providers:
             provider_list = ", ".join(providers) if providers else "none"
             onnx_package = self._detect_onnxruntime_package()
-            gpu_arch_note = self._detect_gpu_arch_note()
+            gpu_arch_note = self._detect_gpu_arch_note(host)
             remediation = self._onnx_cuda_remediation_hint(onnx_package, gpu_arch_note)
             conflict_note = (
                 " Both 'onnxruntime' and 'onnxruntime-gpu' are installed - "
@@ -578,53 +542,46 @@ class StartupChecks:
                 if self._has_onnxruntime_conflict()
                 else ""
             )
-            # If PyTorch CUDA is available the GPU works - only the ONNX WD14 tagger
-            # will fall back to CPU.  Treat this as a warning, not a hard failure.
-            if is_explicit_gpu:
+            setting = " while default_device is set to cuda" if is_explicit_gpu else ""
+            outcome.warnings.append(
+                f"ONNX CUDAExecutionProvider unavailable{setting} "
+                f"(available providers: {provider_list}; package: {onnx_package})"
+                f"{gpu_arch_note}. The models will run on CPU.{conflict_note} "
+                f"{remediation}"
+            )
+            # Don't return - continue with the VRAM check: the arbiter and
+            # JoyCaption's own GPU build still need the card's figures.
+        else:
+            # Compiled in is not loadable: the provider links CUDA's own
+            # libraries, which nothing else in the process loads now that
+            # torch is gone. Loaded here, before the first session.
+            missing = load_cuda_libraries(ort)
+            if missing is not None:
                 outcome.warnings.append(
-                    "ONNX CUDAExecutionProvider unavailable while default_device is set to cuda "
-                    f"(available providers: {provider_list}; package: {onnx_package}){gpu_arch_note}. "
-                    "PyTorch CUDA will still be used for all non-ONNX inference; "
-                    f"the WD14 tagger ONNX model will run on CPU.{conflict_note} "
-                    f"{remediation}"
+                    "ONNX Runtime's CUDA provider cannot load its CUDA "
+                    f"libraries ({missing}). The models will run on CPU. Fix "
+                    "with: pip install 'onnxruntime-gpu[cuda,cudnn]', or "
+                    "install CUDA and cuDNN on the system."
                 )
-            else:
-                outcome.warnings.append(
-                    "ONNX CUDAExecutionProvider unavailable "
-                    f"(available providers: {provider_list}; package: {onnx_package}){gpu_arch_note}. "
-                    "PyTorch CUDA will still be used for all non-ONNX inference; "
-                    f"the WD14 tagger ONNX model will run on CPU.{conflict_note} {remediation}"
-                )
-            # Don't return - continue with the VRAM check so other GPU paths work.
 
-        try:
-            if requested == MPS:
-                # Unified memory has no "free VRAM" to read: the GPU shares one
-                # pool with the OS and every other process, and any instant
-                # reading of it is stale before it is used. Metal's recommended
-                # working set is the number the driver actually enforces
-                # against, so that is what is checked and what the note reports
-                # - deliberately described as a working set, not as free memory.
-                total_mb = float(accelerator_total_memory_mb(MPS, torch_module=torch))
-                if total_mb <= 0:
-                    raise RuntimeError("Metal reported no recommended working set size")
-                free_mb = total_mb - (
-                    torch.mps.driver_allocated_memory() / float(1024**2)
-                )
-            else:
-                free_bytes, total_bytes = torch.cuda.mem_get_info()
-                free_mb = free_bytes / float(1024**2)
-                total_mb = total_bytes / float(1024**2)
-        except Exception as exc:
+        # Unified memory has no "free VRAM" to read: the GPU shares one pool
+        # with the OS and every other process, and any instant reading of it is
+        # stale before it is used. Metal's recommended working set is the number
+        # the driver actually enforces against, so that is what is checked and
+        # what the note reports - deliberately described as a working set.
+        gpu = device_memory(requested, host)
+        if gpu is None or gpu.total_mb <= 0:
             self._handle_gpu_check_failure(
                 outcome,
                 is_auto_mode,
                 is_explicit_gpu,
-                f"Unable to read {accel_name} memory ({exc}); forcing CPU inference.",
+                f"Unable to read {accel_name} memory; forcing CPU inference.",
                 f"Unable to read {accel_name} memory while default_device is set "
-                f"to {device_value}: {exc}",
+                f"to {device_value}.",
             )
             return
+        free_mb = float(gpu.free_mb)
+        total_mb = float(gpu.total_mb)
 
         # Little free memory at boot is no reason to leave the GPU: a ComfyUI
         # with a model loaded is the normal neighbour, and the VRAM arbiter
@@ -687,28 +644,20 @@ class StartupChecks:
             outcome, fallback_warning, is_auto_mode=is_auto_mode
         )
 
-    def _detect_gpu_arch_note(self) -> str:
+    def _detect_gpu_arch_note(self, host: Host) -> str:
         """Return a human-readable note if the GPU arch may be unsupported by ORT."""
-        torch = _torch()
-
-        if torch is None or not torch.cuda.is_available():
+        if not host.nvidia or host.nvidia[0].compute_capability is None:
             return ""
-        try:
-            major, minor = torch.cuda.get_device_capability(0)
-            sm = major * 10 + minor
-            # ORT 1.x releases lag behind new GPU architectures.
-            # sm >= 120 = Blackwell (RTX 5xxx) - not included in ORT until a later release.
-            if sm >= 120:
-                name = torch.cuda.get_device_name(0)
-                return (
-                    f" - GPU {name} (sm_{major}{minor}, Blackwell) may not be supported "
-                    "by the installed onnxruntime-gpu; upgrade to a newer ORT release or "
-                    "build from source"
-                )
-        except Exception:
-            # Best-effort diagnostic only: if we cannot query GPU capability,
-            # fall back to no additional note rather than failing startup.
-            return ""
+        gpu = host.nvidia[0]
+        major, minor = gpu.compute_capability
+        # ORT 1.x releases lag behind new GPU architectures.
+        # sm >= 120 = Blackwell (RTX 5xxx) - not included in ORT until a later release.
+        if major * 10 + minor >= 120:
+            return (
+                f" - GPU {gpu.name} (sm_{major}{minor}, Blackwell) may not be supported "
+                "by the installed onnxruntime-gpu; upgrade to a newer ORT release or "
+                "build from source"
+            )
         return ""
 
     def _detect_onnxruntime_package(self) -> str:

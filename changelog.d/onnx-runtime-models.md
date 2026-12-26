@@ -1,0 +1,46 @@
+- Search and picture embeddings now run on ONNX Runtime instead of PyTorch.
+  Your stored embeddings and scores stay valid: the new models give the same
+  results. After the update PixlStash downloads the new search model once
+  (about 600 MB). The old one, `laion/CLIP-ViT-B-32-laion2B-s34B-b79K`, is no
+  longer used and can be deleted in the Models tab.
+- JoyCaption now runs on llama.cpp. It needs about 6 GB of memory, runs on
+  the GPU on Apple Silicon Macs, and needs about 10 GB of free RAM on the CPU
+  instead of 38 GB. It downloads a new 5.8 GB model and a small
+  llama.cpp server the first time it is used (the CUDA build is about 850 MB).
+  Saved precision settings carry over: NF4 becomes Q4_K, the others Q8_0. The
+  old model, `fancyfeast/llama-joycaption-beta-one-hf-llava`, is no longer
+  used and can be deleted in the Models tab.
+- Florence-2 descriptions and the Segment action now run on ONNX Runtime.
+  Descriptions match the old ones. A detected box can move by a tiny amount.
+  PixlStash downloads the new model the first time it is used: about 1.1 GB
+  for Base or 3.3 GB for Large fine-tuned. The old models,
+  `florence-community/Florence-2-base` and
+  `florence-community/Florence-2-large-ft`, are no longer used and can be
+  deleted in the Models tab. On a GPU it uses more memory than before.
+- The Studio's room reading, the Saturation match plugin and the freckle
+  hair finder now run on ONNX Runtime. The hair finder works again: since
+  PyTorch 2.6 it could not open its face parser. The Studio downloads new
+  depth models the first time it reads a room: about 1.9 GB for Depth Pro
+  and 100 MB for Depth-Anything. It also keeps a 1.9 GB converted copy of
+  Depth Pro in the cache folder. Depth Pro uses up to about 7 GB of memory
+  and can be several times slower on CPUs that ran it in float16 before.
+  The old models, `apple/DepthPro-hf` and
+  `depth-anything/Depth-Anything-V2-Small-hf`, are no longer used and can be
+  deleted in the Models tab.
+- The Studio's 3D figures no longer need PyTorch. The one-time install for
+  them is now about 1 MB instead of about 500 MB, and each figure is posed
+  in a fraction of a second. Poses can differ slightly from before, mostly
+  in the hands and the standing knee.
+- The PixlStash tagger now runs on ONNX Runtime. Its tags, scores and
+  anomaly hints are the same as before, and it uses the model you already
+  downloaded. On a GPU it uses more memory per picture, so its batches can be
+  smaller.
+- PixlStash no longer installs PyTorch. A pip install is several gigabytes
+  smaller, and so is the desktop app's NVIDIA GPU download, which now holds
+  ONNX Runtime with CUDA's libraries. With pip, an NVIDIA GPU needs
+  `pip install 'onnxruntime-gpu[cuda,cudnn]'`. A third-party plugin that uses
+  PyTorch now has to install it itself.
+- The desktop app no longer offers its AMD (ROCm) GPU download. It only held
+  PyTorch, which PixlStash no longer uses. On Linux with an AMD GPU, the
+  desktop app now runs JoyCaption on the GPU through llama.cpp without any
+  download. The other models run on the CPU.

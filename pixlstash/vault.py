@@ -348,6 +348,7 @@ class Vault:
         fast_captions: bool = False,
         daily_snapshots_enabled: bool = True,
         insightface_model_pack: str = "buffalo_l",
+        cpu_int8: bool = True,
         scrapheap_retention_days: Optional[int] = DEFAULT_RETENTION_DAYS,
         scrapheap_retention_reduced_at: Optional[datetime.datetime] = None,
         db_filename: Optional[str] = None,
@@ -371,6 +372,8 @@ class Vault:
                 the import routes refuse unless FACE_EXTRACTION is registered,
                 and an e2e run must not load models. Only the e2e backend sets
                 it (``e2e_planner_finders``, under ``enable_test_hooks``).
+            cpu_int8 (bool): Run the models that have an int8 graph with it
+                when they run on the CPU (``cpu_int8`` in server-config.json).
             db_filename (Optional[str]): Name of the database file inside
                 *image_root*. ``None`` takes it from the hub registration when
                 the vault is opened through one, which is what puts a library
@@ -451,6 +454,7 @@ class Vault:
         self._force_cpu = force_cpu
         self._fast_captions = fast_captions
         self._insightface_model_pack = insightface_model_pack
+        self._cpu_int8 = cpu_int8
         self._last_aggressive_unload_at = 0.0
         # Two progress polls can reach the sweep at once; one queues it.
         self._aggressive_unload_lock = threading.Lock()
@@ -868,6 +872,7 @@ class Vault:
             keep_models_in_memory=self._keep_models_in_memory,
             insightface_model_pack=self._insightface_model_pack,
             tagger_settings=self._tagger_settings,
+            cpu_int8=self._cpu_int8,
             stop_requested=lambda: self._closed,
         )
         if engine.query_encoders is not None and not self._closed:
@@ -3861,36 +3866,7 @@ class Vault:
             # Suspended (#2557), they were unloaded before it and a CUDA call
             # would block until the training run ends.
             return
-        try:
-            self._engine.aggressive_unload()
-        except Exception as exc:
-            logger.warning("Aggressive unload failed for InferenceEngine: %s", exc)
-        # The engine unloads the services it owns by name; a tagger plugin's
-        # model is reachable only through the registry, and until this it was
-        # not reachable at all - a plugin captioner stayed resident for the
-        # life of the process and this setting could not free it (#967).
-        try:
-            unload_loaded_tagger_plugins()
-        except Exception as exc:
-            logger.warning("Aggressive unload failed for tagger plugins: %s", exc)
-        try:
-            FaceExtractionTask.release_detection_models()
-        except Exception as exc:
-            logger.warning(
-                "Aggressive unload failed for feature extraction models: %s", exc
-            )
-        try:
-            ImageEmbeddingTask.release_models()
-        except Exception as exc:
-            logger.warning(
-                "Aggressive unload failed for image embedding models: %s", exc
-            )
-        if platform.system().lower().startswith("linux"):
-            try:
-                ctypes.CDLL("libc.so.6").malloc_trim(0)
-            except Exception as exc:
-                logger.debug("malloc_trim call failed: %s", exc)
-        empty_device_cache()
+        self._release_models()
 
     def _yield_gpu(self, lease) -> list[str]:
         """Make room on the GPU for *lease*: the first rung of the reclaim ladder.
@@ -3970,7 +3946,48 @@ class Vault:
 
     def _unload_and_suspend(self) -> None:
         self.unload_models()
-        self._arbiter.suspend_pixlstash(CUDA_SUSPEND_TASK)
+        self._arbiter.suspend_pixlstash(CUDA_SUSPEND_TASK, release=self._release_models)
+
+    def _release_models(self) -> None:
+        """The work of :meth:`unload_models`, without its suspended check.
+
+        The suspend runs this once more after the device calls in flight have
+        ended (``ResourceArbiter.suspend_pixlstash``): a search may have loaded
+        its encoders onto the GPU since the first unload. From then on no other
+        thread starts CUDA work, so only the context is left on the card.
+        """
+        if not self._engine:
+            return
+        try:
+            self._engine.aggressive_unload()
+        except Exception as exc:
+            logger.warning("Aggressive unload failed for InferenceEngine: %s", exc)
+        # The engine unloads the services it owns by name; a tagger plugin's
+        # model is reachable only through the registry, and until this it was
+        # not reachable at all - a plugin captioner stayed resident for the
+        # life of the process and this setting could not free it (#967).
+        try:
+            unload_loaded_tagger_plugins()
+        except Exception as exc:
+            logger.warning("Aggressive unload failed for tagger plugins: %s", exc)
+        try:
+            FaceExtractionTask.release_detection_models()
+        except Exception as exc:
+            logger.warning(
+                "Aggressive unload failed for feature extraction models: %s", exc
+            )
+        try:
+            ImageEmbeddingTask.release_models()
+        except Exception as exc:
+            logger.warning(
+                "Aggressive unload failed for image embedding models: %s", exc
+            )
+        if platform.system().lower().startswith("linux"):
+            try:
+                ctypes.CDLL("libc.so.6").malloc_trim(0)
+            except Exception as exc:
+                logger.debug("malloc_trim call failed: %s", exc)
+        empty_device_cache()
 
     def _release_yield_hold(self, lease_id: str) -> None:
         if lease_id in self._yield_holds:

@@ -5,7 +5,7 @@ name: Install smoke (pip, 3 OSes)
 # docs/release-test-plan.md §1.1 and §1.4 — the "does it install and come up"
 # rows, which were previously hand-run on three machines on release day.
 #
-# NOT on every PR. Installing torch three times is minutes of runner per run,
+# NOT on every PR. Three full installs are minutes of runner per run,
 # and the fast PR gate is deliberately kept fast; this fires on release prep and
 # on demand, which is when packaging can actually have broken. On a v* tag,
 # publish-pypi.yml calls it, and publishes only once every leg has passed.

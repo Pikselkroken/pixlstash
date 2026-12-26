@@ -1,5 +1,4 @@
 import hashlib
-import io
 import logging
 import os
 import threading
@@ -10,11 +9,11 @@ from typing import Optional
 
 import numpy as np
 import requests
-from PIL import Image
 from sqlalchemy import func, or_
 from sqlmodel import Session, select
 
 from pixlstash.database import DBPriority
+from pixlstash.native import libpixlstash
 from pixlstash.db_models import Picture, PictureLikenessQueue
 from pixlstash.services.builtin_models import builtin_model_dir
 from pixlstash.services.model_mover import discard_partial
@@ -22,9 +21,8 @@ from pixlstash.tagger_plugins.clip_service import CLIP_MODEL_NAME
 
 from pixlstash.utils.atomic_write import replace_file
 from pixlstash.utils.image_processing.image_utils import ImageUtils
-from pixlstash.utils.image_processing.orientation import exif_transposed
 from pixlstash.utils.image_processing.video_utils import VideoUtils
-from pixlstash.utils.path_utils import require_regular_file
+from pixlstash.utils.torch_checkpoint import CheckpointError, read_state_dict
 from pixlstash.utils.vram_utils import is_vram_oom
 from pixlstash.pixl_logging import get_logger
 from pixlstash.tasks.base_task import BaseTask, QueueType, TaskPriority
@@ -32,6 +30,43 @@ from pixlstash.utils.service.scope_table import without_ids
 
 
 logger = get_logger(__name__)
+
+
+class AestheticHead:
+    """The aesthetic predictor: one linear layer over a CLIP image embedding.
+
+    Args:
+        weight: ``(1, dim)`` weights of the layer.
+        bias: ``(1,)`` bias of the layer.
+    """
+
+    def __init__(self, weight: np.ndarray, bias: np.ndarray) -> None:
+        self._weight = np.asarray(weight, dtype=np.float32)
+        self._bias = np.asarray(bias, dtype=np.float32)
+
+    @classmethod
+    def from_state_dict(cls, state: dict, dim: int) -> "AestheticHead":
+        """The head stored in a ``torch.nn.Linear(dim, 1)`` state dict.
+
+        Raises:
+            CheckpointError: The state dict is not that layer's.
+        """
+        weight, bias = state.get("weight"), state.get("bias")
+        if set(state) != {"weight", "bias"} or (
+            weight.shape != (1, dim) or bias.shape != (1,)
+        ):
+            raise CheckpointError(
+                f"expected the weight (1, {dim}) and bias (1,) of one linear "
+                f"layer, found { {k: v.shape for k, v in state.items()} }"
+            )
+        return cls(weight, bias)
+
+    def __call__(self, embeddings: np.ndarray) -> np.ndarray:
+        """One score per row of *embeddings*, as a 1-D float32 array."""
+        rows = np.asarray(embeddings, dtype=np.float32).reshape(
+            -1, self._weight.shape[1]
+        )
+        return rows @ self._weight[0] + self._bias[0]
 
 
 class EmbeddingBackendError(RuntimeError):
@@ -105,21 +140,21 @@ class ImageEmbeddingTask(BaseTask):
         self._db = database
         self._clip_workflow = clip_workflow
         self._batch = batch or []
-        self.model = None
         self._last_backend_error_log_at = 0.0
         # Pictures CLIP gave a NaN or infinite vector for, or could not embed
         # even alone; the finder leaves them out for the rest of the session.
         self._non_finite_pids: set[int] = set()
         self._unembeddable_pids: set[int] = set()
 
-        # Preloading state - images loaded from disk in on_queued() so I/O
-        # overlaps with the previous task's GPU inference.
-        # (pid, file_path, image, dhash, tensor): the image is already reduced
-        # by CLIP's own first resize, never the decoded original (#2748).
+        # Preloading state - pictures read in on_queued() so the reads
+        # overlap with the previous task's GPU inference. One entry per
+        # picture, per frame for a video: (pid, file_path, input, dhash),
+        # with CLIP's (3, 224, 224) input, or None for a picture that did not
+        # decode. No decoded picture is held (#2748).
         self._preloaded_images: list = []
         self._preload_lock = threading.Lock()
         self._preload_thread: threading.Thread | None = None
-        self._preload_cancel = threading.Event()
+        self._preload_cancel = libpixlstash.Cancel()
 
         if ImageEmbeddingTask._aesthetic_disabled is None:
             ImageEmbeddingTask._aesthetic_disabled = self._aesthetic_config() is None
@@ -143,96 +178,46 @@ class ImageEmbeddingTask(BaseTask):
     _PRELOAD_WORKERS = 4
 
     def _preload_images_task(self) -> None:
-        """Decode, hash and preprocess the batch, off the GPU worker.
+        """Read the batch and prepare it for CLIP, off the GPU worker.
 
-        Everything per-image that is CPU work happens here, in a small pool:
-        the decode, the perceptual hash (a LANCZOS resample of the full
-        frame), the reduction to CLIP's first resize, and CLIP's own
-        preprocessing when the model is already loaded.
-        Measured on the GPU worker instead, those were 4 s of a 4.2 s batch of
-        128 - the forward pass itself is a tenth of a second - and the single
-        GPU worker sat on CPU work while every other stage waited for it.
+        libpixlstash decodes each picture once, without the GIL, and gives
+        CLIP's input and the perceptual hash of the full frame. Measured on
+        the GPU worker instead, that CPU work was 4 s of a 4.2 s batch of 128;
+        the forward pass is a tenth of a second. Videos and animated GIFs are
+        read frame by frame here, and their frames prepared the same way.
         """
-
-        def _one(item):
-            pid, file_path = item
-            if self._preload_cancel.is_set():
-                return []
-            try:
-                full_path = os.path.join(self._db.image_root, file_path)
-                if VideoUtils.is_multiframe_file(full_path):
-                    images = [
-                        frame.convert("RGB")
-                        for frame in VideoUtils.extract_representative_video_frames(
-                            full_path, count=3
-                        )
-                    ]
-                    if not images:
-                        # OpenCV answers a video it cannot open with no frames,
-                        # not an error. Raised here, it is judged below like a
-                        # load that raises, by the read error if there is one.
-                        ImageUtils.require_readable(full_path)
-                        raise ValueError("no frames could be read")
-                else:
-                    require_regular_file(full_path)
-                    # Embedded, scored and hashed as shown, not as stored.
-                    images = [exif_transposed(Image.open(full_path)).convert("RGB")]
-            except Exception as exc:
-                # A file the machine cannot read just now, MemoryError
-                # included, is left out of the batch, so nothing is written or
-                # marked and it is read again later, a few times at most.
-                # Anything else is held as undecodable.
-                registry = self._db.unprocessable_images
-                if registry.retry_after_read_error(pid, file_path, exc):
-                    return []
-                logger.debug("EmbedPreload: failed to load %s: %s", file_path, exc)
-                return [(pid, file_path, None, None, None)]
-            self._db.unprocessable_images.read_succeeded(pid)
-            # Hashed from the full frame, then dropped (#2748): the original
-            # held to the end of the batch, beside its tensor, is what kept
-            # 6.6 GB per batch of 64 24 MP photos.
-            hashes = [self._compute_dhash(img) for img in images]
-            tensors = None
-            if self._clip_workflow is not None:
-                try:
-                    images = self._clip_workflow.reduce_for_preprocess(images)
-                except Exception as exc:
-                    # Embedded from the original instead; only the memory
-                    # is lost.
-                    logger.warning(
-                        "EmbedPreload: could not reduce %s (%s) for CLIP; "
-                        "holding the decoded original: %s",
-                        file_path,
-                        [img.size for img in images],
-                        exc,
-                    )
-                try:
-                    tensors = self._clip_workflow.preprocess_images(images)
-                except Exception as exc:
-                    # The worker preprocesses anything not done here.
-                    logger.debug(
-                        "EmbedPreload: preprocess failed for %s, deferring to the "
-                        "worker: %s",
-                        file_path,
-                        exc,
-                    )
-                    tensors = None
-            return [
-                (
-                    pid,
-                    file_path,
-                    img,
-                    hashes[i],
-                    tensors[i] if tensors is not None else None,
-                )
-                for i, img in enumerate(images)
-            ]
-
-        preloaded = []
-        workers = min(self._PRELOAD_WORKERS, max(1, len(self._batch)))
-        with ThreadPoolExecutor(max_workers=workers) as pool:
-            for entries in pool.map(_one, self._batch):
-                preloaded.extend(entries)
+        image_root = self._db.image_root
+        stills: list[int] = []
+        frames: list[int] = []
+        for index, (_pid, file_path) in enumerate(self._batch):
+            full_path = os.path.join(image_root, file_path)
+            (frames if VideoUtils.is_multiframe_file(full_path) else stills).append(
+                index
+            )
+        prepared: dict[int, list] = {}
+        if stills and not self._preload_cancel.is_set():
+            inputs, hashes, errors = libpixlstash.clip_prepare_files(
+                [os.path.join(image_root, self._batch[i][1]) for i in stills],
+                workers=min(self._PRELOAD_WORKERS, len(stills)),
+                cancel=self._preload_cancel,
+            )
+            for place, index in enumerate(stills):
+                pid, file_path = self._batch[index]
+                if place in errors:
+                    prepared[index] = self._read_failed(pid, file_path, errors[place])
+                    continue
+                self._db.unprocessable_images.read_succeeded(pid)
+                prepared[index] = [(pid, file_path, inputs[place], hashes[place])]
+        if frames:
+            with ThreadPoolExecutor(
+                max_workers=min(self._PRELOAD_WORKERS, len(frames))
+            ) as pool:
+                for index, entries in zip(
+                    frames,
+                    pool.map(lambda i: self._preload_frames(*self._batch[i]), frames),
+                ):
+                    prepared[index] = entries
+        preloaded = [entry for index in sorted(prepared) for entry in prepared[index]]
         with self._preload_lock:
             self._preloaded_images = preloaded
         logger.debug(
@@ -241,6 +226,53 @@ class ImageEmbeddingTask(BaseTask):
             sum(1 for entry in preloaded if entry[2] is not None),
             len(self._batch),
         )
+
+    def _preload_frames(self, pid: int, file_path: str) -> list:
+        """The preload entries of a video or an animated GIF, one per frame."""
+        if self._preload_cancel.is_set():
+            return []
+        full_path = os.path.join(self._db.image_root, file_path)
+        try:
+            frames = VideoUtils.extract_representative_video_frames(full_path, count=3)
+            if not frames:
+                # OpenCV answers a video it cannot open with no frames, not
+                # an error. Raised here, it is judged below like a read that
+                # raises, by the read error if there is one.
+                ImageUtils.require_readable(full_path)
+                raise ValueError("no frames could be read")
+            inputs, hashes, errors = libpixlstash.clip_prepare_frames(
+                [np.asarray(frame.convert("RGB")) for frame in frames],
+                threads=1,
+            )
+            if errors:
+                raise next(iter(errors.values()))
+        except Exception as exc:
+            return self._read_failed(pid, file_path, exc)
+        self._db.unprocessable_images.read_succeeded(pid)
+        return [(pid, file_path, inputs[i], hashes[i]) for i in range(len(frames))]
+
+    def _read_failed(self, pid: int, file_path: str, exc: BaseException) -> list:
+        """The preload entries of a picture whose read or decode raised *exc*.
+
+        A file the machine cannot read just now, MemoryError included, is
+        left out of the batch, so nothing is written or marked and it is read
+        again later, a few times at most. So is a picture a cancelled batch
+        did not reach. Anything else is held as undecodable.
+        """
+        if isinstance(exc, libpixlstash.Cancelled):
+            return []
+        if self._db.unprocessable_images.retry_after_read_error(pid, file_path, exc):
+            return []
+        if isinstance(exc, libpixlstash.InternalError):
+            logger.error(
+                "EmbedPreload: libpixlstash failed on %s, which is held as "
+                "undecodable until the file changes: %s",
+                file_path,
+                exc,
+            )
+        else:
+            logger.debug("EmbedPreload: failed to load %s: %s", file_path, exc)
+        return [(pid, file_path, None, None)]
 
     def _wait_for_preload(self) -> list:
         if self._preload_thread is not None:
@@ -400,22 +432,6 @@ class ImageEmbeddingTask(BaseTask):
                     pid, path, reason="image could not be decoded"
                 )
 
-    @staticmethod
-    def _compute_dhash(image: Image.Image, hash_size: int = 8) -> Optional[str]:
-        try:
-            resample = getattr(Image, "Resampling", Image).LANCZOS
-            img = image.convert("L").resize((hash_size + 1, hash_size), resample)
-            pixels = np.asarray(img, dtype=np.int16)
-            diff = pixels[:, 1:] > pixels[:, :-1]
-            bits = diff.flatten()
-            value = 0
-            for bit in bits:
-                value = (value << 1) | int(bit)
-            return f"{value:0{hash_size * hash_size // 4}x}"
-        except Exception as exc:
-            logger.debug("ImageEmbeddingTask: dhash computation failed: %s", exc)
-            return None
-
     def _ensure_clip_ready(self) -> bool:
         if self._clip_workflow is None:
             logger.error(
@@ -465,12 +481,6 @@ class ImageEmbeddingTask(BaseTask):
             ImageEmbeddingTask._aesthetic_disabled = True
             return
 
-        # Local import: torch costs seconds to import and this module is on the
-        # server's import path. By the time an aesthetic model is being built,
-        # the CLIP workflow has already loaded torch anyway.
-        import torch
-        import torch.nn as nn
-
         try:
             model_path = config["path"]
             model_url = config["url"]
@@ -507,17 +517,10 @@ class ImageEmbeddingTask(BaseTask):
                     f"{model_path} has SHA-256 {actual}, not the pinned "
                     f"{config['sha256']}; it is deleted and downloaded again."
                 )
-            # Loaded from the bytes that were checked, not from the path again.
-            state_dict = torch.load(
-                io.BytesIO(weights), map_location="cpu", weights_only=True
-            )
-            model = nn.Linear(model_dim, 1)
-            model.load_state_dict(state_dict)
-            model.eval()
-
-            if self._clip_workflow is not None:
-                model = model.to(self._clip_workflow.device)
-
+            # Read from the bytes that were checked, not from the path again.
+            # The reader resolves only the names a state dict of tensors uses,
+            # so the file cannot call code (see utils/torch_checkpoint.py).
+            model = AestheticHead.from_state_dict(read_state_dict(weights), model_dim)
             ImageEmbeddingTask._aesthetic_model = model
             logger.info("ImageEmbeddingTask: Aesthetic model loaded.")
 
@@ -550,12 +553,7 @@ class ImageEmbeddingTask(BaseTask):
                     )
                     self._last_backend_error_log_at = now
 
-        clip_ready = bool(
-            self._clip_workflow is not None and self._clip_workflow.is_ready()
-        )
-        fallback_ready = self.model is not None
-
-        if clip_ready or fallback_ready:
+        if self._clip_workflow is not None and self._clip_workflow.is_ready():
             return True
 
         now = time.time()
@@ -563,11 +561,7 @@ class ImageEmbeddingTask(BaseTask):
             now - self._last_backend_error_log_at
             >= self.BACKEND_ERROR_LOG_INTERVAL_SECONDS
         ):
-            logger.error(
-                "ImageEmbeddingTask: No embedding backend available (clip_ready=%s fallback_ready=%s).",
-                clip_ready,
-                fallback_ready,
-            )
+            logger.error("ImageEmbeddingTask: No embedding backend available.")
             self._last_backend_error_log_at = now
         return False
 
@@ -632,11 +626,9 @@ class ImageEmbeddingTask(BaseTask):
 
         Args:
             preloaded: One entry per picture (per frame for a video):
-                ``(pid, file_path, PIL.Image | None)``, the image reduced by
-                :meth:`ClipEmbeddingWorkflow.reduce_for_preprocess` (the hash
-                is of the original), optionally followed by
-                the perceptual hash and the CLIP-preprocessed tensor the
-                preload pool computed. Anything missing is computed here.
+                ``(pid, file_path, input, dhash)``, with CLIP's
+                ``(3, 224, 224)`` input, or ``None`` for a picture that did
+                not decode, and the perceptual hash of the full frame.
             started_at: ``time.perf_counter()`` when the task started running;
                 ``total_s`` in the timing line is measured from it.
             preload_wait_s: How long the task blocked on the preload thread.
@@ -645,31 +637,21 @@ class ImageEmbeddingTask(BaseTask):
         """
         if started_at is None:
             started_at = time.perf_counter()
-        flat_images = []
+        flat_inputs = []
         flat_pids = []
         flat_hashes = []
-        flat_tensors = []
         decode_failed_pids = set()
         batch_pids = {entry[0] for entry in preloaded}
         batch_files = {entry[0]: entry[1] for entry in preloaded}
 
         for entry in preloaded:
-            pid, file_path, img = entry[:3]
-            if img is None:
+            pid, _file_path, clip_input = entry[:3]
+            if clip_input is None:
                 decode_failed_pids.add(pid)
                 continue
-            # A preloaded image is reduced, so its hash comes from the preload
-            # (None when that failed); hashing it here would differ.
-            dhash = entry[3] if len(entry) > 3 else self._compute_dhash(img)
-            tensor = entry[4] if len(entry) > 4 else None
-            flat_images.append(img)
-            flat_hashes.append(dhash)
-            flat_tensors.append(tensor)
+            flat_inputs.append(clip_input)
+            flat_hashes.append(entry[3])
             flat_pids.append(pid)
-        # All or nothing: a batch is one forward pass, and the service
-        # preprocesses the whole list itself when any tensor is missing.
-        if any(t is None for t in flat_tensors):
-            flat_tensors = None
 
         # A None image means the file could not be decoded - suppress those
         # pictures (issue #585) so they are not re-selected every sweep. This is
@@ -677,7 +659,7 @@ class ImageEmbeddingTask(BaseTask):
         # nothing lasting about its file, so it is only deferred for the session.
         self._mark_decode_failures(decode_failed_pids, batch_files)
 
-        if not flat_images:
+        if not flat_inputs:
             failure_updates = self._build_failure_updates(batch_pids)
             updated_ids = self._db.run_task(
                 self._save_results, failure_updates, priority=DBPriority.LOW
@@ -697,34 +679,17 @@ class ImageEmbeddingTask(BaseTask):
 
         inference_start = time.perf_counter()
         clip_ready = self._ensure_clip_ready()
-        embeddings = self._encode(flat_images, flat_tensors, clip_ready)
+        inputs = np.stack(flat_inputs)
+        embeddings = self._encode(inputs, clip_ready)
         if embeddings is None:
             flat_pids, flat_hashes, embeddings = self._encode_one_by_one(
-                flat_images, flat_tensors, flat_pids, flat_hashes, clip_ready
+                inputs, flat_pids, flat_hashes, clip_ready
             )
 
         aesthetic_scores = []
         if ImageEmbeddingTask._aesthetic_model is not None and len(embeddings):
-            # Local import (see _ensure_model): reaching here means the
-            # aesthetic model is already built, so torch is resident.
-            import torch
-
             try:
-                with torch.no_grad():
-                    model_param = next(ImageEmbeddingTask._aesthetic_model.parameters())
-                    emb_tensor = torch.from_numpy(embeddings).to(
-                        dtype=model_param.dtype,
-                        device=model_param.device,
-                    )
-
-                    scores = ImageEmbeddingTask._aesthetic_model(emb_tensor).squeeze()
-                    if scores.ndim == 0:
-                        scores = scores.unsqueeze(0)
-                    scores = scores.cpu().numpy()
-
-                    if scores.ndim == 0:
-                        scores = [float(scores)]
-                    aesthetic_scores = scores
+                aesthetic_scores = ImageEmbeddingTask._aesthetic_model(embeddings)
             except Exception as exc:
                 logger.error("ImageEmbeddingTask: Aesthetic scoring failed: %s", exc)
         inference_s = time.perf_counter() - inference_start
@@ -814,117 +779,85 @@ class ImageEmbeddingTask(BaseTask):
 
         return changed
 
-    def _encode(
-        self, images: list, tensors: list | None, clip_ready: bool
-    ) -> np.ndarray | None:
-        """CLIP vectors for *images*, one row each, or None when encoding failed.
+    def _encode(self, inputs: np.ndarray, clip_ready: bool) -> np.ndarray | None:
+        """CLIP vectors for *inputs*, one row each, or None when encoding failed.
 
-        A full GPU is not a failed encode: it says nothing about the images or
-        the model, so it is raised for the task's retry and the finder.
+        A full GPU is not a failed encode: it says nothing about the pictures
+        or the model, so it is raised for the task's retry and the finder.
 
         Args:
-            images: The PIL images, in batch order.
-            tensors: Their CLIP-preprocessed tensors, or None to preprocess here.
-            clip_ready: Whether the CLIP workflow is loaded; the local model
-                is tried when it is not, or when it fails.
+            inputs: CLIP's inputs, ``(N, 3, 224, 224)``, in batch order.
+            clip_ready: Whether the CLIP workflow is loaded.
         """
-        embeddings = None
-        if clip_ready:
-            try:
-                embeddings = (
-                    self._clip_workflow.encode_images(images, tensors=tensors)
-                    if tensors is not None
-                    else self._clip_workflow.encode_images(images)
-                )
-            except Exception as exc:
-                if is_vram_oom(exc):
-                    raise
-                logger.error(
-                    "ImageEmbeddingTask: Failed to use CLIP workflow model on %d "
-                    "images: %s",
-                    len(images),
-                    exc,
-                )
-                embeddings = None
-
-        if embeddings is None and self.model:
-            try:
-                embeddings = self.model.encode(
-                    images,
-                    batch_size=self.BATCH_SIZE,
-                    convert_to_numpy=True,
-                    _embeddings=True,
-                )
-            except Exception as exc:
-                if is_vram_oom(exc):
-                    raise
-                logger.error(
-                    "ImageEmbeddingTask: Failed to use local CLIP model on %d "
-                    "images: %s",
-                    len(images),
-                    exc,
-                )
-        return embeddings
+        if not clip_ready:
+            return None
+        try:
+            return self._clip_workflow.encode_inputs(inputs)
+        except Exception as exc:
+            if is_vram_oom(exc):
+                raise
+            logger.error(
+                "ImageEmbeddingTask: Failed to use the CLIP workflow on %d "
+                "pictures: %s",
+                len(inputs),
+                exc,
+            )
+            return None
 
     def _encode_one_by_one(
         self,
-        images: list,
-        tensors: list | None,
+        inputs: np.ndarray,
         pids: list[int],
         hashes: list,
         clip_ready: bool,
     ) -> tuple[list[int], list, np.ndarray]:
-        """Encode each image of a failed batch on its own.
+        """Encode each input of a failed batch on its own.
 
         A batch is one forward pass, so one picture CLIP cannot take fails
-        them all. Alone, the others go through. A picture none of whose images
+        them all. Alone, the others go through. A picture none of whose inputs
         goes through joins ``_unembeddable_pids``, which the finder defers for
         the session. That holds for a picture alone in its batch too: the
         frames of one video say nothing about the model.
 
         Args:
-            images: The batch's images, one per picture or video frame.
-            tensors: Their preprocessed tensors, or None.
-            pids: The picture each image belongs to.
-            hashes: Each image's perceptual hash.
+            inputs: The batch's CLIP inputs, one per picture or video frame.
+            pids: The picture each input belongs to.
+            hashes: Each input's perceptual hash.
             clip_ready: As for :meth:`_encode`.
 
         Returns:
-            The pids, hashes and CLIP vectors of the images that went through;
+            The pids, hashes and CLIP vectors of the inputs that went through;
             no rows when none did.
 
         Raises:
-            EmbeddingBackendError: No image of two or more pictures went
+            EmbeddingBackendError: No input of two or more pictures went
                 through. Then the model is at fault rather than the pictures,
                 and the finder pauses.
         """
         kept: list[int] = []
         rows = []
-        # One image alone already failed alone: encoding it again tells nothing.
-        for index, image in enumerate(images if len(images) > 1 else []):
-            one = self._encode(
-                [image], None if tensors is None else [tensors[index]], clip_ready
-            )
+        # One input alone already failed alone: encoding it again tells nothing.
+        for index in range(len(inputs) if len(inputs) > 1 else 0):
+            one = self._encode(inputs[index : index + 1], clip_ready)
             if one is not None:
                 kept.append(index)
                 rows.append(one[0])
         if not kept and len(set(pids)) > 1:
             logger.error(
-                "ImageEmbeddingTask: CLIP embedded none of %d images, even one at "
-                "a time (clip_ready=%s fallback_ready=%s).",
-                len(images),
+                "ImageEmbeddingTask: CLIP embedded none of %d pictures and "
+                "frames, even one at a time (clip_ready=%s).",
+                len(inputs),
                 clip_ready,
-                bool(self.model),
             )
             raise EmbeddingBackendError(
-                f"CLIP embedded none of {len(images)} images; see the log above"
+                f"CLIP embedded none of {len(inputs)} images; see the log above"
             )
         through = {pids[index] for index in kept}
         self._unembeddable_pids.update(set(pids) - through)
         logger.warning(
             "ImageEmbeddingTask: CLIP failed on a batch of %d images; one at a "
             "time it embedded %d. %d pictures are left out until a restart: %s",
-            len(images),
+            len(inputs),
             len(kept),
             len(self._unembeddable_pids),
             sorted(self._unembeddable_pids),

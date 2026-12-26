@@ -27,7 +27,7 @@ import {
  * `changeBackendsLocation` -> `moveDir` does
  * `rm(to, { recursive: true, force: true })` on `<caller-chosen root>/<accel>`,
  * and `setup:commit` writes the server config's `image_root` and installs a
- * 2.5 GB runtime under `installLocation`.
+ * GPU runtime under `installLocation`.
  *
  * Both are *meant* to take a user-chosen path, so an allowlist of directories
  * would be the wrong control and would break the feature. What is checked is

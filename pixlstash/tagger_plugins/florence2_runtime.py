@@ -1,0 +1,629 @@
+"""Florence-2 on ONNX Runtime: preprocessing, generation and parsing.
+
+The weights are the ``onnx-community`` exports of Microsoft's Florence-2
+checkpoints, split into four graphs: the vision encoder, the token embedding,
+the text encoder and the decoder (with and without a key/value cache, merged
+into one file). Everything ``transformers`` did around them is here, step for
+step: the prompt each task token stands for, the 768 x 768 bicubic resize,
+greedy and beam search with the checkpoint's own generation settings, and the
+parsing of ``<loc_N>`` tokens into boxes. ``tests/regression/`` holds the
+token ids the torch version generated, and the tests check against them.
+
+Nothing here imports torch. onnxruntime and tokenizers are imported when a
+model is loaded, not when the module is.
+"""
+
+from __future__ import annotations
+
+import logging
+import re
+from dataclasses import dataclass
+
+import numpy as np
+from PIL import Image
+
+from pixlstash.utils.accelerator import coreml_session_arguments, runs_on_cpu
+
+logger = logging.getLogger(__name__)
+
+#: The files one variant needs, in the order :class:`Florence2Onnx` takes them.
+#: CI's model cache is keyed on ``florence2.py``, where the revisions are, not
+#: on this file: a change here must come with a revision bump or a new key in
+#: ``.github/actions/model-cache/action.yml``.
+ONNX_FILES = (
+    "onnx/vision_encoder.onnx",
+    "onnx/embed_tokens.onnx",
+    "onnx/encoder_model.onnx",
+    "onnx/decoder_model_merged.onnx",
+    "tokenizer.json",
+)
+
+IMAGE_SIZE = 768
+# DaViT halves the token grid at each stage after a stride-4 stem: 192, 96, 48
+# and 24 tokens a side for a 768-pixel picture.
+_STEM_STRIDE = 4
+IMAGE_MEAN = np.array([0.485, 0.456, 0.406], dtype=np.float32)
+IMAGE_STD = np.array([0.229, 0.224, 0.225], dtype=np.float32)
+RESCALE_FACTOR = 0.00392156862745098
+
+# The text encoder's learned position table: picture tokens and prompt tokens
+# together must fit in it. A 768-pixel picture takes 577 of them.
+MAX_ENCODER_POSITIONS = 1024
+
+# The checkpoint's generation_config.json, which generate() applied on top of
+# the arguments the plugin passed.
+BOS_TOKEN_ID = 0
+PAD_TOKEN_ID = 1
+EOS_TOKEN_ID = 2
+DECODER_START_TOKEN_ID = 2
+NO_REPEAT_NGRAM_SIZE = 3
+LENGTH_PENALTY = 1.0
+
+# The processor's preprocessor_config.json: the prompt each task token stands
+# for, and how each task's answer is parsed.
+TASK_PROMPTS_WITHOUT_INPUTS = {
+    "<OCR>": "What is the text in the image?",
+    "<OCR_WITH_REGION>": "What is the text in the image, with regions?",
+    "<CAPTION>": "What does the image describe?",
+    "<DETAILED_CAPTION>": "Describe in detail what is shown in the image.",
+    "<MORE_DETAILED_CAPTION>": "Describe with a paragraph what is shown in the image.",
+    "<OD>": "Locate the objects with category name in the image.",
+    "<DENSE_REGION_CAPTION>": "Locate the objects in the image, with their descriptions.",
+    "<REGION_PROPOSAL>": "Locate the region proposals in the image.",
+}
+TASK_PROMPTS_WITH_INPUT = {
+    "<CAPTION_TO_PHRASE_GROUNDING>": "Locate the phrases in the caption: {input}",
+    "<REFERRING_EXPRESSION_SEGMENTATION>": "Locate {input} in the image with mask",
+    "<REGION_TO_SEGMENTATION>": "What is the polygon mask of region {input}",
+    "<OPEN_VOCABULARY_DETECTION>": "Locate {input} in the image.",
+    "<REGION_TO_CATEGORY>": "What is the region {input}?",
+    "<REGION_TO_DESCRIPTION>": "What does the region {input} describe?",
+    "<REGION_TO_OCR>": "What text is in the region {input}?",
+}
+ANSWER_TYPES = {
+    "<OCR>": "pure_text",
+    "<OCR_WITH_REGION>": "ocr",
+    "<CAPTION>": "pure_text",
+    "<DETAILED_CAPTION>": "pure_text",
+    "<MORE_DETAILED_CAPTION>": "pure_text",
+    "<OD>": "description_with_bboxes",
+    "<DENSE_REGION_CAPTION>": "description_with_bboxes",
+    "<OPEN_VOCABULARY_DETECTION>": "description_with_bboxes_or_polygons",
+    "<REGION_PROPOSAL>": "bboxes",
+}
+
+_QUANTIZE_BINS = 1000
+_OCR_PATTERN = re.compile(
+    r"(.+?)<loc_(\d+)><loc_(\d+)><loc_(\d+)><loc_(\d+)>"
+    r"<loc_(\d+)><loc_(\d+)><loc_(\d+)><loc_(\d+)>"
+)
+_PHRASE_PATTERN = re.compile(r"([^<]+(?:<loc_\d+>){4,})")
+_EMPTY_PHRASE_PATTERN = re.compile(r"(?:(?:<loc_\d+>){4,})")
+_PHRASE_TEXT_PATTERN = re.compile(
+    r"^\s*(.*?)(?=<od>|</od>|<box>|</box>|<bbox>|</bbox>|<loc_)"
+)
+_BOX_PATTERN = re.compile(r"<loc_(\d+)><loc_(\d+)><loc_(\d+)><loc_(\d+)>")
+_SPECIAL_TEXT = ("<s>", "</s>", "<pad>")
+
+
+def onnx_run_failures() -> tuple[type[BaseException], ...]:
+    """The exceptions ONNX Runtime raises when a run fails on a device."""
+    # Local import: see backend_architecture §3, "ML import discipline".
+    from onnxruntime.capi.onnxruntime_pybind11_state import (
+        EPFail,
+        Fail,
+        RuntimeException,
+    )
+
+    return (EPFail, Fail, RuntimeException)
+
+
+def channel_attention_scales(stage_depths: tuple[int, ...]) -> dict[str, float]:
+    """The vision encoder constants the ``onnx-community`` exports get wrong.
+
+    DaViT's channel attention scales by ``1 / sqrt(tokens)``. The export fixed
+    that as a constant for the 224 x 224 image it was traced with (1/56 in the
+    first stage), but the model always sees 768 x 768 pictures (1/192). With
+    the export's constant every caption, box and text read differs from
+    Microsoft's model. ONNX Runtime replaces these initializers at load time.
+
+    Args:
+        stage_depths: Blocks per DaViT stage, ``(1, 1, 9, 1)`` for both
+            Florence-2 sizes.
+
+    Returns:
+        ``{initializer name: scale}`` for every channel-attention block.
+    """
+    side = IMAGE_SIZE // _STEM_STRIDE
+    scales = {}
+    for stage, depth in enumerate(stage_depths):
+        for block in range(depth):
+            name = (
+                f"/blocks.{stage}/blocks.{stage}.{block}/channel_block/"
+                "channel_attn/fn/Constant_6_output_0"
+            )
+            scales[name] = 1.0 / (side >> stage)
+    return scales
+
+
+def construct_prompt(text: str) -> str:
+    """Return the sentence the model was trained on for a task token.
+
+    ``"<OD>"`` becomes ``"Locate the objects with category name in the
+    image."``; ``"<OPEN_VOCABULARY_DETECTION>dog"`` becomes ``"Locate dog in
+    the image."``. Anything else is passed through, as the processor did.
+
+    Raises:
+        ValueError: A task token that takes no input was given some.
+    """
+    for task_token, task_prompt in TASK_PROMPTS_WITHOUT_INPUTS.items():
+        if task_token in text:
+            if text != task_token:
+                raise ValueError(
+                    f"Task token {task_token} should be the only content in the prompt."
+                )
+            return task_prompt
+    for task_token, task_prompt in TASK_PROMPTS_WITH_INPUT.items():
+        if task_token in text:
+            return task_prompt.format(input=text.replace(task_token, "").strip())
+    return text
+
+
+def preprocess_image(image: Image.Image) -> np.ndarray:
+    """Return the ``(3, 768, 768)`` float32 array the vision encoder takes.
+
+    The same steps as the checkpoint's ``CLIPImageProcessor``: a bicubic resize
+    to 768 x 768 regardless of aspect ratio, scale to 0..1, then normalise with
+    the ImageNet mean and standard deviation.
+    """
+    resized = image.convert("RGB").resize(
+        (IMAGE_SIZE, IMAGE_SIZE), Image.Resampling.BICUBIC
+    )
+    array = np.asarray(resized, dtype=np.float32) * np.float32(RESCALE_FACTOR)
+    array = (array - IMAGE_MEAN) / IMAGE_STD
+    return np.ascontiguousarray(array.transpose(2, 0, 1), dtype=np.float32)
+
+
+def _strip_special(text: str) -> str:
+    for token in _SPECIAL_TEXT:
+        text = text.replace(token, "")
+    return text
+
+
+def _dequantize(bins: list[int], size: tuple[int, int]) -> list[int]:
+    """Turn ``[x, y, x, y, ...]`` bin indices into pixels, as integers.
+
+    Each bin is a thousandth of the axis, and the coordinate is the bin's
+    centre. The processor truncated the result to an integer; so does this.
+    """
+    per_bin_w = size[0] / _QUANTIZE_BINS
+    per_bin_h = size[1] / _QUANTIZE_BINS
+    out = []
+    for index, value in enumerate(bins):
+        per_bin = per_bin_w if index % 2 == 0 else per_bin_h
+        out.append(int((value + 0.5) * per_bin))
+    return out
+
+
+def _parse_ocr(text: str, size: tuple[int, int]) -> dict:
+    quad_boxes, labels = [], []
+    for content, *quad in _OCR_PATTERN.findall(_strip_special(text)):
+        quad_boxes.append(_dequantize([int(v) for v in quad], size))
+        labels.append(content.strip())
+    return {"quad_boxes": quad_boxes, "labels": labels}
+
+
+def _parse_boxes(
+    text: str, size: tuple[int, int], allow_empty_phrase: bool = False
+) -> list[tuple[str, list[int]]]:
+    """``[(label, [x1, y1, x2, y2]), ...]`` from ``label<loc_..>x4`` runs."""
+    pattern = _EMPTY_PHRASE_PATTERN if allow_empty_phrase else _PHRASE_PATTERN
+    instances = []
+    for phrase_text in pattern.findall(_strip_special(text)):
+        phrase_text = phrase_text.replace("<ground>", "", 1).replace("<obj>", "", 1)
+        if not phrase_text and not allow_empty_phrase:
+            continue
+        match = _PHRASE_TEXT_PATTERN.search(phrase_text)
+        if not match:
+            continue
+        phrase = match.group().strip().encode("ascii", "ignore").decode("ascii")
+        for box in _BOX_PATTERN.finditer(phrase_text):
+            bins = [int(box.group(j)) for j in range(1, 5)]
+            instances.append((phrase, _dequantize(bins, size)))
+    return instances
+
+
+def post_process_generation(
+    text: str, task: str, image_size: tuple[int, int] | None = None
+) -> dict:
+    """Parse one generated text the way the processor did for *task*.
+
+    Args:
+        text: The decoded output, special tokens included.
+        task: The task token the prompt was built from, such as ``"<OD>"``.
+        image_size: ``(width, height)`` the boxes are given in.
+
+    Returns:
+        ``{task: answer}``. A caption task's answer is a string; ``<OD>`` and
+        ``<DENSE_REGION_CAPTION>`` give ``{"bboxes", "labels"}``,
+        ``<OPEN_VOCABULARY_DETECTION>`` gives ``{"bboxes", "bboxes_labels",
+        "polygons", "polygons_labels"}`` and ``<OCR_WITH_REGION>`` gives
+        ``{"quad_boxes", "labels"}``.
+
+    Raises:
+        ValueError: A task whose answer this module does not parse
+            (segmentation polygons and phrase grounding are not used by
+            PixlStash).
+    """
+    answer_type = ANSWER_TYPES.get(task, "pure_text")
+    if answer_type == "pure_text":
+        return {task: _strip_special(text).strip()}
+    if answer_type == "ocr":
+        return {task: _parse_ocr(text, image_size)}
+    if answer_type in ("description_with_bboxes", "bboxes"):
+        instances = _parse_boxes(text, image_size, answer_type == "bboxes")
+        return {
+            task: {
+                "bboxes": [box for _, box in instances],
+                "labels": [label for label, _ in instances],
+            }
+        }
+    if answer_type == "description_with_bboxes_or_polygons":
+        if "<poly>" in text:
+            raise ValueError(f"Polygon answers are not parsed: {task}")
+        instances = _parse_boxes(text, image_size)
+        return {
+            task: {
+                "bboxes": [box for _, box in instances],
+                "bboxes_labels": [label for label, _ in instances],
+                "polygons": [],
+                "polygons_labels": [],
+            }
+        }
+    raise ValueError(f"Unknown answer type {answer_type!r} for {task}")
+
+
+def _log_softmax(logits: np.ndarray) -> np.ndarray:
+    shifted = logits - logits.max(axis=-1, keepdims=True)
+    return shifted - np.log(np.exp(shifted).sum(axis=-1, keepdims=True))
+
+
+def _ban_repeated_ngrams(sequences: np.ndarray, scores: np.ndarray) -> None:
+    """Forbid any token that would repeat a 3-gram already in its row.
+
+    *sequences* is ``(rows, length)``. Mirrors ``NoRepeatNGramLogitsProcessor``:
+    the last two tokens are matched against every earlier window, and the token
+    that followed each match is set to ``-inf``.
+    """
+    rows, length = sequences.shape
+    n = NO_REPEAT_NGRAM_SIZE
+    if length < n:
+        return
+    windows = np.lib.stride_tricks.sliding_window_view(sequences, n, axis=1)
+    prefix = sequences[:, length + 1 - n :]
+    matches = (windows[:, :, :-1] == prefix[:, None, :]).all(axis=-1)
+    row_index, window_index = np.nonzero(matches)
+    scores[row_index, windows[row_index, window_index, -1]] = -np.inf
+
+
+def _process_scores(
+    sequences: np.ndarray, scores: np.ndarray, max_length: int
+) -> np.ndarray:
+    """Apply the checkpoint's logits processors, in generate()'s order.
+
+    No repeated 3-grams; the first token is forced to ``<s>``; the last token
+    the length allows is forced to ``</s>``.
+    """
+    cur_len = sequences.shape[1]
+    _ban_repeated_ngrams(sequences, scores)
+    if cur_len == 1:
+        scores[:] = -np.inf
+        scores[:, BOS_TOKEN_ID] = 0.0
+    if cur_len == max_length - 1:
+        scores[:] = -np.inf
+        scores[:, EOS_TOKEN_ID] = 0.0
+    return scores
+
+
+@dataclass
+class _Encoded:
+    """What the decoder reads at every step for one batch."""
+
+    hidden: np.ndarray
+    mask: np.ndarray
+
+
+class Florence2Onnx:
+    """One Florence-2 variant loaded into ONNX Runtime sessions.
+
+    Args:
+        paths: Local paths to :data:`ONNX_FILES`, in that order.
+        providers: The ONNX Runtime provider list for the vision encoder.
+        stage_depths: Blocks per DaViT stage, for
+            :func:`channel_attention_scales`.
+        text_providers: The provider list for the embedding, the text encoder
+            and the decoder; *providers* when not given.
+    """
+
+    def __init__(
+        self,
+        paths: list[str],
+        providers: list,
+        stage_depths: tuple[int, ...],
+        text_providers: list | None = None,
+    ) -> None:
+        # Local imports: see backend_architecture §3, "ML import discipline".
+        import onnxruntime as ort
+        from tokenizers import Tokenizer
+
+        vision, embed, encoder, decoder, tokenizer = paths
+        vision_options = _session_options(ort, providers)
+        # The session reads these when it is built; keep them alive with it.
+        self._scale_values = []
+        for name, scale in channel_attention_scales(stage_depths).items():
+            value = ort.OrtValue.ortvalue_from_numpy(np.array(scale, dtype=np.float32))
+            self._scale_values.append(value)
+            vision_options.add_initializer(name, value)
+        self._vision = ort.InferenceSession(
+            vision,
+            sess_options=vision_options,
+            providers=providers,
+            **coreml_session_arguments(providers),
+        )
+        text_providers = text_providers or providers
+        self._embed = ort.InferenceSession(
+            embed,
+            sess_options=_session_options(ort, text_providers),
+            providers=text_providers,
+            **coreml_session_arguments(text_providers),
+        )
+        self._encoder = ort.InferenceSession(
+            encoder,
+            sess_options=_session_options(ort, text_providers),
+            providers=text_providers,
+            **coreml_session_arguments(text_providers),
+        )
+        self._decoder = ort.InferenceSession(
+            decoder,
+            sess_options=_session_options(ort, text_providers),
+            providers=text_providers,
+            **coreml_session_arguments(text_providers),
+        )
+        self._tokenizer = Tokenizer.from_file(tokenizer)
+        names = [i.name for i in self._decoder.get_inputs()]
+        self._past_names = [n for n in names if n.startswith("past_key_values.")]
+        self._layers = len(self._past_names) // 4
+        sample = next(
+            i for i in self._decoder.get_inputs() if i.name == self._past_names[0]
+        )
+        self._heads, self._head_dim = int(sample.shape[1]), int(sample.shape[3])
+        self._float = np.float32
+
+    @property
+    def providers(self) -> list[str]:
+        """The providers the vision encoder actually got."""
+        return self._vision.get_providers()
+
+    def generate(
+        self,
+        images: list[Image.Image],
+        prompt: str,
+        *,
+        max_new_tokens: int,
+        num_beams: int = 1,
+    ) -> list[str]:
+        """Run one task over *images* and return the decoded text for each.
+
+        Args:
+            images: RGB pictures, already resized as the caller wants.
+            prompt: A task token, optionally followed by its input.
+            max_new_tokens: Most tokens to generate after the start token.
+            num_beams: 1 for greedy search, more for beam search.
+
+        Returns:
+            One string per image, with special tokens kept, as
+            ``batch_decode(skip_special_tokens=False)`` gave them.
+        """
+        if not images:
+            return []
+        encoded = self._encode(images, construct_prompt(prompt))
+        if num_beams > 1:
+            sequences = self._beam_search(encoded, max_new_tokens, num_beams)
+        else:
+            sequences = self._greedy(encoded, max_new_tokens)
+        return [
+            self._tokenizer.decode(row.tolist(), skip_special_tokens=False)
+            for row in sequences
+        ]
+
+    def _encode(self, images: list[Image.Image], prompt: str) -> _Encoded:
+        ids = np.asarray(self._tokenizer.encode(prompt).ids, dtype=np.int64)
+        image_tokens = (IMAGE_SIZE // 32) ** 2 + 1
+        if image_tokens + len(ids) > MAX_ENCODER_POSITIONS:
+            raise ValueError(
+                f"Florence-2 prompt is {len(ids)} tokens; at most "
+                f"{MAX_ENCODER_POSITIONS - image_tokens} fit beside the picture"
+            )
+        ids = np.repeat(ids[None, :], len(images), axis=0)
+        pixels = np.stack([preprocess_image(image) for image in images])
+        image_features = self._vision.run(None, {"pixel_values": pixels})[0]
+        text_embeds = self._embed.run(None, {"input_ids": ids})[0]
+        embeds = np.concatenate([image_features, text_embeds], axis=1)
+        mask = np.ones(embeds.shape[:2], dtype=np.int64)
+        hidden = self._encoder.run(
+            None, {"inputs_embeds": embeds, "attention_mask": mask}
+        )[0]
+        return _Encoded(hidden=hidden, mask=mask)
+
+    def _empty_past(self, rows: int) -> dict:
+        empty = np.zeros((rows, self._heads, 0, self._head_dim), dtype=self._float)
+        return {name: empty for name in self._past_names}
+
+    def _step(
+        self, encoded: _Encoded, tokens: np.ndarray, past: dict | None
+    ) -> tuple[np.ndarray, dict]:
+        """Run the decoder over one new token per row.
+
+        Returns:
+            ``(logits, past)``: the next-token logits ``(rows, vocab)`` and the
+            key/value cache to pass back in.
+        """
+        rows = tokens.shape[0]
+        embeds = self._embed.run(None, {"input_ids": tokens[:, None]})[0]
+        feeds = {
+            "inputs_embeds": embeds,
+            "encoder_hidden_states": encoded.hidden,
+            "encoder_attention_mask": encoded.mask,
+            "use_cache_branch": np.array([past is not None]),
+        }
+        feeds.update(past if past is not None else self._empty_past(rows))
+        outputs = self._decoder.run(None, feeds)
+        names = [o.name for o in self._decoder.get_outputs()]
+        logits = outputs[0][:, -1, :].astype(np.float32)
+        new_past = {}
+        for name, value in zip(names[1:], outputs[1:]):
+            past_name = name.replace("present.", "past_key_values.")
+            if past is not None and ".encoder." in name:
+                # The cross-attention keys and values never change; the
+                # cached branch does not recompute them.
+                new_past[past_name] = past[past_name]
+            else:
+                new_past[past_name] = value
+        return logits, new_past
+
+    def _greedy(self, encoded: _Encoded, max_new_tokens: int) -> np.ndarray:
+        rows = encoded.hidden.shape[0]
+        max_length = max_new_tokens + 1
+        sequences = np.full((rows, 1), DECODER_START_TOKEN_ID, dtype=np.int64)
+        finished = np.zeros(rows, dtype=bool)
+        past = None
+        while sequences.shape[1] < max_length:
+            logits, past = self._step(encoded, sequences[:, -1], past)
+            scores = _process_scores(sequences, logits, max_length)
+            next_tokens = scores.argmax(axis=-1)
+            next_tokens = np.where(finished, PAD_TOKEN_ID, next_tokens)
+            sequences = np.concatenate([sequences, next_tokens[:, None]], axis=1)
+            finished |= next_tokens == EOS_TOKEN_ID
+            if finished.all():
+                break
+        return sequences
+
+    def _beam_search(
+        self, encoded: _Encoded, max_new_tokens: int, num_beams: int
+    ) -> np.ndarray:
+        """Beam search as ``transformers`` 5 runs it with ``early_stopping=False``.
+
+        Ported from ``GenerationMixin._beam_search``: keep the top
+        ``2 * num_beams`` continuations, carry the best ``num_beams`` that did
+        not end, and keep the best ``num_beams`` that did, scored by summed log
+        probability over generated length. Stops when no running beam can beat
+        the worst finished one, or when every continuation ends.
+        """
+        batch = encoded.hidden.shape[0]
+        k = num_beams
+        keep = 2 * k
+        decoder_prompt_len = 1
+        max_length = max_new_tokens + decoder_prompt_len
+        hidden = np.repeat(encoded.hidden, k, axis=0)
+        mask = np.repeat(encoded.mask, k, axis=0)
+        beam_encoded = _Encoded(hidden=hidden, mask=mask)
+
+        running = np.full((batch, k, max_length), PAD_TOKEN_ID, dtype=np.int64)
+        running[:, :, 0] = DECODER_START_TOKEN_ID
+        sequences = running.copy()
+        running_scores = np.zeros((batch, k), dtype=np.float32)
+        running_scores[:, 1:] = -1e9
+        beam_scores = np.full((batch, k), -1e9, dtype=np.float32)
+        finished = np.zeros((batch, k), dtype=bool)
+        generated = np.zeros((batch, k), dtype=np.int64)
+        running_generated = np.zeros((batch, k), dtype=np.int64)
+        improvable = np.ones(batch, dtype=bool)
+        top_k_mask = np.arange(keep) < k
+        batch_offset = (np.arange(batch) * k)[:, None]
+        past = None
+        cur_len = decoder_prompt_len
+
+        while True:
+            flat = running[:, :, :cur_len].reshape(batch * k, cur_len)
+            logits, past = self._step(beam_encoded, flat[:, -1], past)
+            log_probs = _process_scores(flat, _log_softmax(logits), max_length)
+            vocab = log_probs.shape[-1]
+            log_probs = log_probs.reshape(batch, k, vocab) + running_scores[:, :, None]
+            log_probs = log_probs.reshape(batch, k * vocab)
+
+            # top-k, highest first (torch.topk's order).
+            top = np.argpartition(-log_probs, keep - 1, axis=1)[:, :keep]
+            top_scores = np.take_along_axis(log_probs, top, axis=1)
+            order = np.argsort(-top_scores, axis=1, kind="stable")
+            top = np.take_along_axis(top, order, axis=1)
+            top_scores = np.take_along_axis(top_scores, order, axis=1)
+            source = top // vocab
+            token = top % vocab
+            top_sequences = np.take_along_axis(running, source[:, :, None], axis=1)
+            top_sequences[:, :, cur_len] = token
+            top_generated = np.take_along_axis(running_generated, source, axis=1) + 1
+            hits = (token == EOS_TOKEN_ID) | (cur_len + 1 >= max_length)
+
+            # Beams that carry on.
+            carry_scores = top_scores + hits.astype(np.float32) * -1e9
+            carry = np.argsort(-carry_scores, axis=1, kind="stable")[:, :k]
+            running = np.take_along_axis(top_sequences, carry[:, :, None], axis=1)
+            running_scores = np.take_along_axis(carry_scores, carry, axis=1)
+            running_generated = np.take_along_axis(top_generated, carry, axis=1)
+            cache_order = (
+                np.take_along_axis(source, carry, axis=1) + batch_offset
+            ).reshape(-1)
+
+            # Beams that ended.
+            just_finished = hits & top_k_mask[None, :]
+            ended_scores = top_scores / (
+                (cur_len + 1 - decoder_prompt_len) ** LENGTH_PENALTY
+            )
+            ended_scores = ended_scores + (~improvable[:, None]) * -1e9
+            ended_scores = ended_scores + (~just_finished) * -1e9
+            merged_seq = np.concatenate([sequences, top_sequences], axis=1)
+            merged_scores = np.concatenate([beam_scores, ended_scores], axis=1)
+            merged_finished = np.concatenate([finished, just_finished], axis=1)
+            merged_generated = np.concatenate([generated, top_generated], axis=1)
+            best = np.argsort(-merged_scores, axis=1, kind="stable")[:, :k]
+            sequences = np.take_along_axis(merged_seq, best[:, :, None], axis=1)
+            beam_scores = np.take_along_axis(merged_scores, best, axis=1)
+            finished = np.take_along_axis(merged_finished, best, axis=1)
+            generated = np.take_along_axis(merged_generated, best, axis=1)
+
+            past = {name: value[cache_order] for name, value in past.items()}
+            cur_len += 1
+
+            best_possible = running_scores[:, 0] / (
+                (cur_len - decoder_prompt_len) ** LENGTH_PENALTY
+            )
+            worst_finished = np.where(
+                finished, beam_scores.min(axis=1, keepdims=True), -1e9
+            )
+            improvable &= (best_possible[:, None] > worst_finished).any(axis=1)
+            if not improvable.any() or hits.all():
+                break
+
+        # The best finished beam per picture, cut to the longest of them.
+        length = decoder_prompt_len + int(generated[:, 0].max())
+        return sequences[:, 0, :length]
+
+
+def _session_options(ort, providers: list):
+    """``SessionOptions`` for one Florence-2 session over *providers*.
+
+    On the CPU the session runs without ONNX Runtime's memory arena and its
+    memory pattern. Both keep memory sized for every shape seen so far, and
+    the decoder sees a new shape at every step. With them, the base model
+    took 9.5 GB for a batch of eight pictures; without them, 4.3 GB, at about
+    the same speed.
+
+    Args:
+        ort: The ``onnxruntime`` module, which the caller imports.
+        providers: The session's provider list.
+    """
+    options = ort.SessionOptions()
+    if runs_on_cpu(providers):
+        options.enable_cpu_mem_arena = False
+        options.enable_mem_pattern = False
+    return options

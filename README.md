@@ -57,9 +57,9 @@ same in the desktop app and in a browser.
   model).
 - Object detection and segmentation with labelled boxes, exportable as COCO or
   Ideogram JSON.
-- Every model runs on your own hardware: the CPU, an NVIDIA GPU (CUDA), the
-  GPU of an Apple Silicon Mac, or an AMD GPU with ROCm (experimental). No
-  cloud API.
+- Every model runs on your own hardware: the CPU, an NVIDIA GPU (CUDA) or the
+  GPU of an Apple Silicon Mac. On Linux, JoyCaption also uses an AMD GPU, and
+  the other models can with ROCm (experimental). No cloud API.
 
 <p align="center">
   <img src="https://pixlstash.dev/assets/ScreenshotSemanticSearch.jpg" alt="Semantic search for an old man surrounded by photographs" width="800"/>
@@ -258,11 +258,11 @@ Full breakdown, including a capability-by-capability comparison table:
 
 PixlStash is available as a **native desktop app for Windows, macOS (Apple
 Silicon), and Linux** (no Python or browser tab required), as a Docker image, or
-as a pip package that runs anywhere Python does (including Intel Macs). The
+as a pip package for Linux, Windows and Apple Silicon Macs. The
 desktop app ships a ready-to-run CPU runtime,
 so it works offline out of the box, and auto-detects your hardware to offer
-optional GPU acceleration (NVIDIA CUDA, or experimental AMD ROCm), which it
-installs on demand straight from PyPI / PyTorch.
+optional NVIDIA GPU acceleration, which it installs on demand straight from
+PyPI. Apple Silicon Macs use their GPU without a download.
 
 Detailed installation instructions on <a href="http://pixlstash.dev/install.html">pixlstash.dev</a>.
 
@@ -664,6 +664,7 @@ Import Folders UI/API, not in `server-config.json`.
 | -------------------------------- | -------------- | ---------------------------------------------------------------------------------------------------------- |
 | `default_device`                 | `"cpu"`        | Device used for AI processing (`"cpu"` or `"cuda"`).                                                        |
 | `insightface_model_pack`         | `"buffalo_l"`  | InsightFace model pack used by the face detection / recognition pipeline. One of `"buffalo_l"` or `"auraface"`. |
+| `cpu_int8`                       | `true`         | On the CPU, run the PixlStash tagger with int8 math: about 1.3 times faster, with less memory. A few tags close to their threshold can differ from full precision. Set to `false` for full precision. Has no effect on a GPU. |
 
 #### Face model pack and licensing
 
@@ -1280,9 +1281,14 @@ Fix your environment:
 
 ```bash
 pip uninstall -y onnxruntime
-pip install onnxruntime-gpu
+pip install 'onnxruntime-gpu[cuda,cudnn]'
 ```
-It some cases you may have to uninstall onnxruntime-gpu and reinstall it.
+In some cases you may have to uninstall onnxruntime-gpu and reinstall it.
+
+The `[cuda,cudnn]` extras install CUDA's and cuDNN's libraries as Python
+packages. Without them, ONNX Runtime needs CUDA and cuDNN installed on the
+system. If startup reports that the CUDA provider cannot load its CUDA
+libraries, it names the one that is missing.
 
 Verify providers:
 
@@ -1296,9 +1302,10 @@ If you prefer CPU mode, set `"default_device": "cpu"` in `server-config.json`.
 
 ### Face extraction and WD14 on an AMD GPU (ROCm, experimental)
 
-The bundled ONNX Runtime is the CPU build, so on ROCm face extraction and the
-WD14 tagger run on the CPU while everything else uses the GPU. If MIGraphX is
-part of your ROCm install, the AMD build of ONNX Runtime moves them to the GPU:
+The bundled ONNX Runtime is the CPU build, so on an AMD GPU the models run on
+the CPU. JoyCaption still uses the GPU, through llama.cpp's Vulkan build. If
+MIGraphX is part of your ROCm install, the AMD build of ONNX Runtime moves the
+other models to the GPU:
 
 ```bash
 pip uninstall -y onnxruntime

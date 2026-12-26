@@ -129,3 +129,25 @@ class TestDefaultDeviceOverride:
         cfg = Server.init_server_config(str(path))
 
         assert cfg["default_device"] == "gpu"
+
+
+class TestCpuInt8Setting:
+    """``cpu_int8`` sits beside ``default_device``: on unless set to false."""
+
+    def test_a_config_without_it_gets_it_on(self, tmp_path, monkeypatch):
+        path = tmp_path / "server-config.json"
+        _write_config(path)
+        monkeypatch.delenv(DEVICE_ENV, raising=False)
+
+        cfg = Server.init_server_config(str(path))
+
+        assert cfg["cpu_int8"] is True
+
+    def test_an_explicit_false_is_kept(self, tmp_path, monkeypatch):
+        path = tmp_path / "server-config.json"
+        _write_config(path, cpu_int8=False)
+        monkeypatch.delenv(DEVICE_ENV, raising=False)
+
+        cfg = Server.init_server_config(str(path))
+
+        assert cfg["cpu_int8"] is False

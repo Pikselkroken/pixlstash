@@ -52,33 +52,22 @@ class ClipEmbeddingWorkflow:
         """Load the CLIP model if not already loaded."""
         self._engine.clip_service.ensure_ready()
 
-    def preprocess_images(self, images: list) -> Optional[list]:
-        """CPU preprocessing for :meth:`encode_images`; ``None`` if not loaded."""
-        return self._engine.clip_service.preprocess_images(images)
-
-    def reduce_for_preprocess(self, images: list) -> list:
-        """*images* reduced to what :meth:`preprocess_images` reads; see
-        :meth:`ClipService.reduce_for_preprocess`."""
-        return self._engine.clip_service.reduce_for_preprocess(images)
-
-    def encode_images(
-        self, images: list, tensors: Optional[list] = None
-    ) -> Optional[np.ndarray]:
-        """Encode a batch of PIL images into normalised CLIP visual embeddings.
+    def encode_inputs(self, inputs: np.ndarray) -> Optional[np.ndarray]:
+        """Encode pictures already prepared for CLIP into normalised embeddings.
 
         Args:
-            images: List of ``PIL.Image`` objects.
-            tensors: Their :meth:`preprocess_images` output, if already done.
+            inputs: ``float32`` array of shape ``(N, 3, 224, 224)``, as
+                ``libpixlstash.clip_prepare_files`` gives it.
 
         Returns:
             Float32 numpy array of shape ``(N, D)`` or ``None`` on failure.
         """
-        return self._engine.clip_service.encode_image_batch(images, tensors=tensors)
+        return self._engine.clip_service.encode_inputs(inputs)
 
     def encode_query_image(self, image) -> Optional[np.ndarray]:
         """Encode one uploaded likeness-search image, off the inference device.
 
-        Separate from :meth:`encode_images` because the caller, not the
+        Separate from :meth:`encode_inputs` because the caller, not the
         workflow, knows which side of the comparison an image is on. The GPU
         worker writes the stored picture embeddings and must keep the
         accelerator; the *query* arrives on a request thread while the worker

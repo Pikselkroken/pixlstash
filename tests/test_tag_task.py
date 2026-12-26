@@ -1310,13 +1310,12 @@ def test_the_preload_keeps_only_what_the_taggers_read(tmp_path, plugin):
     filled 30 GB on a photo library.
     """
     import numpy as np
-    import torch
     from PIL import Image as PILImage
 
     from pixlstash.image_loading_dataset_prepper import ImageLoadingDatasetPrepper
+    from pixlstash.inference.graphs.dinov3 import pixel_values
     from pixlstash.tagger_plugins.pixlstash_tagger import (
         PIXLSTASH_TAGGER_IMAGE_SIZE_FULL,
-        PixlStashTaggerService,
     )
 
     rng = np.random.default_rng(2745)
@@ -1350,22 +1349,24 @@ def test_the_preload_keeps_only_what_the_taggers_read(tmp_path, plugin):
 
     task._preload_images()
 
-    # The transform the tagger really runs; building it reads nothing on self.
-    tagger = PixlStashTaggerService.__new__(PixlStashTaggerService)
+    # The preprocessing the tagger really runs.
     target = workflow.pixlstash_tagger_image_size_quality_crop()
-    crop_transform = tagger._build_transform(target)
     native = task._build_quality_crop(picture, faces, target, {}, 1.4)
     (key, crop, _path, kind), _ = task._preloaded_crops[1]
     assert (key, kind) == (native[0], native[3])
     assert crop.size == (target, target)
-    assert torch.equal(crop_transform(crop), crop_transform(native[1]))
+    crop_size = (target, target)
+    assert np.array_equal(
+        pixel_values([crop], crop_size), pixel_values([native[1]], crop_size)
+    )
 
     held = list(task._preloaded_images.values())
     if plugin == "pixlstash_tagger":
         size = PIXLSTASH_TAGGER_IMAGE_SIZE_FULL
-        full_transform = tagger._build_transform(size)
         assert [im.size for im in held] == [(size, size)]
-        assert torch.equal(full_transform(held[0]), full_transform(original))
+        assert np.array_equal(
+            pixel_values(held, (size, size)), pixel_values([original], (size, size))
+        )
     elif plugin == "wd14":
         prep = ImageLoadingDatasetPrepper.preprocess_image
         assert [im.size for im in held] == [(448, 448)]
@@ -1472,6 +1473,81 @@ def test_a_picture_that_will_not_reduce_costs_only_its_own_preload(tmp_path, cap
     assert list(task._preloaded_images) == [pictures[1].file_path]
     assert set(task._preloaded_crops) == {1, 2}
     assert "could not reduce" in caplog.text
+
+
+# ---------------------------------------------------------------------------
+# The WD14 loader: threads in place of torch's DataLoader
+# ---------------------------------------------------------------------------
+
+
+class _Items:
+    """A dataset whose odd items cannot be read, like a corrupt file."""
+
+    def __init__(self, count, block=None):
+        self._count = count
+        self._block = block
+        self.loaded = []
+
+    def __len__(self):
+        return self._count
+
+    def __getitem__(self, index):
+        if self._block is not None and index == 2:
+            assert self._block.wait(10), "the test never released the item"
+        self.loaded.append(index)
+        return None if index % 2 else (f"image-{index}", f"p{index}")
+
+
+@pytest.mark.parametrize("workers", [0, 1, 4], ids=["inline", "one", "four"])
+def test_the_tag_loader_keeps_order_and_drops_unreadable_items(workers):
+    """Wrong if a batch comes back out of order, holds a ``None``, or a short
+    last batch is lost. Tags are matched to pictures by order."""
+    from pixlstash.image_loading_dataset_prepper import iter_batches
+
+    batches = list(iter_batches(_Items(11), 4, workers=workers, timeout=5))
+
+    assert batches == [
+        [("image-0", "p0"), ("image-2", "p2")],
+        [("image-4", "p4"), ("image-6", "p6")],
+        [("image-8", "p8"), ("image-10", "p10")],
+    ]
+
+
+def test_a_stalled_tag_load_raises_so_the_batch_is_retried():
+    """Wrong if one stuck file hangs tagging. WD14 retries on the calling
+    thread when the loader raises ``RuntimeError``."""
+    from pixlstash.image_loading_dataset_prepper import iter_batches
+
+    release = threading.Event()
+    try:
+        with pytest.raises(RuntimeError, match="took more than"):
+            list(iter_batches(_Items(6, block=release), 2, workers=2, timeout=0.2))
+    finally:
+        release.set()
+
+
+def test_a_tag_load_stopped_early_loads_no_further_than_its_window():
+    """Wrong if stopping tagging still decodes what was queued.
+
+    Each item takes 20 ms on two threads, so when the first batch of four is
+    taken the queue still holds most of the eight queued behind it. Only the
+    two items already running may finish after the stop.
+    """
+    from pixlstash.image_loading_dataset_prepper import iter_batches
+
+    class _Slow(_Items):
+        def __getitem__(self, index):
+            time.sleep(0.02)
+            return super().__getitem__(index)
+
+    items = _Slow(1000)
+    batches = iter_batches(items, 4, workers=2, timeout=5)
+    next(batches)
+    batches.close()
+    time.sleep(0.3)
+
+    # The four taken, at most two finished ahead, and the two running.
+    assert len(items.loaded) <= 4 + 2 + 2, len(items.loaded)
 
 
 @pytest.mark.skipif(not hasattr(os, "mkfifo"), reason="no named pipes on Windows")

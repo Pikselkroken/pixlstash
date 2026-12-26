@@ -1,0 +1,11 @@
+{
+  "file": "sa_0_4_vit_b_32_linear.pth",
+  "made_with": "torch 2.16.0+cu132, torch.nn.Linear(512, 1) on the CPU",
+  "embeddings_seed": 20261220,
+  "scores": [
+    2.128340244293213,
+    5.012912750244141,
+    2.431636095046997,
+    3.7455809116363525
+  ]
+}

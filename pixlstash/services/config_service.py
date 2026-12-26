@@ -9,6 +9,7 @@ import subprocess
 import time
 from typing import TYPE_CHECKING
 
+import psutil
 from sqlmodel import select
 
 from pixlstash.db_models import ImportFolder
@@ -19,6 +20,8 @@ from pixlstash.utils.accelerator import (
     MPS,
     accelerator_total_memory_mb,
     available_accelerator,
+    device_memory,
+    read_host,
 )
 from pixlstash.utils.path_utils import LibraryRootsUnavailable
 
@@ -138,14 +141,21 @@ def _set_vram_payload(payload: dict, used_bytes: int, total_bytes: int) -> bool:
         return False
 
 
-def collect_vram_from_torch(payload: dict) -> bool:
-    """Populate *payload* with device-memory usage via PyTorch.
+def collect_vram_from_host(payload: dict) -> bool:
+    """Populate *payload* with device memory where NVML cannot answer.
 
-    The ladder around this (pynvml, then this, then ``nvidia-smi``) is NVIDIA
-    tooling end to end, so on a machine with a non-CUDA accelerator every rung
+    The ladder around this (NVML, then this, then ``nvidia-smi``) is NVIDIA
+    tooling at both ends, so on a machine with another accelerator every rung
     missed and the settings screen showed no device memory at all - while the
-    budget slider it sits next to had a Metal-derived ceiling on it. This rung
-    is the one that can answer for any accelerator torch knows about.
+    budget slider it sits next to had a Metal-derived ceiling on it.
+
+    * Apple Silicon: "total" is Metal's recommended working set and "used" is
+      this process's resident memory. On unified memory the GPU's buffers are
+      part of it, so this is an upper bound on PixlStash's share of what it
+      may claim, not the machine's memory pressure.
+    * AMD: the card's own figures from ``sysfs``, so "used" counts every
+      process on the card. ROCm has no per-process reading there.
+    * NVIDIA is left to the rungs either side.
 
     Args:
         payload: Dict to update in-place with VRAM keys.
@@ -154,36 +164,21 @@ def collect_vram_from_torch(payload: dict) -> bool:
         True if device-memory data was successfully collected, False otherwise.
     """
     try:
-        import torch
-
-        accelerator = available_accelerator(torch)
+        host = read_host()
+        accelerator = available_accelerator(host)
         if accelerator == MPS:
-            # Unified memory: "total" is Metal's recommended working set, not a
-            # card's capacity, and "used" is what this process has taken from
-            # it. The percentage is therefore PixlStash's share of what it may
-            # claim, not the machine's memory pressure - which is the only
-            # honest reading available, since the pool is shared with the OS.
-            total_bytes = accelerator_total_memory_mb(MPS, torch_module=torch) * 1024**2
-            return _set_vram_payload(
-                payload, int(torch.mps.driver_allocated_memory() or 0), total_bytes
-            )
-        if accelerator != CUDA:
+            total_bytes = accelerator_total_memory_mb(MPS, host) * 1024**2
+            used_bytes = psutil.Process().memory_info().rss
+            return _set_vram_payload(payload, int(used_bytes), total_bytes)
+        if accelerator != CUDA or host.nvidia:
             return False
-        total_bytes = 0
-        used_bytes = 0
-        device_count = int(torch.cuda.device_count() or 0)
-        if device_count <= 0:
+        gpu = device_memory(CUDA, host)
+        if gpu is None or gpu.total_mb <= 0:
             return False
-        for index in range(device_count):
-            props = torch.cuda.get_device_properties(index)
-            total_bytes += int(getattr(props, "total_memory", 0) or 0)
-            try:
-                used_bytes += int(torch.cuda.memory_reserved(index) or 0)
-            except Exception as exc:
-                logger.debug("Failed to read CUDA memory for device %d: %s", index, exc)
-        return _set_vram_payload(payload, used_bytes, total_bytes)
+        used_bytes = (gpu.total_mb - gpu.free_mb) * 1024**2
+        return _set_vram_payload(payload, used_bytes, gpu.total_mb * 1024**2)
     except Exception as exc:
-        logger.debug("Failed to collect VRAM via torch: %s", exc)
+        logger.warning("Could not read this host's device memory: %s", exc)
         return False
 
 
@@ -393,6 +388,7 @@ class HardwareMonitor:
                 pid = os.getpid()
                 used_bytes = 0
                 total_bytes = 0
+                card_used_bytes = 0
                 process_listed = False
                 figure_seen = False
                 device_count = nvml.nvmlDeviceGetCount()
@@ -401,6 +397,7 @@ class HardwareMonitor:
                     try:
                         mem_info = nvml.nvmlDeviceGetMemoryInfo(handle)
                         total_bytes += int(getattr(mem_info, "total", 0) or 0)
+                        card_used_bytes += int(getattr(mem_info, "used", 0) or 0)
                     except Exception as exc:
                         logger.debug(
                             "Failed to read NVML memory info for device %d: %s",
@@ -433,15 +430,20 @@ class HardwareMonitor:
                         used_bytes += used_gpu
                 # Windows (WDDM) lists the process but reports its memory as not
                 # available, which read as "0 / 31.8 GB" during CUDA inference
-                # (#1162). Leave that case to torch's allocator below; a process
-                # NVML does not list at all genuinely holds nothing.
+                # (#1162). ONNX Runtime's arenas have no counter to read, so
+                # the card's own use stands in: every process's, an upper
+                # bound. A process NVML does not list at all holds nothing.
                 if figure_seen or not process_listed:
                     vram_collected = _set_vram_payload(payload, used_bytes, total_bytes)
+                else:
+                    vram_collected = _set_vram_payload(
+                        payload, card_used_bytes, total_bytes
+                    )
             except Exception as exc:
                 logger.debug("Failed to read VRAM usage: %s", exc)
 
         if not vram_collected:
-            vram_collected = collect_vram_from_torch(payload)
+            vram_collected = collect_vram_from_host(payload)
 
         if not vram_collected:
             collect_vram_from_nvidia_smi(payload)

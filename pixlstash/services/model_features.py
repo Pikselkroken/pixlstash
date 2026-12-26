@@ -67,19 +67,23 @@ FEATURE_CHECKPOINT = "checkpoint"
 FEATURE_OTHER = "other"
 
 # Repo ids PixlStash's own code fetches, and what each is for. Restated rather
-# than imported for the reason `builtin_models` restates filenames: joycaption,
-# florence2 and wd14 import torch and onnxruntime at module level, and this runs
+# than imported for the reason `builtin_models` restates filenames: florence2
+# and wd14 import onnxruntime at module level, and this runs
 # at start-up. `tests/test_builtin_models.py` imports the real constants, where
 # the cost is free, and asserts the two agree.
 OUR_REPOS: dict[str, tuple[str, ...]] = {
-    # `joycaption._MODEL_NAME`
-    "fancyfeast/llama-joycaption-beta-one-hf-llava": (FEATURE_CAPTIONER,),
+    # `joycaption.GGUF_REPO`. The transformers checkpoint JoyCaption used to load,
+    # `fancyfeast/llama-joycaption-beta-one-hf-llava`, is read by nothing now; a
+    # cached copy is still labelled a captioner by its config, below.
+    "concedo/llama-joycaption-beta-one-hf-llava-mmproj-gguf": (FEATURE_CAPTIONER,),
     # `florence2.FLORENCE_MODEL_VARIANTS[*]["model"]`. ONE setting and one set of
     # weights drive two features: `FlorenceService.get_captions` and
     # `.detect_objects`, the latter being what `DetectionTask` runs. Deleting
-    # this repo takes both with it, so the row has to say both.
-    "florence-community/Florence-2-base": (FEATURE_CAPTIONER, FEATURE_DETECTOR),
-    "florence-community/Florence-2-large-ft": (FEATURE_CAPTIONER, FEATURE_DETECTOR),
+    # this repo takes both with it, so the row has to say both. The torch
+    # checkpoints Florence-2 used to load, `florence-community/Florence-2-base`
+    # and `-large-ft`, are read by nothing now.
+    "onnx-community/Florence-2-base": (FEATURE_CAPTIONER, FEATURE_DETECTOR),
+    "onnx-community/Florence-2-large-ft": (FEATURE_CAPTIONER, FEATURE_DETECTOR),
     # `wd14.WD14_HF_REPO`
     "SmilingWolf/wd-convnext-tagger-v3": (FEATURE_TAGGER,),
     # `pixlstash_tagger.PIXLSTASH_TAGGER_HF_REPO`
@@ -88,7 +92,7 @@ OUR_REPOS: dict[str, tuple[str, ...]] = {
     "fal/AuraFace-v1": (FEATURE_FACE,),
     # `sbert.SBERT_MODEL_NAME`, which resolves under this org.
     "sentence-transformers/all-MiniLM-L6-v2": (FEATURE_SEARCH,),
-    # What open_clip fetches for `clip_service.CLIP_MODEL_NAME` /
+    # `clip_service.CLIP_ONNX_REPO`: the ONNX export of `CLIP_MODEL_NAME` /
     # `CLIP_MODEL_WEIGHTS` ("ViT-B-32" / "laion2b_s34b_b79k"), and the second
     # worked example. `ImageEmbeddingTask` runs ONE forward pass through these
     # weights and uses the result twice: it is written as the search embedding
@@ -100,9 +104,12 @@ OUR_REPOS: dict[str, tuple[str, ...]] = {
     #
     # Named here and not inferred from the CLIP architecture hint below, which
     # stays `search` alone: some *other* cached CLIP is somebody else's encoder
-    # and is not this scorer's backbone. `tests/test_builtin_models.py` pins the
-    # id against those two constants so a model switch cannot leave it stale.
-    "laion/CLIP-ViT-B-32-laion2B-s34B-b79K": (FEATURE_SEARCH, FEATURE_SCORER),
+    # and is not this scorer's backbone. That includes the
+    # `laion/CLIP-ViT-B-32-laion2B-s34B-b79K` checkpoint open_clip used to load
+    # here, which nothing reads any more. `tests/test_builtin_models.py` pins
+    # the id against those two constants so a model switch cannot leave it
+    # stale.
+    "immich-app/ViT-B-32__laion2b-s34b-b79k": (FEATURE_SEARCH, FEATURE_SCORER),
 }
 
 # Architecture class -> feature, read out of `config.json`. Substring matched
