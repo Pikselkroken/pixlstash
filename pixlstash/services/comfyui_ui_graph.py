@@ -393,7 +393,7 @@ def _has_upload_button(declared: list) -> bool:
     return False
 
 
-def _control_by_name(name: str, type_field, options: dict) -> bool:
+def control_by_name(name: str, type_field, options: dict) -> bool:
     """Whether the editor gives this input a control widget by its name alone.
 
     An INT named ``seed`` or ``noise_seed`` gets one when it does not
@@ -978,7 +978,7 @@ class _Converter:
         hold a control value, or the node is refused as misaligned. A file that
         ends before the slot has nothing to check.
         """
-        if not _control_by_name(name, type_field, options):
+        if not control_by_name(name, type_field, options):
             return 0
         if at < len(positional):
             value = positional[at]
