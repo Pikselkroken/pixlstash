@@ -1593,6 +1593,9 @@ class TrainingService:
         with self._pending_specs_lock:
             self._pending_specs[job_uuid] = pending
         self._write_pending_sidecar(job_uuid, pending)
+        if pending.get("caption_mode"):
+            # The resolver does not know the captions, and Retry reads them here.
+            settled = {**settled, "captions": pending["caption_mode"]}
         # The recipe may be a newer version than at enqueue (#2122): the row
         # names the one it now trains with.
         self._update_job(

@@ -305,6 +305,7 @@ _USER_COLUMNS_TO_COPY = (
     "smart_score_penalised_tags",
     "hidden_tags",
     "apply_tag_filter",
+    "undesired_tags",
     "check_for_updates",
     "embed_watermark",
     "watermark_image",
