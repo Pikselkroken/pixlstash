@@ -129,7 +129,7 @@ describe('both places that choose a location check it first', () => {
   const main = readFileSync(join(__dirname, '..', '..', 'src', 'main.ts'), 'utf8');
 
   it('Settings checks before it stops the backend', () => {
-    const start = main.indexOf('async function changeBackendsLocation(');
+    const start = main.indexOf('async function moveBackends(');
     assert.match(
       main.slice(start, main.indexOf('\n}\n', start)),
       /requireSafeBackendsRoot\([\s\S]*await activeOverlayAccel\(\)/,
