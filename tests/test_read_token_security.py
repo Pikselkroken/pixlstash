@@ -92,6 +92,7 @@ from pixlstash.db_models import (
     DedupGroup,
     DedupGroupMember,
     Face,
+    LibrarySettings,
     Picture,
     PictureLikeness,
     PictureProjectMember,
@@ -2162,6 +2163,95 @@ class TestResourceScopedReadTokenIsolation:
             "Single-picture token returned "
             f"{ids} via sort=CHARACTER_LIKENESS; expected {{{env.pic_a}}}"
         )
+
+    @pytest.mark.parametrize(
+        "stored_path",
+        [
+            os.path.join("Other Client", "shoot.png"),
+            "/srv/Other Client/shoot.png",
+            "C:\\Other Client\\shoot.png",
+        ],
+    )
+    def test_a_link_reads_a_file_name_but_no_folder(self, env, stored_path):
+        """A folder can be named after another project, a person or the owner.
+
+        A token tied to one object reads only the picture's file name, on every
+        route that serves the row, and the layout route names it no folder. The
+        owner and a read token for the whole library read the stored values.
+        """
+        folders = {
+            "import_source_folder": "/srv/Other Client",
+            "tags_file": "/srv/Other Client/shoot.txt",
+            "description_file": "/srv/Other Client/shoot.caption",
+        }
+
+        def _store(layout: str | None, **values) -> dict:
+            def _write(session: Session):
+                row = session.get(Picture, env.pic_a)
+                before = {name: getattr(row, name) for name in values}
+                for name, value in values.items():
+                    setattr(row, name, value)
+                settings = session.exec(select(LibrarySettings)).first()
+                settings = settings or LibrarySettings()
+                settings.layout = layout
+                session.add_all([row, settings])
+                session.commit()
+                return before
+
+            return env.server.vault.db.run_task(_write)
+
+        def _guest(**restriction):
+            return bearer_client(
+                env.server, mint_read_token(env.owner_client, "paths", **restriction)
+            )
+
+        in_set = {"resource_type": "picture_set", "resource_id": env.set_a}
+        picture = f"{API}/pictures/{env.pic_a}"
+        rows = (
+            f"{API}/pictures",
+            f"{API}/pictures/stream",
+            f"{API}/picture_sets/{env.set_a}",
+            f"{picture}/metadata",
+        )
+        before = _store("project/person,set", file_path=stored_path, **folders)
+        try:
+            for client in (env.owner_client, _guest()):
+                for url in rows:
+                    assert "Other Client" in client.get(url).text, url
+                assert client.get(f"{picture}/file_path").json() == {
+                    "file_path": stored_path
+                }
+                for name, value in folders.items():
+                    assert client.get(f"{picture}/{name}").json() == {name: value}
+                if stored_path == os.path.join("Other Client", "shoot.png"):
+                    r = client.get(f"{picture}/layout")
+                    assert r.json()["current_folder"] == "Other Client", r.text
+            for link in (
+                _guest(**in_set),
+                _guest(**in_set, strip_metadata=False),
+                _guest(resource_type="picture", resource_id=env.pic_a),
+            ):
+                for url in rows:
+                    r = link.get(url)
+                    if url.startswith(f"{API}/picture_sets") and r.status_code == 403:
+                        continue  # the picture link does not reach the set
+                    assert r.status_code == 200, r.text
+                    assert "Other Client" not in r.text, url
+                assert link.get(f"{picture}/file_path").json() == {
+                    "file_path": "shoot.png"
+                }
+                for name in folders:
+                    assert link.get(f"{picture}/{name}").json() == {name: None}
+                r = link.get(f"{picture}/layout")
+                assert r.status_code == 200, r.text
+                assert r.json() == {
+                    "status": "success",
+                    "layout": None,
+                    "current_folder": None,
+                    "suggested_folder": None,
+                }
+        finally:
+            _store(None, **before)
 
     def test_scoped_token_cannot_read_other_picture_tags(self, env):
         """Set-A token must not read tags/predictions of a set-B picture, but
@@ -5527,9 +5617,9 @@ class TestComfyuiFilterCannotEscapeTokenScope:
                 f"/pictures?fields=grid&{filter_param}=...: {returned}"
             )
             # The grid projection carries file_path, so the leak handed
-            # out on-disk locations of pictures that were never shared.
+            # out file names of pictures that were never shared.
             paths = {row.get("file_path") for row in r.json()}
-            assert paths == {_STACK_PATHS["cover"]}, (
+            assert paths == {os.path.basename(_STACK_PATHS["cover"])}, (
                 f"Grid rows exposed out-of-scope file paths: {paths}"
             )
 
