@@ -239,12 +239,14 @@ import {
   openHeldInComfyui,
   useComfyuiOpen,
 } from "../../composables/useComfyuiOpen";
+import { useFilterStore } from "../../stores/useFilterStore";
 import { useNoticeStore } from "../../stores/useNoticeStore";
 import { useTasksStore } from "../../stores/useTasksStore";
 import { useWorkflowOperationsStore } from "../../stores/useWorkflowOperationsStore";
 import { useWorkflowsStore } from "../../stores/useWorkflowsStore";
 import { useFavouritesStore } from "../../stores/useFavouritesStore";
 import { errorMessage } from "../../utils/apiError";
+import { isComfyCloud } from "../../utils/comfyCloud";
 import {
   FIT_CACHE_KEY,
   TRIED_KEY,
@@ -614,7 +616,9 @@ function actionTip(card) {
     return `Make a copy that PixlStash changes into ${aOrAn(op.value.label)} workflow`;
   }
   if (!canOpenComfyui.value) {
-    return "Set up ComfyUI in Settings to edit a copy there";
+    return isComfyCloud(useFilterStore().comfyuiUrl)
+      ? "Comfy Cloud cannot open it. Pick your own ComfyUI under Run on to edit a copy there"
+      : "Set up ComfyUI in Settings to edit a copy there";
   }
   const why = tried.value[cacheKey(card)]?.why;
   return why

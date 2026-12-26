@@ -91,3 +91,20 @@ def test_a_folder_named_share_in_a_file_path_is_kept():
     )
     assert RedactTokenFilter().filter(record)
     assert record.getMessage() == f'File "{path}"'
+
+
+def test_a_signed_address_urllib3_quotes_loses_its_query():
+    """Under any parameter's name; another logger's line keeps its other ones."""
+    for name, kept in (("urllib3.connection", False), ("pixlstash.x", True)):
+        record = logging.LogRecord(
+            name,
+            logging.WARNING,
+            __file__,
+            1,
+            "Failed to parse headers (url=%s): %s",
+            ("https://example.com/put?X-Any=test-signed&b=1", "x"),
+            None,
+        )
+        assert RedactTokenFilter().filter(record)
+        assert ("test-signed" in record.getMessage()) is kept
+        assert "https://example.com/put?X-Any=" in record.getMessage()

@@ -1900,6 +1900,22 @@ ROUTE_POLICIES: dict[tuple[str, str], RoutePolicy] = {
         _OWNER,
         justification="Saves an address the owner names for this server to fetch once chosen; the same reach comfyui_url already has; owner only",
     ),
+    ("POST", "/api/v1/comfyui/connections/cloud"): RoutePolicy(
+        _LOCAL,
+        justification="Stores the owner's Comfy Cloud API key on this machine, where every later run spends that account's credits; no route reads it back; a local owner only, like POST /comfyui/link (§16.3)",
+    ),
+    ("GET", "/api/v1/comfyui/connections/cloud/credits"): RoutePolicy(
+        _OWNER,
+        justification="Asks the owner's connected Comfy Cloud account for its balance and answers one number, never the key; names no address; owner only",
+    ),
+    ("POST", "/api/v1/comfyui/connections/cloud/loras"): RoutePolicy(
+        _OWNER,
+        justification="Reads one LoRA file off the owner's shelf and sends it to the Comfy Cloud account the owner connected; the body is a digest looked up on the shelf, never a path or an address; writes nothing on this host; owner only, as a run that uploads its pictures there is",
+    ),
+    ("POST", "/api/v1/comfyui/connections/cloud/loras/{upload_id}/cancel"): RoutePolicy(
+        _OWNER,
+        justification="Stops an upload to the owner's own Comfy Cloud account; returns only whether one was running; owner only",
+    ),
     ("PATCH", "/api/v1/comfyui/connections/{connection_id}"): RoutePolicy(
         _LOCAL,
         justification="Renames a ComfyUI connection or moves it, and moving a linked one revokes its key and has this server write into that ComfyUI's settings on its own network; a local owner only, like DELETE /comfyui/link (§16.3, #2194)",
@@ -2391,6 +2407,14 @@ ROUTE_POLICIES: dict[tuple[str, str], RoutePolicy] = {
     ("PUT", "/api/v1/workflows/{workflow_id}/graph"): RoutePolicy(
         _OWNER,
         justification="Store a whole graph over a workflow as its next version, or as a new workflow; PUT blocked for READ tokens; owner only",
+    ),
+    ("POST", "/api/v1/workflows/{workflow_id}/cloud-copy"): RoutePolicy(
+        _OWNER,
+        justification="Save a copy of a workflow to the owner's own Comfy Cloud account; POST blocked for READ tokens; owner only",
+    ),
+    ("POST", "/api/v1/workflows/{workflow_id}/cloud-copy/bring-back"): RoutePolicy(
+        _OWNER,
+        justification="Store the owner's Comfy Cloud copy of a workflow as its next version; POST blocked for READ tokens; owner only",
     ),
     ("GET", "/api/v1/workflows/{workflow_id}/people"): RoutePolicy(
         _OWNER,

@@ -436,3 +436,34 @@ describe("notes under a row", () => {
     wrapper.unmount();
   });
 });
+
+describe("the Comfy Cloud row", () => {
+  const CLOUD = entry("cc", "Comfy Cloud", "https://cloud.comfy.org/", {
+    cloud: true,
+    nodes: null,
+  });
+  const mountCloud = () =>
+    mount(ComfyuiConnectionsTable, {
+      props: { connections: [PC, CLOUD], current: "pc" },
+    });
+  const row = (wrapper) => wrapper.find('[data-testid="comfyui-connection-cc"]');
+
+  it("has no link, nodes or address to set up, and its key can be changed", async () => {
+    const wrapper = mountCloud();
+    expect(row(wrapper).find('[data-testid="comfyui-link-cc"]').exists()).toBe(false);
+    expect(row(wrapper).text()).toContain("API key");
+    expect(row(wrapper).text()).not.toContain("Missing");
+    expect(row(wrapper).find('[data-testid="comfyui-menu-edit-address"]').exists()).toBe(false);
+    await row(wrapper).find('[data-testid="comfyui-menu-change-key"]').trigger("click");
+    expect(wrapper.emitted("key")[0][0].id).toBe("cc");
+  });
+
+  it("confirms Remove, since its key goes with it, though runs go elsewhere", async () => {
+    const wrapper = mountCloud();
+    await row(wrapper).find('[data-testid="comfyui-menu-remove"]').trigger("click");
+    expect(comfyui.removeComfyuiConnection).not.toHaveBeenCalled();
+    const confirm = wrapper.find('[data-testid="comfyui-remove-confirm"]').text();
+    expect(confirm).toContain("API key is deleted");
+    expect(confirm).not.toContain("It is linked");
+  });
+});

@@ -718,6 +718,20 @@ describe('comfyuiOpenTarget — the Open in ComfyUI channel opens only a workflo
     }
   });
 
+  it('opens Comfy Cloud on a folder PixlStash named, and on nothing else there', () => {
+    const good = 'https://cloud.comfy.org/?workflows=PixlStash-0a1b2c3d';
+    assert.equal(comfyuiOpenTarget(good), good);
+    for (const bad of [
+      'https://cloud.comfy.org/?workflows=Other',
+      'https://cloud.comfy.org/pay?workflows=PixlStash-0a1b2c3d',
+      'https://cloud.comfy.org/?workflows=PixlStash-0a1b2c3d&share=x',
+      'https://cloud.example.com/?workflows=PixlStash-0a1b2c3d',
+      'http://cloud.comfy.org/?workflows=PixlStash-0a1b2c3d',
+    ]) {
+      assert.equal(comfyuiOpenTarget(bad), null, bad);
+    }
+  });
+
   it('accepts the link exactly as the Workflow tab builds it', () => {
     const url = new URL('http://127.0.0.1:8188/');
     for (const id of [`auto:${HASH}`, `manual:${MINTED}`]) {

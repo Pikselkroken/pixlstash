@@ -389,6 +389,7 @@ Connect ComfyUI and make new pictures from a template or from pictures you like.
 | Blank picture | Run popup › *Blank picture* | `frontend/src/components/io/RunDialog.vue` | none | the Run popup with *Blank picture* ticked |
 | Make more like these | right-click pictures › *Generate* › *Make more like these…* | `frontend/src/components/widgets/ImageGridContextMenu.vue`, `frontend/src/components/io/MakeMoreDialog.vue` | picture | the dialog with its source pictures in a row |
 | Several ComfyUI connections | Settings › ComfyUI › *Connections* › *Add connection* | `frontend/src/components/settings/ComfyuiHostSection.vue`, `frontend/src/components/settings/ComfyuiConnectionsTable.vue` | none | two connections, *Run on* set to the second |
+| Run on Comfy Cloud | the Workflows sidebar's *Run on* menu › *Connect Comfy Cloud…*; Settings › ComfyUI › *Connect Comfy Cloud* | `frontend/src/components/panels/ConnectComfyCloudDialog.vue`, `frontend/src/components/panels/WorkflowsComfyuiSlot.vue` | none | the dialog with its key field empty |
 | Open or finish in ComfyUI | Workflows inspector › *Open in ComfyUI*; a Draft card › *Finish in ComfyUI…* | `frontend/src/components/panels/WorkflowTab.vue`, `frontend/src/components/widgets/WorkflowCard.vue` | none | a Draft card with *Finish in ComfyUI…* |
 
 ### Models

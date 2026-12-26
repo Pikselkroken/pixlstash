@@ -5,16 +5,22 @@
 // 1100/1101 sit either side of the fold and the wordmark breakpoints.
 import { test, expect } from '../fixtures/test.js'
 
-const WIDTHS = [1024, 1100, 1101, 1280, 1281, 1600]
+const WIDTHS = [1024, 1100, 1101, 1280, 1281, 1501, 1600]
 
-test('the title bar fits from the minimum window width up', async ({
+for (const platform of ['Win32', 'MacIntel']) test(`the title bar fits from the minimum window width up (${platform})`, async ({
   page,
   lightbox,
 }) => {
   // Electron's bridge: with it the bar draws the window controls.
-  await page.addInitScript(() => {
+  // macOS keeps its own controls, at the left, and the bar leaves room there.
+  await page.addInitScript((name) => {
     window.pixlstashDesktop = {}
-  })
+    Object.defineProperty(navigator, 'platform', { get: () => name })
+  }, platform)
+  // Comfy Cloud's credits stand between the picker and the switch.
+  await page.route('**/api/v1/comfyui/connections/cloud/credits', (route) =>
+    route.fulfill({ json: { connected: true, credits: 1234567 } }),
+  )
   await page.goto('/')
   await expect(page.locator('.thumbnail-card').first()).toBeVisible({
     timeout: 15_000,
@@ -43,7 +49,7 @@ test('the title bar fits from the minimum window width up', async ({
       return {
         scroll: bar.scrollWidth,
         client: bar.clientWidth,
-        close: rect('.tb-close').right,
+        close: document.querySelector('.tb-close')?.getBoundingClientRect().right ?? 0,
         picker: rect('[data-testid="titlebar-library"]').right,
         pickerContent: Math.max(
           ...[
@@ -52,11 +58,14 @@ test('the title bar fits from the minimum window width up', async ({
             ),
           ].map((el) => el.getBoundingClientRect().right),
         ),
+        credits: rect('[data-testid="titlebar-credits"]').right,
         nav: rect('.titlebar-workspaces').left,
       }
     })
     expect(m.scroll, `bar overflows at ${width}px`).toBe(m.client)
+    expect(m.close > 0).toBe(platform === 'Win32')
     expect(m.close, `close button off screen at ${width}px`).toBeLessThanOrEqual(width)
+    expect(m.credits, `credits under the switch at ${width}px`).toBeLessThanOrEqual(m.nav)
     // The picker's box and what it holds both end before the switch begins.
     expect(m.picker, `picker under the switch at ${width}px`).toBeLessThanOrEqual(m.nav)
     expect(m.pickerContent, `picker spills at ${width}px`).toBeLessThanOrEqual(

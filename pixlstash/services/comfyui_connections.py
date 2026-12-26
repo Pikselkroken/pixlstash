@@ -21,6 +21,7 @@ from urllib.parse import urlsplit
 from pixlstash.database import DBPriority
 from pixlstash.db_models import User
 from pixlstash.pixl_logging import get_logger
+from pixlstash.services import comfy_cloud
 
 logger = get_logger(__name__)
 
@@ -144,6 +145,38 @@ def add(user, name: str | None, url: str) -> dict:
     return entry
 
 
+def add_cloud(user) -> dict:
+    """List Comfy Cloud, if it is not yet, and run on it from now on."""
+    entries = read(user)
+    entry = next((e for e in entries if comfy_cloud.is_cloud(e["url"])), None)
+    if entry is None:
+        entry = _entry(secrets.token_hex(4), comfy_cloud.NAME, comfy_cloud.URL)
+        entries.append(entry)
+    # Its key was accepted a moment ago.
+    entry["status"] = "connected"
+    user.comfyui_url = entry["url"]
+    _store(user, entries)
+    return entry
+
+
+def forget_unlisted_cloud_key(user) -> None:
+    """At start-up: delete a Comfy Cloud key no connection stands for.
+
+    Restoring an older hub, or removing the connection in an older build, leaves
+    the key file where the owner has no row to remove it from.
+    """
+    if not is_readable(user) or any(comfy_cloud.is_cloud(e["url"]) for e in read(user)):
+        return
+    try:
+        comfy_cloud.forget_key()
+    except OSError as exc:
+        logger.error(
+            "Comfy Cloud is not connected, but its key file could not be "
+            "deleted, so the key is still on this computer: %s",
+            exc,
+        )
+
+
 def set_url(user, new: str | None) -> None:
     """Set ``comfyui_url`` to *new*, keeping the list in step.
 
@@ -152,6 +185,12 @@ def set_url(user, new: str | None) -> None:
     it), or with none current the address is added. Clearing the address
     removes the current connection and the first one left becomes current, so
     connections that remain are never hidden behind the Set up row.
+
+    Comfy Cloud is not moved to another address: the new one is added beside
+    it. Nor is it added here, where there is no key to add it with.
+
+    Raises:
+        ValueError: *new* is Comfy Cloud, and it is not connected.
     """
     entries = read(user)
     old = _key(user.comfyui_url)
@@ -164,7 +203,9 @@ def set_url(user, new: str | None) -> None:
             new = entries[0]["url"] if entries else None
     elif any(_key(e["url"]) == _key(new) for e in entries):
         pass
-    elif current is not None:
+    elif comfy_cloud.is_cloud(new):
+        raise ValueError("Comfy Cloud is added with an API key: connect it first.")
+    elif current is not None and not comfy_cloud.is_cloud(current["url"]):
         if current["name"] == default_name(current["url"]):
             current["name"] = default_name(new)
         current.update(url=new, status=None, gpu=None, vram_mb=None, nodes=None)
@@ -209,12 +250,17 @@ def set_address(user, connection_id: str, url: str) -> bool:
 
     Raises:
         LookupError: no connection has that id.
-        ValueError: another connection already has *url*.
+        ValueError: another connection already has *url*, or either address is
+            Comfy Cloud's, whose key goes nowhere else.
     """
     entries = read(user)
     entry = _listed(entries, connection_id)
     if _key(entry["url"]) == _key(url):
         return False
+    if comfy_cloud.is_cloud(entry["url"]):
+        raise ValueError("Comfy Cloud has one address, which cannot be changed.")
+    if comfy_cloud.is_cloud(url):
+        raise ValueError("Comfy Cloud is added with an API key: connect it instead.")
     if any(_key(e["url"]) == _key(url) for e in entries):
         raise ValueError(f"Another connection already has the address {url}.")
     if _key(user.comfyui_url) == _key(entry["url"]):

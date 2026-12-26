@@ -40,6 +40,7 @@ import requests
 from pixlstash.pixl_logging import get_logger
 from pixlstash.resources.arbiter import Tenant, arbiter
 from pixlstash.resources.ledger import UNMEASURED_DEVICE, ledger
+from pixlstash.services import comfy_cloud
 
 logger = get_logger(__name__)
 
@@ -102,8 +103,9 @@ class ComfyUIProbe:
     def base_url(self) -> str | None:
         return self._base_url
 
-    def watch(self, base_url: str) -> None:
-        """Point the probe at the ComfyUI PixlStash is about to submit to."""
+    def watch(self, base_url: str | None) -> None:
+        """Point the probe at the ComfyUI PixlStash is about to submit to; at
+        none for one with no memory here to read."""
         with self._lock:
             if base_url != self._base_url:
                 self._base_url = base_url
@@ -646,5 +648,7 @@ def probe(client_id: str, base_url: str | None = None) -> ComfyUIProbe:
             _probe = ComfyUIProbe(client_id)
             arbiter().register_probe(Tenant.COMFYUI, _probe)
     if base_url:
-        _probe.watch(base_url)
+        # Comfy Cloud runs on its own machines: nothing of it is on a card
+        # here, and its address answers none of these reads.
+        _probe.watch(None if comfy_cloud.is_cloud(base_url) else base_url)
     return _probe

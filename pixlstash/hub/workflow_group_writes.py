@@ -599,6 +599,7 @@ MANUAL_WORKFLOW_TABLES = (
     "workflow_group_hidden",
     "workflow_change",
     "workflow_layout",
+    "workflow_cloud_copy",
     "workflow_thumbnail",
     "workflow_version",
     "workflow_document",

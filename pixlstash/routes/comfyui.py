@@ -13,7 +13,7 @@ from copy import deepcopy
 
 from fastapi import APIRouter, Body, HTTPException, Query, Request
 from fastapi.responses import Response
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, SecretStr
 from send2trash import TrashPermissionError, send2trash
 
 from typing import Literal, Optional
@@ -92,6 +92,8 @@ from pixlstash.services.workflow_inputs import (
     resolve_input_modes,
 )
 from pixlstash.services import (
+    comfy_cloud,
+    comfy_cloud_uploads,
     workflow_bindings,
     workflow_inbox,
     workflow_parameters,
@@ -2125,7 +2127,8 @@ _object_info_reading = threading.Lock()
 
 
 def _forget_cached_object_info() -> None:
-    """Drop the cached maps. For tests, which change what ComfyUI answers."""
+    """Drop the cached maps: Comfy Cloud has a model it lacked, or a test
+    changed what ComfyUI answers."""
     _object_info_cache.clear()
 
 
@@ -2346,6 +2349,13 @@ class ComfyUIConnection(BaseModel):
             "open a workflow; null when not known."
         ),
     )
+    cloud: bool = Field(
+        False,
+        description=(
+            "Comfy Cloud: it has no link key and no address to edit, and "
+            "`POST /comfyui/connections/cloud` replaces its API key."
+        ),
+    )
     link: ComfyUILinkStatus = Field(
         default_factory=lambda: ComfyUILinkStatus(linked=False),
         description="This connection's own link key, if it is linked.",
@@ -2367,6 +2377,51 @@ class ComfyUIConnectionCreate(BaseModel):
 
     url: str = Field(min_length=1, max_length=2048)
     name: Optional[str] = Field(None, max_length=120)
+
+
+class ComfyCloudLora(BaseModel):
+    """Body of ``POST /comfyui/connections/cloud/loras``."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    sha256: str = Field(
+        pattern=r"^[0-9a-fA-F]{64}$",
+        description="The shelf LoRA's SHA-256 (`upload_sha256` on a pre-flight).",
+    )
+
+
+class ComfyCloudUpload(BaseModel):
+    """One upload, as ``GET /workers/progress`` lists it under ``uploads``."""
+
+    id: str
+    file: str
+    sha256: str
+    status: str = Field(description="`running`, `done`, `failed` or `cancelled`.")
+    sent: int = 0
+    total: int = 0
+    percent: float = 0
+    error: str | None = None
+
+
+class ComfyCloudCredits(BaseModel):
+    """``GET /comfyui/connections/cloud/credits``."""
+
+    connected: bool = Field(description="Whether Comfy Cloud is connected.")
+    credits: int | None = Field(
+        None, description="Null when not connected, or Comfy Cloud did not say."
+    )
+
+
+class ComfyCloudUploadCancelled(BaseModel):
+    """Body of the cancel's answer."""
+
+    cancelled: bool
+
+
+class ComfyCloudConnect(BaseModel):
+    """The owner's Comfy Cloud API key. Never answered back."""
+
+    api_key: SecretStr
 
 
 class ComfyUIConnectionUpdate(BaseModel):
@@ -3149,7 +3204,11 @@ def create_router(server) -> APIRouter:
     def _connection_list(user) -> dict:
         return {
             "connections": [
-                {**e, "link": comfyui_link_service.link_status(server, e["id"])}
+                {
+                    **e,
+                    "cloud": comfy_cloud.is_cloud(e["url"]),
+                    "link": comfyui_link_service.link_status(server, e["id"]),
+                }
                 for e in comfyui_connections.read(user)
             ],
             "current": comfyui_connections.current_id(user),
@@ -3177,7 +3236,8 @@ def create_router(server) -> APIRouter:
             "Adds an address, normalised as `POST /comfyui/probe` does, without "
             "switching to it; an address already listed is left as it is. "
             "Nothing is asked of it. 400 for an address that is not http(s) "
-            "with a host."
+            "with a host, and for Comfy Cloud's, which is connected with a key "
+            "(`POST /comfyui/connections/cloud`)."
         ),
         response_model=ComfyUIConnectionList,
     )
@@ -3189,6 +3249,11 @@ def create_router(server) -> APIRouter:
             url = normalize_comfyui_url(payload.url)
         except ValueError as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
+        if comfy_cloud.is_cloud(url):
+            raise HTTPException(
+                status_code=400,
+                detail="Comfy Cloud needs an API key: use Connect Comfy Cloud.",
+            )
         require_hub(server, "No hub is attached to keep ComfyUI connections in.")
 
         def change(user) -> bool:
@@ -3200,6 +3265,129 @@ def create_router(server) -> APIRouter:
             server, server.auth.require_user_id(request), change
         )
         return _connection_list(user)
+
+    @router.post(
+        "/comfyui/connections/cloud",
+        summary="Connect Comfy Cloud",
+        description=(
+            "Checks the API key with Comfy Cloud, keeps it on this machine and "
+            "lists Comfy Cloud as a connection that runs go to from now on. "
+            "Again with another key to replace it. The key is kept in a file "
+            "only this account can read, outside the library and its backups, "
+            "and no route answers with it. 400 for a key Comfy Cloud does not "
+            "accept, 502 when Comfy Cloud does not answer."
+        ),
+        response_model=ComfyUIConnectionList,
+    )
+    def connect_comfy_cloud(request: Request, payload: ComfyCloudConnect = Body(...)):
+        server.auth.ensure_secure_when_required(request)
+        require_hub(server, "No hub is attached to keep ComfyUI connections in.")
+        user_id = server.auth.require_user_id(request)
+        key = payload.api_key.get_secret_value().strip()
+        try:
+            comfy_cloud.check_key(key)
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        except comfy_cloud.CloudRefused as exc:
+            # Never Cloud's own 401: this app's client reads one as signed out.
+            refused = exc.status is not None and 400 <= exc.status < 500
+            raise HTTPException(
+                status_code=400 if refused else 502, detail=str(exc)
+            ) from exc
+        with comfy_cloud.changing:
+            before = comfy_cloud.read_key()
+            try:
+                comfy_cloud.store_key(key)
+            except OSError as exc:
+                logger.exception("The Comfy Cloud key could not be stored.")
+                raise HTTPException(
+                    status_code=500,
+                    detail=f"The key could not be stored on this computer: {exc.strerror}",
+                ) from exc
+
+            def change(user) -> bool:
+                comfyui_connections.add_cloud(user)
+                return True
+
+            try:
+                user = comfyui_connections.save(server, user_id, change)
+            except Exception:
+                # No connection, so no key is left behind for one.
+                try:
+                    if before is None:
+                        comfy_cloud.forget_key()
+                    else:
+                        comfy_cloud.store_key(before)
+                except OSError:
+                    # Logged, so what failed first is what is raised.
+                    logger.exception(
+                        "The Comfy Cloud connection could not be saved, and the "
+                        "key file could not be put back: it holds the new key."
+                    )
+                    comfy_cloud_uploads.stop_uploads(comfy_cloud.read_key())
+                raise
+            comfy_cloud_uploads.stop_uploads(key)
+        return _connection_list(user)
+
+    @router.get(
+        "/comfyui/connections/cloud/credits",
+        summary="The credits left on Comfy Cloud",
+        description=(
+            "Asks Comfy Cloud how many credits the connected account has left. "
+            "`connected: false`, and nothing is asked, when it is not "
+            "connected. `credits: null` when Comfy Cloud did not say."
+        ),
+        response_model=ComfyCloudCredits,
+    )
+    def get_comfy_cloud_credits(request: Request):
+        server.auth.ensure_secure_when_required(request)
+        if comfy_cloud.read_key() is None:
+            return ComfyCloudCredits(connected=False)
+        try:
+            return ComfyCloudCredits(connected=True, credits=comfy_cloud.credits_left())
+        except comfy_cloud.CloudRefused as exc:
+            logger.warning("The Comfy Cloud credits are not known: %s", exc)
+            return ComfyCloudCredits(connected=True)
+
+    @router.post(
+        "/comfyui/connections/cloud/loras",
+        summary="Upload a LoRA from the shelf to Comfy Cloud",
+        description=(
+            "Sends one LoRA on the model shelf to the connected Comfy Cloud "
+            "account's own models and answers at once; its progress is "
+            "`uploads` on `GET /workers/progress`. Only the owner's Comfy "
+            "account can see it there. 404 for a digest the shelf does not "
+            "have, 400 for a file that is not a .safetensors LoRA, 409 when "
+            "Comfy Cloud is not connected, no copy can be read, or it is "
+            "already being uploaded."
+        ),
+        response_model=ComfyCloudUpload,
+    )
+    def upload_comfy_cloud_lora(request: Request, payload: ComfyCloudLora = Body(...)):
+        server.auth.ensure_secure_when_required(request)
+        hub = require_hub(server, "No hub is attached, so there is no model shelf.")
+        try:
+            return comfy_cloud_uploads.start_upload(
+                hub, payload.sha256, on_arrived=_forget_cached_object_info
+            )
+        except comfy_cloud_uploads.UploadRefused as exc:
+            raise HTTPException(status_code=exc.status_code, detail=str(exc)) from exc
+
+    @router.post(
+        "/comfyui/connections/cloud/loras/{upload_id}/cancel",
+        summary="Cancel an upload to Comfy Cloud",
+        description=(
+            "Stops a running upload. Nothing is added to the account, unless "
+            "Comfy Cloud already had the whole file: the upload then ends as "
+            "failed and says so. `cancelled: false` when none is running."
+        ),
+        response_model=ComfyCloudUploadCancelled,
+    )
+    def cancel_comfy_cloud_lora(upload_id: str, request: Request):
+        server.auth.ensure_secure_when_required(request)
+        return ComfyCloudUploadCancelled(
+            cancelled=comfy_cloud_uploads.cancel_upload(upload_id)
+        )
 
     def _unlink_then(request: Request, connection_id: str, then, *, kept, doing):
         """Revoke the connection's key, then run *then*, under one hold of the
@@ -3291,6 +3479,7 @@ def create_router(server) -> APIRouter:
         "/comfyui/connections/{connection_id}",
         summary="Remove a ComfyUI connection, revoking its key",
         description=(
+            "Comfy Cloud's API key is deleted with it. "
             "A linked connection's key is revoked first; if that fails the "
             "connection stays (500). Clearing the key from ComfyUI's settings "
             "is best effort. Removing the current connection hands runs to the "
@@ -3301,21 +3490,57 @@ def create_router(server) -> APIRouter:
     def remove_comfyui_connection(connection_id: str, request: Request):
         server.auth.ensure_secure_when_required(request)
         require_hub(server, "No hub is attached to keep ComfyUI connections in.")
-        _connection_or_404(server.auth.get_user_for_request(request), connection_id)
-        user_id = server.auth.require_user_id(request)
-
-        def drop():
-            return comfyui_connections.save(
-                server,
-                user_id,
-                lambda user: comfyui_connections.remove(user, connection_id),
+        with comfy_cloud.changing:
+            connection = _connection_or_404(
+                server.auth.get_user_for_request(request), connection_id
             )
+            user_id = server.auth.require_user_id(request)
+            on_cloud = comfy_cloud.is_cloud(connection["url"])
+            before = comfy_cloud.read_key() if on_cloud else None
+            if on_cloud:
+                # First, so a key that cannot be deleted keeps its row, where the
+                # owner can see it and try again.
+                try:
+                    comfy_cloud.forget_key()
+                except OSError as exc:
+                    logger.exception("The Comfy Cloud key could not be deleted.")
+                    raise HTTPException(
+                        status_code=500,
+                        detail=(
+                            "The API key could not be deleted, so the connection was "
+                            f"kept: {exc.strerror}"
+                        ),
+                    ) from exc
 
-        # Revoked and removed under one hold of the link lock, so a link
-        # waiting on it cannot record a key for the removed connection.
-        user = _unlink_then(
-            request, connection_id, drop, kept="it was kept", doing="remove it"
-        )
+            def drop():
+                return comfyui_connections.save(
+                    server,
+                    user_id,
+                    lambda user: comfyui_connections.remove(user, connection_id),
+                )
+
+            # Revoked and removed under one hold of the link lock, so a link
+            # waiting on it cannot record a key for the removed connection.
+            try:
+                user = _unlink_then(
+                    request, connection_id, drop, kept="it was kept", doing="remove it"
+                )
+            except Exception:
+                # The connection stays, so its key does. One put back for a row
+                # that did go is deleted at the next start-up.
+                if before is not None:
+                    try:
+                        comfy_cloud.store_key(before)
+                    except OSError:
+                        # Logged, so what failed first is what is raised.
+                        logger.exception(
+                            "Comfy Cloud could not be removed, and its key could "
+                            "not be put back: it has to be connected again."
+                        )
+                        comfy_cloud_uploads.stop_uploads(None)
+                raise
+            if on_cloud:
+                comfy_cloud_uploads.stop_uploads(None)
         return _connection_list(user)
 
     @router.post(

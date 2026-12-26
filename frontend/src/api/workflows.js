@@ -111,6 +111,21 @@ export async function patchWorkflowCard(workflowId, changes) {
 }
 
 /**
+ * The graph a run of this workflow would submit, with its own nodes and the
+ * changes waiting on it: `{name, workflow, draft, editor}`. `workflow` is null
+ * for a draft, whose `editor` is the template as it is.
+ *
+ * @param {string} workflowId
+ */
+export async function getWorkflowGraph(workflowId) {
+  return unwrap(
+    apiClient.get(wf(workflowId, "/graph"), {
+      params: { waiting: true, drafts: true },
+    }),
+  );
+}
+
+/**
  * Give a workflow a custom thumbnail, pinned over its pictures. Answers with
  * the card re-read; `patchWorkflowCard(id, {thumbnail_pinned})` toggles it.
  *
@@ -264,6 +279,31 @@ export async function preflightWorkflowRun(body, { cached = false } = {}) {
  */
 export async function openWorkflowRun(body) {
   return unwrap(apiClient.post("/workflows/run/opening", body));
+}
+
+/**
+ * Save a copy of a workflow on Comfy Cloud, which opens it at
+ * `?workflows=<folder>`. `unread` says why changes saved in an earlier copy
+ * cannot come back yet; that copy is then opened as it is. `back` is what did.
+ *
+ * @param {string} workflowId
+ * @returns {Promise<{folder: string, unread: ?string, new_copy: boolean,
+ *   back: ?Object}>}
+ */
+export async function openCloudCopy(workflowId) {
+  return unwrap(apiClient.post(wf(workflowId, "/cloud-copy")));
+}
+
+/**
+ * Store what was saved in that copy as the workflow's next version.
+ *
+ * @param {string} workflowId
+ * @returns {Promise<{state: "none"|"gone"|"unchanged"|"saved",
+ *   workflow_id: string, new_workflow: boolean, kept_apart: boolean, replaced_newer: boolean,
+ *   left_out: number, not_saved: string[]}>}
+ */
+export async function bringCloudCopyBack(workflowId) {
+  return unwrap(apiClient.post(wf(workflowId, "/cloud-copy/bring-back")));
 }
 
 /**

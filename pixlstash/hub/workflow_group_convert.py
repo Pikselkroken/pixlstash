@@ -1406,6 +1406,7 @@ _WORKFLOW_ID_COLUMNS = (
     ("workflow_version", "workflow_id"),
     ("workflow_change", "workflow_id"),
     ("workflow_layout", "workflow_id"),
+    ("workflow_cloud_copy", "workflow_id"),
     ("workflow_thumbnail", "workflow_id"),
     ("workflow_key_successor", "workflow_id"),
     ("workflow_id_successor", "successor_id"),
@@ -1804,6 +1805,7 @@ def _carry_group_state(
         ).rowcount
         # Its ComfyUI layout was of that graph too.
         conn.execute("DELETE FROM workflow_layout WHERE workflow_id = ?", (group,))
+        conn.execute("DELETE FROM workflow_cloud_copy WHERE workflow_id = ?", (group,))
         if waiting:
             logger.info(
                 "Workflow %s is retired: the unsaved change(s) waiting on it "

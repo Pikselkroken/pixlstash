@@ -59,6 +59,8 @@ from pixlstash.ssl_setup import SslSetupMixin
 from pixlstash.ws.broadcaster import WsBroadcasterMixin
 from pixlstash.pixl_logging import get_logger, uvicorn_log_config
 from pixlstash.services import (
+    comfy_cloud,
+    comfyui_connections,
     comfyui_link_service,
     library_settings_service,
     retired_render_sweep,
@@ -756,6 +758,7 @@ class Server(
             self._server_config.get("e2e_data_dir")
         ):
             isolate_e2e_data(self._server_config["e2e_data_dir"])
+        comfy_cloud.keep_key_in(os.path.dirname(hub_path))
         self._hub_bootstrap = bootstrap_hub(
             self._server_config["image_root"],
             hub_path,
@@ -1606,6 +1609,7 @@ class Server(
         # The one link record of older builds moves onto its connection, and a
         # removed connection's key is revoked (#2194).
         comfyui_link_service.adopt_single_record(self)
+        comfyui_connections.forget_unlisted_cloud_key(self.auth.get_user())
         # A link from before the ComfyUI scope (#1811) is held to it.
         comfyui_link_service.narrow_recorded_key(self)
         # Each linked ComfyUI on this computer is told where PixlStash is, once

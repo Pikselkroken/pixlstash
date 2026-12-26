@@ -418,6 +418,8 @@ READ_BLOCKED_GET_PATHS: frozenset[str] = frozenset(
         "/api/v1/comfyui/link",
         # Every ComfyUI address the owner saved (#2167).
         "/api/v1/comfyui/connections",
+        # The balance of the owner's Comfy Cloud account, asked with their key.
+        "/api/v1/comfyui/connections/cloud/credits",
         # Every stored workflow file by name: the workflow library's listing
         # under another path, hidden workflows included.
         "/api/v1/comfyui/workflows",

@@ -49,6 +49,7 @@ from pixlstash.services.comfyui_service import (
     pixlstash_node_refusals,
 )
 from pixlstash.services import node_packs
+from pixlstash.services.comfy_cloud_uploads import LORA_FOLDER, running_upload
 from pixlstash.services.face_passes import EXPRESSION_INPUT_KEY, expression_input
 from pixlstash.services.model_downloads import (
     digest_source,
@@ -970,6 +971,7 @@ def judge(
     from_file: bool = False,
     shelf_uuid: Optional[str] = None,
     digest_present: Optional[Callable[[str], bool]] = None,
+    downloads_help: bool = True,
 ) -> tuple[list[Reason], dict]:
     """Every reason this graph would not run, and the pre-flight behind them.
 
@@ -992,6 +994,10 @@ def judge(
     a model a ComfyUI-PixlStash loader names by digest alone and the shelf
     lacks is a missing model too (:func:`missing_digest_models`), which the
     loader would otherwise only fail on inside ComfyUI.
+
+    ``downloads_help`` is False for Comfy Cloud: a download lands on this
+    computer, where Cloud cannot load it, so none is offered or waited for. A
+    LoRA being uploaded there is waited for instead (``uploading``).
 
     Returns:
         ``(reasons, preflight)``. ``reasons`` empty means it would run.
@@ -1035,17 +1041,23 @@ def judge(
         models += missing_digest_models(graph, digest_present)
     downloading = []
     for model in models:
-        live = running_download(
-            model["file"], model.get("sha256"), folder=model.get("folder")
+        live = (
+            running_download(
+                model["file"], model.get("sha256"), folder=model.get("folder")
+            )
+            if downloads_help
+            else _uploading(model["file"], model.get("folder"))
         )
         if live is not None:
             model["percent"] = live["percent"]
+            if not downloads_help:
+                model["uploading"] = True
             downloading.append(model)
     if downloading:
         # Ahead of the missing ones: it is not missing, only not here yet.
         reasons.append(Reason(MODELS_DOWNLOADING, {"models": downloading}))
         models = [model for model in models if model not in downloading]
-    for model in models:
+    for model in models if downloads_help else []:
         # Only where it is true: `POST /model-downloads` can fetch it, because
         # the template list links a file of this name. For a digest, only
         # where that name's link is the one listed under the digest: a fetch
@@ -1230,6 +1242,33 @@ def with_pack_outdated(
     )
 
 
+def with_models_named_once(reasons: list[Reason]) -> list[Reason]:
+    """*reasons* with one ``missing_models`` and one ``models_downloading`` each.
+
+    A LoRA the owner picked for the slot already holding it is found missing
+    twice: as the picked file, and again as the graph's own.
+    """
+    first: dict[str, Reason] = {}
+    kept: list[Reason] = []
+    for reason in reasons:
+        if reason.code not in (MISSING_MODELS, MODELS_DOWNLOADING):
+            kept.append(reason)
+            continue
+        models: dict[tuple, dict] = {}
+        earlier = first.get(reason.code)
+        for model in [
+            *(earlier.detail.get("models", []) if earlier else []),
+            *reason.detail.get("models", []),
+        ]:
+            key = (model.get("file"), model.get("folder"), model.get("sha256"))
+            models[key] = {**models.get(key, {}), **model}
+        if earlier is None:
+            earlier = first[reason.code] = Reason(reason.code, dict(reason.detail))
+            kept.append(earlier)
+        earlier.detail["models"] = list(models.values())
+    return kept
+
+
 def with_pixlstash_refusals(reasons: list[Reason], nodes: list[dict]) -> list[Reason]:
     """*reasons* with *nodes* added to its one ``pixlstash_nodes`` reason.
 
@@ -1242,7 +1281,14 @@ def with_pixlstash_refusals(reasons: list[Reason], nodes: list[dict]) -> list[Re
     return [*reasons, Reason(PIXLSTASH_NODES, {"nodes": nodes})]
 
 
-def bypass_missing_loras(graph: dict, object_info: dict) -> list[dict]:
+def _uploading(file: str, folder: Optional[str]) -> Optional[dict]:
+    """The running upload of *file* to Comfy Cloud, or None. LoRAs only."""
+    return running_upload(file) if folder == LORA_FOLDER else None
+
+
+def bypass_missing_loras(
+    graph: dict, object_info: dict, downloads_help: bool = True
+) -> list[dict]:
     """Take every LoRA loader whose file this ComfyUI lacks out of *graph*.
 
     **A LoRA is optional and a checkpoint is not** (#1463). Installing a
@@ -1276,6 +1322,9 @@ def bypass_missing_loras(graph: dict, object_info: dict) -> list[dict]:
         graph: The API-format graph, mutated in place.
         object_info: The map this ComfyUI published. Required - with no list of
             what it holds there is no missing file to find.
+        downloads_help: As for :func:`judge`: when False, a LoRA on its way to
+            this computer is as missing as any other, and one on its way to
+            Comfy Cloud is not.
 
     Returns:
         ``[{file, folder, node_id, class_type, field}, …]``, one per missing
@@ -1296,7 +1345,12 @@ def bypass_missing_loras(graph: dict, object_info: dict) -> list[dict]:
         on_its_way = [
             str(entry.get("value"))
             for entry in missing
-            if running_download(str(entry.get("value")), folder="loras") is not None
+            if (
+                running_download(str(entry.get("value")), folder="loras")
+                if downloads_help
+                else _uploading(str(entry.get("value")), "loras")
+            )
+            is not None
         ]
         if on_its_way:
             # The owner put it in and PixlStash is fetching it: a run without
@@ -1304,7 +1358,7 @@ def bypass_missing_loras(graph: dict, object_info: dict) -> list[dict]:
             # `judge`'s MODELS_DOWNLOADING, which refuses until it lands.
             logger.info(
                 "Node %s (%s) keeps its refusal rather than being bypassed: "
-                "%s is still downloading.",
+                "%s is still on its way.",
                 node_id,
                 item.get("class_type"),
                 ", ".join(on_its_way),
@@ -1386,7 +1440,8 @@ def bypass_missing_loras(graph: dict, object_info: dict) -> list[dict]:
                 # ahead without it, but it can still be fetched for the next.
                 **(
                     {"downloadable": True}
-                    if download_source(str(item.get("value"))) is not None
+                    if downloads_help
+                    and download_source(str(item.get("value"))) is not None
                     else {}
                 ),
             }
@@ -1696,11 +1751,13 @@ class Repair:
     ``code`` is the reason it answers, ``report`` the ``RunGroup`` field that
     names what it changed, and ``apply`` the change itself: it mutates the graph
     and returns one entry per thing it did, empty when it did nothing.
+    ``about_files`` is one that also takes :func:`judge`'s ``downloads_help``.
     """
 
     code: str
     report: str
-    apply: Callable[[dict, dict], list[dict]]
+    apply: Callable[..., list[dict]]
+    about_files: bool = False
 
 
 # The repair registry: the one place that decides what "repairable" means. Keyed
@@ -1711,6 +1768,7 @@ REPAIRS: tuple[Repair, ...] = (
         MISSING_MODELS,
         "bypassed_loras",
         bypass_missing_loras,
+        about_files=True,
     ),
     # Text before seed, and the order is load-bearing: the seed repair's
     # rollback restores the graph it was handed, which must already hold the
@@ -1721,7 +1779,11 @@ REPAIRS: tuple[Repair, ...] = (
 
 
 def repair(
-    graph: dict, object_info: dict, reasons: list[Reason]
+    graph: dict,
+    object_info: dict,
+    reasons: list[Reason],
+    *,
+    downloads_help: bool = True,
 ) -> dict[str, list[dict]]:
     """Apply every registered repair whose refusal *reasons* contains.
 
@@ -1738,9 +1800,11 @@ def repair(
     codes = {reason.code for reason in reasons}
     done: dict[str, list[dict]] = {}
     for entry in REPAIRS:
-        done.setdefault(entry.report, []).extend(
-            entry.apply(graph, object_info) if entry.code in codes else []
-        )
+        report = done.setdefault(entry.report, [])
+        if entry.code not in codes:
+            continue
+        extra = {"downloads_help": downloads_help} if entry.about_files else {}
+        report.extend(entry.apply(graph, object_info, **extra))
     return done
 
 

@@ -600,6 +600,9 @@ def test_host_capability_tier_split_is_49_local_7_loopback():
     /comfyui/pack/install``'s class, so loopback only. It takes no input.
     97 = 76 + 21 with ``POST /pictures/export/folder/selection`` (#3496):
     ``export/folder`` with the selection's ids in the body.
+    98 = 77 + 21 with ``POST /comfyui/connections/cloud``: it stores the owner's
+    Comfy Cloud API key on this machine for every later run to spend from, which
+    is ``POST /comfyui/link``'s class of host secret.
 
     Arithmetic, not judgement."""
     loopback = {
@@ -614,7 +617,7 @@ def test_host_capability_tier_split_is_49_local_7_loopback():
     }
     assert loopback == _LOOPBACK_ROUTE_KEYS, loopback
     assert len(loopback) == 21, sorted(loopback)
-    assert len(local) == 76, sorted(local)
+    assert len(local) == 77, sorted(local)
 
 
 # ===========================================================================

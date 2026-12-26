@@ -45,6 +45,10 @@ vi.mock("../../api/users", () => ({ setTokenLibraries: vi.fn() }));
 vi.mock("../../stores/useLibrariesStore", () => ({
   useLibrariesStore: () => ({ libraries: [], canManage: true }),
 }));
+const cloud = vi.hoisted(() => ({ refresh: vi.fn() }));
+vi.mock("../../stores/useComfyCloudStore", () => ({
+  useComfyCloudStore: () => cloud,
+}));
 const filter = vi.hoisted(() => ({ comfyuiUrl: "" }));
 vi.mock("../../stores/useFilterStore", () => ({ useFilterStore: () => filter }));
 vi.mock("../../stores/useUserPrefsStore", () => ({
@@ -53,6 +57,7 @@ vi.mock("../../stores/useUserPrefsStore", () => ({
 
 import ComfyuiHostSection from "./ComfyuiHostSection.vue";
 import ComfyuiLinkDialog from "./ComfyuiLinkDialog.vue";
+import ConnectComfyCloudDialog from "../panels/ConnectComfyCloudDialog.vue";
 
 const UNLINKED = { linked: false };
 const entry = (id, name, url, extra = {}) => ({
@@ -295,6 +300,25 @@ describe("the table of connections", () => {
     const wrapper = await mountPane();
     await byTestId(wrapper, "comfyui-add-connection").trigger("click");
     expect(wrapper.text()).toContain("New ComfyUI connection");
+  });
+
+  it.each([
+    ["the table", [entry("a", "A", "http://127.0.0.1:8188/")], "comfyui-add-cloud"],
+    ["the address form", [], "comfyui-connect-cloud"],
+  ])("closing the Comfy Cloud dialog over %s goes back to its button", async (_w, rows, id) => {
+    comfyui.listComfyuiConnections.mockResolvedValue(list(rows, rows[0]?.id ?? null));
+    comfyui.probeComfyui.mockResolvedValue({ reachable: false });
+    const wrapper = mount(ComfyuiHostSection, {
+      props: { open: true },
+      attachTo: document.body,
+    });
+    await flushPromises();
+    const button = wrapper.find(`[data-testid="${id}"]`);
+    await button.trigger("click");
+    wrapper.findComponent(ConnectComfyCloudDialog).vm.$emit("close");
+    await flushPromises();
+    expect(document.activeElement).toBe(button.element);
+    wrapper.unmount();
   });
 
   it("the Link keys note opens Account › API Tokens", async () => {

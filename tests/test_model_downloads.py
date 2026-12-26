@@ -1,5 +1,6 @@
 """Model downloads: where they land, what is refused, and how they end."""
 
+import copy
 import gzip
 import hashlib
 import importlib.util
@@ -35,12 +36,14 @@ from pixlstash.services.builtin_models import BUILTIN_MODEL_DIR_ENV
 from pixlstash.services.managed_model_store import relocatable_identity
 from pixlstash.services.model_folder_scanner import ModelFolderScanner
 from pixlstash.services.model_mover import PARTIAL_SUFFIX, SHELF_IO_LOCK
+from pixlstash.services import workflow_run_service
 from pixlstash.services.workflow_run_service import (
     MISSING_MODELS,
     MODELS_DOWNLOADING,
     blocks_batch,
     bypass_missing_loras,
     judge,
+    repair,
     missing_digest_models,
 )
 from pixlstash.utils import reference_folder_validator
@@ -857,7 +860,7 @@ def test_a_model_still_downloading_refuses_the_run_until_it_lands():
     )
 
 
-def test_a_lora_still_downloading_is_not_bypassed():
+def test_a_lora_still_downloading_is_not_bypassed(monkeypatch):
     """Wrong if the run quietly goes without a LoRA the owner put in and is
     fetching: it keeps its loader, and the pre-flight refuses on it."""
     lora_spec = {
@@ -884,6 +887,27 @@ def test_a_lora_still_downloading_is_not_bypassed():
         "4": {"class_type": "KSampler", "inputs": {"model": ["3", 0]}},
     }
     _running("coming.safetensors", slot="lora")
+    # On Comfy Cloud the download lands where the run cannot load it, so that
+    # LoRA is left out like any other and nothing is waited for.
+    on_cloud = copy.deepcopy(graph)
+    reasons, _ = judge(on_cloud, object_info, None, downloads_help=False)
+    assert MODELS_DOWNLOADING not in [r.code for r in reasons]
+    repaired = repair(on_cloud, object_info, reasons, downloads_help=False)
+    assert [entry["file"] for entry in repaired["bypassed_loras"]] == [
+        "Coming.safetensors",
+        "gone.safetensors",
+    ]
+    # One being uploaded there is waited for, beside one that is not.
+    with monkeypatch.context() as patched:
+        patched.setattr(
+            workflow_run_service,
+            "running_upload",
+            lambda file: {"percent": 1} if file == "Coming.safetensors" else None,
+        )
+        bypassed = bypass_missing_loras(
+            copy.deepcopy(graph), object_info, downloads_help=False
+        )
+    assert [entry["file"] for entry in bypassed] == ["gone.safetensors"]
     bypassed = bypass_missing_loras(graph, object_info)
     assert [entry["file"] for entry in bypassed] == ["gone.safetensors"]
     assert graph["4"]["inputs"]["model"] == ["2", 0]

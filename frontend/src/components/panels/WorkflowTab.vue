@@ -1256,6 +1256,18 @@
         >
           <template #icon="{ size }"><ComfyuiIcon :size="size" /></template>
         </AppButton>
+        <!-- Comfy Cloud has no PixlStash nodes to read a link, so a copy is
+             saved there, with the workflow's own nodes, and read back. -->
+        <AppButton
+          v-else-if="onComfyCloud && runTarget"
+          class="wftab-open"
+          icon-only
+          tooltip="Open on Comfy Cloud. What you save there comes back here"
+          data-testid="wftab-edit-on-cloud"
+          @click="openInComfyui()"
+        >
+          <template #icon="{ size }"><ComfyuiIcon :size="size" /></template>
+        </AppButton>
         <v-menu
           v-if="card"
           v-model="menuOpen"
@@ -1473,12 +1485,14 @@ import { usePixlstashPackUpdate } from "../../composables/usePixlstashPackUpdate
 import { useSectionCollapse } from "../../composables/useSectionCollapse";
 import { useWorkflowPictures } from "../../composables/useWorkflowPictures";
 import { useModelShelfStore } from "../../stores/useModelShelfStore";
+import { useFilterStore } from "../../stores/useFilterStore";
 import { useNoticeStore } from "../../stores/useNoticeStore";
 import { useSidebarStore } from "../../stores/useSidebarStore";
 import { useRunDialogStore } from "../../stores/useRunDialogStore";
 import { useTasksStore } from "../../stores/useTasksStore";
 import { useWorkflowsStore } from "../../stores/useWorkflowsStore";
 import { errorMessage } from "../../utils/apiError";
+import { isComfyCloud } from "../../utils/comfyCloud";
 import { modelLabel } from "../../utils/filterChips";
 import {
   EDIT_LORAS,
@@ -4877,6 +4891,9 @@ function openInComfyui(original = false) {
   if (!target || comfyuiLacksNode.value || comfyuiDown.value) return;
   openWorkflowInComfyui(target.id, original);
 }
+
+const filterStore = useFilterStore();
+const onComfyCloud = computed(() => isComfyCloud(filterStore.comfyuiUrl));
 
 /** The More menu's *Open original in ComfyUI*. */
 function openOriginal() {
