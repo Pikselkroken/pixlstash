@@ -12,8 +12,8 @@ person removes the last face. A found face and a text that was read stay too.
 
 Data-only. No file is renamed.
 
-Revision ID: 0175_mpo_pictures_are_jpegs
-Revises: 0174_add_tag_source
+Revision ID: 0176_mpo_pictures_are_jpegs
+Revises: 0175_add_picture_vanished_at
 Create Date: 2026-12-24
 """
 
@@ -23,8 +23,8 @@ import sqlalchemy as sa
 from alembic import op
 
 # revision identifiers, used by Alembic.
-revision: str = "0175_mpo_pictures_are_jpegs"
-down_revision: Union[str, None] = "0174_add_tag_source"
+revision: str = "0176_mpo_pictures_are_jpegs"
+down_revision: Union[str, None] = "0175_add_picture_vanished_at"
 branch_labels: Union[str, Sequence[str], None] = None
 depends_on: Union[str, Sequence[str], None] = None
 

@@ -2727,6 +2727,7 @@ def test_the_models_declare_autoincrement_on_every_rowid_table():
 # Columns migrations after 0156 add. The 0156 test leaves exactly these out of
 # its comparison, so a column the rebuild itself added would still fail it.
 _COLUMNS_ADDED_AFTER_0156 = {
+    ("picture", "vanished_at"),
     ("reference_folder", "mount_points"),
     ("user", "stack_cover_order"),
 }
@@ -3336,7 +3337,7 @@ def test_0174_adds_tag_source_to_a_populated_vault():
         assert again.returncode == 0, again.stderr
 
 
-def test_0175_stores_an_mpo_picture_as_the_jpeg_it_is():
+def test_0176_stores_an_mpo_picture_as_the_jpeg_it_is():
     """The format is repaired, and a "no face" or "no text" mark the passes left
     on an ``.mpo`` file they had skipped is taken off. What was found, what a
     person removed, and every other picture stay.
@@ -3385,7 +3386,7 @@ def test_0175_stores_an_mpo_picture_as_the_jpeg_it_is():
                     model_pack=face[1],
                 )
             conn.execute(
-                "UPDATE alembic_version SET version_num = '0174_add_tag_source'"
+                "UPDATE alembic_version SET version_num = '0175_add_picture_vanished_at'"
             )
             conn.commit()
 
