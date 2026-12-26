@@ -1,6 +1,7 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 import { mount, flushPromises } from "@vue/test-utils";
 import { nextTick } from "vue";
+import { createPinia, setActivePinia } from "pinia";
 
 vi.mock("vuetify/components", () => ({
   VCard: { template: "<div><slot /></div>" },
@@ -41,7 +42,9 @@ vi.mock("../../api/taggers", () => ({
   }),
 }));
 
+import { getUserConfig, patchUserConfig } from "../../api/config";
 import BehaviourSection from "./BehaviourSection.vue";
+import SettingsAddTagRow from "./SettingsAddTagRow.vue";
 
 function mountPane(stubOverrides = {}, props = { open: true }) {
   return mount(BehaviourSection, {
@@ -72,7 +75,10 @@ function mountPane(stubOverrides = {}, props = { open: true }) {
   });
 }
 
-beforeEach(() => vi.clearAllMocks());
+beforeEach(() => {
+  vi.clearAllMocks();
+  setActivePinia(createPinia());
+});
 
 describe("BehaviourSection plugin installation help", () => {
   it("opens with the deployment-aware CLI hint and manual path, then closes", async () => {
@@ -447,5 +453,153 @@ describe("the loaded-state poll reads only while the pane can be seen", () => {
     await wrapper.setProps({ open: false });
     await vi.advanceTimersByTimeAsync(15000);
     expect(listTaggers).toHaveBeenCalledTimes(1);
+  });
+});
+
+// The Undesired Tags list (#4269): the tags auto-tagging never adds. Every
+// save sends the whole list, so quick edits must each start from the list the
+// one before them left.
+describe("the Undesired Tags list", () => {
+  function deferred() {
+    let resolve;
+    const promise = new Promise((res) => {
+      resolve = res;
+    });
+    return { promise, resolve };
+  }
+
+  function chips(wrapper) {
+    return wrapper
+      .find(".undesired-tags__list")
+      .findAll(".s-chip__label")
+      .map((node) => node.text());
+  }
+
+  function removeButton(wrapper, tag) {
+    return wrapper
+      .find(".undesired-tags__list")
+      .findAll(".s-chip")
+      .find((node) => node.find(".s-chip__label").text() === tag)
+      .find(".s-chip__remove");
+  }
+
+  function savedLists() {
+    return patchUserConfig.mock.calls
+      .map(([partial]) => partial)
+      .filter((partial) => "undesired_tags" in partial)
+      .map((partial) => partial.undesired_tags);
+  }
+
+  function saved(list) {
+    return { config: { undesired_tags: list } };
+  }
+
+  afterEach(() => {
+    getUserConfig.mockResolvedValue({});
+    patchUserConfig.mockReset();
+  });
+
+  it("shows the saved list, and an empty one by default", async () => {
+    getUserConfig.mockResolvedValueOnce({ undesired_tags: ["meme", "solo"] });
+    const wrapper = mountPane();
+    await flushPromises();
+    expect(chips(wrapper)).toEqual(["meme", "solo"]);
+
+    getUserConfig.mockResolvedValueOnce({});
+    const empty = mountPane();
+    await flushPromises();
+    expect(chips(empty)).toEqual([]);
+    expect(empty.text()).toContain("No undesired tags yet.");
+  });
+
+  it("adds a tag and shows it as the server saved it", async () => {
+    getUserConfig.mockResolvedValueOnce({ undesired_tags: ["solo"] });
+    patchUserConfig.mockResolvedValueOnce(saved(["male focus", "solo"]));
+    const wrapper = mountPane();
+    await flushPromises();
+
+    const addRow = wrapper.findComponent(SettingsAddTagRow);
+    addRow.vm.$emit("update:modelValue", " Male_Focus ");
+    addRow.vm.$emit("add");
+    await flushPromises();
+
+    expect(savedLists()).toEqual([["solo", "Male_Focus"]]);
+    expect(chips(wrapper)).toEqual(["male focus", "solo"]);
+  });
+
+  it("a second quick removal sends the list the first one left", async () => {
+    getUserConfig.mockResolvedValueOnce({
+      undesired_tags: ["test-a", "test-b", "test-c"],
+    });
+    const wrapper = mountPane();
+    await flushPromises();
+    const first = deferred();
+    patchUserConfig
+      .mockReturnValueOnce(first.promise)
+      .mockResolvedValueOnce(saved(["test-c"]));
+
+    await removeButton(wrapper, "test-a").trigger("click");
+    await removeButton(wrapper, "test-b").trigger("click");
+    first.resolve(saved(["test-b", "test-c"]));
+    await flushPromises();
+
+    expect(savedLists()).toEqual([["test-b", "test-c"], ["test-c"]]);
+    expect(chips(wrapper)).toEqual(["test-c"]);
+  });
+
+  it("saves nothing when the list could not be read", async () => {
+    getUserConfig.mockRejectedValueOnce(new Error("offline"));
+    const wrapper = mountPane();
+    await flushPromises();
+
+    const addRow = wrapper.findComponent(SettingsAddTagRow);
+    addRow.vm.$emit("update:modelValue", "solo");
+    addRow.vm.$emit("add");
+    await flushPromises();
+
+    expect(savedLists()).toEqual([]);
+    expect(wrapper.text()).toContain("Could not read your undesired tags.");
+  });
+
+  it("an earlier save's timer does not clear a later Saved", async () => {
+    getUserConfig.mockResolvedValueOnce({ undesired_tags: [] });
+    patchUserConfig
+      .mockResolvedValueOnce(saved(["test-a"]))
+      .mockResolvedValueOnce(saved(["test-a", "test-b"]));
+    const wrapper = mountPane();
+    await flushPromises();
+    vi.useFakeTimers();
+    try {
+      const addRow = wrapper.findComponent(SettingsAddTagRow);
+      addRow.vm.$emit("update:modelValue", "test-a");
+      addRow.vm.$emit("add");
+      await flushPromises();
+      vi.advanceTimersByTime(1500);
+      addRow.vm.$emit("update:modelValue", "test-b");
+      addRow.vm.$emit("add");
+      await flushPromises();
+      // The first save's 2 s are up; the second's are not.
+      vi.advanceTimersByTime(1000);
+      await flushPromises();
+      expect(wrapper.text()).toContain("Saved.");
+      vi.advanceTimersByTime(1000);
+      await flushPromises();
+      expect(wrapper.text()).not.toContain("Saved.");
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("keeps the list and says so when a save fails", async () => {
+    getUserConfig.mockResolvedValueOnce({ undesired_tags: ["solo"] });
+    patchUserConfig.mockRejectedValueOnce(new Error("offline"));
+    const wrapper = mountPane();
+    await flushPromises();
+
+    await removeButton(wrapper, "solo").trigger("click");
+    await flushPromises();
+
+    expect(chips(wrapper)).toEqual(["solo"]);
+    expect(wrapper.text()).toContain("Failed to update undesired tags.");
   });
 });

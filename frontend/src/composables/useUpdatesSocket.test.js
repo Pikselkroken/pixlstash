@@ -37,6 +37,12 @@ const {
   reloadAfterFullRestore: vi.fn(),
 }));
 
+const listTags = vi.hoisted(() => vi.fn(async () => []));
+vi.mock("../api/tags", async (importOriginal) => ({
+  ...(await importOriginal()),
+  listTags,
+}));
+
 const patchWorkflowCard = vi.hoisted(() => vi.fn(async () => ({})));
 const bootEpoch = vi.hoisted(() => vi.fn(() => null));
 vi.mock("../api/workflows", () => ({ patchWorkflowCard }));
@@ -94,6 +100,7 @@ import { useImportFoldersStore } from "../stores/useImportFoldersStore";
 import { useMovesStore } from "../stores/useMovesStore";
 import { useSnapshotsStore } from "../stores/useSnapshotsStore";
 import { useLightboxWindowStore } from "../stores/useLightboxWindowStore";
+import { useFilterListsStore } from "../stores/useFilterListsStore";
 // The real ones: the apiClient mock below spreads `importOriginal`, so a test
 // can drive an actual session transition rather than a stand-in for one.
 import {
@@ -331,6 +338,83 @@ describe("useUpdatesSocket: the Inbox counts follow arrivals and filings", () =>
     connect();
     receive({ type: "picture_imported", picture_ids: [7] });
     expect(refreshSoon).not.toHaveBeenCalled();
+  });
+});
+
+// The search field reads its tag suggestions at most every 30 s. An undo that
+// puts a tag back must show it at once, not up to 30 s later.
+describe("useUpdatesSocket: a tag change makes the tag suggestions stale", () => {
+  it("so the next read asks the server again", async () => {
+    const filterLists = useFilterListsStore();
+    listTags.mockReset().mockResolvedValueOnce([{ tag: "beach", count: 1 }]);
+    await filterLists.load("tags");
+    connect();
+
+    listTags.mockResolvedValueOnce([
+      { tag: "beach", count: 1 },
+      { tag: "sunset", count: 1 },
+    ]);
+    receive({ type: "tags_changed", picture_ids: [7] });
+    await filterLists.load("tags");
+
+    expect(listTags).toHaveBeenCalledTimes(2);
+    expect(filterLists.lists.tags.map((row) => row.tag)).toEqual([
+      "beach",
+      "sunset",
+    ]);
+  });
+
+  it("and changes during a slow read cost one more read, not one each", async () => {
+    const filterLists = useFilterListsStore();
+    const answers = [];
+    const answerLater = () => new Promise((resolve) => answers.push(resolve));
+    listTags.mockReset().mockImplementation(answerLater);
+    connect();
+
+    const open = filterLists.load("tags");
+    for (const id of [7, 8, 9]) {
+      receive({ type: "tags_changed", picture_ids: [id] });
+    }
+    expect(listTags).toHaveBeenCalledTimes(1);
+
+    // Its rows show at once, and one read follows for the three changes.
+    answers[0]([{ tag: "sunset", count: 1 }]);
+    await open;
+    expect(filterLists.lists.tags).toEqual([{ tag: "sunset", count: 1 }]);
+    expect(listTags).toHaveBeenCalledTimes(2);
+
+    // A change during that one does not start a third: the next use does.
+    const second = filterLists.load("tags");
+    receive({ type: "tags_changed", picture_ids: [10] });
+    answers[1]([{ tag: "sunset", count: 4 }]);
+    await second;
+    expect(filterLists.lists.tags).toEqual([{ tag: "sunset", count: 4 }]);
+    expect(listTags).toHaveBeenCalledTimes(2);
+
+    const next = filterLists.load("tags");
+    answers[2]([{ tag: "sunset", count: 5 }]);
+    await next;
+    expect(filterLists.lists.tags).toEqual([{ tag: "sunset", count: 5 }]);
+    expect(listTags).toHaveBeenCalledTimes(3);
+  });
+
+  it("and a field already open on that read still gets the new list", async () => {
+    const filterLists = useFilterListsStore();
+    let answerOld;
+    listTags
+      .mockReset()
+      .mockReturnValueOnce(new Promise((resolve) => (answerOld = resolve)))
+      .mockResolvedValueOnce([{ tag: "sunset", count: 1 }]);
+    connect();
+
+    const open = filterLists.load("tags");
+    receive({ type: "tags_changed", picture_ids: [7] });
+    answerOld([]);
+    await open;
+    await new Promise((resolve) => setTimeout(resolve, 0));
+
+    expect(listTags).toHaveBeenCalledTimes(2);
+    expect(filterLists.lists.tags).toEqual([{ tag: "sunset", count: 1 }]);
   });
 });
 

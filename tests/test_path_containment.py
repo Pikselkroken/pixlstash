@@ -19,6 +19,7 @@ library folder and the validated reference folders, followed through symlinks,
 so a false refusal is limited to a file that really lies outside them.
 """
 
+import errno
 import json
 import logging
 import ntpath
@@ -38,7 +39,17 @@ from PIL import Image
 from PIL.PngImagePlugin import PngInfo
 from sqlmodel import delete, select
 
-from pixlstash.db_models import Picture
+from pixlstash.db_models import (
+    Character,
+    CharacterProjectMember,
+    Face,
+    Picture,
+    PictureProjectMember,
+    PictureSet,
+    PictureSetMember,
+    PictureSetProjectMember,
+)
+from pixlstash.db_models.project import Project
 from pixlstash.db_models.reference_folder import ReferenceFolder, ReferenceFolderStatus
 from pixlstash.db_models.snapshot import Snapshot
 from pixlstash.hub import bootstrap as hub_bootstrap
@@ -46,6 +57,7 @@ from pixlstash.hub import registry as hub_registry
 from pixlstash.server import Server
 from pixlstash.services.operation_log_service import apply_orientation
 from pixlstash.tasks.missing_thumbnail_finder import MissingThumbnailFinder
+from pixlstash.tasks.reference_folder_scan_finder import ReferenceFolderScanFinder
 from pixlstash.tasks.missing_watch_folder_import_finder import (
     watch_folder_overlap_roots,
 )
@@ -54,6 +66,7 @@ from pixlstash.services.scrapheap_service import (
     remove_picture_files_and_reconcile_ledger,
 )
 from pixlstash.utils.library_roots import watch_and_reference_folders
+from pixlstash.utils.path_mapper import PathMapper
 from pixlstash.utils.path_utils import LibraryRootsUnavailable
 from pixlstash.utils.caption_file_utils import SIDECAR_TYPE_TAGS, writeback_path
 from pixlstash.utils.image_processing.image_utils import (
@@ -72,6 +85,7 @@ from pixlstash.utils.path_utils import (
 )
 from pixlstash.utils.reference_folder_validator import (
     canonical_path,
+    own_folder_refusal,
     validate_reference_folder_accessible,
     validate_reference_folder_path,
     validate_reference_root,
@@ -896,6 +910,106 @@ def test_vault_supplies_the_reference_roots_the_purge_needs(server, tmp_path):
     assert ref_root in server.vault.reference_folder_roots()
 
 
+def test_a_reference_folder_overlapping_an_own_folder_is_refused(tmp_path):
+    """#4495. Inside, equal to or holding a folder of PixlStash's own, and
+    judged where a link leads. Positive control: an unrelated folder passes."""
+    own = tmp_path / "own"
+    (own / "inner").mkdir(parents=True)
+    elsewhere = tmp_path / "photos"
+    elsewhere.mkdir()
+    link = tmp_path / "link"
+    link.symlink_to(own / "inner")
+
+    for folder in (own, own / "inner", tmp_path, link):
+        assert own_folder_refusal(str(folder), [str(own)]), folder
+    assert own_folder_refusal(str(elsewhere), [str(own)]) is None
+
+
+def _swap_for_a_link(folder: Path, target: Path) -> None:
+    shutil.rmtree(folder)
+    folder.symlink_to(target, target_is_directory=True)
+
+
+def test_a_reference_folder_swapped_for_a_link_into_an_own_folder_is_not_served(
+    server, tmp_path, monkeypatch
+):
+    """#4495. A reference folder replaced by a link into PixlStash's data
+    folder after it was added is no longer a library root, so no picture is
+    served from it. Positive control: before the swap it is."""
+    own = tmp_path / "pixlstash-data"
+    _write_distinct_png(own / "private.png")
+    monkeypatch.setattr("pixlstash.vault.user_data_dir", lambda *a, **k: str(own))
+    folder = tmp_path / "swapped-refs"
+    _write_distinct_png(folder / "private.png")
+    _add_reference_folder(server, str(folder))
+    stored = str(folder / "private.png")
+
+    assert str(folder) in server.vault.reference_folder_roots()
+    assert server.vault.library_picture_path(stored) == stored
+
+    _swap_for_a_link(folder, own)
+
+    assert str(folder) not in server.vault.reference_folder_roots()
+    assert str(folder) in server.vault.reference_folder_roots(validated=False)
+    assert server.vault.library_picture_path(stored) is None
+    assert server.vault.contained_picture_path(stored) is None
+    with pytest.raises(OSError):
+        server.vault.open_contained_picture(stored)
+
+
+def test_a_mapped_reference_folder_swapped_for_a_link_into_an_own_folder_is_dropped(
+    server, tmp_path, monkeypatch
+):
+    """#4495, Docker. The stored host path does not exist in the container, so
+    the mapped folder is the one checked. Positive control: before the swap it
+    is a root."""
+    own = tmp_path / "mapped-pixlstash-data"
+    own.mkdir()
+    monkeypatch.setattr("pixlstash.vault.user_data_dir", lambda *a, **k: str(own))
+    folder = tmp_path / "mapped-refs"
+    folder.mkdir()
+    host = "/host-only/refs"
+    mapper = PathMapper({host: str(folder)})
+    monkeypatch.setattr(server.vault, "_path_mapper", mapper)
+    _add_reference_folder(server, host)
+    mapped = mapper.resolve(host)
+
+    assert mapped in server.vault.reference_folder_roots()
+
+    _swap_for_a_link(folder, own)
+
+    assert mapped not in server.vault.reference_folder_roots()
+    assert host not in server.vault.reference_folder_roots()
+
+
+def test_the_scan_refuses_a_reference_folder_swapped_for_a_link_into_an_own_folder(
+    server, tmp_path
+):
+    """#4495. The scan marks the swapped folder unreachable instead of indexing
+    PixlStash's own files. Positive control: before the swap it is scanned."""
+    own = tmp_path / "pixlstash-config"
+    own.mkdir()
+    folder = tmp_path / "scanned-refs"
+    folder.mkdir()
+    rf_id = _add_reference_folder(server, str(folder))
+    finder = ReferenceFolderScanFinder(
+        database=server.vault.db,
+        path_mapper=PathMapper(),
+        own_folders=lambda: [str(own)],
+    )
+
+    task = finder.find_task()
+    assert task is not None and task.params["folder_id"] == rf_id
+
+    _swap_for_a_link(folder, own)
+
+    assert finder.find_task() is None
+    status = server.vault.db.run_task(
+        lambda session: session.get(ReferenceFolder, rf_id).status
+    )
+    assert status == ReferenceFolderStatus.MOUNT_ERROR
+
+
 def test_an_unreadable_reference_folder_table_raises_rather_than_reporting_none(
     server, monkeypatch
 ):
@@ -1671,6 +1785,93 @@ def test_the_export_zip_holds_a_reference_picture_and_not_an_outside_one(
     assert outside_file.read_bytes() not in contents
 
 
+def test_the_project_export_holds_a_reference_picture_and_not_an_outside_one(
+    server, tmp_path
+):
+    """The project ZIP takes a person's and a set's pictures from a reference
+    folder too, and still leaves out a file outside the library's folders.
+    Two people, sets or attachments whose names are one path on Windows or macOS
+    stay apart."""
+    folder = tmp_path / "refs"
+    folder.mkdir()
+    ok = folder / "ok.png"
+    _write_png(str(ok))
+    outside_file = tmp_path / "outside" / "elsewhere.png"
+    _write_distinct_png(outside_file)
+    rf_id = _add_reference_folder(server, str(folder))
+    picture_ids = [
+        _add_picture(server, str(ok), rf_id),
+        _add_picture(server, str(outside_file)),
+    ]
+
+    def _file_under_project(session):
+        project = Project(name="Export refs")
+        session.add(project)
+        session.flush()
+        for face_index, (person_name, set_name) in enumerate(
+            [("Ada/B", "Trip/a"), ("ada:b", "trip:A")]
+        ):
+            person = Character(name=person_name)
+            picture_set = PictureSet(name=set_name)
+            session.add_all([person, picture_set])
+            session.flush()
+            session.add_all(
+                [
+                    CharacterProjectMember(
+                        character_id=person.id, project_id=project.id
+                    ),
+                    PictureSetProjectMember(
+                        set_id=picture_set.id, project_id=project.id
+                    ),
+                ]
+            )
+            for picture_id in picture_ids:
+                session.add_all(
+                    [
+                        Face(
+                            picture_id=picture_id,
+                            face_index=face_index,
+                            character_id=person.id,
+                        ),
+                        PictureSetMember(set_id=picture_set.id, picture_id=picture_id),
+                    ]
+                )
+        session.commit()
+        return project.id
+
+    project_id = server.vault.db.run_task(_file_under_project)
+    owner = _log_in(server)
+    try:
+        for name in ("Notes.txt", "notes.txt"):
+            added = owner.post(
+                f"/projects/{project_id}/attachments",
+                files={"file": (name, name.encode(), "text/plain")},
+            )
+            assert added.status_code in (200, 201), added.text
+        resp = owner.get(f"/projects/{project_id}/export")
+    finally:
+        owner.close()
+
+    assert resp.status_code == 200, resp.text
+    with zipfile.ZipFile(BytesIO(resp.content)) as zf:
+        members = {n: zf.read(n) for n in zf.namelist()}
+    attachments = {n: data for n, data in members.items() if "/attachments/" in n}
+    assert attachments == {
+        "Export refs/attachments/Notes.txt": b"Notes.txt",
+        "Export refs/attachments/notes (1).txt": b"notes.txt",
+    }
+    pictures = [(n, data) for n, data in members.items() if "/pictures/" in n]
+    assert sorted(pictures) == [
+        (f"Export refs/{member}", ok.read_bytes())
+        for member in (
+            "characters/Ada_B/pictures/Ada_B_001.png",
+            "characters/ada_b (1)/pictures/ada_b_001.png",
+            "picture_sets/Trip_a/pictures/Trip_a_001.png",
+            "picture_sets/trip_A (1)/pictures/trip_A_001.png",
+        )
+    ]
+
+
 def test_the_location_view_check_reads_a_reference_picture_and_not_an_outside_one(
     server, tmp_path
 ):
@@ -1891,6 +2092,59 @@ def test_scrapheap_purge_keeps_a_reference_file_whose_content_is_not_its_rows(
     )
     assert not ref.exists(), "the file its row really names is still purged"
     assert unconfirmed == []
+
+
+def _miss_first_stats(monkeypatch, path, count):
+    """Make the first *count* ``os.stat`` of *path* fail and later ones work, as
+    on a network share that drops out for a moment. Returns the failed calls."""
+    stat, missed = os.stat, []
+
+    def flaky(name=".", *args, **kwargs):
+        if name == path and len(missed) < count:
+            missed.append(name)
+            raise OSError(errno.EIO, "Input/output error", name)
+        return stat(name, *args, **kwargs)
+
+    monkeypatch.setattr(os, "stat", flaky)
+    return missed
+
+
+def test_scrapheap_purge_checks_a_reference_file_the_disk_missed_once(
+    tmp_path, monkeypatch
+):
+    """A failed look at a reference file is not "no file there": taken as one it
+    skips the content check, and the next look, which works, removes a file that
+    is not the row's picture."""
+    folder = tmp_path / "photos"
+    ref = str(folder / "ref.png")
+    _write_png(ref)
+    image_root = str(tmp_path / "library")
+    os.makedirs(image_root)
+    missed = _miss_first_stats(monkeypatch, ref, 1)
+
+    unconfirmed = remove_picture_files(
+        image_root, [(1, ref, True, "another picture's hash")], (str(folder),)
+    )
+
+    assert missed
+    assert os.path.isfile(ref)
+    assert len(unconfirmed) == 1
+
+
+@pytest.mark.parametrize("count", [1, 2])
+def test_scrapheap_purge_does_not_report_a_file_the_disk_missed_as_gone(
+    tmp_path, monkeypatch, count
+):
+    """The file is there, so either it goes or it is reported as kept."""
+    image_root = str(tmp_path / "library")
+    doomed = os.path.join(image_root, "doomed.png")
+    _write_png(doomed)
+    missed = _miss_first_stats(monkeypatch, doomed, count)
+
+    unconfirmed = remove_picture_files(image_root, [(1, "doomed.png", False, None)])
+
+    assert missed
+    assert os.path.exists(doomed) == bool(unconfirmed)
 
 
 # ---------------------------------------------------------------------------
@@ -2341,6 +2595,110 @@ def test_a_share_recipients_export_leaves_out_a_file_a_link_leads_to_outside(
     assert targets["out"] in exported["owner"]
     assert exported["out"] == []
     assert exported["in"] == [targets["in"]]
+
+
+def _file_in_a_project(server, name: str, picture_ids) -> int:
+    """A project holding the pictures, directly and through one set."""
+
+    def _add(session):
+        project = Project(name=name)
+        picture_set = PictureSet(name="Trip")
+        session.add_all([project, picture_set])
+        session.flush()
+        session.add(
+            PictureSetProjectMember(set_id=picture_set.id, project_id=project.id)
+        )
+        for picture_id in picture_ids:
+            session.add_all(
+                [
+                    PictureProjectMember(picture_id=picture_id, project_id=project.id),
+                    PictureSetMember(set_id=picture_set.id, picture_id=picture_id),
+                ]
+            )
+        session.commit()
+        return project.id
+
+    return server.vault.db.run_task(_add)
+
+
+def _project_export_pictures(client, project_id) -> list[bytes]:
+    """The bytes of every picture in the project's exported ZIP."""
+    resp = client.get(f"/projects/{project_id}/export")
+    assert resp.status_code == 200, resp.text
+    with zipfile.ZipFile(BytesIO(resp.content)) as zf:
+        return sorted(zf.read(n) for n in zf.namelist() if "/pictures/" in n)
+
+
+def test_a_share_recipients_project_export_leaves_out_a_file_a_link_leads_to_outside(
+    server, tmp_path
+):
+    """§13, the project export. A project share link's ZIP holds the project's
+    reference pictures, also through a link that stays in the folder, and not the
+    file outside the library a link leads to. The owner's ZIP holds all three."""
+    ids, targets = _reference_links(server, tmp_path)
+    plain = tmp_path / "refs" / "plain.png"
+    Image.new("RGB", (8, 8), (12, 34, 56)).save(plain)
+    rf_id = server.vault.db.run_task(
+        lambda session: session.get(Picture, ids["in"]).reference_folder_id
+    )
+    ids["plain"] = _add_picture(server, str(plain), rf_id)
+    project_id = _file_in_a_project(server, "Shared links", ids.values())
+    owner = _log_in(server)
+    try:
+        token = mint_read_token(
+            owner,
+            "project link",
+            resource_type="project",
+            resource_id=project_id,
+            watermark=False,
+            strip_metadata=False,
+        )
+        recipient = bearer_client(server, token)
+        try:
+            shared = _project_export_pictures(recipient, project_id)
+            picture = recipient.get(f"/pictures/{ids['out']}.png")
+        finally:
+            recipient.close()
+        owned = _project_export_pictures(owner, project_id)
+    finally:
+        owner.close()
+
+    # Refused by the picture route too, so the two routes agree.
+    assert picture.status_code == 404
+    assert shared == sorted([targets["in"], plain.read_bytes()])
+    assert owned == sorted([*targets.values(), plain.read_bytes()])
+
+
+def test_a_project_export_logs_missing_files_in_one_line(server, tmp_path, caplog):
+    """An unplugged reference drive is one line per export, and a picture outside
+    the library is logged once, with the reason."""
+    folder = tmp_path / "refs"
+    folder.mkdir()
+    rf_id = _add_reference_folder(server, str(folder))
+    outside = tmp_path / "outside" / "elsewhere.png"
+    _write_distinct_png(outside)
+    project_id = _file_in_a_project(
+        server,
+        "Unplugged",
+        [
+            _add_picture(server, str(folder / "gone_1.png"), rf_id),
+            _add_picture(server, str(folder / "gone_2.png"), rf_id),
+            _add_picture(server, str(outside)),
+        ],
+    )
+    owner = _log_in(server)
+    caplog.clear()
+    try:
+        assert _project_export_pictures(owner, project_id) == []
+    finally:
+        owner.close()
+
+    lines = [record.getMessage() for record in caplog.records]
+    assert [line for line in lines if "gone_" in line] == [
+        f"Project {project_id} export: left out 2 picture file(s) that are not on "
+        f"disk, the first {folder / 'gone_1.png'}"
+    ]
+    assert len([line for line in lines if "elsewhere.png" in line]) == 1
 
 
 def test_lexical_containment_refuses_a_path_that_climbs_out_of_its_root(tmp_path):
