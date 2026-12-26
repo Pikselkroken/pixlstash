@@ -68,7 +68,7 @@ vi.mock("vuetify/components", () => ({
 
 import AccountSection from "./AccountSection.vue";
 import Tooltip from "../widgets/Tooltip.vue";
-import { createToken } from "../../api/users";
+import { createToken, getAuthState } from "../../api/users";
 
 const stubs = {
   VIcon: true,
@@ -289,4 +289,15 @@ it("ends a token at the end of the chosen day on this device", async () => {
     vi.useRealTimers();
     vi.unstubAllEnvs();
   }
+});
+
+describe("the password form on an account without a username", () => {
+  it("says before the update that it signs you out", async () => {
+    getAuthState.mockResolvedValueOnce({ username: null, has_password: false });
+    expect((await table()).text()).toMatch(/signs you out.*a username you choose/);
+  });
+
+  it("says nothing of the kind when there is a username", async () => {
+    expect((await table()).text()).not.toMatch(/signs you out/);
+  });
 });

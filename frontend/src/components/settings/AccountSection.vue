@@ -34,7 +34,8 @@ const props = defineProps({
 const prefs = useUserPrefsStore();
 
 // --- Account auth state ---
-const settingsUsername = ref("");
+// Null until the account is read, "" when it has no username.
+const settingsUsername = ref(null);
 const settingsHasPassword = ref(false);
 const settingsLoading = ref(false);
 const settingsError = ref("");
@@ -419,7 +420,15 @@ watch(
 <template>
   <div class="account-pane">
     <!-- ── Account ───────────────────────────────────────────────────── -->
-    <SettingsSection title="Account" first>
+    <SettingsSection
+      title="Account"
+      :desc="
+        settingsUsername === ''
+          ? 'Updating the password signs you out. Sign in again with the new password and a username you choose.'
+          : ''
+      "
+      first
+    >
       <div class="account-meta">
         <span class="account-meta__label">Username</span>
         <span class="account-meta__value">

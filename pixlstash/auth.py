@@ -1925,7 +1925,7 @@ class AuthService:
         return token
 
     def claim_owner_from_env(self) -> bool:
-        """Claim the unclaimed owner account from env-provided credentials.
+        """Claim or finish the owner account from env-provided credentials.
 
         Headless installs (Docker in particular) can never satisfy the
         loopback-only first-owner registration gate
@@ -1943,7 +1943,9 @@ class AuthService:
 
         - An **already-claimed account is never modified** - stale env vars on
           a later restart must not become a takeover vector; they are ignored
-          with an INFO log.
+          with an INFO log. An account with only a password or only a username
+          is finished only when the matching variable proves that half
+          (:meth:`_claim_owner`).
         - Exactly one of the two vars set is a configuration error: warn
           loudly, claim nothing.
         - The password passes the same bcrypt 72-byte validation as every
@@ -1972,7 +1974,7 @@ class AuthService:
             return False
 
         user = self.ensure_user()
-        if user.username or user.password_hash:
+        if user.username and user.password_hash:
             self._logger.info(
                 "Ignoring %s/%s: the owner account is already claimed. These "
                 "variables only provision an unclaimed account on first "
@@ -2003,36 +2005,16 @@ class AuthService:
             )
             return False
 
-        hashed_password = bcrypt.hash(password)
-
-        def set_credentials(session: Session):
-            db_user = session.exec(select(User)).first()
-            if db_user is None:
-                db_user = User(max_vram_gb=default_max_vram_gb())
-            if db_user.username or db_user.password_hash:
-                # Re-checked inside the transaction so a claim that raced this
-                # one (e.g. a concurrent loopback login) is never overwritten.
-                return db_user
-            db_user.username = username
-            db_user.password_hash = hashed_password
-            session.add(db_user)
-            session.commit()
-            session.refresh(db_user)
-            return db_user
-
-        user = self._db.run_task(set_credentials, priority=DBPriority.IMMEDIATE)
-        if user.password_hash != hashed_password:
+        if self._claim_owner(user, username, password) is None:
             self._logger.warning(
-                "Did not claim the owner account from %s/%s: the account was "
-                "claimed by another path while startup provisioning ran. The "
-                "existing credentials are untouched.",
+                "Did not claim the owner account from %s/%s: they do not match "
+                "the username or password the account already has, or another "
+                "path claimed it while startup provisioning ran. The existing "
+                "credentials are untouched.",
                 self.INITIAL_OWNER_LOGIN_ENV,
                 self.INITIAL_OWNER_AUTH_ENV,
             )
             return False
-        self.user = user
-        self.username = user.username
-        self.password_hash = user.password_hash
         self._logger.info(
             "Claimed the owner account as %r from %s/%s. Initial setup is "
             "complete - unset these environment variables now; they are no "
@@ -2043,6 +2025,61 @@ class AuthService:
             self.INITIAL_OWNER_AUTH_ENV,
         )
         return True
+
+    def _claim_owner(self, user: User, username: str, password: str) -> Optional[User]:
+        """Store what the owner account still lacks: a username, a password or both.
+
+        What is already set is checked and never replaced: a stored username
+        must equal ``username``, a stored password must verify. The caller has
+        already decided that this client may claim the account at all.
+
+        Args:
+            user: The owner row as the caller read it.
+            username: The username to store, or to check against the stored one.
+            password: The password to store, or to check against the stored one.
+
+        Returns:
+            The completed owner row, or None when a check failed or the row
+            changed meanwhile. None leaves the row as it was.
+        """
+        checked = (user.username, user.password_hash)
+        if user.username and username != user.username:
+            return None
+        if user.password_hash:
+            if not bcrypt.verify(password, user.password_hash):
+                return None
+            hashed_password = user.password_hash
+        else:
+            hashed_password = bcrypt.hash(password)
+
+        def set_credentials(session: Session):
+            # The hub runs this in the caller's thread, and SQLite takes no
+            # lock for a read. Taking the write lock first makes the compare
+            # and the write one step: a second claim waits here, then reads
+            # what the first one stored.
+            session.connection().exec_driver_sql("BEGIN IMMEDIATE")
+            db_user = session.exec(select(User)).first()
+            if db_user is None:
+                db_user = User(max_vram_gb=default_max_vram_gb())
+            # Another claim was first, or the password changed since the check
+            # above and has not been proven.
+            if (db_user.username, db_user.password_hash) != checked:
+                return None
+            db_user.username = username
+            db_user.password_hash = hashed_password
+            session.add(db_user)
+            session.commit()
+            session.refresh(db_user)
+            return db_user
+
+        claimed = self._db.run_task(set_credentials, priority=DBPriority.IMMEDIATE)
+        if claimed is None:
+            self._logger.warning("Owner claim raced; keeping the first change.")
+            return None
+        self.user = claimed
+        self.username = claimed.username
+        self.password_hash = claimed.password_hash
+        return claimed
 
     def set_password_hash(self, hashed_password: str):
         def update_user(session: Session):
@@ -3852,41 +3889,15 @@ class AuthService:
 
             user = self.get_user() or self.ensure_user()
             if not user.username or not user.password_hash:
-                # First-owner registration: claiming the empty owner account by
-                # setting its credentials. This must be loopback-only so a LAN
-                # device cannot claim the account before the real owner does.
+                # First-owner registration: setting what the owner account still
+                # lacks. This must be loopback-only so a LAN device cannot claim
+                # the account before the real owner does.
                 self._require_loopback_for_registration(http_request)
                 self._validate_bcrypt_password_length(request.password)
-                hashed_password = bcrypt.hash(request.password)
-
-                def set_credentials(session: Session):
-                    db_user = session.exec(select(User)).first()
-                    if db_user is None:
-                        db_user = User(max_vram_gb=default_max_vram_gb())
-                    # Re-check unclaimed-ness INSIDE the transaction, mirroring
-                    # claim_owner_from_env: two concurrent loopback claims must
-                    # not overwrite each other - first commit wins, the loser
-                    # falls through to normal credential verification.
-                    if db_user.username or db_user.password_hash:
-                        return db_user
-                    db_user.username = request.username
-                    db_user.password_hash = hashed_password
-                    session.add(db_user)
-                    session.commit()
-                    session.refresh(db_user)
-                    return db_user
-
-                user = self._db.run_task(set_credentials, priority=DBPriority.IMMEDIATE)
-                self.user = user
-                self.username = user.username
-                self.password_hash = user.password_hash
-                if user.password_hash != hashed_password:
-                    # Lost the claim race: another loopback client committed
-                    # first. Do not issue a session for this request; the
-                    # caller must log in against the winning credentials.
-                    self._logger.warning(
-                        "First-owner claim raced; keeping the first claim."
-                    )
+                user = self._claim_owner(user, request.username, request.password)
+                if user is None:
+                    # Do not issue a session: the caller must log in against
+                    # the credentials the account has now.
                     raise HTTPException(
                         status_code=401, detail="Invalid username or password"
                     )
