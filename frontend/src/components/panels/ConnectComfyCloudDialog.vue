@@ -10,6 +10,10 @@
         Run workflows on Comfy Cloud's machines instead of your own. It needs a
         paid Comfy Cloud plan, and each run uses its credits.
       </p>
+      <p class="ccc__lead" data-testid="comfy-cloud-own-models">
+        To use your own LoRAs there, Comfy Cloud needs its Creator or Pro plan.
+        This is Comfy Cloud's rule, not PixlStash's.
+      </p>
       <AppInput
         ref="field"
         v-model="apiKey"

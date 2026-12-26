@@ -5,6 +5,7 @@ requests carry the key, that a picture's bytes are fetched without it, and that
 a run is followed to its end. The routes are in ``test_workflows_api.py``.
 """
 
+import contextlib
 import hashlib
 import io
 import json
@@ -12,6 +13,7 @@ import os
 import stat
 import threading
 import time
+from concurrent.futures import ThreadPoolExecutor
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from types import SimpleNamespace
 
@@ -97,6 +99,7 @@ def cloud(tmp_path, monkeypatch):
     monkeypatch.setattr(comfy_cloud, "POLL_S", 0.01)
     monkeypatch.setattr(comfy_cloud, "_unknown_states", {})
     monkeypatch.setattr(comfy_cloud, "_stop_asked", set())
+    monkeypatch.setattr(comfy_cloud, "_own_models_by_key", {})
     monkeypatch.setattr(comfy_cloud, "_key_path", None)
     comfy_cloud.keep_key_in(str(tmp_path))
     comfy_cloud.store_key(KEY)
@@ -600,8 +603,6 @@ def test_the_other_readers_know_comfy_cloud(cloud):
 
     assert comfyui_service.comfyui_can_open_workflows(cloud.origin) is False
     assert comfyui_service.comfyui_shelf_loader_current(cloud.origin) is False
-    with pytest.raises(comfyui_templates.TemplatesUnavailable):
-        comfyui_templates.read_listing(cloud.origin)
     with pytest.raises(prompt_llm.PromptLlmUnavailable):
         prompt_llm.embellish(cloud.origin, {}, "a cat")
     # Nothing of Cloud's is on a card here, so no memory is asked about.
@@ -610,6 +611,81 @@ def test_the_other_readers_know_comfy_cloud(cloud):
     assert watched.base_url is None
     assert watched.device() is None
     assert cloud.asked == []
+
+
+def test_clouds_own_templates_are_listed_without_the_key(cloud, monkeypatch):
+    """It serves them to anyone, those for a ComfyUI of one's own among them."""
+    comfyui_templates.forget_listings()
+    entry = {"title": "T", "mediaType": "image", "mediaSubtype": "webp"}
+    cloud.answers[("GET", "/templates/index.json")] = (
+        200,
+        [
+            {
+                "moduleName": "default",
+                "title": "Image",
+                "templates": [
+                    entry | {"name": "both"},
+                    entry | {"name": "here", "includeOnDistributions": ["local"]},
+                    entry | {"name": "there", "includeOnDistributions": ["cloud"]},
+                ],
+            }
+        ],
+    )
+    listing = comfyui_templates.read_listing(cloud.origin)
+    assert [t.name for t in listing.templates] == ["both", "there"]
+    assert not any("x-api-key" in asked.headers for asked in cloud.asked)
+    comfyui_templates.forget_listings()
+
+
+@pytest.mark.parametrize("status", [200, 500])
+def test_requests_at_once_share_one_read_of_the_templates(cloud, status):
+    """The tab asks for the list and each picture together."""
+    comfyui_templates.forget_listings()
+    path = "/templates/index.json"
+    cloud.answers[("GET", path)] = (status, [])
+    read = comfyui_templates._read_listing
+    started = threading.Barrier(6)
+
+    def slow(*args):
+        time.sleep(0.2)
+        return read(*args)
+
+    def ask(_):
+        started.wait()
+        try:
+            return comfyui_templates.read_listing(cloud.origin, refresh=True)
+        except comfyui_templates.TemplatesUnavailable as exc:
+            return str(exc)
+
+    with pytest.MonkeyPatch.context() as patch, ThreadPoolExecutor(6) as pool:
+        patch.setattr(comfyui_templates, "_read_listing", slow)
+        answers = list(pool.map(ask, range(6)))
+    assert len([asked for asked in cloud.asked if asked.path == path]) == 1
+    assert len({id(a) if status == 200 else a for a in answers}) == 1
+    # A later refresh reads again.
+    with contextlib.suppress(comfyui_templates.TemplatesUnavailable):
+        comfyui_templates.read_listing(cloud.origin, refresh=True)
+    assert len([asked for asked in cloud.asked if asked.path == path]) == 2
+    comfyui_templates.forget_listings()
+
+
+def test_a_workflow_is_saved_on_the_account_and_read_back(cloud):
+    path = "/api/userdata/workflows%2FPixlStash-1%2FMy%20flow.json"
+    cloud.answers[("POST", f"{path}?overwrite=true")] = (200, {"path": "x"})
+    cloud.answers[("GET", path)] = (200, {"nodes": []})
+    comfy_cloud.save_workflow("PixlStash-1", "My flow", {"nodes": []})
+    assert json.loads(cloud.asked[-1].body) == {"nodes": []}
+    assert cloud.asked[-1].headers["x-api-key"] == KEY
+    assert comfy_cloud.read_workflow("PixlStash-1", "My flow") == {"nodes": []}
+    assert comfy_cloud.read_workflow("PixlStash-1", "Gone") is None
+
+
+def test_a_workflow_too_large_is_not_read_back(cloud, monkeypatch):
+    monkeypatch.setattr(comfy_cloud, "MAX_WORKFLOW_BYTES", 5)
+    path = "/api/userdata/workflows%2Ff%2Fbig.json"
+    cloud.answers[("GET", path)] = (200, {"nodes": []})
+    with pytest.raises(comfy_cloud.CloudRefused, match="too large"):
+        comfy_cloud.read_workflow("f", "big")
 
 
 # ── The connection list ──────────────────────────────────────────────────────
@@ -793,7 +869,9 @@ def test_a_file_that_is_not_the_shelfs_any_more_is_not_added(cloud, lora):
     ended = _ended(comfy_cloud_uploads.start_upload(None, LORA_SHA))
     assert ended["status"] == "failed"
     assert "changed" in ended["error"]
-    assert not cloud.asked and not cloud.storage.asked
+    # Only which plan it has was asked.
+    assert [a.path for a in cloud.asked] == ["/api/billing/status"]
+    assert not cloud.storage.asked
 
 
 def test_a_file_written_to_as_it_is_sent_is_not_added(cloud, lora, monkeypatch):
@@ -1003,6 +1081,52 @@ def test_no_upload_starts_without_a_connection(cloud, lora):
         comfy_cloud_uploads.start_upload(None, LORA_SHA)
     assert refused.value.status_code == 409
     assert not cloud.asked
+
+
+_PLAN = "/api/billing/status"
+
+
+@pytest.mark.parametrize(
+    "answer, expected",
+    [
+        ((200, {"subscription_tier": "STANDARD"}), False),
+        ((200, {"subscription_tier": "FREE"}), False),
+        ((200, {"subscription_tier": "CREATOR"}), True),
+        ((200, {"subscription_tier": "PRO"}), True),
+        # Not known, so nothing is held back: Cloud's own refusal says.
+        ((200, {"subscription_tier": "TEAM"}), None),
+        ((200, {}), None),
+        ((403, {"error": {"type": "auth_type_not_allowed"}}), None),
+    ],
+)
+def test_the_plan_says_whether_own_models_can_be_used(cloud, answer, expected):
+    cloud.answers[("GET", _PLAN)] = answer
+    assert comfy_cloud.own_models_allowed() is expected
+    # Remembered: a pre-flight asks on every edit.
+    assert comfy_cloud.own_models_allowed() is expected
+    assert len(_asked(cloud, _PLAN)) == 1
+
+
+def test_a_plan_without_own_models_sends_no_lora(cloud, lora):
+    cloud.answers[("GET", _PLAN)] = (200, {"subscription_tier": "STANDARD"})
+    assert comfy_cloud_uploads.why_not(None, LORA_SHA) == comfy_cloud.NO_OWN_MODELS
+    with pytest.raises(comfy_cloud_uploads.UploadRefused) as refused:
+        comfy_cloud_uploads.start_upload(None, LORA_SHA)
+    assert refused.value.status_code == 403
+    assert "Comfy Cloud's rule, not PixlStash's" in str(refused.value)
+    assert not _asked(cloud, "/api/assets/uploads")
+
+
+def test_clouds_own_refusal_of_own_models_is_said_and_remembered(cloud, lora):
+    cloud.answers[("POST", "/api/assets/uploads")] = (
+        403,
+        {"code": "PRIVATE_MODELS_DISABLED", "message": "Plan has no private models"},
+    )
+    assert comfy_cloud.own_models_allowed() is None
+    upload = _ended(comfy_cloud_uploads.start_upload(None, LORA_SHA))
+    assert (upload["status"], upload["error"]) == ("failed", comfy_cloud.NO_OWN_MODELS)
+    assert comfy_cloud.own_models_allowed() is False
+    assert comfy_cloud_uploads.why_not(None, LORA_SHA) == comfy_cloud.NO_OWN_MODELS
 
 
 @pytest.mark.parametrize(

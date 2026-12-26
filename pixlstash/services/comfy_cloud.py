@@ -18,6 +18,7 @@ along a redirect: a picture's bytes come from a signed address on a storage
 host, which is asked without it.
 """
 
+import json
 import os
 import re
 import threading
@@ -257,8 +258,25 @@ def _message_of(response: requests.Response, key: str) -> str:
     return (_quoted(said, key) or "") if isinstance(said, str) else ""
 
 
+def _code_of(response: requests.Response) -> Optional[str]:
+    """The ``code`` of Cloud's error body, at its top or under ``error``."""
+    try:
+        body = response.json()
+    except (ValueError, RecursionError):
+        return None
+    if not isinstance(body, dict):
+        return None
+    error = body.get("error")
+    code = body.get("code") or (error.get("code") if isinstance(error, dict) else None)
+    return code if isinstance(code, str) else None
+
+
 def _refusal(response: requests.Response, doing: str, key: str) -> CloudRefused:
     status = response.status_code
+    if _code_of(response) == _PRIVATE_MODELS_DISABLED:
+        # Cloud's word outranks what the plan was read as.
+        _own_models_by_key[key] = (False, time.monotonic())
+        return CloudRefused(NO_OWN_MODELS, status)
     said = _message_of(response, key)
     if status == 401:
         text = "Comfy Cloud did not accept the API key. Check it, or use a new one"
@@ -427,6 +445,108 @@ def credits_left() -> Optional[int]:
         return None
     cents = next((amount for amount in amounts if amount), 0)
     return int(cents * CREDITS_PER_USD / 100)
+
+
+# ── The plan ─────────────────────────────────────────────────────────────────
+
+# The plans whose pricing page says "Not included: Import your own models".
+_PLANS_WITHOUT_OWN_MODELS = {"FREE", "STANDARD"}
+_PLANS_WITH_OWN_MODELS = {"CREATOR", "PRO"}
+# Asked on every pre-flight, so remembered; long enough to spare Cloud, short
+# enough that an upgrade shows soon.
+PLAN_KEEP_S = 300.0
+# What Cloud answers an upload when the plan has no private models.
+_PRIVATE_MODELS_DISABLED = "PRIVATE_MODELS_DISABLED"
+NO_OWN_MODELS = (
+    "Your Comfy Cloud plan does not include your own models, so this LoRA "
+    "cannot be used there. This is Comfy Cloud's rule, not PixlStash's: its "
+    "Creator and Pro plans include them."
+)
+# By key: whether its plan takes the owner's own models, and when that was learnt.
+_own_models_by_key: dict[str, tuple[Optional[bool], float]] = {}
+
+
+def own_models_allowed() -> Optional[bool]:
+    """Whether the account's plan lets it import its own models (LoRAs); None
+    when not known, which never stops a run: Cloud's own refusal then says."""
+    key = read_key()
+    if key is None:
+        return None
+    known = _own_models_by_key.get(key)
+    if known is not None and time.monotonic() - known[1] < PLAN_KEEP_S:
+        return known[0]
+    allowed = None
+    try:
+        tier = _json(
+            _call(
+                "GET",
+                "/api/billing/status",
+                "say which plan it has",
+                key=key,
+                timeout=10,
+            ),
+            "say which plan it has",
+        ).get("subscription_tier")
+        if tier in _PLANS_WITHOUT_OWN_MODELS:
+            allowed = False
+        elif tier in _PLANS_WITH_OWN_MODELS:
+            allowed = True
+    except CloudRefused:
+        pass
+    _own_models_by_key[key] = (allowed, time.monotonic())
+    return allowed
+
+
+# ── Saved workflows ──────────────────────────────────────────────────────────
+
+MAX_WORKFLOW_BYTES = 16 * 1024 * 1024
+
+
+def _workflow_path(folder: str, name: str) -> str:
+    return f"/api/userdata/{quote(f'workflows/{folder}/{name}.json', safe='')}"
+
+
+def save_workflow(folder: str, name: str, document: dict) -> None:
+    """Save *document* among the account's workflows, over the one there.
+
+    Raises:
+        CloudRefused: Cloud did not take it.
+    """
+    _call(
+        "POST",
+        _workflow_path(folder, name),
+        "save the workflow",
+        params={"overwrite": "true"},
+        data=json.dumps(document).encode("utf-8"),
+        headers={"Content-Type": "application/octet-stream"},
+    )
+
+
+def read_workflow(folder: str, name: str) -> Optional[dict]:
+    """A workflow saved on the account, or ``None`` when it is not there.
+
+    Raises:
+        CloudRefused: Cloud did not answer, or not with a workflow.
+    """
+    doing = "read the workflow back"
+    try:
+        response = _call("GET", _workflow_path(folder, name), doing, stream=True)
+    except CloudRefused as exc:
+        if exc.status == 404:
+            return None
+        raise
+    body = bytearray()
+    try:
+        with response:
+            for chunk in response.iter_content(64 * 1024):
+                body += chunk
+                if len(body) > MAX_WORKFLOW_BYTES:
+                    raise CloudRefused(f"Comfy Cloud could not {doing}: too large.")
+    except requests.RequestException as exc:
+        logger.warning("Comfy Cloud stopped sending a workflow: %s", type(exc).__name__)
+        raise CloudRefused("Comfy Cloud did not answer.") from exc
+    response._content = bytes(body)
+    return _json(response, doing)
 
 
 # ── The owner's own models ───────────────────────────────────────────────────

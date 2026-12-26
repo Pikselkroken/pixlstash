@@ -116,7 +116,8 @@ def _shelf_file(hub: HubDatabase, sha256: str) -> tuple[str, str]:
             f"{name} is not a {SUFFIX} file, the only kind Comfy Cloud takes."
         )
     model_id = int(row["id"])
-    for copy in fetch_locations(hub, model_id).get(model_id, []):
+    copies = fetch_locations(hub, model_id).get(model_id, [])
+    for copy in copies:
         path = os.path.join(copy["folder_path"], copy["relpath"])
         if copy["state"] != "present":
             continue
@@ -129,7 +130,18 @@ def _shelf_file(hub: HubDatabase, sha256: str) -> tuple[str, str]:
             continue
         if os.path.isfile(path):
             return path, name
-    raise UploadRefused("No copy of that LoRA can be read right now.", 409)
+    # A library used on two computers knows the files of both.
+    known = copies[0]["folder_path"] if copies else ""
+    raise UploadRefused(
+        "No copy of that LoRA is on this computer, so there is nothing to upload."
+        + (
+            f" PixlStash knows it from {known}. Copy the file to a model folder "
+            "on this computer."
+            if known
+            else ""
+        ),
+        409,
+    )
 
 
 def why_not(hub: HubDatabase, sha256: str) -> Optional[str]:
@@ -138,6 +150,8 @@ def why_not(hub: HubDatabase, sha256: str) -> Optional[str]:
         _shelf_file(hub, sha256.strip().lower())
     except UploadRefused as exc:
         return str(exc)
+    if comfy_cloud.own_models_allowed() is False:
+        return comfy_cloud.NO_OWN_MODELS
     return None
 
 
@@ -170,6 +184,8 @@ def start_upload(
     """
     digest = sha256.strip().lower()
     path, name = _shelf_file(hub, digest)
+    if comfy_cloud.own_models_allowed() is False:
+        raise UploadRefused(comfy_cloud.NO_OWN_MODELS, 403)
     entry = {
         "id": uuid.uuid4().hex,
         "file": name,
