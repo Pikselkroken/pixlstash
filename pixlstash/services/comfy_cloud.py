@@ -497,8 +497,12 @@ def own_models_allowed() -> Optional[bool]:
             allowed = False
         elif tier in _PLANS_WITH_OWN_MODELS:
             allowed = True
-    except CloudRefused:
-        pass
+    except CloudRefused as exc:
+        logger.warning(
+            "Not known whether the Comfy Cloud plan takes the owner's own "
+            "LoRAs, so a run is not stopped for it: %s",
+            exc,
+        )
     _own_models_by_key[key] = (allowed, time.monotonic())
     return allowed
 

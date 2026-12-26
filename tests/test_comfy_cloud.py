@@ -1295,6 +1295,13 @@ def test_a_lora_that_can_be_uploaded_has_nothing_against_it(cloud, lora):
     assert comfy_cloud_uploads.why_not(None, "a" * 64) is None
 
 
+def test_a_plan_cloud_does_not_say_is_logged(cloud, caplog):
+    cloud.answers[("GET", "/api/billing/status")] = (200, [])
+    assert comfy_cloud.own_models_allowed() is None
+    assert "not a JSON object" in caplog.text
+    assert KEY not in caplog.text
+
+
 def test_a_plan_just_signed_up_for_is_soon_known(cloud, monkeypatch):
     path = ("GET", "/api/billing/status")
     cloud.answers[path] = (200, {"subscription_tier": "STANDARD"})
