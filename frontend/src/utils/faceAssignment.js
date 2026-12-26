@@ -16,8 +16,8 @@
  * The counts in one answer.
  *
  * @param {Object} response - the route's answer.
- * @returns {{joined: number, noFace: number, total: number, leftOutIds: Set<string>}}
- *   `joined` includes the pictures still waiting for face detection.
+ * @returns {{joined: number, pending: number, noFace: number, total: number, leftOutIds: Set<string>}}
+ *   `joined` includes the `pending` pictures still waiting for face detection.
  *   `leftOutIds` are the pictures with no face whose stack had no member join.
  */
 export function faceAssignmentOutcome(response) {
@@ -27,6 +27,7 @@ export function faceAssignmentOutcome(response) {
   const joined = assigned.length + pending.length;
   return {
     joined,
+    pending: pending.length,
     noFace: noFace.length,
     total: joined + noFace.length,
     leftOutIds: new Set((response?.left_out_picture_ids ?? []).map(String)),
@@ -57,12 +58,30 @@ export function noFaceNote({ joined, noFace, total }) {
 }
 
 /**
+ * What to say about the pictures still waiting for face detection: "" when
+ * there were none, otherwise "2 pictures wait for face detection". Without
+ * it a waiting picture looks like a failed assignment: it shows under the
+ * person only once its faces are found. It says "wait", not "will join":
+ * the picture is left out if detection finds no face, or none unnamed.
+ */
+export function waitingNote({ pending }) {
+  if (!pending) return "";
+  return pending === 1
+    ? "1 picture waits for face detection"
+    : `${pending} pictures wait for face detection`;
+}
+
+/**
  * The short status for an assignment to `name`: "Assigned to Wren",
- * "Assigned 2 of 3 to Wren; 1 has no face", or the no-face sentence when
- * nothing joined.
+ * "Assigned 2 of 3 to Wren; 1 has no face", the no-face sentence when
+ * nothing joined, each followed by the waiting note when there is one.
  */
 export function assignmentMessage(outcome, name) {
-  if (!outcome.noFace) return `Assigned to ${name}`;
-  if (!outcome.joined) return noFaceNote(outcome);
-  return `Assigned ${outcome.joined} of ${outcome.total} to ${name}; ${noFaceNote(outcome)}`;
+  if (outcome.noFace && !outcome.joined) return noFaceNote(outcome);
+  const head = outcome.noFace
+    ? `Assigned ${outcome.joined} of ${outcome.total} to ${name}`
+    : `Assigned to ${name}`;
+  return [head, noFaceNote(outcome), waitingNote(outcome)]
+    .filter(Boolean)
+    .join("; ");
 }

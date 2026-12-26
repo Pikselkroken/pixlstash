@@ -1526,6 +1526,7 @@ import {
   faceAssignmentOutcome,
   idsThatJoined,
   noFaceNote,
+  waitingNote,
 } from "../../utils/faceAssignment.js";
 import {
   chooseCharacterAssignment,
@@ -4164,18 +4165,19 @@ async function handleCreatePersonSaved(savedCharacter) {
     }
     const n = pending.ids.length;
     const unit = pending.mode === "faces" ? "face" : "picture";
+    const waiting = outcome?.pending ? `; ${waitingNote(outcome)}` : "";
     if (outcome?.noFace && !outcome.joined) {
       noticeStore.warning(`Created ${name}. ${noFaceNote(outcome)}.`, {
         key: "create-person-assign",
       });
     } else if (outcome?.noFace) {
       noticeStore.success(
-        `Created ${name}, assigned ${outcome.joined} of ${outcome.total} pictures; ${noFaceNote(outcome)}.`,
+        `Created ${name}, assigned ${outcome.joined} of ${outcome.total} pictures; ${noFaceNote(outcome)}${waiting}.`,
         { key: "create-person-assign" },
       );
     } else {
       noticeStore.success(
-        `Created ${name}, assigned ${n} ${unit}${n === 1 ? "" : "s"}.`,
+        `Created ${name}, assigned ${n} ${unit}${n === 1 ? "" : "s"}${waiting}.`,
         { key: "create-person-assign" },
       );
     }
