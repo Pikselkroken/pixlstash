@@ -320,7 +320,12 @@ one. With none of them, copies report `unavailable` with a `detail` that says
 so, and the waveform still works: it encodes nothing. Audio is ffmpeg's native
 `aac`. Every input is opened behind `-protocol_whitelist file` and a
 `-format_whitelist` derived from `VIDEO_EXTENSIONS`, so a crafted file cannot
-make ffmpeg fetch a URL or follow a playlist to other files.
+make ffmpeg fetch a URL or follow a playlist to other files. OpenCV opens files
+through its own FFmpeg, so `video_utils` gives it a format list too
+(`_CAPTURE_FORMATS`, in `OPENCV_FFMPEG_CAPTURE_OPTIONS`, read by OpenCV at every
+open): video and picture formats only. The list holds for the whole process, a
+plugin's own `cv2.VideoCapture` included, and replaces a value the variable had
+before.
 
 A share link's visitor makes ffmpeg read a file that was opened and checked
 first, so `make_playable_copy` and `audio_peaks` take that handle and never open

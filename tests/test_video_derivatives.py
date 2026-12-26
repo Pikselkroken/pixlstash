@@ -1778,6 +1778,47 @@ def test_ffmpeg_follows_no_playlist_and_no_url(tmp_path):
     assert "not on whitelist" in probe.stderr
 
 
+@pytest.mark.parametrize(
+    "text",
+    [
+        "ffconcat version 1.0\nfile 'real.mp4'\n",
+        "v=0\r\nc=IN IP4 127.0.0.1\r\nt=0 0\r\nm=video 45678 RTP/AVP 96\r\n"
+        "a=rtpmap:96 H264/90000\r\n",
+    ],
+    ids=["a list of files", "a stream description"],
+)
+def test_opencv_follows_no_list_and_no_stream_description(tmp_path, monkeypatch, text):
+    """§13. Named like a clip, one would make OpenCV's FFmpeg open the files it
+    names, or a port. By path and from an open file it is no video."""
+    monkeypatch.chdir(tmp_path)
+    _ffmpeg_clip("real.mp4")
+    Path("text.mp4").write_text(text)
+    for name, frames in (("real.mp4", 3), ("text.mp4", 0)):
+        with open(name, "rb") as opened:
+            for handle in (None, opened):
+                strip = VideoUtils.extract_storyboard_frames(name, 3, handle)
+                assert len(strip) == frames
+                assert (VideoUtils.describe(name, handle) is None) == (frames == 0)
+
+
+def test_opencv_reads_every_accepted_format_from_an_open_file(tmp_path):
+    """Positive control for the formats OpenCV is held to: each video extension,
+    and a cut-off JPEG, which Pillow refuses and OpenCV reads in part."""
+    for ext in VIDEO_EXTENSIONS:
+        # FFmpeg writes no MPEG-4 into a WebM; both are read as Matroska.
+        clip = _ffmpeg_clip(str(tmp_path / f"clip{ext.replace('webm', 'mkv')}"))
+        with open(clip, "rb") as handle:
+            frame = VideoUtils.read_first_video_frame_bgr(f"clip{ext}", handle)
+            assert frame is not None and frame.shape == (32, 64, 3), ext
+    noise = np.random.default_rng(0).integers(0, 255, (400, 400, 3), np.uint8)
+    whole = io.BytesIO()
+    Image.fromarray(noise).save(whole, "JPEG")
+    cut = tmp_path / "cut.jpg"
+    cut.write_bytes(whole.getvalue()[: len(whole.getvalue()) // 2])
+    with open(cut, "rb") as handle:
+        assert ImageUtils.load_image_or_video(str(cut), handle).shape == noise.shape
+
+
 def test_a_failed_waveform_is_cached_until_the_original_changes(
     copier, server, tmp_path, monkeypatch
 ):

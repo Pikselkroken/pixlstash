@@ -1,6 +1,7 @@
 """Video frame extraction and metadata utilities."""
 
 import bisect
+import ctypes
 import cv2
 import json
 import os
@@ -63,6 +64,28 @@ _CODEC_NAMES = {
     "mjpg": "Motion JPEG",
 }
 _CONTAINER_NAMES = {".mov": "MOV", ".mkv": "MKV", ".avi": "AVI"}
+
+# The formats OpenCV's FFmpeg may read: the accepted videos, what else a file
+# with such a name may hold, and the stills it is tried on when Pillow gives up,
+# such as a cut-off JPEG. FFmpeg goes by what a file holds, and OpenCV sets no
+# limit on a file it is handed open. A playlist or a stream description there
+# would make it open other files, or wait on the network. None of these does.
+_CAPTURE_FORMATS = (
+    "mov,mp4,m4a,3gp,3g2,mj2,matroska,webm,avi,"
+    "asf,flv,mpeg,mpegts,ogg,"
+    "apng,gif,image2,bmp_pipe,dds_pipe,exr_pipe,gif_pipe,hdr_pipe,j2k_pipe,"
+    "jpeg_pipe,jpegls_pipe,jpegxl_anim,jpegxl_pipe,png_pipe,psd_pipe,tiff_pipe,"
+    "webp_pipe"
+)
+# OpenCV takes FFmpeg's options from here, at each open.
+_CAPTURE_OPTIONS_ENV = "OPENCV_FFMPEG_CAPTURE_OPTIONS"
+os.environ[_CAPTURE_OPTIONS_ENV] = f"format_whitelist;{_CAPTURE_FORMATS}"
+if os.name == "nt":
+    # OpenCV's FFmpeg library is built on the older C runtime, which keeps an
+    # environment of its own.
+    ctypes.cdll.msvcrt._putenv(
+        f"{_CAPTURE_OPTIONS_ENV}=format_whitelist;{_CAPTURE_FORMATS}".encode()
+    )
 
 _EBML_MAGIC = b"\x1a\x45\xdf\xa3"
 # Matroska element ids, as written (the length marker is part of an id).
