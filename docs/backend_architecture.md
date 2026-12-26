@@ -352,7 +352,7 @@ way to tell whether the source had sound.
 | Config dirs | **platformdirs** |
 | Logging | **colorlog** |
 
-**Python**: 3.11+
+**Python**: 3.11 to 3.14. onnxruntime has no wheel for 3.15 yet. `requires-python` names only the floor: with a ceiling, pip on a newer Python would skip to an older PixlStash release that has none. The Windows server installer refuses 3.15 itself (`installer/windows/`).
 
 ---
 

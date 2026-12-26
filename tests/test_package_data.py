@@ -13,9 +13,11 @@ the sdist (``include`` and ``recursive-include`` lines only).
 from __future__ import annotations
 
 import fnmatch
+import re
 import subprocess
 import tomllib
 from pathlib import Path
+from types import SimpleNamespace
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 PACKAGE_DIR = REPO_ROOT / "pixlstash"
@@ -77,6 +79,24 @@ def test_package_data_covers_every_data_file():
         "pixlstash/data files not matched by [tool.setuptools.package-data] "
         f"in pyproject.toml, so they would be missing from the wheel: {missing}"
     )
+
+
+def test_the_windows_installer_takes_only_a_python_that_can_run_pixlstash():
+    """onnxruntime has no wheel for Python 3.15, and pip then fails without naming
+    Python. Setup makes the check before it installs anything and the batch file
+    makes the real pick, so both must agree."""
+    for name in ("PixlStash.iss", "install-pixlstash.bat"):
+        script = (REPO_ROOT / "installer/windows" / name).read_text("utf-8")
+        refuses = re.search(r'import sys; sys\.exit\((.+)\)"', script)[1]
+        accepted = [
+            minor
+            for minor in range(9, 17)
+            if not eval(refuses, {"sys": SimpleNamespace(version_info=(3, minor, 1))})
+        ]
+        assert accepted == [11, 12, 13, 14], name
+        tried = {int(minor) for minor in re.findall(r"py -3\.(\d+)", script)}
+        assert tried == set(accepted), name
+        assert "needs Python 3.11, 3.12, 3.13 or 3.14" in script, name
 
 
 def test_manifest_covers_every_data_file():
