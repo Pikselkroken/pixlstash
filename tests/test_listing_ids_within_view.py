@@ -42,12 +42,12 @@ def client(server):
     return client
 
 
-NAMES = ("person", "in_set", "favourite", "loose", "deleted")
+NAMES = ("person", "in_set", "favourite", "loose", "deleted", "shared")
 
 
 @pytest.fixture(scope="module")
-def library(server):
-    """A person, a set, a favourite, a loose picture and a scrapheaped one.
+def library(server, client):
+    """A person, a set, a favourite, a loose, a scrapheaped and a shared picture.
 
     Each picture has a twin that every view holding it holds too, and no test
     asks for: a listing that dropped ``id=`` would return the twin as well.
@@ -72,6 +72,7 @@ def library(server):
                     f"deleted{twin}": Picture(
                         file_path=f"view/deleted{twin}.png", deleted=True
                     ),
+                    f"shared{twin}": Picture(file_path=f"view/shared{twin}.png"),
                 }
             )
         session.add_all(pics.values())
@@ -97,7 +98,26 @@ def library(server):
         }
 
     made = server.vault.db.run_task(create)
+    token_ids = []
+    for twin in ("", "_twin"):
+        minted = client.post(
+            "/api/v1/users/me/token",
+            json={
+                "description": f"Shared{twin}",
+                "scope": "READ",
+                "resource_type": "picture",
+                "resource_id": made[f"shared{twin}"],
+            },
+        )
+        assert minted.status_code == 200, minted.text
+        token_ids.append(minted.json()["token_id"])
     yield made
+
+    # A token outlives its picture's row: left, it would share the next picture
+    # given that id.
+    for token_id in token_ids:
+        revoked = client.delete(f"/api/v1/users/me/token/{token_id}")
+        assert revoked.status_code == 200, revoked.text
 
     def remove(session: Session):
         picture_ids = [made[name + twin] for name in NAMES for twin in ("", "_twin")]
@@ -142,6 +162,7 @@ VIEWS = [
     pytest.param(
         lambda m: {"file_path_prefix": "view/sub"}, "in_set", "loose", id="folder"
     ),
+    pytest.param(lambda m: {"shared_only": "true"}, "shared", "loose", id="shared"),
 ]
 
 

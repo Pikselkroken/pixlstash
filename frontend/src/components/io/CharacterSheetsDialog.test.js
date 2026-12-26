@@ -25,7 +25,7 @@ const stepState = vi.hoisted(() => ({
 }));
 vi.mock("./CharacterSheetStep.vue", () => ({
   default: defineComponent({
-    props: { kind: String, character: Object, pictureCount: Number, saved: Object },
+    props: { kind: String, character: Object, pictureCount: Number, saved: Object, locationDraft: Object },
     emits: ["cut", "done", "faces"],
     setup(props, { expose }) {
       stepState.savedSeen.push(props.saved);
@@ -64,9 +64,9 @@ import CharacterSheetStep from "./CharacterSheetStep.vue";
 import { useSheetDrawsStore } from "../../stores/useSheetDrawsStore";
 import { createCharacter, deleteCharacter, patchCharacter } from "../../api/characters";
 
-function mountDialog(character, kind = "character") {
+function mountDialog(character, kind = "character", locationDraft = null) {
   return mount(CharacterSheetsDialog, {
-    props: { open: true, character, kind },
+    props: { open: true, character, kind, locationDraft },
     global: { stubs: { teleport: true } },
     attachTo: document.body,
   });
@@ -192,11 +192,13 @@ describe("CharacterSheetsDialog", () => {
 
   it("draws a location with no person, and closes once its set is made", async () => {
     stepState.working = false;
-    const wrapper = mountDialog(null, "location");
+    const locationDraft = { description: "a pine trail" };
+    const wrapper = mountDialog(null, "location", locationDraft);
     await flushPromises();
     expect(wrapper.text()).toContain("Location sheets");
     const step = wrapper.findComponent(CharacterSheetStep);
     expect(step.props("kind")).toBe("location");
+    expect(step.props("locationDraft")).toEqual(locationDraft);
     // The cut alone does not close it: the set is made after.
     step.vm.$emit("cut", [7, 8, 9, 10]);
     expect(wrapper.emitted("close")).toBeUndefined();

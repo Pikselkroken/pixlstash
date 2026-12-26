@@ -409,14 +409,18 @@ def create_router(server) -> APIRouter:
             "the Studio's sidebar and grids. `project_id` is a project's id, "
             "`none` (in no project) or absent (any project). Outfits follow the person "
             "who wears them; a person's `outfit_ids` are theirs. Each item's "
-            "`picture_ids` are its angles in order. A person's `headshot_ids` "
+            "`picture_ids` are its angles in order, then its videos, and "
+            "`video_ids` names those videos: a shot is never taken from one. "
+            "A person's `headshot_ids` "
             "(up to four) and `body_ids` (up to two) fill their card as a "
             "character sheet does, and `picture_count` is how many pictures "
-            "they are in."
+            "they are in. Set `stills_only` to exclude videos from item angles and cast cards."
         ),
         response_model=Overview,
     )
-    def overview(request: Request, project_id: Optional[str] = None):
+    def overview(
+        request: Request, project_id: Optional[str] = None, stills_only: bool = False
+    ):
         scope = _parse_scope(project_id)
 
         def fetch(session: Session):
@@ -475,7 +479,7 @@ def create_router(server) -> APIRouter:
                 if (c.name or "").strip()
             ]
             people_ids = {c.id for c in people}
-            tiles = studio.sheet_tiles(session, people)
+            tiles = studio.sheet_tiles(session, people, stills_only=stills_only)
 
             item_rows = session.exec(
                 select(StudioItem, PictureSet)
@@ -490,19 +494,27 @@ def create_router(server) -> APIRouter:
                 )
             set_ids = [row[1].id for row in item_rows]
             members: dict[int, list[int]] = {sid: [] for sid in set_ids}
+            videos: dict[int, list[int]] = {sid: [] for sid in set_ids}
             if set_ids:
-                for set_id, picture_id in session.exec(
-                    select(PictureSetMember.set_id, PictureSetMember.picture_id)
+                for set_id, picture_id, is_video in session.exec(
+                    select(
+                        PictureSetMember.set_id,
+                        PictureSetMember.picture_id,
+                        Picture.is_video,
+                    )
                     .join(Picture, Picture.id == PictureSetMember.picture_id)
                     .where(
                         PictureSetMember.set_id.in_(set_ids),
                         Picture.deleted.is_(False),
+                        Picture.is_video.is_(False) if stills_only else True,
                     )
                     # Stills first, in angle order, then videos: a view number
                     # names the same picture here as in the shot's `angles`.
                     .order_by(Picture.is_video, PictureSetMember.picture_id)
                 ).all():
                     members[set_id].append(picture_id)
+                    if is_video:
+                        videos[set_id].append(picture_id)
 
             # Every project each person and set is in: a card's Project menu
             # ticks them. A scene is in one project or none.
@@ -564,6 +576,7 @@ def create_router(server) -> APIRouter:
                         "description": pset.description or "",
                         "character_id": pset.parent_character_id,
                         "picture_ids": members.get(pset.id, []),
+                        "video_ids": videos.get(pset.id, []),
                         "aspect": aspects.get((members.get(pset.id) or [None])[0]),
                         "project_ids": set_projects.get(pset.id, []),
                         "scene_count": used.get((row.kind, pset.id), 0),
@@ -772,9 +785,11 @@ def create_router(server) -> APIRouter:
             "written as `picture_tag` says the workflow's model reads them. A "
             "clip `from_picture_id` (a still take) has that still as its one "
             "reference. With `composition`, a laid-out still also gets its "
-            "collage: the picture after the last reference, named in the prompt, "
-            "and listed in `composition` with each boxed item's picture and box, "
-            "for `POST /workflows/run`'s input `composition`. With `grounded` "
+            "collage: the run draws it over the place's picture, which it then "
+            "stands in for as picture 1, and the prompt says how to read it. "
+            "`composition` lists each boxed item's box with a prop's picture or "
+            "a person's grey figure, for `POST /workflows/run`'s input "
+            "`composition`. With `grounded` "
             "(a model trained on box lines, the pre-flight's `box_lines`), a "
             "still with boxes is written as that model's box lines instead, "
             "with no collage. Stores nothing."

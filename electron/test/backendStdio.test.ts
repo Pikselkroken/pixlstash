@@ -21,6 +21,11 @@ describe('backendStdio — the backend is told where the shell pipe is', () => {
     assert.equal(stdio.length, 3);
   });
 
+  it('names its own process on Windows instead, for the backend to watch', () => {
+    assert.equal(backendStdio('win32').shellPid, String(process.pid));
+    assert.equal(backendStdio('linux').shellPid, '');
+  });
+
   it(
     'listens for errors on the pipe the backend is told about',
     { skip: process.platform === 'win32' }, // no shell pipe there, as above
@@ -28,14 +33,20 @@ describe('backendStdio — the backend is told where the shell pipe is', () => {
       // An 'error' on the pipe's socket with no listener throws in the main process.
       const child = spawnBackend(
         process.execPath,
-        ['-e', 'process.stdout.write(process.env.PIXLSTASH_DESKTOP_SHELL_FD)'],
+        [
+          '-e',
+          'const { PIXLSTASH_DESKTOP_SHELL_FD: fd, PIXLSTASH_DESKTOP_SHELL_PID: pid } = process.env;' +
+            'process.stdout.write(JSON.stringify([fd, pid]))',
+        ],
         process.env,
         false,
       );
-      let told = '';
-      child.stdout!.on('data', (c) => (told += c));
+      let out = '';
+      child.stdout!.on('data', (c) => (out += c));
       await once(child, 'close');
 
+      const [told, pid] = JSON.parse(out);
+      assert.equal(pid, '', 'with the pipe the backend is given no process to watch');
       const pipe = child.stdio[Number(told)];
       assert.ok(Number(told) > 2 && pipe, `the backend was told descriptor "${told}"`);
       const warn = mock.method(console, 'warn', () => {});

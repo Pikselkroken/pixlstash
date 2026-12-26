@@ -191,3 +191,49 @@ export async function getSkinDetailOriginal(pictureId) {
     apiClient.get(`/pictures/${encodeURIComponent(pictureId)}/skin-detail/original`),
   );
 }
+
+function paintUrl(pictureId, characterId = null) {
+  const base = `/pictures/${encodeURIComponent(pictureId)}/skin-detail/paint`;
+  return characterId == null ? base : `${base}/${encodeURIComponent(characterId)}`;
+}
+
+/**
+ * The areas of a picture that get body freckles, one entry per person who has one (route paint 1).
+ * @param {number|string} pictureId - the original picture.
+ * @returns {Promise<Array<{character_id: number, layer_id: number|null, selection: Object|null, hidden: boolean}>>}
+ */
+export async function getSkinPaint(pictureId) {
+  const body = await unwrap(apiClient.get(paintUrl(pictureId)));
+  return body?.paint ?? [];
+}
+
+/**
+ * Save a person's body area on a picture. `selection` is the Mark where document (`{version, steps, refine}`).
+ * @param {number|string} pictureId
+ * @param {number|string} characterId
+ * @param {{layer_id: number, selection: Object, hidden: boolean}} body
+ * @returns {Promise<Object>} the saved entry.
+ */
+export async function putSkinPaint(pictureId, characterId, body) {
+  return unwrap(apiClient.put(paintUrl(pictureId, characterId), body));
+}
+
+/**
+ * Delete a person's body area on a picture.
+ * @param {number|string} pictureId
+ * @param {number|string} characterId
+ * @returns {Promise<void>}
+ */
+export async function deleteSkinPaint(pictureId, characterId) {
+  return unwrap(apiClient.delete(paintUrl(pictureId, characterId)));
+}
+
+/**
+ * The pictures in a picture's stack made from the same original: the original first, then the results in the order
+ * they were made.
+ * @param {number|string} pictureId
+ * @returns {Promise<{original_id: number|null, stack_id: number|null, versions: Array<{picture_id: number}>}>}
+ */
+export async function getSkinDetailVersions(pictureId) {
+  return unwrap(apiClient.get(`/pictures/${encodeURIComponent(pictureId)}/skin-detail/versions`));
+}

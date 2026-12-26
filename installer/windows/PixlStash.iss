@@ -34,6 +34,11 @@ CloseApplications=no
 [Languages]
 Name: "english"; MessagesFile: "compiler:Default.isl"
 
+[InstallDelete]
+; install-pixlstash.bat installs the newest wheel in this folder. A wheel left by
+; an earlier setup can be newer than this one, so this setup's must be the only one.
+Type: files; Name: "{app}\dist\pixlstash-*.whl"
+
 [Files]
 Source: "..\..\dist\pixlstash-*.whl"; DestDir: "{app}\dist"; Flags: ignoreversion
 Source: "install-pixlstash.bat"; DestDir: "{app}"; Flags: ignoreversion
