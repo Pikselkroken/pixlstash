@@ -387,6 +387,7 @@ _HASHED_PICTURE_COLUMNS = frozenset(
         "stack_position",
         "tags_file",
         "tags_file_mtime",
+        "vanished_at",
         "width",
     }
 )
