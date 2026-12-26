@@ -109,6 +109,7 @@ from pixlstash.utils.library_roots import library_folders
 from pixlstash.utils.path_utils import (
     LibraryRootsUnavailable,
     lexically_within,
+    open_resolved,
     open_within,
     real_path,
 )
@@ -1300,10 +1301,10 @@ class Vault:
         """Open the picture at *path* to read, refused as
         :meth:`picture_link_refusal` says.
 
-        The file is opened at its resolved target through
-        :func:`open_within`, which checks the type on the open handle: a named
-        pipe in a picture's place raises ``shutil.SpecialFileError`` instead of
-        holding the reader until something writes to it.
+        The file is opened at its resolved target, as :func:`open_resolved`
+        does, and its type is checked on the open handle: a named pipe in a
+        picture's place raises ``shutil.SpecialFileError`` instead of holding
+        the reader until something writes to it.
 
         Raises:
             OSError: The file is refused, is not a regular file or cannot be
@@ -1315,8 +1316,7 @@ class Vault:
             return open_reference_picture(
                 path, self.data_folders(), self.reference_folder_roots()
             )
-        target = real_path(path)
-        return open_within(target, os.path.dirname(target))
+        return open_resolved(path)
 
     def library_picture_path(self, stored_path: Optional[str]) -> Optional[str]:
         """The on-disk path of a stored picture path, when this library holds it.
@@ -1328,7 +1328,7 @@ class Vault:
         A link is served to the owner, by design, unless it is in a reference
         folder and leads into a protected folder (:meth:`picture_link_refusal`;
         §13, "Stored path containment"); a share link's recipient reads through
-        :meth:`open_contained_picture` and :meth:`contained_picture_path`.
+        :meth:`open_contained_picture`.
         Anything else answers ``None``, which every caller already reads as a
         missing source. So does a list that cannot be read: for an allowlist an
         unknown answer refuses.
@@ -1396,10 +1396,11 @@ class Vault:
         Also ``None`` when, with every link in the path resolved, the file lies
         outside every one of :meth:`library_picture_roots` (for a reference
         picture, every one of :meth:`reference_folder_roots`), each resolved too.
-        For a route that reads the file by path to build something from it (a
-        thumbnail, a crop, its metadata); the original's bytes are sent through
-        :meth:`open_contained_picture`. A missing file inside the library still
-        answers its path, so an offline drive keeps its cached thumbnails.
+        It decides whether something already built from the picture may be sent.
+        The file itself is read through :meth:`open_contained_picture`, never by
+        this path: it can lead elsewhere by the time it is opened. A missing
+        file inside the library still answers its path, so an offline drive
+        keeps its cached thumbnails.
         """
         path = self.library_picture_path(stored_path)
         if path is None or self._root_holding_target(path) is not None:

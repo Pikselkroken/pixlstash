@@ -430,3 +430,11 @@ def open_within(path: str, folder: str) -> BinaryIO:
         handle.close()
         raise
     return handle
+
+
+def open_resolved(path: str) -> BinaryIO:
+    """Open the file *path* leads to, wherever that is, as :func:`open_within`
+    does: links are followed once, before the open, and anything but a regular
+    file raises ``OSError`` without waiting for it."""
+    target = real_path(path)
+    return open_within(target, os.path.dirname(target))

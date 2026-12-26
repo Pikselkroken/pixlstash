@@ -280,6 +280,15 @@ def _matroska_tags(handle, file_size: int) -> dict:
     return tags
 
 
+def _container_tags(handle: BinaryIO) -> dict:
+    """The text tags of an opened MP4/MOV or WebM/Matroska file."""
+    file_size = os.fstat(handle.fileno()).st_size
+    handle.seek(0)
+    if handle.read(4) == _EBML_MAGIC:
+        return _matroska_tags(handle, file_size)
+    return _mp4_tags(handle, file_size)
+
+
 class VideoUtils:
     """Utility methods for video file handling."""
 
@@ -320,7 +329,9 @@ class VideoUtils:
         )
 
     @staticmethod
-    def extract_embedded_metadata(file_path: str) -> dict:
+    def extract_embedded_metadata(
+        file_path: str, handle: Optional[BinaryIO] = None
+    ) -> dict:
         """The text tags a video's container carries, keyed by lower-cased name.
 
         This is where ComfyUI's video savers write the graph they ran, as its
@@ -329,15 +340,17 @@ class VideoUtils:
         (VideoHelperSuite), which is unpacked into its keys so every writer
         reads the same. MP4/MOV and WebM/Matroska are read; any other
         container, and a file that cannot be parsed, answers ``{}``.
+
+        With *handle*, the file the caller opened is read, and *file_path*
+        only names it in the log.
         """
         try:
-            require_regular_file(file_path)
-            with open(file_path, "rb") as handle:
-                file_size = os.fstat(handle.fileno()).st_size
-                if handle.read(4) == _EBML_MAGIC:
-                    tags = _matroska_tags(handle, file_size)
-                else:
-                    tags = _mp4_tags(handle, file_size)
+            if handle is None:
+                require_regular_file(file_path)
+                with open(file_path, "rb") as opened:
+                    tags = _container_tags(opened)
+            else:
+                tags = _container_tags(handle)
         except (OSError, struct.error, ValueError) as exc:
             logger.warning(
                 "Could not read the container tags of %s, so it is read as "
@@ -422,15 +435,42 @@ class VideoUtils:
             return None
 
     @staticmethod
-    def describe(file_path: str) -> Optional[dict]:
+    def capture_source(
+        file_path: str, handle: Optional[BinaryIO] = None, params=()
+    ) -> tuple:
+        """What to give ``cv2.VideoCapture`` to read a video: the source, the
+        backend and *params*, which OpenCV requires beside a handle.
+
+        With *handle*, a file the caller opened, OpenCV reads that one from its
+        start and never the path, which only names it in the log. The caller
+        keeps the handle open while the capture is read, and closes it.
+
+        Raises:
+            OSError: The path is not a regular file: opening a named pipe waits
+                for a writer.
+        """
+        if handle is None:
+            require_regular_file(file_path)
+            return file_path, cv2.CAP_ANY, params
+        handle.seek(0)
+        return handle, cv2.CAP_FFMPEG, params
+
+    @staticmethod
+    def describe(file_path: str, handle: Optional[BinaryIO] = None) -> Optional[dict]:
         """What OpenCV says about a video, or ``None`` if it cannot open it.
 
         ``pixel_frames`` (frames x width x height, the size of a transcode),
         ``frame_pixels`` (width x height of one frame),
         ``duration`` in seconds (``None`` when the frame count or rate is not
-        reported) and ``format``, a human name or ``None``.
+        reported) and ``format``, a human name or ``None``. *handle* as for
+        ``capture_source``.
         """
-        cap = cv2.VideoCapture(file_path)
+        try:
+            source = VideoUtils.capture_source(file_path, handle)
+        except OSError as exc:
+            logger.warning("Not reading %s: %s", file_path, exc)
+            return None
+        cap = cv2.VideoCapture(*source)
         try:
             if not cap.isOpened():
                 return None
@@ -459,20 +499,22 @@ class VideoUtils:
         return 2 * Image.MAX_IMAGE_PIXELS
 
     @staticmethod
-    def open_capture(file_path: str, *args) -> cv2.VideoCapture:
-        """``cv2.VideoCapture(file_path, *args)``, released unread when its
-        frames are larger than Pillow decodes a still (twice
+    def open_capture(
+        file_path: str, handle: Optional[BinaryIO] = None, params=()
+    ) -> cv2.VideoCapture:
+        """A ``cv2.VideoCapture`` opened with *params*, released unread when
+        its frames are larger than Pillow decodes a still (twice
         ``Image.MAX_IMAGE_PIXELS``).
 
         A released capture reads as one that did not open, which callers
         already handle. Opening decodes one frame to probe the stream; the
         check spares every read after it.
 
-        Anything but a regular file, such as a named pipe, is not opened at
-        all: opening a pipe waits for a writer.
+        ``capture_source`` says what is read, with *handle* or without, and
+        what is not opened at all.
         """
         try:
-            require_regular_file(file_path)
+            source = VideoUtils.capture_source(file_path, handle, params)
         except FileNotFoundError as exc:
             # A file gone since it was listed is routine; callers already
             # handle the capture that did not open.
@@ -481,7 +523,7 @@ class VideoUtils:
         except OSError as exc:
             logger.warning("Not reading %s: %s", file_path, exc)
             return cv2.VideoCapture()
-        cap = cv2.VideoCapture(file_path, *args)
+        cap = cv2.VideoCapture(*source)
         width = int(cap.get(cv2.CAP_PROP_FRAME_WIDTH))
         height = int(cap.get(cv2.CAP_PROP_FRAME_HEIGHT))
         limit = VideoUtils.frame_pixel_limit()
@@ -498,18 +540,19 @@ class VideoUtils:
         return cap
 
     @staticmethod
-    def read_first_video_frame_bgr(file_path: str) -> Optional[np.ndarray]:
+    def read_first_video_frame_bgr(
+        file_path: str, handle: Optional[BinaryIO] = None
+    ) -> Optional[np.ndarray]:
         """Read the first frame of a video file and return it as a BGR numpy array.
 
         Decodes on one thread. FFmpeg's default frame threading starts a
         decoder per core and fills the whole pipeline before it hands back the
         first frame, then joins the pool on ``release()``; for one frame on a
         busy machine that made the read several times slower than a single
-        thread, for the same pixels (#2844).
+        thread, for the same pixels (#2844). *handle* as for
+        ``capture_source``.
         """
-        cap = VideoUtils.open_capture(
-            file_path, cv2.CAP_ANY, [cv2.CAP_PROP_N_THREADS, 1]
-        )
+        cap = VideoUtils.open_capture(file_path, handle, [cv2.CAP_PROP_N_THREADS, 1])
         ret, frame = cap.read()
         cap.release()
         if ret and frame is not None:
@@ -717,7 +760,9 @@ class VideoUtils:
         ]
 
     @staticmethod
-    def extract_storyboard_frames(file_path: str, count: int) -> List[Image.Image]:
+    def extract_storyboard_frames(
+        file_path: str, count: int, handle: Optional[BinaryIO] = None
+    ) -> List[Image.Image]:
         """*count* evenly spaced frames of a video, as RGB images, or ``[]``.
 
         Tile ``i`` is the frame on screen ``i / (count - 1)`` of the clip's
@@ -727,9 +772,10 @@ class VideoUtils:
         tile at the wrong time, so if any tile cannot be read the whole strip
         is refused, with a warning naming the file and the moment.
         A clip of up to ``STORYBOARD_READ_THROUGH_MAX_FRAMES`` is read straight
-        through (see there); a longer one is sought tile by tile.
+        through (see there); a longer one is sought tile by tile. *handle* as
+        for ``capture_source``.
         """
-        cap = VideoUtils.open_capture(file_path)
+        cap = VideoUtils.open_capture(file_path, handle)
         try:
             if not cap.isOpened():
                 logger.warning("Storyboard: could not open video %s", file_path)
@@ -748,7 +794,9 @@ class VideoUtils:
                 return []
             moments = VideoUtils.storyboard_moments(total * 1000.0 / fps, count)
             if total <= STORYBOARD_READ_THROUGH_MAX_FRAMES:
-                return VideoUtils._read_through_storyboard_frames(file_path, moments)
+                return VideoUtils._read_through_storyboard_frames(
+                    file_path, moments, handle
+                )
             if not cap.grab():
                 logger.warning(
                     "Storyboard: could not read the first frame of %s; no "
@@ -781,7 +829,7 @@ class VideoUtils:
 
     @staticmethod
     def _read_through_storyboard_frames(
-        file_path: str, moments: List[float]
+        file_path: str, moments: List[float], handle: Optional[BinaryIO]
     ) -> List[Image.Image]:
         """The storyboard frames of a short clip, read in order, or ``[]``.
 
@@ -789,7 +837,7 @@ class VideoUtils:
         every tile is the frame at its moment and the last tile the clip's
         true final frame; a second keeps the tiles' frames.
         """
-        cap = VideoUtils.open_capture(file_path)
+        cap = VideoUtils.open_capture(file_path, handle)
         try:
             times = []
             while cap.grab():
@@ -813,7 +861,7 @@ class VideoUtils:
             return []
         wanted = set(tile_indices)
         frames = {}
-        cap = VideoUtils.open_capture(file_path)
+        cap = VideoUtils.open_capture(file_path, handle)
         try:
             for idx in range(max(wanted) + 1):
                 ret = cap.grab()

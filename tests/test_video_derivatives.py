@@ -457,9 +457,9 @@ def test_an_imported_video_reads_its_first_frame_from_the_library_copy(
     read_from = []
     real_read = VideoUtils.read_first_video_frame_bgr
 
-    def spy(path):
+    def spy(path, handle=None):
         read_from.append(path)
-        return real_read(path)
+        return real_read(path, handle)
 
     monkeypatch.setattr(VideoUtils, "read_first_video_frame_bgr", staticmethod(spy))
     root = tmp_path / "library"
@@ -1382,7 +1382,7 @@ def test_a_missing_copy_file_counts_as_none(copier, server, tmp_path):
 def test_a_failed_copy_is_reported_once(copier, server, tmp_path, monkeypatch):
     pic = _sound_clip(server, tmp_path)
 
-    def fail(source, dest, on_start=None):
+    def fail(source, dest, on_start=None, handle=None):
         raise RuntimeError("forced")
 
     monkeypatch.setattr(ffmpeg_utils, "make_playable_copy", fail)
@@ -1396,7 +1396,7 @@ def test_a_library_switch_forgets_the_old_job(copier, server, tmp_path, monkeypa
     pic = _sound_clip(server, tmp_path)
     release = threading.Event()
 
-    def hang(source, dest, on_start=None):
+    def hang(source, dest, on_start=None, handle=None):
         release.wait(30)
         raise RuntimeError("stopped")
 
@@ -1685,7 +1685,7 @@ def test_a_queued_copy_never_starts_after_a_clear(
     release = threading.Event()
     started = []
 
-    def hang(source, dest, on_start=None):
+    def hang(source, dest, on_start=None, handle=None):
         started.append(dest)
         release.wait(30)
         raise RuntimeError("stopped")
@@ -1727,9 +1727,9 @@ def test_the_status_reads_disk_and_db_outside_the_jobs_lock(
     held = []
     real = VideoUtils.describe
 
-    def describe(path):
+    def describe(path, handle=None):
         held.append(lock.locked())
-        return real(path)
+        return real(path, handle)
 
     monkeypatch.setattr(VideoUtils, "describe", describe)
     _status(copier, pic)
@@ -1784,7 +1784,7 @@ def test_a_failed_waveform_is_cached_until_the_original_changes(
     pic = _sound_clip(server, tmp_path)
     calls = []
 
-    def broken(source):
+    def broken(source, handle=None):
         calls.append(source)
         raise RuntimeError("forced")
 

@@ -19,12 +19,16 @@ library folder and the validated reference folders, followed through symlinks,
 so a false refusal is limited to a file that really lies outside them.
 """
 
+import base64
+import builtins
+import contextlib
 import errno
 import json
 import logging
 import ntpath
 import os
 import shutil
+import subprocess
 import tempfile
 import time
 import types
@@ -33,12 +37,14 @@ from io import BytesIO
 from pathlib import Path
 from datetime import datetime, timedelta, timezone
 
+import cv2
 import pytest
 from fastapi.testclient import TestClient
 from PIL import Image
 from PIL.PngImagePlugin import PngInfo
 from sqlmodel import delete, select
 
+import pixlstash.vault as vault_module
 from pixlstash.db_models import (
     Character,
     CharacterProjectMember,
@@ -54,6 +60,7 @@ from pixlstash.db_models.reference_folder import ReferenceFolder, ReferenceFolde
 from pixlstash.db_models.snapshot import Snapshot
 from pixlstash.hub import bootstrap as hub_bootstrap
 from pixlstash.hub import registry as hub_registry
+from pixlstash.routes.pictures import _misc
 from pixlstash.server import Server
 from pixlstash.services import share_service
 from pixlstash.services.operation_log_service import apply_orientation
@@ -75,6 +82,7 @@ from pixlstash.utils.library_roots import watch_and_reference_folders
 from pixlstash.utils.path_mapper import PathMapper
 from pixlstash.utils.path_utils import LibraryRootsUnavailable
 from pixlstash.utils.caption_file_utils import SIDECAR_TYPE_TAGS, writeback_path
+from pixlstash.utils.image_processing import ffmpeg_utils
 from pixlstash.utils.image_processing.image_utils import (
     ORIENTED_CACHE_SUFFIX,
     WATERMARK_CACHE_SUFFIX,
@@ -2508,11 +2516,12 @@ def test_the_share_link_serves_a_reference_picture_and_refuses_an_outside_path(
 def test_a_named_pipe_swapped_in_after_the_file_check_holds_no_request(
     server, monkeypatch
 ):
-    """The picture, share and anomaly routes test the path with
-    ``os.path.isfile`` before they read it, so a named pipe reaches their reads
-    only if it is swapped in after that check; the check is made to pass here in
-    place of the swap. Each read refuses the pipe instead of waiting for a
-    writer. Positive control: a regular picture is still read by each."""
+    """The picture and share routes test the path with ``os.path.isfile``
+    before they read it, so a named pipe reaches their reads only if it is
+    swapped in after that check; the check is made to pass here in place of the
+    swap. Each read, and the anomaly route's, refuses the pipe instead of
+    waiting for a writer. Positive control: a regular picture is still read by
+    each."""
     root = server.vault.image_root
     pipe_path = os.path.join(root, "pipe.png")
     _write_png(os.path.join(root, "ok.png"))
@@ -3237,3 +3246,340 @@ def test_rotate_reads_the_orientation_of_a_reference_picture_and_not_an_outside_
     )
     assert orientations == {ok_id: 6, new_id: None, known_id: 6}
     assert read == [str(ok)]
+
+
+# ---------------------------------------------------------------------------
+# A share visitor's file is opened once
+# ---------------------------------------------------------------------------
+
+_FACE_BOX = [0, 0, 32, 32]
+
+
+def _write_shared_media(clip: Path, photo: Path, colour, seconds: int, model: str):
+    """A clip and a PNG in one flat *colour*, each carrying a graph that names
+    *model*; the clip runs 10 frames a second and has an audio track."""
+    graph = json.dumps(
+        {"4": {"class_type": "LoraLoaderModelOnly", "inputs": {"lora_name": model}}}
+    )
+    clip.parent.mkdir(parents=True, exist_ok=True)
+    info = PngInfo()
+    info.add_text("prompt", graph)
+    Image.new("RGB", (64, 64), colour).save(photo, pnginfo=info)
+    exe = ffmpeg_utils.ffmpeg_executable()
+    assert exe, "No ffmpeg found: put ffmpeg on PATH or set PIXLSTASH_FFMPEG."
+    cmd = [exe, "-y", "-loglevel", "error", "-f", "lavfi"]
+    cmd += ["-i", f"color=c=0x{bytes(colour).hex()}:d={seconds}:s=64x64:r=10"]
+    cmd += ["-f", "lavfi", "-i", f"sine=d={seconds}", "-shortest"]
+    cmd += ["-c:v", "mpeg4", "-c:a", "aac", "-movflags", "use_metadata_tags"]
+    subprocess.run([*cmd, "-metadata", f"prompt={graph}", str(clip)], check=True)
+
+
+def _seen(answer) -> object:
+    """What a picture answer shows: the shared file's green, the secret's red."""
+    if answer.status_code != 200:
+        return answer.status_code
+    pixels = Image.open(BytesIO(answer.content)).convert("RGB").getdata()
+    green = any(g > 120 and r < 90 and b < 90 for r, g, b in pixels)
+    red = any(r > 120 and g < 90 and b < 90 for r, g, b in pixels)
+    return ("shared" if green else "") + ("secret" if red else "")
+
+
+def _seen_metadata(answer) -> object:
+    body = answer.json()
+    named = [name for name in ("shared", "secret") if name in answer.text]
+    return answer.status_code, named, body["frame_count"]
+
+
+def _seen_json(*keys):
+    return lambda answer: (
+        [answer.json()[key] for key in keys]
+        if answer.status_code == 200
+        else answer.status_code
+    )
+
+
+# name -> (how the answer reads, the answer for the shared file, the answer when
+# the file is refused). The name's suffix is the shared file's.
+_SHARED_READS = {
+    "face.mp4": (_seen, "shared", 404),
+    "face.png": (_seen, "shared", 404),
+    "cover.png": (_seen, "shared", ""),
+    "thumbnail.mp4": (_seen, "shared", 404),
+    "thumbnail.png": (_seen, "shared", 404),
+    "storyboard.mp4": (_seen, "shared", 404),
+    "anomaly.png": (_seen, "shared", 404),
+    "waveform.mp4": (
+        lambda answer: (
+            round(answer.json()["duration"] or 0)
+            if answer.status_code == 200
+            else answer.status_code
+        ),
+        1,
+        404,
+    ),
+    "status.mp4": (
+        _seen_json("state", "duration_seconds"),
+        ["none", 1.0],
+        ["unavailable", None],
+    ),
+    "metadata.mp4": (_seen_metadata, (200, ["shared"], 10), (200, [], None)),
+    "metadata.png": (_seen_metadata, (200, ["shared"], 1), (200, [], None)),
+    "graph.mp4": (lambda a: "shared" in a.text, True, False),
+    "graph.png": (lambda a: "shared" in a.text, True, False),
+    "loras.mp4": (
+        lambda a: [lora["name"] for lora in a.json()[0]["variants"][0]["loras"] or []],
+        ["shared"],
+        [],
+    ),
+}
+
+
+@pytest.fixture
+def shared_reads(server, tmp_path, monkeypatch):
+    """Every route that reads a picture for a share link's visitor, each with a
+    file of its own in a reference folder.
+
+    Yields ``read(name)``, what the visitor is given for that file; the files,
+    by name; and ``put(name, kind)``, which puts a link or a named pipe in a
+    file's place.
+    """
+    folder = tmp_path / "refs"
+    _write_shared_media(
+        folder / "own.mp4", folder / "own.png", (20, 170, 20), 1, "shared"
+    )
+    secrets = {
+        "protected": Path(server.vault.image_root) / "secret",
+        "outside": tmp_path / "outside" / "secret",
+    }
+    for stem in secrets.values():
+        _write_shared_media(
+            stem.with_suffix(".mp4"),
+            stem.with_suffix(".png"),
+            (190, 20, 20),
+            2,
+            "secret",
+        )
+    rf_id = _add_reference_folder(server, str(folder))
+    files, ids = {}, {}
+    for name in _SHARED_READS:
+        files[name] = folder / name
+        shutil.copy(folder / f"own{files[name].suffix}", files[name])
+        ids[name] = _add_picture(
+            server,
+            str(files[name]),
+            rf_id,
+            width=64,
+            height=64,
+            run_workflow_id="wf" if name == "loras.mp4" else None,
+        )
+
+    # The localiser needs a model; the file it was handed is what is asked here.
+    def _localised(task, timeout):
+        shown = BytesIO()
+        task._rgb_image.save(shown, format="PNG")
+        region = {
+            "box": None,
+            "diffuse": True,
+            "heatmap": base64.b64encode(shown.getvalue()).decode(),
+        }
+        return AnomalyRegionResult(AnomalyRegionOutcome.OK, region, 1)
+
+    monkeypatch.setattr(
+        server.vault,
+        "_engine",
+        types.SimpleNamespace(
+            pixlstash_tagger_service=types.SimpleNamespace(version=lambda: 1)
+        ),
+    )
+    monkeypatch.setattr(
+        server.vault, "_task_runner", types.SimpleNamespace(submit_and_wait=_localised)
+    )
+    monkeypatch.setattr(_misc, "run_filed_workflow_ids", lambda hub: ["wf"])
+
+    owner = _log_in(server)
+    set_id = owner.post("/picture_sets", json={"name": "Shared"}).json()["picture_set"][
+        "id"
+    ]
+    owner.post(f"/picture_sets/{set_id}/members/{ids['cover.png']}")
+    characters = {
+        name: owner.post("/characters", json={"name": name}).json()["character"]["id"]
+        for name in ("face.mp4", "face.png")
+    }
+
+    def _add_faces(session):
+        for name, character_id in characters.items():
+            session.add(
+                Face(
+                    picture_id=ids[name],
+                    frame_index=0,
+                    face_index=0,
+                    character_id=character_id,
+                    bbox=_FACE_BOX,
+                )
+            )
+        session.commit()
+
+    def _wipe(session):
+        for model in (Face, PictureSetMember, Character, PictureSet):
+            session.exec(delete(model))
+        session.commit()
+
+    server.vault.db.run_task(_add_faces)
+
+    def _read(name):
+        pid, kind = ids[name], name.partition(".")[0]
+        scope = {"resource_type": "picture", "resource_id": pid}
+        params = {}
+        if kind == "face":
+            scope = {
+                "resource_type": "character",
+                "resource_id": characters[name],
+            }
+            url = f"/characters/{characters[name]}/thumbnail"
+        elif kind == "cover":
+            scope = {"resource_type": "picture_set", "resource_id": set_id}
+            url = f"/picture_sets/{set_id}/thumbnail"
+        elif kind == "anomaly":
+            url, params = f"/pictures/{pid}/anomaly_region", {"tag": "hand"}
+        else:
+            url = {
+                "thumbnail": f"/pictures/thumbnails/{pid}.webp",
+                "storyboard": f"/pictures/storyboards/{pid}.webp",
+                "waveform": f"/pictures/waveforms/{pid}.json",
+                "status": f"/pictures/video-copies/{pid}/status",
+                "metadata": f"/pictures/{pid}/metadata",
+                "graph": f"/comfyui/pictures/{pid}/workflow",
+                "loras": "/pictures/workflows",
+            }[kind]
+        token = mint_read_token(
+            owner, name, watermark=False, strip_metadata=False, **scope
+        )
+        visitor = bearer_client(server, token)
+        try:
+            answer = visitor.get(url, params=params)
+        finally:
+            visitor.close()
+        if kind == "anomaly" and answer.status_code == 200:
+            answer = types.SimpleNamespace(
+                status_code=200, content=base64.b64decode(answer.json()["heatmap"])
+            )
+        return _SHARED_READS[name][0](answer)
+
+    with contextlib.ExitStack() as pipes:
+
+        def put(name, kind) -> list:
+            """Put *kind* in the file's place. For a pipe, the reads it freed."""
+            if kind == "pipe":
+                os.unlink(files[name])
+                return pipes.enter_context(named_pipe(files[name]))
+            link = tmp_path / f"link-{name}"
+            os.symlink(secrets[kind].with_suffix(files[name].suffix), link)
+            os.replace(link, files[name])
+            return []
+
+        yield _read, files, put
+
+    owner.close()
+    server.vault.db.run_task(_wipe)
+
+
+_SWAPS = [
+    "protected",
+    "outside",
+    pytest.param(
+        "pipe",
+        marks=pytest.mark.skipif(
+            not hasattr(os, "mkfifo"), reason="no named pipes on Windows"
+        ),
+    ),
+]
+
+
+def _swap_before_the_first_open(server, monkeypatch, pending, put):
+    """Have the first call that opens a file of *pending* (name -> path),
+    whatever call that is, run ``put(name)`` first."""
+
+    def _swapping_first(real):
+        def _opened(*args, **kwargs):
+            first = args[0] if args else None
+            named = first if isinstance(first, list) else [first]
+            for name in [n for n, path in pending.items() if path in map(str, named)]:
+                del pending[name]
+                put(name)
+            return real(*args, **kwargs)
+
+        return _opened
+
+    for owner, call in (
+        (cv2, "VideoCapture"),
+        (Image, "open"),
+        (subprocess, "Popen"),
+        (builtins, "open"),
+        (vault_module, "open_within"),
+        (reference_folder_validator, "open_within"),
+        (server.vault, "open_picture"),
+    ):
+        monkeypatch.setattr(owner, call, _swapping_first(getattr(owner, call)))
+
+
+@pytest.mark.parametrize("kind", _SWAPS)
+def test_a_file_swapped_before_a_share_visitors_read_opens_it_is_refused(
+    server, shared_reads, monkeypatch, kind
+):
+    """§13. The path is checked, and then the file is swapped for a link that
+    leads out of the shared folder or for a named pipe, just before the first
+    call that opens it, whatever call that is. The visitor gets the answer for a
+    missing file, and nothing waits on the pipe."""
+    read, files, put = shared_reads
+    pending, freed = {}, []
+    _swap_before_the_first_open(
+        server, monkeypatch, pending, lambda name: freed.append(put(name, kind))
+    )
+
+    answers = {}
+    for name, path in files.items():
+        pending[name] = os.path.realpath(path)
+        answers[name] = read(name)
+
+    assert pending == {}, "never opened, so never swapped"
+    assert answers == {name: refused for name, (_, _, refused) in _SHARED_READS.items()}
+    assert [reads for reads in freed if reads] == []
+
+
+@pytest.mark.parametrize("kind", [_SWAPS[0], _SWAPS[2]])
+@pytest.mark.parametrize("kind", [None, *_SWAPS])
+def test_a_share_visitor_reads_the_file_that_was_checked(
+    server, shared_reads, monkeypatch, kind
+):
+    """§13. The file is swapped once the contained open has returned it. Every
+    route answers from the file that was opened, and none opens the path again.
+    With no swap (``None``) the visitor gets the same answers."""
+    read, files, put = shared_reads
+    pending, freed = {}, []
+    contained_open = server.vault.open_contained_picture
+
+    def _opened_then_swapped(stored_path):
+        handle = contained_open(stored_path)
+        for name in [n for n, path in pending.items() if path == stored_path]:
+            del pending[name]
+            try:
+                freed.append(put(name, kind))
+            except PermissionError:
+                # Windows lets nobody replace a file while it is open.
+                assert os.name == "nt"
+        return handle
+
+    if kind is not None:
+        monkeypatch.setattr(
+            server.vault, "open_contained_picture", _opened_then_swapped
+        )
+
+    answers = {}
+    for name, path in files.items():
+        if kind is not None:
+            pending[name] = str(path)
+        answers[name] = read(name)
+
+    assert answers == {name: shared for name, (_, shared, _) in _SHARED_READS.items()}
+    assert pending == {}, "not read through the contained open"
+    assert [reads for reads in freed if reads] == []
