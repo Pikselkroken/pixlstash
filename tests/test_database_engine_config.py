@@ -363,6 +363,10 @@ def test_opening_a_vault_logs_the_sqlite_build_in_use(tmp_path, caplog):
     with caplog.at_level(logging.INFO, logger="pixlstash.database"):
         VaultDatabase(str(tmp_path / "vault.db")).close()
 
-    lines = [r.getMessage() for r in caplog.records if "SQLite" in r.getMessage()]
+    lines = [
+        r.getMessage()
+        for r in caplog.records
+        if r.name == "pixlstash.database" and r.getMessage().startswith("SQLite ")
+    ]
     assert len(lines) == 1, caplog.text
     assert sqlite3.sqlite_version in lines[0]
