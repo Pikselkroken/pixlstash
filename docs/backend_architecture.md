@@ -7062,9 +7062,19 @@ A snapshot is a full copy of the live SQLite database taken via `VACUUM INTO`, t
 
 Before compression, the **live pipeline-state tables** (`picturelikeness` / `picturelikenessqueue` / `picturelikenessfrontier`) are emptied and the portable-identity tables (`user`, `usertoken`, `guest_session`, `guest_score`) are securely scrubbed. The restore path reconstructs pipeline state, while identity always remains hub-only. The expensive GPU-regenerated blobs (CLIP image/text embeddings, InsightFace face features) and derived scores are **kept**, so a restore comes back fully populated without a re-embedding pass. zstd gives roughly a 3× reduction on embedding-heavy snapshots, which is what makes keeping the blobs affordable. SQLite cannot query a compressed file in place, so a snapshot is treated as an archive: it is decompressed to a private scratch `.sqlite` only when actually read (restore / preview), via `materialize_snapshot()`, then scrubbed again after schema upgrade before any restore consumer opens it.
 
-The manifest JSON contains: `picture_count`, `picture_ids`, `picture_set_count`, `project_count`, `character_count`, `schema_version`. A complete `{picture_id: metadata_hash}` map is written to a **separate** `<uuid>.hashes.json` sidecar (not the manifest, so the snapshot-list endpoint — which parses every manifest for its small counts — never reads the multi-MB hash blob). The hash sidecar lets the interactive restore preview / hash-compare read per-picture hashes from an uncompressed file, so it never has to decompress the archive.
+The manifest JSON contains: `library_uuid`, `picture_count`, `picture_ids`, `picture_set_count`, `project_count`, `character_count`, `schema_version`. A complete `{picture_id: metadata_hash}` map is written to a **separate** `<uuid>.hashes.json` sidecar (not the manifest, so the snapshot-list endpoint — which parses every manifest for its small counts — never reads the multi-MB hash blob). The hash sidecar lets the interactive restore preview / hash-compare read per-picture hashes from an uncompressed file, so it never has to decompress the archive.
 
-Delete and GFS prune find a snapshot's files through its row, so a file with no row is never removed. `create_snapshot` therefore removes the archive, both sidecars and the `<uuid>.skin_detail` map copy when any step before the row's commit fails (a disk that fills during compression, a sidecar write, the map copy, the insert), then re-raises.
+Delete and GFS prune find a snapshot's files through its row, so neither ever removes a file with no row. `create_snapshot` therefore removes the archive, both sidecars and the `<uuid>.skin_detail` map copy when any step before the row's commit fails (a disk that fills during compression, a sidecar write, the map copy, the insert), then re-raises.
+
+An app that is killed runs no clean-up, so `Vault.__init__` calls `SnapshotService.settle_unlisted_files` once, before a snapshot can start. It looks only at names `create_snapshot` gives, in the date folders, and never at a uuid a row names. If the rows cannot be read it does nothing. Two processes can open one library, so this pass and `create_snapshot` both look for a second row of the same archive inside their own write: one archive has one row.
+
+| Files with no row | What happens |
+|---|---|
+| Archive or readable manifest missing (stopped while it was made or deleted) | Removed once untouched for `SNAPSHOT_SCRATCH_MAX_AGE_SECONDS` |
+| Whole, and the manifest names this library | Listed again, without its label. A full restore that stops after the database swap leaves the newer snapshots and its own safety snapshot like this |
+| Whole, but from another library or from a version that did not write `library_uuid` | Left alone and logged, because restoring another library's snapshot would replace this one |
+
+"Whole" relies on the archive and the manifest being flushed to disk before the row is saved, and on delete removing the map copy last.
 
 **Retention policy:**
 
