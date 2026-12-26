@@ -24,7 +24,7 @@ from sqlalchemy import or_
 from sqlmodel import Session, select
 
 from pixlstash.db_models import Picture, Tag
-from pixlstash.db_models.tag import is_tag_sentinel
+from pixlstash.db_models.tag import TAG_SOURCE_HUMAN, is_tag_sentinel
 from pixlstash.db_models.tag_prediction import TagPrediction
 from pixlstash.db_models.tag_suggestion import TagSuggestion
 from pixlstash.pixl_logging import get_logger
@@ -44,6 +44,9 @@ from pixlstash.utils.service.label_ledger import (
     record_human_label,
 )
 from pixlstash.utils.service.scope_table import scope_id_subquery
+from pixlstash.utils.service.smart_score_invalidation import (
+    invalidate_on_anomaly_change,
+)
 from pixlstash.utils.service.tag_prediction_utils import (
     recompute_anomaly_tag_uncertainty,
 )
@@ -272,10 +275,14 @@ def _apply_writeback(session: Session, suggestion: TagSuggestion) -> None:
         present = False
     else:
         raise ValueError(f"Unknown suggestion direction: {suggestion.direction!r}")
-    _set_tag(session, suggestion.picture_id, suggestion.tag, present)
+    _set_tag(
+        session, suggestion.picture_id, suggestion.tag, present, suggestion=suggestion
+    )
 
 
-def accept_suggestion(vault: "Vault", suggestion_id: int) -> dict:
+def accept_suggestion(
+    vault: "Vault", suggestion_id: int, origin_client_id: str | None = None
+) -> dict:
     """Apply a suggestion's fix to the labels and mark it ACCEPTED.
 
     Idempotent: the underlying Tag mutation is ensure/delete, so re-accepting is safe.
@@ -284,6 +291,7 @@ def accept_suggestion(vault: "Vault", suggestion_id: int) -> dict:
     Args:
         vault: Application vault, used for DB task dispatch.
         suggestion_id: Primary key of the TagSuggestion to accept.
+        origin_client_id: The reviewing tab's ``X-Client-Id``.
 
     Returns:
         ``{"picture_id", "tag", "direction"}`` describing the applied change.
@@ -399,8 +407,15 @@ def accept_suggestion(vault: "Vault", suggestion_id: int) -> dict:
 
         # A known-answer control measures the reviewer, not the picture: its
         # verdict lives on the row and the review's receipt, and no label moves.
-        if suggestion.control_state is None:
-            _apply_writeback(session, suggestion)
+        with invalidate_on_anomaly_change(
+            session,
+            [suggestion.picture_id],
+            context="accept tag suggestion",
+            registry=vault.interactive_rescore_registry,
+            origin_client_id=origin_client_id,
+        ):
+            if suggestion.control_state is None:
+                _apply_writeback(session, suggestion)
         suggestion.status = "ACCEPTED"
         suggestion.reviewed_at = datetime.now(timezone.utc)
         result = {
@@ -444,7 +459,13 @@ def _reverse_review(session: Session, suggestion: TagSuggestion) -> None:
             select(Tag).where(Tag.picture_id == pic_id, Tag.tag == tag_value)
         ).first()
         if suggestion.direction == "remove" and existing is None:
-            session.add(Tag(picture_id=pic_id, tag=tag_value))
+            session.add(
+                Tag(
+                    picture_id=pic_id,
+                    tag=tag_value,
+                    source=suggestion.removed_tag_source,
+                )
+            )
         elif suggestion.direction == "add" and existing is not None:
             session.delete(existing)
         clear_human_label(session, pic_id, tag_value)
@@ -458,7 +479,13 @@ def _reverse_review(session: Session, suggestion: TagSuggestion) -> None:
         if suggestion.direction == "remove" and existing is not None:
             session.delete(existing)
         elif suggestion.direction == "add" and existing is None:
-            session.add(Tag(picture_id=twin_id, tag=tag_value))
+            session.add(
+                Tag(
+                    picture_id=twin_id,
+                    tag=tag_value,
+                    source=suggestion.removed_tag_source,
+                )
+            )
         clear_human_label(session, twin_id, tag_value)
         session.flush()
         recompute_anomaly_tag_uncertainty(session, twin_id)
@@ -475,7 +502,9 @@ def _reverse_review(session: Session, suggestion: TagSuggestion) -> None:
             if suggestion.direction == "remove"
             else suggestion.picture_id
         )
-        _set_tag(session, tagged_id, tag_value, True, record=False)
+        _set_tag(
+            session, tagged_id, tag_value, True, record=False, suggestion=suggestion
+        )
         _set_tag(session, untagged_id, tag_value, False, record=False)
         clear_human_label(session, tagged_id, tag_value)
         clear_human_label(session, untagged_id, tag_value)
@@ -495,11 +524,14 @@ def _reverse_review(session: Session, suggestion: TagSuggestion) -> None:
         suggestion.prior_status = None
         suggestion.prior_reviewed_at = None
         return
+    suggestion.removed_tag_source = None
     suggestion.status = "PENDING"
     suggestion.reviewed_at = None
 
 
-def reopen_suggestion(vault: "Vault", suggestion_id: int) -> dict:
+def reopen_suggestion(
+    vault: "Vault", suggestion_id: int, origin_client_id: str | None = None
+) -> dict:
     """Reopen a reviewed suggestion (undo): set it back to PENDING and reverse any
     label change. See :func:`_reverse_review`.
 
@@ -519,7 +551,14 @@ def reopen_suggestion(vault: "Vault", suggestion_id: int) -> dict:
             [suggestion.picture_id, suggestion.twin_picture_id],
             "reopen a suggestion touching a locked picture",
         )
-        _reverse_review(session, suggestion)
+        with invalidate_on_anomaly_change(
+            session,
+            [suggestion.picture_id, suggestion.twin_picture_id],
+            context="reopen tag suggestion",
+            registry=vault.interactive_rescore_registry,
+            origin_client_id=origin_client_id,
+        ):
+            _reverse_review(session, suggestion)
         result = {
             "picture_id": suggestion.picture_id,
             "twin_picture_id": suggestion.twin_picture_id,
@@ -603,6 +642,7 @@ def _set_tag(
     present: bool,
     *,
     record: bool = True,
+    suggestion: TagSuggestion | None = None,
 ) -> None:
     """Force a picture's tag to ``present`` (add, clearing the sentinel, or delete).
 
@@ -610,6 +650,9 @@ def _set_tag(
     default for a forward human decision), also writes the human POS/NEG to the label
     ledger - ``present`` ⇒ POS, absent ⇒ NEG - so accepting/resolving a suggestion is
     durable supervision. Undo paths pass ``record=False`` and clear the ledger instead.
+
+    When ``suggestion`` is given, a forward delete keeps the removed row's source on
+    it, and an undo that puts the tag back restores that source.
     """
     existing = session.exec(
         select(Tag).where(Tag.picture_id == picture_id, Tag.tag == tag_value)
@@ -618,8 +661,18 @@ def _set_tag(
         for t in session.exec(select(Tag).where(Tag.picture_id == picture_id)).all():
             if is_tag_sentinel(t.tag):
                 session.delete(t)
-        session.add(Tag(picture_id=picture_id, tag=tag_value))
+        if record:
+            source = TAG_SOURCE_HUMAN
+        else:
+            source = suggestion.removed_tag_source if suggestion is not None else None
+        session.add(Tag(picture_id=picture_id, tag=tag_value, source=source))
+    elif present and record:
+        # Confirming a tag the tagger already wrote makes it the person's.
+        existing.source = TAG_SOURCE_HUMAN
+        session.add(existing)
     elif not present and existing is not None:
+        if record and suggestion is not None:
+            suggestion.removed_tag_source = existing.source
         session.delete(existing)
     if record:
         record_human_label(session, picture_id, tag_value, POS if present else NEG)
@@ -640,10 +693,10 @@ def _resolve(session: Session, suggestion: TagSuggestion, corner: str) -> None:
         _set_tag(session, untagged_id, suggestion.tag, True)
         suggestion.status = "TWIN_FIXED" if d == "remove" else "ACCEPTED"
     elif corner == "neither":
-        _set_tag(session, tagged_id, suggestion.tag, False)
+        _set_tag(session, tagged_id, suggestion.tag, False, suggestion=suggestion)
         suggestion.status = "ACCEPTED" if d == "remove" else "TWIN_FIXED"
     elif corner == "rightonly":
-        _set_tag(session, tagged_id, suggestion.tag, False)
+        _set_tag(session, tagged_id, suggestion.tag, False, suggestion=suggestion)
         _set_tag(session, untagged_id, suggestion.tag, True)
         suggestion.status = "SWAPPED"
     suggestion.reviewed_at = datetime.now(timezone.utc)
@@ -657,6 +710,7 @@ def bulk_accept(
     dry_run: bool = False,
     picture_ids: set[int] | None = None,
     review_id: int | None = None,
+    origin_client_id: str | None = None,
 ) -> dict:
     """Auto-resolve every PENDING pair for ``tag`` where two *independent* signals agree.
 
@@ -685,6 +739,8 @@ def bulk_accept(
     ``review_id`` optionally restricts to one review session's rows
     (``TagSuggestion.review_id``), so a review's "N obvious pairs -
     auto-resolve?" receipt and its apply act on exactly that review's queue.
+
+    ``origin_client_id`` is the reviewing tab's ``X-Client-Id``.
     """
 
     def _bulk(session: Session) -> dict:
@@ -768,12 +824,19 @@ def bulk_accept(
 
         accepted_ids: list[int] = []
         pic_ids: set[int] = set()
-        for r, corner, _conf in chosen:
-            _resolve(session, r, corner)
-            accepted_ids.append(r.id)
-            pic_ids.add(r.picture_id)
-            if r.twin_picture_id is not None:
-                pic_ids.add(r.twin_picture_id)
+        with invalidate_on_anomaly_change(
+            session,
+            [pid for r, _c, _f in chosen for pid in (r.picture_id, r.twin_picture_id)],
+            context="bulk accept tag suggestions",
+            registry=vault.interactive_rescore_registry,
+            origin_client_id=origin_client_id,
+        ):
+            for r, corner, _conf in chosen:
+                _resolve(session, r, corner)
+                accepted_ids.append(r.id)
+                pic_ids.add(r.picture_id)
+                if r.twin_picture_id is not None:
+                    pic_ids.add(r.twin_picture_id)
         session.commit()
         return {
             "count": len(accepted_ids),
@@ -793,7 +856,12 @@ def bulk_accept(
     return vault.db.run_task(_bulk)
 
 
-def bulk_reopen(vault: "Vault", ids: list[int], review_id: int | None = None) -> dict:
+def bulk_reopen(
+    vault: "Vault",
+    ids: list[int],
+    review_id: int | None = None,
+    origin_client_id: str | None = None,
+) -> dict:
     """Reopen many suggestions at once (batch undo of a bulk-accept). See _reverse_review.
 
     ``review_id`` optionally restricts the undo to one review session's rows:
@@ -802,6 +870,8 @@ def bulk_reopen(vault: "Vault", ids: list[int], review_id: int | None = None) ->
     With ``review_id`` set and ``ids`` empty, ALL of that review's decided rows
     are reopened (the "Undo N changes" abort flow). SKIPPED rows are always
     left as-is in review-scoped mode - they made no changes to undo.
+
+    ``origin_client_id`` is the reviewing tab's ``X-Client-Id``.
     """
 
     def _bulk(session: Session) -> dict:
@@ -815,33 +885,45 @@ def bulk_reopen(vault: "Vault", ids: list[int], review_id: int | None = None) ->
                     )
                 ).all()
             )
+        suggestions = [session.get(TagSuggestion, sid) for sid in target_ids]
         pic_ids: set[int] = set()
         tags: set[str] = set()
         skipped_locked: set[int] = set()
         count = 0
-        for sid in target_ids:
-            suggestion = session.get(TagSuggestion, sid)
-            if suggestion is None:
-                continue
-            if review_id is not None and suggestion.review_id != review_id:
-                continue
-            if review_id is not None and suggestion.status == "SKIPPED":
-                continue
-            # A batch undo skips rows whose suspect or twin is frozen by a locked
-            # set (reversing would re-add/delete Tag rows on frozen data), rather
-            # than failing the whole batch.
-            locked = locked_picture_ids(
-                session, [suggestion.picture_id, suggestion.twin_picture_id]
-            )
-            if locked:
-                skipped_locked.update(locked)
-                continue
-            _reverse_review(session, suggestion)
-            tags.add(suggestion.tag)
-            pic_ids.add(suggestion.picture_id)
-            if suggestion.twin_picture_id:
-                pic_ids.add(suggestion.twin_picture_id)
-            count += 1
+        with invalidate_on_anomaly_change(
+            session,
+            [
+                pid
+                for s in suggestions
+                if s is not None
+                for pid in (s.picture_id, s.twin_picture_id)
+            ],
+            context="bulk reopen tag suggestions",
+            registry=vault.interactive_rescore_registry,
+            origin_client_id=origin_client_id,
+        ):
+            for suggestion in suggestions:
+                if suggestion is None:
+                    continue
+                if review_id is not None and suggestion.review_id != review_id:
+                    continue
+                if review_id is not None and suggestion.status == "SKIPPED":
+                    continue
+                # A batch undo skips rows whose suspect or twin is frozen by a locked
+                # set (reversing would re-add/delete Tag rows on frozen data), rather
+                # than failing the whole batch.
+                locked = locked_picture_ids(
+                    session, [suggestion.picture_id, suggestion.twin_picture_id]
+                )
+                if locked:
+                    skipped_locked.update(locked)
+                    continue
+                _reverse_review(session, suggestion)
+                tags.add(suggestion.tag)
+                pic_ids.add(suggestion.picture_id)
+                if suggestion.twin_picture_id:
+                    pic_ids.add(suggestion.twin_picture_id)
+                count += 1
         session.commit()
         return {
             "count": count,
@@ -853,7 +935,9 @@ def bulk_reopen(vault: "Vault", ids: list[int], review_id: int | None = None) ->
     return vault.db.run_task(_bulk)
 
 
-def fix_twin_suggestion(vault: "Vault", suggestion_id: int) -> dict:
+def fix_twin_suggestion(
+    vault: "Vault", suggestion_id: int, origin_client_id: str | None = None
+) -> dict:
     """Resolve the disagreement in the *twin's* favour: the suspect's label is correct,
     so flip the twin to match it (and leave the suspect untouched).
 
@@ -866,6 +950,7 @@ def fix_twin_suggestion(vault: "Vault", suggestion_id: int) -> dict:
     Args:
         vault: Application vault, used for DB task dispatch.
         suggestion_id: Primary key of the TagSuggestion.
+        origin_client_id: The reviewing tab's ``X-Client-Id``.
 
     Returns:
         ``{"picture_id", "twin_picture_id", "tag", "direction"}``.
@@ -891,7 +976,20 @@ def fix_twin_suggestion(vault: "Vault", suggestion_id: int) -> dict:
         # The twin's label is what the human is deciding here: a remove-suggestion means
         # the untagged twin actually has the tag (POS); an add-suggestion means the
         # tagged twin actually lacks it (NEG). _set_tag records that on the twin.
-        _set_tag(session, twin_id, suggestion.tag, suggestion.direction == "remove")
+        with invalidate_on_anomaly_change(
+            session,
+            [twin_id],
+            context="fix tag suggestion twin",
+            registry=vault.interactive_rescore_registry,
+            origin_client_id=origin_client_id,
+        ):
+            _set_tag(
+                session,
+                twin_id,
+                suggestion.tag,
+                suggestion.direction == "remove",
+                suggestion=suggestion,
+            )
         suggestion.status = "TWIN_FIXED"
         suggestion.reviewed_at = datetime.now(timezone.utc)
         result = {
@@ -906,7 +1004,9 @@ def fix_twin_suggestion(vault: "Vault", suggestion_id: int) -> dict:
     return vault.db.run_task(_fix)
 
 
-def swap_suggestion(vault: "Vault", suggestion_id: int) -> dict:
+def swap_suggestion(
+    vault: "Vault", suggestion_id: int, origin_client_id: str | None = None
+) -> dict:
     """Both labels are wrong, in opposite directions: the tagged image is actually clean
     and the untagged twin actually has the tag. Untag the one that has it and tag the one
     that doesn't, marking the suggestion ``SWAPPED`` (undoable via reopen).
@@ -939,8 +1039,15 @@ def swap_suggestion(vault: "Vault", suggestion_id: int) -> dict:
             if suggestion.direction == "remove"
             else suggestion.picture_id
         )
-        _set_tag(session, tagged_id, suggestion.tag, False)
-        _set_tag(session, untagged_id, suggestion.tag, True)
+        with invalidate_on_anomaly_change(
+            session,
+            [tagged_id, untagged_id],
+            context="swap tag suggestion",
+            registry=vault.interactive_rescore_registry,
+            origin_client_id=origin_client_id,
+        ):
+            _set_tag(session, tagged_id, suggestion.tag, False, suggestion=suggestion)
+            _set_tag(session, untagged_id, suggestion.tag, True)
         suggestion.status = "SWAPPED"
         suggestion.reviewed_at = datetime.now(timezone.utc)
         result = {
@@ -991,7 +1098,9 @@ def skip_suggestion(vault: "Vault", suggestion_id: int) -> dict:
     return vault.db.run_task(_skip)
 
 
-def dismiss_suggestion(vault: "Vault", suggestion_id: int) -> dict:
+def dismiss_suggestion(
+    vault: "Vault", suggestion_id: int, origin_client_id: str | None = None
+) -> dict:
     """Mark a suggestion DISMISSED - the human rejected the *suggestion*, which is itself
     a label decision: it affirms the current label is right.
 
@@ -1004,6 +1113,7 @@ def dismiss_suggestion(vault: "Vault", suggestion_id: int) -> dict:
     Args:
         vault: Application vault, used for DB task dispatch.
         suggestion_id: Primary key of the TagSuggestion to dismiss.
+        origin_client_id: The reviewing tab's ``X-Client-Id``.
 
     Returns:
         ``{"picture_id", "tag", "direction"}`` describing the dismissed suggestion.
@@ -1023,14 +1133,21 @@ def dismiss_suggestion(vault: "Vault", suggestion_id: int) -> dict:
             [suggestion.picture_id],
             "dismiss a suggestion on a locked picture",
         )
-        # A control's verdict is only recorded on the row (see accept_suggestion).
-        if suggestion.control_state is None:
-            record_human_label(
-                session,
-                suggestion.picture_id,
-                suggestion.tag,
-                NEG if suggestion.direction == "add" else POS,
-            )
+        with invalidate_on_anomaly_change(
+            session,
+            [suggestion.picture_id],
+            context="dismiss tag suggestion",
+            registry=vault.interactive_rescore_registry,
+            origin_client_id=origin_client_id,
+        ):
+            # A control's verdict is only recorded on the row (see accept_suggestion).
+            if suggestion.control_state is None:
+                record_human_label(
+                    session,
+                    suggestion.picture_id,
+                    suggestion.tag,
+                    NEG if suggestion.direction == "add" else POS,
+                )
         suggestion.status = "DISMISSED"
         suggestion.reviewed_at = datetime.now(timezone.utc)
         result = {

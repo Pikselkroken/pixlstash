@@ -49,14 +49,19 @@ RUN pip install --no-cache-dir --upgrade pip wheel setuptools
 
 # Dependencies: pyproject.toml's, installed the way CI installs them
 # (.github/actions/setup-backend): torch and torchvision first, at pyproject's
-# specifiers, from the CPU wheel index (much smaller than the CUDA build), so
-# the rest finds them satisfied.
+# specifiers, from the CPU wheel index (much smaller than the CUDA build). Only
+# those two may come from that index: its copies of their dependencies lag PyPI
+# (filelock and setuptools with known advisories). So the rest re-resolves
+# every dependency from PyPI (eager), with torch and torchvision held to the
+# exact +cpu builds just installed.
 COPY pyproject.toml /tmp/pyproject.toml
 RUN python -c "import tomllib; print('\\n'.join(tomllib.load(open('/tmp/pyproject.toml', 'rb'))['project']['dependencies']))" > /tmp/deps.txt \
     && pip install --no-cache-dir --index-url https://download.pytorch.org/whl/cpu \
         $(grep -E '^torch(vision)?[~=<>]' /tmp/deps.txt) \
-    && pip install --no-cache-dir -r /tmp/deps.txt \
-    && rm /tmp/pyproject.toml /tmp/deps.txt
+    && pip freeze | grep -E '^torch(vision)?==' > /tmp/torch-pins.txt \
+    && pip install --no-cache-dir --upgrade --upgrade-strategy eager -r /tmp/deps.txt \
+        -c /tmp/torch-pins.txt \
+    && rm /tmp/pyproject.toml /tmp/deps.txt /tmp/torch-pins.txt
 
 # Remove build tools — not needed at runtime
 RUN apt-get purge -y --auto-remove build-essential && rm -rf /var/lib/apt/lists/*

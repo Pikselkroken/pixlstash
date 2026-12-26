@@ -1,8 +1,14 @@
 <script setup>
-import { ref, watch } from 'vue'
+import { computed, ref, watch } from 'vue'
 import { createToken } from '../../api/users'
 import { patchUserConfig } from '../../api/config'
 import { API_BASE_URL } from "../../utils/apiClient";
+import {
+  expiryDayError,
+  expiryTime,
+  firstExpiryDay,
+  lastExpiryDay,
+} from "../../utils/expiryDay";
 import AppButton from "../widgets/AppButton.vue";
 import AppDialog from "../widgets/AppDialog.vue";
 import AppInput from "../widgets/AppInput.vue";
@@ -22,10 +28,28 @@ const props = defineProps({
 
 const emit = defineEmits(['update:modelValue', 'update:embed-watermark', 'created'])
 
+// The last choice, remembered on this device. On until the owner unticks it:
+// shared copies leave without metadata by default too (#2417, #3143).
+const STRIP_METADATA_KEY = 'pixlstash:shareStripMetadata'
+function rememberedStrip() {
+  try {
+    return localStorage.getItem(STRIP_METADATA_KEY) !== 'off'
+  } catch {
+    return true
+  }
+}
+// Formats the server can clean without touching the pixels. A HEIC/HEIF goes
+// out as a JPEG, which it can. Anything else (a video, a GIF) goes as stored.
+const STRIPPABLE_FORMATS = new Set(['jpg', 'jpeg', 'png', 'webp', 'heic', 'heif'])
+const canStrip = computed(
+  () => !props.resourceFormat || STRIPPABLE_FORMATS.has(props.resourceFormat.toLowerCase()),
+)
+
 const expiresAt = ref(null)
 const expiryError = ref('')
 const includeAttachments = ref(false)
 const watermark = ref(false)
+const stripMetadata = ref(true)
 const loading = ref(false)
 const token = ref('')
 const url = ref('')
@@ -37,6 +61,7 @@ function reset() {
   expiryError.value = ''
   includeAttachments.value = false
   watermark.value = props.embedWatermark
+  stripMetadata.value = rememberedStrip()
   loading.value = false
   token.value = ''
   url.value = ''
@@ -51,36 +76,13 @@ watch(
 
 const isGalleryMode = () => !props.resourceFormat
 
-function expiryMin() {
-  const d = new Date()
-  d.setDate(d.getDate() + 1)
-  return d.toISOString().slice(0, 10)
-}
-
-function expiryMax() {
-  const d = new Date()
-  d.setFullYear(d.getFullYear() + 1)
-  return d.toISOString().slice(0, 10)
-}
-
 async function confirmCreate() {
   expiryError.value = ''
   apiError.value = ''
 
-  if (isGalleryMode() && expiresAt.value) {
-    const chosen = new Date(expiresAt.value)
-    const today = new Date()
-    today.setHours(0, 0, 0, 0)
-    if (chosen < today) {
-      expiryError.value = 'Expiry date must be in the future.'
-      return
-    }
-    const maxDate = new Date()
-    maxDate.setFullYear(maxDate.getFullYear() + 1)
-    if (chosen > maxDate) {
-      expiryError.value = 'Expiry date cannot be more than 1 year from now.'
-      return
-    }
+  if (isGalleryMode()) {
+    expiryError.value = expiryDayError(expiresAt.value)
+    if (expiryError.value) return
   }
 
   loading.value = true
@@ -92,12 +94,13 @@ async function confirmCreate() {
       scope: 'READ',
       resource_type: props.resourceType,
       resource_id: props.resourceId,
-      expires_at: isGalleryMode() ? (expiresAt.value || null) : null,
+      expires_at: isGalleryMode() ? expiryTime(expiresAt.value) : null,
       include_attachments:
         isGalleryMode() && props.resourceType === 'project'
           ? includeAttachments.value
           : false,
       watermark: watermark.value,
+      strip_metadata: canStrip.value && stripMetadata.value,
     })
     const tok = created?.token
     if (!tok) throw new Error('No token returned')
@@ -119,6 +122,14 @@ async function confirmCreate() {
           console.warn('Failed to persist the embed-watermark preference:', e)
         })
       emit('update:embed-watermark', watermark.value)
+    }
+
+    if (canStrip.value) {
+      try {
+        localStorage.setItem(STRIP_METADATA_KEY, stripMetadata.value ? 'on' : 'off')
+      } catch (e) {
+        console.warn('Failed to remember the remove-metadata choice:', e)
+      }
     }
 
     emit('created')
@@ -166,8 +177,8 @@ async function copyUrl() {
           v-model="expiresAt"
           label="Expires on (optional)"
           type="date"
-          :min="expiryMin()"
-          :max="expiryMax()"
+          :min="firstExpiryDay()"
+          :max="lastExpiryDay()"
           :error="expiryError"
         />
         <v-checkbox
@@ -185,6 +196,29 @@ async function copyUrl() {
         density="compact"
         hide-details
       />
+      <v-checkbox
+        :model-value="canStrip && stripMetadata"
+        label="Remove location and generation data"
+        density="compact"
+        hide-details
+        :disabled="!canStrip"
+        @update:model-value="stripMetadata = $event"
+      />
+      <p v-if="!canStrip" class="share-dialog-hint">
+        PixlStash cannot remove metadata from
+        {{ resourceFormat.toUpperCase() }} files yet. This file is shared
+        exactly as stored, including any location it holds.
+      </p>
+      <p v-else-if="stripMetadata" class="share-dialog-hint">
+        Camera details, GPS position, the ComfyUI workflow, the prompt and
+        A1111 parameters are left out. The picture still shows the right way
+        up.
+        <!-- A gallery's downloads keep the original files, and the server
+             cannot clean these formats in them yet. -->
+        <template v-if="isGalleryMode()">
+          Videos, GIFs and HEIC photos in it are shared as stored.
+        </template>
+      </p>
 
       <p v-if="apiError" class="share-dialog-error">{{ apiError }}</p>
     </template>

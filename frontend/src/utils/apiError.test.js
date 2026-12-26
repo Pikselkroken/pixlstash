@@ -1,5 +1,5 @@
 import { describe, it, expect } from "vitest";
-import { errorDetail, errorMessage } from "./apiError";
+import { errorDetail, errorMessage, noServerAnswer } from "./apiError";
 
 const err = (detail, status) => ({ response: { data: { detail }, status } });
 
@@ -22,6 +22,11 @@ describe("errorDetail", () => {
       expect(typeof errorDetail(err(detail))).toBe("string");
   });
 
+  it("gives a structured refusal's own message", () => {
+    const detail = { code: "undo_not_latest", message: " Undo back to it. " };
+    expect(errorDetail(err(detail, 409))).toBe("Undo back to it.");
+  });
+
   it("is empty when there is no response at all", () => {
     expect(errorDetail(new Error("Network Error"))).toBe("");
     expect(errorDetail(undefined)).toBe("");
@@ -35,5 +40,14 @@ describe("errorMessage", () => {
       "Network Error",
     );
     expect(errorMessage({}, "Could not save.")).toBe("Could not save.");
+  });
+});
+
+describe("noServerAnswer", () => {
+  it("reads PixlStash's own 503 as an answer and a proxy's as none", () => {
+    const refusal = "PixlStash has no verified open library. Restart the server.";
+    expect(noServerAnswer(err(refusal, 503))).toBe(false);
+    const proxy = { response: { status: 503, data: "<html>503</html>" } };
+    expect(noServerAnswer(proxy)).toBe(true);
   });
 });

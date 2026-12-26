@@ -180,6 +180,83 @@ export function anchorZoomOffset({
 }
 
 /**
+ * The part of the picture on screen, as fractions of the picture, for a
+ * surface on the translate+scale transport (Lightbox). `width` × `height` is
+ * the picture as laid out, before the transform: fitted, or its own size when
+ * it is smaller than the room it has. The stage is the box it is seen through,
+ * with the picture centred in it.
+ *
+ * @returns {{left: number, top: number, right: number, bottom: number}}
+ */
+export function visiblePart({
+  stageWidth,
+  stageHeight,
+  width,
+  height,
+  transformScale,
+  offsetX,
+  offsetY,
+}) {
+  const axis = (stage, laidOut, offset) => {
+    const drawn = laidOut * transformScale;
+    if (!(drawn > 0)) return [0, 1];
+    const start = stage / 2 + offset - drawn / 2;
+    const at = (edge) => Math.max(0, Math.min(1, (edge - start) / drawn));
+    return [at(0), at(stage)];
+  };
+  const [left, right] = axis(stageWidth, width, offsetX);
+  const [top, bottom] = axis(stageHeight, height, offsetY);
+  return { left, top, right, bottom };
+}
+
+/**
+ * How much of `box` lies inside `part`, 0 to 1 by area. Both are
+ * `{left, top, right, bottom}` in the same unit. A box with no area is not
+ * something to look for, and counts as all inside.
+ *
+ * @returns {number}
+ */
+export function shareInside(box, part) {
+  const area = (box.right - box.left) * (box.bottom - box.top);
+  if (!(area > 0)) return 1;
+  const width = Math.min(box.right, part.right) - Math.max(box.left, part.left);
+  const height =
+    Math.min(box.bottom, part.bottom) - Math.max(box.top, part.top);
+  return (Math.max(0, width) * Math.max(0, height)) / area;
+}
+
+/**
+ * The box being looked at, of several over one picture: the one nearest the
+ * middle of the view, of those that are mostly on screen and large on it.
+ * Closer in than the box is wide, the view is a part of it, which counts too.
+ *
+ * @param {Array<{box: Object}>} items - `box` in fractions of the picture.
+ * @param {Object} part - the part on screen, as `visiblePart` gives it.
+ * @param {number} aspect - the picture's width over its height.
+ * @returns {Object|null} one of `items`.
+ */
+export function lookedAt(items, part, aspect) {
+  const size = { x: part.right - part.left, y: part.bottom - part.top };
+  const distance = ({ box }) =>
+    Math.hypot(
+      ((box.left + box.right - part.left - part.right) / 2) * aspect,
+      (box.top + box.bottom - part.top - part.bottom) / 2,
+    );
+  return (
+    items
+      .filter(({ box }) => {
+        const large = Math.max(
+          (box.right - box.left) / size.x,
+          (box.bottom - box.top) / size.y,
+        );
+        const inView = Math.max(shareInside(box, part), shareInside(part, box));
+        return large >= 0.25 && inView >= 0.5;
+      })
+      .sort((a, b) => distance(a) - distance(b))[0] ?? null
+  );
+}
+
+/**
  * A wheel event's deltaY in PIXELS regardless of the device's delta mode.
  * Line-mode wheels (classic mice on Firefox/Linux report DOM_DELTA_LINE) and
  * page-mode wheels would otherwise feed tiny 1–3 unit deltas into arithmetic

@@ -1,12 +1,23 @@
 import { spawn } from 'node:child_process';
-import { createWriteStream, mkdirSync } from 'node:fs';
-import { mkdir, readdir, rm, rmdir, readFile, writeFile, access } from 'node:fs/promises';
+import {
+  createWriteStream,
+  existsSync,
+  lstatSync,
+  mkdirSync,
+  readdirSync,
+  realpathSync,
+  statSync,
+} from 'node:fs';
+import { cp, mkdir, readdir, rename, rm, rmdir, readFile, writeFile, access } from 'node:fs/promises';
 import { dirname, join, resolve, sep } from 'node:path';
+import { isSameOrInside } from './LibraryRecovery';
+import { SAFE_PATH } from './pythonFlags';
 import {
   Accel,
   ACCEL_LABELS,
   ONNX_PACKAGE,
   ORT_GPU_PIN,
+  OVERLAY_MARKER,
   RETIRED_ACCELS,
   RuntimeInfo,
   TORCH_INDEX,
@@ -14,6 +25,7 @@ import {
   bundledInterpreter,
   installLogPath,
   isAccel,
+  normalizeBackendsRoot,
   overlayDir,
   overlayMarkerPath,
   pipIndexUrl,
@@ -90,6 +102,133 @@ export interface DistInfo {
 /** GPU accelerators that can be layered on top of the bundled CPU/Metal env. */
 export const OVERLAY_ACCELS: Accel[] = ['cu132', 'cu128', 'rocm'];
 
+/** The first file an install writes into a pack folder; {@link OVERLAY_MARKER} is the last. */
+const CONSTRAINTS = 'constraints.txt';
+
+/**
+ * Refuse a pack folder that PixlStash did not make. A location can be any
+ * folder, so what is called `rocm` there may be the user's own. Every install
+ * holds one of the two marks from its first file on; an empty folder is one
+ * that stopped before that, and nothing is lost with it.
+ */
+function requirePackFolder(dir: string): void {
+  if (!existsSync(dir)) return;
+  if ([OVERLAY_MARKER, CONSTRAINTS].some((mark) => existsSync(join(dir, mark)))) return;
+  if (statSync(dir).isDirectory() && readdirSync(dir).length === 0) return;
+  throw new Error(
+    `${dir} already exists, and PixlStash does not recognise it as one of its GPU installs. Using ` +
+      'this location would delete it with everything in it. Choose a different folder, or move or ' +
+      'delete that one first.',
+  );
+}
+
+/**
+ * Delete a pack folder, its mark last. A delete that stops half-way then leaves
+ * a folder that still counts as PixlStash's own, and no longer as installed.
+ */
+async function deletePack(dir: string): Promise<void> {
+  requirePackFolder(dir);
+  // Of a link only the link goes: the files behind it are not looked at.
+  if (lstatSync(dir, { throwIfNoEntry: false })?.isDirectory()) {
+    const marker = join(dir, OVERLAY_MARKER);
+    if (existsSync(marker)) await rename(marker, join(dir, CONSTRAINTS));
+    for (const name of await readdir(dir)) {
+      if (name !== CONSTRAINTS) await rm(join(dir, name), { recursive: true, force: true });
+    }
+  }
+  await rm(dir, { recursive: true, force: true });
+}
+
+/** `path` and every folder above it. */
+function withParents(path: string): string[] {
+  const parent = dirname(path);
+  return parent === path ? [path] : [path, ...withParents(parent)];
+}
+
+/**
+ * True when `path` is `folder` or lies inside it on the disk, however the two
+ * are spelled. A mapped drive, a short name or a letter case the drive ignores
+ * does not show in a path, so the folders' own numbers are compared. A drive
+ * that numbers nothing gives 0 for every folder; the real paths decide there.
+ */
+function liesInside(path: string, folder: string): boolean {
+  // A path that is not there yet lies where its nearest existing parent does.
+  const there = withParents(path).find((p) => existsSync(p));
+  if (there === undefined) return false;
+  const real = realpathSync(there);
+  if (isSameOrInside(real, realpathSync(folder))) return true;
+  const { dev, ino } = statSync(folder, { bigint: true });
+  if (ino === 0n) return false;
+  return withParents(real).some((p) => {
+    const at = statSync(p, { bigint: true });
+    return at.dev === dev && at.ino === ino;
+  });
+}
+
+/**
+ * Refuse a new overlay location before anything is stopped, moved or recorded.
+ * The deletes check the pack folder again ({@link deletePack}).
+ *
+ * @param target  the folder the user chose
+ * @param current the overlay root in use
+ * @param def     the per-platform default root
+ * @param moving  the installed packs that move from `current` to `target`
+ */
+export function requireSafeBackendsRoot(
+  target: string,
+  current: string,
+  def: string,
+  moving: readonly Accel[],
+): void {
+  for (const accel of moving) {
+    const from = join(current, accel);
+    const to = join(target, accel);
+    if (liesInside(to, from) || (existsSync(to) && liesInside(from, to))) {
+      throw new Error(
+        `That folder is, holds or lies inside the current GPU install location (${current}). ` +
+          'Moving the GPU files there would delete them, so choose a different folder.',
+      );
+    }
+  }
+  // Every pack name, not only the installed ones: a later install empties its
+  // folder too. Setup names the root in use or the default even when it installs
+  // no pack, so there only the packs that move are checked.
+  const own = [current, def].some((root) => normalizeBackendsRoot(target, root) === null);
+  for (const accel of own ? moving : OVERLAY_ACCELS) requirePackFolder(join(target, accel));
+}
+
+/**
+ * Move a pack folder, falling back to copy-then-delete when `rename` can't
+ * cross filesystems (EXDEV) - the common case here, since the whole point is
+ * letting a user move the multi-GB overlay onto a *different* drive. A missing
+ * source is a no-op; a stale pack at the destination is cleared first so the
+ * move is clean.
+ */
+export async function moveDir(from: string, to: string): Promise<void> {
+  if (!existsSync(from)) return;
+  await mkdir(dirname(to), { recursive: true });
+  await deletePack(to);
+  try {
+    await rename(from, to);
+  } catch (e) {
+    if ((e as NodeJS.ErrnoException).code !== 'EXDEV') throw e;
+    // Cross-filesystem move: copy then delete the source. If the copy fails
+    // partway (e.g. the target drive fills up), clear the partial copy so we
+    // don't leave multiple GB of orphaned junk behind, then rethrow - the
+    // source is still intact for a retry.
+    try {
+      // The mark goes first, so a copy that is cut off can be cleared by the retry.
+      await mkdir(to);
+      await writeFile(join(to, CONSTRAINTS), '');
+      await cp(realpathSync(from), to, { recursive: true });
+    } catch (copyErr) {
+      await deletePack(to);
+      throw copyErr;
+    }
+    await deletePack(from);
+  }
+}
+
 /**
  * Build the `pip install` argument list for a GPU overlay. Pure (no I/O) so the
  * install contract is unit-testable: which index-url is used, how torch/
@@ -117,7 +256,7 @@ export function buildOverlayPipArgs(
   availableTorch: readonly string[],
   userIndexUrl: string | undefined,
 ): { args: string[]; usedFallback: boolean } {
-  const args = ['-m', 'pip', 'install', '--no-cache-dir', '--target', dir, '-c', constraints];
+  const args = [SAFE_PATH, '-m', 'pip', 'install', '--no-cache-dir', '--target', dir, '-c', constraints];
   const index = TORCH_INDEX[accel];
   if (index) {
     args.push('--index-url', index, '--extra-index-url', userIndexUrl ?? 'https://pypi.org/simple');
@@ -152,7 +291,10 @@ export function buildOverlayPipArgs(
       // the incident above, so fail loudly at install time instead.
       throw new Error(`No onnxruntime-gpu pin recorded for ${accel} - add it to ORT_GPU_PIN`);
     }
-    args.push(`onnxruntime-gpu==${ortPin}`);
+    // [cuda] because ORT needs CUDA libraries torch does not always bring: the
+    // Linux torch 2.16 wheel has no nvidia-curand, and without it ORT's CUDA
+    // provider cannot load and every ONNX model runs on the CPU.
+    args.push(`onnxruntime-gpu[cuda]==${ortPin}`);
   }
   return { args, usedFallback };
 }
@@ -403,7 +545,7 @@ export class BackendManager {
   }
 
   async remove(accel: Accel): Promise<void> {
-    await rm(overlayDir(accel), { recursive: true, force: true });
+    await deletePack(overlayDir(accel));
     if ((await this.getActiveAccel()) === accel) await this.setActiveAccel(null);
   }
 
@@ -450,7 +592,7 @@ export class BackendManager {
       );
     }
     const dir = overlayDir(accel);
-    await rm(dir, { recursive: true, force: true });
+    await deletePack(dir);
     await mkdir(dir, { recursive: true });
 
     onProgress({
@@ -460,7 +602,7 @@ export class BackendManager {
       bytesDone: 0,
       bytesTotal: 0,
     });
-    const constraints = join(dir, 'constraints.txt');
+    const constraints = join(dir, CONSTRAINTS);
     const bundled = await this.bundledFreeze();
     await writeFile(constraints, bundled.constraints);
 
@@ -636,7 +778,7 @@ export class BackendManager {
    * pins and the prune can never disagree about what the bundle holds.
    */
   private async bundledFreeze(): Promise<{ constraints: string; versions: Map<string, string> }> {
-    const frozen = await this.capture(bundledInterpreter(), ['-m', 'pip', 'freeze']);
+    const frozen = await this.capture(bundledInterpreter(), [SAFE_PATH, '-m', 'pip', 'freeze']);
     const versions = parseFreezeVersions(frozen);
     if (versions.size === 0) {
       // Every bundled env has dependencies; an empty freeze means we did not read
@@ -651,6 +793,7 @@ export class BackendManager {
   private async indexVersions(pkg: string, index: string): Promise<string[]> {
     try {
       const out = await this.capture(bundledInterpreter(), [
+        SAFE_PATH,
         '-m',
         'pip',
         'index',
@@ -712,11 +855,13 @@ export class BackendManager {
       // A full disk is likely during a multi-GB install, and an 'error' with no
       // listener throws in the main process. The stream destroys itself on its
       // first error, so this fires once and later writes are dropped.
-      log.on('error', (e) =>
+      let logError: Error | null = null;
+      log.on('error', (e) => {
+        logError = e;
         console.error(
           `[overlay] cannot write the install log ${installLogPath()}, dropping its output: ${e.message}`,
-        ),
-      );
+        );
+      });
       log.write(`\n=== ${new Date().toISOString()} pip ${args.join(' ')} ===\n`);
       // Keep the tail of pip's own output so a failure reports the real cause
       // (e.g. an unresolvable version) instead of a bare exit code.
@@ -785,9 +930,11 @@ export class BackendManager {
           return;
         }
         const detail = tail.trim() ? `\n\n${tail.trim()}` : '';
-        reject(
-          new Error(`pip install failed (exit ${code}).${detail}\n\nFull log: ${installLogPath()}`),
-        );
+        // A log that could not be written does not have this run to show.
+        const logLine = logError
+          ? `The install log ${installLogPath()} could not be written: ${logError.message}`
+          : `Full log: ${installLogPath()}`;
+        reject(new Error(`pip install failed (exit ${code}).${detail}\n\n${logLine}`));
       });
     });
   }

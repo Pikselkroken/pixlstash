@@ -20,9 +20,11 @@ import numpy as np
 import pytest
 from fastapi.testclient import TestClient
 from sqlalchemy import event
+from sqlmodel import select
 
 from pixlstash.db_models import (
     Face,
+    Operation,
     Picture,
     PictureProjectMember,
     PictureSet,
@@ -289,6 +291,112 @@ def test_putting_back_a_removed_picture_lets_the_filter_keep_it(env):
     assert _row(client, set_id)["smart"]["removed"] == []
 
 
+def test_undoing_a_removal_gives_the_picture_back_to_the_rule(env):
+    server, client = env
+    (a,) = _pictures(server, "smart-undo-removal", [5])
+    set_id = _smart(client, "Undo removal", "tag=smart-undo-removal&min_score=4")
+    assert client.delete(f"/picture_sets/{set_id}/members/{a}").status_code == 200
+
+    r = client.post("/operations/undo")
+    assert r.status_code == 200, r.text
+    assert _members(client, set_id) == {a}
+    assert _row(client, set_id)["smart"]["removed"] == []
+    assert _row(client, set_id)["smart"]["custom"] is False
+
+    r = client.post("/operations/redo")
+    assert r.status_code == 200, r.text
+    assert _members(client, set_id) == set()
+    assert _row(client, set_id)["smart"]["removed"] == [a]
+    client.post("/operations/undo")
+
+    # The row is the rule's again, so it leaves when the rule stops matching.
+    _set_score(server, a, 1)
+    refresh_smart_sets(server)
+    assert _members(client, set_id) == set()
+
+
+def test_undoing_a_hand_add_of_a_rule_row_gives_it_back_to_the_rule(env, monkeypatch):
+    server, client = env
+    (a,) = _pictures(server, "smart-undo-claim", [5])
+    set_id = _smart(client, "Undo claim", "tag=smart-undo-claim&min_score=4")
+    r = client.post(f"/picture_sets/{set_id}/members", json={"picture_ids": [a]})
+    assert r.status_code == 200, r.text
+    assert _row(client, set_id)["smart"]["custom"] is True
+
+    r = client.post("/operations/undo")
+    assert r.status_code == 200, r.text
+    assert _row(client, set_id)["smart"]["custom"] is False
+    _set_score(server, a, 1)
+    refresh_smart_sets(server)
+    assert _members(client, set_id) == set()
+
+    # Redo puts back the owner's row the rule took out after the undo, and
+    # tells the grid to draw the card's set tabs again.
+    announced = []
+    real_notify = server.vault.notify
+
+    def _capture(event_type, data=None):
+        if isinstance(data, dict) and data.get("fields") == ["set_ids"]:
+            announced.append(data["picture_ids"])
+        return real_notify(event_type, data)
+
+    monkeypatch.setattr(server.vault, "notify", _capture)
+    r = client.post("/operations/redo")
+    assert r.status_code == 200, r.text
+    assert _members(client, set_id) == {a}
+    assert announced == [[a]]
+    assert _row(client, set_id)["smart"]["custom"] is True
+
+
+def test_undoing_a_claim_on_a_deleted_smart_set_says_it_was_skipped(env):
+    server, client = env
+    (a,) = _pictures(server, "smart-undo-gone", [5])
+    set_id = _smart(client, "Undo gone", "tag=smart-undo-gone&min_score=4")
+    r = client.post(f"/picture_sets/{set_id}/members", json={"picture_ids": [a]})
+    assert r.status_code == 200, r.text
+    assert client.delete(f"/picture_sets/{set_id}").status_code == 200
+
+    r = client.post("/operations/undo")
+    assert r.status_code == 200, r.text
+    assert r.json()["skipped"] == [{"kind": "set", "count": 1, "target_ids": [set_id]}]
+    assert r.json()["nothing_applied"] is True
+
+
+def test_an_ordinary_set_is_not_recorded_as_a_smart_set(env):
+    server, client = env
+    (a,) = _pictures(server, "smart-plain-set", [5])
+    r = client.post("/picture_sets", json={"name": "Plain"})
+    assert r.status_code == 200, r.text
+    set_id = r.json()["picture_set"]["id"]
+    r = client.post(f"/picture_sets/{set_id}/members", json={"picture_ids": [a]})
+    assert r.status_code == 200, r.text
+
+    recorded = server.vault.db.run_task(
+        lambda session: (
+            session.exec(select(Operation).order_by(Operation.id.desc()))
+            .first()
+            .after_state
+        )
+    )
+    assert json.loads(recorded) == {str(a): {"sets": [set_id]}}
+
+
+def test_an_undo_leaves_a_smart_set_it_did_not_touch_alone(env):
+    server, client = env
+    (a,) = _pictures(server, "smart-undo-other", [5])
+    claimed = _smart(client, "Undo claimed", "tag=smart-undo-other")
+    r = client.post(f"/picture_sets/{claimed}/members", json={"picture_ids": [a]})
+    assert r.status_code == 200, r.text
+    # A rule row the refresh writes after the hand edit stays the rule's.
+    other = _smart(client, "Undo other", "tag=smart-undo-other")
+    assert _members(client, other) == {a}
+
+    r = client.post("/operations/undo")
+    assert r.status_code == 200, r.text
+    assert _row(client, claimed)["smart"]["custom"] is False
+    assert _row(client, other)["smart"]["custom"] is False
+
+
 def test_a_locked_smart_set_is_a_snapshot(env):
     server, client = env
     a, b = _pictures(server, "smart-lock", [5, 2])
@@ -372,8 +480,8 @@ def test_a_rule_refused_again_after_a_refresh_succeeds_is_logged_again(env, capl
         r.getMessage() for r in caplog.records if r.name == smart_set_refresher.__name__
     ]
     refusal = (
-        f"Smart set {set_id} is not refreshed: the listing refuses its filter "
-        f"{refused!r}:"
+        f"Smart set {set_id} is not refreshed in library "
+        f"{server.vault.library_uuid}: the listing refuses its filter {refused!r}:"
     )
     assert len(warnings) == 2
     assert all(warning.startswith(refusal) for warning in warnings)
@@ -381,7 +489,8 @@ def test_a_rule_refused_again_after_a_refresh_succeeds_is_logged_again(env, capl
 
 def test_the_set_list_says_why_the_refresh_refused_a_stored_rule(env):
     """The owner sees why a smart set stopped changing: the listing's own
-    refusal from the last refresh, gone once the rule is accepted again."""
+    refusal from the last refresh, gone once the rule is accepted again, and
+    the save check's refusal for a rule no refresh has tried yet."""
     server, client = env
     accepted = "tag=smart-refused-list"
     refused = f"{accepted}&tag_confidence_below=hat%3A1.5"
@@ -406,14 +515,37 @@ def test_the_set_list_says_why_the_refresh_refused_a_stored_rule(env):
     refresh_smart_sets(server, [set_id])
     store(accepted)
     refresh_smart_sets(server, [set_id])
+    # As after a restart: no refresh has seen this rule, and it is refused.
     store(refused)
-    assert _row(client, set_id)["smart"]["refused"] is None
+    assert _row(client, set_id)["smart"]["refused"].startswith(
+        "Invalid tag confidence 'hat:1.5'"
+    )
 
 
-def test_a_refused_rule_is_logged_once_in_each_library(env, caplog, tmp_path):
+def test_a_refused_rule_is_logged_once_in_each_library(
+    env, caplog, tmp_path, monkeypatch
+):
     """Set ids start again in each library, so a set with the same id and rule
-    in another library is another set: its refusal is logged there too."""
+    in another library is another set: its refusal is logged there too, and
+    each line names its library."""
     server, _ = env
+    # The module's refresher runs passes of its own, in whichever library is
+    # open when its timer fires. Keep it out while this test switches library:
+    # no new events reach it, a pending pass is dropped, a running one ends.
+    # The next event after the test schedules a pass as usual.
+    refresher = server.smart_set_refresher
+    monkeypatch.setattr(server, "smart_set_refresher", None)
+    deadline = time.monotonic() + 10
+    while True:
+        with refresher._lock:
+            if refresher._timer is not None:
+                refresher._timer.cancel()
+                refresher._timer = None
+            refresher._rerun = False
+            if not refresher._running:
+                break
+        assert time.monotonic() < deadline, "the module's refresh pass never ended"
+        time.sleep(0.01)
     refused = "tag=smart-refused-library&tag_confidence_below=hat%3A1.5"
 
     def add_refused_set(session, set_id=None):
@@ -427,24 +559,31 @@ def test_a_refused_rule_is_logged_once_in_each_library(env, caplog, tmp_path):
         return int(picture_set.id)
 
     original = server.library_registry.active_library()
-    other = server.library_registry.create(str(tmp_path / "other"), "Other")
     with caplog.at_level(logging.WARNING, logger=smart_set_refresher.__name__):
         set_id = server.vault.db.run_task(add_refused_set)
         refresh_smart_sets(server, [set_id])
-        server.library_switch.switch_to(other.uuid)
+        # The module's server is shared: forget the library this test adds.
+        other = server.library_registry.create(str(tmp_path / "other"), "Other")
         try:
+            server.library_switch.switch_to(other.uuid)
             assert server.vault.db.run_task(add_refused_set, set_id) == set_id
             refresh_smart_sets(server, [set_id])
             refresh_smart_sets(server, [set_id])
         finally:
             server.library_switch.switch_to(original.uuid)
+            server.library_registry.forget(other.id)
         refresh_smart_sets(server, [set_id])
-    refusal = (
-        f"Smart set {set_id} is not refreshed: the listing refuses its filter "
-        f"{refused!r}:"
-    )
-    logged = [r for r in caplog.records if r.getMessage().startswith(refusal)]
+    logged = [
+        r.getMessage()
+        for r in caplog.records
+        if r.getMessage().startswith(f"Smart set {set_id} is not refreshed")
+    ]
     assert len(logged) == 2
+    for message, library in zip(logged, (original, other)):
+        assert message.startswith(
+            f"Smart set {set_id} is not refreshed in library {library.uuid}: "
+            f"the listing refuses its filter {refused!r}:"
+        )
 
 
 def test_a_sets_projects_scope_its_filter(env):
@@ -558,6 +697,19 @@ def test_a_character_ids_value_that_is_no_person_id_is_ignored(
         assert answers[0] == answers[1], path
 
 
+@pytest.mark.parametrize("person", [pytest.param(str(2**63), id="past-64-bits"), "٣"])
+def test_the_stats_refuse_a_person_id_that_is_no_number(env, person):
+    """The stats refuse "nobody" already. The first is past what a database
+    id holds, and ``int()`` would read the second as person 3."""
+    _, client = env
+    for character_id in (person, "nobody"):
+        r = client.get("/pictures/stats", params={"character_id": character_id})
+        assert (r.status_code, r.json().get("detail")) == (
+            400,
+            "Invalid character_id",
+        ), character_id
+
+
 @pytest.mark.parametrize(
     "person", ["³", "nobody", pytest.param(str(2**63), id="past-64-bits")]
 )
@@ -581,12 +733,68 @@ def test_the_likeness_sort_answers_a_person_id_that_is_no_number(env, person):
 
 def test_the_likeness_sort_refuses_reference_person_zero(env):
     """No person has id 0. Read as no reference, a 0 would have the count
-    count every picture with a face while the listing stays empty."""
+    count every picture with a face while the listing stays empty. A set's
+    listing refuses it the same way."""
     _, client = env
     params = {"sort": "CHARACTER_LIKENESS", "reference_character_id": "0"}
-    for path in ("/pictures", "/pictures/count"):
+    r = client.post("/picture_sets", json={"name": f"Zero likeness {uuid.uuid4()}"})
+    set_id = r.json()["picture_set"]["id"]
+    for path in ("/pictures", "/pictures/count", f"/picture_sets/{set_id}"):
         r = client.get(path, params=params)
         assert r.status_code == 400, (path, r.text)
+
+
+@pytest.mark.parametrize(
+    "person", ["³", "nobody", pytest.param(str(2**63), id="past-64-bits")]
+)
+def test_a_sets_likeness_sort_answers_a_person_id_that_is_no_number(env, person):
+    """A person matches no face, and a reference must name someone, as the
+    listing answers them."""
+    server, client = env
+    alike, other = _pictures(server, "set-likeness", [3, 3])
+    r = client.post("/characters", json={"name": f"Set likeness {uuid.uuid4()}"})
+    assert r.status_code == 200, r.text
+    reference = r.json()["character"]["id"]
+
+    def add_faces(session):
+        for picture_id, character_id in ((alike, reference), (other, None)):
+            session.add(
+                Face(
+                    picture_id=picture_id,
+                    frame_index=0,
+                    face_index=0,
+                    character_id=character_id,
+                    bbox=[0, 0, 10, 10],
+                    features=np.ones(3, dtype=np.float32).tobytes(),
+                )
+            )
+        session.commit()
+
+    server.vault.db.run_task(add_faces)
+    r = client.post("/picture_sets", json={"name": f"Set likeness {uuid.uuid4()}"})
+    set_id = r.json()["picture_set"]["id"]
+    r = client.post(
+        f"/picture_sets/{set_id}/members", json={"picture_ids": [alike, other]}
+    )
+    assert r.status_code in (200, 201), r.text
+
+    def pictures(**params):
+        r = client.get(
+            f"/picture_sets/{set_id}", params={"sort": "CHARACTER_LIKENESS", **params}
+        )
+        assert r.status_code == 200, (params, r.text)
+        return [picture["id"] for picture in r.json()["pictures"]]
+
+    assert pictures(character_id=person, reference_character_id=reference) == []
+    assert pictures(character_id=reference, reference_character_id=reference) == [alike]
+    r = client.get(
+        f"/picture_sets/{set_id}",
+        params={"sort": "CHARACTER_LIKENESS", "reference_character_id": person},
+    )
+    assert (r.status_code, r.json().get("detail")) == (
+        400,
+        "reference_character_id must be a person's id",
+    )
 
 
 def test_a_rule_whose_person_id_is_no_number_refreshes_to_nothing(env, caplog):
@@ -876,7 +1084,7 @@ def test_a_failed_refresh_after_a_project_delete_is_logged(env, monkeypatch, cap
         client, "Refresh fails", "tag=smart-refresh-fails", project_ids=[project_id]
     )
 
-    def fail(server_, set_ids=None):
+    def fail(server_, set_ids=None, origin_client_id=None):
         raise RuntimeError("refresh broke")
 
     monkeypatch.setattr("pixlstash.routes.projects.refresh_smart_sets", fail)
@@ -888,3 +1096,84 @@ def test_a_failed_refresh_after_a_project_delete_is_logged(env, monkeypatch, cap
     [record] = [r for r in caplog.records if "refresh broke" in r.getMessage()]
     assert f"[{set_id}]" in record.getMessage()
     assert f"project {project_id}" in record.getMessage()
+
+
+def _refresh_events(monkeypatch, server):
+    """The CHANGED_PICTURES events smart-set refreshes send from now on."""
+    events = []
+    real_notify = server.vault.notify
+
+    def capture(event_type, data=None):
+        if (
+            event_type == EventType.CHANGED_PICTURES
+            and isinstance(data, dict)
+            and data.get("source") == smart_set_refresher.SMART_SET_SOURCE
+        ):
+            events.append(data)
+        return real_notify(event_type, data)
+
+    monkeypatch.setattr(server.vault, "notify", capture)
+    return events
+
+
+def test_a_refresh_a_route_runs_names_the_tab_that_asked(env, monkeypatch):
+    """Creating, resetting and the project delete each refresh smart sets, and
+    the tab that asked sees its own change: the events carry its client id, so
+    it does not take its own change for one from outside the app."""
+    server, client = env
+    tab = {"X-Client-Id": "test-tab-smart-origin"}
+    a, b = _pictures(server, "smart-origin", [5, 5])
+    project_id = client.post("/projects", json={"name": "Origin scope"}).json()["id"]
+    r = client.patch(
+        "/pictures/project", json={"picture_ids": [a], "project_id": project_id}
+    )
+    assert r.status_code == 200, r.text
+    events = _refresh_events(monkeypatch, server)
+
+    r = client.post(
+        "/picture_sets",
+        json={
+            "name": "Origin",
+            "smart_filter": "tag=smart-origin",
+            "project_ids": [project_id],
+        },
+        headers=tab,
+    )
+    assert r.status_code == 200, r.text
+    set_id = r.json()["picture_set"]["id"]
+    assert _members(client, set_id) == {a}
+    created = list(events)
+
+    assert client.delete(f"/picture_sets/{set_id}/members/{a}").status_code == 200
+    events.clear()
+    r = client.patch(f"/picture_sets/{set_id}", json={"smart_reset": True}, headers=tab)
+    assert r.status_code == 200, r.text
+    assert _members(client, set_id) == {a}
+    reset = list(events)
+
+    events.clear()
+    r = client.delete(f"/projects/{project_id}", headers=tab)
+    assert r.status_code == 200, r.text
+    assert _members(client, set_id) == {a, b}
+    deleted = list(events)
+
+    for route, sent in (("create", created), ("reset", reset), ("delete", deleted)):
+        assert sent, f"{route} sent no refresh event"
+        assert {e.get("origin_client_id") for e in sent} == {"test-tab-smart-origin"}, (
+            route,
+            sent,
+        )
+
+
+def test_a_background_refresh_names_no_tab(env, monkeypatch):
+    server, client = env
+    (a,) = _pictures(server, "smart-no-origin", [1])
+    set_id = _smart(client, "No origin", "tag=smart-no-origin&min_score=4")
+    events = _refresh_events(monkeypatch, server)
+    _set_score(server, a, 5)
+
+    refresh_smart_sets(server)
+
+    assert _members(client, set_id) == {a}
+    assert events
+    assert all(e.get("origin_client_id") is None for e in events)
