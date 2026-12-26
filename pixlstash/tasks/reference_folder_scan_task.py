@@ -79,7 +79,7 @@ from pixlstash.services.layout_move_service import (
 from pixlstash.services.move_reconciliation_service import record_pending_reviews
 from pixlstash.utils.library_layout import DEFAULT_LAYOUT, parse_layout
 from pixlstash.utils.reference_folder_watcher import ROOT_INTERNAL_DIRS, _DEBOUNCE_S
-from pixlstash.utils.path_utils import path_is_within
+from pixlstash.utils.path_utils import open_resolved, path_is_within
 from pixlstash.utils.reference_folder_validator import (
     folder_unreadable,
     open_reference_picture,
@@ -2003,7 +2003,7 @@ class ReferenceFolderScanTask(BaseTask):
             An unsaved Picture instance ready for insertion.
         """
         if self._is_root:
-            source = open(file_path, "rb")
+            source = open_resolved(file_path)
         else:
             source = self._open_picture(file_path)
         with source as fh:

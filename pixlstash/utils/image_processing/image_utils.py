@@ -44,6 +44,7 @@ from pixlstash.utils.image_processing.video_utils import VideoUtils
 from pixlstash.utils.path_utils import (
     lexically_within,
     may_be_file,
+    open_resolved,
     require_regular_file,
 )
 
@@ -1390,8 +1391,7 @@ class ImageUtils:
     @staticmethod
     def calculate_hash_from_file_path(file_path: str) -> str:
         """Compute a content hash for a file on disk."""
-        require_regular_file(file_path)
-        with open(file_path, "rb") as f:
+        with open_resolved(file_path) as f:
             return ImageUtils.calculate_hash_from_file(f, file_path)
 
     @staticmethod

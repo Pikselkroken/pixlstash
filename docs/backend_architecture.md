@@ -3100,8 +3100,10 @@ and on the reads named in the list below:
   scan opens each new file through `Vault.open_picture`, which refuses the
   same links and reads the target it checked, so such a link is never indexed.
   The thumbnail task opens its pictures the same way. The owner's original is
-  checked by name before it is opened. The root scan indexes links as they are.
-  What keeps the
+  checked by name before it is opened. The root scan indexes links as they are,
+  but it opens each file through `path_utils.open_resolved`, as the hash
+  (`ImageUtils.calculate_hash_from_file_path`) does: the type is checked on the
+  open handle, so a named pipe is skipped and never holds the scan. What keeps the
   link trustworthy is that restore creates regular files only: it refuses every
   other archive member (`_safe_member_target`), except a hard link between two
   library files, which it copies (see "A backup stores every file in full"
