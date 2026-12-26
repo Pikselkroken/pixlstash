@@ -16,6 +16,7 @@ from types import SimpleNamespace
 import pytest
 
 from pixlstash.hub.db import HubDatabase
+from pixlstash.routes.model_moves import _finish_relocation, _register_or_reuse
 from pixlstash.routes.workflows import RunGroup, _mark_live_downloads
 from pixlstash.services import comfyui_templates, model_downloads
 from pixlstash.services.model_downloads import (
@@ -31,6 +32,8 @@ from pixlstash.services.model_downloads import (
     start_download,
     trusted_live_link,
 )
+from pixlstash.services.builtin_models import BUILTIN_MODEL_DIR_ENV
+from pixlstash.services.managed_model_store import relocatable_identity
 from pixlstash.services.model_folder_scanner import ModelFolderScanner
 from pixlstash.services.model_mover import PARTIAL_SUFFIX, SHELF_IO_LOCK
 from pixlstash.services import workflow_run_service
@@ -1051,6 +1054,247 @@ def test_a_cancel_after_the_commit_says_no_and_the_file_lands(
         done = _wait(entry["id"])
     assert done["status"] == STATUS_DONE
     assert (chosen / "landing.safetensors").is_file()
+
+
+@pytest.fixture
+def store(hub, tmp_path):
+    """The managed store as the only folder, with a `loras` subfolder."""
+    path = tmp_path / "store"
+    (path / "loras").mkdir(parents=True)
+    with hub.transaction() as conn:
+        folder_id = conn.execute(
+            "INSERT INTO model_folder (path, kind, owner, movable, created_at) "
+            "VALUES (?, 'managed', 'pixlstash', 'root_only', "
+            "'2026-10-14T00:00:00+00:00')",
+            (str(path),),
+        ).lastrowid
+    return path, int(folder_id)
+
+
+def _while_waiting(hub, adapter_bytes, file, move):
+    """Download *file*, and run *move* while it waits to publish.
+
+    *move* runs under ``SHELF_IO_LOCK``, as every move does, once every byte
+    is in the partial file. Returns the ended download.
+    """
+    with SHELF_IO_LOCK:
+        entry = start_download(hub, file)
+        deadline = time.monotonic() + 5
+        while next(d for d in live_downloads() if d["id"] == entry["id"])[
+            "received"
+        ] < len(adapter_bytes):
+            assert time.monotonic() < deadline
+            time.sleep(0.02)
+        move()
+    return _wait(entry["id"])
+
+
+def _relocate(hub, folder_id, old, new, carry=None):
+    """End a relocation of *old* to *new* as the relocate route does.
+
+    The files are left to *carry*, called with both paths; then the new path
+    is registered, given the folder's role and the old row dropped.
+    """
+    (new / "loras").mkdir(parents=True, exist_ok=True)
+    if carry is not None:
+        carry(old, new)
+    row = hub.fetchone("SELECT kind, path FROM model_folder WHERE id = ?", (folder_id,))
+    identity = relocatable_identity(row)
+    assert identity is not None
+    new_id = _register_or_reuse(hub, str(new))
+    _finish_relocation(hub, folder_id, new_id, identity)
+    return new_id
+
+
+def _carry_partial(name):
+    def carry(old, new):
+        os.replace(
+            old / "loras" / f"{name}{PARTIAL_SUFFIX}",
+            new / "loras" / f"{name}{PARTIAL_SUFFIX}",
+        )
+
+    return carry
+
+
+def test_a_download_that_finishes_while_the_store_moves_lands_in_the_new_store(
+    hub, store, adapter_bytes, linked, tmp_path
+):
+    """Wrong if it fails, or lands in the old folder no row names (#4490)."""
+    old, store_id = store
+    new = tmp_path / "new-store"
+    moved = {}
+
+    def move():
+        moved["id"] = _relocate(hub, store_id, old, new)
+
+    with serve_bytes(adapter_bytes) as url:
+        linked(url)
+        done = _while_waiting(hub, adapter_bytes, "follows.safetensors", move)
+    assert done["status"] == STATUS_DONE, done
+    assert done["folder_path"] == str(new)
+    assert (new / "loras" / "follows.safetensors").read_bytes() == adapter_bytes
+    row = hub.fetchone(
+        "SELECT model_id FROM model_file WHERE model_folder_id = ? AND relpath = ?",
+        (moved["id"], "loras/follows.safetensors"),
+    )
+    assert row is not None and row["model_id"] == done["model_id"]
+    assert os.listdir(old / "loras") == []
+    assert os.listdir(new / "loras") == ["follows.safetensors"]
+
+
+def test_a_download_follows_the_store_to_another_drive(
+    hub, store, adapter_bytes, linked, tmp_path, monkeypatch
+):
+    old, store_id = store
+    new = tmp_path / "far-store"
+    monkeypatch.setattr(model_downloads, "same_device", lambda *args: False)
+    with serve_bytes(adapter_bytes) as url:
+        linked(url)
+        done = _while_waiting(
+            hub,
+            adapter_bytes,
+            "far.safetensors",
+            lambda: _relocate(hub, store_id, old, new),
+        )
+    assert done["status"] == STATUS_DONE, done
+    assert (new / "loras" / "far.safetensors").read_bytes() == adapter_bytes
+    assert os.listdir(old / "loras") == []
+
+
+@pytest.fixture
+def builtin_folder(hub, tmp_path, monkeypatch):
+    """PixlStash's own download folder, marked to take model downloads."""
+    path = tmp_path / "downloaded_models"
+    (path / "loras").mkdir(parents=True)
+    monkeypatch.setenv(BUILTIN_MODEL_DIR_ENV, str(path))
+    with hub.transaction() as conn:
+        folder_id = conn.execute(
+            "INSERT INTO model_folder (path, kind, owner, movable, "
+            "is_download_target, created_at) VALUES (?, 'foreign', 'pixlstash', "
+            "'root_only', 1, '2026-10-14T00:00:00+00:00')",
+            (str(path),),
+        ).lastrowid
+    return path, int(folder_id)
+
+
+def test_a_download_the_move_carried_along_lands_where_it_was_carried(
+    hub, builtin_folder, adapter_bytes, linked, tmp_path, monkeypatch
+):
+    """The download folder's move takes every file, the partial one included,
+    and drops the download mark with the old row."""
+    old, folder_id = builtin_folder
+    new = tmp_path / "moved_models"
+
+    def move():
+        _relocate(hub, folder_id, old, new, _carry_partial("carried.safetensors"))
+        monkeypatch.setenv(BUILTIN_MODEL_DIR_ENV, str(new))
+
+    with serve_bytes(adapter_bytes) as url:
+        linked(url)
+        done = _while_waiting(hub, adapter_bytes, "carried.safetensors", move)
+    assert done["status"] == STATUS_DONE, done
+    assert os.listdir(new / "loras") == ["carried.safetensors"]
+
+
+def test_a_download_carried_along_half_written_is_not_kept(
+    hub, builtin_folder, adapter_bytes, linked, tmp_path, monkeypatch
+):
+    """Wrong if the cut copy is registered, or left in the new folder."""
+    old, folder_id = builtin_folder
+    new = tmp_path / "moved_models"
+
+    def carry_half(old, new):
+        partial = old / "loras" / f"cut.safetensors{PARTIAL_SUFFIX}"
+        carried = new / "loras" / f"cut.safetensors{PARTIAL_SUFFIX}"
+        carried.write_bytes(partial.read_bytes()[: len(adapter_bytes) // 2])
+        partial.unlink()
+
+    def move():
+        _relocate(hub, folder_id, old, new, carry_half)
+        monkeypatch.setenv(BUILTIN_MODEL_DIR_ENV, str(new))
+
+    with serve_bytes(adapter_bytes) as url:
+        linked(url)
+        done = _while_waiting(hub, adapter_bytes, "cut.safetensors", move)
+    assert done["status"] == STATUS_FAILED, done
+    assert "before it had finished downloading" in done["error"]
+    assert os.listdir(new / "loras") == []
+    assert hub.fetchone("SELECT 1 FROM model_file") is None
+
+
+def test_a_download_follows_its_folder_renamed_in_place(
+    hub, target, adapter_bytes, linked, tmp_path
+):
+    chosen, chosen_id = target
+    renamed = tmp_path / "renamed"
+
+    def rename():
+        os.rename(chosen, renamed)
+        with hub.transaction() as conn:
+            conn.execute(
+                "UPDATE model_folder SET path = ? WHERE id = ?",
+                (str(renamed), chosen_id),
+            )
+
+    with serve_bytes(adapter_bytes) as url:
+        linked(url)
+        done = _while_waiting(hub, adapter_bytes, "renamed.safetensors", rename)
+    assert done["status"] == STATUS_DONE, done
+    assert os.listdir(renamed / "loras") == ["renamed.safetensors"]
+    assert hub.fetchone(
+        "SELECT 1 FROM model_file WHERE model_folder_id = ? AND relpath = ?",
+        (chosen_id, "loras/renamed.safetensors"),
+    )
+
+
+def test_a_download_whose_folder_was_forgotten_fails_and_goes_nowhere_else(
+    hub, target, adapter_bytes, linked, tmp_path
+):
+    """Wrong if it lands in the default folder: only a moved folder is followed."""
+    chosen, chosen_id = target
+
+    def forget():
+        with hub.transaction() as conn:
+            conn.execute("DELETE FROM model_folder WHERE id = ?", (chosen_id,))
+
+    with serve_bytes(adapter_bytes) as url:
+        linked(url)
+        done = _while_waiting(hub, adapter_bytes, "orphan.safetensors", forget)
+    assert done["status"] == STATUS_FAILED, done
+    assert "removed from the model folders" in done["error"]
+    assert os.listdir(chosen / "loras") == []
+    assert os.listdir(tmp_path / "default") == []
+
+
+def test_a_followed_download_leaves_another_download_of_its_name_alone(
+    hub, store, adapter_bytes, linked, tmp_path
+):
+    """Wrong if the other download's partial file is replaced or removed."""
+    old, store_id = store
+    new = tmp_path / "new-store"
+    other = new / "loras" / f"twice.safetensors{PARTIAL_SUFFIX}"
+
+    def move():
+        _relocate(hub, store_id, old, new)
+        other.write_bytes(b"the other download's bytes")
+        model_downloads._downloads["other"] = {
+            "id": "other",
+            "file": "twice.safetensors",
+            "_target": str(new / "loras" / "twice.safetensors"),
+            "status": "running",
+            "received": 0,
+            "total": 0,
+            "ended_at": None,
+        }
+
+    with serve_bytes(adapter_bytes) as url:
+        linked(url)
+        done = _while_waiting(hub, adapter_bytes, "twice.safetensors", move)
+    model_downloads._downloads.pop("other")
+    assert done["status"] == STATUS_FAILED, done
+    assert "already being downloaded" in done["error"]
+    assert other.read_bytes() == b"the other download's bytes"
+    assert os.listdir(old / "loras") == []
 
 
 def test_two_spellings_of_one_file_are_one_download(hub, target, adapter_bytes, linked):

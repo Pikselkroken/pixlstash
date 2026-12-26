@@ -414,7 +414,7 @@ test.describe("rows as editors", () => {
     await page.keyboard.press("Space");
     await expect(stage(page, "Face detailer")).toHaveAttribute("aria-pressed", "true");
     await expect(bar(page)).toContainText("1 unsaved change");
-    // Polled, here and below: the bar counts an edit before its write is sent.
+    // Polled: the bar counts the change before its write reaches the fake.
     await expect.poll(() => net.changePuts.at(-1)?.stages).toEqual({ face_detailer: true });
 
     await openLoras(page);

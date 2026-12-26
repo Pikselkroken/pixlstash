@@ -20,9 +20,11 @@ import numpy as np
 import pytest
 from fastapi.testclient import TestClient
 from sqlalchemy import event
+from sqlmodel import select
 
 from pixlstash.db_models import (
     Face,
+    Operation,
     Picture,
     PictureProjectMember,
     PictureSet,
@@ -287,6 +289,112 @@ def test_putting_back_a_removed_picture_lets_the_filter_keep_it(env):
     refresh_smart_sets(server)
     assert _members(client, set_id) == {a}
     assert _row(client, set_id)["smart"]["removed"] == []
+
+
+def test_undoing_a_removal_gives_the_picture_back_to_the_rule(env):
+    server, client = env
+    (a,) = _pictures(server, "smart-undo-removal", [5])
+    set_id = _smart(client, "Undo removal", "tag=smart-undo-removal&min_score=4")
+    assert client.delete(f"/picture_sets/{set_id}/members/{a}").status_code == 200
+
+    r = client.post("/operations/undo")
+    assert r.status_code == 200, r.text
+    assert _members(client, set_id) == {a}
+    assert _row(client, set_id)["smart"]["removed"] == []
+    assert _row(client, set_id)["smart"]["custom"] is False
+
+    r = client.post("/operations/redo")
+    assert r.status_code == 200, r.text
+    assert _members(client, set_id) == set()
+    assert _row(client, set_id)["smart"]["removed"] == [a]
+    client.post("/operations/undo")
+
+    # The row is the rule's again, so it leaves when the rule stops matching.
+    _set_score(server, a, 1)
+    refresh_smart_sets(server)
+    assert _members(client, set_id) == set()
+
+
+def test_undoing_a_hand_add_of_a_rule_row_gives_it_back_to_the_rule(env, monkeypatch):
+    server, client = env
+    (a,) = _pictures(server, "smart-undo-claim", [5])
+    set_id = _smart(client, "Undo claim", "tag=smart-undo-claim&min_score=4")
+    r = client.post(f"/picture_sets/{set_id}/members", json={"picture_ids": [a]})
+    assert r.status_code == 200, r.text
+    assert _row(client, set_id)["smart"]["custom"] is True
+
+    r = client.post("/operations/undo")
+    assert r.status_code == 200, r.text
+    assert _row(client, set_id)["smart"]["custom"] is False
+    _set_score(server, a, 1)
+    refresh_smart_sets(server)
+    assert _members(client, set_id) == set()
+
+    # Redo puts back the owner's row the rule took out after the undo, and
+    # tells the grid to draw the card's set tabs again.
+    announced = []
+    real_notify = server.vault.notify
+
+    def _capture(event_type, data=None):
+        if isinstance(data, dict) and data.get("fields") == ["set_ids"]:
+            announced.append(data["picture_ids"])
+        return real_notify(event_type, data)
+
+    monkeypatch.setattr(server.vault, "notify", _capture)
+    r = client.post("/operations/redo")
+    assert r.status_code == 200, r.text
+    assert _members(client, set_id) == {a}
+    assert announced == [[a]]
+    assert _row(client, set_id)["smart"]["custom"] is True
+
+
+def test_undoing_a_claim_on_a_deleted_smart_set_says_it_was_skipped(env):
+    server, client = env
+    (a,) = _pictures(server, "smart-undo-gone", [5])
+    set_id = _smart(client, "Undo gone", "tag=smart-undo-gone&min_score=4")
+    r = client.post(f"/picture_sets/{set_id}/members", json={"picture_ids": [a]})
+    assert r.status_code == 200, r.text
+    assert client.delete(f"/picture_sets/{set_id}").status_code == 200
+
+    r = client.post("/operations/undo")
+    assert r.status_code == 200, r.text
+    assert r.json()["skipped"] == [{"kind": "set", "count": 1, "target_ids": [set_id]}]
+    assert r.json()["nothing_applied"] is True
+
+
+def test_an_ordinary_set_is_not_recorded_as_a_smart_set(env):
+    server, client = env
+    (a,) = _pictures(server, "smart-plain-set", [5])
+    r = client.post("/picture_sets", json={"name": "Plain"})
+    assert r.status_code == 200, r.text
+    set_id = r.json()["picture_set"]["id"]
+    r = client.post(f"/picture_sets/{set_id}/members", json={"picture_ids": [a]})
+    assert r.status_code == 200, r.text
+
+    recorded = server.vault.db.run_task(
+        lambda session: (
+            session.exec(select(Operation).order_by(Operation.id.desc()))
+            .first()
+            .after_state
+        )
+    )
+    assert json.loads(recorded) == {str(a): {"sets": [set_id]}}
+
+
+def test_an_undo_leaves_a_smart_set_it_did_not_touch_alone(env):
+    server, client = env
+    (a,) = _pictures(server, "smart-undo-other", [5])
+    claimed = _smart(client, "Undo claimed", "tag=smart-undo-other")
+    r = client.post(f"/picture_sets/{claimed}/members", json={"picture_ids": [a]})
+    assert r.status_code == 200, r.text
+    # A rule row the refresh writes after the hand edit stays the rule's.
+    other = _smart(client, "Undo other", "tag=smart-undo-other")
+    assert _members(client, other) == {a}
+
+    r = client.post("/operations/undo")
+    assert r.status_code == 200, r.text
+    assert _row(client, claimed)["smart"]["custom"] is False
+    assert _row(client, other)["smart"]["custom"] is False
 
 
 def test_a_locked_smart_set_is_a_snapshot(env):

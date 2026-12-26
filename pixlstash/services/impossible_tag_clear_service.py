@@ -9,7 +9,8 @@ is durable training signal, not a silent delete. The NEG is recorded *unconditio
 here is to capture reviewed person-tag negatives for a future person-tagger.
 
 ``restore_cleared_tags`` is the undo: re-add the removed tags and clear their ledger
-entries, symmetric with a suggestion reopen.
+entries, symmetric with a suggestion reopen. Each removed tag carries the source of its
+row ("model", "human" or None), so the undo puts back who added it.
 """
 
 from collections import defaultdict
@@ -47,10 +48,11 @@ VALID_FILTERS = ("no_face", "no_humans", "object")
 
 def clear_in_session(
     session: Session, picture_ids: list[int], filters: list[str]
-) -> list[tuple[int, str]]:
+) -> list[tuple[int, str, str | None]]:
     """Remove the filter-implied tags from each picture; record a NEG per removed tag.
 
-    Returns the removed ``(picture_id, tag)`` pairs (for the undo / a toast). Commits.
+    Returns the removed ``(picture_id, tag, source)`` rows (for the undo / a toast).
+    Commits.
     """
     if not picture_ids or not filters:
         return []
@@ -66,7 +68,7 @@ def clear_in_session(
         picture_ids = [pid for pid in picture_ids if pid not in locked]
     if not picture_ids:
         return []
-    removed: list[tuple[int, str]] = []
+    removed: list[tuple[int, str, str | None]] = []
     # One snapshot/compare over the whole selection so the stale cached smart scores
     # are cleared in a single bulk UPDATE rather than one write per picture.
     with invalidate_on_anomaly_change(
@@ -79,9 +81,9 @@ def clear_in_session(
 
 def _clear_tags_in_session(
     session: Session, picture_ids: list[int], filters: list[str]
-) -> list[tuple[int, str]]:
+) -> list[tuple[int, str, str | None]]:
     """Remove the filter-implied tags and record a NEG per removed tag. No commit."""
-    removed: list[tuple[int, str]] = []
+    removed: list[tuple[int, str, str | None]] = []
     for chunk in chunked(list(picture_ids)):
         faced = set(
             session.exec(
@@ -116,36 +118,43 @@ def _clear_tags_in_session(
                     # outlives the lost Tag row (mirrors the suggestion-accept path).
                     record_human_label(session, pid, row.tag, NEG)
                     session.delete(row)
-                    removed.append((pid, row.tag))
+                    removed.append((pid, row.tag, row.source))
             session.flush()
             recompute_anomaly_tag_uncertainty(session, pid)
     return removed
 
 
-def restore_in_session(session: Session, pairs: list[tuple[int, str]]) -> list[int]:
-    """Re-add removed tags and clear their ledger entries (undo). Returns touched pids."""
+def restore_in_session(
+    session: Session, pairs: list[tuple[int, str, str | None]]
+) -> list[int]:
+    """Re-add removed tags with their source and clear their ledger entries (undo).
+
+    Returns touched pids.
+    """
     # Skip any picture that has since become frozen by a locked set - restoring a
     # tag onto it would mutate the frozen set's labels.
-    locked = locked_picture_ids(session, [pid for pid, _tag in pairs])
+    locked = locked_picture_ids(session, [pid for pid, _tag, _source in pairs])
     if locked:
         logger.info(
             "Impossible-tag restore: skipping %d locked picture(s) %s",
             len(locked),
             sorted(locked),
         )
-        pairs = [(pid, tag) for pid, tag in pairs if pid not in locked]
+        pairs = [row for row in pairs if row[0] not in locked]
     touched: set[int] = set()
     # Clearing the ledger entries reverses the human NEGs the clear recorded, which
     # moves the scorer's anomaly inputs back - invalidate in one bulk UPDATE.
     with invalidate_on_anomaly_change(
-        session, [pid for pid, _tag in pairs], context="impossible-tag restore"
+        session,
+        [pid for pid, _tag, _source in pairs],
+        context="impossible-tag restore",
     ):
-        for pid, tag in pairs:
+        for pid, tag, source in pairs:
             existing = session.exec(
                 select(Tag).where(Tag.picture_id == pid, Tag.tag == tag)
             ).first()
             if existing is None:
-                session.add(Tag(picture_id=pid, tag=tag))
+                session.add(Tag(picture_id=pid, tag=tag, source=source))
             clear_human_label(session, pid, tag)
             touched.add(pid)
         for pid in touched:
@@ -171,27 +180,29 @@ def clear_impossible_tags(
         "Impossible-tag clear: removed %d tags across %d pictures (filters=%s), "
         "skipped %d locked",
         len(removed),
-        len({p for p, _t in removed}),
+        len({p for p, _t, _s in removed}),
         filters,
         len(skipped_locked),
     )
     return {
-        "removed": [{"picture_id": p, "tag": t} for p, t in removed],
+        "removed": [{"picture_id": p, "tag": t, "source": s} for p, t, s in removed],
         "count": len(removed),
         "skipped_locked": skipped_locked,
     }
 
 
-def restore_cleared_tags(vault: "Vault", pairs: list[tuple[int, str]]) -> dict:
+def restore_cleared_tags(
+    vault: "Vault", pairs: list[tuple[int, str, str | None]]
+) -> dict:
     """Vault wrapper for :func:`restore_in_session` (undo).
 
     ``restored`` counts the pairs actually re-added (locked pictures are skipped),
     and ``skipped_locked`` lists any picture ids frozen by a locked set."""
 
     def _run(session, restore_pairs):
-        skipped_set = locked_picture_ids(session, [p for p, _t in restore_pairs])
+        skipped_set = locked_picture_ids(session, [row[0] for row in restore_pairs])
         touched = restore_in_session(session, restore_pairs)
-        restored_pairs = [p for p, _t in restore_pairs if p not in skipped_set]
+        restored_pairs = [row for row in restore_pairs if row[0] not in skipped_set]
         return touched, sorted(skipped_set), len(restored_pairs)
 
     touched, skipped_locked, restored_count = vault.db.run_task(_run, list(pairs))

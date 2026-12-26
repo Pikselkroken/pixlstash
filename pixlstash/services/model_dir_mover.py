@@ -16,7 +16,10 @@ copied with ``copytree(symlinks=True)`` into ``<name>.pixlstash-partial`` beside
 the target, so a crash mid-copy never leaves a half-populated folder under the
 real name. Every catalogued file in the copy is checked against its ``sha256``
 (a file nobody has hashed yet is checked by size), the partial is renamed into
-place, the rows are repointed, and only then is the source removed. A cancel or
+place, the rows are repointed, and only then is the source removed. By then the
+copied files and every folder that names them are flushed to disk, since nothing
+orders writes across two drives and a power cut could otherwise leave neither
+tree. A cancel or
 a failure before the repoint removes the partial and repoints nothing; a failure
 of the repoint removes the published copy. Either way the source is untouched.
 A source that cannot be removed afterwards is a duplicate the rows do not name,
@@ -62,6 +65,7 @@ from pixlstash.services.model_mover import (
     copy_and_digest,
     discard_partial_tree,
     file_digest,
+    publish_copied_tree,
     refuse_junctions,
     require_as_planned,
     require_space,
@@ -513,7 +517,7 @@ def _copy(
         # been swapped for a link meanwhile.
         require_as_planned(plan.source_path)
         _refuse_if_taken(plan)
-        os.rename(partial, plan.destination_path)
+        publish_copied_tree(partial, plan.destination_path)
     except _CopyCancelled:
         logger.info(
             "Folder move of %s cancelled; removing %s.", plan.source_path, partial

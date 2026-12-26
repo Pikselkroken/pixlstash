@@ -251,8 +251,12 @@ def active_library_root(hub_path: str) -> str | None:
             "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'library'"
         ).fetchone():
             return None
+        # A hub from before detaching existed has no ``attached`` column yet;
+        # every library in it is attached, and the hub is migrated right after.
+        columns = {info[1] for info in connection.execute("PRAGMA table_info(library)")}
+        attached = " AND attached = 1" if "attached" in columns else ""
         row = connection.execute(
-            "SELECT path FROM library WHERE is_active = 1 AND attached = 1 LIMIT 1"
+            f"SELECT path FROM library WHERE is_active = 1{attached} LIMIT 1"
         ).fetchone()
         return str(row[0]) if row and row[0] else None
     finally:
