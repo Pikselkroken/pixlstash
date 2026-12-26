@@ -2232,6 +2232,20 @@ HIDDEN = {
         )
     ],
     "a key's name": [_bypassed(widgets_values={SECRET: 1, "o": {SECRET: 1}})],
+    "by set and get": [
+        _PRIMITIVE | {"type": "Text", "widgets_values": [SECRET]},
+        {"id": 6, "type": "SetNode", "mode": 0, "inputs": [{"name": "", "link": 50}]}
+        | {"widgets_values": ["k"]},
+        {"id": 7, "type": "GetNode", "mode": 0, "outputs": [{"links": [51]}]}
+        | {"widgets_values": ["k"]},
+        _bypassed(inputs=[{"name": "api_key", "link": 51}], widgets_values=["n", ""]),
+    ],
+    "by a name of another node": [
+        _bypassed(type="Gone", widgets_values={"text": SECRET})
+    ],
+    "slots of one name": [
+        _bypassed(outputs=[{"name": "o"}, {"name": "o", "x": SECRET}])
+    ],
     "own key": [_bypassed(widgets_values=[], mine={"x": SECRET})],
     "odd": [_bypassed(type=["Gone"], inputs=5, widgets_values=[SECRET])],
 }
@@ -2250,13 +2264,14 @@ def test_no_text_leaves_that_nothing_vouches_for(nodes, graph):
         models=[{"url": SECRET}],
         floatingLinks=[{"id": 1, "x": SECRET}],
         mine=SECRET,
+        definitions={"other": SECRET},
     )
     assert SECRET not in json.dumps(document)
     assert "a cat" in json.dumps(document), "what the workflow says goes along"
     if "rebuilt" in removed:
         return
     # As it was, once it is back: through JSON, as the hub keeps it.
-    back = put_back(document, json.loads(json.dumps(removed)))
+    back = put_back(document, json.loads(json.dumps(removed)), _KEYED)
     for key, value in layout.items():
         if key != "nodes":
             assert back[key] == value, key
@@ -2314,7 +2329,7 @@ def test_a_credential_fed_into_a_subgraph_stays(fed):
         ),
     )
     assert SECRET not in json.dumps(document)
-    back = put_back(document, json.loads(json.dumps(removed)))
+    back = put_back(document, json.loads(json.dumps(removed)), _KEYED)
     assert back["definitions"] == layout["definitions"] | {
         "subgraphs": [
             d | {"nodes": back["definitions"]["subgraphs"][0]["nodes"]}
@@ -2328,17 +2343,79 @@ def test_a_text_kept_here_follows_a_node_that_moved():
     [node] = [n for n in document["nodes"] if n["id"] == 9]
     # Deleted: its text goes with it.
     document["nodes"].remove(node)
-    assert SECRET not in json.dumps(put_back(document, removed))
+    assert SECRET not in json.dumps(put_back(document, removed, _KEYED))
     # Put in a subgraph, with another id.
     document["definitions"] = _subgraph(node | {"id": 4})
-    back = put_back(document, removed)
+    back = put_back(document, removed, _KEYED)
     [moved] = back["definitions"]["subgraphs"][0]["nodes"]
     assert moved["widgets_values"] == ["mine", SECRET]
     # One of two: PixlStash cannot tell which, and guesses none.
     document["nodes"].append(node | {"id": 5})
     with pytest.raises(TextUnplaced, match="Keyed") as refused:
-        put_back(document, removed)
+        put_back(document, removed, _KEYED)
     assert SECRET not in str(refused.value)
+
+
+_CHOICE = {
+    "Choice": {
+        "input": {
+            "required": {
+                "way": [
+                    "COMFY_DYNAMICCOMBO_V3",
+                    {
+                        "options": [
+                            {"key": "A", "inputs": {"required": {"api_key": _STRING}}},
+                            {"key": "B", "inputs": {"required": {"prompt": _STRING}}},
+                        ]
+                    },
+                ]
+            }
+        },
+        "output": [],
+    }
+}
+
+
+@pytest.mark.parametrize("info", [_KEYED | _CHOICE, _KEYED], ids=["read", "unknown"])
+def test_a_credential_never_comes_back_into_another_field(info):
+    """The place it had may be another widget's by then."""
+    layout, _why = editor_graph(_RUNS, _KEYED)
+    layout["nodes"].append(_bypassed(type="Choice", widgets_values=["A", SECRET]))
+    document, _why, removed = cloud_document(
+        _RUNS, info, layout, SECRET_FIELD_RE.search
+    )
+    node = document["nodes"][-1]
+    node["title"] = "renamed"
+    back = put_back(document, removed, info)
+    assert back["nodes"][-1]["widgets_values"] == ["A", SECRET]
+    node["widgets_values"] = ["B", ""]
+    with pytest.raises(TextUnplaced) as refused:
+        put_back(document, removed, info)
+    assert SECRET not in str(refused.value)
+    node["widgets_values"] = ["B", "a cat"]
+    assert SECRET not in json.dumps(put_back(document, removed, info))
+
+
+def test_the_other_text_of_a_moved_node_is_kept():
+    _layout, document, removed = _sent(
+        _bypassed(type="Gone", widgets_values=["a", "b"])
+    )
+    node = document["nodes"].pop()
+    assert node["widgets_values"] == ["", ""]
+    node["widgets_values"][1] = "typed"
+    document["definitions"] = _subgraph(node | {"id": 4})
+    back = put_back(document, removed, _KEYED)
+    [moved] = back["definitions"]["subgraphs"][0]["nodes"]
+    assert moved["widgets_values"] == ["a", "typed"]
+
+
+def test_a_subgraph_with_another_id_gets_its_own_back():
+    inner = [_bypassed(id=i, widgets_values=["mine", SECRET]) for i in (4, 5)]
+    _layout, document, removed = _sent(definitions=_subgraph(*inner))
+    document["definitions"]["subgraphs"][0]["id"] = "another"
+    [back] = put_back(document, removed, _KEYED)["definitions"]["subgraphs"]
+    assert back["extra"] == {"kept": SECRET}
+    assert [n["widgets_values"][1] for n in back["nodes"]] == [SECRET, SECRET]
 
 
 def test_a_value_that_does_not_fit_is_never_quoted(caplog):
@@ -2358,7 +2435,7 @@ def test_a_text_typed_over_an_emptied_one_stands():
     [node] = [n for n in document["nodes"] if n["id"] == 9]
     assert node["widgets_values"] == ["mine", ""]
     node["widgets_values"] = ["theirs", "typed"]
-    [now] = [n for n in put_back(document, removed)["nodes"] if n["id"] == 9]
+    [now] = [n for n in put_back(document, removed, _KEYED)["nodes"] if n["id"] == 9]
     assert now["widgets_values"] == ["theirs", "typed"]
 
 

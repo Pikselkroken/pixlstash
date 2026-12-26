@@ -17,6 +17,8 @@ import json
 from copy import deepcopy
 
 from pixlstash.services.comfyui_ui_graph import (
+    _GET_NODE,
+    _SET_NODE,
     _DYNAMIC_COMBO,
     _NO_DEFAULT,
     _UNSAVED_WIDGETS,
@@ -73,6 +75,7 @@ _CONTROLS = frozenset({"fixed", "increment", "decrement", "randomize", "image"})
 # The node's id in the workflow, on one the editor had to number anew.
 _OWN_ID = "pixlstash_id"
 _MAX_TRIES = 200
+_PROBE = "\x00pixlstash"
 
 
 def _wire(value, graph: dict) -> tuple[str, int] | None:
@@ -507,6 +510,11 @@ def _feeding_secrets(layout: dict, is_secret) -> set[tuple[str, str]]:
             found.add(key)
             left += links_into(key[0], node)
             kind = str(node.get("type"))
+            if kind == _GET_NODE:
+                # Joined by a name, not a wire: whichever it is, it is one of these.
+                reached += [
+                    (w, str(n.get("id"))) for w, n in instances.get(_SET_NODE, [])
+                ]
             if kind and kind in inner:
                 reached += [(kind, str(n.get("id"))) for n in inner[kind]]
     return found
@@ -521,13 +529,40 @@ def _left_out(was, now, path: list, out: list) -> None:
             else:
                 out.append([[*path, key], value])
     elif isinstance(was, list) and isinstance(now, list) and len(was) == len(now):
+        names = [v.get("name") if isinstance(v, dict) else None for v in was]
         for i, value in enumerate(was):
-            name = value.get("name") if isinstance(value, dict) else None
-            # By name where it has one: slots move when others come and go.
-            step = name if isinstance(name, str) else i
+            # By a name of its own: slots move when others come and go.
+            step = names[i]
+            step = step if isinstance(step, str) and names.count(step) == 1 else i
             _left_out(value, now[i], [*path, step], out)
     elif was != now:
         out.append([path, was])
+
+
+def _read_alone(node: dict, object_info: dict) -> list[dict]:
+    """The API node of *node* with no wires, in a list that is empty where
+    ComfyUI's description of its class does not read it."""
+    if not isinstance(object_info.get(node.get("type")), dict):
+        return []
+    alone = _picked(node, _NODE_KEYS) | {"id": 1, "mode": 0}
+    alone["inputs"] = [entry | {"link": None} for entry in _dicts(node.get("inputs"))]
+    alone["widgets_values"] = deepcopy(node.get("widgets_values"))
+    read, _why = convert_ui_graph_to_api({"nodes": [alone], "links": []}, object_info)
+    return list((read or {}).values())
+
+
+def _widget_at(node: dict, position: int, object_info: dict) -> list:
+    """What tells the widget at *position* of *node* from another one: its name,
+    or for a class that cannot be read, how many there are and those before it."""
+    values = node.get("widgets_values")
+    if not isinstance(values, list) or position >= len(values):
+        return []
+    probe = [*values[:position], _PROBE, *values[position + 1 :]]
+    for read in _read_alone(node | {"widgets_values": probe}, object_info):
+        for name, value in read["inputs"].items():
+            if value == _PROBE:
+                return ["name", name]
+    return ["position", len(values), values[:position]]
 
 
 def _shareable(
@@ -545,9 +580,6 @@ def _shareable(
     if draft:
         graph, _why = convert_ui_graph_to_api(layout, object_info)
     in_graph, in_secrets = _vouched(list((graph or {}).values()), is_secret)
-    names = {
-        name for node in (graph or {}).values() for name in node.get("inputs") or {}
-    }
     feeding = _feeding_secrets(layout, is_secret)
     if draft:
         # No one blanked this one: what is typed in those nodes vouches for nothing.
@@ -573,22 +605,17 @@ def _shareable(
             ]
             for side in ("inputs", "outputs")
         }
-        fine, own_names = in_graph, names
+        fine, own_names = in_graph, set()
         info = object_info.get(kind)
         if (where, str(node.get("id"))) in feeding:
-            fine, own_names = in_graph - in_secrets, set()
+            fine = in_graph - in_secrets
         elif isinstance(info, dict):
-            alone = _picked(node, _NODE_KEYS) | {"id": 1, "mode": 0}
-            alone["inputs"] = [entry | {"link": None} for entry in slots["inputs"]]
-            alone["widgets_values"] = deepcopy(node.get("widgets_values"))
-            read, _why = convert_ui_graph_to_api(
-                {"nodes": [alone], "links": []}, object_info
-            )
-            own, held = _vouched(list((read or {}).values()), is_secret)
+            read = _read_alone(node, object_info)
+            own, held = _vouched(read, is_secret)
             fine = (in_graph | own) - held
             wanted = info.get("input")
             wanted = wanted if isinstance(wanted, dict) else {}
-            own_names = names.union(
+            own_names = own_names.union(
                 *(v for v in wanted.values() if isinstance(v, dict))
             )
 
@@ -632,7 +659,16 @@ def _shareable(
         )
         out: list = []
         _left_out(node, kept, [], out)
-        left.extend([where, node.get("id"), kind, *entry] for entry in out)
+        for path, value in out:
+            place = (
+                _widget_at(kept, path[1], object_info)
+                if path[0] == "widgets_values"
+                and len(path) == 2
+                # An object has its widgets by name.
+                and isinstance(path[1], int)
+                else None
+            )
+            left.append([where, node.get("id"), kind, path, value, place])
         ids.append([where, str(node.get("id"))])
         return kept
 
@@ -667,13 +703,17 @@ def _shareable(
         else:
             sent |= {"config": {}, "extra": {}}
         out: list = []
+        others = holder.get("definitions")
+        if isinstance(others, dict) and not where:
+            others = {k: v for k, v in others.items() if k != "subgraphs"}
         _left_out(
-            {k: v for k, v in holder.items() if k not in ("nodes", "definitions")},
-            sent,
+            {k: v for k, v in holder.items() if k not in ("nodes", "definitions")}
+            | ({"definitions": others} if others else {}),
+            sent | ({"definitions": {}} if isinstance(others, dict) else {}),
             [],
             out,
         )
-        left.extend([where, None, None, *entry] for entry in out)
+        left.extend([where, None, None, *entry, None] for entry in out)
         nodes = holder.get("nodes")
         for node in nodes if isinstance(nodes, list) else []:
             if not (isinstance(node, dict) and isinstance(node.get("type"), str)):
@@ -691,7 +731,12 @@ def _shareable(
         document["definitions"] = {
             "subgraphs": [held_by(d, str(d.get("id"))) for d in subgraphs]
         }
-    return document, {"left": left, "odd": odd, "ids": ids}
+    return document, {
+        "left": left,
+        "odd": odd,
+        "ids": ids,
+        "subgraphs": {str(d.get("id")): d.get("name") for d in subgraphs},
+    }
 
 
 def _other_values(graph: dict, back: dict | None) -> list[tuple] | None:
@@ -825,32 +870,43 @@ def _holder_of(node: dict, path: list):
     return holder
 
 
-def put_back(document: dict, removed: dict) -> dict:
+def put_back(document: dict, removed: dict, object_info: dict) -> dict:
     """*document*, back from Comfy Cloud, with what was *removed* in it again.
 
-    Only where it is still empty: what was put there meanwhile stands. A node
+    Only where it is still empty, and still the same widget: what was put there
+    meanwhile stands, and a credential never ends up in another field. A node
     that is gone while one new node of its type has room for its text was moved,
     and takes it; one that is just gone was deleted, and its text with it.
 
     Raises:
-        TextUnplaced: Several could be the one that was moved.
+        TextUnplaced: It is not told where a text belongs now.
     """
     document = deepcopy(document)
     holders = {"": document} | {str(d.get("id")): d for d in _subgraphs(document)}
     nodes = {(w, str(n.get("id"))): n for w, n in _all_nodes(document)}
-    sent = {tuple(key) for key in removed.get("ids") or []}
+
+    # A subgraph the editor gave another id is told by its name.
+    before = removed.get("subgraphs") or {}
+    gone_names = [name for key, name in before.items() if key not in holders]
+    now_at = {}
+    for key, name in before.items():
+        new = [
+            k
+            for k, d in holders.items()
+            if k and k not in before and d.get("name") == name
+        ]
+        if key not in holders and len(new) == 1 and gone_names.count(name) == 1:
+            now_at[key] = new[0]
+
+    sent = {(now_at.get(w, w), node_id) for w, node_id in removed.get("ids") or []}
     fresh: dict[str, list] = {}
     for key, node in nodes.items():
         if key not in sent:
             fresh.setdefault(str(node.get("type")), []).append(node)
     left: dict[tuple, list] = {}
-    for where, node_id, kind, path, value in removed.get("left") or []:
-        left.setdefault((where, node_id, kind), []).append((path, value))
-
-    def has_room(node: dict, texts: list) -> bool:
-        return all(
-            _at(_holder_of(node, path), path[-1]) in _NOTHING for path, _value in texts
-        )
+    for where, node_id, kind, *entry in removed.get("left") or []:
+        key = now_at.get(where, where), node_id, now_at.get(kind, kind)
+        left.setdefault(key, []).append(entry)
 
     moved: dict[str, list] = {}
     for (where, node_id, kind), entries in left.items():
@@ -860,11 +916,10 @@ def put_back(document: dict, removed: dict) -> dict:
             target = nodes.get((where, str(node_id)))
             if target is not None and target.get("type") != kind:
                 target = None
-        if target is None:
-            if node_id is not None:
-                moved.setdefault(kind, []).append(entries)
-            continue
-        _fill(target, entries)
+        if target is not None:
+            _fill(target, entries, object_info)
+        elif node_id is not None:
+            moved.setdefault(kind, []).append(entries)
     for kind, gone in moved.items():
         texts = [
             [e for e in entries if e[0][0] == "widgets_values"] for entries in gone
@@ -872,32 +927,49 @@ def put_back(document: dict, removed: dict) -> dict:
         with_text = [i for i, held in enumerate(texts) if held]
         if not with_text:
             if len(gone) == 1 and len(fresh.get(kind, [])) == 1:
-                _fill(fresh[kind][0], gone[0])
+                _fill(fresh[kind][0], gone[0], object_info)
             continue
         room = [
             node
             for node in fresh.get(kind, [])
-            if any(has_room(node, texts[i]) for i in with_text)
+            if any(
+                _at(_holder_of(node, entry[0]), entry[0][-1]) in _NOTHING
+                for i in with_text
+                for entry in texts[i]
+            )
         ]
         if len(room) == 1 and len(with_text) == 1:
-            _fill(room[0], gone[with_text[0]])
+            _fill(room[0], gone[with_text[0]], object_info)
         elif room:
-            raise TextUnplaced(
-                f"PixlStash kept text of the {kind} nodes here, and cannot tell "
-                "which of the moved ones it belongs to. Fill them in there, or put "
-                "them back where they were"
-            )
+            raise _unplaced(kind)
     for where, node in removed.get("odd") or []:
-        if where in holders and isinstance(holders[where].get("nodes"), list):
-            holders[where]["nodes"].append(node)
+        holder = holders.get(now_at.get(where, where)) or {}
+        if isinstance(holder.get("nodes"), list):
+            holder["nodes"].append(node)
     return document
 
 
-def _fill(target: dict, entries: list) -> None:
-    for path, value in entries:
+def _unplaced(kind) -> TextUnplaced:
+    return TextUnplaced(
+        f"PixlStash kept text of a {kind} node here, and cannot tell where it "
+        "belongs now. Fill in the empty fields of the changed or moved node there, "
+        "put it back as it was, or delete it"
+    )
+
+
+def _fill(target: dict, entries: list, object_info: dict) -> None:
+    """Put each of *entries* where *target* has nothing."""
+    wanted = [
+        (path, value, place)
+        for path, value, place in entries
+        if _at(_holder_of(target, path), path[-1]) in _NOTHING
+    ]
+    # All of them before the first is in: they were told apart while empty.
+    for path, _value, place in wanted:
+        if place is not None and place != _widget_at(target, path[-1], object_info):
+            raise _unplaced(target.get("type"))
+    for path, value, _where in wanted:
         holder = _holder_of(target, path)
-        if _at(holder, path[-1]) not in _NOTHING:
-            continue
         if isinstance(holder, dict) and isinstance(path[-1], str):
             holder[path[-1]] = value
         elif isinstance(holder, list) and isinstance(path[-1], int):

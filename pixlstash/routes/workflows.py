@@ -16265,8 +16265,9 @@ def create_router(server) -> APIRouter:
             if seen == copy["seen"]:
                 return CloudCopyBack(state="unchanged", workflow_id=workflow_id)
             removed = json.loads(copy["removed"] or "{}")
-            document = put_back(document, removed)
-            graph, problems = convert_ui_graph_to_api(document, _owner_object_info())
+            object_info = _owner_object_info()
+            document = put_back(document, removed, object_info or {})
+            graph, problems = convert_ui_graph_to_api(document, object_info)
         except RecursionError as exc:
             logger.warning(
                 "The Comfy Cloud copy of workflow %s nests too deeply: %s",

@@ -133,16 +133,19 @@ def _shelf_file(hub: HubDatabase, sha256: str) -> tuple[str, str]:
             outside = True
             continue
         if os.path.isfile(path):
-            found.append((copy["state"] != STATE_PRESENT, path))
-            continue
+            try:
+                other_size = os.path.getsize(path) != row.get("file_size")
+            except OSError as exc:
+                logger.warning("Could not look at LoRA copy %s: %s", path, exc)
+            else:
+                found.append((other_size, copy["state"] != STATE_PRESENT, path))
+                continue
         tried.append(path)
     if found:
         # The one most likely to be the file the shelf knows. shortcut: one
         # changed at the same size fails the digest and no other copy is then
         # tried, loop over them in `_run` if that happens.
-        size = row.get("file_size")
-        found.sort(key=lambda f: (os.path.getsize(f[1]) != size, f[0]))
-        return found[0][1], name
+        return min(found, key=lambda f: f[:2])[2], name
     logger.warning(
         "LoRA %s (%s) cannot be uploaded: the shelf records it at %s, and no file "
         "can be opened there.",
