@@ -4434,6 +4434,9 @@ const dropRejected = ref(false);
  * preventDefault() before the handler runs, which accepts every payload on the
  * page. preventDefault() therefore belongs here, only for the kinds listed.
  *
+ * No row takes a picture dragged out of the Scrapheap: the server files no
+ * deleted picture.
+ *
  * @param {DragEvent} event
  * @param {string[]} kinds - any of "pictures", "faces", "files".
  * @returns {"accept"|"reject"|"ignore"} - "ignore" means the drag is not ours
@@ -4442,6 +4445,13 @@ const dropRejected = ref(false);
  */
 function acceptDrop(event, kinds) {
   const dt = event?.dataTransfer;
+  // Before the kinds: on the desktop such a drag carries files as well.
+  if (
+    isPictureDrag(dt) &&
+    selectionStore.selectedCharacter === SCRAPHEAP_PICTURES_ID
+  ) {
+    return "reject";
+  }
   const accepted =
     (kinds.includes("pictures") && isPictureDrag(dt)) ||
     (kinds.includes("faces") && isFaceDrag(dt)) ||

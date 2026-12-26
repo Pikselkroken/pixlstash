@@ -140,9 +140,12 @@
           <span class="lightbox-topbar-spacer"></span>
 
           <!-- Set and Project float their menus (`float-menu`): the tools
-               scroll sideways, so they clip anything drawn in place below. -->
+               scroll sideways, so they clip anything drawn in place below.
+               Neither is offered in the Scrapheap: the server adds no deleted
+               picture to a set or a project, and the grid's menus hide both
+               there too. -->
           <Tooltip
-            v-if="image && !isReadOnly"
+            v-if="image && !isReadOnly && !inScrapheap"
             :text="stackGroupingLockReason || lastSetHint"
           >
             <template #activator="{ props: setTipProps }">
@@ -161,7 +164,7 @@
             </template>
           </Tooltip>
           <Tooltip
-            v-if="image && !isReadOnly"
+            v-if="image && !isReadOnly && !inScrapheap"
             :text="stackGroupingLockReason || ''"
           >
             <template #activator="{ props: projectTipProps }">
@@ -224,9 +227,10 @@
             @click.stop="toggleFullscreen"
           />
           <!-- Windows of 720px or less have no rail, so the rating comes back
-               here as a menu. -->
+               here as a menu. Not in the Scrapheap: the server rates no
+               deleted picture. -->
           <v-menu
-            v-if="image && railDropped"
+            v-if="image && railDropped && !inScrapheap"
             v-model="starMenuOpen"
             location="bottom end"
             origin="top end"
@@ -4952,6 +4956,8 @@ function pressSortingKey(key) {
 
 /** G: add to the set last added to, or open the Set menu when there is none. */
 function addToLastSet() {
+  // No Set control there: the server adds no deleted picture to a set.
+  if (props.inScrapheap) return;
   const control = addToSetControlRef.value;
   if (stackGroupingLockReason.value) {
     // The Set control is greyed for the same reason, with this as its tooltip.
