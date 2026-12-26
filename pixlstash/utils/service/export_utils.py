@@ -11,10 +11,10 @@ import tempfile
 import threading
 import unicodedata
 import zipfile
-from contextlib import nullcontext
+from contextlib import contextmanager, nullcontext
 from io import BytesIO
 
-from PIL import Image, ImageSequence, PngImagePlugin
+from PIL import Image, PngImagePlugin
 
 from pixlstash.db_models.face import Face
 from pixlstash.db_models.picture import Picture, PictureSet
@@ -23,6 +23,11 @@ from pixlstash.db_models.tag import description_caption_content
 from pixlstash.services.share_service import get_user_watermark_bytes
 from pixlstash.services.workflow_composition import shown_size
 from pixlstash.utils.host_open import open_in_file_manager
+from pixlstash.utils.image_processing.animation import (
+    ANIMATED_FORMATS,
+    animation_frames,
+    save_animation,
+)
 from pixlstash.utils.image_processing.generation_data import strip_generation_data
 from pixlstash.utils.image_processing.image_utils import ImageUtils
 from pixlstash.utils.image_processing.orientation import exif_transposed
@@ -32,6 +37,7 @@ from pixlstash.utils.service.filter_helpers import (
     fetch_scope_allowed_picture_ids,
     is_resource_scoped_request,
 )
+from pixlstash.utils.service.scope_table import scope_id_subquery
 from sqlmodel import select
 
 
@@ -96,14 +102,6 @@ TRAINER_IMAGE_EXTS = frozenset({".jpg", ".jpeg", ".png", ".webp"})
 # trains the transparent area as whatever colour sits under it (often black).
 # A training dataset flattens alpha onto this neutral grey instead.
 TRAINER_ALPHA_BACKGROUND = (128, 128, 128)
-
-# The formats Pillow writes every frame of. A reduced-size export re-encodes
-# an animated picture in one of these frame by frame; any other multi-frame
-# file (a phone's MPO JPEG, a multi-page TIFF) is written as its first frame.
-_ANIMATED_SAVE_FORMATS = frozenset({"GIF", "WEBP", "PNG"})
-
-# The palette index an animated GIF export keeps for a transparent pixel.
-_GIF_CLEAR_INDEX = 255
 
 # The export's own query parameters, which the listing must not read as
 # filters. The export routes' pre-check excludes the same ones.
@@ -218,6 +216,33 @@ def _unique_export_stem(stem: str, claimed: dict, sep: str = "_", ext: str = "")
     return candidate
 
 
+# An export's own names: image_00012, its _2 twin, its _face_001 crops.
+# shortcut: 5-6 digits, so an 8-digit camera date is not read as a number;
+# widen it if one folder ever holds a millionth exported picture.
+# Case-insensitive: on APFS and NTFS "Image_00030" is the same file.
+_EXPORT_NUMBER = re.compile(r"image_(\d{5,6})(?:_\d+|_face_\d+)?", re.IGNORECASE)
+
+
+def _names_taken_in(folder: str) -> tuple[dict, int]:
+    """The names an earlier export (or anything else) left in *folder*.
+
+    Returns:
+        A claimed dict for :func:`_unique_export_stem`, holding the stem of
+        every entry so no new member or sidecar lands on it, and the highest
+        ``image_NNNNN`` number in use, so a second export numbers on from the
+        first instead of being pushed to ``image_00001_2``.
+    """
+    claimed: dict = {}
+    highest = 0
+    for name in os.listdir(folder):
+        stem = os.path.splitext(name)[0]
+        claimed[unicodedata.normalize("NFC", stem).casefold()] = 1
+        match = _EXPORT_NUMBER.fullmatch(stem)
+        if match:
+            highest = max(highest, int(match.group(1)))
+    return claimed, highest
+
+
 class ExportCancelled(Exception):
     """Raised inside an export when its starter asked to stop it (Abort)."""
 
@@ -232,10 +257,18 @@ class _FolderSink:
     into a folder (:meth:`ExportUtils.generate_folder_export`). Member names
     are always bare filenames (``safe_archive_stem``), so no subdirectory
     ever needs creating.
+
+    With ``exclusive`` a member whose name is already in the folder raises
+    ``FileExistsError`` rather than replacing it: the folder export writes
+    into a folder that may hold an earlier export, and the names it picks
+    avoid those files, so this only fires on a file that appeared since.
+    A member whose write fails part-way is removed: the sink created it, and a
+    truncated file would pass for a finished picture.
     """
 
-    def __init__(self, root: str):
+    def __init__(self, root: str, exclusive: bool = False):
         self.root = root
+        self.exclusive = exclusive
 
     def __enter__(self):
         return self
@@ -244,15 +277,45 @@ class _FolderSink:
         return False
 
     def write(self, full_path: str, arcname: str) -> None:
-        shutil.copy2(full_path, os.path.join(self.root, arcname))
+        target = os.path.join(self.root, arcname)
+        if not self.exclusive:
+            shutil.copy2(full_path, target)
+            return
+        with open(full_path, "rb") as src, self._created(target, "xb") as dst:
+            shutil.copyfileobj(src, dst)
+        shutil.copystat(full_path, target)
 
     def writestr(self, arcname: str, data) -> None:
         mode = "wb" if isinstance(data, (bytes, bytearray)) else "w"
+        if self.exclusive:
+            mode = mode.replace("w", "x")
         # No newline translation: a ZIP member keeps the text as given, so a
         # caption written here on Windows must keep its LF too.
-        kwargs = {} if mode == "wb" else {"encoding": "utf-8", "newline": ""}
-        with open(os.path.join(self.root, arcname), mode, **kwargs) as f:
+        kwargs = {} if "b" in mode else {"encoding": "utf-8", "newline": ""}
+        target = os.path.join(self.root, arcname)
+        opener = self._created if self.exclusive else open
+        with opener(target, mode, **kwargs) as f:
             f.write(data)
+
+    @staticmethod
+    @contextmanager
+    def _created(target: str, mode: str, **kwargs):
+        """*target* opened with exclusive create, and removed if the write fails."""
+        f = open(target, mode, **kwargs)
+        try:
+            with f:
+                yield f
+        except BaseException:
+            try:
+                os.unlink(target)
+            except OSError as exc:
+                logger.warning(
+                    "Could not remove the partial export file %s after a "
+                    "failed write: %s",
+                    target,
+                    exc,
+                )
+            raise
 
 
 _STRIPPABLE_EXTS = frozenset({".png", ".jpg", ".jpeg", ".webp"})
@@ -418,99 +481,29 @@ class ExportUtils:
         if fmt == "JPG":
             fmt = "JPEG"
         save_kwargs = dict(save_kwargs or {})
-        if getattr(img, "is_animated", False) and fmt in _ANIMATED_SAVE_FORMATS:
+        if getattr(img, "is_animated", False) and fmt in ANIMATED_FORMATS:
             img.seek(0)
+            # Read before the frames: walking them can change ``img.info``.
             loop = img.info.get("loop")
-            # An APNG can open on a still shown only where animation is not
-            # played: its first frame, which has no place in the timing.
             poster = fmt == "PNG" and bool(img.info.get("default_image"))
-            frames, durations = ExportUtils._resized_frames(img, scale)
-            save_kwargs.update(
-                save_all=True,
-                append_images=frames[1:],
-                duration=durations[1:] if poster else durations,
+            frames, durations = animation_frames(img, scale)
+            save_animation(
+                buffer,
+                frames,
+                durations,
+                fmt,
+                loop=loop,
+                poster=poster,
+                save_kwargs=save_kwargs,
             )
-            if fmt == "PNG":
-                # Each frame is already the whole picture, so it replaces the
-                # one before: blending it over that again, as the source's
-                # own blend and disposal would, changes a translucent frame.
-                save_kwargs.update(
-                    default_image=poster,
-                    blend=PngImagePlugin.Blend.OP_SOURCE,
-                    disposal=PngImagePlugin.Disposal.OP_NONE,
-                )
-            if loop is not None:
-                save_kwargs["loop"] = loop
-            if fmt == "GIF" and frames[0].mode == "RGBA":
-                # Each frame is the whole picture, so clear the last one
-                # before drawing it: a pixel that turns transparent must not
-                # keep showing the frame before. Clearing needs a transparent
-                # index from the first frame on, even an opaque first frame,
-                # and palette optimisation would drop it there as unused.
-                frames = [ExportUtils._gif_frame(frame) for frame in frames]
-                save_kwargs.update(
-                    append_images=frames[1:],
-                    disposal=2,
-                    transparency=_GIF_CLEAR_INDEX,
-                    optimize=False,
-                )
-            img = frames[0]
-        elif scale < 1.0:
+            zip_file.writestr(arcname, buffer.getvalue())
+            return
+        if scale < 1.0:
             new_width = max(1, int(img.width * scale))
             new_height = max(1, int(img.height * scale))
             img = img.resize((new_width, new_height), resample=Image.LANCZOS)
         img.save(buffer, format=fmt, **save_kwargs)
         zip_file.writestr(arcname, buffer.getvalue())
-
-    @staticmethod
-    def _gif_frame(frame):
-        """An RGBA frame as a GIF palette frame with a transparent index.
-
-        GIF transparency is one bit: a pixel under half opacity becomes
-        `_GIF_CLEAR_INDEX`, and the other 255 indices hold the frame's colours.
-        """
-        paletted = frame.convert("RGB").quantize(colors=_GIF_CLEAR_INDEX)
-        palette = paletted.getpalette() or []
-        paletted.putpalette(palette + [0] * (768 - len(palette)))
-        clear = frame.getchannel("A").point(lambda a: 255 if a < 128 else 0, "1")
-        paletted.paste(_GIF_CLEAR_INDEX, mask=clear)
-        paletted.info["transparency"] = _GIF_CLEAR_INDEX
-        return paletted
-
-    @staticmethod
-    def _resized_frames(img, scale):
-        """Every frame of animated *img*, scaled by *scale*, and its duration.
-
-        Pillow hands each frame over whole (earlier frames already drawn in),
-        so each is resized as a picture of its own. All frames share one mode,
-        RGBA when any of them has a transparent pixel and RGB otherwise, as
-        the PNG and WebP writers give every frame the first one's.
-
-        Args:
-            img: An open animated image.
-            scale: The export's resolution factor (1.0 keeps the size).
-
-        Returns:
-            ``(frames, durations)``: the frames in order, and each one's
-            display time in milliseconds (0 where the file gives none).
-        """
-        frames = []
-        durations = []
-        has_alpha = False
-        for frame in ImageSequence.Iterator(img):
-            rgba = frame.convert("RGBA")
-            # After the decode: the WebP reader sets a frame's duration then.
-            durations.append(frame.info.get("duration", 0))
-            if scale < 1.0:
-                rgba = rgba.resize(
-                    (max(1, int(rgba.width * scale)), max(1, int(rgba.height * scale))),
-                    resample=Image.LANCZOS,
-                )
-            has_alpha = has_alpha or rgba.getchannel("A").getextrema()[0] < 255
-            frames.append(rgba)
-        if not has_alpha:
-            frames = [frame.convert("RGB") for frame in frames]
-        return frames, durations
 
     @staticmethod
     def _needs_trainer_conversion(full_path, ext) -> bool:
@@ -925,17 +918,11 @@ class ExportUtils:
         """
 
         def _query(session, char_id):
-            face_pic_ids = {
-                int(r) if not isinstance(r, tuple) else int(r[0])
-                for r in session.exec(
-                    select(Face.picture_id).where(Face.character_id == char_id)
-                ).all()
-            }
-            if not face_pic_ids:
-                return []
             rows = session.exec(
                 select(Picture.id).where(
-                    Picture.id.in_(face_pic_ids),
+                    Picture.id.in_(
+                        select(Face.picture_id).where(Face.character_id == char_id)
+                    ),
                     Picture.deleted.is_(bool(only_deleted)),
                 )
             ).all()
@@ -1115,8 +1102,11 @@ class ExportUtils:
             from pixlstash.db_models.detection import Detection
 
             def fetch_detections(session, ids):
+                id_scope = scope_id_subquery(
+                    session, ids, name="_pixlstash_export_detection_ids"
+                )
                 rows = session.exec(
-                    select(Detection).where(Detection.picture_id.in_(ids))
+                    select(Detection).where(Detection.picture_id.in_(id_scope))
                 ).all()
                 grouped: dict = {}
                 for det in rows:
@@ -1247,10 +1237,14 @@ class ExportUtils:
         bbox_mode_d = params.get("bbox_mode_d", "none")
         copy_dir = params.get("contained_copy_dir")
         # Case-folded stem -> highest suffix tried; see _unique_export_stem.
-        used_names: dict = {}
+        # A folder export seeds it with the names already in the folder.
+        used_names: dict = dict(params.get("taken_names") or {})
+        # Numbers names after the highest one an earlier export used.
+        first_number = params.get("first_number", 0)
 
         for idx, pic in enumerate(pics, start=1):
             ExportUtils._stop_if_cancelled(export_tasks, task_id, idx - 1, len(pics))
+            number = first_number + idx
             full_path = server.vault.library_picture_path(
                 getattr(pic, "file_path", None)
             )
@@ -1265,7 +1259,7 @@ class ExportUtils:
                         # The stored name is attacker-influenced; keep
                         # only a safe bare component so the member name
                         # cannot escape the extraction directory.
-                        orig_stem = safe_archive_stem(orig_stem, f"image_{idx:05d}")
+                        orig_stem = safe_archive_stem(orig_stem, f"image_{number:05d}")
                         file_ext = safe_archive_stem(
                             orig_ext or ext,
                             ext.lstrip(".") or "bin",
@@ -1284,7 +1278,9 @@ class ExportUtils:
                         # export mixes the two whenever a picture has no
                         # original_file_name, so a picture literally called
                         # "image_00003" must not land on index 3's fallback.
-                        name_stem = _unique_export_stem(f"image_{idx:05d}", used_names)
+                        name_stem = _unique_export_stem(
+                            f"image_{number:05d}", used_names
+                        )
                         arcname = f"{name_stem}{ext}"
                     if params.get("trainer_images") and (
                         ExportUtils._needs_trainer_conversion(full_path, ext)
@@ -1408,7 +1404,7 @@ class ExportUtils:
                         with Image.open(full_path) as img:
                             # Face boxes are on the picture as shown.
                             img = exif_transposed(img)
-                            base_name = f"image_{idx:05d}"
+                            base_name = f"image_{number:05d}"
                             export_faces = export_type_d == Picture.ExportType.FACE
 
                             if export_faces:
@@ -1599,7 +1595,13 @@ class ExportUtils:
                     set(
                         session.exec(
                             select(Face.picture_id).where(
-                                Face.picture_id.in_(ids),
+                                Face.picture_id.in_(
+                                    scope_id_subquery(
+                                        session,
+                                        ids,
+                                        name="_pixlstash_training_dataset_ids",
+                                    )
+                                ),
                                 Face.character_id.is_not(None),
                                 Face.character_id != int(character_id),
                             )
@@ -1960,6 +1962,9 @@ class ExportUtils:
                 return
 
             params = ExportUtils._parse_export_params(request, background_data)
+            # The folder may hold an earlier export: its files keep their
+            # names and the new ones are numbered on from them.
+            params["taken_names"], params["first_number"] = _names_taken_in(destination)
 
             pics = ExportUtils._gather_export_pictures(
                 server, request, task_id, background_data, params
@@ -1978,7 +1983,7 @@ class ExportUtils:
             export_tasks[task_id]["total"] = total_items
             export_tasks[task_id]["processed"] = 0
 
-            with _FolderSink(destination) as sink:
+            with _FolderSink(destination, exclusive=True) as sink:
                 ExportUtils._write_export_pictures(
                     sink,
                     server,
