@@ -259,6 +259,25 @@ function logImportTrace(message, details = null) {
 // What a read check's race returns once its wait is over: a deadline or Cancel.
 const READ_CHECK_STOPPED = Symbol("read-check-stopped");
 
+const BATCH_MAX_FILES = 100;
+// Below the 100 MB a proxy in front commonly allows per request (Cloudflare).
+const BATCH_MAX_BYTES = 90_000_000;
+
+/**
+ * Where the batch that starts at `start` ends (exclusive). A file larger than
+ * BATCH_MAX_BYTES goes alone.
+ */
+function batchEnd(files, start) {
+  let bytes = files[start].size || 0;
+  let end = start + 1;
+  while (end < files.length && end - start < BATCH_MAX_FILES) {
+    bytes += files[end].size || 0;
+    if (bytes > BATCH_MAX_BYTES) break;
+    end += 1;
+  }
+  return end;
+}
+
 /**
  * The positions in `batch` of the files the browser can no longer read: held
  * open by another program, moved or deleted since the drop, or at a Windows
@@ -401,7 +420,6 @@ async function startImport(files, options = {}) {
     projectId: options.projectId ?? null,
   });
 
-  const BATCH_SIZE = 100;
   const MAX_RETRIES = 3;
   const MIN_TIMEOUT_MS = 60000;
   const TIMEOUT_PER_FILE_MS = 4000;
@@ -415,6 +433,7 @@ async function startImport(files, options = {}) {
       : null;
 
   let uploadedBytesAccum = 0;
+  let batchIndex = 0;
 
   try {
     // ── Phase A: open a staging session, then STREAM every batch into it. The
@@ -433,14 +452,16 @@ async function startImport(files, options = {}) {
     }
     currentStagingId = session.stagingId;
 
-    for (let i = 0; i < files.length; i += BATCH_SIZE) {
+    for (let start = 0, end; start < files.length; start = end) {
+      end = batchEnd(files, start);
+      batchIndex += 1;
       if (cancelImport.value) {
         finalizeCancelled();
         return;
       }
 
-      let batch = files.slice(i, i + BATCH_SIZE);
-      let batchKeys = fileKeys.slice(i, i + BATCH_SIZE);
+      let batch = files.slice(start, end);
+      let batchKeys = fileKeys.slice(start, end);
       // A file the browser cannot read is set aside by name, so it costs only
       // itself rather than the whole import. Cancel aborts this controller.
       const readCheck = new AbortController();
@@ -484,7 +505,6 @@ async function startImport(files, options = {}) {
           batch.length * TIMEOUT_PER_FILE_MS,
           Math.ceil(batchBytes / (1024 * 1024)) * TIMEOUT_PER_MB_MS,
         );
-      const batchIndex = Math.floor(i / BATCH_SIZE) + 1;
 
       let ok = false;
       let lastError = null;
