@@ -1369,7 +1369,7 @@ def test_pictures_on_an_unplugged_drive_in_the_root_keep_their_rows(
     else:
         server._cleanup_missing_pictures()
 
-    assert {p.file_path for p in _managed(server, f"{prefix}/")} == {
+    assert {p.file_path for p in _live_managed(server, f"{prefix}/")} == {
         f"{prefix}/photos/usb/trip/away.png",
         f"{prefix}/stays.png",
     }
@@ -1379,7 +1379,7 @@ def test_pictures_on_an_unplugged_drive_in_the_root_keep_their_rows(
     drives.add(os.path.realpath(drive))
     _run_root_scan(server)
 
-    assert [p.id for p in _managed(server, f"{prefix}/photos/")] == [away.id]
+    assert [p.id for p in _live_managed(server, f"{prefix}/photos/")] == [away.id]
     assert _tags(server, away.id) == ["holiday"]
 
 
@@ -1398,6 +1398,6 @@ def test_a_file_deleted_from_a_mounted_drive_in_the_root_drops_its_row(server, d
     os.remove(deleted)
     _run_root_scan(server)
 
-    assert [p.file_path for p in _managed(server, "drive-present/")] == [
+    assert [p.file_path for p in _live_managed(server, "drive-present/")] == [
         "drive-present/stays.png"
     ]

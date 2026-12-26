@@ -411,6 +411,7 @@ def _caption_state(server, folder_id):
         return {
             pic.file_path: (
                 pic.id,
+                pic.deleted,
                 sorted(t.tag for t in pic.tags),
                 pic.description,
                 (pic.tags_file, pic.tags_file_mtime),
