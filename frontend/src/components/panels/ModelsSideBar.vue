@@ -1,7 +1,7 @@
 <template>
-  <!-- The Models workspace's own sidebar (#2168): the Model folders slot, the
-       places and Training (fixed), the Folders tree (#2203, the one part that
-       scrolls), and the amber Add band.
+  <!-- The Models workspace's own sidebar (#2168): the training computer slot
+       (#4581), the places and Training (fixed), the Folders tree (#2203, the
+       one part that scrolls), and the amber Add band.
        It replaces the library's sidebar on /models, as the shelf replaces the
        grid: nothing in the library's navigation is about files on this disk. -->
   <aside
@@ -13,25 +13,10 @@
   >
     <SidebarResizeHandle />
     <!-- The slot the library sidebar gives the project, on the toolbar's line
-         at the toolbar's height (#2203): one button that opens Manage model
-         folders. The folders themselves are the tree below, which also shows
-         the drives, so the slot carries no count of either. -->
-    <button
-      type="button"
-      class="msb-slot"
-      aria-haspopup="dialog"
-      aria-label="Manage model folders"
-      data-testid="models-folder-slot"
-      @click="ask('manage-folders', $event.currentTarget)"
-    >
-      <span class="msb-slot-mark" aria-hidden="true"
-        ><v-icon size="12">mdi-folder-outline</v-icon></span
-      >
-      <span class="msb-slot-name">Model folders</span>
-      <v-icon size="16" class="msb-slot-chev" aria-hidden="true"
-        >mdi-cog-outline</v-icon
-      >
-    </button>
+         at the toolbar's height (#2203): the computer training runs on
+         (#4581). Manage model folders is the Folders heading's gear. -->
+    <TrainingComputerSlot />
+    <VastSettingsDialog />
 
     <!-- Places and Training are one fixed block, and only the Folders tree
          scrolls under it, so no expansion can push Training out of sight. -->
@@ -105,7 +90,7 @@
 
         <button
           type="button"
-          class="sidebar-list-item"
+          class="sidebar-list-item msb-row--two"
           aria-haspopup="dialog"
           data-testid="models-sidebar-new-run"
           @click="training.openToPick()"
@@ -113,9 +98,16 @@
           <span class="sidebar-list-icon" aria-hidden="true"
             ><v-icon size="16">mdi-school-outline</v-icon></span
           >
-          <span class="sidebar-list-label sidebar-list-label-text"
-            >Train a LoRA…</span
-          >
+          <!-- Where the next run goes, so a default left on Vast.ai is seen
+               before the dialog opens. -->
+          <span class="msb-stack">
+            <span class="sidebar-list-label sidebar-list-label-text"
+              >Train a LoRA…</span
+            >
+            <span class="msb-sub" data-testid="models-sidebar-new-run-where">{{
+              newRunWhere
+            }}</span>
+          </span>
         </button>
       </div>
 
@@ -124,6 +116,18 @@
         <div class="sidebar-section-header">
           <h3 class="sidebar-section-title msb-head-title">Folders</h3>
           <span class="sidebar-header-actions">
+          <!-- Manage model folders: the section it manages (#4581). -->
+          <button
+            type="button"
+            class="sidebar-section-add"
+            aria-label="Manage model folders"
+            aria-haspopup="dialog"
+            data-testid="models-folder-settings"
+            @click="ask('manage-folders', $event.currentTarget)"
+          >
+            <Tooltip text="Manage model folders" activator="parent" :describe="false" />
+            <v-icon size="16" aria-hidden="true">mdi-cog-outline</v-icon>
+          </button>
           <button
             type="button"
             class="sidebar-section-add"
@@ -188,6 +192,10 @@ import {
 import { useModelShelfStore } from "../../stores/useModelShelfStore";
 import { useNoticeStore } from "../../stores/useNoticeStore";
 import { useTasksStore } from "../../stores/useTasksStore";
+import {
+  usd,
+  useTrainingComputerStore,
+} from "../../stores/useTrainingComputerStore";
 import { useTrainingRunsStore } from "../../stores/useTrainingRunsStore";
 import { useTrainingStore } from "../../stores/useTrainingStore";
 import { useSidebarWidth } from "../../composables/useSidebarWidth";
@@ -198,6 +206,8 @@ import ModelFolderNameField from "./ModelFolderNameField.vue";
 import ModelFolderTree from "./ModelFolderTree.vue";
 import SidebarFooterBand from "./SidebarFooterBand.vue";
 import SidebarResizeHandle from "./SidebarResizeHandle.vue";
+import TrainingComputerSlot from "./TrainingComputerSlot.vue";
+import VastSettingsDialog from "../dialogs/VastSettingsDialog.vue";
 
 const store = useModelShelfStore();
 const foldersStore = useModelFoldersStore();
@@ -205,6 +215,7 @@ const gates = useModelFolderGates();
 const tasksStore = useTasksStore();
 const runsStore = useTrainingRunsStore();
 const training = useTrainingStore();
+const computer = useTrainingComputerStore();
 const route = useRoute();
 const router = useRouter();
 
@@ -286,6 +297,13 @@ const runsStatus = computed(() => {
   const newest = Math.max(0, ...runsStore.cards.map(whenOf).filter(Boolean));
   if (!newest) return "";
   return `Last run ${relativeDate(new Date(newest).toISOString())}`;
+});
+
+/** The Train a LoRA row's second line: where the next run goes. */
+const newRunWhere = computed(() => {
+  if (!computer.onVast) return "On this computer";
+  const limit = usd(computer.vast?.limit_usd);
+  return limit ? `On Vast.ai · limit ${limit} a run` : "On Vast.ai";
 });
 
 /** An ISO time in ms, a naive one read as UTC as relativeDate reads it; 0 if none. */
@@ -502,64 +520,6 @@ function openRuns() {
 <style scoped>
 .msb {
   flex-shrink: 0;
-}
-
-/* The header slot, the height the Media sidebar's scope slot takes, so a
-   workspace switch moves neither edge. */
-.msb-slot {
-  flex-shrink: 0;
-  display: flex;
-  align-items: center;
-  gap: var(--space-3);
-  width: 100%;
-  height: var(--sidebar-slot-h);
-  box-sizing: border-box;
-  padding: 0 var(--space-4);
-  border: 0;
-  border-bottom: 1px solid rgb(var(--v-theme-divider));
-  background: transparent;
-  color: inherit;
-  font: inherit;
-  text-align: left;
-  cursor: pointer;
-  transition: background var(--dur-1) var(--ease-standard);
-}
-
-.msb-slot:hover {
-  background: var(--hover-wash);
-}
-
-.msb-slot:focus-visible {
-  box-shadow: var(--focus-ring-inset);
-  outline: none;
-}
-
-/* The neutral 20px tile the Media and Workflows slots wear. */
-.msb-slot-mark {
-  flex-shrink: 0;
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  width: 20px;
-  height: 20px;
-  border-radius: var(--radius-sm);
-  background: rgba(var(--v-theme-sidebar-text), 0.12);
-}
-
-.msb-slot-name {
-  flex: 1;
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-  font-size: var(--text-base);
-  font-weight: var(--weight-semibold);
-  line-height: 1.2;
-}
-
-.msb-slot-chev {
-  flex-shrink: 0;
-  opacity: var(--opacity-text-secondary);
 }
 
 /* The places and Training over the Folders pane, between the slot and the

@@ -600,6 +600,10 @@ def test_host_capability_tier_split_is_49_local_7_loopback():
     /comfyui/pack/install``'s class, so loopback only. It takes no input.
     97 = 76 + 21 with ``POST /pictures/export/folder/selection`` (#3496):
     ``export/folder`` with the selection's ids in the body.
+    100 = 79 + 21 with the Vast.ai key's ``POST`` and ``DELETE`` and its
+    ``PATCH .../vastai/settings`` (#4581): they store, delete and set the
+    spending limit of a credential that rents machines with the owner's
+    credit, the class of ``POST /comfyui/link``. They take no path.
 
     Arithmetic, not judgement."""
     loopback = {
@@ -614,7 +618,7 @@ def test_host_capability_tier_split_is_49_local_7_loopback():
     }
     assert loopback == _LOOPBACK_ROUTE_KEYS, loopback
     assert len(loopback) == 21, sorted(loopback)
-    assert len(local) == 76, sorted(local)
+    assert len(local) == 79, sorted(local)
 
 
 # ===========================================================================

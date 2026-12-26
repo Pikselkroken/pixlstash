@@ -1,0 +1,98 @@
+import { computed, ref } from "vue";
+import { defineStore } from "pinia";
+
+import {
+  connectVast,
+  disconnectVast,
+  getTrainingComputers,
+  setDefaultComputer,
+  updateVastTerms,
+} from "../api/trainingComputers";
+import { onSessionReset } from "../utils/apiClient";
+import { errorMessage } from "../utils/apiError";
+
+/**
+ * The computer training runs on (#4581): this one or Vast.ai.
+ *
+ * A store because three surfaces read one choice: the Models sidebar's slot
+ * sets it, the Train a LoRA row names it, and the Train dialog quotes for it.
+ * Every write answers the whole listing, which replaces what is held.
+ */
+export const useTrainingComputerStore = defineStore("trainingComputer", () => {
+  const listing = ref(null);
+  const loading = ref(false);
+  const error = ref("");
+  /** The Vast.ai settings dialog is open (the slot's menu and the quote open it). */
+  const vastDialogOpen = ref(false);
+
+  const current = computed(() => listing.value?.default ?? "this");
+  const vast = computed(() => listing.value?.vast ?? null);
+  const onVast = computed(() => current.value === "vastai");
+
+  async function load() {
+    if (loading.value) return;
+    loading.value = true;
+    try {
+      listing.value = await getTrainingComputers();
+      error.value = "";
+    } catch (err) {
+      error.value = errorMessage(err, "Where training runs could not be read.");
+    } finally {
+      loading.value = false;
+    }
+  }
+
+  function ensureLoaded() {
+    if (!listing.value) load();
+  }
+
+  async function choose(computer) {
+    listing.value = await setDefaultComputer(computer);
+  }
+
+  async function connect(apiKey) {
+    listing.value = await connectVast(apiKey);
+  }
+
+  async function disconnect() {
+    listing.value = await disconnectVast();
+  }
+
+  async function saveTerms(patch) {
+    listing.value = await updateVastTerms(patch);
+  }
+
+  onSessionReset(() => {
+    listing.value = null;
+    error.value = "";
+    vastDialogOpen.value = false;
+  });
+
+  return {
+    listing,
+    loading,
+    error,
+    vastDialogOpen,
+    current,
+    vast,
+    onVast,
+    load,
+    ensureLoaded,
+    choose,
+    connect,
+    disconnect,
+    saveTerms,
+  };
+});
+
+/** Dollars as Vast.ai bills them: "$18.40"; "" for no number. */
+export function usd(amount) {
+  return typeof amount === "number" && Number.isFinite(amount)
+    ? `$${amount.toFixed(2)}`
+    : "";
+}
+
+/** A GPU's memory in whole GB: "24 GB"; "" when unknown. */
+export function gb(mb) {
+  return mb > 0 ? `${Math.round(mb / 1024)} GB` : "";
+}

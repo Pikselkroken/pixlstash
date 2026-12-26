@@ -1,0 +1,161 @@
+"""Which computer training runs on, and the terms PixlStash rents on (#4581).
+
+One small JSON file beside the hub, ``training-computers.json``: the machine's
+choice, not a library's, as the hub's training measurements are. It holds no
+secret (the Vast.ai key has its own file, :mod:`pixlstash.services.vast_ai`)::
+
+    {"default": "this" | "vastai",
+     "vast": {"countries": ["DE", "NL"] | null, "preference": "balanced",
+              "limit_usd": 5.0}}
+
+``countries`` null means anywhere, chosen on purpose; an empty list is the
+starting state, where nothing is rented until the owner picks.
+"""
+
+import json
+import os
+import re
+import threading
+from typing import Callable, Optional
+
+from pixlstash.pixl_logging import get_logger
+from pixlstash.services.vast_ai import PREFERENCES
+
+logger = get_logger(__name__)
+
+FILENAME = "training-computers.json"
+COMPUTERS = ("this", "vastai")
+DEFAULT_LIMIT_USD = 5.0
+MAX_LIMIT_USD = 1000.0
+MAX_COUNTRIES = 250
+
+_COUNTRY_RE = re.compile(r"[A-Z]{2}")
+
+_path: Optional[str] = None
+# Reentrant: update() holds it over its own read() and write().
+_lock = threading.RLock()
+
+
+def keep_in(folder: str) -> None:
+    """Name the folder the file lives in: the hub's. Called at start-up."""
+    global _path
+    _path = os.path.join(folder, FILENAME)
+
+
+def defaults() -> dict:
+    return {
+        "default": "this",
+        "vast": {
+            "countries": [],
+            "preference": "balanced",
+            "limit_usd": DEFAULT_LIMIT_USD,
+        },
+    }
+
+
+def read() -> dict:
+    """The stored settings, each value checked; defaults for what is missing
+    or unreadable."""
+    out = defaults()
+    if _path is None:
+        return out
+    with _lock:
+        try:
+            with open(_path, encoding="utf-8") as handle:
+                stored = json.load(handle)
+        except FileNotFoundError:
+            return out
+        except (OSError, ValueError) as exc:
+            logger.warning(
+                "%s cannot be read, so training runs on this computer until "
+                "the setting is saved again: %s",
+                _path,
+                exc,
+            )
+            return out
+    if not isinstance(stored, dict):
+        logger.warning("%s holds no object; using the defaults.", _path)
+        return out
+    if stored.get("default") in COMPUTERS:
+        out["default"] = stored["default"]
+    vast = stored.get("vast") if isinstance(stored.get("vast"), dict) else {}
+    try:
+        out["vast"].update(check_vast(vast))
+    except ValueError as exc:
+        logger.warning(
+            "The Vast.ai terms in %s are not valid (%s); using the defaults.",
+            _path,
+            exc,
+        )
+    return out
+
+
+def check_vast(patch: dict) -> dict:
+    """The keys of *patch* that are Vast.ai terms, each checked.
+
+    Raises:
+        ValueError: a value is not one PixlStash rents on.
+    """
+    out = {}
+    if "countries" in patch:
+        countries = patch["countries"]
+        if countries is not None:
+            if not isinstance(countries, list) or len(countries) > MAX_COUNTRIES:
+                raise ValueError("countries must be a list of country codes or null.")
+            codes = [str(c).upper() for c in countries]
+            if not all(_COUNTRY_RE.fullmatch(c) for c in codes):
+                raise ValueError("Each country must be a two-letter code.")
+            countries = sorted(set(codes))
+        out["countries"] = countries
+    if "preference" in patch:
+        if patch["preference"] not in PREFERENCES:
+            raise ValueError(f"preference must be one of {', '.join(PREFERENCES)}.")
+        out["preference"] = patch["preference"]
+    if "limit_usd" in patch:
+        limit = patch["limit_usd"]
+        if (
+            isinstance(limit, bool)
+            or not isinstance(limit, (int, float))
+            or not 0 < limit <= MAX_LIMIT_USD
+        ):
+            raise ValueError(
+                f"The limit must be more than $0 and at most ${MAX_LIMIT_USD:.0f}."
+            )
+        out["limit_usd"] = round(float(limit), 2)
+    return out
+
+
+def write(settings: dict) -> None:
+    """Store *settings*, written beside the file and moved over it.
+
+    Raises:
+        OSError: it could not be written.
+    """
+    if _path is None:
+        raise OSError("PixlStash has no folder to keep the training computer in.")
+    staged = f"{_path}.new"
+    with _lock:
+        try:
+            with open(staged, "w", encoding="utf-8") as handle:
+                json.dump(settings, handle, indent=2, sort_keys=True)
+            os.replace(staged, _path)
+        except BaseException:
+            try:
+                os.unlink(staged)
+            except FileNotFoundError:
+                logger.debug("No unfinished %s to remove.", staged)
+            raise
+
+
+def update(change: Callable[[dict], None]) -> dict:
+    """Read the settings, let *change* edit them, and store them, as one step,
+    so two writers at once do not lose either's change.
+
+    Raises:
+        OSError: they could not be written.
+    """
+    with _lock:
+        settings = read()
+        change(settings)
+        write(settings)
+        return settings

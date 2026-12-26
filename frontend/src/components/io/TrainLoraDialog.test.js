@@ -54,6 +54,7 @@ vi.mock("vuetify/components", async () => {
 import * as training from "../../api/training";
 import * as config from "../../api/config";
 import * as pictureSets from "../../api/pictureSets";
+import { useTrainingComputerStore } from "../../stores/useTrainingComputerStore";
 import { useTrainingStore } from "../../stores/useTrainingStore";
 import { useNoticeStore } from "../../stores/useNoticeStore";
 import TrainLoraDialog from "./TrainLoraDialog.vue";
@@ -243,6 +244,29 @@ describe("TrainLoraDialog", () => {
     );
     // Nothing was asked of ComfyUI, so nothing is answered (#2558).
     expect(training.createTrainingJob.mock.calls.at(-1)[0]).not.toHaveProperty("comfyui");
+  });
+
+  it("on Vast.ai, quotes in place of Fit to this GPU and keeps Start off (#4581)", async () => {
+    useTrainingComputerStore().listing = {
+      default: "vastai",
+      this: {},
+      vast: {
+        connected: false,
+        countries: [],
+        limit_usd: 5,
+        not_ready: "Training on Vast.ai needs the PixlStash worker.",
+      },
+    };
+    const { wrapper } = await openDialog(
+      { type: "character", id: 4, name: "Grandad" },
+      dataset(),
+    );
+    expect(wrapper.find('[data-testid="tld-rented-quote"]').exists()).toBe(true);
+    expect(wrapper.find('[data-testid="tld-fit-readout"]').exists()).toBe(false);
+    expect(startButton(wrapper).attributes("disabled")).toBeDefined();
+    expect(wrapper.find('[data-testid="tld-foot-text"]').text()).toBe(
+      "Training on Vast.ai needs the PixlStash worker.",
+    );
   });
 
   it("asks a set what it is of, and refuses Start until it is answered", async () => {

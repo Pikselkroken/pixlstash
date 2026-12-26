@@ -56,6 +56,7 @@ import { useImportArrivalsStore } from "./useImportArrivalsStore";
 import { useProjectStore } from "./useProjectStore";
 import { useSelectionStore } from "./useSelectionStore";
 import { useSnapshotsStore } from "./useSnapshotsStore";
+import { useTrainingComputerStore } from "./useTrainingComputerStore";
 import { useTrainingRunsStore } from "./useTrainingRunsStore";
 import { useTrainingStore } from "./useTrainingStore";
 import { useDedupStore } from "./useDedupStore";
@@ -452,6 +453,15 @@ const STORES = [
       s.aiToolkitDiscovery === null &&
       s.aiToolkitCheck === null &&
       s.aiToolkitStatus === null,
+  },
+  {
+    name: "useTrainingComputerStore",
+    use: useTrainingComputerStore,
+    seed: (s) => {
+      s.listing = { default: "vastai", vast: { connected: true, balance_usd: 18.4 } };
+      s.vastDialogOpen = true;
+    },
+    isEmpty: (s) => s.listing === null && s.vastDialogOpen === false,
   },
   {
     name: "useTrainingRunsStore",

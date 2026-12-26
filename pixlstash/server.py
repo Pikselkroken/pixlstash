@@ -191,6 +191,9 @@ from pixlstash.routes.share import create_router as create_share_router
 from pixlstash.routes.taggers import create_router as create_taggers_router
 from pixlstash.routes.snapshots import create_router as create_snapshots_router
 from pixlstash.routes.training import create_router as create_training_router
+from pixlstash.routes.training_computers import (
+    create_router as create_training_computers_router,
+)
 from pixlstash.routes.telemetry import create_router as create_telemetry_router
 from pixlstash.routes.resources import create_router as create_resources_router
 from pixlstash.routes.test_hooks import create_router as create_test_hooks_router
@@ -2381,6 +2384,11 @@ class Server(
         )
         self.api.include_router(
             create_training_router(self),
+            prefix=API_V1_PREFIX,
+            dependencies=gate,
+        )
+        self.api.include_router(
+            create_training_computers_router(self),
             prefix=API_V1_PREFIX,
             dependencies=gate,
         )

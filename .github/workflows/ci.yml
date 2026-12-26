@@ -733,9 +733,11 @@ jobs:
           tests/test_telemetry_install_id.py
           tests/test_telemetry_install_id_authz.py
           tests/test_telemetry_sender.py
+          tests/test_training_computers_api.py
           tests/test_training_dataset.py
           tests/test_trash_restore.py
           tests/test_trusted_sqlite_windows_acl.py
+          tests/test_vast_ai.py
           tests/test_video_derivatives.py
           tests/test_vram_batch_budget.py
           tests/test_vram_oom_retry.py

@@ -2637,6 +2637,28 @@ ROUTE_POLICIES: dict[tuple[str, str], RoutePolicy] = {
         _LOOPBACK,
         justification="§16.3 RED LINE (#2295): stores the Python that is argv[0] of every later trainer process and the checkout it runs in, both checked on this host; loopback-only, allow_remote_host_ops can NOT loosen it",
     ),
+    # ── routes/training_computers.py (the computer training runs on, Vast.ai; #4581)
+    ("GET", "/api/v1/training/computers"): RoutePolicy(_OWNER),
+    ("PUT", "/api/v1/training/computers/default"): RoutePolicy(
+        _OWNER,
+        justification="Chooses which computer the owner's next training run is quoted for (this one or Vast.ai); writes one choice beside the hub and spends nothing; PUT blocked for READ tokens; owner only",
+    ),
+    ("POST", "/api/v1/training/computers/vastai/key"): RoutePolicy(
+        _LOCAL,
+        justification="Stores the owner's Vast.ai API key on this machine, which every later rental spends that account's credit with; no route reads it back; a local owner only, like the other host credentials (§16.3)",
+    ),
+    ("DELETE", "/api/v1/training/computers/vastai/key"): RoutePolicy(
+        _LOCAL,
+        justification="Deletes the owner's stored Vast.ai API key; a local owner only, as storing it is (§16.3)",
+    ),
+    ("PATCH", "/api/v1/training/computers/vastai/settings"): RoutePolicy(
+        _LOCAL,
+        justification="Changes the countries, preference and per-run spending limit PixlStash rents on with the owner's Vast.ai key; a local owner only, as the key is (§16.3)",
+    ),
+    ("POST", "/api/v1/training/computers/vastai/quote"): RoutePolicy(
+        _OWNER,
+        justification="Searches Vast.ai's offers with the owner's stored key and answers one estimated machine and price; rents nothing, never answers the key, takes no address from the caller; owner only",
+    ),
     # ── routes/skin_detail.py (skin detail: a person's layers and sets) ─────
     ("GET", "/api/v1/characters/{character_id}/skin-detail"): RoutePolicy(
         _CHAR, id_param="character_id"
