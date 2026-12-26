@@ -597,7 +597,7 @@ class CandidateMember:
             self.thumbnail_width,
             self.thumbnail_height,
             self.orientation,
-            file_path=self.file_path,
+            imported_at=self.imported_at,
         )
 
     @property
@@ -1249,7 +1249,7 @@ def load_stack_facts(
         return {}
     rows_by_stack: dict[int, list[tuple]] = defaultdict(list)
     thumbnails: dict[
-        int, tuple[Optional[int], Optional[int], Optional[int], Optional[str]]
+        int, tuple[Optional[int], Optional[int], Optional[int], Optional[datetime]]
     ] = {}
     for start in range(0, len(ordered), ID_CHUNK):
         chunk = ordered[start : start + ID_CHUNK]
@@ -1263,7 +1263,7 @@ def load_stack_facts(
                 Picture.thumbnail_width,
                 Picture.thumbnail_height,
                 Picture.orientation,
-                Picture.file_path,
+                Picture.imported_at,
             ).where(Picture.stack_id.in_(chunk), Picture.deleted.is_(False))
         ).all()
         for (
@@ -1275,7 +1275,7 @@ def load_stack_facts(
             thumbnail_width,
             thumbnail_height,
             orientation,
-            file_path,
+            imported_at,
         ) in rows:
             rows_by_stack[int(stack_id)].append(
                 _stack_member_order_key(picture_id, stack_position, score, created_at)
@@ -1284,19 +1284,19 @@ def load_stack_facts(
                 thumbnail_width,
                 thumbnail_height,
                 orientation,
-                file_path,
+                imported_at,
             )
     facts: dict[int, StackFacts] = {}
     for stack_id, keys in rows_by_stack.items():
         member_ids = tuple(int(key[-1]) for key in sorted(keys))
-        width, height, orientation, file_path = thumbnails.get(
+        width, height, orientation, imported_at = thumbnails.get(
             member_ids[0], (None, None, None, None)
         )
         facts[stack_id] = StackFacts(
             stack_id=stack_id,
             member_ids=member_ids,
             leader_thumbnail_version=ImageUtils.thumbnail_cache_version(
-                width, height, orientation, file_path=file_path
+                width, height, orientation, imported_at=imported_at
             ),
         )
     return facts

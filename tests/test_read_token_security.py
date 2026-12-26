@@ -92,6 +92,7 @@ from pixlstash.db_models import (
     DedupGroup,
     DedupGroupMember,
     Face,
+    LibrarySettings,
     Picture,
     PictureLikeness,
     PictureProjectMember,
@@ -100,6 +101,7 @@ from pixlstash.db_models import (
     PictureSetProjectMember,
     PictureStack,
     Project,
+    ReferenceFolder,
     Tag,
     UserToken,
 )
@@ -107,6 +109,7 @@ from pixlstash.hub.workflow_group_writes import create_manual_workflow
 from pixlstash.hub.workflows import record_api_graph
 from pixlstash.server import Server
 from pixlstash.services.workflow_hash import asset_reference, normalized_filename
+from pixlstash.utils.image_processing.image_utils import ImageUtils
 from pixlstash.utils.rate_limiter import RateLimitMiddleware
 from pixlstash.utils.service.picture_stats import clear_stats_cache
 from tests.authz_guard import assert_real_route
@@ -2162,6 +2165,313 @@ class TestResourceScopedReadTokenIsolation:
             "Single-picture token returned "
             f"{ids} via sort=CHARACTER_LIKENESS; expected {{{env.pic_a}}}"
         )
+
+    @pytest.mark.parametrize(
+        "stored_path",
+        [
+            os.path.join("Other Client", "shoot.png"),
+            "/srv/Other Client/shoot.png",
+            "C:\\Other Client\\shoot.png",
+        ],
+    )
+    def test_a_link_reads_a_file_name_but_no_folder(self, env, stored_path):
+        """A folder can be named after another project, a person or the owner.
+
+        A token tied to one object reads only the picture's file name, on every
+        route that serves the row, and the layout route names it no folder. The
+        owner and a read token for the whole library read the stored values.
+        """
+        folders = {
+            "import_source_folder": "/srv/Other Client",
+            "tags_file": "/srv/Other Client/shoot.txt",
+            "description_file": "/srv/Other Client/shoot.caption",
+        }
+
+        def _store(layout: str | None, **values) -> dict:
+            def _write(session: Session):
+                row = session.get(Picture, env.pic_a)
+                before = {name: getattr(row, name) for name in values}
+                for name, value in values.items():
+                    setattr(row, name, value)
+                settings = session.exec(select(LibrarySettings)).first()
+                settings = settings or LibrarySettings()
+                settings.layout = layout
+                session.add_all([row, settings])
+                session.commit()
+                return before
+
+            return env.server.vault.db.run_task(_write)
+
+        def _guest(**restriction):
+            return bearer_client(
+                env.server, mint_read_token(env.owner_client, "paths", **restriction)
+            )
+
+        in_set = {"resource_type": "picture_set", "resource_id": env.set_a}
+        picture = f"{API}/pictures/{env.pic_a}"
+        rows = (
+            f"{API}/pictures",
+            f"{API}/pictures/stream",
+            f"{API}/picture_sets/{env.set_a}",
+            f"{picture}/metadata",
+        )
+        before = _store("project/person,set", file_path=stored_path, **folders)
+        try:
+            for client in (env.owner_client, _guest()):
+                for url in rows:
+                    assert "Other Client" in client.get(url).text, url
+                assert client.get(f"{picture}/file_path").json() == {
+                    "file_path": stored_path
+                }
+                for name, value in folders.items():
+                    assert client.get(f"{picture}/{name}").json() == {name: value}
+                if stored_path == os.path.join("Other Client", "shoot.png"):
+                    r = client.get(f"{picture}/layout")
+                    assert r.json()["current_folder"] == "Other Client", r.text
+            for link in (
+                _guest(**in_set),
+                _guest(**in_set, strip_metadata=False),
+                _guest(resource_type="picture", resource_id=env.pic_a),
+            ):
+                for url in rows:
+                    r = link.get(url)
+                    if url.startswith(f"{API}/picture_sets") and r.status_code == 403:
+                        continue  # the picture link does not reach the set
+                    assert r.status_code == 200, r.text
+                    assert "Other Client" not in r.text, url
+                assert link.get(f"{picture}/file_path").json() == {
+                    "file_path": "shoot.png"
+                }
+                for name in folders:
+                    assert link.get(f"{picture}/{name}").json() == {name: None}
+                r = link.get(f"{picture}/layout")
+                assert r.status_code == 200, r.text
+                assert r.json() == {
+                    "status": "success",
+                    "layout": None,
+                    "current_folder": None,
+                    "suggested_folder": None,
+                }
+        finally:
+            _store(None, **before)
+
+    @staticmethod
+    def _every_link_to_pic_a(env) -> dict[str, TestClient]:
+        """A client for each kind of link that shares ``pic_a``, by name.
+
+        The four kinds that are tied to an object, each with and without
+        generation data.
+        """
+
+        def _seed(session: Session):
+            person = Character(name="Ref")
+            session.add(person)
+            session.flush()
+            session.add(Face(picture_id=env.pic_a, character_id=person.id))
+            session.add(
+                PictureProjectMember(picture_id=env.pic_a, project_id=env.project)
+            )
+            session.commit()
+            return int(person.id)
+
+        objects = {
+            "picture": env.pic_a,
+            "picture_set": env.set_a,
+            "character": env.server.vault.db.run_task(_seed),
+            "project": env.project,
+        }
+        return {
+            f"{kind}, strip_metadata={strip}": bearer_client(
+                env.server,
+                mint_read_token(
+                    env.owner_client,
+                    "every kind of link",
+                    resource_type=kind,
+                    resource_id=resource_id,
+                    strip_metadata=strip,
+                ),
+            )
+            for kind, resource_id in objects.items()
+            for strip in (True, False)
+        }
+
+    @staticmethod
+    def _set_picture_columns(env, picture_id: int, **values) -> dict:
+        """Write columns of a picture as they are given; returns the old values."""
+
+        def _write(session: Session):
+            row = session.get(Picture, picture_id)
+            before = {name: getattr(row, name) for name in values}
+            session.exec(
+                update(Picture).where(Picture.id == picture_id).values(**values)
+            )
+            session.commit()
+            return before
+
+        return env.server.vault.db.run_task(_write)
+
+    def test_a_link_does_not_filter_by_a_folder(self, env):
+        """Which pictures a folder filter keeps would confirm a guessed folder.
+
+        A token tied to one object gets the same 403 for the right folder and
+        for a wrong one. The owner and a read token for the whole library still
+        filter, and the link still lists its picture without the filter.
+        """
+        right, wrong = "/srv/Other Client", "/srv/Nobody"
+
+        def _add_folder(session: Session):
+            folder = ReferenceFolder(folder=right, label="Other Client")
+            session.add(folder)
+            session.commit()
+            return int(folder.id)
+
+        def _drop_folder(session: Session):
+            session.exec(delete(ReferenceFolder).where(ReferenceFolder.id == folder_id))
+            session.commit()
+
+        def _keeps(client, path: str, params: dict) -> bool:
+            clear_stats_cache()
+            r = client.get(f"{API}{path}", params=params)
+            assert r.status_code == 200, f"{path} {params}: {r.text}"
+            body = r.json()
+            if path in ("/pictures/count", "/pictures/stats"):
+                return bool(body["count" if path.endswith("count") else "total"])
+            rows = body["pictures"] if isinstance(body, dict) else body
+            return env.pic_a in {row["id"] for row in rows}
+
+        folder_id = env.server.vault.db.run_task(_add_folder)
+        before = self._set_picture_columns(
+            env,
+            env.pic_a,
+            file_path=f"{right}/shoot.png",
+            import_source_folder=right,
+            reference_folder_id=folder_id,
+        )
+        guesses = {
+            "file_path_prefix": (right, wrong),
+            "import_source_folder": (right, wrong),
+            "reference_folder_id": (folder_id, folder_id + 1),
+        }
+        listings = ("/pictures", "/pictures/count", "/pictures/stream")
+        statistics = ("/pictures/stats",)
+        try:
+            everything = bearer_client(
+                env.server, mint_read_token(env.owner_client, "whole library")
+            )
+            for client in (env.owner_client, everything):
+                for param, (hit, miss) in guesses.items():
+                    # The statistics do not take the reference folder.
+                    stats = () if param == "reference_folder_id" else statistics
+                    for path in (*listings, *stats):
+                        assert _keeps(client, path, {param: hit}), (path, param)
+                        assert not _keeps(client, path, {param: miss}), (path, param)
+            for kind, link in self._every_link_to_pic_a(env).items():
+                for path in (*listings, *statistics):
+                    assert _keeps(link, path, {}), (kind, path)
+                    for param, values in guesses.items():
+                        for value in values:
+                            r = link.get(f"{API}{path}", params={param: value})
+                            assert r.status_code == 403, (
+                                f"a {kind} link filtered {path} by {param}={value}: "
+                                f"{r.status_code} {r.text}"
+                            )
+        finally:
+            self._set_picture_columns(env, env.pic_a, **before)
+            env.server.vault.db.run_task(_drop_folder)
+            clear_stats_cache()
+
+    def test_a_link_reads_no_digest_of_the_folder(self, env):
+        """``metadata_hash`` covers the import folder and ids a link cannot read."""
+        digest = "d" * 64
+        picture = f"{API}/pictures/{env.pic_a}"
+        everything = bearer_client(
+            env.server, mint_read_token(env.owner_client, "whole library")
+        )
+        # Before the digest is written: sharing the picture with a person and a
+        # project computes it anew.
+        links = self._every_link_to_pic_a(env)
+        before = self._set_picture_columns(env, env.pic_a, metadata_hash=digest)
+
+        def _reads(client) -> list:
+            field = client.get(f"{picture}/metadata_hash")
+            whole = client.get(f"{picture}/metadata")
+            # By name it is an empty value or a refusal: neither is a digest.
+            assert field.status_code in (200, 403), field.text
+            assert whole.status_code == 200, whole.text
+            assert whole.json()["id"] == env.pic_a
+            return [field.json().get("metadata_hash"), whole.json()["metadata_hash"]]
+
+        try:
+            for client in (env.owner_client, everything):
+                assert _reads(client) == [digest, digest]
+            for kind, link in links.items():
+                assert _reads(link) == [None, None], kind
+        finally:
+            self._set_picture_columns(env, env.pic_a, **before)
+
+    def test_a_thumbnail_address_tells_a_link_nothing_it_cannot_read(self, env):
+        """The ``?v=`` of a thumbnail is a digest a link could check a guess with.
+
+        So it is made of a value the same link reads as it is, the import time,
+        and not of the stored path. A new import time still gives a new address:
+        that is what tells two pictures that had the same id apart.
+        """
+        picture = f"{API}/pictures/{env.pic_a}"
+
+        def _version(client) -> str:
+            r = client.post(f"{API}/pictures/thumbnails", json={"ids": [env.pic_a]})
+            assert r.status_code == 200, r.text
+            return r.json()[str(env.pic_a)]["thumbnail"].split("?v=")[1]
+
+        def _import_times(client) -> list[str]:
+            """The import time as this client reads it, on three routes."""
+            field = client.get(f"{picture}/imported_at").json()
+            whole = client.get(f"{picture}/metadata").json()
+            rows = client.get(f"{API}/pictures", params={"fields": "grid"}).json()
+            grid = next(row for row in rows if row["id"] == env.pic_a)
+            return [answer["imported_at"] for answer in (field, whole, grid)]
+
+        stored = env.server.vault.db.run_task(
+            lambda session: session.get(Picture, env.pic_a).imported_at
+        )
+        clients = {
+            "owner": env.owner_client,
+            **{
+                f"whole library, strip_metadata={strip}": bearer_client(
+                    env.server,
+                    mint_read_token(
+                        env.owner_client, "whole library", strip_metadata=strip
+                    ),
+                )
+                for strip in (True, False)
+            },
+            **self._every_link_to_pic_a(env),
+        }
+        before = self._set_picture_columns(
+            env, env.pic_a, thumbnail_width=384, thumbnail_height=577, orientation=1
+        )
+        try:
+            versions = {kind: _version(client) for kind, client in clients.items()}
+            before |= self._set_picture_columns(
+                env, env.pic_a, file_path="moved/elsewhere.png"
+            )
+            for kind, client in clients.items():
+                assert _version(client) == versions[kind], (
+                    f"{kind}: the address of a thumbnail follows the stored path"
+                )
+                assert versions[kind].startswith("384x577-"), kind
+                for readable in _import_times(client):
+                    assert datetime.fromisoformat(readable) == stored, kind
+                    assert versions[kind] == ImageUtils.thumbnail_cache_version(
+                        384, 577, 1, imported_at=readable
+                    ), kind
+            before |= self._set_picture_columns(
+                env, env.pic_a, imported_at=stored + timedelta(seconds=1)
+            )
+            for kind, client in clients.items():
+                assert _version(client) != versions[kind], kind
+        finally:
+            self._set_picture_columns(env, env.pic_a, **before)
 
     def test_scoped_token_cannot_read_other_picture_tags(self, env):
         """Set-A token must not read tags/predictions of a set-B picture, but
@@ -5527,9 +5837,9 @@ class TestComfyuiFilterCannotEscapeTokenScope:
                 f"/pictures?fields=grid&{filter_param}=...: {returned}"
             )
             # The grid projection carries file_path, so the leak handed
-            # out on-disk locations of pictures that were never shared.
+            # out file names of pictures that were never shared.
             paths = {row.get("file_path") for row in r.json()}
-            assert paths == {_STACK_PATHS["cover"]}, (
+            assert paths == {os.path.basename(_STACK_PATHS["cover"])}, (
                 f"Grid rows exposed out-of-scope file paths: {paths}"
             )
 

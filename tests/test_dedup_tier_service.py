@@ -2279,7 +2279,8 @@ def _stack(server, picture_ids, thumbnails=None):
 
     ``picture_ids[0]`` becomes the leader (``stack_position`` 0). *thumbnails*
     optionally maps a picture id to a ``(width, height)`` pair so the leader's
-    cache-buster token is a real value rather than the unprocessed ``"0"``.
+    cache-buster token is a real value rather than the unprocessed ``"0"``. Such
+    a picture gets an import time too, which the token ends with.
     """
 
     def build(session):
@@ -2294,6 +2295,7 @@ def _stack(server, picture_ids, thumbnails=None):
             size = (thumbnails or {}).get(int(picture_id))
             if size is not None:
                 picture.thumbnail_width, picture.thumbnail_height = size
+                picture.imported_at = _BASE_TIME
             session.add(picture)
         session.commit()
         return int(stack.id)
@@ -2359,7 +2361,7 @@ def test_a_group_naming_one_member_of_a_four_stack_reports_the_stacks_depth(serv
     # The face is the stack's leader, which is NOT the matched member.
     assert deck["leader_picture_id"] == ids[0]
     assert deck["leader_picture_id"] not in deck["matched_picture_ids"]
-    # The size, then the file: a reused picture id gets a URL of its own.
+    # The size, then the import time: a reused picture id gets a URL of its own.
     assert deck["leader_thumbnail_version"].startswith("1024x768-")
     assert deck["stackable"] is True
     assert deck["blocked_by_sets"] == []

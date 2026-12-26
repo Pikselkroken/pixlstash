@@ -79,6 +79,7 @@ def _insert_pictures(server, specs):
                 size_bytes=spec.get("size_bytes", 1000),
                 score=spec.get("score"),
                 pixel_sha=spec.get("pixel_sha"),
+                imported_at=datetime.now(timezone.utc),
             )
             session.add(pic)
             session.flush()
@@ -1187,18 +1188,21 @@ def test_every_candidate_carries_a_thumbnail_cache_version():
             pic.thumbnail_height = 240
             session.add(pic)
             session.commit()
-            return pic.file_path
+            return pic.imported_at
 
-        file_path = _run(server, set_thumbnail)
+        imported_at = _run(server, set_thumbnail)
         candidates = client.get(GROUPS_URL).json()["groups"][0]["candidates"]
         version = next(
             c["thumbnail_version"] for c in candidates if c["picture_id"] == ids[0]
         )
         # Exactly the version the batch-thumbnail endpoint puts in its ?v=.
         assert version == ImageUtils.thumbnail_cache_version(
-            320, 240, file_path=file_path
+            320, 240, imported_at=imported_at
         )
         assert version.startswith("320x240-")
+        served = client.post(f"{API}/pictures/thumbnails", json={"ids": [ids[0]]})
+        assert served.status_code == 200, served.text
+        assert served.json()[str(ids[0])]["thumbnail"].endswith(f"?v={version}")
     finally:
         _teardown(temp_dir, server)
 

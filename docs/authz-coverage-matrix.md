@@ -181,7 +181,7 @@ Rationale column is empty where it equals the policy-meaning table above (e.g. `
 
 | Method | Effective path | Policy | id_param / body_ids | Rationale (current enforcement) |
 |---|---|---|---|---|
-| GET | `/api/v1/pictures` | scoped_list |  |  |
+| GET | `/api/v1/pictures` | scoped_list |  | A resource-scoped token that filters by a folder (`file_path_prefix`, `import_source_folder`, `reference_folder_id`) gets 403 (`enforce_folder_filter_allowed`) |
 | DELETE | `/api/v1/pictures` | picture_scoped | body=picture_ids |  |
 | POST | `/api/v1/pictures/apply-scores` | scoped_list |  |  |
 | POST | `/api/v1/pictures/favourite` | owner_only |  | Marks or unmarks `picture.favourite`, the owner's own heart beside the score, on the pictures named in the body. One recorded operation, so one undo reverts it. |
@@ -189,7 +189,7 @@ Rationale column is empty where it equals the policy-meaning table above (e.g. `
 | GET | `/api/v1/pictures/comfyui_loras` | scoped_list |  |  |
 | GET | `/api/v1/pictures/comfyui_models` | scoped_list |  |  |
 | GET | `/api/v1/pictures/workflows` | scoped_list |  | The workflows behind the in-scope pictures, with counts and each variant's LoRAs read off one in-scope picture's own file (#1616). Never asks ComfyUI; carries no card name, note, model fix or cover. |
-| GET | `/api/v1/pictures/count` | scoped_list |  |  |
+| GET | `/api/v1/pictures/count` | scoped_list |  | Folder filters as on `GET /pictures` |
 | POST | `/api/v1/pictures/detect` | scoped_list |  |  |
 | GET | `/api/v1/pictures/export` | scoped_list |  |  |
 | POST | `/api/v1/pictures/export/cancel/{task_id}` | owner_only |  | Stops a running export (Abort) or drops a finished one; POST not in READ_SAFE, so READ tokens are blocked; owner only. The handler still answers only the export's starter (`owned_export`), so the owner cannot stop a share token's export; any other starter gets the unknown-id 404. Returns the task's status only. Backend §16.1 |
@@ -216,7 +216,7 @@ Rationale column is empty where it equals the policy-meaning table above (e.g. `
 | GET | `/api/v1/pictures/plugins` | owner_only |  | Image plugin list; third-party plugin text, and the run endpoint beside it is owner-only |
 | POST | `/api/v1/pictures/plugins/{name}` | scoped_list |  |  |
 | PATCH | `/api/v1/pictures/project` | scoped_list |  |  |
-| GET | `/api/v1/pictures/{id}/layout` | picture_scoped | id | (v1.11 Phase 4b) Returns one picture's folder relative to its own library root and the folder the layout would render for it — the **Move to match** offer. Per-object data about exactly the picture named, so the ordinary picture-scoped tier, the same as `GET /api/v1/pictures/{id}/metadata`. It names no absolute path and no other picture; a picture in a root with no layout gets nulls rather than a refusal |
+| GET | `/api/v1/pictures/{id}/layout` | picture_scoped | id | (v1.11 Phase 4b) Returns one picture's folder relative to its own library root and the folder the layout would render for it — the **Move to match** offer. Per-object data about exactly the picture named, so the ordinary picture-scoped tier, the same as `GET /api/v1/pictures/{id}/metadata`. It names no absolute path and no other picture; a picture in a root with no layout gets nulls rather than a refusal. A resource-scoped token always gets the nulls: folders are named after projects, people and sets it cannot see. The gate decides access to the picture, so the handler blanks the answer |
 | POST | `/api/v1/pictures/layout/move-to-match` | picture_scoped | body=picture_ids | (v1.11 Phase 4b) The owner taking the drift offer. `picture_scoped` and **not** the §16.3 local tier, on the same line `POST /api/v1/pictures/rotate` sits on: the caller supplies no host path. It names pictures; the server derives the root from the picture's own row and the destination from a layout only the `local_owner_only` tier could have set, so the authority a caller exercises here is over pictures it already reaches, not over the filesystem. The planner refuses a source that resolves outside its root and refuses a symlink outright (a link in the library is not a file the library owns; the #1024 answer), and a destination whose name is taken is declined rather than overwritten. READ tokens never reach the gate: POST is not in `READ_SAFE_POST_PATHS`. The gate loops `enforce_picture_scope` over every id and raises on the first one out of scope, so a mixed batch is refused whole and moves nothing |
 | POST | `/api/v1/pictures/move-to-library` | local_owner_only |  | §16.3 tier for `POST /api/v1/libraries/active`'s reason. Copies the named pictures into another attached library, then soft-deletes them here (the `DELETE /api/v1/pictures` operation, one undo). It opens a non-active library with write authority, runs its pending migrations and holds the switch lock, and its refusals carry that library's host folder path, so a remote owner is refused unless `allow_remote_host_ops=true`. The target is a registry uuid in the body, never a host path; the gate pins the credential to the active library and the handler asks the same `token_covers_library` of the target, so a token for one library, or a session made from one, cannot write into another. A picture is committed there before anything is touched here, and a file the target already holds, live or in its Scrapheap, is left in both. POST not in READ_SAFE |
 | POST | `/api/v1/pictures/rotate` | picture_scoped | body=picture_ids | (#950, in-place rotate) `picture_scoped`, the same tier every other per-picture mutation on this surface carries, and the same shape as `DELETE /api/v1/pictures`. The in-place write is a **metadata-only EXIF-orientation splice**: the entropy-coded pixel stream is copied through byte for byte, the whole prior state is one enumerated value 1–8 so the operation is exactly reversible by the ordinary undo machinery (§21.5), and a reference-folder file is refused at the sink and reported `unsupported` rather than rewritten. A write-enabled grant that already reaches the picture is therefore the right level. READ tokens never reach the gate here: POST is not in `READ_SAFE_POST_PATHS`, so the auth middleware refuses them first — that is what makes "write-enabled" the operative condition. The gate loops `enforce_picture_scope` over every id in `picture_ids` and raises on the first one out of scope, before the handler runs, so a mixed batch is refused whole |
@@ -225,8 +225,8 @@ Rationale column is empty where it equals the policy-meaning table above (e.g. `
 | POST | `/api/v1/pictures/scrapheap/delete-preview` | owner_only |  | (v1.8.0) Authoritative delete-forever preview. Returns absolute on-disk paths of protected reference-folder originals; per-object data → owner_only, not any_token (POST not in READ_SAFE; gate-enforced). Rows constrained to `Picture.deleted.is_(True)`, so it cannot leak paths of live/non-scrapheap ids |
 | POST | `/api/v1/pictures/scrapheap/restore` | owner_only |  | require_unscoped_owner |
 | GET | `/api/v1/pictures/search` | scoped_list |  |  |
-| GET | `/api/v1/pictures/stats` | scoped_list |  |  |
-| GET | `/api/v1/pictures/stream` | scoped_list |  |  |
+| GET | `/api/v1/pictures/stats` | scoped_list |  | Folder filters as on `GET /pictures` |
+| GET | `/api/v1/pictures/stream` | scoped_list |  | Folder filters as on `GET /pictures` |
 | POST | `/api/v1/pictures/thumbnails` | scoped_list |  |  |
 | GET | `/api/v1/pictures/thumbnails/{id}.webp` | picture_scoped | id=id |  |
 | GET | `/api/v1/pictures/storyboards/{id}.webp` | picture_scoped | id=id | A video's frame strip; same scope as its thumbnail. Not a ComfyUI-pack route |
@@ -244,12 +244,12 @@ Rationale column is empty where it equals the policy-meaning table above (e.g. `
 | DELETE | `/api/v1/pictures/{id}/face/{index}` | picture_scoped | id=id |  |
 | GET | `/api/v1/pictures/{id}/faces` | picture_scoped | id=id | Projected face list (`id`, `picture_id`, `character_id`, `frame_index`, `face_index`, `bbox`); replaced serving the `faces` relationship through `/{id}/{field}` (#721). `source_face_id` adds each face's `likeness` to that face; the gate checks the source as a similarity source |
 | POST | `/api/v1/pictures/{id}/faces/detail-boxes` | picture_scoped | id=id | Each stored face's box without the 64 px round-up, from a fresh detection; nothing written, but it queues GPU work, hence POST (no READ token) |
-| GET | `/api/v1/pictures/{id}/metadata` | picture_scoped | id=id |  |
+| GET | `/api/v1/pictures/{id}/metadata` | picture_scoped | id=id | A resource-scoped token reads the file name in `file_path` and `null` in `import_source_folder`, `tags_file`, `description_file` and `metadata_hash` (`narrow_cross_object_ids`) |
 | GET | `/api/v1/pictures/{id}/text` | picture_scoped | id=id | Words read out of the picture with their boxes (#1197) |
 | POST | `/api/v1/pictures/{id}/text/read` | picture_scoped | id=id | Re-reads the picture's text; derived data only (#1197) |
 | POST | `/api/v1/pictures/{id}/mask` | picture_scoped | id=id | Renders a selection's mask on the picture; derived data only, nothing written |
 | POST | `/api/v1/pictures/{id}/open-location` | **loopback_owner_only** |  | §16.3.1 RED LINE: opens the file location in the host file manager (host shell); strict loopback only; `allow_remote_host_ops` can NOT loosen it |
-| GET | `/api/v1/pictures/{id}/{field}` | picture_scoped | id=id |  |
+| GET | `/api/v1/pictures/{id}/{field}` | picture_scoped | id=id | The path columns are narrowed for a resource-scoped token as on the metadata route above |
 
 ### tags.py
 

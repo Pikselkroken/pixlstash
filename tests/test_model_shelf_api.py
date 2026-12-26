@@ -1032,6 +1032,7 @@ def test_workflow_sets_serves_the_whole_card_through_the_route(shelf_env):
             thumbnail_width=320,
             thumbnail_height=240,
             orientation=1,
+            imported_at=datetime.now(timezone.utc),
         )
         worst = _seed_picture(
             shelf_env.server,
@@ -1072,13 +1073,14 @@ def test_workflow_sets_serves_the_whole_card_through_the_route(shelf_env):
         # asks the page origin for a route it does not serve. The client builds it
         # with `pictureThumbnailUrl`, the one place that path is spelled.
         assert [c["picture_id"] for c in card["covers"]] == [best, worst]
-        best_path = shelf_env.server.vault.db.run_task(
-            lambda session: session.get(Picture, best).file_path,
+        best_imported_at = shelf_env.server.vault.db.run_task(
+            lambda session: session.get(Picture, best).imported_at,
             priority=DBPriority.IMMEDIATE,
         )
         assert card["covers"][0]["version"] == ImageUtils.thumbnail_cache_version(
-            320, 240, 1, file_path=best_path
+            320, 240, 1, imported_at=best_imported_at
         )
+        assert card["covers"][0]["version"].startswith("320x240-")
         assert card["covers"][1]["version"]
         assert "url" not in card["covers"][0]
 

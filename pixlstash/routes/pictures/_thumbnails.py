@@ -1127,14 +1127,14 @@ def register_routes(router, server):
                 # (the square-crop -> AR-bitmap rebuild on upgrade, or any later
                 # rebuild) repopulates these dimensions, so the URL changes and the
                 # browser refetches instead of serving the stale cached image. The
-                # old key was imported_at, which never changed on regen -> the
-                # browser kept painting the pre-upgrade square bitmap into the
+                # old key was imported_at alone, which never changed on regen ->
+                # the browser kept painting the pre-upgrade square bitmap into the
                 # justified layout's AR cell -> squashed thumbnails.
                 v = ImageUtils.thumbnail_cache_version(
                     getattr(pic, "thumbnail_width", None),
                     getattr(pic, "thumbnail_height", None),
                     getattr(pic, "orientation", None),
-                    file_path=pic.file_path,
+                    imported_at=pic.imported_at,
                 )
                 thumbnail_url = f"/pictures/thumbnails/{pic.id}.webp?v={v}"
                 # Whole-frame AR-bitmap dimensions and the face-weighted square-crop
