@@ -27,6 +27,7 @@ from typing import Callable, Optional
 from urllib.parse import quote, urlsplit
 
 import requests
+import urllib3
 from fastapi import HTTPException
 
 from pixlstash.pixl_logging import get_logger, redact_queries
@@ -517,6 +518,10 @@ def _workflow_path(folder: str, name: str) -> str:
     return f"/api/userdata/{quote(f'workflows/{folder}/{name}.json', safe='')}"
 
 
+class WorkflowRefused(CloudRefused):
+    """The workflow is on the account, and is not taken as it is."""
+
+
 def save_workflow(folder: str, name: str, document: dict) -> None:
     """Save *document* among the account's workflows, over the one there.
 
@@ -554,20 +559,34 @@ def read_workflow(folder: str, name: str) -> Optional[dict]:
     give_up_at = time.monotonic() + READ_WORKFLOW_S
     try:
         with response:
-            for chunk in response.iter_content(64 * 1024):
+            # What has come so far, not a whole piece of it: the clock is read.
+            while chunk := response.raw.read1(64 * 1024, decode_content=True):
                 body += chunk
                 if len(body) > MAX_WORKFLOW_BYTES:
-                    raise CloudRefused(f"Comfy Cloud could not {doing}: too large.")
+                    raise WorkflowRefused(
+                        "The workflow on Comfy Cloud is too large to bring back."
+                    )
                 if time.monotonic() > give_up_at:
                     raise CloudRefused(f"Comfy Cloud could not {doing}: too slow.")
-    except requests.RequestException as exc:
+    except (requests.RequestException, urllib3.exceptions.HTTPError, OSError) as exc:
         logger.warning("Comfy Cloud stopped sending a workflow: %s", type(exc).__name__)
         raise CloudRefused("Comfy Cloud did not answer.") from exc
-    # Its words are shown and logged, and the key is in neither.
-    if (key := read_key()) and key.encode("utf-8") in body:
-        raise CloudRefused("The workflow on Comfy Cloud holds your API key.")
     response._content = bytes(body)
-    return _json(response, doing)
+    document = _json(response, doing)
+    # Its words are shown and logged, and the key is in neither. Read first: a
+    # body may spell it with escapes.
+    try:
+        said = json.dumps(document, ensure_ascii=False)
+    except RecursionError as exc:
+        raise WorkflowRefused(
+            "The workflow on Comfy Cloud is nested too deeply."
+        ) from exc
+    if (key := read_key()) and key in said:
+        raise WorkflowRefused(
+            "The workflow on Comfy Cloud has your Comfy Cloud API key in it, so it "
+            "is not brought back. Take the key out there and save it."
+        )
+    return document
 
 
 # ── The owner's own models ───────────────────────────────────────────────────

@@ -287,7 +287,8 @@ export async function openWorkflowRun(body) {
  * cannot come back yet; that copy is then opened as it is. `back` is what did.
  *
  * @param {string} workflowId
- * @returns {Promise<{folder: string, unread: ?string, back: ?Object}>}
+ * @returns {Promise<{folder: string, unread: ?string, new_copy: boolean,
+ *   back: ?Object}>}
  */
 export async function openCloudCopy(workflowId) {
   return unwrap(apiClient.post(wf(workflowId, "/cloud-copy")));

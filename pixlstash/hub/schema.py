@@ -1784,8 +1784,9 @@ CREATE TABLE IF NOT EXISTS workflow_layout (
 # The copy of a workflow the owner last opened on Comfy Cloud. ``seen`` is the
 # hash of its document as last written or read, ``graph`` that of the graph
 # here which says the same (NULL: not known), ``version`` the one it was made
-# of, ``waiting`` the hash of the waiting changes in it, and ``opening`` ties
-# the saves of one opening together.
+# of, ``waiting`` the hash of the waiting changes in it, ``removed`` (JSON)
+# what was not sent and goes back into it, and ``opening`` ties the saves of
+# one opening together.
 _V2_WORKFLOW_CLOUD_COPY = """
 CREATE TABLE IF NOT EXISTS workflow_cloud_copy (
     workflow_id      TEXT PRIMARY KEY,
@@ -1795,6 +1796,7 @@ CREATE TABLE IF NOT EXISTS workflow_cloud_copy (
     version          INTEGER,
     waiting          TEXT,
     graph            TEXT,
+    removed          TEXT,
     opening          TEXT NOT NULL
 )
 """
@@ -2227,7 +2229,7 @@ def _apply_v2(conn: sqlite3.Connection) -> None:
     copy_columns = {
         row[1] for row in conn.execute("PRAGMA table_info(workflow_cloud_copy)")
     }
-    for column in ("waiting", "graph"):
+    for column in ("waiting", "graph", "removed"):
         if copy_columns and column not in copy_columns:
             conn.execute(f"ALTER TABLE workflow_cloud_copy ADD COLUMN {column} TEXT")
     # "What's changed" panel (#2145): NULL reads as never seen / nothing done.

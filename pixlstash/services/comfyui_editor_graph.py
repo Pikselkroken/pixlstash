@@ -13,7 +13,6 @@ page shows it as missing.
 
 from __future__ import annotations
 
-from collections.abc import Iterable
 from copy import deepcopy
 
 from pixlstash.services.comfyui_ui_graph import (
@@ -40,7 +39,24 @@ _NOTES = frozenset({"Note", "MarkdownNote"})
 # gets no more outputs than this, and a chain no more columns.
 _MAX_OUTPUTS = 128
 _MAX_COLUMNS = 200
-_NOT_RUN = (2, 4)
+# What of an editor document leaves: every key not named here stays behind.
+_DOCUMENT_KEYS = (
+    "id revision version state last_node_id last_link_id nodes links groups"
+).split()
+_SUBGRAPH_KEYS = [
+    *_DOCUMENT_KEYS,
+    *"name inputNode outputNode inputs outputs widgets reroutes".split(),
+]
+_NODE_KEYS = (
+    "id type pos size flags order mode inputs outputs title color bgcolor shape "
+    "widgets_values"
+).split()
+_PROPERTIES = ("Node name for S&R", "cnr_id", "aux_id", "ver", "proxyWidgets")
+_CONTROLS = frozenset({"fixed", "increment", "decrement", "randomize", "image"})
+_PRIMITIVE = "PrimitiveNode"
+# The node's id in the workflow, on one the editor had to number anew.
+_OWN_ID = "pixlstash_id"
+_MAX_TRIES = 200
 
 
 def _wire(value, graph: dict) -> tuple[str, int] | None:
@@ -183,67 +199,6 @@ def _place(node: dict) -> list | None:
     return None
 
 
-def without_credentials(
-    layout: dict, nodes: Iterable[dict], object_info: dict, is_secret
-) -> dict | None:
-    """*layout* with each credential in it emptied in place, or ``None``.
-
-    An editor document names its widgets by position, so each of *nodes* (all
-    of *layout*'s, its subgraphs' too) is read alone, as if it ran. One of a
-    class this ComfyUI lacks cannot be: bypassed, its texts all go; running,
-    its values are the graph's, and *layout* is refused if a name says it may
-    hold one.
-    """
-    for node in nodes:
-        values = node.get("widgets_values")
-        if isinstance(values, dict):
-            for name, value in values.items():
-                if isinstance(value, str) and is_secret(str(name)):
-                    values[name] = ""
-            continue
-        if not isinstance(values, list):
-            continue
-        if not any(isinstance(value, str) and value for value in values):
-            continue
-        if node.get("type") in _NOTES:
-            continue
-        inputs = [i for i in node.get("inputs") or [] if isinstance(i, dict)]
-        held = None
-        if node.get("type") in object_info:
-            alone = node | {
-                "id": 1,
-                "mode": 0,
-                "inputs": [i | {"link": None} for i in inputs],
-            }
-            read, _why = convert_ui_graph_to_api(
-                {"nodes": [alone], "links": []}, object_info
-            )
-            if read:
-                held = {
-                    value
-                    for name, value in read["1"]["inputs"].items()
-                    if isinstance(value, str) and value and is_secret(name)
-                }
-        if held is not None:
-            node["widgets_values"] = ["" if _in(v, held) else v for v in values]
-        elif node.get("mode") in _NOT_RUN:
-            node["widgets_values"] = ["" if isinstance(v, str) else v for v in values]
-        else:
-            properties = node.get("properties")
-            shown = (
-                properties.get("proxyWidgets") if isinstance(properties, dict) else []
-            )
-            names = [str(i.get("name")) for i in inputs]
-            names += [str(entry) for entry in shown or []]
-            if any(is_secret(name) for name in names):
-                return None
-    return layout
-
-
-def _in(value, texts: set[str]) -> bool:
-    return isinstance(value, str) and value in texts
-
-
 def _difference(graph: dict, back: dict, ids: dict[str, object]) -> str | None:
     """What of *graph* is not in *back*, in one sentence, or ``None``."""
 
@@ -359,7 +314,8 @@ def editor_graph(
                 }
                 for i, kind in enumerate(types)
             ],
-            "properties": {"Node name for S&R": node["class_type"]},
+            "properties": {"Node name for S&R": node["class_type"]}
+            | ({} if str(ids[node_id]) == node_id else {_OWN_ID: node_id}),
             "widgets_values": values,
         } | ({"title": node["title"]} if isinstance(node["title"], str) else {})
         for slot, (_name, kind, wire, _widget) in enumerate(sockets):
@@ -396,3 +352,373 @@ def editor_graph(
         return None, "; ".join(problems)
     wrong = _difference(graph, back, ids)
     return (None, wrong) if wrong else (document, None)
+
+
+# ── What may leave for Comfy Cloud, and what comes back ──────────────────────
+
+
+def _dicts(value) -> list[dict]:
+    return [v for v in value if isinstance(v, dict)] if isinstance(value, list) else []
+
+
+def _subgraphs(document: dict) -> list[dict]:
+    definitions = document.get("definitions")
+    return _dicts(
+        definitions.get("subgraphs") if isinstance(definitions, dict) else None
+    )
+
+
+def _all_nodes(document: dict):
+    """``(subgraph id or "", node)`` for every node of *document*."""
+    for holder in [document, *_subgraphs(document)]:
+        where = "" if holder is document else str(holder.get("id"))
+        for node in _dicts(holder.get("nodes")):
+            yield where, node
+
+
+def _texts(value) -> set[str]:
+    if isinstance(value, str):
+        return {value}
+    if isinstance(value, dict):
+        value = list(value.values())
+    return set().union(*map(_texts, value)) if isinstance(value, list) else set()
+
+
+def _emptied(value, may_leave, is_secret, removed: list, path: list):
+    """*value* with each text *may_leave* does not pass emptied and noted."""
+    if isinstance(value, str):
+        if not value or may_leave(value):
+            return value
+        removed.append([path, value])
+        return ""
+    if isinstance(value, list):
+        return [
+            _emptied(v, may_leave, is_secret, removed, [*path, i])
+            for i, v in enumerate(value)
+        ]
+    if isinstance(value, dict):
+        return {
+            k: _emptied(
+                v,
+                (lambda _text: False) if is_secret(str(k)) else may_leave,
+                is_secret,
+                removed,
+                [*path, k],
+            )
+            for k, v in value.items()
+        }
+    return value
+
+
+def _secret_links(holder: dict, is_secret) -> set:
+    """The links of *holder* that end in an input named as a credential."""
+    return {
+        str(entry.get("link"))
+        for node in _dicts(holder.get("nodes"))
+        for entry in _dicts(node.get("inputs"))
+        if entry.get("link") is not None and is_secret(str(entry.get("name")))
+    }
+
+
+def _shareable(
+    layout: dict, graph: dict | None, object_info: dict, is_secret
+) -> tuple[dict, dict]:
+    """``(document, removed)``: *layout* with only what may leave this computer.
+
+    An editor document names its widgets by position, so a text goes along
+    only where something says it is no credential: the graph holds it (whose
+    own are blanked), its node could be read and names it, or every widget of
+    the node has a name. Everything else is emptied, and *removed* is what
+    :func:`put_back` needs to undo that.
+    """
+    in_graph = _texts([node.get("inputs") for node in (graph or {}).values()])
+    subgraphs = {str(d.get("id")): d for d in _subgraphs(layout)}
+    texts, properties = [], []
+
+    def cleaned(node: dict, where: str, secret_links: set) -> dict:
+        kind = node["type"]
+        inputs, outputs = _dicts(node.get("inputs")), _dicts(node.get("outputs"))
+        inputs = [
+            {k: v for k, v in entry.items() if k != "widget"}
+            | (
+                {"widget": {"name": entry["widget"].get("name")}}
+                if isinstance(entry.get("widget"), dict)
+                else {}
+            )
+            for entry in inputs
+        ]
+        own = node.get("properties")
+        own = own if isinstance(own, dict) else {}
+        sent = {k: own[k] for k in _PROPERTIES if k in own}
+        proxies = sent.get("proxyWidgets")
+        if not isinstance(proxies, list):
+            sent.pop("proxyWidgets", None)
+            proxies = []
+        if own != sent:
+            left = {k: v for k, v in own.items() if k not in sent}
+            properties.append([where, node.get("id"), kind, left])
+        values = node.get("widgets_values")
+        links = {
+            str(link)
+            for entry in outputs
+            for link in (entry["links"] if isinstance(entry.get("links"), list) else [])
+        }
+
+        def known(text: str) -> bool:
+            return text in in_graph
+
+        may_leave = known
+        if kind in _NOTES:
+            may_leave = lambda _text: True  # noqa: E731
+        elif links & secret_links:
+            pass
+        elif isinstance(values, dict):
+            may_leave = lambda _text: True  # noqa: E731
+        elif kind in object_info:
+            alone = {**node, "id": 1, "mode": 0}
+            alone["inputs"] = [entry | {"link": None} for entry in inputs]
+            read, _why = convert_ui_graph_to_api(
+                {"nodes": [alone], "links": []}, object_info
+            )
+            if read:
+                named = read["1"]["inputs"]
+                held = _texts([v for k, v in named.items() if is_secret(k)])
+                fine = _texts([v for k, v in named.items() if not is_secret(k)])
+                fine |= _CONTROLS
+                may_leave = lambda text: (  # noqa: E731
+                    text in in_graph or (text in fine and text not in held)
+                )
+        else:
+            names = [
+                str(entry["widget"].get("name"))
+                for entry in inputs
+                if "widget" in entry
+            ]
+            count = len(values) if isinstance(values, list) else 0
+            if kind == _PRIMITIVE:
+                names = [
+                    str(entry["widget"].get("name"))
+                    for entry in outputs
+                    if isinstance(entry.get("widget"), dict)
+                ]
+                count = 1
+            elif kind in subgraphs:
+                names += [
+                    str(entry.get("name"))
+                    for entry in _dicts(subgraphs[kind].get("inputs"))
+                ]
+                names += _texts(proxies)
+            if len(names) >= max(count, 1) and not any(map(is_secret, names)):
+                may_leave = lambda _text: True  # noqa: E731
+        emptied: list = []
+        values = _emptied(values, may_leave, is_secret, emptied, [])
+        texts.extend(
+            [where, node.get("id"), kind, path, value] for path, value in emptied
+        )
+        kept = {k: node[k] for k in _NODE_KEYS if k in node}
+        kept |= {"inputs": inputs, "outputs": outputs, "properties": sent}
+        return kept | ({"widgets_values": values} if "widgets_values" in node else {})
+
+    def held_by(holder: dict, keys, where: str) -> dict:
+        secret_links = _secret_links(holder, is_secret)
+        return {k: holder[k] for k in keys if k in holder} | {
+            "nodes": [
+                cleaned(node, where, secret_links)
+                for node in _dicts(holder.get("nodes"))
+                if isinstance(node.get("type"), str)
+            ]
+        }
+
+    layout = deepcopy(layout)
+    document = held_by(layout, _DOCUMENT_KEYS, "") | {"config": {}, "extra": {}}
+    if subgraphs:
+        document["definitions"] = {
+            "subgraphs": [
+                held_by(d, _SUBGRAPH_KEYS, str(d.get("id"))) for d in _subgraphs(layout)
+            ]
+        }
+    return document, {
+        "texts": texts,
+        "properties": properties,
+        "extra": layout.get("extra") if isinstance(layout.get("extra"), dict) else {},
+    }
+
+
+def _other_values(graph: dict, back: dict | None) -> list[tuple] | None:
+    """``(node id, input, value)`` where *back* holds another value than
+    *graph*, or ``None`` where they differ in more than values."""
+    if not back or set(back) != set(graph):
+        return None
+    found = []
+    for node_id, node in graph.items():
+        now = back[node_id]
+        if now["class_type"] != node["class_type"]:
+            return None
+        for name, value in (node.get("inputs") or {}).items():
+            if name not in now["inputs"]:
+                return None
+            is_now = now["inputs"][name]
+            if _plain(is_now) == _plain(value):
+                continue
+            if _wire(value, graph) or _wire(is_now, graph):
+                return None
+            found.append((node_id, name, value))
+    return found
+
+
+def _with_values(layout: dict, graph: dict, object_info: dict) -> dict | None:
+    """*layout* with *graph*'s values in its widgets, or ``None``.
+
+    A widget has no name in the document, so the one to write is the one that
+    holds what is read now and, once written, makes one difference less.
+    """
+    layout = deepcopy(layout)
+    subgraphs = {str(d.get("id")): d for d in _subgraphs(layout)}
+    primitives = [n for _w, n in _all_nodes(layout) if n.get("type") == _PRIMITIVE]
+    back, _why = convert_ui_graph_to_api(layout, object_info)
+    left = _other_values(graph, back)
+    tries = 0
+    while left:
+        node_id, name, want = left[0]
+        holder, path = layout, []
+        for part in node_id.split(":"):
+            here = [n for n in _dicts(holder.get("nodes")) if str(n.get("id")) == part]
+            if not here:
+                break
+            path.append(here[0])
+            holder = subgraphs.get(str(here[0].get("type")), {})
+        is_now = _plain(back[node_id]["inputs"][name])
+        better = None
+        for node in [*reversed(path), *primitives]:
+            values = node.get("widgets_values")
+            spots = (
+                range(len(values))
+                if isinstance(values, list)
+                else [name]
+                if isinstance(values, dict) and name in values
+                else []
+            )
+            for spot in spots:
+                was = values[spot]
+                if was != is_now or tries >= _MAX_TRIES:
+                    continue
+                tries += 1
+                values[spot] = _plain(want)
+                now, _why = convert_ui_graph_to_api(layout, object_info)
+                better = _other_values(graph, now)
+                if better is not None and len(better) < len(left):
+                    back = now
+                    break
+                values[spot], better = was, None
+            if better is not None:
+                break
+        if better is None:
+            return None
+        left = better
+    return layout if left is not None else None
+
+
+def cloud_document(
+    graph: dict | None, object_info: dict, layout: dict | None, is_secret
+) -> tuple[dict | None, str | None, dict]:
+    """The document to save on Comfy Cloud: ``(document, why not, removed)``.
+
+    Args:
+        graph: The workflow's API graph, its credentials blanked; ``None`` for
+            a draft, which only has *layout*.
+        object_info: Comfy Cloud's ``GET /object_info`` map.
+        layout: The editor document kept here, sent as :func:`_shareable`
+            leaves it with *graph*'s values in it. Where that no longer says
+            what *graph* says, the graph is laid out anew in its places.
+        is_secret: Whether a widget of this name holds a credential.
+    """
+    layout = layout if is_ui_graph(layout) else None
+    if layout is None and graph is None:
+        return None, "it holds no workflow", {}
+    if graph is None:
+        document, removed = _shareable(layout, None, object_info, is_secret)
+        return document, None, removed
+    shared = None
+    if layout is not None:
+        known = _with_missing_classes(
+            {k: v | {"inputs": v.get("inputs") or {}} for k, v in graph.items()},
+            object_info,
+        )
+        valued = _with_values(layout, graph, known)
+        shared, removed = _shareable(valued or layout, graph, object_info, is_secret)
+        back, _why = convert_ui_graph_to_api(shared, known)
+        if valued is not None and _other_values(graph, back) == []:
+            return shared, None, removed
+    document, why = editor_graph(graph, object_info, shared)
+    if document is None:
+        return None, why, {}
+    numbered = any(_OWN_ID in n["properties"] for n in document["nodes"] if "mode" in n)
+    # The layout kept here holds more than this document does.
+    return document, None, {"rebuilt": layout is not None or numbered}
+
+
+def put_back(document: dict, removed: dict) -> dict:
+    """*document*, back from Comfy Cloud, with what was *removed* in it again.
+
+    Only where it is still empty on the same node: a text typed there stands.
+    """
+    document = deepcopy(document)
+    nodes = {
+        (where, str(node.get("id")), str(node.get("type"))): node
+        for where, node in _all_nodes(document)
+    }
+    for where, node_id, kind, path, value in removed.get("texts") or []:
+        holder = nodes.get((where, str(node_id), kind))
+        for step in ["widgets_values", *path[:-1]]:
+            holder = _at(holder, step)
+        if path and _at(holder, path[-1]) == "":
+            holder[path[-1]] = value
+    for where, node_id, kind, left in removed.get("properties") or []:
+        node = nodes.get((where, str(node_id), kind))
+        if node is not None:
+            own = node.get("properties")
+            node["properties"] = left | (own if isinstance(own, dict) else {})
+    extra = document.get("extra")
+    document["extra"] = (removed.get("extra") or {}) | (
+        extra if isinstance(extra, dict) else {}
+    )
+    return document
+
+
+def _at(holder, step):
+    if isinstance(holder, dict):
+        return holder.get(step)
+    if isinstance(holder, list) and isinstance(step, int) and step < len(holder):
+        return holder[step]
+    return None
+
+
+def with_own_ids(graph: dict, document: dict) -> dict:
+    """*graph* with the ids its nodes have here, where *document*'s editor
+    numbers stand for them."""
+    own: dict[str, str] = {}
+    for where, node in _all_nodes(document):
+        properties = node.get("properties")
+        was = properties.get(_OWN_ID) if isinstance(properties, dict) else None
+        node_id = str(node.get("id"))
+        # A copied node carries it too: the first keeps it.
+        if (
+            not where
+            and isinstance(was, str)
+            and node_id in graph
+            and was not in graph
+            and was not in own.values()
+        ):
+            own[node_id] = was
+    if not own:
+        return graph
+
+    def value_of(value):
+        wire = _wire(value, graph)
+        return [own.get(wire[0], wire[0]), wire[1]] if wire else value
+
+    return {
+        own.get(node_id, node_id): node
+        | {"inputs": {k: value_of(v) for k, v in (node.get("inputs") or {}).items()}}
+        for node_id, node in graph.items()
+    }

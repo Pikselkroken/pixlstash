@@ -681,6 +681,17 @@ def test_a_workflow_is_saved_on_the_account_and_read_back(cloud):
     assert comfy_cloud.read_workflow("PixlStash-1", "Gone") is None
 
 
+class _Closing:
+    def __init__(self, raw):
+        self.raw = raw
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *_exc):
+        return None
+
+
 def test_a_workflow_too_large_is_not_read_back(cloud, monkeypatch):
     monkeypatch.setattr(comfy_cloud, "MAX_WORKFLOW_BYTES", 5)
     path = "/api/userdata/workflows%2Ff%2Fbig.json"
@@ -695,10 +706,30 @@ def test_a_workflow_too_large_is_not_read_back(cloud, monkeypatch):
 
 def test_a_workflow_with_the_key_in_it_is_not_read_back(cloud, caplog):
     path = "/api/userdata/workflows%2Ff%2Fx.json"
-    cloud.answers[("GET", path)] = (200, {"nodes": [{"type": KEY}]})
-    with pytest.raises(comfy_cloud.CloudRefused) as refused:
+    escaped = f"\\u{ord(KEY[0]):04x}{KEY[1:]}"
+    spelled = json.dumps({"nodes": [{"type": KEY}]}).replace(KEY, escaped)
+    assert KEY not in spelled
+    for body in ({"nodes": [{"type": KEY}]}, spelled.encode()):
+        cloud.answers[("GET", path)] = (200, body)
+        with pytest.raises(comfy_cloud.WorkflowRefused) as refused:
+            comfy_cloud.read_workflow("f", "x")
+        assert KEY not in str(refused.value) + caplog.text
+
+
+def test_a_workflow_sent_too_slowly_is_given_up(cloud, monkeypatch):
+    """However long it says it is, and with bytes still trickling in."""
+    pieces = iter([b"{"] * 100)
+
+    class Raw:
+        def read1(self, *_args, **_kwargs):
+            time.sleep(0.02)
+            return next(pieces)
+
+    monkeypatch.setattr(comfy_cloud, "READ_WORKFLOW_S", 0.1)
+    monkeypatch.setattr(comfy_cloud, "_call", lambda *_a, **_k: _Closing(Raw()))
+    with pytest.raises(comfy_cloud.CloudRefused, match="too slow"):
         comfy_cloud.read_workflow("f", "x")
-    assert KEY not in str(refused.value) + caplog.text
+    assert len(list(pieces)) > 50
 
 
 @pytest.mark.parametrize("tier", [["pro"], {"a": 1}, 5, None])
@@ -1286,9 +1317,31 @@ def test_why_a_lora_cannot_be_uploaded_is_said(cloud, monkeypatch):
     why = comfy_cloud_uploads.why_not
     assert "not recognised this file as a LoRA" in why(None, "a" * 64)
     row["file_kind"] = "adapter"
-    assert why(None, "a" * 64).startswith("No copy of that LoRA")
+    assert "records no file" in why(None, "a" * 64)
     row["filename"] = "mine.pt"
     assert "is not a .safetensors file" in why(None, "a" * 64)
+
+
+@pytest.mark.parametrize("state", ["present", "missing", "unreachable"])
+def test_the_shelf_says_where_a_lora_is(cloud, tmp_path, monkeypatch, caplog, state):
+    """Each place it records is looked in, whatever the last scan made of it."""
+    row = {"id": 1, "file_kind": "adapter", "filename": "a.safetensors"}
+    copies = [
+        {"folder_path": str(tmp_path / f), "relpath": "a.safetensors", "state": state}
+        for f in ("away", "here")
+    ]
+    monkeypatch.setattr(comfy_cloud_uploads, "fetch_model_by_hash", lambda *_a: row)
+    monkeypatch.setattr(comfy_cloud_uploads, "fetch_locations", lambda *_a: {1: copies})
+    why = comfy_cloud_uploads.why_not(None, LORA_SHA)
+    for folder in ("away", "here"):
+        assert str(tmp_path / folder / "a.safetensors") in why
+        assert str(tmp_path / folder / "a.safetensors") in caplog.text
+    (tmp_path / "here").mkdir()
+    (tmp_path / "here" / "a.safetensors").write_bytes(LORA)
+    assert comfy_cloud_uploads.why_not(None, LORA_SHA) is None
+    # One the owner deleted is not looked for.
+    copies[1]["state"] = "removed"
+    assert str(tmp_path / "here") not in comfy_cloud_uploads.why_not(None, LORA_SHA)
 
 
 def test_a_lora_that_can_be_uploaded_has_nothing_against_it(cloud, lora):

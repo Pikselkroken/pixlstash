@@ -32,6 +32,7 @@ from pixlstash.hub.db import HubDatabase
 from pixlstash.pixl_logging import get_logger
 from pixlstash.services import comfy_cloud
 from pixlstash.services.model_folder_scanner import FILE_ADAPTER, FILE_UNKNOWN
+from pixlstash.services.model_folder_scanner import STATE_REMOVED
 from pixlstash.services.model_shelf_service import (
     fetch_locations,
     fetch_model_by_hash,
@@ -116,10 +117,12 @@ def _shelf_file(hub: HubDatabase, sha256: str) -> tuple[str, str]:
             f"{name} is not a {SUFFIX} file, the only kind Comfy Cloud takes."
         )
     model_id = int(row["id"])
-    copies = fetch_locations(hub, model_id).get(model_id, [])
-    for copy in copies:
+    # Every place the shelf records, whatever the last scan made of it: a folder
+    # that was away then may be back, and the digest is checked before sending.
+    tried = []
+    for copy in fetch_locations(hub, model_id).get(model_id, []):
         path = os.path.join(copy["folder_path"], copy["relpath"])
-        if copy["state"] != "present":
+        if copy["state"] == STATE_REMOVED:
             continue
         if not path_is_within(path, copy["folder_path"]):
             logger.error(
@@ -130,16 +133,19 @@ def _shelf_file(hub: HubDatabase, sha256: str) -> tuple[str, str]:
             continue
         if os.path.isfile(path):
             return path, name
-    # A library used on two computers knows the files of both.
-    known = copies[0]["folder_path"] if copies else ""
+        tried.append(path)
+    logger.warning(
+        "LoRA %s (%s) cannot be uploaded: the shelf records it at %s, and no file "
+        "can be opened there.",
+        name,
+        sha256,
+        tried or "no place",
+    )
+    if not tried:
+        raise UploadRefused("Your model shelf records no file for that LoRA.", 409)
     raise UploadRefused(
-        "No copy of that LoRA is on this computer, so there is nothing to upload."
-        + (
-            f" PixlStash knows it from {known}. Copy the file to a model folder "
-            "on this computer."
-            if known
-            else ""
-        ),
+        f"Your model shelf has it at {' and '.join(tried)}, but PixlStash cannot "
+        "open that file on this computer.",
         409,
     )
 

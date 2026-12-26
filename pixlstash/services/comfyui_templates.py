@@ -162,8 +162,8 @@ class Listing:
 
 _listings: dict[str, Listing] = {}
 _listings_lock = threading.Lock()
-# Held for a whole read; `_failures` is the last one, read and written under it.
-_reading_lock = threading.Lock()
+# One per address, held for a whole read; `_failures` is the last one of each.
+_reading_locks: dict[str, threading.Lock] = {}
 _failures: dict[str, tuple[float, str]] = {}
 
 
@@ -440,7 +440,7 @@ def read_listing(
         return fresh
     # The tab asks for the list and every picture at once: one read, or one
     # failure, answers all that were waiting for it.
-    with _reading_lock:
+    with _reading_locks.setdefault(base_url, threading.Lock()):
         fresh = kept_since(asked)
         if fresh is not None:
             return fresh
@@ -450,7 +450,6 @@ def read_listing(
         try:
             return _read_listing(base_url, object_info)
         except TemplatesUnavailable as exc:
-            _failures.clear()
             _failures[base_url] = (time.monotonic(), str(exc))
             raise
 

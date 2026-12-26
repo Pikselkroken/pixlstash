@@ -17141,7 +17141,7 @@ def test_a_shelf_lora_comfy_cloud_lacks_is_offered_for_upload(runnable):
         m for m in said("missing_models", **picked) if m["file"] == RUN_ADAPTER_FILENAME
     ]
     assert "upload_sha256" not in refused
-    assert refused["upload_refused"].startswith("No copy of that LoRA")
+    assert "model shelf" in refused["upload_refused"]
     asked = []
     patch.setattr(comfy_cloud_uploads, "why_not", lambda _hub, sha: asked.append(sha))
     offered = {
@@ -17235,11 +17235,13 @@ def test_a_hub_with_the_first_table_of_cloud_copies_gets_its_columns(tmp_path):
     )
     apply_migrations(conn)
     columns = {r[1] for r in conn.execute("PRAGMA table_info(workflow_cloud_copy)")}
-    assert {"waiting", "graph"} <= columns
+    assert {"waiting", "graph", "removed"} <= columns
     conn.close()
 
 
-@pytest.mark.parametrize("why", [None, "No copy of that LoRA is on this computer."])
+@pytest.mark.parametrize(
+    "why", [None, "Your model shelf records no file for that LoRA."]
+)
 def test_a_lora_comfy_cloud_lacks_by_name_says_why_it_cannot_be_sent(
     runnable, monkeypatch, why
 ):
@@ -32287,12 +32289,60 @@ def test_waiting_changes_in_a_copy_are_saved_with_it(on_cloud):
     assert _changes(on_cloud, on_cloud.manual)["count"] == 0
 
 
-def test_a_copy_renamed_there_is_said_once_and_opened_anew(on_cloud):
+def test_a_copy_not_there_is_said_and_opened_anew(on_cloud):
+    """Renamed, or on the account connected before: then it comes back again."""
     first = _cloud_copy(on_cloud)["folder"]
+    [(where, document)] = on_cloud.files.items()
     on_cloud.files.clear()
     assert _cloud_copy(on_cloud, "/bring-back")["state"] == "gone"
-    assert _cloud_copy(on_cloud, "/bring-back")["state"] == "none"
-    assert _cloud_copy(on_cloud)["folder"] != first
+    on_cloud.files[where] = document
+    assert _cloud_copy(on_cloud, "/bring-back")["state"] == "unchanged"
+    on_cloud.files.clear()
+    opened = _cloud_copy(on_cloud)
+    assert opened["folder"] != first
+    assert opened["new_copy"] is False
+
+
+def test_a_copy_that_is_refused_still_opens(on_cloud):
+    folder = _cloud_copy(on_cloud)["folder"]
+
+    def refuse(*_args):
+        raise comfy_cloud.WorkflowRefused("It has your key in it.")
+
+    on_cloud.monkeypatch.setattr(comfy_cloud, "read_workflow", refuse)
+    _cloud_copy(on_cloud, "/bring-back", status=409)
+    opened = _cloud_copy(on_cloud)
+    assert (opened["folder"], opened["unread"]) == (folder, "It has your key in it.")
+
+
+def test_what_was_not_sent_is_still_here_after_a_round_trip(on_cloud):
+    """A bypassed node Comfy Cloud lacks: its text stays home, and stays."""
+    _cloud_copy(on_cloud)
+    [document] = on_cloud.files.values()
+    layout = json.loads(json.dumps(document))
+    text = "test-secret-value"
+    layout["nodes"].append(
+        {"id": 90, "type": "Gone", "mode": 4, "pos": [0, 900], "inputs": []}
+        | {"outputs": [], "widgets_values": [text]}
+    )
+    graph = _graph_of(on_cloud)
+    graph["5"]["inputs"]["strength_clip"] = 0.75
+    _node(layout, 5)["widgets_values"][2] = 0.75
+    r = on_cloud.owner.put(
+        f"{API}/workflows/{on_cloud.manual}/graph",
+        json={"workflow": graph, "editor": layout},
+    )
+    assert r.status_code == 200, r.text
+
+    opened = _cloud_copy(on_cloud)
+    assert opened["new_copy"] is True
+    document = list(on_cloud.files.values())[-1]
+    assert _node(document, 90)["widgets_values"] == [""]
+    assert text not in json.dumps(document)
+    _node(document, 5)["widgets_values"][1] = 0.25
+    assert _cloud_copy(on_cloud, "/bring-back")["state"] == "saved"
+    kept = on_cloud.owner.get(f"{API}/workflows/{on_cloud.manual}/graph").json()
+    assert _node(kept["editor"], 90)["widgets_values"] == [text]
 
 
 def _graph_of(env):

@@ -358,8 +358,9 @@ from pixlstash.services.workflow_inputs import (
     resolve_fills,
 )
 from pixlstash.services.comfyui_editor_graph import (
-    editor_graph,
-    without_credentials,
+    cloud_document,
+    put_back,
+    with_own_ids,
 )
 from pixlstash.services.comfyui_ui_graph import convert_ui_graph_to_api, is_ui_graph
 from pixlstash.services.workflow_io import (
@@ -2732,7 +2733,7 @@ class CloudCopyBack(BaseModel):
     state: Literal["none", "gone", "unchanged", "saved"] = Field(
         description=(
             "`none`: no copy was opened. `gone`: it was, and is no longer on the "
-            "account under its name; said once. `unchanged`: nothing was saved in "
+            "account under its name. `unchanged`: nothing was saved in "
             "it that is stored here. `saved`: what was is stored here now."
         )
     )
@@ -2766,6 +2767,13 @@ class CloudCopyOpened(BaseModel):
         description=(
             "Why the changes already saved in the copy cannot come back yet. "
             "The copy is then opened as it is."
+        ),
+    )
+    new_copy: bool = Field(
+        False,
+        description=(
+            "The workflow changed here since the copy opened before, so this is "
+            "another, and what is saved in that one no longer comes back."
         ),
     )
     back: CloudCopyBack | None = Field(
@@ -16185,8 +16193,8 @@ def create_router(server) -> APIRouter:
         with hub.transaction() as conn:
             conn.execute(
                 "INSERT OR REPLACE INTO workflow_cloud_copy (workflow_id, folder, "
-                "name, seen, version, waiting, graph, opening) "
-                "VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+                "name, seen, version, waiting, graph, removed, opening) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
                 (
                     workflow_id,
                     copy["folder"],
@@ -16195,6 +16203,7 @@ def create_router(server) -> APIRouter:
                     copy["version"],
                     copy["waiting"],
                     copy["graph"],
+                    copy["removed"],
                     copy["opening"],
                 ),
             )
@@ -16240,20 +16249,21 @@ def create_router(server) -> APIRouter:
         copy = dict(row)
         try:
             document = comfy_cloud.read_workflow(copy["folder"], copy["name"])
+        except comfy_cloud.WorkflowRefused as exc:
+            # It is there, and still opens: the owner can put it right.
+            raise HTTPException(status_code=409, detail=str(exc)) from exc
         except comfy_cloud.CloudRefused as exc:
             raise HTTPException(status_code=502, detail=str(exc)) from exc
         if document is None:
-            with hub.transaction() as conn:
-                conn.execute(
-                    "DELETE FROM workflow_cloud_copy WHERE workflow_id = ?",
-                    (workflow_id,),
-                )
+            # The row stays: it may be another account's.
             return CloudCopyBack(state="gone", workflow_id=workflow_id)
         unreadable = "The workflow saved on Comfy Cloud cannot come back yet: "
         try:
             seen = _cloud_document_hash(document)
             if seen == copy["seen"]:
                 return CloudCopyBack(state="unchanged", workflow_id=workflow_id)
+            removed = json.loads(copy["removed"] or "{}")
+            document = put_back(document, removed)
             graph, problems = convert_ui_graph_to_api(document, _owner_object_info())
         except RecursionError as exc:
             logger.warning(
@@ -16273,8 +16283,9 @@ def create_router(server) -> APIRouter:
             request,
             workflow_id,
             WorkflowGraphSave(
-                workflow=graph,
-                editor=document,
+                workflow=with_own_ids(graph, document),
+                # One laid out anew lacks what the layout kept here has.
+                editor=None if removed.get("rebuilt") else document,
                 opening=copy["opening"],
                 read_version=copy["version"],
                 # Only what was in the copy is cleared: what the owner changed
@@ -16374,27 +16385,22 @@ def create_router(server) -> APIRouter:
                 graph_hash = _hash_without_seeds(graph, object_info)
                 if applied:
                     waiting = _waiting_hash(hub, workflow_id)
-            # Gone with a new workflow, or from the account: then a new one.
+            # Its copy may have gone with a new workflow just now.
             kept = hub.fetchone(
                 "SELECT folder, graph FROM workflow_cloud_copy WHERE workflow_id = ?",
                 (workflow_id,),
             )
+            if back.state == "gone":
+                kept = None
             if kept is not None and kept["graph"] == graph_hash:
                 return CloudCopyOpened(folder=kept["folder"], back=back)
-            layout = document or _layout_for(hub, workflow_id, graph)
-            if layout is not None:
-                layout = deepcopy(layout)
-                layout = without_credentials(
-                    layout,
-                    _layout_nodes(layout),
-                    object_info,
-                    SECRET_FIELD_RE.search,
-                )
-            if document is not None:
-                document = layout
-                why = "a node may hold a password or key"
+            if document is None:
+                layout = _layout_for(hub, workflow_id, graph)
             else:
-                document, why = editor_graph(graph, object_info, layout)
+                graph, layout = None, document
+            document, why, removed = cloud_document(
+                graph, object_info, layout, SECRET_FIELD_RE.search
+            )
             if document is None:
                 raise HTTPException(
                     status_code=409,
@@ -16402,8 +16408,8 @@ def create_router(server) -> APIRouter:
                 )
             copy = {
                 # Its own folder: Comfy Cloud opens every workflow in one.
-                # shortcut: a tab still open on an earlier copy saves where
-                # nothing is read back, keep every folder if that is missed.
+                # shortcut: only the last copy is read back (`new_copy` says
+                # so), keep every folder if that is missed.
                 "folder": f"PixlStash-{secrets.token_hex(4)}",
                 "name": re.sub(r"[^\w .()+-]", "_", name).strip(" .")[:80]
                 or "Workflow",
@@ -16411,6 +16417,7 @@ def create_router(server) -> APIRouter:
                 "version": version,
                 "waiting": waiting,
                 "graph": graph_hash,
+                "removed": json.dumps(removed),
                 "opening": secrets.token_hex(16),
             }
             try:
@@ -16418,7 +16425,9 @@ def create_router(server) -> APIRouter:
             except comfy_cloud.CloudRefused as exc:
                 raise HTTPException(status_code=502, detail=str(exc)) from exc
             _keep_cloud_copy(hub, workflow_id, copy)
-        return CloudCopyOpened(folder=copy["folder"], back=back)
+        return CloudCopyOpened(
+            folder=copy["folder"], new_copy=kept is not None, back=back
+        )
 
     @router.post(
         "/workflows/{workflow_id}/cloud-copy/bring-back",

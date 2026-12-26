@@ -23,8 +23,10 @@ import pytest
 
 from pixlstash.services.comfyui_editor_graph import (
     _depths,
+    cloud_document,
     editor_graph,
-    without_credentials,
+    put_back,
+    with_own_ids,
 )
 from pixlstash.services.comfyui_ui_graph import convert_ui_graph_to_api, is_ui_graph
 from pixlstash.services.workflow_hash import SECRET_FIELD_RE
@@ -2146,38 +2148,176 @@ def test_an_odd_place_on_the_canvas_is_not_kept():
     assert document["nodes"][0]["pos"] == [0, 0]
 
 
+_STRING = ["STRING", {}]
 _KEYED = {
     "Keyed": {
-        "input": {"required": {"name": ["STRING", {}], "api_key": ["STRING", {}]}},
+        "input": {"required": {"name": _STRING, "api_key": _STRING}},
         "output": ["STRING"],
-    }
+    },
+    "Text": {"input": {"required": {"text": _STRING}}, "output": ["STRING"]},
+    "Show": {
+        "input": {"required": {"source": ["STRING", {"forceInput": True}]}},
+        "output": [],
+        "output_node": True,
+    },
+}
+SECRET = "test-secret-value"
+_RUNS = {
+    "1": {"class_type": "Text", "inputs": {"text": "a cat"}},
+    "2": {"class_type": "Show", "inputs": {"source": ["1", 0]}},
 }
 
 
-def _blanked(*nodes):
-    layout = {"nodes": list(nodes), "links": []}
-    return without_credentials(layout, nodes, _KEYED, SECRET_FIELD_RE.search)
+def _sent(*extra, graph=_RUNS, **top):
+    """What goes to Comfy Cloud for *graph* whose layout has *extra* nodes."""
+    layout, why = editor_graph(_RUNS, _KEYED)
+    assert why is None
+    layout["nodes"] += extra
+    layout |= top
+    document, why, removed = cloud_document(
+        graph, _KEYED, layout, SECRET_FIELD_RE.search
+    )
+    assert why is None
+    return layout, document, removed
 
 
-@pytest.mark.parametrize("mode", [0, 2, 4])
-def test_a_credential_on_any_node_is_emptied_by_its_name(mode):
-    node = {
-        "id": 1,
-        "type": "Keyed",
-        "mode": mode,
+def _bypassed(**node):
+    return {"id": 9, "type": "Keyed", "mode": 4, "inputs": []} | node
+
+
+_PRIMITIVE = {
+    "id": 8,
+    "type": "PrimitiveNode",
+    "mode": 0,
+    "outputs": [{"name": "STRING", "links": [50], "widget": {"name": "text"}}],
+    "widgets_values": [SECRET, "fixed"],
+}
+_TARGET = _bypassed(inputs=[{"name": "api_key", "link": 50}], widgets_values=["n", ""])
+HIDDEN = {
+    "bypassed": [_bypassed(widgets_values=["mine", SECRET])],
+    "muted": [_bypassed(mode=2, widgets_values=["mine", SECRET])],
+    "primitive": [_PRIMITIVE, _TARGET],
+    "unknown": [_bypassed(type="Gone", widgets_values=[SECRET])],
+    "unknown running": [_bypassed(type="Gone", mode=0, widgets_values=[SECRET])],
+    "nested": [_bypassed(type="Gone", widgets_values=[[{"a": SECRET}]])],
+    "by name": [_bypassed(widgets_values={"x": {"token": SECRET}})],
+    "properties": [_bypassed(widgets_values=[], properties={"kept": SECRET})],
+    "odd": [_bypassed(type=["Gone"], inputs=5, widgets_values=[SECRET])],
+}
+
+
+@pytest.mark.parametrize("nodes", HIDDEN.values(), ids=HIDDEN)
+@pytest.mark.parametrize("graph", [_RUNS, None], ids=["workflow", "draft"])
+def test_no_text_leaves_that_nothing_vouches_for(nodes, graph):
+    layout, document, removed = _sent(
+        *deepcopy(nodes),
+        graph=graph,
+        extra={"groupNodes": {"g": {"nodes": [{"widgets_values": [SECRET]}]}}},
+        config={"x": SECRET},
+    )
+    assert SECRET not in json.dumps(document)
+    assert "a cat" in json.dumps(document), "what the workflow says goes along"
+    if "rebuilt" in removed or not isinstance(nodes[0]["type"], str):
+        return
+    # As it was, once it is back: through JSON, as the hub keeps it.
+    back = put_back(document, json.loads(json.dumps(removed)))
+    for node in layout["nodes"]:
+        [now] = [n for n in back["nodes"] if n["id"] == node["id"]]
+        assert now.get("widgets_values") == node.get("widgets_values")
+        assert now["properties"] == (node.get("properties") or {})
+    assert back["extra"] == layout["extra"]
+
+
+def test_a_text_typed_over_an_emptied_one_stands():
+    _layout, document, removed = _sent(_bypassed(widgets_values=["mine", SECRET]))
+    [node] = [n for n in document["nodes"] if n["id"] == 9]
+    assert node["widgets_values"] == ["mine", ""]
+    node["widgets_values"] = ["theirs", "typed"]
+    [now] = [n for n in put_back(document, removed)["nodes"] if n["id"] == 9]
+    assert now["widgets_values"] == ["theirs", "typed"]
+
+
+def test_a_value_changed_here_goes_into_the_layout_and_keeps_the_rest():
+    """A bypassed node, and an inner node of a subgraph, are still there."""
+    graph = deepcopy(_RUNS)
+    graph["1"]["inputs"]["text"] = "a dog"
+    _layout, document, removed = _sent(
+        _bypassed(widgets_values=["mine", ""]), graph=graph
+    )
+    assert "rebuilt" not in removed
+    assert {n["id"] for n in document["nodes"]} == {1, 2, 9}
+    back, _problems = convert_ui_graph_to_api(document, _KEYED)
+    assert back["1"]["inputs"] == {"text": "a dog"}
+
+    inner = {
+        "id": 6,
+        "type": "Text",
+        "mode": 0,
         "inputs": [],
-        "widgets_values": ["mine", "test-secret-value"],
+        "outputs": [{"name": "STRING", "type": "STRING", "links": [1]}],
+        "widgets_values": ["a cat"],
     }
-    [kept] = _blanked(node)["nodes"]
-    assert kept["widgets_values"] == ["mine", ""]
+    layout = {
+        "nodes": [
+            {
+                "id": 30,
+                "type": "sub",
+                "mode": 0,
+                "inputs": [],
+                "outputs": [{"name": "o", "type": "STRING", "links": [5]}],
+            },
+            {
+                "id": 2,
+                "type": "Show",
+                "mode": 0,
+                "inputs": [{"name": "source", "type": "STRING", "link": 5}],
+                "outputs": [],
+            },
+        ],
+        "links": [[5, 30, 0, 2, 0, "STRING"]],
+        "definitions": {
+            "subgraphs": [
+                {
+                    "id": "sub",
+                    "inputs": [],
+                    "outputs": [{"name": "o", "type": "STRING", "linkIds": [1]}],
+                    "inputNode": {"id": -10},
+                    "outputNode": {"id": -20},
+                    "nodes": [inner],
+                    "links": [
+                        {
+                            "id": 1,
+                            "origin_id": 6,
+                            "origin_slot": 0,
+                            "target_id": -20,
+                            "target_slot": 0,
+                            "type": "STRING",
+                        }
+                    ],
+                }
+            ]
+        },
+    }
+    graph, problems = convert_ui_graph_to_api(layout, _KEYED)
+    assert not problems
+    assert graph["30:6"]["inputs"]["text"] == "a cat"
+    graph["30:6"]["inputs"]["text"] = "a dog"
+    document, why, removed = cloud_document(
+        graph, _KEYED, layout, SECRET_FIELD_RE.search
+    )
+    assert (why, "rebuilt" in removed) == (None, False)
+    assert convert_ui_graph_to_api(document, _KEYED)[0] == graph
 
 
-def test_a_node_that_cannot_be_read_gives_no_credential_away():
-    gone = {"id": 1, "type": "Gone", "widgets_values": ["test-secret-value", 3]}
-    [bypassed] = _blanked(gone | {"mode": 4})["nodes"]
-    assert bypassed["widgets_values"] == ["", 3]
-    named = {"mode": 0, "inputs": [{"name": "token", "widget": {"name": "token"}}]}
-    assert _blanked(gone | named) is None
-    by_name = gone | {"mode": 0, "widgets_values": {"token": "test-secret-value"}}
-    [kept] = _blanked(by_name)["nodes"]
-    assert kept["widgets_values"] == {"token": ""}
+def test_nodes_numbered_anew_come_back_under_their_own_ids():
+    graph = {
+        "30:6": {"class_type": "Text", "inputs": {"text": "a"}},
+        "2": {"class_type": "Show", "inputs": {"source": ["30:6", 0]}},
+    }
+    document, why, removed = cloud_document(graph, _KEYED, None, SECRET_FIELD_RE.search)
+    assert (why, removed) == (None, {"rebuilt": True})
+    back, _problems = convert_ui_graph_to_api(document, _KEYED)
+    assert "30:6" not in back
+    back = with_own_ids(back, document)
+    assert set(back) == {"30:6", "2"}
+    assert back["2"]["inputs"]["source"] == ["30:6", 0]
