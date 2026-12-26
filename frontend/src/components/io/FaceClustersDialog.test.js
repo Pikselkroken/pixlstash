@@ -381,13 +381,20 @@ describe("FaceClustersDialog", () => {
     await flushPromises();
     // Face 2 is Cluster 1's: the centred view reaches across clusters.
     expect(api.setReferenceCluster).toHaveBeenLastCalledWith(7, [12, 11, 2, 13]);
-    // Saving stays on the chosen face and cut, now shown as the reference.
-    expect(wrapper.find('[data-testid="fc-centred-saved"]').exists()).toBe(true);
+    // Saving stays on the chosen face, now shown as the reference.
+    const badge = () => wrapper.find('[data-testid="fc-centred-saved"]').exists();
+    expect(badge()).toBe(true);
     expect(wrapper.find('[data-testid="fc-count"]').text()).toContain("4 of Wren's 8 faces");
     expect(pick.attributes("disabled")).toBeDefined();
+    // A moved slider is something to save, and stays where it was put.
     await wrapper.find('[data-testid="fc-cut"]').setValue("0.55");
-    expect(wrapper.find('[data-testid="fc-centred-saved"]').exists()).toBe(false);
-    expect(pick.attributes("disabled")).toBeUndefined();
+    expect(badge()).toBe(false);
+    await pick.trigger("click");
+    await flushPromises();
+    expect(api.setReferenceCluster).toHaveBeenLastCalledWith(7, [12, 11, 2]);
+    expect(wrapper.find('[data-testid="fc-cut"]').element.value).toBe("0.55");
+    expect(badge()).toBe(true);
+    expect(pick.attributes("disabled")).toBeDefined();
     wrapper.unmount();
   });
 
