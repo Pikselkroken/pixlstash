@@ -414,8 +414,10 @@ def register_routes(router, server):
         "/pictures/storyboards/{id}.webp",
         summary="Get a video's storyboard",
         description=(
-            f"Returns {STORYBOARD_FRAMES} evenly spaced frames of a video, first "
-            "to last, laid left to right in one WebP. Generated and cached on "
+            f"Returns {STORYBOARD_FRAMES} frames of a video laid left to right in "
+            "one WebP: tile i is the frame on screen at i / "
+            f"{STORYBOARD_FRAMES - 1} of the metadata's duration_seconds after "
+            "the first frame. Generated and cached on "
             "demand; 404 for a picture that is not a video or whose frames "
             "cannot all be read."
         ),

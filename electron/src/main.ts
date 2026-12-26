@@ -15,14 +15,20 @@ import {
 } from 'electron';
 import { execFile, spawn } from 'node:child_process';
 import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
-import { cp, mkdir, rename, rm, writeFile } from 'node:fs/promises';
+import { rm, writeFile } from 'node:fs/promises';
 import { createServer } from 'node:net';
 import { homedir, networkInterfaces } from 'node:os';
 import { dirname, join, resolve, sep } from 'node:path';
 import { promisify } from 'node:util';
 import { randomUUID } from 'node:crypto';
 import { detectHardware, gpuUpgrades, Hardware } from './backend/HardwareDetector';
-import { BackendManager, OVERLAY_ACCELS, launchWithOverlayFallback } from './backend/BackendManager';
+import {
+  BackendManager,
+  OVERLAY_ACCELS,
+  launchWithOverlayFallback,
+  moveDir,
+  requireSafeBackendsRoot,
+} from './backend/BackendManager';
 import { uniqueDownloadPath } from './downloads';
 import { lightboxWindowBounds, restoredWindowSize } from './windowState';
 import { linuxTrayAvailable } from './linuxTray';
@@ -962,34 +968,6 @@ function overlayFor(accel: Accel | null): string | null {
 }
 
 /**
- * Move a directory tree, falling back to copy-then-delete when `rename` can't
- * cross filesystems (EXDEV) - the common case here, since the whole point is
- * letting a user move the multi-GB overlay onto a *different* drive. A missing
- * source is a no-op; a stale destination is cleared first so the move is clean.
- */
-async function moveDir(from: string, to: string): Promise<void> {
-  if (!existsSync(from)) return;
-  await mkdir(dirname(to), { recursive: true });
-  await rm(to, { recursive: true, force: true });
-  try {
-    await rename(from, to);
-  } catch (e) {
-    if ((e as NodeJS.ErrnoException).code !== 'EXDEV') throw e;
-    // Cross-filesystem move: copy then delete the source. If the copy fails
-    // partway (e.g. the target drive fills up), clear the partial copy so we
-    // don't leave multiple GB of orphaned junk behind, then rethrow - the
-    // source is still intact for a retry.
-    try {
-      await cp(from, to, { recursive: true });
-    } catch (copyErr) {
-      await rm(to, { recursive: true, force: true });
-      throw copyErr;
-    }
-    await rm(from, { recursive: true, force: true });
-  }
-}
-
-/**
  * Change where GPU overlays are stored, moving any already-installed overlay to
  * the new location so the multi-GB torch download isn't re-fetched (the `--target`
  * install has no hard-coded base path, so it survives the move). When an overlay
@@ -1005,6 +983,7 @@ async function changeBackendsLocation(rawDir: string): Promise<void> {
   const oldRoot = backendsRoot();
   const targetRoot = resolve(newDir);
   if (targetRoot === resolve(oldRoot)) return; // unchanged
+  requireSafeBackendsRoot(targetRoot, oldRoot, defaultBackendsRoot(), await manager.listInstalled());
 
   const active = await activeOverlayAccel();
   if (active) {
@@ -1994,8 +1973,11 @@ function registerIpc(): void {
         gpu: gpuUpgrade() ?? null,
         legacyIdentitySource: detectedLegacyIdentitySource,
         resolvePath: (path) => resolve(path),
-        setBackendsRoot: (location) =>
-          setBackendsRoot(normalizeBackendsRoot(location, defaultBackendsRoot())),
+        setBackendsRoot: (location) => {
+          // Setup moves no pack, but the install that follows empties `<location>/<pack>`.
+          requireSafeBackendsRoot(location, backendsRoot(), defaultBackendsRoot(), []);
+          setBackendsRoot(normalizeBackendsRoot(location, defaultBackendsRoot()));
+        },
         prepareLegacyIdentity: (source) =>
           prepareLegacyIdentity(backendInterpreter(), hubPath(), source, (file, args, options) =>
             // pixlstash is not installed into the dev env; import it from the checkout.
