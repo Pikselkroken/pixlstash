@@ -3392,8 +3392,9 @@ screen (`electron/src/backend/LibraryRecovery.ts`). The ways out:
   which first run never had to check on an empty hub. Every refusal, and a
   folder whose own `vault.db` will not open, comes back as
   `LibraryUnavailableError` with the reason, so the screen returns rather than
-  the app ending. A uuid rather than `1`, so a value left in a shell cannot act
-  on a library it was not meant for.
+  the app ending. A new library that registers and then fails to open is taken
+  back too (`roll_back_registration`, below). A uuid rather than `1`, so a value
+  left in a shell cannot act on a library it was not meant for.
 - **Try again**, for a drive that was only disconnected.
 
 None of them deletes a file, and none creates a vault where the missing
@@ -3426,6 +3427,21 @@ read is not a vault that holds nothing, and somebody who is shown a traceback
 instead of an offer deletes the file by hand to get the app started. A
 *fingerprint conflict* is not this case — that vault loads fine, and the answer
 is to put the right one back.
+
+*A no has to work as well.* Registration comes before the open, and an active
+row wins over `image_root`, so a first library that registered and then failed
+to migrate was opened again by every later start, whichever folder was chosen
+instead. When `Server._open_registered_vault` raises for a library that **this**
+start registered (`HubBootstrap.registered_now`), `roll_back_registration`
+detaches the row and puts back the library that was active before, if there was
+one. A row from an earlier start is kept, and so is one whose vault opened
+before a later step failed. Trying the same folder again revives the row, with
+its uuid and its tokens. That holds after `finalize_library_connection` stamped
+the vault and failed before the hub recorded the stamp: `_fingerprints_match`
+accepts a vault that carries the row's own uuid. An unfinished first import is
+left for `_sweep_unfinished_imports`. A process killed between the two steps cannot take
+anything back: starting over in that folder, or `libraries create` and
+`libraries activate`, is the way out then.
 
 **A failure about the machine is never turned into that offer**
 (release-review item 27). `_ENVIRONMENTAL_SQLITE_FAILURES` — `database is
