@@ -31,6 +31,7 @@ from typing import Optional
 from pixlstash.hub.db import HubDatabase
 from pixlstash.startup_permissions import mkdir_private
 from pixlstash.pixl_logging import get_logger
+from pixlstash.utils.path_utils import plain_path
 from pixlstash.utils.reference_folder_validator import validate_reference_folder_path
 from pixlstash.trusted_sqlite import (
     TrustedSQLiteLocationError,
@@ -573,7 +574,10 @@ class LibraryRegistry:
                 hub edited by hand can still present it).
         """
         row = None
-        if isinstance(name_or_id, int) or str(name_or_id).isdigit():
+        # isascii: "²" passes isdigit() but not int().
+        if isinstance(name_or_id, int) or (
+            str(name_or_id).isascii() and str(name_or_id).isdigit()
+        ):
             row = self._hub.fetchone(
                 f"SELECT {_LIBRARY_COLUMNS} FROM library WHERE id = ?",
                 (int(name_or_id),),
@@ -1562,7 +1566,13 @@ class LibraryRegistry:
 
 
 def _is_within(inner: str, outer: str) -> bool:
-    """True when *inner* is *outer* itself or a path below it."""
+    """True when *inner* is *outer* itself or a path below it.
+
+    Both are compared in their plain spelling: Windows keeps a ``\\\\?\\``
+    prefix the owner typed, and ``commonpath`` read it as another drive, so an
+    overlap with a library or a watch folder went unrefused.
+    """
+    inner, outer = plain_path(inner), plain_path(outer)
     try:
         return os.path.commonpath([inner, outer]) == outer
     except ValueError:

@@ -14,12 +14,11 @@ from sqlmodel import Session, select
 from pixlstash.database import DBPriority
 from pixlstash.db_models import Picture
 from pixlstash.pixl_logging import get_logger
-from pixlstash.services.scrapheap_service import file_location_is_unreachable
 from pixlstash.tagger_plugins.florence2 import FLORENCE_OCR_NUM_BEAMS
 from pixlstash.tasks.base_task import BaseTask, QueueType, TaskPriority
 from pixlstash.utils.image_processing.image_utils import ImageUtils
 from pixlstash.utils.media_files import SUPPORTED_IMAGE_EXTS
-from pixlstash.utils.service.scope_table import scope_id_subquery
+from pixlstash.utils.service.scope_table import without_ids
 
 if TYPE_CHECKING:
     from pixlstash.inference.engine import InferenceEngine
@@ -124,9 +123,7 @@ class OcrTask(BaseTask):
             # folder that is there is stored as having no text; Read again still
             # tries it, so its stored text is kept unless a read succeeds.
             if not os.path.exists(path):
-                if self._db.unprocessable_images.mark_unreachable(
-                    pic.id, path
-                ) or file_location_is_unreachable(path, ()):
+                if self._db.unprocessable_images.hold_if_unreachable(pic.id, path):
                     held.add(pic.id)
                     continue
                 if not self._interactive:
@@ -160,9 +157,7 @@ class OcrTask(BaseTask):
                 continue
             # Held, not stored as having no text: the finder looks only for an
             # unread picture. Another stage may have held it first.
-            if self._db.unprocessable_images.mark_unreachable(
-                pid, path
-            ) or file_location_is_unreachable(path, ()):
+            if self._db.unprocessable_images.hold_if_unreachable(pid, path):
                 del results[pid]
             else:
                 failed.append(pid)
@@ -221,10 +216,7 @@ class OcrTask(BaseTask):
         stmt = OcrTask._unread_query(
             select(Picture).options(load_only(Picture.id, Picture.file_path))
         )
-        if suppressed_ids:
-            stmt = stmt.where(
-                Picture.id.notin_(scope_id_subquery(session, suppressed_ids))
-            )
+        stmt = without_ids(stmt, session, suppressed_ids, Picture.id)
         # Most text first, so a batch holds pages of similar length: batched
         # generation runs every picture until the longest one finishes.
         return session.exec(stmt.order_by(Picture.text_score.desc()).limit(limit)).all()
@@ -242,9 +234,6 @@ class OcrTask(BaseTask):
             .where(Picture.deleted.is_(False))
             .where(Picture.file_path.is_not(None))
         )
-        if suppressed_ids:
-            stmt = stmt.where(
-                Picture.id.notin_(scope_id_subquery(session, suppressed_ids))
-            )
+        stmt = without_ids(stmt, session, suppressed_ids, Picture.id)
         qualifying, read = session.exec(stmt).one()
         return int(qualifying or 0), int((qualifying or 0) - (read or 0))

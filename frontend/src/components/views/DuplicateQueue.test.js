@@ -153,7 +153,10 @@ import {
   __actionListeners,
 } from "../../stores/useOperationStore";
 import DuplicateQueue from "./DuplicateQueue.vue";
-import { useDedupStore } from "../../stores/useDedupStore";
+import {
+  useDedupStore,
+  VERDICT_BATCH_MAX_ACTIONS,
+} from "../../stores/useDedupStore";
 
 /** A queue group in the backend's shape, with `n` candidates. `over` is merged last. */
 function group(signature, n = 2, over = {}) {
@@ -2623,6 +2626,125 @@ describe("DuplicateQueue: an Auto-stack dry run for an earlier opening", () => {
     expect(dialog(wrapper).props("preview")).toEqual(LIBRARY_PREVIEW);
     expect(dialog(wrapper).props("loading")).toBe(false);
     expect(dialog(wrapper).props("previewFailed")).toBe(false);
+    wrapper.unmount();
+  });
+});
+
+describe("DuplicateQueue: a bulk gesture the server stops part way", () => {
+  // A gesture sent as several requests is refused part way when another change
+  // lands between two of them. The notice carries the server's reason.
+  const REASON = "Another change was saved while this action was running";
+  const refusal = { response: { status: 409, data: { detail: REASON } } };
+
+  it("says why an Auto-stack run stopped", async () => {
+    const { wrapper } = await mountQueue([group("g1")]);
+    const page = Array.from({ length: 25 }, (_, i) => ({ signature: `s${i}` }));
+    autoStackExact
+      .mockReset()
+      .mockResolvedValueOnce({ groups: 25, pictures: 50, results: page })
+      .mockRejectedValueOnce(refusal);
+
+    wrapper
+      .findComponent({ name: "DedupAutoStackDialog" })
+      .vm.$emit("confirm", 30);
+    await flushPromises();
+
+    expect(useNoticeStore().warning).toHaveBeenCalledWith(
+      expect.stringContaining(`${REASON}.`),
+    );
+    expect(wrapper.find('[data-testid="dedup-announcement"]').text()).toContain(
+      `${REASON}.`,
+    );
+    wrapper.unmount();
+  });
+
+  /**
+   * Select one group more than a request carries, so the gesture is two
+   * requests, and refuse the second. The server never refuses the first: a
+   * batch with nothing applied yet is always accepted.
+   */
+  async function mountRefusedSecondChunk() {
+    const groups = Array.from(
+      { length: VERDICT_BATCH_MAX_ACTIONS + 1 },
+      (_, i) => group(`g${i + 1}`),
+    );
+    const mounted = await mountQueue(groups);
+    mounted.store.toggleSelected(0);
+    mounted.store.selectRange(VERDICT_BATCH_MAX_ACTIONS);
+    applyVerdictBatch
+      .mockImplementationOnce(async (actions, { batchId }) => ({
+        batch_id: batchId,
+        results: actions.map(() => ({ skipped: [] })),
+      }))
+      .mockRejectedValueOnce(refusal);
+    await flushPromises();
+    return mounted;
+  }
+
+  it("says why a bulk stack stopped", async () => {
+    const { wrapper } = await mountRefusedSecondChunk();
+
+    await wrapper
+      .findAll(".grow")[0]
+      .find('[data-testid="dedup-stack"]')
+      .trigger("click");
+    await flushPromises();
+
+    expect(errorSpy).toHaveBeenCalledWith(
+      expect.stringContaining(
+        `Stacked ${VERDICT_BATCH_MAX_ACTIONS} of ${VERDICT_BATCH_MAX_ACTIONS + 1} groups. ${REASON}.`,
+      ),
+    );
+    wrapper.unmount();
+  });
+
+  it("says why a bulk keep separate stopped", async () => {
+    const { wrapper } = await mountRefusedSecondChunk();
+
+    await wrapper
+      .findAll(".grow")[0]
+      .find('[data-testid="dedup-keep-separate"]')
+      .trigger("click");
+    await flushPromises();
+
+    expect(errorSpy).toHaveBeenCalledWith(
+      expect.stringContaining(
+        `Kept ${VERDICT_BATCH_MAX_ACTIONS} of ${VERDICT_BATCH_MAX_ACTIONS + 1} groups separate. ${REASON}.`,
+      ),
+    );
+    wrapper.unmount();
+  });
+
+  it("says why a bulk clear stopped", async () => {
+    const { wrapper, store } = await mountQueue([group("g1")]);
+    listGroups.mockResolvedValue({
+      groups: [
+        { ...group("g8"), verdict: "keep_separate", decided_at: "2026-07-29" },
+        { ...group("g9"), verdict: "stacked", decided_at: "2026-07-29" },
+      ],
+      total: 2,
+      offset: 0,
+      limit: 20,
+      scan: { status: "complete", scanned_pictures: 1, total_pictures: 1 },
+    });
+    await store.toggleDecided();
+    await wrapper.vm.$nextTick();
+    const rows = wrapper.findAll(".grow");
+    await rows[0].trigger("click", { ctrlKey: true });
+    await rows[1].trigger("click", { ctrlKey: true });
+    reopenGroup
+      .mockResolvedValueOnce({ batch_id: "cli-test-1" })
+      .mockRejectedValueOnce(refusal);
+
+    await wrapper
+      .findAll('[data-testid="dedup-clear-decision"]')
+      .find((b) => b.text().includes("Clear 2 decisions"))
+      .trigger("click");
+    await flushPromises();
+
+    expect(errorSpy).toHaveBeenCalledWith(
+      expect.stringContaining(`${REASON}.`),
+    );
     wrapper.unmount();
   });
 });

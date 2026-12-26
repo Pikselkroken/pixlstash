@@ -29,7 +29,12 @@
       </span>
     </div>
     <span class="filter-strip-tail">
-      <span class="filter-strip-count">{{ ofLabel }}</span>
+      <span class="filter-strip-count"
+        ><template v-if="countUnknown"
+          ><span aria-hidden="true">{{ UNKNOWN_FIGURE }}</span
+          ><span class="visually-hidden">unknown</span></template
+        >{{ ofLabel }}</span
+      >
       <!-- Save these filters as a set that fills itself (#2148). -->
       <button
         v-if="onSaveSmartSet"
@@ -119,12 +124,15 @@ const chips = computed(
 const { count } = useFilterCounts(() => props.countBaseQuery);
 const total = computed(() => (chips.value.length ? count("") : undefined));
 
+// Screen readers skip a bare dash or read it as punctuation, so the template
+// pairs the unknown count's dash with hidden text that says so.
+const countUnknown = computed(
+  () => props.ofLabel == null && gridStore.matchCount == null,
+);
+
 const ofLabel = computed(() => {
   if (props.ofLabel != null) return props.ofLabel;
-  const n =
-    gridStore.matchCount == null
-      ? UNKNOWN_FIGURE
-      : gridStore.matchCount.toLocaleString();
+  const n = countUnknown.value ? "" : gridStore.matchCount.toLocaleString();
   return total.value == null ? n : `${n} of ${total.value.toLocaleString()}`;
 });
 

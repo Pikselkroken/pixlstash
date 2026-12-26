@@ -1,16 +1,23 @@
 """Shared route helpers. Import these instead of duplicating an inline guard."""
 
+from collections.abc import Iterator
+from contextlib import contextmanager
 from io import BytesIO
-from typing import Sequence
+from typing import Callable, Sequence
 from urllib.parse import quote
 
 from fastapi import HTTPException, Request
-from fastapi.responses import JSONResponse
+from fastapi.responses import JSONResponse, PlainTextResponse
 from PIL import Image
 from sqlmodel import Session, select
+from starlette.datastructures import Headers
+from starlette.middleware.body_limit import RequestBodyLimitMiddleware
+from starlette.routing import compile_path
 from starlette.types import ASGIApp, Receive, Scope, Send
 
 from pixlstash.pixl_logging import get_logger
+from pixlstash.utils.image_processing.orientation import exif_transposed
+from pixlstash.utils.service.filter_helpers import is_resource_scoped_request
 from pixlstash.db_models import (
     Character,
     CharacterProjectMember,
@@ -19,6 +26,33 @@ from pixlstash.db_models import (
     PictureSetMember,
     PictureSetProjectMember,
 )
+from pixlstash.services.model_mover import SHELF_IO_LOCK
+
+
+@contextmanager
+def shelf_slot() -> Iterator[None]:
+    """Hold the model shelf's one I/O slot while a stack may be deleted.
+
+    A run import makes its stack first, or fills one that exists, and adds its
+    files one by one. A stack deleted between two of them leaves the rest
+    nothing to join.
+
+    Raises:
+        HTTPException: 409 when a move, an import or a delete holds the slot.
+    """
+    if not SHELF_IO_LOCK.acquire(blocking=False):
+        raise HTTPException(
+            status_code=409,
+            detail=(
+                "A move, an import or a delete is already running. Changing a "
+                "stack or forgetting a model now could leave a running import "
+                "without the stack it is filling. Try again when it has finished."
+            ),
+        )
+    try:
+        yield
+    finally:
+        SHELF_IO_LOCK.release()
 
 
 def picture_referenced_by_project(
@@ -124,11 +158,14 @@ def check_search_upload_count(files: Sequence) -> None:
 def open_search_image(
     raw_bytes: bytes, idx: int, pixels_used: int
 ) -> tuple[Image.Image, int]:
-    """Decode one uploaded search image to RGB, after its pixel count is checked.
+    """Decode one uploaded search image to upright RGB, after its pixel count is
+    checked.
 
     The size is read from the header before any pixel is decoded, so an image
-    over budget is refused without being inflated. Returns the RGB image and the
-    request's running pixel total including this image.
+    over budget is refused without being inflated. The image is turned by its
+    EXIF orientation, as the library's pictures are when they are embedded.
+    Returns the RGB image and the request's running pixel total including this
+    image.
     """
     try:
         probe = Image.open(BytesIO(raw_bytes))
@@ -178,7 +215,8 @@ def open_search_image(
             status_code=400,
             detail=f"File {idx + 1}: could not decode uploaded image.",
         ) from exc
-    return rgb, pixels_used + pixels
+    # convert keeps the EXIF block, and Pillow turns a TIFF as it loads it.
+    return exif_transposed(rgb), pixels_used + pixels
 
 
 # The three search routes, by their path under the API prefix.
@@ -189,7 +227,7 @@ _SEARCH_UPLOAD_SUFFIXES = (
 )
 # Allowance for multipart framing (boundaries and part headers) on top of the
 # files themselves.
-_SEARCH_MULTIPART_OVERHEAD_BYTES = 1024 * 1024
+_MULTIPART_OVERHEAD_BYTES = 1024 * 1024
 
 
 class SearchUploadLengthMiddleware:
@@ -198,8 +236,10 @@ class SearchUploadLengthMiddleware:
     Starlette parses a multipart body before the handler runs, so the per-file
     caps only bound what the handler reads. This checks the declared
     ``Content-Length`` of the three search routes against the file count times
-    the per-file cap, and refuses a POST to them that declares no length. Scoped
-    to those routes on purpose: imports stream very large files.
+    the per-file cap, and refuses a POST to them that declares no length. A
+    ``Transfer-Encoding`` counts as no length: the chunks frame the body, not a
+    ``Content-Length`` sent beside them. Scoped to those routes on purpose:
+    imports stream very large files.
     """
 
     def __init__(self, app: ASGIApp) -> None:
@@ -217,7 +257,8 @@ class SearchUploadLengthMiddleware:
             (value for name, value in scope["headers"] if name == b"content-length"),
             None,
         )
-        if declared is None:
+        chunked = any(name == b"transfer-encoding" for name, _ in scope["headers"])
+        if declared is None or chunked:
             response = JSONResponse(
                 {"detail": "A Content-Length is required for this upload."},
                 status_code=411,
@@ -232,7 +273,7 @@ class SearchUploadLengthMiddleware:
             else:
                 limit = (
                     SEARCH_UPLOAD_MAX_FILES * SEARCH_UPLOAD_MAX_BYTES
-                    + _SEARCH_MULTIPART_OVERHEAD_BYTES
+                    + _MULTIPART_OVERHEAD_BYTES
                 )
                 if length <= limit:
                     await self.app(scope, receive, send)
@@ -248,6 +289,76 @@ def _is_search_upload_path(path: str) -> bool:
     """Return True for the three similarity-search routes, with or without the API prefix."""
     stripped = path.removeprefix("/api/v1").rstrip("/")
     return stripped in _SEARCH_UPLOAD_SUFFIXES
+
+
+# The largest request body the server reads. Above the largest bodies the app
+# sends: a ComfyUI workflow import or convert carries two documents of up to
+# 32 MiB each, and the membership and thumbnail reads post a whole selection's
+# ids (about 10 bytes an id).
+REQUEST_BODY_MAX_BYTES = 128 * 1024 * 1024
+
+# The two import routes are owner-only uploads of files up to 20 GB each, so
+# they are left out of the limit.
+_BODY_LIMIT_EXEMPT_PATHS = tuple(
+    compile_path(template)[0]
+    for template in (
+        "/api/v1/pictures/import",
+        "/api/v1/pictures/import/staging/{staging_id}/files",
+    )
+)
+_ATTACHMENT_UPLOAD_PATH, _, _ = compile_path(
+    "/api/v1/projects/{project_id:int}/attachments"
+)
+
+
+class RequestBodyLimit:
+    """Refuse a request body over ``REQUEST_BODY_MAX_BYTES`` with 413.
+
+    A request that declares a longer ``Content-Length`` is answered here and
+    never reaches its route. Otherwise Starlette's
+    ``RequestBodyLimitMiddleware`` counts the bytes as the route reads them, so
+    a body with no ``Content-Length`` is stopped too. It holds
+    ``/login`` and the read-safe POSTs a share link may make. The import routes
+    and the three search uploads are left out (``_body_limit_exempt``). A
+    project attachment may be as large as ``attachment_bytes()`` allows, plus
+    the multipart framing, when that is more.
+    """
+
+    def __init__(self, app: ASGIApp, attachment_bytes: Callable[[], int]) -> None:
+        self.app = app
+        self.attachment_bytes = attachment_bytes
+
+    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        if scope["type"] != "http" or _body_limit_exempt(scope):
+            await self.app(scope, receive, send)
+            return
+        limit = REQUEST_BODY_MAX_BYTES
+        if scope["method"] == "POST" and _ATTACHMENT_UPLOAD_PATH.fullmatch(
+            scope["path"]
+        ):
+            limit = max(limit, self.attachment_bytes() + _MULTIPART_OVERHEAD_BYTES)
+        try:
+            declared = int(Headers(scope=scope).get("content-length", ""))
+        except ValueError:
+            declared = None
+        if declared is not None and declared > limit:
+            # Starlette's middleware would still run the route and only replace
+            # its answer, so a route that goes on past a failed read could
+            # write first.
+            response = PlainTextResponse("Content Too Large", status_code=413)
+            await response(scope, receive, send)
+            return
+        limited = RequestBodyLimitMiddleware(self.app, limit)
+        await limited(scope, receive, send)
+
+
+def _body_limit_exempt(scope: Scope) -> bool:
+    """Return True for a POST to a route that bounds its own body."""
+    path = scope["path"]
+    return scope["method"] == "POST" and (
+        _is_search_upload_path(path)
+        or any(shape.fullmatch(path) for shape in _BODY_LIMIT_EXEMPT_PATHS)
+    )
 
 
 def check_search_upload_bytes(raw_bytes: bytes, idx: int) -> bytes:
@@ -285,6 +396,18 @@ async def read_json_object(request: Request) -> dict:
             status_code=422, detail="The request body must be a JSON object."
         )
     return body
+
+
+def picture_path_for(vault, request: Request, stored_path: str | None) -> str | None:
+    """The path a route may read a stored picture from for *request*, or ``None``.
+
+    The owner reads through links (:meth:`Vault.library_picture_path`); a share
+    link's recipient only when every link in the path stays inside the library
+    (:meth:`Vault.contained_picture_path`).
+    """
+    if is_resource_scoped_request(request):
+        return vault.contained_picture_path(stored_path)
+    return vault.library_picture_path(stored_path)
 
 
 def content_disposition(disposition: str, filename: str) -> str:

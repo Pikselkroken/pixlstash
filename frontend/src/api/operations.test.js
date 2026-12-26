@@ -9,6 +9,7 @@ vi.mock("../utils/apiClient", () => ({
 
 import { apiClient } from "../utils/apiClient";
 import {
+  getOperationPictures,
   listOperations,
   getUndoState,
   undoLastOperation,
@@ -67,6 +68,13 @@ describe("api/operations", () => {
       next_undo: null,
       next_redo: null,
     });
+  });
+
+  it("getOperationPictures GETs one step's pictures and returns the body", async () => {
+    const body = { picture_count: 9, picture_ids: [3, 2, 1] };
+    apiClient.get.mockResolvedValue({ data: body });
+    expect(await getOperationPictures(12)).toEqual(body);
+    expect(apiClient.get.mock.calls[0][0]).toBe("/operations/12/pictures");
   });
 
   it("undoLastOperation POSTs with no body when no operation is named", async () => {

@@ -40,8 +40,9 @@ const emit = defineEmits(["close", "created"]);
 // opposite things. On loopback, naming one is harmful: the desktop shell
 // serves its window from an ephemeral port that changes every launch, so a URL
 // taken from `window.location` is written into the client's config file and is
-// dead by the next start-up. `pixlstash-mcp` reads the port, scheme and
-// certificate from server-config.json instead, which stays right.
+// dead by the next start-up. `pixlstash-mcp` finds the address beside
+// server-config.json instead: the window address the desktop backend records
+// at each start, else the configured port, scheme and certificate.
 //
 // Reached over the network, the opposite holds: there is no local
 // server-config.json to read, so the default would resolve to the *agent's*
@@ -71,6 +72,23 @@ const everyLibrary = ref(false);
 const coverage = ref("");
 // The server's own reason for refusing, when it gave one.
 const coverageError = ref("");
+
+// On the desktop, both blocks start `pixlstash-mcp`, and only the Shell command
+// setting puts it on the PATH. That setting is off by default, so without this
+// the first thing the owner saw was the agent failing to start it. Read on
+// every open, so a switch turned on in between is seen.
+const desktop = typeof window !== "undefined" ? window.pixlstashDesktop : null;
+const shellCommandOff = ref(false);
+async function readShellCommand() {
+  shellCommandOff.value = false;
+  if (!desktop?.getDesktopPrefs) return;
+  try {
+    const prefs = await desktop.getDesktopPrefs();
+    shellCommandOff.value = prefs?.shellCommand === false;
+  } catch (e) {
+    console.warn("[settings] could not read the Shell command setting", e);
+  }
+}
 
 // `-s user` is load-bearing. `claude mcp add` defaults to `-s local`, which
 // registers the server only inside the directory it was run from, so the agent
@@ -115,7 +133,9 @@ watch(
     everyLibrary.value = false;
     coverage.value = "";
     coverageError.value = "";
+    readShellCommand();
   },
+  { immediate: true },
 );
 
 async function create() {
@@ -249,6 +269,11 @@ async function copy(key, text) {
         reach that address, and if PixlStash is serving https with its own
         certificate, to trust it. Running the agent on the PixlStash machine
         instead needs no address at all.
+      </p>
+      <p v-if="shellCommandOff" class="cad-warn">
+        Both of these start <code>pixlstash-mcp</code>, which is not on your
+        PATH yet. Turn on <strong>Settings → Server → Shell command</strong>,
+        then open a new terminal or restart your MCP client.
       </p>
 
       <div class="cad-block">

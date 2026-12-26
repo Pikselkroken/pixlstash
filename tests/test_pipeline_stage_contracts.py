@@ -27,6 +27,7 @@ from sqlmodel import Session, select
 from pixlstash.database import DBPriority
 from pixlstash.db_models import Face, Picture, Tag
 from pixlstash.db_models.tag import make_tag_sentinel
+from pixlstash.tasks import missing_face_extraction_finder as face_finder_module
 from pixlstash.tasks.face_extraction_task import FaceExtractionTask
 from pixlstash.tasks.layout_move_finder import LayoutMoveFinder
 from pixlstash.tasks.missing_face_extraction_finder import MissingFaceExtractionFinder
@@ -138,6 +139,8 @@ def test_every_cuda_ort_session_site_is_built_from_the_budget():
         by_file.setdefault(rel, []).append((number, window))
     assert set(by_file) == {
         "inference/anime_face_detector.py",
+        "studio_figures/figures.py",
+        "studio_figures/swap.py",
         "tagger_plugins/wd14.py",
         "tasks/face_extraction_task.py",
         "utils/insightface_landmarks.py",
@@ -166,6 +169,9 @@ def test_every_cuda_ort_session_site_is_built_from_the_budget():
     assert kinds["inference/anime_face_detector.py"] == ["ladder"], kinds
     assert kinds["tasks/face_extraction_task.py"] == ["cpu", "cuda-budgeted"], kinds
     assert kinds["utils/insightface_landmarks.py"] == ["cpu"], kinds
+    # The Studio's 3D-figure route reads faces on the CPU, as the research did.
+    assert kinds["studio_figures/figures.py"] == ["cpu"], kinds
+    assert kinds["studio_figures/swap.py"] == ["cpu"], kinds
     # And the CUDA FaceAnalysis site's options really come from the budget.
     face_source = (PACKAGE / "tasks" / "face_extraction_task.py").read_text()
     assert "engine.vram_budget.ort_cuda_provider_options(" in face_source
@@ -302,9 +308,10 @@ def test_a_face_task_that_raises_leaves_its_pictures_to_the_face_stage(
     """The tag stage keys on a Face row - real or the ``face_index=-1``
     sentinel - because that row is the only thing that means "face extraction
     has run". A task that raises writes neither, so its pictures are not tagged
-    on an unknown face state; they are re-offered to the face stage (the claims
-    come back on the failure path), and - the part the old global barrier got
-    wrong - a sibling whose faces are known is tagged meanwhile."""
+    on an unknown face state; they are re-offered to the face stage once its
+    pause ends (the claims come back on the failure path), and - the part the
+    old global barrier got wrong - a sibling whose faces are known is tagged
+    meanwhile."""
     with Vault(image_root=str(tmp_path)) as vault:
         broken_a, broken_b, sibling = _seed_pending(
             vault, tmp_path, ["a.png", "b.png", "c.png"]
@@ -326,7 +333,13 @@ def test_a_face_task_that_raises_leaves_its_pictures_to_the_face_stage(
             assert _face_rows(vault, pid) == [], "a raise writes no sentinel"
         assert _tag_candidates(vault) == set(), "unknown faces are not tagged"
 
-        # The face stage owns the retry: the same pictures come straight back.
+        # The face stage owns the retry: it pauses, since a raise means the
+        # model did not load, and then the same pictures come back.
+        assert finder.find_task() is None
+        later = time.monotonic() + face_finder_module.RETRY_AFTER_FAILURE_S + 1
+        monkeypatch.setattr(
+            face_finder_module, "time", SimpleNamespace(monotonic=lambda: later)
+        )
         retry = finder.find_task()
         assert retry is not None
         assert set(retry.params["picture_ids"]) == {broken_a, broken_b, sibling}
@@ -450,6 +463,28 @@ def test_a_non_memory_detector_failure_still_degrades_to_no_faces():
         assert FaceExtractionTask.detect_faces_in_images(object(), [image]) == [[]]
     finally:
         module.BatchedFaceRunner = original
+
+
+def test_an_image_the_detector_fails_on_costs_only_that_image_its_faces():
+    """The "no faces" verdict is the bad image's alone. A still chunk is up to
+    100 pictures in one call, and each empty result becomes a sentinel row
+    that is never scanned again."""
+
+    class _Detector:
+        def detect(self, img):
+            if img[0, 0, 0] == 255:
+                raise ValueError("fake: the detector cannot read this image")
+            return np.array([[8, 8, 40, 40, 0.9]], dtype=np.float32), None
+
+    good = np.zeros((64, 64, 3), dtype=np.uint8)
+    bad = np.full((64, 64, 3), 255, dtype=np.uint8)
+    app = SimpleNamespace(det_model=_Detector(), models={})
+
+    results = FaceExtractionTask.detect_faces_in_images(app, [good, bad, good])
+
+    assert [len(faces) for faces in results] == [1, 0, 1], (
+        "one image the detector failed on cost the whole batch its faces"
+    )
 
 
 # ── the video path is the still path ────────────────────────────────────────
@@ -996,7 +1031,8 @@ def test_held_pictures_do_not_crowd_a_finder_window(
         *held, waiting = vault.db.run_task(seed)
         # Each mark logs a warning: up to 400 lines a case.
         caplog.set_level(logging.ERROR, logger=UnprocessableImageRegistry.__module__)
-        unplugged = tmp_path / "unplugged"
+        # Outside the image root: a folder missing below it is a deletion.
+        unplugged = tmp_path.with_name(tmp_path.name + "-unplugged")
         for pid in held:
             assert vault.db.unprocessable_images.mark_unreachable(
                 pid, str(unplugged / f"{pid}.png")
@@ -1042,14 +1078,15 @@ def test_an_unreachable_picture_is_held_out_of_the_window_not_retired(tmp_path):
         # A whole directory goes away, taking the first five pictures with it.
         # The window is suggested_task_size * (TAGGER_MAX_INFLIGHT + 1) = 4
         # rows, so they fill it completely and the sixth is never reached.
-        gone = tmp_path / "unplugged"
+        # Outside the image root: a folder missing below it is a deletion.
+        gone = tmp_path.with_name(tmp_path.name + "-unplugged")
         gone.mkdir()
         for name in names[:-1]:
             (tmp_path / name).rename(gone / name)
 
         def repoint(session: Session):
             for pid, name in zip(ids[:-1], names[:-1]):
-                session.get(Picture, pid).file_path = f"unplugged/{name}"
+                session.get(Picture, pid).file_path = str(gone / name)
             session.commit()
 
         vault.db.run_task(repoint)

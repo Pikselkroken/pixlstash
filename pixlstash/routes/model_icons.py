@@ -165,7 +165,9 @@ def create_router(server) -> APIRouter:
             media_type = media_type_of(path)
         except OSError:
             raise HTTPException(status_code=404, detail="No such icon.") from None
-        return FileResponse(path, media_type=media_type)
+        return FileResponse(
+            path, media_type=media_type, headers={"X-Content-Type-Options": "nosniff"}
+        )
 
     @router.post(
         "/models/icons/clear",

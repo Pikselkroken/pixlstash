@@ -12,22 +12,33 @@ face model.
 """
 
 import os
+import sqlite3
 import tempfile
+from contextlib import contextmanager
+from datetime import datetime, timedelta, timezone
 
 import numpy as np
 import pytest
 from fastapi.testclient import TestClient
 from sqlmodel import Session, SQLModel, create_engine, select
 
-from pixlstash.db_models import Character, Picture
+from pixlstash.db_models import Character, Picture, Tag
 from pixlstash.db_models.face import Face
 from pixlstash.scoring import (
     compute_character_likeness_for_faces,
     match_faces_to_characters,
+    select_reference_faces_for_character,
 )
 from pixlstash.server import Server
 from pixlstash.services import operation_log_service
-from tests.utils import API_PREFIX, random_png, upload_pictures_and_wait
+from pixlstash.utils.insightface_model_utils import DEFAULT_MODEL_PACK
+from tests.utils import (
+    API_PREFIX,
+    quiesce_background_work,
+    random_png,
+    upload_pictures_and_wait,
+    wait_for_faces,
+)
 
 ALONG_X = np.asarray([1, 0, 0, 0, 0, 0, 0, 0], dtype=np.float32).tobytes()
 ALONG_Y = np.asarray([0, 1, 0, 0, 0, 0, 0, 0], dtype=np.float32).tobytes()
@@ -38,7 +49,9 @@ SMALL_BBOX = [0, 0, 10, 10]
 LARGE_BBOX = [0, 0, 200, 200]
 
 
-def _add_face(server, pic_id, features, bbox, face_index=0, character_id=None):
+def _add_face(
+    server, pic_id, features, bbox, face_index=0, character_id=None, model_pack=None
+):
     """Insert one Face row with explicit features and bbox; return its id."""
     holder = {}
 
@@ -50,6 +63,7 @@ def _add_face(server, pic_id, features, bbox, face_index=0, character_id=None):
             character_id=character_id,
             bbox=bbox,
             features=features,
+            model_pack=model_pack,
         )
         session.add(face)
         session.commit()
@@ -72,10 +86,11 @@ def _face_character_ids(server, face_ids):
     return server.vault.db.run_task(_fetch)
 
 
-def _upload(client, count):
+def _upload(client, count, seed=0):
     """Upload ``count`` noise pictures and return their picture ids."""
     images = [
-        ("file", (f"img{i}.png", random_png(i), "image/png")) for i in range(count)
+        ("file", (f"img{i}.png", random_png(i), "image/png"))
+        for i in range(seed, seed + count)
     ]
     import_status = upload_pictures_and_wait(client, images)
     assert import_status["status"] == "completed"
@@ -501,6 +516,182 @@ def test_existing_reference_faces_still_drive_selection():
             assert body["face_ids"] == [target_fid]
 
 
+def test_assignment_reports_which_pictures_joined_waited_or_had_no_face():
+    """The response says, per picture, whether it joined the person, waits
+    for face extraction, or has no face. A picture where extraction found no
+    face (only the sentinel row) is not counted as assigned; a picture with no
+    face rows yet stays a pending assignment, not a failure."""
+    with tempfile.TemporaryDirectory() as temp_dir:
+        server_config_path = os.path.join(temp_dir, "server_config.json")
+        with Server(server_config_path=server_config_path) as server:
+            client = TestClient(server.api)
+            resp = client.post(
+                "/login", json={"username": "testuser", "password": "testpassword"}
+            )
+            assert resp.status_code == 200
+            face_pid, no_face_pid, pending_pid = _upload(client, 3)
+            # Face extraction must not touch the hand-placed rows below. Let it
+            # finish on these pictures first (it writes the no-face sentinel),
+            # so no batch found before the finders go can still name them.
+            for pic_id in (face_pid, no_face_pid, pending_pid):
+                assert wait_for_faces(client, pic_id, timeout_s=60), pic_id
+            quiesce_background_work(server)
+
+            def seed(session):
+                for face in session.exec(
+                    select(Face).where(
+                        Face.picture_id.in_([face_pid, no_face_pid, pending_pid])
+                    )
+                ).all():
+                    session.delete(face)
+                # Delete before the insert: the sentinel takes the same
+                # (picture, frame, face) key extraction just wrote.
+                session.flush()
+                session.add(
+                    Face(
+                        picture_id=no_face_pid,
+                        frame_index=0,
+                        face_index=-1,
+                        bbox=None,
+                    )
+                )
+                session.commit()
+
+            server.vault.db.run_task(seed)
+            face_fid = _add_face(server, face_pid, ALONG_X, SMALL_BBOX)
+            character_id = _create_character(client, "Outcomes")
+
+            body = _assign_pictures(
+                client, character_id, [face_pid, no_face_pid, pending_pid]
+            )
+
+            assert body["face_ids"] == [face_fid]
+            assert body["assigned_picture_ids"] == [face_pid]
+            assert body["pending_picture_ids"] == [pending_pid]
+            assert body["no_face_picture_ids"] == [no_face_pid]
+            assert body["left_out_picture_ids"] == [no_face_pid]
+
+            def pending_of(session, pic_id):
+                return session.get(Picture, pic_id).pending_character_id
+
+            assert server.vault.db.run_task(pending_of, pending_pid) == character_id, (
+                "a picture not yet scanned still joins once extraction runs"
+            )
+
+            only_no_face = _assign_pictures(client, character_id, [no_face_pid])
+            assert only_no_face["face_ids"] == []
+            assert only_no_face["assigned_picture_ids"] == []
+            assert only_no_face["pending_picture_ids"] == []
+            assert only_no_face["no_face_picture_ids"] == [no_face_pid]
+
+            again = _assign_pictures(client, character_id, [face_pid])
+            assert again["already_assigned_ids"] == [face_fid]
+            assert again["assigned_picture_ids"] == [face_pid]
+            assert again["no_face_picture_ids"] == []
+
+            # A stack leaves Unassigned once any member joins, so a faceless
+            # cover whose partner joined is no face, but not left out.
+            _stack(client, [no_face_pid, face_pid])
+            stacked = _assign_pictures(
+                client, _create_character(client, "Stacked"), [no_face_pid]
+            )
+            assert stacked["assigned_picture_ids"] == [face_pid]
+            assert stacked["no_face_picture_ids"] == [no_face_pid]
+            assert stacked["left_out_picture_ids"] == []
+
+
+def test_only_reference_faces_of_the_same_pack_choose_the_face():
+    """Embeddings of different model packs are not comparable, so a reference
+    face of another pack does not pick the face: the largest one is assigned,
+    unless one reference is of the same pack."""
+    with tempfile.TemporaryDirectory() as temp_dir:
+        server_config_path = os.path.join(temp_dir, "server_config.json")
+        with Server(server_config_path=server_config_path) as server:
+            client = TestClient(server.api)
+            resp = client.post(
+                "/login", json={"username": "testuser", "password": "testpassword"}
+            )
+            assert resp.status_code == 200
+
+            ref_pid, group_pid = _upload(client, 2)
+            character_id = _create_character(client, "Other pack")
+            _add_face(
+                server,
+                ref_pid,
+                ALONG_X,
+                SMALL_BBOX,
+                character_id=character_id,
+                model_pack="auraface",
+            )
+            largest_fid = _add_face(
+                server,
+                group_pid,
+                ALONG_Y,
+                LARGE_BBOX,
+                face_index=0,
+                model_pack=DEFAULT_MODEL_PACK,
+            )
+            aligned_fid = _add_face(
+                server,
+                group_pid,
+                NEAR_X,
+                SMALL_BBOX,
+                face_index=1,
+                model_pack=DEFAULT_MODEL_PACK,
+            )
+
+            body = _assign_pictures(client, character_id, [group_pid])
+
+            assert _face_character_ids(server, [largest_fid, aligned_fid]) == {
+                largest_fid: character_id,
+                aligned_fid: None,
+            }
+            assert body["face_ids"] == [largest_fid]
+
+            # Ten five-star faces of the other pack take no place from the one
+            # reference that compares.
+            stale_pid, fresh_pid, second_pid = _upload(client, 3, seed=2)
+            resp = client.patch(f"{API_PREFIX}/pictures/{stale_pid}", json={"score": 5})
+            assert resp.status_code == 200, resp.text
+            refreshed_id = _create_character(client, "Partly refreshed")
+            for index in range(10):
+                _add_face(
+                    server,
+                    stale_pid,
+                    ALONG_X,
+                    SMALL_BBOX,
+                    face_index=index,
+                    character_id=refreshed_id,
+                    model_pack="auraface",
+                )
+            _add_face(
+                server,
+                fresh_pid,
+                ALONG_X,
+                SMALL_BBOX,
+                character_id=refreshed_id,
+                model_pack=DEFAULT_MODEL_PACK,
+            )
+            _add_face(
+                server,
+                second_pid,
+                ALONG_Y,
+                LARGE_BBOX,
+                face_index=0,
+                model_pack=DEFAULT_MODEL_PACK,
+            )
+            matching_fid = _add_face(
+                server,
+                second_pid,
+                NEAR_X,
+                SMALL_BBOX,
+                face_index=1,
+                model_pack=DEFAULT_MODEL_PACK,
+            )
+            body = _assign_pictures(client, refreshed_id, [second_pid])
+            assert body["face_ids"] == [matching_fid]
+
+
 def test_removing_faces_passes_over_a_face_that_is_not_there():
     """A face id gone since the page loaded, or a picture with no faces, is
     passed over, and the faces that are there are still removed."""
@@ -657,6 +848,45 @@ def test_the_less_obvious_person_still_gets_the_face_left(library):
     }
 
 
+def test_a_face_is_scored_only_against_references_of_its_own_pack(library):
+    """b's reference faces are of another model pack. Compared across packs
+    they look most like the small face (0.90, against a's 0.44); scored in
+    its own pack, the small face is a's, and b takes the face left."""
+    a = _person(library, "a", ALONG_Y)
+    b = _person(library, "b", ALONG_X)
+    small, large = _group(
+        library, (NEAR_X, SMALL_BBOX), (_vec(0, 0, 1, 0, 0, 0, 0, 0), LARGE_BBOX)
+    )
+    for face in library.exec(select(Face)).all():
+        face.model_pack = "auraface" if face.character_id == b else DEFAULT_MODEL_PACK
+    library.commit()
+    assert match_faces_to_characters(library, [small, large], [a, b]) == {
+        small.id: a,
+        large.id: b,
+    }
+
+
+@pytest.mark.parametrize(
+    "packs",
+    [[None], ["auraface"] * 10 + [DEFAULT_MODEL_PACK]],
+    ids=["no-reference-records-a-pack", "one-refreshed-after-ten-stale"],
+)
+def test_references_that_compare_are_found(library, packs):
+    """References that record no pack count as the face's own, and stale ones
+    take no refreshed reference's place: the face that looks like the person is
+    named, not the largest."""
+    a = _person(library, "a", *[ALONG_X] * len(packs))
+    small, large = _group(
+        library, (NEAR_X, SMALL_BBOX), (_vec(0, 0, 1, 0, 0, 0, 0, 0), LARGE_BBOX)
+    )
+    small.model_pack = large.model_pack = DEFAULT_MODEL_PACK
+    references = library.exec(select(Face).where(Face.character_id == a)).all()
+    for face, pack in zip(references, packs, strict=True):
+        face.model_pack = pack
+    library.commit()
+    assert match_faces_to_characters(library, [small, large], [a]) == {small.id: a}
+
+
 def test_a_named_face_and_its_person_are_left_out(library):
     a = _person(library, "a", ALONG_X)
     b = _person(library, "b", ALONG_Y)
@@ -687,3 +917,50 @@ def test_people_with_no_references_take_the_largest_faces_in_turn(library):
     assert match_faces_to_characters(
         library, [small, large], [first, second, third]
     ) == {large.id: first, small.id: second}
+
+
+# --- reference faces for a person with no reference cluster ----------------
+
+
+@contextmanager
+def _variable_limit(session, limit):
+    """Lower how many parameters SQLite binds per statement, then restore it."""
+    dbapi = session.connection().connection.dbapi_connection
+    previous = dbapi.getlimit(sqlite3.SQLITE_LIMIT_VARIABLE_NUMBER)
+    dbapi.setlimit(sqlite3.SQLITE_LIMIT_VARIABLE_NUMBER, limit)
+    try:
+        yield
+    finally:
+        dbapi.setlimit(sqlite3.SQLITE_LIMIT_VARIABLE_NUMBER, previous)
+
+
+def test_references_for_a_person_on_more_pictures_than_sqlite_binds(library):
+    """Lowered here to 20 parameters a statement; a desktop SQLite stops at
+    32766. The oldest picture carries a penalised tag, so it goes last."""
+    person = _person(library, "a")
+    start = datetime(2025, 1, 1, tzinfo=timezone.utc)
+    pictures = []
+    for day in range(40):
+        picture = Picture(file_path="ref.png", created_at=start + timedelta(days=day))
+        library.add(picture)
+        pictures.append(picture)
+    library.commit()
+    faces = []
+    for picture in pictures:
+        face = Face(
+            picture_id=picture.id,
+            face_index=0,
+            character_id=person,
+            bbox=SMALL_BBOX,
+            features=ALONG_X,
+        )
+        library.add(face)
+        faces.append(face)
+    library.add(Tag(picture_id=pictures[0].id, tag="noise"))
+    library.commit()
+    face_ids = [face.id for face in faces]
+
+    with _variable_limit(library, 20):
+        references = select_reference_faces_for_character(library, person)
+
+    assert [face.id for face in references] == face_ids[1:6]

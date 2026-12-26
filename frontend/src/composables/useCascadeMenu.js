@@ -45,10 +45,21 @@ export function useCascadeMenu(isOpen, focusIn) {
     resizeObserver.observe(subRef.value);
   }
 
+  // A row's Enter binding calls this with `.prevent.stop`. Without `.stop`
+  // the key reaches the v-menu's own keydown after focus has moved into the
+  // submenu; it reads Enter as "next tab stop" and closes the whole menu when
+  // the submenu has none (a pick-one group has one tab stop).
   function openKind(kind) {
     sub.value = kind;
     const row = rowRefs[kind];
-    rowTop = row ? Math.max(0, row.offsetTop - 8) : 0;
+    // A root whose rows scroll (Filters on a short window) shows the row
+    // higher than its offset by however far it is scrolled.
+    let scrolled = 0;
+    for (let el = row?.parentElement; el && el !== rootRef.value;) {
+      scrolled += el.scrollTop;
+      el = el.parentElement;
+    }
+    rowTop = row ? Math.max(0, row.offsetTop - scrolled - 8) : 0;
     subTop.value = rowTop;
     nextTick(() => {
       place();

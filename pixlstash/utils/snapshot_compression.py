@@ -23,6 +23,7 @@ import time
 import zstandard
 
 from pixlstash.pixl_logging import get_logger
+from pixlstash.utils.path_utils import resolve_path_within
 
 logger = get_logger(__name__)
 
@@ -94,12 +95,21 @@ def sweep_snapshot_scratch(vault_root: str) -> None:
     Only directories named by one of the writers and untouched for
     :data:`SNAPSHOT_SCRATCH_MAX_AGE_SECONDS` go: nothing stops a second process
     from working on the same library, so a newer one may still be in use. The
-    scratch dir is not created here, since the library's drive may be absent.
+    scratch dir is not created here, since the library's drive may be absent,
+    and one whose real path is outside the library is not swept.
 
     Args:
         vault_root: The vault image root.
     """
     root = os.path.join(vault_root, "snapshots", _SCRATCH_DIRNAME)
+    try:
+        resolve_path_within(vault_root, "snapshots", _SCRATCH_DIRNAME)
+    except ValueError:
+        logger.warning(
+            "Not sweeping snapshot scratch %s: its real path is outside the library",
+            root,
+        )
+        return
     try:
         entries = list(os.scandir(root))
     except FileNotFoundError:

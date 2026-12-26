@@ -497,6 +497,27 @@ button:disabled {
   box-shadow: none;
 }
 
+/* Windows High Contrast (forced colors). The browser drops every box-shadow
+   there, so each control that draws its ring as `--focus-ring-inset` (a row
+   flush in its list, a field, a grid tile) and says `outline: none` showed no
+   focus at all. Here the ring is an outline again, in the system's Highlight,
+   on every focusable element. `!important` because the component rules that
+   turn the outline off are (0,2,0) and later in the cascade, and this has to
+   win over all of them. Inside a Vuetify field the input stays unringed and
+   the field wears it, for the reason given above. */
+@media (forced-colors: active) {
+  :focus-visible:not(
+    :where(.v-overlay__content, .v-overlay__content > .v-card, .v-field *)
+  ) {
+    outline: var(--focus-width) solid Highlight !important;
+    outline-offset: var(--focus-offset) !important;
+  }
+  .v-field:has(:focus-visible) {
+    outline: var(--focus-width) solid Highlight;
+    outline-offset: var(--focus-offset);
+  }
+}
+
 /* The sidebar, toolbar and title bar each paint from their OWN theme token
    (`sidebar`, `toolbar`, `toolbar` respectively) and the grid canvas from
    `background`. Want them to read as one continuous chrome strip? Set those tokens
