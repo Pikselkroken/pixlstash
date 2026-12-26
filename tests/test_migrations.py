@@ -2727,6 +2727,7 @@ def test_the_models_declare_autoincrement_on_every_rowid_table():
 # Columns migrations after 0156 add. The 0156 test leaves exactly these out of
 # its comparison, so a column the rebuild itself added would still fail it.
 _COLUMNS_ADDED_AFTER_0156 = {
+    ("picture", "vanished_at"),
     ("reference_folder", "mount_points"),
     ("user", "stack_cover_order"),
 }
@@ -3336,12 +3337,12 @@ def test_0174_adds_tag_source_to_a_populated_vault():
         assert again.returncode == 0, again.stderr
 
 
-def test_0175_fills_tag_count_from_a_populated_vault():
+def test_0176_fills_tag_count_from_a_populated_vault():
     """Each tag gets its pictures outside the Scrapheap and its binned ones, and
     a pending-retag sentinel gets no row. A tag row whose picture is gone (99)
     counts nothing. The downgrade drops the table and its triggers, so the tag
     rows below go in without them."""
-    previous = "0174_add_tag_source"
+    previous = "0175_add_picture_vanished_at"
     with tempfile.TemporaryDirectory() as tmp:
         db_path = os.path.join(tmp, "vault.db")
         db_url = f"sqlite:///{db_path}"

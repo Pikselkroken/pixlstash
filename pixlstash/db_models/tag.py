@@ -188,7 +188,7 @@ class Tag(LibraryScoped, table=True):
 
 
 class TagCount(LibraryScoped, table=True):
-    """Pictures per tag, kept by the triggers migration 0175 creates.
+    """Pictures per tag, kept by the triggers migration 0176 creates.
 
     ``pictures`` counts the pictures outside the Scrapheap that carry the tag,
     ``binned`` those in it. Only the triggers write a row. Pending-retag

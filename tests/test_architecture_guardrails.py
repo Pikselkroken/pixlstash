@@ -1998,6 +1998,9 @@ _PICTURE_METADATA_FIELDS = {
     "text_score",
     "thumbnail_height",
     "thumbnail_width",
+    # A copy of ``deleted_at``, set while a picture whose file vanished waits in
+    # the Scrapheap: a time, naming no membership, owner, host or path.
+    "vanished_at",
     "width",
     # (B3) The workflow-library keys. Opaque content-addressed digests plus the
     # literal rule version ("v1"): no membership, no ownership, no host or path
@@ -4095,7 +4098,7 @@ def test_sqlite_connection_string_guardrail_has_teeth():
 _DIRECT_CAPTURE_SITES = {
     ("pixlstash/utils/image_processing/video_utils.py", "open_capture"),
     ("pixlstash/utils/image_processing/video_utils.py", "describe"),
-    ("pixlstash/utils/image_processing/image_utils.py", "_frame_count_cached"),
+    ("pixlstash/utils/image_processing/image_utils.py", "_frame_info_cached"),
 }
 
 
