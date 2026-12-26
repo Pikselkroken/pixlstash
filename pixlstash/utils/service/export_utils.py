@@ -28,7 +28,11 @@ from pixlstash.utils.image_processing.animation import (
     animation_frames,
     save_animation,
 )
-from pixlstash.utils.image_processing.generation_data import strip_generation_data
+from pixlstash.utils.image_processing.generation_data import (
+    can_strip,
+    strip_generation_data,
+    strip_or_convert,
+)
 from pixlstash.utils.image_processing.image_utils import ImageUtils
 from pixlstash.utils.image_processing.orientation import exif_transposed
 from pixlstash.utils.image_processing.video_utils import VideoUtils
@@ -318,68 +322,77 @@ class _FolderSink:
             raise
 
 
-_STRIPPABLE_EXTS = frozenset({".png", ".jpg", ".jpeg", ".webp"})
-
-
 class _StripGenerationDataSink:
     """Wrap an export sink so every image member leaves without generation data.
 
     The export's "Keep the workflow" off (the Share panel and Export row in
     Settings › Privacy & sharing). Wrapping the sink rather than each write site covers
     every branch of :meth:`ExportUtils._write_export_pictures` - the original
-    file, a resized re-encode, a trainer PNG, a face crop - in one place. A
-    format :func:`strip_generation_data` does not handle (videos, GIF, TIFF)
+    file, a resized re-encode, a trainer PNG, a face crop - in one place. Each
+    is judged by its content, not by its name. A format
+    :func:`strip_generation_data` does not handle (videos, GIF, HEIC, TIFF)
     goes through unchanged, as it does for share copies.
+
+    With *convert* (a share link that removes metadata) every still goes through
+    :func:`strip_or_convert` instead, as the picture route sends it: a HEIC goes
+    out as a stripped JPEG and a TIFF as a stripped PNG.
+
+    Like :class:`_WatermarkSink`, ``write`` and ``writestr`` return the name the
+    member went out with, ``None`` when that is the one asked for, and ``False``
+    when it was left out.
     """
 
-    def __init__(self, sink):
+    def __init__(self, sink, *, convert: bool = False):
         self._sink = sink
+        self._convert = convert
 
-    @staticmethod
-    def _strippable(arcname: str) -> bool:
-        return os.path.splitext(arcname)[1].lower() in _STRIPPABLE_EXTS
-
-    @staticmethod
-    def _strip(data: bytes, arcname: str, source: str):
-        """Stripped bytes, ``None`` for an unhandled format, ``False`` if broken."""
+    def _write_clean(self, source, name: str, arcname: str, as_stored):
+        """Write *source* cleaned, or by calling *as_stored* when it stays as it is."""
+        clean = new_ext = None
         try:
-            return strip_generation_data(data)
+            # ponytail: reads the whole image into memory; fine for pictures, a
+            # streaming chunk walker if huge originals ever show up here.
+            if self._convert:
+                clean, new_ext = strip_or_convert(source, name)
+            elif can_strip(head := source.read(12)):
+                clean = strip_generation_data(head + source.read())
         except ValueError as exc:
-            # Fail closed: a file whose structure cannot be walked cannot be
-            # promised clean, so it is left out rather than sent as it is, and
-            # one broken picture does not fail the rest of the export.
+            # Fail closed: a file that cannot be read cannot be promised clean,
+            # so it is left out rather than sent as it is, and one broken
+            # picture does not fail the rest of the export.
             logger.warning(
-                "Left %s (%s) out of the export: could not strip its "
-                "generation data: %s",
+                "Left %s (%s) out of the export: could not remove its metadata: %s",
                 arcname,
-                source,
+                name,
                 exc,
             )
             return False
+        if clean is None:
+            return as_stored()
+        if new_ext:
+            arcname = f"{os.path.splitext(arcname)[0]}{new_ext}"
+        written = self._sink.writestr(arcname, clean)
+        return arcname if written is None else written
 
-    def write(self, full_path: str, arcname: str) -> None:
-        if not self._strippable(arcname):
-            self._sink.write(full_path, arcname=arcname)
-            return
-        # ponytail: reads the whole image into memory; fine for pictures, a
-        # streaming chunk walker if huge originals ever show up here.
+    def write(self, full_path: str, arcname: str):
         with open(full_path, "rb") as fh:
-            stripped = self._strip(fh.read(), arcname, full_path)
-        if stripped is False:
-            return
-        if stripped is None:
-            self._sink.write(full_path, arcname=arcname)
-            return
-        self._sink.writestr(arcname, stripped)
+            return self._write_clean(
+                fh,
+                full_path,
+                arcname,
+                lambda: self._sink.write(full_path, arcname=arcname),
+            )
 
-    def writestr(self, arcname: str, data) -> None:
-        if isinstance(data, (bytes, bytearray)) and self._strippable(arcname):
-            stripped = self._strip(bytes(data), arcname, "re-encoded")
-            if stripped is False:
-                return
-            if stripped is not None:
-                data = stripped
-        self._sink.writestr(arcname, data)
+    def writestr(self, arcname: str, data):
+        # Text is a caption or a sidecar; every other member is a picture.
+        if isinstance(data, str):
+            return self._sink.writestr(arcname, data)
+        return self._write_clean(
+            BytesIO(data),
+            arcname,
+            arcname,
+            lambda: self._sink.writestr(arcname, data),
+        )
 
 
 class _WatermarkSink:
@@ -396,7 +409,7 @@ class _WatermarkSink:
         self._sink = sink
         self._watermark_bytes = watermark_bytes
 
-    def _write_watermarked(self, source, arcname: str) -> None:
+    def _write_watermarked(self, source, arcname: str):
         # share_copies imports this module at its top.
         from pixlstash.utils.service.share_copies import _REENCODE_EXT, _reencode
 
@@ -409,27 +422,27 @@ class _WatermarkSink:
             logger.warning(
                 "Left %s out of the export: could not watermark it: %s", arcname, exc
             )
-            return
+            return False
         if reencoded is None:
             logger.warning(
                 "Left %s out of the export: an animated picture is not watermarked",
                 arcname,
             )
-            return
+            return False
         data, fmt, _resized = reencoded
         stem, ext = os.path.splitext(arcname)
         if Image.registered_extensions().get(ext.lower()) != fmt:
             arcname = f"{stem}{_REENCODE_EXT[fmt]}"
-        self._sink.writestr(arcname, data)
+        written = self._sink.writestr(arcname, data)
+        return arcname if written is None else written
 
-    def write(self, full_path: str, arcname: str) -> None:
-        self._write_watermarked(full_path, arcname)
+    def write(self, full_path: str, arcname: str):
+        return self._write_watermarked(full_path, arcname)
 
-    def writestr(self, arcname: str, data) -> None:
+    def writestr(self, arcname: str, data):
         if isinstance(data, str):
-            self._sink.writestr(arcname, data)
-            return
-        self._write_watermarked(BytesIO(data), arcname)
+            return self._sink.writestr(arcname, data)
+        return self._write_watermarked(BytesIO(data), arcname)
 
 
 class ExportUtils:
@@ -472,7 +485,7 @@ class ExportUtils:
         """Resize and write an image to a zip file, preserving metadata if possible.
 
         An animated GIF, WebP or PNG keeps every frame, with its frame
-        durations and loop count.
+        durations and loop count. Returns what the sink's ``writestr`` returns.
         """
         from io import BytesIO
 
@@ -503,7 +516,7 @@ class ExportUtils:
             new_height = max(1, int(img.height * scale))
             img = img.resize((new_width, new_height), resample=Image.LANCZOS)
         img.save(buffer, format=fmt, **save_kwargs)
-        zip_file.writestr(arcname, buffer.getvalue())
+        return zip_file.writestr(arcname, buffer.getvalue())
 
     @staticmethod
     def _needs_trainer_conversion(full_path, ext) -> bool:
@@ -1219,13 +1232,18 @@ class ExportUtils:
 
         ``params["keep_generation_data"]`` false strips every image member; a
         caller that never sets it (the training dataset) keeps the files as
-        they are. ``params["watermark_bytes"]`` (a watermark token's export)
+        they are. ``params["convert_to_strip"]`` (the export of a share link
+        that removes metadata) also strips a still in a format that has no
+        strip, which then goes out as a JPEG or a PNG.
+        ``params["watermark_bytes"]`` (a watermark token's export)
         watermarks every picture member. With ``params["contained_copy_dir"]``
         (a share link's export) each picture is read from a copy made there by
         :meth:`_contained_copy`.
         """
         if not params.get("keep_generation_data", True):
-            sink = _StripGenerationDataSink(sink)
+            sink = _StripGenerationDataSink(
+                sink, convert=params.get("convert_to_strip", False)
+            )
         if "watermark_bytes" in params:
             sink = _WatermarkSink(sink, params["watermark_bytes"])
         export_type_d = params["export_type_d"]
@@ -1282,6 +1300,7 @@ class ExportUtils:
                             f"image_{number:05d}", used_names
                         )
                         arcname = f"{name_stem}{ext}"
+                    written = None
                     if params.get("trainer_images") and (
                         ExportUtils._needs_trainer_conversion(full_path, ext)
                     ):
@@ -1321,7 +1340,7 @@ class ExportUtils:
                                                 # undecodable key IS correct.
                                                 continue
                                     save_kwargs["pnginfo"] = pnginfo
-                                ExportUtils._write_image_to_zip(
+                                written = ExportUtils._write_image_to_zip(
                                     img,
                                     arcname,
                                     sink,
@@ -1335,9 +1354,13 @@ class ExportUtils:
                                 full_path,
                                 exc,
                             )
-                            sink.write(full_path, arcname=arcname)
+                            written = sink.write(full_path, arcname=arcname)
                     else:
-                        sink.write(full_path, arcname=arcname)
+                        written = sink.write(full_path, arcname=arcname)
+                    if written is False:
+                        # Left out, and so are the files that go with it.
+                        export_tasks[task_id]["processed"] += 1
+                        continue
 
                     caption_text = None
                     if caption_mode_d == "description":
@@ -1383,7 +1406,7 @@ class ExportUtils:
                         ExportUtils._write_detection_sidecar(
                             sink,
                             name_stem,
-                            arcname,
+                            written or arcname,
                             pic,
                             detections_by_pic.get(pic.id, []),
                             scale_factor,
@@ -1820,6 +1843,7 @@ class ExportUtils:
             # A share link that removes metadata (#3143) cannot ask to keep it.
             if token_scope is not None and token_scope.strip_metadata:
                 params["keep_generation_data"] = False
+                params["convert_to_strip"] = True
             if token_scope is not None and token_scope.watermark:
                 watermark_bytes = get_user_watermark_bytes(
                     server.hub_engine, request.state.auth_user_id

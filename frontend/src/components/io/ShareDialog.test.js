@@ -72,12 +72,35 @@ describe("the remove-metadata box", () => {
     expect(stripBox(next).attributes("aria-checked")).toBe("false");
   });
 
-  it("is greyed and off for a video, which is sent as stored", async () => {
-    const wrapper = await dialog({ resourceFormat: "mp4" });
+  it.each(["TIF", "avif"])("is offered for %s, which is sent as a PNG", async (format) => {
+    const wrapper = await dialog({ resourceFormat: format });
+    expect(stripBox(wrapper).attributes("aria-checked")).toBe("true");
+    expect(wrapper.text()).not.toMatch(/exactly as stored/);
+    expect((await create(wrapper)).strip_metadata).toBe(true);
+  });
+
+  it("is offered for an MPO, which is a JPEG with several pictures", async () => {
+    const wrapper = await dialog({ resourceFormat: "mpo" });
+    expect(stripBox(wrapper).attributes("aria-checked")).toBe("true");
+    expect((await create(wrapper)).strip_metadata).toBe(true);
+  });
+
+  it.each(["mp4", "gif"])("is greyed and off for %s, which is sent as stored", async (format) => {
+    const wrapper = await dialog({ resourceFormat: format });
     expect(stripBox(wrapper).attributes("disabled")).toBeDefined();
     expect(stripBox(wrapper).attributes("aria-checked")).toBe("false");
     expect(wrapper.text()).toMatch(/shared exactly as stored/);
     expect((await create(wrapper)).strip_metadata).toBe(false);
+  });
+
+  it("names what a gallery still shares as stored", async () => {
+    const wrapper = await dialog({ resourceType: "project" });
+    const kept = "Videos and GIFs in it are shared as stored.";
+    expect(wrapper.text()).toContain(kept);
+    expect(wrapper.text()).not.toContain("Project attachments are also shared as stored.");
+
+    await wrapper.find('[aria-label="Include project attachments"]').trigger("click");
+    expect(wrapper.text()).toMatch(/shared as stored\.\s+Project attachments are also shared as stored\./);
   });
 });
 

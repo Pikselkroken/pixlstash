@@ -123,8 +123,8 @@ def test_a_reference_video_stored_with_no_format_is_served_by_its_extension(
 def test_a_picture_is_served_with_its_mapped_type_and_never_sniffed(server, tmp_path):
     """The original is sent with the type its format maps to, and a format
     the map does not name is sent as ``application/octet-stream``, not a type
-    guessed from the path; neither may be sniffed, and a share link serves the
-    unnamed one unsniffed too."""
+    guessed from the path; neither may be sniffed, and a share link that keeps
+    metadata serves the unnamed one unsniffed too."""
     folder = tmp_path / "refs"
     folder.mkdir()
     bmp = folder / "scan.bmp"
@@ -149,6 +149,7 @@ def test_a_picture_is_served_with_its_mapped_type_and_never_sniffed(server, tmp_
             resource_type="picture",
             resource_id=unknown_id,
             watermark=False,
+            strip_metadata=False,
         )
     finally:
         owner.close()
@@ -252,6 +253,8 @@ def test_a_download_of_a_tiff_gets_the_stored_tiff(server, tmp_path):
     ("who", "name", "pil_format", "served_type"),
     [
         ("stripping link", "photo.heic", "HEIF", "image/jpeg"),
+        ("stripping link", "scan.tif", "TIFF", "image/png"),
+        ("keeping link", "scan.tif", "TIFF", "image/tiff"),
         ("watermark link", "photo.heic", "HEIF", "image/jpeg"),
         ("watermark link", "scan.tif", "TIFF", "image/tiff"),
         ("turned", "scan.tif", "TIFF", "image/tiff"),
@@ -263,9 +266,11 @@ def test_an_original_that_needs_a_re_encode(
     """``original=1`` sends the stored bytes only when they can go out as
     stored. Pillow cannot strip a HEIC, so a stripping link and a watermark
     link get the JPEG render, without the metadata a stripping link must not
-    receive. A TIFF is encoded again as a TIFF, so the saved file matches its
-    ``.tiff`` name, and a turned one arrives upright. Before the row is turned
-    or a link made, the owner gets the stored file."""
+    receive. It cannot strip a TIFF either, so a stripping link gets the PNG
+    render. Otherwise a TIFF is encoded again as a TIFF, so the saved file
+    matches its ``.tiff`` name, and a turned one arrives upright. The owner,
+    before the row is turned, and a link that keeps metadata get the stored
+    file."""
     folder = tmp_path / "refs"
     folder.mkdir()
     stored = folder / name
@@ -322,6 +327,8 @@ def test_an_original_that_needs_a_re_encode(
             assert img.size == (8, 16)
         if who == "stripping link":
             assert img.getexif().get(0x0110) is None
+    if who == "keeping link":
+        assert served.content == stored.read_bytes()
 
 
 def test_a_turned_tiff_sent_as_png_never_uses_the_turned_picture_cache(server):

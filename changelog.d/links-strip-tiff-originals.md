@@ -1,0 +1,6 @@
+- A share link that removes metadata now does so for every photo format, also in its ZIP downloads: a HEIC is sent as a JPEG, and a TIFF or an AVIF as a PNG
+- The share dialog can now remove the metadata of a single TIFF, AVIF or MPO picture
+- The share dialog now says that project attachments are shared as stored
+- Saving a HEIC, TIFF or AVIF picture that a link sends as a JPEG or PNG now gives the file the matching ending
+- The box file next to a picture in an export now names the picture as it is called in the ZIP, also when a watermark or a share link changed its format
+- A picture that is left out of an export because its metadata cannot be removed no longer leaves its caption file behind
