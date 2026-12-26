@@ -2727,6 +2727,7 @@ def test_the_models_declare_autoincrement_on_every_rowid_table():
 # Columns migrations after 0156 add. The 0156 test leaves exactly these out of
 # its comparison, so a column the rebuild itself added would still fail it.
 _COLUMNS_ADDED_AFTER_0156 = {
+    ("picture", "vanished_at"),
     ("reference_folder", "mount_points"),
     ("user", "stack_cover_order"),
 }
@@ -3336,7 +3337,7 @@ def test_0174_adds_tag_source_to_a_populated_vault():
         assert again.returncode == 0, again.stderr
 
 
-def test_0175_hands_back_only_webm_clips_stored_as_having_no_face():
+def test_0176_hands_back_only_webm_clips_stored_as_having_no_face():
     """Only the "no face" marker of a WebM clip goes, so the face finder, which
     selects pictures without a face row, takes the clip again. A face drawn on
     a clip, and the marker of any other picture, stay."""
@@ -3361,7 +3362,7 @@ def test_0175_hands_back_only_webm_clips_stored_as_having_no_face():
                 insert_minimal_row(conn, "picture", id=picture_id, file_path=path)
                 insert_minimal_row(conn, "face", picture_id=picture_id, **face)
             conn.execute(
-                "UPDATE alembic_version SET version_num = '0174_add_tag_source'"
+                "UPDATE alembic_version SET version_num = '0175_add_picture_vanished_at'"
             )
             conn.commit()
 
