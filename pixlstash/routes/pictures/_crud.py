@@ -1202,7 +1202,9 @@ def register_routes(router, server):
 
         if smart_score:
             pic_dict["smartScore"] = pic.smart_score  # already stored in DB
-        pic_dict["looks_like_prompt"] = looks_like_prompt(pic.prompt_match)
+        # From the narrowed row, so a reader that does not get the prompt score
+        # does not get the verdict made from it either.
+        pic_dict["looks_like_prompt"] = looks_like_prompt(pic_dict["prompt_match"])
         pic_dict["colour_shares"] = shares_from_column(pic.colour_shares, pic.id)
 
         embedded_metadata = {}
@@ -1323,7 +1325,13 @@ def register_routes(router, server):
         # here raised `AttributeError` -> 500 on every call. The allowlist now
         # answers that name with the same 400 as any other non-column.
         if field in Picture.large_binary_fields():
-            return {field: base64.b64encode(getattr(pic, field)).decode("utf-8")}
+            payload = {field: getattr(pic, field)}
+            narrow_cross_object_ids(
+                server, request, [payload], PICTURE_CROSS_OBJECT_FIELDS
+            )
+            if payload[field] is not None:
+                payload[field] = base64.b64encode(payload[field]).decode("utf-8")
+            return payload
         if field == "project_id":
             # This route hands back any column by name, so it reaches the raw
             # scalar without going through the metadata payload. Same narrowing,

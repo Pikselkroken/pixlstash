@@ -45,6 +45,7 @@ from pixlstash.utils.field_allowlist import (
     require_servable_field,
     servable_field_names,
 )
+from pixlstash.utils.service.filter_helpers import GENERATION_DATA_REFUSAL
 from tests.authz_guard import assert_real_route
 from tests.multi_project_authz.shared_env import (
     API,
@@ -230,6 +231,8 @@ def _backfilled_env(env):
         pic = session.exec(select(Picture).where(Picture.id == pic_a)).one()
         pic.text_embedding = b"\x01\x02\x03\x04"
         session.add(pic)
+        # Not the text embedding, whose finder still runs here and would fill it.
+        session.get(Picture, env["pic_b"]).likeness_parameters = None
         session.commit()
 
     env["server"].vault.db.run_task(_seed_embedding)
@@ -459,6 +462,9 @@ def test_servable_picture_fields_still_work(env):
     r = owner.get(f"{API}/pictures/{pic_a}/text_embedding")
     assert r.status_code == 200, r.text
     assert r.json()["text_embedding"] == "AQIDBA==", r.text
+    # A large column that is not filled in yet has no bytes to encode.
+    r = owner.get(f"{API}/pictures/{env['pic_b']}/likeness_parameters")
+    assert (r.status_code, r.json()) == (200, {"likeness_parameters": None}), r.text
 
     # #719's narrowing branch is untouched: the owner keeps the stored primary.
     r = owner.get(f"{API}/pictures/{pic_a}/project_id")
@@ -470,7 +476,13 @@ def test_servable_picture_fields_still_work(env):
         assert r.status_code == 200, (
             f"a picture token was blocked from its own picture's column: {r.text}"
         )
+        # The text embedding is made from the prompt too, so a link that removes
+        # the generation data does not get it (#3143). Another large column does
+        # answer.
         r = anon.get(f"{API}/pictures/{pic_a}/text_embedding", headers=hdr)
+        assert r.status_code == 403, r.text
+        assert r.json()["detail"] == GENERATION_DATA_REFUSAL, r.text
+        r = anon.get(f"{API}/pictures/{pic_a}/image_embedding", headers=hdr)
         assert r.status_code == 200, r.text
         # ...and #719's narrowing still applies to the scoped token.
         r = anon.get(f"{API}/pictures/{pic_a}/project_id", headers=hdr)

@@ -972,11 +972,9 @@ class Picture(LibraryScoped, table=True):
         )
 
         # 1. SBERT embedding for tag search (Text-to-Text)
-        if query_embedding is None:
-            logger.warning("Semantic search: Failed to generate SBERT embedding.")
-            query_embedding_bytes = None
-        else:
-            query_embedding_bytes = query_embedding.tobytes()
+        query_embedding_bytes = (
+            query_embedding.tobytes() if query_embedding is not None else None
+        )
 
         # 2. CLIP embedding for visual search (Text-to-Image)
         clip_query_embedding_bytes = (

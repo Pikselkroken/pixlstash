@@ -91,6 +91,9 @@ CHARACTER_EXTRA_SERVABLE_FIELDS = frozenset({"thumbnail"})
 #: see, so the id is always withheld from one (#719, §16.6). The owner and
 #: unscoped tokens read the real value.
 PICTURE_CROSS_OBJECT_FIELDS: dict[str, str | None] = {
+    # Made from the names of the people on the picture, among other things, so it
+    # confirms a guessed name to whoever compares the two.
+    "text_embedding": None,
     "source_picture_id": "picture",
     "pending_character_id": "character",
     "reference_folder_id": None,
