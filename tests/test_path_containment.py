@@ -3547,6 +3547,43 @@ def test_a_file_swapped_before_a_share_visitors_read_opens_it_is_refused(
 
 
 @pytest.mark.parametrize("kind", [_SWAPS[0], _SWAPS[2]])
+def test_a_file_swapped_before_the_thumbnail_sweep_opens_it_gets_no_thumbnail(
+    server, shared_reads, monkeypatch, kind
+):
+    """§13. The background sweep renders the bitmaps a share visitor is sent. A
+    file swapped, before the sweep opens it, for a link into a protected folder
+    or for a named pipe is not rendered; the rest of the batch is."""
+    _, files, put = shared_reads
+    finder = MissingThumbnailFinder(
+        server.vault.db,
+        server.vault.library_picture_path,
+        open_picture=server.vault.open_picture,
+    )
+    task = finder.find_task()
+    swapped = ("thumbnail.mp4", "thumbnail.png")
+    pending = {name: os.path.realpath(files[name]) for name in swapped}
+    freed = []
+    _swap_before_the_first_open(
+        server, monkeypatch, pending, lambda name: freed.append(put(name, kind))
+    )
+
+    try:
+        task._run_task()
+    finally:
+        finder.on_task_complete(task, None)
+
+    assert pending == {}, "never opened, so never swapped"
+    rendered = {
+        name
+        for name, path in files.items()
+        if os.path.isfile(
+            ImageUtils.get_thumbnail_path(server.vault.image_root, str(path))
+        )
+    }
+    assert rendered == set(files) - set(swapped)
+    assert [reads for reads in freed if reads] == []
+
+
 @pytest.mark.parametrize("kind", [None, *_SWAPS])
 def test_a_share_visitor_reads_the_file_that_was_checked(
     server, shared_reads, monkeypatch, kind

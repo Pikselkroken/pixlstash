@@ -3099,7 +3099,8 @@ and on the reads named in the list below:
   `..` cannot be checked in one spelling and opened in another. The reference
   scan opens each new file through `Vault.open_picture`, which refuses the
   same links and reads the target it checked, so such a link is never indexed.
-  The owner's original is checked by name before it is opened. The root scan indexes links as they are.
+  The thumbnail task opens its pictures the same way. The owner's original is
+  checked by name before it is opened. The root scan indexes links as they are.
   What keeps the
   link trustworthy is that restore creates regular files only: it refuses every
   other archive member (`_safe_member_target`), except a hard link between two
@@ -3198,7 +3199,8 @@ and on the reads named in the list below:
   redirect a write.
 
 **The remaining reads are not contained.** `resolve_picture_path` does not
-police where a picture lives. The background tasks, the import's duplicate check, the seed a kept workflow ghost copies and the
+police where a picture lives. The background tasks except the thumbnail task,
+the import's duplicate check, the seed a kept workflow ghost copies and the
 caption workflow still read through it, as do the uses of a stored path that
 read no bytes (existence checks, keys, paths shown to the owner). A false
 refusal (an orphaned reference-folder row, a moved mount, a path-mapper form)
