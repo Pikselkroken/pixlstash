@@ -16,6 +16,11 @@ The value written is exactly what ``read_orientation`` returns, i.e. what every
 decoder in the stack assumes, including ``1`` for a file that carries no
 orientation at all and for one whose tag is unreadable. That is deliberate: the
 column has to describe what the renderers do, not what the container says.
+
+Segment boxes of a picture with no stored orientation are in the frame of the
+file's pixels: they predate v2.1.0, and migration 0164 could not turn them
+without the orientation. :func:`store_first_orientation` turns them as it fills
+the column.
 """
 
 import os
@@ -24,14 +29,54 @@ import time
 from sqlmodel import Session, select
 
 from pixlstash.database import DBPriority
+from pixlstash.db_models.detection import Detection
 from pixlstash.db_models.picture import Picture
 from pixlstash.pixl_logging import get_logger
 from pixlstash.tasks.base_task import BaseTask, TaskPriority
 from pixlstash.utils.image_processing.image_utils import ImageUtils
-from pixlstash.utils.image_processing.orientation import read_orientation
+from pixlstash.utils.image_processing.orientation import (
+    ORIENTATION_NORMAL,
+    opens_upright,
+    read_orientation,
+    shown_box,
+)
 from pixlstash.utils.service.scope_table import without_ids
 
 logger = get_logger(__name__)
+
+
+def store_first_orientation(
+    session: Session, picture: Picture, orientation: int
+) -> None:
+    """Store the orientation of a picture that had none, and turn the Segment
+    boxes it has to the frame it is shown in.
+
+    A TIFF keeps its boxes, since Pillow turns one on open. Faces were always
+    stored as shown. Does not commit.
+    """
+    picture.orientation = orientation
+    session.add(picture)
+    if orientation == ORIENTATION_NORMAL or opens_upright(picture.format):
+        return
+    detections = [
+        row
+        for row in Detection.find(session, picture_id=picture.id)
+        if row.bbox and len(row.bbox) == 4
+    ]
+    if not detections:
+        return
+    if not picture.width or not picture.height:
+        logger.warning(
+            "Picture %s has no stored size, so its %d Segment box(es) cannot be "
+            "turned to orientation %s; they stay sideways until Segment runs again",
+            picture.id,
+            len(detections),
+            orientation,
+        )
+        return
+    for row in detections:
+        row.bbox = shown_box(row.bbox, orientation, picture.width, picture.height)
+        session.add(row)
 
 
 class OrientationTask(BaseTask):
@@ -101,8 +146,7 @@ class OrientationTask(BaseTask):
             pic = session.get(Picture, picture_id)
             if pic is None or pic.orientation is not None:
                 continue
-            pic.orientation = orientation
-            session.add(pic)
+            store_first_orientation(session, pic, orientation)
             changed.append((Picture, picture_id, "orientation", orientation))
         session.commit()
         return changed

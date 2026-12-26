@@ -1,6 +1,9 @@
+import time
+from collections.abc import Iterable
 from typing import Callable
 
 from sqlmodel import Session, select
+from sqlalchemy import or_
 from sqlalchemy.orm import selectinload
 
 from pixlstash.db_models import (
@@ -8,10 +11,14 @@ from pixlstash.db_models import (
     Tag,
     TAG_PENDING_SENTINEL,
     is_tag_sentinel,
+    make_tag_sentinel,
     parse_tag_engine_from_sentinel,
 )
+from pixlstash.pixl_logging import get_logger
 from pixlstash.services.set_lock_service import locked_picture_id_subquery
-from pixlstash.utils.service.scope_table import without_ids
+from pixlstash.tasks.base_task import TaskCancelledError
+from pixlstash.utils.vram_utils import is_vram_oom
+from pixlstash.utils.service.scope_table import scope_id_subquery, without_ids
 from pixlstash.worker_config import IMAGE_TASK_PIXEL_BUDGET, TAGGER_MAX_INFLIGHT
 from .base_task_finder import BaseTaskFinder
 from .tag_task import TagTask, taggable_picture_clauses
@@ -21,6 +28,12 @@ from .tag_task import TagTask, taggable_picture_clauses
 # sentinel set. Written as a range rather than the LIKE pattern because SQLite
 # cannot serve LIKE ... ESCAPE from an index: this form walks ``ix_tag_tag``.
 _SENTINEL_RANGE_END = TAG_PENDING_SENTINEL[:-1] + chr(ord(TAG_PENDING_SENTINEL[-1]) + 1)
+
+logger = get_logger(__name__)
+
+# How long a failed task (most likely a tagger that cannot load) pauses the
+# work of its tagger, so the load is not tried again on every planner sweep.
+RETRY_AFTER_FAILURE_S = 600.0
 
 
 class MissingTagFinder(BaseTaskFinder):
@@ -34,6 +47,14 @@ class MissingTagFinder(BaseTaskFinder):
         super().__init__()
         self._db = database
         self._engine_getter = engine_getter
+        # Per tagger name: a tagger that fails says nothing about the others, so
+        # the next one the user picks or asks a retag of starts at once.
+        self._paused_until: dict[str, float] = {}
+        # Per tagger name: the pictures it failed on, left out of its work until
+        # it is resumed, or each is tried again on every sweep.
+        self._deferred: dict[str, frozenset[int]] = {}
+        # The taggers whose last task was one picture, and failed on it.
+        self._failed_alone: set[str] = set()
 
     def finder_name(self) -> str:
         return "MissingTagFinder"
@@ -47,6 +68,85 @@ class MissingTagFinder(BaseTaskFinder):
     # `gpu_mem_limit` now, and `Vault._maybe_aggressive_unload` frees it once
     # every worker has been idle - only under `keep_models_in_memory=False`.
 
+    def resume(self, tagger: str | None = None) -> None:
+        """End a pause before its timer: the tagger may load now.
+
+        The pictures it failed on are tried again too.
+
+        Args:
+            tagger: The tagger whose pause ends, or None for every tagger.
+        """
+
+        def others(per_tagger: dict) -> dict:
+            if tagger is None:
+                return {}
+            return {k: v for k, v in per_tagger.items() if k != tagger}
+
+        # The lock keeps a task that ends now from writing back what this drops.
+        with self._claim_lock:
+            # Bound whole, never changed in place: a sweep may be reading them.
+            self._paused_until = others(self._paused_until)
+            self._deferred = others(self._deferred)
+            # One of those failing again is a first failure, not a second in a row.
+            self._failed_alone = (
+                set() if tagger is None else self._failed_alone - {tagger}
+            )
+
+    def _pause(self, tagger: str, reason: object) -> None:
+        """Pause *tagger*'s work. The caller holds the claim lock."""
+        # Bound whole, never changed in place: a sweep may be reading it.
+        self._paused_until = {
+            **self._paused_until,
+            tagger: time.monotonic() + RETRY_AFTER_FAILURE_S,
+        }
+        logger.warning(
+            "Tagging with %s failed (%s); pausing it for %d s.",
+            tagger,
+            reason,
+            RETRY_AFTER_FAILURE_S,
+        )
+
+    def _defer(self, task) -> None:
+        """Leave out the pictures *task*'s tagger failed on.
+
+        The caller holds the claim lock.
+
+        One picture says nothing about the tagger. Two tasks of one picture
+        that fail in a row do, and pause it: a tagger that takes one picture
+        at a time would otherwise fail its way through the whole library.
+        """
+        failed = (getattr(task, "result", None) or {}).get("deferred", [])
+        alone = bool(failed) and len(failed) == len(task.params["picture_ids"])
+        if failed:
+            # Bound whole, never changed in place: a sweep may be reading it.
+            self._deferred = {
+                **self._deferred,
+                task.tagger: self._deferred.get(task.tagger, frozenset()).union(failed),
+            }
+        if alone and task.tagger in self._failed_alone:
+            self._pause(task.tagger, "it failed on two pictures in a row")
+        if alone:
+            self._failed_alone.add(task.tagger)
+        else:
+            self._failed_alone.discard(task.tagger)
+
+    def on_task_complete(self, task, error) -> None:
+        # A stop to make room on the GPU, or a GPU that was briefly full, says
+        # nothing about the tagger.
+        if (
+            error is not None
+            and not isinstance(error, TaskCancelledError)
+            and not is_vram_oom(error)
+        ):
+            with self._claim_lock:
+                self._pause(task.tagger, error)
+        elif error is None:
+            # Before the claims are released: the planner may run `find_task`
+            # in between and would hand the pictures straight back.
+            with self._claim_lock:
+                self._defer(task)
+        super().on_task_complete(task, error)
+
     def find_task(self):
         engine = self._engine_getter()
         if engine is None:
@@ -56,10 +156,15 @@ class MissingTagFinder(BaseTaskFinder):
         active_tag_plugin = (tagger_settings or {}).get("active_tag_plugin")
         if not active_tag_plugin:
             return None
+        # Built with the settings just read and handed to the task: a tagger
+        # saved during the read below must not run under the old one's name.
+        tagging_workflow = engine.tagging_workflow
+        now = time.monotonic()
+        paused = {name for name, until in self._paused_until.items() if until > now}
 
         batch_limit = max(
             1,
-            int(engine.tagging_workflow.suggested_task_size()),
+            int(tagging_workflow.suggested_task_size()),
         )
         # Fetch enough candidates that _filter_and_claim can always fill one
         # additional task even when all max_inflight slots are already in-flight.
@@ -83,7 +188,12 @@ class MissingTagFinder(BaseTaskFinder):
         reset_generation = self._db.tag_resets.current()
         pictures = self._db.run_immediate_read_task(
             lambda session: self.fetch_missing_tags(
-                session, batch_limit * (max_inflight + 1), suppressed_ids
+                session,
+                batch_limit * (max_inflight + 1),
+                suppressed_ids,
+                paused,
+                active_tag_plugin,
+                self._deferred,
             )
         )
         if not pictures:
@@ -97,32 +207,72 @@ class MissingTagFinder(BaseTaskFinder):
                 None,
             )
             engine_name = parse_tag_engine_from_sentinel(sentinel_tag)
-            groups.setdefault(engine_name, []).append(pic)
+            # Asked again: a batch can have failed during the read above.
+            if self._paused_until.get(engine_name or active_tag_plugin, 0.0) <= now:
+                groups.setdefault(engine_name, []).append(pic)
+        if not groups:
+            return None
 
         # Process the first group only (subsequent calls will handle the rest).
         first_engine, first_pics = next(iter(groups.items()))
         selected = self._filter_and_claim(
             first_pics, batch_limit, pixel_budget=IMAGE_TASK_PIXEL_BUDGET
         )
+        # A task that ended during the read may have deferred some of these and
+        # released them before the claim just taken.
+        deferred = self._deferred.get(first_engine or active_tag_plugin, frozenset())
+        late = {pic.id for pic in selected if pic.id in deferred}
+        if late:
+            with self._claim_lock:
+                self._claimed_picture_ids -= late
+            selected = [pic for pic in selected if pic.id not in late]
         if not selected:
             return None
 
         return TagTask(
             database=self._db,
-            tagging_workflow=engine.tagging_workflow,
+            tagging_workflow=tagging_workflow,
             pictures=selected,
             engine_override=first_engine,
+            tagger=first_engine or active_tag_plugin,
             reset_generation=reset_generation,
         )
 
     @staticmethod
     def fetch_missing_tags(
-        session: Session, limit: int, suppressed_ids: set[int] | None = None
+        session: Session,
+        limit: int,
+        suppressed_ids: set[int] | None = None,
+        paused: set[str] | None = None,
+        active_plugin: str | None = None,
+        deferred: dict[str, frozenset[int]] | None = None,
     ):
-        """Up to *limit* pictures awaiting tags whose faces are known, by id, none of *suppressed_ids*."""
+        """Up to *limit* pictures awaiting tags whose faces are known, by id, none of *suppressed_ids*.
+
+        Pictures that wait for a *paused* tagger are left out: the ones that
+        name it and, while it is the active one, the ones that name none. So
+        is a picture that waits for a tagger that has it in *deferred*.
+        """
+
+        def waits_for(taggers: Iterable[str]) -> list[str]:
+            sentinels = [make_tag_sentinel(name) for name in taggers]
+            if active_plugin in taggers:
+                sentinels.append(TAG_PENDING_SENTINEL)
+            return sentinels
+
         pending = select(Tag.picture_id).where(
             Tag.tag >= TAG_PENDING_SENTINEL, Tag.tag < _SENTINEL_RANGE_END
         )
+        if paused:
+            pending = pending.where(Tag.tag.not_in(waits_for(paused)))
+        for index, (name, picture_ids) in enumerate((deferred or {}).items()):
+            # A table each: every one of them is read by the one query.
+            left_out = scope_id_subquery(
+                session, picture_ids, name=f"_pixlstash_deferred_{index}"
+            )
+            pending = pending.where(
+                or_(Tag.tag.not_in(waits_for([name])), Tag.picture_id.not_in(left_out))
+            )
         # Per-row stage dependency: tag a picture once ITS faces are known, not
         # once the whole face stage has drained. Face extraction always writes
         # at least one Face row (a ``face_index=-1`` sentinel when there is no

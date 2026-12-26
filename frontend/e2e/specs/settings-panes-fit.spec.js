@@ -25,23 +25,35 @@ test('no Settings pane scrolls', async ({ page, settings }) => {
   }
 })
 
-// With the PixlStash Tagger active its settings section is inline at the
-// bottom of Tagging, and the pane must still fit.
+// With the PixlStash Tagger active its settings section is inline in
+// Tagging, above a long Undesired Tags list, and the pane must still fit.
 test('Tagging pane fits while the PixlStash Tagger is active', async ({
   apiContext,
   page,
   settings,
 }) => {
+  const undesired = ['test-a', 'test-b', 'test-c', 'test-d', 'test-e', 'test-f']
   const res = await apiContext.patch('/api/v1/users/me/config', {
-    data: { tagger_settings: { active_tag_plugin: 'pixlstash_tagger' } },
+    data: {
+      tagger_settings: { active_tag_plugin: 'pixlstash_tagger' },
+      undesired_tags: undesired,
+    },
   })
   expect(res.ok()).toBe(true)
 
-  await page.goto('/')
-  await settings.open()
-  await settings.openTab('Tagging')
-  await expect(page.getByText('PixlStash Tagger Settings')).toBeVisible()
-  await expectNoScroll(page, 'Tagging')
+  try {
+    await page.goto('/')
+    await settings.open()
+    await settings.openTab('Tagging')
+    await expect(page.getByText('PixlStash Tagger Settings')).toBeVisible()
+    await expect(page.getByText('test-f', { exact: true })).toBeAttached()
+    await expectNoScroll(page, 'Tagging')
+  } finally {
+    // The backend is shared by every spec.
+    await apiContext.patch('/api/v1/users/me/config', {
+      data: { undesired_tags: [] },
+    })
+  }
 })
 
 // Recovery holds the scrapheap, snapshots and ghosts. With both ghost rows

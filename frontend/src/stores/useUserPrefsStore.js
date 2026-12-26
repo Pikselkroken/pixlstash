@@ -233,8 +233,8 @@ export const useUserPrefsStore = defineStore("userPrefs", () => {
     }
   }
 
-  // The Smart score pane's reads and saves of the user config, one at a time
-  // and in order. Settings unmounts the pane after it closes, so the chain is
+  // The Smart score pane's reads and saves of the user config, and the Tagging
+  // pane's undesired tags, one at a time and in order. Settings unmounts the pane after it closes, so the chain is
   // kept here: a save still running then finishes before the next open reads.
   let smartScoreTurns = Promise.resolve();
 
