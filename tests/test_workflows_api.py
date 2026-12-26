@@ -32300,7 +32300,8 @@ def test_a_copy_not_there_is_said_and_opened_anew(on_cloud):
     on_cloud.files.clear()
     opened = _cloud_copy(on_cloud)
     assert opened["folder"] != first
-    assert opened["new_copy"] is False
+    # The earlier one is no longer read, on whichever account it is.
+    assert opened["new_copy"] is True
 
 
 def test_a_copy_that_is_refused_still_opens(on_cloud):

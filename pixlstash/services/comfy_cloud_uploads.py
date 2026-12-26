@@ -32,7 +32,7 @@ from pixlstash.hub.db import HubDatabase
 from pixlstash.pixl_logging import get_logger
 from pixlstash.services import comfy_cloud
 from pixlstash.services.model_folder_scanner import FILE_ADAPTER, FILE_UNKNOWN
-from pixlstash.services.model_folder_scanner import STATE_REMOVED
+from pixlstash.services.model_folder_scanner import STATE_PRESENT, STATE_REMOVED
 from pixlstash.services.model_shelf_service import (
     fetch_locations,
     fetch_model_by_hash,
@@ -119,7 +119,7 @@ def _shelf_file(hub: HubDatabase, sha256: str) -> tuple[str, str]:
     model_id = int(row["id"])
     # Every place the shelf records, whatever the last scan made of it: a folder
     # that was away then may be back, and the digest is checked before sending.
-    tried = []
+    tried, outside, found = [], False, []
     for copy in fetch_locations(hub, model_id).get(model_id, []):
         path = os.path.join(copy["folder_path"], copy["relpath"])
         if copy["state"] == STATE_REMOVED:
@@ -130,10 +130,19 @@ def _shelf_file(hub: HubDatabase, sha256: str) -> tuple[str, str]:
                 copy["relpath"],
                 copy["folder_path"],
             )
+            outside = True
             continue
         if os.path.isfile(path):
-            return path, name
+            found.append((copy["state"] != STATE_PRESENT, path))
+            continue
         tried.append(path)
+    if found:
+        # The one most likely to be the file the shelf knows. shortcut: one
+        # changed at the same size fails the digest and no other copy is then
+        # tried, loop over them in `_run` if that happens.
+        size = row.get("file_size")
+        found.sort(key=lambda f: (os.path.getsize(f[1]) != size, f[0]))
+        return found[0][1], name
     logger.warning(
         "LoRA %s (%s) cannot be uploaded: the shelf records it at %s, and no file "
         "can be opened there.",
@@ -141,6 +150,12 @@ def _shelf_file(hub: HubDatabase, sha256: str) -> tuple[str, str]:
         sha256,
         tried or "no place",
     )
+    if outside and not tried:
+        raise UploadRefused(
+            "Your model shelf has that LoRA outside its model folder, so PixlStash "
+            "does not read it.",
+            409,
+        )
     if not tried:
         raise UploadRefused("Your model shelf records no file for that LoRA.", 409)
     raise UploadRefused(

@@ -24,6 +24,7 @@ import pytest
 from pixlstash.services.comfyui_editor_graph import (
     _depths,
     cloud_document,
+    TextUnplaced,
     editor_graph,
     put_back,
     with_own_ids,
@@ -813,7 +814,7 @@ class TestItRefusesRatherThanGuesses:
         prompt, problems = convert_ui_graph_to_api(graph, OBJECT_INFO)
         assert prompt is None
         assert problems == [
-            "KSampler (node 3) has 'extra' where its 'steps' input takes a "
+            "KSampler (node 3) has a text of 5 characters where its 'steps' input takes a "
             "INT, so its widget values do not line up with the node this "
             "ComfyUI has"
         ]
@@ -1435,7 +1436,7 @@ class TestDynamicCombos:
             _textgen([256, "turbo", 1.0, True]), DYNAMIC_OBJECT_INFO
         )
         assert prompt is None
-        assert any("'turbo' for its 'sampling_mode'" in p for p in problems)
+        assert any("characters for its 'sampling_mode'" in p for p in problems)
 
     def test_a_combo_with_no_value_expands_no_option(self):
         """A null choice must not pick an option that has no key."""
@@ -2202,6 +2203,36 @@ HIDDEN = {
     "nested": [_bypassed(type="Gone", widgets_values=[[{"a": SECRET}]])],
     "by name": [_bypassed(widgets_values={"x": {"token": SECRET}})],
     "properties": [_bypassed(widgets_values=[], properties={"kept": SECRET})],
+    "through a reroute": [
+        _PRIMITIVE | {"type": "Text", "widgets_values": [SECRET]},
+        {
+            "id": 7,
+            "type": "Reroute",
+            "mode": 0,
+            "inputs": [{"name": "", "link": 50}],
+            "outputs": [{"name": "", "links": [51]}],
+        },
+        _bypassed(inputs=[{"name": "api_key", "link": 51}], widgets_values=["n", ""]),
+    ],
+    "named only once": [
+        _bypassed(
+            type="Gone",
+            inputs=[{"name": "a", "widget": {"name": "a"}}],
+            widgets_values=["b", SECRET],
+            properties={"proxyWidgets": [["1", "a"]]},
+        )
+    ],
+    "in a slot": [
+        _bypassed(
+            inputs=[{"name": "a", "x": SECRET, "widget": {"name": "a", "x": SECRET}}],
+            outputs=[{"name": "o", "x": SECRET}],
+            flags={"collapsed": True, "x": SECRET},
+            order=SECRET,
+            widgets_values=[],
+        )
+    ],
+    "a key's name": [_bypassed(widgets_values={SECRET: 1, "o": {SECRET: 1}})],
+    "own key": [_bypassed(widgets_values=[], mine={"x": SECRET})],
     "odd": [_bypassed(type=["Gone"], inputs=5, widgets_values=[SECRET])],
 }
 
@@ -2214,18 +2245,112 @@ def test_no_text_leaves_that_nothing_vouches_for(nodes, graph):
         graph=graph,
         extra={"groupNodes": {"g": {"nodes": [{"widgets_values": [SECRET]}]}}},
         config={"x": SECRET},
+        state={"lastNodeId": 9, "x": SECRET},
+        groups=[{"id": 1, "title": "g", "bounding": [0, 0, 1, 1], "x": SECRET}],
+        models=[{"url": SECRET}],
+        floatingLinks=[{"id": 1, "x": SECRET}],
+        mine=SECRET,
     )
     assert SECRET not in json.dumps(document)
     assert "a cat" in json.dumps(document), "what the workflow says goes along"
-    if "rebuilt" in removed or not isinstance(nodes[0]["type"], str):
+    if "rebuilt" in removed:
         return
     # As it was, once it is back: through JSON, as the hub keeps it.
     back = put_back(document, json.loads(json.dumps(removed)))
+    for key, value in layout.items():
+        if key != "nodes":
+            assert back[key] == value, key
+    by_id = {node["id"]: node for node in back["nodes"]}
+    assert len(by_id) == len(layout["nodes"])
     for node in layout["nodes"]:
-        [now] = [n for n in back["nodes"] if n["id"] == node["id"]]
-        assert now.get("widgets_values") == node.get("widgets_values")
-        assert now["properties"] == (node.get("properties") or {})
-    assert back["extra"] == layout["extra"]
+        assert {k: by_id[node["id"]].get(k) for k in node} == node
+
+
+def _subgraph(*nodes, inputs=(), links=()):
+    return {
+        "subgraphs": [
+            {
+                "id": "sub",
+                "name": "Sub",
+                "inputNode": {"id": -10},
+                "outputNode": {"id": -20},
+                "inputs": list(inputs),
+                "outputs": [],
+                "nodes": list(nodes),
+                "links": list(links),
+                "extra": {"kept": SECRET},
+            }
+        ]
+    }
+
+
+@pytest.mark.parametrize("fed", ["by its own widget", "by a node outside"])
+def test_a_credential_fed_into_a_subgraph_stays(fed):
+    """Its input is called something else than the widget it ends in."""
+    link = {"id": 1, "origin_id": -10, "origin_slot": 0, "target_id": 9}
+    outside = {
+        "id": 20,
+        "type": "Text",
+        "mode": 0,
+        "inputs": [],
+        "outputs": [{"name": "STRING", "links": [60]}],
+        "widgets_values": [SECRET],
+    }
+    layout, document, removed = _sent(
+        {
+            "id": 21,
+            "type": "sub",
+            "mode": 4,
+            "inputs": [{"name": "login", "widget": {"name": "login"}, "link": 60}],
+            "outputs": [],
+            "widgets_values": [SECRET, "x"],
+        },
+        *([outside] if fed == "by a node outside" else []),
+        graph=None,
+        definitions=_subgraph(
+            _bypassed(inputs=[{"name": "api_key", "link": 1}], widgets_values=[]),
+            inputs=[{"id": "i", "name": "login", "linkIds": [1]}],
+            links=[link],
+        ),
+    )
+    assert SECRET not in json.dumps(document)
+    back = put_back(document, json.loads(json.dumps(removed)))
+    assert back["definitions"] == layout["definitions"] | {
+        "subgraphs": [
+            d | {"nodes": back["definitions"]["subgraphs"][0]["nodes"]}
+            for d in layout["definitions"]["subgraphs"]
+        ]
+    }
+
+
+def test_a_text_kept_here_follows_a_node_that_moved():
+    _layout, document, removed = _sent(_bypassed(widgets_values=["mine", SECRET]))
+    [node] = [n for n in document["nodes"] if n["id"] == 9]
+    # Deleted: its text goes with it.
+    document["nodes"].remove(node)
+    assert SECRET not in json.dumps(put_back(document, removed))
+    # Put in a subgraph, with another id.
+    document["definitions"] = _subgraph(node | {"id": 4})
+    back = put_back(document, removed)
+    [moved] = back["definitions"]["subgraphs"][0]["nodes"]
+    assert moved["widgets_values"] == ["mine", SECRET]
+    # One of two: PixlStash cannot tell which, and guesses none.
+    document["nodes"].append(node | {"id": 5})
+    with pytest.raises(TextUnplaced, match="Keyed") as refused:
+        put_back(document, removed)
+    assert SECRET not in str(refused.value)
+
+
+def test_a_value_that_does_not_fit_is_never_quoted(caplog):
+    """It may be a credential, and the sentence is shown and logged."""
+    node = _bypassed(mode=0, type="KSampler", widgets_values=[SECRET] * 7)
+    with caplog.at_level("INFO"):
+        graph, problems = convert_ui_graph_to_api(
+            {"nodes": [node], "links": []},
+            {"KSampler": {"input": {"required": {"steps": ["INT", {}]}}}},
+        )
+    assert graph is None
+    assert SECRET not in caplog.text + " ".join(problems)
 
 
 def test_a_text_typed_over_an_emptied_one_stands():

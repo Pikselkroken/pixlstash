@@ -716,6 +716,15 @@ def test_a_workflow_with_the_key_in_it_is_not_read_back(cloud, caplog):
         assert KEY not in str(refused.value) + caplog.text
 
 
+@pytest.mark.parametrize("body", [b"no json", b"[" * 200_000])
+def test_a_workflow_that_is_no_document_is_there_all_the_same(cloud, body):
+    """Refused as one that still opens, not as a Cloud that does not answer."""
+    path = "/api/userdata/workflows%2Ff%2Fx.json"
+    cloud.answers[("GET", path)] = (200, body)
+    with pytest.raises(comfy_cloud.WorkflowRefused):
+        comfy_cloud.read_workflow("f", "x")
+
+
 def test_a_workflow_sent_too_slowly_is_given_up(cloud, monkeypatch):
     """However long it says it is, and with bytes still trickling in."""
     pieces = iter([b"{"] * 100)
@@ -955,13 +964,14 @@ def test_only_a_file_inside_its_model_folder_is_the_shelfs(
     folder.mkdir()
     (folder / relpath).write_bytes(LORA)
     row = {"id": 1, "file_kind": "adapter", "filename": "a.safetensors"}
+    row["file_size"] = len(LORA)
     copy = {"folder_path": str(folder), "relpath": relpath, "state": "present"}
     monkeypatch.setattr(comfy_cloud_uploads, "fetch_model_by_hash", lambda *_a: row)
     monkeypatch.setattr(comfy_cloud_uploads, "fetch_locations", lambda *_a: {1: [copy]})
     if sent:
         assert comfy_cloud_uploads._shelf_file(None, LORA_SHA)[1] == "a.safetensors"
     else:
-        with pytest.raises(comfy_cloud_uploads.UploadRefused):
+        with pytest.raises(comfy_cloud_uploads.UploadRefused, match="outside"):
             comfy_cloud_uploads._shelf_file(None, LORA_SHA)
     # Nor one the shelf has not told is a LoRA.
     row["file_kind"] = "unknown"
@@ -1326,6 +1336,7 @@ def test_why_a_lora_cannot_be_uploaded_is_said(cloud, monkeypatch):
 def test_the_shelf_says_where_a_lora_is(cloud, tmp_path, monkeypatch, caplog, state):
     """Each place it records is looked in, whatever the last scan made of it."""
     row = {"id": 1, "file_kind": "adapter", "filename": "a.safetensors"}
+    row["file_size"] = len(LORA)
     copies = [
         {"folder_path": str(tmp_path / f), "relpath": "a.safetensors", "state": state}
         for f in ("away", "here")
@@ -1339,6 +1350,12 @@ def test_the_shelf_says_where_a_lora_is(cloud, tmp_path, monkeypatch, caplog, st
     (tmp_path / "here").mkdir()
     (tmp_path / "here" / "a.safetensors").write_bytes(LORA)
     assert comfy_cloud_uploads.why_not(None, LORA_SHA) is None
+    # Another file at one of them is not the one to send.
+    (tmp_path / "away").mkdir()
+    (tmp_path / "away" / "a.safetensors").write_bytes(LORA + b"changed")
+    path, _name = comfy_cloud_uploads._shelf_file(None, LORA_SHA)
+    assert path == str(tmp_path / "here" / "a.safetensors")
+    (tmp_path / "away" / "a.safetensors").unlink()
     # One the owner deleted is not looked for.
     copies[1]["state"] = "removed"
     assert str(tmp_path / "here") not in comfy_cloud_uploads.why_not(None, LORA_SHA)

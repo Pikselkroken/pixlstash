@@ -572,7 +572,10 @@ def read_workflow(folder: str, name: str) -> Optional[dict]:
         logger.warning("Comfy Cloud stopped sending a workflow: %s", type(exc).__name__)
         raise CloudRefused("Comfy Cloud did not answer.") from exc
     response._content = bytes(body)
-    document = _json(response, doing)
+    try:
+        document = _json(response, doing)
+    except CloudRefused as exc:
+        raise WorkflowRefused(str(exc)) from exc
     # Its words are shown and logged, and the key is in neither. Read first: a
     # body may spell it with escapes.
     try:

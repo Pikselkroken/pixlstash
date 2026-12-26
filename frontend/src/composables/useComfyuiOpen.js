@@ -228,9 +228,12 @@ async function openOnComfyCloud(id) {
   // The same listener each time, so once however many are opened.
   window.addEventListener("focus", bringBackFromCloud);
   const said = [
-    copy.unread || saidOfCopy(copy.back),
+    copy.unread || (copy.back?.state === "gone" ? "" : saidOfCopy(copy.back)),
     copy.new_copy
-      ? "The workflow changed here, so this is a new copy. Close the earlier Comfy Cloud tab: what you save there no longer comes back."
+      ? (copy.back?.state === "gone"
+          ? "The earlier copy is not on this Comfy Cloud account, so this is a new one. "
+          : "The workflow changed here, so this is a new copy. ") +
+        "Close the earlier Comfy Cloud tab: what you save there no longer comes back."
       : "",
   ]
     .filter(Boolean)

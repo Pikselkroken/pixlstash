@@ -96,6 +96,16 @@ _CONTROL_VALUES = frozenset({"fixed", "increment", "decrement", "randomize"})
 _MEDIA_UPLOAD_OPTIONS = ("image_upload", "video_upload", "animated_image_upload")
 
 
+def said_of(value) -> str:
+    """*value* as a problem names it: never a text, which may be a credential
+    and is both shown and logged."""
+    if isinstance(value, str):
+        return f"a text of {len(value)} characters"
+    if isinstance(value, (list, dict)):
+        return "a list" if isinstance(value, list) else "an object"
+    return repr(value)
+
+
 def _empty(value) -> bool:
     """A button's slot."""
     return value is None
@@ -866,7 +876,7 @@ class _Converter:
         holds = _TYPE_HOLDS.get(type_field) if isinstance(type_field, str) else None
         if holds is not None and not holds(literal.value):
             self.problems.append(
-                f"{where} has {literal.value!r} from a {_PRIMITIVE_NODE} where "
+                f"{where} has {said_of(literal.value)} from a {_PRIMITIVE_NODE} where "
                 f"its {name!r} input takes a {type_field}"
             )
             return None
@@ -960,7 +970,7 @@ class _Converter:
         nested = _dynamic_option_inputs(name, options, chosen)
         if nested is None:
             self.problems.append(
-                f"{where} has {chosen!r} for its {name!r}, which this ComfyUI's "
+                f"{where} has {said_of(chosen)} for its {name!r}, which this ComfyUI's "
                 "version of the node does not offer"
             )
             return False
@@ -984,7 +994,7 @@ class _Converter:
             value = positional[at]
             if not (isinstance(value, str) and value in _CONTROL_VALUES):
                 self.problems.append(
-                    f"{where} has {value!r} where the editor keeps the control "
+                    f"{where} has {said_of(value)} where the editor keeps the control "
                     f"for its {name!r}, so its widget values do not line up "
                     "with the node this ComfyUI has"
                 )
@@ -1143,7 +1153,7 @@ class _Converter:
                 )
                 if holds is not None and not holds(value):
                     self.problems.append(
-                        f"{where} has {value!r} where its {name!r} input takes "
+                        f"{where} has {said_of(value)} where its {name!r} input takes "
                         f"a {type_field}, so its widget values do not line up "
                         "with the node this ComfyUI has"
                     )
@@ -1225,7 +1235,7 @@ class _Converter:
                 break
             if not holds(positional[consumed]):
                 self.problems.append(
-                    f"{where} has {positional[consumed]!r} where the editor keeps "
+                    f"{where} has {said_of(positional[consumed])} where the editor keeps "
                     "a widget of its own, so its widget values do not line up "
                     "with the node this ComfyUI has"
                 )

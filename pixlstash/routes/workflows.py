@@ -359,6 +359,7 @@ from pixlstash.services.workflow_inputs import (
 )
 from pixlstash.services.comfyui_editor_graph import (
     cloud_document,
+    TextUnplaced,
     put_back,
     with_own_ids,
 )
@@ -2772,8 +2773,9 @@ class CloudCopyOpened(BaseModel):
     new_copy: bool = Field(
         False,
         description=(
-            "The workflow changed here since the copy opened before, so this is "
-            "another, and what is saved in that one no longer comes back."
+            "The workflow changed here since the copy opened before, or that copy "
+            "is not on this account, so this is another, and what is saved in "
+            "that one no longer comes back."
         ),
     )
     back: CloudCopyBack | None = Field(
@@ -16274,6 +16276,8 @@ def create_router(server) -> APIRouter:
             raise HTTPException(
                 status_code=409, detail=f"{unreadable}it is nested too deeply."
             ) from exc
+        except TextUnplaced as exc:
+            raise HTTPException(status_code=409, detail=f"{unreadable}{exc}.") from exc
         if graph is None:
             raise HTTPException(
                 status_code=409,
@@ -16390,9 +16394,11 @@ def create_router(server) -> APIRouter:
                 "SELECT folder, graph FROM workflow_cloud_copy WHERE workflow_id = ?",
                 (workflow_id,),
             )
-            if back.state == "gone":
-                kept = None
-            if kept is not None and kept["graph"] == graph_hash:
+            if (
+                kept is not None
+                and back.state != "gone"
+                and kept["graph"] == graph_hash
+            ):
                 return CloudCopyOpened(folder=kept["folder"], back=back)
             if document is None:
                 layout = _layout_for(hub, workflow_id, graph)
