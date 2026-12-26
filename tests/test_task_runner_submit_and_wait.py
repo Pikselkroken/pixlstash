@@ -102,5 +102,6 @@ def test_the_runner_imports_before_anything_else(module):
         text=True,
         cwd=str(Path(__file__).resolve().parents[1]),
         timeout=300,
+        check=False,
     )
     assert proc.returncode == 0, proc.stderr

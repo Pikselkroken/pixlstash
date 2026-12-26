@@ -605,6 +605,7 @@ def test_the_task_runner_imports_first_in_a_fresh_process():
         capture_output=True,
         text=True,
         timeout=120,
+        check=False,
     )
     assert result.returncode == 0, result.stderr[-2000:]
 

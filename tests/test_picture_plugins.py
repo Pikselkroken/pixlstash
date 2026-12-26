@@ -557,6 +557,7 @@ def test_a_track_the_webm_cannot_hold_is_encoded_as_opus(tmp_path):
         streams = subprocess.run(
             [ffmpeg_utils.ffmpeg_executable(), "-hide_banner", "-i", out],
             capture_output=True,
+            check=False,
         ).stderr.decode()
         assert ": Audio: opus" in streams
         assert ffmpeg_utils.audio_peaks(out) is not None
