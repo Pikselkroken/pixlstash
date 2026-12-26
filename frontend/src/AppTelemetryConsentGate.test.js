@@ -94,6 +94,7 @@ import CharacterSheetsDialog from "./components/io/CharacterSheetsDialog.vue";
 import LocationAnglesDialog from "./components/io/LocationAnglesDialog.vue";
 import { useLocationDrawStore } from "./stores/useLocationDrawStore";
 import { useNoticeStore } from "./stores/useNoticeStore";
+import { useOperationStore } from "./stores/useOperationStore";
 import {
   keepFullRestoreFailure,
   takeFullRestoreFailure,
@@ -314,5 +315,48 @@ describe("a full restore that failed before the reload", () => {
     );
     // Shown once: the next reload finds nothing.
     expect(takeFullRestoreFailure()).toBeNull();
+  });
+});
+
+describe("the undo receipt across a route change", () => {
+  const receipt = () =>
+    useOperationStore().buildReceipt(
+      {
+        id: 10,
+        batch_id: null,
+        created_at: "2026-07-29T12:00:00",
+        op_type: "pictures.delete",
+        target_count: 1,
+        origin_client_id: "me",
+        undoable: true,
+        status: "applied",
+        summary: "Deleted 1 picture",
+      },
+      "did",
+    );
+
+  async function mountAt(fullPath) {
+    nav.route.fullPath = fullPath;
+    const wrapper = await mountApp();
+    useOperationStore().showReceipt(receipt());
+    return wrapper;
+  }
+
+  it("stays while the lightbox steps to the next picture", async () => {
+    // A delete in the lightbox steps on to the next picture, and the step
+    // writes that picture into ?overlay=. The receipt is the only way back.
+    const wrapper = await mountAt("/set/4?overlay=12&sort=date");
+    nav.route.fullPath = "/set/4?overlay=13&sort=date";
+    await flushPromises();
+    expect(useOperationStore().receipt).not.toBeNull();
+    wrapper.unmount();
+  });
+
+  it("goes when the view behind the lightbox changes", async () => {
+    const wrapper = await mountAt("/set/4?overlay=12");
+    nav.route.fullPath = "/set/5?overlay=13";
+    await flushPromises();
+    expect(useOperationStore().receipt).toBeNull();
+    wrapper.unmount();
   });
 });
