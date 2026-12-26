@@ -8,9 +8,11 @@ external listener). ``Server`` inherits ``ListenersMixin`` so the original
 """
 
 import asyncio
+import errno
 import os
 import signal
 import socket
+import sys
 import threading
 
 import psutil
@@ -34,6 +36,11 @@ DESKTOP_SHELL_PID_ENV = "PIXLSTASH_DESKTOP_SHELL_PID"
 # seconds ``docker stop`` allows before it sends SIGKILL. It does not bound the
 # close itself, which can take longer: a stop with a slow close is still killed.
 GRACEFUL_SHUTDOWN_TIMEOUT_S = 5
+
+# Starts the stderr line that tells the desktop shell remote access is off
+# because its port could not be opened; the error code follows
+# (``UpgradeMarkerReader`` in electron/src/backend/ServerProcess.ts).
+REMOTE_ACCESS_OFF_PREFIX = "PIXLSTASH_REMOTE_ACCESS_OFF="
 
 # What a wildcard bind address is reached by from this computer.
 _LOOPBACK_FOR_WILDCARD = {"0.0.0.0": "127.0.0.1", "::": "::1"}
@@ -144,6 +151,9 @@ def _get_lan_ip() -> str | None:
 
 class ListenersMixin:
     """Startup banner and Electron desktop listener orchestration for ``Server``."""
+
+    # Why the external listener's port could not be opened, once it was tried.
+    _external_listener_error: str | None = None
 
     @staticmethod
     def _print_banner(version, labelled_urls):
@@ -266,6 +276,44 @@ class ListenersMixin:
 
         return configs, banner
 
+    def _bind_external_listener(self, config) -> socket.socket | None:
+        """Open the external listener's port, or say why remote access is off.
+
+        uvicorn ends the whole process when it cannot bind, and the window's
+        listener would go with it. So the port is opened here, before either
+        listener serves. On failure the reason is logged, kept for the ready log
+        and the ComfyUI link, and its code is sent to the desktop shell.
+
+        Returns:
+            The bound socket, or ``None`` when the port cannot be opened.
+        """
+        sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+        try:
+            if os.name == "posix":
+                # As asyncio does for a listener of its own. On Windows the
+                # option would share a port another program holds.
+                sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+            sock.bind((config.host, config.port))
+        except OSError as exc:
+            sock.close()
+            self._external_listener_error = exc.strerror or str(exc)
+            logger.error(
+                "Cannot open the external (remote access) listener on %s:%s: %s. "
+                "Serving the desktop window only. Close the program that uses "
+                "the port, or choose another port (Settings → Server), then "
+                "restart.",
+                config.host,
+                config.port,
+                exc,
+            )
+            # The codes the shell's own port check gives: Node drops Windows'
+            # "WSA" from the name.
+            code = errno.errorcode.get(exc.errno, "EUNKNOWN").removeprefix("WSA")
+            sys.stderr.write(f"{REMOTE_ACCESS_OFF_PREFIX}{code}\n")
+            sys.stderr.flush()
+            return None
+        return sock
+
     def _run_electron_listeners(self, version, loop_host, loop_port):
         """Serve the desktop backend's loopback and (optional) external listeners.
 
@@ -275,6 +323,11 @@ class ListenersMixin:
         ``DESKTOP_SHELL_FD_ENV`` and ``DESKTOP_SHELL_PID_ENV``).
         """
         configs, banner = self._build_electron_configs(loop_host, loop_port)
+        external_socket = None
+        if len(configs) > 1:
+            external_socket = self._bind_external_listener(configs[1])
+            if external_socket is None:
+                del configs[1:], banner[1:]
         self._print_banner(version, banner)
 
         servers = [uvicorn.Server(config) for config in configs]
@@ -341,14 +394,16 @@ class ListenersMixin:
                 ).start()
 
             async def _serve_one(server, label):
-                # Wrap each listener so a bind failure (e.g. the external
-                # 0.0.0.0 socket already in use, or the loopback ephemeral port
-                # stolen between the bind-check and the bind) is logged with
-                # *which* socket failed before it propagates. A bare
-                # ``asyncio.gather`` surfaces the first exception with no
-                # indication of which listener raised it.
+                # Wrap each listener so a failure is logged with *which* one it
+                # was before it propagates (e.g. the loopback port taken between
+                # the shell's pick and our bind). A bare ``asyncio.gather``
+                # surfaces the first exception with no indication of which
+                # listener raised it.
                 try:
-                    await server.serve()
+                    if external_socket is not None and server is servers[1]:
+                        await server.serve(sockets=[external_socket])
+                    else:
+                        await server.serve()
                 except Exception as exc:
                     logger.error("Desktop %s failed: %s", label, exc, exc_info=True)
                     # Stop the sibling listener so we don't leave a half-running

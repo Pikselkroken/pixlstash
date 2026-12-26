@@ -106,10 +106,12 @@ let portCheckTimer = null;
 let portCheckSeq = 0;
 
 // The running external listener owns its own port, so probing that exact port
-// reports it "in use" by us - not a real conflict. Ignore that self-case.
+// reports it "in use" by us - not a real conflict. Ignore that self-case. With
+// a `portError` the listener never opened, so another app holds the port.
 const portIsOwnRunning = computed(
   () =>
     !!server.value?.enabled &&
+    !server.value.portError &&
     Number(server.value.port) === Number(serverDraft.value.port),
 );
 
@@ -121,20 +123,25 @@ const portConflict = computed(
     !portIsOwnRunning.value,
 );
 
-const portWarning = computed(() => {
-  if (!portConflict.value) return "";
-  const port = serverDraft.value.port;
-  switch (portCheck.value.code) {
+// Why the port can't be opened, from the OS error code.
+function portProblem(port, code) {
+  switch (code) {
     case "EADDRINUSE":
-      return `Port ${port} is already in use by another app. Pick a different port.`;
+      return `Port ${port} is already in use by another app.`;
     case "EACCES":
-      return `Port ${port} is reserved by the system. Pick a port above 1023.`;
+      return `Port ${port} is reserved by the system.`;
     case "EINVAL":
       return `${port} is not a valid port number (use 1–65535).`;
     default:
       return `Port ${port} can't be used for the server.`;
   }
-});
+}
+
+const portWarning = computed(() =>
+  portConflict.value
+    ? `${portProblem(serverDraft.value.port, portCheck.value.code)} Pick a different port.`
+    : "",
+);
 
 async function checkPort() {
   if (!desktop?.checkServerPort) return;
@@ -698,6 +705,13 @@ watch(
           to start it.
         </div>
 
+        <!-- Saved-on, but another app held the port when the server started. -->
+        <div v-if="server.portError" class="settings-error">
+          Remote access is enabled but not active.
+          {{ portProblem(server.port, server.portError) }} Pick a different
+          port, or free this one and restart PixlStash.
+        </div>
+
         <!-- First-run owner setup. -->
         <div v-if="needsOwnerSetup" class="owner-setup">
           <div class="owner-setup-desc">
@@ -740,7 +754,10 @@ watch(
         </div>
 
         <div class="compute-apply-row">
-          <div v-if="server.enabled && accountClaimed" class="server-urls">
+          <div
+            v-if="server.enabled && accountClaimed && !server.portError"
+            class="server-urls"
+          >
             <template v-if="server.urls.length">
               Reachable at:
               <span v-for="url in server.urls" :key="url" class="server-url">

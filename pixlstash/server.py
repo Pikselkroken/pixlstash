@@ -1630,9 +1630,19 @@ class Server(
                 # Only report remote access as active when the external listener
                 # actually bound. _build_electron_configs refuses to bind it when
                 # the owner has no password (a LAN device could otherwise claim
-                # the empty account); gate this log on the same condition so it
-                # never claims "enabled" for a listener that was refused.
-                if Server._external_listener_password_ready(self):
+                # the empty account), and _bind_external_listener may find its
+                # port held; gate this log on both so it never claims "enabled"
+                # for a listener that is not there.
+                if self._external_listener_error is not None:
+                    logger.warning(
+                        "Remote access is configured but NOT active: port %s "
+                        "could not be opened (%s). Close the program that uses "
+                        "it, or choose another port (Settings → Server), then "
+                        "restart.",
+                        self._server_config.get("port", 9537),
+                        self._external_listener_error,
+                    )
+                elif Server._external_listener_password_ready(self):
                     ext_scheme = (
                         "https"
                         if self._server_config.get("require_ssl", False)

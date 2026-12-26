@@ -136,4 +136,15 @@ describe('UpgradeMarkerReader', () => {
     reader.push('\nPIXLSTASH_LIBRARY_UPGRADE=started\n');
     assert.deepEqual(seen, [true]);
   });
+
+  it('reports why the remote access port could not be opened, only from its own line', () => {
+    const codes: string[] = [];
+    const reader = new UpgradeMarkerReader(
+      () => assert.fail('not an upgrade record'),
+      (code) => codes.push(code),
+    );
+    reader.push('see PIXLSTASH_REMOTE_ACCESS_OFF=EINVAL in the log\nPIXLSTASH_REMOTE_ACC');
+    reader.push('ESS_OFF=EADDRINUSE\r\n');
+    assert.deepEqual(codes, ['EADDRINUSE']);
+  });
 });

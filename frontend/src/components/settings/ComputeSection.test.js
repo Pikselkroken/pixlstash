@@ -8,7 +8,7 @@
 //     text and action buttons swap), so the section reads correctly right
 //     after a failed GPU activation reverts to the built-in runtime.
 
-import { describe, it, expect, beforeEach, vi } from "vitest";
+import { describe, it, expect, beforeEach, afterEach, vi } from "vitest";
 import { mount, flushPromises } from "@vue/test-utils";
 import { createPinia, setActivePinia } from "pinia";
 import { nextTick } from "vue";
@@ -607,5 +607,50 @@ describe("Server › API reference", () => {
     await flushPromises();
     expect(titles(wrapper)).toEqual(["Remote access", "Desktop", "API"]);
     expect(wrapper.find('[data-guide="api.reference"]').exists()).toBe(true);
+  });
+});
+
+describe("ComputeSection remote access", () => {
+  // The owner has a login, and remote access is on over port 9537. The port
+  // check answers "in use" either way: our own listener holds it, or another app.
+  async function mountServer(settings) {
+    apiClient.get.mockResolvedValue({ data: { username: "owner", has_password: true } });
+    const desktop = installDesktop({ runtime: null, accelerators: [] });
+    desktop.getServerSettings = vi
+      .fn()
+      .mockResolvedValue({ enabled: true, port: 9537, ssl: false, ...settings });
+    desktop.checkServerPort = vi.fn().mockResolvedValue({ available: false, code: "EADDRINUSE" });
+    const wrapper = mount(ComputeSection, { props: { view: "backend" } });
+    await flushPromises();
+    vi.advanceTimersByTime(300);
+    await flushPromises();
+    return wrapper;
+  }
+
+  beforeEach(() => {
+    vi.useFakeTimers();
+  });
+  afterEach(() => {
+    vi.useRealTimers();
+    apiClient.get.mockResolvedValue({ data: {} });
+  });
+
+  it("says why it is off when another app holds the port", async () => {
+    const wrapper = await mountServer({ urls: [], portError: "EADDRINUSE" });
+    expect(wrapper.findAll(".settings-error").map((line) => line.text())).toEqual([
+      "Remote access is enabled but not active. Port 9537 is already in use by another app. " +
+        "Pick a different port, or free this one and restart PixlStash.",
+    ]);
+    expect(wrapper.find(".server-urls").exists()).toBe(false);
+    expect(wrapper.find(".server-port-control").text()).toContain(
+      "Port 9537 is already in use by another app. Pick a different port.",
+    );
+  });
+
+  it("shows the address, and no warning, while our own listener holds the port", async () => {
+    const wrapper = await mountServer({ urls: ["http://192.0.2.7:9537"], portError: null });
+    expect(wrapper.find(".settings-error").exists()).toBe(false);
+    expect(wrapper.find(".server-port-control").text()).not.toContain("already in use");
+    expect(wrapper.find(".server-urls").text()).toContain("http://192.0.2.7:9537");
   });
 });

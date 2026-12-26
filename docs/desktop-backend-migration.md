@@ -370,7 +370,9 @@ Quit stops the backend and exits. A start that runs out of time with no upgrade
 running fails with `StartupTimeoutError`, and with a GPU overlay active it
 falls back to the CPU like a crash, because a GPU runtime that hangs looks
 exactly like that. Only the three typed errors above skip the fallback
-(`overlayMayBeAtFault`).
+(`overlayMayBeAtFault`). The overlay is turned off, and the owner told, only
+after the CPU start worked. When that start fails too, the overlay stays chosen
+and the error shown is the CPU start's (`launchWithOverlayFallback`).
 
 Subsequent launches see the config exists → no steps to run → straight into the
 library.
@@ -394,6 +396,12 @@ cert we already generate in `_ensure_ssl_certificates`. Rationale (see design di
   bound to `0.0.0.0`. A fixed port can collide (e.g. a pip/Docker PixlStash already on 9537),
   so a bind failure on the LAN listener must surface as a clear "port in use" message and must
   **not** take down the loopback window — the app still opens, only LAN sharing is unavailable.
+  So `_bind_external_listener` (`pixlstash/listeners.py`) opens the port before either listener
+  serves. When it can't, it logs why, leaves that listener out and prints
+  `PIXLSTASH_REMOTE_ACCESS_OFF=<error code>` on stderr. `ServerProcess` keeps the code
+  (`remoteAccessError`), `server:getSettings` returns it as `portError`, and the Server pane
+  says why remote access is off. Only the desktop does this: pip and Docker have no other port
+  to serve, so a held port still stops them (`_check_port_bindable`).
 
 Backend change is swapping the blocking `uvicorn.run(...)` for the programmatic
 `Server`/`gather` form. Wizard gains a Network step (Local only / Local network → SSL
