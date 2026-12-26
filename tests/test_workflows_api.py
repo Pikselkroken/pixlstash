@@ -123,7 +123,6 @@ from pixlstash.hub import workflow_origin
 from pixlstash.hub import workflow_versions
 from pixlstash.hub import workflow_thumbnails
 from pixlstash.services import (
-    character_sheet,
     comfyui_connections,
     comfyui_link_service,
     comfyui_pack_service,
@@ -6523,9 +6522,9 @@ def test_declared_default_pins_match_the_clients():
 def test_a_blank_picture_size_is_not_a_size_the_sheet_step_sets(
     workflow_env, tmp_path, monkeypatch
 ):
-    """The H3 Image text sheet hands its conditioning a 32×32 blank picture.
-    The sheet step sets every width and height default to the sheet's size, so
-    wrong if the blank's 32 is offered: it would be drawn at that size."""
+    """The H3 Image T2I hands its conditioning a 32×32 blank picture. The sheet
+    step sets every width and height default to the sheet's size, so wrong if
+    the blank's 32 is offered: it would be drawn at that size."""
     _isolate_workflow_folders(tmp_path, monkeypatch)
     builtin = comfyui_module.WORKFLOW_BUILTIN_DIR
     monkeypatch.setattr(
@@ -6535,7 +6534,7 @@ def test_a_blank_picture_size_is_not_a_size_the_sheet_step_sets(
     )
     owner = workflow_env.owner
     r = owner.post(
-        f"{API}/comfyui/workflows/{quote('MiniMax H3 Image Sheet (PixlStash).json')}/card"
+        f"{API}/comfyui/workflows/{quote('MiniMax H3 Image T2I (PixlStash).json')}/card"
     )
     assert r.status_code == 200, r.text
     sizes = {
@@ -6543,9 +6542,8 @@ def test_a_blank_picture_size_is_not_a_size_the_sheet_step_sets(
         for row in _detail(owner, r.json()["workflow_id"])["card"]["defaults"]
         if row["input_name"] in ("width", "height")
     }
-    # The canvas and the conditioning, both the sheet's size: 4K for H3 Image.
-    width, height = character_sheet.SIZES["4k"]
-    assert sizes == {("width", width), ("height", height)}
+    # The canvas and the conditioning, both the T2I's own 4096 square.
+    assert sizes == {("width", 4096), ("height", 4096)}
     # Listed as one PixlStash ships, so a sheet dialog can offer it first.
     assert _by_key(_cards(owner))[r.json()["workflow_id"]]["built_in"] is True
 
@@ -6861,7 +6859,7 @@ def test_a_built_in_removed_before_the_rename_stays_removed(
     wid = next(
         w
         for w in filed
-        if _by_key(_cards(owner))[w]["name"] == "Sheet-MiniMax-H3-Image"
+        if _by_key(_cards(owner))[w]["name"] == "Sheet-MiniMax-H3-Image-Reference"
     )
     assert owner.delete(f"{API}/workflows/{wid}").status_code == 200
 
@@ -6869,7 +6867,7 @@ def test_a_built_in_removed_before_the_rename_stays_removed(
     assert comfyui_module.list_builtin_workflows(hub) == []
     assert wid not in _by_key(_cards(owner))
     assert not any(
-        card["name"] == "MiniMax H3 Image Sheet (PixlStash)"
+        card["name"] == "MiniMax H3 Image Sheet from Reference (PixlStash)"
         for card in _cards(owner)["cards"]
     )
 
@@ -6933,16 +6931,18 @@ def test_a_built_in_the_owner_edited_keeps_its_graph_through_the_rename(
         "Sheet-MiniMax-H3-Image-Reference-nvfp4-TE.json",
         "Upscale-2x-RealESRGAN.json",
         "RealESRGAN Upscale 2x.json",
+        "Sheet-MiniMax-H3-Image.json",
+        "MiniMax H3 Image Sheet (PixlStash).json",
     ],
 )
 def test_a_retired_built_in_is_hidden_once_and_an_unhide_sticks(
     workflow_env, tmp_path, monkeypatch, retired
 ):
     """A retired built-in the owner never edited is hidden when a release stops
-    shipping it: the Edit, the NVFP4 text-encoder twins and the RealESRGAN
-    upscale under both its names. Wrong if a later start hides it again over
-    the owner's choice to show it, or if it is hidden before the release
-    retires it."""
+    shipping it: the Edit, the NVFP4 text-encoder twins, and the RealESRGAN
+    upscale and the MiniMax H3 Image text sheet under both their names. Wrong
+    if a later start hides it again over the owner's choice to show it, or if
+    it is hidden before the release retires it."""
     hub, owner = workflow_env.server.hub, workflow_env.owner
     builtin = _builtin_folder(
         tmp_path,
@@ -17424,14 +17424,17 @@ def test_a_seed_node_feeding_two_samplers_keeps_its_refusal():
 def test_a_later_replacement_cannot_strand_an_earlier_ones_seed():
     """Checked on the final graph, not one node at a time.
 
-    KSampler here declares no `control_after_generate` (an older ComfyUI), so
+    KSampler here declares `control_after_generate` off, so
     its seed is only found by the fallback finder - which stops being used the
     moment the second replacement gives `detect_seed_targets` a target of its
     own. Checked alone, each looks safe; together the sampler's seed would
     never be written.
     """
     info = json.loads(json.dumps(SEED_INFO))
-    info["KSampler"]["input"]["required"]["seed"] = ["INT", {"default": 0}]
+    info["KSampler"]["input"]["required"]["seed"] = [
+        "INT",
+        {"default": 0, "control_after_generate": False},
+    ]
     info["Custom Sampler"] = {
         "input": {
             "required": {
@@ -17739,6 +17742,45 @@ def test_a_saved_recipes_own_loras_are_placed_in_the_graphs_slots(runnable):
     inputs = runnable.submitted[0]["graph"]["2"]["inputs"]
     assert inputs["lora_name"] == RUN_ADAPTER_FILENAME, inputs
     assert inputs["strength_model"] == 0.6, inputs
+
+
+@pytest.mark.parametrize(
+    ("stored", "sent"),
+    [((1.0, 1.0), (0.6, 0.6)), ((0.8, 0.3), (0.6, 0.3))],
+    ids=["one-number", "set-apart"],
+)
+def test_a_recipes_lora_strength_reaches_clip_where_the_two_were_one(
+    runnable, stored, sent
+):
+    """A recipe saves one strength, and a stock loader takes two."""
+    graph = json.loads(json.dumps(RUN_DOCUMENT))
+    graph["2"]["inputs"].update(strength_model=stored[0], strength_clip=stored[1])
+    source = run_service.Source(graph=graph, origin=run_service.FROM_FILE)
+    runnable.monkeypatch.setattr(
+        run_service, "resolve_source", lambda *args, **kwargs: (source, None)
+    )
+    r = runnable.owner.post(
+        f"{API}/recipes",
+        json={
+            "name": "a softer lora",
+            "workflow_id": RUN_WF,
+            "prompt": "a cat",
+            "loras": [
+                {
+                    "filename": RUN_ADAPTER_FILENAME,
+                    "sha256": RUN_ADAPTER_DIGEST,
+                    "strength": 0.6,
+                }
+            ],
+        },
+    )
+    assert r.status_code in {200, 201}, r.text
+    run = runnable.owner.post(
+        f"{API}/workflows/run", json={"saved_recipe_id": r.json()["id"]}
+    )
+    assert run.status_code == 200, run.text
+    inputs = runnable.submitted[0]["graph"]["2"]["inputs"]
+    assert (inputs["strength_model"], inputs["strength_clip"]) == sent
 
 
 def test_a_saved_recipes_lora_never_lands_in_a_loader_wired_into_nothing(runnable):
@@ -22604,6 +22646,55 @@ def test_a_run_adds_a_lora_in_a_loader_of_its_own(loaderless):
     assert inputs["model"] == ["1", 0]
     # The sampler reads the LoRA, or the run would go through without it.
     assert graph["2"]["inputs"]["model"] == [added[0], 0]
+
+
+def test_an_added_loras_strength_reaches_clip_in_its_new_loader(loaderless):
+    """The stock loader's own CLIP default of 1 is not what was asked for."""
+    document = json.loads(json.dumps(LOADERLESS_DOCUMENT))
+    document["5"] = {
+        "class_type": "CLIPTextEncode",
+        "inputs": {"text": "a cat", "clip": ["1", 1]},
+    }
+    document["2"]["inputs"]["positive"] = ["5", 0]
+    info = json.loads(json.dumps(LOADERLESS_OBJECT_INFO))
+    info["CLIPTextEncode"] = {
+        "input": {"required": {"text": ["STRING", {}], "clip": ["CLIP", {}]}},
+        "output": ["CONDITIONING"],
+    }
+    info["LoraLoader"] = {
+        "input": {
+            "required": {
+                "model": ["MODEL", {}],
+                "clip": ["CLIP", {}],
+                "lora_name": [[RUN_ADAPTER_FILENAME], {}],
+                "strength_model": ["FLOAT", {"default": 1.0}],
+                "strength_clip": ["FLOAT", {"default": 1.0}],
+            }
+        },
+        "output": ["MODEL", "CLIP"],
+    }
+    loaderless.monkeypatch.setattr(
+        workflows_routes, "_read_object_info", lambda url: (info, None)
+    )
+    loaderless.monkeypatch.setattr(
+        workflows_routes,
+        "_load_embedded_api_prompt",
+        lambda server, pid, object_info=None: (document, []),
+    )
+    r = loaderless.owner.post(
+        f"{API}/workflows/run",
+        json={
+            "workflow_id": RUN_WF,
+            "add_loras": [{"sha256": RUN_ADAPTER_DIGEST, "strength_model": 0.6}],
+        },
+    )
+    assert r.status_code == 200, r.text
+    added = [
+        node["inputs"]
+        for node in loaderless.submitted[0]["graph"].values()
+        if node["class_type"] == "LoraLoader"
+    ]
+    assert [(i["strength_model"], i["strength_clip"]) for i in added] == [(0.6, 0.6)]
 
 
 def _two_copies() -> dict:
