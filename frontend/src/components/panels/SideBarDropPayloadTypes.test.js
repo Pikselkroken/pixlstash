@@ -374,7 +374,9 @@ describe("a picture drag dropped on a person row", () => {
       characterId: ADA.id,
       imageIds: PICTURES.imageIds,
     });
-    expect(document.body.querySelector(".sidebar-inline-notice")).toBeNull();
+    expect(document.body.querySelector(".sidebar-inline-notice")?.textContent.trim()).toBe(
+      "Assigned to Ada; 2 pictures wait for face detection",
+    );
     wrapper.unmount();
   });
 });

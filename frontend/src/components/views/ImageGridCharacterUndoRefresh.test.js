@@ -530,7 +530,9 @@ describe("a person created from selected pictures says what was assigned", () =>
       no_face_picture_ids: [],
     });
     expect(notice?.level).toBe("success");
-    expect(notice?.text).toBe("Created Wren, assigned 2 pictures.");
+    expect(notice?.text).toBe(
+      "Created Wren, assigned 2 pictures; 1 picture waits for face detection.",
+    );
     wrapper.unmount();
   });
 });

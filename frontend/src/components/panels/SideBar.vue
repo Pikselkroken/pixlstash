@@ -144,6 +144,7 @@ import {
   faceAssignmentOutcome,
   idsThatJoined,
   noFaceNote,
+  waitingNote,
 } from "../../utils/faceAssignment.js";
 import { buildLine, liveBuildRuns } from "../../utils/trainingSetBuild";
 import { smartSetDescription } from "../../utils/smartSets";
@@ -3398,6 +3399,7 @@ async function fillFromFolder(row, kind, entity) {
     if (ids.length && kind === "set") await bulkAddPicturesToSet(entity.id, ids);
     else if (ids.length)
       outcome = faceAssignmentOutcome(await addCharacterFaces(entity.id, ids));
+    const waiting = outcome?.pending ? `; ${waitingNote(outcome)}` : "";
     if (outcome?.noFace && !outcome.joined) {
       noticeStore.warning(
         `Created ${entity.name}. ${noFaceNote(outcome)} from “${row.name}”.`,
@@ -3405,12 +3407,12 @@ async function fillFromFolder(row, kind, entity) {
       );
     } else if (outcome?.noFace) {
       noticeStore.success(
-        `Created ${entity.name} with ${outcome.joined} of ${outcome.total} pictures from “${row.name}”; ${noFaceNote(outcome)}.`,
+        `Created ${entity.name} with ${outcome.joined} of ${outcome.total} pictures from “${row.name}”; ${noFaceNote(outcome)}${waiting}.`,
         { key: "sidebar-folder-fill" },
       );
     } else {
       noticeStore.success(
-        `Created ${entity.name} with ${ids.length} picture${ids.length === 1 ? "" : "s"} from “${row.name}”.`,
+        `Created ${entity.name} with ${ids.length} picture${ids.length === 1 ? "" : "s"} from “${row.name}”${waiting}.`,
         { key: "sidebar-folder-fill" },
       );
     }
@@ -4563,7 +4565,7 @@ async function onCharacterDrop(characterId, event) {
     const outcome = faceAssignmentOutcome(
       await addCharacterFaces(characterId, imageIds),
     );
-    if (outcome.noFace) {
+    if (outcome.noFace || outcome.pending) {
       const name =
         characters.value.find((c) => Number(c.id) === Number(characterId))
           ?.name ?? "this person";

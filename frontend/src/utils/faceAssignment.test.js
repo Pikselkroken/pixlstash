@@ -16,8 +16,21 @@ describe("faceAssignment", () => {
     expect(outcome).toMatchObject({ joined: 2, noFace: 1, total: 3 });
     expect(idsThatJoined(["1", "2", "3"], outcome)).toEqual(["1", "2"]);
     expect(assignmentMessage(outcome, "Wren")).toBe(
-      "Assigned 2 of 3 to Wren; 1 has no face",
+      "Assigned 2 of 3 to Wren; 1 has no face; 1 picture waits for face detection",
     );
+  });
+
+  it("says when pictures wait for face detection", () => {
+    const outcome = faceAssignmentOutcome({ pending_picture_ids: [2, 4] });
+    expect(assignmentMessage(outcome, "Wren")).toBe(
+      "Assigned to Wren; 2 pictures wait for face detection",
+    );
+    expect(
+      assignmentMessage(
+        faceAssignmentOutcome({ assigned_picture_ids: [1] }),
+        "Wren",
+      ),
+    ).toBe("Assigned to Wren");
   });
 
   // A stack leaves Unassigned once any member joins (stack-atomic), so a
