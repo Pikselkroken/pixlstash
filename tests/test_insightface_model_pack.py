@@ -26,9 +26,12 @@ from pixlstash.scoring.likeness_ranking_cache import LikenessRankingCache
 from pixlstash.tasks.base_task import TaskStatus
 from pixlstash.tasks.face_extraction_task import FaceExtractionTask
 from pixlstash.tasks.face_model_refresh_task import FaceModelRefreshTask, _bbox_iou
+from pixlstash.tasks import model_file_watch
+from pixlstash.tasks import missing_drawn_face_finder as drawn_finder_module
 from pixlstash.tasks import missing_face_extraction_finder as extraction_finder_module
 from pixlstash.tasks import missing_face_model_refresh_finder as refresh_finder_module
 from pixlstash.tasks.base_task import TaskCancelledError
+from pixlstash.tasks.missing_drawn_face_finder import MissingDrawnFaceFinder
 from pixlstash.tasks.missing_face_extraction_finder import MissingFaceExtractionFinder
 from pixlstash.tasks.missing_face_model_refresh_finder import (
     MissingFaceModelRefreshFinder,
@@ -307,7 +310,7 @@ def test_get_or_init_loads_from_the_recorded_root(tmp_path, monkeypatch, cpu_spi
     relocated = str(tmp_path / "big-drive" / ".insightface")
     monkeypatch.setattr(model_utils, "_configured_root", lambda: relocated)
     try:
-        assert model_utils._pack_dir("buffalo_l") == os.path.join(
+        assert model_utils.model_pack_dir("buffalo_l") == os.path.join(
             relocated, "models", "buffalo_l"
         )
         with (
@@ -1942,6 +1945,64 @@ def test_commit_reraises_on_unexpected_error(tmp_path):
 
     with pytest.raises(RuntimeError, match="boom"):
         FaceModelRefreshTask._commit(_ExplodingSession(), pic_id)
+
+
+@pytest.mark.parametrize(
+    "finder_cls, finder_module, model_file",
+    [
+        (
+            MissingFaceExtractionFinder,
+            extraction_finder_module,
+            "models/auraface/glintr100.onnx",
+        ),
+        (
+            MissingFaceModelRefreshFinder,
+            refresh_finder_module,
+            "models/auraface/glintr100.onnx",
+        ),
+        (MissingDrawnFaceFinder, drawn_finder_module, "drawn/model.onnx"),
+    ],
+)
+def test_a_face_model_that_arrives_ends_the_pause(
+    tmp_path, monkeypatch, finder_cls, finder_module, model_file
+):
+    """Wrong if face work waits out the ten minutes after the model's files
+    were put in place, or tries a model that is still being copied."""
+    clock = [1000.0]
+    fake_time = types.SimpleNamespace(monotonic=lambda: clock[0])
+    monkeypatch.setattr(finder_module, "time", fake_time)
+    monkeypatch.setattr(model_file_watch, "time", fake_time)
+    monkeypatch.setattr(model_utils, "insightface_root", lambda: str(tmp_path))
+    model_file = tmp_path / model_file
+    monkeypatch.setattr(drawn_finder_module, "model_path", lambda: str(model_file))
+    looks = []
+    db = types.SimpleNamespace(
+        unprocessable_images=UnprocessableImageRegistry(),
+        run_immediate_read_task=lambda _fn, *_: looks.append(clock[0]) or [],
+    )
+    finder = finder_cls(database=db, engine_getter=lambda: _make_engine("auraface"))
+    finder.on_task_complete(types.SimpleNamespace(), RuntimeError("no model"))
+
+    def looks_for_work():
+        looks.clear()
+        finder.find_task()
+        return bool(looks)
+
+    clock[0] += model_file_watch.SETTLE_S
+    assert not looks_for_work(), "nothing arrived"
+
+    model_file.parent.mkdir(parents=True)
+    model_file.write_bytes(b"half")
+    assert not looks_for_work()
+    clock[0] += model_file_watch.SETTLE_S
+    model_file.write_bytes(b"the whole file")
+    assert not looks_for_work(), "the file is still being copied"
+    clock[0] += model_file_watch.SETTLE_S
+    assert looks_for_work()
+
+    finder.on_task_complete(types.SimpleNamespace(), RuntimeError("a bad model"))
+    clock[0] += model_file_watch.SETTLE_S
+    assert not looks_for_work(), "the same files failed to load"
 
 
 @pytest.mark.parametrize(
