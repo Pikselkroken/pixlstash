@@ -270,3 +270,23 @@ describe("a read-only share made from Settings", () => {
     );
   });
 });
+
+// The date field gives a bare day, and the server reads a bare day as UTC.
+it("ends a token at the end of the chosen day on this device", async () => {
+  vi.stubEnv("TZ", "America/New_York");
+  vi.useFakeTimers({ toFake: ["Date"], now: new Date("2026-03-11T00:00:00Z") });
+  try {
+    createToken.mockClear();
+    createToken.mockResolvedValue({ token: "example-token" });
+    const wrapper = await table();
+    wrapper.vm.tokenExpiresAt = "2026-03-10";
+    await wrapper.vm.createUserToken();
+    expect(createToken).toHaveBeenCalledWith(
+      expect.objectContaining({ expires_at: "2026-03-11T03:59:59.000Z" }),
+    );
+    wrapper.unmount();
+  } finally {
+    vi.useRealTimers();
+    vi.unstubAllEnvs();
+  }
+});

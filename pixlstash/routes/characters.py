@@ -46,6 +46,7 @@ from pixlstash.db_models import (
 )
 from pixlstash.event_types import EventType
 from pixlstash.pixl_logging import get_logger
+from pixlstash.services.face_clusters import comparable_faces, model_pack_of
 from pixlstash.services.picture_set_tree import lift_children
 from pixlstash.services.skin_detail_service import remove_character_maps
 from pixlstash.services.project_membership_service import (
@@ -65,6 +66,7 @@ from pixlstash.routes._helpers import (
     check_search_upload_bytes,
     check_search_upload_count,
     open_search_image,
+    picture_path_for,
     read_json_object,
 )
 from pixlstash.routes.pictures import FaceListResponse
@@ -88,6 +90,7 @@ from pixlstash.utils.image_processing.image_utils import (
 )
 from pixlstash.utils.image_processing.orientation import exif_transposed
 from pixlstash.utils.image_processing.video_utils import VideoUtils
+from pixlstash.utils.query.predicate_filter import _SQLITE_MAX_INT
 from pixlstash.scoring import (
     select_reference_faces_for_character,
 )
@@ -262,7 +265,7 @@ def _fetch_character_candidate_embeddings(
         from sqlalchemy import select as sa_select
 
         query = (
-            sa_select(Face.character_id, Face.features)
+            sa_select(Face.character_id, Face.features, Face.model_pack)
             .join(Picture, Face.picture_id == Picture.id)
             .where(
                 Face.character_id.is_not(None),
@@ -275,16 +278,21 @@ def _fetch_character_candidate_embeddings(
                 return []
             query = query.where(Face.character_id.in_(scope_allowed))
 
-        rows = session.execute(query).all()
+        # The pack rule is applied to each person's faces on their own, so a
+        # person whose faces record no pack is compared whatever the others'.
+        rows_by_char: dict[int, list] = {}
+        for row in session.execute(query).all():
+            rows_by_char.setdefault(int(row.character_id), []).append(row)
+        model_pack = model_pack_of(server.vault)
 
         char_embs: dict[int, list[np.ndarray]] = {}
-        for char_id, features in rows:
-            char_id = int(char_id)
-            if len(char_embs.get(char_id, [])) >= _MAX_REFS_PER_CHARACTER:
-                continue
-            emb = np.frombuffer(features, dtype=np.float32).copy()
-            if emb.size > 0:
-                char_embs.setdefault(char_id, []).append(emb)
+        for char_id, char_rows in rows_by_char.items():
+            for _char_id, features, _pack in comparable_faces(char_rows, model_pack):
+                if len(char_embs.get(char_id, [])) >= _MAX_REFS_PER_CHARACTER:
+                    break
+                emb = np.frombuffer(features, dtype=np.float32).copy()
+                if emb.size > 0:
+                    char_embs.setdefault(char_id, []).append(emb)
 
         return list(char_embs.items())
 
@@ -538,21 +546,27 @@ def create_router(server) -> APIRouter:
                     status_code=400, detail="project_ids must be a list"
                 )
             try:
-                return sorted({int(v) for v in raw_ids if v is not None}), True
-            except (TypeError, ValueError) as exc:
+                project_ids = sorted({int(v) for v in raw_ids if v is not None})
+                if any(abs(v) > _SQLITE_MAX_INT for v in project_ids):
+                    raise OverflowError
+            except (TypeError, ValueError, OverflowError) as exc:
                 raise HTTPException(
                     status_code=400, detail="Invalid project_id"
                 ) from exc
+            return project_ids, True
         if "project_id" in data:
             raw = data.get("project_id")
             if raw is None:
                 return [], True
             try:
-                return [int(raw)], True
-            except (TypeError, ValueError) as exc:
+                project_id = int(raw)
+                if abs(project_id) > _SQLITE_MAX_INT:
+                    raise OverflowError
+            except (TypeError, ValueError, OverflowError) as exc:
                 raise HTTPException(
                     status_code=400, detail="Invalid project_id"
                 ) from exc
+            return [project_id], True
         return (list(current) if current is not None else []), False
 
     def _project_membership_exists(project_id_value: int):
@@ -993,7 +1007,9 @@ def create_router(server) -> APIRouter:
         if thumbnail_picture_id is not _UNSET and thumbnail_picture_id is not None:
             try:
                 thumbnail_picture_id = int(thumbnail_picture_id)
-            except (TypeError, ValueError):
+                if abs(thumbnail_picture_id) > _SQLITE_MAX_INT:
+                    raise OverflowError
+            except (TypeError, ValueError, OverflowError):
                 raise HTTPException(
                     status_code=400,
                     detail="thumbnail_picture_id must be a picture id or null",
@@ -1271,7 +1287,7 @@ def create_router(server) -> APIRouter:
                 session.exec(
                     update(Picture)
                     .where(Picture.pending_character_id == character_id)
-                    .values(pending_character_id=None)
+                    .values(pending_character_id=None, metadata_hash=None)
                 )
                 # Deleting a person never deletes a set: its child sets move to
                 # the top level with their pictures (#2124).
@@ -1538,11 +1554,12 @@ def create_router(server) -> APIRouter:
         require_servable_field(Character, field, CHARACTER_EXTRA_SERVABLE_FIELDS)
 
         if field == "thumbnail":
-            # 12: a photo stored on its side is cut as shown. (11 made the
-            # automatic crop the best-ranked picture's face; 10 tightened it to
-            # the detector's face box; 9 made it WebP; 8 added
-            # ``pinned_picture_id``.)
-            thumbnail_cache_version = 12
+            # 14: a share link's crop comes only from a picture whose links
+            # stay inside the library. (12 cut a photo stored on its side as
+            # shown; 11 made the automatic crop the best-ranked picture's face;
+            # 10 tightened it to the detector's face box; 9 made it WebP; 8
+            # added ``pinned_picture_id``.)
+            thumbnail_cache_version = 14
             cache_dir = os.path.join(server.vault.image_root, "tmp", "face_thumbnails")
             os.makedirs(cache_dir, exist_ok=True)
             # A character filed under a share link's project can have pictures
@@ -1734,7 +1751,7 @@ def create_router(server) -> APIRouter:
             if isinstance(best_pic, list):
                 best_pic = best_pic[0]
 
-            picture_path = server.vault.library_picture_path(best_pic.file_path)
+            picture_path = picture_path_for(server.vault, request, best_pic.file_path)
             if picture_path is None:
                 # Refused like a missing file: the same 404 an unreadable one gets.
                 raise HTTPException(
@@ -1816,7 +1833,11 @@ def create_router(server) -> APIRouter:
                 )
                 buf = BytesIO()
                 crop.save(buf, **save_kwargs)
-                return Response(content=buf.getvalue(), media_type="image/webp")
+                return Response(
+                    content=buf.getvalue(),
+                    media_type="image/webp",
+                    headers={"X-Content-Type-Options": "nosniff"},
+                )
         try:
             if field == "project_id":
                 # The stored scalar names the character's *primary* project,

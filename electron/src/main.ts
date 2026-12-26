@@ -14,18 +14,26 @@ import {
   Tray,
 } from 'electron';
 import { execFile, spawn } from 'node:child_process';
-import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
-import { cp, mkdir, rename, rm, writeFile } from 'node:fs/promises';
+import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { rm, writeFile } from 'node:fs/promises';
 import { createServer } from 'node:net';
 import { homedir, networkInterfaces } from 'node:os';
 import { dirname, join, resolve, sep } from 'node:path';
 import { promisify } from 'node:util';
 import { randomUUID } from 'node:crypto';
 import { detectHardware, gpuUpgrades, Hardware } from './backend/HardwareDetector';
-import { BackendManager, OVERLAY_ACCELS, launchWithOverlayFallback } from './backend/BackendManager';
+import {
+  BackendManager,
+  OVERLAY_ACCELS,
+  launchWithOverlayFallback,
+  moveDir,
+  requireSafeBackendsRoot,
+} from './backend/BackendManager';
 import { uniqueDownloadPath } from './downloads';
 import { lightboxWindowBounds, restoredWindowSize } from './windowState';
+import { linuxTrayAvailable } from './linuxTray';
 import { ipcBytes, pngClipboardPayload, safeMediaFilename } from './mediaIpc';
+import { loadBackendPage } from './pageLoad';
 import {
   WINDOWS_COPY_FILES_SCRIPT,
   fileClipboardPayload,
@@ -90,8 +98,10 @@ import {
   serverLogPath,
   setBackendsRoot,
   shareCopiesRoot,
+  writePrivateFileAtomically,
 } from './config';
 import { inspectFolder } from './setup/InspectFolder';
+import { activeLibraryFolder } from './backend/ActiveLibraryFolder';
 import { readLibraryFolder } from './setup/ReadLibraryFolder';
 import { overlayStateFor, runFirstRunSetup } from './setup/RunSetup';
 import { prepareLegacyIdentity } from './setup/LegacyIdentityPreparation';
@@ -485,6 +495,10 @@ function showWindow(): void {
  */
 function createTray(): boolean {
   if (process.platform === 'darwin') return false; // macOS keeps the dock icon
+  if (process.platform === 'linux' && !linuxTrayAvailable()) {
+    console.warn('[tray] this desktop has no system tray; keeping quit-on-close');
+    return false;
+  }
   try {
     tray = new Tray(APP_ICON.isEmpty() ? nativeImage.createEmpty() : APP_ICON);
   } catch (e) {
@@ -542,10 +556,31 @@ async function toggleServerEnabled(enabled: boolean): Promise<void> {
   }
 }
 
-/** Reveal the active library (image_root) in the OS file manager. */
-function openLibraryFolder(): void {
-  const cfg = existsSync(serverConfigPath()) ? readJsonFile(serverConfigPath()) : null;
-  const imageRoot = typeof cfg?.image_root === 'string' ? cfg.image_root : null;
+/**
+ * Reveal the active library in the OS file manager.
+ *
+ * The running server names it. `image_root` in `server-config.json` is only the
+ * library the first run chose, and a library switch does not change it.
+ */
+async function openLibraryFolder(): Promise<void> {
+  let imageRoot: string | null = null;
+  if (runningServer) {
+    try {
+      imageRoot = await activeLibraryFolder(
+        (url, init) => net.fetch(url, init),
+        runningServer.url,
+        session.defaultSession.cookies,
+      );
+    } catch (e) {
+      console.warn(`[library] could not ask ${runningServer.url} for the active library:`, e);
+      void dialog.showMessageBox({
+        type: 'warning',
+        message: 'Could not open the library folder',
+        detail: 'The PixlStash server could not be reached.',
+      });
+      return;
+    }
+  }
   if (!imageRoot || !existsSync(imageRoot)) {
     void dialog.showMessageBox({
       type: 'info',
@@ -899,7 +934,7 @@ async function writeServerSettings(settings: ServerSettings): Promise<void> {
   // into a fresh server config, not a new one invented here.
   cfg.host = settings.enabled ? '0.0.0.0' : LOOPBACK_HOST;
   mkdirSync(dirname(configPath), { recursive: true });
-  writeFileSync(configPath, JSON.stringify(cfg, null, 2));
+  writeServerConfigAtomically(JSON.stringify(cfg, null, 2));
   // Keep the tray's "Enable server" checkbox in sync with the new config.
   refreshTrayMenu();
   await startWithOverlayFallback(await activeOverlayAccel());
@@ -933,34 +968,6 @@ function overlayFor(accel: Accel | null): string | null {
 }
 
 /**
- * Move a directory tree, falling back to copy-then-delete when `rename` can't
- * cross filesystems (EXDEV) - the common case here, since the whole point is
- * letting a user move the multi-GB overlay onto a *different* drive. A missing
- * source is a no-op; a stale destination is cleared first so the move is clean.
- */
-async function moveDir(from: string, to: string): Promise<void> {
-  if (!existsSync(from)) return;
-  await mkdir(dirname(to), { recursive: true });
-  await rm(to, { recursive: true, force: true });
-  try {
-    await rename(from, to);
-  } catch (e) {
-    if ((e as NodeJS.ErrnoException).code !== 'EXDEV') throw e;
-    // Cross-filesystem move: copy then delete the source. If the copy fails
-    // partway (e.g. the target drive fills up), clear the partial copy so we
-    // don't leave multiple GB of orphaned junk behind, then rethrow - the
-    // source is still intact for a retry.
-    try {
-      await cp(from, to, { recursive: true });
-    } catch (copyErr) {
-      await rm(to, { recursive: true, force: true });
-      throw copyErr;
-    }
-    await rm(from, { recursive: true, force: true });
-  }
-}
-
-/**
  * Change where GPU overlays are stored, moving any already-installed overlay to
  * the new location so the multi-GB torch download isn't re-fetched (the `--target`
  * install has no hard-coded base path, so it survives the move). When an overlay
@@ -976,6 +983,7 @@ async function changeBackendsLocation(rawDir: string): Promise<void> {
   const oldRoot = backendsRoot();
   const targetRoot = resolve(newDir);
   if (targetRoot === resolve(oldRoot)) return; // unchanged
+  requireSafeBackendsRoot(targetRoot, oldRoot, defaultBackendsRoot(), await manager.listInstalled());
 
   const active = await activeOverlayAccel();
   if (active) {
@@ -1083,7 +1091,7 @@ async function startAndLoad(
 async function navigateToRunningServer(): Promise<void> {
   if (!runningServer) return;
   sendPhase({ phase: 'ready', url: runningServer.url });
-  await mainWindow?.loadURL(runningServer.url);
+  if (mainWindow) await loadBackendPage(mainWindow, runningServer.url);
 }
 
 /** Which accelerator overlay (if any) should we launch with right now? */
@@ -1286,12 +1294,9 @@ type LibraryRecoveryChoice =
       previousConfig?: string;
     };
 
-/** Replace the server config in one rename, so a crash cannot leave half a file. */
+/** Replace the server config in one rename; see {@link writePrivateFileAtomically}. */
 function writeServerConfigAtomically(text: string): void {
-  const target = serverConfigPath();
-  const staging = `${target}.recovery-${process.pid}.tmp`;
-  writeFileSync(staging, text);
-  renameSync(staging, target);
+  writePrivateFileAtomically(serverConfigPath(), text);
 }
 
 const LIBRARY_RECOVERY_CHANNELS = [
@@ -1968,8 +1973,11 @@ function registerIpc(): void {
         gpu: gpuUpgrade() ?? null,
         legacyIdentitySource: detectedLegacyIdentitySource,
         resolvePath: (path) => resolve(path),
-        setBackendsRoot: (location) =>
-          setBackendsRoot(normalizeBackendsRoot(location, defaultBackendsRoot())),
+        setBackendsRoot: (location) => {
+          // Setup moves no pack, but the install that follows empties `<location>/<pack>`.
+          requireSafeBackendsRoot(location, backendsRoot(), defaultBackendsRoot(), []);
+          setBackendsRoot(normalizeBackendsRoot(location, defaultBackendsRoot()));
+        },
         prepareLegacyIdentity: (source) =>
           prepareLegacyIdentity(backendInterpreter(), hubPath(), source, (file, args, options) =>
             // pixlstash is not installed into the dev env; import it from the checkout.
@@ -1983,8 +1991,7 @@ function registerIpc(): void {
         // Loopback HTTP; the active runtime drives the device (default_device
         // left as auto).
         writeConfig: (imageRoot) =>
-          writeFileSync(
-            serverConfigPath(),
+          writeServerConfigAtomically(
             JSON.stringify(
               {
                 host: '127.0.0.1',

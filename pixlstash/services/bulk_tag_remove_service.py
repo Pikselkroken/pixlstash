@@ -15,11 +15,12 @@ from collections import Counter
 from typing import Iterable
 
 from sqlalchemy import func
-from sqlmodel import Session, delete, select
+from sqlmodel import Session, delete, select, update
 
 from pixlstash.db_models import (
     TAG_SENTINEL_ESCAPE_CHAR,
     TAG_SENTINEL_LIKE_PATTERN,
+    TAG_SOURCE_HUMAN,
     Picture,
     Tag,
 )
@@ -110,6 +111,9 @@ def remove_tag_in_session(
         record_human_labels(session, [(pid, tag) for pid in touched], NEG)
         scope = scope_id_subquery(session, touched, name="_pixlstash_bulk_tag_ids")
         session.exec(delete(Tag).where(Tag.picture_id.in_(scope), Tag.tag == tag))
+        session.exec(
+            update(Picture).where(Picture.id.in_(scope)).values(metadata_hash=None)
+        )
         session.flush()
         # The uncertainty reads only penalised tags, so any other tag leaves it
         # as it was and the per-picture recompute can be skipped.
@@ -190,7 +194,9 @@ def add_tag_in_session(
                 ),
             )
         )
-        session.add_all(Tag(picture_id=pid, tag=tag) for pid in touched)
+        session.add_all(
+            Tag(picture_id=pid, tag=tag, source=TAG_SOURCE_HUMAN) for pid in touched
+        )
         # A content tag is labelled only where the tagger already predicted it.
         if is_anomaly_label(tag):
             labelled = touched

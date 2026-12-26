@@ -1194,6 +1194,42 @@ class TestWaitingOutARun:
             "http://comfy", "prompt-1", ["7"]
         ) == ([], None)
 
+    def test_a_history_read_that_fails_once_does_not_end_the_run(self, monkeypatch):
+        """A busy ComfyUI can be slow to answer one poll while the run goes on."""
+        done = _history({"7": {"images": [{"filename": "out_00001_.png"}]}})
+        answers = [comfyui_service.requests.ReadTimeout("slow"), done]
+
+        def get(url, **kwargs):
+            answer = answers.pop(0)
+            if isinstance(answer, Exception):
+                raise answer
+            return type("R", (), {"status_code": 200, "json": lambda self: answer})()
+
+        monkeypatch.setattr(comfyui_service.requests, "get", get)
+        monkeypatch.setattr(comfyui_service.time, "sleep", lambda _s: None)
+        images, _ids = comfyui_service._wait_for_comfyui_outputs(
+            "http://comfy", "prompt-1", ["7"]
+        )
+        assert [image["filename"] for image in images] == ["out_00001_.png"]
+
+    def test_a_comfyui_that_stops_answering_ends_the_wait_after_a_queue_interval(
+        self, monkeypatch
+    ):
+        def refuse(*a, **k):
+            raise comfyui_service.requests.ConnectionError("refused")
+
+        now = [0.0]
+        monkeypatch.setattr(comfyui_service.time, "time", lambda: now[0])
+        monkeypatch.setattr(
+            comfyui_service.time, "sleep", lambda s: now.__setitem__(0, now[0] + s)
+        )
+        monkeypatch.setattr(comfyui_service.requests, "get", refuse)
+        with pytest.raises(comfyui_service.HTTPException, match="stopped answering"):
+            comfyui_service._wait_for_comfyui_outputs(
+                "http://comfy", "prompt-1", None, timeout_s=30.0
+            )
+        assert now[0] >= 30.0
+
     def test_a_prompt_that_finishes_as_it_leaves_the_queue_is_collected(
         self, monkeypatch
     ):

@@ -12,6 +12,7 @@ Scope enforcement for these mutations is handled by
 if any targeted picture falls outside a scoped token's grant (BOLA guard).
 """
 
+from functools import cache
 from typing import Optional
 
 from fastapi import APIRouter, Body, HTTPException, Request
@@ -30,12 +31,15 @@ from pixlstash.scoring import (
 )
 from pixlstash.pixl_logging import get_logger
 from pixlstash.services import operation_log_service
+from pixlstash.services.face_clusters import comparable_faces
 from pixlstash.services.project_membership_service import (
     character_project_ids,
     reconcile_entity_projects_change,
 )
 from pixlstash.services.stack_membership import expand_picture_ids_to_stacks
 from pixlstash.utils.service.filter_helpers import fetch_scope_allowed_picture_ids
+from pixlstash.utils.query.predicate_filter import _SQLITE_MAX_INT
+from pixlstash.utils.service.scope_table import scope_id_subquery
 
 logger = get_logger(__name__)
 
@@ -49,6 +53,16 @@ class CharacterFaceAssignmentResponse(BaseModel):
     face_ids: Optional[list[int]] = None
     character_id: int
     already_assigned_ids: Optional[list[int]] = None
+    # Per-picture outcome of an assignment (POST only), after stack expansion:
+    # a face of the picture now belongs to the character; the picture has no
+    # face rows yet and joins once face extraction runs; or extraction ran and
+    # found no face, so nothing was assigned. A stack leaves Unassigned once
+    # any member joins, so the no-face pictures whose stack had no member join
+    # either are listed again as left out.
+    assigned_picture_ids: Optional[list[int]] = None
+    pending_picture_ids: Optional[list[int]] = None
+    no_face_picture_ids: Optional[list[int]] = None
+    left_out_picture_ids: Optional[list[int]] = None
 
 
 def _enforce_face_mutation_scope(
@@ -136,6 +150,43 @@ def _picture_ids_for_faces(face_ids):
     return _resolve
 
 
+def _left_out_picture_ids(
+    session: Session, no_face_ids: list[int], joined_ids: set[int]
+) -> list[int]:
+    """The no-face pictures whose stack had no member join the character.
+
+    A stack counts as assigned once any member is (the Unassigned view is
+    stack-atomic), so a faceless cover whose stack partner joined leaves the
+    view with it. Only an unstacked faceless picture, or one in a stack where
+    nothing joined, stays where it was.
+    """
+    if not no_face_ids:
+        return []
+    no_face_scope = scope_id_subquery(
+        session, set(no_face_ids), name="_pixlstash_no_face_picture_ids"
+    )
+    stack_of = dict(
+        session.exec(
+            select(Picture.id, Picture.stack_id).where(Picture.id.in_(no_face_scope))
+        ).all()
+    )
+    stack_members = session.exec(
+        select(Picture.id, Picture.stack_id).where(
+            Picture.stack_id.in_(
+                select(Picture.stack_id).where(
+                    Picture.id.in_(no_face_scope), Picture.stack_id.is_not(None)
+                )
+            )
+        )
+    ).all()
+    joined_stacks = {stack_id for pid, stack_id in stack_members if pid in joined_ids}
+    return sorted(
+        int(pid)
+        for pid, stack_id in stack_of.items()
+        if stack_id is None or stack_id not in joined_stacks
+    )
+
+
 def create_router(server) -> APIRouter:
     router = APIRouter()
 
@@ -183,7 +234,9 @@ def create_router(server) -> APIRouter:
             try:
                 picture_id = int(raw["picture_id"])
                 face_id = int(raw["face_id"])
-            except (KeyError, TypeError, ValueError):
+                if max(abs(picture_id), abs(face_id)) > _SQLITE_MAX_INT:
+                    raise OverflowError
+            except (KeyError, TypeError, ValueError, OverflowError):
                 raise HTTPException(
                     status_code=400,
                     detail=(
@@ -230,6 +283,8 @@ def create_router(server) -> APIRouter:
         ):
             faces_to_assign = []
             existing_faces = []
+            pending_picture_ids = []
+            no_face_picture_ids = []
             for expected_picture_id, face_id in face_assignments:
                 face = session.get(Face, face_id)
                 if face is None:
@@ -281,6 +336,20 @@ def create_router(server) -> APIRouter:
                     session, character_id
                 )
 
+                @cache
+                def references_of(pack):
+                    # Selected per pack, so that faces of another pack take no
+                    # place among the few references chosen.
+                    return comparable_faces(
+                        select_reference_faces_for_character(
+                            session, character_id, model_pack=pack
+                        ),
+                        pack,
+                    )
+
+                def bootstrap_references_of(pack):
+                    return comparable_faces(bootstrap_refs, pack)
+
                 def face_area(face):
                     try:
                         return (face.width or 0) * (face.height or 0)
@@ -289,21 +358,30 @@ def create_router(server) -> APIRouter:
                         # as zero area; 0 IS the answer, not an error.
                         return 0
 
-                def pick_best_face(faces, comparison_faces):
+                def pick_best_face(faces, comparison_faces_of):
                     """Select the face to assign from one picture's real faces.
 
                     With a comparison set, rank by likeness to it (area breaks
                     ties); without one, or when no face has features, fall back
                     to the largest face. This is the long-standing selection
                     rule, shared by the reference-faces path and the bootstrap
-                    path below.
+                    path below. ``comparison_faces_of(pack)`` gives the faces
+                    to compare a face of that model pack with (embeddings of
+                    two packs are not comparable); with none it scores 0.
                     """
-                    if comparison_faces:
+                    if comparison_faces_of:
                         faces_with_features = [f for f in faces if f.features]
                         if faces_with_features:
-                            likeness_map = compute_character_likeness_for_faces(
-                                comparison_faces, faces_with_features
-                            )
+                            likeness_map = {}
+                            for pack in {f.model_pack for f in faces_with_features}:
+                                likeness_map |= compute_character_likeness_for_faces(
+                                    comparison_faces_of(pack),
+                                    [
+                                        f
+                                        for f in faces_with_features
+                                        if f.model_pack == pack
+                                    ],
+                                )
                             return max(
                                 faces_with_features,
                                 key=lambda f: (
@@ -344,13 +422,21 @@ def create_router(server) -> APIRouter:
                             if pic is not None:
                                 pic.pending_character_id = character_id
                                 session.add(pic)
+                                pending_picture_ids.append(int(pic_id))
+                        else:
+                            # Only the sentinel: extraction found no face, so
+                            # there is nothing to assign. Report it rather
+                            # than let the caller count it as assigned.
+                            no_face_picture_ids.append(int(pic_id))
                         continue
 
                     if not reference_faces and len(faces) > 1:
                         deferred_multi_face.append((pic_id, faces))
                         continue
 
-                    best_face = pick_best_face(faces, reference_faces)
+                    best_face = pick_best_face(
+                        faces, references_of if reference_faces else None
+                    )
                     record_face(best_face)
                     if not reference_faces and best_face.features:
                         bootstrap_refs.append(best_face)
@@ -377,7 +463,12 @@ def create_router(server) -> APIRouter:
                             deferred_pic_ids,
                         )
                     for pic_id, faces in deferred_multi_face:
-                        record_face(pick_best_face(faces, bootstrap_refs))
+                        record_face(
+                            pick_best_face(
+                                faces,
+                                bootstrap_references_of if bootstrap_refs else None,
+                            )
+                        )
             if face_ids:
                 for face_id in face_ids:
                     face = session.get(Face, face_id)
@@ -422,14 +513,29 @@ def create_router(server) -> APIRouter:
                 for face in unique_faces
             ]
             existing_face_ids = [face.id for face in existing_faces]
-            return faces_payload, existing_face_ids
+            assigned_ids = {
+                int(face.picture_id)
+                for face in [*unique_faces, *existing_faces]
+                if face.picture_id is not None
+            }
+            outcome = {
+                "assigned_picture_ids": sorted(assigned_ids),
+                "pending_picture_ids": sorted(set(pending_picture_ids)),
+                "no_face_picture_ids": sorted(set(no_face_picture_ids)),
+                "left_out_picture_ids": _left_out_picture_ids(
+                    session,
+                    no_face_picture_ids,
+                    assigned_ids | set(pending_picture_ids),
+                ),
+            }
+            return faces_payload, existing_face_ids, outcome
 
         # Assignment is stack-atomic (the work function expands the request to
         # whole stacks), so the snapshot expands too. A request addressed by face
         # id does not name its pictures, so resolve them on the mutation's own
         # session before the write - otherwise the operation would record a
         # half-change that undo could not reverse.
-        (faces, existing_face_ids), _ = (
+        (faces, existing_face_ids, outcome), _ = (
             operation_log_service.run_recorded_metadata_task(
                 server.vault,
                 assign_faces,
@@ -457,6 +563,7 @@ def create_router(server) -> APIRouter:
                 "face_ids": [],
                 "character_id": character_id,
                 "already_assigned_ids": existing_face_ids,
+                **outcome,
             }
         server.vault.db.run_task(
             Picture.clear_field,
@@ -485,6 +592,7 @@ def create_router(server) -> APIRouter:
             "status": "success",
             "face_ids": [face["id"] for face in faces],
             "character_id": character_id,
+            **outcome,
         }
 
     @router.delete(
