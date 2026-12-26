@@ -11,9 +11,19 @@ import { useGridStore } from "../stores/useGridStore";
 import { useSortStore } from "../stores/useSortStore";
 import { useFilterStore } from "../stores/useFilterStore";
 import { useSidebarStore } from "../stores/useSidebarStore";
+import { useLightboxWindowStore } from "../stores/useLightboxWindowStore";
 
 const GRID_OPEN_GESTURES = ["double", "single"];
 const VIEWER_WHEEL_ACTIONS = ["zoom", "browse"];
+// The saved sort, as config keys. The detached Lightbox window takes all of it
+// from the main window's `?listing=` (#3886), so it neither loads nor saves it.
+const SORT_CONFIG_KEYS = [
+  "sort",
+  "random_sort_seed",
+  "descending",
+  "similarity_character",
+  "stack_strictness",
+];
 
 /**
  * The user's server-side config: load it once on start, and write UI options
@@ -78,6 +88,10 @@ export function useAppConfig({
   const sortStore = useSortStore();
   const filterStore = useFilterStore();
   const sidebarStore = useSidebarStore();
+  // The detached Lightbox window: its sort is the main window's. Loaded, the
+  // saved sort would replace it; saved, its Random seed would replace the
+  // main window's, and the main window would restart in another order.
+  const sortFromMainWindow = useLightboxWindowStore().isLightboxWindow;
 
   // The last config the server gave us, and the shape the PATCH is built
   // against. Kept here so nothing outside this composable can drift from it.
@@ -119,7 +133,9 @@ export function useAppConfig({
       // A stored seed means the sort is Random; `sort` then holds the last
       // other one (#3822). The seed goes in after the sort, because switching
       // to Random draws a new one.
-      if (Number.isInteger(cfg.random_sort_seed)) {
+      if (sortFromMainWindow) {
+        // Set by `?listing=` already.
+      } else if (Number.isInteger(cfg.random_sort_seed)) {
         sortStore.selectedSort = "RANDOM";
         sortStore.randomSeed = cfg.random_sort_seed;
       } else if (typeof sortValue === "string" && sortValue) {
@@ -160,7 +176,7 @@ export function useAppConfig({
       if (typeof cfg.theme_mode === "string" && cfg.theme_mode) {
         userPrefsStore.themeMode = cfg.theme_mode;
       }
-      if (typeof cfg.descending === "boolean") {
+      if (!sortFromMainWindow && typeof cfg.descending === "boolean") {
         sortStore.selectedDescending = cfg.descending;
       }
       if (typeof cfg.thumbnail_size_level === "number") {
@@ -182,7 +198,7 @@ export function useAppConfig({
       if (typeof cfg.sidebar_width === "number") {
         userPrefsStore.sidebarWidth = cfg.sidebar_width;
       }
-      if (cfg.stack_strictness != null) {
+      if (!sortFromMainWindow && cfg.stack_strictness != null) {
         sortStore.stackThreshold = String(cfg.stack_strictness);
       }
       config.sort_order = sortValue || sortStore.selectedSort;
@@ -233,8 +249,10 @@ export function useAppConfig({
           : config.stack_strictness;
       const similarityValue =
         cfg.similarity_character ?? cfg.selected_similarity_character;
-      sortStore.selectedSimilarityCharacter =
-        similarityValue ?? sortStore.selectedSimilarityCharacter ?? null;
+      if (!sortFromMainWindow) {
+        sortStore.selectedSimilarityCharacter =
+          similarityValue ?? sortStore.selectedSimilarityCharacter ?? null;
+      }
       const newHiddenTags = Array.isArray(cfg.hidden_tags)
         ? cfg.hidden_tags
         : [];
@@ -408,6 +426,10 @@ export function useAppConfig({
       if (Number.isFinite(parsed)) {
         patch.stack_strictness = parsed;
       }
+    }
+
+    if (sortFromMainWindow) {
+      for (const key of SORT_CONFIG_KEYS) delete patch[key];
     }
 
     const snapshot = configSnapshot.value || {};

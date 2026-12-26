@@ -9167,6 +9167,8 @@ watch(editPanelRef, (panel) => {
 function restoreHandoff(state) {
   if (!state) return;
   if (state.tab) chosenSidebarTab.value = state.tab;
+  // Only a reload onto the same picture carries this (`editDraft` below).
+  if (state.editDraft) paint.restoreDraft(state.editDraft);
   pendingInstruction = state.instruction || "";
   if (editPanelRef.value && pendingInstruction) {
     editPanelRef.value.setInstruction(pendingInstruction);
@@ -9179,6 +9181,8 @@ defineExpose({
   currentPicture: () => image.value,
   handoffState,
   restoreHandoff,
+  // The detached window keeps it over a reload onto a new listing.
+  editDraft: () => paint.draftState(),
   saveMedia,
   saveMediaAs,
   copyMedia,
