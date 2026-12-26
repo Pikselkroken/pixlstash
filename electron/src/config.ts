@@ -540,9 +540,12 @@ export function overlayDir(accel: Accel): string {
   return join(backendsRoot(), accel);
 }
 
+/** File name of the marker, for a pack under a root that is not in use. */
+export const OVERLAY_MARKER = 'OVERLAY.json';
+
 /** Marker written into an overlay once its install completed successfully. */
 export function overlayMarkerPath(accel: Accel): string {
-  return join(overlayDir(accel), 'OVERLAY.json');
+  return join(overlayDir(accel), OVERLAY_MARKER);
 }
 
 /** JSON state recording the active GPU accelerator (absent => bundled env). */
