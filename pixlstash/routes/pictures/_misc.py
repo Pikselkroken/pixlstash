@@ -68,6 +68,7 @@ from pixlstash.utils.query.predicate_filter import (
     json_id,
     numeric_id,
 )
+from pixlstash.utils.watermark import request_requires_metadata_strip
 
 from pixlstash.routes._helpers import picture_path_for
 from ._helpers import (
@@ -407,8 +408,11 @@ def register_routes(router, server):
         # vocabulary drawn from pictures within its granted resource. None ==
         # owner / unscoped == no filter (full list). An empty set means the
         # scope matched nothing, so return nothing rather than the full list.
+        # A link that removes the generation data gets no names from it either.
         allowed = fetch_scope_allowed_picture_ids(server, request)
-        if allowed is not None and not allowed:
+        if request_requires_metadata_strip(request) or (
+            allowed is not None and not allowed
+        ):
             return []
         allowed_ids = list(allowed) if allowed is not None else None
 
@@ -443,8 +447,11 @@ def register_routes(router, server):
         # vocabulary drawn from pictures within its granted resource. None ==
         # owner / unscoped == no filter (full list). An empty set means the
         # scope matched nothing, so return nothing rather than the full list.
+        # A link that removes the generation data gets no names from it either.
         allowed = fetch_scope_allowed_picture_ids(server, request)
-        if allowed is not None and not allowed:
+        if request_requires_metadata_strip(request) or (
+            allowed is not None and not allowed
+        ):
             return []
         allowed_ids = list(allowed) if allowed is not None else None
 
@@ -484,11 +491,16 @@ def register_routes(router, server):
         each. Every variant's LoRAs are read off one in-scope picture's own
         embedded ``prompt`` chunk, untyped: ComfyUI is never asked, so a fork
         into sampler passes is not told apart here (``get_recipe`` on
-        ``example_picture_id`` reads it typed).
+        ``example_picture_id`` reads it typed). Empty for a link that removes
+        the generation data.
         """
         allowed = fetch_scope_allowed_picture_ids(server, request)
         hub = getattr(server, "hub", None)
-        if hub is None or (allowed is not None and not allowed):
+        if (
+            hub is None
+            or request_requires_metadata_strip(request)
+            or (allowed is not None and not allowed)
+        ):
             return []
 
         def fetch(session: Session):

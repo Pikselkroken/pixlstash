@@ -49,9 +49,11 @@ from pixlstash.db_models import (
 )
 from pixlstash.pixl_logging import get_logger
 from pixlstash.utils.service.filter_helpers import (
+    GENERATION_DATA_REFUSAL,
     fetch_scope_allowed_set_ids,
     visible_project_ids,
 )
+from pixlstash.utils.watermark import request_requires_metadata_strip
 
 logger = get_logger(__name__)
 
@@ -567,6 +569,45 @@ def enforce_set_filter_scope(server, request: Request) -> None:
             )
 
 
+# Query parameters that keep the pictures made with a model, a LoRA or a
+# workflow.
+GENERATION_FILTER_QUERY_PARAMS: tuple[str, ...] = (
+    "comfyui_model",
+    "comfyui_lora",
+    "workflow",
+    "workflow_lora",
+)
+
+
+def enforce_generation_filter_allowed(request: Request) -> None:
+    """Raise 403 when a token that gets no generation data filters by it.
+
+    Which pictures such a filter keeps tells what each was made with, so a
+    share link that removes the generation data (#3143) may not send one. The
+    token's ``strip_metadata`` decides, not its resource: an unscoped READ
+    token can carry the choice too. The owner is never restricted.
+
+    Args:
+        request: The current FastAPI request.
+    """
+    if not request_requires_metadata_strip(request):
+        return
+    sent = [
+        param
+        for param in GENERATION_FILTER_QUERY_PARAMS
+        if param in request.query_params
+    ]
+    if sent:
+        logger.warning(
+            "enforce_generation_filter_allowed: a token without generation data "
+            "filtered by %s on %s %s; refusing",
+            ", ".join(sent),
+            request.method,
+            request.url.path,
+        )
+        raise HTTPException(status_code=403, detail=GENERATION_DATA_REFUSAL)
+
+
 # ---------------------------------------------------------------------------
 # Similarity sources: query parameters naming the object a search ranks against
 # ---------------------------------------------------------------------------
@@ -712,10 +753,12 @@ __all__ = [
     "enforce_project_scope",
     "enforce_project_filter_scope",
     "enforce_set_filter_scope",
+    "enforce_generation_filter_allowed",
     "enforce_similarity_source_scope",
     "resolve_tag_suggestion_picture_id",
     "ID_RESOLVERS",
     "PROJECT_FILTER_QUERY_PARAMS",
     "SET_FILTER_QUERY_PARAMS",
+    "GENERATION_FILTER_QUERY_PARAMS",
     "SIMILARITY_SOURCE_QUERY_PARAMS",
 ]
