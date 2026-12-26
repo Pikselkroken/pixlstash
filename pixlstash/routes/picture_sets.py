@@ -1323,7 +1323,8 @@ def create_router(server) -> APIRouter:
                 cards.append(build_card(None))
                 continue
             try:
-                img = exif_transposed(Image.open(resolved_path)).convert("RGB")
+                with server.vault.open_picture(resolved_path) as picture_file:
+                    img = exif_transposed(Image.open(picture_file)).convert("RGB")
             except Exception:
                 img = None
             cards.append(build_card(img))

@@ -3045,15 +3045,28 @@ and on the reads named in the list below:
   and its file is kept and recorded as kept. Library originals are not hashed.
   The check is sampled, so it stops a row from naming a different file; it is
   not a proof against a crafted file that matches the sampled bytes.
-- **For the owner, containment judges the stored path, not where a link
-  points; for a share link's recipient, it judges where the links lead.** The
+- **For the owner, containment judges the stored path, and a reference
+  picture's link also by where it leads; for a share link's recipient, it
+  always judges where the links lead.** The
   original-file serve (`GET /pictures/{id}.{ext}`) refuses a stored path that,
   after `..` is collapsed, does not lie under `Vault.library_picture_roots()`
   (`image_root` plus the validated reference roots), with the same 404 as a
   missing file and a logged reason. The check is `utils/path_utils.lexically_within`:
   the stored path is normalised but no symlink in it is followed, and the roots
   are accepted in both their spelled and resolved forms. So a symlink the owner
-  made, inside or outside the library, is served to the owner through the link.
+  made, inside or outside the library, is served to the owner through the link, with
+  one exception. A reference picture (a stored path outside `image_root`) whose
+  link leads into a protected folder is refused with the same 404
+  (`Vault.picture_link_refusal`, through
+  `reference_folder_validator.reference_link_refusal`). Anyone who can write to
+  a reference folder could otherwise expose such a file. Protected are the
+  folders PixlStash keeps its own files in (`Vault.data_folders`: every
+  registered library, the folder of `server-config.json` and `hub.db`, and
+  the per-user configuration and data folders) and the reference-folder
+  blocklist (`validate_reference_folder_path`). The folder nearest to the file
+  decides, so a reference folder inside the folder of a custom
+  `--server-config` stays readable. One that overlaps any other of PixlStash's
+  folders is no reference root at all (`own_folder_refusal`, above).
   A share link's recipient (`/share/{slug}`, or a READ token tied to a picture,
   set, character or project: `filter_helpers.is_resource_scoped_request`) is
   sent an original only through `Vault.open_contained_picture`: with every link
@@ -3065,10 +3078,17 @@ and on the reads named in the list below:
   `/share/{slug}` and `GET /pictures/{id}.{ext}` (one byte range at most), and
   in the zip export and the project export, which copy each picture from it into
   a private folder and leave out one it refuses. A link that stays inside those
-  roots is served to the recipient as its target. The serve
+  roots is served to the recipient as its target.
+  One helper answers all of these, `reference_folder_validator.folder_holding`.
+  It compares each folder above the resolved file by device and file number as
+  well as by spelling, because `realpath` keeps the letter case it was given and
+  a Mac's drive ignores case. The serve
   route normalises the stored path once and checks and opens that same value: a
   `..` cannot be checked in one spelling and opened in another. The reference
-  and root scans index such links as they did before this change. What keeps the
+  scan opens each new file through `Vault.open_picture`, which refuses the
+  same links and reads the target it checked, so such a link is never indexed;
+  the serve and the other readers check the link by name before they open the
+  file. The root scan indexes links as they are. What keeps the
   link trustworthy is that restore creates regular files only: it refuses every
   other archive member (`_safe_member_target`), except a hard link between two
   library files, which it copies (see "A backup stores every file in full"
@@ -3146,8 +3166,9 @@ and on the reads named in the list below:
   `\\?\C:` as another drive than `C:`. So a watch folder typed as
   `\\?\C:\<library folder>` was "not within" the library, and the #1223
   guard let it through with delete-after-import. `path_is_within`, the hub's
-  `_is_within` (`overlapping`, `refuse_overlapping_watch_or_reference_folder`)
-  and `bootstrap._folders_overlap` now compare `path_utils.plain_path` of both
+  `_is_within` (`overlapping`, `refuse_overlapping_watch_or_reference_folder`),
+  `bootstrap._folders_overlap`, `reference_folder_validator.canonical_path` and
+  the handle checks in `open_within` now compare `path_utils.plain_path` of both
   sides, which strips the prefix before a drive or a UNC share and keeps a
   volume GUID or device path, which has no plain spelling. A no-op off Windows.
   The reference folder validator uses the same helper: its system-folder

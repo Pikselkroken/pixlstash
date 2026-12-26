@@ -366,12 +366,7 @@ def final_path_of_handle(handle: int) -> str:
     buffer = ctypes.create_unicode_buffer(32768)
     if not api.GetFinalPathNameByHandleW(handle, buffer, len(buffer), 0):
         raise ctypes.WinError(ctypes.get_last_error())
-    resolved = buffer.value
-    if resolved.startswith(_EXTENDED_UNC_PREFIX):
-        return "\\\\" + resolved[len(_EXTENDED_UNC_PREFIX) :]
-    if resolved.startswith(_EXTENDED_PREFIX):
-        return resolved[len(_EXTENDED_PREFIX) :]
-    return resolved
+    return plain_path(buffer.value)
 
 
 def open_within(path: str, folder: str) -> BinaryIO:
@@ -406,7 +401,7 @@ def open_within(path: str, folder: str) -> BinaryIO:
         handle = open(resolved, "rb")
         try:
             resolved = final_path_of_handle(msvcrt.get_osfhandle(handle.fileno()))
-            if not is_within(resolved, folder):
+            if not is_within(resolved, plain_path(folder)):
                 raise OSError(f"{path} leads to {resolved}, outside {folder}")
         except BaseException:
             handle.close()

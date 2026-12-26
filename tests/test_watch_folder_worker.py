@@ -1739,8 +1739,13 @@ def test_a_watch_folder_that_leads_into_the_library_is_not_scanned(
         reads = []
         read_roots = server.vault.reference_folder_roots
 
+        # Only this thread's: the reference folder scan runs beside it, and reads
+        # the folders for each picture it opens.
+        scan_thread = threading.get_ident()
+
         def count_reads(**kwargs):
-            reads.append(1)
+            if threading.get_ident() == scan_thread:
+                reads.append(1)
             return read_roots(**kwargs)
 
         monkeypatch.setattr(server.vault, "reference_folder_roots", count_reads)
@@ -2569,6 +2574,51 @@ def test_a_watched_file_swapped_after_its_check_is_read_as_it_is_opened(
         ]
     else:
         assert pictures == []
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="junctions are Windows-only")
+def test_a_watch_folder_named_with_the_extended_prefix_imports_only_its_own_files(
+    tmp_path, monkeypatch
+):
+    """A folder can be named with the ``\\\\?\\`` prefix, and Windows spells an
+    open file's path without it. Wrong if a file in the folder is not imported
+    or, with delete after import, not deleted, or if a file whose folder is
+    swapped for a junction leading out after it was resolved is imported."""
+    import _winapi
+
+    root = Path(os.path.realpath(tmp_path))
+    watch = root / "watch"
+    outside = root / "outside"
+    (watch / "sub").mkdir(parents=True)
+    outside.mkdir()
+    Image.new("RGB", (8, 8), color=(0, 0, 200)).save(watch / "own.png")
+    Image.new("RGB", (8, 8), color=(0, 200, 0)).save(watch / "sub" / "picture.png")
+    Image.new("RGB", (8, 8), color=(200, 0, 0)).save(outside / "picture.png")
+    prefixed = "\\\\?\\" + str(watch)
+    target = os.path.join(prefixed, "sub", "picture.png")
+    swapped = []
+
+    def hook():
+        resolve = path_utils.real_path
+
+        def resolve_then_swap(path):
+            resolved = resolve(path)
+            if path == target and not swapped:
+                swapped.append(path)
+                (watch / "sub").rename(root / "scanned")
+                _winapi.CreateJunction(str(outside), str(watch / "sub"))
+            return resolved
+
+        monkeypatch.setattr(path_utils, "real_path", resolve_then_swap)
+
+    pictures = _run_watch_import(
+        tmp_path, monkeypatch, prefixed, hook, delete_after_import=True
+    )
+
+    assert swapped == [target], "the swap hook never ran"
+    assert [pic.original_file_name for pic in pictures] == ["own.png"]
+    assert not (watch / "own.png").exists()
+    assert (outside / "picture.png").exists()
 
 
 def test_a_sidecar_swapped_for_a_link_after_its_check_is_not_read(

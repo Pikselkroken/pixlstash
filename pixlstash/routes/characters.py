@@ -1774,11 +1774,12 @@ def create_router(server) -> APIRouter:
                     frame_rgb = cv2.cvtColor(frame_bgr, cv2.COLOR_BGR2RGB)
                     image = Image.fromarray(frame_rgb)
                 else:
-                    raw = Image.open(picture_path)
-                    raw.load()  # force HEIF/lazy decoders to materialise before conversion
-                    # Turned upright, as face boxes are on the picture as shown;
-                    # the copy detaches it from any HEIF CtxImage context.
-                    image = exif_transposed(raw).convert("RGB").copy()
+                    with server.vault.open_picture(picture_path) as picture_file:
+                        raw = Image.open(picture_file)
+                        raw.load()  # force HEIF/lazy decoders to materialise before conversion
+                        # Turned upright, as face boxes are on the picture as shown;
+                        # the copy detaches it from any HEIF CtxImage context.
+                        image = exif_transposed(raw).convert("RGB").copy()
             except Exception:
                 raise HTTPException(
                     status_code=404, detail="Failed to crop face thumbnail"

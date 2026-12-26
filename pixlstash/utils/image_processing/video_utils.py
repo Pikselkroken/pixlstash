@@ -6,7 +6,7 @@ import os
 import struct
 import sys
 from datetime import datetime, timedelta, timezone
-from typing import List, Optional
+from typing import BinaryIO, List, Optional
 
 import numpy as np
 from PIL import Image
@@ -385,19 +385,28 @@ class VideoUtils:
         parsed. A file that cannot be read raises ``OSError``: it cannot be
         imported either, so it is not given its modified time as a date.
         """
+        with open(file_path, "rb") as handle:
+            return VideoUtils.extract_created_at_from_handle(handle, file_path)
+
+    @staticmethod
+    def extract_created_at_from_handle(
+        handle: BinaryIO, file_path: str
+    ) -> Optional[datetime]:
+        """``extract_created_at_from_file`` for a file the caller opened;
+        *file_path* only names it in the log.
+        """
         try:
-            with open(file_path, "rb") as handle:
-                file_size = os.fstat(handle.fileno()).st_size
-                moov = _find_box(handle, 0, file_size, b"moov")
-                if moov is None:
-                    return None
-                offset, size = moov
-                header = _find_box(handle, offset, offset + size, b"mvhd")
-                if header is None:
-                    return None
-                handle.seek(header[0])
-                # Version, flags and the creation time are the first 12 bytes.
-                return _movie_created_at(handle.read(min(header[1], 12)))
+            file_size = os.fstat(handle.fileno()).st_size
+            moov = _find_box(handle, 0, file_size, b"moov")
+            if moov is None:
+                return None
+            offset, size = moov
+            header = _find_box(handle, offset, offset + size, b"mvhd")
+            if header is None:
+                return None
+            handle.seek(header[0])
+            # Version, flags and the creation time are the first 12 bytes.
+            return _movie_created_at(handle.read(min(header[1], 12)))
         # A 64-bit box size can be an offset no seek takes (ValueError).
         except (struct.error, ValueError) as exc:
             logger.debug("Could not read the movie header of %s: %s", file_path, exc)

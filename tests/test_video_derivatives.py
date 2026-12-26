@@ -397,7 +397,13 @@ def test_an_indexed_video_is_dated_without_reading_its_media(
 
     monkeypatch.setattr(builtins, "open", counting_open)
     if build == "reference_scan":
-        task = ReferenceFolderScanTask(None, 1, str(tmp_path), str(tmp_path))
+        task = ReferenceFolderScanTask(
+            None,
+            1,
+            str(tmp_path),
+            str(tmp_path),
+            open_picture=lambda path: open(path, "rb"),
+        )
         # `_run_task` loads the caption plan before any build; this calls the
         # builder alone, so it sets one that reads no captions.
         task._caption_plan = CaptionReadPlan(None, None, False)

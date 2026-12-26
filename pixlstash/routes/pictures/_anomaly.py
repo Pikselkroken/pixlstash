@@ -184,7 +184,16 @@ def register_routes(router, server):
             return {"picture_id": pic_id, "tag": tag_clean, **cached}
 
         try:
-            with Image.open(file_path) as pil_img:
+            picture_file = server.vault.open_picture(file_path)
+        except OSError as exc:
+            logger.warning(
+                "anomaly_region: picture id=%s could not be opened: %s", pic_id, exc
+            )
+            raise HTTPException(
+                status_code=404, detail=f"File not found for picture id={pic_id}"
+            ) from exc
+        try:
+            with picture_file, Image.open(picture_file) as pil_img:
                 # The review card lays the region over the picture as shown.
                 rgb_image = exif_transposed(pil_img).convert("RGB")
         except FileNotFoundError as exc:
