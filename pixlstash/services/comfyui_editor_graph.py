@@ -71,6 +71,7 @@ _PROPERTY_KEYS = (["Node name for S&R", "cnr_id", "aux_id", "ver"], [])
 _BOUNDARY_KEYS = ([], ["id", "bounding", "pinned"])
 # One row of a LoRA stack, which names its own values and no class declares.
 _LORA_ROW = frozenset({"on", "lora", "strength", "strengthTwo", "type"})
+_LORA_HEADER = {"type": "PowerLoraLoaderHeaderWidget"}
 _CONTROLS = frozenset({"fixed", "increment", "decrement", "randomize", "image"})
 # The node's id in the workflow, on one the editor had to number anew.
 _OWN_ID = "pixlstash_id"
@@ -569,12 +570,26 @@ def _name_at(node: dict, position: int, object_info: dict) -> str | None:
     return None
 
 
+def _modes(document: dict) -> dict[str, object]:
+    """Whether each node runs: a bypassed one hands on what it is given."""
+    return {
+        _same([where, str(node.get("id"))]): node.get("mode") or 0
+        for where, node in _all_nodes(document)
+        if node.get("type") not in _NOTES
+    }
+
+
 def _skeleton(document: dict) -> str:
-    """Everything that decides which field a value of *document* ends up in,
-    and none of the values: while it is the same, so is every field."""
+    """Everything but :func:`_modes` that decides which field a value of
+    *document* ends up in, and none of the values: while both are the same, so
+    is every field."""
     found = []
     for holder in [document, *_subgraphs(document)]:
-        origins, leaves = {}, []
+        origins, leaves, landed = {}, [], []
+        slots = {
+            str(n.get("id")): _dicts(n.get("inputs"))
+            for n in _dicts(holder.get("nodes"))
+        }
         out = holder.get("outputNode")
         out = str(out.get("id")) if isinstance(out, dict) else "-20"
         links = holder.get("links")
@@ -586,6 +601,10 @@ def _skeleton(document: dict) -> str:
             if not isinstance(link, list) or len(link) < 5:
                 continue
             origins[str(link[0])] = [str(link[1]), link[2]]
+            # A link says its end by number, and the input there by the link.
+            if link[4] in range(len(into := slots.get(str(link[3]), []))):
+                name = str(into[link[4]].get("name"))
+                landed.append([str(link[3]), name, str(link[1]), link[2]])
             if str(link[3]) == out:
                 leaves.append([link[4], str(link[1]), link[2]])
         nodes = []
@@ -602,7 +621,6 @@ def _skeleton(document: dict) -> str:
                 [
                     str(node.get("id")),
                     kind,
-                    node.get("mode") or 0,
                     sorted(wired, key=_same),
                     properties.get("proxyWidgets")
                     if isinstance(properties, dict)
@@ -618,6 +636,7 @@ def _skeleton(document: dict) -> str:
                 "" if holder is document else str(holder.get("id")),
                 [str(e.get("name")) for e in _dicts(holder.get("inputs"))],
                 sorted(leaves, key=_same),
+                sorted(landed, key=_same),
                 sorted(nodes, key=_same),
             ]
         )
@@ -688,22 +707,34 @@ def _shareable(
                 or (
                     not feeds
                     and isinstance(value, dict)
-                    and _LORA_ROW.issuperset(value)
+                    and (
+                        (_LORA_ROW.issuperset(value) and "lora" in value)
+                        or value == _LORA_HEADER
+                    )
                     and not any(isinstance(v, (dict, list)) for v in value.values())
                 )
             )
 
-        def emptied(value):
-            return value if may_leave(value) else type(value)()
+        def emptied(value, name):
+            # An object may name its own values, but not over the name it is under.
+            if may_leave(value) and not (isinstance(value, dict) and is_secret(name)):
+                return value
+            return type(value)()
 
         values = node.get("widgets_values")
         if isinstance(values, list):
-            values = [emptied(v) for v in values]
+            values = [
+                emptied(
+                    v,
+                    (isinstance(v, dict) and _name_at(node, i, object_info)) or "",
+                )
+                for i, v in enumerate(values)
+            ]
         elif isinstance(values, dict):
             values = {
                 k: v
                 if isinstance(v, str) and k in own_names and not is_secret(k)
-                else emptied(v)
+                else emptied(v, k)
                 for k, v in values.items()
                 if k in own_names
             }
@@ -814,6 +845,7 @@ def _shareable(
         "odd": odd,
         "ids": ids,
         "skeleton": _skeleton(document),
+        "modes": _modes(document),
     }
 
 
@@ -972,38 +1004,65 @@ def put_back(
     # As they came: a text put back is no longer empty.
     as_sent = {(w, str(n.get("id"))): n for w, n in _all_nodes(sent)}
     ids = {tuple(key) for key in removed.get("ids") or []}
-    new_kinds = {str(n.get("type")) for key, n in nodes.items() if key not in ids}
+    new: dict[str, list] = {}
+    for key, node in nodes.items():
+        if key not in ids:
+            new.setdefault(str(node.get("type")), []).append(node)
+    modes, before = _modes(sent), removed.get("modes") or {}
+    switched = {k for k in modes.keys() | before if modes.get(k) != before.get(k)}
     new_holder = any(w not in {where for where, _id in ids} for w in holders if w)
     entries = removed.get("left") or []
     placed = []
+    moved: dict[str, dict] = {}
+
+    def put(target: dict, path: list, value) -> None:
+        holder = _holder_of(target, path)
+        if _at(holder, path[-1]) not in _NOTHING:
+            return
+        if isinstance(holder, dict) and isinstance(path[-1], str):
+            holder[path[-1]] = value
+        elif isinstance(holder, list) and isinstance(path[-1], int):
+            if path[-1] < len(holder):
+                holder[path[-1]] = value
+
     for entry in entries:
         where, node_id, kind, path, value, *place = entry
         is_widget = node_id is not None and path[0] == "widgets_values"
         key = (where, str(node_id))
         target = holders.get(where) if node_id is None else nodes.get(key)
-        if target is None or (node_id is not None and target.get("type") != kind):
-            # Deleted, unless something new could be it.
-            if target is None and not (
-                (is_widget and kind in new_kinds) or (node_id is None and new_holder)
-            ):
+        if target is None:
+            if node_id is None:
+                if not new_holder:
+                    placed.append(entry)
+            elif kind not in new:
+                # Deleted, and what it held with it.
                 placed.append(entry)
+            elif not is_widget:
+                moved.setdefault(kind, {}).setdefault(key, []).append(entry)
+            continue
+        if node_id is not None and target.get("type") != kind:
             continue
         if is_widget and not _is_same_widget(
             as_sent[key],
             path,
             place[0] if place else None,
             object_info,
-            same,
+            # Its own switch does not change where its values go.
+            same and switched <= {_same(list(key))},
         ):
             continue
         placed.append(entry)
-        holder = _holder_of(target, path)
-        if _at(holder, path[-1]) in _NOTHING:
-            if isinstance(holder, dict) and isinstance(path[-1], str):
-                holder[path[-1]] = value
-            elif isinstance(holder, list) and isinstance(path[-1], int):
-                if path[-1] < len(holder):
-                    holder[path[-1]] = value
+        put(target, path, value)
+    for kind, gone in moved.items():
+        # Settings of nodes that moved: theirs again where they all had the same.
+        settings = [[entry[3:5] for entry in held] for held in gone.values()]
+        if any(held != settings[0] for held in settings):
+            continue
+        for held in gone.values():
+            placed.extend(held)
+        for node in new[kind]:
+            for path, value in deepcopy(settings[0]):
+                put(node, path, value)
     for where, node in removed.get("odd") or []:
         holder = holders.get(where) or {}
         if isinstance(holder.get("nodes"), list):
@@ -1014,6 +1073,7 @@ def put_back(
         "left": placed,
         "ids": [list(key) for key in nodes],
         "skeleton": _skeleton(sent),
+        "modes": modes,
     }
 
 

@@ -2481,6 +2481,36 @@ def test_a_text_goes_with_a_deleted_node_but_not_with_a_moved_one():
     assert apart is not None
 
 
+def test_the_settings_of_a_moved_node_follow_it():
+    """Unknown properties: many nodes have some, and most have the same."""
+    ones = [_bypassed(id=i, widgets_values=[], properties={"p": "x"}) for i in (8, 9)]
+    _layout, document, removed = _sent(*ones)
+    for node in document["nodes"][-2:]:
+        node["id"] += 10
+    back, apart = put_back(document, removed, _KEYED)
+    assert apart is None
+    assert [n["properties"].get("p") for n in back["nodes"][-2:]] == ["x", "x"]
+    # Which of two is not told: kept with the workflow here.
+    ones[0]["properties"] = {"p": "y"}
+    _layout, document, removed = _sent(*ones)
+    for node in document["nodes"][-2:]:
+        node["id"] += 10
+    assert put_back(document, removed, _KEYED)[1] is not None
+
+
+def test_switching_a_node_on_keeps_its_text_and_switching_another_does_not():
+    nodes, definitions = _instance("name")
+    _layout, document, removed = _sent(*nodes, definitions=definitions)
+    [node] = [n for n in document["nodes"] if n["id"] == 9]
+    node["mode"] = 0
+    back, apart = put_back(document, removed, _KEYED)
+    assert apart is None
+    assert [n["widgets_values"] for n in back["nodes"] if n["id"] == 9] == [[SECRET]]
+    # Bypassed, it hands on what it is given: the value may go elsewhere.
+    document["definitions"]["subgraphs"][0]["nodes"][0]["mode"] = 0
+    assert put_back(document, removed, _KEYED)[1] is not None
+
+
 def test_what_a_rebuilt_document_lacks_stays_with_the_workflow_here():
     """Its layout only opens while the wires are as they were."""
     nodes = [_bypassed(widgets_values=["mine", SECRET])]
@@ -2498,6 +2528,11 @@ def test_a_bypassed_lora_stack_goes_along_and_comes_back():
     _layout, document, removed = _sent(_bypassed(type="Gone", widgets_values=values))
     node = document["nodes"][-1]
     assert node["widgets_values"] == [*values[:3], {}, ""]
+    _layout, no_row, _removed = _sent(
+        _bypassed(type="Gone", widgets_values=[{"type": SECRET}, {"on": SECRET}]),
+        _bypassed(id=10, widgets_values=["n", {"on": True, "lora": SECRET}]),
+    )
+    assert SECRET not in json.dumps(no_row)
     # Its rows are its own to drop: the one kept here has no sure place then.
     assert put_back(document, removed, _KEYED)[1] is None
     node["widgets_values"].pop(2)

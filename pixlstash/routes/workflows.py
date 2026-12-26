@@ -15876,8 +15876,8 @@ def create_router(server) -> APIRouter:
         # Cached: only a bypass and the installed check ask it, and a save
         # from ComfyUI's own page arrives often.
         object_info = _owner_object_info()
-        if not payload.as_new and is_draft(hub, workflow_id):
-            return _finish_draft(request, workflow, payload, source, object_info)
+        if is_draft(hub, workflow_id):
+            return _finish_draft(request, workflow, card, payload, source, object_info)
         before = _card_source(card, workflow_id=workflow_id, object_info=object_info)
         recipe = _defaults(hub, workflow_id)
         # What waited, where the graph was read with it applied: its stages
@@ -16138,7 +16138,7 @@ def create_router(server) -> APIRouter:
         )
 
     def _finish_draft(
-        request: Request, workflow, payload, source: str, object_info
+        request: Request, workflow, card, payload, source: str, object_info
     ) -> WorkflowGraphSaved:
         """Store ComfyUI's graph of a draft as its next version (#2000).
 
@@ -16147,13 +16147,35 @@ def create_router(server) -> APIRouter:
         and no prompt, seed or parameter is held back. What a save always
         does still holds: a person's LoRA is left out and the empty loader
         for people comes off, and `editor` is kept as the layout. The version
-        this makes holds an API graph, which ends the draft.
+        this makes holds an API graph, which ends the draft. Sent `as_new`, it
+        is a workflow of its own and the draft stays one.
         """
         hub = _hub()
         workflow_id = workflow.workflow_id
         graph = deepcopy(api_graph(payload.workflow))
         left_out = _left_out_people(hub, graph, object_info)
         run_service.take_out_empty_adapter_loaders(graph)
+        if payload.as_new:
+            name, landed = _store_copy(
+                hub,
+                download_stem(payload.name or "")
+                or _file_stem(card, workflow.name or ""),
+                graph,
+                {},
+                "duplicate",
+                workflow,
+                card,
+            )
+            _announce(request, [landed], "imported")
+            _keep_layout(landed, payload.editor, graph, left_out)
+            return WorkflowGraphSaved(
+                workflow_id=landed,
+                name=name,
+                version=1,
+                new_workflow=True,
+                reason="It was sent to be saved as a new workflow.",
+                left_out=left_out,
+            )
         _document, current = manual_document_and_version(hub, workflow_id)
 
         def also(conn, _made: int) -> None:
@@ -16306,6 +16328,9 @@ def create_router(server) -> APIRouter:
                 # One laid out anew lacks what the layout kept here has.
                 editor=None if removed.get("rebuilt") and apart is None else document,
                 as_new=apart is not None,
+                name=None
+                if apart is None
+                else f"{copy['name'][: MAX_LABEL_LENGTH - 20]} (Comfy Cloud)",
                 opening=copy["opening"],
                 read_version=copy["version"],
                 # Only what was in the copy is cleared: what the owner changed

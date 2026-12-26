@@ -31834,7 +31834,7 @@ def test_a_template_that_does_not_convert_is_a_draft_until_comfyui_saves_it(
     assert opened["editor"]["nodes"][0]["type"] == "UNETLoader"
     assert opened["editor"]["extra"]["pixlstash_workflow_id"] == workflow_id
 
-    # A save sent as a new workflow is not the draft's: it is left a draft.
+    # A save sent as a new workflow is one, and the draft is left a draft.
     graph = {
         "1": {"class_type": "UNETLoader", "inputs": {"unet_name": _SHELF_FILENAME}},
         "3": {
@@ -31843,7 +31843,10 @@ def test_a_template_that_does_not_convert_is_a_draft_until_comfyui_saves_it(
         },
     }
     r = _put_graph(workflow_env, workflow_id, graph, as_new=True)
-    assert r.status_code == 409, r.text
+    assert r.status_code == 200, r.text
+    assert r.json()["new_workflow"] is True
+    assert r.json()["workflow_id"] != workflow_id
+    assert _card(owner, r.json()["workflow_id"])["draft"] is False
     assert _card(owner, workflow_id)["draft"] is True
 
     # ComfyUI's save of it is its graph from then on.
