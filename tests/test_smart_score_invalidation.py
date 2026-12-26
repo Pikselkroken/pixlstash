@@ -203,6 +203,11 @@ def _set_smart_score(server, pic_id, value=0.5, with_embedding=True):
     # deliberately controlled intermediate score state. Stop the finder before
     # making that state visible so it cannot claim the row between assertions.
     quiesce_background_work(server)
+    _store_smart_score(server, pic_id, value, with_embedding)
+
+
+def _store_smart_score(server, pic_id, value=0.5, with_embedding=True):
+    """Write the score and leave the planner's finders as they are."""
 
     def _apply(session):
         pic = session.get(Picture, pic_id)
@@ -1916,11 +1921,10 @@ def test_duplicate_upload_with_a_flaw_caption_invalidates():
     try:
         pic_id = _upload_picture(client)
         _seed_prediction(server, pic_id, PENALISED_TAG, confidence=0.9)
-        # The import needs the planner that _set_smart_score stops. Without the
+        # The import needs the finders that _set_smart_score takes out. Without the
         # scorer's finder, nothing scores the picture again before the read below.
         server.vault._work_planner.detach_finders([TaskType.SMART_SCORE])
-        _set_smart_score(server, pic_id, 0.5)
-        server.vault._work_planner.start()
+        _store_smart_score(server, pic_id, 0.5)
 
         # A caption file counts as tags only with two or more of them.
         caption = f"{PENALISED_TAG}, {CONTENT_TAG}"
