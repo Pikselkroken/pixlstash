@@ -27,6 +27,7 @@ from pixlstash.db_models import Picture
 from pixlstash.db_models.user import User
 from pixlstash.pixl_logging import get_logger
 from pixlstash.routes._helpers import content_disposition
+from pixlstash.utils.image_processing.colour_profile import convert_for_display
 from pixlstash.utils.image_processing.generation_data import strip_generation_data
 from pixlstash.utils.image_processing.image_utils import (
     ImageUtils,
@@ -172,13 +173,19 @@ def derived_render(
         out_fmt = transcode_to or source_format or fmt_lower.upper()
         if out_fmt.upper() in ("JPG", "JPEG"):
             out_fmt = "JPEG"
-            pil_img = pil_img.convert("RGB")
+            pil_img = convert_for_display(
+                pil_img, source=getattr(source, "name", source)
+            )
             save_kwargs = {"quality": 92}
         else:
             save_kwargs = {}
             if out_fmt.upper() == "PNG" and pil_img.mode not in PNG_WRITABLE_MODES:
                 has_alpha = "A" in pil_img.getbands()
-                pil_img = pil_img.convert("RGBA" if has_alpha else "RGB")
+                pil_img = convert_for_display(
+                    pil_img,
+                    "RGBA" if has_alpha else "RGB",
+                    source=getattr(source, "name", source),
+                )
             if out_fmt.upper() == "PNG" and png_text:
                 png_info = PngInfo()
                 for text_key, text_value in png_text.items():

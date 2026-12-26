@@ -22,8 +22,8 @@ same empty values, and keeps its workflow keys when its file cannot be read
 
 Data only: no schema change, so ``SCHEMA_FLOOR`` stays where it is.
 
-Revision ID: 0175_rescan_a1111_pictures_for_their_models
-Revises: 0174_add_tag_source
+Revision ID: 0177_rescan_a1111_pictures_for_their_models
+Revises: 0176_rebuild_16_bit_grey_picture_data
 Create Date: 2026-12-18
 """
 
@@ -33,8 +33,8 @@ import sqlalchemy as sa
 from alembic import op
 
 # revision identifiers, used by Alembic.
-revision: str = "0175_rescan_a1111_pictures_for_their_models"
-down_revision: Union[str, None] = "0174_add_tag_source"
+revision: str = "0177_rescan_a1111_pictures_for_their_models"
+down_revision: Union[str, None] = "0176_rebuild_16_bit_grey_picture_data"
 branch_labels: Union[str, Sequence[str], None] = None
 depends_on: Union[str, Sequence[str], None] = None
 

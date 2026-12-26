@@ -107,6 +107,7 @@ from pixlstash.utils.media_files import (
     is_cached_render,
     is_hidden_entry,
     is_supported_media_file,
+    library_data_folders,
 )
 from pixlstash.utils.library_roots import (
     holding_folder_overlap_lock,
@@ -763,7 +764,11 @@ def register_reference_folder(
 def library_own_folders(image_root: str) -> set[str]:
     """Realpaths of the folders under *image_root* that no walk may index."""
     return {
-        os.path.realpath(os.path.join(image_root, name)) for name in LIBRARY_OWN_FOLDERS
+        os.path.realpath(path)
+        for path in (
+            *(os.path.join(image_root, name) for name in LIBRARY_OWN_FOLDERS),
+            *library_data_folders(image_root),
+        )
     }
 
 

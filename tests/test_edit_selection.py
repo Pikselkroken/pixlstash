@@ -14,7 +14,13 @@ from sqlmodel import Session, delete
 from pixlstash.db_models import Picture
 from pixlstash.image_plugins.registry import get_image_plugin_manager
 from pixlstash.server import Server
-from pixlstash.services.edit_selection import Selection, render_mask, upright_size
+from pixlstash.services.edit_selection import (
+    Selection,
+    load_upright,
+    render_mask,
+    upright_size,
+)
+from tests.cmyk_vectors import assert_shows_through_profile, cmyk_picture, cmyk_profile
 
 # Left half red, right half blue, 40 x 20.
 PICTURE = np.zeros((20, 40, 3), dtype=np.uint8)
@@ -128,6 +134,17 @@ def test_upright_size_is_the_size_shown(tmp_path, fmt, orientation):
     Image.new("RGB", (80, 60)).save(path, fmt, exif=exif.tobytes())
 
     assert upright_size(str(path)) == (60, 80)
+
+
+def test_a_cmyk_picture_is_selected_in_the_colours_its_profile_gives(tmp_path):
+    """The wand and the mask preview read a CMYK picture as it shows, through
+    its embedded profile, not with the inks taken as plain numbers."""
+    profile = cmyk_profile()
+    data = cmyk_picture(profile)
+    path = tmp_path / "print.jpg"
+    path.write_bytes(data)
+
+    assert_shows_through_profile(load_upright(str(path)), data, profile)
 
 
 def test_the_crop_plugin_cuts_the_box_given_as_fractions():
