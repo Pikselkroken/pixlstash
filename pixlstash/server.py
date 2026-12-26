@@ -6,6 +6,7 @@ import sqlite3
 import json
 import re
 import secrets
+import signal
 import socket
 import asyncio
 import threading
@@ -28,7 +29,6 @@ from fastapi import (
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, Response
 from fastapi.staticfiles import StaticFiles
-from fastapi.encoders import jsonable_encoder
 from fastapi.exceptions import RequestValidationError
 from pydantic import BaseModel, ConfigDict, Field
 from pillow_heif import register_heif_opener
@@ -40,8 +40,15 @@ from pixlstash.db_models import (
 
 from pixlstash.auth import AuthService, LoginRequest, uvicorn_forwarded_allow_ips
 from pixlstash.authz import AUTHZ_GATE_ENFORCING, AuthzGate
-from pixlstash.listeners import ListenersMixin, _get_lan_ip
+from pixlstash.listeners import (
+    GRACEFUL_SHUTDOWN_TIMEOUT_S,
+    ListenersMixin,
+    _get_lan_ip,
+    listen_address,
+    local_url,
+)
 from pixlstash.maintenance import MaintenanceMixin
+from pixlstash.mcp_server import record_server_address
 from pixlstash.openapi_custom import (
     API_DESCRIPTION,
     API_OPENAPI_TAGS,
@@ -73,6 +80,7 @@ from pixlstash.hub.bootstrap import (
 from pixlstash.hub.registry import LibraryRegistry
 from pixlstash.services.e2e_seed_service import seed_reference_folder
 from pixlstash.services.e2e_workflow_seed import seed_workflows
+from pixlstash.services.library_downgrade import downgrade_target
 from pixlstash.services.library_switch_service import LibrarySwitchService
 from pixlstash.services.workflow_bindings import migrate_workflow_folder
 from pixlstash.services.workflow_events import announce_changed_workflows
@@ -116,6 +124,7 @@ from pixlstash.routes.characters_faces import (
 )
 from pixlstash.routes.picture_sets import create_router as create_picture_sets_router
 from pixlstash.routes.projects import create_router as create_projects_router
+from pixlstash.routes.projects import max_attachment_bytes
 from pixlstash.routes.tags import create_router as create_tags_router
 from pixlstash.routes.stacks import create_router as create_stacks_router
 from pixlstash.routes.dedup import create_router as create_dedup_router
@@ -200,9 +209,10 @@ from pixlstash.utils.path_mapper import PathMapper
 from pixlstash.utils.library_layout import names_windows_device
 from pixlstash.utils.path_utils import path_is_within
 from pixlstash.utils.rate_limiter import RateLimitMiddleware
-from pixlstash.routes._helpers import SearchUploadLengthMiddleware
+from pixlstash.routes._helpers import RequestBodyLimit, SearchUploadLengthMiddleware
 from pixlstash.utils.request_origin import OriginClientMiddleware
 from pixlstash.utils.snapshot_compression import sweep_snapshot_scratch
+from pixlstash.utils.service.caption_utils import stored_undesired_tags
 from pixlstash.utils.service.share_copies import share_copies_root, sweep_share_copies
 from pixlstash.utils.service.smart_set_refresher import SmartSetRefresher
 from pixlstash.services.edit_copies import (
@@ -315,6 +325,15 @@ class VersionResponse(BaseModel):
             "Absent on every other install."
         ),
     )
+    downgrade_to: str | None = Field(
+        default=None,
+        description=(
+            "The release `POST /libraries/active/downgrade` takes the open "
+            "library down to: 2.0.4, on every build after it. Null on 2.0.4 "
+            "itself."
+        ),
+        examples=["2.0.4"],
+    )
 
 
 class SessionStatusResponse(BaseModel):
@@ -323,6 +342,14 @@ class SessionStatusResponse(BaseModel):
     model_config = ConfigDict(extra="allow")
 
     status: str
+    epoch: str | None = Field(
+        default=None,
+        description=(
+            "The updates socket's epoch now. A tab reads it before its first "
+            "reads and compares it with its first `connected` frame, so a "
+            "library switch in between reloads the tab."
+        ),
+    )
 
 
 class NetworkInfoResponse(BaseModel):
@@ -937,6 +964,12 @@ class Server(
         if _lan_ip and _lan_ip not in ("127.0.0.1", "localhost"):
             _cors_hosts.append(re.escape(_lan_ip))
         self.allow_origin_regex = r"^https?\://(" + "|".join(_cors_hosts) + r")(:\d+)?$"
+        # Added first, so it sits inside every BaseHTTPMiddleware: their task
+        # group wraps the limit's 413 in an ExceptionGroup, which FastAPI
+        # 0.138 answers as a 400 body-parsing error.
+        self.api.add_middleware(
+            RequestBodyLimit, attachment_bytes=lambda: max_attachment_bytes(self)
+        )
         self.api.add_middleware(
             CORSMiddleware,
             allow_origins=self.allow_origins,
@@ -944,8 +977,12 @@ class Server(
             allow_credentials=True,
             allow_methods=["*"],
             allow_headers=["*"],
-            # The skin-detail preview's counts, which the lightbox reads off the response.
-            expose_headers=["X-Skin-Detail-Drawn", "X-Skin-Detail-Skipped"],
+            # The skin-detail preview's counts and the layers already on the picture, which the lightbox reads.
+            expose_headers=[
+                "X-Skin-Detail-Drawn",
+                "X-Skin-Detail-Skipped",
+                "X-Skin-Detail-Applied",
+            ],
         )
         # Captures the originating tab's ``X-Client-Id`` header into
         # ``request.state.origin_client_id`` / ``origin_client_id_var`` so
@@ -1227,6 +1264,9 @@ class Server(
             else getattr(self._user, "max_vram_gb", None)
         )
         vault.set_max_vram_usage_gb(effective_vram_gb)
+        vault.set_undesired_tags(
+            stored_undesired_tags(getattr(self._user, "undesired_tags", None))
+        )
         # Initialise tagger_settings from the stored JSON (fills defaults for any
         # missing plugin entries so the engine always has a complete config).
         if self._user is not None:
@@ -1467,31 +1507,26 @@ class Server(
     def run(self):
         self._shutdown_on_lifespan = True
         version = self._get_version()
-        host = self._server_config.get("host", "127.0.0.1")
-        port = self._server_config.get("port", 9537)
-        # Env overrides (honoured by the Docker entrypoint and the Electron
-        # desktop shell, which binds the backend to a free loopback port).
-        # An unset/blank value leaves the config-derived value untouched.
-        host = os.environ.get("PIXLSTASH_HOST", "").strip() or host
-        _port_override = os.environ.get("PIXLSTASH_PORT", "").strip()
-        if _port_override:
-            try:
-                port = int(_port_override)
-            except ValueError:
-                logger.warning(
-                    "Ignoring invalid PIXLSTASH_PORT=%r (not an integer).",
-                    _port_override,
-                )
+        host, port = listen_address(self._server_config)
         # Desktop shell: the window reaches the backend over an ephemeral
         # loopback HTTP port, and remote access (if enabled) is a *second*,
         # independent listener. This needs two bound sockets in one process,
         # which uvicorn.run() can't express, so it has its own launch path.
         if os.environ.get("PIXLSTASH_INSTALL_TYPE", "").strip().lower() == "electron":
+            # pixlstash-mcp, started by an agent on this computer, reads this
+            # to find the window; the configured port is bound only for remote
+            # access.
+            record_server_address(
+                self._server_config_path, local_url("http", host, port)
+            )
             self._run_electron_listeners(version, host, port)
             return
 
         scheme = "https" if self._server_config.get("require_ssl", False) else "http"
         server_url = f"{scheme}://{host}:{port}"
+        # The config does not name an address set by PIXLSTASH_HOST or
+        # PIXLSTASH_PORT, so pixlstash-mcp could not find this server from it.
+        record_server_address(self._server_config_path, local_url(scheme, host, port))
         self._print_banner(version, [("Server", server_url)])
         uvicorn_kwargs = dict(
             host=host,
@@ -1501,6 +1536,7 @@ class Server(
             forwarded_allow_ips=uvicorn_forwarded_allow_ips(
                 self._server_config.get("trusted_proxies") or []
             ),
+            timeout_graceful_shutdown=GRACEFUL_SHUTDOWN_TIMEOUT_S,
         )
         if self._server_config.get("require_ssl", False):
             uvicorn_kwargs["ssl_keyfile"] = self._server_config.get("ssl_keyfile")
@@ -1513,6 +1549,20 @@ class Server(
         # multi-listener path. ``uvicorn.run`` hides that handle.
         listener = uvicorn.Server(uvicorn.Config(self.api, **uvicorn_kwargs))
         self._uvicorn_servers = [listener]
+        # After its own shutdown, uvicorn raises each signal it caught again
+        # under the handler it found. Under the default action SIGTERM, and
+        # SIGBREAK from Ctrl+Break on Windows, would end the process before
+        # ``finally`` runs, so they raise the same KeyboardInterrupt as Ctrl-C.
+        # Like uvicorn, only the main thread may set handlers; elsewhere
+        # uvicorn captures no signal, so there is none to raise again.
+        stop_signals = []
+        if threading.current_thread() is threading.main_thread():
+            stop_signals = [signal.SIGTERM]
+            if hasattr(signal, "SIGBREAK"):
+                stop_signals.append(signal.SIGBREAK)
+        previous_handlers = {
+            sig: signal.signal(sig, signal.default_int_handler) for sig in stop_signals
+        }
         try:
             listener.run()
         except KeyboardInterrupt:
@@ -1520,10 +1570,11 @@ class Server(
             # must not print a traceback. ``uvicorn.run()`` swallows this for
             # exactly that reason; constructing the listener above to keep its
             # handle opts out of that wrapper, so the suppression has to be
-            # repeated here. SIGTERM is unaffected either way: uvicorn captures
-            # it, sets ``should_exit`` and returns normally.
+            # repeated here. SIGTERM and SIGBREAK arrive here too (see above).
             logger.info("Interrupted; shutting down.")
         finally:
+            for sig, handler in previous_handlers.items():
+                signal.signal(sig, handler)
             if getattr(self, "vault", None) is not None:
                 self._close_active_vault()
             self._close_hub()
@@ -1571,14 +1622,9 @@ class Server(
             # listener and only apply when it is enabled. Report what is actually
             # serving rather than the config, which previously logged a phantom
             # https://0.0.0.0:<port> URL even with remote access off.
-            loop_host = os.environ.get("PIXLSTASH_HOST", "").strip() or "127.0.0.1"
-            loop_port = os.environ.get(
-                "PIXLSTASH_PORT", ""
-            ).strip() or self._server_config.get("port", 9537)
             logger.info(
-                "PixlStash is ready (desktop window): http://%s:%s/",
-                loop_host,
-                loop_port,
+                "PixlStash is ready (desktop window): %s/",
+                local_url("http", *listen_address(self._server_config)),
             )
             if self._server_config.get("external_server_enabled", False):
                 # Only report remote access as active when the external listener
@@ -1605,16 +1651,12 @@ class Server(
                         "Account), then restart, to expose it on the network."
                     )
         else:
-            host = self._server_config.get("host", "127.0.0.1")
-            port = self._server_config.get("port", 9537)
             scheme = (
                 "https" if self._server_config.get("require_ssl", False) else "http"
             )
             logger.info(
-                "PixlStash is ready. Open in your browser: %s://%s:%s/",
-                scheme,
-                host,
-                port,
+                "PixlStash is ready. Open in your browser: %s/",
+                local_url(scheme, *listen_address(self._server_config)),
             )
         yield
         # Shutdown logic - only clear _ws_loop if this lifespan instance set it
@@ -1843,16 +1885,25 @@ class Server(
 
             return JSONResponse(
                 status_code=422,
-                # NOTE for validator authors: whatever a validator puts in its
-                # ValueError text reaches the caller in this body, so it must
-                # not carry a host path, a credential or the input value.
+                # Only which field failed and how. Pydantic's error also holds
+                # ``input`` (the submitted value, and for a missing field the
+                # whole body, passwords and tokens included), ``ctx`` (the
+                # bounds, or a validator's exception object) and ``url``, so
+                # none of those is sent.
                 #
-                # Encoded, not handed to JSONResponse raw: a validator that
-                # raises ValueError puts the exception OBJECT in the error's
-                # ``ctx`` (pydantic v2), which json.dumps cannot write, and the
-                # handler for a 422 would then itself fail with a 500. FastAPI's
-                # own default handler encodes for this reason.
-                content={"detail": jsonable_encoder(detail)},
+                # NOTE for validator authors: a validator's ValueError text
+                # reaches the caller as ``msg``, so it must not carry a host
+                # path, a credential or the input value.
+                content={
+                    "detail": [
+                        {
+                            "type": err["type"],
+                            "loc": list(err["loc"]),
+                            "msg": err["msg"],
+                        }
+                        for err in detail
+                    ]
+                },
                 headers=headers,
             )
 
@@ -2018,6 +2069,7 @@ class Server(
                 "install_type": install_type,
                 "docker_variant": docker_variant,
                 "desktop_nonce": Server._desktop_nonce_for(request),
+                "downgrade_to": downgrade_target(version),
             }
 
         @self.api.get("/scalar", include_in_schema=False)
@@ -2033,12 +2085,18 @@ class Server(
                 favicon_path = os.path.join(os.path.dirname(index_path), "favicon.ico")
                 if os.path.isfile(favicon_path):
                     return FileResponse(
-                        favicon_path, media_type="image/vnd.microsoft.icon"
+                        favicon_path,
+                        media_type="image/vnd.microsoft.icon",
+                        headers={"X-Content-Type-Options": "nosniff"},
                     )
             favicon_path = os.path.join(
                 os.path.dirname(__file__), "..", "frontend", "public", "favicon.ico"
             )
-            return FileResponse(favicon_path, media_type="image/vnd.microsoft.icon")
+            return FileResponse(
+                favicon_path,
+                media_type="image/vnd.microsoft.icon",
+                headers={"X-Content-Type-Options": "nosniff"},
+            )
 
         # The /ws/updates broadcaster route lives in WsBroadcasterMixin; register
         # it here so the WebSocket lifecycle stays owned by the broadcaster.
@@ -2392,7 +2450,9 @@ class Server(
             response_model=SessionStatusResponse,
         )
         async def check_session(request: Request):
-            return self.auth.check_session(request)
+            # Raises 401 for no valid session, so only a session sees the epoch.
+            self.auth.check_session(request)
+            return {"status": "success", "epoch": self._updates_epoch}
 
         @self.api.get(
             f"{API_V1_PREFIX}/network/info",

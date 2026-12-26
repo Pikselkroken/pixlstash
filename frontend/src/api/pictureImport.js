@@ -245,7 +245,8 @@ export async function cancelStaging({ backendUrl, stagingId }) {
 
 /**
  * @typedef {Object} StagingStatus
- * @property {string} stage           staging | importing | completed | failed | cancelled.
+ * @property {string} stage           staging | committing | importing | completed | failed |
+ *                                    cancelled.
  * @property {number} staged          Files staged into the session.
  * @property {number} total           Total the import is working through.
  * @property {number} processed       Files processed so far (Phase B).

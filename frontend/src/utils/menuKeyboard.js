@@ -17,25 +17,37 @@
  * `tabindex="-1"` on these surfaces is for. `focusableChildren` skips
  * `[tabindex="-1"]`, so it never steals a row's turn. */
 
+import { isEditableElement } from "./dom";
 import { isImeKey } from "./keyboard";
 
 const NAV_KEYS = ["ArrowDown", "ArrowUp", "Home", "End"];
 
 /**
  * @param {KeyboardEvent} event keydown on the `.ctx-menu` surface.
+ * @param {string} [rowSelector] the rows to move between, for a list that is
+ *   not a `.ctx-menu` (the History popover's `.uc-row`s).
  * @returns {boolean} whether the key moved focus, so a caller with keys of its
  *   own (Escape, ArrowRight into a submenu) knows to stop.
  */
-export function onMenuKeydown(event) {
+export function onMenuKeydown(event, rowSelector = ".ctx-item") {
   if (!NAV_KEYS.includes(event.key)) return false;
   // A menu's find field (the Studio scene's picker) sends its keys here too;
   // while an input method composes in it, they are the composition's.
   if (isImeKey(event)) return false;
+  // In a text field Home and End move the caret, as in the WAI-ARIA combobox
+  // pattern; ArrowDown/ArrowUp from it still move to the rows. A nested
+  // flyout's search box (Assign to person or set) lets them bubble here.
+  if (
+    (event.key === "Home" || event.key === "End") &&
+    isEditableElement(event.target)
+  )
+    return false;
   const menu = event.currentTarget;
-  const rows = [...menu.querySelectorAll(".ctx-item")].filter(
+  const rows = [...menu.querySelectorAll(rowSelector)].filter(
     (el) =>
       // A submenu owns its own rows; only this surface's are navigable here.
-      el.closest(".ctx-menu, .ctx-submenu") === menu &&
+      // A list outside any `.ctx-menu` has no submenus to skip.
+      (el.closest(".ctx-menu, .ctx-submenu") ?? menu) === menu &&
       !el.disabled &&
       !el.classList.contains("ctx-item--disabled"),
   );
@@ -52,3 +64,32 @@ export function onMenuKeydown(event) {
   rows[next].focus();
   return true;
 }
+
+/**
+ * Lets Enter press a focused button inside any `v-menu`.
+ *
+ * Vuetify's `VMenu` reads Enter in a menu with `close-on-content-click` off as
+ * "next field", the way Tab works: it cancels the key's default, so the focused
+ * button gets no click, and on the menu's last control it closes the menu and
+ * sends focus back to the opener. So Enter did nothing on the export panel's
+ * Export, and closed the panel from Export to Folder; Space still worked.
+ *
+ * Bound on the menu's content (`VMENU_DEFAULTS`), which sits below `VMenu`'s own
+ * keydown on the overlay root. A button's own Enter binding has run by then,
+ * and stopping the key here keeps it from Vuetify and from the window's
+ * shortcuts. A text field and a checkbox keep Vuetify's next-field move, and
+ * Ctrl, Alt or Meta with Enter is left to the shortcuts that use it.
+ *
+ * @param {KeyboardEvent} event keydown on a `v-menu`'s `.v-overlay__content`.
+ */
+export function keepEnterOnMenuButton(event) {
+  if (event.key !== "Enter" || event.ctrlKey || event.altKey || event.metaKey)
+    return;
+  if (!(event.target instanceof HTMLButtonElement)) return;
+  event.stopPropagation();
+}
+
+/** Vuetify defaults for every `v-menu`, given to `createVuetify` in main.js. */
+export const VMENU_DEFAULTS = {
+  contentProps: { onKeydown: keepEnterOnMenuButton },
+};

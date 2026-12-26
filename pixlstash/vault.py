@@ -8,10 +8,12 @@ import time
 import threading
 import numpy as np
 
+from functools import partial
 from pathlib import Path
-from typing import Collection, Optional
+from typing import BinaryIO, Callable, Collection, Optional
 from concurrent.futures import Future
 
+from platformdirs import user_config_dir, user_data_dir
 from sqlmodel import Session, select
 from sqlalchemy import func, and_, or_, update
 
@@ -40,9 +42,17 @@ from pixlstash.startup_permissions import mkdir_private
 from pixlstash.inference.engine import InferenceEngine
 from .utils.image_processing.image_utils import ImageUtils
 from .tasks.face_extraction_task import FaceExtractionTask
+from .tasks.face_model_refresh_task import _bbox_iou
 from .tasks.image_embedding_task import ImageEmbeddingTask
+from .tasks.layout_move_task import LayoutMoveTask
 from .tasks.likeness_task import LikenessTask
+from .tasks.missing_face_model_refresh_finder import MissingFaceModelRefreshFinder
+from .tasks.missing_prompt_match_finder import MissingPromptMatchFinder
+from .tasks.missing_source_face_likeness_finder import (
+    MissingSourceFaceLikenessCharacterFinder,
+)
 from .tasks.ocr_task import OcrTask
+from .tasks.pixel_sha_task import PixelShaTask
 from .tasks.quality_task import QualityTask
 from .tasks.smart_score_task import SmartScoreTask
 from .utils.likeness.likeness_parameter_utils import LikenessParameterUtils
@@ -57,11 +67,12 @@ from .resources.ledger import ledger
 from .work_planner import WorkPlanner
 from .tasks import TaskType
 from .utils.reference_folder_watcher import ReferenceFolderWatcher
+from .utils.accelerator import CPU, normalise_device
 from .utils.vram_utils import empty_device_cache
 from . import worker_config
 
 from pixlstash.event_types import EventType
-from pixlstash.utils.service.scope_table import scope_id_subquery
+from pixlstash.utils.service.scope_table import without_ids
 from pixlstash.utils.service.smart_score_invalidation import InteractiveRescoreRegistry
 from pixlstash.tagger_plugins.registry import (
     get_tagger_plugin_manager,
@@ -79,6 +90,7 @@ from pixlstash.utils.service.export_utils import ExportUtils
 from pixlstash.services.training_service import ADOPT_QUIET_S, TrainingService
 from pixlstash.services.comfyui_service import RUN_CLIENT_ID
 from pixlstash.services.stack_detector import set_cover
+from pixlstash.services import mixed_stack_service
 from pixlstash.hub import training_runs
 from pixlstash.services.run_importer import STATUS_IMPORTED, RunImporter
 from pixlstash.services.model_mover import SHELF_IO_LOCK, publish_no_clobber
@@ -88,16 +100,23 @@ from pixlstash.services.managed_model_store import (
     find_download_folder,
     refused_by_path_rules,
 )
-from pixlstash.services.model_shelf_service import (
-    fetch_attachments,
-    replace_attachments,
-)
+from pixlstash.services.model_shelf_service import move_attachment
 from pixlstash.db_models.adapter_attachment import ENTITY_CHARACTER, ENTITY_SET
 from pixlstash.services.restore import RestoreService
-from pixlstash.hub.registry import VAULT_FILENAME
+from pixlstash.hub.registry import VAULT_FILENAME, LibraryRegistry
 from pixlstash.trusted_sqlite import TrustedSQLiteLocation
-from pixlstash.utils.path_utils import LibraryRootsUnavailable, lexically_within
-from pixlstash.utils.reference_folder_validator import validate_reference_root
+from pixlstash.utils.library_roots import library_folders
+from pixlstash.utils.path_utils import (
+    LibraryRootsUnavailable,
+    is_within,
+    lexically_within,
+    open_within,
+    real_path,
+)
+from pixlstash.utils.reference_folder_validator import (
+    own_folder_refusal,
+    validate_reference_root,
+)
 from pixlstash.tasks.missing_saved_recipe_workflow_finder import (
     MissingSavedRecipeWorkflowFinder,
 )
@@ -117,15 +136,54 @@ YIELD_WAIT_S = 2.0
 #: while a training run has the card (#2557).
 CUDA_SUSPEND_TASK = "SuspendCuda"
 
+#: A face of an edit's picture overlapping its source's face of a person by at
+#: least this much is taken to be that person's face.
+SOURCE_FACE_MIN_IOU = 0.3
+
+
+def _face_where_the_source_has(
+    session: Session, picture: Picture, character_id: int, faces: list[Face]
+) -> Optional[Face]:
+    """Of *faces*, the one where *picture*'s source shows *character_id*.
+
+    An edit of a picture, such as Detail face, keeps its size and leaves its
+    people where they were, so the person its LoRA names is the face over
+    theirs in the source, whatever its size. The largest face is the wrong
+    one when that person is not the largest in the picture. None when the
+    picture has no source, the sizes differ, or no face overlaps theirs.
+    """
+    if picture.source_picture_id is None:
+        return None
+    source = session.get(Picture, picture.source_picture_id)
+    if source is None or not picture.width or not picture.height:
+        return None
+    if (source.width, source.height) != (picture.width, picture.height):
+        return None
+    theirs = [
+        face.bbox
+        for face in Face.find(
+            session, picture_id=source.id, character_id=character_id, frame_index=0
+        )
+    ]
+    best, best_iou = None, SOURCE_FACE_MIN_IOU
+    for face in faces:
+        if face.frame_index != 0:
+            continue
+        for box in theirs:
+            iou = _bbox_iou(face.bbox, box)
+            if iou >= best_iou:
+                best, best_iou = face, iou
+    return best
+
 
 def _move_trained_attachment(
     vault, run: dict, old_shas: Collection[str], new_sha: str
 ) -> None:
     """Attach *new_sha* to the run's set or character, and none of *old_shas*.
 
-    Every other attachment each model carries is kept: each write is a full
-    replacement, so it is built from what the model holds now. A run of neither
-    a set nor a character attaches nothing.
+    Every other attachment each model carries is kept, and the move is one
+    writer task, so an edit made while the run finishes is not undone. A run of
+    neither a set nor a character attaches nothing.
     """
     if run.get("character_id") is not None:
         entity = (ENTITY_CHARACTER, run["character_id"])
@@ -133,15 +191,7 @@ def _move_trained_attachment(
         entity = (ENTITY_SET, run["set_id"])
     else:
         return
-    for old_sha in old_shas:
-        held = fetch_attachments(vault, sha256=old_sha).get(old_sha, [])
-        kept = [(a["entity_type"], a["entity_id"]) for a in held]
-        if entity in kept:
-            replace_attachments(vault, old_sha, [e for e in kept if e != entity])
-    held = fetch_attachments(vault, sha256=new_sha).get(new_sha, [])
-    kept = [(a["entity_type"], a["entity_id"]) for a in held]
-    if entity not in kept:
-        replace_attachments(vault, new_sha, kept + [entity])
+    move_attachment(vault, entity, old_shas, new_sha)
 
 
 def _uncovered_run_lora(hub, run_id: int):
@@ -232,6 +282,42 @@ def _settle_trained_cover(vault, info: dict, stack_id: int) -> Optional[str]:
         return None
     _move_trained_attachment(vault, info, (), cover_row["sha256"])
     return cover_row["sha256"]
+
+
+def _load_search_models(
+    engine: InferenceEngine, stop_requested: Callable[[], bool]
+) -> None:
+    """Load the engine's CLIP and SBERT on a CPU host, where searches encode.
+
+    Left to the first search after start-up, the load ran on that request's
+    thread, behind any model the worker was building, and could pass the
+    app's 60 s request limit. Called before the engine is published, so no other
+    model load runs beside it.
+
+    Not on CUDA, where the load would take VRAM the GPU arbiter has not granted,
+    nor on Metal, whose searches use CPU copies that load anyway. A model that
+    fails here is logged and stays unloaded; the first search that needs it
+    tries the load again, as it did before.
+
+    A first start downloads both here, so neither is begun once
+    *stop_requested* says the library is closing: the close waits for them.
+    """
+    if normalise_device(engine.device) != CPU or engine.query_encoders is not None:
+        return
+    for label, service in (
+        ("CLIP", engine.clip_service),
+        ("SBERT", engine.sbert_service),
+    ):
+        if stop_requested():
+            return
+        try:
+            service.ensure_ready()
+        except Exception:
+            logger.exception(
+                "Could not load %s for search at start-up; the first search "
+                "that needs it will try again",
+                label,
+            )
 
 
 class Vault:
@@ -368,6 +454,8 @@ class Vault:
         self._last_aggressive_unload_at = 0.0
         # Two progress polls can reach the sweep at once; one queues it.
         self._aggressive_unload_lock = threading.Lock()
+        self._idle_release_stop = threading.Event()
+        self._idle_release_thread: threading.Thread | None = None
         self._keep_models_in_memory = True
         self._max_vram_gb = None
         self._wd14_tagger_enabled = False
@@ -375,6 +463,7 @@ class Vault:
         self._wd14_threshold = None
         self._pixlstash_tagger_threshold_offset = None
         self._tagger_settings: dict | None = None
+        self._undesired_tags: list[str] = []
         # Single-entry memo for resolve_anomaly_apply_thresholds: (key, resolved_map),
         # keyed on (meta_path, offset, default_threshold) so it self-invalidates when any
         # of those move. Declared before the disable_background_workers early-return so
@@ -472,6 +561,21 @@ class Vault:
             reference_folder_mount_points=self.reference_folder_mount_points,
             # A regenerated thumbnail is served, so it reads only contained files.
             library_picture_path=self.library_picture_path,
+            # The reference scan refuses a folder that leads into one of these.
+            own_folders=self.own_folders,
+        )
+        # A picture is held while its library folder is unreachable, judged by
+        # the same folders as the purge, so a picture is held exactly when the
+        # purge keeps it.
+        self.db.unprocessable_images.use_library_locations(
+            lambda: (
+                (self.image_root, *self.reference_folder_roots(validated=False)),
+                self.reference_folder_mount_points(),
+            )
+        )
+        # A picture that moved is not missing; by the root the stages read from.
+        self.db.unprocessable_images.use_moves(
+            partial(self.db.picture_moved_from, self.image_root)
         )
         from pixlstash.tasks import (
             TaskType,
@@ -647,20 +751,61 @@ class Vault:
         self._closed = False
         self._started = False
 
-    def ensure_ready(self):
+    def ensure_ready(self, load_search_models: bool = False):
         """Initialise the picture tagger so the planner can process work immediately.
 
-        Call this at server startup. Tests that do not need the tagger can skip it;
-        tagger init is also triggered lazily by get_worker_future().
+        The server boots it on a background thread (:meth:`start_engine_build`).
+        Call it before work that needs the engine without waiting on a worker,
+        as a one-shot import does. Tests that do not need the tagger can skip
+        it.
 
         On Metal this blocks for a few seconds while the CPU query encoders
         load; see :meth:`_create_engine`.
+
+        Args:
+            load_search_models: Also load CLIP and SBERT before the engine is
+                published, on a CPU host. The start-up build asks for it; see
+                :func:`_load_search_models`.
         """
         if self._disable_background_workers or self._planner_finders is not None:
             return
-        if not self._engine:
-            self._engine = self._create_engine()
+        with self._engine_build_lock:
+            # stop() releases the engine under this lock, so a build that is
+            # already running is released there, before the next library
+            # starts. One that would start after the close must not run.
+            if self._closed or self._engine:
+                return
+            engine = self._create_engine()
+            if load_search_models:
+                _load_search_models(engine, lambda: self._closed)
+            self._engine = engine
             self._bind_engine_services()
+            self._reapply_engine_settings()
+
+    def start_engine_build(self) -> threading.Thread:
+        """Build the inference engine on a background thread.
+
+        The server boots with this so it answers while the build runs. On a
+        first start the build downloads the taggers, which can take longer
+        than the desktop app waits for an answer. The planner's model finders
+        queue nothing until the engine is published, so no other model load
+        runs beside the build.
+
+        A failed build is logged and the library serves without tagging,
+        descriptions, face extraction or embeddings, as after a library switch
+        whose build failed. The next import that brings pictures in, or the
+        next restart, builds it again.
+
+        Returns:
+            The started build thread.
+        """
+        thread = threading.Thread(
+            target=self._build_engine_in_background,
+            name="engine-build",
+            daemon=True,
+        )
+        thread.start()
+        return thread
 
     def start(self) -> None:
         """Start background workers.
@@ -690,6 +835,10 @@ class Vault:
         # card for either.
         self.training_service.reconcile_on_startup()
         self.training_service.start()
+        self._idle_release_thread = threading.Thread(
+            target=self._idle_release_loop, name="idle-model-release", daemon=True
+        )
+        self._idle_release_thread.start()
         self._started = True
 
     def _create_engine(self) -> InferenceEngine:
@@ -719,10 +868,67 @@ class Vault:
             keep_models_in_memory=self._keep_models_in_memory,
             insightface_model_pack=self._insightface_model_pack,
             tagger_settings=self._tagger_settings,
+            stop_requested=lambda: self._closed,
         )
-        if engine.query_encoders is not None:
+        if engine.query_encoders is not None and not self._closed:
             engine.query_encoders.load()
         return engine
+
+    def _build_engine_in_background(self) -> None:
+        """Run :meth:`ensure_ready` for :meth:`start_engine_build`, then wake the planner."""
+        started = time.perf_counter()
+        try:
+            self.ensure_ready(load_search_models=True)
+        except KeyboardInterrupt:
+            # huggingface_hub stops its own download on Ctrl-C and raises this
+            # here, on the build thread. The server is stopping too.
+            logger.info("A model download was stopped by Ctrl-C.")
+            return
+        except Exception:
+            logger.exception(
+                "Could not build the inference engine after %.1fs; the library "
+                "serves without tagging, descriptions, face extraction or "
+                "embeddings until an import or a restart builds it again",
+                time.perf_counter() - started,
+            )
+            return
+        # Closed while it built: the close releases the engine, not the planner.
+        if self._engine is None or self._closed:
+            return
+        logger.info(
+            "[boot] inference engine ready (models loaded): %.3fs",
+            time.perf_counter() - started,
+        )
+        # The planner swept while there was no engine and queued no model work.
+        self.wake()
+
+    def _reapply_engine_settings(self) -> None:
+        """Push the stored settings into the engine just published.
+
+        The engine reads the settings when its build starts. A setter that ran
+        during the build found no engine and only stored its value. Each setter
+        stores its value before it looks for the engine, so a change made while
+        the engine is published reaches it either there or here.
+        """
+        engine = self._engine
+        if engine is None:
+            return
+        # Tagger settings first: a per-tagger setter called after them is newer.
+        if self._tagger_settings is not None:
+            engine.set_tagger_settings(self._tagger_settings)
+        engine.set_keep_models_in_memory(self._keep_models_in_memory)
+        engine.set_max_vram_usage_gb(self._max_vram_gb)
+        engine.set_undesired_tags(self._undesired_tags)
+        engine.set_wd14_tagger_enabled(self._wd14_tagger_enabled)
+        engine.set_pixlstash_tagger_enabled(self._pixlstash_tagger_enabled)
+        wd14_threshold = self._wd14_threshold
+        engine.set_wd14_threshold(
+            wd14_threshold if wd14_threshold is not None else 0.85
+        )
+        offset = self._pixlstash_tagger_threshold_offset
+        engine.set_pixlstash_tagger_threshold_offset(
+            offset if offset is not None else 0.0
+        )
 
     def _bind_engine_services(self) -> None:
         """Inject the engine's service instances into registry plugins.
@@ -885,7 +1091,8 @@ class Vault:
 
         Args:
             validated: True (the default) drops any row that fails
-                :func:`~pixlstash.utils.reference_folder_validator.validate_reference_root`,
+                :func:`~pixlstash.utils.reference_folder_validator.validate_reference_root`
+                or that leads into or holds one of :meth:`own_folders`,
                 for the allowlists: a root that may not exist is not one a
                 delete or a serve may follow a path into. False keeps every
                 row, for the blocklists and the "is this location reachable"
@@ -924,13 +1131,28 @@ class Vault:
                 f"Could not read the reference folders of {self.image_root}: {exc}"
             ) from exc
 
+        own = self.own_folders() if validated else ()
         roots: list[str] = []
         for folder in folders:
+            mapped = (
+                self._path_mapper.resolve(folder)
+                if self._path_mapper is not None
+                else folder
+            )
             # Every consumer reads this as the set of places a file may be
             # deleted from or served out of, so a stored row is checked here
             # rather than trusted: a restored archive can carry any row it
-            # likes, and the add-time check never ran on it.
-            refusal = validate_reference_root(folder) if validated else None
+            # likes, the add-time check never ran on it, and a folder can be
+            # swapped for a link after it was added.
+            refusal = (
+                validate_reference_root(folder)
+                or own_folder_refusal(folder, own)
+                # In Docker the stored host path does not exist; its mapped form
+                # is where a link would lead.
+                or own_folder_refusal(mapped, own)
+                if validated
+                else None
+            )
             if refusal:
                 logger.warning(
                     "Not using reference folder %s as a library root: %s",
@@ -939,11 +1161,34 @@ class Vault:
                 )
                 continue
             roots.append(folder)
-            if self._path_mapper is not None:
-                mapped = self._path_mapper.resolve(folder)
-                if mapped != folder:
-                    roots.append(mapped)
+            if mapped != folder:
+                roots.append(mapped)
         return tuple(roots)
+
+    def own_folders(self) -> list[str]:
+        """Every folder PixlStash keeps its own files in.
+
+        Every registered library's folder, and the per-user configuration and
+        data folders, the desktop app's included. Not the folder of a custom
+        ``--server-config``: that is any folder the owner chose, often the
+        parent of their photos, and the files PixlStash keeps there beside a
+        library (``hub.db``, the config) are not pictures a scan would index. A vault opened without a hub (the CLI, most tests)
+        knows no other library than its own.
+
+        Raises:
+            LibraryRootsUnavailable: The hub's library list could not be read.
+        """
+        if self._hub is None:
+            folders = [self.image_root]
+        else:
+            folders = library_folders(LibraryRegistry(self._hub), self)
+        return [
+            *folders,
+            user_config_dir("pixlstash"),
+            # Electron keeps its folder in the roaming profile on Windows.
+            user_config_dir("pixlstash-desktop", appauthor=False, roaming=True),
+            user_data_dir("pixlstash"),
+        ]
 
     def reference_folder_mount_points(self) -> tuple[str, ...]:
         """The mount points the reference-folder scan has recorded, as absolute paths.
@@ -1013,11 +1258,12 @@ class Vault:
         a derivative from it. A relative path is joined to ``image_root``; the
         result, with ``..`` collapsed, must lie under
         :meth:`library_picture_roots` by its spelling (:func:`lexically_within`).
-        Symlinks in the path are not followed: one the owner made inside a root
-        is served, by design (§13, "Stored path containment"). Anything else
-        answers ``None``, which every caller already reads as a missing
-        source. So does a list that cannot be read: for an allowlist an
-        unknown answer refuses.
+        Symlinks in the path are not followed: one the owner made is served to
+        the owner, by design (§13, "Stored path containment"); a share link's
+        recipient reads through :meth:`open_contained_picture` and
+        :meth:`contained_picture_path`. Anything else answers ``None``, which
+        every caller already reads as a missing source. So does a list that
+        cannot be read: for an allowlist an unknown answer refuses.
 
         Args:
             stored_path: ``Picture.file_path`` as stored.
@@ -1047,6 +1293,73 @@ class Vault:
             "Refusing picture %s: it resolves outside the library and its reference folders",
             stored_path,
         )
+        return None
+
+    def open_contained_picture(self, stored_path: Optional[str]) -> BinaryIO:
+        """Open a stored picture for a share link's recipient.
+
+        :meth:`library_picture_path` with every link in the path resolved: the
+        file must lie inside one of :meth:`library_picture_roots` (a reference
+        picture inside one of :meth:`reference_folder_roots`), each resolved
+        too, or nothing is opened. :func:`open_within` opens it, so a link
+        swapped in after the check fails the open, and what is read from the
+        handle is the file that was checked.
+
+        Raises:
+            OSError: The path is not one of this library's pictures, leads
+                outside every root, or cannot be opened.
+        """
+        path = self.library_picture_path(stored_path)
+        if path is None:
+            raise FileNotFoundError(f"{stored_path} is not a picture of this library")
+        folder = self._root_holding_target(path)
+        if folder is None:
+            raise OSError(
+                f"{stored_path} leads to {real_path(path)}, outside the library"
+            )
+        return open_within(path, folder)
+
+    def contained_picture_path(self, stored_path: Optional[str]) -> Optional[str]:
+        """:meth:`library_picture_path` for a share link's recipient.
+
+        Also ``None`` when, with every link in the path resolved, the file lies
+        outside every one of :meth:`library_picture_roots` (for a reference
+        picture, every one of :meth:`reference_folder_roots`), each resolved too.
+        For a route that reads the file by path to build something from it (a
+        thumbnail, a crop, its metadata); the original's bytes are sent through
+        :meth:`open_contained_picture`. A missing file inside the library still
+        answers its path, so an offline drive keeps its cached thumbnails.
+        """
+        path = self.library_picture_path(stored_path)
+        if path is None or self._root_holding_target(path) is not None:
+            return path
+        logger.warning(
+            "Not reading picture %s for a share link: it leads to %s, outside the library",
+            stored_path,
+            real_path(path),
+        )
+        return None
+
+    def _root_holding_target(self, path: str) -> Optional[str]:
+        """The resolved library root that holds *path* with its links resolved.
+
+        A reference picture (one outside ``image_root``) is held only by a
+        reference folder that does not hold ``image_root``, so a reference
+        picture is sent only from inside a reference folder.
+        """
+        resolved = real_path(path)
+        if lexically_within(path, (self.image_root,)):
+            folders = [real_path(root) for root in self.library_picture_roots()]
+        else:
+            library = real_path(self.image_root)
+            folders = [
+                folder
+                for folder in map(real_path, self.reference_folder_roots())
+                if not is_within(library, folder)
+            ]
+        for folder in folders:
+            if is_within(resolved, folder):
+                return folder
         return None
 
     def watch_reference_folder(self, folder_id: int, folder_path: str) -> None:
@@ -1116,7 +1429,9 @@ class Vault:
             self._on_reference_folder_fs_changed(folder_id)
         return exists
 
-    def _on_model_folder_fs_changed(self, folder_id: int) -> None:
+    def _on_model_folder_fs_changed(
+        self, folder_id: int, _paths: Collection[str]
+    ) -> None:
         """A model file in a registered model folder changed: scan it now."""
         finder = self._planner_work_finders.get(TaskType.MODEL_FOLDER_SCAN)
         if finder is None:
@@ -1125,13 +1440,16 @@ class Vault:
         if self._work_planner is not None:
             self._work_planner.wake()
 
-    def _on_reference_folder_fs_changed(self, folder_id: int | None) -> None:
+    def _on_reference_folder_fs_changed(
+        self, folder_id: int | None, paths: Collection[str] = ()
+    ) -> None:
         """Callback invoked by the filesystem watcher when a relevant file changes.
 
         Resets ``last_scanned`` to zero so the
         :class:`~pixlstash.tasks.reference_folder_scan_finder.ReferenceFolderScanFinder`
         schedules an immediate rescan, then wakes the work-planner thread.
         ``None`` is the library root, whose schedule the finder keeps itself.
+        *paths* are the files the watcher saw change, handed to that rescan.
         """
         from pixlstash.db_models.reference_folder import ReferenceFolder
 
@@ -1141,8 +1459,10 @@ class Vault:
                 rf.last_scanned = 0.0
                 session.commit()
 
+        finder = self._planner_work_finders.get(TaskType.REFERENCE_FOLDER_SCAN)
+        if finder is not None:
+            finder.note_changed_files(folder_id, paths)
         if folder_id is None:
-            finder = self._planner_work_finders.get(TaskType.REFERENCE_FOLDER_SCAN)
             if finder is not None:
                 finder.mark_root_due()
         else:
@@ -1194,6 +1514,9 @@ class Vault:
         if timer is not None:
             timer.cancel()
         if self._started:
+            # Before the task runner: the sweep queues its unload there.
+            self._idle_release_stop.set()
+            self._idle_release_thread.join(timeout=10)
             # Stop the training poll thread first.  This does NOT kill a running
             # external trainer (by policy): it survives the restart and is
             # re-attached by reconcile_on_startup on the next start().
@@ -1223,17 +1546,28 @@ class Vault:
                 "leaving the models loaded rather than flushing the device under "
                 "it. They stay resident until the process exits."
             )
-        # Suspended for a training run, releasing a model is a CUDA call that
-        # blocks until the run ends; they were unloaded before the suspend.
-        keep_off_device = worker_alive or cuda_checkpoint.suspended()
-        if not self._disable_background_workers and not keep_off_device:
-            FaceExtractionTask.release_detection_models()
-            ImageEmbeddingTask.release_models()
-        if self._engine:
-            if not keep_off_device:
-                self._engine.close()
-            del self._engine
-            self._engine = None
+        # Waits for an engine build still running (the boot build runs on its
+        # own thread). Its models are released here, before a library switch
+        # brings up the next library, and never flushed beside that library's
+        # model loads, which on Metal kills the process.
+        if self._engine_build_lock.locked():
+            logger.info(
+                "Closing the library: waiting for the AI model that is being "
+                "downloaded or loaded. On a first start this can take minutes."
+            )
+        with self._engine_build_lock:
+            # Suspended for a training run, releasing a model is a CUDA call
+            # that blocks until the run ends; they were unloaded before the
+            # suspend.
+            keep_off_device = worker_alive or cuda_checkpoint.suspended()
+            if not self._disable_background_workers and not keep_off_device:
+                FaceExtractionTask.release_detection_models()
+                ImageEmbeddingTask.release_models()
+            if self._engine:
+                if not keep_off_device:
+                    self._engine.close()
+                del self._engine
+                self._engine = None
         if self.db:
             self.db.close()
             del self.db
@@ -1673,7 +2007,7 @@ class Vault:
             stack = hub.fetchone(
                 "SELECT stack_id, MAX(stack_position) AS last FROM model "
                 "WHERE training_run_id = ? AND stack_id IS NOT NULL "
-                "GROUP BY stack_id ORDER BY COUNT(*) DESC LIMIT 1",
+                "GROUP BY stack_id ORDER BY COUNT(*) DESC, stack_id DESC LIMIT 1",
                 (info["id"],),
             )
             steps = [
@@ -1857,6 +2191,38 @@ class Vault:
             self._pixlstash_tagger_threshold_offset = float(threshold_offset)
         if self._engine:
             self._engine.set_tagger_settings(settings)
+        # A tagger or captioner turned back on, or set up anew, may load now.
+        self.resume_tagging()
+
+    def resume_tagging(self, tagger: Optional[str] = None) -> None:
+        """End the pause a failure put on tagging or captioning, and wake the planner.
+
+        Called when the tagger settings, which hold the captioner's too, are
+        saved and when a plugin's download finishes, so the work starts then
+        rather than when the pause runs out.
+
+        Args:
+            tagger: The plugin that may load now, or None for every one.
+        """
+        for task_type in (
+            TaskType.TAGGER,
+            TaskType.TAG_PREDICTION_BACKFILL,
+            TaskType.DESCRIPTION,
+        ):
+            finder = self._planner_work_finders.get(task_type)
+            if finder is not None:
+                finder.resume(tagger)
+        self.wake()
+
+    def set_undesired_tags(self, tags: list[str]) -> None:
+        """The tags auto-tagging never adds (the owner's ``undesired_tags``).
+
+        Pictures tagged before keep their tags until they are re-tagged; a
+        re-tag deletes a picture's tags first, so they are gone after it.
+        """
+        self._undesired_tags = list(tags or [])
+        if self._engine:
+            self._engine.set_undesired_tags(self._undesired_tags)
 
     def set_wd14_tagger_enabled(self, enabled: bool):
         self._wd14_tagger_enabled = bool(enabled)
@@ -1994,14 +2360,15 @@ class Vault:
         found = self.db.run_task(_set_sentinel)
         if not found:
             return False
-        self.notify(
-            EventType.CHANGED_PICTURES,
-            {
-                "picture_ids": [picture_id],
-                "origin_client_id": origin_client_id,
-                "change_kind": "updated",
-            },
-        )
+        announcement = {
+            "picture_ids": [picture_id],
+            "origin_client_id": origin_client_id,
+            "change_kind": "updated",
+        }
+        self.notify(EventType.CHANGED_PICTURES, dict(announcement))
+        # The rail and an open lightbox re-read the description on this event,
+        # so they show the "Generating description" state straight away.
+        self.notify(EventType.CHANGED_DESCRIPTIONS, dict(announcement))
         self.redescribe_picture_interactive(picture_id, engine_name=engine_name)
         return True
 
@@ -2049,7 +2416,7 @@ class Vault:
                 session.exec(
                     update(Picture)
                     .where(Picture.id.in_(present))
-                    .values(description=sentinel)
+                    .values(description=sentinel, metadata_hash=None)
                 )
                 found.extend(present)
             session.commit()
@@ -2058,14 +2425,13 @@ class Vault:
         reset_ids = self.db.run_task(_set_sentinels)
         if not reset_ids:
             return 0
-        self.notify(
-            EventType.CHANGED_PICTURES,
-            {
-                "picture_ids": reset_ids,
-                "origin_client_id": origin_client_id,
-                "change_kind": "updated",
-            },
-        )
+        announcement = {
+            "picture_ids": reset_ids,
+            "origin_client_id": origin_client_id,
+            "change_kind": "updated",
+        }
+        self.notify(EventType.CHANGED_PICTURES, dict(announcement))
+        self.notify(EventType.CHANGED_DESCRIPTIONS, dict(announcement))
         return len(reset_ids)
 
     def generate_text_embedding(self, query: str) -> Optional[np.ndarray]:
@@ -2158,6 +2524,11 @@ class Vault:
             picture_ids = result.get("caption_updated_picture_ids") or []
             if picture_ids:
                 self._queue_changed_tags_notification(picture_ids)
+            described_ids = result.get("description_updated_picture_ids") or []
+            if described_ids:
+                self.notify(
+                    EventType.CHANGED_DESCRIPTIONS, {"picture_ids": described_ids}
+                )
             return
 
         if task.type == "SmartScoreTask":
@@ -2200,7 +2571,11 @@ class Vault:
                         },
                     )
                 remaining = int(
-                    self.db.run_immediate_read_task(SmartScoreTask.count_remaining) or 0
+                    self.db.run_immediate_read_task(
+                        SmartScoreTask.count_remaining,
+                        self.db.unprocessable_images.active_suppressed_ids(),
+                    )
+                    or 0
                 )
                 if remaining == 0:
                     # Exclude ids already announced origin-stamped above: re-announcing
@@ -2262,6 +2637,7 @@ class Vault:
                         "change_kind": "added",
                     },
                 )
+            task.announced.set()  # notify logs a listener's error, never raises
             return
 
         if task.type == "DetectionTask":
@@ -2298,18 +2674,22 @@ class Vault:
 
         if task.type == "FaceModelRefreshTask" and task.params.get("redetect"):
             picture_ids = result.get("picture_ids") or []
-            if picture_ids:
+            # The asking tab waits for every request of a large selection. A
+            # request that read no picture still answers, with what it asked.
+            asked_ids = picture_ids or task.params.get("picture_ids") or []
+            if asked_ids:
                 # "faces" is card content: the grid re-reads the boxes in place.
                 self.notify(
                     EventType.CHANGED_PICTURES,
                     {
-                        "picture_ids": picture_ids,
+                        "picture_ids": asked_ids,
                         "change_kind": "updated",
                         "fields": ["faces"],
                         "origin_client_id": task.params.get("origin_client_id"),
                         "new_faces": result.get("new_faces", 0),
                     },
                 )
+            if picture_ids:
                 self.notify(EventType.CHANGED_FACES)
             return
 
@@ -2351,7 +2731,17 @@ class Vault:
                 # have character_id=None so no character sidebar data changes.
                 # _process_pending_character_assignments fires CHANGED_FACES
                 # itself only when it actually assigns a face to a character.
-                self._process_pending_character_assignments(picture_ids)
+                # Matched once every deferred face write has landed: ahead of
+                # them the match finds no face and drops the person.
+                def _match_once_written(writes):
+                    if writes:
+                        writes[0].add_done_callback(
+                            lambda _future: _match_once_written(writes[1:])
+                        )
+                    else:
+                        self._process_pending_character_assignments(picture_ids)
+
+                _match_once_written(getattr(task, "pending_writes", None) or [])
             return
 
         if task.type == "DescriptionTask":
@@ -2392,20 +2782,25 @@ class Vault:
                 self.notify(EventType.CHANGED_PICTURES, picture_ids)
                 self.notify(EventType.PICTURE_IMPORTED, picture_ids)
 
-    def _process_pending_character_assignments(self, picture_ids: list[int]) -> None:
+    def _process_pending_character_assignments(self, picture_ids: list[int]) -> Future:
         """Honour deferred face-to-character assignments after face extraction runs.
 
         When POST /characters/{id}/faces is called before face extraction has run
         for a picture, the endpoint stores the target character id in
         Picture.pending_character_id.  This method is called after
-        FaceExtractionTask completes and gives the stored character the
-        picture's largest face that names nobody, then clears the field. A face
+        FaceExtractionTask completes and queues a write that runs once the face
+        rows the task queued are written. That write gives the stored character
+        the face that names nobody where the picture's source shows them (an
+        edit of the same size, such as Detail face), else the picture's largest
+        face that names nobody, then clears the field. A face
         that names someone else is never taken, and a picture with a face
         already naming the character is left as it is.
 
         A picture of several people (a run loading their LoRAs) waits in
         ``PicturePendingPerson`` rows instead; its faces are matched to them
         by likeness (``match_faces_to_characters``) and the rows deleted.
+
+        Returns the queued write's future.
         """
 
         def _assign_if_pending(session: Session) -> bool:
@@ -2448,7 +2843,22 @@ class Vault:
                             character_id,
                         )
                     continue
-                best_face = max(unnamed, key=lambda f: (f.width or 0) * (f.height or 0))
+                best_face = _face_where_the_source_has(
+                    session, pic, character_id, unnamed
+                )
+                if best_face is not None:
+                    logger.info(
+                        "Picture %s: pending person %s goes to face %s, where "
+                        "source picture %s shows them.",
+                        pic.id,
+                        character_id,
+                        best_face.id,
+                        pic.source_picture_id,
+                    )
+                else:
+                    best_face = max(
+                        unnamed, key=lambda f: (f.width or 0) * (f.height or 0)
+                    )
                 best_face.character_id = character_id
                 session.add(best_face)
                 assigned_any = True
@@ -2480,14 +2890,26 @@ class Vault:
             session.commit()
             return assigned_any
 
-        try:
-            assigned = self.db.run_task(_assign_if_pending)
-        except Exception:
-            logger.exception("Failed to process pending character assignments")
-            return
-        if assigned:
-            self.notify(EventType.CHANGED_CHARACTERS)
-            self.notify(EventType.CHANGED_FACES)
+        def _notify_if_assigned(future) -> None:
+            try:
+                assigned = future.result()
+            except Exception:
+                logger.exception(
+                    "Failed to process pending character assignments for pictures %s",
+                    picture_ids,
+                )
+                return
+            if assigned:
+                self.notify(EventType.CHANGED_CHARACTERS)
+                self.notify(EventType.CHANGED_FACES)
+
+        # Queued, not awaited: the completion hook calls this on the GPU worker
+        # thread, or on the writer thread as the task's last face write lands,
+        # where waiting would deadlock. HIGH, so other stages' LOW writes do
+        # not hold it up.
+        future = self.db.submit_task(_assign_if_pending, priority=DBPriority.HIGH)
+        future.add_done_callback(_notify_if_assigned)
+        return future
 
     def _notify_worker_ids_processed(self, worker_type: TaskType, changed):
         self._notify_planner_ids_processed(worker_type, changed)
@@ -2556,6 +2978,7 @@ class Vault:
                 if not self._engine:
                     self._engine = self._create_engine()
                     self._bind_engine_services()
+                    self._reapply_engine_settings()
 
         # Register the watcher BEFORE checking the DB to avoid a TOCTOU race where
         # the task completes (and fires _notify_planner_ids_processed) in the gap
@@ -2623,6 +3046,9 @@ class Vault:
 
     def _build_worker_progress_snapshot(self) -> dict:
         progress = {}
+        # Built before the reads: on a cache miss it stats every held file,
+        # which on a dropped network share waits for the mount to time out.
+        suppressed_ids = self.db.unprocessable_images.active_suppressed_ids()
         for worker_type in TaskType.all():
             # When set by a branch below, this overrides the finder-based
             # activity check (used by user-triggered tasks that have no finder).
@@ -2632,38 +3058,59 @@ class Vault:
             )
             if worker_type == TaskType.DESCRIPTION:
                 missing = int(
-                    self.db.run_immediate_read_task(self._count_missing_descriptions)
+                    self.db.run_immediate_read_task(
+                        self._count_missing_descriptions, suppressed_ids
+                    )
                     or 0
                 )
                 label = "descriptions_generated"
             elif worker_type == TaskType.TAGGER:
                 missing = int(
-                    self.db.run_immediate_read_task(self._count_missing_tags) or 0
+                    self.db.run_immediate_read_task(
+                        self._count_missing_tags, suppressed_ids
+                    )
+                    or 0
                 )
                 label = "pictures_tagged"
             elif worker_type == TaskType.TAG_PREDICTION_BACKFILL:
                 missing = int(
-                    self.db.run_immediate_read_task(self._count_missing_tag_predictions)
+                    self.db.run_immediate_read_task(
+                        self._count_missing_tag_predictions, suppressed_ids
+                    )
                     or 0
                 )
                 label = "tag_prediction_backfill"
             elif worker_type == TaskType.QUALITY:
                 missing = int(
-                    self.db.run_immediate_read_task(self._count_missing_quality) or 0
+                    self.db.run_immediate_read_task(
+                        self._count_missing_quality, suppressed_ids
+                    )
+                    or 0
                 )
                 label = "quality_scored"
             elif worker_type == TaskType.FACE_EXTRACTION:
                 missing = int(
                     self.db.run_immediate_read_task(
-                        self._count_missing_feature_extractions
+                        self._count_missing_feature_extractions, suppressed_ids
                     )
                     or 0
                 )
                 label = "faces_extracted"
+            elif worker_type == TaskType.FACE_MODEL_REFRESH:
+                missing = self.db.run_immediate_read_task(
+                    self._count_pictures_where,
+                    suppressed_ids,
+                    MissingFaceModelRefreshFinder.stale_pack_filter(
+                        self._insightface_model_pack
+                    ),
+                )
+                label = "planner_managed"
             elif worker_type == TaskType.DRAWN_FACES:
                 # A whole-library backfill; `planner_managed` would read finished.
                 missing = int(
-                    self.db.run_immediate_read_task(self._count_missing_drawn_faces)
+                    self.db.run_immediate_read_task(
+                        self._count_missing_drawn_faces, suppressed_ids
+                    )
                     or 0
                 )
                 label = "drawn_faces"
@@ -2672,7 +3119,9 @@ class Vault:
                     self.db.run_immediate_read_task(self._count_total_described) or 0
                 )
                 missing = int(
-                    self.db.run_immediate_read_task(self._count_missing_text_embeddings)
+                    self.db.run_immediate_read_task(
+                        self._count_missing_text_embeddings, suppressed_ids
+                    )
                     or 0
                 )
                 total = max(described, 0)
@@ -2680,7 +3129,7 @@ class Vault:
             elif worker_type == TaskType.IMAGE_EMBEDDING:
                 missing = int(
                     self.db.run_immediate_read_task(
-                        self._count_missing_image_embeddings
+                        self._count_missing_image_embeddings, suppressed_ids
                     )
                     or 0
                 )
@@ -2688,7 +3137,7 @@ class Vault:
             elif worker_type == TaskType.LIKENESS_PARAMETERS:
                 missing = int(
                     self.db.run_immediate_read_task(
-                        self._count_pending_likeness_parameters
+                        self._count_pending_likeness_parameters, suppressed_ids
                     )
                     or 0
                 )
@@ -2705,6 +3154,13 @@ class Vault:
                     or 0
                 )
                 label = "likeness_pairs"
+            elif worker_type == TaskType.SOURCE_FACE_LIKENESS:
+                missing = self.db.run_immediate_read_task(
+                    self._count_pictures_where,
+                    suppressed_ids,
+                    MissingSourceFaceLikenessCharacterFinder.candidate_filter(),
+                )
+                label = "planner_managed"
             elif worker_type == TaskType.WATCH_FOLDERS:
                 label = "watch_folder_import"
                 active_wf_tasks = (
@@ -2777,7 +3233,7 @@ class Vault:
             elif worker_type == TaskType.COMFYUI_EXTRACTION:
                 missing = int(
                     self.db.run_immediate_read_task(
-                        self._count_missing_comfyui_extraction
+                        self._count_missing_comfyui_extraction, suppressed_ids
                     )
                     or 0
                 )
@@ -2803,14 +3259,24 @@ class Vault:
                 label = "snapshot_identity_scrub"
             elif worker_type == TaskType.TEXT_SCORE:
                 missing = int(
-                    self.db.run_immediate_read_task(self._count_missing_text_score) or 0
+                    self.db.run_immediate_read_task(
+                        self._count_missing_text_score, suppressed_ids
+                    )
+                    or 0
                 )
                 label = "text_score"
+            elif worker_type == TaskType.PROMPT_MATCH:
+                missing = self.db.run_immediate_read_task(
+                    self._count_pictures_where,
+                    suppressed_ids,
+                    MissingPromptMatchFinder.candidate_filter(),
+                )
+                label = "planner_managed"
             elif worker_type == TaskType.OCR:
                 # Counted over the pictures that qualify for reading, not the
                 # library: most pictures are never read at all.
                 total, missing = self.db.run_immediate_read_task(
-                    self._count_ocr_progress
+                    self._count_ocr_progress, suppressed_ids
                 ) or (0, 0)
                 label = "text_read"
             elif worker_type == TaskType.DETECTION:
@@ -2863,6 +3329,11 @@ class Vault:
                     total = 0
                     missing = 0
                     worker_active_override = False
+            elif worker_type == TaskType.STACK_COHESION:
+                total, missing = self.db.run_immediate_read_task(
+                    self._count_stack_cohesion
+                )
+                label = "planner_managed"
             elif worker_type == TaskType.CHECKPOINT_HASH:
                 # The one worker here whose denominator is the model shelf and
                 # not the picture library. Left in the `planner_managed` default
@@ -2894,24 +3365,53 @@ class Vault:
                 # working through them 128 at a time; every batch made the
                 # row pop back in, apparently finished.
                 missing = int(
-                    self.db.run_immediate_read_task(self._count_missing_orientations)
+                    self.db.run_immediate_read_task(
+                        self._count_missing_orientations, suppressed_ids
+                    )
                     or 0
                 )
                 label = "orientations_read"
+            elif worker_type == TaskType.PIXEL_SHA:
+                missing = self.db.run_immediate_read_task(
+                    self._count_pictures_where,
+                    suppressed_ids,
+                    PixelShaTask.missing_pixel_sha_filter(),
+                )
+                label = "planner_managed"
             elif worker_type == TaskType.COLOUR_SHARES:
                 # The colour backfill (#2151) walks the whole library once; in
                 # `planner_managed` it would read finished all the way through.
                 missing = int(
-                    self.db.run_immediate_read_task(self._count_missing_colour_shares)
+                    self.db.run_immediate_read_task(
+                        self._count_missing_colour_shares, suppressed_ids
+                    )
                     or 0
                 )
                 label = "colours_counted"
+            elif worker_type == TaskType.SMART_SCORE:
+                missing = int(
+                    self.db.run_immediate_read_task(
+                        self._count_missing_smart_scores, suppressed_ids
+                    )
+                    or 0
+                )
+                label = "smart_scored"
+            elif worker_type == TaskType.LAYOUT_MOVE:
+                missing = self.db.run_immediate_read_task(
+                    self._count_pictures_where,
+                    suppressed_ids,
+                    LayoutMoveTask.due_filter(time.time()),
+                )
+                label = "planner_managed"
             elif worker_type == TaskType.THUMBNAIL_GENERATION:
                 # Whole-frame bitmap regeneration (MissingThumbnailFinder). After
                 # the v1.8.0 upgrade this counted the entire library; a fresh
                 # import does the same. The Tasks tab and Appearance read it.
                 missing = int(
-                    self.db.run_immediate_read_task(self._count_missing_thumbnails) or 0
+                    self.db.run_immediate_read_task(
+                        self._count_missing_thumbnails, suppressed_ids
+                    )
+                    or 0
                 )
                 label = "thumbnails_generated"
             else:
@@ -2942,6 +3442,26 @@ class Vault:
         return result or 0
 
     @staticmethod
+    def _count_stack_cohesion(session: Session) -> tuple[int, int]:
+        """Live stacks, and those the cohesion finder still owes a cached row;
+        its unit is a stack, not a picture."""
+        total = len(mixed_stack_service.live_stack_ids_in_session(session))
+        missing = len(
+            mixed_stack_service.stale_cohesion_stack_ids_in_session(session, total)
+        )
+        return total, missing
+
+    @staticmethod
+    def _count_pictures_where(
+        session: Session, suppressed_ids: set[int], conditions: tuple
+    ) -> int:
+        """Pictures matching a finder's own WHERE terms, leaving out the held
+        ones as the finder does, so its row can reach 0."""
+        stmt = select(func.count()).select_from(Picture).where(*conditions)
+        stmt = without_ids(stmt, session, suppressed_ids, Picture.id)
+        return session.exec(stmt).one()
+
+    @staticmethod
     def _count_total_snapshots(session: Session) -> int:
         """Every registered snapshot, scrubbed or not."""
         result = session.exec(select(func.count()).select_from(Snapshot)).one()
@@ -2966,7 +3486,8 @@ class Vault:
             return result[0]
         return result or 0
 
-    def _count_missing_orientations(self, session: Session) -> int:
+    @staticmethod
+    def _count_missing_orientations(session: Session, suppressed_ids: set[int]) -> int:
         """Mirrors ``OrientationTask.find_pictures_missing_orientation``, so the
         row can reach 0."""
         stmt = (
@@ -2976,15 +3497,14 @@ class Vault:
             .where(Picture.deleted.is_(False))
             .where(Picture.file_path.is_not(None))
         )
-        suppressed = self.db.unprocessable_images.active_suppressed_ids()
-        if suppressed:
-            stmt = stmt.where(Picture.id.notin_(scope_id_subquery(session, suppressed)))
+        stmt = without_ids(stmt, session, suppressed_ids, Picture.id)
         result = session.exec(stmt).one()
         if isinstance(result, (tuple, list)):
             return result[0]
         return result or 0
 
-    def _count_missing_colour_shares(self, session: Session) -> int:
+    @staticmethod
+    def _count_missing_colour_shares(session: Session, suppressed_ids: set[int]) -> int:
         """Mirrors ``MissingColourSharesFinder.fetch_missing``, so the row can reach 0."""
         stmt = (
             select(func.count())
@@ -2994,15 +3514,14 @@ class Vault:
             .where(Picture.thumbnail_width.is_not(None))
             .where(Picture.file_path.is_not(None))
         )
-        suppressed = self.db.unprocessable_images.active_suppressed_ids()
-        if suppressed:
-            stmt = stmt.where(Picture.id.notin_(scope_id_subquery(session, suppressed)))
+        stmt = without_ids(stmt, session, suppressed_ids, Picture.id)
         result = session.exec(stmt).one()
         if isinstance(result, (tuple, list)):
             return result[0]
         return result or 0
 
-    def _count_missing_drawn_faces(self, session: Session) -> int:
+    @staticmethod
+    def _count_missing_drawn_faces(session: Session, suppressed_ids: set[int]) -> int:
         """Mirrors ``MissingDrawnFaceFinder.fetch_missing``, so the row can reach 0."""
         stmt = (
             select(func.count())
@@ -3012,15 +3531,14 @@ class Vault:
             .where(Picture.file_path.is_not(None))
             .where(Picture.faces.any())
         )
-        suppressed = self.db.unprocessable_images.active_suppressed_ids()
-        if suppressed:
-            stmt = stmt.where(Picture.id.notin_(scope_id_subquery(session, suppressed)))
+        stmt = without_ids(stmt, session, suppressed_ids, Picture.id)
         result = session.exec(stmt).one()
         if isinstance(result, (tuple, list)):
             return result[0]
         return result or 0
 
-    def _count_missing_thumbnails(self, session: Session) -> int:
+    @staticmethod
+    def _count_missing_thumbnails(session: Session, suppressed_ids: set[int]) -> int:
         """Pictures awaiting whole-frame thumbnail (re)generation.
 
         Mirrors ``MissingThumbnailFinder.fetch_missing``: keyed on
@@ -3029,7 +3547,6 @@ class Vault:
         `remaining` can reach 0 instead of stalling on files that can never
         produce a thumbnail.
         """
-        suppressed_ids = self.db.unprocessable_images.active_suppressed_ids()
         stmt = (
             select(func.count())
             .select_from(Picture)
@@ -3037,16 +3554,14 @@ class Vault:
             .where(Picture.deleted.is_(False))
             .where(Picture.file_path.is_not(None))
         )
-        if suppressed_ids:
-            stmt = stmt.where(
-                Picture.id.notin_(scope_id_subquery(session, suppressed_ids))
-            )
+        stmt = without_ids(stmt, session, suppressed_ids, Picture.id)
         result = session.exec(stmt).one()
         if isinstance(result, (tuple, list)):
             return result[0]
         return result or 0
 
-    def _count_missing_descriptions(self, session: Session) -> int:
+    @staticmethod
+    def _count_missing_descriptions(session: Session, suppressed_ids: set[int]) -> int:
         # The same predicate MissingDescriptionFinder selects on: NULL or a
         # ``__description::`` sentinel, never a picture frozen by a locked
         # set, and never a held one. A reset writes the sentinel, not NULL, so
@@ -3065,33 +3580,35 @@ class Vault:
                 ~Picture.id.in_(locked_picture_id_subquery()),
             )
         )
-        suppressed_ids = self.db.unprocessable_images.active_suppressed_ids()
-        if suppressed_ids:
-            stmt = stmt.where(
-                Picture.id.notin_(scope_id_subquery(session, suppressed_ids))
-            )
+        stmt = without_ids(stmt, session, suppressed_ids, Picture.id)
         result = session.exec(stmt).one()
         if isinstance(result, (tuple, list)):
             return result[0]
         return result or 0
 
     @staticmethod
-    def _count_missing_tags(session: Session) -> int:
+    def _count_missing_tags(session: Session, suppressed_ids: set[int]) -> int:
+        """Leaves out held pictures, as ``MissingTagFinder`` does."""
         has_sentinel = Tag.tag.like(
             TAG_SENTINEL_LIKE_PATTERN, escape=TAG_SENTINEL_ESCAPE_CHAR
         )
-        result = session.exec(
+        stmt = (
             select(func.count())
             .select_from(Picture)
             .where(Picture.tags.any(has_sentinel))
-        ).one()
+        )
+        stmt = without_ids(stmt, session, suppressed_ids, Picture.id)
+        result = session.exec(stmt).one()
         if isinstance(result, (tuple, list)):
             return result[0]
         return result or 0
 
     @staticmethod
-    def _count_missing_tag_predictions(session: Session) -> int:
-        """Count pictures with real tags but no tag-prediction rows.
+    def _count_missing_tag_predictions(
+        session: Session, suppressed_ids: set[int] | None = None
+    ) -> int:
+        """Count pictures with real tags but no tag-prediction rows, leaving out
+        *suppressed_ids* as the finder does.
 
         These were tagged before predictions were written inline (or by a
         different engine then); the MissingTagPredictionFinder back-fills them.
@@ -3101,32 +3618,34 @@ class Vault:
         )
         has_real_tag = Picture.tags.any(and_(Tag.tag.is_not(None), ~has_sentinel))
         no_prediction = ~Picture.tag_predictions.any()
-        result = session.exec(
+        stmt = (
             select(func.count())
             .select_from(Picture)
             .where(has_real_tag, no_prediction, Picture.deleted.is_(False))
-        ).one()
-        if isinstance(result, (tuple, list)):
-            return result[0]
-        return result or 0
-
-    def _count_missing_feature_extractions(self, session: Session) -> int:
-        """Mirrors ``MissingFaceExtractionFinder.fetch_missing_features``, so the
-        row can reach 0."""
-        stmt = select(func.count()).select_from(Picture).where(~Picture.faces.any())
-        suppressed = self.db.unprocessable_images.active_suppressed_ids()
-        if suppressed:
-            stmt = stmt.where(Picture.id.notin_(scope_id_subquery(session, suppressed)))
+        )
+        stmt = without_ids(stmt, session, suppressed_ids, Picture.id)
         result = session.exec(stmt).one()
         if isinstance(result, (tuple, list)):
             return result[0]
         return result or 0
 
-    def _count_missing_quality(self, session: Session) -> int:
+    @staticmethod
+    def _count_missing_feature_extractions(
+        session: Session, suppressed_ids: set[int]
+    ) -> int:
+        """Mirrors ``MissingFaceExtractionFinder.fetch_missing_features``, so the
+        row can reach 0."""
+        stmt = select(func.count()).select_from(Picture).where(~Picture.faces.any())
+        stmt = without_ids(stmt, session, suppressed_ids, Picture.id)
+        result = session.exec(stmt).one()
+        if isinstance(result, (tuple, list)):
+            return result[0]
+        return result or 0
+
+    @staticmethod
+    def _count_missing_quality(session: Session, suppressed_ids: set[int]) -> int:
         """Mirrors ``MissingQualityFinder.find_task``, so the row can reach 0."""
-        return QualityTask.count_missing_quality(
-            session, self.db.unprocessable_images.active_suppressed_ids()
-        )
+        return QualityTask.count_missing_quality(session, suppressed_ids)
 
     @staticmethod
     def _count_total_described(session: Session) -> int:
@@ -3140,18 +3659,26 @@ class Vault:
         return result or 0
 
     @staticmethod
-    def _count_missing_text_embeddings(session: Session) -> int:
-        result = session.exec(
+    def _count_missing_text_embeddings(
+        session: Session, suppressed_ids: set[int]
+    ) -> int:
+        """Leaves out held pictures, as ``MissingTextEmbeddingFinder`` does."""
+        stmt = (
             select(func.count())
             .select_from(Picture)
             .where(Picture.description.is_not(None))
             .where(Picture.text_embedding.is_(None))
-        ).one()
+        )
+        stmt = without_ids(stmt, session, suppressed_ids, Picture.id)
+        result = session.exec(stmt).one()
         if isinstance(result, (tuple, list)):
             return result[0]
         return result or 0
 
-    def _count_missing_comfyui_extraction(self, session: Session) -> int:
+    @staticmethod
+    def _count_missing_comfyui_extraction(
+        session: Session, suppressed_ids: set[int]
+    ) -> int:
         """Leaves out held pictures, as the finder does, so the row can reach 0."""
         stmt = (
             select(func.count())
@@ -3159,41 +3686,46 @@ class Vault:
             .where(Picture.comfyui_models.is_(None))
             .where(Picture.deleted.is_(False))
         )
-        suppressed_ids = self.db.unprocessable_images.active_suppressed_ids()
-        if suppressed_ids:
-            stmt = stmt.where(
-                Picture.id.notin_(scope_id_subquery(session, suppressed_ids))
-            )
+        stmt = without_ids(stmt, session, suppressed_ids, Picture.id)
         result = session.exec(stmt).one()
         if isinstance(result, (tuple, list)):
             return result[0]
         return result or 0
 
-    def _count_missing_image_embeddings(self, session: Session) -> int:
+    @staticmethod
+    def _count_missing_image_embeddings(
+        session: Session, suppressed_ids: set[int]
+    ) -> int:
         # Exclude undecodable pictures (issue #585) so "remaining" can reach 0
         # instead of stalling on files that can never produce an embedding.
-        suppressed_ids = self.db.unprocessable_images.active_suppressed_ids()
         return ImageEmbeddingTask.count_remaining(
             session, suppressed_ids=suppressed_ids
         )
 
     @staticmethod
-    def _count_pending_likeness_parameters(session: Session) -> int:
-        return LikenessParameterUtils.count_pending_parameters(session)
+    def _count_missing_smart_scores(session: Session, suppressed_ids: set[int]) -> int:
+        """Mirrors ``MissingSmartScoreFinder._fetch_candidates``, so the row can reach 0."""
+        return SmartScoreTask.count_remaining(session, suppressed_ids)
 
-    def _count_missing_text_score(self, session: Session) -> int:
+    @staticmethod
+    def _count_pending_likeness_parameters(
+        session: Session, suppressed_ids: set[int]
+    ) -> int:
+        return LikenessParameterUtils.count_pending_parameters(session, suppressed_ids)
+
+    @staticmethod
+    def _count_missing_text_score(session: Session, suppressed_ids: set[int]) -> int:
         """Mirrors ``MissingTextScoreFinder._fetch_candidates``, so the row can reach 0."""
         from pixlstash.tasks.text_score_task import TextScoreTask
 
-        return TextScoreTask.count_missing_text_score(
-            session, self.db.unprocessable_images.active_suppressed_ids()
-        )
+        return TextScoreTask.count_missing_text_score(session, suppressed_ids)
 
-    def _count_ocr_progress(self, session: Session) -> tuple[int, int]:
+    @staticmethod
+    def _count_ocr_progress(
+        session: Session, suppressed_ids: set[int]
+    ) -> tuple[int, int]:
         """Mirrors ``MissingOcrFinder._fetch_candidates``, so the row can reach 0."""
-        return OcrTask.count_progress(
-            session, self.db.unprocessable_images.active_suppressed_ids()
-        )
+        return OcrTask.count_progress(session, suppressed_ids)
 
     @staticmethod
     def _count_pending_likeness_queue(session: Session) -> int:
@@ -3208,10 +3740,29 @@ class Vault:
         self._maybe_aggressive_unload(progress)
         return progress
 
+    def _idle_release_loop(self) -> None:
+        """Run the idle sweep every ``AGGRESSIVE_UNLOAD_INTERVAL`` seconds.
+
+        The worker-progress poll runs it only while PixlStash is open in a
+        browser; this runs it on a server nobody is watching.
+        """
+        while not self._idle_release_stop.wait(self.AGGRESSIVE_UNLOAD_INTERVAL):
+            # The sweep would return here too, after the snapshot's reads.
+            if self._keep_models_in_memory:
+                continue
+            try:
+                self._maybe_aggressive_unload(self._build_worker_progress_snapshot())
+            except Exception:
+                logger.exception(
+                    "The idle sweep failed; trying again in %ss.",
+                    self.AGGRESSIVE_UNLOAD_INTERVAL,
+                )
+
     def _maybe_aggressive_unload(self, progress: dict):
         """Queue an unload of every model when all the workers are idle.
 
-        Reached from the worker-progress poll (a request thread) and from
+        Reached from the worker-progress poll (a request thread), from the
+        idle timer (:meth:`_idle_release_loop`, its own thread) and from
         switching "keep models in memory" off (the event loop), so it only
         queues the unload on the GPU worker (:meth:`_unload_models_on_worker`)
         and never waits for it.

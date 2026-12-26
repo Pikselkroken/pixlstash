@@ -1,16 +1,29 @@
 """Path safety utilities for server-side file I/O."""
 
+import ctypes
 import ntpath
 import os
 import re
 import shutil
 import stat
+from pathlib import Path
 from typing import BinaryIO, Iterable
+
+try:  # Windows-only; turns a file descriptor into the handle Windows checks.
+    import msvcrt
+except ImportError:  # POSIX
+    msvcrt = None
+
+from pixlstash.utils.win32_api import win32
 
 # Windows' extended-length prefixes, and a drive path after the first one.
 _EXTENDED_PREFIX = "\\\\?\\"
 _EXTENDED_UNC_PREFIX = "\\\\?\\UNC\\"
 _DRIVE_PATH = re.compile(r"[A-Za-z]:\\")
+# A Win32 namespace prefix (``\\?\`` or ``\\.\``) before a drive or a UNC
+# share, as ``ntpath.normpath`` leaves it. Case-insensitive, as Windows is.
+_NAMESPACE_DRIVE = re.compile(r"^\\\\[?.]\\(?=[A-Za-z]:(?:\\|$))")
+_NAMESPACE_UNC = re.compile(r"^\\\\[?.]\\UNC\\", re.IGNORECASE)
 
 
 class LibraryRootsUnavailable(RuntimeError):
@@ -111,6 +124,43 @@ def resolve_path_within(base_dir: str, *segments: str) -> str:
     return resolved
 
 
+def strip_windows_namespace(path: str) -> str:
+    """*path* in its plain Windows spelling, without a namespace prefix.
+
+    ``\\\\?\\C:\\x`` and ``\\\\.\\C:\\x`` become ``C:\\x``;
+    ``\\\\?\\UNC\\srv\\share`` becomes ``\\\\srv\\share``. Windows' ``realpath``
+    keeps a prefix the caller wrote, and ``commonpath`` reads ``\\\\?\\C:`` as
+    another drive than ``C:``, so a folder spelled with the prefix was never
+    "within" the same folder spelled plainly. A guard that refuses an overlap
+    then let it through. A path with no plain spelling (a volume GUID,
+    ``GLOBALROOT``, a device) is returned as given.
+
+    A pure ``ntpath`` string operation, so it behaves the same on any platform;
+    callers apply it only on Windows (`plain_path`).
+    """
+    normalised = ntpath.normpath(path)
+    unc = _NAMESPACE_UNC.match(normalised)
+    if unc:
+        return "\\\\" + normalised[unc.end() :]
+    match = _NAMESPACE_DRIVE.match(normalised)
+    if match:
+        plain = normalised[match.end() :]
+        # ``\\?\C:`` names the drive's root; a bare ``C:`` is its working folder.
+        return plain + "\\" if len(plain) == 2 else plain
+    return path
+
+
+def plain_path(path: str) -> str:
+    """*path* without a Windows namespace prefix; unchanged on other systems.
+
+    For comparing two folders, where one spelling must not hide that they
+    are the same folder or one holds the other.
+    """
+    if os.name != "nt" or not path:
+        return path
+    return strip_windows_namespace(path)
+
+
 def path_is_within(path: str, base: str) -> bool:
     """Whether *path* lies within *base*, lexically or after symlink resolution.
 
@@ -136,12 +186,14 @@ def path_is_within(path: str, base: str) -> bool:
     if not path or not base:
         return False
     try:
-        norm_path = os.path.normcase(os.path.normpath(path))
-        norm_base = os.path.normcase(os.path.normpath(base))
+        # Both spellings plain first: a ``\\?\`` prefix on one side read as
+        # another drive, so "not within", and an overlap guard let it through.
+        norm_path = os.path.normcase(os.path.normpath(plain_path(path)))
+        norm_base = os.path.normcase(os.path.normpath(plain_path(base)))
         if os.path.commonpath([norm_path, norm_base]) == norm_base:
             return True
-        resolved_path = os.path.normcase(real_path(path))
-        resolved_base = os.path.normcase(real_path(base))
+        resolved_path = os.path.normcase(plain_path(real_path(path)))
+        resolved_base = os.path.normcase(plain_path(real_path(base)))
         return os.path.commonpath([resolved_path, resolved_base]) == resolved_base
     except ValueError:
         # Mixed absolute/relative paths or different drives: not within.
@@ -195,6 +247,23 @@ def require_regular_file(path: str) -> None:
         raise shutil.SpecialFileError(f"{path} is not a regular file")
 
 
+# The reparse tag of a Windows junction. ``stat`` names it only on Windows.
+JUNCTION_TAG = getattr(stat, "IO_REPARSE_TAG_MOUNT_POINT", 0xA0000003)
+
+
+def is_junction(path: str) -> bool:
+    """Whether *path* is a Windows junction, which ``os.path.islink`` does not see.
+
+    What ``os.path.isjunction`` does on 3.12, spelled out so 3.11 gets it too.
+    Only the junction tag counts, not every reparse point: a cloud placeholder
+    directory is one too.
+
+    Raises:
+        OSError: *path* cannot be read.
+    """
+    return getattr(os.lstat(path), "st_reparse_tag", 0) == JUNCTION_TAG
+
+
 # Windows has no O_NONBLOCK, and opening a named pipe there does not wait.
 _NONBLOCK = getattr(os, "O_NONBLOCK", 0)
 
@@ -212,13 +281,133 @@ def open_unchanged(path: str, size: int, mtime_ns: int) -> BinaryIO:
     handle = open(
         path, "rb", opener=lambda name, flags: os.open(name, flags | _NONBLOCK)
     )
-    status = os.fstat(handle.fileno())
-    if not stat.S_ISREG(status.st_mode):
+    try:
+        status = os.fstat(handle.fileno())
+        if not stat.S_ISREG(status.st_mode):
+            raise shutil.SpecialFileError(f"{path} is not a regular file")
+        if (status.st_size, status.st_mtime_ns) != (size, mtime_ns):
+            raise OSError(f"{path} has changed since it was recorded")
+        if _NONBLOCK:
+            os.set_blocking(handle.fileno(), True)
+    except BaseException:
         handle.close()
-        raise shutil.SpecialFileError(f"{path} is not a regular file")
-    if (status.st_size, status.st_mtime_ns) != (size, mtime_ns):
+        raise
+    return handle
+
+
+def is_within(resolved: str, folder: str) -> bool:
+    """Whether the resolved path *resolved* lies inside *folder*, as spelled."""
+    try:
+        return os.path.commonpath([folder, resolved]) == folder
+    except ValueError:  # on another drive
+        return False
+
+
+# O_PATH needs only search permission, so a folder on the way that can be
+# passed through but not listed (another user's 0711 home) does not stop a
+# walk. macOS has no O_PATH, but from macOS 13 O_SEARCH asks for the same. On an
+# older macOS each folder must be readable.
+_WALK_FLAGS = (
+    getattr(os, "O_PATH", getattr(os, "O_SEARCH", os.O_RDONLY))
+    | getattr(os, "O_DIRECTORY", 0)
+    | getattr(os, "O_NOFOLLOW", 0)
+)
+
+
+def open_folder_nofollow(folder: str) -> int:
+    """A descriptor on the resolved *folder*, walked from the root without
+    following a link.
+
+    Each folder from ``/`` down is opened relative to the one before, so a
+    folder on the way swapped for a link fails the walk (``ELOOP`` or
+    ``ENOTDIR``) instead of leading it elsewhere. POSIX only: Windows has no
+    ``dir_fd``.
+    """
+    fd = os.open("/", _WALK_FLAGS)
+    try:
+        for name in Path(folder).parts[1:]:
+            child = os.open(name, _WALK_FLAGS, dir_fd=fd)
+            os.close(fd)
+            fd = child
+    except BaseException:
+        os.close(fd)
+        raise
+    return fd
+
+
+def final_path_of_handle(handle: int) -> str:
+    """The path Windows resolves an open *handle* to, spelled as ``realpath``
+    spells it, so it compares with a path resolved that way."""
+    api = win32()
+    buffer = ctypes.create_unicode_buffer(32768)
+    if not api.GetFinalPathNameByHandleW(handle, buffer, len(buffer), 0):
+        raise ctypes.WinError(ctypes.get_last_error())
+    resolved = buffer.value
+    if resolved.startswith(_EXTENDED_UNC_PREFIX):
+        return "\\\\" + resolved[len(_EXTENDED_UNC_PREFIX) :]
+    if resolved.startswith(_EXTENDED_PREFIX):
+        return resolved[len(_EXTENDED_PREFIX) :]
+    return resolved
+
+
+def open_within(path: str, folder: str) -> BinaryIO:
+    """Open the regular file *path* to read, checked on the handle to lie
+    inside *folder*.
+
+    *folder* is already resolved and is not resolved again. A path check
+    followed by an open by name lets a file swapped for a link in between be
+    read where the link leads. Here what is read is what was checked:
+
+    - POSIX: *path* is resolved, must lie inside *folder*, and is then opened
+      by walking that resolved path from the root without following any link.
+      A link swapped in anywhere on it after the resolve fails the open. A
+      link to a file inside *folder* still opens, as its target.
+    - Windows: *path* is resolved and must lie inside *folder*; the file is
+      then opened, and the path its handle resolves to must lie inside
+      *folder* too.
+
+    A hard link is the file itself and passes either way.
+
+    Raises ``OSError`` when the file leads outside *folder*, is not a regular
+    file (``shutil.SpecialFileError``, after an open that does not wait for a
+    named pipe's writer) or cannot be opened.
+    """
+    resolved = real_path(path)
+    # A plain startswith() on the realpath, inline before the opens: the
+    # containment check CodeQL's path-injection model recognises.
+    if not resolved.startswith(os.path.join(folder, "")):
+        raise OSError(f"{path} leads to {resolved}, outside {folder}")
+    if os.name == "nt":
+        # Opened by its resolved name; the handle's own path is what counts.
+        handle = open(resolved, "rb")
+        try:
+            resolved = final_path_of_handle(msvcrt.get_osfhandle(handle.fileno()))
+            if not is_within(resolved, folder):
+                raise OSError(f"{path} leads to {resolved}, outside {folder}")
+        except BaseException:
+            handle.close()
+            raise
+    else:
+        parent = open_folder_nofollow(os.path.dirname(resolved))
+        try:
+            fd = os.open(
+                os.path.basename(resolved),
+                os.O_RDONLY | os.O_NOFOLLOW | _NONBLOCK,
+                dir_fd=parent,
+            )
+        finally:
+            os.close(parent)
+        try:
+            handle = os.fdopen(fd, "rb")
+        except BaseException:
+            os.close(fd)
+            raise
+    try:
+        if not stat.S_ISREG(os.fstat(handle.fileno()).st_mode):
+            raise shutil.SpecialFileError(f"{path} is not a regular file")
+        if _NONBLOCK:
+            os.set_blocking(handle.fileno(), True)
+    except BaseException:
         handle.close()
-        raise OSError(f"{path} has changed since it was recorded")
-    if _NONBLOCK:
-        os.set_blocking(handle.fileno(), True)
+        raise
     return handle

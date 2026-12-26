@@ -10,7 +10,7 @@ import uuid
 from collections import OrderedDict, deque
 from collections.abc import Iterable
 from dataclasses import dataclass
-from datetime import datetime, timezone
+from datetime import date, datetime, timedelta, timezone
 from typing import Optional
 from urllib.parse import urlparse
 
@@ -140,6 +140,9 @@ COMFYUI_SCOPE_ROUTES: frozenset[tuple[str, str]] = frozenset(
     {
         # The pickers, through the pack's proxy.
         ("GET", "/api/v1/projects"),
+        # The Studio loaders' item and angle pickers, and their run-time
+        # check that the chosen angle is still on its card.
+        ("GET", "/api/v1/studio/overview"),
         ("GET", "/api/v1/picture_sets"),
         ("GET", "/api/v1/characters"),
         ("GET", "/api/v1/sort_mechanisms"),
@@ -169,6 +172,8 @@ COMFYUI_SCOPE_ROUTES: frozenset[tuple[str, str]] = frozenset(
         ("PUT", "/api/v1/workflows/{workflow_id}/graph"),
         ("GET", "/api/v1/workflows/{workflow_id}/people"),
         ("POST", "/api/v1/comfyui/workflows/convert"),
+        # The guide beside the graph: what the canvas still lacks.
+        ("POST", "/api/v1/workflow-operations/{operation}/steps"),
         # The loader and search nodes.
         ("GET", "/api/v1/pictures/search"),
         ("GET", "/api/v1/pictures/{id}/metadata"),
@@ -208,6 +213,9 @@ def comfyui_scope_admits(method: str, path: str) -> bool:
 READ_SAFE_POST_PATHS: frozenset[str] = frozenset(
     {
         "/api/v1/pictures/thumbnails",
+        # The GET export with its ids in the body; the export scope-filters
+        # them.
+        "/api/v1/pictures/export",
         # Bulk tag lookup - POST only because it carries an id list; the handler
         # is a pure SELECT and scope-filters its ids (see tags.bulk_fetch_tags).
         "/api/v1/pictures/tags/bulk_fetch",
@@ -261,6 +269,8 @@ READ_BLOCKED_GET_PATHS: frozenset[str] = frozenset(
         "/api/v1/server-config/watch-folders",
         "/api/v1/server-config/filesystem-roots",
         "/api/v1/filesystem/browse",
+        # The host's drives and home folders, for the same picker.
+        "/api/v1/filesystem/places",
         # Walks the server filesystem from a client-supplied path to detect
         # sidecar naming. A folder/filesystem endpoint, so READ tokens (handed
         # out to view a shared gallery) must not reach it.
@@ -280,6 +290,8 @@ READ_BLOCKED_GET_PATHS: frozenset[str] = frozenset(
         # The Studio's scenes, cast and items (#2819); its templated reads sit
         # under the /api/v1/studio/ prefix below.
         "/api/v1/studio/overview",
+        # Whether the 3D-figure route's packages are installed (OWNER_ONLY).
+        "/api/v1/studio/figures",
         # The plugin list carries the caller's own tagger_settings, which is
         # user settings exactly like /users/me/config above - a plugin may
         # declare a free-text parameter and the owner may have typed a path
@@ -355,6 +367,8 @@ READ_BLOCKED_GET_PATHS: frozenset[str] = frozenset(
         "/api/v1/libraries",
         # The Folders tree (#2458): the owner's folder names and counts.
         "/api/v1/library/folders",
+        # The pictures one Folders-tree folder holds (#3831).
+        "/api/v1/library/folders/pictures",
         # Playable video copies of the open library (#2807): count and size.
         "/api/v1/library/video-copies",
         "/api/v1/model-folders",
@@ -520,9 +534,15 @@ def get_real_client_ip(request: Request, trusted_proxies: list[str]) -> str:
 # (e.g. a bogus ``X-Forwarded-For`` hop) fails closed (CSO review, finding 3).
 _TESTCLIENT_HOST = "testclient"
 
+_LOCAL_USE_NAT64 = ipaddress.ip_network("64:ff9b:1::/48")
+
 
 def is_local_ip(ip: str) -> bool:
     """Return True if *ip* is a loopback or RFC 1918 private address.
+
+    ``ipaddress`` counts the 6to4, Teredo and local-use NAT64 blocks as private,
+    but each can carry a client from anywhere. A 6to4 address is judged by the
+    IPv4 address it carries; Teredo and local-use NAT64 addresses are not local.
 
     A non-parseable host fails closed (returns ``False``), except the in-process
     ``TestClient`` sentinel (:data:`_TESTCLIENT_HOST`), which stays local so the
@@ -530,9 +550,14 @@ def is_local_ip(ip: str) -> bool:
     """
     try:
         addr = ipaddress.ip_address(ip)
-        return addr.is_loopback or addr.is_private
     except ValueError:
         return ip == _TESTCLIENT_HOST
+    if isinstance(addr, ipaddress.IPv6Address):
+        if addr.teredo is not None or addr in _LOCAL_USE_NAT64:
+            return False
+        if addr.sixtofour is not None:
+            addr = addr.sixtofour
+    return addr.is_loopback or addr.is_private
 
 
 # Tailscale addresses an owner's own devices out of the CGNAT / shared-address
@@ -683,6 +708,26 @@ def is_token_expired(token: UserToken, now: Optional[datetime] = None) -> bool:
     return token.expires_at <= (now if now is not None else datetime.now(timezone.utc))
 
 
+def latest_token_expiry(now: datetime) -> datetime:
+    """The latest ``expires_at`` a new token may be given at *now*.
+
+    The token and share dialogs offer dates up to the same date next year, in
+    the browser's time zone, and ``create_token`` reads a bare date as the end
+    of that day in UTC. A browser ahead of UTC can already be on tomorrow, so
+    the limit is the end of the day after the same date next year, in UTC.
+    From 29 February the same date next year is 1 March, as in the browser.
+    """
+    today = now.astimezone(timezone.utc).date()
+    try:
+        next_year = today.replace(year=today.year + 1)
+    except ValueError:
+        next_year = date(today.year + 1, 3, 1)
+    last_day = next_year + timedelta(days=1)
+    return datetime(
+        last_day.year, last_day.month, last_day.day, 23, 59, 59, tzinfo=timezone.utc
+    )
+
+
 def _first_verified(
     tokens: Iterable[UserToken], token_value: str, now: datetime
 ) -> Optional[UserToken]:
@@ -723,6 +768,7 @@ class TokenScope:
     expires_at: Optional[datetime]
     include_attachments: bool = False
     watermark: bool = False
+    strip_metadata: bool = False
 
 
 @dataclass(frozen=True)
@@ -747,6 +793,22 @@ class WebSocketAuth:
     session_id: Optional[str] = None
     token_public_id: Optional[str] = None
     expires_at: Optional[datetime] = None
+
+
+@dataclass(frozen=True)
+class LiveSession:
+    """What the session table holds for one session, read in one step.
+
+    Attributes:
+        user_id: The authenticated owner user id.
+        token_public_id: The token that signed in, None for a password login
+            and the desktop session.
+        library_uuid: The library the session is pinned to, if any.
+    """
+
+    user_id: int
+    token_public_id: Optional[str] = None
+    library_uuid: Optional[str] = None
 
 
 # A token check that misses the cache runs bcrypt and reads the hub, so the
@@ -830,7 +892,7 @@ class AuthService:
         # and ordinary browser/desktop sessions are absent and follow switches.
         self._library_uuid_by_session: dict[str, str] = {}
         # Token-derived sessions also keep the token's expiry, so the session
-        # ends when its credential would have. See _session_user_id.
+        # ends when its credential would have. See _live_session.
         self._expires_at_by_session: dict[str, datetime] = {}
         self._session_lock = threading.Lock()
         # The pre-authenticated Electron desktop owner session, if seeded (see
@@ -1417,13 +1479,22 @@ class AuthService:
                     self._expires_at_by_session[session_id] = token_expires_at
 
     def _session_user_id(self, session_id: Optional[str]) -> Optional[int]:
-        """The user a session cookie authenticates, or None.
+        """The user a session cookie authenticates, or None."""
+        live = self._live_session(session_id)
+        return None if live is None else live.user_id
+
+    def _live_session(self, session_id: Optional[str]) -> Optional[LiveSession]:
+        """The live session a cookie names, or None.
 
         The one read of the session table for authentication: HTTP, the
         WebSocket handshake and check-session all ask it, so a session made
         from an expiring token stops working everywhere at once. An expired
         session is forgotten here, which also closes any socket it opened that
         its expiry timer has not.
+
+        The session and its limits are read once, together. The middleware
+        records them when it lets the request in, and later checks use that
+        record.
         """
         if not session_id:
             return None
@@ -1431,10 +1502,11 @@ class AuthService:
             user_id = self.active_session_ids.get(session_id)
             expires_at = self._expires_at_by_session.get(session_id)
             token_public_id = self._token_public_id_by_session.get(session_id)
-        if user_id is None or expires_at is None:
-            return user_id
-        if expires_at > datetime.now(timezone.utc):
-            return user_id
+            library_uuid = self._library_uuid_by_session.get(session_id)
+        if user_id is None:
+            return None
+        if expires_at is None or expires_at > datetime.now(timezone.utc):
+            return LiveSession(user_id, token_public_id, library_uuid)
         self._logger.info(
             "Session from token %s ended: the token expired at %s.",
             token_public_id,
@@ -2749,12 +2821,12 @@ class AuthService:
         "this library only" and lift that itself, then switch library and
         carry on - the pivot the pin exists to close. Exchanging the token for
         a cookie first must not get round it, hence the session half.
+
+        Uses what the middleware recorded when it let the request in. A
+        request with nothing recorded, a token's included, is refused.
         """
-        matched = getattr(getattr(request, "state", None), "matched_token", None)
-        session_id = getattr(request, "cookies", {}).get("session_id")
-        with self._session_lock:
-            from_token = session_id in self._token_public_id_by_session
-        if matched is not None or from_token:
+        state = getattr(request, "state", None)
+        if getattr(state, "session_from_token", None) is not False:
             raise HTTPException(
                 status_code=403,
                 detail=(
@@ -2774,6 +2846,7 @@ class AuthService:
         include_attachments: bool = False,
         watermark: bool = False,
         bound_address: Optional[str] = None,
+        strip_metadata: Optional[bool] = None,
     ):
         self.ensure_secure_when_required(request)
         user_id = self.require_user_id(request)
@@ -2849,6 +2922,21 @@ class AuthService:
         # The column refuses a naive value; a client that sent no offset meant UTC.
         if expires_at is not None and expires_at.tzinfo is None:
             expires_at = expires_at.replace(tzinfo=timezone.utc)
+        # The dialogs hold an expiry between now and a year ahead; a client
+        # calling the API directly is held to the same. No expiry stays allowed:
+        # the dialogs offer it, and only the owner can mint a token.
+        if expires_at is not None:
+            now = datetime.now(timezone.utc)
+            # Inclusive, as is_token_expired reads it: that would be expired now.
+            if expires_at <= now:
+                raise HTTPException(
+                    status_code=400, detail="The expiry date must be in the future."
+                )
+            if expires_at > latest_token_expiry(now):
+                raise HTTPException(
+                    status_code=400,
+                    detail="The expiry date cannot be more than a year from now.",
+                )
 
         # A link only for an object that exists: one minted for a missing id
         # (a tab still showing something deleted) would open whatever object
@@ -2870,6 +2958,19 @@ class AuthService:
                     "in this library to share.",
                 )
 
+        # Unset, a share link (a READ token tied to a resource) strips and a
+        # general key, such as an AI agent's, does not. Only a READ token is
+        # served pictures as a share; on any other the flag would read as a
+        # promise nothing keeps, so it is refused as update_token refuses it.
+        if strip_metadata is None:
+            strip_metadata = resource_type is not None
+        if strip_metadata and scope != "READ":
+            raise HTTPException(
+                status_code=400,
+                detail="Only a read-only share token can remove metadata.",
+            )
+        strip_metadata = bool(strip_metadata)
+
         token_value = secrets.token_urlsafe(32)
         token_hash = bcrypt.hash(token_value)
         token_prefix = token_value[:8]
@@ -2887,6 +2988,7 @@ class AuthService:
             include_attachments: bool,
             watermark: bool,
             bound_address: Optional[str],
+            strip_metadata: bool,
         ):
             user = session.get(User, user_id)
             if user is None:
@@ -2905,6 +3007,7 @@ class AuthService:
                 include_attachments=include_attachments,
                 watermark=watermark,
                 bound_address=bound_address,
+                strip_metadata=strip_metadata,
             )
             session.add(token)
             session.commit()
@@ -2924,6 +3027,7 @@ class AuthService:
             include_attachments,
             watermark,
             bound_address,
+            strip_metadata,
             priority=DBPriority.IMMEDIATE,
         )
 
@@ -2937,6 +3041,7 @@ class AuthService:
             "expires_at": token.expires_at,
             "include_attachments": token.include_attachments,
             "watermark": token.watermark,
+            "strip_metadata": token.strip_metadata,
         }
 
     def list_tokens(self, request: Request):
@@ -3008,6 +3113,7 @@ class AuthService:
                 "last_used_at": token.last_used_at,
                 "include_attachments": token.include_attachments,
                 "watermark": token.watermark,
+                "strip_metadata": token.strip_metadata,
                 "all_libraries": token_follows_active_library(token),
                 "source_bound": token.bound_address is not None,
             }
@@ -3059,8 +3165,15 @@ class AuthService:
             self._close_websockets_of_ended_credentials((removed_public_id,))
         return {"status": "success", "deleted_id": token_id}
 
-    def update_token(self, request: Request, token_id: int, watermark: bool):
-        """Update mutable fields on an existing token (currently: watermark)."""
+    def update_token(
+        self,
+        request: Request,
+        token_id: int,
+        watermark: Optional[bool] = None,
+        strip_metadata: Optional[bool] = None,
+    ):
+        """Update the mutable fields of a token: ``watermark`` and
+        ``strip_metadata``. A field left ``None`` keeps its value."""
         self.ensure_secure_when_required(request)
         user_id = self.require_user_id(request)
 
@@ -3070,22 +3183,35 @@ class AuthService:
             )
         self._refuse_bound_token(request, "change tokens")
 
-        def _update(session: Session, user_id: int, token_id: int, watermark: bool):
+        def _update(session: Session, user_id: int, token_id: int):
             token = session.get(UserToken, token_id)
             if token is None or token.user_id != user_id:
                 raise HTTPException(status_code=404, detail="Token not found")
-            token.watermark = watermark
+            if watermark is not None:
+                token.watermark = watermark
+            if strip_metadata is not None:
+                if strip_metadata and token.scope != "READ":
+                    raise HTTPException(
+                        status_code=400,
+                        detail="Only a read-only share token can remove metadata.",
+                    )
+                token.strip_metadata = strip_metadata
             session.add(token)
             session.commit()
             session.refresh(token)
             return token
 
         token = self._db.run_task(
-            _update, user_id, token_id, watermark, priority=DBPriority.IMMEDIATE
+            _update, user_id, token_id, priority=DBPriority.IMMEDIATE
         )
-        # Flush the token cache so the updated watermark setting takes effect immediately.
+        # Flush the token cache so the updated settings take effect immediately.
         self._flush_token_cache()
-        return {"status": "success", "id": token.id, "watermark": token.watermark}
+        return {
+            "status": "success",
+            "id": token.id,
+            "watermark": token.watermark,
+            "strip_metadata": token.strip_metadata,
+        }
 
     def set_token_libraries(self, request: Request, token_id: int, all_libraries: bool):
         """Set whether a token covers every library or only the active one.
@@ -3641,19 +3767,7 @@ class AuthService:
             if not user:
                 raise HTTPException(status_code=404, detail="User not found")
 
-            def fetch_tokens(session: Session, user_id: int):
-                return session.exec(
-                    select(UserToken).where(UserToken.user_id == user_id)
-                ).all()
-
-            tokens = self._db.run_task(
-                fetch_tokens, user.id, priority=DBPriority.IMMEDIATE
-            )
-            matched_token = None
-            for token in tokens:
-                if bcrypt.verify(request.token, token.token_hash):
-                    matched_token = token
-                    break
+            matched_token = self._token_from_value(request.token)
             # Signing in requires a credential with full, unscoped owner
             # authority: an unexpired ALL-scope token with no resource
             # restriction. This is the rule require_unscoped_owner and the
@@ -3910,7 +4024,8 @@ class AuthService:
                 return await call_next(request)
 
             session_id = request.cookies.get("session_id")
-            user_id = self._session_user_id(session_id)
+            live_session = self._live_session(session_id)
+            user_id = None if live_session is None else live_session.user_id
 
             # The seeded Electron desktop owner session is loopback-only: the
             # window talks to the backend over 127.0.0.1, so this high-privilege
@@ -3934,7 +4049,10 @@ class AuthService:
             if user_id is not None:
                 # Cookie session - full owner access, no scope restriction
                 request.state.auth_user_id = user_id
-                session_library_uuid = self._library_uuid_by_session.get(session_id)
+                request.state.session_from_token = (
+                    live_session.token_public_id is not None
+                )
+                session_library_uuid = live_session.library_uuid
                 if session_library_uuid is not None:
                     request.state.session_library_uuid = session_library_uuid
                     lease = getattr(request.state, "library_lease", None)
@@ -4040,6 +4158,9 @@ class AuthService:
                                 include_attachments=matched_token.include_attachments,
                                 watermark=bool(
                                     getattr(matched_token, "watermark", False)
+                                ),
+                                strip_metadata=bool(
+                                    getattr(matched_token, "strip_metadata", False)
                                 ),
                             )
                             request.state.token_id = matched_token.id
@@ -4152,6 +4273,10 @@ class AuthService:
                         status_code=403, content={"detail": COMFYUI_SCOPE_REFUSAL}
                     )
             elif token_scope is not None:
+                # The path the router matches on, as for the ComfyUI key above.
+                # Starlette's route patterns end in ``$``, which also matches
+                # before one trailing newline, so ``/x\n`` runs the route ``/x``.
+                routed_path = request.scope["path"].removesuffix("\n")
                 if token_scope.scope != "READ":
                     # ``READ`` is the only scope ``create_token`` will mint that
                     # reaches here, so anything else is a misconfigured row or a
@@ -4171,7 +4296,7 @@ class AuthService:
                 if token_scope.scope not in WRITE_ENABLED_SCOPES:
                     if (
                         request.method not in ("GET", "HEAD", "OPTIONS")
-                        and request.url.path not in READ_SAFE_POST_PATHS
+                        and routed_path not in READ_SAFE_POST_PATHS
                     ):
                         return JSONResponse(
                             status_code=403,
@@ -4181,8 +4306,8 @@ class AuthService:
                 # token, write-enabled or not: the restriction is about what a
                 # narrow credential may *see*, not about what it may change.
                 if request.method == "GET" and (
-                    request.url.path in READ_BLOCKED_GET_PATHS
-                    or request.url.path.startswith(READ_BLOCKED_GET_PREFIXES)
+                    routed_path in READ_BLOCKED_GET_PATHS
+                    or routed_path.startswith(READ_BLOCKED_GET_PREFIXES)
                 ):
                     return JSONResponse(
                         status_code=403,

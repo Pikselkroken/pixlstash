@@ -13,8 +13,15 @@ import { useSidebarStore } from "../stores/useSidebarStore";
 import { FAVOURITE_KEY } from "../stores/useFavouritesStore";
 import { useTagClipboardStore } from "../stores/useTagClipboardStore";
 import { bareDigit } from "../utils/shortcutKeys";
-import { hasNativeCopyContext } from "../utils/dom.js";
+import { focusedControlOwnsKey, hasNativeCopyContext } from "../utils/dom.js";
 import { canCopyFiles, copyPicturesAsFiles } from "../utils/copyAsFiles.js";
+
+/** The keys a menu moves between its rows and into and out of a submenu. */
+const MENU_ARROWS = ["ArrowDown", "ArrowUp", "ArrowLeft", "ArrowRight"];
+/** A menu, wherever it is drawn: not every one is in a Vuetify overlay. */
+const MENU_SELECTOR = '[role="menu"], [role="menubar"]';
+/** A button that opens a menu; `true` is ARIA's older spelling of `menu`. */
+const MENU_TRIGGER_SELECTOR = '[aria-haspopup="menu"], [aria-haspopup="true"]';
 
 /**
  * Manages keyboard navigation and keyboard-driven actions for the image grid.
@@ -190,6 +197,32 @@ export function useGridKeyboardNav(
     );
   }
 
+  /**
+   * Select from the range anchor to `newIdx`, as a Shift+click does. The
+   * anchor is `useMultiSelect`'s `lastSelectedImageId`, the ref a click sets,
+   * so mouse and keyboard ranges can be mixed in any order. With no anchor in
+   * the grid, the picture at `newIdx` becomes the anchor, as on a Shift+click.
+   */
+  function selectRangeTo(newIdx) {
+    const anchorId = lastSelectedImageId.value;
+    const anchorIndex =
+      anchorId == null
+        ? -1
+        : allGridImages.value.findIndex(
+            (item) => getPictureId(item?.id) === getPictureId(anchorId),
+          );
+    if (anchorIndex < 0) {
+      const id = allGridImages.value[newIdx]?.id;
+      if (id) lastSelectedImageId.value = id;
+      selectedImageIds.value = selectableRange(newIdx, newIdx);
+      return;
+    }
+    selectedImageIds.value = selectableRange(
+      Math.min(anchorIndex, newIdx),
+      Math.max(anchorIndex, newIdx),
+    );
+  }
+
   // The packed justified layout when active, else null (→ uniform grid math).
   function activeJustifiedLayout() {
     if (!isJustifiedMode?.value) return null;
@@ -286,6 +319,28 @@ export function useGridKeyboardNav(
     );
   }
 
+  /**
+   * Whether an arrow key belongs to a menu rather than to the grid cursor.
+   *
+   * Inside a menu the arrows move between its rows (`onMenuKeydown`, and a
+   * submenu's Left and Right). On a menu's trigger, Up and Down open the menu
+   * or step into it: `VMenu`'s activator does that, and it marks every
+   * activator `aria-haspopup="menu"`. The grid listens on the window, so it
+   * would also take the key and pull focus onto a tile while the menu stays
+   * open. Testing the attribute covers every trigger, open or closed.
+   */
+  function menuOwnsArrow(event) {
+    const target = event.target;
+    if (!(target instanceof Element)) return false;
+    if (MENU_ARROWS.includes(event.key) && target.closest(MENU_SELECTOR)) {
+      return true;
+    }
+    return (
+      (event.key === "ArrowDown" || event.key === "ArrowUp") &&
+      target.closest(MENU_TRIGGER_SELECTOR) != null
+    );
+  }
+
   // Clear selection on ESC key
   function handleKeyDown(event) {
     const isEditableElement = (element) => {
@@ -320,17 +375,22 @@ export function useGridKeyboardNav(
     // Ctrl+A, arrows, Enter, T) must not fire on the grid behind it.
     if (reviewOverlayOpen?.value) return;
     if (toolbarSelectionMenuOpen?.value) return; // Ignore when selection menu is open
+    if (menuOwnsArrow(event)) return;
     // A key pressed while a dialog is open, or inside an open menu, is that
     // overlay's: the grid listens on the window, and a menu has no scrim.
     if (modalDialogOpen()) return;
     if (target?.closest?.(".v-overlay__content")) return;
+    // Enter and Space press a focused toolbar button or sidebar row. A tile is
+    // a `row`, not a control, so they stay the grid's with focus on a tile or
+    // on the page. Delete yields only to a widget that already took it.
+    if (focusedControlOwnsKey(event)) return;
     if (event.key === "Escape") {
       if (overlayOwnsEscape()) return;
       const target = escapeTarget();
       if (target === "selection") {
         // First ESC clears selection only
         selectedImageIds.value = [];
-        lastSelectedImageId = null;
+        lastSelectedImageId.value = null;
         cursorIdx.value = null;
         clearFaceSelection();
       } else if (target === "multi") {
@@ -342,7 +402,7 @@ export function useGridKeyboardNav(
         clearFilters();
       } else {
         selectedImageIds.value = [];
-        lastSelectedImageId = null;
+        lastSelectedImageId.value = null;
         cursorIdx.value = null;
         clearFaceSelection();
       }
@@ -410,21 +470,11 @@ export function useGridKeyboardNav(
       const cursorImg = allGridImages.value[newIdx];
       if (cursorImg && cursorImg.id) {
         if (event.shiftKey) {
-          const anchorIndex =
-            lastSelectedImageId != null
-              ? allGridImages.value.findIndex(
-                  (item) =>
-                    getPictureId(item?.id) ===
-                    getPictureId(lastSelectedImageId),
-                )
-              : newIdx;
-          const start = Math.min(anchorIndex, newIdx);
-          const end = Math.max(anchorIndex, newIdx);
-          selectedImageIds.value = selectableRange(start, end);
+          selectRangeTo(newIdx);
         } else if (!event.ctrlKey && !event.metaKey) {
           // Plain arrow: move cursor and select only this image
           selectedImageIds.value = [cursorImg.id];
-          lastSelectedImageId = cursorImg.id;
+          lastSelectedImageId.value = cursorImg.id;
         }
         // Ctrl+Arrow: move cursor without changing selection
       }
@@ -488,16 +538,7 @@ export function useGridKeyboardNav(
       if (landed === null) return;
       newIdx = landed;
       cursorIdx.value = newIdx;
-      const anchorIndex =
-        lastSelectedImageId != null
-          ? allGridImages.value.findIndex(
-              (item) =>
-                getPictureId(item?.id) === getPictureId(lastSelectedImageId),
-            )
-          : newIdx;
-      const start = Math.min(anchorIndex, newIdx);
-      const end = Math.max(anchorIndex, newIdx);
-      selectedImageIds.value = selectableRange(start, end);
+      selectRangeTo(newIdx);
       scrollCursorIntoView(newIdx);
       focusCursor(newIdx);
     } else if (event.key === " ") {
@@ -517,7 +558,7 @@ export function useGridKeyboardNav(
           } else {
             newSelection.push(cursorImg.id);
             selectedImageIds.value = newSelection;
-            lastSelectedImageId = cursorImg.id;
+            lastSelectedImageId.value = cursorImg.id;
           }
         }
       }
@@ -540,7 +581,7 @@ export function useGridKeyboardNav(
       if (img && img.id) {
         cursorIdx.value = idx;
         selectedImageIds.value = [img.id];
-        lastSelectedImageId = img.id;
+        lastSelectedImageId.value = img.id;
         scrollCursorIntoView(idx);
         focusCursor(idx);
       }
@@ -559,7 +600,7 @@ export function useGridKeyboardNav(
           .filter((entry) => Boolean(entry.id)),
       );
       selectedImageIds.value = Array.from(allIds);
-      lastSelectedImageId = null;
+      lastSelectedImageId.value = null;
     } else if (
       (event.key === "t" || event.key === "T") &&
       selectedImageIds.value.length > 0 &&

@@ -86,6 +86,15 @@ class UserToken(SQLModel, table=True):
     )
     include_attachments: bool = Field(default=False)
     watermark: bool = Field(default=True)
+    # Whether a picture leaves through this token without its metadata: EXIF
+    # (camera, GPS), XMP and the ComfyUI / A1111 generation text (#3143). Only
+    # a READ token is ever served this way. A server default of 0, as the hub's
+    # column has, because every token made before the option keeps sending
+    # what it always sent; a new share link is made with it on.
+    strip_metadata: bool = Field(
+        default=False,
+        sa_column=Column(Boolean, nullable=False, server_default="0"),
+    )
     # The one client address this token is good from, or None for any. The
     # ComfyUI link token is minted ``"pending"`` and bound to the address its
     # first (round-trip check) request came from; see ``AuthService``.

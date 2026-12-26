@@ -19,11 +19,12 @@
 // server says there is nothing to delete (fail-safe is its own regression).
 
 import { describe, it, expect, beforeEach, vi } from "vitest";
-import { mount } from "@vue/test-utils";
+import { flushPromises, mount } from "@vue/test-utils";
 import { setActivePinia, createPinia } from "pinia";
 import { useSelectionStore } from "../../stores/useSelectionStore.js";
 import { useProjectStore } from "../../stores/useProjectStore.js";
 import { useSortStore } from "../../stores/useSortStore.js";
+import { useNoticeStore } from "../../stores/useNoticeStore.js";
 import { ref, nextTick } from "vue";
 
 const apiGet = vi.fn();
@@ -75,11 +76,37 @@ vi.mock("vuetify/components", async () => {
 vi.mock("vue-router", () => ({
   useRoute: () => ({ query: {}, params: {}, path: "/", name: "grid" }),
   useRouter: () => ({
-    push: vi.fn(),
-    replace: vi.fn(),
+    push: vi.fn(() => Promise.resolve()),
+    replace: vi.fn(() => Promise.resolve()),
     currentRoute: ref({ query: {} }),
   }),
 }));
+
+// A switch that makes the grid's own work after a restore throw: clearing the
+// last-selected picture is a step every restore's follow-up takes.
+const followUpThrows = { on: false };
+vi.mock("../../composables/useMultiSelect.js", async (importOriginal) => {
+  const { customRef } = await import("vue");
+  const mod = await importOriginal();
+  return {
+    ...mod,
+    useMultiSelect: () => {
+      const real = mod.useMultiSelect();
+      const lastSelectedImageId = customRef((track, trigger) => ({
+        get() {
+          track();
+          return real.lastSelectedImageId.value;
+        },
+        set(value) {
+          if (followUpThrows.on) throw new Error("follow-up failed");
+          real.lastSelectedImageId.value = value;
+          trigger();
+        },
+      }));
+      return { ...real, lastSelectedImageId };
+    },
+  };
+});
 
 import ImageGrid from "./ImageGrid.vue";
 
@@ -150,6 +177,128 @@ beforeEach(() => {
   apiDelete.mockReset();
   apiGet.mockResolvedValue({ data: { pictures: [], count: 0, total: 0 } });
   apiPost.mockResolvedValue({ data: {} });
+  followUpThrows.on = false;
+});
+
+// A restore the server refuses leaves the pictures in the Scrapheap, so their
+// tiles, the selection and the lightbox stay, and the error is shown.
+describe("a failed restore from the Scrapheap", () => {
+  function restoreCalls() {
+    return apiPost.mock.calls.filter(([url]) =>
+      String(url ?? "").includes("/pictures/scrapheap/restore"),
+    );
+  }
+
+  function errorKeys() {
+    return useNoticeStore().notices.map((n) => n.key);
+  }
+
+  /** Mount the heap with two cards and a restore that fails, run `check`, clean up. */
+  async function withFailingRestore(check) {
+    const wrapper = mountGrid({ selectedCharacter: SCRAPHEAP_PICTURES_ID });
+    const consoleError = vi
+      .spyOn(console, "error")
+      .mockImplementation(() => {});
+    try {
+      await vi.waitFor(() => expect(wrapper.vm.imagesLoading).toBe(false));
+      wrapper.vm.allGridImages = [
+        { id: 1, idx: 0 },
+        { id: 2, idx: 1 },
+      ];
+      apiPost.mockRejectedValue(new Error("Internal Server Error"));
+      await check(wrapper);
+    } finally {
+      consoleError.mockRestore();
+      wrapper.unmount();
+    }
+  }
+
+  it("keeps the tile and the lightbox when Restore in the lightbox fails", () =>
+    withFailingRestore(async (wrapper) => {
+      wrapper.vm.lightboxOpen = true;
+      wrapper.vm.lightboxCtxImage = { id: 2 };
+
+      await wrapper.vm.handleLightboxScrapheapRestore();
+
+      expect(restoreCalls()).toHaveLength(1);
+      expect(wrapper.vm.allGridImages.map((card) => card.id)).toEqual([1, 2]);
+      expect(wrapper.vm.lightboxOpen).toBe(true);
+      expect(errorKeys()).toContain("scrapheap-restore-lightbox");
+    }));
+
+  it("keeps the tiles and the selection when restoring a selection fails", () =>
+    withFailingRestore(async (wrapper) => {
+      wrapper.vm.selectedImageIds = [2];
+
+      await wrapper.vm.removeFromGroup();
+      await vi.waitFor(() =>
+        expect(errorKeys()).toContain("scrapheap-restore-selection"),
+      );
+
+      expect(restoreCalls()).toHaveLength(1);
+      expect(wrapper.vm.allGridImages.map((card) => card.id)).toEqual([1, 2]);
+      expect(wrapper.vm.selectedImageIds).toEqual([2]);
+    }));
+});
+
+// The server restored the pictures, then the grid's own update threw. The
+// person is told the restore worked, never that it failed.
+describe("a restore that works when the grid's update after it fails", () => {
+  function noticesByKey() {
+    return Object.fromEntries(
+      useNoticeStore().notices.map((n) => [n.key, n.level]),
+    );
+  }
+
+  async function withBrokenFollowUp(check) {
+    const wrapper = mountGrid({ selectedCharacter: SCRAPHEAP_PICTURES_ID });
+    const consoleError = vi
+      .spyOn(console, "error")
+      .mockImplementation(() => {});
+    try {
+      await vi.waitFor(() => expect(wrapper.vm.imagesLoading).toBe(false));
+      wrapper.vm.allGridImages = [
+        { id: 1, idx: 0 },
+        { id: 2, idx: 1 },
+      ];
+      followUpThrows.on = true;
+      await check(wrapper, consoleError);
+    } finally {
+      followUpThrows.on = false;
+      consoleError.mockRestore();
+      wrapper.unmount();
+    }
+  }
+
+  it("says a restored selection was restored", () =>
+    withBrokenFollowUp(async (wrapper, consoleError) => {
+      wrapper.vm.selectedImageIds = [2];
+
+      await wrapper.vm.removeFromGroup();
+      await vi.waitFor(() =>
+        expect(noticesByKey()["scrapheap-restore-selection"]).toBe("warning"),
+      );
+
+      expect(consoleError).toHaveBeenCalledWith(
+        expect.stringContaining("after restoring pictures 2"),
+        expect.any(Error),
+      );
+    }));
+
+  it("says a restored Scrapheap was restored", () =>
+    withBrokenFollowUp(async (wrapper, consoleError) => {
+      vi.spyOn(window, "confirm").mockReturnValue(true);
+
+      await wrapper.vm.confirmRestoreScrapheap();
+
+      expect(noticesByKey()["scrapheap-restore-all"]).toBe("warning");
+      expect(consoleError).toHaveBeenCalledWith(
+        expect.stringContaining("after restoring the scrapheap"),
+        expect.any(Error),
+      );
+      expect(wrapper.vm.scrapheapRestoring).toBe(false);
+      window.confirm.mockRestore();
+    }));
 });
 
 describe('sidebar "Empty Scrapheap" opens the delete-forever confirm', () => {
@@ -294,6 +443,52 @@ describe('sidebar "Empty Scrapheap" opens the delete-forever confirm', () => {
     await nextTick();
 
     expect(previewCalls()).toHaveLength(0);
+
+    wrapper.unmount();
+  });
+});
+
+// The Scrapheap grid shows every member of a stack as its own card, so the
+// lightbox must not fold them behind a cover. Folded, the arrow keys skipped
+// the other members and the counter read fewer pictures than the heap held.
+describe("the lightbox in the Scrapheap", () => {
+  function serveOneStack() {
+    const pictures = [
+      { id: 1, stack_id: 7 },
+      { id: 2, stack_id: 7 },
+    ];
+    apiGet.mockImplementation((url) =>
+      Promise.resolve({
+        data: String(url).startsWith("/pictures/stream")
+          ? { pictures, done: true, next_offset: 2 }
+          : { pictures, count: 2, total: 2 },
+      }),
+    );
+  }
+
+  it("steps through every stack member the grid shows", async () => {
+    serveOneStack();
+    const wrapper = mountGrid({ selectedCharacter: SCRAPHEAP_PICTURES_ID });
+    await vi.waitFor(() =>
+      expect(wrapper.vm.allGridImages.map((card) => card.id)).toEqual([1, 2]),
+    );
+
+    expect(wrapper.findComponent({ name: "Lightbox" }).props("foldsStacks")).toBe(
+      false,
+    );
+
+    wrapper.unmount();
+  });
+
+  it("still folds a stack to its cover in All Pictures", async () => {
+    serveOneStack();
+    const wrapper = mountGrid();
+    await vi.waitFor(() => expect(wrapper.vm.imagesLoading).toBe(false));
+    await flushPromises();
+
+    expect(wrapper.findComponent({ name: "Lightbox" }).props("foldsStacks")).toBe(
+      true,
+    );
 
     wrapper.unmount();
   });

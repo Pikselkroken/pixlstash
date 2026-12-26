@@ -194,14 +194,13 @@ deletions is how you get a bad afternoon. A real route change carrying
 
 ## The receipt
 
-Inherits `DESTRUCTIVE_RECEIPT_MS` (8s) automatically via `isDestructiveOpType`,
-no new duration, no new component. Glyph matches the menu item and the confirm
+Takes the undo notice's own level and dwell (`lossOfOpType` reads it as lost
+pictures), no new duration, no new component. Glyph matches the menu item and the confirm
 button so the operation is named identically at all three moments.
 
-**The pill is not tinted.** The receipt appears after an action the user
-deliberately confirmed; painting it red says "something bad happened" about their
-own decision. The system already encodes this asymmetry: a destructive *duration*
-exists, a destructive *colour* does not.
+**The colour says how many, not that something went wrong.** Grey under 100
+pictures, amber from 100, red from 500, like every other move to the Scrapheap
+(#3858). This replaces the earlier rule that the receipt is never tinted.
 
 Text names the consequence in the user's unit: *"414 pictures moved to the
 Scrapheap"*, with Undo. Skips get a second sentence rather than a separate toast.

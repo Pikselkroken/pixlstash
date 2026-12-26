@@ -91,6 +91,7 @@ import { isReadOnly, sessionContext } from "../../utils/apiClient";
 import { useSidebarStore } from "../../stores/useSidebarStore";
 import { useSelectionStore } from "../../stores/useSelectionStore";
 import { useFilterStore } from "../../stores/useFilterStore";
+import { useNoticeStore } from "../../stores/useNoticeStore";
 import SideBar from "./SideBar.vue";
 
 const PROJECTS = [
@@ -130,7 +131,7 @@ function projectRequests() {
     .filter((u) => u.includes("/projects"));
 }
 
-function mountSidebar({ docked = false } = {}) {
+function mountSidebar({ docked = false, teleport = false } = {}) {
   const sidebarStore = useSidebarStore();
   sidebarStore.sidebarDocked = docked;
   sidebarStore.sidebarPinned = true;
@@ -142,6 +143,8 @@ function mountSidebar({ docked = false } = {}) {
       config: {
         compilerOptions: { isCustomElement: (tag) => tag.startsWith("v-") },
       },
+      // The context menu is teleported to <body>, which shallow stubs away.
+      ...(teleport ? { stubs: { teleport: false } } : {}),
     },
   });
 }
@@ -476,6 +479,20 @@ describe("the Folders tree (#2448, #2458)", () => {
     wrapper.unmount();
   });
 
+  it("opens the owner's own folder's pictures, sub-folders included (#3830)", async () => {
+    const wrapper = mountSidebar();
+    await refreshAndSettle(wrapper);
+    wrapper.vm.setTreeMode("folders");
+    wrapper.vm.expandTreeKeys(["f:Book", "f:Book/Ada"]);
+    await flushPromises();
+
+    await wrapper.find('[data-testid="sidebar-folder-folder"]').trigger("click");
+    const [payload] = wrapper.emitted("select-folder").at(-1);
+    expect(payload).toEqual({ pathPrefix: "Book/Ada/2024/**", label: "2024" });
+    wrapper.vm.setTreeMode("library");
+    wrapper.unmount();
+  });
+
   it("says so when nothing is filed in a folder", async () => {
     apiGet.mockImplementation((url) =>
       Promise.resolve(
@@ -550,6 +567,142 @@ describe("Open in file manager on a Folders row (#2448, #2458)", () => {
     wrapper.vm.setTreeMode("library");
     wrapper.unmount();
   });
+
+  it("makes a set or a person from a plain folder's pictures (#3831)", async () => {
+    apiGet.mockImplementation((url, config) =>
+      Promise.resolve(
+        url === "/library/folders/pictures"
+          ? {
+              data: {
+                picture_ids: config?.params?.path === "Book/Ada/2024" ? [7, 8] : [],
+              },
+            }
+          : respond(url),
+      ),
+    );
+    const wrapper = mountSidebar({ teleport: true });
+    await refreshAndSettle(wrapper);
+    wrapper.vm.setTreeMode("folders");
+    wrapper.vm.expandTreeKeys(["f:Book", "f:Book/Ada"]);
+    await flushPromises();
+    const row = (key) => wrapper.vm.folderRows.find((r) => r.key === key);
+    const offered = () =>
+      document.body.querySelector('[data-testid="ctx-folder-create-set"]') !== null &&
+      document.body.querySelector('[data-testid="ctx-folder-create-person"]') !== null;
+
+    // A person's row keeps its own menu; only the owner's folder gets these.
+    wrapper.vm.openFolderRowMenu(row("f:Book/Ada"), { clientX: 1, clientY: 1 });
+    await flushPromises();
+    expect(offered()).toBe(false);
+    wrapper.vm.closeSidebarCtxMenu();
+    wrapper.vm.openFolderRowMenu(row("f:Book/Ada/2024"), { clientX: 1, clientY: 1 });
+    await flushPromises();
+    expect(offered()).toBe(true);
+    wrapper.vm.closeSidebarCtxMenu();
+
+    wrapper.vm.createSetFromFolder(row("f:Book/Ada/2024"));
+    expect(wrapper.vm.setEditorSet).toMatchObject({ name: "2024", project_id: 3 });
+    await wrapper.vm.openCreatedSet({ id: 9, name: "2024" });
+    expect(apiPost).toHaveBeenCalledWith("/picture_sets/9/members", {
+      picture_ids: [7, 8],
+    });
+
+    wrapper.vm.createCharacterFromFolder(row("f:Book/Ada/2024"));
+    expect(wrapper.vm.characterEditorCharacter).toMatchObject({
+      id: null,
+      name: "2024",
+      project_id: 3,
+    });
+    await wrapper.vm.characterSaved({ id: 5, name: "2024" });
+    await flushPromises();
+    expect(apiPost).toHaveBeenCalledWith("/characters/5/faces", {
+      picture_ids: [7, 8],
+    });
+
+    // Cancelled, the folder is forgotten: a set made the ordinary way
+    // afterwards is not filled from it.
+    wrapper.vm.createSetFromFolder(row("f:Book/Ada/2024"));
+    wrapper.vm.closeSetEditor();
+    apiPost.mockClear();
+    wrapper.vm.createSet();
+    await wrapper.vm.openCreatedSet({ id: 10, name: "Other" });
+    expect(apiPost).not.toHaveBeenCalled();
+    wrapper.vm.setTreeMode("library");
+    wrapper.unmount();
+  });
+});
+
+describe("a person made from a folder says what was assigned (F1)", () => {
+  // A picture scanned with no face is not assigned, so the notice must not
+  // count it among the person's pictures.
+  async function personFromFolder(answer) {
+    apiGet.mockImplementation((url, config) =>
+      Promise.resolve(
+        url === "/library/folders/pictures"
+          ? {
+              data: {
+                picture_ids: config?.params?.path === "Book/Ada/2024" ? [7, 8] : [],
+              },
+            }
+          : respond(url),
+      ),
+    );
+    apiPost.mockImplementation((url) =>
+      Promise.resolve({
+        data:
+          url === "/characters/5/faces"
+            ? {
+                status: "success",
+                character_id: 5,
+                face_ids: [],
+                assigned_picture_ids: [],
+                pending_picture_ids: [],
+                no_face_picture_ids: [],
+                ...answer,
+              }
+            : {},
+      }),
+    );
+    const wrapper = mountSidebar();
+    await refreshAndSettle(wrapper);
+    wrapper.vm.setTreeMode("folders");
+    wrapper.vm.expandTreeKeys(["f:Book", "f:Book/Ada"]);
+    await flushPromises();
+    const row = wrapper.vm.folderRows.find((r) => r.key === "f:Book/Ada/2024");
+    wrapper.vm.createCharacterFromFolder(row);
+    await wrapper.vm.characterSaved({ id: 5, name: "2024" });
+    await flushPromises();
+    const notice = useNoticeStore().notices.find(
+      (n) => n.key === "sidebar-folder-fill",
+    );
+    wrapper.vm.setTreeMode("library");
+    wrapper.unmount();
+    return notice;
+  }
+
+  it("warns that no face was found when no picture had one", async () => {
+    const notice = await personFromFolder({ no_face_picture_ids: [7, 8] });
+    expect(notice.text).toBe(
+      "Created 2024. No face found in these 2 pictures from “2024”.",
+    );
+    expect(notice.level).toBe("warning");
+  });
+
+  it("counts only the pictures that joined when some had no face", async () => {
+    const notice = await personFromFolder({
+      assigned_picture_ids: [7],
+      no_face_picture_ids: [8],
+    });
+    expect(notice.text).toBe(
+      "Created 2024 with 1 of 2 pictures from “2024”; 1 has no face.",
+    );
+  });
+
+  it("counts a picture still waiting for face detection as assigned", async () => {
+    const notice = await personFromFolder({ pending_picture_ids: [7, 8] });
+    expect(notice.text).toBe("Created 2024 with 2 pictures from “2024”.");
+    expect(notice.level).toBe("success");
+  });
 });
 
 describe("Find in library (#2448)", () => {
@@ -574,6 +727,24 @@ describe("Find in library (#2448)", () => {
       .find('[data-testid="sidebar-find"]')
       .trigger("keydown", { key: "Escape" });
     expect(wrapper.vm.findQuery).toBe("");
+    wrapper.unmount();
+  });
+
+  it("keeps an input method's Escape in an empty field, and lets a plain one go", async () => {
+    // The field reads empty while a composition is under way, and the app's
+    // window Escape would leave whatever is open around it.
+    const wrapper = mountSidebar();
+    await refreshAndSettle(wrapper);
+    const find = wrapper.find('[data-testid="sidebar-find"]');
+    // The sidebar's root stands in for the window: the mount is detached.
+    const reached = vi.fn();
+    wrapper.element.addEventListener("keydown", reached);
+    for (const init of [{ isComposing: true }, { keyCode: 229 }]) {
+      await find.trigger("keydown", { key: "Escape", ...init });
+    }
+    expect(reached).not.toHaveBeenCalled();
+    await find.trigger("keydown", { key: "Escape" });
+    expect(reached).toHaveBeenCalledTimes(1);
     wrapper.unmount();
   });
 
@@ -620,6 +791,30 @@ describe("a project's move menus", () => {
     expect(document.activeElement).toBe(trigger);
 
     trigger.remove();
+    wrapper.unmount();
+  });
+
+  it("fit the room on their side of a short window", () => {
+    // A 470px window and a + at 200-224: 246px below and 200 above, so it
+    // opens down, capped at 246 - 4 - 8 rather than its 420px.
+    const height = vi.spyOn(window, "innerHeight", "get").mockReturnValue(470);
+    const wrapper = mountSidebar();
+    const trigger = document.createElement("button");
+    trigger.getBoundingClientRect = () => ({ top: 200, bottom: 224, left: 40 });
+
+    wrapper.vm.openSetMoveMenu({ currentTarget: trigger });
+    expect(wrapper.vm.setMenuPos).toEqual({ top: "228px", left: "40px", maxHeight: "234px" });
+
+    // Lower down, 400-424: 46px below and 400 above, so it opens up.
+    trigger.getBoundingClientRect = () => ({ top: 400, bottom: 424, left: 40 });
+    wrapper.vm.openCharacterMoveMenu({ currentTarget: trigger });
+    expect(wrapper.vm.characterMenuPos).toEqual({
+      bottom: "74px",
+      left: "40px",
+      maxHeight: "388px",
+    });
+
+    height.mockRestore();
     wrapper.unmount();
   });
 

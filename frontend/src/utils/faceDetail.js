@@ -86,7 +86,7 @@ export function faceBlockedReason(face, name, loraState, models) {
   }
   if (loraState === undefined) return "Looking for this person's LoRA…";
   if (loraState === "unread") {
-    return `Could not read ${name || "this person"}'s LoRAs. Try Detail face again.`;
+    return `Could not read ${name || "this person"}'s LoRAs. Try Detail faces again.`;
   }
   if (loraState === null) return `${name || "This person"} has no LoRA.`;
   if (loraState === false) {
@@ -107,6 +107,75 @@ export function defaultFace(faces, blocked) {
     byArea[0] ||
     null
   );
+}
+
+// Blend: how far past the face's box the redraw reaches and fades out, as a
+// fraction of the face's shorter side. The box alone keeps the redraw at full
+// strength up to where it crosses hair and neck, and the crop node's own
+// fixed blend then fades it out over about 10 px on any face: a seam. Growing
+// the mask by the same amount it is feathered keeps the face itself at full
+// strength, and the larger mask also widens the crop's context.
+export const FACE_BLEND_DEFAULT = 0.1;
+export const FACE_BLEND_MAX = 0.25;
+// The server's cap on a selection's grow and feather (`MAX_GROW` and
+// `MAX_FEATHER` in pixlstash/services/edit_selection.py).
+export const FACE_BLEND_MAX_PX = 100;
+
+/**
+ * Blend's grow and feather in px, for the face at *box* (a rect step's
+ * fractions) on a picture of *width* x *height*; 0 when the size is unknown.
+ */
+export function faceBlendPx(box, width, height, blend) {
+  if (!Array.isArray(box) || !(width > 0) || !(height > 0)) return 0;
+  const side = Math.min(box[2] * width, box[3] * height);
+  return Math.min(Math.max(Math.round(side * blend), 0), FACE_BLEND_MAX_PX);
+}
+
+/** *selection* grown and feathered by *px*, as the run sends it. */
+export function blendedSelection(selection, px) {
+  return px > 0 ? { ...selection, refine: { grow: px, feather: px } } : selection;
+}
+
+// The server's cap on the faces of one run (`MAX_RUN_FACES` in
+// pixlstash/routes/workflows.py).
+export const MAX_FACES = 20;
+
+/** *faces* left to right: the order they are numbered and redrawn in. */
+export function leftToRight(faces) {
+  const middle = (face) => (face.bbox[0] + face.bbox[2]) / 2;
+  return [...(faces || [])].sort(
+    (a, b) => middle(a) - middle(b) || a.face_id - b.face_id,
+  );
+}
+
+/**
+ * The part of a *width* x *height* picture that shows *box* (fractions) with
+ * *margin* px around it, *aspect* wide: `[x, y, w, h]` in fractions of the
+ * picture. Kept on the picture where it fits.
+ */
+export function closeUp(box, width, height, aspect, margin) {
+  const w = box[2] * width + 2 * margin;
+  const h = box[3] * height + 2 * margin;
+  const tall = Math.max(h, w / aspect);
+  const wide = tall * aspect;
+  const keep = (middle, size, whole) =>
+    size > whole ? (whole - size) / 2 : Math.min(Math.max(middle - size / 2, 0), whole - size);
+  return [
+    keep((box[0] + box[2] / 2) * width, wide, width) / width,
+    keep((box[1] + box[3] / 2) * height, tall, height) / height,
+    wide / width,
+    tall / height,
+  ];
+}
+
+/** *box*, both in fractions of the picture, in fractions of *frame*. */
+export function withinFrame(box, frame) {
+  return [
+    (box[0] - frame[0]) / frame[2],
+    (box[1] - frame[1]) / frame[3],
+    box[2] / frame[2],
+    box[3] / frame[3],
+  ];
 }
 
 /** The run's `selection`: the face's box as fractions of the picture. */

@@ -104,6 +104,9 @@
         :keep-cover-only-stack-count="keepCoverOnlyStackCount"
         :keep-cover-only-lock-reason="keepCoverOnlyLockReason"
         :selected-count="selectedCount"
+        data-group="edit-stack"
+        :open="openGroup === 'edit-stack'"
+        @update:open="openGroup = $event ? 'edit-stack' : null"
         @stack-move="forward('stack-move', $event)"
         @open-stack="forward('open-stack')"
         @remove-from-stack="forward('remove-from-stack')"
@@ -731,23 +734,71 @@ function getMenuItems() {
   );
 }
 
+// Opens the submenu in `wrap` (a `[data-group]`) and focuses its first row
+// (mirrors ImageGridContextMenu.vue).
+async function openSubmenuAndFocus(wrap) {
+  openGroup.value = wrap.dataset.group;
+  await nextTick();
+  wrap.querySelector(".ctx-submenu .ctx-item:not([disabled])")?.focus();
+}
+
+// Closes the submenu in `wrap` and puts focus back on the row that opened it.
+async function closeSubmenu(wrap) {
+  openGroup.value = null;
+  await nextTick();
+  wrap.querySelector(":scope > .ctx-item")?.focus();
+}
+
 async function onSelectionMenuKeydown(event) {
   const key = event.key;
   if (
-    !["ArrowUp", "ArrowDown", "ArrowLeft", "ArrowRight", "Enter"].includes(key)
+    ![
+      "ArrowUp",
+      "ArrowDown",
+      "ArrowLeft",
+      "ArrowRight",
+      "Enter",
+      "Escape",
+    ].includes(key)
   )
     return;
   const focused = document.activeElement;
   const panel = selectionMenuPanelRef.value;
   if (!panel) return;
-  // Enter: activate the focused button (Vuetify intercepts Enter in menu overlays)
-  if (key === "Enter") {
-    if (focused?.tagName === "BUTTON" && !focused.disabled) {
+  const groupWrap = focused?.closest("[data-group]");
+  // Escape inside a submenu closes only that submenu and returns focus to its
+  // row, as ArrowLeft does. Stopped here, so the v-menu (which closes on an
+  // Escape that reaches the window) never sees it; the next Escape, from the
+  // row, closes the menu.
+  if (key === "Escape") {
+    if (
+      groupWrap &&
+      panel.contains(groupWrap) &&
+      focused.closest(".ctx-submenu")
+    ) {
+      event.preventDefault();
       event.stopPropagation();
-      focused.click();
+      await closeSubmenu(groupWrap);
     }
     return;
   }
+  // ArrowRight or Enter on a submenu's row opens it and focuses its first row.
+  // Enter is taken here rather than left to the row's click, which opens
+  // without moving focus (and toggles the rows whose click toggles).
+  if (
+    (key === "ArrowRight" || key === "Enter") &&
+    groupWrap &&
+    focused.parentElement === groupWrap
+  ) {
+    event.preventDefault();
+    event.stopPropagation();
+    await openSubmenuAndFocus(groupWrap);
+    return;
+  }
+  // Any other Enter is the browser's: on a button it is that button's click,
+  // which `keepEnterOnMenuButton` keeps the v-menu from cancelling. Clicking
+  // here as well pressed the button twice.
+  if (key === "Enter") return;
   // For left/right in a text input, only intercept Left at cursor start
   if (focused?.tagName === "INPUT") {
     if (key === "ArrowRight") return;
@@ -788,13 +839,6 @@ async function onSelectionMenuKeydown(event) {
       ateRoot.querySelector(".ate-menu.open input")?.focus();
       return;
     }
-    // Group trigger → open its submenu and focus the first row
-    const wrap = focused.closest("[data-group]");
-    if (wrap && focused.parentElement === wrap) {
-      openGroup.value = wrap.dataset.group;
-      await nextTick();
-      wrap.querySelector(".ctx-submenu button:not(:disabled)")?.focus();
-    }
     return;
   }
   if (key === "ArrowLeft") {
@@ -813,13 +857,13 @@ async function onSelectionMenuKeydown(event) {
       ateRoot?.querySelector(".ate-btn")?.focus();
       return;
     }
-    // Inside a ctx-submenu → close it, refocus trigger
-    const ctxSub = focused.closest(".ctx-submenu");
-    if (ctxSub && panel.contains(ctxSub)) {
-      const wrap = ctxSub.closest(".ctx-submenu-wrap");
-      openGroup.value = null;
-      await nextTick();
-      wrap?.querySelector(":scope > button.ctx-item")?.focus();
+    // Inside a submenu → close it, refocus its row
+    if (
+      groupWrap &&
+      panel.contains(groupWrap) &&
+      focused.closest(".ctx-submenu")
+    ) {
+      await closeSubmenu(groupWrap);
     }
   }
 }

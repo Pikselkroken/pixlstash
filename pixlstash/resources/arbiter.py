@@ -714,6 +714,12 @@ class ResourceArbiter:
                 },
             }
 
+    def lease_row(self, lease_id: str) -> dict | None:
+        """One lease's row of :meth:`snapshot`, from the tenants' last reading."""
+        with self._lock:
+            lease = self._leases.get(lease_id)
+            return self._lease_row(lease) if lease is not None else None
+
     def training_room(self, device: str | None) -> dict:
         """What an exclusive run on *device* can be given: ``{vram_mb, ram_mb}``.
 

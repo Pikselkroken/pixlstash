@@ -34,6 +34,7 @@ from pixlstash.db_models import (
     VideoCopy,
 )
 from pixlstash.pixl_logging import get_logger
+from pixlstash.routes._helpers import picture_path_for
 from pixlstash.scoring import (
     get_smart_score_penalised_tags_from_request,
 )
@@ -48,6 +49,7 @@ from pixlstash.utils.image_processing.image_utils import (
 from pixlstash.utils.image_processing.video_utils import VideoUtils
 
 from pixlstash.utils.field_allowlist import FACE_CROSS_OBJECT_FIELDS
+from pixlstash.utils.query.predicate_filter import json_id
 from pixlstash.utils.service.filter_helpers import (
     fetch_scope_allowed_picture_ids,
     narrow_cross_object_ids,
@@ -67,7 +69,10 @@ logger = get_logger(__name__)
 # bytes) from serving stale forever, which the previous header-less heuristic
 # caching allowed. `private` stops shared proxies caching access-controlled
 # thumbnails. FileResponse still emits ETag/Last-Modified for cheap 304s.
-_THUMBNAIL_CACHE_HEADERS = {"Cache-Control": "private, max-age=3600, must-revalidate"}
+_THUMBNAIL_CACHE_HEADERS = {
+    "Cache-Control": "private, max-age=3600, must-revalidate",
+    "X-Content-Type-Options": "nosniff",
+}
 
 
 # Dedicated, bounded pool for on-the-fly thumbnail generation (full-resolution
@@ -168,14 +173,14 @@ def register_routes(router, server):
     # server's library switch coordinator without exposing the storage itself.
     server._clear_thumbnail_runtime_cache = clear_thumbnail_runtime_cache
 
-    def picture_file_path(picture_id: int) -> str:
+    def picture_file_path(picture_id: int, request: Request) -> str:
         """The picture's stored path, or 404.
 
-        Also 404 when the library refuses the path (it resolves outside the
-        library and its reference folders): every bitmap these routes serve is
-        cached under the stored path, so a refused source must not reach its
-        cache either. A missing file inside the library still answers its path,
-        so an offline drive keeps its thumbnails.
+        Also 404 when the library refuses the path for *request*
+        (``picture_path_for``): every bitmap these routes serve is cached under
+        the stored path, so a refused source must not reach its cache either.
+        A missing file inside the library still answers its path, so an
+        offline drive keeps its thumbnails.
         """
 
         def fetch(session: Session):
@@ -189,13 +194,13 @@ def register_routes(router, server):
             return pics[0].file_path if pics else None
 
         file_path = server.vault.db.run_immediate_read_task(fetch)
-        if not file_path or server.vault.library_picture_path(file_path) is None:
+        if not file_path or picture_path_for(server.vault, request, file_path) is None:
             raise HTTPException(status_code=404, detail="Picture not found")
         return file_path
 
-    def video_file_path(picture_id: int) -> str:
+    def video_file_path(picture_id: int, request: Request) -> str:
         """The picture's stored path, or 404 when it is not a video."""
-        file_path = picture_file_path(picture_id)
+        file_path = picture_file_path(picture_id, request)
         if not VideoUtils.is_video_file(file_path):
             raise HTTPException(status_code=404, detail="Picture is not a video")
         return file_path
@@ -260,7 +265,7 @@ def register_routes(router, server):
         vault = server.vault
         generation = getattr(server, "library_generation", 0)
 
-        file_path = picture_file_path(id)
+        file_path = picture_file_path(id, request)
 
         # Where the bitmap belongs, kept for the in-lock re-check below: a
         # concurrent request that generated it while this one waited writes
@@ -420,7 +425,7 @@ def register_routes(router, server):
     async def get_storyboard(request: Request, id: int):
         vault = server.vault
         generation = getattr(server, "library_generation", 0)
-        file_path = video_file_path(id)
+        file_path = video_file_path(id, request)
         cached = ImageUtils.derived_media_path(
             vault.image_root, file_path, "storyboard"
         )
@@ -486,14 +491,14 @@ def register_routes(router, server):
         ),
         response_model=dict,
     )
-    async def get_waveform(id: int):
+    async def get_waveform(request: Request, id: int):
         if not ffmpeg_executable():
             raise HTTPException(
                 status_code=503, detail="No ffmpeg on this install, so no waveform."
             )
         vault = server.vault
         generation = getattr(server, "library_generation", 0)
-        file_path = video_file_path(id)
+        file_path = video_file_path(id, request)
         cached = ImageUtils.derived_media_path(vault.image_root, file_path, "waveform")
 
         def read_cached() -> Optional[dict]:
@@ -695,10 +700,12 @@ def register_routes(router, server):
             )
         return None
 
-    def copy_status(picture_id: int) -> tuple[dict, Optional[str], dict]:
+    def copy_status(
+        picture_id: int, request: Request
+    ) -> tuple[dict, Optional[str], dict]:
         """The copy status, plus the original's path and OpenCV facts for "none"."""
         vault = server.vault
-        file_path = picture_file_path(picture_id)
+        file_path = picture_file_path(picture_id, request)
         if not VideoUtils.is_video_file(file_path):
             return _copy_answer("unavailable"), None, {}
         if not ffmpeg_executable():
@@ -742,7 +749,7 @@ def register_routes(router, server):
             # The copy route refuses such a token, so "ready" would only send
             # the player to a 403.
             return _copy_answer("unavailable", detail=VIDEO_WATERMARK_REFUSAL)
-        return copy_status(id)[0]
+        return copy_status(id, request)[0]
 
     @router.post(
         "/pictures/video-copies/{id}",
@@ -756,10 +763,12 @@ def register_routes(router, server):
         ),
         response_model=dict,
     )
-    def start_video_copy(id: int, confirm: bool = Body(False, embed=True)):
+    def start_video_copy(
+        request: Request, id: int, confirm: bool = Body(False, embed=True)
+    ):
         vault = server.vault
         generation = getattr(server, "library_generation", 0)
-        status, source, info = copy_status(id)
+        status, source, info = copy_status(id, request)
         if status["state"] != "none":
             return status
         estimate = status["estimate_seconds"]
@@ -799,7 +808,7 @@ def register_routes(router, server):
             )
             raise HTTPException(status_code=403, detail=VIDEO_WATERMARK_REFUSAL)
         vault = server.vault
-        source = vault.library_picture_path(video_file_path(id))
+        source = vault.library_picture_path(video_file_path(id, request))
         with copy_jobs_lock:
             job = copy_jobs.get((vault.image_root, id))
             preparing = job is not None and not job.future.done()
@@ -880,7 +889,7 @@ def register_routes(router, server):
             filtered_ids = []
             for raw_id in ids:
                 try:
-                    if int(raw_id) in scope_allowed:
+                    if json_id(raw_id) in scope_allowed:
                         filtered_ids.append(raw_id)
                 except (TypeError, ValueError):
                     continue
@@ -900,7 +909,7 @@ def register_routes(router, server):
         ids_int = []
         for raw_id in ids:
             try:
-                ids_int.append(int(raw_id))
+                ids_int.append(json_id(raw_id))
             except (TypeError, ValueError):
                 continue
 
@@ -976,7 +985,7 @@ def register_routes(router, server):
             # picture's geometry, so they must come from the same snapshot.
             found = Picture.find(
                 session,
-                id=ids,
+                id=ids_int,
                 select_fields=[
                     "id",
                     "file_path",
