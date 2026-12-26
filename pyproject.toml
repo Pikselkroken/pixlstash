@@ -53,6 +53,10 @@ dependencies = [
     "websockets>=11.0",
     "numpy>=2.4.3",
     "pillow>=13.0.0",
+    # PixlStash's own Rust module, which decodes and prepares pictures
+    # (pixlstash/native.py), built in github.com/pikselkroken/libpixlstash.
+    # Ceiling: a 0.x minor release may change its API.
+    "libpixlstash>=0.1.0,<0.2",
     # 5.1.0.95 is the first release whose FFmpeg has the fix for CVE-2026-8461
     # (a video can write outside memory) on Linux, Windows and macOS alike. Its
     # Mac wheels need macOS 15. macOS 14 (Darwin 23) has no fixed wheel, so it

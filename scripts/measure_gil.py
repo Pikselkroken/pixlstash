@@ -4,7 +4,7 @@ Step A0 of ``docs/libpixlstash-plan.md``: the numbers before any step A code,
 and again after each step. Run from the repository root, with ``py-spy``
 installed in the same environment::
 
-    python libpixlstash/benches/measure_gil.py --pictures 2000 --out gil-report
+    python scripts/measure_gil.py --pictures 2000 --out gil-report
 
 The server runs in this process, on a new library in a temporary folder. The
 owner's own library is never opened. Telemetry is off for the run. Models are

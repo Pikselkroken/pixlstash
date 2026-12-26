@@ -1,7 +1,8 @@
 # libpixlstash: a Rust core for the ML and media work
 
 Status: **step 3 started.** Torch is gone from the backend (step 1). The crate
-at `libpixlstash/` decodes pictures and runs CLIP and WD14 from a file to a
+lives in its own repository, github.com/pikselkroken/libpixlstash, and
+PixlStash installs it from PyPI. It decodes pictures and runs CLIP and WD14 from a file to a
 vector or tags (steps 2 and 3). The backend does not call it yet. The next
 step is step A0 of "The background task system in Rust": measure where the
 GIL goes, then let today's tasks call the crate for whole batches.
@@ -216,7 +217,7 @@ not GIL time. What holds the GIL is Python: the ORM and its flush hooks,
 the finders, the planner, the plugins and the event thread.
 
 Measure before any step A code is written, and again after each step. The
-script lives in `libpixlstash/benches/` so each step can run it again.
+script is `scripts/measure_gil.py`, so each step can run it again.
 
 - **Who holds the GIL:** `py-spy record --gil` during each load. Report the
   share of sample ticks with any GIL holder, and that share split into
@@ -366,7 +367,7 @@ cannot import it refuses to start and says why (rule 6).
 - The CI change is reviewed by `chief-security-officer` before it is
   pushed.
 
-**Tests.** The parity tests in `libpixlstash/tests` compare each Rust
+**Tests.** The parity tests in libpixlstash's `tests/` compare each Rust
 function with the Python it replaces: the CLIP input within 1e-5, the
 dHash, tags and prediction rows exactly. The task tests run the task on
 the Rust functions, with the read errors each one can give.
@@ -597,7 +598,9 @@ the GIL to call a plugin waits like any Python thread.
 Step 1 is done: every model runs on ONNX Runtime or llama-server, and no
 install pulls in torch.
 
-Step 2, in `libpixlstash/` (Rust, PyO3 bindings, built with maturin):
+Step 2, in libpixlstash (Rust, PyO3 bindings, built with maturin). Paths
+below that start with `libpixlstash/` are now at the root of its own
+repository:
 
 - Done, and byte for byte the same as the Python it replaces:
   - Pillow 13's `Image.resize` for every filter, including the RGBA
@@ -666,12 +669,16 @@ Step 2, in `libpixlstash/` (Rust, PyO3 bindings, built with maturin):
 - Not done:
   - GPU execution providers for the Rust sessions.
   - The other models, and video frames for the tagger.
-  - Wiring into the backend and shipping the native wheel with the desktop
-    app.
+  - The tagger's and WD14's prepare functions in the tag task.
+
+libpixlstash 0.1.0 is on PyPI and crates.io, with wheels for Linux x86-64 and
+aarch64, Apple Silicon macOS and Windows x64. PixlStash depends on it in
+`pyproject.toml`, so Docker, the desktop runtime and CI install the wheel
+like any other package.
 
 The background task system:
 
-- A0's script is `libpixlstash/benches/measure_gil.py`, with its watchdog
+- A0's script is `scripts/measure_gil.py`, with its watchdog
   `gil_watchdog.py`. A first CPU baseline: 200 made-up pictures on 4 cores
   without a GPU, a backlog of 24 minutes.
   - Any thread held the GIL for 13 % of the backlog. Step C's bucket held it

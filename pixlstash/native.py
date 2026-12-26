@@ -11,9 +11,7 @@ try:
 except ImportError as exc:
     raise ImportError(
         f"PixlStash needs the libpixlstash module, which could not be imported "
-        f"({exc}). Install the libpixlstash package, or build it from the "
-        "libpixlstash folder of a PixlStash checkout as libpixlstash/README.md "
-        "says."
+        f"({exc}). Install it with: pip install libpixlstash"
     ) from exc
 
 __all__ = ["libpixlstash"]
