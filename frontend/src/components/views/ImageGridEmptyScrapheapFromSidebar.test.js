@@ -19,7 +19,7 @@
 // server says there is nothing to delete (fail-safe is its own regression).
 
 import { describe, it, expect, beforeEach, vi } from "vitest";
-import { mount } from "@vue/test-utils";
+import { flushPromises, mount } from "@vue/test-utils";
 import { setActivePinia, createPinia } from "pinia";
 import { useSelectionStore } from "../../stores/useSelectionStore.js";
 import { useProjectStore } from "../../stores/useProjectStore.js";
@@ -443,6 +443,86 @@ describe('sidebar "Empty Scrapheap" opens the delete-forever confirm', () => {
     await nextTick();
 
     expect(previewCalls()).toHaveLength(0);
+
+    wrapper.unmount();
+  });
+});
+
+describe("a grid tile's rating", () => {
+  async function tileStrip(selectedCharacter) {
+    apiGet.mockImplementation((url) => {
+      const u = String(url ?? "");
+      if (u.includes("/pictures/count")) {
+        return Promise.resolve({ data: { count: 1 } });
+      }
+      if (u.includes("/pictures?")) {
+        return Promise.resolve({ data: [{ id: 41, score: 3 }] });
+      }
+      return Promise.resolve({ data: [] });
+    });
+    const wrapper = mountGrid({ selectedCharacter });
+    for (let i = 0; i < 4; i += 1) await nextTick();
+    await wrapper.vm.insertGridImagesById([41]);
+    wrapper.vm.allGridImages[0].thumbnail = "/thumb/41";
+    // jsdom lays nothing out, so the grid's window of drawn tiles stays empty.
+    wrapper.vm.visibleEnd = 1;
+    for (let i = 0; i < 4; i += 1) await nextTick();
+    return wrapper.findComponent({ name: "StarRatingOverlay" });
+  }
+
+  it("is read-only in the Scrapheap and live in the library", async () => {
+    const deleted = await tileStrip(SCRAPHEAP_PICTURES_ID);
+    expect(deleted.props()).toMatchObject({
+      score: 3,
+      readonly: true,
+      favouritable: false,
+    });
+    const live = await tileStrip(ALL_PICTURES_ID);
+    expect(live.props()).toMatchObject({ readonly: false, favouritable: true });
+  });
+});
+
+// The Scrapheap grid shows every member of a stack as its own card, so the
+// lightbox must not fold them behind a cover. Folded, the arrow keys skipped
+// the other members and the counter read fewer pictures than the heap held.
+describe("the lightbox in the Scrapheap", () => {
+  function serveOneStack() {
+    const pictures = [
+      { id: 1, stack_id: 7 },
+      { id: 2, stack_id: 7 },
+    ];
+    apiGet.mockImplementation((url) =>
+      Promise.resolve({
+        data: String(url).startsWith("/pictures/stream")
+          ? { pictures, done: true, next_offset: 2 }
+          : { pictures, count: 2, total: 2 },
+      }),
+    );
+  }
+
+  it("steps through every stack member the grid shows", async () => {
+    serveOneStack();
+    const wrapper = mountGrid({ selectedCharacter: SCRAPHEAP_PICTURES_ID });
+    await vi.waitFor(() =>
+      expect(wrapper.vm.allGridImages.map((card) => card.id)).toEqual([1, 2]),
+    );
+
+    expect(wrapper.findComponent({ name: "Lightbox" }).props("foldsStacks")).toBe(
+      false,
+    );
+
+    wrapper.unmount();
+  });
+
+  it("still folds a stack to its cover in All Pictures", async () => {
+    serveOneStack();
+    const wrapper = mountGrid();
+    await vi.waitFor(() => expect(wrapper.vm.imagesLoading).toBe(false));
+    await flushPromises();
+
+    expect(wrapper.findComponent({ name: "Lightbox" }).props("foldsStacks")).toBe(
+      true,
+    );
 
     wrapper.unmount();
   });

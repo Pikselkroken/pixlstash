@@ -260,13 +260,15 @@ const props = defineProps({
   /**
    * `[{address, filename}]`: the checkpoint the run pinned, when the owner
    * chose one. Saved with the recipe so it runs on that model, not the
-   * workflow's default. Null when the run kept the default.
+   * workflow's default. Empty when the run kept the default; null when the
+   * caller shows no model, and a Replace then leaves the row's own.
    */
   models: { type: Array, default: null },
   /** The name to start the box at - the card's, usually. */
   suggestedName: { type: String, default: "" },
   prompt: { type: String, default: "" },
-  negative: { type: String, default: "" },
+  /** `""` is a negative prompt the owner emptied; null says nothing of one. */
+  negative: { type: String, default: null },
   /** `[{filename, sha256, strength}]`, already resolved to shelf names. */
   loras: { type: Array, default: () => [] },
   /** `[{address, label, value, base}]` - one per parameter changed. */
@@ -407,8 +409,11 @@ const rows = computed(() => {
       hint: `${words} ${words === 1 ? "word" : "words"}`,
     });
   }
-  if (props.negative.trim()) {
-    out.push({ id: "negative", label: "Negative prompt" });
+  if (props.negative !== null) {
+    out.push({
+      id: "negative",
+      label: props.negative ? "Negative prompt" : "No negative prompt",
+    });
   }
   for (const row of props.overrides) {
     out.push({
@@ -649,6 +654,7 @@ function body() {
 function replacement() {
   const changes = body();
   if (changes.source_picture_id === null) delete changes.source_picture_id;
+  if (props.models) changes.models = props.models.length ? props.models : null;
   return changes;
 }
 
