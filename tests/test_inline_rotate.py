@@ -63,7 +63,10 @@ from pixlstash.server import Server
 from pixlstash.services import operation_log_service
 from pixlstash.tasks import TaskType
 from pixlstash.utils.image_processing.image_utils import ImageUtils
-from pixlstash.utils.image_processing.orientation import read_orientation
+from pixlstash.utils.image_processing.orientation import (
+    read_orientation,
+    write_orientation,
+)
 from pixlstash.utils.insightface_model_utils import DEFAULT_MODEL_PACK
 from tests.utils import (
     closure_vars,
@@ -269,9 +272,11 @@ def _file_bytes(server, picture_id):
         return handle.read()
 
 
-def _seed_face(server, picture_id, bbox):
+def _seed_face(server, picture_id, bbox, detail_bbox=None):
     def _write(session):
-        face = Face(picture_id=picture_id, bbox=bbox, face_index=0)
+        face = Face(
+            picture_id=picture_id, bbox=bbox, detail_bbox=detail_bbox, face_index=0
+        )
         session.add(face)
         session.commit()
         session.refresh(face)
@@ -293,6 +298,10 @@ def _seed_detection(server, picture_id, bbox):
 
 def _face_bbox(server, face_id):
     return server.vault.db.run_task(lambda s: s.get(Face, face_id).bbox)
+
+
+def _face_detail_bbox(server, face_id):
+    return server.vault.db.run_task(lambda s: s.get(Face, face_id).detail_bbox)
 
 
 def _detection_bbox(server, detection_id):
@@ -432,14 +441,20 @@ def test_undo_restores_the_boxes_without_ever_recording_them(client, server):
     """Boxes come back because they are re-derived, not because they were saved."""
     picture_id = _upload(client)
     face_bbox = [10, 5, 20, 15]
+    detail_bbox = [11, 6, 19, 14]
     detection_bbox = [0, 0, 30, 12]
-    face_id = _seed_face(server, picture_id, face_bbox)
+    face_id = _seed_face(server, picture_id, face_bbox, detail_bbox)
     detection_id = _seed_detection(server, picture_id, detection_bbox)
 
     assert _rotate(client, [picture_id], "cw").status_code == 200
     assert _face_bbox(server, face_id) != face_bbox, (
         "face boxes live in EXIF-corrected space, so a rotate must move them"
     )
+    turned = _face_detail_bbox(server, face_id)
+    assert turned != detail_bbox, "the face detailer's box turns with the face"
+    box = _face_bbox(server, face_id)
+    assert box[0] <= turned[0] and box[1] <= turned[1]
+    assert turned[2] <= box[2] and turned[3] <= box[3]
     assert _detection_bbox(server, detection_id) != detection_bbox
 
     before, after = _recorded_state(server)
@@ -452,8 +467,59 @@ def test_undo_restores_the_boxes_without_ever_recording_them(client, server):
     resp = client.post(f"{API}/operations/undo")
     assert resp.status_code == 200, resp.text
     assert _face_bbox(server, face_id) == face_bbox
+    assert _face_detail_bbox(server, face_id) == detail_bbox
     assert _detection_bbox(server, detection_id) == detection_bbox
     assert read_orientation(_file_path(server, picture_id)) == 1
+
+
+def test_old_segment_boxes_are_turned_with_the_first_orientation(client, server):
+    """A photo whose orientation was never read still has its Segment boxes in
+    the file's own frame. Rotate reads it first, so it turns them first too, and
+    undo goes back to the boxes as shown."""
+    picture_id = _upload(client)
+    path = _file_path(server, picture_id)
+    row = _picture_row(server, picture_id)
+    width, height = row["width"], row["height"]
+    write_orientation(path, 6)
+    detection_id = _seed_detection(server, picture_id, [0, 0, 8, 4])
+
+    def _clear(session):
+        picture = session.get(Picture, picture_id)
+        picture.orientation = None
+        session.add(picture)
+        session.commit()
+
+    server.vault.db.run_task(_clear)
+
+    assert _rotate(client, [picture_id], "cw").status_code == 200
+    assert _detection_bbox(server, detection_id) == [
+        width - 8,
+        height - 4,
+        width,
+        height,
+    ]
+    assert client.post(f"{API}/operations/undo").status_code == 200
+    assert _detection_bbox(server, detection_id) == [height - 4, 0, height, 8]
+
+
+def test_detail_face_reads_the_turned_box_without_detecting(
+    client, server, monkeypatch
+):
+    """Detail face answers the stored, turned box and never runs the detector."""
+    picture_id = _upload(client)
+    face_id = _seed_face(server, picture_id, [10, 5, 20, 15], [11, 6, 19, 14])
+    assert _rotate(client, [picture_id], "cw").status_code == 200
+
+    def no_detection(*_args, **_kwargs):
+        raise AssertionError("Detail face ran face detection on a stored box")
+
+    monkeypatch.setattr(server.vault._task_runner, "submit_and_wait", no_detection)
+    resp = client.post(f"{API}/pictures/{picture_id}/faces/detail-boxes")
+    assert resp.status_code == 200, resp.text
+    (face,) = resp.json()["faces"]
+    assert face["face_id"] == face_id
+    assert face["bbox"] == _face_detail_bbox(server, face_id)
+    assert face["detected"] is True
 
 
 def test_applying_a_recorded_state_twice_is_a_no_op(client, server):
@@ -514,6 +580,29 @@ def test_rotating_a_locked_picture_is_refused(client, server):
     assert resp.status_code == 423, resp.text
     assert read_orientation(_file_path(server, picture_id)) == 1
     assert _operations(server) == []
+
+
+def test_a_rotate_refused_for_its_batch_leaves_the_file_unturned(client, server):
+    """A rotate that may not join its batch is refused before the file is turned.
+
+    A rollback restores the database row but not the file, so a refusal after
+    the turn would leave the file and its recorded orientation disagreeing.
+    """
+    first, second, other = [_upload(client) for _ in range(3)]
+    headers = {"X-Operation-Batch-Id": "cli-rotate-buried1"}
+    body = {"picture_ids": [first], "direction": "cw"}
+    assert (
+        client.post(f"{API}/pictures/rotate", json=body, headers=headers).status_code
+        == 200
+    )
+    assert _rotate(client, [other], "cw").status_code == 200
+
+    body = {"picture_ids": [second], "direction": "cw"}
+    resp = client.post(f"{API}/pictures/rotate", json=body, headers=headers)
+
+    assert resp.status_code == 409, resp.text
+    assert read_orientation(_file_path(server, second)) == 1
+    assert _picture_row(server, second)["orientation"] == 1
 
 
 # ---------------------------------------------------------------------------

@@ -48,6 +48,7 @@
       :character="person"
       :picture-count="person?.image_count ?? 0"
       :saved="savedFor()"
+      :location-draft="locationDraft"
       @cut="onCut"
       @done="onItemDone"
       @faces="openFaces"
@@ -178,6 +179,7 @@ const props = defineProps({
   /** `{ id, name, image_count? }` of the person: whose sheets, or whose
    * outfit; none for a location or a prop. */
   character: { type: Object, default: null },
+  locationDraft: { type: Object, default: null },
   returnFocusTo: { type: Object, default: null },
   /** Make the person first (the new-person wizard); `character` is unused. */
   newPerson: { type: Boolean, default: false },

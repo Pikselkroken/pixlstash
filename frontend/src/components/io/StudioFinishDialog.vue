@@ -143,16 +143,25 @@ async function finish() {
         { key: "studio-finish-failed" },
       );
     }
+    // What a step that worked left out: said once, and the take is still finished.
+    for (const notice of answer?.notices ?? []) {
+      const text = String(notice?.message || "").trim();
+      if (text) noticeStore.info(text, { key: `studio-finish-notice:${text}` });
+    }
     // A take the step leaves as it was comes back as itself: nothing to file.
     const takes = outputs.filter((t) => t.picture_id != null && t.picture_id !== t.from_picture_id);
     if (!takes.length) {
       if (!errors.length) {
-        noticeStore.info(
-          ids.length === 1
+        const one = ids.length === 1;
+        // Skin detail already on a take is left out, not drawn twice (asked for in the Edit tab).
+        const text = isSkinStep.value
+          ? one
+            ? "Nothing new to draw: this take already has that skin detail, or no face could be drawn. It stays as it is."
+            : "Nothing new to draw: these takes already have that skin detail, or no face could be drawn. They stay as they are."
+          : one
             ? "Nobody in this take is more colourful than the room: it stays as it is."
-            : "Nobody in these takes is more colourful than the room: they stay as they are.",
-          { key: "studio-finish" },
-        );
+            : "Nobody in these takes is more colourful than the room: they stay as they are.";
+        noticeStore.info(text, { key: "studio-finish" });
       }
       emit("close");
       return;

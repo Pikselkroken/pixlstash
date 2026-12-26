@@ -201,22 +201,24 @@ const _UNREADABLE_EXAMPLES = 5;
 
 /**
  * The path a dropped file had inside the drop, such as `/holiday/x.png`, or
- * `""` for a file that did not come from a folder walk (a file picker, or a
- * browser without the entries API). The import sends it with the file so a
- * caption only tags the picture in its own folder.
+ * the path a folder picker gave it inside the picked folder, written the same
+ * way. `""` for any other file (a file picker, or a browser without the
+ * entries API). The import sends it with the file so a caption only tags the
+ * picture in its own folder.
  *
  * @param {File} file
  * @returns {string}
  */
 export function importRelativePath(file) {
-  return (file && _dropPaths.get(file)) || "";
+  if (!file) return "";
+  const picked = file.webkitRelativePath ? `/${file.webkitRelativePath}` : "";
+  return _dropPaths.get(file) || picked;
 }
 
 function _fileDedupKey(file) {
   // A walked file is told apart by its place in the drop, so `a/x.png` and
-  // `b/x.png` are both kept. The leading `/` is dropped so a top-level file
-  // the drop also lists as `dataTransfer.files` still counts once.
-  const name = importRelativePath(file).replace(/^\/+/, "") || file?.name || "";
+  // `b/x.png` are both kept.
+  const name = importRelativePath(file) || file?.name || "";
   const size = Number.isFinite(file?.size) ? file.size : 0;
   const lastModified = Number.isFinite(file?.lastModified)
     ? file.lastModified
@@ -395,13 +397,21 @@ export async function extractSupportedImportFilesFromDataTransfer(
     }
 
     if (typeof item.getAsFile === "function") {
-      fallbackFiles.push(item.getAsFile());
+      const file = item.getAsFile();
+      // A null here means the browser gave no file for this item. Pushing it
+      // would make the fallback below look non-empty and skip dataTransfer.files.
+      if (file) fallbackFiles.push(file);
     }
   }
 
   // Capture dataTransfer.files synchronously before any awaits (final fallback
-  // for browsers that expose no items list at all).
-  const directFiles = Array.from(dataTransfer.files || []);
+  // for browsers that expose no items list at all). It lists the top-level
+  // items again, a file the walk could not read included, so it is used only
+  // when the items gave nothing.
+  const directFiles =
+    webkitEntries.length || fallbackFiles.length
+      ? []
+      : Array.from(dataTransfer.files || []);
 
   // --- All synchronous DataTransfer access is done. Now we can safely await.
   // ---
@@ -515,7 +525,7 @@ export function getPictureId(id) {
  * token here and could not express the one edit that needs it.
  *
  * It has to be derivable from a *grid* record, because that is what the
- * lightbox opens on and what `prefetchFullImage` / `preloadAdjacentImages`
+ * lightbox opens on and what `prefetchFullImage` / `lightboxWindow`
  * build their warm-up URLs from. All three must agree on the URL or the
  * lightbox reads a stale prefetch out of the memory cache, which is exactly
  * the bug this replaced: `pixel_sha` is not in the grid projection and only

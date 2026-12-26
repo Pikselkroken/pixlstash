@@ -8,11 +8,12 @@ export const useExportStore = defineStore("export", () => {
   const exportTagFormat = ref("spaces");
   const exportIncludeCharacterName = ref(true);
   const exportUseOriginalFileNames = ref(false);
-  // A stack exports its cover alone unless this is on.
+  // Off: a stack exports its cover, or the members picked from it.
   const exportIncludeStackMembers = ref(false);
   const exportResolution = ref("original");
   const exportBboxMode = ref("none");
-  // Each as { covers, all }: a stack counts once, or as all its pictures.
+  // Each as { covers, all }: what an export writes without whole stacks,
+  // and with them.
   const exportSelectedCount = ref({ covers: 0, all: 0 });
   const exportTotalCount = ref({ covers: 0, all: 0 });
 

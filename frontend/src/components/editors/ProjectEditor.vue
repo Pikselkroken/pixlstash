@@ -83,8 +83,9 @@ async function save() {
 async function deleteProject() {
   if (!props.project?.id) return;
   const confirmed = await confirm({
-    title: "Delete project",
-    message: `Delete project "${props.project.name}"? This cannot be undone.`,
+    title: "Delete this project?",
+    message: `“${props.project.name}” goes, with its attachments. Its people, sets and pictures stay in the library.`,
+    loss: { count: 1, label: "project" },
     confirmLabel: "Delete",
     danger: true,
   });

@@ -42,12 +42,12 @@ def client(server):
     return client
 
 
-NAMES = ("person", "in_set", "favourite", "loose", "deleted")
+NAMES = ("person", "in_set", "favourite", "loose", "deleted", "shared")
 
 
 @pytest.fixture(scope="module")
-def library(server):
-    """A person, a set, a favourite, a loose picture and a scrapheaped one.
+def library(server, client):
+    """A person, a set, a favourite, a loose, a scrapheaped and a shared picture.
 
     Each picture has a twin that every view holding it holds too, and no test
     asks for: a listing that dropped ``id=`` would return the twin as well.
@@ -72,6 +72,7 @@ def library(server):
                     f"deleted{twin}": Picture(
                         file_path=f"view/deleted{twin}.png", deleted=True
                     ),
+                    f"shared{twin}": Picture(file_path=f"view/shared{twin}.png"),
                 }
             )
         session.add_all(pics.values())
@@ -97,7 +98,26 @@ def library(server):
         }
 
     made = server.vault.db.run_task(create)
+    token_ids = []
+    for twin in ("", "_twin"):
+        minted = client.post(
+            "/api/v1/users/me/token",
+            json={
+                "description": f"Shared{twin}",
+                "scope": "READ",
+                "resource_type": "picture",
+                "resource_id": made[f"shared{twin}"],
+            },
+        )
+        assert minted.status_code == 200, minted.text
+        token_ids.append(minted.json()["token_id"])
     yield made
+
+    # A token outlives its picture's row: left, it would share the next picture
+    # given that id.
+    for token_id in token_ids:
+        revoked = client.delete(f"/api/v1/users/me/token/{token_id}")
+        assert revoked.status_code == 200, revoked.text
 
     def remove(session: Session):
         picture_ids = [made[name + twin] for name in NAMES for twin in ("", "_twin")]
@@ -142,6 +162,7 @@ VIEWS = [
     pytest.param(
         lambda m: {"file_path_prefix": "view/sub"}, "in_set", "loose", id="folder"
     ),
+    pytest.param(lambda m: {"shared_only": "true"}, "shared", "loose", id="shared"),
 ]
 
 
@@ -169,3 +190,21 @@ def test_without_a_filter_every_id_comes_back(client, library):
     response = client.get("/api/v1/pictures", params={"id": wanted, "fields": "grid"})
     assert response.status_code == 200, response.text
     assert sorted(row["id"] for row in response.json()) == sorted(wanted)
+
+
+@pytest.mark.parametrize(
+    "view, holds, lacks",
+    [*VIEWS, pytest.param(lambda m: {}, "loose", "deleted", id="all")],
+)
+def test_an_id_with_an_odd_digit_names_no_picture(client, library, view, holds, lacks):
+    """``?id=³`` passes ``isdigit()`` but not ``int()``: it matches nothing.
+
+    Each view converted the id list with its own ``isdigit()`` and ``int()``,
+    so the odd digit answered 500 instead of being left out.
+    """
+    response = client.get(
+        "/api/v1/pictures",
+        params={**view(library), "id": ["³", library[holds]], "fields": "grid"},
+    )
+    assert response.status_code == 200, response.text
+    assert [row["id"] for row in response.json()] == [library[holds]]

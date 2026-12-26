@@ -3,6 +3,7 @@ import { describe, it, expect, beforeEach, vi } from "vitest";
 vi.mock("../utils/apiClient", () => ({
   API_BASE_URL: "/api/v1",
   apiClient: { get: vi.fn(), post: vi.fn(), patch: vi.fn(), delete: vi.fn() },
+  operationBatchHeaders: (id) => (id ? { headers: { batch: id } } : undefined),
 }));
 
 import { apiClient } from "../utils/apiClient";
@@ -10,7 +11,7 @@ import {
   getStack,
   listStackPictures,
   createStack,
-  setStackOrder,
+  setStackMemberPosition,
   removeStackMembers,
   previewKeepCoverOnly,
   keepCoverOnly,
@@ -67,12 +68,14 @@ describe("api/stacks", () => {
     });
   });
 
-  it("setStackOrder PATCHes the order sub-resource", async () => {
+  it("setStackMemberPosition PATCHes one member, in the caller's batch", async () => {
     apiClient.patch.mockResolvedValue({ data: {} });
-    await setStackOrder(9, [3, 4, 5]);
-    expect(apiClient.patch).toHaveBeenCalledWith("/stacks/9/order", {
-      picture_ids: [3, 4, 5],
-    });
+    await setStackMemberPosition(9, 4, 2, { batchId: "cli-1" });
+    expect(apiClient.patch).toHaveBeenCalledWith(
+      "/stacks/9/members/4",
+      { position: 2 },
+      { headers: { batch: "cli-1" } },
+    );
   });
 
   // Dissolving is "remove every member", and the ids ride in a DELETE body,
