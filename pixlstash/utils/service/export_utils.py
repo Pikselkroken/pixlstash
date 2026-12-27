@@ -509,8 +509,7 @@ class ExportUtils:
                 poster=poster,
                 save_kwargs=save_kwargs,
             )
-            zip_file.writestr(arcname, buffer.getvalue())
-            return
+            return zip_file.writestr(arcname, buffer.getvalue())
         if scale < 1.0:
             new_width = max(1, int(img.width * scale))
             new_height = max(1, int(img.height * scale))

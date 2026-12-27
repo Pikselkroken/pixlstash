@@ -2006,11 +2006,11 @@ def test_an_export_says_how_many_pictures_it_left_out():
 
         os.remove(server.vault.library_picture_path(server.vault.db.run_task(describe)))
 
-        def _zip(who, picture_ids):
+        def _zip(who, picture_ids, resolution="original"):
             resp = who.get(
                 f"{API_PREFIX}/pictures/export",
                 params=[("id", pid) for pid in picture_ids]
-                + [("use_original_file_names", "true")],
+                + [("use_original_file_names", "true"), ("resolution", resolution)],
             )
             assert resp.status_code == 200, resp.text
             task_id = resp.json()["task_id"]
@@ -2030,11 +2030,12 @@ def test_an_export_says_how_many_pictures_it_left_out():
             ["Bad1.png", "Bad1.txt", "moving.gif", "moving.txt"],
         )
         marked = bearer_client(server, mint_read_token(client, "wm", watermark=True))
-        assert _zip(marked, everything) == (
-            (1, 3, 2),
-            "pictures_1_images.zip",
-            ["Bad1.png", "Bad1.txt"],
-        )
+        for resolution in ("original", "half"):
+            assert _zip(marked, everything, resolution) == (
+                (1, 3, 2),
+                "pictures_1_images.zip",
+                ["Bad1.png", "Bad1.txt"],
+            ), resolution
         assert _zip(client, [good, moving])[:2] == (
             (2, 2, 0),
             "pictures_2_images.zip",
