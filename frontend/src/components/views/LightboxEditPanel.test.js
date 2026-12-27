@@ -1581,8 +1581,9 @@ describe("the Edit tab's What and Scope", () => {
     expect(paint.clear).toHaveBeenCalled();
     await wrapper.get(".edit-undo").trigger("click");
     expect(paint.undo).toHaveBeenCalled();
-    // Nothing to run, so no Run.
+    // Nothing to run, so no Run; the lightbox asks this for the tools' keys.
     expect(wrapper.text()).not.toContain("Run edit");
+    expect(wrapper.vm.$.exposed.nothingToRun()).toBe(true);
     // Change has no toolbox to put the brush down with.
     await wrapper.setProps({ what: "change" });
     expect(paint.setTool).toHaveBeenLastCalledWith(null);

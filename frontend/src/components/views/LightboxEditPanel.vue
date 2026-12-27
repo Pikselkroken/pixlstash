@@ -1702,6 +1702,8 @@ defineExpose({
   /** Stack with the original, for the Run popup Detail faces opens. */
   stack: () => stack.value,
   instruction: () => instruction.value,
+  /** Only the Quick changes and Skin are there, for the mark tools' keys. */
+  nothingToRun: () => nothingToRun.value,
   // The box has the keyboard and holds something other than what last ran.
   isDrafting: () =>
     document.activeElement?.id === instructionFieldId &&

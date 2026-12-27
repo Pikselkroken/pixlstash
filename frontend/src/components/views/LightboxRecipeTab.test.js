@@ -151,6 +151,9 @@ const STUBS = {
     methods: {
       submit: (...args) => editSubmit(...args),
       isDrafting: () => editDrafting(),
+      nothingToRun() {
+        return !this.comfyuiConfigured || !editHasWorkflow;
+      },
     },
     template: "<div class='edit-stub'></div>",
   },
@@ -170,6 +173,8 @@ const activeTab = (wrapper) => labelOf(wrapper.find(".inspector-tab--active"));
 // The Edit tab's Run, as the lightbox's Ctrl+Enter reaches it.
 const editSubmit = vi.fn();
 const editDrafting = vi.fn(() => false);
+// Whether the Edit tab has a workflow that takes a single picture.
+let editHasWorkflow = true;
 
 async function openOn(
   id,
@@ -200,6 +205,7 @@ async function openOn(
 
 beforeEach(() => {
   editSubmit.mockClear();
+  editHasWorkflow = true;
   setActivePinia(createPinia());
   // The pane, open here unless a test says otherwise.
   useSidebarStore().lightboxRailOpen = true;
@@ -809,20 +815,29 @@ describe("the lightbox Edit tab", () => {
     expect(wrapper.vm.paint.tool.value).toBe("eraser");
   });
 
-  it("without ComfyUI takes the mark tools' keys on Skin, where a selection is used", async () => {
-    const wrapper = await openOn(7);
-    await wrapper.findAll(".inspector-tab")[2].trigger("click");
-    const press = (key) =>
-      window.dispatchEvent(new KeyboardEvent("keydown", { key, bubbles: true }));
-    press("b");
-    expect(wrapper.vm.paint.tool.value).toBeNull();
-    wrapper.vm.editWhat = "skin";
-    await flush();
-    press("b");
-    expect(wrapper.vm.paint.tool.value).toBe("brush");
-    press("x");
-    expect(wrapper.vm.paint.tool.value).toBe("brush");
-  });
+  it.each([
+    ["without ComfyUI", false],
+    ["with no workflow for a picture", true],
+  ])(
+    "%s takes the mark tools' keys on Skin alone, and never Extend",
+    async (_, comfyuiConfigured) => {
+      editHasWorkflow = false;
+      const wrapper = await openOn(7, undefined, { comfyuiConfigured });
+      await wrapper.findAll(".inspector-tab")[2].trigger("click");
+      const press = (key) =>
+        window.dispatchEvent(
+          new KeyboardEvent("keydown", { key, bubbles: true }),
+        );
+      press("b");
+      expect(wrapper.vm.paint.tool.value).toBeNull();
+      wrapper.vm.editWhat = "skin";
+      await flush();
+      press("b");
+      expect(wrapper.vm.paint.tool.value).toBe("brush");
+      press("x");
+      expect(wrapper.vm.paint.tool.value).toBe("brush");
+    },
+  );
 
   it("wears the edit glyph, not the workflow one", async () => {
     const wrapper = await openOn(7, undefined, configured);
