@@ -2454,10 +2454,13 @@ def test_an_edit_after_a_move_that_rounded_the_mtimes_is_written(
     assert _picture(server, pic_id).description == "A dog."
 
 
-def test_an_edit_while_the_drive_is_away_is_kept_once_it_is_back(server, tmp_path):
+def test_an_edit_while_the_drive_is_away_is_kept_once_it_is_back(
+    server, tmp_path, monkeypatch
+):
     """An absent drive leaves its empty folder behind. An edit made then writes no
     caption file there: its recorded time would make the older file on the drive
-    read as edited outside, and the next scan would put the old text back."""
+    read as edited outside, and the next scan would put the old text back. The
+    scan that finds the drive again writes the edit, and tries again if it fails."""
     client = _login_client(server)
     folder_dir = str(tmp_path / "refs")
     drive = str(tmp_path / "drive")
@@ -2482,19 +2485,62 @@ def test_an_edit_while_the_drive_is_away_is_kept_once_it_is_back(server, tmp_pat
     assert resp.status_code == 200, resp.text
     resp = client.patch(f"/pictures/{pic_id}", json={"description": "A new text."})
     assert resp.status_code == 200, resp.text
+    # Scans go on while the drive is away.
+    _run_scan(server, folder_id, folder_dir)
     left_behind = os.listdir(folder_dir)
     shutil.rmtree(folder_dir)
     os.rename(drive, folder_dir)
 
-    _run_scan(server, folder_id, folder_dir)
+    with monkeypatch.context() as failing:
+        failing.setattr(
+            "pixlstash.tasks.reference_folder_scan_task.write_sidecar",
+            lambda *_args: None,
+        )
+        _run_scan(server, folder_id, folder_dir)
     assert _picture_tags(server, pic_id) == ["cat", "new"]
     assert _picture(server, pic_id).description == "A new text."
     assert left_behind == []
+    assert _read(tags_path) == "cat"
 
-    # The files on the drive get the edits with the next change.
-    resp = client.post(f"/pictures/{pic_id}/tags", json={"tag": "tabby"})
+    _run_scan(server, folder_id, folder_dir)
+    assert _split(_read(tags_path)) == ["cat", "new"]
+    assert _read(desc_path) == "A new text."
+
+
+def test_a_caption_file_edited_on_the_absent_drive_is_read_in_once_it_is_back(
+    server, tmp_path
+):
+    """The scan that finds the drive again writes the description edited in
+    PixlStash meanwhile, but reads in the tags file another program edited."""
+    client = _login_client(server)
+    folder_dir = str(tmp_path / "refs")
+    drive = str(tmp_path / "drive")
+    folder_id = _make_folder(server, folder_dir, sync_tags=True, sync_descriptions=True)
+    img = _make_image(folder_dir, "cat.png")
+    pic_id = _index_picture(
+        server, folder_id, img, tags=["cat"], description="An old text."
+    )
+    tags_path = os.path.join(folder_dir, "cat_tags.txt")
+    desc_path = os.path.join(folder_dir, "cat_description.txt")
+    recorded = time.time() - 300
+    for path, content in ((tags_path, "cat"), (desc_path, "An old text.")):
+        _write(path, content)
+        os.utime(path, (recorded, recorded))
+    _set_picture_sidecars(
+        server, pic_id, tags_file=tags_path, description_file=desc_path
+    )
+
+    os.rename(folder_dir, drive)
+    os.mkdir(folder_dir)
+    resp = client.patch(f"/pictures/{pic_id}", json={"description": "A new text."})
     assert resp.status_code == 200, resp.text
-    assert _split(_read(tags_path)) == ["cat", "new", "tabby"]
+    _write(os.path.join(drive, "cat_tags.txt"), "cat, black")
+    os.rmdir(folder_dir)
+    os.rename(drive, folder_dir)
+
+    _run_scan(server, folder_id, folder_dir)
+    assert _picture_tags(server, pic_id) == ["black", "cat"]
+    assert _read(tags_path) == "cat, black"
     assert _read(desc_path) == "A new text."
 
 
