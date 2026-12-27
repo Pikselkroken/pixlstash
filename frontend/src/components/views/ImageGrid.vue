@@ -9922,7 +9922,10 @@ function collapseEndedGhosts() {
   clearTimeout(ghostCollapseTimer);
   ghostCollapseTimer = null;
   const doomed = operationStore.takeCollapsingGhosts();
-  if (doomed.length) void collapseGhostedImages(doomed);
+  if (!doomed.length) return;
+  // The Scrapheap is where these pictures went, so there they come in.
+  if (isScrapheapView.value) refetchInPlace();
+  else void collapseGhostedImages(doomed);
 }
 
 watch(
