@@ -1,3 +1,3 @@
-- Fixed: opening a picture set downloaded every picture in it only to read
-  the set's name for the "Remove from" menus, which on a large set took tens
-  of seconds. The name now comes from the list the sidebar has already loaded.
+- Fixed: opening a very large picture set took many seconds longer than
+  needed. The page downloaded the details of every picture in the set only to
+  read the set's name, and it did not show that name anywhere.
