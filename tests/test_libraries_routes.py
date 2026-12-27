@@ -19,6 +19,8 @@ from fastapi.testclient import TestClient
 from PIL import Image
 
 from pixlstash.db_models import Picture
+from pixlstash.hub import registry as registry_module
+from pixlstash.routes import libraries as libraries_module
 from pixlstash.server import Server
 from pixlstash.services.library_switch_service import (
     LibrarySwitchError,
@@ -893,6 +895,44 @@ class TestInspect:
         assert body["can_add"] is False
         assert body["library"]["uuid"] == active.uuid
         assert active.name in body["detail"]
+
+    @pytest.mark.parametrize(
+        ("below", "verdict", "detail"),
+        [
+            pytest.param(
+                "", "attached", 'This folder is the library "Outer".', id="same-folder"
+            ),
+            pytest.param(
+                "inner", "overlaps", '"Outer" covers this folder.', id="inside-it"
+            ),
+        ],
+    )
+    def test_a_library_behind_a_namespace_prefix_is_named(
+        self, server, added_libraries, tmp_path, monkeypatch, below, verdict, detail
+    ):
+        r"""Wrong if ``C:\Photos``, or a folder below it, is said to contain the
+        library registered as ``\\?\C:\Photos``."""
+        outer = tmp_path / "outer"
+        (outer / "inner").mkdir(parents=True)
+        added = _add(_owner(server), outer, name="Outer")
+        added_libraries(added)
+
+        def without_prefix(path):
+            # The real helper wants a drive letter, which no path here has.
+            return path.removeprefix("\\\\?\\")
+
+        for module in (registry_module, libraries_module):
+            monkeypatch.setattr(module, "plain_path", without_prefix)
+        with server.hub.transaction() as conn:
+            conn.execute(
+                "UPDATE library SET path = ? WHERE uuid = ?",
+                (f"\\\\?\\{outer}", added["uuid"]),
+            )
+
+        body = _inspect(_owner(server), outer / below)
+
+        assert body["verdict"] == verdict
+        assert body["detail"].startswith(detail)
 
     def test_the_active_library_still_counts_what_is_on_disk(self, server):
         # A desktop first run puts the vault in a folder the owner already

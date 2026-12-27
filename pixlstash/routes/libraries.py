@@ -61,6 +61,7 @@ from pixlstash.pixl_logging import get_logger
 from pixlstash.services.library_downgrade import LAST_RELEASE, downgrade_target
 from pixlstash.services.library_switch_service import LibrarySwitchError
 from pixlstash.utils.media_files import count_media_files, has_media_files
+from pixlstash.utils.path_utils import plain_path
 from pixlstash.utils.reference_folder_validator import (
     resolve_and_validate_folder_path,
 )
@@ -492,9 +493,10 @@ def create_router(server) -> APIRouter:
         """
         suggested = os.path.basename(folder) or folder
         registry = server.library_registry
+        key = plain_path(folder)
 
         for library in registry.list_libraries():
-            if library.path == folder:
+            if plain_path(library.path) == key:
                 # Counted here too: the desktop's first-run setup makes a
                 # vault in whatever folder was chosen, so an attached library
                 # can sit on top of pictures nothing has indexed yet. The
@@ -522,7 +524,7 @@ def create_router(server) -> APIRouter:
             containing = [
                 library
                 for library in overlaps
-                if folder.startswith(library.path + os.sep)
+                if key.startswith(plain_path(library.path) + os.sep)
             ]
             other = containing[0] if containing else overlaps[0]
             covers = bool(containing)
