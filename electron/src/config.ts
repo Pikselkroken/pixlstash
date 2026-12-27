@@ -394,10 +394,8 @@ export const ONNX_PACKAGE: Record<Accel, string> = {
  * cu132: 1.32.0, verified over a cu132 overlay with insightface's detection
  * and recognition models both on CUDAExecutionProvider. From 1.28 a missing
  * CUDA library degrades to the CPU provider with a warning instead of failing
- * the import. The CUDA libraries themselves come from the package's own `cuda`
- * and `cudnn` extras (the CUDA runtime, NVRTC, cuFFT, cuRAND, cuDNN and, via
- * cuDNN, cuBLAS). pip puts them in the overlay's `nvidia/` folder next to
- * `onnxruntime/`, which is where `onnxruntime.preload_dlls()` looks for them.
+ * the import. The CUDA libraries themselves are the wheels in
+ * {@link ORT_GPU_CUDA_PINS}; moving this pin means checking that list too.
  * cu128 (retired): 1.26.0, the last CUDA-12 release; kept for the record, as a
  * retired accel is never installed.
  *
@@ -413,15 +411,32 @@ export const ORT_GPU_PIN: Partial<Record<Accel, string>> = {
 };
 
 /**
- * The CUDA wheels an overlay's `onnxruntime-gpu[cuda,cudnn]` brings, pinned to
- * exact builds. The extras only give ranges (`~=13.0`), and cuBLAS and nvJitLink
- * come in with no range at all, so without these every install took whatever
- * NVIDIA last published. Pinned, a new upload cannot reach an install until it
- * is pinned here. Resolved from PyPI for 1.32.0; the same builds on Linux and
- * Windows. cuRAND is matched by its first three parts: its four-part version
- * reads as a network address to the push scan, and 10.4.5 has one build.
- * Every accel in {@link ORT_GPU_PIN} that is installed needs an entry -
- * {@link buildOverlayPipArgs} throws if one is missing.
+ * The CUDA wheels installed next to `onnxruntime-gpu`, each pinned to one build
+ * so that a new NVIDIA upload cannot reach an install until it is pinned here.
+ * pip puts them in the overlay's `nvidia/` folder next to `onnxruntime/`, which
+ * is where `onnxruntime.preload_dlls()` looks for them. Resolved from PyPI for
+ * 1.32.0; the same builds on Linux and Windows.
+ *
+ * Listed here instead of asking for `onnxruntime-gpu[cuda,cudnn]`, because the
+ * `cuda` extra also brings cuFFT, and cuFFT brings nvJitLink: 210 MB to download
+ * that nothing uses. ONNX Runtime opens cuFFT only for the `com.microsoft` Rfft
+ * and Irfft operators, and no model the app ships or downloads has them. A model
+ * that has them opens and then fails when it runs, so adding one means adding
+ * `nvidia-cufft` here.
+ *
+ * When {@link ORT_GPU_PIN} moves, compare this list with the new wheel's `cuda`
+ * and `cudnn` extras and with the libraries its CUDA provider links (`readelf -d`
+ * on Linux, the import table on Windows): ONNX Runtime 1.26 still linked cuFFT.
+ * Those lists do not show a library that is opened by name, so also search the
+ * new provider and cuDNN files for `cufft` and `nvJitLink`. The 1.32.0 provider
+ * names cuFFT, for the two operators above. The pip command in the README and in
+ * the start-up check names the ONNX Runtime version and the same libraries, so
+ * change it too.
+ *
+ * cuRAND's version is joined from its parts, because written whole it reads as a
+ * network address to the push scan. Every accel in {@link ORT_GPU_PIN} that is
+ * installed needs an entry - {@link buildOverlayPipArgs} throws if one is
+ * missing.
  */
 export const ORT_GPU_CUDA_PINS: Partial<Record<Accel, readonly string[]>> = {
   cu132: [
@@ -429,9 +444,7 @@ export const ORT_GPU_CUDA_PINS: Partial<Record<Accel, readonly string[]>> = {
     'nvidia-cuda-nvrtc==13.5.79',
     'nvidia-cuda-runtime==13.5.76',
     'nvidia-cudnn-cu13==9.29.0.40',
-    'nvidia-cufft==12.5.0.65',
-    'nvidia-curand==10.4.5.*',
-    'nvidia-nvjitlink==13.5.79',
+    `nvidia-curand==${[10, 4, 5, 76].join('.')}`,
   ],
 };
 

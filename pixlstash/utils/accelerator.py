@@ -930,10 +930,10 @@ def load_cuda_libraries(ort) -> str | None:
 
     Without torch nothing else puts them in the process. ``preload_dlls``
     (onnxruntime 1.21 and later) loads them from the ``nvidia`` wheels beside
-    the onnxruntime package, which ``onnxruntime-gpu[cuda,cudnn]`` and the
-    desktop's GPU download install, and otherwise from the system's library
-    path, which is where the GPU Docker image has them. It prints what it
-    could not load, so its output is sent to the log.
+    the onnxruntime package, which the README's pip command and the desktop's
+    GPU download install, and otherwise from the system's library path, which
+    is where the GPU Docker image has them. It prints what it could not load,
+    so its output is sent to the log.
 
     Then the provider library itself is opened, which fails naming any library
     still missing. Opening it starts no CUDA context, so this costs no GPU

@@ -44,8 +44,11 @@ elevation. So GPU wheels must land in a **writable overlay under `userData/`**.
 ```
 <bundled python> -m pip install --no-cache-dir \
     --target <userData>/backends/<accel> \
-    torch==<bundled-ver> torchvision==<bundled-ver> --index-url <accel index> \
-    onnxruntime-gpu[cuda]==<pinned>
+    -c <bundled versions> --index-url https://pypi.org/simple \
+    onnxruntime-gpu==<pinned> \
+    nvidia-cublas==<pinned> nvidia-cuda-nvrtc==<pinned> \
+    nvidia-cuda-runtime==<pinned> nvidia-cudnn-cu13==<pinned> \
+    nvidia-curand==<pinned>
 # launch: PYTHONPATH=<userData>/backends/<accel> prepended so the GPU torch
 # shadows the bundled CPU torch (PYTHONPATH precedes base site-packages).
 ```
@@ -53,8 +56,8 @@ On Windows the launch also prepends the overlay's CUDA DLL folders to `PATH`
 (`ServerProcess.overlayDllDirs`). From 2.16 torch's Windows wheel leaves the CUDA
 DLLs to the `nvidia-*` wheels and finds them through cuda-pathfinder, which
 searches the interpreter's own site-packages and `PATH` but not `PYTHONPATH`.
-The `[cuda]` extra brings the libraries only ONNX Runtime needs
-(`nvidia-curand` on Linux). ONNX Runtime does not look for them itself, so
+The `nvidia-*` wheels hold the CUDA and cuDNN libraries that ONNX Runtime
+needs. ONNX Runtime does not look for them itself, so
 `onnx_execution_providers` loads them before a CUDA session.
 
 `--target` is chosen over `python -m venv --system-site-packages` because it has

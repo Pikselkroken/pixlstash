@@ -104,12 +104,9 @@ const PYPI_INDEX = 'https://pypi.org/simple';
  * install contract is unit-testable: which index is used and which package is
  * pinned to which version.
  *
- * The overlay exists only to give ONNX Runtime the NVIDIA GPU, so it installs one
- * requirement, `onnxruntime-gpu[cuda,cudnn]==<pin>`, and pins the CUDA wheels it
- * brings (see {@link ORT_GPU_CUDA_PINS}). Its `cuda` and `cudnn`
- * extras bring the CUDA runtime, NVRTC, cuFFT, cuRAND, cuDNN and (through cuDNN)
- * cuBLAS wheels, which pip puts in the overlay's `nvidia/` folder next to
- * `onnxruntime/`. That is where `onnxruntime.preload_dlls()` looks for them.
+ * The overlay exists only to give ONNX Runtime the NVIDIA GPU, so it installs
+ * `onnxruntime-gpu` and the CUDA wheels its models need. {@link ORT_GPU_CUDA_PINS}
+ * lists those and says why the package's own `cuda` extra is not used.
  *
  * The packages and their versions ALWAYS come from the hardcoded
  * {@link ONNX_PACKAGE}, {@link ORT_GPU_PIN} and {@link ORT_GPU_CUDA_PINS} maps
@@ -165,7 +162,7 @@ export function buildOverlayPipArgs(
     constraints,
     '--index-url',
     userIndexUrl ?? PYPI_INDEX,
-    `onnxruntime-gpu[cuda,cudnn]==${ortPin}`,
+    `onnxruntime-gpu==${ortPin}`,
     ...cudaPins,
   ];
 }

@@ -1281,14 +1281,14 @@ Fix your environment:
 
 ```bash
 pip uninstall -y onnxruntime
-pip install 'onnxruntime-gpu[cuda,cudnn]'
+pip install "onnxruntime-gpu~=1.32.0" "nvidia-cuda-runtime~=13.0" "nvidia-cuda-nvrtc~=13.0" "nvidia-curand~=10.0" "nvidia-cudnn-cu13~=9.0"
 ```
 In some cases you may have to uninstall onnxruntime-gpu and reinstall it.
 
-The `[cuda,cudnn]` extras install CUDA's and cuDNN's libraries as Python
-packages. Without them, ONNX Runtime needs CUDA and cuDNN installed on the
-system. If startup reports that the CUDA provider cannot load its CUDA
-libraries, it names the one that is missing.
+The `nvidia-` packages hold CUDA's and cuDNN's libraries. Without them, ONNX
+Runtime needs CUDA and cuDNN installed on the system. If startup reports that
+the CUDA provider cannot load its CUDA libraries, it names the one that is
+missing.
 
 Verify providers:
 

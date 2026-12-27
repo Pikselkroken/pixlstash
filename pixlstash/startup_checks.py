@@ -560,8 +560,11 @@ class StartupChecks:
                 outcome.warnings.append(
                     "ONNX Runtime's CUDA provider cannot load its CUDA "
                     f"libraries ({missing}). The models will run on CPU. Fix "
-                    "with: pip install 'onnxruntime-gpu[cuda,cudnn]', or "
-                    "install CUDA and cuDNN on the system."
+                    'with: pip install "onnxruntime-gpu~=1.32.0" '
+                    '"nvidia-cuda-runtime~=13.0" '
+                    '"nvidia-cuda-nvrtc~=13.0" "nvidia-curand~=10.0" '
+                    '"nvidia-cudnn-cu13~=9.0", or install CUDA and cuDNN on the '
+                    "system."
                 )
 
         # Unified memory has no "free VRAM" to read: the GPU shares one pool

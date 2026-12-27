@@ -38,8 +38,9 @@
 - PixlStash no longer installs PyTorch. A pip install is several gigabytes
   smaller, and so is the desktop app's NVIDIA GPU download, which now holds
   ONNX Runtime with CUDA's libraries. With pip, an NVIDIA GPU needs
-  `pip install 'onnxruntime-gpu[cuda,cudnn]'`. A third-party plugin that uses
-  PyTorch now has to install it itself.
+  `pip install "onnxruntime-gpu~=1.32.0" "nvidia-cuda-runtime~=13.0"
+  "nvidia-cuda-nvrtc~=13.0" "nvidia-curand~=10.0" "nvidia-cudnn-cu13~=9.0"`. A
+  third-party plugin that uses PyTorch now has to install it itself.
 - The desktop app no longer offers its AMD (ROCm) GPU download. It only held
   PyTorch, which PixlStash no longer uses. On Linux with an AMD GPU, the
   desktop app now runs JoyCaption on the GPU through llama.cpp without any

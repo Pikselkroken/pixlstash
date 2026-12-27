@@ -113,7 +113,13 @@ def test_cuda_libraries_that_cannot_load_are_named_with_the_fix(patch_runtime):
     (warning,) = outcome.warnings
     assert "libcublasLt.so.13" in warning
     assert "The models will run on CPU." in warning
-    assert "onnxruntime-gpu[cuda,cudnn]" in warning
+    # One ONNX Runtime release: another can need another CUDA generation.
+    assert (
+        'pip install "onnxruntime-gpu~=1.32.0" "nvidia-cuda-runtime~=13.0"' in warning
+    )
+    assert '"nvidia-cudnn-cu13~=9.0"' in warning
+    # The `cuda` extra would also bring cuFFT, which no model uses.
+    assert "[cuda" not in warning
 
 
 def test_cuda_libraries_are_not_loaded_where_the_provider_is_absent(
