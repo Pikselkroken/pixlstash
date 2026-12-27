@@ -3176,7 +3176,7 @@ and on the reads named in the list below:
   that it is announced, and records the caption files it had written. The
   metadata export and import also stay in the place they judged. Serving judges
   the folder by the resolved path it opens (`reference_link_refusal`,
-  `Vault._root_holding_target`), and delete-forever by the folder the file is
+  `Vault._target_in_library`), and delete-forever by the folder the file is
   really in, which also covers a linked sub-folder.
   A reader that takes a path and opens it by name later (thumbnails, crops)
   keeps a short window, and so do a delete and the writing of a caption file. A

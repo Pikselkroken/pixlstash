@@ -1940,6 +1940,10 @@ def unstorable_rename_check(
                 raise exc
 
         for mount in mount_points:
+            if leads_elsewhere(mount):
+                # A refused folder is listed as the link it is now, and other
+                # folders are judged as if it did not exist.
+                continue
             if library_folder(mount) == top and not os.path.ismount(
                 os.path.realpath(mount)
             ):
