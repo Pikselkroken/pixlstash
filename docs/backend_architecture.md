@@ -3374,6 +3374,12 @@ a path. The restored names are separate files. `_library_files` leaves out
 `.pixlstash-share/`, the hard links made for a drag or a copy: they are the
 originals again, and a later share removes them.
 
+**Restore reads a member name by the rules of the system it runs on.**
+`_safe_member_target` asks `os.sep` and `os.path`. On Windows a backslash
+separates folders and a drive prefix is refused. On Linux and macOS both are
+ordinary characters, so a folder called `9:16` comes back under its own name.
+`_contained` then checks the finished path on every platform.
+
 New snapshots are scrubbed before compression and written mode `0600` on POSIX.
 All restore, preview, and resource-restore paths scrub their materialized scratch
 database after schema upgrade, so an old or externally supplied archive cannot
