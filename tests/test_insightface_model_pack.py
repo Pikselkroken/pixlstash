@@ -26,6 +26,13 @@ from pixlstash.scoring.likeness_ranking_cache import LikenessRankingCache
 from pixlstash.tasks.base_task import TaskStatus
 from pixlstash.tasks.face_extraction_task import FaceExtractionTask
 from pixlstash.tasks.face_model_refresh_task import FaceModelRefreshTask, _bbox_iou
+from pixlstash.tasks import model_file_watch
+from pixlstash.tasks import missing_drawn_face_finder as drawn_finder_module
+from pixlstash.tasks import missing_face_extraction_finder as extraction_finder_module
+from pixlstash.tasks import missing_face_model_refresh_finder as refresh_finder_module
+from pixlstash.tasks.base_task import TaskCancelledError
+from pixlstash.tasks.missing_drawn_face_finder import MissingDrawnFaceFinder
+from pixlstash.tasks.missing_face_extraction_finder import MissingFaceExtractionFinder
 from pixlstash.tasks.missing_face_model_refresh_finder import (
     MissingFaceModelRefreshFinder,
 )
@@ -303,7 +310,7 @@ def test_get_or_init_loads_from_the_recorded_root(tmp_path, monkeypatch, cpu_spi
     relocated = str(tmp_path / "big-drive" / ".insightface")
     monkeypatch.setattr(model_utils, "_configured_root", lambda: relocated)
     try:
-        assert model_utils._pack_dir("buffalo_l") == os.path.join(
+        assert model_utils.model_pack_dir("buffalo_l") == os.path.join(
             relocated, "models", "buffalo_l"
         )
         with (
@@ -1643,6 +1650,37 @@ def test_only_a_redetect_announces_its_faces(redetect):
         assert events == []
 
 
+def test_a_redetect_that_reads_no_picture_still_answers_the_tab():
+    """A large selection is several requests, and the tab waits for each one.
+    A request whose pictures could not be read still says it is done."""
+    events = []
+    vault = types.SimpleNamespace(
+        notify=lambda *args: events.append(args),
+        likeness_rankings=LikenessRankingCache(),
+    )
+    task = types.SimpleNamespace(
+        type="FaceModelRefreshTask",
+        status=TaskStatus.COMPLETED,
+        result={"changed_count": 0, "picture_ids": [], "new_faces": 0},
+        params={"redetect": True, "origin_client_id": "tab-1", "picture_ids": [7, 8]},
+    )
+
+    Vault._on_task_completed(vault, task, None)
+
+    assert events == [
+        (
+            EventType.CHANGED_PICTURES,
+            {
+                "picture_ids": [7, 8],
+                "change_kind": "updated",
+                "fields": ["faces"],
+                "origin_client_id": "tab-1",
+                "new_faces": 0,
+            },
+        ),
+    ]
+
+
 def test_bbox_iou_basics():
     assert _bbox_iou([0, 0, 10, 10], [0, 0, 10, 10]) == 1.0
     assert _bbox_iou([0, 0, 10, 10], [20, 20, 30, 30]) == 0.0
@@ -1907,3 +1945,126 @@ def test_commit_reraises_on_unexpected_error(tmp_path):
 
     with pytest.raises(RuntimeError, match="boom"):
         FaceModelRefreshTask._commit(_ExplodingSession(), pic_id)
+
+
+@pytest.mark.parametrize(
+    "finder_cls, finder_module, model_file",
+    [
+        (
+            MissingFaceExtractionFinder,
+            extraction_finder_module,
+            "models/auraface/glintr100.onnx",
+        ),
+        (
+            MissingFaceModelRefreshFinder,
+            refresh_finder_module,
+            "models/auraface/glintr100.onnx",
+        ),
+        (MissingDrawnFaceFinder, drawn_finder_module, "drawn/model.onnx"),
+    ],
+)
+def test_a_face_model_that_arrives_ends_the_pause(
+    tmp_path, monkeypatch, finder_cls, finder_module, model_file
+):
+    """Wrong if face work waits out the ten minutes after the model's files
+    were put in place, or tries a model that is still being copied."""
+    clock = [1000.0]
+    fake_time = types.SimpleNamespace(monotonic=lambda: clock[0])
+    monkeypatch.setattr(finder_module, "time", fake_time)
+    monkeypatch.setattr(model_file_watch, "time", fake_time)
+    monkeypatch.setattr(model_utils, "insightface_root", lambda: str(tmp_path))
+    model_file = tmp_path / model_file
+    monkeypatch.setattr(drawn_finder_module, "model_path", lambda: str(model_file))
+    looks = []
+    db = types.SimpleNamespace(
+        unprocessable_images=UnprocessableImageRegistry(),
+        run_immediate_read_task=lambda _fn, *_: looks.append(clock[0]) or [],
+    )
+    finder = finder_cls(database=db, engine_getter=lambda: _make_engine("auraface"))
+    finder.on_task_complete(types.SimpleNamespace(), RuntimeError("no model"))
+
+    def looks_for_work():
+        looks.clear()
+        finder.find_task()
+        return bool(looks)
+
+    clock[0] += model_file_watch.SETTLE_S
+    assert not looks_for_work(), "nothing arrived"
+
+    model_file.parent.mkdir(parents=True)
+    model_file.write_bytes(b"half")
+    assert not looks_for_work()
+    clock[0] += model_file_watch.SETTLE_S
+    model_file.write_bytes(b"the whole file")
+    assert not looks_for_work(), "the file is still being copied"
+    clock[0] += model_file_watch.SETTLE_S
+    assert looks_for_work()
+
+    finder.on_task_complete(types.SimpleNamespace(), RuntimeError("a bad model"))
+    clock[0] += model_file_watch.SETTLE_S
+    assert not looks_for_work(), "the same files failed to load"
+
+
+@pytest.mark.parametrize(
+    "finder_cls, finder_module",
+    [
+        (MissingFaceExtractionFinder, extraction_finder_module),
+        (MissingFaceModelRefreshFinder, refresh_finder_module),
+    ],
+)
+def test_a_face_model_that_cannot_load_pauses_its_finder(
+    tmp_path, monkeypatch, finder_cls, finder_module
+):
+    """A face model that cannot load pauses the finder instead of handing the
+    same batch out again on every planner sweep; the pause ends on its timer,
+    and a stop or a full GPU is no pause."""
+    engine = _make_sqlite(tmp_path)
+    with Session(engine) as session:
+        pic = Picture(file_path="missing-on-disk.jpg")
+        session.add(pic)
+        session.commit()
+        session.refresh(pic)
+        if finder_cls is MissingFaceModelRefreshFinder:
+            face = Face(
+                picture_id=pic.id, frame_index=0, face_index=0, bbox=[0, 0, 4, 4]
+            )
+            face.model_pack = "buffalo_l"
+            face.features = np.zeros(512, dtype="float32").tobytes()
+            session.add(face)
+            session.commit()
+    db = _FakeDB(engine, str(tmp_path))
+    db.unprocessable_images = UnprocessableImageRegistry()
+    finder = finder_cls(database=db, engine_getter=lambda: _make_engine("auraface"))
+
+    def _cannot_load(cls, *_args, **_kwargs):
+        raise RuntimeError("test-insightface model pack could not be loaded")
+
+    monkeypatch.setattr(
+        FaceExtractionTask, "get_or_init_insightface", classmethod(_cannot_load)
+    )
+
+    task = finder.find_task()
+    assert task is not None
+    with pytest.raises(RuntimeError, match="could not be loaded"):
+        task.run()
+    assert task.status == TaskStatus.FAILED
+    finder.on_task_complete(task, RuntimeError(task.error))
+    assert finder.find_task() is None, "the same batch is handed out again"
+
+    # The finder module's clock only, not the process's.
+    later = time.monotonic() + finder_module.RETRY_AFTER_FAILURE_S + 1
+    monkeypatch.setattr(
+        finder_module, "time", types.SimpleNamespace(monotonic=lambda: later)
+    )
+    retry = finder.find_task()
+    assert retry is not None, "tried again once the pause ends"
+
+    # A stop to make room on the GPU, or a GPU that was full for a moment,
+    # says nothing about the model.
+    finder.on_task_complete(retry, TaskCancelledError("stopped"))
+    again = finder.find_task()
+    assert again is not None, "a stopped task is no pause"
+    finder.on_task_complete(again, RuntimeError("CUDA out of memory"))
+    assert finder.find_task() is not None, (
+        "a GPU that was full for a moment is no pause"
+    )
