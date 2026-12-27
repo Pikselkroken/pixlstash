@@ -1783,8 +1783,9 @@ export function useStackOrdering(
   // selection change costs one lookup per selected id. A computed that reads the
   // selection must not walk allGridImages: that array is a deep ref, and a
   // 40k-card walk per click is what made switching the selection take seconds
-  // in a large library (#3336). ImageGrid keeps its own copy of this index for
-  // its own computeds.
+  // in a large library (#3336). The cards are plain rows for the same reason:
+  // through their proxies every field read would be one more dependency per
+  // selected picture, checked again on each click.
   const gridCardById = computed(() =>
     indexCardsById(rawRows(allGridImages.value)),
   );
@@ -1834,6 +1835,7 @@ export function useStackOrdering(
     expandedStackLoading,
     stackVisualOrderMap,
     // Computeds re-exported for ImageGrid template
+    gridCardById,
     selectedStackId,
     selectedMultipleStackIds,
     showRemoveFromStack,
