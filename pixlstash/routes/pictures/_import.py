@@ -1625,6 +1625,30 @@ def register_routes(router, server):
             )
             return True
 
+        def _stopped_while_unpacking(zip_name: str, added: int) -> bool:
+            """Whether the session was cancelled; if so, remove its staging dir."""
+            if session["stage"] == "staging":
+                return False
+            logger.info(
+                "Staging %s: stopped extracting %s after %d entries (stage=%s)",
+                staging_id,
+                zip_name,
+                added,
+                session["stage"],
+            )
+            if os.path.isdir(staging_dir):
+                try:
+                    shutil.rmtree(staging_dir)
+                except OSError as exc:
+                    logger.warning(
+                        "Staging %s: failed to remove %s after the session "
+                        "stopped; its files stay on disk: %s",
+                        staging_id,
+                        staging_dir,
+                        exc,
+                    )
+            return True
+
         def _stage_zip_entries(upload_file, zip_name: str) -> bool:
             """Extract a zip's media and sidecar entries into the staging dir.
 
@@ -1669,26 +1693,7 @@ def register_routes(router, server):
                 added = 0
                 unreadable: list[str] = []
                 for info in entries:
-                    if session["stage"] != "staging":
-                        logger.info(
-                            "Staging %s: stopped extracting %s after %d entries "
-                            "(stage=%s)",
-                            staging_id,
-                            zip_name,
-                            added,
-                            session["stage"],
-                        )
-                        if os.path.isdir(staging_dir):
-                            try:
-                                shutil.rmtree(staging_dir)
-                            except OSError as exc:
-                                logger.warning(
-                                    "Staging %s: failed to remove %s after the "
-                                    "session stopped; its files stay on disk: %s",
-                                    staging_id,
-                                    staging_dir,
-                                    exc,
-                                )
+                    if _stopped_while_unpacking(zip_name, added):
                         return False
                     # Still busy: an hour-long unpack must not read as idle to
                     # the reaper.
@@ -1729,6 +1734,10 @@ def register_routes(router, server):
                         added += 1
                     else:
                         unreadable.append(info.filename)
+            # The last entry can take minutes too, and Windows cannot delete its
+            # file while it is being written.
+            if _stopped_while_unpacking(zip_name, added):
+                return False
             if not added:
                 logger.warning(
                     "Staging %s: no valid media in zip %s", staging_id, zip_name

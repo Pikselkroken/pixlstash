@@ -18,6 +18,7 @@ import io
 import logging
 import os
 import queue
+import shutil
 import tempfile
 import threading
 import time
@@ -1217,6 +1218,42 @@ def test_staging_zip_stops_unpacking_when_cancelled(owner_server, monkeypatch):
     assert r.json()["skipped"] == ["bundle.zip"], r.json()
     assert r.json()["received"] == [], r.json()
     assert not os.path.isdir(srv.staging_sessions[staging_id]["staging_dir"])
+
+
+def test_staging_zip_cancelled_in_its_last_entry_leaves_nothing(
+    owner_server, monkeypatch
+):
+    """Windows cannot delete the file being written, so the cancel leaves it."""
+    srv, client = owner_server
+    staging_id = client.post(f"{API}/pictures/import/staging", json={}).json()[
+        "staging_id"
+    ]
+    staging_dir = srv.staging_sessions[staging_id]["staging_dir"]
+    real_rmtree = shutil.rmtree
+    in_use = [OSError(errno.EACCES, "the file is in use", staging_dir)]
+    cancels = []
+
+    def rmtree_busy_once(path, *args, **kwargs):
+        if path == staging_dir and in_use:
+            raise in_use.pop()
+        return real_rmtree(path, *args, **kwargs)
+
+    class CancelledWhileReading(zipfile.ZipFile):
+        def open(self, *args, **kwargs):
+            cancels.append(client.delete(f"{API}/pictures/import/staging/{staging_id}"))
+            return super().open(*args, **kwargs)
+
+    monkeypatch.setattr(import_routes.shutil, "rmtree", rmtree_busy_once)
+    zip_data = _zip_bytes({"clip.png": _png_bytes((1, 2, 3))})
+    monkeypatch.setattr(import_routes.zipfile, "ZipFile", CancelledWhileReading)
+    r = client.post(
+        f"{API}/pictures/import/staging/{staging_id}/files",
+        files=[("file", ("bundle.zip", zip_data))],
+    )
+    assert [c.status_code for c in cancels] == [200]
+    assert r.status_code == 200, r.text
+    assert r.json()["skipped"] == ["bundle.zip"], r.json()
+    assert not os.path.isdir(staging_dir)
 
 
 def test_staging_zip_member_is_written_as_it_decompresses(owner_server, monkeypatch):
