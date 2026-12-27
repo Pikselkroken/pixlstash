@@ -38,18 +38,28 @@
                 type="button"
                 class="mf-dl"
                 aria-haspopup="menu"
-                :aria-label="`Downloads folder, watching ${store.downloadsFolder.path}`"
+                :aria-label="`Downloads folder, ${downloadsState} ${store.downloadsFolder.path}`"
               >
+                <!-- The tip also describes the pill, so a refused folder's
+                     reason is read out without repeating it in the label. -->
                 <Tooltip
-                  :text="store.downloadsFolder.path"
+                  :text="
+                    store.downloadsFolder.refused
+                      ? `${store.downloadsFolder.path}\n${store.downloadsFolder.refused}`
+                      : store.downloadsFolder.path
+                  "
                   activator="parent"
                 />
                 <v-icon size="16">mdi-tray-arrow-down</v-icon>
                 <span class="mf-dl__name">{{
                   basename(store.downloadsFolder.path)
                 }}</span>
-                <span class="mf-dl__dot" aria-hidden="true" />
-                <span class="mf-dl__state">watching</span>
+                <span
+                  v-if="!store.downloadsFolder.refused"
+                  class="mf-dl__dot"
+                  aria-hidden="true"
+                />
+                <span class="mf-dl__state">{{ downloadsState }}</span>
                 <v-icon size="12">mdi-chevron-down</v-icon>
               </button>
             </template>
@@ -199,6 +209,11 @@
               </button>
             </div>
           </v-menu>
+          <span
+            v-if="store.defaultFolder?.refused"
+            class="mf-refused"
+            >Not scanned. {{ store.defaultFolder.refused }}</span
+          >
         </div>
       </section>
 
@@ -275,6 +290,13 @@
               </button>
             </div>
           </v-menu>
+          <span
+            v-if="
+              store.downloadFolder?.refused && !store.downloadFolder.is_default
+            "
+            class="mf-refused"
+            >Not scanned. {{ store.downloadFolder.refused }}</span
+          >
         </div>
       </section>
 
@@ -329,6 +351,9 @@
               v-bind="blockedAttrs(forgetReason(folder))"
               @click="onForget(folder)"
             />
+            <span v-if="folder.refused" class="mf-refused"
+              >Not scanned. {{ folder.refused }}</span
+            >
           </li>
         </ul>
       </div>
@@ -465,6 +490,11 @@ const footSummary = computed(() => {
   const count = `${shown.length} ${shown.length === 1 ? "folder" : "folders"}`;
   return bytes > 0 ? `${count} · ${formatModelSize(bytes)}` : count;
 });
+
+/** The Downloads pill's state word: a refused folder is never scanned. */
+const downloadsState = computed(() =>
+  store.downloadsFolder?.refused ? "not scanned" : "watching",
+);
 
 const scanSummary = computed(() => {
   const n = store.scanningIds.size;
@@ -777,6 +807,14 @@ watch(
   color: rgba(var(--v-theme-on-surface), 0.7);
   font-variant-numeric: tabular-nums;
   white-space: nowrap;
+}
+
+/* Last in the row and across every column, so it takes a line of its own
+   under the path. */
+.mf-refused {
+  grid-column: 1 / -1;
+  font-size: var(--text-xs);
+  color: rgb(var(--v-theme-surface-error));
 }
 
 /* A permanent, never-changing label is not attention, so it takes the neutral

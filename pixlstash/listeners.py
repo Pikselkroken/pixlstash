@@ -8,11 +8,14 @@ external listener). ``Server`` inherits ``ListenersMixin`` so the original
 """
 
 import asyncio
+import errno
 import os
 import signal
 import socket
+import sys
 import threading
 
+import psutil
 import uvicorn
 
 from pixlstash.auth import uvicorn_forwarded_allow_ips
@@ -23,6 +26,51 @@ logger = get_logger(__name__)
 # The file descriptor of a pipe the desktop shell holds the other end of, set by
 # the shell on macOS and Linux.
 DESKTOP_SHELL_FD_ENV = "PIXLSTASH_DESKTOP_SHELL_FD"
+
+# The desktop shell's process id, set by the shell on Windows, which passes no
+# pipe and does not end a child process when its parent ends.
+DESKTOP_SHELL_PID_ENV = "PIXLSTASH_DESKTOP_SHELL_PID"
+
+# How long a stopping server waits for open requests before it cancels them,
+# so that the lifespan shutdown that closes the vault starts inside the ten
+# seconds ``docker stop`` allows before it sends SIGKILL. It does not bound the
+# close itself, which can take longer: a stop with a slow close is still killed.
+GRACEFUL_SHUTDOWN_TIMEOUT_S = 5
+
+# Starts the stderr line that tells the desktop shell remote access is off
+# because its port could not be opened; the error code follows
+# (``UpgradeMarkerReader`` in electron/src/backend/ServerProcess.ts).
+REMOTE_ACCESS_OFF_PREFIX = "PIXLSTASH_REMOTE_ACCESS_OFF="
+
+# What a wildcard bind address is reached by from this computer.
+_LOOPBACK_FOR_WILDCARD = {"0.0.0.0": "127.0.0.1", "::": "::1"}
+
+
+def listen_address(server_config: dict) -> tuple[str, int]:
+    """The host and port this process serves on.
+
+    ``PIXLSTASH_HOST`` and ``PIXLSTASH_PORT`` (set by ``docker run -e`` and the
+    desktop shell) win over the config; a blank one leaves the config's value.
+    Everything that names or checks the address asks here, so none of it can
+    describe an address the server is not on. In the desktop app this is the
+    window's loopback listener; remote access binds the config's own port.
+    """
+    host = os.environ.get("PIXLSTASH_HOST", "").strip() or str(
+        server_config.get("host", "localhost")
+    )
+    port = os.environ.get("PIXLSTASH_PORT", "").strip()
+    if port:
+        try:
+            return host, int(port)
+        except ValueError:
+            logger.warning("Ignoring invalid PIXLSTASH_PORT=%r (not an integer).", port)
+    return host, int(server_config.get("port", 9537))
+
+
+def local_url(scheme: str, host: str, port: int) -> str:
+    """The URL that reaches a server listening on *host* from this computer."""
+    host = _LOOPBACK_FOR_WILDCARD.get(host, host)
+    return f"{scheme}://{f'[{host}]' if ':' in host else host}:{port}"
 
 
 def _stop_when_the_shell_is_gone(fd, loop, stop):
@@ -42,6 +90,39 @@ def _stop_when_the_shell_is_gone(fd, loop, stop):
             exc,
         )
         return
+    _stop_now_the_shell_is_gone(loop, stop)
+
+
+def _stop_when_the_shell_process_exits(pid, loop, stop):
+    """Wait for the shell process *pid* to end, then run *stop* on *loop*.
+
+    A process created after this one holds a reused id, so the shell had already
+    gone.
+    """
+    try:
+        shell = psutil.Process(pid)
+        if shell.create_time() <= psutil.Process().create_time():
+            shell.wait()
+        else:
+            logger.info(
+                "The desktop shell's process id %d now belongs to a newer "
+                "process, so the shell had already gone.",
+                pid,
+            )
+    except psutil.NoSuchProcess:
+        logger.info("The desktop shell (pid %d) had already gone.", pid)
+    except psutil.Error as exc:
+        logger.warning(
+            "Can't watch the desktop shell's process (pid %d): %s. The backend "
+            "will not stop by itself when the shell goes.",
+            pid,
+            exc,
+        )
+        return
+    _stop_now_the_shell_is_gone(loop, stop)
+
+
+def _stop_now_the_shell_is_gone(loop, stop):
     logger.warning("The desktop shell has gone; stopping the backend.")
     try:
         loop.call_soon_threadsafe(stop)
@@ -70,6 +151,9 @@ def _get_lan_ip() -> str | None:
 
 class ListenersMixin:
     """Startup banner and Electron desktop listener orchestration for ``Server``."""
+
+    # Why the external listener's port could not be opened, once it was tried.
+    _external_listener_error: str | None = None
 
     @staticmethod
     def _print_banner(version, labelled_urls):
@@ -144,6 +228,7 @@ class ListenersMixin:
                 log_config=uvicorn_log_config,
                 proxy_headers=True,
                 forwarded_allow_ips=forwarded_allow_ips,
+                timeout_graceful_shutdown=GRACEFUL_SHUTDOWN_TIMEOUT_S,
             )
         ]
         banner = [("Window", f"http://{loop_host}:{loop_port}")]
@@ -174,6 +259,7 @@ class ListenersMixin:
                 lifespan="off",
                 proxy_headers=True,
                 forwarded_allow_ips=forwarded_allow_ips,
+                timeout_graceful_shutdown=GRACEFUL_SHUTDOWN_TIMEOUT_S,
             )
             scheme = "http"
             if self._server_config.get("require_ssl", False):
@@ -190,24 +276,62 @@ class ListenersMixin:
 
         return configs, banner
 
+    def _bind_external_listener(self, config) -> socket.socket | None:
+        """Open the external listener's port, or say why remote access is off.
+
+        uvicorn ends the whole process when it cannot bind, and the window's
+        listener would go with it. So the port is opened here, before either
+        listener serves. On failure the reason is logged, kept for the ready log
+        and the ComfyUI link, and its code is sent to the desktop shell.
+
+        Returns:
+            The bound socket, or ``None`` when the port cannot be opened.
+        """
+        sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+        try:
+            if os.name == "posix":
+                # As asyncio does for a listener of its own. On Windows the
+                # option would share a port another program holds.
+                sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+            sock.bind((config.host, config.port))
+        except OSError as exc:
+            sock.close()
+            self._external_listener_error = exc.strerror or str(exc)
+            logger.error(
+                "Cannot open the external (remote access) listener on %s:%s: %s. "
+                "Serving the desktop window only. Close the program that uses "
+                "the port, or choose another port (Settings → Server), then "
+                "restart.",
+                config.host,
+                config.port,
+                exc,
+            )
+            # The codes the shell's own port check gives: Node drops Windows'
+            # "WSA" from the name.
+            code = errno.errorcode.get(exc.errno, "EUNKNOWN").removeprefix("WSA")
+            sys.stderr.write(f"{REMOTE_ACCESS_OFF_PREFIX}{code}\n")
+            sys.stderr.flush()
+            return None
+        return sock
+
     def _run_electron_listeners(self, version, loop_host, loop_port):
         """Serve the desktop backend's loopback and (optional) external listeners.
 
         See :meth:`_build_electron_configs` for the listener layout. The two
         servers run in one event loop; a single combined signal handler stops
-        both on SIGTERM/SIGINT, and so does the shell's pipe closing (see
-        ``DESKTOP_SHELL_FD_ENV``).
+        both on SIGTERM/SIGINT, and so does the shell going (see
+        ``DESKTOP_SHELL_FD_ENV`` and ``DESKTOP_SHELL_PID_ENV``).
         """
         configs, banner = self._build_electron_configs(loop_host, loop_port)
+        external_socket = None
+        if len(configs) > 1:
+            external_socket = self._bind_external_listener(configs[1])
+            if external_socket is None:
+                del configs[1:], banner[1:]
         self._print_banner(version, banner)
 
         servers = [uvicorn.Server(config) for config in configs]
         self._uvicorn_servers = servers
-        for server in servers:
-            # We install one combined signal handler below so a single
-            # SIGTERM/SIGINT stops *both* listeners; uvicorn's per-server
-            # handlers would only stop the server that registered last.
-            server.install_signal_handlers = False
 
         # ``banner`` rows are produced in the same order as ``configs`` by
         # ``_build_electron_configs`` (loopback first, optional external second),
@@ -225,6 +349,9 @@ class ListenersMixin:
                 for server in servers:
                     server.should_exit = True
 
+            # Each uvicorn server also installs its own handler while it serves,
+            # but the last one installed stops only its own server. This handler
+            # still runs beside it, so one signal stops them all.
             for sig in (signal.SIGINT, signal.SIGTERM):
                 try:
                     running_loop.add_signal_handler(sig, _stop)
@@ -237,34 +364,46 @@ class ListenersMixin:
                         "shell force-kills the process tree).",
                         sig,
                     )
-            shell_fd = os.environ.get(DESKTOP_SHELL_FD_ENV)
-            if shell_fd:
+            for env, kind, watch in (
+                (DESKTOP_SHELL_FD_ENV, "file descriptor", _stop_when_the_shell_is_gone),
+                (
+                    DESKTOP_SHELL_PID_ENV,
+                    "process id",
+                    _stop_when_the_shell_process_exits,
+                ),
+            ):
+                value = os.environ.get(env)
+                if not value:
+                    continue
                 try:
-                    fd = int(shell_fd)
+                    handle = int(value)
                 except ValueError:
                     logger.warning(
-                        "%s=%r is not a file descriptor. The backend will not stop "
-                        "by itself when the desktop shell goes.",
-                        DESKTOP_SHELL_FD_ENV,
-                        shell_fd,
+                        "%s=%r is not a %s. The backend will not stop by itself "
+                        "when the desktop shell goes.",
+                        env,
+                        value,
+                        kind,
                     )
-                else:
-                    threading.Thread(
-                        target=_stop_when_the_shell_is_gone,
-                        args=(fd, running_loop, _stop),
-                        name="desktop-shell-watch",
-                        daemon=True,
-                    ).start()
+                    continue
+                threading.Thread(
+                    target=watch,
+                    args=(handle, running_loop, _stop),
+                    name="desktop-shell-watch",
+                    daemon=True,
+                ).start()
 
             async def _serve_one(server, label):
-                # Wrap each listener so a bind failure (e.g. the external
-                # 0.0.0.0 socket already in use, or the loopback ephemeral port
-                # stolen between the bind-check and the bind) is logged with
-                # *which* socket failed before it propagates. A bare
-                # ``asyncio.gather`` surfaces the first exception with no
-                # indication of which listener raised it.
+                # Wrap each listener so a failure is logged with *which* one it
+                # was before it propagates (e.g. the loopback port taken between
+                # the shell's pick and our bind). A bare ``asyncio.gather``
+                # surfaces the first exception with no indication of which
+                # listener raised it.
                 try:
-                    await server.serve()
+                    if external_socket is not None and server is servers[1]:
+                        await server.serve(sockets=[external_socket])
+                    else:
+                        await server.serve()
                 except Exception as exc:
                     logger.error("Desktop %s failed: %s", label, exc, exc_info=True)
                     # Stop the sibling listener so we don't leave a half-running

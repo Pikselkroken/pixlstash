@@ -1,17 +1,40 @@
 import threading
+import time
 from typing import Callable
 
 from sqlmodel import Session, select
 from sqlalchemy.orm import selectinload
 
 from pixlstash.db_models import Picture
-from pixlstash.utils.service.scope_table import scope_id_subquery
+from pixlstash.pixl_logging import get_logger
+from pixlstash.utils.insightface_model_utils import DEFAULT_MODEL_PACK, model_pack_dir
+from pixlstash.utils.service.scope_table import without_ids
+from pixlstash.utils.vram_utils import is_vram_oom
 
+from .base_task import TaskCancelledError
 from .base_task_finder import BaseTaskFinder
 from .device_release_task import DeviceReleaseTask
 from .face_extraction_task import FaceExtractionTask
+from .model_file_watch import ModelFileWatch
+
+logger = get_logger(__name__)
 
 FACE_EXTRACTION_BATCH_LIMIT = 100
+
+# How long a failed face task (the face model not loading, most likely: a bad
+# picture is caught inside the task) pauses face work, so the load is not
+# tried again on every planner sweep.
+RETRY_AFTER_FAILURE_S = 600.0
+
+
+def face_model_watch(engine_getter: Callable) -> ModelFileWatch:
+    """A watch on the folder of the face model the engine is set to."""
+    return ModelFileWatch(
+        lambda: model_pack_dir(
+            getattr(engine_getter(), "insightface_model_pack", None)
+            or DEFAULT_MODEL_PACK
+        )
+    )
 
 
 class MissingFaceExtractionFinder(BaseTaskFinder):
@@ -21,6 +44,8 @@ class MissingFaceExtractionFinder(BaseTaskFinder):
         super().__init__()
         self._db = database
         self._engine_getter = engine_getter
+        self._paused_until = 0.0
+        self._model_files = face_model_watch(engine_getter)
 
     def finder_name(self) -> str:
         return "MissingFaceExtractionFinder"
@@ -39,6 +64,8 @@ class MissingFaceExtractionFinder(BaseTaskFinder):
     def find_task(self):
         engine = self._engine_getter()
         if engine is None:
+            return None
+        if time.monotonic() < self._paused_until and not self._model_files.changed():
             return None
 
         # Fetch more than one task's worth, and exclude undecodable pictures at
@@ -82,7 +109,25 @@ class MissingFaceExtractionFinder(BaseTaskFinder):
         queued behind another stage's write. So the release rides the write
         futures: immediately when there are none or they are done, otherwise
         from the last future's completion callback on the writer thread.
+
+        A failed task pauses face work: one undecodable picture is caught
+        inside the task, so a failure means the face model did not load, and
+        handing the same batch out again would only load it again. The pause
+        ends early when the model's files change. A stop to make room on the
+        GPU, or a GPU that was full for a moment, is no pause.
         """
+        if (
+            error is not None
+            and not isinstance(error, TaskCancelledError)
+            and not is_vram_oom(error)
+        ):
+            self._model_files.note_failure()
+            self._paused_until = time.monotonic() + RETRY_AFTER_FAILURE_S
+            logger.warning(
+                "Face detection failed (%s); pausing it for %d s.",
+                error,
+                RETRY_AFTER_FAILURE_S,
+            )
         pending = [f for f in getattr(task, "pending_writes", []) if not f.done()]
         if not pending:
             super().on_task_complete(task, error)
@@ -136,17 +181,16 @@ class MissingFaceExtractionFinder(BaseTaskFinder):
         return engine is not None and getattr(engine, "keep_models_in_memory", False)
 
     @staticmethod
-    def fetch_missing_features(session: Session, limit: int, suppressed_ids=None):
+    def fetch_missing_features(
+        session: Session, limit: int, suppressed_ids: set[int] | None = None
+    ):
         """Up to *limit* pictures with no face rows yet, by id, none of *suppressed_ids*."""
         stmt = select(Picture).where(~Picture.faces.any())
-        if suppressed_ids:
-            # At the query, not in `_filter_and_claim`: a run of undecodable
-            # pictures long enough to fill the window would otherwise hand back
-            # a candidate list that claims nothing, forever, and the work behind
-            # them would never be reached at all.
-            stmt = stmt.where(
-                Picture.id.notin_(scope_id_subquery(session, suppressed_ids))
-            )
+        # At the query, not in `_filter_and_claim`: a run of undecodable
+        # pictures long enough to fill the window would otherwise hand back
+        # a candidate list that claims nothing, forever, and the work behind
+        # them would never be reached at all.
+        stmt = without_ids(stmt, session, suppressed_ids, Picture.id)
         return session.exec(
             stmt.options(selectinload(Picture.faces)).order_by(Picture.id).limit(limit)
         ).all()

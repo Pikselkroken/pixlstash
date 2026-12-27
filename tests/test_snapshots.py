@@ -7,7 +7,12 @@ from pathlib import Path
 import shutil
 import sqlite3
 import tempfile
+import threading
+import time
+import uuid
+from concurrent.futures import ThreadPoolExecutor, wait
 from contextlib import closing, contextmanager
+from types import SimpleNamespace
 
 import pytest
 from sqlalchemy import event, text, update as sa_update
@@ -187,7 +192,7 @@ def test_snapshot_picture_count_matches(server):
 
 def test_null_hashes_cost_a_few_statements_per_batch_not_per_picture(server):
     """A library upgraded across the hash resets keeps NULL ``metadata_hash``
-    on untouched pictures, and every snapshot hashes them on the writer
+    on untouched pictures until a snapshot hashes them on the writer
     thread. 1,080 NULL rows (three batches of 500), interleaved with stored
     ones, must cost a handful of statements, not five per picture, and the
     sidecar must still hold the per-picture helper's digest for each one."""
@@ -222,6 +227,27 @@ def test_null_hashes_cost_a_few_statements_per_batch_not_per_picture(server):
 
     assert len(statements) <= 40, f"{len(statements)} statements for 1,080 NULLs"
     assert server.vault.snapshot_service.load_picture_hashes(snapshot.id) == expected
+
+
+def test_a_snapshot_stores_the_hashes_it_computes(server):
+    """The hashes a snapshot computes for NULL rows are stored on the live
+    rows, so the next snapshot and the restore preview read them instead of
+    hashing the whole library again."""
+    _add_pictures(server, count=3)
+
+    def _null_all_hashes(session):
+        session.execute(sa_update(Picture.__table__).values(metadata_hash=None))
+        session.commit()
+
+    server.vault.db.run_task(_null_all_hashes)
+    snapshot = server.vault.snapshot_service.create_snapshot("MANUAL")
+
+    stored = server.vault.db.run_immediate_read_task(
+        lambda session: session.exec(select(Picture.id, Picture.metadata_hash)).all()
+    )
+    assert {str(pid): h for pid, h in stored} == (
+        server.vault.snapshot_service.load_picture_hashes(snapshot.id)
+    )
 
 
 # ---------------------------------------------------------------------------
@@ -336,8 +362,398 @@ def test_a_snapshot_that_fails_leaves_no_files(server, monkeypatch, failing_step
             server.vault.snapshot_service.create_snapshot("MANUAL")
         assert _snapshot_files(server) == set()
         assert _count_db_snapshots(server) == 0
+        assert layer.exists(), "the clean-up removed the live skin-detail map"
     finally:
-        layer.unlink()
+        layer.unlink(missing_ok=True)
+
+
+def test_a_snapshot_whose_library_closes_while_it_compresses_leaves_no_files(
+    monkeypatch,
+):
+    compress = snapshot_service.compress_snapshot
+    with tempfile.TemporaryDirectory() as tmp:
+        config_path = f"{tmp}/server-config.json"
+        with open(config_path, "w") as fh:
+            json.dump({"disable_background_workers": True}, fh)
+        with Server(config_path) as closing_server:
+
+            def _compress_then_close(src_sqlite_path, dst_zst_path):
+                byte_size = compress(src_sqlite_path, dst_zst_path)
+                closing_server.vault.db.close()
+                return byte_size
+
+            monkeypatch.setattr(
+                snapshot_service, "compress_snapshot", _compress_then_close
+            )
+            with pytest.raises(RuntimeError, match="closed"):
+                closing_server.vault.snapshot_service.create_snapshot("MANUAL")
+            assert _snapshot_files(closing_server) == set()
+
+
+# ---------------------------------------------------------------------------
+# Files that no row names are settled when the vault opens
+# ---------------------------------------------------------------------------
+
+
+def _drop_row(server, cp) -> None:
+    """Leave the files of *cp* as a stop just before its row was saved does."""
+
+    def _do(session):
+        session.delete(session.get(Snapshot, cp.id))
+        session.commit()
+
+    server.vault.db.run_task(_do)
+
+
+def _pass_the_age_limit(monkeypatch) -> None:
+    later = time.time() + snapshot_service.SNAPSHOT_SCRATCH_MAX_AGE_SECONDS + 3600
+    monkeypatch.setattr(snapshot_service, "time", SimpleNamespace(time=lambda: later))
+
+
+def _write_test_map(server) -> Path:
+    layer = Path(
+        server.vault.image_root,
+        snapshot_service.SKIN_DETAIL_DIR,
+        "test-unlisted-snapshot-layer.npz",
+    )
+    layer.parent.mkdir(exist_ok=True)
+    layer.write_bytes(b"test-map")
+    return layer
+
+
+def test_the_next_start_settles_what_a_stopped_snapshot_left(monkeypatch):
+    class _Killed(BaseException):
+        """The process ends here, so no clean-up runs."""
+
+    def _half_written(_src_sqlite_path, dst_zst_path):
+        Path(dst_zst_path).write_bytes(b"test-partial-archive")
+        raise _Killed
+
+    with tempfile.TemporaryDirectory() as tmp:
+        config_path = f"{tmp}/server-config.json"
+        with open(config_path, "w") as fh:
+            json.dump({"disable_background_workers": True}, fh)
+        with Server(config_path) as first:
+            service = first.vault.snapshot_service
+            _write_test_map(first)
+            _add_pictures(first, count=2)
+            listed = service.create_snapshot("MANUAL")
+            stopped = service.create_snapshot("DAILY")
+            _drop_row(first, stopped)
+            whole = _snapshot_files(first)
+            with monkeypatch.context() as patched:
+                patched.setattr(snapshot_service, "compress_snapshot", _half_written)
+                with pytest.raises(_Killed):
+                    service.create_snapshot("MANUAL")
+            half = _snapshot_files(first) - whole
+            assert {name.rsplit(".", 1)[1] for name in half} == {"zst", "npz"}
+
+        _pass_the_age_limit(monkeypatch)
+        with Server(config_path) as second:
+            rows = {
+                row.relative_path: row
+                for row in second.vault.snapshot_service.list_snapshots()
+            }
+            assert set(rows) == {listed.relative_path, stopped.relative_path}
+            again = rows[stopped.relative_path]
+            for field in (
+                "kind",
+                "created_at",
+                "manifest_relative_path",
+                "byte_size",
+                "picture_count",
+                "schema_version",
+            ):
+                assert getattr(again, field) == getattr(stopped, field), field
+            assert _snapshot_files(second) == whole
+
+
+@pytest.mark.parametrize(
+    "case",
+    [
+        "another library",
+        "an older version",
+        "still being written",
+        "a link",
+        "another name",
+        "the rows cannot be read",
+    ],
+)
+def test_settling_leaves_files_that_are_not_its_own_to_remove(
+    server, monkeypatch, case
+):
+    service = server.vault.snapshot_service
+    image_root = server.vault.image_root
+    listed = service.create_snapshot("MANUAL")
+    # Listed, so it stays even without its manifest.
+    Path(image_root, listed.manifest_relative_path).unlink()
+    cp = service.create_snapshot("MANUAL")
+    archive = Path(image_root, cp.relative_path)
+    manifest = Path(image_root, cp.manifest_relative_path)
+    if case == "another name":
+        service.delete_snapshot(cp.id)
+    else:
+        _drop_row(server, cp)
+    if case != "still being written":
+        _pass_the_age_limit(monkeypatch)
+
+    if case in ("another library", "an older version"):
+        written = json.loads(manifest.read_text(encoding="utf-8"))
+        assert written.pop("library_uuid")
+        if case == "another library":
+            written["library_uuid"] = str(uuid.uuid4())
+        manifest.write_text(json.dumps(written), encoding="utf-8")
+    elif case == "another name":
+        name = f"{uuid.uuid4()}.sqlite.zst"
+        for path in (
+            archive.with_name(f"{name}.part"),
+            archive.with_name("test-copy.sqlite.zst"),
+            Path(image_root, "snapshots", name),
+        ):
+            path.write_bytes(b"test-not-a-snapshot")
+    else:
+        manifest.unlink()
+        if case == "a link":
+            if os.name == "nt":
+                pytest.skip("making a link needs a privilege on Windows")
+            target = archive.rename(archive.with_name("test-link-target"))
+            archive.symlink_to(target)
+    before = _snapshot_files(server)
+
+    with monkeypatch.context() as patched:
+        if case == "the rows cannot be read":
+
+            def _fail(_read):
+                raise sqlite3.OperationalError("disk I/O error")
+
+            patched.setattr(server.vault.db, "run_immediate_read_task", _fail)
+        service.settle_unlisted_files()
+
+    assert _snapshot_files(server) == before
+    assert [row.id for row in service.list_snapshots()] == [listed.id]
+
+
+@pytest.mark.parametrize("other_process", ["starts too", "is saving its row"])
+def test_two_processes_list_one_archive_once(server, monkeypatch, other_process):
+    service = server.vault.snapshot_service
+    if other_process == "starts too":
+        cp = service.create_snapshot("MANUAL")
+        _drop_row(server, cp)
+        settle_set = service._settle_unlisted_set
+
+        def _listed_there_first(*args):
+            row = settle_set(*args)
+            twin = Snapshot(**row.model_dump())
+
+            def _save(session):
+                session.add(twin)
+                session.commit()
+
+            server.vault.db.run_task(_save)
+            return row
+
+        monkeypatch.setattr(service, "_settle_unlisted_set", _listed_there_first)
+        service.settle_unlisted_files()
+    else:
+        fsync = os.fsync
+        listed_there: list[int] = []
+
+        def _start_here(fd):
+            # The manifest is the last file that makes a snapshot whole.
+            fsync(fd)
+            service.settle_unlisted_files()
+            listed_there.append(_count_db_snapshots(server))
+
+        with monkeypatch.context() as patched:
+            patched.setattr(os, "fsync", _start_here)
+            cp = service.create_snapshot("MANUAL", label="test-label")
+        assert listed_there[-1] == 1, "the files were not listed before their row"
+
+    rows = service.list_snapshots()
+    assert [row.relative_path for row in rows] == [cp.relative_path]
+    assert rows[0].label == cp.label
+
+
+def test_a_delete_that_stops_halfway_is_finished_at_the_next_start(server, monkeypatch):
+    service = server.vault.snapshot_service
+    layer = _write_test_map(server)
+    try:
+        cp = service.create_snapshot("MANUAL")
+
+        def _stopped(*_args):
+            raise RuntimeError("server stopped during the delete")
+
+        with monkeypatch.context() as patched:
+            patched.setattr(snapshot_service, "_remove_snapshot_maps", _stopped)
+            with pytest.raises(RuntimeError, match="server stopped"):
+                service.delete_snapshot(cp.id)
+        assert _snapshot_files(server), "nothing was left to finish"
+
+        _pass_the_age_limit(monkeypatch)
+        service.settle_unlisted_files()
+
+        assert _snapshot_files(server) == set()
+        assert _count_db_snapshots(server) == 0
+        assert layer.exists(), "the clean-up removed the live skin-detail map"
+    finally:
+        layer.unlink(missing_ok=True)
+
+
+def test_a_snapshot_is_on_disk_before_its_row_is_saved(server, monkeypatch):
+    flushed: set[int] = set()
+    flushed_before_row: list[set[int]] = []
+    fsync = os.fsync
+
+    def _record_fsync(fd):
+        fsync(fd)
+        flushed.add(os.fstat(fd).st_ino)
+
+    def _record_row(*_args):
+        flushed_before_row.append(set(flushed))
+
+    monkeypatch.setattr(os, "fsync", _record_fsync)
+    event.listen(Snapshot, "before_insert", _record_row)
+    try:
+        cp = server.vault.snapshot_service.create_snapshot("MANUAL")
+    finally:
+        event.remove(Snapshot, "before_insert", _record_row)
+
+    for rel_path in (cp.relative_path, cp.manifest_relative_path):
+        path = os.path.join(server.vault.image_root, rel_path)
+        assert os.stat(path).st_ino in flushed_before_row[0], rel_path
+
+
+def test_a_write_lands_while_a_snapshot_compresses_and_stays_out_of_it(
+    server, monkeypatch
+):
+    _add_pictures(server, count=2)
+    compressing = threading.Event()
+    release = threading.Event()
+    compress = snapshot_service.compress_snapshot
+
+    def _held_compress(src_sqlite_path, dst_zst_path):
+        compressing.set()
+        release.wait(60)
+        return compress(src_sqlite_path, dst_zst_path)
+
+    def _add_late_picture(session):
+        session.add(Picture(file_path="late.jpg", filename="late.jpg"))
+        session.commit()
+
+    monkeypatch.setattr(snapshot_service, "compress_snapshot", _held_compress)
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        taken = pool.submit(server.vault.snapshot_service.create_snapshot, "MANUAL")
+        try:
+            assert compressing.wait(60)
+            write = server.vault.db.submit_task(_add_late_picture)
+            done, _ = wait([write], timeout=5)
+            assert write in done, "the write waited for the snapshot's compression"
+        finally:
+            release.set()
+        snapshot = taken.result(timeout=60)
+
+    with open(
+        os.path.join(server.vault.image_root, snapshot.manifest_relative_path)
+    ) as fh:
+        manifest = json.load(fh)
+    with _open_snapshot(server, snapshot) as connection:
+        archived = sorted(
+            row[0] for row in connection.execute("SELECT id FROM picture")
+        )
+    assert snapshot.picture_count == manifest["picture_count"] == 2
+    assert archived == sorted(manifest["picture_ids"])
+
+
+def test_a_second_snapshot_returns_only_once_the_first_has_its_row(server, monkeypatch):
+    """A full restore lists the rows right after its own safety snapshot."""
+    _add_pictures(server, count=1)
+    service = server.vault.snapshot_service
+    rows_before = len(service.list_snapshots())
+    first_compressing = threading.Event()
+    second_returned = threading.Event()
+    compress = snapshot_service.compress_snapshot
+    calls = []
+
+    def _first_held_compress(src_sqlite_path, dst_zst_path):
+        calls.append(dst_zst_path)
+        if len(calls) == 1:
+            first_compressing.set()
+            second_returned.wait(3)
+        return compress(src_sqlite_path, dst_zst_path)
+
+    monkeypatch.setattr(snapshot_service, "compress_snapshot", _first_held_compress)
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        first = pool.submit(service.create_snapshot, "MANUAL")
+        assert first_compressing.wait(60)
+        service.create_snapshot("MANUAL")
+        rows_when_second_returned = len(service.list_snapshots())
+        second_returned.set()
+        first.result(timeout=60)
+
+    assert rows_when_second_returned == rows_before + 2
+
+
+def test_a_purge_warning_names_a_snapshot_still_being_archived(server, monkeypatch):
+    _add_pictures(server, count=1)
+    ids = server.vault.db.run_task(
+        lambda session: session.exec(select(Picture.id)).all()
+    )
+    service = server.vault.snapshot_service
+    compressing = threading.Event()
+    release = threading.Event()
+    compress = snapshot_service.compress_snapshot
+
+    def _held_compress(src_sqlite_path, dst_zst_path):
+        compressing.set()
+        release.wait(60)
+        return compress(src_sqlite_path, dst_zst_path)
+
+    monkeypatch.setattr(snapshot_service, "compress_snapshot", _held_compress)
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        taken = pool.submit(service.create_snapshot, "MANUAL")
+        try:
+            assert compressing.wait(60)
+            named = pool.submit(service.snapshots_containing, ids)
+            wait([named], timeout=1)
+        finally:
+            release.set()
+        snapshot = taken.result(timeout=60)
+        assert snapshot.id in [entry["id"] for entry in named.result(timeout=60)]
+
+
+def test_a_failed_automatic_snapshot_waits_before_it_is_tried_again(
+    server, monkeypatch
+):
+    # A failed snapshot records no row, so its tier stays due. A failure that
+    # does not go away by itself, such as a full disk, must not cost a whole
+    # snapshot attempt at every five-minute check.
+    from pixlstash.tasks import base_task_finder, ensure_gfs_snapshot_finder
+    from pixlstash.tasks.ensure_gfs_snapshot_finder import (
+        _CHECK_INTERVAL_S,
+        EnsureGfsSnapshotFinder,
+    )
+
+    now = [1000.0]
+    clock = SimpleNamespace(monotonic=lambda: now[0])
+    monkeypatch.setattr(base_task_finder, "time", clock)
+    monkeypatch.setattr(ensure_gfs_snapshot_finder, "time", clock, raising=False)
+
+    def _disk_full(src_sqlite_path, dst_zst_path):
+        raise OSError(errno.ENOSPC, "No space left on device", dst_zst_path)
+
+    monkeypatch.setattr(snapshot_service, "compress_snapshot", _disk_full)
+
+    finder = EnsureGfsSnapshotFinder(server.vault)
+    task = finder.find_task()
+    with pytest.raises(OSError) as failure:
+        task.run()
+    finder.on_task_complete(task, failure.value)
+
+    now[0] += _CHECK_INTERVAL_S
+    assert finder.find_task() is None, "the failed snapshot was tried again at once"
+
+    now[0] += 24 * 3600
+    assert finder.find_task() is not None, "the failed snapshot was never tried again"
 
 
 # ---------------------------------------------------------------------------

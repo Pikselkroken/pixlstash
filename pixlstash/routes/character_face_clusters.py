@@ -91,7 +91,18 @@ class FaceClusters(BaseModel):
         description="The reference cluster's live picture ids; null when none is picked."
     )
     clusters: list[FaceCluster] = Field(
-        description="The reference cluster's first, then largest first."
+        description="Largest first; picking a reference never reorders them."
+    )
+    reference: FaceCluster | None = Field(
+        None,
+        description="The saved reference cluster: its faces, ranked by likeness "
+        "to `reference_centre`'s face, else to their own centre. Not in "
+        "`clusters`, so their numbering is unchanged; null when none is picked.",
+    )
+    reference_centre: int | None = Field(
+        None,
+        description="The picture whose face the reference was picked round; "
+        "null when it was picked round a cluster's centre.",
     )
     unclustered: list[UnclusteredFace]
     centred: list[ClusterMember] | None = Field(
@@ -113,6 +124,10 @@ class FaceClusters(BaseModel):
 
 class ReferenceClusterRequest(BaseModel):
     picture_ids: list[int] = Field(max_length=MAX_REFERENCE_CLUSTER)
+    centre: int | None = Field(
+        None,
+        description="One of `picture_ids`: the face they were picked round.",
+    )
 
 
 class ReferenceCluster(BaseModel):
@@ -128,7 +143,9 @@ def create_router(server) -> APIRouter:
         description=(
             "Clusters the person's faces (one a picture) by "
             "average-linkage on cosine distance: groups merge while the mean "
-            "likeness between their faces clears `threshold`. Each member "
+            "likeness between their faces clears `threshold`. Past 5,000 faces "
+            "a sample of 5,000 is clustered and every other face joins the "
+            "cluster it is most like, when that clears `threshold`. Each member "
             "carries its likeness to its cluster's centre. A face that matches "
             "no one is listed under `unclustered`. With `centre`, `centred` "
             "also ranks every face by likeness to that picture's face (422 "
@@ -170,7 +187,7 @@ def create_router(server) -> APIRouter:
         )
         if found is None:
             raise HTTPException(status_code=404, detail=f"No character {character_id}.")
-        faces, reference = found
+        faces, reference, reference_centre = found
         by_id = {face.picture_id: face for face in faces}
         # One answer whether the picture is missing, scrapheaped, someone
         # else's or of another pack: it reveals no more than the face list.
@@ -179,12 +196,12 @@ def create_router(server) -> APIRouter:
                 status_code=422,
                 detail=f"Picture {centre} is not one of this person's faces.",
             )
-        # ponytail: a re-centre re-runs the clustering below (about 1 s at 5k
+        # ponytail: a re-centre re-runs the clustering below (about 3 s at 5k
         # faces); cache it keyed like person_cluster_ids if that is felt.
         clusters, unclustered = face_clusters.cluster_faces(
             [(face.picture_id, face.vector) for face in faces], threshold
         )
-        order, best, shares = face_clusters.reference_first(clusters, reference)
+        best, shares = face_clusters.reference_shares(clusters, reference)
         in_reference = [by_id[pid].vector for pid in reference if pid in by_id]
         if in_reference:
             target = face_clusters.centroid(in_reference)
@@ -269,10 +286,32 @@ def create_router(server) -> APIRouter:
                 similarity_to_reference=to_target(picks.centroid),
                 from_sheets=2 * sum(pid in panels for pid in own) > len(own),
             )
+        saved = face_clusters.reference_cluster(
+            [(face.picture_id, face.vector) for face in faces],
+            reference,
+            reference_centre,
+        )
+        saved_row = None
+        if saved is not None:
+            own = [pid for pid, _ in saved.members]
+            saved_row = FaceCluster(
+                members=[member(pid, value) for pid, value in saved.members],
+                size=len(own),
+                cohesion=round(saved.cohesion, 4),
+                reference_share=1.0,
+                is_reference=False,
+                similarity_to_reference=1.0,
+                from_sheets=2 * sum(pid in panels for pid in own) > len(own),
+            )
         return FaceClusters(
             threshold=threshold,
             faces=len(faces),
             reference_cluster=reference or None,
+            reference=saved_row,
+            # Only a centre the row was ranked round: one of another pack was not.
+            reference_centre=reference_centre
+            if saved_row and reference_centre in by_id
+            else None,
             clusters=[
                 FaceCluster(
                     members=[member(pid, c) for pid, c in clusters[i].members],
@@ -284,7 +323,7 @@ def create_router(server) -> APIRouter:
                     from_sheets=2 * sum(pid in panels for pid, _ in clusters[i].members)
                     > len(clusters[i].members),
                 )
-                for i in order
+                for i in range(len(clusters))
             ],
             unclustered=[
                 UnclusteredFace(
@@ -308,16 +347,23 @@ def create_router(server) -> APIRouter:
             "id must carry the person's face (422 otherwise, naming the ids). "
             "The cluster is frozen: pictures added later never join it. An "
             "empty list clears it. With one, the person's reference faces are "
-            "its faces, most central first."
+            "its faces, most central first. `centre`, one of the ids (422 "
+            "otherwise), is the face they were picked round: the cluster view "
+            "ranks them against it."
         ),
         response_model=ReferenceCluster,
     )
     def put_reference_cluster(
         request: Request, id: int, payload: ReferenceClusterRequest
     ):
+        if payload.centre is not None and payload.centre not in payload.picture_ids:
+            raise HTTPException(
+                status_code=422,
+                detail=f"Centre {payload.centre} is not one of the picked pictures.",
+            )
         try:
             stored = face_clusters.save_reference_cluster(
-                server.vault, id, payload.picture_ids
+                server.vault, id, payload.picture_ids, payload.centre
             )
         except face_clusters.NotThePersonsFace as exc:
             raise HTTPException(

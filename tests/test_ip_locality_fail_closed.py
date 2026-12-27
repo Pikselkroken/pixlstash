@@ -11,6 +11,8 @@ real resolution path `get_real_client_ip` → predicate, and pin the security
 property that an *untrusted* peer cannot spoof loopback/local via `X-Forwarded-For`.
 """
 
+import ipaddress
+
 import pytest
 
 from pixlstash.auth import get_real_client_ip, is_local_ip, is_loopback_ip
@@ -51,6 +53,25 @@ def test_ipv6_addresses_classified_correctly():
     # global IPv6 is neither
     assert is_loopback_ip("2001:4860:4860::8888") is False
     assert is_local_ip("2001:4860:4860::8888") is False
+
+
+def _six_to_four(ipv4: str) -> str:
+    """A host's address in the 6to4 block (2002::/16) of the site at *ipv4*."""
+    site = int(ipaddress.IPv6Address("2002::")) | int(ipaddress.IPv4Address(ipv4)) << 80
+    return str(ipaddress.IPv6Address(site | 1))
+
+
+def test_a_client_over_a_tunnel_from_the_internet_is_not_local():
+    # ``ipaddress`` counts all three blocks as private.
+    assert is_local_ip(_six_to_four("8.8.8.8")) is False
+    # Teredo (2001::/32): server 203.0.113.1, client 198.51.100.2
+    assert is_local_ip("2001:0:cb00:7101::39cc:9bfd") is False
+    # Local-use NAT64 (64:ff9b:1::/48) carrying 8.8.8.8
+    assert is_local_ip("64:ff9b:1::808:808") is False
+
+
+def test_a_6to4_address_of_a_lan_host_is_still_local():
+    assert is_local_ip(_six_to_four(LAN_IPV4)) is True
 
 
 # ── Integration: get_real_client_ip → predicate (finding-3 sign-off) ──────────

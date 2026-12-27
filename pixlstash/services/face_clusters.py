@@ -8,13 +8,16 @@ picked as who the person *is*.
 
 * :func:`cluster_faces` is average-linkage clustering on cosine distance, cut
   at ``1 - threshold``: two groups merge while the mean likeness between their
-  faces clears *threshold*. Pure; no database.
+  faces clears *threshold*. Past ``_MOST_LINKED`` faces it clusters a sample
+  and the rest join the group they are most like. Pure; no database.
 * :func:`centrality` is each face's cosine similarity to its group's centroid
   (the mean of the unit embeddings). The cluster view sizes faces by it and
   the reference selectors take the most central first, so both agree on what
   "typical" means.
 * :func:`ranked_by_likeness` ranks every face against one chosen face: the
   cluster view's centred ranking. Nothing is stored.
+* :func:`reference_cluster` ranks the saved reference faces against the face
+  they were picked round (or their centre): the cluster view's "Reference".
 * :func:`seeded_cluster` ranks every face against the centre of picked
   pictures' faces, and :func:`probable_faces` finds unassigned faces near that
   centre: the cluster view's "From your picks". Nothing is stored.
@@ -22,6 +25,9 @@ picked as who the person *is*.
   (``CharacterReferenceMember``) and frozen: a picture added later never
   joins it. An id whose picture is deleted or no longer carries the person's
   face is dropped on read; a person with none left has no reference cluster.
+  The face the owner centred on when picking is stored with it (``is_centre``)
+  so the cluster view ranks the saved faces against that face, not against the
+  centre of all of them.
 
 With a reference cluster, both reference selectors take their faces from it,
 most central first: ``select_reference_faces_for_character`` (sheet ranking,
@@ -50,6 +56,11 @@ logger = get_logger(__name__)
 # are calibrated on real libraries (docs/backend_architecture.md §25.30).
 SAME_PERSON = 0.45
 STRICTNESS = {"loose": 0.35, "normal": SAME_PERSON, "strict": 0.55}
+
+# Average linkage holds the distance of every pair of faces, so its memory grows
+# with the square of their number and its time faster still. A person with more
+# faces is clustered on a sample of this many.
+_MOST_LINKED = 5000
 
 # person_cluster_ids' last answers, keyed on everything they are computed from.
 _PERSON_CLUSTERS: dict[tuple, list[list[int]]] = {}
@@ -129,6 +140,12 @@ def cluster_faces(
 ) -> tuple[list[Cluster], list[int]]:
     """Group *faces* by identity.
 
+    Up to ``_MOST_LINKED`` faces are clustered exactly. Past it, a sample of
+    that many is clustered and every other face joins the group whose faces it
+    is most like on average, when that clears *threshold* as a merge must; one
+    that clears it for no group is unclustered. A look with too few faces to
+    land in the sample can therefore come out unclustered.
+
     Args:
         faces: ``(picture_id, embedding)``, one face per picture.
         threshold: The mean likeness two groups need to merge.
@@ -137,15 +154,10 @@ def cluster_faces(
         ``(clusters, unclustered)``: clusters of two or more, largest first,
         and the picture ids of the faces that matched no one.
     """
-    # ponytail: O(n²) distance matrix; sample or cap if a person passes ~5k faces.
     if len(faces) < 2:
         return [], [pid for pid, _ in faces]
     units = _unit([vec for _, vec in faces])
-    labels = fcluster(
-        linkage(units, method="average", metric="cosine"),
-        t=1.0 - threshold,
-        criterion="distance",
-    )
+    labels = _labels(units, [pid for pid, _ in faces], threshold)
     groups: dict[int, list[int]] = {}
     for index, label in enumerate(labels):
         groups.setdefault(int(label), []).append(index)
@@ -165,12 +177,56 @@ def cluster_faces(
     return clusters, sorted(unclustered)
 
 
+def _labels(units: np.ndarray, picture_ids: list[int], threshold: float) -> np.ndarray:
+    """Each face's group: average linkage cut at ``1 - threshold``, on a sample
+    of ``_MOST_LINKED`` faces past that many (see :func:`cluster_faces`)."""
+    if len(units) <= _MOST_LINKED:
+        return _linked(units, threshold)
+    # Golden-ratio hashing spreads the sample over the person's pictures, and a
+    # face added later moves at most one other face out of it.
+    keys = np.asarray(picture_ids, dtype=np.uint64) * np.uint64(0x9E3779B97F4A7C15)
+    sample = np.sort(np.argsort(keys, kind="stable")[:_MOST_LINKED])
+    _, sampled = np.unique(_linked(units[sample], threshold), return_inverse=True)
+    # A face's mean likeness to a group's faces is its likeness to the mean of
+    # their unit vectors: the measure two groups merge on.
+    means = np.zeros((sampled.max() + 1, units.shape[1]))
+    np.add.at(means, sampled, units[sample])
+    means /= np.bincount(sampled)[:, None]
+    labels = np.empty(len(units), dtype=np.int64)
+    labels[sample] = sampled
+    rest = np.setdiff1d(np.arange(len(units)), sample)
+    alone = len(means)
+    # In blocks: with every sampled face its own group, all at once would be
+    # tens of thousands of faces by 5,000 groups.
+    for start in range(0, len(rest), 1024):
+        block = rest[start : start + 1024]
+        likeness = units[block] @ means.T
+        best = likeness.argmax(axis=1)
+        joins = likeness[np.arange(len(block)), best] >= threshold
+        labels[block[joins]] = best[joins]
+        unmatched = block[~joins]
+        labels[unmatched] = np.arange(alone, alone + len(unmatched))
+        alone += len(unmatched)
+    return labels
+
+
+def _linked(units: np.ndarray, threshold: float) -> np.ndarray:
+    return fcluster(
+        linkage(units, method="average", metric="cosine"),
+        t=1.0 - threshold,
+        criterion="distance",
+    )
+
+
 def _cohesion(units: np.ndarray) -> float:
     """The mean likeness between every two of the unit *units*; 1.0 for one."""
     n = len(units)
     if n < 2:
         return 1.0
-    return float(((units @ units.T).sum() - n) / (n * (n - 1)))
+    # Every ordered pair's likeness, each face with itself included, sums to
+    # the squared length of the summed vectors: no n-by-n matrix is built.
+    summed = units.sum(axis=0)
+    return float((summed @ summed - n) / (n * (n - 1)))
 
 
 def seeded_cluster(
@@ -204,6 +260,29 @@ def seeded_cluster(
         ranked_by_likeness(faces, centre), _cohesion(_unit(seeds)), centre
     )
     return cluster, ignored
+
+
+def reference_cluster(
+    faces: list[tuple[int, np.ndarray]], reference: list[int], centre: int | None
+) -> Cluster | None:
+    """The saved reference cluster as the cluster view shows it.
+
+    Its members are the faces of *reference*, ranked by likeness to *centre*'s
+    face (the face the owner picked them round), or to their own centroid when
+    there is none. ``None`` when no face of *reference* is in *faces*.
+    """
+    chosen = set(reference)
+    own = [(pid, vec) for pid, vec in faces if pid in chosen]
+    if not own:
+        return None
+    middle = centroid([vec for _, vec in own])
+    by_id = dict(own)
+    target = by_id[centre] if centre in by_id else middle
+    return Cluster(
+        ranked_by_likeness(own, target),
+        _cohesion(_unit([vec for _, vec in own])),
+        middle,
+    )
 
 
 @dataclass
@@ -378,6 +457,19 @@ def reference_cluster_ids(session: Session, character_id: int) -> list[int]:
     return sorted(pid for pid in stored if pid in live)
 
 
+def reference_centre_id(session: Session, character_id: int) -> int | None:
+    """The face the reference cluster was picked round, while it is still in it."""
+    pid = session.exec(
+        select(CharacterReferenceMember.picture_id).where(
+            CharacterReferenceMember.character_id == character_id,
+            CharacterReferenceMember.is_centre.is_(True),
+        )
+    ).first()
+    if pid is None or not _carrying_face(session, character_id, [pid]):
+        return None
+    return pid
+
+
 class NotThePersonsFace(ValueError):
     """A picture asked for the reference cluster does not carry the person's face."""
 
@@ -387,14 +479,23 @@ class NotThePersonsFace(ValueError):
 
 
 def set_reference_cluster(
-    session: Session, character_id: int, picture_ids: list[int]
+    session: Session,
+    character_id: int,
+    picture_ids: list[int],
+    centre: int | None = None,
 ) -> list[int]:
     """Replace the person's reference cluster with *picture_ids*; ``[]`` clears it.
 
+    *centre*, one of *picture_ids*, is the face the owner picked them round;
+    ``None`` when they were picked round a cluster's centre.
+
     Raises :class:`NotThePersonsFace` naming every id that does not carry the
-    person's face, and stores nothing then. Returns the stored ids.
+    person's face, and stores nothing then; :class:`ValueError` for a *centre*
+    outside *picture_ids*. Returns the stored ids.
     """
     ids = sorted(set(picture_ids))
+    if centre is not None and centre not in ids:
+        raise ValueError(f"Centre {centre} is not one of the picked pictures")
     missing = sorted(set(ids) - _carrying_face(session, character_id, ids))
     if missing:
         raise NotThePersonsFace(missing)
@@ -404,23 +505,32 @@ def set_reference_cluster(
         )
     )
     for pid in ids:
-        session.add(CharacterReferenceMember(character_id=character_id, picture_id=pid))
+        session.add(
+            CharacterReferenceMember(
+                character_id=character_id, picture_id=pid, is_centre=pid == centre
+            )
+        )
     session.commit()
     logger.info(
-        "Reference cluster of character %s set to %d pictures", character_id, len(ids)
+        "Reference cluster of character %s set to %d pictures, centre %s",
+        character_id,
+        len(ids),
+        centre,
     )
     return ids
 
 
 def read_person_in_session(
     session: Session, character_id: int, model_pack: str | None
-) -> tuple[list[PersonFace], list[int]] | None:
-    """The person's faces and their reference cluster; ``None`` for no person."""
+) -> tuple[list[PersonFace], list[int], int | None] | None:
+    """The person's faces, their reference cluster and the face it was picked
+    round; ``None`` for no person."""
     if session.get(Character, character_id) is None:
         return None
     return (
         person_faces(session, character_id, model_pack),
         reference_cluster_ids(session, character_id),
+        reference_centre_id(session, character_id),
     )
 
 
@@ -439,16 +549,39 @@ def model_pack_of(vault) -> str | None:
     )
 
 
-def reference_first(
+def comparable_faces(faces: list, model_pack: str | None) -> list:
+    """The faces among *faces* whose embeddings compare with *model_pack*'s.
+
+    Embeddings of two InsightFace packs are not comparable. Faces without
+    features never count (extraction sentinels and drawn faces record a pack
+    too). The embedded faces of *model_pack* are kept; when no embedded face
+    records a pack, all of them are kept as one pack, with a warning;
+    otherwise none are.
+    """
+    embedded = [face for face in faces if face.features]
+    same = [face for face in embedded if face.model_pack == model_pack]
+    if same or any(face.model_pack is not None for face in embedded):
+        return same
+    if embedded:
+        logger.warning(
+            "%d face embedding(s) record no model pack; comparing them as one pack",
+            len(embedded),
+        )
+    return embedded
+
+
+def reference_shares(
     clusters: list[Cluster], reference: list[int]
-) -> tuple[list[int], int | None, list[float]]:
-    """The order the cluster view lists *clusters* in.
+) -> tuple[int | None, list[float]]:
+    """How much of *reference* each cluster holds.
+
+    The clusters keep their own order (largest first) whatever the reference:
+    picking one never renumbers them.
 
     Returns:
-        ``(order, best, shares)``: cluster indices with the reference cluster
-        first and the rest as given (largest first); the index of the cluster
-        holding most of *reference*, or ``None`` when none holds any; and each
-        cluster's share of members in *reference*.
+        ``(best, shares)``: the index of the cluster holding most of
+        *reference*, or ``None`` when none holds any; and each cluster's share
+        of members in *reference*.
     """
     chosen = set(reference)
     shares = [
@@ -457,8 +590,7 @@ def reference_first(
     best = max(range(len(clusters)), key=lambda i: shares[i], default=None)
     if best is not None and shares[best] == 0:
         best = None
-    order = sorted(range(len(clusters)), key=lambda i: i != best)
-    return order, best, shares
+    return best, shares
 
 
 def person_cluster_ids(
@@ -472,15 +604,15 @@ def person_cluster_ids(
     found = read_person(vault, character_id, model_pack_of(vault))
     if found is None:
         return None
-    faces, reference = found
+    faces = found[0]
     # The grid asks once for its count and again for every stream batch; the
-    # linkage is what costs (about 1 s at 5k faces), the read is not. Keyed on
+    # linkage is what costs (about 3 s at 5k faces), the read is not. Keyed on
     # the faces read, so any change to them clusters afresh.
     digest = hashlib.blake2b(digest_size=16)
     for face in faces:
         digest.update(face.picture_id.to_bytes(8, "little"))
         digest.update(face.vector.tobytes())
-    key = (character_id, threshold, tuple(reference), digest.digest())
+    key = (character_id, threshold, digest.digest())
     with _PERSON_CLUSTERS_LOCK:
         cached = _PERSON_CLUSTERS.get(key)
     if cached is not None:
@@ -488,8 +620,7 @@ def person_cluster_ids(
     clusters, _ = cluster_faces(
         [(face.picture_id, face.vector) for face in faces], threshold
     )
-    order, _, _ = reference_first(clusters, reference)
-    result = [[pid for pid, _ in clusters[i].members] for i in order]
+    result = [[pid for pid, _ in c.members] for c in clusters]
     # ponytail: keeps the last four keys, oldest out first; an LRU if several
     # people's grids are filtered at once.
     with _PERSON_CLUSTERS_LOCK:
@@ -499,22 +630,26 @@ def person_cluster_ids(
     return [list(ids) for ids in result]
 
 
-def _save_in_session(session: Session, character_id: int, picture_ids: list[int]):
+def _save_in_session(
+    session: Session, character_id: int, picture_ids: list[int], centre: int | None
+):
     if session.get(Character, character_id) is None:
         return None
     try:
-        return set_reference_cluster(session, character_id, picture_ids)
+        return set_reference_cluster(session, character_id, picture_ids, centre)
     except NotThePersonsFace as exc:
         return exc
 
 
-def save_reference_cluster(vault, character_id: int, picture_ids: list[int]):
+def save_reference_cluster(
+    vault, character_id: int, picture_ids: list[int], centre: int | None = None
+):
     """:func:`set_reference_cluster` on the vault's writer.
 
     Returns the stored ids, or ``None`` when there is no such person; raises
     :class:`NotThePersonsFace`.
     """
-    stored = vault.db.run_task(_save_in_session, character_id, picture_ids)
+    stored = vault.db.run_task(_save_in_session, character_id, picture_ids, centre)
     if isinstance(stored, NotThePersonsFace):
         raise stored
     return stored
@@ -535,10 +670,11 @@ def most_central(rows: list, vector_of) -> list:
 
 
 def reference_cluster_faces(
-    session: Session, character_id: int, max_refs: int
+    session: Session, character_id: int, max_refs: int, model_pack: str | None = None
 ) -> list[Face]:
     """The person's faces on their reference cluster, most central first.
 
+    With *model_pack*, only :func:`comparable_faces` are ranked and capped.
     Empty when the person has no reference cluster (or none of it is left).
     """
     ids = reference_cluster_ids(session, character_id)
@@ -553,6 +689,8 @@ def reference_cluster_faces(
         )
         .order_by(Face.picture_id, Face.id)
     ).all()
+    if model_pack:
+        faces = comparable_faces(faces, model_pack)
     # The first usable face of each picture, as person_faces takes it.
     first = {}
     for face in faces:

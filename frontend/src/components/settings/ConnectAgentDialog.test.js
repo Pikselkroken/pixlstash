@@ -7,10 +7,11 @@
 // The URL is the trap, and the fix was to stop emitting one. The desktop shell
 // serves its window from an ephemeral loopback port picked per launch, so a URL
 // taken from `window.location` is written into the client's config file and is
-// dead the next time PixlStash starts. `pixlstash-mcp` reads the configured
-// port itself. These tests pin that no address is baked in.
+// dead the next time PixlStash starts. `pixlstash-mcp` finds the address
+// beside server-config.json itself. These tests pin that no address is baked
+// in.
 
-import { describe, it, expect, vi, beforeEach } from "vitest";
+import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 import { mount } from "@vue/test-utils";
 
 vi.mock("vuetify/components", () => ({
@@ -209,6 +210,36 @@ describe("the configuration handed to the agent", () => {
 
     expect(wrapper.find(".cad-error").exists()).toBe(true);
     expect(wrapper.findAll(".cad-code")).toHaveLength(0);
+  });
+});
+
+describe("the Shell command setting on the desktop", () => {
+  // The agent starts `pixlstash-mcp`, which only the Shell command setting puts
+  // on the PATH. It is off by default, so the dialog has to say so.
+  function withDesktop(prefs) {
+    window.pixlstashDesktop = {
+      getDesktopPrefs: vi.fn().mockResolvedValue(prefs),
+    };
+  }
+
+  afterEach(() => {
+    delete window.pixlstashDesktop;
+  });
+
+  it("names the setting when it is off", async () => {
+    withDesktop({ shellCommand: false, shellCommandDir: "/home/me/.local/bin" });
+    const text = (await mintedDialog()).text();
+    expect(text).toContain("Settings → Server → Shell command");
+    expect(text).toContain("pixlstash-mcp");
+  });
+
+  it("says nothing when it is on", async () => {
+    withDesktop({ shellCommand: true, shellCommandDir: "/home/me/.local/bin" });
+    expect((await mintedDialog()).text()).not.toContain("Shell command");
+  });
+
+  it("says nothing outside the desktop app", async () => {
+    expect((await mintedDialog()).text()).not.toContain("Shell command");
   });
 });
 
