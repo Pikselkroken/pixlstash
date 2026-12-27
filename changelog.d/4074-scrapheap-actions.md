@@ -1,0 +1,2 @@
+- **Scrapheap**: a deleted picture shows its rating but no longer offers to change it, and it can no longer be added to a set, person or project. The server ignored these changes, so they looked saved but were not.
+- **Scrapheap**: Restore Selected is no longer drawn in red like a delete.
