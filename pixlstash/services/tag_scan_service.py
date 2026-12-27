@@ -734,6 +734,9 @@ def scan_tag(
         own, pairs, twins = vault.db.run_immediate_read_task(
             _load_answered, tag, review_id
         )
+        # A suspect dropped below must not come back from the page fill as a
+        # single question.
+        judged_ids |= twins | {s["picture_id"] for s in suspects}
         has_row = [s for s in suspects if s["picture_id"] in own]
         suspects = [
             s
@@ -742,7 +745,6 @@ def scan_tag(
             and s["picture_id"] not in twins
             and frozenset((s["picture_id"], s["twin_picture_id"])) not in pairs
         ]
-        judged_ids |= twins
 
     # A mutually-disagreeing pair yields both a remove and an add suspect that are the
     # same review - keep one per pair so the queue doesn't show it twice. The

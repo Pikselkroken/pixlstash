@@ -1286,8 +1286,9 @@ and drops a suspect that has no row of its own when its unordered {picture, twin
 pair is already decided in any review or present in this one, or when its picture
 was itself answered as a twin: the decision wrote its label (`SWAPPED`,
 `TWIN_FIXED`), or the card was a "pair" (`derive_kind`), whose answers speak for
-both pictures. Those twins are kept off the page fill too. A twin of a "binary"
-card was only evidence and may still be asked against another picture.
+both pictures. Those twins and the dropped suspects are kept off the page fill
+too. A twin of a "binary" card was only evidence and may still be asked against
+another picture.
 Suspects that already have a row are de-duplicated apart from the new ones, so a
 decided picture cannot win a pair and leave its new neighbour unasked.
 `include_reviewed` turns the rule off, and undo needs nothing extra because the

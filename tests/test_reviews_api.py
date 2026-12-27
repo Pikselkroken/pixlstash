@@ -475,6 +475,28 @@ def test_refresh_does_not_ask_a_kept_pair_from_the_other_side(client, server):
     assert _pending_pairs(client, rid) == set()
 
 
+def test_a_decided_pair_does_not_come_back_as_a_single_question(client, server):
+    # The kept picture has enough tagged neighbours by now, so only its twin is
+    # flagged. The rest of the page is still filled from the vote.
+    kept, twin = _make_pair(client, server)
+    rid = client.post(f"{API}/reviews", json={"tag": TAG}).json()["id"]
+    card = client.get(f"{API}/reviews/{rid}/suggestions").json()[0]
+    assert (card["picture_id"], card["twin_picture_id"]) == (kept, twin)
+    assert client.post(f"/tag_suggestions/{card['id']}/dismiss").status_code == 200
+
+    vec = _axis_vec(0, 0.95)
+    vec[101] = (1 - 0.95**2) ** 0.5
+    for _ in range(2):
+        neighbour = _upload_named(client)
+        _set_embedding(server, neighbour, vec)
+        _set_phash(server, neighbour, 0x5555_5555_5555_5555)
+        _seed_tag(server, neighbour)
+    never_asked = _add_bystander(client, server)
+
+    client.post(f"{API}/reviews/{rid}/refresh")
+    assert _pending_pairs(client, rid) == {(never_asked, None)}
+
+
 def test_refresh_asks_about_a_new_version_but_not_the_decided_ones(client, server):
     # "Neither" clears the tag from both versions. A third, tagged version then
     # arrives: it is a new question, the two decided pictures are not.
