@@ -1190,6 +1190,7 @@ jobs:
             tests/test_comfyui_recipe_route.py \
             tests/test_comfyui_submit_prompt.py \
             tests/test_comfyui_workflow_extraction.py \
+            tests/test_video_derivatives.py \
             tests/test_watch_folder_worker.py \
             tests/test_work_planner.py \
             tests/test_process_teardown.py \
