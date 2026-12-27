@@ -40,6 +40,7 @@ from pixlstash.tagger_plugins import registry
 from pixlstash.tagger_plugins.florence2 import Florence2Service
 from pixlstash.tagger_plugins.joycaption import JoyCaptionPlugin
 from pixlstash.task_runner import TaskCancelledError
+from pixlstash.tasks import TaskType
 from pixlstash.tasks.base_task import BaseTask, TaskStatus
 from pixlstash.tasks import missing_description_finder
 from pixlstash.tasks.description_task import DescriptionTask
@@ -348,6 +349,42 @@ def test_a_picture_the_captioner_failed_on_waits_for_another_try(
     finder.resume(failed)
     task = finder.find_task()
     assert task is not None and task.params["picture_ids"] == ids[:1]
+
+
+@pytest.mark.parametrize(
+    "ask",
+    [
+        pytest.param(lambda vault, pid: vault.reset_descriptions([pid]), id="grid"),
+        pytest.param(
+            lambda vault, pid: vault.reset_description_interactive(pid),
+            id="picture-view",
+        ),
+    ],
+)
+def test_a_new_request_tries_a_picture_the_captioner_failed_on(
+    tmp_path, monkeypatch, ask
+):
+    """A person who asks for a description again gets another try, also when the
+    task of its own that the picture view starts is cancelled. The other picture
+    the captioner failed on keeps waiting."""
+    with Vault(image_root=str(tmp_path), planner_finders=()) as vault:
+        ids = _seed_files(vault.db, tmp_path, 2)
+        engine = _captioning_engine(monkeypatch, plugin=_Captioner(lambda path: None))
+        finder = MissingDescriptionFinder(vault.db, lambda: engine)
+        # The vault's own planner does not see it, so only this test sweeps.
+        monkeypatch.setattr(
+            vault, "_planner_work_finders", {TaskType.DESCRIPTION: finder}
+        )
+        task = finder.find_task()
+        task.run()
+        finder.on_task_complete(task, None)
+        assert finder.find_task() is None
+
+        ask(vault, ids[0])
+
+        task = finder.find_task()
+        assert task is not None, "the request was left waiting"
+        assert task.params["picture_ids"] == ids[:1]
 
 
 def test_a_captioner_that_raises_on_every_picture_fails_the_batch(

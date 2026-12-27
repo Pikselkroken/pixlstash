@@ -49,7 +49,8 @@ class MissingDescriptionFinder(BaseTaskFinder):
         self._failed_tries: dict[str | None, int] = {}
         self._waits_until: dict[str | None, float] = {}
         # Per captioner name: the pictures it failed on, left out of its work
-        # until it is resumed, or each is tried again on every sweep.
+        # until it is resumed or a person asks for them, or each is tried again
+        # on every sweep.
         self._deferred: dict[str | None, frozenset[int]] = {}
 
     def finder_name(self) -> str:
@@ -77,6 +78,19 @@ class MissingDescriptionFinder(BaseTaskFinder):
                 name: ids
                 for name, ids in self._deferred.items()
                 if captioner is not None and name != captioner
+            }
+
+    def try_again(self, picture_ids: list[int]) -> None:
+        """Hand out pictures a captioner failed on once more, as a person asked.
+
+        Args:
+            picture_ids: The pictures a new description was asked for.
+        """
+        with self._claim_lock:
+            # Bound whole, never changed in place: a sweep may be reading it.
+            self._deferred = {
+                name: ids.difference(picture_ids)
+                for name, ids in self._deferred.items()
             }
 
     def find_task(self):
