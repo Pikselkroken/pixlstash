@@ -61,11 +61,11 @@ DEFAULT_PORT = 9537
 # `app.py`'s SERVER_CONFIG_PATH, spelled again rather than imported: importing
 # `pixlstash.app` to read one integer would build the whole FastAPI app.
 SERVER_CONFIG_PATH = os.path.join(user_config_dir(SERVER_NAME), "server-config.json")
-# Written by the desktop backend beside its server-config.json, naming the
-# loopback address its window is served on. The configured port is bound only
-# when remote access is on, so without this an agent on the same computer had
-# nothing to reach.
-DESKTOP_WINDOW_FILE = "desktop-window.json"
+# Written by the server beside its server-config.json at each start, naming the
+# address this computer reaches it on. The config does not name it for the
+# desktop window's own port, nor when PIXLSTASH_HOST or PIXLSTASH_PORT is set.
+# The file keeps the name it had when only the desktop app wrote it.
+SERVER_ADDRESS_FILE = "desktop-window.json"
 # The newest protocol revision this server speaks. A client asking for a
 # revision we know is answered with it; anything else gets ours.
 PROTOCOL_VERSION = "2025-06-18"
@@ -1259,38 +1259,38 @@ def server_config_path(path: str | None = None) -> str:
     return path or os.environ.get("PIXLSTASH_SERVER_CONFIG") or SERVER_CONFIG_PATH
 
 
-def _desktop_window_path(config_path: str) -> str:
+def _server_address_path(config_path: str) -> str:
     return os.path.join(
-        os.path.dirname(os.path.abspath(config_path)), DESKTOP_WINDOW_FILE
+        os.path.dirname(os.path.abspath(config_path)), SERVER_ADDRESS_FILE
     )
 
 
-def record_desktop_window(config_path: str, url: str) -> None:
-    """Write the desktop window's address beside *config_path*.
+def record_server_address(config_path: str, url: str) -> None:
+    """Write the address the server is reached on beside *config_path*.
 
-    The desktop backend calls this at start-up. A failure is logged and the
-    app still starts: only ``pixlstash-mcp`` reads the file.
+    The server calls this at start-up. A failure is logged and the server
+    still starts: only ``pixlstash-mcp`` reads the file.
     """
-    path = _desktop_window_path(config_path)
+    path = _server_address_path(config_path)
     try:
         write_json_atomic(path, {"url": url})
     except OSError as exc:
         logger.warning(
-            "[mcp] Could not write %s (%s); pixlstash-mcp will not find the "
-            "desktop window at %s",
+            "[mcp] Could not write %s (%s); pixlstash-mcp may not find the "
+            "server at %s",
             path,
             exc,
             url,
         )
 
 
-def desktop_window_url(config_path: str) -> str | None:
-    """The address the desktop backend recorded beside *config_path*, if any.
+def recorded_server_url(config_path: str) -> str | None:
+    """The address the server recorded beside *config_path*, if any.
 
-    No file is the usual case outside the desktop app and is not logged. A
+    No file is the usual case before a first start and is not logged. A
     damaged file is logged and ignored, as an unreadable config is.
     """
-    path = _desktop_window_path(config_path)
+    path = _server_address_path(config_path)
     try:
         with open(path, encoding="utf-8") as handle:
             recorded = json.load(handle)
@@ -1306,21 +1306,21 @@ def desktop_window_url(config_path: str) -> str | None:
     return url
 
 
-def window_following_fetch(
+def server_following_fetch(
     config_path: str, config: dict, token: str, context: ssl.SSLContext | None
 ) -> Fetch:
-    """A :data:`Fetch` that reads the desktop window's address on every call.
+    """A :data:`Fetch` that reads the server's recorded address on every call.
 
-    An MCP client can keep this server running while the desktop app restarts,
-    and the window port can change at a restart when the usual one is taken.
-    Reading the small file per request follows the app without the client
-    having to reconnect. With no recorded address it calls the configured port.
+    An MCP client can keep this process running while PixlStash restarts, and
+    the desktop window's port can change at a restart when the usual one is
+    taken. Reading the small file per request follows the server without the
+    client having to reconnect. With no recorded address it calls the configured port.
     """
     current: tuple[str, Fetch] | None = None
 
     def fetch(*args, **kwargs) -> tuple[int, str, bytes]:
         nonlocal current
-        url = desktop_window_url(config_path) or configured_url(config)
+        url = recorded_server_url(config_path) or configured_url(config)
         if current is None or current[0] != url:
             current = (url, http_fetch(url, token, context))
         return current[1](*args, **kwargs)
@@ -1389,8 +1389,8 @@ def build_parser() -> argparse.ArgumentParser:
         # argparse has not read yet while the defaults are being built.
         default=None,
         help="Base URL of the PixlStash server. Defaults to $PIXLSTASH_URL, "
-        f"else the desktop window address in {DESKTOP_WINDOW_FILE} beside "
-        "server-config.json, else the scheme and port in server-config.json, "
+        f"else the address the server recorded in {SERVER_ADDRESS_FILE} beside "
+        "server-config.json when it started, else the scheme and port in server-config.json, "
         f"else http://127.0.0.1:{DEFAULT_PORT}.",
     )
     parser.add_argument(
@@ -1422,9 +1422,9 @@ def main(argv: list[str] | None = None) -> int:
         print("PIXLSTASH_TOKEN is not set; mint an API token first.", file=sys.stderr)
         return 1
     # One config decides the port, the scheme and which certificate to trust,
-    # so it is read once and all three come from the same file. The desktop
-    # window's address comes first: it is served whether or not remote access
-    # binds the configured port. An address the owner names stays fixed; a
+    # so it is read once and all three come from the same file. The address
+    # the server recorded comes first: the config names neither the desktop
+    # window's port nor one set in the environment. An address the owner names stays fixed; a
     # discovered one is read again per request, since the app may restart.
     config_path = server_config_path(args.server_config)
     config = read_server_config(config_path)
@@ -1433,8 +1433,8 @@ def main(argv: list[str] | None = None) -> int:
     if url:
         fetch = http_fetch(url, token, context)
     else:
-        url = desktop_window_url(config_path) or configured_url(config)
-        fetch = window_following_fetch(config_path, config, token, context)
+        url = recorded_server_url(config_path) or configured_url(config)
+        fetch = server_following_fetch(config_path, config, token, context)
     # Say so now, on stderr, rather than letting the first tool call be the
     # first the owner hears of it: a client that starts this server at launch
     # shows nothing until something is asked of it. Not fatal - PixlStash may
