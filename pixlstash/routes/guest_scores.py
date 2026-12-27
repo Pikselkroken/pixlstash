@@ -209,8 +209,13 @@ def create_router(server) -> APIRouter:
 
         # Scope guard (BOLA): a READ-scoped share token may only score pictures
         # within its granted resource.  None == owner / unscoped == no filter.
+        # Only the pictures scored here are read: many guests of one large share
+        # score at the same moment, and each would read the whole share.
         scope_allowed = await run_in_threadpool(
-            fetch_scope_allowed_picture_ids, server, request
+            fetch_scope_allowed_picture_ids,
+            server,
+            request,
+            among=validated_scores.keys(),
         )
         if scope_allowed is not None:
             validated_scores = {

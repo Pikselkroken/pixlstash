@@ -1,6 +1,6 @@
 """Shared filter helpers for picture query construction."""
 
-from typing import Iterable, Mapping
+from typing import Collection, Iterable, Mapping
 
 from fastapi import HTTPException
 from sqlalchemy import exists, select
@@ -248,12 +248,16 @@ def project_unassigned_clause(picture_model=Picture):
     )
 
 
-def fetch_scope_allowed_picture_ids(server, request) -> set[int] | None:
+def fetch_scope_allowed_picture_ids(
+    server, request, among: Collection[int] | None = None
+) -> set[int] | None:
     """Return picture IDs accessible to the current token scope.
 
     Args:
         server: The server instance.
         request: The current FastAPI request.
+        among: The picture IDs the caller asks about. A set, person or project
+            is then read for these alone, instead of for every picture it holds.
 
     Returns:
         ``None`` when the token has unrestricted access (no scope set).
@@ -267,14 +271,30 @@ def fetch_scope_allowed_picture_ids(server, request) -> set[int] | None:
 
     resource_id = token_scope.resource_id
 
+    def _asked(statement, picture_id):
+        """Narrow *statement* to the pictures the caller asks about."""
+        if among is None:
+            return statement
+        # Imported here: predicate_filter imports pixlstash.utils.service,
+        # whose __init__ imports this module.
+        from pixlstash.utils.query.predicate_filter import _SQLITE_MAX_INT
+
+        # No picture has an ID that SQLite cannot store, and binding one raises.
+        return statement.where(
+            picture_id.in_([i for i in among if abs(i) <= _SQLITE_MAX_INT])
+        )
+
     if token_scope.resource_type == "picture_set":
 
         def _fetch_set(session: Session, set_id: int) -> set[int]:
             return {
                 int(r[0])
                 for r in session.exec(
-                    select(PictureSetMember.picture_id).where(
-                        PictureSetMember.set_id == set_id
+                    _asked(
+                        select(PictureSetMember.picture_id).where(
+                            PictureSetMember.set_id == set_id
+                        ),
+                        PictureSetMember.picture_id,
                     )
                 ).all()
             }
@@ -287,7 +307,12 @@ def fetch_scope_allowed_picture_ids(server, request) -> set[int] | None:
             return {
                 int(r[0])
                 for r in session.exec(
-                    select(Face.picture_id).where(Face.character_id == character_id)
+                    _asked(
+                        select(Face.picture_id).where(
+                            Face.character_id == character_id
+                        ),
+                        Face.picture_id,
+                    )
                 ).all()
             }
 
@@ -299,8 +324,11 @@ def fetch_scope_allowed_picture_ids(server, request) -> set[int] | None:
             return {
                 int(r[0])
                 for r in session.exec(
-                    select(PictureProjectMember.picture_id).where(
-                        PictureProjectMember.project_id == project_id
+                    _asked(
+                        select(PictureProjectMember.picture_id).where(
+                            PictureProjectMember.project_id == project_id
+                        ),
+                        PictureProjectMember.picture_id,
                     )
                 ).all()
             }

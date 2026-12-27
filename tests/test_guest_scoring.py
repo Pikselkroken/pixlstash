@@ -36,6 +36,14 @@ from PIL import Image
 from sqlmodel import select
 
 from pixlstash.auth import AuthService
+from pixlstash.db_models import (
+    Character,
+    Face,
+    PictureProjectMember,
+    PictureSet,
+    PictureSetMember,
+    Project,
+)
 from pixlstash.db_models.guest_score import GuestScore
 from pixlstash.db_models.guest_session import GuestSession
 from pixlstash.routes import guest_scores
@@ -318,6 +326,86 @@ def test_post_new_session_persists_score():
 
             # In-memory tracker knows this session is active
             assert any(sid == _SID for _tid, sid in server.auth._guest_sessions)
+        finally:
+            server.__exit__(None, None, None)
+
+
+def test_a_share_scores_its_own_pictures_and_reads_only_those_sent(monkeypatch):
+    """A visitor of a set, person or project link scores the pictures it shares
+    and no other. Of a large share, only the pictures sent are looked up."""
+    with tempfile.TemporaryDirectory() as tmp:
+        server, owner_client, _ = _setup(tmp)
+        try:
+            shared = _import_picture(owner_client, (10, 20, 30))
+            not_scored = _import_picture(owner_client, (40, 50, 60))
+            outside = _import_picture(owner_client, (70, 80, 90))
+
+            def seed(session):
+                picture_set = PictureSet(name="Shared set")
+                person = Character(name="Shared person")
+                project = Project(name="Shared project")
+                session.add_all([picture_set, person, project])
+                session.flush()
+                for pid in (shared, not_scored):
+                    session.add(PictureSetMember(set_id=picture_set.id, picture_id=pid))
+                    session.add(
+                        Face(picture_id=pid, face_index=5, character_id=person.id)
+                    )
+                    session.add(
+                        PictureProjectMember(project_id=project.id, picture_id=pid)
+                    )
+                session.commit()
+                return {
+                    "picture_set": picture_set.id,
+                    "character": person.id,
+                    "project": project.id,
+                }
+
+            shares = server.vault.db.run_task(seed)
+            real_scope = guest_scores.fetch_scope_allowed_picture_ids
+            looked_up = []
+
+            def spy_scope(*args, **kwargs):
+                looked_up.append(real_scope(*args, **kwargs))
+                return looked_up[-1]
+
+            monkeypatch.setattr(
+                guest_scores, "fetch_scope_allowed_picture_ids", spy_scope
+            )
+
+            for kind, shared_id in shares.items():
+                r = owner_client.post(
+                    f"{API}/users/me/token",
+                    json={
+                        "description": kind,
+                        "scope": "READ",
+                        "resource_type": kind,
+                        "resource_id": shared_id,
+                    },
+                )
+                assert r.status_code == 200, r.text
+                looked_up.clear()
+                r = _read_client(server, r.json()["token"]).post(
+                    f"{API}/pictures/guest-scores",
+                    json={
+                        "session_id": f"share-{kind}",
+                        "set_cookie": False,
+                        # The last is larger than any id SQLite can hold.
+                        "scores": {str(shared): 4, str(outside): 5, str(2**70): 5},
+                    },
+                )
+                assert r.status_code == 200, (kind, r.text)
+                assert looked_up == [{shared}], kind
+
+                def scored(session, sid=f"share-{kind}"):
+                    rows = session.exec(
+                        select(GuestScore).where(GuestScore.session_id == sid)
+                    ).all()
+                    return {row.picture_id: row.score for row in rows}
+
+                assert server.vault.db.run_immediate_read_task(scored) == {shared: 4}, (
+                    kind
+                )
         finally:
             server.__exit__(None, None, None)
 
@@ -682,30 +770,37 @@ def test_concurrent_limit_is_per_token():
             server.__exit__(None, None, None)
 
 
-def test_scoring_waits_for_the_vault_off_the_event_loop():
+def test_scoring_waits_for_the_vault_off_the_event_loop(monkeypatch):
     """The guest's write waits its turn on the database writer, and the share
     token's scope may be read from the vault first. Neither wait may hold the
     event loop, which serves every other request meanwhile."""
     with tempfile.TemporaryDirectory() as tmp:
         server, _, read_token = _setup(tmp)
         try:
-            real_run_task = server.vault.db.run_task
-            on_loop = []
+            on_loop = {}
 
-            def spy_run_task(*args, **kwargs):
-                try:
-                    asyncio.get_running_loop()
-                    on_loop.append(True)
-                except RuntimeError:
-                    on_loop.append(False)
-                return real_run_task(*args, **kwargs)
+            def spy(owner, name):
+                real = getattr(owner, name)
 
-            server.vault.db.run_task = spy_run_task
+                def _call(*args, **kwargs):
+                    try:
+                        asyncio.get_running_loop()
+                        on_loop[name] = True
+                    except RuntimeError:
+                        on_loop.setdefault(name, False)
+                    return real(*args, **kwargs)
+
+                monkeypatch.setattr(owner, name, _call)
+
+            spy(guest_scores, "fetch_scope_allowed_picture_ids")
+            spy(server.vault.db, "run_task")
             r = _post_session(_read_client(server, read_token), "off-loop-0001")
             assert r.status_code == 200, r.text
-            assert on_loop and not any(on_loop), "the write was waited on the loop"
+            assert on_loop == {
+                "fetch_scope_allowed_picture_ids": False,
+                "run_task": False,
+            }
         finally:
-            server.vault.db.run_task = real_run_task
             server.__exit__(None, None, None)
 
 
@@ -728,12 +823,12 @@ def test_concurrent_new_guests_cannot_both_take_the_last_place(monkeypatch):
             counted = []
             second_counted = threading.Event()
 
-            def spy_scope(*args):
+            def spy_scope(*args, **kwargs):
                 arrived.append(args)
                 if len(arrived) == 2:
                     second_arrived.set()
                 second_arrived.wait(timeout=1.0)
-                return real_scope(*args)
+                return real_scope(*args, **kwargs)
 
             def spy_count(token_public_id):
                 counted.append(token_public_id)
