@@ -562,6 +562,33 @@ def test_without_ffmpeg_a_sound_only_file_is_only_unreadable(tmp_path, monkeypat
     assert not isinstance(raised.value, SoundOnlyError)
 
 
+def test_a_video_whose_picture_cannot_be_read_is_only_unreadable(tmp_path, monkeypatch):
+    """A video with sound and a picture that OpenCV cannot read keeps the
+    general reason, because the file does have a picture."""
+    exe = ffmpeg_utils.ffmpeg_executable()
+    assert exe, "No ffmpeg found: this test needs one to make its video."
+    staged = tmp_path / "clip.mkv"
+    subprocess.run(
+        [
+            *(exe, "-y", "-loglevel", "error"),
+            *("-f", "lavfi", "-i", "sine=d=1"),
+            *("-f", "lavfi", "-i", "testsrc=d=1:s=64x48:r=12"),
+            str(staged),
+        ],
+        check=True,
+    )
+    monkeypatch.setattr(
+        image_utils.VideoUtils, "read_first_video_frame_bgr", lambda path: None
+    )
+    library = tmp_path / "library"
+    library.mkdir()
+
+    with pytest.raises(ValueError) as raised:
+        ImageUtils.create_picture_from_file(str(library), str(staged))
+
+    assert not isinstance(raised.value, SoundOnlyError)
+
+
 def test_staging_files_rejects_unsupported_extension(owner_server):
     """A non-media file is skipped and reported, not staged."""
     _srv, client = owner_server
