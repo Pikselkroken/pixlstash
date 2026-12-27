@@ -244,7 +244,7 @@ def validate_model_pack(model_pack: str) -> str:
     return model_pack
 
 
-def _pack_dir(model_pack: str) -> str:
+def model_pack_dir(model_pack: str) -> str:
     """Return the on-disk directory FaceAnalysis loads *model_pack* from.
 
     Resolved per call rather than at import: the root is relocatable, and a
@@ -268,7 +268,7 @@ def pack_is_complete(pack_dir: str, model_pack: str) -> bool:
 
 def _pack_is_present(model_pack: str) -> bool:
     """Return ``True`` if *model_pack*'s directory holds every file of the pack."""
-    return pack_is_complete(_pack_dir(model_pack), model_pack)
+    return pack_is_complete(model_pack_dir(model_pack), model_pack)
 
 
 def ensure_model_pack_available(model_pack: str) -> None:
@@ -312,7 +312,7 @@ def _provision_pack(model_pack: str) -> None:
         logger.debug(
             "InsightFace pack %r already present at %s; skipping download.",
             model_pack,
-            _pack_dir(model_pack),
+            model_pack_dir(model_pack),
         )
         return
 
@@ -333,11 +333,11 @@ def _provision_pack(model_pack: str) -> None:
                 raise RuntimeError(
                     f"InsightFace pack {model_pack!r} download is in backoff after "
                     f"a recent failure; retry in {remaining:.0f}s or place the pack "
-                    f"manually in {_pack_dir(model_pack)}."
+                    f"manually in {model_pack_dir(model_pack)}."
                 )
 
     repo_id, revision = _DOWNLOADABLE_PACKS[model_pack]
-    pack_dir = _pack_dir(model_pack)
+    pack_dir = model_pack_dir(model_pack)
     logger.info(
         "InsightFace pack %r not found locally; downloading %s (revision %s) into %s …",
         model_pack,

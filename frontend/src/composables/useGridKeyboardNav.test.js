@@ -61,7 +61,8 @@ function makeNav({
     searchResultsActive: ref(searchResultsActive),
     filtersActive: ref(filtersActive),
     selectedImageIds,
-    lastSelectedImageId,
+    // A ref, as ImageGrid passes useMultiSelect's: the anchor clicks set too.
+    lastSelectedImageId: ref(lastSelectedImageId),
     cursorIdx: ref(cursorIdx),
     isMultiCharacterView: ref(false),
     isSetOverlapView: ref(false),
@@ -546,6 +547,40 @@ describe("useGridKeyboardNav - ghosted tiles", () => {
   });
 });
 
+// The Shift range anchor is useMultiSelect's ref, the one a click sets. Every
+// key that sets the selection writes it there, so a click can extend from it.
+describe("useGridKeyboardNav - selection anchor", () => {
+  it("keys that set the selection move the shared anchor", () => {
+    const { handleKeyDown, deps } = makeNav({
+      images: NINE_IMAGES,
+      cursorIdx: 0,
+      lastSelectedImageId: "a",
+    });
+    handleKeyDown(keyEvent({ key: "ArrowRight" }));
+    expect(deps.lastSelectedImageId.value).toBe("b");
+    handleKeyDown(keyEvent({ key: "ArrowRight", ctrlKey: true }));
+    handleKeyDown(keyEvent({ key: " " }));
+    expect(deps.lastSelectedImageId.value).toBe("c");
+    handleKeyDown(keyEvent({ key: "a", ctrlKey: true }));
+    expect(deps.lastSelectedImageId.value).toBeNull();
+    handleKeyDown(keyEvent({ key: "g" }));
+    expect(deps.lastSelectedImageId.value).toBe("a");
+    handleKeyDown(keyEvent({ key: "Escape" }));
+    expect(deps.lastSelectedImageId.value).toBeNull();
+  });
+
+  it("with no anchor, Shift+arrow anchors where it lands and then extends", () => {
+    const { handleKeyDown, deps } = makeNav({
+      images: NINE_IMAGES,
+      cursorIdx: 2,
+    });
+    handleKeyDown(keyEvent({ key: "ArrowRight", shiftKey: true }));
+    expect(deps.selectedImageIds.value).toEqual(["d"]);
+    handleKeyDown(keyEvent({ key: "ArrowRight", shiftKey: true }));
+    expect(deps.selectedImageIds.value).toEqual(["d", "e"]);
+  });
+});
+
 // Esc peels one layer per press: an open menu, then the selection, then the
 // search, then the filters. The grid action pill puts an Esc keycap on
 // whichever button the key will actually reach, so the ladder has to match
@@ -858,6 +893,19 @@ describe("useGridKeyboardNav - star keys and Ctrl+V (#2139)", () => {
 
     handleKeyDown(keyEvent({ key: "3", code: "Numpad3" }));
     expect(applyScoresForSelection).toHaveBeenCalledWith(["a", "b"], 3);
+  });
+
+  // The server rates no deleted picture; a digit there would draw stars it
+  // never stored.
+  it("rates nothing in the Scrapheap", () => {
+    const heap = makeNav({ scrapheap: true });
+    heap.handleKeyDown(keyEvent({ key: "3", code: "Digit3" }));
+    expect(heap.applyScoresForSelection).not.toHaveBeenCalled();
+
+    heap.deps.selectedImageIds.value = [];
+    heap.deps.hoveredImageIdx.value = 0;
+    heap.handleKeyDown(keyEvent({ key: "3", code: "Digit3" }));
+    expect(heap.setScore).not.toHaveBeenCalled();
   });
 
   it("Ctrl+V pastes the copied tags on the selection", async () => {
