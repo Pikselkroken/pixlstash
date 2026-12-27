@@ -79,6 +79,7 @@ import {
 import {
   Accel,
   ACCEL_LABELS,
+  OVERLAY_DOWNLOAD,
   RuntimeInfo,
   backendDevice,
   backendsRoot,
@@ -1031,6 +1032,7 @@ async function changeBackendsLocation(rawDir: string): Promise<void> {
 /**
  * The pixlstash inference device for an accelerator (see backendDevice).
  * rocm is not among them: it is retired and never launched (see RETIRED_ACCELS).
+ * An AMD GPU runs through migraphx instead.
  */
 function deviceFor(accel: Accel | null): string | undefined {
   if (isDevBackend()) return undefined; // dev uses the developer's own env/config
@@ -1679,6 +1681,7 @@ async function acceleratorState() {
       installed: installed.includes(accel),
       active: active === accel,
       recommended: upgrades[0] === accel,
+      download: OVERLAY_DOWNLOAD[accel] ?? null,
     });
   }
   return {
@@ -1899,7 +1902,13 @@ function registerIpc(): void {
         installLocation: offerPath(backendsRoot(), 'backends'),
       },
       gpu: gpu
-        ? { available: true, accel: gpu, label: ACCEL_LABELS[gpu], name: hardware?.gpuName ?? null }
+        ? {
+            available: true,
+            accel: gpu,
+            label: ACCEL_LABELS[gpu],
+            name: hardware?.gpuName ?? null,
+            download: OVERLAY_DOWNLOAD[gpu] ?? null,
+          }
         : { available: false },
     };
   });

@@ -505,6 +505,18 @@ class StartupChecks:
                     "AMD GPU (ROCm) is experimental and unverified. The models "
                     f"will try {amd_provider}."
                 )
+            elif (
+                os.environ.get("PIXLSTASH_INSTALL_TYPE", "").strip().lower()
+                == "electron"
+            ):
+                # The desktop app offers the AMD build as a download once
+                # ROCm is there; a pip command would not reach its runtime.
+                outcome.warnings.append(
+                    "AMD GPU (ROCm) is experimental and unverified. The models "
+                    "run on CPU. For the GPU, install ROCm 7 with MIGraphX from "
+                    "AMD and restart PixlStash: Settings, Compute then offers the "
+                    "AMD GPU download."
+                )
             else:
                 outcome.warnings.append(
                     "AMD GPU (ROCm) is experimental and unverified. This ONNX "

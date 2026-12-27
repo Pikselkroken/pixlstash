@@ -1,4 +1,7 @@
 import assert from 'node:assert/strict';
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { describe, it } from 'node:test';
 import { BackendManager, buildOverlayPipArgs } from '../src/backend/BackendManager';
 import * as config from '../src/config';
@@ -22,6 +25,7 @@ describe('buildOverlayPipArgs', () => {
       ...(ORT_GPU_CUDA_PINS.cu132 ?? []),
     ]);
     assert.ok(!args.some((a) => /torch/i.test(a)), `no PyTorch in the overlay: ${args.join(' ')}`);
+    assert.ok(args.includes('--only-binary=:all:'), 'wheels only, no build code from a source package');
     // PyPI, named explicitly so a pip config file cannot choose another index.
     assert.equal(flagValue(args, '--index-url'), 'https://pypi.org/simple');
     assert.ok(!args.includes('--extra-index-url'), 'there is no second index');
@@ -82,6 +86,19 @@ describe('buildOverlayPipArgs', () => {
     assert.ok(args.includes(`onnxruntime-gpu[cuda,cudnn]==${ORT_GPU_PIN.cu132}`));
   });
 
+  it('installs only onnxruntime-migraphx for an AMD GPU, from PyPI', () => {
+    const args = buildOverlayPipArgs('migraphx', '/tmp/overlay/constraints.txt', '/tmp/overlay', undefined);
+    const requirements = args.filter((a) => /^[a-z]/i.test(a) && a.includes('=='));
+    // ROCm's libraries come from the system: no CUDA or other wheels.
+    assert.deepEqual(requirements, [`onnxruntime-migraphx==${ORT_GPU_PIN.migraphx}`]);
+    assert.ok(args.includes('--only-binary=:all:'), 'wheels only, no build code from a source package');
+    assert.match(ORT_GPU_PIN.migraphx ?? '', /^\d+\.\d+\.\d+$/);
+    assert.equal(flagValue(args, '--index-url'), 'https://pypi.org/simple');
+    assert.ok(!args.includes('--extra-index-url'), 'there is no second index');
+    assert.equal(flagValue(args, '--target'), '/tmp/overlay');
+    assert.equal(flagValue(args, '-c'), '/tmp/overlay/constraints.txt');
+  });
+
   it('has nothing to install for rocm, which uses the bundled CPU onnxruntime', () => {
     assert.throws(() => buildOverlayPipArgs('rocm', 'c.txt', 'd', undefined), /rocm has no GPU package/);
     assert.throws(() => buildOverlayPipArgs('cpu', 'c.txt', 'd', undefined), /cpu has no GPU package/);
@@ -109,6 +126,32 @@ describe('installOverlay refuses a retired accelerator', () => {
   });
 });
 
+describe('installOverlay for an AMD GPU', () => {
+  it('refuses without ROCm 7 and MIGraphX, before anything is downloaded', async () => {
+    const empty = mkdtempSync(join(tmpdir(), 'no-rocm-'));
+    const saved = process.env.ROCM_PATH;
+    process.env.ROCM_PATH = empty;
+    let pipRan = false;
+    try {
+      const manager = new BackendManager();
+      Object.assign(manager, {
+        runPip: async () => {
+          pipRan = true;
+        },
+      });
+      await assert.rejects(
+        manager.installOverlay('migraphx', () => {}, '0.0.0'),
+        (e: Error) => e.message.startsWith(`${ACCEL_LABELS.migraphx} needs ROCm 7 with MIGraphX installed first`),
+      );
+      assert.equal(pipRan, false, 'nothing is downloaded');
+    } finally {
+      if (saved === undefined) delete process.env.ROCM_PATH;
+      else process.env.ROCM_PATH = saved;
+      rmSync(empty, { recursive: true, force: true });
+    }
+  });
+});
+
 describe('filterConstraintsFreeze', () => {
   // Regression for the 2026-07-20 live failure: the bundled env froze
   // setuptools==83.0.0 while the CUDA torch wheels the overlay then installed
@@ -131,6 +174,7 @@ describe('filterConstraintsFreeze', () => {
     const frozen = [
       'onnxruntime==1.27.0',
       'onnxruntime-gpu==1.32.0',
+      'onnxruntime-migraphx==1.27.1',
       'pixlstash @ file:///build/pixlstash-1.7.0-py3-none-any.whl',
       '-e /some/editable',
       '# a comment',

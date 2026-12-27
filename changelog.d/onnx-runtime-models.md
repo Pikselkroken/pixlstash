@@ -40,7 +40,9 @@
   ONNX Runtime with CUDA's libraries. With pip, an NVIDIA GPU needs
   `pip install 'onnxruntime-gpu[cuda,cudnn]'`. A third-party plugin that uses
   PyTorch now has to install it itself.
-- The desktop app no longer offers its AMD (ROCm) GPU download. It only held
-  PyTorch, which PixlStash no longer uses. On Linux with an AMD GPU, the
-  desktop app now runs JoyCaption on the GPU through llama.cpp without any
-  download. The other models run on the CPU.
+- The desktop app's old AMD (ROCm) GPU download is removed. It only held
+  PyTorch, which PixlStash no longer uses, and it is deleted at start-up. On
+  Linux with an AMD GPU, JoyCaption now runs on the GPU through llama.cpp
+  without any download. With ROCm 7 and MIGraphX installed, Settings →
+  Compute offers a new AMD GPU download of about 21 MB that moves the other
+  models to the GPU too. Without it they run on the CPU.

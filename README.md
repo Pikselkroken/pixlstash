@@ -1303,9 +1303,15 @@ If you prefer CPU mode, set `"default_device": "cpu"` in `server-config.json`.
 ### Face extraction and WD14 on an AMD GPU (ROCm, experimental)
 
 The bundled ONNX Runtime is the CPU build, so on an AMD GPU the models run on
-the CPU. JoyCaption still uses the GPU, through llama.cpp's Vulkan build. If
-MIGraphX is part of your ROCm install, the AMD build of ONNX Runtime moves the
-other models to the GPU:
+the CPU. JoyCaption still uses the GPU, through llama.cpp's Vulkan build.
+
+In the desktop app on Linux (x86-64), install ROCm 7 with MIGraphX from AMD
+and restart PixlStash. Settings → Compute then offers **AMD GPU (ROCm 7,
+MIGraphX)**, a download of about 21 MB that moves the other models to the GPU.
+It looks for ROCm under `$ROCM_PATH`, or `/opt/rocm` when that is not set.
+
+In a pip install, if MIGraphX is part of your ROCm install, the AMD build of
+ONNX Runtime does the same:
 
 ```bash
 pip uninstall -y onnxruntime

@@ -354,7 +354,9 @@ const showLogs = () => desktop?.showLogs();
 
 function subFor(item) {
   if (item.installed) return item.active ? "Installed · active" : "Installed";
-  return "Downloads ONNX Runtime and CUDA libraries (~1.5 GB) from PyPI.";
+  return item.download
+    ? `Downloads ${item.download} from PyPI.`
+    : "Downloads from PyPI.";
 }
 
 // ── Which GPU PixlStash uses, and what PixlStash may take of it ──────────────

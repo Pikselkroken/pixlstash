@@ -223,6 +223,29 @@ describe("ComputeSection unified runtime list", () => {
     await installBtn.trigger("click");
     expect(desktop.installAccelerator).toHaveBeenCalledWith("cuda");
   });
+
+  it("names each overlay's own download, not the CUDA one for every GPU", async () => {
+    const { wrapper } = await mountCompute({
+      bundled: { accel: "cpu", label: "Built-in (CPU)", active: true },
+      items: [
+        {
+          accel: "migraphx",
+          label: "AMD GPU (ROCm 7, MIGraphX)",
+          installed: false,
+          active: false,
+          recommended: true,
+          download: "ONNX Runtime for ROCm 7 (~21 MB)",
+        },
+      ],
+    });
+    const amdRow = rows(wrapper).find(
+      (r) => rowLabel(r) === "AMD GPU (ROCm 7, MIGraphX)",
+    );
+    expect(amdRow.text()).toContain(
+      "Downloads ONNX Runtime for ROCm 7 (~21 MB) from PyPI.",
+    );
+    expect(amdRow.text()).not.toContain("CUDA");
+  });
 });
 
 // The desktop CLI shim toggle. Its whole job is to be absent where there is

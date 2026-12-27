@@ -23,7 +23,7 @@ This is option **C** from the design discussion.
 
 | Runner / platform | Bundled in the installer | Fetched on demand (from PyPI/PyTorch) |
 | --- | --- | --- |
-| Linux x64 | CPython + all deps + **CPU** torch + onnxruntime | NVIDIA → `torch+cu132`, `onnxruntime-gpu`; AMD → `torch+rocm` (ORT stays CPU — `onnxruntime-migraphx` needs MIGraphX from a system ROCm install) |
+| Linux x64 | CPython + all deps + **CPU** torch + onnxruntime | NVIDIA → `torch+cu132`, `onnxruntime-gpu`; AMD → `onnxruntime-migraphx` (offered only where ROCm 7 with MIGraphX is installed: the overlay links its `libmigraphx_c.so.3` and `libamdhip64.so.7`) |
 | Windows x64 | CPython + all deps + **CPU** torch + onnxruntime | NVIDIA → `torch+cu132`, `onnxruntime-gpu` (driver 580+; an older driver is not offered the overlay) |
 | macOS arm64 | CPython + all deps + **Metal** torch (default PyPI macOS wheel) + onnxruntime | nothing — MPS is already in the bundled torch |
 

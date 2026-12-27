@@ -2651,7 +2651,10 @@ The start-up check (`StartupChecks._check_device_and_vram`) warns when the GPU
 is there but ONNX Runtime's build cannot reach it: no CUDA provider on NVIDIA,
 no MIGraphX or ROCm provider on AMD, no CoreML on a Mac. The models then run
 on the CPU while the device stays set, so JoyCaption's own llama.cpp build can
-still use the GPU. The settings screen's device memory comes from NVML per
+still use the GPU. On AMD the fix it names depends on the install: a pip install
+is told to swap in `onnxruntime-migraphx`, and the desktop app
+(`PIXLSTASH_INSTALL_TYPE=electron`) is told to install ROCm 7 with MIGraphX, after
+which its settings offer the `migraphx` overlay. The settings screen's device memory comes from NVML per
 process; where Windows hides that figure it shows the card's own use, on AMD
 the card's `sysfs` figures, and on a Mac this process's resident memory
 against the working set.

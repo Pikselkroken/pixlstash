@@ -27,6 +27,8 @@ import {
   isRetired,
   isRetiredWithoutReplacement,
   normalizeBackendsRoot,
+  ROCM_LIBRARIES,
+  rocmLibraryDir,
   overlayDir,
   overlayMarkerPath,
   pipIndexUrl,
@@ -76,7 +78,7 @@ export function announcedBytes(line: string): number {
 export interface OverlayMeta {
   accel: Accel;
   /**
-   * The `onnxruntime-gpu` version installed. Absent on overlays written by an
+   * The `onnxruntime-gpu` or `onnxruntime-migraphx` version installed. Absent on overlays written by an
    * app version that installed PyTorch into the overlay; those carried a
    * `torch` field instead, and {@link planOverlayPrune} removes their torch.
    */
@@ -105,7 +107,7 @@ export interface DistInfo {
  * GPU accelerators that can be layered on top of the bundled CPU/Metal env, plus
  * the retired ones whose overlays may still be on disk (see RETIRED_ACCELS).
  */
-export const OVERLAY_ACCELS: Accel[] = ['cu132', 'cu128', 'rocm'];
+export const OVERLAY_ACCELS: Accel[] = ['cu132', 'migraphx', 'cu128', 'rocm'];
 
 /** The only package index an overlay installs from, unless the user set a mirror. */
 const PYPI_INDEX = 'https://pypi.org/simple';
@@ -242,8 +244,9 @@ export async function moveDir(from: string, to: string): Promise<void> {
  * install contract is unit-testable: which index is used and which package is
  * pinned to which version.
  *
- * The overlay exists only to give ONNX Runtime the NVIDIA GPU, so it installs one
- * requirement, `onnxruntime-gpu[cuda,cudnn]==<pin>`, and pins the CUDA wheels it
+ * The overlay exists only to give ONNX Runtime the GPU. For AMD it installs
+ * `onnxruntime-migraphx==<pin>` alone: ROCm's libraries come from the system.
+ * For NVIDIA it installs `onnxruntime-gpu[cuda,cudnn]==<pin>`, and pins the CUDA wheels it
  * brings (see {@link ORT_GPU_CUDA_PINS}). Its `cuda` and `cudnn`
  * extras bring the CUDA runtime, NVRTC, cuFFT, cuRAND, cuDNN and (through cuDNN)
  * cuBLAS wheels, which pip puts in the overlay's `nvidia/` folder next to
@@ -268,7 +271,8 @@ export function buildOverlayPipArgs(
   dir: string,
   userIndexUrl: string | undefined,
 ): string[] {
-  if (ONNX_PACKAGE[accel] !== 'onnxruntime-gpu') {
+  const pkg = ONNX_PACKAGE[accel];
+  if (pkg !== 'onnxruntime-gpu' && pkg !== 'onnxruntime-migraphx') {
     // The other accelerators use the bundled CPU onnxruntime, so there is no
     // GPU package to put in an overlay for them.
     throw new Error(`${accel} has no GPU package to install`);
@@ -284,34 +288,37 @@ export function buildOverlayPipArgs(
     // A new GPU accel was mapped to onnxruntime-gpu without recording which
     // CUDA generation it needs. Falling back to the bundle version is exactly
     // the incident above, so fail loudly at install time instead.
-    throw new Error(`No onnxruntime-gpu pin recorded for ${accel} - add it to ORT_GPU_PIN`);
+    throw new Error(`No ${pkg} pin recorded for ${accel} - add it to ORT_GPU_PIN`);
   }
-  const cudaPins = ORT_GPU_CUDA_PINS[accel];
-  if (!cudaPins) {
-    // Without them pip takes whatever CUDA wheels NVIDIA last published.
-    throw new Error(`No CUDA wheel pins recorded for ${accel} - add them to ORT_GPU_CUDA_PINS`);
-  }
-  return [
+  const common = [
     SAFE_PATH,
     '-m',
     'pip',
     'install',
     '--no-cache-dir',
+    // Wheels only: a source package from a mirror or a pip.conf extra index
+    // would run its build code at install time.
+    '--only-binary=:all:',
     '--target',
     dir,
     '-c',
     constraints,
     '--index-url',
     userIndexUrl ?? PYPI_INDEX,
-    `onnxruntime-gpu[cuda,cudnn]==${ortPin}`,
-    ...cudaPins,
   ];
+  if (pkg === 'onnxruntime-migraphx') return [...common, `onnxruntime-migraphx==${ortPin}`];
+  const cudaPins = ORT_GPU_CUDA_PINS[accel];
+  if (!cudaPins) {
+    // Without them pip takes whatever CUDA wheels NVIDIA last published.
+    throw new Error(`No CUDA wheel pins recorded for ${accel} - add them to ORT_GPU_CUDA_PINS`);
+  }
+  return [...common, `onnxruntime-gpu[cuda,cudnn]==${ortPin}`, ...cudaPins];
 }
 
 /**
  * Reduce a `pip freeze` of the bundled env to the pins usable as overlay
  * install constraints. Dropped, two kinds:
- *  - onnxruntime/onnxruntime-gpu: the overlay replaces the bundle's CPU build,
+ *  - onnxruntime and its GPU builds: the overlay replaces the bundle's CPU build,
  *    so the bundle's pin must not constrain it.
  *  - Build tooling (setuptools/pip/wheel): constraining these serves no runtime
  *    alignment purpose, and it once broke every install. The CUDA torch wheels
@@ -324,7 +331,7 @@ export function buildOverlayPipArgs(
  * `name==version` pins survive.
  */
 export function filterConstraintsFreeze(frozen: string): string {
-  const drop = /^(onnxruntime|onnxruntime-gpu|setuptools|pip|wheel)(==|@|\s|$)/i;
+  const drop = /^(onnxruntime|onnxruntime-gpu|onnxruntime-migraphx|setuptools|pip|wheel)(==|@|\s|$)/i;
   const kept = frozen
     .split(/\r?\n/)
     .map((l) => l.trim())
@@ -367,7 +374,7 @@ export function normalizeDistName(name: string): string {
  * library (`nvidia-cublas`, `nvidia-cudnn-cu13`, ...) and its membership
  * changes with the onnxruntime-gpu release.
  */
-export const OVERLAY_OWNED_PREFIXES = ['onnxruntime-gpu', 'nvidia-'];
+export const OVERLAY_OWNED_PREFIXES = ['onnxruntime-gpu', 'onnxruntime-migraphx', 'nvidia-'];
 
 /**
  * Distributions an overlay held while PixlStash ran PyTorch, and no longer
@@ -650,7 +657,8 @@ export class BackendManager {
 
   /**
    * Install the GPU wheels for `accel` into a PYTHONPATH overlay: onnxruntime-gpu
-   * at its per-accelerator pin, with its CUDA libraries (see
+   * or onnxruntime-migraphx at its per-accelerator pin, with CUDA's libraries for
+   * NVIDIA (see
    * {@link buildOverlayPipArgs}). Their shared pure-Python deps are pinned to the
    * bundled versions via a constraints file, so only the genuinely-new GPU/CUDA
    * wheels are downloaded. Streams pip output to onProgress; marks + activates
@@ -670,6 +678,14 @@ export class BackendManager {
         replacement
           ? `${ACCEL_LABELS[accel]} is no longer installed; install ${ACCEL_LABELS[replacement]} instead`
           : `${ACCEL_LABELS[accel]} is no longer installed; PixlStash runs on the built-in runtime instead`,
+      );
+    }
+    // Checked before anything is deleted or downloaded: without ROCm's own
+    // libraries the AMD build cannot load, and the models would stay on the CPU.
+    if (accel === 'migraphx' && rocmLibraryDir() === null) {
+      throw new Error(
+        `${ACCEL_LABELS[accel]} needs ROCm 7 with MIGraphX installed first (${ROCM_LIBRARIES.join(', ')} ` +
+          'under $ROCM_PATH/lib or /opt/rocm/lib). Install it from AMD, then try again.',
       );
     }
     // Built before the directory is wiped, so an accelerator with nothing to

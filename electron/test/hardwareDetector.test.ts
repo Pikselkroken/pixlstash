@@ -107,3 +107,30 @@ describe('gpuUpgrades', () => {
     assert.deepEqual(gpuUpgrades(hw, 'cpu'), []);
   });
 });
+
+describe('detectHardware offers the AMD GPU download only with ROCm 7', () => {
+  const amd = async () => 'AMD GPU (ROCm)';
+
+  it('offers migraphx when ROCm 7 with MIGraphX is installed', { skip: process.arch !== 'x64' }, async () => {
+    const hw = await detectHardware(null, () => '/opt/rocm/lib', amd);
+    assert.deepEqual(
+      hw.accelerators.filter((a) => a === 'migraphx' || a === 'rocm'),
+      ['migraphx', 'rocm'],
+    );
+    assert.ok(gpuUpgrades(hw, 'cpu').includes('migraphx'));
+    assert.ok(!gpuUpgrades(hw, 'cpu').includes('rocm'), 'the retired rocm is never offered');
+  });
+
+  it('offers nothing for an AMD GPU without ROCm, but still names the GPU', async () => {
+    const hw = await detectHardware(null, () => null, amd);
+    assert.ok(!hw.accelerators.includes('migraphx'));
+    assert.ok(hw.accelerators.includes('rocm'));
+    assert.ok(!gpuUpgrades(hw, 'cpu').includes('migraphx'));
+  });
+
+  it('offers nothing without an AMD GPU, whatever ROCm says', async () => {
+    const hw = await detectHardware(null, () => '/opt/rocm/lib', async () => null);
+    assert.ok(!hw.accelerators.includes('migraphx'));
+    assert.ok(!hw.accelerators.includes('rocm'));
+  });
+});

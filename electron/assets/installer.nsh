@@ -812,6 +812,7 @@
   !insertmacro ${DIR_MACRO} "\resources\python"
   !insertmacro ${DIR_MACRO} "\resources\ffmpeg"
   !insertmacro ${DIR_MACRO} "\backends\cu132"
+  !insertmacro ${DIR_MACRO} "\backends\migraphx"
   !insertmacro ${DIR_MACRO} "\backends\cu128"
   !insertmacro ${DIR_MACRO} "\backends\rocm"
 

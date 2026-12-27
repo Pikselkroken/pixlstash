@@ -9,13 +9,13 @@ artifact we host. Instead:
   `pixlstash` wheel + all deps + **CPU** torch on Windows/Linux. The app runs
   offline out of the box.
 - **GPU acceleration is added on demand.** If a discrete GPU is detected, the app
-  pip-installs the heavy wheels (`torch+cu132`/`torch+rocm`, `onnxruntime-gpu`)
+  pip-installs the GPU build of ONNX Runtime (`onnxruntime-gpu` with CUDA's wheels, or `onnxruntime-migraphx`)
   straight from PyPI / PyTorch into a writable overlay — **we host nothing**.
 
 ## How it works
 
 1. **HardwareDetector** picks the accelerators available on this machine
-   (NVIDIA/CUDA, Apple/Metal, AMD/ROCm, or CPU).
+   (NVIDIA/CUDA, Apple/Metal, AMD/ROCm 7 with MIGraphX, or CPU).
 2. **ServerProcess** launches the bundled interpreter (`resources/python`) and
    spawns `python -P -m pixlstash.app` on a free `127.0.0.1` port with a one-time
    `PIXLSTASH_DESKTOP_SESSION` token, polling `/version` until healthy. `-P`

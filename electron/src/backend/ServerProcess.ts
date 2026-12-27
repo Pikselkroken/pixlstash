@@ -7,7 +7,14 @@ import { randomBytes } from 'node:crypto';
 import { join, dirname, delimiter } from 'node:path';
 import { Writable } from 'node:stream';
 import { existsSync } from 'node:fs';
-import { bundledFfmpeg, bundledInterpreter, isDevBackend, serverConfigPath, serverLogPath } from '../config';
+import {
+  bundledFfmpeg,
+  bundledInterpreter,
+  isDevBackend,
+  rocmLibraryDir,
+  serverConfigPath,
+  serverLogPath,
+} from '../config';
 import {
   isPermissionRepairRequired,
   parsePermissionRepairRequest,
@@ -97,6 +104,25 @@ export function devPythonPath(
 export function overlayDllDirs(overlayDir: string): string[] {
   const dlls = globSync('nvidia/**/*.dll', { cwd: overlayDir });
   return [...new Set(dlls.map((dll) => join(overlayDir, dirname(dll))))].sort();
+}
+
+/**
+ * LD_LIBRARY_PATH for an AMD overlay: ROCm's library folder first, so the
+ * overlay's MIGraphX provider finds `libmigraphx_c` and HIP even where ROCm did
+ * not register its folder with the system loader. Undefined for any other
+ * overlay, or when ROCm is not installed, so the variable stays as it was.
+ */
+export function rocmLibraryPath(
+  overlayDir: string | null,
+  existing: string | undefined,
+  rocmDir: string | null = rocmLibraryDir(),
+  exists: (path: string) => boolean = existsSync,
+): string | undefined {
+  if (!overlayDir || !rocmDir) return undefined;
+  if (!exists(join(overlayDir, 'onnxruntime', 'capi', 'libonnxruntime_providers_migraphx.so'))) {
+    return undefined;
+  }
+  return [rocmDir, existing].filter(Boolean).join(':');
 }
 
 /**
@@ -607,6 +633,10 @@ export class ServerProcess {
         : process.env.PYTHONPATH;
     const dllDirs =
       process.platform === 'win32' && overlayDir && !isDevBackend() ? overlayDllDirs(overlayDir) : [];
+    const ldPath =
+      process.platform === 'linux' && !isDevBackend()
+        ? rocmLibraryPath(overlayDir, process.env.LD_LIBRARY_PATH)
+        : undefined;
 
     const ffmpeg = bundledFfmpeg();
     const env = {
@@ -615,6 +645,7 @@ export class ServerProcess {
       // Ahead of the machine's own PATH, so a separately installed CUDA toolkit
       // cannot supply a mismatched DLL.
       ...(dllDirs.length ? { PATH: [...dllDirs, process.env.PATH].filter(Boolean).join(delimiter) } : {}),
+      ...(ldPath ? { LD_LIBRARY_PATH: ldPath } : {}),
       PIXLSTASH_HOST: '127.0.0.1',
       // The installer's own LGPL ffmpeg, unless the user pointed at another.
       ...(ffmpeg && !process.env.PIXLSTASH_FFMPEG ? { PIXLSTASH_FFMPEG: ffmpeg } : {}),
