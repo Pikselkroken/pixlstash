@@ -592,20 +592,46 @@ describe("useGridKeyboardNav - justified vertical navigation", () => {
     expect(deps.selectedImageIds.value).toEqual(["a", "b"]);
   });
 
-  // A cursor left behind by End or the mouse wheel is off screen: paging from
-  // it would scroll the view straight back to it. The cursor lands on the
-  // page the scroll shows instead, in its own column.
-  it("plain PageUp after End lands the cursor on the page shown, not back at the top", () => {
+  // Home and End left the cursor behind as well, and the next arrow key took
+  // the view back to it.
+  it("Home and End take the cursor to the first and last picture, selection untouched", () => {
+    const wrapper = { clientHeight: 128, scrollTop: 0, scrollHeight: 384 };
+    const { onGlobalKeyPress, deps, focusCursor } = makeNav({
+      images: NINE_IMAGES,
+      cursorIdx: 4,
+      scrollWrapper: wrapper,
+      ghostedIndexes: [0, 8],
+    });
+    onGlobalKeyPress("End", { target: document.body });
+    expect(wrapper.scrollTop).toBe(256);
+    expect(deps.cursorIdx.value).toBe(7);
+    expect(focusCursor).toHaveBeenLastCalledWith(7);
+    onGlobalKeyPress("Home", { target: document.body });
+    expect(wrapper.scrollTop).toBe(0);
+    expect(deps.cursorIdx.value).toBe(1);
+    expect(deps.selectedImageIds.value).toEqual(["a", "b"]);
+
+    // With Shift they only scroll, and with no cursor there is none to move.
+    onGlobalKeyPress("End", { target: document.body, shiftKey: true });
+    expect(wrapper.scrollTop).toBe(256);
+    expect(deps.cursorIdx.value).toBe(1);
+    deps.cursorIdx.value = null;
+    onGlobalKeyPress("End", { target: document.body });
+    expect(deps.cursorIdx.value).toBe(null);
+  });
+
+  // A cursor left behind by the mouse wheel is off screen: paging from it
+  // would scroll the view straight back to it. The cursor lands on the page
+  // the scroll shows instead, in its own column.
+  it("plain PageUp after a wheel scroll to the bottom lands the cursor on the page shown, not back at the top", () => {
     const forty = Array.from({ length: 40 }, (_, i) => ({ id: `p${i}` }));
     // Ten 128px rows of four columns; two rows fit the 256px viewport.
-    const wrapper = { clientHeight: 256, scrollTop: 0, scrollHeight: 1280 };
+    const wrapper = { clientHeight: 256, scrollTop: 1024, scrollHeight: 1280 };
     const { onGlobalKeyPress, deps } = makeNav({
       images: forty,
       cursorIdx: 1,
       scrollWrapper: wrapper,
     });
-    onGlobalKeyPress("End", { target: document.body });
-    expect(wrapper.scrollTop).toBe(1024);
     onGlobalKeyPress("PageUp", { target: document.body });
     expect(wrapper.scrollTop).toBe(768);
     // Row 6 is the top of the page shown; column 1 is the cursor's.

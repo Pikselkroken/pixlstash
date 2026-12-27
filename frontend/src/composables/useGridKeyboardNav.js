@@ -324,7 +324,7 @@ export function useGridKeyboardNav(
 
   /**
    * Where Page Up or Page Down takes a cursor that was off screen, as after
-   * End or a mouse-wheel scroll: the top row of the page the scroll shows, in
+   * a mouse-wheel scroll: the top row of the page the scroll shows, in
    * the cursor's column (nearest center when justified). Paging from the old
    * cursor would scroll the view straight back to it.
    *
@@ -397,7 +397,7 @@ export function useGridKeyboardNav(
   }
 
   /**
-   * Whether a paging key is the grid's to move the cursor with: nothing is
+   * Whether a jump key is the grid's to move the cursor with: nothing is
    * open over the grid, and focus is on a tile or on no control at all. With
    * focus on a control elsewhere the grid only scrolls, and focus stays put.
    */
@@ -496,17 +496,23 @@ export function useGridKeyboardNav(
     // instead. The plain keys leave the selection as it is; with Shift they
     // extend it from the anchor to the cursor. This runs after the scroll,
     // so it does not matter which window listener gets the key first.
+    // Home/End take it to the first or last picture; with Shift they only
+    // scroll.
     if (
-      paging &&
+      (paging || !event?.shiftKey) &&
+      cursorIdx.value !== null &&
       !event?.ctrlKey &&
       !event?.metaKey &&
       !event?.altKey &&
       gridOwnsJumpKey(event)
     ) {
       const direction = key === "PageDown" ? 1 : -1;
-      const landed = cursorWasInView
-        ? pageTargetIndex(direction)
-        : viewTargetIndex(direction);
+      const last = allGridImages.value.length - 1;
+      let landed;
+      if (key === "Home") landed = skipGhosts(0, 1);
+      else if (key === "End") landed = skipGhosts(last, -1);
+      else if (cursorWasInView) landed = pageTargetIndex(direction);
+      else landed = viewTargetIndex(direction);
       if (landed !== null) {
         cursorIdx.value = landed;
         if (event?.shiftKey) selectRangeTo(landed);
