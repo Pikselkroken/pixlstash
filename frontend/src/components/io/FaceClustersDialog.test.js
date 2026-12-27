@@ -1,5 +1,6 @@
 // "Faces and reference cluster…": the rail picks a cluster to inspect, the
-// slider trims its rim, and saving sends exactly the faces that count.
+// slider trims its rim, and saving sends exactly the faces that count. The
+// saved reference has a row of its own; the automatic clusters never move.
 
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { flushPromises, mount } from "@vue/test-utils";
@@ -47,10 +48,22 @@ function clusters({ reference }) {
     similarity_to_reference: 0.41,
     from_sheets: true,
   };
+  // The saved reference, ranked round its own centre: no face was chosen.
+  const saved = {
+    members: [member(1, 0.9, 2), member(2, 0.85), member(3, 0.8)],
+    size: 3,
+    cohesion: 0.7,
+    reference_share: 1,
+    is_reference: false,
+    similarity_to_reference: 1,
+    from_sheets: false,
+  };
   return {
     threshold: 0.45,
     faces: 8,
     reference_cluster: reference ? [1, 2, 3] : null,
+    reference: reference ? saved : null,
+    reference_centre: null,
     clusters: [one, two],
     unclustered: [{ picture_id: 99, score: null, similarity_to_reference: 0.1 }],
   };
@@ -76,9 +89,16 @@ function answer(reference, centre) {
   return body;
 }
 
+/** The rail row whose accessible name starts with *label*. */
+function row(wrapper, label) {
+  return wrapper
+    .findAll('[data-testid="fc-row"]')
+    .find((r) => r.attributes("aria-label").startsWith(`${label},`));
+}
+
 /** Cluster 2, face 12 picked in the field, then "Centre on this face". */
 async function centreOn12(wrapper) {
-  await wrapper.findAll('[data-testid="fc-row"]')[1].trigger("click");
+  await row(wrapper, "Cluster 2").trigger("click");
   await wrapper.findAll('[data-testid="fc-face"]')[1].trigger("click");
   expect(wrapper.find('[data-testid="fc-picked"]').text()).toContain("0.70 to the centre");
   await wrapper.find('[data-testid="fc-centre"]').trigger("click");
@@ -137,21 +157,27 @@ beforeEach(() => {
 });
 
 describe("FaceClustersDialog", () => {
-  it("opens on the reference cluster with the slider at its lowest saved face", async () => {
+  it("opens on the saved reference, its own row ahead of the untouched clusters", async () => {
     api.getFaceClusters.mockResolvedValue(clusters({ reference: true }));
     const wrapper = mountDialog();
     await flushPromises();
     const rows = wrapper.findAll('[data-testid="fc-row"]');
-    expect(rows.map((r) => r.attributes("aria-selected"))).toEqual(["true", "false"]);
-    expect(rows[0].text()).toContain("Reference");
-    expect(rows[1].text()).toContain("New · from sheets");
-    // Saved 1-3; face 4 sits under the cut, so 3 of 4 count and nothing to save.
-    expect(wrapper.find('[data-testid="fc-count"]').text()).toContain("3 of 4");
+    expect(rows.map((r) => r.attributes("aria-label"))).toEqual([
+      "Reference, 3 pictures",
+      "Cluster 1, 4 pictures",
+      "Cluster 2, 3 pictures, new, from sheets",
+    ]);
+    expect(rows.map((r) => r.attributes("aria-selected"))).toEqual(["true", "false", "false"]);
+    // Cluster 1 holds most of the reference, but is shown as found.
+    expect(rows[1].text()).not.toContain("Saved");
+    expect(wrapper.find(".fc-title").text()).toContain("Reference");
+    // Exactly the saved faces, all counting: nothing to save.
+    expect(wrapper.find('[data-testid="fc-count"]').text()).toContain("3 of 3");
     expect(wrapper.find('[data-testid="fc-save"]').attributes("disabled")).toBeDefined();
     const faces = wrapper.findAll('[data-testid="fc-face"]');
-    expect(faces[3].classes()).toContain("fc-face--out");
+    expect(faces.map((f) => f.classes().includes("fc-face--out"))).toEqual([false, false, false]);
     expect(faces[0].attributes("aria-label")).toBe(
-      "Face 1 of 4 · 0.88 to the centre · 2★",
+      "Face 1 of 3 · 0.90 to the centre · 2★",
     );
     wrapper.unmount();
   });
@@ -160,14 +186,22 @@ describe("FaceClustersDialog", () => {
     api.getFaceClusters.mockResolvedValue(clusters({ reference: true }));
     const wrapper = mountDialog();
     await flushPromises();
-    await wrapper.find('[data-testid="fc-cut"]').setValue("0.75");
+    await wrapper.find('[data-testid="fc-cut"]').setValue("0.83");
     await wrapper.find('[data-testid="fc-save"]').trigger("click");
     await flushPromises();
-    expect(api.setReferenceCluster).toHaveBeenLastCalledWith(7, [1, 2]);
+    expect(api.setReferenceCluster).toHaveBeenLastCalledWith(7, [1, 2], null);
     expect(wrapper.emitted("changed")).toHaveLength(1);
+    // Cleared, the reference row goes and the reload lands on Cluster 1.
+    api.getFaceClusters.mockResolvedValue(clusters({ reference: false }));
+    await row(wrapper, "Cluster 2").trigger("click");
+    await row(wrapper, "Reference").trigger("click");
     await wrapper.find('[data-testid="fc-clear"]').trigger("click");
     await flushPromises();
-    expect(api.setReferenceCluster).toHaveBeenLastCalledWith(7, []);
+    expect(api.setReferenceCluster).toHaveBeenLastCalledWith(7, [], null);
+    expect(row(wrapper, "Reference")).toBeUndefined();
+    expect(row(wrapper, "Cluster 1").attributes("aria-selected")).toBe("true");
+    expect(wrapper.find(".fc-title").text()).toBe("Cluster 1");
+    expect(wrapper.find('[data-testid="fc-count"]').text()).toContain("4 of 4");
     wrapper.unmount();
   });
 
@@ -175,14 +209,16 @@ describe("FaceClustersDialog", () => {
     api.getFaceClusters.mockResolvedValue(clusters({ reference: true }));
     const wrapper = mountDialog();
     await flushPromises();
-    await wrapper.findAll('[data-testid="fc-row"]')[1].trigger("click");
+    await row(wrapper, "Cluster 2").trigger("click");
     const compare = wrapper.find('[data-testid="fc-compare"]');
     expect(compare.text()).toContain("Below Normal (0.45), so this counts as someone else.");
     expect(compare.text()).toContain("It would join the reference at Loose.");
-    expect(compare.text()).toContain("The 3 in Cluster 1 then rank as low likeness.");
+    expect(compare.text()).toContain("The 3 in the current reference then rank as low likeness.");
     await wrapper.find('[data-testid="fc-pick"]').trigger("click");
     await flushPromises();
-    expect(api.setReferenceCluster).toHaveBeenLastCalledWith(7, [11, 12, 13]);
+    expect(api.setReferenceCluster).toHaveBeenLastCalledWith(7, [11, 12, 13], null);
+    // Saved: the dialog shows the reference's own row.
+    expect(wrapper.find(".fc-title").text()).toContain("Reference");
     wrapper.unmount();
   });
 
@@ -193,7 +229,7 @@ describe("FaceClustersDialog", () => {
     const faces = () => wrapper.findAll('[data-testid="fc-face"]');
     await faces()[2].trigger("click");
     expect(faces()[2].attributes("aria-pressed")).toBe("true");
-    expect(wrapper.find('[data-testid="fc-picked"]').text()).toContain("Face 3 of 4");
+    expect(wrapper.find('[data-testid="fc-picked"]').text()).toContain("Face 3 of 3");
     expect(document.querySelector('[data-testid="zoom-popout"]')).toBeNull();
     await faces()[2].trigger("dblclick");
     await flushPromises();
@@ -218,12 +254,11 @@ describe("FaceClustersDialog", () => {
       await flushPromises();
     };
 
-    // The rail: cluster centres, in rail order.
+    // The rail: the reference's and the clusters' centres, in rail order.
     await wrapper.findAll('[data-testid="fc-row-face"]')[0].trigger("dblclick");
     await flushPromises();
-    expect(caption()).toBe(
-      "Cluster 1 (reference) · face 1 of 4, most typical · 0.88 to the centre · 2★",
-    );
+    expect(caption()).toBe("Reference · face 1 of 3, most typical · 0.90 to the centre · 2★");
+    // Cluster 1's centre is the same picture: the zoom shows it once.
     await key("ArrowRight");
     expect(caption()).toBe("Cluster 2 · face 1 of 3, most typical · 0.84 to the centre · unrated");
     await key("Escape");
@@ -245,16 +280,24 @@ describe("FaceClustersDialog", () => {
     await key("Escape");
     expect(document.activeElement.dataset.testid).toBe("fc-face");
 
-    // Left out: face 4 sits under the saved cut.
+    // Left out: face 4 of Cluster 1 sits under the cut.
+    await row(wrapper, "Cluster 1").trigger("click");
+    await wrapper.find('[data-testid="fc-cut"]').setValue("0.6");
     await wrapper.find('[data-testid="fc-rim-face"]').trigger("dblclick");
     await flushPromises();
     expect(caption()).toBe(
-      "Cluster 1 (reference) · face 4 of 4, least typical · 0.52 to the centre · 5★",
+      "Cluster 1 · face 4 of 4, least typical · 0.52 to the centre · 5★",
     );
     await key("Escape");
 
+    // Z on Cluster 1 names Cluster 1, though the reference shares its centre.
+    await wrapper.find('[data-testid="fc-rail"]').trigger("keydown", { key: "z" });
+    await flushPromises();
+    expect(caption()).toMatch(/^Cluster 1 · face 1 of 4, most typical/);
+    await key("Escape");
+
     // Z on the rail zooms the selected cluster's centre.
-    await wrapper.findAll('[data-testid="fc-row"]')[1].trigger("click");
+    await row(wrapper, "Cluster 2").trigger("click");
     await wrapper.find('[data-testid="fc-rail"]').trigger("keydown", { key: "z" });
     await flushPromises();
     expect(caption()).toBe("Cluster 2 · face 1 of 3, most typical · 0.84 to the centre · unrated");
@@ -361,14 +404,25 @@ describe("FaceClustersDialog", () => {
     wrapper.unmount();
   });
 
-  it("starts the centred slider at the strictness and saves the faces above it", async () => {
+  it("saves the centred faces round the chosen face, and shows them so", async () => {
+    // As the server answers: the saved faces, most like the chosen face first.
     let stored = [1, 2, 3];
-    api.getFaceClusters.mockImplementation(async (_id, _t, centre) => ({
-      ...answer(true, centre),
-      reference_cluster: stored,
-    }));
-    api.setReferenceCluster.mockImplementation(async (_id, ids) => {
+    let storedCentre = null;
+    api.getFaceClusters.mockImplementation(async (_id, _t, centre) => {
+      const body = answer(true, centre);
+      if (storedCentre != null) {
+        body.reference = {
+          ...body.reference,
+          members: CENTRED_ON_12.filter((m) => stored.includes(m.picture_id)),
+          size: stored.length,
+        };
+        body.reference_centre = storedCentre;
+      }
+      return { ...body, reference_cluster: stored };
+    });
+    api.setReferenceCluster.mockImplementation(async (_id, ids, centre) => {
       stored = ids;
+      storedCentre = centre;
     });
     const wrapper = mountDialog();
     await flushPromises();
@@ -379,50 +433,63 @@ describe("FaceClustersDialog", () => {
     expect(pick.text()).toBe("Make these Wren's reference");
     await pick.trigger("click");
     await flushPromises();
-    // Face 2 is Cluster 1's: the centred view reaches across clusters.
-    expect(api.setReferenceCluster).toHaveBeenLastCalledWith(7, [12, 11, 2, 13]);
-    // Saving stays on the chosen face, now shown as the reference.
-    const badge = () => wrapper.find('[data-testid="fc-centred-saved"]').exists();
-    expect(badge()).toBe(true);
-    expect(wrapper.find('[data-testid="fc-count"]').text()).toContain("4 of Wren's 8 faces");
-    expect(pick.attributes("disabled")).toBeDefined();
-    // A moved slider is something to save, and stays where it was put.
+    // Face 2 is Cluster 1's: the centred view reaches across clusters. The
+    // chosen face goes with them.
+    expect(api.setReferenceCluster).toHaveBeenLastCalledWith(7, [12, 11, 2, 13], 12);
+    // The dialog moves to the reference's row, the chosen face at its centre.
+    expect(wrapper.find('[data-testid="fc-uncentre"]').exists()).toBe(false);
+    expect(wrapper.find(".fc-title").text()).toContain("Reference");
+    expect(row(wrapper, "Reference").attributes("aria-selected")).toBe("true");
+    expect(row(wrapper, "Reference").attributes("aria-label")).toBe("Reference, 4 pictures");
+    // The automatic clusters are as they were.
+    expect(row(wrapper, "Cluster 2").attributes("aria-label")).toMatch(/^Cluster 2, 3 pictures/);
+    const faces = wrapper.findAll('[data-testid="fc-face"]');
+    expect(faces[0].attributes("aria-label")).toBe("Face 1 of 4 · 1.00 to the centre");
+    expect(wrapper.find('[data-testid="fc-count"]').text()).toContain("4 of 4 pictures count");
+    const save = () => wrapper.find('[data-testid="fc-save"]');
+    expect(save().attributes("disabled")).toBeDefined();
+    // Trimmed there, it keeps the face it was picked round.
     await wrapper.find('[data-testid="fc-cut"]').setValue("0.55");
-    expect(badge()).toBe(false);
-    await pick.trigger("click");
+    expect(save().attributes("disabled")).toBeUndefined();
+    await save().trigger("click");
     await flushPromises();
-    expect(api.setReferenceCluster).toHaveBeenLastCalledWith(7, [12, 11, 2]);
-    expect(wrapper.find('[data-testid="fc-cut"]').element.value).toBe("0.55");
-    expect(badge()).toBe(true);
-    expect(pick.attributes("disabled")).toBeDefined();
+    expect(api.setReferenceCluster).toHaveBeenLastCalledWith(7, [12, 11, 2], 12);
+    expect(wrapper.find('[data-testid="fc-count"]').text()).toContain("3 of 3 pictures count");
     wrapper.unmount();
   });
 
-  it("reopens on exactly the saved faces, whatever cut they were picked at", async () => {
-    // Picked round another face: 1 and 3 are above and below 2, which is out,
-    // and 12 is in the other cluster.
+  it("reopens on exactly the saved faces, round the face they were picked round", async () => {
+    // Picked round face 12, across both clusters.
+    const body = clusters({ reference: true });
     api.getFaceClusters.mockResolvedValue({
-      ...clusters({ reference: true }),
-      reference_cluster: [1, 3, 12],
+      ...body,
+      reference_cluster: [2, 11, 12],
+      reference: {
+        ...body.reference,
+        members: [member(12, 1), member(11, 0.8), member(2, 0.6)],
+        size: 3,
+      },
+      reference_centre: 12,
     });
     const wrapper = mountDialog();
     await flushPromises();
     await wrapper.setProps({ open: false });
     await wrapper.setProps({ open: true });
     await flushPromises();
-    const out = () =>
-      wrapper
-        .findAll('[data-testid="fc-face"]')
-        .map((f) => f.classes().includes("fc-face--out"));
+    const faces = () => wrapper.findAll('[data-testid="fc-face"]');
+    const out = () => faces().map((f) => f.classes().includes("fc-face--out"));
     const save = () => wrapper.find('[data-testid="fc-save"]');
-    expect(out()).toEqual([false, true, false, true]);
-    expect(wrapper.find('[data-testid="fc-count"]').text()).toContain("2 of 4");
+    expect(faces()[0].attributes("aria-label")).toBe("Face 1 of 3 · 1.00 to the centre");
+    expect(out()).toEqual([false, false, false]);
     expect(wrapper.text()).toContain("3 in the reference");
     expect(save().attributes("disabled")).toBeDefined();
-    // Moving the slider goes back to a plain cut.
-    await wrapper.find('[data-testid="fc-cut"]').setValue("0.75");
-    expect(out()).toEqual([false, false, true, true]);
-    expect(save().attributes("disabled")).toBeUndefined();
+    // The clusters it came from are shown as found.
+    expect(row(wrapper, "Cluster 1").attributes("aria-label")).toBe("Cluster 1, 4 pictures");
+    await wrapper.find('[data-testid="fc-cut"]').setValue("0.7");
+    expect(out()).toEqual([false, false, true]);
+    await save().trigger("click");
+    await flushPromises();
+    expect(api.setReferenceCluster).toHaveBeenLastCalledWith(7, [12, 11], 12);
     wrapper.unmount();
   });
 
@@ -430,7 +497,7 @@ describe("FaceClustersDialog", () => {
     api.getFaceClusters.mockImplementation(async (_id, _t, centre) => answer(true, centre));
     const wrapper = mountDialog();
     await flushPromises();
-    await wrapper.findAll('[data-testid="fc-row"]')[1].trigger("click");
+    await row(wrapper, "Cluster 2").trigger("click");
     await wrapper.find('[data-testid="fc-cut"]').setValue("0.65");
     const count = () => wrapper.find('[data-testid="fc-count"]').text();
     expect(count()).toContain("2 of 3 pictures count");
@@ -446,7 +513,7 @@ describe("FaceClustersDialog", () => {
     expect(wrapper.find('[data-testid="fc-cut"]').element.value).toBe("0.65");
 
     await centred();
-    await wrapper.findAll('[data-testid="fc-row"]')[1].trigger("click");
+    await row(wrapper, "Cluster 2").trigger("click");
     expect(count()).toContain("2 of 3 pictures count");
     expect(wrapper.find('[data-testid="fc-cut"]').element.value).toBe("0.65");
 
@@ -459,7 +526,7 @@ describe("FaceClustersDialog", () => {
     await flushPromises();
     expect(api.getFaceClusters).toHaveBeenLastCalledWith(7, 0.35);
     expect(wrapper.find('[data-testid="fc-uncentre"]').exists()).toBe(false);
-    expect(count()).toContain("3 of 4 pictures count"); // a reload: Cluster 1 at its saved cut
+    expect(count()).toContain("3 of 3 pictures count"); // a reload: the reference, as saved
     wrapper.unmount();
   });
 
@@ -472,7 +539,7 @@ describe("FaceClustersDialog", () => {
     );
     const wrapper = mountDialog();
     await flushPromises();
-    await wrapper.findAll('[data-testid="fc-row"]')[1].trigger("click");
+    await row(wrapper, "Cluster 2").trigger("click");
     const faces = () => wrapper.findAll('[data-testid="fc-face"]');
     expect(faces()[0].attributes("aria-keyshortcuts")).toBe("Z Enter C");
     await faces()[1].trigger("click");
@@ -498,7 +565,7 @@ describe("FaceClustersDialog", () => {
     release();
     await flushPromises();
     expect(wrapper.find('[data-testid="fc-uncentre"]').exists()).toBe(false);
-    expect(faces()).toHaveLength(4);
+    expect(faces()).toHaveLength(3); // the reference, which leads the rail
     wrapper.unmount();
   });
 
@@ -509,13 +576,14 @@ describe("FaceClustersDialog", () => {
       await flushPromises();
       expect(api.getFaceClusters).toHaveBeenLastCalledWith(7, 0.45, null, SEEDS);
       const rows = wrapper.findAll('[data-testid="fc-row"]');
-      expect(rows).toHaveLength(3);
+      expect(rows).toHaveLength(4);
       expect(rows[0].attributes("aria-label")).toBe(
         "Your cluster, from your 3 picks, 7 pictures",
       );
       expect(rows[0].attributes("aria-selected")).toBe("true");
-      expect(rows[1].attributes("aria-label")).toBe("Cluster 1, 4 pictures, the reference");
-      expect(rows[2].attributes("aria-label")).toMatch(/^Cluster 2, 3 pictures/);
+      expect(rows[1].attributes("aria-label")).toBe("Reference, 3 pictures");
+      expect(rows[2].attributes("aria-label")).toBe("Cluster 1, 4 pictures");
+      expect(rows[3].attributes("aria-label")).toMatch(/^Cluster 2, 3 pictures/);
       expect(wrapper.find(".fc-title").text()).toBe("Your cluster");
       // The picks lead the field, so the layout puts them at its centre.
       const faces = wrapper.findAll('[data-testid="fc-face"]');
@@ -539,7 +607,7 @@ describe("FaceClustersDialog", () => {
         .dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
       await flushPromises();
       // Choosing Cluster 1 shows the first automatic cluster, unchanged.
-      await rows[1].trigger("click");
+      await rows[2].trigger("click");
       expect(wrapper.find(".fc-title").text()).toContain("Cluster 1");
       expect(wrapper.findAll('[data-testid="fc-face"]')).toHaveLength(4);
       expect(wrapper.find('[data-testid="fc-seeds-ignored"]').exists()).toBe(false);
@@ -633,6 +701,7 @@ describe("FaceClustersDialog", () => {
     it("shows the picks even when no two faces form a cluster", async () => {
       const body = seededAnswer();
       body.clusters = [];
+      body.reference = null;
       api.getFaceClusters.mockResolvedValue(body);
       const wrapper = mountSeeded();
       await flushPromises();
