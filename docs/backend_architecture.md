@@ -3079,8 +3079,29 @@ and on the reads named in the list below:
   decides, so a reference folder inside the folder of a custom
   `--server-config` stays readable. One that overlaps any other of PixlStash's
   folders is no reference root at all (`OwnFolders`, above). Every read of a
-  reference picture asks this of every reference folder, so `OwnFolders` looks
-  PixlStash's own folders up once for all of them.
+  reference picture asks this of every reference folder, and every thumbnail
+  is such a read, so the lookups are kept between reads. `Vault._own_folder_checks`
+  keeps `OwnFolders` and the data folders' `folder_keys` while the list of
+  folders is the same: the hub's library list is read on every call, and a
+  changed list is looked up anew. A library switch opens a new `Vault`, with
+  nothing kept. `reference_folder_roots` (`Vault._reference_root_check`) looks
+  up each reference folder that is there once per call (one `realpath`, one
+  `stat`) and keeps its verdict while it leads to the same folder, so a folder
+  swapped for a link is judged again at the next read, and a refusal is logged
+  once rather than on every read. A folder that is not there (an unplugged
+  drive, a path of another computer, which on a Mac goes through the
+  automounter) is logged once and not looked up again for
+  `MISSING_REFERENCE_FOLDER_RECHECK_S` (60 s). It stays a root by its spelling,
+  so its pictures keep their cached thumbnails, and `library_picture_path`
+  does not walk their links (`Vault.in_missing_reference_folder`). A link put in
+  its place in that time is still refused by the checked open
+  (`open_picture`, `open_contained_picture`, `contained_picture_path`), and the
+  folder is dropped at the next look. A picture under `image_root` asks none of
+  this: `library_picture_path` answers it before the reference folders are
+  read. `lexically_within` tries every root's spelling before it resolves any. The thumbnail, storyboard,
+  waveform and video-copy routes check a picture once per request
+  (`picture_file_path` answers the path to read) and compare the cached
+  bitmap's age with that path.
   A share link's recipient (`/share/{slug}`, or a READ token tied to a picture,
   set, character or project: `filter_helpers.is_resource_scoped_request`) is
   sent an original only through `Vault.open_contained_picture`: with every link
