@@ -17,7 +17,8 @@ The run has two phases:
 2. **backlog**: the planner is let go and works through the new pictures.
    A probe asks for a grid page, a search and a picture's details every two
    seconds, so the routes are timed during the backlog. The phase ends when
-   no task has finished for ``--idle-seconds``, or after ``--backlog-seconds``.
+   no task can run and none has finished for ``--idle-seconds`` (at least 15),
+   or after ``--backlog-seconds``.
 
 For each phase the report gives:
 
@@ -233,8 +234,11 @@ def _run(
         planner.release(HOLD_OWNER)
         with _Phase("backlog", out, py_spy, args, waiter) as phase:
             probe.start()
-            _wait_for_backlog(finished, args.idle_seconds, args.backlog_seconds)
+            ending = _wait_for_backlog(
+                planner, runner, finished, args.idle_seconds, args.backlog_seconds
+            )
             probe.stop()
+        phase.result.update(ending)
         phase.result["writes"] = writes.summary()
         phase.result["gc"] = collections.summary(phase.result["wall_s"])
         phase.result["routes"] = probe.summary()
@@ -350,13 +354,31 @@ def _import(client: TestClient, pictures: list[Path]) -> None:
         logger.info("imported %d of %d pictures", start + len(batch), len(pictures))
 
 
-def _wait_for_backlog(finished, idle_seconds: float, backlog_seconds: float) -> None:
+def _wait_for_backlog(
+    planner, runner, finished, idle_seconds: float, backlog_seconds: float
+) -> dict:
+    # A task the GPU had no room for is tried again within this time.
+    idle_seconds = max(idle_seconds, runner.VRAM_REQUEUE_MAX_S)
     started = time.monotonic()
-    while time.monotonic() - started < backlog_seconds:
-        if time.monotonic() - finished.last > idle_seconds:
-            return
+    running = False
+    while True:
+        with runner._active_task_lock:
+            refused = {i: str(task.type) for i, (_, task) in runner._requeued.items()}
+        with planner._lock:
+            planned = set(planner._finder_by_task_id)
+        # The planner lets go of a task just before ``finished`` hears of it.
+        ran, running = running, bool(planned - refused.keys())
+        now = time.monotonic()
+        idle_s = 0.0 if running or ran else now - finished.last
+        if idle_s > idle_seconds or now - started >= backlog_seconds:
+            return {
+                "cut_off": running,
+                "waiting_for_gpu": sorted(
+                    {refused[i] for i in planned & refused.keys()}
+                ),
+                "idle_s": round(idle_s, 1),
+            }
         time.sleep(1.0)
-    logger.info("the backlog was cut off after %.0f s", backlog_seconds)
 
 
 class _Finished:
@@ -947,6 +969,8 @@ def _markdown(report: dict) -> str:
     ]
     for name, phase in report["phases"].items():
         lines += [f"## {name}", "", f"Wall time: {phase['wall_s']} s", ""]
+        if "idle_s" in phase:
+            lines += [f"The last {phase['idle_s']} s were the wait for more work.", ""]
         late = phase["waiter_late_s"]
         if late.get("n"):
             lines += [
