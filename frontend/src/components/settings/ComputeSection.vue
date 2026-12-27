@@ -718,7 +718,11 @@ watch(
               v-model="ownerPassword"
               :type="ownerShowPassword ? 'text' : 'password'"
               class="owner-input"
-              placeholder="Password (min 8 characters)"
+              :placeholder="
+                accountHasPassword
+                  ? 'The password you already set'
+                  : 'Password (min 8 characters)'
+              "
               autocomplete="new-password"
               :disabled="busy"
               @keydown.enter.prevent="!isImeKey($event) && applyServer()"
