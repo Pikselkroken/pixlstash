@@ -21,6 +21,7 @@ from pixlstash.db_models.picture import Picture
 from pixlstash.db_models.picture_likeness import PictureLikeness
 from pixlstash.db_models.tag import Tag
 from pixlstash.routes import characters as characters_routes
+from pixlstash.routes.pictures import _face_search as _face_search_module
 from pixlstash.routes.pictures import _likeness_search as _likeness_search_module
 from pixlstash.routes import _helpers as search_helpers
 from pixlstash.routes._helpers import (
@@ -2368,21 +2369,26 @@ def test_person_search_finds_a_person_whose_faces_record_no_pack(
 
 
 @pytest.mark.parametrize(
-    "path,module,loader",
+    "path,load,score",
     [
-        ("/pictures/face-search", search_query_service, "fetch_face_candidates"),
+        (
+            "/pictures/face-search",
+            (search_query_service, "fetch_face_candidates"),
+            (_face_search_module, "_score_best_faces"),
+        ),
         (
             "/characters/likeness-search",
-            characters_routes,
-            "_fetch_character_candidate_embeddings",
+            (characters_routes, "_fetch_character_candidate_embeddings"),
+            (characters_routes, "_compute_character_query_likeness"),
         ),
     ],
 )
-def test_searches_by_face_load_the_stored_faces_one_search_at_a_time(
-    pack_env, legacy_person, monkeypatch, path, module, loader
+def test_searches_by_face_compare_the_stored_faces_one_search_at_a_time(
+    pack_env, legacy_person, monkeypatch, path, load, score
 ):
     """Each search loads every stored face it may compare with. Searches sent
-    together take turns, or each holds its own copy of the faces in memory."""
+    together take turns until they have compared them, or each holds its own
+    copy of the faces in memory."""
     client, server, _ids, _person = pack_env
     face = SimpleNamespace(
         bbox=[0, 0, 10, 10], embedding=np.asarray(_E5, dtype=np.float32)
@@ -2392,13 +2398,15 @@ def test_searches_by_face_load_the_stored_faces_one_search_at_a_time(
         "submit_and_wait",
         lambda task, _timeout: [[face] for _ in task._bgr_images],
     )
-    real_load = getattr(module, loader)
+    real_load, real_score = getattr(*load), getattr(*score)
+    threads = set()
     lock = threading.Lock()
     loading = 0
     most = 0
 
     def slow_load(*args, **kwargs):
         nonlocal loading, most
+        threads.add(threading.get_ident())
         with lock:
             loading += 1
             most = max(most, loading)
@@ -2409,7 +2417,12 @@ def test_searches_by_face_load_the_stored_faces_one_search_at_a_time(
             with lock:
                 loading -= 1
 
-    monkeypatch.setattr(module, loader, slow_load)
+    def spy_score(*args, **kwargs):
+        threads.add(threading.get_ident())
+        return real_score(*args, **kwargs)
+
+    monkeypatch.setattr(*load, slow_load)
+    monkeypatch.setattr(*score, spy_score)
     upload = random_png(9)
 
     def search(_n):
@@ -2423,6 +2436,7 @@ def test_searches_by_face_load_the_stored_faces_one_search_at_a_time(
     assert [r.status_code for r in answers] == [200] * 4, answers[0].text
     assert answers[0].json() and all(r.json() == answers[0].json() for r in answers)
     assert most == 1, f"{most} searches loaded the stored faces side by side"
+    assert len(threads) == 1, "a search compared the faces after its turn"
 
 
 def test_faces_with_no_pack_do_not_stand_in_for_faces_of_another_pack(

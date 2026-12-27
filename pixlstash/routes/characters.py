@@ -2277,28 +2277,25 @@ def create_router(server) -> APIRouter:
                 detail="No face detected in any of the uploaded images.",
             )
 
-        # ── Fetch candidate character embeddings from DB ──────────────────
-        candidates = face_compare_worker.submit(
-            _fetch_character_candidate_embeddings, server, scope_allowed
-        ).result()
-        if not candidates:
-            return []
-
-        # ── Compute per-character, per-query similarity ───────────────────
-        char_ids = [cid for cid, _ in candidates]
-        char_ref_embs = [refs for _, refs in candidates]
-
-        # scores_matrix shape: (Q, N_chars)
-        scores_matrix = np.array(
-            [
+        def score_candidates() -> tuple[list[int], np.ndarray]:
+            # ── Fetch candidate character embeddings from DB ──────────────
+            candidates = _fetch_character_candidate_embeddings(server, scope_allowed)
+            # ── Compute per-character, per-query similarity ───────────────
+            # scores matrix shape: (Q, N_chars)
+            return [cid for cid, _ in candidates], np.array(
                 [
-                    _compute_character_query_likeness(q_emb, refs)
-                    for refs in char_ref_embs
-                ]
-                for q_emb in query_embeddings
-            ],
-            dtype=np.float32,
-        )
+                    [
+                        _compute_character_query_likeness(q_emb, refs)
+                        for _, refs in candidates
+                    ]
+                    for q_emb in query_embeddings
+                ],
+                dtype=np.float32,
+            )
+
+        char_ids, scores_matrix = face_compare_worker.submit(score_candidates).result()
+        if not char_ids:
+            return []
 
         # Combine across queries → (N_chars,)
         combined = combine_likeness_scores(scores_matrix, combine)

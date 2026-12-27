@@ -1023,6 +1023,29 @@ def test_a_storyboard_another_request_discarded_is_made_again(
     assert Image.open(io.BytesIO(r.content)).format == "WEBP"
 
 
+def test_a_storyboard_another_request_made_again_is_kept(
+    server, owner, tmp_path, monkeypatch
+):
+    """Two requests can find the same stale storyboard. The first removes it and
+    makes a new one; the second must serve that one, not remove it as well."""
+    pic = _library_clip(server, tmp_path)
+    root, stored = server.vault.image_root, _file_path(server, pic)
+    cached = ImageUtils.write_derived_media_bytes(root, stored, "storyboard", b"sb")
+    os.utime(cached, (0, 0))  # Older than its source, so stale.
+    real_getmtime = os.path.getmtime
+
+    def made_again_meanwhile(path):
+        found = real_getmtime(path)
+        if os.path.abspath(path) == os.path.abspath(cached) and found == 0:
+            ImageUtils.write_derived_media_bytes(root, stored, "storyboard", b"new")
+        return found
+
+    monkeypatch.setattr(os.path, "getmtime", made_again_meanwhile)
+    r = owner.get(STORYBOARD.format(id=pic))
+    assert r.status_code == 200, r.text
+    assert r.content == b"new"
+
+
 def test_library_switch_clears_the_storyboard_locks(server):
     clear = server._clear_thumbnail_runtime_cache
     locks = closure_vars(clear)["storyboard_generation_locks"]
