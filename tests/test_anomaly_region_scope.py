@@ -283,14 +283,14 @@ def test_anomaly_region_file_removed_during_the_request_is_404(monkeypatch):
             lambda p: p == path_of[gone_before_stat] or real_isfile(p),
         )
 
-        real_open = Image.open
+        real_open_picture = server.vault.open_picture
 
-        def _open_after_removal(fp, *args, **kwargs):
-            if fp == path_of[gone_before_open]:
-                os.remove(fp)
-            return real_open(fp, *args, **kwargs)
+        def _open_after_removal(path):
+            if path == path_of[gone_before_open]:
+                os.remove(path)
+            return real_open_picture(path)
 
-        monkeypatch.setattr(Image, "open", _open_after_removal)
+        monkeypatch.setattr(server.vault, "open_picture", _open_after_removal)
 
         for pid in (gone_before_stat, gone_before_open):
             r = client.get(

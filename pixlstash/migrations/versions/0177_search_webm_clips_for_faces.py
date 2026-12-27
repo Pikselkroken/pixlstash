@@ -7,8 +7,8 @@ clip back. A face somebody drew on a clip is a row of its own and stays.
 
 Data-only.
 
-Revision ID: 0176_search_webm_clips_for_faces
-Revises: 0175_add_picture_vanished_at
+Revision ID: 0177_search_webm_clips_for_faces
+Revises: 0176_add_character_reference_centre
 Create Date: 2026-12-23
 """
 
@@ -19,8 +19,8 @@ import sqlalchemy as sa
 from alembic import op
 
 # revision identifiers, used by Alembic.
-revision: str = "0176_search_webm_clips_for_faces"
-down_revision: Union[str, None] = "0175_add_picture_vanished_at"
+revision: str = "0177_search_webm_clips_for_faces"
+down_revision: Union[str, None] = "0176_add_character_reference_centre"
 branch_labels: Union[str, Sequence[str], None] = None
 depends_on: Union[str, Sequence[str], None] = None
 
