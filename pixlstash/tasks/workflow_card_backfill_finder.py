@@ -14,7 +14,7 @@ from pixlstash.hub.workflow_cards import (
 )
 from pixlstash.pixl_logging import get_logger
 from pixlstash.services.workflow_events import announce_to_vault
-from pixlstash.task_runner import TaskCancelledError
+from pixlstash.tasks.base_task import TaskCancelledError
 from pixlstash.tasks.base_task_finder import BaseDeferringFinder
 from pixlstash.tasks.workflow_card_backfill_task import (
     FamilyReidentifyTask,

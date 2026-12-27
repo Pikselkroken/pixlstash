@@ -122,6 +122,7 @@ from pixlstash.db_models import (
 from pixlstash.event_types import EventType
 from pixlstash.pixl_logging import get_logger
 from pixlstash.services import operation_log_service
+from pixlstash.services.layout_move_service import pictures_at_renders
 from pixlstash.services.set_lock_service import locked_picture_ids
 from pixlstash.stacking import normalize_stack_positions
 from pixlstash.services.workflow_ghost_service import (
@@ -132,8 +133,16 @@ from pixlstash.services.workflow_ghost_service import (
     surviving_instance_hashes_in_session,
 )
 from pixlstash.utils.image_processing.image_utils import ImageUtils
-from pixlstash.utils.path_utils import LibraryRootsUnavailable, path_is_within
+from pixlstash.utils.library_layout import _match_key
+from pixlstash.utils.media_files import in_library_data_folder
+from pixlstash.utils.path_utils import (
+    NO_SUCH_FILE_ERRNOS,
+    LibraryRootsUnavailable,
+    may_be_file,
+    path_is_within,
+)
 from pixlstash.utils.service.scope_table import scope_id_subquery
+from pixlstash.utils.service.source_links import clear_links_to_source_pictures
 
 logger = get_logger(__name__)
 
@@ -211,6 +220,9 @@ class ScrapheapPurgePlan:
     # Pictures the RetentionGuard held back - not yet past their deadline.
     # Always 0 on the manual (unguarded) path.
     retained_count: int = 0
+    # Target path -> the paths of remaining rows that differ from it only in
+    # capitals. On a disk that ignores capitals they name the same file.
+    other_spellings: dict[str, list[str]] = field(default_factory=dict)
 
 
 @dataclass
@@ -531,6 +543,227 @@ def still_scrapheaped_ids_in_session(
     return {int(pid) for pid in rows if pid is not None}
 
 
+def scrapheap_vanished_pictures_in_session(
+    session: Session, decisions: list[tuple[int, str]], who: str
+) -> list[int]:
+    """Move live pictures whose files have vanished into the Scrapheap.
+
+    The two sweeps that notice a file gone from a reachable folder, the library
+    and reference-folder scan and ``MissingFilePurgeTask``, used to delete the
+    row outright. A file the owner moved out of the library in a file manager
+    reads exactly like a deleted one, so tidying up in Explorer took the
+    picture's tags, scores, faces and set memberships with it, and the purge's
+    ``file_removed=True`` ledger row then stopped even a snapshot restore from
+    bringing them back. A soft delete keeps all of it until the Scrapheap's own
+    retention empties it, which writes the ledger then, and the owner can see
+    what went and restore it once the file is back at its path.
+
+    *decisions* are ``(picture_id, file_path)`` pairs read before this write was
+    queued. A row since repointed to another path may name a live file, so only
+    a row still at the path the sweep read is moved. A row a locked set holds is
+    left live, as the bulk delete leaves it, and a row already in the Scrapheap
+    is left to its retention.
+
+    ``vanished_at`` is stamped with the same time as ``deleted_at``, so the scan
+    can tell these pictures from ones the owner binned and bring them back once
+    the file returns (:func:`restore_returned_pictures_in_session`).
+
+    Not recorded in the operation log: undoing it would bring back a card whose
+    file is still missing, and the next sweep would move it again.
+
+    Args:
+        session: An open write session; committed here.
+        decisions: ``(picture_id, file_path)`` pairs the sweep found vanished.
+        who: The sweep's name, for the log lines.
+
+    Returns:
+        The ids moved into the Scrapheap.
+    """
+    ids = [pic_id for pic_id, _ in decisions]
+    locked = locked_picture_ids(session, ids)
+    if locked:
+        logger.info(
+            "%s: keeping %d vanished picture(s) a locked set holds %s",
+            who,
+            len(locked),
+            sorted(locked),
+        )
+    deleted_at = datetime.now(timezone.utc)
+    moved: list[int] = []
+    affected_stacks: set[int] = set()
+    for pic_id, seen_path in decisions:
+        if pic_id in locked:
+            continue
+        pic = session.get(Picture, pic_id)
+        if pic is None or pic.deleted:
+            continue
+        if pic.file_path != seen_path:
+            logger.info(
+                "%s: not moving picture %d to the Scrapheap - it moved from %s "
+                "to %s after this pass read it.",
+                who,
+                pic_id,
+                seen_path,
+                pic.file_path,
+            )
+            continue
+        pic.deleted = True
+        pic.deleted_at = deleted_at
+        pic.vanished_at = deleted_at
+        session.add(pic)
+        if pic.stack_id is not None:
+            affected_stacks.add(pic.stack_id)
+        moved.append(int(pic_id))
+    for stack_id in affected_stacks:
+        normalize_stack_positions(session, stack_id)
+    session.commit()
+    if moved:
+        logger.warning(
+            "%s: moved %d picture(s) whose files are gone to the Scrapheap, "
+            "keeping their tags, scores and sets until retention empties it: %s",
+            who,
+            len(moved),
+            moved,
+        )
+    return moved
+
+
+def is_vanished(picture: Picture) -> bool:
+    """Whether a sweep put *picture* in the Scrapheap because its file vanished.
+
+    True only while ``vanished_at`` still equals ``deleted_at``: a later restore
+    clears it, and a later bin by the owner stamps a new ``deleted_at``. A stale
+    value an older build left behind therefore reads as False.
+    """
+    return bool(
+        picture.deleted
+        and picture.vanished_at is not None
+        and picture.deleted_at is not None
+        and _as_utc(picture.vanished_at) == _as_utc(picture.deleted_at)
+    )
+
+
+def take_out_of_scrapheap(picture: Picture) -> None:
+    """Clear the Scrapheap fields of a vanished picture whose file is back.
+
+    The caller re-folds the picture's stack with ``normalize_stack_positions``
+    and commits.
+    """
+    picture.deleted = False
+    picture.deleted_at = None
+    picture.vanished_at = None
+
+
+def restore_returned_pictures_in_session(
+    session: Session, decisions: list[tuple[int, str]], who: str
+) -> list[int]:
+    """Take vanished pictures whose files are back out of the Scrapheap.
+
+    Without this a picture whose file the owner moved back would stay in the
+    Scrapheap, since the scan already knows its path and does not import it.
+    Retention would then empty it and remove the very file the owner put back.
+
+    *decisions* are ``(picture_id, file_path)`` pairs for files the scan found
+    at the path the row names. Only a picture :func:`is_vanished` still calls
+    vanished, at that same path, is restored: one the owner binned stays.
+
+    Args:
+        session: An open write session; committed here.
+        decisions: ``(picture_id, file_path)`` pairs whose file is on disk.
+        who: The scan's name, for the log line.
+
+    Returns:
+        The ids restored.
+    """
+    restored: list[int] = []
+    affected_stacks: set[int] = set()
+    for pic_id, seen_path in decisions:
+        pic = session.get(Picture, pic_id)
+        if pic is None or pic.file_path != seen_path or not is_vanished(pic):
+            continue
+        take_out_of_scrapheap(pic)
+        session.add(pic)
+        if pic.stack_id is not None:
+            affected_stacks.add(pic.stack_id)
+        restored.append(int(pic_id))
+    for stack_id in affected_stacks:
+        normalize_stack_positions(session, stack_id)
+    session.commit()
+    if restored:
+        logger.info(
+            "%s: the files of %d picture(s) moved to the Scrapheap when they "
+            "vanished are back; restored them: %s",
+            who,
+            len(restored),
+            restored,
+        )
+    return restored
+
+
+def forget_replaced_vanished_pictures_in_session(
+    session: Session, decisions: list[tuple[int, str]], who: str
+) -> list[int]:
+    """Delete vanished pictures whose path now holds a different file.
+
+    The scan knows a vanished picture's path, so a new file put there would
+    never be imported while the row holds it, and Delete forever would later
+    remove that new file as the row's own. The row gives the path up instead,
+    as the scan did before vanished pictures went to the Scrapheap: no ledger
+    row, since the path now holds a live file. Its curation is lost; the file
+    it described was not seen again.
+
+    Only a row :func:`is_vanished` still calls vanished, at the path read, and
+    not frozen by a locked set, is deleted.
+
+    Args:
+        session: An open write session; committed here.
+        decisions: ``(picture_id, file_path)`` pairs whose path holds a file
+            with different content.
+        who: The scan's name, for the log line.
+
+    Returns:
+        The ids deleted.
+    """
+    locked = locked_picture_ids(session, [pic_id for pic_id, _ in decisions])
+    doomed: list[Picture] = []
+    for pic_id, seen_path in decisions:
+        if pic_id in locked:
+            continue
+        pic = session.get(Picture, pic_id)
+        if pic is None or pic.file_path != seen_path or not is_vanished(pic):
+            continue
+        doomed.append(pic)
+    deleted = [int(pic.id) for pic in doomed]
+    if deleted:
+        # As purge_rows_in_session does: the new file is imported in this same
+        # pass and can take a freed id, and source_picture_id is a foreign key
+        # with no ON DELETE action, so a generated child would fail the delete.
+        session.exec(
+            update(Character)
+            .where(Character.thumbnail_picture_id.in_(deleted))
+            .values(thumbnail_picture_id=None)
+        )
+        session.exec(
+            delete(CharacterReferenceMember).where(
+                CharacterReferenceMember.picture_id.in_(deleted)
+            )
+        )
+        clear_links_to_source_pictures(session, deleted)
+    for pic in doomed:
+        session.delete(pic)
+    session.commit()
+    if deleted:
+        logger.warning(
+            "%s: a different file now sits at the path of %d picture(s) that "
+            "were in the Scrapheap because their files vanished; deleted them so "
+            "the new file is imported: %s",
+            who,
+            len(deleted),
+            deleted,
+        )
+    return deleted
+
+
 def restore_pictures(
     vault,
     picture_ids: Optional[list[int]],
@@ -564,7 +797,11 @@ def restore_pictures(
     def restore(session: Session, ids: Optional[list[int]]):
         query = select(Picture).where(Picture.deleted.is_(True))
         if ids is not None:
-            query = query.where(Picture.id.in_(ids))
+            query = query.where(
+                Picture.id.in_(
+                    scope_id_subquery(session, ids, name="_pixlstash_restore_ids")
+                )
+            )
         pics = session.exec(query).all()
         affected_stack_ids: set[int] = set()
         for pic in pics:
@@ -574,6 +811,7 @@ def restore_pictures(
             # the CURRENT stay in the scrapheap only; a re-delete writes a
             # fresh one.
             pic.deleted_at = None
+            pic.vanished_at = None
             session.add(pic)
             if pic.stack_id is not None:
                 affected_stack_ids.add(pic.stack_id)
@@ -591,7 +829,13 @@ def restore_pictures(
         # session so the snapshot covers exactly what the write touches.
         query = select(Picture.id).where(Picture.deleted.is_(True))
         if picture_ids is not None:
-            query = query.where(Picture.id.in_(picture_ids))
+            query = query.where(
+                Picture.id.in_(
+                    scope_id_subquery(
+                        session, picture_ids, name="_pixlstash_restore_target_ids"
+                    )
+                )
+            )
         return list(session.exec(query).all())
 
     restored_ids, _operation = operation_log_service.run_recorded_metadata_task(
@@ -649,7 +893,7 @@ def existing_picture_ids_in_session(
 
 def purge_rows_in_session(
     session: Session, picture_ids: list[int], log_records: list[dict]
-) -> tuple[int, set[str], set[int]]:
+) -> tuple[int, set[str], set[int], set[str]]:
     """Write the permanent-deletion ledger and delete the picture rows.
 
     Logged and deleted in the same transaction so the two can never diverge.
@@ -685,18 +929,21 @@ def purge_rows_in_session(
       committing a partial result it cannot describe.
 
     Returns:
-        ``(deleted_count, owned_path_shas, skipped_ids)``. ``deleted_count`` is
-        the number of rows the DELETE actually removed. ``owned_path_shas``
-        is every ``path_sha`` THIS call created or raised to
-        ``file_removed=True``. It is the write-ownership token for
+        ``(deleted_count, owned_path_shas, skipped_ids, kept_paths)``.
+        ``deleted_count`` is the number of rows the DELETE actually removed.
+        ``owned_path_shas`` is every ``path_sha`` THIS call created or raised
+        to ``file_removed=True``. It is the write-ownership token for
         :func:`mark_files_kept_in_session`: only a row this purge is responsible
         for may later be corrected back to ``False``. Rows that were already
         ``True`` before this call are excluded - see that function for the
         collision this prevents. ``skipped_ids`` are every requested id that was
         NOT destroyed; the caller MUST drop their file removals.
+        ``kept_paths`` are the stored paths of destroyed rows that a row outside
+        this DELETE still names. They are ledgered ``file_removed=False`` and
+        the caller MUST drop their file removals too.
     """
     if not picture_ids:
-        return 0, set(), set()
+        return 0, set(), set(), set()
     requested = {int(pid) for pid in picture_ids if pid is not None}
     purgeable = still_scrapheaped_ids_in_session(session, list(requested))
     skipped_ids = requested - purgeable
@@ -710,8 +957,34 @@ def purge_rows_in_session(
             sorted(skipped_ids),
         )
     if not purgeable:
-        return 0, set(), skipped_ids
+        return 0, set(), skipped_ids, set()
     now = datetime.now(timezone.utc)
+    purgeable_ids = sorted(purgeable)
+    purge_scope = scope_id_subquery(
+        session, purgeable_ids, name="_pixlstash_purge_picture_ids"
+    )
+    # A file that a row outside this DELETE still names stays on disk. Paths
+    # compare as stored strings, the key thumbnails and imports use.
+    kept_paths = set(
+        session.exec(
+            select(Picture.file_path)
+            .where(
+                Picture.file_path.in_(
+                    select(Picture.file_path).where(Picture.id.in_(purge_scope))
+                ),
+                Picture.id.notin_(purge_scope),
+            )
+            .distinct()
+        ).all()
+    )
+    if kept_paths:
+        logger.warning(
+            "Delete-forever: keeping %d file(s) that a picture outside this "
+            "purge still names; they are ledgered as kept: %s",
+            len(kept_paths),
+            sorted(kept_paths),
+        )
+    kept_path_shas = {DeletedFileLog.hash_path(path) for path in kept_paths}
     owned_path_shas: set[str] = set()
     for record in log_records:
         record_id = record.get("picture_id")
@@ -725,7 +998,9 @@ def purge_rows_in_session(
         already_logged = session.exec(
             select(DeletedFileLog).where(DeletedFileLog.path_sha == path_sha)
         ).first()
-        new_file_removed = record.get("file_removed", True)
+        new_file_removed = (
+            record.get("file_removed", True) and path_sha not in kept_path_shas
+        )
         if already_logged is None:
             session.add(
                 DeletedFileLog(
@@ -750,10 +1025,6 @@ def purge_rows_in_session(
         # records some earlier purge's permanently destroyed content, not ours.
         # Deliberately NOT owned, so a failed removal here can never reach back
         # and downgrade it.
-    purgeable_ids = sorted(purgeable)
-    purge_scope = scope_id_subquery(
-        session, purgeable_ids, name="_pixlstash_purge_picture_ids"
-    )
     # ``deleted`` is repeated in the DELETE itself, not just in the SELECT
     # above: belt-and-braces against anything that could commit between the
     # two statements in this same session.
@@ -775,6 +1046,7 @@ def purge_rows_in_session(
             CharacterReferenceMember.picture_id.in_(purge_scope)
         )
     )
+    clear_links_to_source_pictures(session, purgeable_ids)
     session.exec(
         delete(Picture).where(Picture.id.in_(purge_scope), Picture.deleted.is_(True))
     )
@@ -801,9 +1073,9 @@ def purge_rows_in_session(
             len(purgeable_ids),
             sorted(spared_by_the_delete),
         )
-        return 0, set(), requested
+        return 0, set(), requested, set()
     session.commit()
-    return len(removed_ids), owned_path_shas, skipped_ids
+    return len(removed_ids), owned_path_shas, skipped_ids, kept_paths
 
 
 def locked_scrapheap_picture_ids_in_session(session: Session, picture_ids) -> set[int]:
@@ -1113,8 +1385,9 @@ def build_purge_plan(
             # This picture is being purged, so its file is genuinely removed and
             # file_removed is True: restore MUST drop the row and never
             # resurrect it. (A file_removed=False row means "removed from
-            # library, file kept" and is only ever produced by routine paths,
-            # never here - a skipped protected picture writes NO ledger row.)
+            # library, file kept"; here only purge_rows_in_session writes one,
+            # for a file another row still names. A skipped protected picture
+            # writes NO ledger row.)
             plan.log_records.append(
                 {
                     # Carried so purge_rows_in_session can drop the record when
@@ -1129,6 +1402,32 @@ def build_purge_plan(
                 (row.id, row.file_path, was_reference_protected, row.pixel_sha)
             )
     return plan
+
+
+def other_spellings_in_session(
+    session: Session, plan: ScrapheapPurgePlan
+) -> dict[str, list[str]]:
+    """Return the paths of rows that respell one of *plan*'s removal targets.
+
+    Run after the DELETE, so every row still there is a remaining picture.
+    Compared here and not in SQL, because SQLite folds case for ASCII only. Both
+    separators count as one, since an older row may carry the other. A match is
+    a candidate: whether the two are one file is the disk's answer, asked by
+    :func:`remove_picture_files` off the writer thread.
+    """
+    targets: dict[str, list[str]] = {}
+    for _, path, _, _ in plan.removal_targets:
+        targets.setdefault(_match_key(path.replace("\\", "/")), []).append(path)
+    if not targets:
+        return {}
+    found: dict[str, list[str]] = {}
+    for stored in session.exec(
+        select(Picture.file_path).where(Picture.file_path.is_not(None))
+    ):
+        for path in targets.get(_match_key(stored.replace("\\", "/")), ()):
+            if stored != path:
+                found.setdefault(path, []).append(stored)
+    return found
 
 
 def plan_and_purge_in_session(
@@ -1187,9 +1486,13 @@ def plan_and_purge_in_session(
     # Before the DELETE: the prompt, the hashes and the paths live on the rows
     # that are about to stop existing.
     candidates = collect_ghost_candidates_in_session(session, plan.picture_ids)
-    deleted_count, owned_path_shas, skipped_restored = purge_rows_in_session(
-        session, plan.picture_ids, plan.log_records
+    deleted_count, owned_path_shas, skipped_restored, kept_paths = (
+        purge_rows_in_session(session, plan.picture_ids, plan.log_records)
     )
+    plan.removal_targets = [
+        target for target in plan.removal_targets if target[1] not in kept_paths
+    ]
+    plan.other_spellings = other_spellings_in_session(session, plan)
     # After it, and only after it: a picture being destroyed must not be read as
     # its own cover.
     surviving = surviving_instance_hashes_in_session(
@@ -1486,6 +1789,10 @@ def file_location_is_unreachable(
     lists nothing, as the mount point an unplugged drive leaves behind does, the
     location is unreachable and we must not claim anything about the file.
     Below a library folder that is there, a missing file or folder was deleted.
+    A file whose own path cannot be read, in a folder it cannot enter or after
+    an I/O error, is unreachable too. A path through a link loop, or with a
+    name too long for the file system, names no file and is judged as a
+    missing one.
     A path outside every library folder is judged by its own folder. A link is
     judged by where it points, so a link into a drive that is not mounted is
     unreachable and a link to a deleted file is not.
@@ -1521,6 +1828,12 @@ def file_location_is_unreachable(
             away,
         )
         return True
+    try:
+        os.stat(target)
+    except OSError as exc:
+        if exc.errno not in NO_SUCH_FILE_ERRNOS:
+            logger.warning("%s; the file counts as unreachable, not deleted", exc)
+            return True
     location = next(
         (root for root in roots if path_is_within(target, root)),
         os.path.dirname(target),
@@ -1547,13 +1860,12 @@ def picture_file_is_gone(
     )
 
 
-def _reference_original_is_the_row_file(
-    file_path: str, pixel_sha: Optional[str]
-) -> bool:
+def file_is_the_row_picture(file_path: str, pixel_sha: Optional[str]) -> bool:
     """Whether the file at *file_path* has the content its picture row recorded.
 
     A reference-folder original is the owner's file in a folder PixlStash only
-    indexes, so a row can name a file that is not the picture it stands for. The
+    indexes, so a row can name a file that is not the picture it stands for. So
+    can the row of a snapshot, whose path another file may have by now. The
     row's ``pixel_sha`` is :meth:`ImageUtils.calculate_hash_from_file_path`, the
     same cheap sampled digest the scan wrote, so checking it reads only a few
     chunks of a large file. A row with no hash proves nothing and answers False.
@@ -1564,11 +1876,41 @@ def _reference_original_is_the_row_file(
         return ImageUtils.calculate_hash_from_file_path(file_path) == pixel_sha
     except (OSError, ValueError) as exc:
         logger.warning(
-            "Delete-forever: could not hash %s to check it against its picture row: %s",
+            "Could not hash %s to check it against its picture row: %s",
             file_path,
             exc,
         )
         return False
+
+
+def _same_directory_entry(left: str, right: str) -> bool:
+    """Whether two paths are one name in one folder, so removing one removes both.
+
+    Hard links are one file under several names, and each name goes on its own.
+    Also ``True`` when the disk gives no answer: a file that may be a remaining
+    picture's is not removed.
+    """
+    left_dir, left_name = os.path.split(left)
+    right_dir, right_name = os.path.split(right)
+    try:
+        if not os.path.samefile(left, right) or not os.path.samefile(
+            left_dir, right_dir
+        ):
+            return False
+        return left_name == right_name or not {left_name, right_name} <= set(
+            os.listdir(left_dir)
+        )
+    except OSError as exc:
+        if exc.errno in NO_SUCH_FILE_ERRNOS:
+            return False
+        logger.warning(
+            "Delete-forever: cannot tell whether %s and %s are one file (%s); the "
+            "file is kept.",
+            left,
+            right,
+            exc,
+        )
+        return True
 
 
 def remove_picture_files(
@@ -1576,6 +1918,8 @@ def remove_picture_files(
     targets: list[tuple[Optional[int], str, bool, Optional[str]]],
     reference_roots: tuple[str, ...] = (),
     mount_points: tuple[str, ...] = (),
+    keep: Optional[Callable[[str], bool]] = None,
+    other_spellings: Optional[dict[str, list[str]]] = None,
 ) -> list[str]:
     """Delete the on-disk originals (and thumbnails) for a purged selection.
 
@@ -1598,12 +1942,17 @@ def remove_picture_files(
             means only *image_root* is honoured.
         mount_points: :meth:`Vault.reference_folder_mount_points`, so a file
             under an unplugged drive is not reported as removed.
+        keep: Passed to :meth:`ImageUtils.remove_thumbnail`: a cached render
+            it answers ``True`` for is a picture and stays.
+        other_spellings: :attr:`ScrapheapPurgePlan.other_spellings`. A file one
+            of these names belongs to a remaining picture and stays.
 
     Returns:
         ``path_sha`` of every target whose file is NOT confirmed gone - the
-        removal raised, the path was refused, or the location is unreachable
-        so we cannot tell. The caller must correct those ledger rows to
-        ``file_removed=False``; see :func:`mark_files_kept_in_session`.
+        removal raised, the path was refused, a remaining picture uses the
+        file, or the location is unreachable so we cannot tell. The caller must
+        correct those ledger rows to ``file_removed=False``; see
+        :func:`mark_files_kept_in_session`.
     """
     unconfirmed: list[str] = []
     allowed_roots = (image_root, *reference_roots)
@@ -1634,11 +1983,22 @@ def remove_picture_files(
             )
             _unconfirmed(rel_path)
             continue
+        if file_path and in_library_data_folder(file_path, image_root):
+            logger.warning(
+                "Delete-forever: keeping the file for picture id=%s at %s. It "
+                "belongs to a project's files or a training run, which an older "
+                "version also listed as a picture.",
+                pic_id,
+                file_path,
+            )
+            _unconfirmed(rel_path)
+            continue
+        # Asked once, so the check and the removal below act on one answer.
+        on_disk = bool(file_path) and os.path.isfile(file_path)
         if (
-            file_path
-            and os.path.isfile(file_path)
+            on_disk
             and not path_is_within(file_path, image_root)
-            and not _reference_original_is_the_row_file(file_path, pixel_sha)
+            and not file_is_the_row_picture(file_path, pixel_sha)
         ):
             logger.error(
                 "Delete-forever: keeping the file for picture id=%s at %s. It is a "
@@ -1652,7 +2012,28 @@ def remove_picture_files(
             )
             _unconfirmed(rel_path)
             continue
-        if file_path and os.path.isfile(file_path):
+        shared_with = next(
+            (
+                other
+                for other in (other_spellings or {}).get(rel_path, ())
+                if file_path
+                and _same_directory_entry(
+                    file_path, ImageUtils.resolve_picture_path(image_root, other)
+                )
+            ),
+            None,
+        )
+        if shared_with is not None:
+            logger.warning(
+                "Delete-forever: keeping the file for picture id=%s at %s. A "
+                "remaining picture names the same file as %s; the ledger records "
+                "it as kept.",
+                pic_id,
+                file_path,
+                shared_with,
+            )
+            _unconfirmed(rel_path)
+        elif on_disk:
             logger.info(
                 "Delete-forever: destroying file for picture id=%s "
                 "path=%s reference_protected=%s op=os.remove",
@@ -1682,14 +2063,16 @@ def remove_picture_files(
                     exc_info=True,
                 )
                 _unconfirmed(rel_path)
-        elif file_path and file_location_is_unreachable(
-            file_path, allowed_roots, mount_points
+        elif file_path and (
+            may_be_file(file_path)
+            or file_location_is_unreachable(file_path, allowed_roots, mount_points)
         ):
-            # Absent because the location is gone, not because the file is.
+            # The first look failed, or the location is gone and not the file.
             logger.error(
                 "Delete-forever: cannot reach the location of picture id=%s "
                 "path=%s (its library folder, or a link target's folder, is "
-                "missing or empty - unplugged drive or network share?) "
+                "missing or empty, or a folder on its path cannot be read - "
+                "unplugged drive, network share or permissions?) "
                 "reference_protected=%s; the file may "
                 "still exist, so the ledger will be corrected to "
                 "file_removed=False rather than claiming it is gone",
@@ -1707,7 +2090,10 @@ def remove_picture_files(
                 file_path,
                 was_reference_protected,
             )
-        ImageUtils.remove_thumbnail(image_root, rel_path)
+        # An older version's thumbnail beside a shared file is that file's.
+        ImageUtils.remove_thumbnail(
+            image_root, rel_path, keep, sibling=shared_with is None
+        )
         if pic_id is not None:
             # Its row went with the picture's (ON DELETE CASCADE).
             ImageUtils.remove_video_copy(image_root, pic_id)
@@ -1785,7 +2171,10 @@ def mark_files_kept_in_session(
 
 
 def remove_picture_files_and_reconcile_ledger(
-    vault, targets, owned_path_shas: set[str]
+    vault,
+    targets,
+    owned_path_shas: set[str],
+    other_spellings: Optional[dict[str, list[str]]] = None,
 ) -> None:
     """Remove the files, then correct the ledger for anything not confirmed gone.
 
@@ -1794,7 +2183,8 @@ def remove_picture_files_and_reconcile_ledger(
     ledger permanently asserting a deletion that did not happen.
 
     ``owned_path_shas`` comes from the :func:`purge_rows_in_session` call that
-    wrote those rows, and bounds the correction to them.
+    wrote those rows, and bounds the correction to them. ``other_spellings`` is
+    the plan's, passed on to :func:`remove_picture_files`.
     """
     try:
         reference_roots = vault.reference_folder_roots()
@@ -1816,8 +2206,31 @@ def remove_picture_files_and_reconcile_ledger(
             exc,
         )
         reference_roots = mount_points = ()
+    # A file at a render's name may be a picture the owner renamed there, and
+    # stays.
+    try:
+        pictures = vault.db.run_immediate_read_task(
+            pictures_at_renders, vault.image_root, [target[1] for target in targets]
+        )
+    except Exception as exc:
+        # The rows are already purged, so the removal and the ledger correction
+        # below must still run; a render that cannot be told from a picture
+        # stays.
+        logger.warning(
+            "Purge could not tell the cached renders of %d picture(s) in %s from "
+            "pictures renamed to their names; every render is kept: %s",
+            len(targets),
+            vault.image_root,
+            exc,
+        )
+        pictures = None
     unconfirmed = remove_picture_files(
-        vault.image_root, targets, reference_roots, mount_points
+        vault.image_root,
+        targets,
+        reference_roots,
+        mount_points,
+        lambda stored: pictures is None or stored.casefold() in pictures,
+        other_spellings=other_spellings,
     )
     if unconfirmed:
         vault.db.run_task(
@@ -1885,11 +2298,11 @@ def purge_scrapheap_pictures(
             destroyed too; only an explicit human confirmation sets this.
         schedule_file_removal: Optional deferral hook, called as
             ``schedule_file_removal(remove_picture_files_and_reconcile_ledger,
-            vault, targets, owned_path_shas)`` - the HTTP handler passes
-            ``BackgroundTasks.add_task`` so files are removed after the response
-            is sent. ``None`` removes them inline (the background-task path,
-            which is already off the event loop). Either way it is the
-            removal+reconcile pair, never the bare removal.
+            vault, targets, owned_path_shas, other_spellings)`` - the HTTP
+            handler passes ``BackgroundTasks.add_task`` so files are removed
+            after the response is sent. ``None`` removes them inline (the
+            background-task path, which is already off the event loop). Either
+            way it is the removal+reconcile pair, never the bare removal.
         retention_guard: The automatic path's independent re-check of the
             retention DEADLINE, evaluated against each row's CURRENT
             ``deleted_at``. Supplied by the auto-purge task; ``None`` on the
@@ -1941,6 +2354,8 @@ def purge_scrapheap_pictures(
         removal_targets.append(target)
     purged_ids = [pid for pid in plan.picture_ids if pid not in skipped_restored]
     vault.revoke_share_links("picture", purged_ids)
+    for picture_id in purged_ids:
+        vault.db.unprocessable_images.discard(picture_id)
     # The hub reach (§B4). It runs HERE — after the rows are gone and before the
     # files are removed — because a retained ghost copies the thumbnail off disk,
     # and because a `deleted_file_log` entry in the vault says nothing about a
@@ -1976,6 +2391,12 @@ def purge_scrapheap_pictures(
                 if candidate.picture_id in purged
             ],
         )
+    # A purged picture whose file another row still names has no removal
+    # target, but its playable copy is its own, so it goes here.
+    target_ids = {int(target[0]) for target in removal_targets}
+    for picture_id in purged_ids:
+        if picture_id not in target_ids:
+            ImageUtils.remove_video_copy(vault.image_root, picture_id)
     # Always the removal+reconcile pair, never the bare removal: the ledger rows
     # were committed above and assert file_removed=True, which stays a PREDICTION
     # until the files are actually gone. ``owned_path_shas`` scopes any later
@@ -1986,10 +2407,11 @@ def purge_scrapheap_pictures(
             vault,
             removal_targets,
             owned_path_shas,
+            plan.other_spellings,
         )
     else:
         remove_picture_files_and_reconcile_ledger(
-            vault, removal_targets, owned_path_shas
+            vault, removal_targets, owned_path_shas, plan.other_spellings
         )
     logger.info(
         "Delete-forever: purged %d, skipped %d protected, skipped %d locked, "

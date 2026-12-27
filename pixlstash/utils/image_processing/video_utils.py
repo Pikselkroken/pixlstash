@@ -1,5 +1,6 @@
 """Video frame extraction and metadata utilities."""
 
+import bisect
 import cv2
 import json
 import os
@@ -12,11 +13,19 @@ import numpy as np
 from PIL import Image
 
 from pixlstash.pixl_logging import get_logger
+from pixlstash.utils.path_utils import require_regular_file
 
 logger = get_logger(__name__)
 
 # MP4/MOV timestamps count seconds since midnight, 1 January 1904 (UTC).
 _MP4_EPOCH = datetime(1904, 1, 1, tzinfo=timezone.utc)
+# 1 January 1970 in those seconds. Some encoders count from there, the Unix
+# epoch, instead; a time below it is read as such, as ffmpeg and ExifTool do.
+_UNIX_EPOCH_MP4_SECONDS = 2_082_844_800
+# How far past the present a movie date may lie and still be kept. Many
+# cameras write local time where the format wants UTC, and clocks run as far
+# as UTC+14; a day covers that and a clock set a little fast.
+_MOVIE_DATE_LEEWAY = timedelta(days=1)
 
 # Supported video file extensions (lowercase).
 VIDEO_EXTENSIONS = (".mp4", ".webm", ".avi", ".mov", ".mkv")
@@ -27,6 +36,14 @@ VIDEO_EXTENSIONS = (".mp4", ".webm", ".avi", ".mov", ".mkv")
 # frame count can overstate what is there, so the strip was refused. Reading
 # through costs well under a second at this length; longer clips seek.
 STORYBOARD_READ_THROUGH_MAX_FRAMES = 600
+
+# How far before its target ``VideoUtils.frame_at`` first seeks, in ms. It
+# doubles each time a seek lands past the target or past the end.
+_FRAME_AT_MARGIN_MS = 1000.0
+# Frame times are float ms; a frame this close to a moment counts as at it.
+_FRAME_TIME_EPSILON_MS = 0.5
+# Frames closer in time than this are one moment, as a browser treats them.
+_FRAME_TIME_DEDUP_MS = 1.0
 
 # The most of a file `extract_embedded_metadata` will read: the `moov` box or
 # the `Tags` element. Either is kilobytes, a few megabytes with a large
@@ -80,33 +97,86 @@ def _boxes(data):
         pos += size
 
 
-def _mp4_tags(handle, file_size: int) -> dict:
-    """The text tags of an MP4 or MOV file, read off its ``moov`` box.
+def _find_box(handle, start: int, end: int, kind: bytes):
+    """The offset and size of the payload of the first *kind* box among the
+    boxes laid end to end in *handle* from *start* to *end*, or ``None``.
 
-    Top-level boxes are stepped over by their size, so the media data is never
-    read whichever side of it ``moov`` is on.
+    Boxes are stepped over by their size, so no payload is read.
     """
-    moov = b""
-    pos = 0
-    while pos + 8 <= file_size:
+    pos = start
+    while pos + 8 <= end:
         handle.seek(pos)
         header = handle.read(16)
-        size, kind = struct.unpack_from(">I4s", header)
+        size, found = struct.unpack_from(">I4s", header)
         skip = 8
         if size == 1:
             size, skip = struct.unpack_from(">Q", header, 8)[0], 16
         elif size == 0:
-            size = file_size - pos
+            size = end - pos
         if size < skip:
             break
-        if kind == b"moov":
-            if size > _MAX_TAG_BYTES:
-                raise ValueError(f"its moov box is {size} bytes")
-            handle.seek(pos + skip)
-            moov = memoryview(handle.read(size - skip))
-            break
+        if found == kind:
+            return pos + skip, size - skip
         pos += size
+    return None
 
+
+def _read_moov(handle, file_size: int):
+    """The payload of an MP4 or MOV file's top-level ``moov`` box, or ``b""``.
+
+    The media data is never read, whichever side of it ``moov`` is on.
+    """
+    box = _find_box(handle, 0, file_size, b"moov")
+    if box is None:
+        return b""
+    offset, size = box
+    if size > _MAX_TAG_BYTES:
+        raise ValueError(f"its moov box is {size} bytes")
+    handle.seek(offset)
+    return memoryview(handle.read(size))
+
+
+def _movie_created_at(header) -> Optional[datetime]:
+    """The recording time in a movie header (``mvhd``) payload, if it has one.
+
+    Args:
+        header: The payload, or at least its first 12 bytes; ``None`` when the
+            file has no movie header.
+    """
+    if header is None:
+        return None
+    # [version:1][flags:3][creation_time:4, or 8 in version 1]
+    width = {0: 4, 1: 8}.get(header[0]) if header else None
+    if width is None or len(header) < 4 + width:
+        logger.warning(
+            "Not dating a movie from its damaged header: %d bytes, version %s",
+            len(header),
+            header[0] if header else None,
+        )
+        return None
+    seconds = int.from_bytes(header[4 : 4 + width], "big")
+    if seconds == 0:
+        return None  # Not recorded.
+    if seconds < _UNIX_EPOCH_MP4_SECONDS:
+        logger.info(
+            "A movie header records %d, before 1970; reading it as Unix time",
+            seconds,
+        )
+        seconds += _UNIX_EPOCH_MP4_SECONDS
+    latest = datetime.now(timezone.utc) + _MOVIE_DATE_LEEWAY - _MP4_EPOCH
+    if seconds > latest.total_seconds():
+        logger.warning(
+            "Not dating a movie from its header: %d seconds since 1904 is "
+            "in the future",
+            seconds,
+        )
+        return None
+    return _MP4_EPOCH + timedelta(seconds=seconds)
+
+
+def _mp4_tags(handle, file_size: int) -> dict:
+    """The text tags of an MP4 or MOV file, read off its ``moov`` box."""
+    moov = _read_moov(handle, file_size)
     tags: dict = {}
     top = dict(_boxes(moov))
     user = dict(_boxes(top.get(b"udta", b"")))
@@ -229,6 +299,7 @@ class VideoUtils:
         if os.path.splitext(file_path)[1].lower() != ".gif":
             return False
         try:
+            require_regular_file(file_path)
             with Image.open(file_path) as img:
                 # is_animated only looks for a second frame; n_frames walks
                 # the whole file.
@@ -260,6 +331,7 @@ class VideoUtils:
         container, and a file that cannot be parsed, answers ``{}``.
         """
         try:
+            require_regular_file(file_path)
             with open(file_path, "rb") as handle:
                 file_size = os.fstat(handle.fileno()).st_size
                 if handle.read(4) == _EBML_MAGIC:
@@ -291,49 +363,54 @@ class VideoUtils:
     def extract_created_at_from_bytes(data: bytes) -> Optional[datetime]:
         """Extract the recording creation time from MP4/MOV container bytes.
 
-        Scans for the ``mvhd`` (movie header) ISOM box and reads its
-        ``creation_time`` field, converting from the MP4 epoch (1904-01-01
-        UTC) to a timezone-aware UTC datetime.
+        Reads the ``creation_time`` field of the ``mvhd`` (movie header) box
+        inside the top-level ``moov`` box, converting from the MP4 epoch
+        (1904-01-01 UTC) to a timezone-aware UTC datetime. Top-level boxes are
+        stepped over by their size, so the media data is never read as a
+        header, and a file that is not a movie has no ``moov`` box to find.
+        The first ``moov`` is the one read, as ffmpeg does and as the tags are.
+        A time before 1970 is read as counting from 1970, as ffmpeg and
+        ExifTool read it. A time more than a day ahead of now is refused.
 
         Args:
-            data: Raw video file bytes.
+            data: Raw file bytes.
 
         Returns:
             UTC datetime if found, or None if no valid timestamp is present.
         """
-        pos = 0
-        while pos < len(data) - 8:
-            idx = data.find(b"mvhd", pos)
-            if idx < 4:
-                # Need at least 4 bytes before 'mvhd' for the box size field.
-                break
-            version_pos = idx + 4  # byte immediately after the 4-byte box type
-            if version_pos >= len(data):
-                break
-            version = data[version_pos]
-            # Layout after box type: [version:1][flags:3][creation_time:4 or 8]
-            ct_pos = version_pos + 4  # skip version (1) + flags (3)
-            try:
-                if version == 0:
-                    if ct_pos + 4 > len(data):
-                        break
-                    ct_val = struct.unpack(">I", data[ct_pos : ct_pos + 4])[0]
-                elif version == 1:
-                    if ct_pos + 8 > len(data):
-                        break
-                    ct_val = struct.unpack(">Q", data[ct_pos : ct_pos + 8])[0]
-                else:
-                    pos = idx + 4
-                    continue
-            except struct.error:
-                pos = idx + 4
-                continue
-            if ct_val == 0:
-                # Unset / epoch-0 means not recorded.
-                pos = idx + 4
-                continue
-            return _MP4_EPOCH + timedelta(seconds=ct_val)
-        return None
+        moov = next(
+            (box for kind, box in _boxes(memoryview(data)) if kind == b"moov"), b""
+        )
+        return _movie_created_at(dict(_boxes(moov)).get(b"mvhd"))
+
+    @staticmethod
+    def extract_created_at_from_file(file_path: str) -> Optional[datetime]:
+        """The recording time in an MP4 or MOV file's movie header, as
+        ``extract_created_at_from_bytes`` reads it, but off the file: only box
+        headers and the start of the movie header are read, so neither the
+        media data nor the sample tables in ``moov`` are.
+
+        Returns ``None`` when the file carries no time or its header cannot be
+        parsed. A file that cannot be read raises ``OSError``: it cannot be
+        imported either, so it is not given its modified time as a date.
+        """
+        try:
+            with open(file_path, "rb") as handle:
+                file_size = os.fstat(handle.fileno()).st_size
+                moov = _find_box(handle, 0, file_size, b"moov")
+                if moov is None:
+                    return None
+                offset, size = moov
+                header = _find_box(handle, offset, offset + size, b"mvhd")
+                if header is None:
+                    return None
+                handle.seek(header[0])
+                # Version, flags and the creation time are the first 12 bytes.
+                return _movie_created_at(handle.read(min(header[1], 12)))
+        # A 64-bit box size can be an offset no seek takes (ValueError).
+        except (struct.error, ValueError) as exc:
+            logger.debug("Could not read the movie header of %s: %s", file_path, exc)
+            return None
 
     @staticmethod
     def describe(file_path: str) -> Optional[dict]:
@@ -381,7 +458,20 @@ class VideoUtils:
         A released capture reads as one that did not open, which callers
         already handle. Opening decodes one frame to probe the stream; the
         check spares every read after it.
+
+        Anything but a regular file, such as a named pipe, is not opened at
+        all: opening a pipe waits for a writer.
         """
+        try:
+            require_regular_file(file_path)
+        except FileNotFoundError as exc:
+            # A file gone since it was listed is routine; callers already
+            # handle the capture that did not open.
+            logger.debug("Not reading %s: %s", file_path, exc)
+            return cv2.VideoCapture()
+        except OSError as exc:
+            logger.warning("Not reading %s: %s", file_path, exc)
+            return cv2.VideoCapture()
         cap = cv2.VideoCapture(file_path, *args)
         width = int(cap.get(cv2.CAP_PROP_FRAME_WIDTH))
         height = int(cap.get(cv2.CAP_PROP_FRAME_HEIGHT))
@@ -458,28 +548,175 @@ class VideoUtils:
         return frames
 
     @staticmethod
-    def storyboard_frame_indices(total_frames: int, count: int) -> List[int]:
-        """The frame each of *count* storyboard tiles shows, first to last.
+    def _next_frame_time(cap: cv2.VideoCapture, previous_ms: float) -> float:
+        """The time in ms of the frame just grabbed, *previous_ms* being the
+        time of the frame before it.
 
-        Tile ``i`` is frame ``round(i * (total - 1) / (count - 1))``, so the
-        first tile is frame 0 and the last the clip's final frame, and tile
-        ``i`` sits at ``i / (count - 1)`` of the clip's length - the time the
-        lightbox seeks to when the tile is clicked. A clip shorter than
-        *count* repeats frames rather than giving fewer tiles.
+        An AVI keeps no display times, so on one with B-frames (most old
+        DivX and Xvid files) the last one or two frames come out of the
+        decoder without a time, and OpenCV reads that back as 0. Such a frame
+        is one frame interval after the one before it.
+        """
+        moment = cap.get(cv2.CAP_PROP_POS_MSEC)
+        if moment == 0.0 and previous_ms > 0.0:
+            fps = cap.get(cv2.CAP_PROP_FPS)
+            return previous_ms + (1000.0 / fps if fps > 0 else 0.0)
+        return moment
+
+    @staticmethod
+    def _read_stopped_early(
+        cap: cv2.VideoCapture, last_ms: float, target_ms: float
+    ) -> bool:
+        """Whether a read that ended at *last_ms*, before *target_ms*, broke
+        off in a damaged stretch instead of reaching the end of the clip.
+
+        ``grab()`` fails the same way for both. Only a break has frames
+        after it, so this seeks to the end and looks for one more than
+        ``_FRAME_AT_MARGIN_MS`` later. Less does not count: a seek can reach
+        a few frames that reading on does not, at the end of a file that was
+        cut off. Moves the capture, unless the target is that near.
+        """
+        if target_ms - last_ms <= _FRAME_AT_MARGIN_MS:
+            return False
+        cap.set(cv2.CAP_PROP_POS_FRAMES, cap.get(cv2.CAP_PROP_FRAME_COUNT) - 1)
+        return (
+            cap.grab()
+            and cap.get(cv2.CAP_PROP_POS_MSEC) > last_ms + _FRAME_AT_MARGIN_MS
+        )
+
+    @staticmethod
+    def frame_at(cap: cv2.VideoCapture, target_ms: float) -> Optional[tuple]:
+        """The frame on screen at *target_ms* into the clip, and its own time.
+
+        That is the last frame whose timestamp is at or before the target,
+        the one a paused player shows: a browser's ``<video>`` and mpv both
+        pick it. ``(BGR array, time in ms)``, or ``None`` when that frame, or
+        one decoded on the way to it, cannot be read. A target past the last
+        frame gives the last frame, and one before the first gives the first,
+        as a player clamps a seek to the clip.
+
+        OpenCV's own seeks do not land there on a variable frame rate.
+        ``CAP_PROP_POS_MSEC`` and ``CAP_PROP_POS_FRAMES`` both become a frame
+        number at the average rate, and then a count of decoded frames, so a
+        clip that is 60 fps in one stretch and 5 fps in another lands seconds
+        off. Near the end the count can run out, and the seek reports success
+        while the next read fails. The time ``CAP_PROP_POS_MSEC`` reads back
+        after a ``grab()`` is exact, though: it is the decoded frame's own
+        timestamp. So this seeks to a point before the target, checks where
+        it landed, seeks further back if it landed late or nowhere, and then
+        reads forward to the target. That costs about one keyframe interval
+        of decoding per call, whatever the clip's length.
+        """
+        margin = _FRAME_AT_MARGIN_MS
+        while True:
+            start = max(0.0, target_ms - margin)
+            cap.set(cv2.CAP_PROP_POS_MSEC, start)
+            if cap.grab():
+                landed = cap.get(cv2.CAP_PROP_POS_MSEC)
+                # From the very start, the first frame is the earliest there
+                # is, even when its own time is after the target.
+                if landed <= target_ms + _FRAME_TIME_EPSILON_MS or start == 0.0:
+                    break
+            elif start == 0.0:
+                return None
+            margin *= 2
+        ok, frame = cap.retrieve()
+        if not ok or frame is None:
+            return None
+        while cap.grab():
+            moment = VideoUtils._next_frame_time(cap, landed)
+            if moment > target_ms + _FRAME_TIME_EPSILON_MS:
+                break
+            ok, later = cap.retrieve()
+            if not ok or later is None:
+                # The frame on screen is this one or a later one, so an
+                # earlier frame would be the wrong answer.
+                return None
+            frame, landed = later, moment
+        else:
+            if VideoUtils._read_stopped_early(cap, landed, target_ms):
+                return None
+        return frame, landed
+
+    @staticmethod
+    def storyboard_moments(length_ms: float, count: int) -> List[float]:
+        """When each of *count* storyboard tiles is, in ms from the first frame.
+
+        Tile ``i`` is ``i / (count - 1)`` of the clip's length, the moment
+        the lightbox seeks to when the tile is clicked, so the first tile is
+        the first frame and the last the final one.
         """
         if count <= 1:
-            return [0]
-        return [round(i * (total_frames - 1) / (count - 1)) for i in range(count)]
+            return [0.0]
+        return [length_ms * i / (count - 1) for i in range(count)]
+
+    @staticmethod
+    def storyboard_frame_indices(
+        frame_times: List[float], moments: List[float], file_path: str = ""
+    ) -> List[int]:
+        """The frame each storyboard tile shows, from every frame's timestamp
+        in decoding order, or ``[]`` when the times say nothing.
+
+        Each tile is the last frame at or before its moment, measured from
+        the first frame's time: the frame a paused browser shows when the
+        tile is clicked. A clip shorter than its tiles repeats frames rather
+        than giving fewer.
+
+        A decoder hands frames over in display order, so their times rise.
+        A broken file can repeat a time or go back. Such frames are put in
+        time order and those within 1 ms of an earlier one dropped, which is
+        what a browser does with them, so the tiles still match what it
+        shows. Fewer than two distinct times leave no timeline to place
+        tiles on: ``[]``, so no strip is made.
+        """
+        kept = []
+        for moment, index in sorted(
+            (time, index) for index, time in enumerate(frame_times)
+        ):
+            if kept and moment - kept[-1][0] < _FRAME_TIME_DEDUP_MS:
+                continue
+            kept.append((moment, index))
+        if len(kept) < 2:
+            logger.warning(
+                "Storyboard: %s has %d distinct frame time(s) in %d frames; "
+                "no storyboard is made",
+                file_path,
+                len(kept),
+                len(frame_times),
+            )
+            return []
+        reordered = [index for _, index in kept] != list(range(len(frame_times)))
+        if reordered:
+            logger.info(
+                "Storyboard: %s repeats or goes back in %d of its %d frame "
+                "times; they are ordered by time as a player shows them",
+                file_path,
+                len(frame_times) - len(kept),
+                len(frame_times),
+            )
+        times = [moment for moment, _ in kept]
+        first = times[0]
+        return [
+            kept[
+                max(
+                    0,
+                    bisect.bisect_right(times, first + moment + _FRAME_TIME_EPSILON_MS)
+                    - 1,
+                )
+            ][1]
+            for moment in moments
+        ]
 
     @staticmethod
     def extract_storyboard_frames(file_path: str, count: int) -> List[Image.Image]:
         """*count* evenly spaced frames of a video, as RGB images, or ``[]``.
 
+        Tile ``i`` is the frame on screen ``i / (count - 1)`` of the clip's
+        length after its first frame (``storyboard_moments``), the length
+        being its frame count over its frame rate, as ``describe`` reports it.
         All or nothing: a strip with one tile missing would put every later
-        tile at the wrong time, so if any needed frame cannot be read the
-        whole strip is refused, with a warning naming the file and the frame.
-        ``extract_video_frames`` is not reused because it drops failures
-        without saying which, so its frames cannot be mapped back to tiles.
+        tile at the wrong time, so if any tile cannot be read the whole strip
+        is refused, with a warning naming the file and the moment.
         A clip of up to ``STORYBOARD_READ_THROUGH_MAX_FRAMES`` is read straight
         through (see there); a longer one is sought tile by tile.
         """
@@ -490,63 +727,86 @@ class VideoUtils:
                 return []
             # WebM and MKV may report an estimate here, 0 when there is none.
             total = int(cap.get(cv2.CAP_PROP_FRAME_COUNT))
-            if total <= 1:
+            fps = cap.get(cv2.CAP_PROP_FPS)
+            if total <= 1 or not fps > 0:
                 logger.warning(
-                    "Storyboard: %s reports %d frame(s); no storyboard is made",
+                    "Storyboard: %s reports %d frame(s) at %s fps; no "
+                    "storyboard is made",
                     file_path,
                     total,
+                    fps,
                 )
                 return []
+            moments = VideoUtils.storyboard_moments(total * 1000.0 / fps, count)
             if total <= STORYBOARD_READ_THROUGH_MAX_FRAMES:
-                return VideoUtils._read_through_storyboard_frames(file_path, count)
-            tile_indices = VideoUtils.storyboard_frame_indices(total, count)
-            frames = {}
-            for idx in sorted(set(tile_indices)):
-                ok = cap.set(cv2.CAP_PROP_POS_FRAMES, idx)
-                ret, frame = cap.read() if ok else (False, None)
-                if not ret or frame is None:
+                return VideoUtils._read_through_storyboard_frames(file_path, moments)
+            if not cap.grab():
+                logger.warning(
+                    "Storyboard: could not read the first frame of %s; no "
+                    "storyboard is made",
+                    file_path,
+                )
+                return []
+            first = cap.get(cv2.CAP_PROP_POS_MSEC)
+            by_time = {}
+            tiles = []
+            for moment in moments:
+                found = VideoUtils.frame_at(cap, first + moment)
+                if found is None:
                     logger.warning(
-                        "Storyboard: could not read frame %d of %d in %s; no "
-                        "storyboard is made",
-                        idx,
-                        total,
+                        "Storyboard: could not read the frame at %.0f ms of %s; "
+                        "no storyboard is made",
+                        moment,
                         file_path,
                     )
                     return []
-                frames[idx] = Image.fromarray(cv2.cvtColor(frame, cv2.COLOR_BGR2RGB))
-            return [frames[idx] for idx in tile_indices]
+                frame, landed = found
+                if landed not in by_time:
+                    by_time[landed] = Image.fromarray(
+                        cv2.cvtColor(frame, cv2.COLOR_BGR2RGB)
+                    )
+                tiles.append(by_time[landed])
+            return tiles
         finally:
             cap.release()
 
     @staticmethod
     def _read_through_storyboard_frames(
-        file_path: str, count: int
+        file_path: str, moments: List[float]
     ) -> List[Image.Image]:
         """The storyboard frames of a short clip, read in order, or ``[]``.
 
-        One pass counts the frames that can really be decoded, so the last tile
-        is the clip's true final frame; a second keeps the tiles' frames.
+        One pass notes when each frame that can really be decoded shows, so
+        every tile is the frame at its moment and the last tile the clip's
+        true final frame; a second keeps the tiles' frames.
         """
         cap = VideoUtils.open_capture(file_path)
         try:
-            total = 0
+            times = []
             while cap.grab():
-                total += 1
+                times.append(
+                    VideoUtils._next_frame_time(cap, times[-1] if times else 0.0)
+                )
+            if times and VideoUtils._read_stopped_early(
+                cap, times[-1], times[0] + moments[-1]
+            ):
+                logger.warning(
+                    "Storyboard: could not read past %.0f ms of %s; no "
+                    "storyboard is made",
+                    times[-1] - times[0],
+                    file_path,
+                )
+                return []
         finally:
             cap.release()
-        if total <= 1:
-            logger.warning(
-                "Storyboard: %s decodes %d frame(s); no storyboard is made",
-                file_path,
-                total,
-            )
+        tile_indices = VideoUtils.storyboard_frame_indices(times, moments, file_path)
+        if not tile_indices:
             return []
-        tile_indices = VideoUtils.storyboard_frame_indices(total, count)
         wanted = set(tile_indices)
         frames = {}
         cap = VideoUtils.open_capture(file_path)
         try:
-            for idx in range(tile_indices[-1] + 1):
+            for idx in range(max(wanted) + 1):
                 ret = cap.grab()
                 frame = None
                 if ret and idx in wanted:
@@ -557,7 +817,7 @@ class VideoUtils:
                         "Storyboard: could not read frame %d of %d in %s; no "
                         "storyboard is made",
                         idx,
-                        total,
+                        len(times),
                         file_path,
                     )
                     return []
@@ -583,7 +843,7 @@ class VideoUtils:
         Returns:
             List of PIL.Image objects.
         """
-        cap = cv2.VideoCapture(file_path)
+        cap = VideoUtils.open_capture(file_path)
         if not cap.isOpened():
             return []
 
@@ -591,7 +851,13 @@ class VideoUtils:
         cap.release()
 
         if total_frames <= 0:
-            total_frames = 1
+            # A WebM or MKV written without a duration, as a browser's
+            # recorder writes one, reports no frame count or a negative one.
+            # There is nothing to space frames over, so the first is read.
+            frame = VideoUtils.read_first_video_frame_bgr(file_path)
+            if frame is None:
+                return []
+            return [Image.fromarray(cv2.cvtColor(frame, cv2.COLOR_BGR2RGB))]
 
         if count == 1:
             indices = [0]

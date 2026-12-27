@@ -1677,6 +1677,18 @@ describe("DedupCompareDialog: mixed mode asks a different question", () => {
     const cell = cellOf(cards[3], "Match").find(".dc-val");
     expect(cell.text()).toBe("–");
     expect(cell.attributes("data-tip")).toContain("nothing to compare this");
+    // The dash alone is silent to a screen reader; the cell names what it means.
+    expect(cell.attributes("role")).toBe("img");
+    expect(cell.attributes("aria-label")).toBe("Match count unknown");
+  });
+
+  it("names no label on a measured match", () => {
+    const cell = cellOf(mountMixed().findAll(".dc-card")[0], "Match").find(
+      ".dc-val",
+    );
+    expect(cell.text()).toBe("97%");
+    expect(cell.attributes("role")).toBeUndefined();
+    expect(cell.attributes("aria-label")).toBeUndefined();
   });
 
   it("chips the gap on the stranger's Match value and nowhere else", () => {

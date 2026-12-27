@@ -58,8 +58,11 @@ vi.mock("../../utils/apiClient", () => ({
   isReadOnly: { value: false },
 }));
 
+const getStackMock = vi.fn(async () => null);
+
 vi.mock("../../api/stacks", () => ({
   listStackPictures: vi.fn(async () => ({ pictures: [] })),
+  getStack: (...a) => getStackMock(...a),
 }));
 
 enableAutoUnmount(afterEach);
@@ -146,6 +149,38 @@ describe("Lightbox follows a picture created while it was open", () => {
   });
 });
 
+// The URL names the picture on screen (`?overlay=`), and only the grid writes
+// it. Arrow steps moved the lightbox without telling the grid, so the URL kept
+// the first picture and a reload went back to it.
+describe("Lightbox tells the grid where it stepped", () => {
+  const arrow = async (key) => {
+    window.dispatchEvent(new KeyboardEvent("keydown", { key }));
+    await flush();
+  };
+
+  it("emits show-picture for each arrow step, and nothing on open", async () => {
+    setActivePinia(createPinia());
+    const wrapper = await openLightboxOn(374, [
+      { id: 374, tags: [] },
+      { id: 375, tags: [] },
+      { id: 376, tags: [] },
+    ]);
+    expect(wrapper.emitted("show-picture")).toBeUndefined();
+
+    await arrow("ArrowRight");
+    expect(shownId(wrapper)).toBe(375);
+    expect(wrapper.emitted("show-picture")?.at(-1)).toEqual([375]);
+    // The grid answers by moving `initialImageId` to the same picture.
+    await wrapper.setProps({ initialImageId: 375 });
+    await flush();
+
+    await arrow("ArrowRight");
+    expect(shownId(wrapper)).toBe(376);
+    expect(wrapper.emitted("show-picture")?.at(-1)).toEqual([376]);
+    expect(wrapper.emitted("show-picture")).toHaveLength(2);
+  });
+});
+
 // A run started from the grid ends while the lightbox is open (#1862). The
 // grid holds `picture_imported` inserts back until the lightbox closes, so the
 // result is in no list the lightbox has: `showRunResult` reads it by id, as
@@ -186,5 +221,48 @@ describe("Lightbox steps to a finished run's picture", () => {
     await flush();
     expect(shownId(wrapper)).toBe(9);
     expect(wrapper.emitted("show-picture")).toBeUndefined();
+  });
+});
+
+// A filter run (Skin detail's blemish layer) stacks its result with the picture
+// it was made from. The frozen snapshot still has that picture unstacked, and
+// the result's grid row carries no count, so the stack chip had nothing to
+// agree on and stayed hidden until something else re-read the stack.
+describe("Lightbox shows the stack chip on a result that stacked itself", () => {
+  it("re-reads the stack so the original and the result both join it", async () => {
+    setActivePinia(createPinia());
+    getStackMock.mockClear();
+    getMock.mockImplementation(async (url) => {
+      if (url.includes("/metadata")) return { data: { tags: [] } };
+      if (url.includes("id=32")) {
+        return { data: [{ id: 32, stack_id: "s2", tags: [] }] };
+      }
+      return { data: [] };
+    });
+    getStackMock.mockImplementation(async () => ({
+      id: "s2",
+      picture_ids: [7, 32],
+    }));
+    const wrapper = await openLightboxOn(7, [
+      { id: 7, tags: [] },
+      { id: 9, tags: [] },
+    ]);
+    wrapper.vm.showPicture(32);
+    await flush();
+    await flush();
+    await flush();
+    expect(shownId(wrapper)).toBe(32);
+    expect(getStackMock).toHaveBeenCalledWith("s2");
+    expect(wrapper.find(".lightbox-stack-chip").text()).toContain(
+      "2 of 2 in this stack",
+    );
+
+    // The chip's previous arrow reaches the original, now a member too.
+    await wrapper.find(".lightbox-stack-chip-step").trigger("click");
+    await flush();
+    expect(shownId(wrapper)).toBe(7);
+    expect(wrapper.find(".lightbox-stack-chip").text()).toContain(
+      "1 of 2 in this stack",
+    );
   });
 });

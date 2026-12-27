@@ -75,3 +75,16 @@ def scope_id_subquery(
         conn.exec_driver_sql(f"INSERT INTO {name} (id) VALUES (?)", rows)
     scope = table(name, column("id", Integer))
     return sa_select(scope.c.id)
+
+
+def without_ids(stmt, session: Session, ids: Iterable[int], id_column):
+    """*stmt* with the rows whose *id_column* is in *ids* left out.
+
+    The filter every finder and every "remaining" count applies to the
+    pictures the unprocessable-image registry holds. Through
+    :func:`scope_id_subquery`, so a held set of any size binds no per-id
+    parameters. An empty *ids* returns *stmt* unchanged, without a temp table.
+    """
+    if not ids:
+        return stmt
+    return stmt.where(id_column.notin_(scope_id_subquery(session, ids)))

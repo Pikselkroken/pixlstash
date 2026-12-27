@@ -991,6 +991,13 @@
   color: rgb(var(--v-theme-sidebar-text));
 }
 
+/* High Contrast: the rail in Highlight, as on the selected row. */
+@media (forced-colors: active) {
+  .sidebar-section-header--holds-view {
+    border-left-color: Highlight;
+  }
+}
+
 /* What a folded head hides: Review's Inbox count and Duplicates dot, People's
    and Sets' totals. Row-count type, not the head's caps. */
 .sidebar-section-summary {

@@ -128,7 +128,9 @@ def create_router(server) -> APIRouter:
         description=(
             "Clusters the person's faces (one a picture) by "
             "average-linkage on cosine distance: groups merge while the mean "
-            "likeness between their faces clears `threshold`. Each member "
+            "likeness between their faces clears `threshold`. Past 5,000 faces "
+            "a sample of 5,000 is clustered and every other face joins the "
+            "cluster it is most like, when that clears `threshold`. Each member "
             "carries its likeness to its cluster's centre. A face that matches "
             "no one is listed under `unclustered`. With `centre`, `centred` "
             "also ranks every face by likeness to that picture's face (422 "
@@ -179,7 +181,7 @@ def create_router(server) -> APIRouter:
                 status_code=422,
                 detail=f"Picture {centre} is not one of this person's faces.",
             )
-        # ponytail: a re-centre re-runs the clustering below (about 1 s at 5k
+        # ponytail: a re-centre re-runs the clustering below (about 3 s at 5k
         # faces); cache it keyed like person_cluster_ids if that is felt.
         clusters, unclustered = face_clusters.cluster_faces(
             [(face.picture_id, face.vector) for face in faces], threshold

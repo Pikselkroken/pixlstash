@@ -1,10 +1,13 @@
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import { join } from 'node:path';
 import { describe, it } from 'node:test';
 import {
   OVERLAY_FALLBACK_MESSAGE,
   OverlayFallbackHooks,
   launchWithOverlayFallback,
 } from '../src/backend/BackendManager';
+import { overlayMayBeAtFault, StartupTimeoutError } from '../src/backend/ServerProcess';
 import { Accel } from '../src/config';
 
 /** Recording hooks: every effect is captured; `failOn` makes start() reject for those accels. */
@@ -152,5 +155,47 @@ describe('launchWithOverlayFallback — IPC handler-shaped flows (accel:use / ac
 
     assert.ok(overlayDirsOnDisk.has('cu128'), 'the installed overlay dir survives the failed start');
     assert.equal(activeAccel, null, 'only the active state was cleared');
+  });
+});
+
+describe('a GPU runtime that hangs falls back to the CPU', () => {
+  it('accel:use shape: a start that times out ends on the CPU with no overlay active', async () => {
+    // No upgrade record, so the start window closed: the pack hung. The
+    // fallback must run, or the pack stays active with no server running.
+    let activeAccel: Accel | null = null;
+    const starts: Array<Accel | null> = [];
+    const hooks: OverlayFallbackHooks = {
+      start: async (accel) => {
+        starts.push(accel);
+        if (accel === 'cu128') throw new StartupTimeoutError(120_000, 'server.log');
+      },
+      deactivateOverlay: async () => {
+        activeAccel = null;
+      },
+      notify: () => {},
+      log: () => {},
+      shouldFallback: overlayMayBeAtFault,
+    };
+
+    activeAccel = 'cu128';
+    await launchWithOverlayFallback('cu128', hooks);
+
+    assert.deepEqual(starts, ['cu128', null], 'CPU retry happened');
+    assert.equal(activeAccel, null, 'the pack is no longer active');
+  });
+});
+
+/**
+ * Source text: `main.ts` boots Electron when imported, so its hooks cannot be
+ * called here (the same reason accelIpcValidation.test.ts reads it).
+ */
+describe('startWithOverlayFallback in main.ts', () => {
+  const main = readFileSync(join(__dirname, '..', '..', 'src', 'main.ts'), 'utf8');
+
+  it('decides the fallback with the predicate tested above', () => {
+    // Every launch, accel:use, accel:install and accel:remove included, goes
+    // through startWithOverlayFallback, and it is the one shouldFallback.
+    assert.equal(main.match(/shouldFallback:/g)?.length, 1);
+    assert.match(main, /shouldFallback: overlayMayBeAtFault,/);
   });
 });

@@ -15,7 +15,6 @@ from pixlstash.hub.workflow_card_reads import (
 from pixlstash.hub.workflows import record_api_graph, record_reduction
 from pixlstash.pixl_logging import get_logger
 from pixlstash.services.a1111_recipe import reduce_a1111
-from pixlstash.services.scrapheap_service import file_location_is_unreachable
 from pixlstash.services.workflow_ghost_service import enqueue_ghost_cascade_in_session
 from pixlstash.services.workflow_hash import HASH_VERSION, WorkflowGraphError
 from pixlstash.services.workflow_inbox import content_hash as document_content_hash
@@ -166,9 +165,8 @@ class ComfyUIExtractionTask(BaseTask):
                 # Held, not marked checked, while its drive is unplugged: the
                 # finder looks only for an unchecked picture. Another stage may
                 # have held it first.
-                if resolved and (
-                    self._db.unprocessable_images.mark_unreachable(pic.id, resolved)
-                    or file_location_is_unreachable(resolved, ())
+                if resolved and self._db.unprocessable_images.hold_if_unreachable(
+                    pic.id, resolved
                 ):
                     continue
                 # Write the sentinel so the finder never re-queues this picture.
