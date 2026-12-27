@@ -67,8 +67,12 @@ from pixlstash.utils.media_files import (
     in_library_data_folder,
     is_cached_render,
     is_hidden_entry,
+    is_in_system_folder,
     is_supported_media_file,
     library_data_folders,
+    walk_storable,
+    warn_missing_kept,
+    warn_search_incomplete,
 )
 from pixlstash.pixl_logging import get_logger
 from pixlstash.services.layout_move_service import (
@@ -79,8 +83,11 @@ from pixlstash.services.layout_move_service import (
 from pixlstash.services.move_reconciliation_service import record_pending_reviews
 from pixlstash.utils.library_layout import DEFAULT_LAYOUT, parse_layout
 from pixlstash.utils.reference_folder_watcher import ROOT_INTERNAL_DIRS, _DEBOUNCE_S
-from pixlstash.utils.path_utils import path_is_within
-from pixlstash.utils.reference_folder_validator import folder_unreadable
+from pixlstash.utils.path_utils import open_resolved, path_is_within
+from pixlstash.utils.reference_folder_validator import (
+    folder_unreadable,
+    open_reference_picture,
+)
 from pixlstash.utils.service.caption_utils import replace_tags_from_caption_file
 from pixlstash.utils.service.smart_score_invalidation import (
     invalidate_on_anomaly_change,
@@ -206,6 +213,7 @@ class ReferenceFolderScanTask(BaseTask):
         on_root_scanned=None,
         on_root_skipped=None,
         revoke_removed=None,
+        open_picture=None,
         changed_paths: frozenset[str] = frozenset(),
     ):
         super().__init__(
@@ -240,6 +248,14 @@ class ReferenceFolderScanTask(BaseTask):
         # the Scrapheap (a share link does not follow a picture there) and when
         # a binned row gives its path up to a different file.
         self._revoke_removed = revoke_removed
+        # ``Vault.open_picture``, which refuses a reference folder's link into a
+        # protected folder, so it is not indexed. Without a vault, only this
+        # library's own folder and the system folders are protected.
+        self._open_picture = open_picture or (
+            lambda path: open_reference_picture(
+                path, [database.image_root], [resolved_path]
+            )
+        )
         # Files the watcher saw change since the folder's last scan; see
         # _rehash_changed_files(). Left holding only the files it could not
         # read: the finder keeps what a scan hands back for the folder's next
@@ -418,12 +434,17 @@ class ReferenceFolderScanTask(BaseTask):
         # REMEMBERED, not merely skipped: a kept row costs one stale record
         # until the next scan, a wrong delete costs the pictures.
         unscanned_roots: list[str] = []
+        # Of those, the ones that belong to this folder and should have been
+        # looked at. A picture missing from anywhere in it may be in there now.
+        unsearched: list[str] = []
 
         def _walk_error(exc: OSError) -> None:
             # os.walk swallows listdir/scandir failures silently by default,
             # which turns an unreadable directory into an empty one.
             failed = getattr(exc, "filename", None) or resolved
             unscanned_roots.append(failed)
+            if not is_in_system_folder(failed, resolved):
+                unsearched.append(failed)
             logger.warning(
                 "Reference folder %s: could not list %s (%s); the records under "
                 "it are kept rather than removed.",
@@ -439,7 +460,10 @@ class ReferenceFolderScanTask(BaseTask):
         if not self._is_root and os.path.ismount(os.path.realpath(resolved)):
             found_mounts.add(".")
 
-        for root, dirs, files in os.walk(resolved, topdown=True, onerror=_walk_error):
+        unstorable: list[str] = []
+        for root, dirs, files in walk_storable(
+            resolved, onerror=_walk_error, left_out=unstorable
+        ):
             # Prune subdirectories that are roots of other reference folders so
             # their files are only indexed by their own scan task; dot-folders,
             # which are nobody's pictures - a vault's own caches or something
@@ -517,6 +541,8 @@ class ReferenceFolderScanTask(BaseTask):
             mount = os.path.normpath(os.path.join(resolved, relative))
             if not os.path.ismount(os.path.realpath(mount)):
                 unscanned_roots.append(mount)
+                if mount not in other_roots:
+                    unsearched.append(mount)
                 logger.warning(
                     "Reference folder %s: %s was a mount point and is not "
                     "mounted now; the records under it are kept rather than "
@@ -954,6 +980,13 @@ class ReferenceFolderScanTask(BaseTask):
                     self._folder_path,
                     deferred,
                 )
+            if still_missing and unstorable:
+                # After move matching and the journal, as with ``settling`` below.
+                warn_missing_kept(resolved, unstorable)
+                still_missing = []
+            if still_missing and unsearched:
+                warn_search_incomplete(resolved, unsearched[:5])
+                still_missing = []
             if still_missing and settling:
                 # After move matching and after the journal, so a rename is
                 # still followed and our own move is still repaired: what is
@@ -1990,16 +2023,22 @@ class ReferenceFolderScanTask(BaseTask):
         Returns:
             An unsaved Picture instance ready for insertion.
         """
-        if VideoUtils.is_video_file(file_path):
-            created_at = VideoUtils.extract_created_at_from_file(
-                file_path
-            ) or datetime.fromtimestamp(os.path.getmtime(file_path), tz=timezone.utc)
+        if self._is_root:
+            source = open_resolved(file_path)
         else:
-            with open(file_path, "rb") as fh:
+            source = self._open_picture(file_path)
+        with source as fh:
+            if VideoUtils.is_video_file(file_path):
+                created_at = VideoUtils.extract_created_at_from_handle(
+                    fh, file_path
+                ) or datetime.fromtimestamp(
+                    os.fstat(fh.fileno()).st_mtime, tz=timezone.utc
+                )
+            else:
                 image_bytes = fh.read()
-            created_at = ImageUtils.extract_created_at_from_metadata(
-                image_bytes, fallback_file_path=file_path
-            )
+                created_at = ImageUtils.extract_created_at_from_metadata(
+                    image_bytes, fallback_file_path=file_path
+                )
 
         width = height = None
         img_format = None
@@ -2154,8 +2193,8 @@ class ReferenceFolderScanTask(BaseTask):
         plain folder, so a scan that no longer sees it must not forget it.
         """
         # ponytail: a mount point removed for good stays recorded, so files
-        # deleted under the plain folder left behind keep their rows; add a
-        # way to forget one if that turns up in practice.
+        # deleted anywhere in this folder keep their rows; add a way to
+        # forget one if that turns up in practice.
         logger.info(
             "Reference folder %s: recording mount points %s",
             self._folder_path,
