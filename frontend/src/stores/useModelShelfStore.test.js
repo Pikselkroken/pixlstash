@@ -101,6 +101,7 @@ import {
   lookupReceipt,
   useModelShelfStore,
 } from "./useModelShelfStore";
+import { useFilterListsStore } from "./useFilterListsStore";
 import { useNoticeStore } from "./useNoticeStore";
 import { useOperationStore } from "./useOperationStore";
 
@@ -2369,6 +2370,20 @@ describe("what the base-model field completes against", () => {
     await store.editModelIds([1], { display_name: "Nope" });
     await store.loadBaseModelCompletions();
     expect(listBaseModelCompletions).toHaveBeenCalledTimes(2);
+  });
+
+  it("makes the filter lists read model names again after a rename only", async () => {
+    // Those lists answer with the shelf's names, and no event reports a rename.
+    const markStale = vi.spyOn(useFilterListsStore(), "markStale");
+    const store = useModelShelfStore();
+
+    editModels.mockResolvedValue({ updated: [1], fields: ["base_model"] });
+    await store.editModelIds([1], { base_model: "SDXL 1.0" });
+    expect(markStale).not.toHaveBeenCalled();
+
+    editModels.mockResolvedValue({ updated: [1], fields: ["display_name"] });
+    await store.editModelIds([1], { display_name: "New name" });
+    expect(markStale.mock.calls).toEqual([["models"], ["loras"]]);
   });
 
   it("does not ask again on every keystroke when the fetch failed", async () => {
