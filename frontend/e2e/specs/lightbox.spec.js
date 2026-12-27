@@ -36,6 +36,86 @@ test.describe('image lightbox', () => {
     await expect(lightbox.root).toBeHidden()
   })
 
+  // Pictures loaded ahead (#3879) are only worth it if the browser shows a
+  // held one again without asking the server, which the picture route's
+  // "always revalidate" rule would otherwise make it do. Only a real browser
+  // can say so.
+  test('a step or click onto a picture loaded ahead asks for nothing again', async ({
+    page,
+    lightbox,
+    apiContext,
+  }) => {
+    const idIn = (url) => Number(url?.match(/\/pictures\/(\d+)\.\w+/)?.[1])
+    const asked = []
+    const loaded = new Set()
+    page.on('request', (r) => asked.push(idIn(r.url())))
+    page.on('requestfinished', (r) => loaded.add(idIn(r.url())))
+
+    // A folded stack of still pictures whose cover is on screen.
+    const listed = await apiContext.get('/api/v1/pictures', {
+      params: { fields: 'grid', limit: 1000 },
+    })
+    expect(listed.ok(), await listed.text()).toBe(true)
+    const stackIds = [
+      ...new Set((await listed.json()).map((p) => p.stack_id).filter(Boolean)),
+    ]
+    let cover = null
+    let members = []
+    for (const stackId of stackIds) {
+      const res = await apiContext.get(`/api/v1/stacks/${stackId}/pictures`)
+      expect(res.ok(), await res.text()).toBe(true)
+      members = (await res.json()).map((p) => p.id)
+      cover = page.locator(`.thumbnail-card:has([src*="/thumbnails/${members[0]}."])`)
+      if (members.length > 1 && (await cover.isVisible())) break
+      cover = null
+    }
+    expect(cover, 'a stack with its cover on screen').not.toBeNull()
+
+    /** Do `act`, which shows picture `id`, once that was loaded ahead. */
+    const showsWithoutAsking = async (id, act) => {
+      await expect.poll(() => loaded.has(id)).toBe(true)
+      asked.length = 0
+      await act()
+      await expect
+        .poll(async () => idIn(await lightbox.mainImage.getAttribute('src')))
+        .toBe(id)
+      await expect
+        .poll(() => lightbox.mainImage.evaluate((img) => img.complete && img.naturalWidth > 0))
+        .toBe(true)
+      expect(asked).not.toContain(id)
+    }
+
+    await lightbox.openFromGrid(cover)
+    await showsWithoutAsking(members[1], () => page.keyboard.press('Shift+ArrowRight'))
+
+    // Reloaded, so nothing is left in the browser from the first open.
+    await lightbox.close()
+    await page.reload()
+    loaded.clear()
+    await lightbox.openFromGrid(cover)
+    /** The ids of the thumbs wholly in view, left to right. */
+    const thumbsInView = () =>
+      page.evaluate(() => {
+        const view = document.querySelector('.filmstrip-viewport').getBoundingClientRect()
+        return [...document.querySelectorAll('.filmstrip-thumb')]
+          .map((el) => ({ el, box: el.getBoundingClientRect() }))
+          .filter(({ box }) => box.left >= view.left && box.right <= view.right)
+          .sort((a, b) => a.box.left - b.box.left)
+          .map(({ el }) =>
+            Number(el.querySelector('img')?.src.match(/\/thumbnails\/(\d+)\./)?.[1]),
+          )
+      })
+    const inView = await thumbsInView()
+    // The stack is folded, so the thumb after its cover is the next cover.
+    const nextCover = inView[inView.indexOf(members[0]) + 1]
+    await showsWithoutAsking(nextCover, () => page.keyboard.press('Control+ArrowRight'))
+
+    const edge = (await thumbsInView()).at(-1)
+    await showsWithoutAsking(edge, () =>
+      page.locator(`.filmstrip-thumb:has([src*="/thumbnails/${edge}."])`).click(),
+    )
+  })
+
   // The lightbox opens inside the frame (#2163): over the centre column and in
   // the rail's place, never over the title bar or the sidebar.
   test('moves nothing outside the centre column', async ({ page, grid, lightbox }) => {

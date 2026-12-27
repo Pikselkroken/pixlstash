@@ -39,6 +39,10 @@ from sqlmodel import select
 from starlette.testclient import TestClient
 
 from pixlstash.authz.gate import AUTHZ_GATE_ENFORCING, AuthzGate
+from pixlstash.authz.membership import (
+    SIMILARITY_SOURCE_QUERY_PARAMS,
+    SIMILARITY_SOURCE_REFUSAL_DETAIL,
+)
 from pixlstash.authz.policy import (
     AccessPolicy,
     RoutePolicy,
@@ -866,6 +870,15 @@ def test_integration_similarity_source_is_scope_checked(env):
             headers=scoped,
         )
         assert r.status_code == 403, f"mixed source list must 403 whole: {r.text}"
+
+        # An id past SQLite's 64 bits is refused like any other unknown source.
+        # The project token is the one whose set rule reads the database.
+        project_tok = _bearer(env["tokens"]["proj"])
+        for param in SIMILARITY_SOURCE_QUERY_PARAMS:
+            for headers in (scoped, project_tok):
+                r = anon.post(likeness_path, params={param: 2**63}, headers=headers)
+                assert r.status_code == 403, f"{param} past 64 bits: {r.text}"
+                assert r.json()["detail"] == SIMILARITY_SOURCE_REFUSAL_DETAIL
         r = anon.post(
             likeness_path, params={"source_set_id": env["set_id"]}, headers=scoped
         )

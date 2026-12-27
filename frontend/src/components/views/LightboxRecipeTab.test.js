@@ -64,6 +64,9 @@ let recipeThrows = false;
 // What a read of pictures by id (`/pictures?id=…&fields=grid`) answers.
 let gridRows = [];
 
+// What `GET /stacks/{id}` answers, by stack id: its members in stack order.
+let stacksById = {};
+
 // What `POST /stacks` answers; set by the tests that stack from the strip.
 const postMock = vi.fn();
 
@@ -87,6 +90,9 @@ const getMock = vi.fn(async (url) => {
   }
   if (typeof url === "string" && url.startsWith("/pictures?id=")) {
     return { data: gridRows };
+  }
+  if (typeof url === "string" && /^\/stacks\/\d+$/.test(url)) {
+    return { data: stacksById[url.slice("/stacks/".length)] };
   }
   if (typeof url === "string" && url.includes("/metadata")) {
     return { data: { id: 7, tags: [] } };
@@ -142,7 +148,10 @@ const STUBS = {
       "applyToIds",
       "comfyuiConfigured",
     ],
-    methods: { submit: (...args) => editSubmit(...args) },
+    methods: {
+      submit: (...args) => editSubmit(...args),
+      isDrafting: () => editDrafting(),
+    },
     template: "<div class='edit-stub'></div>",
   },
 };
@@ -160,6 +169,7 @@ const activeTab = (wrapper) => labelOf(wrapper.find(".inspector-tab--active"));
 
 // The Edit tab's Run, as the lightbox's Ctrl+Enter reaches it.
 const editSubmit = vi.fn();
+const editDrafting = vi.fn(() => false);
 
 async function openOn(
   id,
@@ -198,6 +208,7 @@ beforeEach(() => {
   recipeRefusal = null;
   recipeThrows = false;
   gridRows = [];
+  stacksById = {};
   getMock.mockClear();
   postMock.mockReset();
   isReadOnly.value = false;
@@ -674,6 +685,31 @@ describe("the lightbox Edit tab", () => {
     expect(wrapper.vm.compare.beforeSrc).toContain("/7");
   });
 
+  it("opens a run's comparison on Info, unless the next instruction is being typed", async () => {
+    gridRows = [{ id: 8, stack_id: "s1", tags: [], format: "png" }];
+    const showResult = async () => {
+      const wrapper = await openOn(
+        7,
+        [{ id: 7, stack_id: "s1", tags: [], format: "png" }],
+        configured,
+      );
+      await wrapper.findAll(".inspector-tab")[2].trigger("click");
+      expect(activeTab(wrapper)).toBe("Edit");
+      wrapper.vm.showRunResult(8, 7, "s1");
+      await flush();
+      await flush();
+      expect(wrapper.vm.compare).toMatchObject({ resultId: "8" });
+      return activeTab(wrapper);
+    };
+    expect(await showResult()).toBe("Info");
+    editDrafting.mockReturnValue(true);
+    try {
+      expect(await showResult()).toBe("Edit");
+    } finally {
+      editDrafting.mockReturnValue(false);
+    }
+  });
+
   it("drags the compare cut anywhere on the picture, whatever tool is in hand", async () => {
     gridRows = [{ id: 8, stack_id: "s1", tags: [], format: "png" }];
     const wrapper = await openOn(
@@ -762,9 +798,13 @@ describe("the lightbox Edit tab", () => {
       window.dispatchEvent(new KeyboardEvent("keydown", { key, bubbles: true }));
     press("b");
     expect(wrapper.vm.paint.tool.value).toBeNull();
+    // There it shows the boxes (#3811); on the Edit tab it is only the Brush.
+    expect(wrapper.vm.boxesHeld).toBe(true);
+    window.dispatchEvent(new KeyboardEvent("keyup", { key: "b" }));
     await wrapper.findAll(".inspector-tab")[2].trigger("click");
     press("b");
     expect(wrapper.vm.paint.tool.value).toBe("brush");
+    expect(wrapper.vm.boxesHeld).toBe(false);
     press("e");
     expect(wrapper.vm.paint.tool.value).toBe("eraser");
   });
@@ -854,11 +894,12 @@ describe("the lightbox Edit tab", () => {
     wrapper.vm.chromeHidden = true;
     window.dispatchEvent(new KeyboardEvent("keydown", { key: "e" }));
     await flush();
-    // Tool keys wait for the chrome; E must not bring it back as a tab key.
-    expect(wrapper.vm.chromeHidden).toBe(true);
+    // A tool key brings the chrome back first, then takes its tool (#3776).
+    expect(wrapper.vm.chromeHidden).toBe(false);
+    expect(wrapper.vm.paint.tool.value).toBe("eraser");
   });
 
-  it("keeps the chrome on a canvas click while the Edit tab is open", async () => {
+  it("keeps the chrome on a canvas click while an Edit tool is in hand", async () => {
     // Attached: a click on a detached target never hides the chrome at all.
     const wrapper = await openOn(7, undefined, { ...configured, attach: true });
     const shellHidden = () =>
@@ -867,10 +908,11 @@ describe("the lightbox Edit tab", () => {
     const now = vi.spyOn(Date, "now").mockReturnValue(Date.now() + 1000);
     try {
       await wrapper.findAll(".inspector-tab")[2].trigger("click");
+      wrapper.vm.paint.tool.value = "brush";
       await wrapper.find(".lightbox-canvas").trigger("click");
       expect(shellHidden()).toBe(false);
-      // On another tab the same click still hides it.
-      await wrapper.findAll(".inspector-tab")[0].trigger("click");
+      // With no tool held the same click hides it, as on any tab (#3776).
+      wrapper.vm.paint.tool.value = null;
       await wrapper.find(".lightbox-canvas").trigger("click");
       expect(shellHidden()).toBe(true);
     } finally {
@@ -878,7 +920,7 @@ describe("the lightbox Edit tab", () => {
     }
   });
 
-  it("keeps the chrome on a canvas tap while the Edit tab is open", async () => {
+  it("keeps the chrome on a canvas tap while an Edit tool is in hand", async () => {
     const wrapper = await openOn(7, undefined, configured);
     wrapper.vm.isMobile = true;
     const shellHidden = () =>
@@ -891,10 +933,11 @@ describe("the lightbox Edit tab", () => {
       await canvas.trigger("touchend");
     };
     await wrapper.findAll(".inspector-tab")[2].trigger("click");
+    wrapper.vm.paint.tool.value = "brush";
     await tap();
     expect(shellHidden()).toBe(false);
-    // On another tab the same tap still hides it.
-    await wrapper.findAll(".inspector-tab")[0].trigger("click");
+    // With no tool held the same tap hides it, as on any tab (#3776).
+    wrapper.vm.paint.tool.value = null;
     await tap();
     expect(shellHidden()).toBe(true);
   });
@@ -1024,8 +1067,8 @@ describe("the lightbox Edit tab", () => {
       Object.defineProperty(img.element, property, { configurable: true, value });
     }
     await img.trigger("load");
-    // Shift held asks for every box; with none found, the note says so.
-    wrapper.vm.shiftHeld = true;
+    // B held asks for every box; with none found, the note says so.
+    wrapper.vm.boxesHeld = true;
     await flush();
     expect(wrapper.find(".face-bbox-empty").exists()).toBe(true);
     await wrapper.findAll(".inspector-tab")[2].trigger("click");
@@ -1075,13 +1118,13 @@ describe("the lightbox Edit tab", () => {
     expect(compareButton().attributes("aria-label")).toContain("Ctrl-click");
     await compareButton().trigger("click");
     expect(wrapper.vm.compare).toBeNull();
-    // One Ctrl-click on another thumb picks it alone; Compare lays the
-    // picture on screen under it.
+    // One Ctrl-click on another thumb adds it to the picture on screen, which
+    // Compare lays under it.
     wrapper
       .findComponent({ name: "LightboxFilmstrip" })
       .vm.$emit("pick", { id: 5, index: 1 });
     await flush();
-    expect(wrapper.vm.filmstripPicks).toEqual(["5"]);
+    expect(wrapper.vm.filmstripPicks).toEqual(["7", "5"]);
     expect(compareButton().attributes("aria-disabled")).toBeUndefined();
     await compareButton().trigger("click");
     await flush();
@@ -1187,7 +1230,7 @@ describe("the lightbox Edit tab", () => {
     await flush();
     expect(wrapper.vm.compare).toBeNull();
     // Still picked, so the video can be swapped out rather than re-picked.
-    expect(wrapper.vm.filmstripPicks).toEqual(["99"]);
+    expect(wrapper.vm.filmstripPicks).toEqual(["7", "99"]);
   });
 
   // The filmstrip's right-click menu, opened on `item` at a fake thumb.
@@ -1256,23 +1299,23 @@ describe("the lightbox Edit tab", () => {
     await flush();
     await rightClickStrip(wrapper, { id: 3, index: 2 }, thumb);
     expect(stripMenu().querySelector(".ctx-label").textContent).toContain(
-      "3 pictures picked",
+      "4 pictures picked",
     );
-    // Three is not a pair.
+    // Four is not a pair.
     expect(stripVerb("compare").disabled).toBe(true);
     expect(stripVerb("compare").textContent).toContain("Pick two");
-    expect(stripVerb("save").textContent).toContain("Save 3 pictures");
-    expect(stripVerb("delete").textContent).toContain("Delete 3 pictures");
+    expect(stripVerb("save").textContent).toContain("Save 4 pictures");
+    expect(stripVerb("delete").textContent).toContain("Delete 4 pictures");
     stripVerb("delete").click();
     await flush();
     expect(wrapper.emitted("delete-picture")).toEqual([
-      [null, { ids: ["5", "3", "9"] }],
+      [null, { ids: ["7", "5", "3", "9"] }],
     ]);
     expect(stripMenu()).toBeNull();
     // The grid takes them out; only the ones it removed leave the picks.
     wrapper.vm.removePictures(["5", "9"]);
     await flush();
-    expect(wrapper.vm.filmstripPicks).toEqual(["3"]);
+    expect(wrapper.vm.filmstripPicks).toEqual(["7", "3"]);
     thumb.remove();
   });
 
@@ -1297,11 +1340,11 @@ describe("the lightbox Edit tab", () => {
     stripVerb("delete").click();
     await flush();
     expect(wrapper.emitted("delete-picture")).toEqual([[null, { ids: ["3"] }]]);
-    expect(wrapper.vm.filmstripPicks).toEqual(["5"]);
+    expect(wrapper.vm.filmstripPicks).toEqual(["7", "5"]);
     // Clear picks, from a pick's own menu.
     await rightClickStrip(wrapper, { id: 5, index: 1 }, thumb);
     expect(stripMenu().querySelector(".ctx-label").textContent).toContain(
-      "1 picture picked",
+      "2 pictures picked",
     );
     stripVerb("clear-picks").click();
     await flush();
@@ -1332,8 +1375,9 @@ describe("the lightbox Edit tab", () => {
     ]);
     const thumb = document.body.appendChild(document.createElement("button"));
     const filmstrip = wrapper.findComponent({ name: "LightboxFilmstrip" });
-    // 99 is picked but not loaded: no row to save from.
-    for (const id of [5, 6, 99, 3]) filmstrip.vm.$emit("pick", { id });
+    // 99 is picked but not loaded: no row to save from. The picture on screen
+    // is picked off again.
+    for (const id of [5, 6, 99, 3, 7]) filmstrip.vm.$emit("pick", { id });
     await flush();
     const created = URL.createObjectURL;
     const revoked = URL.revokeObjectURL;
@@ -1418,7 +1462,7 @@ describe("the lightbox Edit tab", () => {
     expect(stripVerb("stack").disabled).toBe(true);
     expect(stripVerb("stack").textContent).toContain("Pick two or more");
     window.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape" }));
-    for (const id of [9, 5]) filmstrip.vm.$emit("pick", { id });
+    for (const id of [9, 5, 7]) filmstrip.vm.$emit("pick", { id });
     await flush();
     // The server picks 9 as the cover.
     postMock.mockResolvedValue({
@@ -1475,6 +1519,139 @@ describe("the lightbox Edit tab", () => {
     thumb.remove();
   });
 
+  // The detached Lightbox's own window never closes while the reader stacks in
+  // the main window's grid, so the change cannot wait for close (#3773).
+  it("folds a stack made in another window, and an unstack", async () => {
+    const wrapper = await openOn(7, [
+      { id: 7, tags: [], format: "png" },
+      { id: 5, tags: [], format: "png" },
+      { id: 3, tags: [], format: "png" },
+      { id: 9, tags: [], format: "png" },
+    ]);
+    // The server picked 9 as the cover; 8 is a member this strip never held.
+    // A `fields=grid` row has no count, so the stack is read for it.
+    gridRows = [
+      { id: 9, stack_id: 60, stack_position: 0 },
+      { id: 5, stack_id: 60, stack_position: 1 },
+    ];
+    stacksById = { 60: { id: 60, picture_ids: [9, 5, 8] } };
+    getMock.mockClear();
+    await wrapper.setProps({ stackUpdate: { key: 1, pictureIds: [5, 8, 9] } });
+    await flush();
+    await flush();
+    const reads = getMock.mock.calls
+      .map(([url]) => url)
+      .filter((url) => url.startsWith("/pictures?id=") || url.startsWith("/stacks/"));
+    expect(reads).toEqual(["/pictures?id=5&id=9&fields=grid", "/stacks/60"]);
+    let strip = wrapper.vm.filmstripImages;
+    expect(strip.map((item) => item.id)).toEqual([7, 3, 9]);
+    expect(strip[2].stackCount).toBe(3);
+    // The same signal again is the same change, read once.
+    await wrapper.setProps({ stackUpdate: { key: 1, pictureIds: [5, 8, 9] } });
+    await flush();
+    expect(
+      getMock.mock.calls.filter(([url]) => url.startsWith("/pictures?id=")),
+    ).toHaveLength(1);
+    // Unstacked in the other window: the pictures stand alone again.
+    gridRows = [
+      { id: 9, stack_id: null, stack_position: null },
+      { id: 5, stack_id: null, stack_position: null },
+    ];
+    await wrapper.setProps({ stackUpdate: { key: 2, pictureIds: [5, 9] } });
+    await flush();
+    await flush();
+    strip = wrapper.vm.filmstripImages;
+    expect(strip.map((item) => item.id)).toEqual([7, 5, 3, 9]);
+  });
+
+  it("lets no slow read undo a newer stack change, nor lose its own", async () => {
+    const wrapper = await openOn(7, [
+      { id: 7, tags: [], format: "png" },
+      { id: 5, tags: [], format: "png" },
+      { id: 3, tags: [], format: "png" },
+      { id: 9, tags: [], format: "png" },
+    ]);
+    // The first read is held open; it answers with what was true before.
+    let releaseFirst;
+    getMock.mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          releaseFirst = () =>
+            resolve({ data: [{ id: 5, stack_id: null }, { id: 9, stack_id: null }] });
+        }),
+    );
+    await wrapper.setProps({ stackUpdate: { key: 1, pictureIds: [5, 9] } });
+    await flush();
+    // Then 3 joins: the newer read covers 5 and 9 as well.
+    gridRows = [
+      { id: 3, stack_id: 60, stack_position: 2 },
+      { id: 5, stack_id: 60, stack_position: 1 },
+      { id: 9, stack_id: 60, stack_position: 0 },
+    ];
+    stacksById = { 60: { id: 60, picture_ids: [9, 5, 3] } };
+    await wrapper.setProps({ stackUpdate: { key: 2, pictureIds: [3] } });
+    await flush();
+    await flush();
+    expect(wrapper.vm.filmstripImages.map((item) => item.id)).toEqual([7, 9]);
+    releaseFirst();
+    await flush();
+    await flush();
+    const strip = wrapper.vm.filmstripImages;
+    expect(strip.map((item) => item.id)).toEqual([7, 9]);
+    expect(strip[1].stackCount).toBe(3);
+  });
+
+  it("still folds the other stacks when one could not be read", async () => {
+    const wrapper = await openOn(7, [
+      { id: 7, tags: [], format: "png" },
+      { id: 5, tags: [], format: "png" },
+      { id: 3, tags: [], format: "png" },
+      { id: 9, tags: [], format: "png" },
+    ]);
+    gridRows = [
+      { id: 9, stack_id: 60, stack_position: 0 },
+      { id: 5, stack_id: 60, stack_position: 1 },
+      { id: 3, stack_id: 61, stack_position: 0 },
+    ];
+    // Stack 61 was merged away meanwhile: its read answers 404.
+    stacksById = { 60: { id: 60, picture_ids: [9, 5] } };
+    getMock.mockImplementationOnce(async () => ({ data: gridRows }));
+    getMock.mockImplementationOnce(async () => ({
+      data: stacksById[60],
+    }));
+    getMock.mockImplementationOnce(async () => {
+      const gone = new Error("Stack not found");
+      gone.response = { status: 404 };
+      throw gone;
+    });
+    const error = vi.spyOn(console, "error").mockImplementation(() => {});
+    await wrapper.setProps({ stackUpdate: { key: 1, pictureIds: [3, 5, 9] } });
+    await flush();
+    await flush();
+    const strip = wrapper.vm.filmstripImages;
+    expect(strip.map((item) => item.id)).toEqual([7, 3, 9]);
+    expect(strip[2].stackCount).toBe(2);
+    expect(error).toHaveBeenCalledWith(
+      expect.stringContaining("Could not re-read stack 61"),
+      expect.any(Error),
+    );
+    error.mockRestore();
+  });
+
+  it("reads nothing for a stack change among pictures it does not hold", async () => {
+    const wrapper = await openOn(7, [
+      { id: 7, tags: [], format: "png" },
+      { id: 5, tags: [], format: "png" },
+    ]);
+    getMock.mockClear();
+    await wrapper.setProps({ stackUpdate: { key: 1, pictureIds: [40, 41] } });
+    await flush();
+    expect(
+      getMock.mock.calls.filter(([url]) => url.startsWith("/pictures?id=")),
+    ).toHaveLength(0);
+    expect(wrapper.vm.filmstripImages.map((item) => item.id)).toEqual([7, 5]);
+  });
+
   it("keeps the strip and the picks when the server refuses a stack", async () => {
     const wrapper = await openOn(7, [
       { id: 7, tags: [], format: "png" },
@@ -1490,7 +1667,7 @@ describe("the lightbox Edit tab", () => {
     };
     postMock.mockRejectedValue(refusal);
     const filmstrip = wrapper.findComponent({ name: "LightboxFilmstrip" });
-    for (const id of [5, 3]) filmstrip.vm.$emit("pick", { id });
+    for (const id of [5, 3, 7]) filmstrip.vm.$emit("pick", { id });
     await flush();
     await rightClickStrip(wrapper, { id: 3, index: 2 }, thumb);
     stripVerb("stack").click();
@@ -1531,9 +1708,60 @@ describe("the lightbox Edit tab", () => {
     filmstrip.vm.$emit("pick", { id: 3, index: 2 });
     filmstrip.vm.$emit("pick", { id: 9, index: 3 });
     await flush();
-    expect(wrapper.vm.filmstripPicks).toEqual(["5", "3", "9"]);
+    expect(wrapper.vm.filmstripPicks).toEqual(["7", "5", "3", "9"]);
     // Compare greys with more than two, rather than dropping one.
     expect(wrapper.vm.filmstripCompareReason).toContain("two pictures");
+  });
+
+  const pressDelete = () =>
+    window.dispatchEvent(
+      new KeyboardEvent("keydown", { key: "Delete", bubbles: true }),
+    );
+  const rows = (...ids) => ids.map((id) => ({ id, tags: [], format: "png" }));
+
+  it("deletes every filmstrip pick with the Delete key", async () => {
+    const wrapper = await openOn(7, rows(7, 5, 3, 9));
+    const filmstrip = wrapper.findComponent({ name: "LightboxFilmstrip" });
+    for (const id of [5, 3]) filmstrip.vm.$emit("pick", { id });
+    await flush();
+    pressDelete();
+    expect(wrapper.emitted("delete-picture")).toEqual([
+      [null, { ids: ["7", "5", "3"], repeat: false }],
+    ]);
+    // Ctrl-clicked off, the picture on screen stays.
+    filmstrip.vm.$emit("pick", { id: 7 });
+    await flush();
+    pressDelete();
+    expect(wrapper.emitted("delete-picture")[1]).toEqual([
+      null,
+      { ids: ["5", "3"], repeat: false },
+    ]);
+  });
+
+  it("goes on to the picture on screen while a delete of the picks is under way", async () => {
+    const wrapper = await openOn(7, rows(7, 5, 3, 9));
+    const filmstrip = wrapper.findComponent({ name: "LightboxFilmstrip" });
+    filmstrip.vm.$emit("pick", { id: 5 });
+    await flush();
+    wrapper.vm.previewDelete(["7", "5"]);
+    // Before Vue has run the watcher that drops the picks.
+    pressDelete();
+    const [picture, options] = wrapper.emitted("delete-picture")[0];
+    expect(picture.id).toBe(3);
+    expect(options).toEqual({ repeat: false });
+  });
+
+  it("selects the new picture alone once the reader goes to another", async () => {
+    const wrapper = await openOn(7, rows(7, 5, 3, 9));
+    const filmstrip = wrapper.findComponent({ name: "LightboxFilmstrip" });
+    filmstrip.vm.$emit("pick", { id: 5 });
+    await flush();
+    // By place in the strip: picture 9.
+    filmstrip.vm.$emit("select", 3);
+    await flush();
+    expect(wrapper.vm.filmstripPicks).toEqual([]);
+    pressDelete();
+    expect(wrapper.emitted("delete-picture")[0][0].id).toBe(9);
   });
 
   it("lays the grid's first picked picture over the second", async () => {
@@ -1545,6 +1773,26 @@ describe("the lightbox Edit tab", () => {
     await flush();
     expect(wrapper.vm.compare).toMatchObject({ resultId: "5", beforeLabel: "A" });
     expect(wrapper.vm.compare.beforeSrc).toContain("/7");
+  });
+
+  it.each([
+    [1, "Recipe"],
+    [2, "Edit"],
+  ])("opens the grid's comparison on Info after tab %i, %s", async (index, label) => {
+    const wrapper = await openOn(
+      7,
+      [
+        { id: 7, tags: [], format: "png" },
+        { id: 5, tags: [], format: "png" },
+      ],
+      configured,
+    );
+    await wrapper.findAll(".inspector-tab")[index].trigger("click");
+    expect(activeTab(wrapper)).toBe(label);
+    await wrapper.setProps({ compareRequest: { beforeId: 5, afterId: 7 } });
+    await flush();
+    expect(wrapper.vm.compare).toMatchObject({ resultId: "7" });
+    expect(activeTab(wrapper)).toBe("Info");
   });
 
   it("keeps the chrome up when a control's own click re-renders the part clicked", async () => {

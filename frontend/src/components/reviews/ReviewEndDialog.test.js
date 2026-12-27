@@ -94,6 +94,20 @@ describe("ReviewEndDialog", () => {
     w.unmount();
   });
 
+  it("counts decided cards apart from changes (a pair swap is one card, two changes)", async () => {
+    const store = seed(1);
+    store.tallies = { 5: { removed: 1, added: 1, kept: 0, skipped: 0 } };
+    const w = mountDialog();
+    await w.vm.open(5);
+    await flushPromises();
+
+    expect(dialog().textContent).toContain("You decided 1 of 40 cards.");
+    expect(dialog().textContent).toContain("The other 39 stay as they are.");
+    expect(action("Keep").textContent).toContain("Keep 2 changes");
+    expect(action("Undo").textContent).toContain("Undo 2 changes");
+    w.unmount();
+  });
+
   it("Keep files the receipt (archiveSession) with that review's id, then reports closed", async () => {
     const store = seed(2);
     const archive = vi.spyOn(store, "archiveSession").mockResolvedValue();

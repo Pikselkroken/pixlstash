@@ -498,7 +498,9 @@
                     :class="{ 'tld-cell--pair': row.keys.length > 1 }"
                   >
                     <template v-for="key in row.keys" :key="key">
-                      <span v-if="!values[key]" class="tld-quiet">—</span>
+                      <span v-if="!values[key]" class="tld-quiet">{{
+                        key === "train.lr" && prodigy ? "Prodigy sets its own" : "—"
+                      }}</span>
                       <v-switch
                         v-else-if="rules[key]?.kind === 'bool'"
                         :model-value="values[key].value"
@@ -819,6 +821,9 @@ const resolution = computed(() => plan.value?.resolution || null);
 // Advanced can be read and pinned; Start waits for a resolution.
 const values = computed(
   () => resolution.value?.values || plan.value?.unfit_values || null,
+);
+const prodigy = computed(
+  () => values.value?.["train.optimizer"]?.value === "prodigy",
 );
 const rules = computed(() => plan.value?.rules || {});
 const derived = computed(() => plan.value?.derived || {});

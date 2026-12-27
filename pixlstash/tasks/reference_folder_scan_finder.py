@@ -8,7 +8,9 @@ row, so its schedule lives on this finder rather than in a column.
 """
 
 import os
+import threading
 import time
+from collections.abc import Collection
 
 from sqlmodel import Session, select
 
@@ -18,7 +20,9 @@ from pixlstash.pixl_logging import get_logger
 from pixlstash.services.folder_structure_commit_service import root_import_answered
 from pixlstash.tasks.base_task_finder import BaseTaskFinder
 from pixlstash.tasks.reference_folder_scan_task import ReferenceFolderScanTask
+from pixlstash.utils.path_utils import LibraryRootsUnavailable
 from pixlstash.utils.reference_folder_validator import (
+    own_folder_refusal,
     validate_reference_folder_accessible,
     validate_reference_root,
 )
@@ -54,7 +58,12 @@ class ReferenceFolderScanFinder(BaseTaskFinder):
     """
 
     def __init__(
-        self, database, path_mapper, image_root=None, revoke_removed=None
+        self,
+        database,
+        path_mapper,
+        image_root=None,
+        revoke_removed=None,
+        own_folders=None,
     ) -> None:
         """Initialize the finder.
 
@@ -67,23 +76,52 @@ class ReferenceFolderScanFinder(BaseTaskFinder):
                 reference folder under the id ``None``. ``None`` disables the
                 root scan (tests that build the finder without a root).
             revoke_removed: Handed to each task; see ``ReferenceFolderScanTask``.
+            own_folders: Returns PixlStash's own folders (``Vault.own_folders``);
+                a reference folder that leads into or holds one is not scanned.
+                ``None`` protects only *image_root*.
         """
         super().__init__()
         self._db = database
         self._revoke_removed = revoke_removed
         self._path_mapper = path_mapper
         self._image_root = os.path.abspath(image_root) if image_root else None
+        self._own_folders = own_folders or (
+            lambda: [self._image_root] if self._image_root else []
+        )
         # None means "due now": the first scan after boot follows whatever the
         # owner renamed while the app was closed.
         self._root_last_scanned: float | None = None
         self._root_scanned_once = False
         # When the import gate last said no, and when to ask it again.
         self._gate_retry_at: float | None = None
+        # Files the watcher saw change, per folder id (None for the root),
+        # until that folder's next scan takes them. Written from the watcher's
+        # timer threads, read from the planner's.
+        self._changed_files: dict[int | None, set[str]] = {}
+        self._changed_files_lock = threading.Lock()
 
     def mark_root_due(self) -> None:
         """Ask for the library root to be rescanned on the next planning cycle."""
         self._root_last_scanned = None
         self._gate_retry_at = None
+
+    def note_changed_files(self, folder_id: int | None, paths: Collection[str]) -> None:
+        """Hand *paths*, files the watcher saw change, to the next scan of
+        *folder_id*, which hashes the indexed ones again."""
+        with self._changed_files_lock:
+            self._changed_files.setdefault(folder_id, set()).update(paths)
+
+    def _take_changed_files(self, folder_id: int | None) -> frozenset[str]:
+        with self._changed_files_lock:
+            return frozenset(self._changed_files.pop(folder_id, ()))
+
+    def on_task_complete(self, task, error) -> None:
+        """Keep the changed files a scan did not read (it was skipped, found
+        the folder unreachable, failed, never ran or could not read the file)
+        for the folder's next scan."""
+        if task.changed_paths:
+            self.note_changed_files(task.params["folder_id"], task.changed_paths)
+        super().on_task_complete(task, error)
 
     def root_scan_complete(self) -> bool:
         """Whether the library root has been scanned at least once since boot.
@@ -148,6 +186,27 @@ class ReferenceFolderScanFinder(BaseTaskFinder):
                 self._mark_mount_error(rf.id)
                 continue
 
+            # A folder swapped for a link into PixlStash's own files is refused.
+            try:
+                own_error = own_folder_refusal(resolved, self._own_folders())
+            except LibraryRootsUnavailable as exc:
+                logger.warning(
+                    "Not scanning reference folder %s: PixlStash's own folders "
+                    "could not be listed: %s",
+                    rf.folder,
+                    exc,
+                )
+                continue
+            if own_error:
+                logger.warning(
+                    "Reference folder %s (resolved: %s) refused: %s",
+                    rf.folder,
+                    resolved,
+                    own_error,
+                )
+                self._mark_mount_error(rf.id)
+                continue
+
             # 3. Accessibility check.
             access_error = validate_reference_folder_accessible(resolved)
             if access_error:
@@ -173,6 +232,7 @@ class ReferenceFolderScanFinder(BaseTaskFinder):
                     for other in folders
                     if other.id != rf.id
                 ),
+                changed_paths=self._take_changed_files(rf.id),
             )
 
         return self._root_task(folders, now)
@@ -210,6 +270,7 @@ class ReferenceFolderScanFinder(BaseTaskFinder):
             ),
             on_root_scanned=self._note_root_scanned,
             on_root_skipped=self.mark_root_due,
+            changed_paths=self._take_changed_files(None),
         )
 
     def _mark_mount_error(self, folder_id: int) -> None:

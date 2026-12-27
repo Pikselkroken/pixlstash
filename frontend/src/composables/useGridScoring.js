@@ -1,5 +1,5 @@
 import { computed, nextTick } from "vue";
-import { isReadOnly } from "../utils/apiClient";
+import { isReadOnly, newOperationBatchId } from "../utils/apiClient";
 import {
   applyScores,
   getGuestScores,
@@ -14,6 +14,7 @@ import { useSortStore } from "../stores/useSortStore";
 import { useFilterStore } from "../stores/useFilterStore";
 import { useNoticeStore } from "../stores/useNoticeStore";
 import { errorDetail } from "../utils/apiError";
+import { reducedMotion } from "../utils/reducedMotion.js";
 
 // The most new pictures one insert reads by id. Every id goes into one query
 // string, which the server refuses above about 64 KiB and the dev proxy above
@@ -55,6 +56,7 @@ export function useGridScoring({
   debouncedFetchAllGridImages,
   fetchImageInfo,
   rebuildGridImagesFromLastFetch,
+  rereadHeldStacks,
   triggerNewImageHighlight,
   updateVisibleThumbnails,
   removeImagesById,
@@ -356,7 +358,10 @@ export function useGridScoring({
         if (!grid) return;
         const card = grid.querySelectorAll(".image-card")[insertIndex];
         if (card && card.scrollIntoView) {
-          card.scrollIntoView({ behavior: "smooth", block: "center" });
+          card.scrollIntoView({
+            behavior: reducedMotion.value ? "auto" : "smooth",
+            block: "center",
+          });
         }
       });
     }
@@ -452,6 +457,20 @@ export function useGridScoring({
     debouncedFetchAllGridImages({ force: true });
   }
 
+  // Each insert's row read in flight, with the ids a removal took out of the
+  // grid while it ran. A removal that lands during the read (a delete, a
+  // restore seen from the Scrapheap view) is newer than the row, so the row
+  // must not put the card back. ImageGrid's removeImagesById reports here.
+  const insertReadsInFlight = new Set();
+
+  function noteImagesRemoved(ids) {
+    for (const read of insertReadsInFlight) {
+      for (const id of ids) {
+        if (read.ids.has(id)) read.removed.add(id);
+      }
+    }
+  }
+
   // Insert newly-added pictures into the grid at their sorted position without a
   // full reload. Always mutates lastFetchedGridImages then rebuilds, because the
   // v-for key embeds img.idx - splicing allGridImages directly would corrupt the
@@ -515,6 +534,8 @@ export function useGridScoring({
     // returned and so not inserted. The listing applies `id=` alongside
     // every filter it takes.
     const viewQuery = buildPictureIdsQueryParams();
+    const read = { ids: new Set(toFetch), removed: new Set() };
+    insertReadsInFlight.add(read);
     let fetched;
     try {
       const rows = await listPicturesByIds(toFetch, {
@@ -522,12 +543,15 @@ export function useGridScoring({
         viewQuery,
       });
       fetched = Array.isArray(rows) ? rows : [];
+      await rereadHeldStacks(fetched);
     } catch (e) {
       console.error("insertGridImagesById: grid metadata fetch failed", {
         ids: toFetch,
         error: e,
       });
       return;
+    } finally {
+      insertReadsInFlight.delete(read);
     }
     // A grid fetch started during the read (a search submitted, another view
     // picked, a reload) owns the rows now; these were read for the view before.
@@ -544,7 +568,9 @@ export function useGridScoring({
     const inserted = [];
     for (const pic of fetched) {
       const picId = getPictureId(pic?.id);
-      if (picId === null || seen.has(picId)) continue;
+      if (picId === null || seen.has(picId) || read.removed.has(picId)) {
+        continue;
+      }
       seen.add(picId);
       arrivals.push({ pic, key: gridImageSortKey(pic) });
       inserted.push(picId);
@@ -868,9 +894,11 @@ export function useGridScoring({
   }
 
   async function restoreCovers(changes) {
+    // One press, one undo, however many stacks it covers.
+    const batchId = newOperationBatchId();
     const results = await Promise.allSettled(
       changes.map((c) =>
-        setStackMemberPosition(c.stack_id, c.previous_cover_id, 0),
+        setStackMemberPosition(c.stack_id, c.previous_cover_id, 0, { batchId }),
       ),
     );
     const failed = results.filter((r) => r.status === "rejected");
@@ -916,6 +944,7 @@ export function useGridScoring({
     invalidateVisibleThumbnailRanges,
     gridImageSortKey,
     insertGridImagesById,
+    noteImagesRemoved,
     refreshSmartScoreForImage,
     applyScoresByEntries,
     applyScore,

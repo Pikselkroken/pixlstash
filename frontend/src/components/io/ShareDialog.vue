@@ -3,6 +3,12 @@ import { computed, ref, watch } from 'vue'
 import { createToken } from '../../api/users'
 import { patchUserConfig } from '../../api/config'
 import { API_BASE_URL } from "../../utils/apiClient";
+import {
+  expiryDayError,
+  expiryTime,
+  firstExpiryDay,
+  lastExpiryDay,
+} from "../../utils/expiryDay";
 import AppButton from "../widgets/AppButton.vue";
 import AppDialog from "../widgets/AppDialog.vue";
 import AppInput from "../widgets/AppInput.vue";
@@ -70,36 +76,13 @@ watch(
 
 const isGalleryMode = () => !props.resourceFormat
 
-function expiryMin() {
-  const d = new Date()
-  d.setDate(d.getDate() + 1)
-  return d.toISOString().slice(0, 10)
-}
-
-function expiryMax() {
-  const d = new Date()
-  d.setFullYear(d.getFullYear() + 1)
-  return d.toISOString().slice(0, 10)
-}
-
 async function confirmCreate() {
   expiryError.value = ''
   apiError.value = ''
 
-  if (isGalleryMode() && expiresAt.value) {
-    const chosen = new Date(expiresAt.value)
-    const today = new Date()
-    today.setHours(0, 0, 0, 0)
-    if (chosen < today) {
-      expiryError.value = 'Expiry date must be in the future.'
-      return
-    }
-    const maxDate = new Date()
-    maxDate.setFullYear(maxDate.getFullYear() + 1)
-    if (chosen > maxDate) {
-      expiryError.value = 'Expiry date cannot be more than 1 year from now.'
-      return
-    }
+  if (isGalleryMode()) {
+    expiryError.value = expiryDayError(expiresAt.value)
+    if (expiryError.value) return
   }
 
   loading.value = true
@@ -111,7 +94,7 @@ async function confirmCreate() {
       scope: 'READ',
       resource_type: props.resourceType,
       resource_id: props.resourceId,
-      expires_at: isGalleryMode() ? (expiresAt.value || null) : null,
+      expires_at: isGalleryMode() ? expiryTime(expiresAt.value) : null,
       include_attachments:
         isGalleryMode() && props.resourceType === 'project'
           ? includeAttachments.value
@@ -194,8 +177,8 @@ async function copyUrl() {
           v-model="expiresAt"
           label="Expires on (optional)"
           type="date"
-          :min="expiryMin()"
-          :max="expiryMax()"
+          :min="firstExpiryDay()"
+          :max="lastExpiryDay()"
           :error="expiryError"
         />
         <v-checkbox

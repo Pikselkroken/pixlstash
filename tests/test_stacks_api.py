@@ -352,6 +352,34 @@ def test_reorder_needs_only_the_live_members_of_a_stack_with_a_scrapheaped_one()
         gc.collect()
 
 
+def test_reading_a_stack_names_only_its_live_members():
+    """A stack read counts what ``/stacks/{id}/pictures`` lists.
+
+    Skin detail scrapheaps each earlier result and keeps it in the stack. The
+    lightbox reads the stack's count from ``picture_ids`` and hid its stack
+    arrows while that count disagreed with the members it could show.
+    """
+    temp_dir, client, server = _setup_direct()
+    try:
+        stack_id, ids = _make_stack_directly(server, 3, deleted_positions={1})
+        live = [ids[0], ids[2]]
+
+        resp = client.get(f"/stacks/{stack_id}")
+        assert resp.status_code == 200, resp.text
+        assert resp.json()["picture_ids"] == live
+
+        resp = client.get(f"/pictures/{ids[0]}/stack")
+        assert resp.status_code == 200, resp.text
+        assert resp.json()["picture_ids"] == live
+
+        resp = client.get(f"/stacks/{stack_id}/pictures")
+        assert [row["id"] for row in resp.json()] == live
+    finally:
+        server.close()
+        temp_dir.cleanup()
+        gc.collect()
+
+
 def _insert_loose(server, kinds):
     """Insert unstacked pictures, one per entry of *kinds* (``"video"``/``"still"``)."""
 
