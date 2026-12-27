@@ -945,7 +945,8 @@ These get skipped and that is exactly why a UI looks cheap.
   ones included, to the text colour. So a wash, an inset ring or a
   `--focus-ring-inset` shows nothing there. A colour swatch is content, as the
   picture is, and keeps its fill with `forced-color-adjust: none` (the
-  `.colour-mark`, the Colours bar, the colour search's swatches). A state
+  `.colour-mark`, the Colours bar, the colour search's swatches, a set's or a
+  project's colour, the graphics memory bar). A state
   carried by a wash, a ring or a border colour gets
   a `@media (forced-colors: active)` rule in **system colours only**: focus is
   the outline in `Highlight` (one global rule in `style.css`); a filled

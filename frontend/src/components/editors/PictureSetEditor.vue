@@ -804,4 +804,15 @@ onUnmounted(() => document.removeEventListener("keydown", handleKeydown));
   transform: scale(1.1);
   z-index: var(--z-raised);
 }
+
+/* High Contrast replaced every fill with Canvas and drew every border alike.
+   A swatch keeps its colour, and the chosen one gets the Highlight edge. */
+@media (forced-colors: active) {
+  .color-swatch {
+    forced-color-adjust: none;
+  }
+  .color-swatch.selected {
+    border-color: Highlight;
+  }
+}
 </style>

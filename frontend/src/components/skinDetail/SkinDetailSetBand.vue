@@ -286,4 +286,12 @@ defineExpose({ focusTrigger });
   margin-right: var(--space-3);
   border-radius: var(--radius-pill);
 }
+
+/* High Contrast replaced the dot's fill with Canvas. It is the set's colour,
+   so it keeps it. */
+@media (forced-colors: active) {
+  .skin-band__dot {
+    forced-color-adjust: none;
+  }
+}
 </style>

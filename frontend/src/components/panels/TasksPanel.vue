@@ -2228,6 +2228,15 @@ const tmSystemItems = computed(() => {
   border-radius: var(--radius-sm);
 }
 
+/* High Contrast replaced the fills with Canvas, so the bar and its key were
+   blank. The fills are the data, so they keep their colours. */
+@media (forced-colors: active) {
+  .tm-vram-seg,
+  .tm-swatch {
+    forced-color-adjust: none;
+  }
+}
+
 /* ── Groups: Running and Waiting for the GPU ──────────────────────────────── */
 .tm-group {
   display: flex;

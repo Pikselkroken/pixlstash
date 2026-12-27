@@ -1233,6 +1233,19 @@
   z-index: var(--z-raised);
 }
 
+/* High Contrast replaced every fill with Canvas and drew every border alike.
+   The dot and the swatches keep their colour, and the chosen swatch gets the
+   Highlight edge. */
+@media (forced-colors: active) {
+  .sidebar-ctx-color-dot,
+  .sidebar-ctx-color-swatch {
+    forced-color-adjust: none;
+  }
+  .sidebar-ctx-color-swatch.selected {
+    border-color: Highlight;
+  }
+}
+
 .share-dialog-hint {
   margin: 0;
   font-size: var(--text-base);

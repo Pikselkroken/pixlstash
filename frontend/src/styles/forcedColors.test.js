@@ -164,6 +164,10 @@ describe("forced colors: tabs and colour swatches", () => {
         "../components/io/PhotosImportDialog.vue",
         ".photo-import-tabs :deep(.v-tab__slider)",
       ],
+      [
+        "../components/io/FaceClustersDialog.vue",
+        '.fc-row[aria-selected="true"]::before',
+      ],
     ]) {
       expect(forcedRule(path, selector), path).toContain(
         "background: Highlight",
@@ -194,9 +198,39 @@ describe("forced colors: tabs and colour swatches", () => {
         "../components/widgets/ColourSwatchPicker.vue",
         ".csp-sample, .csp-swatch",
       ],
+      ["../components/editors/PictureSetEditor.vue", ".color-swatch"],
+      [
+        "../components/panels/SideBar.css",
+        ".sidebar-ctx-color-dot, .sidebar-ctx-color-swatch",
+      ],
+      [
+        "../components/skinDetail/SkinDetailSetDialog.vue",
+        ".skin-set-dialog__swatch",
+      ],
+      ["../components/skinDetail/SkinDetailSetBand.vue", ".skin-band__dot"],
+      ["../components/panels/SidebarScopeSlot.vue", ".scope-dot"],
+      ["../components/panels/TasksPanel.vue", ".tm-vram-seg, .tm-swatch"],
     ]) {
       expect(forcedRule(path, selector), path).toContain(
         "forced-color-adjust: none",
+      );
+    }
+  });
+
+  it("edges the chosen set colour in Highlight", () => {
+    for (const [path, selector] of [
+      ["../components/editors/PictureSetEditor.vue", ".color-swatch.selected"],
+      [
+        "../components/panels/SideBar.css",
+        ".sidebar-ctx-color-swatch.selected",
+      ],
+      [
+        "../components/skinDetail/SkinDetailSetDialog.vue",
+        '.skin-set-dialog__swatch[aria-checked="true"]',
+      ],
+    ]) {
+      expect(forcedRule(path, selector), path).toContain(
+        "border-color: Highlight",
       );
     }
   });

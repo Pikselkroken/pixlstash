@@ -289,4 +289,12 @@ function onTriggerContext(event) {
 .scope-dot--none {
   box-shadow: inset 0 0 0 1px rgba(var(--v-theme-on-surface), 0.35);
 }
+
+/* High Contrast replaced the dot's fill with Canvas. It is the scope's
+   colour, so it keeps it. */
+@media (forced-colors: active) {
+  .scope-dot {
+    forced-color-adjust: none;
+  }
+}
 </style>

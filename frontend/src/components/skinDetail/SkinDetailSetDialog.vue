@@ -181,6 +181,17 @@ function save() {
   border-color: rgb(var(--v-theme-on-surface));
 }
 
+/* High Contrast replaced every fill with Canvas and drew every border alike.
+   A swatch keeps its colour, and the chosen one gets the Highlight edge. */
+@media (forced-colors: active) {
+  .skin-set-dialog__swatch {
+    forced-color-adjust: none;
+  }
+  .skin-set-dialog__swatch[aria-checked="true"] {
+    border-color: Highlight;
+  }
+}
+
 .skin-set-dialog__swatch:focus-visible {
   outline: var(--focus-width) solid var(--focus-stroke);
   outline-offset: var(--focus-offset);
