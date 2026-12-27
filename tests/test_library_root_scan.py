@@ -1385,7 +1385,9 @@ def test_pictures_on_an_unplugged_drive_in_the_root_keep_their_rows(
     """A drive mounted in a folder of the library is unplugged, leaving the
     folder with a guard file in it. Neither the scan nor the start-up cleanup
     reads its pictures as deleted, and they are the same pictures once it is
-    back. A file deleted from the library's own drive meanwhile is dropped."""
+    back. A file deleted from the library's own drive meanwhile is dropped by
+    the scan at once. The cleanup deletes for good, so it keeps that row while
+    the drive is away: the picture may have been moved there."""
     prefix = f"drive-{reader}"
     root = server.vault.image_root
     drive = os.path.join(root, prefix, "photos", "usb")
@@ -1404,19 +1406,26 @@ def test_pictures_on_an_unplugged_drive_in_the_root_keep_their_rows(
     os.makedirs(drive)
     open(os.path.join(drive, "NOT_MOUNTED"), "w").close()
     os.remove(deleted)
-    if reader == "scan":
-        _run_root_scan(server)
-    else:
-        server._cleanup_missing_pictures()
 
-    assert {p.file_path for p in _live_managed(server, f"{prefix}/")} == {
-        f"{prefix}/photos/usb/trip/away.png",
-        f"{prefix}/stays.png",
-    }
+    def look():
+        if reader == "scan":
+            _run_root_scan(server)
+        else:
+            server._cleanup_missing_pictures()
+
+    look()
+
+    on_disk = {f"{prefix}/photos/usb/trip/away.png", f"{prefix}/stays.png"}
+    kept = set() if reader == "scan" else {f"{prefix}/deleted.png"}
+    live = {p.file_path for p in _live_managed(server, f"{prefix}/")}
+    assert live == on_disk | kept
 
     shutil.rmtree(drive)
     shutil.move(unplugged, drive)
     drives.add(os.path.realpath(drive))
+    look()
+
+    assert {p.file_path for p in _live_managed(server, f"{prefix}/")} == on_disk
     _run_root_scan(server)
 
     assert [p.id for p in _live_managed(server, f"{prefix}/photos/")] == [away.id]
