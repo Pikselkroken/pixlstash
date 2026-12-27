@@ -131,12 +131,14 @@ def build_parser() -> argparse.ArgumentParser:
         # reflowing it into a paragraph.
         formatter_class=argparse.RawDescriptionHelpFormatter,
     )
+    # argparse reads "%" in a help text as the start of a placeholder.
+    hub_path = default_hub_path().replace("%", "%%")
     parser.add_argument(
         "--hub",
         default=None,
         metavar="PATH",
         help=(
-            f"Hub database to use (default: {default_hub_path()}). Used by the "
+            f"Hub database to use (default: {hub_path}). Used by the "
             "`libraries` commands; `plugins` never opens the hub. Global "
             "options go before the group name."
         ),
