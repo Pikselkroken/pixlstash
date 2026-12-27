@@ -16,6 +16,7 @@ vi.mock("../../utils/apiClient", async () => {
   return {
     API_BASE_URL: "/api/v1",
     apiClient: {
+      get: vi.fn(),
       post: vi.fn().mockResolvedValue({ data: {} }),
       patch: vi.fn().mockResolvedValue({ data: {} }),
     },
@@ -99,6 +100,7 @@ beforeEach(() => {
   const pinia = createPinia();
   setActivePinia(pinia);
   globalOpts.plugins = [pinia];
+  apiClient.get.mockReset();
   apiClient.post.mockClear();
   apiClient.patch.mockClear();
 });
@@ -175,7 +177,7 @@ describe("PictureSetEditor - unlocked set", () => {
     expect(body).toEqual({ id: 7, name: "Eval slice 2" });
   });
 
-  it("loads multiple projects and PATCHes the complete edited selection", async () => {
+  it("loads multiple projects and PATCHes the edit onto the stored list", async () => {
     const wrapper = mount(PictureSetEditor, {
       props: {
         open: true,
@@ -193,16 +195,21 @@ describe("PictureSetEditor - unlocked set", () => {
     expect(projectSelect.attributes("data-multiple")).toBe("true");
     expect(projectSelect.props("modelValue")).toEqual(["1", "2"]);
 
+    // Another window has put the set in 7 since the form opened.
+    apiClient.get.mockResolvedValue({
+      data: { id: 7, project_ids: [1, 2, 7] },
+    });
     projectSelect.vm.$emit("update:modelValue", ["2", "3"]);
     await wrapper.vm.$nextTick();
     const saveBtn = wrapper
       .findAll("button.app-button-stub")
       .find((button) => button.text().includes("Save"));
     await saveBtn.trigger("click");
+    await flushPromises();
 
     expect(apiClient.patch).toHaveBeenCalledTimes(1);
     const [, body] = apiClient.patch.mock.calls[0];
-    expect(body).toMatchObject({ project_ids: [2, 3] });
+    expect(body).toMatchObject({ project_ids: [2, 7, 3] });
     expect(body).not.toHaveProperty("project_id");
   });
 });

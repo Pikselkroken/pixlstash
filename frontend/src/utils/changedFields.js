@@ -13,3 +13,17 @@ export function changedFields(opened, now) {
     ),
   );
 }
+
+/**
+ * A list the server takes whole: the stored one with this form's additions put
+ * in and its removals taken out, so what another window added stays.
+ *
+ * @param {Array} opened - the list as the form opened.
+ * @param {Array} now - the list at the save.
+ * @param {Array} stored - the list the server holds at the save.
+ * @returns {Array} the list to send.
+ */
+export function editedList(opened, now, stored) {
+  const kept = stored.filter((id) => now.includes(id) || !opened.includes(id));
+  return [...new Set([...kept, ...now.filter((id) => !opened.includes(id))])];
+}

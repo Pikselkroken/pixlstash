@@ -207,6 +207,7 @@ import { computed, ref, useId, watch, nextTick, onUnmounted } from "vue";
 import { API_BASE_URL, appendShareToken } from "../../utils/apiClient";
 import {
   createCharacter,
+  getCharacter,
   patchCharacter,
   getReferencePictures,
   getFaceClusters,
@@ -226,7 +227,7 @@ import AdapterTray from "../widgets/AdapterTray.vue";
 import FaceClustersDialog from "../io/FaceClustersDialog.vue";
 import CharacterFields from "./CharacterFields.vue";
 import { errorDetail } from "../../utils/apiError";
-import { changedFields } from "../../utils/changedFields";
+import { changedFields, editedList } from "../../utils/changedFields";
 
 // Failures report through the notice surface instead of a blocking native
 // alert() (docs/design/notice-surface.md §1).
@@ -604,6 +605,13 @@ async function saveCharacter(charData) {
   try {
     let envelope;
     if (charData.id) {
+      if (charData.project_ids) {
+        charData.project_ids = editedList(
+          opened.project_ids,
+          charData.project_ids,
+          getEntityProjectIds(await getCharacter(charData.id)),
+        );
+      }
       envelope = await patchCharacter(charData.id, charData);
     } else {
       envelope = await createCharacter(charData);

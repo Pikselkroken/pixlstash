@@ -233,12 +233,13 @@ import { computed, ref, watch, nextTick, onUnmounted } from "vue";
 import { VIcon } from "vuetify/components";
 import {
   createPictureSet,
+  getPictureSet,
   patchPictureSet,
 } from "../../api/pictureSets";
 import { useSubmitGuard } from "../../composables/useSubmitGuard";
 import { useGridStore } from "../../stores/useGridStore";
 import { useNoticeStore } from "../../stores/useNoticeStore";
-import { changedFields } from "../../utils/changedFields";
+import { changedFields, editedList } from "../../utils/changedFields";
 import { getEntityProjectIds } from "../../utils/projectMembership";
 import {
   SET_COLORS,
@@ -452,6 +453,15 @@ async function saveSetFromEditor(setData) {
   try {
     let saved = null;
     if (setData.id) {
+      if (setData.project_ids) {
+        setData.project_ids = editedList(
+          opened.project_ids,
+          setData.project_ids,
+          getEntityProjectIds(
+            await getPictureSet(setData.id, { params: { info: true } }),
+          ),
+        );
+      }
       await patchPictureSet(setData.id, setData);
     } else {
       const created = await createPictureSet(setData);
