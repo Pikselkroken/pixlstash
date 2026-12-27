@@ -1,6 +1,6 @@
 # PixlStash Privacy Policy
 
-_Last updated: 2026-10-28_
+_Last updated: 2026-12-27_
 
 PixlStash is a self-hosted application for managing your own picture and video
 library. It is private by design: your content stays on hardware you control.
@@ -136,13 +136,21 @@ cleared yourself is never changed.
 
 ## Software downloads from third parties
 
-To do its work, PixlStash downloads AI model weights (for tagging, captioning, and
-search) and, in the desktop app when you add GPU acceleration, Python packages.
-These are fetched on demand from third-party services such as Hugging Face, the
-Python Package Index (PyPI), and the PyTorch download index. Those requests go
-directly to those providers and are subject to **their** privacy policies;
-PixlStash includes only what is needed to download the files (standard request
-information) and **never** your library content.
+To do its work, PixlStash downloads AI models and some software. These are fetched
+on demand from third-party services:
+
+- **Hugging Face:** most AI models, such as those for tagging, captioning and search.
+- **GitHub:** the llama.cpp program that runs JoyCaption, some AI models, such as
+  those for face recognition and picture scoring, plugins you install by name, and
+  preview pictures for ComfyUI's workflow templates.
+- **The Python Package Index (PyPI):** Python packages, when you add GPU
+  acceleration in the desktop app, install the Studio's 3D figures, or install a
+  plugin together with the packages it needs.
+- **OpenMMLab:** the model that reads poses for the Studio's 3D figures.
+
+Those requests go directly to those providers and are subject to **their** privacy
+policies; PixlStash includes only what is needed to download the files (standard
+request information) and **never** your library content.
 
 ## The PixlStash website and public demo
 
