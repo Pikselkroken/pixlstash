@@ -780,6 +780,39 @@ def test_a_clip_batch_that_oomed_completes_on_the_cpu(device, message, monkeypat
 @pytest.mark.parametrize(
     "device, message",
     [
+        (CUDA, "CUDA out of memory. Tried to allocate 512.00 MiB"),
+        (MPS, MPS_ALLOCATOR_OOM),
+    ],
+    ids=["cuda", "mps"],
+)
+@pytest.mark.parametrize("encode", ["encode_image_batch", "encode_image_crops"])
+def test_a_clip_oom_moves_the_model_off_the_device_before_fp32(
+    encode, device, message, monkeypatch
+):
+    """Wrong if the fp16 model is widened to fp32 first: that conversion
+    allocates on the device that has just run out of memory."""
+    service = _clip_service_on(device, message, monkeypatch)
+    calls = []
+
+    class _RecordingClipModel(_FakeClipModel):
+        def float(self):
+            calls.append("float")
+            return self
+
+        def to(self, device):
+            calls.append(f"to {device}")
+            return self
+
+    service._model = _RecordingClipModel()
+
+    getattr(service, encode)([object()])
+
+    assert calls == ["to cpu", "float"]
+
+
+@pytest.mark.parametrize(
+    "device, message",
+    [
         (MPS, MPS_ALLOCATOR_OOM),
         (CUDA, "CUDA out of memory. Tried to allocate 512.00 MiB"),
     ],

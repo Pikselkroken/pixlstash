@@ -1,9 +1,11 @@
 import asyncio
 import logging
 import os
+import subprocess
 import sys
 import tempfile
 import threading
+import cv2
 import numpy as np
 import pytest
 from types import SimpleNamespace
@@ -17,6 +19,7 @@ from sqlmodel import Session, select
 
 from pixlstash.db_models import make_description_sentinel
 from pixlstash.db_models.picture_set import PictureSet, PictureSetMember
+from pixlstash.utils.image_processing import ffmpeg_utils
 from pixlstash.utils.image_processing.image_utils import ImageUtils
 from pixlstash.server import Server
 from pixlstash.services import plugin_service
@@ -99,6 +102,10 @@ def test_picture_plugins_list_and_run_colour_filter():
             assert "scaling" in names
             assert "brightness_contrast" in names
             assert "blur_sharpen" in names
+            animates = {
+                plugin["name"]: plugin["supports_animation"] for plugin in plugins
+            }
+            assert (animates["blur_sharpen"], animates["pixelate"]) == (True, False)
             colour_schema = next(
                 (plugin for plugin in plugins if plugin.get("name") == "colour_filter"),
                 None,
@@ -341,6 +348,236 @@ def test_video_plugins_reencode_every_frame_and_size_output_from_the_transform()
             assert len(progress) == frames, (
                 f"{name} {params}: {len(progress)} progress events, want {frames}"
             )
+
+
+def _ffmpeg(*args: str) -> None:
+    exe = ffmpeg_utils.ffmpeg_executable()
+    assert exe, "No ffmpeg found: put ffmpeg on PATH or set PIXLSTASH_FFMPEG."
+    subprocess.run([exe, "-y", "-loglevel", "error", *args], check=True)
+
+
+def _tone_clip(path: str, sound: bool = True) -> str:
+    """A 1 s 64x48 MPEG-4 clip at 12 fps, with a 440 Hz AAC tone or silent."""
+    args = ["-f", "lavfi", "-i", "testsrc=d=1:s=64x48:r=12"]
+    if sound:
+        args += ["-f", "lavfi", "-i", "sine=f=440:d=1", "-c:a", "aac", "-shortest"]
+    _ffmpeg(*args, "-c:v", "mpeg4", path)
+    return path
+
+
+def _filtered(plugin_name: str, params: dict, source: str) -> str:
+    """Run a built-in video plugin over *source* and write its output beside it."""
+    from pixlstash.image_plugins.registry import get_image_plugin_manager
+
+    plugin = get_image_plugin_manager().get_plugin(plugin_name)
+    data, ext = plugin.run_video(source, params)
+    out_path = source + ".out" + ext
+    with open(out_path, "wb") as handle:
+        handle.write(data)
+    return out_path
+
+
+@pytest.mark.parametrize(
+    ("plugin_name", "params"),
+    [
+        ("brightness_contrast", {"brightness": 1.2, "contrast": 1.1}),
+        ("rotate", {"direction": "90_right"}),
+    ],
+)
+def test_a_filtered_video_keeps_the_sound_of_its_source(plugin_name, params, tmp_path):
+    out = _filtered(plugin_name, params, _tone_clip(str(tmp_path / "tone.mp4")))
+    # The whole tone is there: one second, at full level from start to end. An
+    # ffmpeg older than 7 also decodes the padding after an AAC track's end
+    # (0.02 s here), so the level is read up to 0.95 s.
+    found = ffmpeg_utils.audio_peaks(out)
+    assert found is not None, f"{plugin_name} dropped the audio track"
+    duration, peaks = found
+    assert abs(duration - 1.0) < 0.1
+    assert min(peaks[1 : int(len(peaks) * 0.95 / duration)]) > 0.5
+
+
+def _tone_onset_and_length(path: str) -> tuple[float, float]:
+    """When *path*'s tone starts and its audio ends, counted from 0 s."""
+    found = subprocess.run(
+        [
+            ffmpeg_utils.ffmpeg_executable(),
+            "-loglevel",
+            "error",
+            "-i",
+            path,
+            "-map",
+            "0:a:0",
+            # Pad with silence from 0 s, so a track that starts late shows it.
+            "-af",
+            "aresample=async=1:first_pts=0",
+            "-ac",
+            "1",
+            "-ar",
+            "8000",
+            "-f",
+            "s16le",
+            "-",
+        ],
+        capture_output=True,
+        check=True,
+    ).stdout
+    samples = np.abs(np.frombuffer(found, np.int16).astype(np.int32))
+    loud = np.flatnonzero(samples > samples.max() // 2)
+    return loud[0] / 8000, samples.size / 8000
+
+
+@pytest.mark.parametrize(
+    ("video_start", "audio_start"),
+    [
+        # Both from 0 s: the sound plays with the first frame, as before.
+        (0.0, 0.0),
+        # The picture starts 1 s after the sound: that first second is dropped.
+        (1.0, 0.0),
+        # The sound starts 0.5 s after the picture: it still starts 0.5 s in.
+        (0.0, 0.5),
+    ],
+)
+def test_a_filtered_video_keeps_its_sound_in_step_with_the_picture(
+    video_start, audio_start, tmp_path
+):
+    """Each frame plays with the sound it had in the source (#4237 review)."""
+    source = str(tmp_path / "offset.mp4")
+    # A 1 s picture from video_start. The sound runs from audio_start to the
+    # end of the picture: silent before the picture starts, a tone after.
+    silence = max(0.0, video_start - audio_start)
+    tone = video_start + 1 - max(video_start, audio_start)
+    _ffmpeg(
+        "-itsoffset",
+        str(video_start),
+        "-f",
+        "lavfi",
+        "-i",
+        "testsrc=d=1:s=64x48:r=12",
+        "-itsoffset",
+        str(audio_start),
+        "-f",
+        "lavfi",
+        "-i",
+        f"sine=f=440:d={tone},adelay={silence * 1000:.0f}:all=1",
+        # Keep the late start: an ffmpeg older than 7 otherwise repeats the
+        # first frame from 0 s on, and the clip no longer starts late.
+        "-fps_mode",
+        "passthrough",
+        "-c:v",
+        "mpeg4",
+        "-c:a",
+        "aac",
+        source,
+    )
+    onset, length = _tone_onset_and_length(_filtered("rotate", {}, source))
+    expected_onset = max(0.0, audio_start - video_start)
+    assert abs(onset - expected_onset) < 0.05, f"tone starts at {onset:.3f} s"
+    assert abs(length - 1.0) < 0.1, f"audio runs {length:.3f} s"
+
+
+@pytest.mark.parametrize("sound", [30.0, 0.4])
+def test_sound_of_another_length_leaves_the_filtered_video_as_long_as_its_picture(
+    sound, tmp_path
+):
+    """Sound longer than the 1 s picture is cut with it, and sound that ends
+    first does not cut the picture (#4237 review)."""
+    source = str(tmp_path / "uneven.mp4")
+    _ffmpeg(
+        *("-f", "lavfi", "-i", "testsrc=d=1:s=64x48:r=12"),
+        *("-f", "lavfi", "-i", f"sine=f=440:d={sound}"),
+        *("-c:v", "mpeg4", "-c:a", "aac", source),
+    )
+    out = _filtered("rotate", {}, source)
+    _onset, length = _tone_onset_and_length(out)
+    assert abs(length - min(sound, 1.0)) < 0.1, f"audio runs {length:.3f} s"
+    cap = cv2.VideoCapture(out)
+    frames = 0
+    while cap.read()[0]:
+        frames += 1
+    cap.release()
+    assert frames == 12
+
+
+def test_a_source_ffmpeg_cannot_open_fails_the_run_and_says_why(tmp_path, caplog):
+    """OpenCV reads an MPEG-TS recording named .mp4 and ffmpeg may not, so its
+    sound is unknown: no silent copy is made without a word (#4237 review)."""
+    clip = _tone_clip(str(tmp_path / "tone.mp4"))
+    source = str(tmp_path / "recording.mp4")
+    _ffmpeg(
+        *("-i", clip, "-c:v", "mpeg2video", "-r", "25", "-c:a", "copy"),
+        *("-f", "mpegts", source),
+    )
+    with caplog.at_level(logging.WARNING, logger=ffmpeg_utils.__name__):
+        with pytest.raises(RuntimeError, match="could not open"):
+            _filtered("rotate", {}, source)
+    assert any(source in record.getMessage() for record in caplog.records)
+
+
+def test_a_filtered_silent_video_stays_silent(tmp_path):
+    out = _filtered(
+        "colour_filter",
+        {"mode": "black_and_white"},
+        _tone_clip(str(tmp_path / "quiet.mp4"), sound=False),
+    )
+    assert ffmpeg_utils.audio_peaks(out) is None
+
+
+def test_with_no_ffmpeg_a_filtered_video_is_silent_and_says_so(
+    tmp_path, monkeypatch, caplog
+):
+    source = _tone_clip(str(tmp_path / "tone.mp4"))
+    monkeypatch.setattr(ffmpeg_utils, "ffmpeg_executable", lambda: None)
+    with caplog.at_level(logging.WARNING, logger="pixlstash.image_plugins.base"):
+        out = _filtered("rotate", {"direction": "180"}, source)
+    assert any(
+        "has no audio" in record.getMessage() and source in record.getMessage()
+        for record in caplog.records
+    ), "expected a warning that the output has no audio"
+    monkeypatch.undo()
+    assert ffmpeg_utils.audio_peaks(out) is None
+
+
+def test_a_track_the_webm_cannot_hold_is_encoded_as_opus(tmp_path):
+    """A WebM output gets an AAC source's tone as Opus, the WebM audio codec."""
+    frames_only = str(tmp_path / "frames.webm")
+    writer = cv2.VideoWriter(
+        frames_only, cv2.VideoWriter_fourcc(*"VP80"), 12.0, (64, 48)
+    )
+    if not writer.isOpened():
+        pytest.skip("no OpenCV WebM encoder available in this environment")
+    for _ in range(12):
+        writer.write(np.zeros((48, 64, 3), dtype=np.uint8))
+    writer.release()
+
+    out = ffmpeg_utils.add_source_audio(
+        frames_only, _tone_clip(str(tmp_path / "t.mp4")), 1.0
+    )
+    try:
+        assert out.endswith(".webm")
+        streams = subprocess.run(
+            [ffmpeg_utils.ffmpeg_executable(), "-hide_banner", "-i", out],
+            capture_output=True,
+        ).stderr.decode()
+        assert ": Audio: opus" in streams
+        assert ffmpeg_utils.audio_peaks(out) is not None
+    finally:
+        os.remove(out)
+
+
+def test_a_low_rate_mp3_track_fits_an_mp4_output(tmp_path):
+    """An old camera clip has MP3 sound at 11 kHz, which ffmpeg does not copy
+    into an MP4. The sound is kept, and the filter run does not fail."""
+    source = str(tmp_path / "camera.avi")
+    _ffmpeg(
+        *("-f", "lavfi", "-i", "testsrc=d=1:s=64x48:r=12"),
+        *("-f", "lavfi", "-i", "sine=f=440:d=1:r=11025"),
+        *("-c:v", "mpeg4", "-c:a", "libmp3lame", source),
+    )
+    frames_only = _tone_clip(str(tmp_path / "frames.mp4"), sound=False)
+    out = ffmpeg_utils.add_source_audio(frames_only, source, 1.0)
+    duration, _peaks = ffmpeg_utils.audio_peaks(out)
+    # An ffmpeg older than 7 keeps the MP3 and AAC padding, 0.2 s at this rate.
+    assert 0.9 < duration < 1.25
 
 
 # ----------------------------------------------------------------------
@@ -815,6 +1052,165 @@ def test_two_edits_of_one_picture_at_once_keep_both_files(monkeypatch, import_ed
             ]
 
 
+def test_an_edit_the_reference_scan_indexed_first_is_one_picture(monkeypatch):
+    """A reference folder's scan indexes a new file at once, so it can index
+    an edit written beside its original before the edit's row is saved.
+    Wrong if the save adds a second picture for the same file."""
+    from pixlstash.db_models import Picture, ReferenceFolder
+
+    with tempfile.TemporaryDirectory() as temp_dir:
+        server_config_path = os.path.join(temp_dir, "server_config.json")
+        with Server(server_config_path=server_config_path) as server:
+            folder_dir = os.path.join(temp_dir, "refs")
+            os.makedirs(folder_dir)
+            path = os.path.join(folder_dir, "photo.png")
+            with open(path, "wb") as f:
+                f.write(_make_png_bytes((90, 60, 30)))
+
+            def add_source(session: Session) -> int:
+                folder = ReferenceFolder(folder=folder_dir, label="refs")
+                session.add(folder)
+                session.commit()
+                pic = Picture(
+                    file_path=path,
+                    reference_folder_id=folder.id,
+                    pixel_sha=ImageUtils.calculate_hash_from_file_path(path),
+                    format="PNG",
+                    original_file_name="photo.png",
+                )
+                session.add(pic)
+                session.commit()
+                return pic.id
+
+            source_id = server.vault.db.run_task(add_source)
+            source = server.vault.db.run_task(
+                lambda session: session.get(Picture, source_id)
+            )
+            real_create = ImageUtils.create_picture_from_bytes
+
+            def the_scan_indexes_the_edit_once_written(*args, **kwargs):
+                edit = real_create(*args, **kwargs)
+
+                def index_as_the_scan_does(session: Session) -> None:
+                    session.add(
+                        Picture(
+                            file_path=edit.file_path,
+                            reference_folder_id=source.reference_folder_id,
+                            pixel_sha=edit.pixel_sha,
+                            format=edit.format,
+                            width=edit.width,
+                            height=edit.height,
+                            size_bytes=edit.size_bytes,
+                            original_file_name=os.path.basename(edit.file_path),
+                        )
+                    )
+                    session.commit()
+
+                server.vault.db.run_task(index_as_the_scan_does)
+                return edit
+
+            monkeypatch.setattr(
+                ImageUtils,
+                "create_picture_from_bytes",
+                staticmethod(the_scan_indexes_the_edit_once_written),
+            )
+            _plugin_edit(server, source, _make_png_bytes((200, 0, 0)))
+            edit_paths = server.vault.db.run_task(
+                lambda session: session.exec(
+                    select(Picture.file_path).where(Picture.id != source_id)
+                ).all()
+            )
+
+    assert [os.path.basename(p) for p in edit_paths] == ["photo_edit1.png"]
+
+
+def test_an_edit_that_reuses_a_deleted_files_name_is_a_new_picture():
+    """The owner deleted two earlier edits by hand, and the folder has not been
+    rescanned, so their rows still name ``photo_edit1`` and ``photo_edit2``.
+    Wrong if an edit written under one of those names takes the old row: its
+    tags and score belong to another picture, and a row in the Scrapheap would
+    hide the edit."""
+    from pixlstash.db_models import Picture, ReferenceFolder, Tag
+
+    first = _make_png_bytes((200, 0, 0))
+    second = _make_png_bytes((0, 0, 200))
+
+    def old_row(folder_dir: str, folder_id: int, name: str, data: bytes, **columns):
+        return Picture(
+            file_path=os.path.join(folder_dir, name),
+            reference_folder_id=folder_id,
+            pixel_sha=ImageUtils.calculate_hash_from_bytes(data),
+            size_bytes=len(data),
+            format="PNG",
+            original_file_name=name,
+            score=5,
+            **columns,
+        )
+
+    with tempfile.TemporaryDirectory() as temp_dir:
+        server_config_path = os.path.join(temp_dir, "server_config.json")
+        with Server(server_config_path=server_config_path) as server:
+            folder_dir = os.path.join(temp_dir, "refs")
+            os.makedirs(folder_dir)
+            path = os.path.join(folder_dir, "photo.png")
+            photo = _make_png_bytes((90, 60, 30))
+            with open(path, "wb") as f:
+                f.write(photo)
+
+            def add_rows(session: Session) -> tuple[int, list[int]]:
+                folder = ReferenceFolder(folder=folder_dir, label="refs")
+                session.add(folder)
+                session.flush()
+                source = old_row(folder_dir, folder.id, "photo.png", photo)
+                old = [
+                    old_row(
+                        folder_dir,
+                        folder.id,
+                        "photo_edit1.png",
+                        _make_png_bytes((1, 2, 3)),
+                    ),
+                    # The same bytes as the second edit, but in the Scrapheap.
+                    old_row(
+                        folder_dir, folder.id, "photo_edit2.png", second, deleted=True
+                    ),
+                ]
+                session.add_all([source, *old])
+                session.flush()
+                session.add_all(Tag(picture_id=row.id, tag="old") for row in old)
+                session.commit()
+                return source.id, [row.id for row in old]
+
+            source_id, old_ids = server.vault.db.run_task(add_rows)
+            source = server.vault.db.run_task(
+                lambda session: session.get(Picture, source_id)
+            )
+            new_ids = [
+                picture_id
+                for data in (first, second)
+                for picture_id in _plugin_edit(server, source, data)
+            ]
+
+            def read(session: Session) -> list[tuple]:
+                rows = [session.get(Picture, pid) for pid in new_ids]
+                return [
+                    (
+                        os.path.basename(row.file_path),
+                        row.deleted,
+                        row.score,
+                        [tag.tag for tag in row.tags if tag.tag == "old"],
+                    )
+                    for row in rows
+                ]
+
+            stored = server.vault.db.run_task(read)
+
+    assert not set(new_ids) & set(old_ids)
+    assert stored == [
+        ("photo_edit1.png", False, None, []),
+        ("photo_edit2.png", False, None, []),
+    ]
+
+
 def test_a_plugin_run_gives_a_picture_whose_description_is_pending_no_caption():
     """With no captions in the request each picture's stored description is
     its caption, and a description that is only pending holds PixlStash's
@@ -880,6 +1276,79 @@ def test_a_plugin_run_gives_a_picture_whose_description_is_pending_no_caption():
             )
 
     assert seen == [["", "a red square"], ["", "a blue square"]]
+
+
+def test_a_run_that_leaves_something_out_returns_each_notice_once(monkeypatch):
+    """A notice is for a run that worked: it comes back in ``notices``, once
+    per run however often it is reported, and never as an error. A plugin
+    that does not opt in is called without the keyword."""
+    from pixlstash.image_plugins import service
+    from pixlstash.image_plugins.base import ImagePlugin
+
+    still = Image.new("RGB", (8, 8), (10, 20, 30))
+    loaded = [
+        (SimpleNamespace(id=1, description=""), still, "MP4", "/home/me/clip-a.mp4"),
+        (SimpleNamespace(id=2, description=""), still, "MP4", "/home/me/clip-b.mp4"),
+        (SimpleNamespace(id=3, description=""), still, "PNG", "/home/me/still.png"),
+    ]
+    monkeypatch.setattr(service, "_load_input_images", lambda _server, _ids: loaded)
+    no_sound = "No ffmpeg on this install, so the filtered video has no sound."
+
+    class DropsTheSound(ImagePlugin):
+        name = "test-drops-the-sound"
+        supports_videos = True
+        reports_notices = True
+
+        def parameter_schema(self):
+            return []
+
+        def run(self, images, parameters=None, notice_callback=None, **_):
+            self.report_notice(notice_callback, message="Kept the colours.", index=0)
+            notice_callback("not a notice")
+            notice_callback({"message": "  ", "details": object()})
+            return [image.copy() for image in images]
+
+        def run_video(self, source_path, parameters=None, notice_callback=None, **_):
+            self.report_notice(notice_callback, message=no_sound)
+            return still.copy()
+
+    class Quiet(ImagePlugin):
+        name = "test-quiet"
+        supports_videos = True
+
+        def parameter_schema(self):
+            return []
+
+        def run(
+            self,
+            images,
+            parameters=None,
+            progress_callback=None,
+            error_callback=None,
+            captions=None,
+        ):
+            return [image.copy() for image in images]
+
+        def run_video(
+            self,
+            source_path,
+            parameters=None,
+            progress_callback=None,
+            error_callback=None,
+        ):
+            return still.copy()
+
+    result = service.apply_plugin_to_pictures(None, DropsTheSound(), [1, 2, 3], {})
+    assert result["notices"] == [
+        {"plugin": "test-drops-the-sound", "message": no_sound, "index": 0},
+        # The still is the third picture: its index counts the run, not run()'s batch.
+        {"plugin": "test-drops-the-sound", "message": "Kept the colours.", "index": 2},
+    ]
+    assert result["errors"] == []
+    assert result["output_picture_ids"] == [1, 2, 3]
+
+    quiet = service.apply_plugin_to_pictures(None, Quiet(), [1, 2, 3], {})
+    assert quiet["notices"] == []
 
 
 def test_a_transparent_plugin_output_is_stored_as_a_png_with_its_alpha():
@@ -1034,6 +1503,470 @@ def test_a_plugin_that_does_not_keep_transparency_still_gets_rgb():
 
     with pytest.raises(TypeError, match="transparency"):
         Misspelt().plugin_schema()
+
+
+def _write_animation(path: str, fmt: str) -> None:
+    """Three 24x16 frames, each a colour of its own with a clear strip.
+
+    The strip is away from the edges: the WebP writer crops a clear edge off a
+    frame and its reader then reports no transparency at all.
+    """
+    frames = []
+    for colour in ((200, 40, 40), (40, 200, 40), (40, 40, 200)):
+        frame = Image.new("RGBA", (24, 16), (*colour, 255))
+        frame.paste((0, 0, 0, 0), (9, 0, 15, 16))
+        frames.append(frame)
+    frames[0].save(
+        path,
+        format=fmt,
+        save_all=True,
+        append_images=frames[1:],
+        duration=[100, 200, 300],
+        loop=2,
+        **({"disposal": 2} if fmt == "GIF" else {}),
+    )
+
+
+def _run_on_files(monkeypatch, plugin, sources: list[str], params: dict, **kwargs):
+    """Run *plugin* on the files as pictures 7, 8, ... and return its answer and
+    the encoded outputs. New pictures get the ids 101, 102, ..."""
+    from pixlstash.image_plugins import service
+
+    pictures = [
+        SimpleNamespace(
+            id=7 + place,
+            file_path=source,
+            format=os.path.splitext(source)[1][1:].upper(),
+            created_at=None,
+            description="",
+        )
+        for place, source in enumerate(sources)
+    ]
+    server = SimpleNamespace(
+        vault=SimpleNamespace(
+            db=SimpleNamespace(run_task=lambda _fn, _ids: pictures),
+            library_picture_path=lambda path: path,
+        )
+    )
+    imported = []
+
+    def fake_import(_server, _sources, entries, **_kwargs):
+        imported.extend(entries)
+        new_ids = [101 + place for place in range(len(entries))]
+        return new_ids, [], new_ids
+
+    monkeypatch.setattr(service, "import_derived_outputs", fake_import)
+    result = service.apply_plugin_to_pictures(
+        server, plugin, [pic.id for pic in pictures], params, **kwargs
+    )
+    return result, imported
+
+
+def _run_on_animation(monkeypatch, plugin, ext: str, fmt: str, params: dict):
+    with tempfile.TemporaryDirectory() as temp_dir:
+        source = os.path.join(temp_dir, f"moving{ext}")
+        _write_animation(source, fmt)
+        return _run_on_files(monkeypatch, plugin, [source], params)[1]
+
+
+@pytest.mark.parametrize(
+    ("ext", "fmt"), [(".gif", "GIF"), (".webp", "WEBP"), (".png", "PNG")]
+)
+def test_a_filter_keeps_every_frame_of_an_animated_picture(monkeypatch, ext, fmt):
+    """Rotate on an animated picture gives an animation in the same format
+    with every frame turned, each frame's duration, the loop count and the
+    clear strip, not a still of the first frame."""
+    from pixlstash.image_plugins.registry import get_image_plugin_manager
+
+    plugin = get_image_plugin_manager().get_plugin("rotate")
+    [(data, out_ext)] = _run_on_animation(
+        monkeypatch, plugin, ext, fmt, {"direction": "90_right"}
+    )
+
+    assert out_ext == ext
+    with Image.open(BytesIO(data)) as out:
+        assert out.format == fmt
+        assert out.n_frames == 3
+        assert out.info.get("loop") == 2
+        durations, colours, clear = [], [], []
+        for index in range(3):
+            out.seek(index)
+            frame = out.convert("RGBA")
+            durations.append(out.info.get("duration"))
+            # Turned right, the clear strip runs across rows 9 to 14.
+            assert frame.size == (16, 24)
+            clear.append(frame.getpixel((8, 11))[3])
+            colours.append(int(np.argmax(frame.getpixel((8, 20))[:3])))
+    assert durations == [100, 200, 300]
+    assert clear == [0, 0, 0]
+    assert colours == [0, 1, 2]
+
+
+def test_a_filter_that_cannot_animate_refuses_an_animated_picture(monkeypatch):
+    """A plugin that does not set ``supports_animation`` is not run on an
+    animated GIF, so it never stores a still in its place."""
+    from pixlstash.image_plugins.base import ImagePlugin
+
+    ran: list[int] = []
+
+    class Stills(ImagePlugin):
+        name = "test-stills-only"
+        display_name = "Stills only"
+
+        def parameter_schema(self):
+            return []
+
+        def run(self, images, parameters=None, progress_callback=None, **_):
+            ran.append(len(images))
+            return [image.rotate(90) for image in images]
+
+    with pytest.raises(ValueError, match="Stills only cannot keep the frames"):
+        _run_on_animation(monkeypatch, Stills(), ".gif", "GIF", {})
+    assert ran == []
+
+
+@pytest.mark.parametrize(
+    ("ext", "fmt"), [(".gif", "GIF"), (".webp", "WEBP"), (".png", "PNG")]
+)
+def test_a_colour_filter_keeps_the_transparency_of_every_frame(monkeypatch, ext, fmt):
+    """Brightness gets each frame without its alpha and the service puts that
+    frame's own alpha back, so the clear strip stays clear in every frame."""
+    from pixlstash.image_plugins.registry import get_image_plugin_manager
+
+    plugin = get_image_plugin_manager().get_plugin("brightness_contrast")
+    assert plugin.transparency == "restore"
+    [(data, out_ext)] = _run_on_animation(
+        monkeypatch, plugin, ext, fmt, {"brightness": 0.5, "contrast": 1.0}
+    )
+
+    assert out_ext == ext
+    with Image.open(BytesIO(data)) as out:
+        assert out.n_frames == 3
+        for index in range(3):
+            out.seek(index)
+            frame = out.convert("RGBA")
+            assert out.info.get("duration") == (index + 1) * 100
+            assert (frame.getpixel((12, 8))[3], frame.getpixel((4, 8))[3]) == (0, 255)
+            # 200 at half brightness.
+            assert abs(frame.getpixel((4, 8))[index] - 100) < 12
+
+
+@pytest.mark.parametrize("ext", [".gif", ".webp", ".png"])
+def test_a_filter_that_changes_no_frame_adds_no_animation(monkeypatch, tmp_path, ext):
+    """An animation a filter leaves as it was is its own output, as a still is."""
+    from pixlstash.image_plugins.registry import get_image_plugin_manager
+
+    source = str(tmp_path / f"moving{ext}")
+    _write_animation(source, ext[1:].upper())
+    result, entries = _run_on_files(
+        monkeypatch,
+        get_image_plugin_manager().get_plugin("brightness_contrast"),
+        [source],
+        {"brightness": 1.0, "contrast": 1.0},
+    )
+
+    assert entries == []
+    assert result["output_picture_ids"] == [7]
+    assert result["duplicate_picture_ids"] == [7]
+    assert result["skipped"] == []
+
+
+def test_a_filter_turns_an_animated_webp_by_its_orientation_once(monkeypatch, tmp_path):
+    """Every frame of a WebP stored on its side is filtered upright, and the
+    result does not carry the orientation that would turn it again."""
+    from pixlstash.image_plugins.registry import get_image_plugin_manager
+    from pixlstash.utils.image_processing.orientation import exif_transposed
+
+    frames = []
+    for colour in ((200, 40, 40), (40, 40, 200)):
+        # As stored: 24x16 with a white left edge, which is the top once turned.
+        frame = Image.new("RGB", (24, 16), colour)
+        frame.paste((250, 250, 250), (0, 0, 8, 16))
+        frames.append(frame)
+    exif = Image.Exif()
+    exif[0x0112] = 6
+    source = str(tmp_path / "side.webp")
+    frames[0].save(
+        source,
+        save_all=True,
+        append_images=frames[1:],
+        duration=[100, 200],
+        lossless=True,
+        exif=exif,
+    )
+    _result, [(data, ext)] = _run_on_files(
+        monkeypatch,
+        get_image_plugin_manager().get_plugin("brightness_contrast"),
+        [source],
+        {"brightness": 0.5, "contrast": 1.0},
+    )
+
+    assert ext == ".webp"
+    with Image.open(BytesIO(data)) as out:
+        assert out.n_frames == 2
+        for index, channel in enumerate((0, 2)):
+            out.seek(index)
+            frame = exif_transposed(out).convert("RGB")
+            assert frame.size == (16, 24)
+            assert min(frame.getpixel((8, 3))) > 100
+            assert int(np.argmax(frame.getpixel((8, 16)))) == channel
+
+
+def _gif_with_a_wider_last_frame(path: str, left: int) -> None:
+    """The animation of ``_write_animation`` with its last frame moved *left*
+    pixels right. Pillow then makes the picture wider when it gets there, and
+    the size and frame count it gives before that do not show it."""
+    solid = [Image.new("RGB", (24, 16), colour) for colour in ("red", "lime", "blue")]
+    solid[0].save(path, save_all=True, append_images=solid[1:], duration=100)
+    with open(path, "rb") as handle:
+        data = bytearray(handle.read())
+    # The image descriptor after the last graphic control block (8 bytes).
+    descriptor = data.rindex(b"\x21\xf9\x04") + 8
+    assert data[descriptor] == 0x2C
+    data[descriptor + 1 : descriptor + 3] = left.to_bytes(2, "little")
+    with open(path, "wb") as handle:
+        handle.write(data)
+
+
+def test_an_animation_over_the_pixel_limit_is_refused_before_it_is_read(
+    monkeypatch, tmp_path
+):
+    """The frame count and size are enough to refuse it: no frame is decoded."""
+    from pixlstash.utils.image_processing import animation
+
+    source = str(tmp_path / "moving.gif")
+    _write_animation(source, "GIF")
+    # Three 24x16 frames are 1152 pixels, and the limit is twice this value.
+    monkeypatch.setattr(Image, "MAX_IMAGE_PIXELS", 575)
+
+    with Image.open(source) as img:
+        monkeypatch.setattr(
+            animation.ImageSequence, "Iterator", lambda _img: pytest.fail("decoded")
+        )
+        with pytest.raises(animation.AnimationTooLargeError):
+            animation.animation_frames(img)
+    monkeypatch.undo()
+
+    monkeypatch.setattr(Image, "MAX_IMAGE_PIXELS", 576)
+    with Image.open(source) as img:
+        assert len(animation.animation_frames(img)[0]) == 3
+
+
+# 18: the wider last frame takes the total over the limit. 76: that frame alone
+# is over it, and Pillow refuses to open it.
+@pytest.mark.parametrize("left", [18, 76])
+def test_a_frame_that_makes_the_animation_too_large_stops_the_read(
+    monkeypatch, tmp_path, left
+):
+    """The size known before the read is under the limit, so the total is
+    counted again frame by frame."""
+    from pixlstash.image_plugins import service
+
+    source = str(tmp_path / "wider.gif")
+    _gif_with_a_wider_last_frame(source, left)
+    monkeypatch.setattr(Image, "MAX_IMAGE_PIXELS", 700)
+
+    with pytest.raises(ValueError, match="too many or too large"):
+        service._read_animation(source, 7)
+
+
+def _animation_filter(**attributes):
+    """A filter on whole animations that inverts, or does what *attributes* say."""
+    from pixlstash.image_plugins.base import ImagePlugin
+
+    class Inverts(ImagePlugin):
+        name = "test-inverts"
+        display_name = "Invert"
+        supports_animation = True
+
+        def parameter_schema(self):
+            return []
+
+        def run(self, images, parameters=None, progress_callback=None, **kwargs):
+            outputs = [image.point(lambda value: 255 - value) for image in images]
+            if len(images) == 3:
+                self.on_frames(outputs, kwargs.get("error_callback"))
+            for place in range(len(images)):
+                self.report_progress(
+                    progress_callback,
+                    current=place + 1,
+                    total=len(images),
+                    message=f"Inverted image {place + 1}/{len(images)}",
+                )
+            return outputs
+
+        def on_frames(self, outputs, error_callback):
+            """Three images are the frames of one animation in these tests."""
+
+    return type("Filter", (Inverts,), attributes)()
+
+
+def _fail_on_a_frame(self, outputs, error_callback):
+    self.report_error(
+        error_callback, index=1, message="Failed", details={"error": "bad pixels"}
+    )
+
+
+def _resize_a_frame(self, outputs, error_callback):
+    outputs[1] = outputs[1].resize((8, 8))
+
+
+@pytest.mark.parametrize(
+    ("attributes", "break_file", "reason"),
+    [
+        pytest.param(
+            {"supports_animation": False}, None, "cannot keep the frames", id="stills"
+        ),
+        pytest.param({}, "large", "too many or too large", id="too-large"),
+        pytest.param({}, "cut", "could not be read", id="unreadable"),
+        pytest.param(
+            {"on_frames": _fail_on_a_frame}, None, "failed on a frame", id="error"
+        ),
+        pytest.param(
+            {"on_frames": _resize_a_frame}, None, "different sizes", id="sizes"
+        ),
+    ],
+)
+def test_an_animated_picture_a_filter_cannot_keep_is_left_out_of_the_run(
+    monkeypatch, tmp_path, attributes, break_file, reason
+):
+    """The stills in the selection are filtered. The animated picture is left
+    as it was, and the answer says which one it is and why."""
+    stills = [str(tmp_path / name) for name in ("first.png", "last.png")]
+    for path in stills:
+        Image.new("RGB", (8, 8), (10, 20, 30)).save(path)
+    moving = str(tmp_path / "moving.gif")
+    _write_animation(moving, "GIF")
+    if break_file == "large":
+        monkeypatch.setattr(Image, "MAX_IMAGE_PIXELS", 575)
+    elif break_file == "cut":
+        with open(moving, "rb") as handle:
+            data = handle.read()
+        with open(moving, "wb") as handle:
+            # Inside the pixels of the second frame.
+            second = data.index(b"\x21\xf9\x04", data.index(b"\x21\xf9\x04") + 1)
+            handle.write(data[: second + 60])
+
+    plugin = _animation_filter(**attributes)
+    result, entries = _run_on_files(
+        monkeypatch, plugin, [stills[0], moving, stills[1]], {}
+    )
+
+    assert [ext for _data, ext in entries] == [".png", ".png"]
+    assert result["created_picture_ids"] == [101, 102]
+    assert result["output_picture_ids"] == [101, 8, 102]
+    # Not "already in your library": nothing was made of it.
+    assert result["duplicate_picture_ids"] == []
+    [skipped] = result["skipped"]
+    assert skipped["picture_id"] == 8
+    assert reason in skipped["reason"]
+    [error] = result["errors"]
+    assert error["index"] == 1
+    assert skipped["reason"] in error["message"]
+    if break_file is None and "on_frames" in attributes and reason.startswith("failed"):
+        assert error["details"]["error"] == "bad pixels"
+
+    # Nothing is left to run when it is the only picture.
+    with pytest.raises(ValueError, match=reason):
+        _run_on_files(monkeypatch, plugin, [moving], {})
+
+
+@pytest.mark.parametrize("cut", [4, 10])
+def test_a_gif_cut_in_its_second_frame_header_is_a_still(monkeypatch, tmp_path, cut):
+    """Pillow reads its first frame and fails only when it looks for a second,
+    so it is filtered as the one-frame picture it shows."""
+    source = str(tmp_path / "cut.gif")
+    _write_animation(source, "GIF")
+    with open(source, "rb") as handle:
+        data = handle.read()
+    second = data.index(b"\x21\xf9\x04", data.index(b"\x21\xf9\x04") + 1)
+    with open(source, "wb") as handle:
+        handle.write(data[: second + cut])
+
+    result, [(out_data, _ext)] = _run_on_files(
+        monkeypatch, _animation_filter(), [source], {}
+    )
+
+    assert result["skipped"] == []
+    with Image.open(BytesIO(out_data)) as out:
+        assert getattr(out, "n_frames", 1) == 1
+
+
+def test_an_error_names_the_picture_by_its_place_in_the_selection(
+    monkeypatch, tmp_path
+):
+    """A filter counts the images it was handed. Animations and videos run on
+    their own, so its place 0 is not the first picture of the selection."""
+
+    def run(self, images, parameters=None, error_callback=None, **_):
+        if len(images) == 1:
+            self.report_error(error_callback, index=0, message="still")
+        return [image.point(lambda value: 255 - value) for image in images]
+
+    def run_video(self, source_path, parameters=None, error_callback=None, **_):
+        self.report_error(error_callback, index=0, message="video")
+        return b"clip", ".mp4"
+
+    moving, still, video = (
+        str(tmp_path / name) for name in ("moving.gif", "still.png", "clip.mp4")
+    )
+    _write_animation(moving, "GIF")
+    Image.new("RGB", (8, 8), (10, 20, 30)).save(still)
+    _write_test_video(video, 32, 24, 3)
+    plugin = _animation_filter(run=run, run_video=run_video, supports_videos=True)
+
+    result, _entries = _run_on_files(monkeypatch, plugin, [moving, video, still], {})
+
+    places = {error["message"]: error["index"] for error in result["errors"]}
+    assert places == {"video": 1, "still": 2}
+
+
+def test_progress_counts_an_animation_as_one_picture(monkeypatch, tmp_path):
+    """Three pictures are three steps, however many frames one of them has."""
+    paths = [str(tmp_path / name) for name in ("a.gif", "b.png", "c.gif", "d.png")]
+    for path in paths:
+        if path.endswith(".gif"):
+            _write_animation(path, "GIF")
+        else:
+            Image.new("RGB", (8, 8), (10, 20, 30)).save(path)
+
+    result, _entries = _run_on_files(monkeypatch, _animation_filter(), paths, {})
+
+    steps = [(event["current"], event["total"]) for event in result["progress"]]
+    assert steps == [(1, 4), (2, 4), (3, 4), (4, 4)]
+    assert [event["progress"] for event in result["progress"]] == [25, 50, 75, 100]
+
+
+def test_a_notice_about_an_animation_names_its_picture(monkeypatch, tmp_path):
+    """The plugin counts frames; the notice counts the pictures of the run."""
+    from pixlstash.image_plugins.base import ImagePlugin
+
+    class DropsTheProfile(ImagePlugin):
+        name = "test-drops-the-profile"
+        supports_animation = True
+        reports_notices = True
+
+        def parameter_schema(self):
+            return []
+
+        def run(self, images, parameters=None, notice_callback=None, **_):
+            self.report_notice(
+                notice_callback, message=f"{len(images)} images.", index=0
+            )
+            return [image.convert("RGB").rotate(180) for image in images]
+
+    still, moving = str(tmp_path / "a.png"), str(tmp_path / "b.gif")
+    Image.new("RGB", (8, 8), (10, 20, 30)).save(still)
+    _write_animation(moving, "GIF")
+
+    result, _entries = _run_on_files(
+        monkeypatch, DropsTheProfile(), [still, moving], {}
+    )
+
+    assert result["notices"] == [
+        {"plugin": "test-drops-the-profile", "message": "3 images.", "index": 1},
+        {"plugin": "test-drops-the-profile", "message": "1 images.", "index": 0},
+    ]
 
 
 def test_encoded_plugin_output_is_returned_untouched():

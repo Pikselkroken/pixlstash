@@ -1335,20 +1335,25 @@ async function submit() {
   // rather than whichever folder is registered when its turn arrives. Non-null
   // by `canSubmit`, which is checked above.
   const sourceId = source.value.id;
-  const batch = [...chosenRuns.value];
+  const destinationFolderId = destinationId.value;
+  // The steps and the destination too: the grid and the pill stay live while
+  // the batch runs, and a pick made meanwhile must not change this one.
+  const batch = chosenRuns.value.map((run) => ({
+    run,
+    steps: single.value
+      ? [...chosenSteps.value]
+      : (run.checkpoints || []).map((cp) => cp.step ?? null),
+  }));
   const imported = [];
   const failed = [];
   working.value = true;
   try {
-    for (const run of batch) {
-      const steps = single.value
-        ? chosenSteps.value
-        : (run.checkpoints || []).map((cp) => cp.step ?? null);
+    for (const { run, steps } of batch) {
       try {
         const report = await importRun({
           sourceFolderId: sourceId,
           runName: run.name,
-          destinationFolderId: destinationId.value,
+          destinationFolderId,
           steps,
         });
         const bad = (report?.files || []).filter((f) => f.status === "failed");
