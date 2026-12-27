@@ -139,6 +139,13 @@ import { useGridStore } from "../../stores/useGridStore";
 import { useFilterStore } from "../../stores/useFilterStore";
 import { useRunDialogStore } from "../../stores/useRunDialogStore";
 import { errorDetail } from "../../utils/apiError";
+import {
+  assignmentMessage,
+  faceAssignmentOutcome,
+  idsThatJoined,
+  noFaceNote,
+  waitingNote,
+} from "../../utils/faceAssignment.js";
 import { buildLine, liveBuildRuns } from "../../utils/trainingSetBuild";
 import { smartSetDescription } from "../../utils/smartSets";
 import { useTasksStore } from "../../stores/useTasksStore";
@@ -428,17 +435,22 @@ onUpdated(() => {
   }
 });
 
-// Computed style for the main context menu - opens upward when near the bottom.
+// Computed style for the main context menu - opens upward when near the bottom,
+// and is pushed on screen from the top when it fits neither way (a short
+// window: `.ctx-menu`'s cap keeps it shorter than the window, and it scrolls).
 const sidebarCtxMenuStyle = computed(() => {
   const MENU_W = 165;
   const x = Math.min(sidebarCtxX.value, window.innerWidth - MENU_W - 8);
-  if (sidebarCtxY.value + sidebarCtxMenuH.value > window.innerHeight - 8) {
-    return {
-      left: x + "px",
-      bottom: window.innerHeight - sidebarCtxY.value + "px",
-    };
+  const y = sidebarCtxY.value;
+  const h = sidebarCtxMenuH.value;
+  const floor = window.innerHeight - 8;
+  if (y + h > floor) {
+    if (y - h < 8) {
+      return { left: x + "px", top: Math.max(8, floor - h) + "px" };
+    }
+    return { left: x + "px", bottom: window.innerHeight - y + "px" };
   }
-  return { left: x + "px", top: sidebarCtxY.value + "px" };
+  return { left: x + "px", top: y + "px" };
 });
 
 // Computed style for the icon/color appearance sub-panels.
@@ -471,7 +483,8 @@ const MOVE_MENU_MAX_H = 420;
 // bottom) when there is room; otherwise flips upward and anchors the menu's
 // bottom just above the trigger so it stays attached, matching the flip
 // behaviour of sidebarCtxMenuStyle. An over-tall menu still scrolls inside
-// its max-height in either direction.
+// its max-height in either direction, capped to the room on its side so a
+// short window does not cut it off.
 function _moveMenuPos(rect) {
   const margin = 8;
   const left = rect.left + "px";
@@ -479,11 +492,17 @@ function _moveMenuPos(rect) {
   // bottom and there is more room above the trigger than below it.
   const spaceBelow = window.innerHeight - rect.bottom;
   const spaceAbove = rect.top;
+  const maxHeight = (space) =>
+    Math.max(0, Math.min(MOVE_MENU_MAX_H, space - 4 - margin)) + "px";
   if (spaceBelow < MOVE_MENU_MAX_H + margin && spaceAbove > spaceBelow) {
     // Anchor the menu's bottom just above the trigger's top edge.
-    return { bottom: window.innerHeight - rect.top + 4 + "px", left };
+    return {
+      bottom: window.innerHeight - rect.top + 4 + "px",
+      left,
+      maxHeight: maxHeight(spaceAbove),
+    };
   }
-  return { top: rect.bottom + 4 + "px", left };
+  return { top: rect.bottom + 4 + "px", left, maxHeight: maxHeight(spaceBelow) };
 }
 
 // These menus are teleported divs, not a `v-menu`, so nothing moves focus into
@@ -867,9 +886,10 @@ async function folderMappingWizardCommitted(result) {
 // Watched rather than checked once on mount: the library list that says
 // which root is active loads after this component does.
 let autoOpenedPendingMapping = false;
-// commit task id -> in-flight Promise<completed?>; see `pendingEntryIsLive`.
+// commit task id -> in-flight Promise<status?>; see `pendingEntryIsLive`.
 // Above the watch, which runs immediately.
 const commitChecks = new Map();
+let deferredCommitId = "";
 watch(
   () => pendingForThisLibrary.value,
   async (entry) => {
@@ -878,6 +898,9 @@ watch(
     // "Finish organising…" row renders from the same entry.
     if (!(await pendingEntryIsLive(entry))) return;
     if (autoOpenedPendingMapping || entry.mode !== "local_import") return;
+    // "Organise later" was the answer, and finishing the library reloaded the
+    // page onto it. The row still offers it.
+    if (entry.commitTaskId && entry.commitTaskId === deferredCommitId) return;
     autoOpenedPendingMapping = true;
     openFolderMappingWizard(entry);
   },
@@ -937,23 +960,23 @@ async function pendingEntryIsLive(entry) {
       id,
       getFolderStructureCommitStatus(id)
         .then((body) => {
-          if (body?.status !== "completed") return false;
-          warnLockedSetsSkipped(body.result);
-          return true;
+          if (body?.status === "completed") warnLockedSetsSkipped(body.result);
+          return body?.status;
         })
         .catch((error) => {
           console.warn("Could not check whether the saved import finished", {
             commitTaskId: id,
             error,
           });
-          return false;
+          return undefined;
         }),
     );
   }
-  const completed = await commitChecks.get(id);
+  const status = await commitChecks.get(id);
   // Only a finished commit is final. One still running (or unreachable) may
   // finish later in this session, so the next opener asks again.
-  if (!completed) {
+  if (status !== "completed") {
+    if (status === "deferred") deferredCommitId = id;
     commitChecks.delete(id);
     return true;
   }
@@ -3372,12 +3395,27 @@ function createCharacterFromFolder(row) {
 async function fillFromFolder(row, kind, entity) {
   try {
     const { picture_ids: ids = [] } = await listLibraryFolderPictures(row.path);
+    let outcome = null;
     if (ids.length && kind === "set") await bulkAddPicturesToSet(entity.id, ids);
-    else if (ids.length) await addCharacterFaces(entity.id, ids);
-    noticeStore.success(
-      `Created ${entity.name} with ${ids.length} picture${ids.length === 1 ? "" : "s"} from “${row.name}”.`,
-      { key: "sidebar-folder-fill" },
-    );
+    else if (ids.length)
+      outcome = faceAssignmentOutcome(await addCharacterFaces(entity.id, ids));
+    const waiting = outcome?.pending ? `; ${waitingNote(outcome)}` : "";
+    if (outcome?.noFace && !outcome.joined) {
+      noticeStore.warning(
+        `Created ${entity.name}. ${noFaceNote(outcome)} from “${row.name}”.`,
+        { key: "sidebar-folder-fill" },
+      );
+    } else if (outcome?.noFace) {
+      noticeStore.success(
+        `Created ${entity.name} with ${outcome.joined} of ${outcome.total} pictures from “${row.name}”; ${noFaceNote(outcome)}${waiting}.`,
+        { key: "sidebar-folder-fill" },
+      );
+    } else {
+      noticeStore.success(
+        `Created ${entity.name} with ${ids.length} picture${ids.length === 1 ? "" : "s"} from “${row.name}”${waiting}.`,
+        { key: "sidebar-folder-fill" },
+      );
+    }
     if (kind === "character") {
       await fetchSidebarData();
       await fetchCharacterThumbnail(entity.id);
@@ -4398,6 +4436,9 @@ const dropRejected = ref(false);
  * preventDefault() before the handler runs, which accepts every payload on the
  * page. preventDefault() therefore belongs here, only for the kinds listed.
  *
+ * No row takes a picture dragged out of the Scrapheap: the server files no
+ * deleted picture.
+ *
  * @param {DragEvent} event
  * @param {string[]} kinds - any of "pictures", "faces", "files".
  * @returns {"accept"|"reject"|"ignore"} - "ignore" means the drag is not ours
@@ -4406,6 +4447,13 @@ const dropRejected = ref(false);
  */
 function acceptDrop(event, kinds) {
   const dt = event?.dataTransfer;
+  // Before the kinds: on the desktop such a drag carries files as well.
+  if (
+    isPictureDrag(dt) &&
+    selectionStore.selectedCharacter === SCRAPHEAP_PICTURES_ID
+  ) {
+    return "reject";
+  }
   const accepted =
     (kinds.includes("pictures") && isPictureDrag(dt)) ||
     (kinds.includes("faces") && isFaceDrag(dt)) ||
@@ -4441,6 +4489,12 @@ async function onCharacterDrop(characterId, event) {
   ) {
     // Our own drag-out dropped back: the window-level handler says so.
     if (isOwnShareCopyDrop(event.dataTransfer)) return;
+    // Thread the drop target into the staging session so the backend associates
+    // every imported picture with this character on commit (no client results[]).
+    // Read before the walk, which another project can be opened during.
+    const options = { characterId };
+    if (selectedProjectId.value != null)
+      options.projectId = selectedProjectId.value;
     const files = await extractSupportedImportFilesFromDataTransfer(
       event.dataTransfer,
       {
@@ -4455,11 +4509,6 @@ async function onCharacterDrop(characterId, event) {
     // The window's handler puts the model files on the shelf.
     const pictures = files.filter((file) => !isModelFile(file));
     if (!pictures.length) return;
-    // Thread the drop target into the staging session so the backend associates
-    // every imported picture with this character on commit (no client results[]).
-    const options = { characterId };
-    if (selectedProjectId.value != null)
-      options.projectId = selectedProjectId.value;
     imageImporterRef.value?.startImport(pictures, options);
     return;
   }
@@ -4523,10 +4572,24 @@ async function onCharacterDrop(characterId, event) {
 
   try {
     // Fallback: assign images to character
-    await addCharacterFaces(characterId, imageIds);
+    const outcome = faceAssignmentOutcome(
+      await addCharacterFaces(characterId, imageIds),
+    );
+    if (outcome.noFace || outcome.pending) {
+      const name =
+        characters.value.find((c) => Number(c.id) === Number(characterId))
+          ?.name ?? "this person";
+      showNotice(assignmentMessage(outcome, name), characterId, "character");
+    }
+    // A picture with no face was not assigned: nothing to refresh for it, and
+    // the Unassigned view must keep its tile.
+    if (!outcome.joined) return;
     await fetchSidebarData();
     await fetchCharacterThumbnail(characterId);
-    emit("images-assigned-to-character", { characterId, imageIds });
+    emit("images-assigned-to-character", {
+      characterId,
+      imageIds: idsThatJoined(imageIds, outcome),
+    });
   } catch (e) {
     const detail = errorDetail(e) || e?.message || String(e);
     console.error("Error assignning character:", detail);

@@ -118,7 +118,11 @@ export async function getCharacterMembership(pictureIds) {
  *
  * @param {number|string} id
  * @param {Array<number|string>} pictureIds
- * @returns {Promise<Object>} the response body.
+ * @returns {Promise<Object>} the response body. Besides `face_ids`, it says
+ *   per picture (stacks widened) what happened: `assigned_picture_ids` joined,
+ *   `pending_picture_ids` join once face detection runs, and
+ *   `no_face_picture_ids` were scanned and have no face, so nothing was
+ *   assigned. Read it with `utils/faceAssignment.js`.
  */
 export async function addCharacterFaces(id, pictureIds) {
   return unwrap(
@@ -275,9 +279,11 @@ export async function getReferencePictures(id) {
  *   face by likeness to its face.
  * @param {number[]} [seeds] - picked pictures: also rank every face, and
  *   unassigned look-alikes, by likeness to the centre of their faces.
- * @returns {Promise<Object>} `{threshold, faces, reference_cluster, clusters,
- *   unclustered, centred, seeded, seeds_ignored}`; clusters carry their members
- *   most typical first; `centred` (null without `centre`) is every face, most
+ * @returns {Promise<Object>} `{threshold, faces, reference_cluster, reference,
+ *   reference_centre, clusters, unclustered, centred, seeded, seeds_ignored}`;
+ *   clusters carry their members most typical first, largest first;
+ *   `reference` (null without one) is the saved reference's faces, most like
+ *   `reference_centre`'s face (or their own centre) first; `centred` (null without `centre`) is every face, most
  *   like the centre first; `seeded` (null without `seeds`) likewise for the
  *   seeds' centre, the seeds `pinned` and look-alikes `probable`.
  */
@@ -300,12 +306,15 @@ export async function getFaceClusters(id, threshold, centre = null, seeds = []) 
  * Store the pictures picked as who a person is; `[]` clears it.
  * @param {number|string} id
  * @param {number[]} pictureIds
+ * @param {number|null} [centre] - one of `pictureIds`: the face they were
+ *   picked round.
  * @returns {Promise<Object>} `{picture_ids}`, the stored ids.
  */
-export async function setReferenceCluster(id, pictureIds) {
+export async function setReferenceCluster(id, pictureIds, centre = null) {
   return unwrap(
     apiClient.put(charactersUrl(`/${id}/reference-cluster`), {
       picture_ids: pictureIds,
+      ...(centre != null ? { centre } : {}),
     }),
   );
 }

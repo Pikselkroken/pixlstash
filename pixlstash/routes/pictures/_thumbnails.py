@@ -34,6 +34,7 @@ from pixlstash.db_models import (
     VideoCopy,
 )
 from pixlstash.pixl_logging import get_logger
+from pixlstash.routes._helpers import open_picture_for, picture_path_for
 from pixlstash.scoring import (
     get_smart_score_penalised_tags_from_request,
 )
@@ -172,14 +173,14 @@ def register_routes(router, server):
     # server's library switch coordinator without exposing the storage itself.
     server._clear_thumbnail_runtime_cache = clear_thumbnail_runtime_cache
 
-    def picture_file_path(picture_id: int) -> str:
+    def picture_file_path(picture_id: int, request: Request) -> str:
         """The picture's stored path, or 404.
 
-        Also 404 when the library refuses the path (it resolves outside the
-        library and its reference folders): every bitmap these routes serve is
-        cached under the stored path, so a refused source must not reach its
-        cache either. A missing file inside the library still answers its path,
-        so an offline drive keeps its thumbnails.
+        Also 404 when the library refuses the path for *request*
+        (``picture_path_for``): every bitmap these routes serve is cached under
+        the stored path, so a refused source must not reach its cache either.
+        A missing file inside the library still answers its path, so an
+        offline drive keeps its thumbnails.
         """
 
         def fetch(session: Session):
@@ -193,13 +194,13 @@ def register_routes(router, server):
             return pics[0].file_path if pics else None
 
         file_path = server.vault.db.run_immediate_read_task(fetch)
-        if not file_path or server.vault.library_picture_path(file_path) is None:
+        if not file_path or picture_path_for(server.vault, request, file_path) is None:
             raise HTTPException(status_code=404, detail="Picture not found")
         return file_path
 
-    def video_file_path(picture_id: int) -> str:
+    def video_file_path(picture_id: int, request: Request) -> str:
         """The picture's stored path, or 404 when it is not a video."""
-        file_path = picture_file_path(picture_id)
+        file_path = picture_file_path(picture_id, request)
         if not VideoUtils.is_video_file(file_path):
             raise HTTPException(status_code=404, detail="Picture is not a video")
         return file_path
@@ -264,7 +265,7 @@ def register_routes(router, server):
         vault = server.vault
         generation = getattr(server, "library_generation", 0)
 
-        file_path = picture_file_path(id)
+        file_path = picture_file_path(id, request)
 
         # Where the bitmap belongs, kept for the in-lock re-check below: a
         # concurrent request that generated it while this one waited writes
@@ -311,39 +312,35 @@ def register_routes(router, server):
                         headers=_THUMBNAIL_CACHE_HEADERS,
                     )
 
-            def build_thumbnail_blocking() -> tuple[
-                str, str | None, bytes | None, str | None
-            ]:
-                resolved = vault.library_picture_path(file_path)
-                if not resolved or not os.path.exists(resolved):
-                    return "missing-source", resolved, None, None
-
-                img = ImageUtils.load_image_or_video(resolved)
+            def build_thumbnail_blocking() -> tuple[str, bytes | None, str | None]:
+                try:
+                    with open_picture_for(vault, request, file_path) as source:
+                        img = ImageUtils.load_image_or_video(file_path, source)
+                except OSError as exc:
+                    logger.warning(
+                        "Could not open the source of an on-demand thumbnail: %s", exc
+                    )
+                    return "missing-source", None, None
                 if img is None:
-                    return "load-failed", resolved, None, None
+                    return "load-failed", None, None
 
                 if not isinstance(img, Image.Image):
                     img = Image.fromarray(img)
 
                 thumbnail_bytes = ImageUtils.generate_thumbnail_bytes(img)
                 if not thumbnail_bytes:
-                    return "encode-failed", resolved, None, None
+                    return "encode-failed", None, None
 
                 saved_thumb_path = ImageUtils.write_thumbnail_bytes(
                     vault.image_root, file_path, thumbnail_bytes
                 )
                 if saved_thumb_path and os.path.exists(saved_thumb_path):
-                    return "saved", resolved, None, saved_thumb_path
+                    return "saved", None, saved_thumb_path
 
-                return "memory-only", resolved, thumbnail_bytes, None
+                return "memory-only", thumbnail_bytes, None
 
             loop = asyncio.get_running_loop()
-            (
-                status,
-                resolved_path,
-                thumbnail_bytes,
-                saved_thumb,
-            ) = await loop.run_in_executor(
+            status, thumbnail_bytes, saved_thumb = await loop.run_in_executor(
                 _thumbnail_executor, build_thumbnail_blocking
             )
             if generation != getattr(server, "library_generation", 0):
@@ -359,7 +356,7 @@ def register_routes(router, server):
                 logger.debug(
                     "Thumbnail GET generated: id=%s source=%s elapsed_ms=%.1f",
                     id,
-                    resolved_path,
+                    file_path,
                     elapsed_ms,
                 )
                 return FileResponse(
@@ -375,7 +372,7 @@ def register_routes(router, server):
                 logger.warning(
                     "Thumbnail GET generated-memory-only: id=%s source=%s elapsed_ms=%.1f",
                     id,
-                    resolved_path,
+                    file_path,
                     elapsed_ms,
                 )
                 return Response(
@@ -387,17 +384,17 @@ def register_routes(router, server):
             if status == "missing-source":
                 logger.warning(
                     "Missing source file for on-demand thumbnail: %s",
-                    resolved_path,
+                    file_path,
                 )
             elif status == "load-failed":
                 logger.warning(
                     "Failed to load image for on-demand thumbnail: %s",
-                    resolved_path,
+                    file_path,
                 )
             elif status == "encode-failed":
                 logger.warning(
                     "Failed to encode on-demand thumbnail: %s",
-                    resolved_path,
+                    file_path,
                 )
 
         elapsed_ms = (datetime.now(timezone.utc) - started_at).total_seconds() * 1000.0
@@ -413,8 +410,10 @@ def register_routes(router, server):
         "/pictures/storyboards/{id}.webp",
         summary="Get a video's storyboard",
         description=(
-            f"Returns {STORYBOARD_FRAMES} evenly spaced frames of a video, first "
-            "to last, laid left to right in one WebP. Generated and cached on "
+            f"Returns {STORYBOARD_FRAMES} frames of a video laid left to right in "
+            "one WebP: tile i is the frame on screen at i / "
+            f"{STORYBOARD_FRAMES - 1} of the metadata's duration_seconds after "
+            "the first frame. Generated and cached on "
             "demand; 404 for a picture that is not a video or whose frames "
             "cannot all be read."
         ),
@@ -424,7 +423,7 @@ def register_routes(router, server):
     async def get_storyboard(request: Request, id: int):
         vault = server.vault
         generation = getattr(server, "library_generation", 0)
-        file_path = video_file_path(id)
+        file_path = video_file_path(id, request)
         cached = ImageUtils.derived_media_path(
             vault.image_root, file_path, "storyboard"
         )
@@ -450,11 +449,14 @@ def register_routes(router, server):
                 )
 
             def build_storyboard_blocking() -> bytes | None:
-                source = vault.library_picture_path(file_path)
-                if not source or not os.path.exists(source):
-                    logger.warning("Storyboard: source file missing: %s", source)
+                try:
+                    with open_picture_for(vault, request, file_path) as source:
+                        frames = VideoUtils.extract_storyboard_frames(
+                            file_path, STORYBOARD_FRAMES, source
+                        )
+                except OSError as exc:
+                    logger.warning("Storyboard: could not open the source: %s", exc)
                     return None
-                frames = VideoUtils.extract_storyboard_frames(source, STORYBOARD_FRAMES)
                 data = ImageUtils.render_storyboard(frames)
                 if data:
                     ImageUtils.write_derived_media_bytes(
@@ -490,14 +492,14 @@ def register_routes(router, server):
         ),
         response_model=dict,
     )
-    async def get_waveform(id: int):
+    async def get_waveform(request: Request, id: int):
         if not ffmpeg_executable():
             raise HTTPException(
                 status_code=503, detail="No ffmpeg on this install, so no waveform."
             )
         vault = server.vault
         generation = getattr(server, "library_generation", 0)
-        file_path = video_file_path(id)
+        file_path = video_file_path(id, request)
         cached = ImageUtils.derived_media_path(vault.image_root, file_path, "waveform")
 
         def read_cached() -> Optional[dict]:
@@ -526,12 +528,14 @@ def register_routes(router, server):
                 return body
 
             def build_waveform_blocking() -> Optional[dict]:
-                source = vault.library_picture_path(file_path)
-                if not source or not os.path.exists(source):
-                    logger.warning("Waveform: source file missing: %s", source)
+                try:
+                    source = open_picture_for(vault, request, file_path)
+                except OSError as exc:
+                    logger.warning("Waveform: could not open the source: %s", exc)
                     return None
                 try:
-                    peaks = ffmpeg_utils.audio_peaks(source)
+                    with source:
+                        peaks = ffmpeg_utils.audio_peaks(file_path, handle=source)
                 except Exception as exc:
                     # Cached as no lane, like silence, so a clip ffmpeg cannot
                     # read is not decoded again on every open. A changed
@@ -539,7 +543,7 @@ def register_routes(router, server):
                     logger.warning(
                         "Waveform: could not read the audio of %s (%s: %s); "
                         "caching it as no waveform",
-                        source,
+                        file_path,
                         type(exc).__name__,
                         exc,
                     )
@@ -636,14 +640,17 @@ def register_routes(router, server):
             raise RuntimeError("The library changed before the copy started.")
         dest = ImageUtils.video_copy_path(vault.image_root, picture_id)
         try:
-            # Read before the copy, so a change made during it reads as stale.
-            stat = os.stat(source)
             began = time.monotonic()
 
             def on_start():
                 job.started = time.monotonic()
 
-            ffmpeg_utils.make_playable_copy(source, dest, on_start=on_start)
+            with vault.open_picture(source) as original:
+                # Read before the copy, so a change made during it reads as stale.
+                stat = os.fstat(original.fileno())
+                ffmpeg_utils.make_playable_copy(
+                    source, dest, on_start=on_start, handle=original
+                )
             row = VideoCopy(
                 picture_id=picture_id,
                 bytes=os.path.getsize(dest),
@@ -699,10 +706,12 @@ def register_routes(router, server):
             )
         return None
 
-    def copy_status(picture_id: int) -> tuple[dict, Optional[str], dict]:
+    def copy_status(
+        picture_id: int, request: Request
+    ) -> tuple[dict, Optional[str], dict]:
         """The copy status, plus the original's path and OpenCV facts for "none"."""
         vault = server.vault
-        file_path = picture_file_path(picture_id)
+        file_path = picture_file_path(picture_id, request)
         if not VideoUtils.is_video_file(file_path):
             return _copy_answer("unavailable"), None, {}
         if not ffmpeg_executable():
@@ -717,13 +726,17 @@ def register_routes(router, server):
         source = vault.library_picture_path(file_path)
         if fresh_copy(vault, picture_id, source):
             return _copy_answer("ready"), None, {}
-        if not source or not os.path.isfile(source):
-            return (
-                _copy_answer("unavailable", detail="The original file is missing."),
-                None,
-                {},
+        try:
+            with open_picture_for(vault, request, file_path) as original:
+                info = VideoUtils.describe(file_path, original) or {}
+        except OSError as exc:
+            logger.warning(
+                "Copy status: could not open the original of picture %s: %s",
+                picture_id,
+                exc,
             )
-        info = VideoUtils.describe(source) or {}
+            detail = "The original file is missing."
+            return _copy_answer("unavailable", detail=detail), None, {}
         if info.get("frame_pixels", 0) > VideoUtils.frame_pixel_limit():
             detail = "This video's frames are larger than PixlStash reads, so no copy can be made."
             return _copy_answer("unavailable", detail=detail), None, {}
@@ -746,7 +759,7 @@ def register_routes(router, server):
             # The copy route refuses such a token, so "ready" would only send
             # the player to a 403.
             return _copy_answer("unavailable", detail=VIDEO_WATERMARK_REFUSAL)
-        return copy_status(id)[0]
+        return copy_status(id, request)[0]
 
     @router.post(
         "/pictures/video-copies/{id}",
@@ -760,10 +773,12 @@ def register_routes(router, server):
         ),
         response_model=dict,
     )
-    def start_video_copy(id: int, confirm: bool = Body(False, embed=True)):
+    def start_video_copy(
+        request: Request, id: int, confirm: bool = Body(False, embed=True)
+    ):
         vault = server.vault
         generation = getattr(server, "library_generation", 0)
-        status, source, info = copy_status(id)
+        status, source, info = copy_status(id, request)
         if status["state"] != "none":
             return status
         estimate = status["estimate_seconds"]
@@ -803,7 +818,7 @@ def register_routes(router, server):
             )
             raise HTTPException(status_code=403, detail=VIDEO_WATERMARK_REFUSAL)
         vault = server.vault
-        source = vault.library_picture_path(video_file_path(id))
+        source = vault.library_picture_path(video_file_path(id, request))
         with copy_jobs_lock:
             job = copy_jobs.get((vault.image_root, id))
             preparing = job is not None and not job.future.done()
