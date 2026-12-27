@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import { mkdtempSync, mkdirSync, writeFileSync } from 'node:fs';
+import fsp from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join, relative, sep } from 'node:path';
 import { describe, it } from 'node:test';
@@ -37,6 +38,30 @@ describe('the startup screen’s verdict on a folder', () => {
     const result = await inspectFolder(dir);
 
     assert.equal(result.pictureCount, 5);
+  });
+
+  it('does not claim to have read a folder it could not open', async (t) => {
+    const dir = tempDir();
+    const lost = join(dir, '2014');
+    mkdirSync(lost);
+    const { opendir } = fsp;
+    t.mock.method(fsp, 'opendir', async (path: string) => {
+      if (path === lost) throw new Error('EIO: the drive went away');
+      return opendir(path);
+    });
+
+    const result = await inspectFolder(dir);
+
+    assert.deepEqual([result.pictureCount, result.truncated], [0, true]);
+  });
+
+  it('reads a folder with no pictures to the end', async () => {
+    const dir = tempDir();
+    mkdirSync(join(dir, '2014'));
+
+    const result = await inspectFolder(dir);
+
+    assert.deepEqual([result.pictureCount, result.truncated], [0, false]);
   });
 
   it('recognises a library PixlStash made before by its vault', async () => {
