@@ -187,7 +187,7 @@ describe("rating from the grid", () => {
     expect(h.card(1).score).toBe(4);
   });
 
-  // Whether the refusal is also reported is #4049's part; here only the stars.
+  // Whether the refusal is also reported is #4986's part; here only the stars.
   it("puts a selection's stars back when the server refuses", async () => {
     const h = makeHarness();
     applyScores.mockRejectedValueOnce(new Error("refused"));
