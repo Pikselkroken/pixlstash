@@ -24,7 +24,6 @@ kept showing the wrong picture until a full reload. See :meth:`_announce`.
 import ast
 import os
 
-from PIL import Image
 from sqlmodel import Session
 
 from pixlstash.database import DBPriority
@@ -104,15 +103,17 @@ class ThumbnailGenerationTask(BaseTask):
 
         try:
             with self._open_picture(resolved) as source:
-                img = ImageUtils.load_image_or_video(resolved, source)
+                rendered = ImageUtils.render_file_thumbnail(
+                    resolved, source, face_bboxes=self._face_bboxes(pic)
+                )
         except OSError as exc:
             logger.warning(
                 "ThumbnailGenerationTask: could not open the source of picture %s: %s",
                 getattr(pic, "id", None),
                 exc,
             )
-            img = None
-        if img is None:
+            rendered = None
+        if rendered is None:
             # The file exists but cannot be read or decoded. Returning None leaves
             # thumbnail_width NULL, which is exactly what MissingThumbnailFinder
             # selects on - without marking, the same corrupt picture is
@@ -133,12 +134,6 @@ class ThumbnailGenerationTask(BaseTask):
                 )
             return None
         self._db.unprocessable_images.read_succeeded(pic.id)
-        if not isinstance(img, Image.Image):
-            img = Image.fromarray(img)
-
-        rendered = ImageUtils.render_thumbnail(img, face_bboxes=self._face_bboxes(pic))
-        if rendered is None:
-            return None
         thumbnail_bytes, bmp_w, bmp_h, crop = rendered
 
         saved = ImageUtils.write_thumbnail_bytes(

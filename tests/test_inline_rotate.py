@@ -37,6 +37,7 @@ import threading
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
 from datetime import datetime, timezone
+from pathlib import Path
 
 import pytest
 from fastapi.testclient import TestClient
@@ -1022,6 +1023,28 @@ def test_the_thumbnail_route_keeps_no_lock_for_a_build_that_has_finished(
 
     gc.collect()
     assert [i for i in picture_ids if i in locks] == []
+
+
+def test_the_thumbnail_route_rebuilds_the_bitmap_that_import_made(client, server):
+    """Both decode a large JPEG at the same reduced size, so the bytes match."""
+    source = io.BytesIO()
+    Image.effect_noise((3200, 2400), 80).convert("RGB").save(source, "JPEG")
+    uploaded = upload_pictures_and_wait(
+        client, [("file", ("big.jpg", source.getvalue(), "image/jpeg"))]
+    )
+    picture_id = uploaded["results"][0]["picture_id"]
+    thumb = Path(
+        ImageUtils.get_thumbnail_path(
+            server.vault.image_root, _picture_row(server, picture_id)["file_path"]
+        )
+    )
+    imported = thumb.read_bytes()
+    thumb.unlink()
+
+    resp = client.get(f"{API}/pictures/thumbnails/{picture_id}.webp")
+
+    assert resp.status_code == 200, resp.text
+    assert resp.content == imported
 
 
 def test_a_rotated_png_is_SERVED_turned_because_no_browser_turns_it(client, server):
