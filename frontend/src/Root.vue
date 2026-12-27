@@ -19,7 +19,6 @@ import {
   sessionContext,
 } from "./utils/apiClient";
 import { getSessionContext } from "./api/session";
-import { noServerAnswer } from "./utils/apiError";
 import LoginScreen from "./components/views/LoginScreen.vue";
 import { markEnd, markStart } from "./utils/perfMarks";
 
@@ -63,9 +62,11 @@ onMounted(async () => {
       markEnd("pixlstash:auth-check");
       return;
     } catch (err) {
-      tokenError.value = noServerAnswer(err)
-        ? UNREACHABLE
-        : "The share link is invalid or has expired.";
+      // Only these two refuse the link. Any other failure, such as the 503
+      // while the library is switched, says nothing about it.
+      tokenError.value = [401, 403].includes(err?.response?.status)
+        ? "The share link is invalid or has expired."
+        : UNREACHABLE;
       isChecking.value = false;
       markEnd("pixlstash:auth-check");
       return;

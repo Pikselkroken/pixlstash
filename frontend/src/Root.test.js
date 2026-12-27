@@ -56,15 +56,24 @@ describe("Root start screen", () => {
     expect(wrapper.text()).toContain("The server could not be reached.");
   });
 
-  it("calls a share link invalid when the server refuses it", async () => {
-    window.history.replaceState(null, "", "/?token=share-secret");
-    getSessionContext.mockRejectedValueOnce(
-      Object.assign(new Error("Request failed with status code 401"), {
-        response: { status: 401, data: { detail: "Not authenticated" } },
-      }),
-    );
-    const wrapper = await mountRoot();
+  // 503 is a server that is switching the library, 429 a proxy in front of it.
+  it.each([
+    [401, "The share link is invalid or has expired."],
+    [403, "The share link is invalid or has expired."],
+    [429, "The server could not be reached."],
+    [503, "The server could not be reached."],
+  ])(
+    "calls a share link invalid only when it is refused: %i",
+    async (status, said) => {
+      window.history.replaceState(null, "", "/?token=share-secret");
+      getSessionContext.mockRejectedValueOnce(
+        Object.assign(new Error(`Request failed with status code ${status}`), {
+          response: { status, data: { detail: "The server's own reason." } },
+        }),
+      );
+      const wrapper = await mountRoot();
 
-    expect(wrapper.text()).toContain("The share link is invalid or has expired.");
-  });
+      expect(wrapper.text()).toContain(said);
+    },
+  );
 });
