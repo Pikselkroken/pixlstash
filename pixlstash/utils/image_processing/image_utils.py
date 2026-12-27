@@ -941,15 +941,17 @@ class ImageUtils:
             return None
 
     @staticmethod
-    def read_icc_profile(file_path: str) -> Optional[bytes]:
+    def read_icc_profile(
+        file_path: str, handle: Optional[BinaryIO] = None
+    ) -> Optional[bytes]:
         """Return the colour profile stored in an image file, or None.
 
         For a thumbnail rendered from :meth:`load_image_or_video`'s array,
         which has none. Opening reads only the header. A video, or any file
-        Pillow cannot open, gives None.
+        Pillow cannot open, gives None. *handle* is used as it is there.
         """
         try:
-            with Image.open(file_path) as img:
+            with Image.open(handle or file_path) as img:
                 return img.info.get("icc_profile")
         except OSError as exc:
             logger.debug("No colour profile read from %s: %s", file_path, exc)

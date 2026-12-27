@@ -316,17 +316,18 @@ def register_routes(router, server):
                 try:
                     with open_picture_for(vault, request, file_path) as source:
                         img = ImageUtils.load_image_or_video(file_path, source)
+                        if img is None:
+                            return "load-failed", None, None
+                        icc_profile = ImageUtils.read_icc_profile(file_path, source)
                 except OSError as exc:
                     logger.warning(
                         "Could not open the source of an on-demand thumbnail: %s", exc
                     )
                     return "missing-source", None, None
-                if img is None:
-                    return "load-failed", None, None
 
                 if not isinstance(img, Image.Image):
                     img = Image.fromarray(img)
-                img.info["icc_profile"] = ImageUtils.read_icc_profile(resolved)
+                img.info["icc_profile"] = icc_profile
 
                 thumbnail_bytes = ImageUtils.generate_thumbnail_bytes(img)
                 if not thumbnail_bytes:
