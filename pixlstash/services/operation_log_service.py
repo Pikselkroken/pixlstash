@@ -388,7 +388,24 @@ def capture_state_in_session(session: Session, picture_ids) -> dict[str, dict]:
         session, ids, name="_pixlstash_operation_picture_ids"
     )
     state: dict[str, dict] = {}
-    pictures = session.exec(select(Picture).where(Picture.id.in_(picture_scope))).all()
+    # Only the columns recorded below. A whole row also carries the embeddings and
+    # the generation metadata, which cost far more to read than these.
+    pictures = session.exec(
+        select(
+            Picture.id,
+            Picture.description,
+            Picture.score,
+            Picture.favourite,
+            Picture.project_id,
+            Picture.pending_character_id,
+            Picture.orientation,
+            Picture.file_path,
+            Picture.stack_id,
+            Picture.stack_position,
+            Picture.deleted,
+            Picture.deleted_at,
+        ).where(Picture.id.in_(picture_scope))
+    ).all()
     for picture in pictures:
         if picture.id is None:
             continue

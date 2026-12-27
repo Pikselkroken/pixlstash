@@ -786,6 +786,30 @@ def test_bulk_rating_is_one_operation_over_many_targets(client, server):
     assert operations[0]["target_count"] == 3
 
 
+def test_recording_an_edit_does_not_read_the_embeddings(client, server):
+    """The recorded state holds no embedding, so reading one is wasted time."""
+    ids = [_upload(client) for _ in range(2)]
+    statements = []
+
+    def record(_conn, _cursor, statement, _parameters, _context, _executemany):
+        statements.append(statement)
+
+    def capture(session):
+        # This connection only: background work uses the same engine.
+        connection = session.connection()
+        event.listen(connection, "before_cursor_execute", record)
+        try:
+            return operation_log_service.capture_state_in_session(session, ids)
+        finally:
+            event.remove(connection, "before_cursor_execute", record)
+
+    state = server.vault.db.run_task(capture)
+
+    assert set(state) == {str(pid) for pid in ids}
+    assert statements
+    assert not [s for s in statements if "_embedding" in s]
+
+
 @contextmanager
 def _pairs_past_the_variable_limit(server):
     """Seed 250 two-picture stacks and cap SQLite at 200 values per query.
