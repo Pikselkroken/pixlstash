@@ -1355,7 +1355,7 @@ The program a pane connects to (#2521). Props: `program` (`"comfyui"` | `"ai-too
 The Snapshots section of the Recovery pane. Props: `open: Boolean`. Lists and manages snapshots (reuses `utils/snapshots.js` helpers). Reads the list, the restore status and the daily-snapshot setting on each open, from an immediate `open` watcher.
 
 #### `ComputeSection.vue` (795 lines)
-Compute-runtime manager, behind both the GPU & compute pane (`view="compute"`) and the Server pane (`view="backend"`). Talks to the Electron preload bridge (`window.pixlstashDesktop`) to switch between the built-in CPU/Metal runtime and an on-demand GPU overlay; the same choice appears on the first-run welcome screen. Switching the runtime restarts the local server (which reloads the page). Props: `open: Boolean`, `view`. A VRAM change still inside its 500 ms debounce is saved when the pane unmounts, so closing Settings does not drop it. The runtime list no-ops outside the desktop shell; two blocks above it work on every install, which is why the Compute tab now shows on headless too: **Which GPU PixlStash uses** (`GET /compute/gpus`: Auto first with `auto_reason`, a row per GPU, integrated ones not pickable; choosing stages, *Apply & restart* commits with `PATCH /compute/gpu` and, on the desktop, restarts through `useAccelerator(<the active runtime>)`, on headless says to restart) and **Sharing the GPU** (the VRAM limit, now "PixlStash's VRAM limit", which caps PixlStash's own work only, and *Run a workflow alone after it runs out of memory*, `auto_exclusive_after_oom`).
+Compute-runtime manager, behind both the GPU & compute pane (`view="compute"`) and the Server pane (`view="backend"`). Talks to the Electron preload bridge (`window.pixlstashDesktop`) to switch between the built-in CPU/Metal runtime and an on-demand GPU overlay; the same choice appears on the first-run welcome screen. Switching the runtime restarts the local server (which reloads the page). Props: `open: Boolean`, `view`. A VRAM change still inside its 500 ms debounce is saved when the pane unmounts, so closing Settings does not drop it. The runtime list no-ops outside the desktop shell; two blocks above it work on every install, which is why the Compute tab now shows on headless too: **Which GPU PixlStash uses** (`GET /compute/gpus`: Auto first with `auto_reason`, a row per GPU, integrated ones not pickable; choosing stages, *Apply & restart* commits with `PATCH /compute/gpu` and, on the desktop, restarts through `useAccelerator(<the active runtime>)`, on headless says to restart) and **Sharing the GPU** (the VRAM limit, now "PixlStash's VRAM limit", which caps PixlStash's own work only, and *Run a workflow alone after it runs out of memory*, `auto_exclusive_after_oom`). The Server pane says why remote access is on but not active: the owner account has no password, or `getServerSettings()` returned a `portError`, the code of the error that kept its port from opening when the server started.
 
 #### `SmartScoreSection.vue` (366 lines)
 Penalised-tags configuration. Props: `open: Boolean`. Fetches `GET /users/me/config` on open and on `onMounted`. Saves directly via `PATCH /users/me/config`. Owns all penalised-tag CRUD state internally.
@@ -2148,11 +2148,15 @@ header: *None* or a whole cluster at Normal, set at once (`CharacterEditor.vue`;
 its document Escape/Ctrl+Enter listener stands aside while the faces dialog is
 up).
 
-- **Rail** (304px): a `listbox` of the clusters, reference first, Up/Down to
-  move. Each row: the most typical face, *Cluster N* with an olive
-  *Reference* badge (with a check) and a teal-outlined *New · from sheets*
-  badge (`from_sheets`), size and cohesion, and a teal meter of
-  `similarity_to_reference`. *Matched no one* is a 24px strip at the foot.
+- **Rail** (304px): a `listbox`, Up/Down to move. Under *Saved*: the
+  *Reference* row (the response's `reference`, with an olive *Saved* badge),
+  then one row per set saved here since the dialog opened (*Set* badge; kept
+  in the dialog only, gone when it reopens). Under *Clusters*: the automatic
+  clusters as the server numbers them, which a save never reorders or marks.
+  Each cluster row: the most typical face, *Cluster N*, a teal-outlined
+  *New · from sheets* badge (`from_sheets`), size and cohesion, and a teal
+  meter of `similarity_to_reference`. Sliders are kept per row key, so a new
+  set row does not move them. *Matched no one* is a 24px strip at the foot.
 - **The pane** shows the selected cluster packed round its most typical face
   (`utils/clusterLayout.js`: each face in rank order takes the free spot beside
   a placed face nearest the centre) in four size bands by rank, top 10% / 30% /
@@ -2182,16 +2186,15 @@ up).
   the *Accept down to* slider (faces under it fade and shrink in place), the
   median, and the faces left out. The copy keeps this likeness apart from the
   training set's `min_likeness`.
-- **Saving**: on the reference cluster, *Clear* (`[]`) and the amber *Save N
+- **Saving**: on the *Reference* row, *Clear* (`[]`) and the amber *Save N
   faces as the reference*, disabled (never hidden) until the slider differs
   from what is saved; on
-  another, the amber *Make this {name}'s reference cluster*. Both send only
-  the faces above the cut (`PUT /characters/{id}/reference-cluster`) and
-  reload. Until its slider moves, the reference cluster counts exactly the
-  saved faces (`asSaved`), not the ones above a cut: a reference picked round
-  another face matches no cut here. The slider then sits at the lowest saved
-  face. The subtitle gives the size of the whole reference, which may reach into
-  other clusters.
+  another row, the amber *Make this {name}'s reference cluster*. Both send only
+  the faces above the cut (`PUT /characters/{id}/reference-cluster`), with
+  `centre` when they were picked round one face (`centreFor`: the centred
+  face, or the face the reference or a saved set was picked round), then
+  reload and select the *Reference* row, which the server ranks round that
+  face. The subtitle gives the size of the whole reference.
 - **Save as set…** (secondary, beside the reference buttons on every cluster,
   disabled when no face counts): asks for a name in an `AppDialog size="sm"`
   (mounted per opening so the field takes focus), then creates a set under the
@@ -2199,7 +2202,8 @@ up).
   `parent_character_id`) and adds the faces above the cut in one
   `bulkAddPicturesToSet` call, which brings in their stack-mates as every add
   does; Undo takes the pictures out, the set stays. The ids are taken when the
-  name is asked for; the reference is untouched. A failed create stays open
+  name is asked for; the reference is untouched. The set then joins the rail
+  as a row of its own and is selected. A failed create stays open
   with the reason under the field; a failed add says the set is empty.
 - **Centring on a face**: *Centre on this face (C)* under the picked face, or
   `C` on the field (a click still only selects), asks `getFaceClusters` again
@@ -2211,9 +2215,8 @@ up).
   own under the title and buttons, so the labels never squeeze it into a
   column. The slider starts at the strictness threshold,
   not at every face. Back, any rail row or a strictness change leave it; the
-  cluster's own slider value is kept. A save stays on it, with the *Reference*
-  badge in the title and the button disabled until the faces differ from the
-  saved ones. Nothing about the centre is stored.
+  cluster's own slider value is kept. A save stores the chosen face as the
+  reference's centre and moves to the *Reference* row.
 - **Seeded from picked pictures** (#2738): *Start a cluster from these…* in
   *Find & compare ▸* of both grid selection menus (`SelectionMenu.vue`, via
   `SelectionBar.vue`, and `ImageGridContextMenu.vue`), greyed with its reason
