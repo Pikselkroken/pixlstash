@@ -70,6 +70,7 @@ from pixlstash.utils.media_files import (
     is_hidden_entry,
     is_supported_media_file,
     library_data_folders,
+    walk_storable,
 )
 from pixlstash.pixl_logging import get_logger
 from pixlstash.services.layout_move_service import (
@@ -80,8 +81,11 @@ from pixlstash.services.layout_move_service import (
 from pixlstash.services.move_reconciliation_service import record_pending_reviews
 from pixlstash.utils.library_layout import DEFAULT_LAYOUT, parse_layout
 from pixlstash.utils.reference_folder_watcher import ROOT_INTERNAL_DIRS, _DEBOUNCE_S
-from pixlstash.utils.path_utils import path_is_within
-from pixlstash.utils.reference_folder_validator import folder_unreadable
+from pixlstash.utils.path_utils import open_resolved, path_is_within
+from pixlstash.utils.reference_folder_validator import (
+    folder_unreadable,
+    open_reference_picture,
+)
 from pixlstash.utils.service.caption_utils import replace_tags_from_caption_file
 from pixlstash.utils.service.smart_score_invalidation import (
     invalidate_on_anomaly_change,
@@ -207,6 +211,7 @@ class ReferenceFolderScanTask(BaseTask):
         on_root_scanned=None,
         on_root_skipped=None,
         revoke_removed=None,
+        open_picture=None,
         changed_paths: frozenset[str] = frozenset(),
     ):
         super().__init__(
@@ -241,6 +246,14 @@ class ReferenceFolderScanTask(BaseTask):
         # the Scrapheap (a share link does not follow a picture there) and when
         # a binned row gives its path up to a different file.
         self._revoke_removed = revoke_removed
+        # ``Vault.open_picture``, which refuses a reference folder's link into a
+        # protected folder, so it is not indexed. Without a vault, only this
+        # library's own folder and the system folders are protected.
+        self._open_picture = open_picture or (
+            lambda path: open_reference_picture(
+                path, [database.image_root], [resolved_path]
+            )
+        )
         # Files the watcher saw change since the folder's last scan; see
         # _rehash_changed_files(). Left holding only the files it could not
         # read: the finder keeps what a scan hands back for the folder's next
@@ -440,7 +453,7 @@ class ReferenceFolderScanTask(BaseTask):
         if not self._is_root and os.path.ismount(os.path.realpath(resolved)):
             found_mounts.add(".")
 
-        for root, dirs, files in os.walk(resolved, topdown=True, onerror=_walk_error):
+        for root, dirs, files in walk_storable(resolved, onerror=_walk_error):
             # Prune subdirectories that are roots of other reference folders so
             # their files are only indexed by their own scan task; dot-folders,
             # which are nobody's pictures - a vault's own caches or something
@@ -2014,16 +2027,22 @@ class ReferenceFolderScanTask(BaseTask):
         Returns:
             An unsaved Picture instance ready for insertion.
         """
-        if VideoUtils.is_video_file(file_path):
-            created_at = VideoUtils.extract_created_at_from_file(
-                file_path
-            ) or datetime.fromtimestamp(os.path.getmtime(file_path), tz=timezone.utc)
+        if self._is_root:
+            source = open_resolved(file_path)
         else:
-            with open(file_path, "rb") as fh:
+            source = self._open_picture(file_path)
+        with source as fh:
+            if VideoUtils.is_video_file(file_path):
+                created_at = VideoUtils.extract_created_at_from_handle(
+                    fh, file_path
+                ) or datetime.fromtimestamp(
+                    os.fstat(fh.fileno()).st_mtime, tz=timezone.utc
+                )
+            else:
                 image_bytes = fh.read()
-            created_at = ImageUtils.extract_created_at_from_metadata(
-                image_bytes, fallback_file_path=file_path
-            )
+                created_at = ImageUtils.extract_created_at_from_metadata(
+                    image_bytes, fallback_file_path=file_path
+                )
 
         width = height = None
         img_format = None
