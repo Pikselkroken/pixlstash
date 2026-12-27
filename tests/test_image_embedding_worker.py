@@ -1190,6 +1190,13 @@ from contextlib import nullcontext
 from types import SimpleNamespace
 from pixlstash.utils import crash_markers
 
+if os.name == "posix":
+    import resource
+
+    # No core dump: WSL puts one of 150 MB in the Windows Temp folder. With a
+    # limit of 0 the kernel still hands WSL the dump, with 1 it does not.
+    _, most = resource.getrlimit(resource.RLIMIT_CORE)
+    resource.setrlimit(resource.RLIMIT_CORE, (1 if most else 0, most))
 settings, library, ending, *names = sys.argv[1:]
 crash_markers.start_crash_log(settings)
 if not names:
