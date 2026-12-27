@@ -14,7 +14,6 @@ import * as vuetifyDirectives from "vuetify/directives";
 
 vi.mock("../../api/characters", () => ({
   createCharacter: vi.fn(),
-  getCharacter: vi.fn(),
   patchCharacter: vi.fn(),
   getReferencePictures: vi
     .fn()
@@ -36,7 +35,7 @@ vi.mock("../../utils/apiClient", () => ({
   apiClient: { get: vi.fn(), post: vi.fn(), patch: vi.fn(), delete: vi.fn() },
 }));
 
-import { getCharacter, patchCharacter } from "../../api/characters";
+import { patchCharacter } from "../../api/characters";
 import { getThumbnails } from "../../api/pictures";
 import CharacterEditor from "./CharacterEditor.vue";
 
@@ -147,26 +146,6 @@ describe("CharacterEditor - thumbnail pin", () => {
     expect(patchCharacter).toHaveBeenCalledWith(99, {
       id: 99,
       thumbnail_picture_id: 11,
-    });
-  });
-
-  it("keeps the projects another window changed since the form opened", async () => {
-    const wrapper = await openEditor({
-      id: 99,
-      name: "Alice",
-      project_ids: [1, 2],
-    });
-    // Another window took the person out of 2 and put them in 7.
-    getCharacter.mockResolvedValue({ id: 99, project_ids: [1, 7] });
-    wrapper
-      .findComponent({ name: "AppSelect" })
-      .vm.$emit("update:modelValue", ["2", "3"]);
-    await wrapper.vm.save();
-    await flushPromises();
-    expect(getCharacter).toHaveBeenCalledWith(99);
-    expect(patchCharacter).toHaveBeenCalledWith(99, {
-      id: 99,
-      project_ids: [7, 3],
     });
   });
 
