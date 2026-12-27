@@ -34,7 +34,7 @@ from pixlstash.db_models import (
     VideoCopy,
 )
 from pixlstash.pixl_logging import get_logger
-from pixlstash.routes._helpers import picture_path_for
+from pixlstash.routes._helpers import open_picture_for, picture_path_for
 from pixlstash.scoring import (
     get_smart_score_penalised_tags_from_request,
 )
@@ -312,47 +312,41 @@ def register_routes(router, server):
                         headers=_THUMBNAIL_CACHE_HEADERS,
                     )
 
-            def build_thumbnail_blocking() -> tuple[
-                str, str | None, bytes | None, str | None
-            ]:
-                resolved = vault.library_picture_path(file_path)
-                if not resolved or not os.path.exists(resolved):
-                    return "missing-source", resolved, None, None
-
-                img = ImageUtils.load_image_or_video(resolved)
+            def build_thumbnail_blocking() -> tuple[str, bytes | None, str | None]:
+                # A video's thumbnail takes the shape it plays at.
+                display = None
+                try:
+                    with open_picture_for(vault, request, file_path) as source:
+                        img = ImageUtils.load_image_or_video(file_path, source)
+                        if VideoUtils.is_video_file(file_path):
+                            display = VideoUtils.display_size(file_path, source)
+                except OSError as exc:
+                    logger.warning(
+                        "Could not open the source of an on-demand thumbnail: %s", exc
+                    )
+                    return "missing-source", None, None
                 if img is None:
-                    return "load-failed", resolved, None, None
+                    return "load-failed", None, None
 
                 if not isinstance(img, Image.Image):
                     img = Image.fromarray(img)
 
-                # A video's thumbnail takes the shape it plays at.
-                display = (
-                    VideoUtils.display_size(resolved)
-                    if VideoUtils.is_video_file(resolved)
-                    else None
-                )
                 thumbnail_bytes = ImageUtils.generate_thumbnail_bytes(
                     img, display_size=display
                 )
                 if not thumbnail_bytes:
-                    return "encode-failed", resolved, None, None
+                    return "encode-failed", None, None
 
                 saved_thumb_path = ImageUtils.write_thumbnail_bytes(
                     vault.image_root, file_path, thumbnail_bytes
                 )
                 if saved_thumb_path and os.path.exists(saved_thumb_path):
-                    return "saved", resolved, None, saved_thumb_path
+                    return "saved", None, saved_thumb_path
 
-                return "memory-only", resolved, thumbnail_bytes, None
+                return "memory-only", thumbnail_bytes, None
 
             loop = asyncio.get_running_loop()
-            (
-                status,
-                resolved_path,
-                thumbnail_bytes,
-                saved_thumb,
-            ) = await loop.run_in_executor(
+            status, thumbnail_bytes, saved_thumb = await loop.run_in_executor(
                 _thumbnail_executor, build_thumbnail_blocking
             )
             if generation != getattr(server, "library_generation", 0):
@@ -368,7 +362,7 @@ def register_routes(router, server):
                 logger.debug(
                     "Thumbnail GET generated: id=%s source=%s elapsed_ms=%.1f",
                     id,
-                    resolved_path,
+                    file_path,
                     elapsed_ms,
                 )
                 return FileResponse(
@@ -384,7 +378,7 @@ def register_routes(router, server):
                 logger.warning(
                     "Thumbnail GET generated-memory-only: id=%s source=%s elapsed_ms=%.1f",
                     id,
-                    resolved_path,
+                    file_path,
                     elapsed_ms,
                 )
                 return Response(
@@ -396,17 +390,17 @@ def register_routes(router, server):
             if status == "missing-source":
                 logger.warning(
                     "Missing source file for on-demand thumbnail: %s",
-                    resolved_path,
+                    file_path,
                 )
             elif status == "load-failed":
                 logger.warning(
                     "Failed to load image for on-demand thumbnail: %s",
-                    resolved_path,
+                    file_path,
                 )
             elif status == "encode-failed":
                 logger.warning(
                     "Failed to encode on-demand thumbnail: %s",
-                    resolved_path,
+                    file_path,
                 )
 
         elapsed_ms = (datetime.now(timezone.utc) - started_at).total_seconds() * 1000.0
@@ -461,15 +455,18 @@ def register_routes(router, server):
                 )
 
             def build_storyboard_blocking() -> bytes | None:
-                source = vault.library_picture_path(file_path)
-                if not source or not os.path.exists(source):
-                    logger.warning("Storyboard: source file missing: %s", source)
+                try:
+                    with open_picture_for(vault, request, file_path) as source:
+                        frames = VideoUtils.extract_storyboard_frames(
+                            file_path, STORYBOARD_FRAMES, source
+                        )
+                        # The tiles take the shape the video plays at, like its
+                        # thumbnail.
+                        display = VideoUtils.display_size(file_path, source)
+                except OSError as exc:
+                    logger.warning("Storyboard: could not open the source: %s", exc)
                     return None
-                frames = VideoUtils.extract_storyboard_frames(source, STORYBOARD_FRAMES)
-                # The tiles take the shape the video plays at, like its thumbnail.
-                data = ImageUtils.render_storyboard(
-                    frames, display_size=VideoUtils.display_size(source)
-                )
+                data = ImageUtils.render_storyboard(frames, display_size=display)
                 if data:
                     ImageUtils.write_derived_media_bytes(
                         vault.image_root, file_path, "storyboard", data
@@ -540,12 +537,14 @@ def register_routes(router, server):
                 return body
 
             def build_waveform_blocking() -> Optional[dict]:
-                source = vault.library_picture_path(file_path)
-                if not source or not os.path.exists(source):
-                    logger.warning("Waveform: source file missing: %s", source)
+                try:
+                    source = open_picture_for(vault, request, file_path)
+                except OSError as exc:
+                    logger.warning("Waveform: could not open the source: %s", exc)
                     return None
                 try:
-                    peaks = ffmpeg_utils.audio_peaks(source)
+                    with source:
+                        peaks = ffmpeg_utils.audio_peaks(file_path, handle=source)
                 except Exception as exc:
                     # Cached as no lane, like silence, so a clip ffmpeg cannot
                     # read is not decoded again on every open. A changed
@@ -553,7 +552,7 @@ def register_routes(router, server):
                     logger.warning(
                         "Waveform: could not read the audio of %s (%s: %s); "
                         "caching it as no waveform",
-                        source,
+                        file_path,
                         type(exc).__name__,
                         exc,
                     )
@@ -650,14 +649,17 @@ def register_routes(router, server):
             raise RuntimeError("The library changed before the copy started.")
         dest = ImageUtils.video_copy_path(vault.image_root, picture_id)
         try:
-            # Read before the copy, so a change made during it reads as stale.
-            stat = os.stat(source)
             began = time.monotonic()
 
             def on_start():
                 job.started = time.monotonic()
 
-            ffmpeg_utils.make_playable_copy(source, dest, on_start=on_start)
+            with vault.open_picture(source) as original:
+                # Read before the copy, so a change made during it reads as stale.
+                stat = os.fstat(original.fileno())
+                ffmpeg_utils.make_playable_copy(
+                    source, dest, on_start=on_start, handle=original
+                )
             row = VideoCopy(
                 picture_id=picture_id,
                 bytes=os.path.getsize(dest),
@@ -733,13 +735,17 @@ def register_routes(router, server):
         source = vault.library_picture_path(file_path)
         if fresh_copy(vault, picture_id, source):
             return _copy_answer("ready"), None, {}
-        if not source or not os.path.isfile(source):
-            return (
-                _copy_answer("unavailable", detail="The original file is missing."),
-                None,
-                {},
+        try:
+            with open_picture_for(vault, request, file_path) as original:
+                info = VideoUtils.describe(file_path, original) or {}
+        except OSError as exc:
+            logger.warning(
+                "Copy status: could not open the original of picture %s: %s",
+                picture_id,
+                exc,
             )
-        info = VideoUtils.describe(source) or {}
+            detail = "The original file is missing."
+            return _copy_answer("unavailable", detail=detail), None, {}
         if info.get("frame_pixels", 0) > VideoUtils.frame_pixel_limit():
             detail = "This video's frames are larger than PixlStash reads, so no copy can be made."
             return _copy_answer("unavailable", detail=detail), None, {}
