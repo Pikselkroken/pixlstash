@@ -517,7 +517,7 @@ onBeforeUnmount(() => {
                       ? "mdi-folder-zip-outline"
                       : "mdi-image-outline"
               }}</VIcon>
-              <span class="arr-fn">{{ tile.name }}</span>
+              <span class="arr-fn" :title="tile.name">{{ tile.name }}</span>
               <span v-if="tile.state === 'unsupported'">Not a supported format</span>
               <span v-else-if="tile.state === 'failed'">Could not be read</span>
             </div>

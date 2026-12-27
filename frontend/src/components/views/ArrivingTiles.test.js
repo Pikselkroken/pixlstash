@@ -302,6 +302,8 @@ describe("ArrivingTiles failed tiles", () => {
     expect(tile.find("img").exists()).toBe(false);
     expect(tile.text().match(/Could not be read/g)).toHaveLength(1);
     expect(tile.find(".arr-named").text()).toContain("text.png");
+    // A long name is cut off on the tile, so its title holds all of it.
+    expect(tile.find(".arr-fn").attributes("title")).toBe("text.png");
   });
 
   it("keeps each strip line whole in its title for a narrow tile", async () => {
