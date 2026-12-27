@@ -2802,7 +2802,7 @@ This rule is enforced by **`tests/test_architecture_guardrails.py::test_services
 | [utils/request_origin.py](../pixlstash/utils/request_origin.py) | `OriginClientMiddleware` — captures the per-tab `X-Client-Id` for the real-time event envelope (see §15) |
 | [utils/comfyui_utilities.py](../pixlstash/utils/comfyui_utilities.py) | ComfyUI workflow parsing |
 | [utils/insightface_batched.py](../pixlstash/utils/insightface_batched.py) | Batched InsightFace wrapper |
-| utils/image_processing/ | `image_utils`, `face_utils`, `video_utils`, `ffmpeg_utils` (ffmpeg as a subprocess, §3), `pixel_depth` (`eight_bit`: every Pillow read of a picture that reduces it to 8 bits calls it first, because Pillow's `convert` clips 16-bit grey, `I;16`, to white; it scales by 1/256 as cv2 does; migration 0176 cleared, once, the thumbnail, colour summary, embedding, scores, read text and quality metrics of each PNG and TIFF whose file header says 16-bit grey, so the finders read them again, leaving tags, descriptions and faces) |
+| utils/image_processing/ | `image_utils`, `face_utils`, `video_utils`, `ffmpeg_utils` (ffmpeg as a subprocess, §3), `pixel_depth` (`eight_bit`: every Pillow read of a picture that reduces it to 8 bits calls it first, because Pillow's `convert` clips 16-bit grey, `I;16`, to white; it scales by 1/256 as cv2 does; migration 0177 cleared, once, the thumbnail, colour summary, embedding, scores, read text and quality metrics of each PNG and TIFF whose file header says 16-bit grey, so the finders read them again, leaving tags, descriptions and faces) |
 | utils/likeness/ | `likeness_utils`, `likeness_parameter_utils` |
 | utils/quality/ | `quality_utils`, `smart_score_utils` |
 | utils/stack/ | `stack_utils` |
@@ -3373,6 +3373,12 @@ already unpacked. It refuses every other link and never uses the linked name as
 a path. The restored names are separate files. `_library_files` leaves out
 `.pixlstash-share/`, the hard links made for a drag or a copy: they are the
 originals again, and a later share removes them.
+
+**Restore reads a member name by the rules of the system it runs on.**
+`_safe_member_target` asks `os.sep` and `os.path`. On Windows a backslash
+separates folders and a drive prefix is refused. On Linux and macOS both are
+ordinary characters, so a folder called `9:16` comes back under its own name.
+`_contained` then checks the finished path on every platform.
 
 New snapshots are scrubbed before compression and written mode `0600` on POSIX.
 All restore, preview, and resource-restore paths scrub their materialized scratch
@@ -7393,7 +7399,10 @@ and updates `file_path` on the existing row instead.
   characters back from its unchanged recorded file on the next scan, the owner's
   other edits kept (`_restore_misread_captions`); and one
   suffix for both kinds is refused everywhere a suffix is stored
-  (`suffixes_collide`). **A kind that is off is not read on import either.**
+  (`suffixes_collide`). An edit writes no caption file while the picture's own
+  file is not there: an absent drive leaves its empty folder behind, and a file
+  written into it would make the older one on the drive read as an edit.
+  **A kind that is off is not read on import either.**
   Every path that brings pictures into the library asks
   `library_settings_service.caption_read_plan`: upload and zip import (one-shot
   and staged), watch folders, the local import when the commit carries no
@@ -7452,12 +7461,18 @@ and updates `file_path` on the existing row instead.
   Removals are only ever believed for a subtree the walk actually read: a
   directory it could not list, a directory symlink it would not follow, a pruned
   folder and another reference folder's root all go into `unscanned_roots`, and
-  rows beneath any of them are kept. A directory it could not list and a recorded
-  mount point that is away may also hold a file moved there from anywhere in the
-  folder, so such a pass bins no missing row at all; the folders a file system
-  or a NAS keeps for itself (`is_in_system_folder`) do not count.
-  `scrapheap_service.unstorable_rename_check` holds the purge, the start-up
-  cleanup, the full restore and its preview to the same rule. A pass that finds no files at all while rows
+  rows beneath any of them are kept. The walk is `media_files.walk_storable`: an
+  entry whose name is not UTF-8 cannot be stored, so it is left out and logged,
+  and one such name never stops the scan. A picture renamed to such a name reads
+  as gone and goes to the Scrapheap like any other (§18.7); it comes back when
+  its file is at its path again. Only the steps that delete a row for good, the
+  start-up cleanup and the full restore with its preview, hold back while the
+  library folder holds such a name, a part that cannot be listed, or a recorded
+  mount point that is away (`scrapheap_service.unstorable_rename_check`; the
+  folders a file system or a NAS keeps for itself, `is_in_system_folder`, do not
+  count). The scan and `MissingFilePurgeTask` do not ask it. Scrapheap retention
+  does not either: the picture sat in the Scrapheap for the window the owner
+  chose. A pass that finds no files at all while rows
   exist deletes nothing — an unmounted drive is an empty directory, and
   `Vault.__init__` will have recreated the mount point. `scrapheap_removed` then
   consults the `PictureMove` journal through
@@ -15383,7 +15398,8 @@ translates.
   rows of the pictures it removes, as it clears a pinned thumbnail, so a
   reused picture id never joins. `reference_cluster_ids` drops an
   id whose picture is deleted or no longer carries the person's face; none left
-  means no reference cluster.
+  means no reference cluster. `is_centre` marks the face it was picked round
+  (at most one; `reference_centre_id`), so the view ranks it against that face.
 - **Steering.** `select_reference_faces_for_character` returns the person's
   faces on the reference cluster, most central first, capped at `max_refs`,
   before its star rules; so sheet ranking, the Sheets step's reference strip,
@@ -15400,8 +15416,11 @@ translates.
   reference), `similarity_to_reference` (centroid to the reference cluster's
   centroid, or the largest cluster's before one is picked) and `from_sheets`
   (most members share a source picture with three others: cut from a sheet);
-  the reference cluster first, then largest first. `PUT
-  /characters/{id}/reference-cluster` stores `picture_ids`, 422 naming any id
+  largest first, never reordered by the reference. `reference` is the saved
+  cluster on its own (`reference_cluster`, pure): its faces ranked against
+  `reference_centre`'s face, else their centroid. `PUT
+  /characters/{id}/reference-cluster` stores `picture_ids` and an optional
+  `centre` (one of them, else 422), 422 naming any id
   without the person's face, `[]` clears. Both are `OWNER_ONLY`; the GET is
   untemplated so it can also sit on `READ_BLOCKED_GET_PATHS`. The route only
   translates: `read_person` and `save_reference_cluster` are thin vault
@@ -15432,8 +15451,8 @@ translates.
   `/pictures/search`, `/pictures/likeness-groups` and `/pictures/stats` take
   `face_cluster=N` (+ `face_cluster_threshold`, default `SAME_PERSON`) beside
   one `character_id`: only that person's "Cluster N" as the view numbers it
-  (`person_cluster_ids`, which shares `reference_first` with the route, so the
-  two cannot order differently). One helper resolves it for all six
+  (`person_cluster_ids`; both keep `cluster_faces`' order, so the two cannot
+  order differently). One helper resolves it for all six
   (`routes/pictures/_helpers._face_cluster_ids`). The listing narrows through
   `query_params["id"]` like a scope; search and the likeness groups intersect
   their candidate sets; the stats narrow their picture subquery
@@ -15444,7 +15463,7 @@ translates.
   pictures in its scope. The routes' gate policies are unchanged; this is a
   parameter the gate cannot express. Each read re-reads the faces; the
   clustering itself is cached for the last four keys of (person, threshold,
-  reference, a digest of every face's picture id and embedding), because the
+  a digest of every face's picture id and embedding), because the
   grid asks once per stream batch and the linkage is about 3 s at 5k faces.
 - Not to be confused with the grid's likeness groups
   (`GET /pictures/likeness-groups`), which join near-duplicate pictures.

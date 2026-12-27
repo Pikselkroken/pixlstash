@@ -2293,8 +2293,10 @@ read-blocked belt. Read-only.
 clusters, unclustered}`. A cluster is `{members: [{picture_id, centrality,
 score, format, width, height, thumbnail_width, thumbnail_height, orientation}],
 size, cohesion, reference_share, is_reference,
-similarity_to_reference, from_sheets}`, members most typical first, the
-reference cluster first and then largest first. `unclustered` is
+similarity_to_reference, from_sheets}`, members most typical first, largest
+first; saving a reference never reorders them. `reference` is the saved
+reference as such a cluster (null without one), its members ranked by likeness
+to `reference_centre`'s face, or to their own centre when that is null. `unclustered` is
 `[{picture_id, score, similarity_to_reference, format}]`. With
 `centre=<picture_id>` it also answers `centred`: every face of the person as a
 member row, `centrality` being the likeness to that picture's face, most alike
@@ -2308,8 +2310,9 @@ unassigned look-alikes merged into the order, `probable` with their `face_id`;
 false and `face_id` null otherwise. `seeded` is never in `clusters`, so
 "Cluster N" keeps the grid filter's numbering.
 
-`PUT /characters/{id}/reference-cluster` with `{picture_ids}` stores the
-reference cluster and answers `{picture_ids}`; `[]` clears it, and an id
+`PUT /characters/{id}/reference-cluster` with `{picture_ids, centre?}` stores
+the reference cluster, and `centre` (one of the ids, else a 422) as the face it
+was picked round, and answers `{picture_ids}`; `[]` clears it, and an id
 without the person's face is a 422 whose `detail.picture_ids` names them. It
 fires `CHANGED_CHARACTERS`. Only the GET above serves the stored ids; other
 clients see the effect, through `GET /characters/{id}/reference_pictures` and
