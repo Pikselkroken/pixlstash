@@ -101,6 +101,17 @@ beforeEach(() => {
   store.canManage = true;
 });
 
+it("names every switch in a token's row, for a screen reader", async () => {
+  const wrapper = await table();
+  const switches = wrapper.findAll("tbody tr")[1].findAll('[role="switch"]');
+
+  expect(switches.map((sw) => sw.attributes("aria-label"))).toEqual([
+    "share works in every library",
+    "share adds a watermark",
+    "share removes location and generation data",
+  ]);
+});
+
 describe("the Every library switch", () => {
   it("has no column while there is only one library", async () => {
     store.libraries = [{ uuid: "a" }];
