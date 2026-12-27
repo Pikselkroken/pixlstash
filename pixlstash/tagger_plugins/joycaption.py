@@ -725,6 +725,7 @@ class JoyCaptionPlugin(TaggerPlugin):
                     {"value": "q4_k", "label": f"Q4_K (~{q4:.0f} GB)"},
                     {"value": "q8_0", "label": f"Q8_0 (~{q8:.0f} GB)"},
                 ],
+                "old_values": _LEGACY_PRECISIONS,
             },
             {
                 "name": "temperature",

@@ -29,6 +29,14 @@ _FIRST_PARTY_PLUGINS = [
 ]
 
 
+def current_option(field: dict[str, Any], value: Any) -> Any:
+    """The option to show for *value*, saved for the schema entry *field*.
+
+    That is *value* itself, unless it is one of the field's ``old_values``.
+    """
+    return field.get("old_values", {}).get(str(value), value)
+
+
 def _describe_failure(exc: BaseException) -> str:
     """The text of a load error, led by its type when that alone says nothing.
 

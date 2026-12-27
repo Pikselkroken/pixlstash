@@ -21,7 +21,10 @@ from pixlstash.event_types import EventType
 from pixlstash.pixl_logging import get_logger
 from pixlstash.hub.cli_hint import cli_hint
 from pixlstash.services import tag_prediction_service
-from pixlstash.tagger_plugins.registry import get_tagger_plugin_manager
+from pixlstash.tagger_plugins.registry import (
+    current_option,
+    get_tagger_plugin_manager,
+)
 
 logger = get_logger(__name__)
 
@@ -160,10 +163,16 @@ def create_router(server) -> APIRouter:
         path into.
         """
         mgr = get_tagger_plugin_manager()
+        settings = _current_settings(request)
 
         plugins_out = []
         for name in mgr.plugin_names():
             plugin = mgr.get_plugin(name)
+            schema = plugin.parameter_schema()
+            params = settings["plugins"][name]["params"]
+            for field in schema:
+                if field["name"] in params:
+                    params[field["name"]] = current_option(field, params[field["name"]])
             plugins_out.append(
                 {
                     "name": plugin.name,
@@ -173,7 +182,7 @@ def create_router(server) -> APIRouter:
                     "supports_descriptions": bool(plugin.supports_descriptions),
                     "requires_download": bool(plugin.requires_download),
                     "default_enabled": bool(plugin.default_enabled),
-                    "parameter_schema": plugin.parameter_schema(),
+                    "parameter_schema": schema,
                     "downloaded_artifacts": plugin.list_downloaded_artifacts(),
                     "is_loaded": bool(plugin.is_loaded()),
                 }
@@ -181,7 +190,7 @@ def create_router(server) -> APIRouter:
 
         return {
             "plugins": plugins_out,
-            "settings": _current_settings(request),
+            "settings": settings,
         }
 
     @router.get(

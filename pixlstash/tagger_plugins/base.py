@@ -118,6 +118,8 @@ class TaggerPlugin(ABC):
             step (float|int): Step size for numeric types.
             options (list[dict]): Required for ``"select"`` - each entry is
                 ``{"value": ..., "label": ...}``.
+            old_values (dict): For ``"select"`` - each value an earlier version
+                saved, with the option that replaced it.
 
         Returns:
             List of parameter definition dicts, one per parameter.

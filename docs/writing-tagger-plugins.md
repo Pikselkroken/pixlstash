@@ -134,7 +134,8 @@ them defensively (`int(parameters.get("max_tokens") or 128)`).
 
 Required keys: `name` (snake_case), `label`, `type`, `default`.
 Optional: `description` (tooltip), `min` / `max` / `step` (numeric types),
-`options` (required for `select`, as `[{"value": ..., "label": ...}]`).
+`options` (required for `select`, as `[{"value": ..., "label": ...}]`),
+`old_values` (for `select`, `{"<value an earlier version saved>": "<option that replaced it>"}`).
 
 | `type` | Control |
 |--------|---------|
