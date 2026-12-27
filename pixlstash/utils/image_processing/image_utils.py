@@ -106,7 +106,7 @@ VIDEO_COPY_NAME = re.compile(r"^\d+\.mp4$")
 # "_oriented" ones could keep an orientation in their XMP or EXIF text, or
 # drop the EXIF (#3023, #3117). "_watermarked-v3" to "_watermarked-v7" ones
 # could cut a tall watermark off ("-v4" to "-v7" are the names the fixes in
-# #3924, #4252, #4114 and #4532 write).
+# #3924, #4252, #4114 and #4829 write).
 WATERMARK_CACHE_SUFFIX = "_watermarked-v8"
 ORIENTED_CACHE_SUFFIX = "_oriented-v2"
 #: Every suffix a cached render has been written under. Only the first two are
