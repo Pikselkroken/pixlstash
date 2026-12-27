@@ -109,3 +109,11 @@ class LibrarySettings(LibraryScoped, table=True):
     description_suffix: Optional[str] = Field(
         default=None, sa_column=Column(String, nullable=True)
     )
+    # A picture that gets its tags from a caption file on import skips the
+    # tagger unless this is on. Off keeps a curated caption the whole truth:
+    # with tags sync on, whatever the tagger added would be written back into
+    # the file.
+    tagger_adds_to_captions: bool = Field(
+        default=False,
+        sa_column=Column(Boolean, nullable=False, server_default="0"),
+    )

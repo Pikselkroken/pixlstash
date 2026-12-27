@@ -75,13 +75,6 @@ _CROPPABLE_LOADERS = frozenset(
     {"LoadImage", "LoadImageOutput", "PixlStashPictureLoader"}
 )
 
-_TYPE_REFUSALS = {
-    "inpaint": "This workflow already inpaints.",
-    "outpaint": "This workflow outpaints, so it already works on part of a picture.",
-    "video": "A video workflow cannot be converted to inpainting.",
-    "upscale": "An upscale workflow has no sampler to inpaint with.",
-}
-
 
 class InpaintConversionRefused(ValueError):
     """The graph is not one this transform can rewrite; ``reason`` says why."""
@@ -96,29 +89,37 @@ def convert_to_inpaint(graph: dict) -> dict:
 
     *graph* is not modified. Keys that are not nodes (``pixlstash_bindings``)
     are carried over as they are; new nodes take ids above the largest numeric
-    one.
+    one. No graph is refused for the kind it is: one that inpaints already is
+    copied as it is (a face detailer is one, which only its file says), and any
+    other is refused where the change itself cannot be made.
 
     Raises:
         InpaintConversionRefused: The graph is not a single-pass, one-picture
-            img2img or edit graph, or is already inpaint, outpaint, video or
-            upscale.
+            img2img or edit graph, or would not inpaint once changed.
     """
-    try:
-        kind = reduced_workflow_type(reduce_api_graph(graph))
-    except WorkflowGraphError as exc:
-        raise InpaintConversionRefused(
-            f"PixlStash cannot read this workflow's graph: {exc}"
-        ) from exc
-    if kind in _TYPE_REFUSALS:
-        raise InpaintConversionRefused(_TYPE_REFUSALS[kind])
-
     out = copy.deepcopy(graph)
+    if _kind(graph) == "inpaint":
+        return out
     nodes = {
         node_id: node
         for node_id, node in out.items()
         if isinstance(node, dict) and "class_type" in node
     }
     loader = _only_loader(nodes)
+    masked_by = next(
+        (
+            node["class_type"]
+            for node in nodes.values()
+            if [loader, 1] in node.get("inputs", {}).values()
+        ),
+        None,
+    )
+    if masked_by:
+        # It would get the whole picture's mask beside the crop's pixels.
+        raise InpaintConversionRefused(
+            f"Its {masked_by} already reads the picture's mask, so PixlStash "
+            "cannot crop to it."
+        )
     sampler_id, model_holder = _only_sampler(nodes)
     sampler = nodes[sampler_id]
     decode_id = _saved_decode(nodes, sampler_id)
@@ -238,7 +239,26 @@ def convert_to_inpaint(graph: dict) -> dict:
     if empty is not None:
         candidates.add(empty)
     _prune(out, nodes, candidates)
+    # The mask node is in, so only a node read before it can say otherwise: a
+    # video saver, or an outpaint pad.
+    made = _kind(out)
+    if made != "inpaint":
+        raise InpaintConversionRefused(
+            "It saves a video, so its copy would still be a video workflow."
+            if made == "video"
+            else "It pads the picture to outpaint, so its copy would still outpaint."
+        )
     return out
+
+
+def _kind(graph: dict) -> str | None:
+    """The type PixlStash reads *graph* as, or the refusal of one it cannot."""
+    try:
+        return reduced_workflow_type(reduce_api_graph(graph))
+    except WorkflowGraphError as exc:
+        raise InpaintConversionRefused(
+            f"PixlStash cannot read this workflow's graph: {exc}"
+        ) from exc
 
 
 def _id_counter(graph: dict):
@@ -289,13 +309,11 @@ def _only_loader(nodes: dict) -> str:
     loaders = [i for i, n in nodes.items() if is_picture_loader(n["class_type"])]
     if not loaders:
         raise InpaintConversionRefused(
-            "This workflow does not start from a picture, so there is nothing to "
-            "inpaint. Convert an image-to-image or image-edit workflow."
+            "It has no picture input, so there is nothing to inpaint."
         )
     if len(loaders) > 1:
         raise InpaintConversionRefused(
-            f"This workflow loads {len(loaders)} pictures. Only a workflow with "
-            "one picture input can be converted."
+            f"It loads {len(loaders)} pictures, and only one can be inpainted."
         )
     if nodes[loaders[0]]["class_type"] not in _CROPPABLE_LOADERS:
         raise InpaintConversionRefused(
@@ -314,13 +332,10 @@ def _only_sampler(nodes: dict) -> tuple[str, str]:
         if "Sampler" in n["class_type"] and is_link(n["inputs"].get("latent_image"))
     ]
     if not samplers:
-        raise InpaintConversionRefused(
-            "This workflow has no sampler PixlStash can convert."
-        )
+        raise InpaintConversionRefused("It has no sampler PixlStash can convert.")
     if len(samplers) > 1:
         raise InpaintConversionRefused(
-            f"This workflow samples in {len(samplers)} passes (a refiner or a "
-            "hires fix). Only a single-pass workflow can be converted."
+            f"It samples in {len(samplers)} passes (a refiner or a hires fix)."
         )
     sampler_id = samplers[0]
     sampler = nodes[sampler_id]

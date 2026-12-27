@@ -132,6 +132,24 @@ describe("Segmented", () => {
     expect(radio.attributes("aria-label")).toBe("Frames of this clip");
   });
 
+  it("draws one iconOnly option of a label track as its icon, still named by its label", () => {
+    const w = mount(Segmented, {
+      props: {
+        options: [
+          { id: "a", label: "Alpha", icon: "alpha" },
+          { id: "c", label: "Custom", icon: "tune-variant", iconOnly: true },
+        ],
+      },
+    });
+    const [word, icon] = w.findAll('[role="radio"]');
+    expect(word.find("i").exists()).toBe(false);
+    expect(word.find(".seg__label").text()).toBe("Alpha");
+    expect(word.attributes("aria-label")).toBeUndefined();
+    expect(icon.find("i").text()).toBe("mdi-tune-variant");
+    expect(icon.find(".seg__label").exists()).toBe(false);
+    expect(icon.attributes("aria-label")).toBe("Custom");
+  });
+
   it("picks on a click of the current value, so a snap stop can re-snap", async () => {
     const w = mount(Segmented, { props: { options: OPTIONS, modelValue: "a" } });
     await w.findAll('[role="radio"]')[0].trigger("click");

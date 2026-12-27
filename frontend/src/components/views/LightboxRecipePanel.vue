@@ -370,6 +370,7 @@
             v-if="canSave"
             size="sm"
             block
+            data-guide="recipes.save-as-recipe"
             :icon-left="matched ? 'check' : 'bookmark-plus-outline'"
             :aria-disabled="matched ? 'true' : undefined"
             :aria-describedby="matched ? savedReasonId : undefined"
@@ -414,7 +415,7 @@
     v-if="saveOpen"
     :workflow-id="recipe?.workflowId || ''"
     :prompt="recipe?.positive_prompt || ''"
-    :negative="recipe?.negativePrompt || ''"
+    :negative="recipe?.negativePrompt || null"
     :loras="saveLoras"
     :seed="recipe?.seedText || ''"
     :settings-aside="settingsAside"

@@ -39,6 +39,7 @@ from pixlstash.hub.registry import (
 from pixlstash.hub.schema import HubSchemaTooNewError
 from pixlstash import plugin_create, plugin_install
 from pixlstash.plugin_install import PluginError
+from pixlstash.utils.std_streams import force_utf8_streams
 
 # Exit codes. 0 success, 1 a refusal the user can act on (not a vault, already
 # registered, library is active), 2 argparse usage error, 3 the hub itself
@@ -130,12 +131,14 @@ def build_parser() -> argparse.ArgumentParser:
         # reflowing it into a paragraph.
         formatter_class=argparse.RawDescriptionHelpFormatter,
     )
+    # argparse reads "%" in a help text as the start of a placeholder.
+    hub_path = default_hub_path().replace("%", "%%")
     parser.add_argument(
         "--hub",
         default=None,
         metavar="PATH",
         help=(
-            f"Hub database to use (default: {default_hub_path()}). Used by the "
+            f"Hub database to use (default: {hub_path}). Used by the "
             "`libraries` commands; `plugins` never opens the hub. Global "
             "options go before the group name."
         ),
@@ -806,6 +809,7 @@ def _add_plugin_parsers(groups: argparse._SubParsersAction) -> None:
 
 def main(argv: Sequence[str] | None = None) -> int:
     """Run the CLI and return a process exit code."""
+    force_utf8_streams()
     parser = build_parser()
     args = parser.parse_args(argv)
 

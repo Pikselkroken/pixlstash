@@ -167,7 +167,7 @@ function onKeydown(event) {
 }
 
 // ── Or the next step's control appearing moves it on ──
-// A step with nothing to ring ("Right-click the Sets heading") has no other
+// A step with nothing to ring ("Select two pictures, then right-click one") has no other
 // way to notice it was done, and one with a ring can be done another way (a
 // shortcut). "Appearing" means absent at some point during this step, so a
 // control already on screen never skips one; and only after the user acted on
