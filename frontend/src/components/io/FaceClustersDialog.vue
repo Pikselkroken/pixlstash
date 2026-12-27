@@ -1173,7 +1173,7 @@ async function load({ keepCentre = false } = {}) {
     if (mine !== seq) return;
     data.value = result;
     cuts.value = {};
-    selected.value = 0; // the seeded row, else the reference cluster, comes first
+    selected.value = 0; // the seeded row, else the reference, else Cluster 1
     if (!centred.value) focusRank.value = 0;
   } catch (e) {
     if (mine !== seq) return;

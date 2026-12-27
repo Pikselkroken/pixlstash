@@ -191,9 +191,17 @@ describe("FaceClustersDialog", () => {
     await flushPromises();
     expect(api.setReferenceCluster).toHaveBeenLastCalledWith(7, [1, 2], null);
     expect(wrapper.emitted("changed")).toHaveLength(1);
+    // Cleared, the reference row goes and the reload lands on Cluster 1.
+    api.getFaceClusters.mockResolvedValue(clusters({ reference: false }));
+    await row(wrapper, "Cluster 2").trigger("click");
+    await row(wrapper, "Reference").trigger("click");
     await wrapper.find('[data-testid="fc-clear"]').trigger("click");
     await flushPromises();
     expect(api.setReferenceCluster).toHaveBeenLastCalledWith(7, [], null);
+    expect(row(wrapper, "Reference")).toBeUndefined();
+    expect(row(wrapper, "Cluster 1").attributes("aria-selected")).toBe("true");
+    expect(wrapper.find(".fc-title").text()).toBe("Cluster 1");
+    expect(wrapper.find('[data-testid="fc-count"]').text()).toContain("4 of 4");
     wrapper.unmount();
   });
 
