@@ -41,6 +41,36 @@ describe('standaloneConfigPath', () => {
     }
   });
 
+  it('imports the real platformdirs, not one in the folder the app started from', async () => {
+    const root = mkdtempSync(join(tmpdir(), 'standalone-config-'));
+    try {
+      const configDir = join(root, 'real', 'pixlstash');
+      mkdirSync(configDir, { recursive: true });
+      const configPath = join(configDir, 'server-config.json');
+      writeFileSync(configPath, '{}');
+      const stubs = join(root, 'stubs');
+      const startedIn = join(root, 'started-in');
+      mkdirSync(stubs);
+      mkdirSync(startedIn);
+      const answer = (dir: string) => `def user_config_dir(app):\n    return ${JSON.stringify(dir)}\n`;
+      writeFileSync(join(stubs, 'platformdirs.py'), answer(configDir), 'utf8');
+      // A decoy in the working folder: Python puts that folder first on
+      // sys.path unless it is told not to, ahead of PYTHONPATH and the bundle.
+      writeFileSync(join(startedIn, 'platformdirs.py'), answer(startedIn), 'utf8');
+      writeFileSync(join(startedIn, 'server-config.json'), '{}');
+      const run: ExecRunner = (file, args, options) =>
+        execFileP(file, args, {
+          ...options,
+          cwd: startedIn,
+          env: { ...process.env, PYTHONPATH: stubs },
+        });
+
+      assert.equal(await standaloneConfigPath(PYTHON, run), configPath);
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
   it('returns null when the interpreter cannot answer', async () => {
     const run: ExecRunner = async () => {
       throw new Error('no such interpreter');

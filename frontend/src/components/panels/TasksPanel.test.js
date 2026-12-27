@@ -969,7 +969,7 @@ describe("the offer to save what a run changed", () => {
 
     // The server says what it dropped once, in this answer. A tab closed
     // while the save was out has no line to say it on.
-    it("says what was lost on a notice that stays when the tab closed before the save landed", async () => {
+    it("says what was lost on a notice when the tab closed before the save landed", async () => {
       const land = holdNextSave();
       ranAndFinished();
       const wrapper = await mountPanel();
@@ -978,7 +978,7 @@ describe("the offer to save what a run changed", () => {
       land({ workflow_id: WF, version: 4, still_waiting: 1, not_kept: NOT_KEPT });
       await flushPromises();
       expect(useNoticeStore().notices).toMatchObject([
-        { level: "warning", text: `${RECEIPT} ${LOST}`, timeout: 0 },
+        { level: "warning", text: `${RECEIPT} ${LOST}` },
       ]);
     });
 

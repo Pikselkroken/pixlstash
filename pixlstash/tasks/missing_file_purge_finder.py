@@ -11,7 +11,10 @@ logger = get_logger(__name__)
 
 
 class MissingFilePurgeFinder(BaseTaskFinder):
-    """Periodically scan the picture table and purge records whose files are gone.
+    """Periodically scan the picture table for pictures whose files are gone.
+
+    Each one found is moved to the Scrapheap (see ``MissingFilePurgeTask``),
+    so its metadata stays until retention empties it.
 
     The finder walks through all pictures in ID order, one batch per planning
     cycle.  When it reaches the end of the table it waits ``SCAN_COOLDOWN_S``
@@ -44,9 +47,8 @@ class MissingFilePurgeFinder(BaseTaskFinder):
                 decides those. The scan pairs a vanished path with an arrived
                 one by pixel hash and defers when it cannot; this sweep reads
                 only the move journal, so on a rename it races the scan and
-                deletes the row with ``file_removed=True`` - which
-                ``full_restore`` reads as *never resurrect*. There is no
-                ordering that makes both safe, so only one of them may delete.
+                would bin a picture the scan is about to follow. There is no
+                ordering that makes both safe, so only one of them may decide.
             revoke_removed: Handed to each task; see ``MissingFilePurgeTask``.
             reference_folder_roots: Handed to each task; see
                 ``MissingFilePurgeTask``.
@@ -104,7 +106,12 @@ class MissingFilePurgeFinder(BaseTaskFinder):
     def _fetch_batch(
         session: Session, cursor_id: int, limit: int, skip_root_owned: bool = False
     ) -> list:
-        query = select(Picture).where(Picture.id > cursor_id)
+        # A picture already in the Scrapheap is left to its retention: the sweep
+        # moves a vanished picture there, and deleting it on the next pass
+        # would undo the point of keeping it.
+        query = select(Picture).where(
+            Picture.id > cursor_id, Picture.deleted.is_(False)
+        )
         if skip_root_owned:
             # Left to the library-root scan; see ``is_ready``.
             query = query.where(Picture.reference_folder_id.is_not(None))

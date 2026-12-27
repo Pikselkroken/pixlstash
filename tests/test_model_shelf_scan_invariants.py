@@ -19,7 +19,6 @@ import json
 import os
 from pathlib import Path
 import sqlite3
-import struct
 import threading
 
 import pytest
@@ -33,7 +32,12 @@ from pixlstash.services.model_folder_scanner import (
 )
 from pixlstash.tasks.checkpoint_hash_task import CheckpointHashTask
 from pixlstash.tasks.missing_checkpoint_hash_finder import MissingCheckpointHashFinder
-from tests.utils import queued
+from tests.utils import (
+    queued,
+    tensor_entry,
+    write_checkpoint,
+    write_safetensors,
+)
 
 SKIP_AS_ROOT = pytest.mark.skipif(
     hasattr(os, "getuid") and os.getuid() == 0,
@@ -41,31 +45,16 @@ SKIP_AS_ROOT = pytest.mark.skipif(
 )
 
 
-def _tensor(shape):
-    return {"dtype": "F16", "shape": list(shape), "data_offsets": [0, 0]}
-
-
-def _write_safetensors(path, tensors, metadata=None):
-    header = dict(tensors)
-    if metadata is not None:
-        header["__metadata__"] = metadata
-    blob = json.dumps(header).encode("utf-8")
-    path.write_bytes(struct.pack("<Q", len(blob)) + blob)
-    return str(path)
-
-
 def write_adapter(path, *, name=None, pad=0, filler="A"):
     """An adapter whose bytes depend on *filler* but whose size does not."""
-    tensors = {f"blocks.{i}.lora_A.weight": _tensor([8, 16]) for i in range(2 + pad)}
-    tensors["blocks.0.lora_B.weight"] = _tensor([16, 8])
+    tensors = {
+        f"blocks.{i}.lora_A.weight": tensor_entry([8, 16]) for i in range(2 + pad)
+    }
+    tensors["blocks.0.lora_B.weight"] = tensor_entry([16, 8])
     metadata = {"format": "pt", "filler": filler}
     if name:
         metadata["ss_output_name"] = name
-    return _write_safetensors(path, tensors, metadata)
-
-
-def write_checkpoint(path):
-    return _write_safetensors(path, {"model.weight": _tensor([40000, 40000])})
+    return write_safetensors(path, tensors, metadata)
 
 
 @pytest.fixture
@@ -492,9 +481,9 @@ class TestScanCostAndIdentity:
         assert len(hub.fetchall("SELECT * FROM model_file")) == 2
 
         # Only folder one's copy changes.
-        _write_safetensors(
+        write_safetensors(
             first / "sdxl.safetensors",
-            {"model.weight": _tensor([40000, 40000]), "extra": _tensor([2])},
+            {"model.weight": tensor_entry([40000, 40000]), "extra": tensor_entry([2])},
         )
         scanner.scan_folder(first_id, str(first), "user")
 
@@ -730,13 +719,13 @@ class TestFinderBookkeeping:
         rewritten = tmp_path / "rewritten.safetensors"
         touched = tmp_path / "touched.safetensors"
         write_checkpoint(rewritten)
-        _write_safetensors(touched, {"model.weight": _tensor([40000, 40001])})
+        write_safetensors(touched, {"model.weight": tensor_entry([40000, 40001])})
         scanner.scan_folder(folder_id, str(tmp_path), "user")
         finder = MissingCheckpointHashFinder(hub)
         task = finder.find_task()
 
-        _write_safetensors(
-            rewritten, {"model.weight": _tensor([40000, 40000])}, {"v": "2"}
+        write_safetensors(
+            rewritten, {"model.weight": tensor_entry([40000, 40000])}, {"v": "2"}
         )
         status = touched.stat()
         os.utime(touched, ns=(status.st_atime_ns, status.st_mtime_ns + 10**9))

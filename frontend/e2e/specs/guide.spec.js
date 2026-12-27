@@ -166,17 +166,20 @@ test('a step with nothing to ring moves on when its action opens the next contro
   page,
 }) => {
   await openApp(page)
-  await page.goto('/guide/studio')
-  await page.getByTestId('guide-show-locations').click()
+  await page.goto('/guide/browse-inspect')
+  await page.getByTestId('guide-show-compare').click()
   const say = page.getByTestId('guide-wizard-say')
-  await expect(say).toContainText('Right-click the Sets heading')
-  // The menu it opens holds step 2's control: that is the step being done.
-  await page
-    .locator('.sidebar-section-header')
-    .filter({ hasText: 'Sets' })
-    .first()
-    .click({ button: 'right' })
-  await expect(say).toContainText('Draw location sheets')
+  await expect(say).toContainText('Select two pictures, then right-click one')
+  const cards = page.locator('.thumbnail-card')
+  await expect(cards.nth(1)).toBeVisible({ timeout: 15_000 })
+  await cards.nth(0).click({ modifiers: ['ControlOrMeta'] })
+  await cards.nth(1).click({ modifiers: ['ControlOrMeta'] })
+  // Half the step done: its next control is not on screen yet, so it stays.
+  await page.waitForTimeout(600)
+  await expect(say).toContainText('Select two pictures, then right-click one')
+  // The menu the right-click opens holds step 2's control: that is the step being done.
+  await cards.nth(0).click({ button: 'right' })
+  await expect(say).toContainText('Open Find & compare')
   await page.keyboard.press('Escape')
   await expect(page.getByTestId('guide-wizard')).toBeHidden()
 })

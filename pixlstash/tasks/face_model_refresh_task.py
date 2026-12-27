@@ -49,7 +49,6 @@ from pixlstash.db_models.face import Face
 from pixlstash.pixl_logging import get_logger
 from pixlstash.tasks.base_task import BaseTask, QueueType, TaskPriority
 from pixlstash.tasks.face_extraction_task import CROP_EXPAND_SCALE, FaceExtractionTask
-from pixlstash.tasks.pixel_sha_task import read_error_is_transient
 from pixlstash.utils.image_processing.image_utils import ImageUtils
 from pixlstash.utils.image_processing.video_utils import VideoUtils
 from pixlstash.utils.insightface_model_utils import DEFAULT_MODEL_PACK
@@ -317,14 +316,15 @@ class FaceModelRefreshTask(BaseTask):
         a file that reads but will not decode (``_load_detection_units`` returns
         ``[]`` and logs); the refresh writer turns that into a sentinel row
         stamped with the new pack, so it is not re-selected forever. A picture
-        is OMITTED from the dict when its file cannot be read at all, or on a
+        is OMITTED from the dict when its file cannot be read at all, on a
         transient failure (an exception while loading frames, or a
-        batched-detection error for its chunk), so the caller leaves its rows
+        batched-detection error for its chunk), or when a stop or GPU preemption
+        comes before all its frames are detected, so the caller leaves its rows
         stale for the finder to retry rather than wiping faces on a blip. A file
         that cannot be read is held out of the finders until its folder is back
-        or the file changes, unless the read can succeed later as it is (the
-        machine out of file handles); one missing from a folder that is there is
-        left to the missing-file purge.
+        or the file changes, after a few tries when the read can succeed later
+        as it is (a network drive failing for a moment); one missing from a
+        folder that is there is left to the missing-file purge.
         """
         # Flat work list: one entry per frame, tagged with its picture so results
         # can be regrouped after the batched detect.
@@ -351,8 +351,7 @@ class FaceModelRefreshTask(BaseTask):
                     ImageUtils.resolve_picture_path(self._db.image_root, pic.file_path)
                 )
                 try:
-                    with open(file_path, "rb") as handle:
-                        handle.read(1)
+                    ImageUtils.require_readable(file_path)
                 except OSError as exc:
                     logger.warning(
                         "FaceModelRefreshTask: cannot read %s (picture %s): %s; "
@@ -362,13 +361,15 @@ class FaceModelRefreshTask(BaseTask):
                         exc,
                     )
                     registry = self._db.unprocessable_images
-                    if not registry.mark_unreachable(
-                        pic.id, file_path
-                    ) and not read_error_is_transient(exc):
+                    if not registry.mark_unreachable(pic.id, file_path):
                         registry.mark_unprocessable(
-                            pic.id, file_path, reason="the file cannot be read"
+                            pic.id,
+                            file_path,
+                            reason="the file cannot be read",
+                            error=exc,
                         )
                     continue
+            self._db.unprocessable_images.read_succeeded(pic.id)
             loaded_picture_ids.add(pic.id)
             for frame_index, img, inv_scale in pic_units:
                 units.append((pic, frame_index, img, inv_scale))
@@ -382,6 +383,10 @@ class FaceModelRefreshTask(BaseTask):
 
         for start in range(0, len(units), self._DETECT_BATCH_IMAGES):
             if self._stop_event.is_set():
+                # A picture with a frame left undetected would read as "no
+                # faces" and lose its rows, so it stays stale like a failed chunk.
+                for pic, _fi, _img, _inv in units[start:]:
+                    faces_by_picture.pop(pic.id, None)
                 break
             chunk = units[start : start + self._DETECT_BATCH_IMAGES]
             images = [img for (_pic, _fi, img, _inv) in chunk]

@@ -19,12 +19,18 @@ library folder and the validated reference folders, followed through symlinks,
 so a false refusal is limited to a file that really lies outside them.
 """
 
+import base64
+import builtins
+import contextlib
+import errno
 import json
 import logging
 import ntpath
 import os
 import shutil
+import subprocess
 import tempfile
+import threading
 import time
 import types
 import zipfile
@@ -33,18 +39,39 @@ from pathlib import Path
 from datetime import datetime, timedelta, timezone
 
 import cv2
-import numpy as np
 import pytest
 from fastapi.testclient import TestClient
 from PIL import Image
+from PIL.PngImagePlugin import PngInfo
 from sqlmodel import delete, select
 
-from pixlstash.db_models import Picture
+import pixlstash.vault as vault_module
+from pixlstash.db_models import (
+    Character,
+    CharacterProjectMember,
+    Face,
+    Picture,
+    PictureProjectMember,
+    PictureSet,
+    PictureSetMember,
+    PictureSetProjectMember,
+)
+from pixlstash.db_models.project import Project
 from pixlstash.db_models.reference_folder import ReferenceFolder, ReferenceFolderStatus
 from pixlstash.db_models.snapshot import Snapshot
+from pixlstash.hub import bootstrap as hub_bootstrap
+from pixlstash.hub import registry as hub_registry
+from pixlstash.routes.pictures import _misc, _thumbnails
 from pixlstash.server import Server
+from pixlstash.services import share_service
 from pixlstash.services.operation_log_service import apply_orientation
 from pixlstash.tasks.missing_thumbnail_finder import MissingThumbnailFinder
+from pixlstash.tasks.anomaly_region_task import (
+    AnomalyRegionOutcome,
+    AnomalyRegionResult,
+)
+from pixlstash.tasks.reference_folder_scan_finder import ReferenceFolderScanFinder
+from pixlstash.tasks.reference_folder_scan_task import ReferenceFolderScanTask
 from pixlstash.tasks.missing_watch_folder_import_finder import (
     watch_folder_overlap_roots,
 )
@@ -53,8 +80,10 @@ from pixlstash.services.scrapheap_service import (
     remove_picture_files_and_reconcile_ledger,
 )
 from pixlstash.utils.library_roots import watch_and_reference_folders
+from pixlstash.utils.path_mapper import PathMapper
 from pixlstash.utils.path_utils import LibraryRootsUnavailable
 from pixlstash.utils.caption_file_utils import SIDECAR_TYPE_TAGS, writeback_path
+from pixlstash.utils.image_processing import ffmpeg_utils
 from pixlstash.utils.image_processing.image_utils import (
     ORIENTED_CACHE_SUFFIX,
     WATERMARK_CACHE_SUFFIX,
@@ -62,15 +91,22 @@ from pixlstash.utils.image_processing.image_utils import (
 from pixlstash.utils.image_processing.orientation import read_orientation
 from pixlstash.utils.media_files import has_hidden_component
 from pixlstash.utils.image_processing.image_utils import ImageUtils
-from pixlstash.utils.path_utils import lexically_within, path_is_within, real_path
+from pixlstash.utils import reference_folder_validator
+from pixlstash.utils.path_utils import (
+    lexically_within,
+    path_is_within,
+    real_path,
+    strip_windows_namespace,
+)
 from pixlstash.utils.reference_folder_validator import (
     canonical_path,
+    own_folder_refusal,
     validate_reference_folder_accessible,
     validate_reference_folder_path,
     validate_reference_root,
     whole_disk_refusal,
 )
-from tests.utils import bearer_client, mint_read_token
+from tests.utils import bearer_client, mint_read_token, named_pipe
 
 
 @pytest.fixture(scope="module")
@@ -91,8 +127,11 @@ def clean_db(server):
         session.exec(delete(ReferenceFolder))
         session.commit()
 
+    # Looked up through ``os``, which some tests here replace.
+    reference_folder_validator._system_folder_keys.cache_clear()
     server.vault.db.run_task(_wipe)
     yield
+    reference_folder_validator._system_folder_keys.cache_clear()
     server.vault.db.run_task(_wipe)
 
 
@@ -192,6 +231,92 @@ def test_real_path_drops_only_a_prefix_realpath_added(
         )
         resolved = real_path(given)
     assert resolved == expected
+
+
+@pytest.mark.parametrize(
+    "given, plain",
+    [
+        (_EXTENDED + "C:\\Lib\\x", "C:\\Lib\\x"),
+        ("//?/c:/Lib/x", "c:\\Lib\\x"),
+        ("\\\\.\\C:\\Lib", "C:\\Lib"),
+        (_EXTENDED + "UNC\\host\\share\\a", "\\\\host\\share\\a"),
+        ("//./unc/host/share", "\\\\host\\share"),
+        # The prefix on a bare drive names its root, not its working folder.
+        (_EXTENDED + "C:", "C:\\"),
+        # No plain spelling: kept as given.
+        (_EXTENDED + "Volume{00000000-0000-0000-0000-000000000000}\\x",) * 2,
+        (_EXTENDED + "GLOBALROOT\\Device\\x",) * 2,
+        ("\\\\.\\PhysicalDrive0",) * 2,
+        # Already plain.
+        ("C:\\Lib", "C:\\Lib"),
+        ("\\\\host\\share", "\\\\host\\share"),
+    ],
+)
+def test_strip_windows_namespace_gives_the_plain_spelling(given, plain):
+    assert strip_windows_namespace(given) == plain
+
+
+def _as_windows(patched):
+    """Make ``os`` answer as on Windows for the code under test."""
+    patched.setattr(os, "name", "nt")
+    patched.setattr(os, "path", ntpath)
+    # Windows' realpath keeps a prefix the caller wrote; this stands in for it.
+    patched.setattr(ntpath, "realpath", ntpath.normpath)
+
+
+@pytest.mark.parametrize(
+    "path, base, within",
+    [
+        (_EXTENDED + "C:\\Lib", "C:\\Lib", True),
+        (_EXTENDED + "C:\\Lib\\watch", "c:\\lib", True),
+        ("C:\\Lib", _EXTENDED + "C:\\Lib", True),
+        ("C:\\Lib\\watch", "//?/C:/Lib", True),
+        (_EXTENDED + "UNC\\nas\\share\\lib\\in", "\\\\nas\\share\\lib", True),
+        # Controls: the prefix must not make a different folder match.
+        (_EXTENDED + "C:\\Other", "C:\\Lib", False),
+        (_EXTENDED + "D:\\Lib", "C:\\Lib", False),
+        (_EXTENDED + "C:\\Library", "C:\\Lib", False),
+        (
+            _EXTENDED + "Volume{00000000-0000-0000-0000-000000000000}\\Lib",
+            "C:\\Lib",
+            False,
+        ),
+    ],
+)
+def test_path_is_within_sees_through_a_windows_namespace_prefix(
+    path, base, within, monkeypatch
+):
+    """Wrong if ``\\\\?\\C:\\Lib`` is not within ``C:\\Lib``: ``commonpath``
+    read the prefix as another drive, so the overlap guard let a watch folder
+    with "delete after import" sit over the library folder (#1223)."""
+    with monkeypatch.context() as patched:
+        _as_windows(patched)
+        answer = path_is_within(path, base)
+    assert answer is within
+
+
+def test_the_hub_sees_a_prefixed_folder_overlap_a_library(monkeypatch):
+    """Wrong if a library or a watch folder spelled with ``\\\\?\\`` passes the
+    hub's overlap checks against the same folder spelled plainly."""
+    with monkeypatch.context() as patched:
+        _as_windows(patched)
+        within = hub_registry._is_within(_EXTENDED + "C:\\Lib\\in", "C:\\Lib")
+        contains = hub_registry._is_within("C:\\Lib\\in", _EXTENDED + "C:\\Lib")
+        apart = hub_registry._is_within(_EXTENDED + "C:\\Other", "C:\\Lib")
+        overlap = hub_bootstrap._folders_overlap(_EXTENDED + "C:\\Lib", "c:\\lib")
+        no_overlap = hub_bootstrap._folders_overlap(_EXTENDED + "C:\\Other", "C:\\Lib")
+    assert (within, contains, apart) == (True, True, False)
+    assert (overlap, no_overlap) == (True, False)
+
+
+@pytest.mark.skipif(os.name != "nt", reason="the real Windows path resolution")
+def test_path_is_within_a_real_prefixed_folder_on_windows(tmp_path):
+    library = tmp_path / "library"
+    (library / "watch").mkdir(parents=True)
+    prefixed = _EXTENDED + str(library / "watch")
+    assert path_is_within(prefixed, str(library))
+    assert path_is_within(str(library / "watch"), _EXTENDED + str(library))
+    assert not path_is_within(_EXTENDED + str(tmp_path), str(library))
 
 
 def test_blocklist_refuses_a_symlink_pointing_into_a_restricted_directory(tmp_path):
@@ -422,6 +547,221 @@ def test_canonical_path_folds_case_where_the_filesystem_does(tmp_path, monkeypat
     monkeypatch.setattr(reference_folder_validator, "os", _CaseFoldingOs())
 
     assert canonical_path(str(real)) == canonical_path(shouted)
+
+
+class _WindowsOsPath:
+    r"""``ntpath``, with a ``realpath`` that reads nothing from disk.
+
+    Windows' ``realpath`` keeps a ``\\?\`` prefix the caller wrote, and so does
+    ``normpath``. The real one would open the path: on a Windows runner a share
+    name becomes a network lookup.
+    """
+
+    realpath = staticmethod(ntpath.normpath)
+
+    def __getattr__(self, name):
+        return getattr(ntpath, name)
+
+
+class _WindowsOs:
+    """``os`` with Windows' path rules, for the validator module alone.
+
+    Swapped in for the module's own ``os`` name, for the reason
+    :class:`_CaseFoldingOs` gives.
+    """
+
+    path = _WindowsOsPath()
+    sep = "\\"
+
+    def __getattr__(self, name):
+        return getattr(os, name)
+
+
+@pytest.fixture
+def windows_validator(monkeypatch):
+    """The validator on Windows path rules, with the Windows blocklist.
+
+    ``plain_path`` is given its Windows answer, ``strip_windows_namespace``,
+    because it asks ``os.name``, and that is one value for the whole process.
+    """
+    monkeypatch.setattr(reference_folder_validator, "os", _WindowsOs())
+    monkeypatch.setattr(
+        reference_folder_validator, "plain_path", strip_windows_namespace
+    )
+    monkeypatch.setattr(
+        reference_folder_validator,
+        "_get_blocklist",
+        lambda: reference_folder_validator._WINDOWS_BLOCKLIST,
+    )
+
+
+def test_canonical_path_drops_an_extended_prefix_the_caller_wrote(windows_validator):
+    """A link's target and each library folder are compared through
+    `canonical_path`, and Windows `realpath` keeps a ``\\\\?\\`` prefix the
+    caller wrote. Kept, ``\\\\?\\C:\\Library`` and ``C:\\Library`` lie on two
+    different drives to `commonpath`, so a link from a reference folder into
+    the library is not refused.
+    """
+    assert canonical_path("\\\\?\\C:\\Library\\x.png") == canonical_path(
+        "C:\\Library\\x.png"
+    )
+    # normcase lowercases the UNC marker, so the prefix comes off first.
+    assert canonical_path("\\\\?\\UNC\\host\\share\\lib") == canonical_path(
+        "\\\\host\\share\\lib"
+    )
+
+
+def test_a_picture_on_a_volume_guid_path_is_not_refused(windows_validator):
+    """Wrong if `canonical_path` drops the prefix of a volume GUID path (a
+    volume mounted without a drive letter): ``Volume{...}\\Photos\\a.jpg`` is
+    relative, and every picture in such a reference folder is refused as
+    "Path must be absolute."
+    """
+    path = "\\\\?\\Volume{00000000-0000-0000-0000-000000000000}\\Photos\\a.jpg"
+    assert reference_folder_validator.reference_link_refusal(path, []) is None
+
+
+@pytest.mark.parametrize("drive", ["\\\\?\\E:", "E:\\"])
+def test_a_bare_drive_contains_a_reference_folder_on_it(
+    server, windows_validator, drive
+):
+    """A whole drive and ``\\\\?\\E:\\Photos`` are compared in one spelling, so
+    the registered folder is found inside the drive. Wrong if `canonical_path`
+    drops the prefix of one and keeps it on the other, or if the drive's own
+    ``\\`` gets a second separator behind it.
+    """
+    _add_reference_folder(server, "\\\\?\\E:\\Photos")
+
+    def _conflict(session):
+        return reference_folder_validator.validate_reference_folder_conflicts(
+            session, drive, ""
+        )
+
+    assert server.vault.db.run_task(_conflict) == (
+        "An existing reference folder is inside this path: \\\\?\\E:\\Photos"
+    )
+
+
+def test_a_whole_drive_holding_an_own_folder_is_refused(windows_validator):
+    """A whole drive ends in a separator already. Wrong if a second one is put
+    behind it: the drive then holds nothing, and a library on it is indexed as
+    reference pictures. Positive control: another drive."""
+    assert own_folder_refusal("E:\\", ["E:\\Library"])
+    assert own_folder_refusal("F:\\", ["E:\\Library"]) is None
+
+
+@pytest.mark.parametrize(
+    "path",
+    [
+        "\\\\?\\C:\\Windows\\System32",
+        "//?/c:/program files/App",
+        "\\\\.\\C:\\Windows",
+    ],
+)
+def test_the_windows_blocklist_refuses_a_system_folder_behind_a_namespace_prefix(
+    path, windows_validator
+):
+    r"""Wrong if ``\\?\C:\Windows`` passes: it names ``C:\Windows``, and the
+    route behind the check goes on to list, scan or write there."""
+    assert validate_reference_folder_path(path) is not None
+
+
+@pytest.mark.parametrize(
+    "path", ["\\\\?\\C:\\Pictures", "\\\\.\\C:\\Pictures", "\\\\?\\C:\\Windows2"]
+)
+def test_the_windows_blocklist_accepts_an_ordinary_folder_behind_a_namespace_prefix(
+    path, windows_validator
+):
+    """The prefix is not itself a refusal, nor a reason to match a neighbour."""
+    assert validate_reference_folder_path(path) is None
+
+
+@pytest.mark.parametrize(
+    "prefixed, plain",
+    [
+        ("\\\\?\\C:\\Photos", "C:\\Photos"),
+        ("\\\\.\\c:\\photos", "C:\\Photos"),
+        ("\\\\?\\UNC\\nas.invalid\\photos", "\\\\nas.invalid\\photos"),
+        ("\\\\.\\UNC\\nas.invalid\\photos", "\\\\nas.invalid\\photos"),
+        ("//./unc/nas.invalid/photos", "\\\\NAS.invalid\\Photos"),
+    ],
+)
+def test_canonical_path_reads_a_namespace_prefix_as_the_folder_it_names(
+    prefixed, plain, windows_validator
+):
+    r"""Wrong if ``\\?\C:\Photos`` and ``C:\Photos`` compare unequal: a second
+    reference folder over the same files, or one inside the data folder, is
+    then accepted as free. A share is compared as a string while it is offline,
+    so ``\\.\UNC\nas\photos`` must come out as ``\\nas\photos`` too."""
+    assert canonical_path(prefixed) == canonical_path(plain)
+
+
+@pytest.mark.parametrize(
+    "prefixed, plain",
+    [
+        ("\\\\?\\C:\\Photos2", "C:\\Photos"),
+        ("\\\\?\\D:\\Photos", "C:\\Photos"),
+        ("\\\\?\\UNC\\nas.invalid\\other", "\\\\nas.invalid\\photos"),
+        (
+            "\\\\?\\Volume{00000000-0000-0000-0000-000000000000}\\Photos",
+            "C:\\Photos",
+        ),
+    ],
+)
+def test_canonical_path_keeps_a_different_folder_behind_a_prefix_different(
+    prefixed, plain, windows_validator
+):
+    """Over-matching control: dropping the prefix must not make two folders
+    one. A volume GUID path has no plain spelling, so it stays as given."""
+    assert canonical_path(prefixed) != canonical_path(plain)
+
+
+class _StoredFolders:
+    """A session holding *folders* as reference folder rows, and nothing else."""
+
+    def __init__(self, *folders: str):
+        self._rows = [
+            ReferenceFolder(id=index, folder=folder)
+            for index, folder in enumerate(folders, start=1)
+        ]
+
+    def exec(self, _statement):
+        return types.SimpleNamespace(all=lambda: list(self._rows))
+
+
+@pytest.mark.parametrize(
+    "candidate, refusal",
+    [
+        ("\\\\?\\C:\\Photos", "already exists"),
+        ("\\\\?\\C:\\Photos\\Trips", "inside an existing"),
+        ("\\\\.\\C:\\Archive", "is inside this path"),
+        ("\\\\?\\UNC\\nas.invalid\\share\\in", "inside an existing"),
+    ],
+)
+def test_a_prefixed_new_folder_conflicts_with_a_plain_stored_one(
+    candidate, refusal, windows_validator
+):
+    r"""Wrong if ``\\?\C:\Photos\Trips`` is accepted next to a stored
+    ``C:\Photos``: two scans then index the same files, each believing it owns
+    them."""
+    session = _StoredFolders(
+        "C:\\Photos", "C:\\Archive\\2020", "\\\\nas.invalid\\share"
+    )
+    error = reference_folder_validator.validate_reference_folder_conflicts(
+        session, candidate, ""
+    )
+    assert error is not None and refusal in error
+
+
+def test_a_prefixed_new_folder_conflicts_with_the_plain_data_folder(
+    windows_validator,
+):
+    """The same through the library's own folder, in both directions."""
+    validate = reference_folder_validator.validate_reference_folder_conflicts
+    session = _StoredFolders()
+    assert validate(session, "\\\\?\\C:\\Lib\\in", "C:\\Lib") is not None
+    assert validate(session, "\\\\?\\C:\\Data", "C:\\Data\\Lib") is not None
+    assert validate(session, "\\\\?\\C:\\Library", "C:\\Lib") is None
 
 
 # ---------------------------------------------------------------------------
@@ -657,6 +997,131 @@ def test_vault_supplies_the_reference_roots_the_purge_needs(server, tmp_path):
     assert ref_root in server.vault.reference_folder_roots()
 
 
+def test_a_reference_folder_overlapping_an_own_folder_is_refused(tmp_path):
+    """#4495. Inside, equal to or holding a folder of PixlStash's own, and
+    judged where a link leads. Positive control: an unrelated folder passes."""
+    own = tmp_path / "own"
+    (own / "inner").mkdir(parents=True)
+    elsewhere = tmp_path / "photos"
+    elsewhere.mkdir()
+    link = tmp_path / "link"
+    link.symlink_to(own / "inner")
+
+    for folder in (own, own / "inner", tmp_path, link):
+        assert str(own) in own_folder_refusal(str(folder), ["/nowhere", str(own)])
+    assert own_folder_refusal(str(elsewhere), [str(own)]) is None
+
+
+def test_own_folders_are_looked_up_once_for_all_reference_folders(
+    server, tmp_path, monkeypatch
+):
+    """Every read of a reference picture lists the reference folders, so a lookup
+    of PixlStash's own folders for each of them slows every picture down."""
+    looked_up = []
+    real = reference_folder_validator._file_number
+    monkeypatch.setattr(
+        reference_folder_validator,
+        "_file_number",
+        lambda path: looked_up.append(path) or real(path),
+    )
+    library = os.path.realpath(server.vault.image_root)
+    folders, lookups = [], []
+    for name in ("one", "two", "three"):
+        (tmp_path / name).mkdir()
+        folders.append(str(tmp_path / name))
+        _add_reference_folder(server, folders[-1])
+        looked_up.clear()
+        assert server.vault.reference_folder_roots() == tuple(folders)
+        lookups.append(looked_up.count(library))
+
+    assert lookups[0] and lookups == lookups[:1] * 3
+
+
+def _swap_for_a_link(folder: Path, target: Path) -> None:
+    shutil.rmtree(folder)
+    folder.symlink_to(target, target_is_directory=True)
+
+
+def test_a_reference_folder_swapped_for_a_link_into_an_own_folder_is_not_served(
+    server, tmp_path, monkeypatch
+):
+    """#4495. A reference folder replaced by a link into PixlStash's data
+    folder after it was added is no longer a library root, so no picture is
+    served from it. Positive control: before the swap it is."""
+    own = tmp_path / "pixlstash-data"
+    _write_distinct_png(own / "private.png")
+    monkeypatch.setattr("pixlstash.vault.user_data_dir", lambda *a, **k: str(own))
+    folder = tmp_path / "swapped-refs"
+    _write_distinct_png(folder / "private.png")
+    _add_reference_folder(server, str(folder))
+    stored = str(folder / "private.png")
+
+    assert str(folder) in server.vault.reference_folder_roots()
+    assert server.vault.library_picture_path(stored) == stored
+
+    _swap_for_a_link(folder, own)
+
+    assert str(folder) not in server.vault.reference_folder_roots()
+    assert str(folder) in server.vault.reference_folder_roots(validated=False)
+    assert server.vault.library_picture_path(stored) is None
+    assert server.vault.contained_picture_path(stored) is None
+    with pytest.raises(OSError):
+        server.vault.open_contained_picture(stored)
+
+
+def test_a_mapped_reference_folder_swapped_for_a_link_into_an_own_folder_is_dropped(
+    server, tmp_path, monkeypatch
+):
+    """#4495, Docker. The stored host path does not exist in the container, so
+    the mapped folder is the one checked. Positive control: before the swap it
+    is a root."""
+    own = tmp_path / "mapped-pixlstash-data"
+    own.mkdir()
+    monkeypatch.setattr("pixlstash.vault.user_data_dir", lambda *a, **k: str(own))
+    folder = tmp_path / "mapped-refs"
+    folder.mkdir()
+    host = "/host-only/refs"
+    mapper = PathMapper({host: str(folder)})
+    monkeypatch.setattr(server.vault, "_path_mapper", mapper)
+    _add_reference_folder(server, host)
+    mapped = mapper.resolve(host)
+
+    assert mapped in server.vault.reference_folder_roots()
+
+    _swap_for_a_link(folder, own)
+
+    assert mapped not in server.vault.reference_folder_roots()
+    assert host not in server.vault.reference_folder_roots()
+
+
+def test_the_scan_refuses_a_reference_folder_swapped_for_a_link_into_an_own_folder(
+    server, tmp_path
+):
+    """#4495. The scan marks the swapped folder unreachable instead of indexing
+    PixlStash's own files. Positive control: before the swap it is scanned."""
+    own = tmp_path / "pixlstash-config"
+    own.mkdir()
+    folder = tmp_path / "scanned-refs"
+    folder.mkdir()
+    rf_id = _add_reference_folder(server, str(folder))
+    finder = ReferenceFolderScanFinder(
+        database=server.vault.db,
+        path_mapper=PathMapper(),
+        own_folders=lambda: [str(own)],
+    )
+
+    task = finder.find_task()
+    assert task is not None and task.params["folder_id"] == rf_id
+
+    _swap_for_a_link(folder, own)
+
+    assert finder.find_task() is None
+    status = server.vault.db.run_task(
+        lambda session: session.get(ReferenceFolder, rf_id).status
+    )
+    assert status == ReferenceFolderStatus.MOUNT_ERROR
+
+
 def test_an_unreadable_reference_folder_table_raises_rather_than_reporting_none(
     server, monkeypatch
 ):
@@ -705,6 +1170,31 @@ def test_a_purge_whose_reference_roots_are_unreadable_deletes_only_in_root(
     assert os.path.exists(spared), "an unprovable root must not be deleted from"
 
 
+def test_a_purge_whose_database_is_unreadable_still_removes_its_files(
+    server, monkeypatch
+):
+    """The rows are purged before the files go, so a failed read must not stop
+    the removal; a file at a render's name, which cannot then be told from a
+    picture renamed there, stays."""
+    image_root = server.vault.image_root
+    doomed = os.path.join(image_root, "purge-unreadable-db.png")
+    _write_png(doomed)
+    render = ImageUtils.render_cache_path(
+        image_root, "purge-unreadable-db.png", ORIENTED_CACHE_SUFFIX
+    )
+    _write_png(render)
+
+    def _explode(_task, *args, **kwargs):
+        raise RuntimeError("test-induced database read failure")
+
+    monkeypatch.setattr(server.vault.db, "run_immediate_read_task", _explode)
+    remove_picture_files_and_reconcile_ledger(
+        server.vault, [(1, "purge-unreadable-db.png", False, None)], set()
+    )
+    assert not os.path.exists(doomed), "the purged picture's file must still go"
+    assert os.path.exists(render), "an unclassified render must stay"
+
+
 # ---------------------------------------------------------------------------
 # Caption sidecar write-back
 # ---------------------------------------------------------------------------
@@ -734,9 +1224,11 @@ def test_writeback_honours_a_legitimate_existing_path(tmp_path):
 # ---------------------------------------------------------------------------
 
 
-def _add_picture(server, file_path: str, reference_folder_id=None) -> int:
+def _add_picture(server, file_path: str, reference_folder_id=None, **fields) -> int:
     def _do(session):
-        pic = Picture(file_path=file_path, reference_folder_id=reference_folder_id)
+        pic = Picture(
+            file_path=file_path, reference_folder_id=reference_folder_id, **fields
+        )
         session.add(pic)
         session.commit()
         return pic.id
@@ -909,148 +1401,6 @@ def test_rotate_declines_a_symlinked_subfolder_inside_the_root(server, tmp_path)
         _cleanup(linked_sub)
 
 
-def test_a_reference_video_stored_with_no_format_is_served_by_its_extension(
-    server, tmp_path
-):
-    """A video row stored with no format is served by its file's extension
-    until the quality task fills one in (the review cards ask for it so), and
-    is held to it: the same clip asked for as a PNG is not."""
-    folder = tmp_path / "refs"
-    folder.mkdir()
-    clip = folder / "clip.mp4"
-    writer = cv2.VideoWriter(str(clip), cv2.VideoWriter_fourcc(*"mp4v"), 5, (16, 16))
-    if not writer.isOpened():
-        pytest.skip("no OpenCV video encoder available in this environment")
-    for _ in range(3):
-        writer.write(np.zeros((16, 16, 3), np.uint8))
-    writer.release()
-    pic_id = _add_picture(server, str(clip), _add_reference_folder(server, str(folder)))
-    owner = TestClient(server.api)
-    try:
-        login = owner.post(
-            "/login", json={"username": "testuser", "password": "testpassword"}
-        )
-        assert login.status_code == 200, login.text
-
-        served = owner.get(f"/pictures/{pic_id}.mp4")
-        as_png = owner.get(f"/pictures/{pic_id}.png")
-    finally:
-        owner.close()
-
-    assert (served.status_code, served.content) == (200, clip.read_bytes())
-    assert as_png.status_code == 400
-
-
-def test_a_picture_is_served_with_its_mapped_type_and_never_sniffed(server, tmp_path):
-    """The original is sent with the type its format maps to, and a format
-    the map does not name is sent as ``application/octet-stream``, not a type
-    guessed from the path; neither may be sniffed."""
-    folder = tmp_path / "refs"
-    folder.mkdir()
-    tif = folder / "scan.tif"
-    Image.new("RGB", (8, 8), (10, 20, 30)).save(tif, format="TIFF")
-    unknown = folder / "blob.xyz"
-    unknown.write_bytes(b"<html><script>alert(1)</script></html>")
-    rf_id = _add_reference_folder(server, str(folder))
-    tif_id = _add_picture(server, str(tif), rf_id)
-    unknown_id = _add_picture(server, str(unknown), rf_id)
-    owner = TestClient(server.api)
-    try:
-        login = owner.post(
-            "/login", json={"username": "testuser", "password": "testpassword"}
-        )
-        assert login.status_code == 200, login.text
-
-        served_tif = owner.get(f"/pictures/{tif_id}.tif")
-        served_unknown = owner.get(f"/pictures/{unknown_id}.xyz")
-    finally:
-        owner.close()
-
-    assert served_tif.status_code == 200
-    assert served_tif.headers["content-type"] == "image/tiff"
-    assert served_unknown.status_code == 200
-    assert served_unknown.headers["content-type"] == "application/octet-stream"
-    for served in (served_tif, served_unknown):
-        assert served.headers["x-content-type-options"] == "nosniff"
-
-
-def test_an_original_named_outside_latin_1_is_served_with_its_name(server, tmp_path):
-    """Header values are Latin-1, so the suggested name is sent percent-encoded
-    as ``filename*`` instead of failing the response."""
-    folder = tmp_path / "refs"
-    picture = folder / "写真.png"
-    _write_png(str(picture))
-    pic_id = _add_picture(
-        server, str(picture), _add_reference_folder(server, str(folder))
-    )
-
-    def _name(session):
-        pic = session.get(Picture, pic_id)
-        pic.original_file_name = picture.name
-        session.add(pic)
-        session.commit()
-
-    server.vault.db.run_task(_name)
-    owner = TestClient(server.api)
-    try:
-        login = owner.post(
-            "/login", json={"username": "testuser", "password": "testpassword"}
-        )
-        assert login.status_code == 200, login.text
-        served = owner.get(f"/pictures/{pic_id}.png")
-    finally:
-        owner.close()
-
-    assert (served.status_code, served.content) == (200, picture.read_bytes())
-    assert served.headers["content-disposition"] == (
-        "inline; filename*=utf-8''%E5%86%99%E7%9C%9F.png"
-    )
-
-
-@pytest.mark.parametrize("earlier", ["_oriented", "_watermarked-v2"])
-def test_a_render_cached_under_an_earlier_name_is_not_served(server, earlier):
-    """A cached render is valid by mtime alone, so one cached under a name an
-    earlier version wrote, with that version's metadata, is rendered again and
-    cached under today's name."""
-    rel = os.path.join("render-cache", earlier.lstrip("_"), "turned.png")
-    path = os.path.join(server.vault.image_root, rel)
-    _write_png(path)
-    stale = os.path.splitext(path)[0] + earlier + ".png"
-    with open(stale, "wb") as fh:
-        fh.write(b"an earlier version's render")
-    future = time.time() + 60
-    os.utime(stale, (future, future))
-    pic_id = _add_picture(server, rel)
-
-    def _turn(session):
-        pic = session.get(Picture, pic_id)
-        pic.orientation = 6
-        session.add(pic)
-        session.commit()
-
-    server.vault.db.run_task(_turn)
-    owner = TestClient(server.api)
-    try:
-        login = owner.post(
-            "/login", json={"username": "testuser", "password": "testpassword"}
-        )
-        assert login.status_code == 200, login.text
-        client = owner
-        if earlier.startswith("_watermarked"):
-            client = bearer_client(server, mint_read_token(owner, "wm", watermark=True))
-        served = client.get(f"/pictures/{pic_id}.png")
-    finally:
-        owner.close()
-
-    assert served.status_code == 200, served.text
-    assert served.content != b"an earlier version's render"
-    if earlier.startswith("_watermarked"):
-        current = WATERMARK_CACHE_SUFFIX
-    else:
-        current = ORIENTED_CACHE_SUFFIX
-    assert os.path.isfile(os.path.splitext(path)[0] + current + ".png")
-
-
 def test_a_row_climbing_into_a_reference_folder_has_no_render_cached_there(
     server, tmp_path
 ):
@@ -1127,11 +1477,13 @@ def test_reference_root_still_accepts_an_ordinary_folder_and_its_children(tmp_pa
         "c:/users/",
         "C:/Users\\",
         "\\\\?\\c:\\USERS",
+        "\\\\.\\C:\\Users",
         # Admin shares of this machine are the drive itself.
         "\\\\localhost\\C$",
         "\\\\127.0.0.1\\c$\\",
         "\\\\127.0.0.2\\c$",
         "\\\\?\\UNC\\localhost\\c$",
+        "\\\\.\\UNC\\localhost\\c$\\Users",
         "\\\\LOCALHOST\\c$\\Users",
         "//localhost/c$/users/",
         # Windows drops trailing dots and spaces from a name.
@@ -1156,6 +1508,7 @@ def test_reference_root_refuses_the_windows_system_drive_and_its_users(path):
         "\\\\nas\\photos\\",
         "//nas/photos",
         "\\\\?\\UNC\\nas\\photos",
+        "\\\\.\\UNC\\nas\\photos",
         "C:\\Users\\me",
         "C:\\Photos",
         "D:\\Users",
@@ -1311,6 +1664,268 @@ def test_an_owner_symlink_in_a_reference_folder_is_served_through_the_link(
     assert served.content == target.read_bytes()
 
 
+def test_a_reference_link_into_the_library_or_a_system_folder_is_not_served(
+    server, tmp_path, monkeypatch
+):
+    """A link in a reference folder that leads into the library's folder,
+    another folder PixlStash keeps its own files in or a system folder is
+    refused to a share token scoped to that picture, and by every derived reader
+    (`library_picture_path`). Positive controls: the token is still served an
+    ordinary file, and the owner a link to an ordinary location."""
+    secret = Path(server.vault.image_root) / "link-target" / "private.png"
+    secret.parent.mkdir()
+    Image.new("RGB", (8, 8), (90, 10, 200)).save(secret, format="PNG")
+    secret_bytes = secret.read_bytes()
+    # Beside server-config.json and hub.db, which the library is a subfolder of.
+    beside_config = Path(server.vault._server_config_path).parent / "private.png"
+    app_data = tmp_path / "app-data"
+    monkeypatch.setattr("pixlstash.vault.user_data_dir", lambda _app: str(app_data))
+    for path in (beside_config, app_data / "private.png"):
+        path.parent.mkdir(exist_ok=True)
+        path.write_bytes(secret_bytes)
+    elsewhere = tmp_path / "elsewhere" / "target.png"
+    _write_distinct_png(elsewhere)
+    folder = tmp_path / "refs"
+    folder.mkdir()
+    _write_png(str(folder / "ok.png"))
+    os.symlink(elsewhere, folder / "link.png")
+    os.symlink(secret, folder / "into-data.png")
+    os.symlink(beside_config, folder / "into-config.png")
+    os.symlink(app_data / "private.png", folder / "into-app-data.png")
+    os.symlink("/etc/hosts", folder / "into-system.png")
+    rf_id = _add_reference_folder(server, str(folder))
+    refused = (
+        "into-data.png",
+        "into-config.png",
+        "into-app-data.png",
+        "into-system.png",
+    )
+    names = ("ok.png", "link.png", *refused)
+    ids = {name: _add_picture(server, str(folder / name), rf_id) for name in names}
+
+    owner = _log_in(server)
+    try:
+        served = {}
+        for name, pic_id in ids.items():
+            token = mint_read_token(
+                owner,
+                name,
+                resource_type="picture",
+                resource_id=pic_id,
+                watermark=False,
+                strip_metadata=False,
+            )
+            client = bearer_client(server, token)
+            served[name] = client.get(f"/pictures/{pic_id}.png")
+            client.close()
+        owner_link = owner.get(f"/pictures/{ids['link.png']}.png")
+        readable = {
+            name: server.vault.library_picture_path(str(folder / name))
+            for name in names
+        }
+    finally:
+        owner.close()
+        shutil.rmtree(secret.parent)
+        beside_config.unlink()
+
+    for name in refused:
+        assert served[name].status_code == 404, name
+        assert secret_bytes not in served[name].content, name
+        assert readable[name] is None, name
+    assert served["ok.png"].status_code == 200
+    assert served["ok.png"].content == (folder / "ok.png").read_bytes()
+    assert owner_link.status_code == 200
+    assert owner_link.content == elsewhere.read_bytes()
+    assert readable["ok.png"] and readable["link.png"]
+
+
+def test_a_reference_folder_inside_the_config_folder_is_read_but_not_past_it(server):
+    """The folder nearest to the file decides. A reference folder that lies in
+    the folder of ``server-config.json`` is still read, by the owner and for a
+    share link, and a link from it to a file beside that configuration is not."""
+    config_folder = Path(server.vault._server_config_path).parent
+    folder = config_folder / "refs"
+    folder.mkdir()
+    beside_config = config_folder / "private.png"
+    _write_png(str(beside_config))
+    _write_png(str(folder / "ok.png"))
+    os.symlink(beside_config, folder / "up.png")
+    _add_reference_folder(server, str(folder))
+    try:
+        assert server.vault.library_picture_path(str(folder / "ok.png"))
+        server.vault.open_picture(str(folder / "ok.png")).close()
+        server.vault.open_contained_picture(str(folder / "ok.png")).close()
+        assert server.vault.library_picture_path(str(folder / "up.png")) is None
+        with pytest.raises(OSError, match="is refused"):
+            server.vault.open_picture(str(folder / "up.png"))
+    finally:
+        shutil.rmtree(folder)
+        beside_config.unlink()
+
+
+@pytest.mark.parametrize("name", ["shown.png", "album/shown.png"])
+def test_a_link_put_in_after_the_check_never_reaches_the_settings_folder(
+    server, tmp_path, monkeypatch, name
+):
+    """§13. The folder of ``server-config.json`` can lie inside a reference
+    folder. A link into it that takes a picture's place once the picture has been
+    checked stays inside that reference folder, and is refused all the same."""
+    folder = tmp_path / "refs"
+    private = folder / "settings" / "private.png"
+    shown = folder / name
+    for path in (private, shown):
+        path.parent.mkdir(parents=True, exist_ok=True)
+        _write_png(str(path))
+    _add_reference_folder(server, str(folder))
+    monkeypatch.setattr(
+        server.vault, "_server_config_path", str(private.with_name("config.json"))
+    )
+    server.vault.open_contained_picture(str(shown)).close()
+    target, holding = os.path.realpath(shown), vault_module.folder_holding
+
+    def _checked_then_swapped(path, folders):
+        held = holding(path, folders)
+        if path == target:
+            shown.unlink()
+            shown.symlink_to(private)
+        return held
+
+    monkeypatch.setattr(vault_module, "folder_holding", _checked_then_swapped)
+    with pytest.raises(OSError):
+        server.vault.open_contained_picture(str(shown))
+    assert shown.is_symlink(), "never swapped"
+
+
+class _CaseInsensitiveDriveOs:
+    """``os`` on a drive that ignores letter case, as a Mac's does.
+
+    ``stat`` finds a file under any capitals. ``realpath`` keeps the capitals it
+    was given and ``normcase`` changes nothing, as on macOS.
+    """
+
+    def __getattr__(self, name):
+        return getattr(os, name)
+
+    @staticmethod
+    def stat(path):
+        found = os.sep
+        for part in Path(path).parts[1:]:
+            names = [n for n in os.listdir(found) if n.lower() == part.lower()]
+            found = os.path.join(found, part if part in names else (names or [part])[0])
+        return os.stat(found)
+
+
+def test_other_capitals_do_not_get_past_a_protected_folder(tmp_path, monkeypatch):
+    """On a drive that ignores letter case, a path in other capitals names the
+    same folder. It is refused for a PixlStash folder and for a system folder,
+    for a link and for a whole reference folder. Positive controls: a reference
+    folder inside the protected one, in other capitals too, and an unrelated
+    folder."""
+    library = tmp_path / "library"
+    (library / "refs").mkdir(parents=True)
+    (tmp_path / "elsewhere").mkdir()
+    shouted = tmp_path / "LIBRARY"
+    if not shouted.exists():
+        monkeypatch.setattr(reference_folder_validator, "os", _CaseInsensitiveDriveOs())
+    refusal = reference_folder_validator.reference_link_refusal
+
+    assert refusal(str(shouted / "private.png"), [str(library)])
+    assert not refusal(
+        str(shouted / "REFS" / "a.png"), [str(library)], [str(library / "refs")]
+    )
+    assert not refusal(str(tmp_path / "elsewhere" / "a.png"), [str(library)])
+
+    # A reference folder that is, lies in or holds a PixlStash folder.
+    assert own_folder_refusal(str(shouted), [str(library)])
+    assert own_folder_refusal(str(shouted / "refs"), [str(library)])
+    assert own_folder_refusal(str(shouted), [str(library / "refs")])
+    assert own_folder_refusal(str(tmp_path / "elsewhere"), [str(library)]) is None
+
+    monkeypatch.setattr(
+        reference_folder_validator, "_get_blocklist", lambda: frozenset([str(library)])
+    )
+    assert validate_reference_folder_path(str(shouted / "private")) is not None
+    assert validate_reference_folder_path(str(tmp_path / "elsewhere")) is None
+
+
+def test_the_reference_scan_does_not_index_a_link_into_a_library_folder(
+    server, tmp_path
+):
+    """The scan refuses a reference folder's link into any registered
+    library's folder, so no row or thumbnail is made from the file it leads to.
+    Positive controls: an ordinary file and a link to an ordinary location are
+    indexed."""
+    other = server.library_registry.create(str(tmp_path / "other"), "Other")
+    secret = Path(other.path) / "private.png"
+    Image.new("RGB", (8, 8), (90, 10, 200)).save(secret, format="PNG")
+    elsewhere = tmp_path / "elsewhere" / "target.png"
+    _write_distinct_png(elsewhere)
+    folder = tmp_path / "refs"
+    folder.mkdir()
+    _write_png(str(folder / "ok.png"))
+    os.symlink(elsewhere, folder / "link.png")
+    os.symlink(secret, folder / "into-data.png")
+    # A video's date is read from its header, by a path of its own.
+    secret_clip = Path(other.path) / "private.mp4"
+    secret_clip.write_bytes(b"\0\0\0\x0cfreeprv1")
+    (folder / "clip.mp4").write_bytes(b"\0\0\0\x0cfreeown1")
+    os.symlink(secret_clip, folder / "into-data.mp4")
+    rf_id = _add_reference_folder(server, str(folder))
+    try:
+        ReferenceFolderScanTask(
+            database=server.vault.db,
+            folder_id=rf_id,
+            folder_path=str(folder),
+            resolved_path=str(folder),
+            open_picture=server.vault.open_picture,
+        )._run_task()
+    finally:
+        server.library_registry.forget(other.id)
+
+    indexed = server.vault.db.run_task(
+        lambda session: session.exec(
+            select(Picture.file_path).where(Picture.reference_folder_id == rf_id)
+        ).all()
+    )
+    assert sorted(os.path.basename(path) for path in indexed) == [
+        "clip.mp4",
+        "link.png",
+        "ok.png",
+    ]
+
+
+def test_a_reference_link_target_swapped_after_its_check_is_not_read(
+    tmp_path, monkeypatch
+):
+    """A link put in place of the target between the check and the open fails
+    the open."""
+    allowed = tmp_path / "allowed"
+    library = allowed / "library"
+    library.mkdir(parents=True)
+    secret = library / "private.png"
+    secret.write_bytes(b"private")
+    target = allowed / "target.png"
+    target.write_bytes(b"ordinary")
+    folder = tmp_path / "refs"
+    folder.mkdir()
+    os.symlink(target, folder / "link.png")
+    check = reference_folder_validator.reference_link_refusal
+
+    def check_then_swap(path, *folders):
+        refusal = check(path, *folders)
+        target.unlink()
+        os.symlink(secret, target)
+        return refusal
+
+    monkeypatch.setattr(
+        reference_folder_validator, "reference_link_refusal", check_then_swap
+    )
+    with pytest.raises(OSError, match="changed after it was checked"):
+        reference_folder_validator.open_reference_picture(
+            str(folder / "link.png"), [str(library)]
+        ).close()
+
+
 def test_a_stored_path_that_climbs_out_of_the_library_is_not_served(server, tmp_path):
     """A stored path whose `..` leads out of the library is refused by its
     spelling. The outside file exists, so a 404 here is the containment answer and not
@@ -1416,10 +2031,10 @@ def test_library_picture_path_is_the_containment_every_derivative_uses(
     assert server.vault.library_picture_path(str(ok)) is None, "unknown refuses"
 
 
-def _write_distinct_png(path) -> None:
+def _write_distinct_png(path, pnginfo=None) -> None:
     """A PNG whose bytes differ from _write_png's, so a byte match means a leak."""
     path.parent.mkdir(parents=True, exist_ok=True)
-    Image.new("RGB", (8, 8), (10, 200, 90)).save(path, format="PNG")
+    Image.new("RGB", (8, 8), (10, 200, 90)).save(path, format="PNG", pnginfo=pnginfo)
 
 
 def test_thumbnails_are_built_for_a_reference_picture_and_never_for_an_outside_one(
@@ -1559,6 +2174,194 @@ def test_the_export_zip_holds_a_reference_picture_and_not_an_outside_one(
     assert outside_file.read_bytes() not in contents
 
 
+def test_the_project_export_holds_a_reference_picture_and_not_an_outside_one(
+    server, tmp_path
+):
+    """The project ZIP takes a person's and a set's pictures from a reference
+    folder too, and still leaves out a file outside the library's folders.
+    Two people, sets or attachments whose names are one path on Windows or macOS
+    stay apart."""
+    folder = tmp_path / "refs"
+    folder.mkdir()
+    ok = folder / "ok.png"
+    _write_png(str(ok))
+    outside_file = tmp_path / "outside" / "elsewhere.png"
+    _write_distinct_png(outside_file)
+    rf_id = _add_reference_folder(server, str(folder))
+    picture_ids = [
+        _add_picture(server, str(ok), rf_id),
+        _add_picture(server, str(outside_file)),
+    ]
+
+    def _file_under_project(session):
+        project = Project(name="Export refs")
+        session.add(project)
+        session.flush()
+        for face_index, (person_name, set_name) in enumerate(
+            [("Ada/B", "Trip/a"), ("ada:b", "trip:A")]
+        ):
+            person = Character(name=person_name)
+            picture_set = PictureSet(name=set_name)
+            session.add_all([person, picture_set])
+            session.flush()
+            session.add_all(
+                [
+                    CharacterProjectMember(
+                        character_id=person.id, project_id=project.id
+                    ),
+                    PictureSetProjectMember(
+                        set_id=picture_set.id, project_id=project.id
+                    ),
+                ]
+            )
+            for picture_id in picture_ids:
+                session.add_all(
+                    [
+                        Face(
+                            picture_id=picture_id,
+                            face_index=face_index,
+                            character_id=person.id,
+                        ),
+                        PictureSetMember(set_id=picture_set.id, picture_id=picture_id),
+                    ]
+                )
+        session.commit()
+        return project.id
+
+    project_id = server.vault.db.run_task(_file_under_project)
+    owner = _log_in(server)
+    try:
+        for name in ("Notes.txt", "notes.txt"):
+            added = owner.post(
+                f"/projects/{project_id}/attachments",
+                files={"file": (name, name.encode(), "text/plain")},
+            )
+            assert added.status_code in (200, 201), added.text
+        resp = owner.get(f"/projects/{project_id}/export")
+    finally:
+        owner.close()
+
+    assert resp.status_code == 200, resp.text
+    with zipfile.ZipFile(BytesIO(resp.content)) as zf:
+        members = {n: zf.read(n) for n in zf.namelist()}
+    attachments = {n: data for n, data in members.items() if "/attachments/" in n}
+    assert attachments == {
+        "Export refs/attachments/Notes.txt": b"Notes.txt",
+        "Export refs/attachments/notes (1).txt": b"notes.txt",
+    }
+    pictures = [(n, data) for n, data in members.items() if "/pictures/" in n]
+    assert sorted(pictures) == [
+        (f"Export refs/{member}", ok.read_bytes())
+        for member in (
+            "characters/Ada_B/pictures/Ada_B_001.png",
+            "characters/ada_b (1)/pictures/ada_b_001.png",
+            "picture_sets/Trip_a/pictures/Trip_a_001.png",
+            "picture_sets/trip_A (1)/pictures/trip_A_001.png",
+        )
+    ]
+
+
+def test_the_location_view_check_reads_a_reference_picture_and_not_an_outside_one(
+    server, tmp_path
+):
+    from pixlstash.services import location_angles
+
+    folder = tmp_path / "refs"
+    folder.mkdir()
+    ok = folder / "ok.png"
+    _write_png(str(ok))
+    outside_file = tmp_path / "outside" / "elsewhere.png"
+    _write_distinct_png(outside_file)
+    ok_id = _add_picture(server, str(ok), _add_reference_folder(server, str(folder)))
+    outside_id = _add_picture(server, str(outside_file))
+
+    (view,) = location_angles.check_restored(server, ok_id, [(ok_id, ok_id)])
+    assert view["restored_id"] == ok_id
+    with pytest.raises(location_angles.SheetUnreadable):
+        location_angles.check_restored(server, outside_id, [(ok_id, ok_id)])
+
+
+def test_a_plugin_run_reads_a_reference_picture_and_not_an_outside_one(
+    server, tmp_path
+):
+    from pixlstash.image_plugins.service import _load_input_images
+
+    folder = tmp_path / "refs"
+    folder.mkdir()
+    ok = folder / "ok.png"
+    _write_png(str(ok))
+    outside_file = tmp_path / "outside" / "elsewhere.png"
+    _write_distinct_png(outside_file)
+    ok_id = _add_picture(server, str(ok), _add_reference_folder(server, str(folder)))
+    outside_id = _add_picture(server, str(outside_file))
+
+    ((_picture, _image, _format, read),) = _load_input_images(server, [ok_id])
+    assert read == str(ok)
+    with pytest.raises(ValueError, match="Picture file missing"):
+        _load_input_images(server, [outside_id])
+
+
+def test_the_location_shots_read_a_reference_video_and_not_an_outside_one(
+    server, tmp_path, monkeypatch
+):
+    from pixlstash.services import location_angles
+
+    read = []
+
+    def sharpest_frames(path, ends_on_picture=False):
+        read.append(path)
+        raise location_angles.ShotsNotFound("Stop after the read.")
+
+    monkeypatch.setattr(location_angles, "sharpest_frames", sharpest_frames)
+    folder = tmp_path / "refs"
+    folder.mkdir()
+    ok = folder / "ok.mp4"
+    ok.write_bytes(b"video")
+    outside_file = tmp_path / "outside" / "elsewhere.mp4"
+    outside_file.parent.mkdir()
+    outside_file.write_bytes(b"video")
+    ok_id = _add_picture(server, str(ok), _add_reference_folder(server, str(folder)))
+    outside_id = _add_picture(server, str(outside_file))
+
+    with pytest.raises(location_angles.ShotsNotFound):
+        location_angles.frames_of_video(server, ok_id, 2)
+    with pytest.raises(location_angles.SheetUnreadable):
+        location_angles.frames_of_video(server, outside_id, 2)
+    assert read == [str(ok)]
+
+
+def test_the_things_view_reads_a_reference_picture_and_not_an_outside_one(
+    server, tmp_path, monkeypatch
+):
+    from pixlstash.services import location_angles
+
+    read = []
+
+    def describe_regions(paths):
+        read.extend(paths)
+        return {}
+
+    monkeypatch.setattr(
+        server.vault,
+        "_engine",
+        types.SimpleNamespace(describe_regions=describe_regions),
+        raising=False,
+    )
+    folder = tmp_path / "refs"
+    folder.mkdir()
+    ok = folder / "ok.png"
+    _write_png(str(ok))
+    outside_file = tmp_path / "outside" / "elsewhere.png"
+    _write_distinct_png(outside_file)
+    ok_id = _add_picture(server, str(ok), _add_reference_folder(server, str(folder)))
+    outside_id = _add_picture(server, str(outside_file))
+
+    assert location_angles.things_in_picture(server, ok_id) == []
+    with pytest.raises(location_angles.SheetUnreadable):
+        location_angles.things_in_picture(server, outside_id)
+    assert read == [str(ok)]
+
+
 # ---------------------------------------------------------------------------
 # The blocklists and the reachability verdicts read the rows as stored
 # ---------------------------------------------------------------------------
@@ -1680,6 +2483,59 @@ def test_scrapheap_purge_keeps_a_reference_file_whose_content_is_not_its_rows(
     assert unconfirmed == []
 
 
+def _miss_first_stats(monkeypatch, path, count):
+    """Make the first *count* ``os.stat`` of *path* fail and later ones work, as
+    on a network share that drops out for a moment. Returns the failed calls."""
+    stat, missed = os.stat, []
+
+    def flaky(name=".", *args, **kwargs):
+        if name == path and len(missed) < count:
+            missed.append(name)
+            raise OSError(errno.EIO, "Input/output error", name)
+        return stat(name, *args, **kwargs)
+
+    monkeypatch.setattr(os, "stat", flaky)
+    return missed
+
+
+def test_scrapheap_purge_checks_a_reference_file_the_disk_missed_once(
+    tmp_path, monkeypatch
+):
+    """A failed look at a reference file is not "no file there": taken as one it
+    skips the content check, and the next look, which works, removes a file that
+    is not the row's picture."""
+    folder = tmp_path / "photos"
+    ref = str(folder / "ref.png")
+    _write_png(ref)
+    image_root = str(tmp_path / "library")
+    os.makedirs(image_root)
+    missed = _miss_first_stats(monkeypatch, ref, 1)
+
+    unconfirmed = remove_picture_files(
+        image_root, [(1, ref, True, "another picture's hash")], (str(folder),)
+    )
+
+    assert missed
+    assert os.path.isfile(ref)
+    assert len(unconfirmed) == 1
+
+
+@pytest.mark.parametrize("count", [1, 2])
+def test_scrapheap_purge_does_not_report_a_file_the_disk_missed_as_gone(
+    tmp_path, monkeypatch, count
+):
+    """The file is there, so either it goes or it is reported as kept."""
+    image_root = str(tmp_path / "library")
+    doomed = os.path.join(image_root, "doomed.png")
+    _write_png(doomed)
+    missed = _miss_first_stats(monkeypatch, doomed, count)
+
+    unconfirmed = remove_picture_files(image_root, [(1, "doomed.png", False, None)])
+
+    assert missed
+    assert os.path.exists(doomed) == bool(unconfirmed)
+
+
 # ---------------------------------------------------------------------------
 # The public share link reads a stored path through the same containment
 # ---------------------------------------------------------------------------
@@ -1744,6 +2600,649 @@ def test_the_share_link_serves_a_reference_picture_and_refuses_an_outside_path(
     assert outside_file.read_bytes() not in refused.content
 
 
+@pytest.mark.skipif(not hasattr(os, "mkfifo"), reason="no named pipes on Windows")
+def test_a_named_pipe_swapped_in_after_the_file_check_holds_no_request(
+    server, monkeypatch
+):
+    """The picture and share routes test the path with ``os.path.isfile``
+    before they read it, so a named pipe reaches their reads only if it is
+    swapped in after that check; the check is made to pass here in place of the
+    swap. Each read, and the anomaly route's, refuses the pipe instead of
+    waiting for a writer. Positive control: a regular picture is still read by
+    each."""
+    root = server.vault.image_root
+    pipe_path = os.path.join(root, "pipe.png")
+    _write_png(os.path.join(root, "ok.png"))
+    is_file = os.path.isfile
+    monkeypatch.setattr(os.path, "isfile", lambda p: p == pipe_path or is_file(p))
+    # Orientation 6 sends a PNG through the decode; a token that strips the
+    # metadata sends an upright one through the strip's read.
+    ids = {
+        (name, orientation): _add_picture(server, name, orientation=orientation)
+        for name in ("pipe.png", "ok.png")
+        for orientation in (6, 1)
+    }
+    tokens = {
+        f"tok-{name}-{orientation}": types.SimpleNamespace(
+            resource_id=pic_id,
+            watermark=False,
+            user_id=None,
+            strip_metadata=orientation == 1,
+        )
+        for (name, orientation), pic_id in ids.items()
+    }
+    monkeypatch.setattr(
+        share_service, "validate_picture_share_token", lambda auth, n: tokens.get(n)
+    )
+    monkeypatch.setattr(
+        share_service, "share_token_is_for_active_library", lambda auth, tok: True
+    )
+    monkeypatch.setattr(
+        server.vault,
+        "_engine",
+        types.SimpleNamespace(
+            pixlstash_tagger_service=types.SimpleNamespace(version=lambda: 1)
+        ),
+    )
+    region = {"boxes": [], "diffuse": True, "heatmap": None}
+    monkeypatch.setattr(
+        server.vault,
+        "_task_runner",
+        types.SimpleNamespace(
+            submit_and_wait=lambda task, timeout: AnomalyRegionResult(
+                AnomalyRegionOutcome.OK, region, 1
+            )
+        ),
+    )
+
+    owner = _log_in(server)
+    try:
+        with named_pipe(pipe_path) as freed:
+            answers = {}
+            for name in ("pipe.png", "ok.png"):
+                turned, upright = ids[(name, 6)], ids[(name, 1)]
+                stripping = bearer_client(
+                    server,
+                    mint_read_token(
+                        owner,
+                        name,
+                        resource_type="picture",
+                        resource_id=upright,
+                        watermark=False,
+                        strip_metadata=True,
+                    ),
+                )
+                answers[name] = [
+                    owner.get(f"/pictures/{turned}.png").status_code,
+                    stripping.get(f"/pictures/{upright}.png").status_code,
+                    owner.get(
+                        f"/pictures/{turned}/anomaly_region", params={"tag": "hand"}
+                    ).status_code,
+                ] + [
+                    # Absolute, so the conftest leaves the path unprefixed.
+                    owner.get(f"http://testserver/share/tok-{name}-{o}.png").status_code
+                    for o in (6, 1)
+                ]
+                stripping.close()
+    finally:
+        owner.close()
+
+    assert freed == []
+    assert answers["pipe.png"] == [500, 404, 404, 404, 404]
+    assert answers["ok.png"] == [200] * 5
+
+
+@pytest.mark.skipif(not hasattr(os, "mkfifo"), reason="no named pipes on Windows")
+def test_a_named_pipe_in_a_pictures_place_holds_no_set_or_character_thumbnail(
+    server,
+):
+    """The set collage and a character's face thumbnail read a picture with no
+    file check before it. A named pipe there is refused instead of waited on:
+    its card in the collage is left blank and its face thumbnail answers 404.
+    Positive control: a regular picture is still drawn by both."""
+    root = server.vault.image_root
+    Image.new("RGB", (64, 64), (220, 20, 20)).save(os.path.join(root, "ok.png"))
+    ids = {name: _add_picture(server, name) for name in ("pipe.png", "ok.png")}
+
+    def _add_face(session, picture_id, character_id):
+        session.add(
+            Face(
+                picture_id=picture_id,
+                frame_index=0,
+                face_index=0,
+                character_id=character_id,
+                bbox=[0, 0, 32, 32],
+            )
+        )
+        session.commit()
+
+    def _wipe(session):
+        session.exec(delete(Face))
+        session.exec(delete(PictureSetMember))
+        session.exec(delete(Character))
+        session.exec(delete(PictureSet))
+        session.commit()
+
+    owner = _log_in(server)
+    try:
+        with named_pipe(os.path.join(root, "pipe.png")) as freed:
+            made = owner.post("/picture_sets", json={"name": "Fan"})
+            set_id = made.json()["picture_set"]["id"]
+            for pic_id in ids.values():
+                owner.post(f"/picture_sets/{set_id}/members/{pic_id}")
+            fan = owner.get(f"/picture_sets/{set_id}/thumbnail")
+            faces = {}
+            for name, pic_id in ids.items():
+                made = owner.post("/characters", json={"name": name})
+                char_id = made.json()["character"]["id"]
+                server.vault.db.run_task(_add_face, pic_id, char_id)
+                faces[name] = owner.get(f"/characters/{char_id}/thumbnail")
+    finally:
+        owner.close()
+        server.vault.db.run_task(_wipe)
+
+    assert freed == []
+    assert fan.status_code == 200
+    fan_pixels = Image.open(BytesIO(fan.content)).convert("RGB").getdata()
+    assert any(r > 200 and g < 60 and b < 60 for r, g, b in fan_pixels)
+    assert faces["pipe.png"].status_code == 404
+    assert faces["ok.png"].status_code == 200
+    r, g, b = (
+        Image.open(BytesIO(faces["ok.png"].content)).convert("RGB").getpixel((128, 128))
+    )
+    assert r > 200 and g < 60 and b < 60, (r, g, b)
+
+
+_SECRET_GRAPH = {
+    "4": {
+        "class_type": "CheckpointLoaderSimple",
+        "inputs": {"ckpt_name": "example-secret.safetensors"},
+    }
+}
+
+
+def _reference_links(server, tmp_path):
+    """A reference folder holding two links: ``out`` to a file outside every
+    library root, which carries a ComfyUI graph, and ``in`` to a file beside it
+    in the folder. Returns the two picture ids and the two targets."""
+    outside = tmp_path / "outside" / "secret.png"
+    graph = PngInfo()
+    graph.add_text("prompt", json.dumps(_SECRET_GRAPH))
+    _write_distinct_png(outside, graph)
+    folder = tmp_path / "refs"
+    folder.mkdir()
+    inside = folder / "kept.png"
+    _write_png(str(inside))
+    os.symlink(outside, folder / "out.png")
+    os.symlink(inside, folder / "in.png")
+    rf_id = _add_reference_folder(server, str(folder))
+    ids = {
+        name: _add_picture(server, str(folder / f"{name}.png"), rf_id, format="PNG")
+        for name in ("out", "in")
+    }
+    return ids, {"out": outside.read_bytes(), "in": inside.read_bytes()}
+
+
+def test_a_share_recipient_is_not_sent_a_file_a_link_leads_to_outside_the_library(
+    server, tmp_path
+):
+    """§13. A link in a reference folder whose target lies outside every library
+    root is served to the owner and refused to a share link's recipient, on the
+    share route and on the picture route with a token tied to the picture.
+    Positive control: a link that stays in the folder is served to both, and a
+    byte range of it too."""
+    ids, targets = _reference_links(server, tmp_path)
+
+    owner = _log_in(server)
+    anonymous = TestClient(server.api)
+    served = {}
+    try:
+        for name, pid in ids.items():
+            token = mint_read_token(
+                owner,
+                f"link {name}",
+                resource_type="picture",
+                resource_id=pid,
+                watermark=False,
+                strip_metadata=False,
+            )
+            recipient = bearer_client(server, token)
+            try:
+                served[name] = {
+                    "owner": owner.get(f"/pictures/{pid}.png"),
+                    "token": recipient.get(f"/pictures/{pid}.png"),
+                    # Absolute, so the conftest leaves the path unprefixed.
+                    "share link": anonymous.get(f"http://testserver/share/{token}.png"),
+                    "range": recipient.get(
+                        f"/pictures/{pid}.png", headers={"Range": "bytes=0-3"}
+                    ),
+                }
+            finally:
+                recipient.close()
+    finally:
+        anonymous.close()
+        owner.close()
+
+    out, kept = served["out"], served["in"]
+    assert out["owner"].status_code == 200
+    assert out["owner"].content == targets["out"]
+    for route in ("token", "share link", "range"):
+        assert out[route].status_code == 404, route
+        assert targets["out"] not in out[route].content, route
+    for route in ("owner", "token", "share link"):
+        assert kept[route].status_code == 200, route
+        assert kept[route].content == targets["in"], route
+    assert kept["range"].status_code == 206
+    assert kept["range"].content == targets["in"][:4]
+
+
+def test_a_share_recipient_is_sent_the_whole_picture_for_a_range_too_long_to_read(
+    server,
+):
+    """A ``Range`` number of more digits than ``int`` accepts is a header the
+    server cannot read, so both share routes send the whole picture. Positive
+    control: a range it can read is answered with those bytes alone."""
+    picture = Path(server.vault.image_root) / "long-range.png"
+    _write_png(str(picture))
+    pid = _add_picture(server, str(picture), format="PNG")
+    digits = "9" * 5000
+
+    owner = _log_in(server)
+    token = mint_read_token(
+        owner,
+        "long range",
+        resource_type="picture",
+        resource_id=pid,
+        watermark=False,
+        strip_metadata=False,
+    )
+    recipient = bearer_client(server, token)
+    anonymous = TestClient(server.api)
+    # The share link is absolute, so the conftest leaves the path unprefixed.
+    routes = (
+        (recipient, f"/pictures/{pid}.png"),
+        (anonymous, f"http://testserver/share/{token}.png"),
+    )
+    try:
+        for client, url in routes:
+            part = client.get(url, headers={"Range": "bytes=0-3"})
+            assert part.status_code == 206, url
+            assert part.content == picture.read_bytes()[:4], url
+            for span in (f"{digits}-", f"0-{digits}", f"-{digits}"):
+                whole = client.get(url, headers={"Range": f"bytes={span}"})
+                assert whole.status_code == 200, url
+                assert whole.content == picture.read_bytes(), url
+    finally:
+        anonymous.close()
+        recipient.close()
+        owner.close()
+
+
+def test_a_share_recipient_is_not_sent_a_cached_render_of_a_file_outside_the_library(
+    server, tmp_path
+):
+    """§13. The link check runs before the render cache is looked up, so a turned
+    copy cached beside a picture whose file leads outside the library is refused
+    on both routes. Positive control: the cached copy of a picture inside the
+    library is sent, so the cache is what would have answered."""
+    root = server.vault.image_root
+    outside = tmp_path / "outside" / "turned.png"
+    _write_distinct_png(outside)
+    inside = Path(root) / "cached-render-in.png"
+    _write_png(str(inside))
+    link = Path(root) / "cached-render-out.png"
+    os.symlink(outside, link)
+    renders = {}
+    ids = {}
+    for name, stored in (("in", inside), ("out", link)):
+        ids[name] = _add_picture(server, stored.name, format="PNG", orientation=6)
+        render = ImageUtils.render_cache_path(root, stored.name, ORIENTED_CACHE_SUFFIX)
+        # Not a picture: only a cache hit can send these bytes.
+        renders[name] = f"cached render of {name}".encode()
+        Path(render).write_bytes(renders[name])
+
+    owner = _log_in(server)
+    anonymous = TestClient(server.api)
+    served = {}
+    try:
+        for name, pid in ids.items():
+            token = mint_read_token(
+                owner,
+                f"cached {name}",
+                resource_type="picture",
+                resource_id=pid,
+                watermark=False,
+                strip_metadata=False,
+            )
+            recipient = bearer_client(server, token)
+            try:
+                served[name] = {
+                    "token": recipient.get(f"/pictures/{pid}.png"),
+                    # Absolute, so the conftest leaves the path unprefixed.
+                    "share link": anonymous.get(f"http://testserver/share/{token}.png"),
+                }
+            finally:
+                recipient.close()
+    finally:
+        anonymous.close()
+        owner.close()
+
+    for route in ("token", "share link"):
+        assert served["in"][route].status_code == 200, route
+        assert served["in"][route].content == renders["in"], route
+        assert served["out"][route].status_code == 404, route
+        assert renders["out"] not in served["out"][route].content, route
+
+
+def test_a_share_recipient_is_not_sent_a_library_file_a_reference_link_leads_to(
+    server, tmp_path
+):
+    """§13. A reference picture is held only by a reference folder: a link in
+    one that leads into the library's own folder is refused to a share link's
+    recipient, original and preview. Positive control: the library file itself,
+    shared as a library picture, is sent."""
+    name = "reference-link-target.png"
+    library_file = os.path.join(server.vault.image_root, name)
+    _write_distinct_png(Path(library_file))
+    folder = tmp_path / "refs"
+    folder.mkdir()
+    os.symlink(library_file, folder / "link.png")
+    rf_id = _add_reference_folder(server, str(folder))
+    link_id = _add_picture(server, str(folder / "link.png"), rf_id, format="PNG")
+    library_id = _add_picture(server, name, format="PNG")
+    target = Path(library_file).read_bytes()
+
+    owner = _log_in(server)
+    anonymous = TestClient(server.api)
+    served = {}
+    try:
+        for pid in (link_id, library_id):
+            token = mint_read_token(
+                owner,
+                f"picture {pid}",
+                resource_type="picture",
+                resource_id=pid,
+                watermark=False,
+                strip_metadata=False,
+            )
+            recipient = bearer_client(server, token)
+            try:
+                served[pid] = {
+                    "token": recipient.get(f"/pictures/{pid}.png"),
+                    # Absolute, so the conftest leaves the path unprefixed.
+                    "share link": anonymous.get(f"http://testserver/share/{token}.png"),
+                    "thumbnail": recipient.get(f"/pictures/thumbnails/{pid}.webp"),
+                }
+            finally:
+                recipient.close()
+    finally:
+        anonymous.close()
+        owner.close()
+
+    refused, sent = served[link_id], served[library_id]
+    statuses = {route: answer.status_code for route, answer in refused.items()}
+    assert statuses == dict.fromkeys(refused, 404)
+    for route in ("token", "share link"):
+        assert target not in refused[route].content, route
+        assert sent[route].status_code == 200, route
+        assert sent[route].content == target, route
+
+
+def test_a_share_recipient_is_not_sent_a_library_file_through_a_folder_holding_the_library(
+    server,
+):
+    """§13. A reference folder that holds the library's own folder holds no
+    reference picture for a share link's recipient: a link at its top that
+    leads to a library file is refused."""
+    name = "outer-link-target.png"
+    library_file = os.path.join(server.vault.image_root, name)
+    _write_distinct_png(Path(library_file))
+    outer = os.path.dirname(server.vault.image_root)
+    link = os.path.join(outer, "outer-link.png")
+    os.symlink(library_file, link)
+    try:
+        rf_id = _add_reference_folder(server, outer)
+        link_id = _add_picture(server, link, rf_id, format="PNG")
+        owner = _log_in(server)
+        anonymous = TestClient(server.api)
+        try:
+            token = mint_read_token(
+                owner,
+                f"picture {link_id}",
+                resource_type="picture",
+                resource_id=link_id,
+                watermark=False,
+                strip_metadata=False,
+            )
+            recipient = bearer_client(server, token)
+            try:
+                answers = {
+                    "token": recipient.get(f"/pictures/{link_id}.png"),
+                    # Absolute, so the conftest leaves the path unprefixed.
+                    "share link": anonymous.get(f"http://testserver/share/{token}.png"),
+                }
+            finally:
+                recipient.close()
+        finally:
+            anonymous.close()
+            owner.close()
+    finally:
+        os.remove(link)
+
+    target = Path(library_file).read_bytes()
+    for route, answer in answers.items():
+        assert answer.status_code == 404, route
+        assert target not in answer.content, route
+
+
+def test_a_share_recipient_gets_nothing_built_from_a_file_a_link_leads_outside(
+    server, tmp_path
+):
+    """§13, the routes that build something from the file. Through a link whose
+    target lies outside every library root, the owner gets the thumbnail, the
+    file's metadata and its ComfyUI graph; a share link's recipient gets none of
+    them, though the owner's read cached the thumbnail first. Positive control:
+    the recipient gets the thumbnail of the link that stays inside."""
+    ids, _ = _reference_links(server, tmp_path)
+    secret = "example-secret.safetensors"
+
+    owner = _log_in(server)
+    try:
+        answers = {}
+        for name, pid in ids.items():
+            token = mint_read_token(
+                owner,
+                f"link {name}",
+                resource_type="picture",
+                resource_id=pid,
+                watermark=False,
+                strip_metadata=False,
+            )
+            recipient = bearer_client(server, token)
+            try:
+                for who, client in (("owner", owner), ("token", recipient)):
+                    answers[name, who] = {
+                        "thumbnail": client.get(f"/pictures/thumbnails/{pid}.webp"),
+                        "metadata": client.get(f"/pictures/{pid}/metadata"),
+                        "graph": client.get(f"/comfyui/pictures/{pid}/workflow"),
+                    }
+            finally:
+                recipient.close()
+    finally:
+        owner.close()
+
+    owned, shared = answers["out", "owner"], answers["out", "token"]
+    assert owned["thumbnail"].status_code == 200
+    assert secret in owned["metadata"].text
+    assert owned["graph"].status_code == 200
+    assert secret in owned["graph"].text
+    assert shared["thumbnail"].status_code == 404
+    assert shared["metadata"].status_code == 200
+    assert secret not in shared["metadata"].text
+    assert shared["graph"].status_code == 404
+    assert secret not in shared["graph"].text
+    assert answers["in", "token"]["thumbnail"].status_code == 200
+
+
+def test_a_share_recipients_export_leaves_out_a_file_a_link_leads_to_outside(
+    server, tmp_path
+):
+    """§13, the zip export. The owner's export holds the outside target through
+    the link; a share link's recipient's export of the same picture does not.
+    Positive control: the recipient's export of the link that stays inside
+    holds its target."""
+    from tests.utils import API_PREFIX
+
+    ids, targets = _reference_links(server, tmp_path)
+
+    def _exported(client) -> list[bytes]:
+        # Kept, so each member is its file's bytes and a match means that file.
+        params = {"caption_mode": "none", "keep_generation_data": "true"}
+        started = client.get("/pictures/export", params=params)
+        assert started.status_code == 200, started.text
+        task_id = started.json()["task_id"]
+        status = {}
+        for _ in range(300):
+            status = client.get(
+                f"{API_PREFIX}/pictures/export/status", params={"task_id": task_id}
+            ).json()
+            if status.get("status") in ("completed", "failed"):
+                break
+            time.sleep(0.1)
+        assert status.get("status") == "completed", status
+        downloaded = client.get(f"{API_PREFIX}/pictures/export/download/{task_id}")
+        with zipfile.ZipFile(BytesIO(downloaded.content)) as zf:
+            return [zf.read(name) for name in zf.namelist()]
+
+    owner = _log_in(server)
+    exported = {"owner": _exported(owner)}
+    try:
+        for name, pid in ids.items():
+            token = mint_read_token(
+                owner,
+                f"link {name}",
+                resource_type="picture",
+                resource_id=pid,
+                watermark=False,
+                strip_metadata=False,
+            )
+            recipient = bearer_client(server, token)
+            try:
+                exported[name] = _exported(recipient)
+            finally:
+                recipient.close()
+    finally:
+        owner.close()
+
+    assert targets["out"] in exported["owner"]
+    assert exported["out"] == []
+    assert exported["in"] == [targets["in"]]
+
+
+def _file_in_a_project(server, name: str, picture_ids) -> int:
+    """A project holding the pictures, directly and through one set."""
+
+    def _add(session):
+        project = Project(name=name)
+        picture_set = PictureSet(name="Trip")
+        session.add_all([project, picture_set])
+        session.flush()
+        session.add(
+            PictureSetProjectMember(set_id=picture_set.id, project_id=project.id)
+        )
+        for picture_id in picture_ids:
+            session.add_all(
+                [
+                    PictureProjectMember(picture_id=picture_id, project_id=project.id),
+                    PictureSetMember(set_id=picture_set.id, picture_id=picture_id),
+                ]
+            )
+        session.commit()
+        return project.id
+
+    return server.vault.db.run_task(_add)
+
+
+def _project_export_pictures(client, project_id) -> list[bytes]:
+    """The bytes of every picture in the project's exported ZIP."""
+    resp = client.get(f"/projects/{project_id}/export")
+    assert resp.status_code == 200, resp.text
+    with zipfile.ZipFile(BytesIO(resp.content)) as zf:
+        return sorted(zf.read(n) for n in zf.namelist() if "/pictures/" in n)
+
+
+def test_a_share_recipients_project_export_leaves_out_a_file_a_link_leads_to_outside(
+    server, tmp_path
+):
+    """§13, the project export. A project share link's ZIP holds the project's
+    reference pictures, also through a link that stays in the folder, and not the
+    file outside the library a link leads to. The owner's ZIP holds all three."""
+    ids, targets = _reference_links(server, tmp_path)
+    plain = tmp_path / "refs" / "plain.png"
+    Image.new("RGB", (8, 8), (12, 34, 56)).save(plain)
+    rf_id = server.vault.db.run_task(
+        lambda session: session.get(Picture, ids["in"]).reference_folder_id
+    )
+    ids["plain"] = _add_picture(server, str(plain), rf_id)
+    project_id = _file_in_a_project(server, "Shared links", ids.values())
+    owner = _log_in(server)
+    try:
+        token = mint_read_token(
+            owner,
+            "project link",
+            resource_type="project",
+            resource_id=project_id,
+            watermark=False,
+            strip_metadata=False,
+        )
+        recipient = bearer_client(server, token)
+        try:
+            shared = _project_export_pictures(recipient, project_id)
+            picture = recipient.get(f"/pictures/{ids['out']}.png")
+        finally:
+            recipient.close()
+        owned = _project_export_pictures(owner, project_id)
+    finally:
+        owner.close()
+
+    # Refused by the picture route too, so the two routes agree.
+    assert picture.status_code == 404
+    assert shared == sorted([targets["in"], plain.read_bytes()])
+    assert owned == sorted([*targets.values(), plain.read_bytes()])
+
+
+def test_a_project_export_logs_missing_files_in_one_line(server, tmp_path, caplog):
+    """An unplugged reference drive is one line per export, and a picture outside
+    the library is logged once, with the reason."""
+    folder = tmp_path / "refs"
+    folder.mkdir()
+    rf_id = _add_reference_folder(server, str(folder))
+    outside = tmp_path / "outside" / "elsewhere.png"
+    _write_distinct_png(outside)
+    project_id = _file_in_a_project(
+        server,
+        "Unplugged",
+        [
+            _add_picture(server, str(folder / "gone_1.png"), rf_id),
+            _add_picture(server, str(folder / "gone_2.png"), rf_id),
+            _add_picture(server, str(outside)),
+        ],
+    )
+    owner = _log_in(server)
+    caplog.clear()
+    try:
+        assert _project_export_pictures(owner, project_id) == []
+    finally:
+        owner.close()
+
+    lines = [record.getMessage() for record in caplog.records]
+    assert [line for line in lines if "gone_" in line] == [
+        f"Project {project_id} export: left out 2 picture file(s) that are not on "
+        f"disk, the first {folder / 'gone_1.png'}"
+    ]
+    assert len([line for line in lines if "elsewhere.png" in line]) == 1
+
+
 def test_lexical_containment_refuses_a_path_that_climbs_out_of_its_root(tmp_path):
     """A path that begins with the root's spelling but whose `..` leads out is
     outside. Positive control: the same `..` that stays inside is inside."""
@@ -1782,3 +3281,467 @@ def test_an_owner_symlink_with_a_dotdot_row_is_not_served_outside_the_library(
         assert outside_file.read_bytes() not in refused.content
     finally:
         _cleanup(link)
+
+
+def test_rotate_reads_the_orientation_of_a_reference_picture_and_not_an_outside_one(
+    server, tmp_path, monkeypatch
+):
+    """Rotate reads a file's orientation only from inside the library: neither
+    the orientation it fills in for a new row nor the one it turns from.
+    Positive control: a reference picture's orientation is read, and the picture
+    is then declined as every reference picture is."""
+    from pixlstash.routes.pictures import _crud
+
+    folder = tmp_path / "refs"
+    ok = folder / "ok.jpg"
+    outside_new = tmp_path / "outside" / "new.jpg"
+    outside_known = tmp_path / "outside" / "known.jpg"
+    exif = Image.Exif()
+    exif[0x0112] = 6
+    for path in (ok, outside_new, outside_known):
+        path.parent.mkdir(exist_ok=True)
+        Image.new("RGB", (8, 8)).save(path, "JPEG", exif=exif.tobytes())
+    ok_id = _add_picture(server, str(ok), _add_reference_folder(server, str(folder)))
+    new_id = _add_picture(server, str(outside_new))
+    known_id = _add_picture(server, str(outside_known))
+
+    def _known_orientation(session):
+        session.get(Picture, known_id).orientation = 6
+        session.commit()
+
+    server.vault.db.run_task(_known_orientation)
+    read = []
+
+    def _read_orientation(path):
+        read.append(path)
+        return read_orientation(path)
+
+    monkeypatch.setattr(_crud, "read_orientation", _read_orientation)
+
+    resp = _log_in(server).post(
+        "/pictures/rotate",
+        json={"picture_ids": [ok_id, new_id, known_id], "direction": "cw"},
+    )
+
+    assert resp.status_code == 200, resp.text
+    assert resp.json()["unsupported_picture_ids"] == [ok_id]
+    assert resp.json()["skipped_picture_ids"] == [new_id, known_id]
+    orientations = server.vault.db.run_immediate_read_task(
+        lambda session: {
+            pid: session.get(Picture, pid).orientation
+            for pid in (ok_id, new_id, known_id)
+        }
+    )
+    assert orientations == {ok_id: 6, new_id: None, known_id: 6}
+    assert read == [str(ok)]
+
+
+# ---------------------------------------------------------------------------
+# A share visitor's file is opened once
+# ---------------------------------------------------------------------------
+
+_FACE_BOX = [0, 0, 32, 32]
+
+
+def _write_shared_media(clip: Path, photo: Path, colour, seconds: int, model: str):
+    """A clip and a PNG in one flat *colour*, each carrying a graph that names
+    *model*; the clip runs 10 frames a second and has an audio track."""
+    graph = json.dumps(
+        {"4": {"class_type": "LoraLoaderModelOnly", "inputs": {"lora_name": model}}}
+    )
+    clip.parent.mkdir(parents=True, exist_ok=True)
+    info = PngInfo()
+    info.add_text("prompt", graph)
+    Image.new("RGB", (64, 64), colour).save(photo, pnginfo=info)
+    exe = ffmpeg_utils.ffmpeg_executable()
+    assert exe, "No ffmpeg found: put ffmpeg on PATH or set PIXLSTASH_FFMPEG."
+    cmd = [exe, "-y", "-loglevel", "error", "-f", "lavfi"]
+    cmd += ["-i", f"color=c=0x{bytes(colour).hex()}:d={seconds}:s=64x64:r=10"]
+    cmd += ["-f", "lavfi", "-i", f"sine=d={seconds}", "-shortest"]
+    cmd += ["-c:v", "mpeg4", "-c:a", "aac", "-movflags", "use_metadata_tags"]
+    subprocess.run([*cmd, "-metadata", f"prompt={graph}", str(clip)], check=True)
+
+
+def _seen(answer) -> object:
+    """What a picture answer shows: the shared file's green, the secret's red."""
+    if answer.status_code != 200:
+        return answer.status_code
+    pixels = Image.open(BytesIO(answer.content)).convert("RGB").getdata()
+    green = any(g > 120 and r < 90 and b < 90 for r, g, b in pixels)
+    red = any(r > 120 and g < 90 and b < 90 for r, g, b in pixels)
+    return ("shared" if green else "") + ("secret" if red else "")
+
+
+def _seen_metadata(answer) -> object:
+    body = answer.json()
+    named = [name for name in ("shared", "secret") if name in answer.text]
+    return answer.status_code, named, body["frame_count"]
+
+
+def _seen_json(*keys):
+    return lambda answer: (
+        [answer.json()[key] for key in keys]
+        if answer.status_code == 200
+        else answer.status_code
+    )
+
+
+# name -> (how the answer reads, the answer for the shared file, the answer when
+# the file is refused). The name's suffix is the shared file's.
+_SHARED_READS = {
+    "face.mp4": (_seen, "shared", 404),
+    "face.png": (_seen, "shared", 404),
+    "cover.png": (_seen, "shared", ""),
+    "thumbnail.mp4": (_seen, "shared", 404),
+    "thumbnail.png": (_seen, "shared", 404),
+    "storyboard.mp4": (_seen, "shared", 404),
+    "anomaly.png": (_seen, "shared", 404),
+    "waveform.mp4": (
+        lambda answer: (
+            round(answer.json()["duration"] or 0)
+            if answer.status_code == 200
+            else answer.status_code
+        ),
+        1,
+        404,
+    ),
+    "status.mp4": (
+        _seen_json("state", "duration_seconds"),
+        ["none", 1.0],
+        ["unavailable", None],
+    ),
+    "metadata.mp4": (_seen_metadata, (200, ["shared"], 10), (200, [], None)),
+    "metadata.png": (_seen_metadata, (200, ["shared"], 1), (200, [], None)),
+    "graph.mp4": (lambda a: "shared" in a.text, True, False),
+    "graph.png": (lambda a: "shared" in a.text, True, False),
+    "loras.mp4": (
+        lambda a: [lora["name"] for lora in a.json()[0]["variants"][0]["loras"] or []],
+        ["shared"],
+        [],
+    ),
+}
+
+
+@pytest.fixture
+def shared_reads(server, tmp_path, monkeypatch):
+    """Every route that reads a picture for a share link's visitor, each with a
+    file of its own in a reference folder.
+
+    Yields ``read(name)``, what the visitor is given for that file; the files,
+    by name; and ``put(name, kind)``, which puts a link or a named pipe in a
+    file's place.
+    """
+    folder = tmp_path / "refs"
+    _write_shared_media(
+        folder / "own.mp4", folder / "own.png", (20, 170, 20), 1, "shared"
+    )
+    secrets = {
+        "protected": Path(server.vault.image_root) / "secret",
+        "outside": tmp_path / "outside" / "secret",
+    }
+    for stem in secrets.values():
+        _write_shared_media(
+            stem.with_suffix(".mp4"),
+            stem.with_suffix(".png"),
+            (190, 20, 20),
+            2,
+            "secret",
+        )
+    rf_id = _add_reference_folder(server, str(folder))
+    files, ids = {}, {}
+    for name in _SHARED_READS:
+        files[name] = folder / name
+        shutil.copy(folder / f"own{files[name].suffix}", files[name])
+        ids[name] = _add_picture(
+            server,
+            str(files[name]),
+            rf_id,
+            width=64,
+            height=64,
+            run_workflow_id="wf" if name == "loras.mp4" else None,
+        )
+
+    # The localiser needs a model; the file it was handed is what is asked here.
+    def _localised(task, timeout):
+        shown = BytesIO()
+        task._rgb_image.save(shown, format="PNG")
+        region = {
+            "box": None,
+            "diffuse": True,
+            "heatmap": base64.b64encode(shown.getvalue()).decode(),
+        }
+        return AnomalyRegionResult(AnomalyRegionOutcome.OK, region, 1)
+
+    monkeypatch.setattr(
+        server.vault,
+        "_engine",
+        types.SimpleNamespace(
+            pixlstash_tagger_service=types.SimpleNamespace(version=lambda: 1)
+        ),
+    )
+    monkeypatch.setattr(
+        server.vault, "_task_runner", types.SimpleNamespace(submit_and_wait=_localised)
+    )
+    monkeypatch.setattr(_misc, "run_filed_workflow_ids", lambda hub: ["wf"])
+
+    owner = _log_in(server)
+    set_id = owner.post("/picture_sets", json={"name": "Shared"}).json()["picture_set"][
+        "id"
+    ]
+    owner.post(f"/picture_sets/{set_id}/members/{ids['cover.png']}")
+    characters = {
+        name: owner.post("/characters", json={"name": name}).json()["character"]["id"]
+        for name in ("face.mp4", "face.png")
+    }
+
+    def _add_faces(session):
+        for name, character_id in characters.items():
+            session.add(
+                Face(
+                    picture_id=ids[name],
+                    frame_index=0,
+                    face_index=0,
+                    character_id=character_id,
+                    bbox=_FACE_BOX,
+                )
+            )
+        session.commit()
+
+    def _wipe(session):
+        for model in (Face, PictureSetMember, Character, PictureSet):
+            session.exec(delete(model))
+        session.commit()
+
+    server.vault.db.run_task(_add_faces)
+
+    def _read(name):
+        pid, kind = ids[name], name.partition(".")[0]
+        scope = {"resource_type": "picture", "resource_id": pid}
+        params = {}
+        if kind == "face":
+            scope = {
+                "resource_type": "character",
+                "resource_id": characters[name],
+            }
+            url = f"/characters/{characters[name]}/thumbnail"
+        elif kind == "cover":
+            scope = {"resource_type": "picture_set", "resource_id": set_id}
+            url = f"/picture_sets/{set_id}/thumbnail"
+        elif kind == "anomaly":
+            url, params = f"/pictures/{pid}/anomaly_region", {"tag": "hand"}
+        else:
+            url = {
+                "thumbnail": f"/pictures/thumbnails/{pid}.webp",
+                "storyboard": f"/pictures/storyboards/{pid}.webp",
+                "waveform": f"/pictures/waveforms/{pid}.json",
+                "status": f"/pictures/video-copies/{pid}/status",
+                "metadata": f"/pictures/{pid}/metadata",
+                "graph": f"/comfyui/pictures/{pid}/workflow",
+                "loras": "/pictures/workflows",
+            }[kind]
+        token = mint_read_token(
+            owner, name, watermark=False, strip_metadata=False, **scope
+        )
+        visitor = bearer_client(server, token)
+        try:
+            answer = visitor.get(url, params=params)
+        finally:
+            visitor.close()
+        if kind == "anomaly" and answer.status_code == 200:
+            answer = types.SimpleNamespace(
+                status_code=200, content=base64.b64decode(answer.json()["heatmap"])
+            )
+        return _SHARED_READS[name][0](answer)
+
+    with contextlib.ExitStack() as pipes:
+
+        def put(name, kind) -> list:
+            """Put *kind* in the file's place. For a pipe, the reads it freed."""
+            if kind == "pipe":
+                os.unlink(files[name])
+                return pipes.enter_context(named_pipe(files[name]))
+            link = tmp_path / f"link-{name}"
+            os.symlink(secrets[kind].with_suffix(files[name].suffix), link)
+            os.replace(link, files[name])
+            return []
+
+        yield _read, files, put
+
+    owner.close()
+    server.vault.db.run_task(_wipe)
+
+
+_SWAPS = [
+    "protected",
+    "outside",
+    pytest.param(
+        "pipe",
+        marks=pytest.mark.skipif(
+            not hasattr(os, "mkfifo"), reason="no named pipes on Windows"
+        ),
+    ),
+]
+
+
+def _swap_before_the_first_open(server, monkeypatch, pending, put):
+    """Have the first call that opens a file of *pending* (name -> path),
+    whatever call that is, run ``put(name)`` first."""
+
+    def _swapping_first(real):
+        def _opened(*args, **kwargs):
+            first = args[0] if args else None
+            named = first if isinstance(first, list) else [first]
+            for name in [n for n, path in pending.items() if path in map(str, named)]:
+                del pending[name]
+                put(name)
+            return real(*args, **kwargs)
+
+        return _opened
+
+    for owner, call in (
+        (cv2, "VideoCapture"),
+        (Image, "open"),
+        (subprocess, "Popen"),
+        (builtins, "open"),
+        (vault_module, "open_checked"),
+        (reference_folder_validator, "open_checked"),
+        (server.vault, "open_picture"),
+    ):
+        monkeypatch.setattr(owner, call, _swapping_first(getattr(owner, call)))
+
+
+@pytest.mark.parametrize("kind", _SWAPS)
+def test_a_file_swapped_before_a_share_visitors_read_opens_it_is_refused(
+    server, shared_reads, monkeypatch, kind
+):
+    """§13. The path is checked, and then the file is swapped for a link that
+    leads out of the shared folder or for a named pipe, just before the first
+    call that opens it, whatever call that is. The visitor gets the answer for a
+    missing file, and nothing waits on the pipe."""
+    read, files, put = shared_reads
+    pending, freed = {}, []
+    _swap_before_the_first_open(
+        server, monkeypatch, pending, lambda name: freed.append(put(name, kind))
+    )
+
+    answers = {}
+    for name, path in files.items():
+        pending[name] = os.path.realpath(path)
+        answers[name] = read(name)
+
+    assert pending == {}, "never opened, so never swapped"
+    assert answers == {name: refused for name, (_, _, refused) in _SHARED_READS.items()}
+    assert [reads for reads in freed if reads] == []
+
+
+@pytest.mark.parametrize("kind", [_SWAPS[0], _SWAPS[2]])
+def test_a_file_swapped_before_the_thumbnail_sweep_opens_it_gets_no_thumbnail(
+    server, shared_reads, monkeypatch, kind
+):
+    """§13. The background sweep renders the bitmaps a share visitor is sent. A
+    file swapped, before the sweep opens it, for a link into a protected folder
+    or for a named pipe is not rendered; the rest of the batch is."""
+    _, files, put = shared_reads
+    finder = MissingThumbnailFinder(
+        server.vault.db,
+        server.vault.library_picture_path,
+        open_picture=server.vault.open_picture,
+    )
+    task = finder.find_task()
+    swapped = ("thumbnail.mp4", "thumbnail.png")
+    pending = {name: os.path.realpath(files[name]) for name in swapped}
+    freed = []
+    _swap_before_the_first_open(
+        server, monkeypatch, pending, lambda name: freed.append(put(name, kind))
+    )
+
+    try:
+        task._run_task()
+    finally:
+        finder.on_task_complete(task, None)
+
+    assert pending == {}, "never opened, so never swapped"
+    rendered = {
+        name
+        for name, path in files.items()
+        if os.path.isfile(
+            ImageUtils.get_thumbnail_path(server.vault.image_root, str(path))
+        )
+    }
+    assert rendered == set(files) - set(swapped)
+    assert [reads for reads in freed if reads] == []
+
+
+@pytest.mark.parametrize("kind", [_SWAPS[0], _SWAPS[2]])
+def test_a_video_swapped_before_its_playable_copy_is_made_gets_no_copy(
+    server, shared_reads, monkeypatch, kind
+):
+    """§13. A share visitor can be sent the playable copy the owner had made. A
+    video swapped, before the copy opens it, for a link into a protected folder
+    or for a named pipe is not copied."""
+    _, files, put = shared_reads
+    source = str(files["status.mp4"])
+    pid = server.vault.db.run_immediate_read_task(
+        lambda session: session.exec(
+            select(Picture.id).where(Picture.file_path == source)
+        ).one()
+    )
+    pending, freed, swap_now = {}, [], threading.Event()
+    _swap_before_the_first_open(
+        server, monkeypatch, pending, lambda name: freed.append(put(name, kind))
+    )
+    # One copy runs at a time, so this holds the next one back until the route
+    # has read the file it was asked about.
+    _thumbnails._copy_executor.submit(swap_now.wait, 60)
+    owner = _log_in(server)
+    try:
+        started = owner.post(f"/pictures/video-copies/{pid}", json={"confirm": True})
+        pending["status.mp4"] = os.path.realpath(source)
+        swap_now.set()
+        _thumbnails._copy_executor.submit(lambda: None).result(timeout=60)
+    finally:
+        swap_now.set()
+        owner.close()
+
+    assert started.json()["state"] == "preparing"
+    assert pending == {}, "never opened, so never swapped"
+    assert not os.path.exists(ImageUtils.video_copy_path(server.vault.image_root, pid))
+    assert [reads for reads in freed if reads] == []
+
+
+@pytest.mark.parametrize("kind", [None, *_SWAPS])
+def test_a_share_visitor_reads_the_file_that_was_checked(
+    server, shared_reads, monkeypatch, kind
+):
+    """§13. The file is swapped once the contained open has returned it. Every
+    route answers from the file that was opened, and none opens the path again.
+    With no swap (``None``) the visitor gets the same answers."""
+    read, files, put = shared_reads
+    pending, freed = {}, []
+    contained_open = server.vault.open_contained_picture
+
+    def _opened_then_swapped(stored_path):
+        handle = contained_open(stored_path)
+        for name in [n for n, path in pending.items() if path == stored_path]:
+            del pending[name]
+            try:
+                freed.append(put(name, kind))
+            except PermissionError:
+                # Windows lets nobody replace a file while it is open.
+                assert os.name == "nt"
+        return handle
+
+    if kind is not None:
+        monkeypatch.setattr(
+            server.vault, "open_contained_picture", _opened_then_swapped
+        )
+
+    answers = {}
+    for name, path in files.items():
+        if kind is not None:
+            pending[name] = str(path)
+        answers[name] = read(name)
+
+    assert answers == {name: shared for name, (_, shared, _) in _SHARED_READS.items()}
+    assert pending == {}, "not read through the contained open"
+    assert [reads for reads in freed if reads] == []

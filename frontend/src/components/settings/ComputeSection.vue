@@ -20,6 +20,7 @@ import SettingsTwoCol from "./SettingsTwoCol.vue";
 import { VSlider, VSwitch, VIcon, VProgressLinear } from "vuetify/components";
 import { errorDetail } from "../../utils/apiError";
 import { isImeKey } from "../../utils/keyboard";
+import { useNoticeStore } from "../../stores/useNoticeStore";
 
 const props = defineProps({
   open: { type: Boolean, default: false },
@@ -105,10 +106,12 @@ let portCheckTimer = null;
 let portCheckSeq = 0;
 
 // The running external listener owns its own port, so probing that exact port
-// reports it "in use" by us - not a real conflict. Ignore that self-case.
+// reports it "in use" by us - not a real conflict. Ignore that self-case. With
+// a `portError` the listener never opened, so another app holds the port.
 const portIsOwnRunning = computed(
   () =>
     !!server.value?.enabled &&
+    !server.value.portError &&
     Number(server.value.port) === Number(serverDraft.value.port),
 );
 
@@ -120,20 +123,25 @@ const portConflict = computed(
     !portIsOwnRunning.value,
 );
 
-const portWarning = computed(() => {
-  if (!portConflict.value) return "";
-  const port = serverDraft.value.port;
-  switch (portCheck.value.code) {
+// Why the port can't be opened, from the OS error code.
+function portProblem(port, code) {
+  switch (code) {
     case "EADDRINUSE":
-      return `Port ${port} is already in use by another app. Pick a different port.`;
+      return `Port ${port} is already in use by another app.`;
     case "EACCES":
-      return `Port ${port} is reserved by the system. Pick a port above 1023.`;
+      return `Port ${port} is reserved by the system.`;
     case "EINVAL":
       return `${port} is not a valid port number (use 1–65535).`;
     default:
       return `Port ${port} can't be used for the server.`;
   }
-});
+}
+
+const portWarning = computed(() =>
+  portConflict.value
+    ? `${portProblem(serverDraft.value.port, portCheck.value.code)} Pick a different port.`
+    : "",
+);
 
 async function checkPort() {
   if (!desktop?.checkServerPort) return;
@@ -235,7 +243,7 @@ async function setHideToTray(value) {
 // only reaches a shell started after it, so the row has to say so.
 const shellCommandSub = computed(
   () =>
-    `Puts a pixlstash command in ${shellCommandDir.value || "your user bin directory"} so you can attach libraries and install plugins from a terminal. Open a new terminal.`,
+    `Puts the pixlstash and pixlstash-mcp commands in ${shellCommandDir.value || "your user bin directory"} so you can attach libraries, install plugins and connect an AI agent from a terminal. Open a new terminal.`,
 );
 
 // Installing can be refused (a `pixlstash` the user wrote themselves is in the
@@ -434,6 +442,7 @@ const maxVramGbHydrating = ref(false);
 const maxVramGbAutoSaveReady = ref(false);
 let maxVramGbSaveTimer = null;
 let maxVramGbSavedTimer = null;
+let unmounted = false;
 
 function deriveMaxVramSliderMax(totalVramGb) {
   const total = Number(totalVramGb);
@@ -511,7 +520,10 @@ async function saveMaxVramGb() {
     maxVramGbValue.value = nextValue;
     maxVramGbSuccess.value = "Saved.";
   } catch (e) {
+    console.warn("Could not save the VRAM limit.", e);
     maxVramGbError.value = errorDetail(e) || "Failed to update VRAM budget.";
+    // A save that fails after Settings has closed has no pane left to show it.
+    if (unmounted) useNoticeStore().error("Could not save the VRAM limit.");
   } finally {
     maxVramGbLoading.value = false;
     if (maxVramGbSuccess.value) {
@@ -593,6 +605,7 @@ onMounted(() => {
 });
 
 onUnmounted(() => {
+  unmounted = true;
   if (stopProgress) stopProgress();
   if (portCheckTimer) clearTimeout(portCheckTimer);
   // Closing Settings unmounts the pane: a VRAM limit still inside its
@@ -692,6 +705,13 @@ watch(
           to start it.
         </div>
 
+        <!-- Saved-on, but another app held the port when the server started. -->
+        <div v-if="server.portError" class="settings-error">
+          Remote access is enabled but not active.
+          {{ portProblem(server.port, server.portError) }} Pick a different
+          port, or free this one and restart PixlStash.
+        </div>
+
         <!-- First-run owner setup. -->
         <div v-if="needsOwnerSetup" class="owner-setup">
           <div class="owner-setup-desc">
@@ -712,7 +732,11 @@ watch(
               v-model="ownerPassword"
               :type="ownerShowPassword ? 'text' : 'password'"
               class="owner-input"
-              placeholder="Password (min 8 characters)"
+              :placeholder="
+                accountHasPassword
+                  ? 'The password you already set'
+                  : 'Password (min 8 characters)'
+              "
               autocomplete="new-password"
               :disabled="busy"
               @keydown.enter.prevent="!isImeKey($event) && applyServer()"
@@ -734,7 +758,10 @@ watch(
         </div>
 
         <div class="compute-apply-row">
-          <div v-if="server.enabled && accountClaimed" class="server-urls">
+          <div
+            v-if="server.enabled && accountClaimed && !server.portError"
+            class="server-urls"
+          >
             <template v-if="server.urls.length">
               Reachable at:
               <span v-for="url in server.urls" :key="url" class="server-url">

@@ -74,6 +74,10 @@ class TaggerPlugin(ABC):
             ``generate_descriptions``.
         requires_download: Whether the plugin requires an explicit download step
             before first use (i.e. the model is not bundled or pre-installed).
+        cpu_spillover: Whether a batch may move to the CPU when the GPU has no
+            room for it. Even when ``True`` it moves only if
+            :meth:`estimated_cpu_ram_mb` fits in free RAM. Set it to ``False``
+            for a model that should never run on the CPU.
     """
 
     name: str = ""
@@ -87,6 +91,7 @@ class TaggerPlugin(ABC):
     supports_tags: bool = False
     supports_descriptions: bool = False
     requires_download: bool = True
+    cpu_spillover: bool = True
     default_enabled: bool = False
 
     # ------------------------------------------------------------------
@@ -286,6 +291,27 @@ class TaggerPlugin(ABC):
         """
         return 0
 
+    def estimated_cpu_ram_mb(self, parameters: dict[str, Any] | None = None) -> int:
+        """Estimate system RAM (MB) the model takes when it runs on the CPU.
+
+        Asked before a batch moves to the CPU because the GPU is full. If the
+        figure does not fit in free RAM, the batch waits for the GPU instead:
+        a model that does not fit ends the whole server with a native
+        allocation failure rather than an exception.
+
+        The default is the VRAM figure for one image, since a model takes at
+        least as much RAM as VRAM. Override it when the model grows on the
+        CPU, for example when it is quantised on the GPU but loads in float32
+        on the CPU.
+
+        Args:
+            parameters: Current plugin parameters.
+
+        Returns:
+            Estimated RAM in MB. ``0`` means unknown, and the batch moves.
+        """
+        return self.estimated_vram_mb(1, parameters)
+
     def effective_batch_size(self, parameters: dict[str, Any] | None = None) -> int:
         """Return the effective inference batch size for the given parameters.
 
@@ -307,7 +333,7 @@ class TaggerPlugin(ABC):
         parameters: dict[str, Any],
         preloaded: dict | None = None,
         stop_event=None,
-    ) -> dict[str, list[TagResult]]:
+    ) -> dict[str, list[TagResult] | None]:
         """Tag a batch of images.
 
         Only called when ``supports_tags`` is ``True``.
@@ -321,7 +347,8 @@ class TaggerPlugin(ABC):
                 inference mid-batch.
 
         Returns:
-            ``{path: [TagResult, ...]}`` for each processed image.
+            ``{path: [TagResult, ...]}`` for each processed image, or ``None``
+            for one it failed on.
         """
         raise NotImplementedError(f"{self.name} does not support tags")
 

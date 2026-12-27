@@ -30,6 +30,9 @@
  *     step was, derived from the count alone so it stays true no matter which
  *     picture is on screen. Nothing here ever says "this picture" - that would
  *     become a lie the instant the user presses the right arrow.
+ *   • One size. The same levels and colours as the grid's notice (#3858), on
+ *     the fill alone: the 24px lane has no room for the pictures. Red has no
+ *     countdown, so this pill carries a Dismiss of its own.
  *   • No History popover. Choosing a step is a browsing task whose preview has
  *     no visible referent on a surface showing one picture. Repeated Ctrl+Z
  *     still walks the stack, and the toolbar control is one Escape away.
@@ -50,11 +53,17 @@ const {
   actionGlyph,
   keyHint,
   text,
+  title,
+  note,
+  showKeys,
   actionKeyShortcut,
   drainStyle,
   pillKey,
-  pause,
-  resume,
+  held,
+  pointerOn,
+  pointerOff,
+  focusIn,
+  focusOut,
   takeAction,
 } = useActionReceipt({ announce: false });
 
@@ -117,26 +126,26 @@ defineExpose({
         v-if="receipt"
         :key="pillKey"
         class="lightbox-receipt"
-        :class="{
-          'lightbox-receipt--undone': undone,
-          'lightbox-receipt--blocked': blocked,
-        }"
+        :class="[
+          `lightbox-receipt--${receipt.level}`,
+          {
+            'lightbox-receipt--undone': undone,
+            'lightbox-receipt--blocked': blocked,
+          },
+        ]"
         :style="drainStyle"
         data-testid="lightbox-action-receipt"
         @click.stop
-        @mouseenter="pause"
-        @mouseleave="resume"
-        @focusin="pause"
-        @focusout="resume"
+        @pointerenter="pointerOn"
+        @pointerleave="pointerOff"
+        @focusin="focusIn"
+        @focusout="focusOut"
       >
         <v-icon class="r-ico" size="18">{{ glyph }}</v-icon>
         <span class="r-body">
-          <span class="r-text">{{ text }}</span>
+          <span class="r-text">{{ title }}{{ note ? `. ${note}` : "" }}</span>
           <span v-if="scopeNote" class="r-scope">{{ scopeNote }}</span>
         </span>
-        <span v-if="receipt.mergedCount > 0" class="r-more"
-          >+{{ receipt.mergedCount }}</span
-        >
         <span v-if="blocked" class="r-limit">Can't be undone</span>
         <template v-else>
           <button
@@ -144,39 +153,53 @@ defineExpose({
             class="r-btn"
             :aria-disabled="store.busy"
             :aria-label="actionAccessibleName"
-            :aria-keyshortcuts="actionKeyShortcut"
+            :aria-keyshortcuts="showKeys ? actionKeyShortcut : undefined"
             @click="onAction"
           >
             <v-icon size="16">{{ actionGlyph }}</v-icon>
             <span>{{ actionLabel }}</span>
           </button>
-          <span class="kbdhint" aria-hidden="true">
+          <span v-if="showKeys" class="kbdhint" aria-hidden="true">
             <KeyCap v-for="key in keyHint" :key="key" :k="key" />
           </span>
         </template>
-        <span class="r-progress run" aria-hidden="true"></span>
+        <button
+          type="button"
+          class="r-btn r-btn--icon"
+          aria-label="Dismiss"
+          @click="store.dismissReceipt()"
+        >
+          <v-icon size="16">mdi-close</v-icon>
+        </button>
+        <span
+          v-if="receipt.durationMs"
+          class="r-progress"
+          :class="{ 'r-progress--held': held }"
+          aria-hidden="true"
+        ></span>
       </div>
     </transition>
   </div>
 </template>
 
 <style scoped>
-/* The lightbox's transient-status lane, centred on the stage: the toolbar,
-   filmstrip and rail are outside the box it is placed against (#2163).
+/* The lightbox's transient-status lane: the --space-6 gutter between the
+   fitted picture and the filmstrip (`.lightbox-canvas`'s padding), centred on
+   the stage, or right of the open zoom map on a narrow one (Lightbox.css). The toolbar, filmstrip and rail are outside the box it is placed
+   against (#2163).
 
-   64px: the line `.lightbox-progress--comfyui` already establishes, and one
-   --space-8 of clearance above the 16px hint lane whose tallest occupant is
-   ~30px. The 16px lane was originally rejected because the old `.zoom-hud`
-   lived there persistently; the hud has since retired into the toolbar
-   button's readout, but the lane still hosts the swipe/chrome hints, so the
-   placement stands.
+   It used to float 64px up, over the bottom of the picture, and so covered
+   the NEXT picture for the whole dwell window after a delete or a move
+   (#3767). A picture zoomed past fit may still run under it. The pill is one slim line (~20px) so it fits inside the 24px
+   gutter: --space-1 above the filmstrip and about as much below the picture.
+   The swipe/chrome hints share this lane but stand down while a receipt is up.
 
    `--z-floating`, the floating-status-pill rung, and the same one as
    `.lightbox-progress`, which is the same class of object. Inside the lightbox's
    own stacking context, so it orders the lightbox's chrome and nothing else. */
 .lightbox-receipt-slot {
   position: absolute;
-  bottom: calc(var(--space-5) + var(--space-8));
+  bottom: var(--space-1);
   left: 0;
   right: 0;
   z-index: var(--z-floating);
@@ -185,26 +208,29 @@ defineExpose({
   pointer-events: none;
 }
 
-/* The grid pill's recipe in this surface's material. Capped, unlike the grid
-   pill: the cap is what keeps it clear of the progress cards on a narrow
-   window. Deliberately NO overflow: hidden - it would clip both the drain's
-   tail inside the cap radius and the focus ring on the Undo button. */
+/* The grid pill's recipe in this surface's material, flattened to one line.
+   Wide rather than tall: the scope clause rides on the same line as the
+   sentence, and nothing caps the width below the stage's own - the progress
+   cards sit 64px and more up, clear of this lane. Deliberately NO overflow:
+   hidden - it would clip both the drain's tail inside the cap radius and the
+   focus ring on the Undo button. */
 .lightbox-receipt {
+  --r-ink: var(--v-theme-on-dark-surface);
   position: relative;
   width: max-content;
-  max-width: min(var(--notice-max-w), calc(100% - var(--space-6)));
+  max-width: calc(100% - 2 * var(--space-6));
   display: flex;
   align-items: center;
   gap: var(--space-3);
-  /* 6px block padding: the carried off-grid value the grid pill documents, and
-     independently `.lightbox-swipe-hint`'s own padding on this surface. */
-  padding: 6px var(--space-4);
+  /* No block padding: the tallest child (the 18px glyph) sets the height,
+     so the pill stays inside the 24px gutter. */
+  padding: 0 var(--space-4);
   border-radius: var(--radius-pill);
   background: rgba(var(--v-theme-dark-surface), 0.9);
   /* 0.2, not the grid pill's 0.14: `.lightbox-nav` already solves this exact
      problem (a bordered floating control over an arbitrary photo) at 0.2, and
      a 0.14 hairline over a bright photo is not an edge. */
-  border: 1px solid rgba(var(--v-theme-on-dark-surface), 0.2);
+  border: 1px solid rgba(var(--r-ink), 0.2);
   /* -4, not the grid pill's -3. §7 assigns -4 to lightbox chrome, and the grid
      pill takes -3 precisely because -4 was reserved for here. */
   box-shadow: var(--elevation-4);
@@ -212,21 +238,38 @@ defineExpose({
   pointer-events: auto;
 }
 
+/* The grid notice's levels, as the pill's whole ground: it is one slim line, so
+   there is no block to carry the colour. */
+.lightbox-receipt--amber {
+  --r-ink: var(--v-theme-on-warning);
+  background: rgb(var(--v-theme-warning));
+}
+.lightbox-receipt--red {
+  --r-ink: var(--v-theme-on-error);
+  background: rgb(var(--v-theme-error));
+}
+/* 0.6 of the ink is enough on the dark ground and not on a status fill. */
+.lightbox-receipt--amber .r-scope,
+.lightbox-receipt--red .r-scope {
+  color: rgb(var(--r-ink));
+}
+
 .r-ico {
-  color: rgb(var(--v-theme-on-dark-surface));
+  color: rgb(var(--r-ink));
   flex-shrink: 0;
 }
 
 .r-body {
   display: flex;
-  flex-direction: column;
+  align-items: baseline;
+  gap: var(--space-2);
   min-width: 0;
 }
 
 .r-text {
-  font-size: var(--text-base);
+  font-size: var(--text-sm);
   line-height: var(--leading-snug);
-  color: rgb(var(--v-theme-on-dark-surface));
+  color: rgb(var(--r-ink));
   min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
@@ -234,50 +277,64 @@ defineExpose({
 }
 
 /* How wide the step was. Secondary weight, at the same treatment as the limit
-   note, because it qualifies the sentence above rather than competing with it. */
+   note, because it qualifies the sentence before it rather than competing with
+   it. On the same line: the sentence keeps its room and this one gives way. */
 .r-scope {
+  flex-shrink: 1000;
+  min-width: 0;
   font-size: var(--text-xs);
   line-height: var(--leading-snug);
-  color: rgba(var(--v-theme-on-dark-surface), 0.6);
+  color: rgba(var(--r-ink), 0.6);
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
-
-.r-more {
-  font-size: var(--text-2xs);
-  font-weight: var(--weight-semibold);
-  font-variant-numeric: tabular-nums;
-  color: rgba(var(--v-theme-on-dark-surface), 0.7);
-  flex-shrink: 0;
+/* The separator is drawn, not spoken: the empty alt text keeps it out of the
+   accessible name. */
+.r-scope::before {
+  content: "·" / "";
+  margin-inline-end: var(--space-2);
 }
 
 .r-limit {
   font-size: var(--text-xs);
-  color: rgba(var(--v-theme-on-dark-surface), 0.6);
+  color: rgba(var(--r-ink), 0.6);
   padding-inline: var(--space-3);
   white-space: nowrap;
   flex-shrink: 0;
 }
 
 .r-btn {
+  position: relative;
   display: inline-flex;
   align-items: center;
   gap: var(--space-2);
   flex-shrink: 0;
-  padding: var(--space-2) var(--space-3);
+  padding: 0 var(--space-3);
   border-radius: var(--radius-sm);
-  color: rgb(var(--v-theme-on-dark-surface));
+  color: rgb(var(--r-ink));
   font-family: inherit;
   font-size: var(--text-sm);
   font-weight: var(--weight-semibold);
+  line-height: var(--leading-snug);
   text-decoration: underline;
   text-underline-offset: 2px;
+}
+/* The slim pill leaves the button ~18px tall; this invisible band makes the
+   pointer target 26px (WCAG 2.5.8) without making the pill taller. */
+.r-btn::after {
+  content: "";
+  position: absolute;
+  inset-block: calc(-1 * var(--space-2));
+  inset-inline: 0;
+}
+.r-btn--icon {
+  padding: 0 var(--space-2);
 }
 /* The pill is dark in both themes, so hover takes the on-dark ink rather than
    the theme's. */
 .r-btn:hover:not([aria-disabled="true"]) {
-  background: rgba(var(--v-theme-on-dark-surface), 0.16);
+  background: rgba(var(--r-ink), 0.16);
 }
 /* `aria-disabled`, never the attribute: disabling a control the keyboard is on
    moves focus to <body>, and this button flips to Redo when the trip lands. */
@@ -296,14 +353,16 @@ defineExpose({
 /* The global App.css `kbd` rule with `on-background` swapped for
    `on-dark-surface`. The global rule is right in geometry and wrong in colour
    here: light-theme `on-background` is near-black, i.e. a dark fill and a dark
-   border on a dark pill. */
+   border on a dark pill. The search field's flat inset, not the default one:
+   the default's 2px above and below would make the keycap the one thing too
+   tall for the gutter. */
 .lightbox-receipt kbd {
   display: inline-block;
-  padding: var(--kbd-pad);
+  padding: var(--kbd-pad-field);
   font-size: var(--text-2xs);
   font-family: var(--font-mono);
-  background: rgba(var(--v-theme-on-dark-surface), 0.08);
-  border: 1px solid rgba(var(--v-theme-on-dark-surface), 0.2);
+  background: rgba(var(--r-ink), 0.08);
+  border: 1px solid rgba(var(--r-ink), 0.2);
   border-radius: var(--radius-sm);
   line-height: var(--kbd-leading);
 }
@@ -312,10 +371,11 @@ defineExpose({
 .r-progress {
   position: absolute;
   inset-inline: var(--space-7);
-  bottom: var(--space-1);
+  /* On the bottom edge: a pill this slim has no room under the text. */
+  bottom: 0;
   height: var(--countdown-h);
   border-radius: var(--radius-pill);
-  background: rgba(var(--v-theme-on-dark-surface), 0.12);
+  background: rgba(var(--r-ink), 0.12);
   overflow: hidden;
   pointer-events: none;
 }
@@ -326,14 +386,14 @@ defineExpose({
   display: block;
   height: 100%;
   border-radius: inherit;
-  background: rgba(var(--v-theme-on-dark-surface), 0.45);
+  background: rgba(var(--r-ink), 0.45);
   transform: scaleX(1);
   transform-origin: left center;
   will-change: transform;
 }
 
-.r-progress.run::after {
-  animation: r-drain var(--r-drain-dur, 5000ms) linear forwards;
+.r-progress::after {
+  animation: r-drain var(--r-drain-dur, 8000ms) linear forwards;
 }
 
 @keyframes r-drain {
@@ -345,9 +405,8 @@ defineExpose({
   }
 }
 
-/* WCAG 2.2.1. The store's dismissal timer pauses on the same two conditions. */
-.lightbox-receipt:hover .r-progress.run::after,
-.lightbox-receipt:focus-within .r-progress.run::after {
+/* WCAG 2.2.1. The store's dismissal timer stops on the same conditions. */
+.r-progress--held::after {
   animation-play-state: paused;
 }
 
@@ -388,8 +447,8 @@ defineExpose({
      TbGlobalActions), and the Ctrl+Z binding this lightbox's own key handler
      keeps live, plus the hover/focus pause, survive as well. A 2px linear
      hairline is at the bottom of the vestibular-risk scale. */
-  .r-progress.run::after {
-    animation-duration: var(--r-drain-dur, 5000ms) !important;
+  .r-progress::after {
+    animation-duration: var(--r-drain-dur, 8000ms) !important;
   }
 }
 </style>

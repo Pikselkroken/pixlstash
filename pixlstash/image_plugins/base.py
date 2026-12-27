@@ -18,10 +18,15 @@ import cv2
 import numpy as np
 from PIL import Image
 
+from pixlstash.pixl_logging import get_logger
+from pixlstash.utils.image_processing import ffmpeg_utils
 from pixlstash.utils.image_processing.video_utils import VideoUtils
+
+logger = get_logger(__name__)
 
 ProgressCallback = Callable[[dict[str, Any]], None]
 ErrorCallback = Callable[[dict[str, Any]], None]
+NoticeCallback = Callable[[dict[str, Any]], None]
 
 # Container/codec pairs tried in order when opening the output writer. Which of
 # these OpenCV can actually open depends on how the local build was compiled, so
@@ -43,6 +48,9 @@ _WEBM_WRITER_CANDIDATES = [
     (".mp4", "H264"),
     (".mp4", "mp4v"),
 ]
+
+# The values ``ImagePlugin.transparency`` may take; see its docstring.
+TRANSPARENCY_MODES = frozenset({"", "restore", "rgba"})
 
 
 class ImagePlugin(ABC):
@@ -74,12 +82,36 @@ class ImagePlugin(ABC):
             weights it downloads.
         supports_images: Whether the plugin handles still images via ``run``.
         supports_videos: Whether the plugin handles video files via ``run_video``.
+        supports_animation: Whether ``run`` can be handed every frame of an
+            animated GIF, WebP or PNG, as one batch of whole frames. The
+            service then writes the outputs back as an animation with the
+            source's frame timings and loop count. False (the default) leaves
+            an animated picture out of the run, so the plugin never turns one
+            into a still.
         needs_picture_context: Whether ``run`` takes a ``picture_context``
             keyword. A plugin that sets this True is called with one context
             dict per image, in the same order as ``images``, built by the
             service: it carries whatever the picture's database rows say the
             plugin needs, so the plugin itself never opens the database.
             False (the default) leaves the call exactly as it was.
+        keeps_faces: Whether every output has its input's faces where they
+            were, at the same size (it draws on them, never moves them). The
+            service then gives a new output a copy of the input's face rows,
+            people included, at once, instead of detecting them again.
+        transparency: What happens to a picture's transparency. ``""`` (the
+            default) hands ``run`` an RGB image, so the output is opaque.
+            ``"restore"`` also hands ``run`` RGB, and the service puts the
+            source's alpha back on each output of the input's size: for a
+            filter that changes colours and never moves a pixel.
+            ``"rgba"`` hands ``run`` an RGBA image when the source has
+            transparency, for a plugin that moves pixels (crop, scale,
+            rotate) and so must carry the alpha itself.
+        reports_notices: Whether ``run`` and ``run_video`` take a
+            ``notice_callback`` keyword. A notice is for a run that worked but
+            left something out, such as the sound of a video: the person is
+            told, and the output still counts as a success. Report one with
+            ``self.report_notice``. False (the default) leaves the call
+            exactly as it was.
     """
 
     name: str = ""
@@ -92,7 +124,11 @@ class ImagePlugin(ABC):
     models: list[dict[str, str]] = []
     supports_images: bool = True
     supports_videos: bool = False
+    supports_animation: bool = False
     needs_picture_context: bool = False
+    keeps_faces: bool = False
+    transparency: str = ""
+    reports_notices: bool = False
 
     def plugin_schema(self) -> dict[str, Any]:
         """Return the JSON-serialisable metadata dict for this plugin.
@@ -103,11 +139,12 @@ class ImagePlugin(ABC):
         Returns:
             A dict with keys ``name``, ``display_name``, ``description``,
             ``author``, ``license``, ``models``, ``supports_images``,
-            ``supports_videos``, and ``parameters``.
+            ``supports_videos``, ``supports_animation``, and ``parameters``.
 
         Raises:
-            TypeError: If ``models`` is not a list of dicts. The registry
-                probes this at load, so the plugin is refused with the message
+            TypeError: If ``models`` is not a list of dicts, or
+                ``transparency`` is not one of ``TRANSPARENCY_MODES``. The
+                registry probes this at load, so the plugin is refused with the message
                 below rather than the shape reaching a caller.
         """
         models = self.models or []
@@ -119,6 +156,11 @@ class ImagePlugin(ABC):
                 "{'name': ..., 'license': ...} dicts - one entry per model, "
                 "a list even when there is only one"
             )
+        if self.transparency not in TRANSPARENCY_MODES:
+            raise TypeError(
+                f"{type(self).__name__}.transparency must be one of "
+                f"{sorted(TRANSPARENCY_MODES)}, not {self.transparency!r}"
+            )
         return {
             "name": self.name,
             "display_name": self.display_name or self.name,
@@ -129,6 +171,7 @@ class ImagePlugin(ABC):
             "models": [dict(model) for model in models],
             "supports_images": bool(self.supports_images),
             "supports_videos": bool(self.supports_videos),
+            "supports_animation": bool(self.supports_animation),
             "parameters": self.parameter_schema(),
         }
 
@@ -312,6 +355,35 @@ class ImagePlugin(ABC):
             payload["details"] = details
         error_callback(payload)
 
+    def report_notice(
+        self,
+        notice_callback: NoticeCallback | None,
+        *,
+        message: str,
+        index: int | None = None,
+    ) -> None:
+        """Tell the person about something a successful run left out.
+
+        Unlike ``report_error``, a notice does not mark the output as failed:
+        the output is kept and counts as done. Write *message* as a plain
+        sentence the person reads as it is, for example "No ffmpeg on this
+        install, so the filtered video has no sound." The same message is
+        shown once per run, however many times it is reported.
+
+        Does nothing if ``notice_callback`` is ``None``.
+
+        Args:
+            notice_callback: Callback to invoke, or ``None``.
+            message: The sentence shown to the person.
+            index: Zero-based index of the image it is about, if it is about one.
+        """
+        if notice_callback is None:
+            return
+        payload: dict[str, Any] = {"plugin": self.name, "message": message}
+        if index is not None:
+            payload["index"] = index
+        notice_callback(payload)
+
     def transform_video(
         self,
         source_path: str,
@@ -334,6 +406,10 @@ class ImagePlugin(ABC):
         can never disagree with the frames it is given, and a mismatch makes OpenCV
         drop every write silently.
 
+        OpenCV writes frames only, so the source's first audio track is then
+        put back with ffmpeg (``ffmpeg_utils.add_source_audio``). With no ffmpeg
+        the output has no audio, and a warning says so.
+
         Args:
             source_path: Absolute path to the input video file.
             transform: Callable applied to each frame as an RGB PIL image; it
@@ -350,6 +426,8 @@ class ImagePlugin(ABC):
         Raises:
             ValueError: The source cannot be opened, reports invalid dimensions,
                 yields no frames, or no output writer could be opened.
+            RuntimeError: ffmpeg could not open the source, or could not put
+                its audio back.
         """
         cap = VideoUtils.open_capture(source_path)
         if not cap.isOpened():
@@ -366,6 +444,7 @@ class ImagePlugin(ABC):
             raise ValueError(f"Invalid video dimensions for {source_path}")
 
         temp_path = ""
+        audio_path = None
         writer = None
         output_ext = ".mp4"
         processed = 0
@@ -405,7 +484,18 @@ class ImagePlugin(ABC):
             writer = None
             cap.release()
 
-            with open(temp_path, "rb") as handle:
+            if ffmpeg_utils.ffmpeg_executable():
+                audio_path = ffmpeg_utils.add_source_audio(
+                    temp_path, source_path, processed / fps
+                )
+            else:
+                logger.warning(
+                    "No ffmpeg, so the %s output of %s has no audio, even where "
+                    "the source has some",
+                    self.name,
+                    source_path,
+                )
+            with open(audio_path or temp_path, "rb") as handle:
                 return handle.read(), output_ext
         except Exception as exc:
             self.report_error(
@@ -419,9 +509,10 @@ class ImagePlugin(ABC):
             if writer is not None:
                 writer.release()
             cap.release()
-            if temp_path and os.path.exists(temp_path):
-                with contextlib.suppress(OSError):
-                    os.remove(temp_path)
+            for path in (temp_path, audio_path):
+                if path and os.path.exists(path):
+                    with contextlib.suppress(OSError):
+                        os.remove(path)
 
     @staticmethod
     def _open_video_writer(
