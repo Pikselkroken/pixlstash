@@ -68,7 +68,7 @@ vi.mock("vuetify/components", () => ({
 
 import AccountSection from "./AccountSection.vue";
 import Tooltip from "../widgets/Tooltip.vue";
-import { createToken } from "../../api/users";
+import { createToken, getAuthState } from "../../api/users";
 
 const stubs = {
   VIcon: true,
@@ -279,5 +279,36 @@ describe("a read-only share made from Settings", () => {
     expect((await createShare({ type: "project", id: 2 })).url).toBe(
       `${window.location.origin}/project/2?token=example-token`,
     );
+  });
+});
+
+// The date field gives a bare day, and the server reads a bare day as UTC.
+it("ends a token at the end of the chosen day on this device", async () => {
+  vi.stubEnv("TZ", "America/New_York");
+  vi.useFakeTimers({ toFake: ["Date"], now: new Date("2026-03-11T00:00:00Z") });
+  try {
+    createToken.mockClear();
+    createToken.mockResolvedValue({ token: "example-token" });
+    const wrapper = await table();
+    wrapper.vm.tokenExpiresAt = "2026-03-10";
+    await wrapper.vm.createUserToken();
+    expect(createToken).toHaveBeenCalledWith(
+      expect.objectContaining({ expires_at: "2026-03-11T03:59:59.000Z" }),
+    );
+    wrapper.unmount();
+  } finally {
+    vi.useRealTimers();
+    vi.unstubAllEnvs();
+  }
+});
+
+describe("the password form on an account without a username", () => {
+  it("says before the update that it signs you out", async () => {
+    getAuthState.mockResolvedValueOnce({ username: null, has_password: false });
+    expect((await table()).text()).toMatch(/signs you out.*a username you choose/);
+  });
+
+  it("says nothing of the kind when there is a username", async () => {
+    expect((await table()).text()).not.toMatch(/signs you out/);
   });
 });

@@ -7,7 +7,7 @@ from fastapi import APIRouter, Body, HTTPException, Query, Request, Response
 from pydantic import BaseModel, ConfigDict, Field as PydanticField
 from sqlalchemy.orm import selectinload
 from sqlmodel import Session, select
-from sqlalchemy import desc, exists, func, nullslast
+from sqlalchemy import desc, exists, func, nullslast, update
 from PIL import Image, ImageDraw, ImageFilter, ImageOps
 
 from pixlstash.authz.membership import (
@@ -50,6 +50,7 @@ from pixlstash.services.smart_sets import (
     reset_to_automatic_in_session,
 )
 from pixlstash.services.stack_membership import expand_picture_ids_to_stacks
+from pixlstash.routes._helpers import picture_path_for
 from pixlstash.routes.pictures import select_pictures_for_listing
 from pixlstash.routes.pictures._helpers import (
     _enrich_stack_counts,
@@ -79,6 +80,7 @@ from pixlstash.scoring import (
 )
 from pixlstash.utils.http_cache import conditional_file_response
 from pixlstash.utils.image_processing.orientation import exif_transposed
+from pixlstash.utils.service.scope_table import scope_id_subquery
 from pixlstash.utils.service.smart_set_refresher import (
     refresh_smart_sets,
     refusal_reason,
@@ -305,7 +307,9 @@ def _in_scope_stack_mates(
     grant. *member_filter*, when given, narrows both *ids* and the members.
     """
     seed_query = select(Picture.stack_id).where(
-        Picture.id.in_(ids),
+        Picture.id.in_(
+            scope_id_subquery(session, ids, name="_pixlstash_stack_mate_seed_ids")
+        ),
         Picture.deleted.is_(False),
         Picture.stack_id.is_not(None),
     )
@@ -314,7 +318,13 @@ def _in_scope_stack_mates(
     stack_ids = list(set(session.exec(seed_query).all()))
     if not stack_ids:
         return set()
-    member_query = select(Picture.id).where(Picture.stack_id.in_(stack_ids))
+    member_query = select(Picture.id).where(
+        Picture.stack_id.in_(
+            scope_id_subquery(
+                session, stack_ids, name="_pixlstash_stack_mate_stack_ids"
+            )
+        )
+    )
     if not include_deleted:
         member_query = member_query.where(Picture.deleted.is_(False))
     if member_filter is not None:
@@ -494,9 +504,12 @@ def create_router(server) -> APIRouter:
         if not picture_ids or not hidden_tags:
             return picture_ids
         hidden_tag_set = {str(tag).strip().lower() for tag in hidden_tags if tag}
+        id_scope = scope_id_subquery(
+            session, picture_ids, name="_pixlstash_set_hidden_check_ids"
+        )
         rows = session.exec(
             select(Tag.picture_id).where(
-                Tag.picture_id.in_(picture_ids),
+                Tag.picture_id.in_(id_scope),
                 Tag.tag.is_not(None),
                 func.lower(Tag.tag).in_(hidden_tag_set),
             )
@@ -1141,7 +1154,13 @@ def create_router(server) -> APIRouter:
             )
 
             # Find all set memberships for the expanded id set.
-            filters = [PictureSetMember.picture_id.in_(expanded_ids)]
+            filters = [
+                PictureSetMember.picture_id.in_(
+                    scope_id_subquery(
+                        session, expanded_ids, name="_pixlstash_membership_ids"
+                    )
+                )
+            ]
             if not include_deleted:
                 filters.append(Picture.deleted.is_(False))
             rows = session.exec(
@@ -1169,7 +1188,9 @@ def create_router(server) -> APIRouter:
         responses={200: {"content": {"image/png": {}}}},
     )
     def get_picture_set_thumbnail(id: int, request: Request):
-        thumbnail_cache_version = 18
+        # 20: a share link's collage leaves out a picture whose links lead outside
+        # the library.
+        thumbnail_cache_version = 20
         cache_dir = os.path.join(server.vault.image_root, "tmp", "set_thumbnails")
         os.makedirs(cache_dir, exist_ok=True)
         hidden_tags = _get_hidden_tags_from_request(server, request)
@@ -1294,7 +1315,9 @@ def create_router(server) -> APIRouter:
         for picture_id in top_ids:
             file_path = path_map.get(picture_id)
             resolved_path = (
-                server.vault.library_picture_path(file_path) if file_path else None
+                picture_path_for(server.vault, request, file_path)
+                if file_path
+                else None
             )
             if not resolved_path:
                 cards.append(build_card(None))
@@ -1976,6 +1999,17 @@ def create_router(server) -> APIRouter:
                 select(PictureSetMember.picture_id).where(PictureSetMember.set_id == id)
             ).all()
             lift_children(session, set_id=id)
+            session.exec(
+                update(Picture)
+                .where(
+                    Picture.id.in_(
+                        select(PictureSetMember.picture_id).where(
+                            PictureSetMember.set_id == id
+                        )
+                    )
+                )
+                .values(metadata_hash=None)
+            )
             session.delete(picture_set)
             session.commit()
             return run_keys, member_ids

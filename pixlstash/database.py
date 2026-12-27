@@ -7,12 +7,14 @@ import json
 import logging
 import math
 import os
+import shutil
 import stat
 import struct
 import threading
 import queue
 import re
 import time
+import unicodedata
 import traceback
 from contextlib import contextmanager
 from pathlib import Path
@@ -56,6 +58,7 @@ from pixlstash.db_models import PictureProjectMember, PictureSetMember
 from pixlstash.db_models import LibrarySettings, ReferenceFolder  # noqa: F401
 from pixlstash.db_models.picture_move import CHECK_DEBOUNCE_S
 from pixlstash.db_models.picture_move import PictureMove  # noqa: F401
+from pixlstash.db_models.tag import description_caption_content
 
 
 # ---------------------------------------------------------------------------
@@ -780,9 +783,10 @@ def levenshtein_with_id(concatenated_tags, query, picture_id):
     return _levenshtein_internal(concatenated_tags, query, picture_id)
 
 
-# The most a text-in-picture match adds to a search score (#1197). A match is
-# worth about as much as a good caption match, never enough on its own to lift a
-# picture over one that matches in both.
+# The most a text-in-picture match, or a match of the words in a picture's
+# description or prompt, adds to a search score (#1197). A match is worth about
+# as much as a good caption match, never enough on its own to lift a picture
+# over one that matches in both.
 OCR_TEXT_MATCH_WEIGHT = 0.35
 
 # The least each search signal reaches when a picture answers the query: the
@@ -795,6 +799,17 @@ SEARCH_MATCH_FLOORS = {"clip": 0.25, "sbert": 0.45, "tags": 0.45}
 
 
 @functools.lru_cache(maxsize=64)
+def _query_words(query: str) -> tuple[tuple[str, ...], tuple[str, ...]]:
+    """The lower-cased words of a query: all of them, and the significant ones.
+
+    A significant word is no stopword and has more than two letters.
+    """
+    words = re.findall(r"\w+", str(query or "").lower())
+    return tuple(words), tuple(
+        word for word in words if len(word) > 2 and word not in LEVENSHTEIN_STOPWORDS
+    )
+
+
 def ocr_query_terms(query: str) -> tuple[str, ...]:
     """Return the query words text in a picture is matched against.
 
@@ -805,11 +820,8 @@ def ocr_query_terms(query: str) -> tuple[str, ...]:
         Lower-cased words, without stopwords and words of two letters or fewer
         unless that would leave none.
     """
-    words = re.findall(r"\w+", str(query or "").lower())
-    significant = [
-        word for word in words if len(word) > 2 and word not in LEVENSHTEIN_STOPWORDS
-    ]
-    return tuple(significant or words)
+    words, significant = _query_words(query)
+    return significant or words
 
 
 def _ocr_term_matches_token(term: str, token: str) -> bool:
@@ -872,6 +884,79 @@ def ocr_text_match(ocr_text, query) -> float:
         for term in terms
     )
     return 1.0 if matched else 0.0
+
+
+def _folded(text) -> str:
+    """*text* without case, with each accented letter as one character, and
+    with a space for "_", which joins the words of a tag ("long_hair")."""
+    return unicodedata.normalize("NFC", str(text or "")).casefold().replace("_", " ")
+
+
+def _holds_query_words(text, query) -> bool:
+    """Whether every significant word of *query* is a whole word of *text*.
+
+    "the" is in nearly every text, so a query without a significant word is
+    held by none. Each word is looked up in place: an ordinary prompt word is
+    in most prompts, so splitting every text that holds it is slow.
+    """
+    text = _folded(text)
+    terms = _query_words(_folded(query))[1]
+    return bool(terms) and all(_has_word(text, term) for term in terms)
+
+
+def _has_word(text: str, word: str) -> bool:
+    """Whether *word* is in *text* with no letter or digit next to it."""
+    end = 0
+    while (start := text.find(word, end)) >= 0:
+        end = start + len(word)
+        if not (text[start - 1 : start].isalnum() or text[end : end + 1].isalnum()):
+            return True
+    return False
+
+
+def description_text_match(description, query) -> float:
+    """SQLite scalar: 1.0 when every query term is a word of the description.
+
+    The caption embedding finds a description by its meaning, and misses a
+    single word that does not carry it ("savanna" in a caption about a lion).
+    Words must match exactly here: a captioner writes a description, so there
+    are no misread letters to forgive, and "bench" must not answer "beach".
+
+    Args:
+        description: ``Picture.description``; NULL, empty or a pending-caption
+            sentinel never matches.
+        query: The search text.
+
+    Returns:
+        1.0 on a match, else 0.0.
+    """
+    return float(_holds_query_words(description_caption_content(description), query))
+
+
+# The parts of a prompt that name a file: an extra network, "<lora:name:0.8>",
+# and a ComfyUI embedding, "embedding:name".
+_PROMPT_NETWORK_RE = re.compile(r"<\w+:[^<>]*>")
+_PROMPT_EMBEDDING_RE = re.compile(r"\bembedding:[^\s,()\[\]]+", re.IGNORECASE)
+
+
+def prompt_text_match(prompt, query) -> float:
+    """SQLite scalar: 1.0 when every query term is a word of the prompt.
+
+    The text embedding reads the prompt after the description, and stops at
+    256 tokens, so it holds nothing of the prompt of a picture with a long
+    description. The names of LoRA and embedding files are not words of the
+    prompt and do not match.
+
+    Args:
+        prompt: ``Picture.comfyui_positive_prompt``; NULL or empty never matches.
+        query: The search text.
+
+    Returns:
+        1.0 on a match, else 0.0.
+    """
+    text = _PROMPT_NETWORK_RE.sub(" ", str(prompt or ""))
+    text = _PROMPT_EMBEDDING_RE.sub(" ", text)
+    return float(_holds_query_words(text, query))
 
 
 def character_face_likeness(candidate_blob: bytes, refs_blob: bytes) -> float:
@@ -979,6 +1064,8 @@ def _apply_sqlite_settings(dbapi_conn, *, wal: bool, foreign_keys: bool) -> None
     dbapi_conn.create_function("cosine_similarity", 2, ImageUtils.cosine_similarity)
     dbapi_conn.create_function("character_face_likeness", 2, character_face_likeness)
     dbapi_conn.create_function("ocr_text_match", 2, ocr_text_match)
+    dbapi_conn.create_function("description_text_match", 2, description_text_match)
+    dbapi_conn.create_function("prompt_text_match", 2, prompt_text_match)
 
     cursor = dbapi_conn.cursor()
     if wal:
@@ -1053,6 +1140,49 @@ def create_configured_engine(
     return engine
 
 
+# The free space a migration needs beyond the database's own size: half that
+# size again, but never more than this.
+_MIGRATION_MARGIN_CAP_BYTES = 100 * 1024 * 1024
+
+
+def _refuse_migration_without_room(connection, config, db_path: str) -> None:
+    """Refuse to migrate when the database's volume cannot hold a rebuild.
+
+    Migrations run on the only copy of the library, and a table rebuild and
+    the WAL both grow beside the database file. The volume needs the
+    database's size plus half again, at most
+    ``_MIGRATION_MARGIN_CAP_BYTES`` more. The size is the connection's page
+    count times its page size, which includes committed pages still in the
+    WAL. A database already at the newest revision migrates nothing and is
+    not checked.
+
+    Raises:
+        StartupCheckError: The volume has less free space than that.
+    """
+    from alembic.runtime.migration import MigrationContext
+    from alembic.script import ScriptDirectory
+
+    current = set(MigrationContext.configure(connection).get_current_heads())
+    if current == set(ScriptDirectory.from_config(config).get_heads()):
+        return
+    page_size = connection.exec_driver_sql("PRAGMA page_size").scalar()
+    size = page_size * connection.exec_driver_sql("PRAGMA page_count").scalar()
+    needed = size + min(size // 2, _MIGRATION_MARGIN_CAP_BYTES)
+    folder = os.path.dirname(os.path.abspath(db_path))
+    free = shutil.disk_usage(folder).free
+    if free < needed:
+        from pixlstash.startup_checks import StartupCheckError
+
+        mib = 1024 * 1024
+        raise StartupCheckError(
+            [
+                f"Insufficient disk space at '{folder}' to upgrade the library "
+                f"database: {free // mib} MB free, requires >= "
+                f"{math.ceil(needed / mib)} MB."
+            ]
+        )
+
+
 def _run_migrations(connection, db_path: str, db_exists: bool) -> None:
     try:
         from alembic import command
@@ -1125,6 +1255,7 @@ def _run_migrations(connection, db_path: str, db_exists: bool) -> None:
                 schema_compat.record_older_open(connection, script.get_heads())
                 connection.commit()
                 return
+            _refuse_migration_without_room(connection, config, db_path)
             with UpgradeNotice("the library database") as notice:
                 if set(schema_compat.library_revisions(connection)) != set(
                     script.get_heads()
@@ -1140,6 +1271,7 @@ def _run_migrations(connection, db_path: str, db_exists: bool) -> None:
                 connection.commit()
             return
         if table_names:
+            _refuse_migration_without_room(connection, config, db_path)
             logger.info(
                 "Existing database without Alembic version table detected; "
                 "stamping baseline and upgrading to head to apply missing columns."
