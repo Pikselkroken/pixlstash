@@ -1,8 +1,9 @@
 - Search and picture embeddings now run on ONNX Runtime instead of PyTorch.
   Your stored embeddings and scores stay valid: the new models give the same
-  results. After the update PixlStash downloads the new search model once
-  (about 600 MB). The old one, `laion/CLIP-ViT-B-32-laion2B-s34B-b79K`, is no
-  longer used and can be deleted in the Models tab.
+  results. After the update PixlStash downloads two new models once: the
+  search model (about 600 MB) and a small one for searching descriptions
+  (about 90 MB). The old search model, `laion/CLIP-ViT-B-32-laion2B-s34B-b79K`,
+  is no longer used and can be deleted in the Models tab.
 - JoyCaption now runs on llama.cpp. It needs about 6 GB of memory, runs on the
   GPU on Apple Silicon Macs with 16 GB of RAM or more, and needs about 10 GB
   of free RAM on the CPU instead of 38 GB. It downloads a new 5.8 GB model and
@@ -30,10 +31,10 @@
   them is now about 1 MB instead of about 500 MB, and each figure is posed
   in a fraction of a second. Poses can differ slightly from before, mostly
   in the hands and the standing knee.
-- The PixlStash tagger now runs on ONNX Runtime. Its tags, scores and
-  anomaly hints are the same as before, and it uses the model you already
-  downloaded. On a GPU it uses more memory per picture, so its batches can be
-  smaller.
+- The PixlStash tagger now runs on ONNX Runtime and uses the model you already
+  downloaded. On a GPU its tags, scores and anomaly hints are the same as
+  before. On the CPU a few can differ, because it uses 8-bit math there. On a
+  GPU it uses more memory per picture, so its batches can be smaller.
 - PixlStash no longer installs PyTorch. A pip install is several gigabytes
   smaller, and so is the desktop app's NVIDIA GPU download, which now holds
   ONNX Runtime with CUDA's libraries. A third-party plugin that uses PyTorch
