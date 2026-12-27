@@ -849,13 +849,20 @@ export const useDedupStore = defineStore("dedup", () => {
    * because a locked set freezes a whole stack: one frozen member takes its
    * deck's whole visible membership out with it.
    *
+   * An exclusion whose picture is no longer in the group is left out: the server
+   * refuses an excluded id that is not a member.
+   *
    * @param {Object} group
    * @returns {Array<number>}
    */
   function effectiveExcludedFor(group) {
     if (!group) return [];
-    const merged = new Set(excludedFor(group.signature));
-    for (const unit of unitsFor(group)) {
+    const units = unitsFor(group);
+    const members = new Set(units.flatMap((unit) => unit.pictureIds));
+    const merged = new Set(
+      excludedFor(group.signature).filter((id) => members.has(id)),
+    );
+    for (const unit of units) {
       if (unit.stackable) continue;
       for (const id of unit.pictureIds) merged.add(id);
     }
@@ -2441,6 +2448,9 @@ export const useDedupStore = defineStore("dedup", () => {
         if (mustRereadAfterVerdictError(err)) {
           await reconcileAfterUncertainMutation(err);
         }
+        if (isStaleGroupRefusal(err)) {
+          forgetUnlistedCovers(targets.slice(progress.done));
+        }
         return {
           failed: true,
           uncertain: isAmbiguousMutationError(err),
@@ -2480,10 +2490,31 @@ export const useDedupStore = defineStore("dedup", () => {
       if (mustRereadAfterVerdictError(err)) {
         await reconcileAfterUncertainMutation(err);
       }
+      if (isStaleGroupRefusal(err)) forgetUnlistedCovers([group]);
       return null;
     } finally {
       busy.value = false;
     }
+  }
+
+  /**
+   * Drop the chosen covers a refused stack can have failed on.
+   *
+   * A cover may be a stack member the group never lists, so the row cannot tell
+   * whether that picture still exists. After a refusal only a choice the re-read
+   * row still lists is kept.
+   *
+   * @param {Object[]} refusedGroups
+   */
+  function forgetUnlistedCovers(refusedGroups) {
+    const covers = { ...coverChoices.value };
+    for (const { signature } of refusedGroups) {
+      const row = groups.value.find((g) => g.signature === signature);
+      if (!unitForPictureId(unitsFor(row), covers[signature])) {
+        delete covers[signature];
+      }
+    }
+    coverChoices.value = covers;
   }
 
   /**
