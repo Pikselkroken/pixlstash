@@ -492,5 +492,9 @@
   "node": "join",
   "input": "string_a"
  },
+ "pixlstash_expression_input": {
+  "node": "period",
+  "input": "string"
+ },
  "pixlstash_workflow_type": "detailer"
 }

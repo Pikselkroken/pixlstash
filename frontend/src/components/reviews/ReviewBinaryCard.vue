@@ -195,7 +195,7 @@
 // and persisted (same preference key as the old overlay).
 import { withRef } from "../../utils/withRef.js";
 import { computed, inject, onUnmounted, reactive, ref, watch } from "vue";
-import { getThumbnails } from "../../api/pictures";
+import { getThumbnails, pictureMediaUrl } from "../../api/pictures";
 import { appendShareToken } from "../../utils/apiClient";
 import { useReviewSessionsStore } from "../../stores/useReviewSessionsStore";
 import {
@@ -308,7 +308,7 @@ const fellBack = reactive(new Set());
 
 function imgSrc(id, ext) {
   if (!backendUrl || id == null) return "";
-  if (ext) return appendShareToken(`${backendUrl}/pictures/${id}.${ext}`);
+  if (ext) return pictureMediaUrl(id, ext);
   return thumbSrc(id);
 }
 

@@ -12,6 +12,7 @@ holds a lock and would refuse a second caller.
 
 import io
 import json
+import logging
 import os
 import tempfile
 from datetime import datetime, timezone
@@ -605,18 +606,27 @@ class TestWhatIsLeftBehind:
         assert _here(server, fine).deleted is True
 
     def test_a_picture_stored_outside_the_library_is_not_copied(
-        self, server, owner, other, tmp_path
+        self, server, owner, other, tmp_path, caplog
     ):
         outside = tmp_path / "outside.png"
         outside.write_bytes(_png())
         stray = server.vault.db.run_task(_insert, Picture(file_path=str(outside)), [])
         fine = _add(server, _png())
 
-        body = _move(owner, other, [stray, fine]).json()
+        with caplog.at_level(logging.WARNING):
+            body = _move(owner, other, [stray, fine]).json()
 
         assert body["failed"] == [stray]
         assert body["moved"] == [fine]
         assert _here(server, stray).deleted is False
+        # An expected refusal: one warning, not an error with a traceback.
+        refused = [
+            record
+            for record in caplog.records
+            if record.name == "pixlstash.routes.pictures._library_move"
+            and f"Could not move picture {stray} " in record.getMessage()
+        ]
+        assert [(r.levelno, r.exc_info) for r in refused] == [(logging.WARNING, None)]
 
     def test_an_id_that_is_not_a_live_picture_is_not_reported_as_moved(
         self, server, owner, other

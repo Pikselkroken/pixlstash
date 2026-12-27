@@ -10,6 +10,7 @@ import {
 } from "../../composables/useConfirm";
 import AppButton from "./AppButton.vue";
 import AppDialog from "./AppDialog.vue";
+import LossBlock from "./LossBlock.vue";
 
 const primaryButton = ref(null);
 const dontShowAgain = ref(false);
@@ -49,6 +50,10 @@ onBeforeUnmount(unregisterConfirmHost);
     @close="settle(false)"
     @accept="settle(true)"
   >
+    <LossBlock
+      v-if="activeConfirm?.options.loss"
+      v-bind="activeConfirm.options.loss"
+    />
     <p class="confirm-dialog__message">
       {{ activeConfirm?.options.message }}
     </p>

@@ -9,21 +9,29 @@ See docs/backend_architecture.md §13.
 """
 
 import os
+import shutil
 import sqlite3
+import sys
 import threading
 import time
+from concurrent.futures import wait
 from contextlib import closing
+from pathlib import Path
 
 import pytest
 from alembic import command
 
+from pixlstash import database
 from pixlstash.database import (
     SQLITE_BUSY_TIMEOUT_S,
     SQLITE_CACHE_SIZE_KIB,
     SQLITE_JOURNAL_SIZE_LIMIT_BYTES,
+    SQLITE_POOL_MAX_OVERFLOW,
+    SQLITE_POOL_SIZE,
     VaultDatabase,
     create_configured_engine,
 )
+from pixlstash.services.restore import schema_upgrade
 from pixlstash.services.restore.schema_upgrade import _alembic_config
 from pixlstash.utils.sqlite_uri import sqlite_url
 from tests.utils import URI_HOSTILE_FOLDER
@@ -266,6 +274,80 @@ def test_snapshot_upgrade_url_survives_uri_characters(tmp_path):
     assert os.listdir(tmp_path) == [URI_HOSTILE_FOLDER]
     with closing(sqlite3.connect(snapshot)) as probe:
         assert probe.execute("SELECT version_num FROM alembic_version").fetchone()
+
+
+@pytest.fixture
+def installed_in_a_percent_folder(tmp_path, monkeypatch):
+    """Run the migrations from an install folder with a ``%`` in its name."""
+    source = Path(database.__file__).parent
+    package = tmp_path / "100% app" / "pixlstash"
+    ini, migrations = package / "alembic.ini", package / "migrations"
+    shutil.copytree(source / "migrations", migrations)
+    shutil.copy(source / "alembic.ini", ini)
+    monkeypatch.setattr(database, "__file__", str(package / "database.py"))
+    # Not through __file__: this function caches its answer for the process.
+    monkeypatch.setattr(schema_upgrade, "_alembic_paths", lambda: (ini, migrations))
+    # env.py puts the folder it runs from on sys.path.
+    monkeypatch.setattr(sys, "path", [*sys.path])
+
+
+@pytest.mark.usefixtures("installed_in_a_percent_folder")
+def test_vault_opens_when_the_install_folder_has_a_percent_sign(tmp_path):
+    db = VaultDatabase(str(tmp_path / "vault.db"))
+    try:
+        assert _pragma(db._engine, "journal_mode") == "wal"
+    finally:
+        db.close()
+
+
+@pytest.mark.usefixtures("installed_in_a_percent_folder")
+def test_snapshot_upgrades_when_the_install_folder_has_a_percent_sign(tmp_path):
+    snapshot = tmp_path / "snapshot.sqlite"
+
+    command.upgrade(_alembic_config(sqlite_url(snapshot)), "head")
+
+    with closing(sqlite3.connect(snapshot)) as probe:
+        assert probe.execute("SELECT version_num FROM alembic_version").fetchone()
+
+
+def test_a_write_proceeds_while_immediate_reads_fill_the_pool(vault_db):
+    """Slow reads on every pooled connection still leave the writer one."""
+    capacity = SQLITE_POOL_SIZE + SQLITE_POOL_MAX_OVERFLOW
+    entered, release = threading.Semaphore(0), threading.Event()
+
+    def slow_read(session):
+        session.connection().exec_driver_sql("SELECT 1")
+        entered.release()
+        release.wait(timeout=30)
+
+    def write_row(session):
+        session.connection().exec_driver_sql(
+            "UPDATE alembic_version SET version_num=version_num"
+        )
+        session.commit()
+        return "written"
+
+    readers = [
+        threading.Thread(
+            target=vault_db.run_immediate_read_task, args=(slow_read,), daemon=True
+        )
+        for _ in range(capacity)
+    ]
+    for reader in readers:
+        reader.start()
+    try:
+        for _ in range(capacity - 1):
+            assert entered.acquire(timeout=10), "a read never took its connection"
+        # Time for the last read to take the last connection, if it may.
+        entered.acquire(timeout=1)
+        write = vault_db.submit_task(write_row)
+        done, _ = wait([write], timeout=5)
+        assert write in done, "the write waited on a connection the reads held"
+    finally:
+        release.set()
+        for reader in readers:
+            reader.join(timeout=10)
+    assert write.result(timeout=5) == "written"
 
 
 def test_slow_writer_tasks_are_named_with_what_held_them(vault_db, monkeypatch):

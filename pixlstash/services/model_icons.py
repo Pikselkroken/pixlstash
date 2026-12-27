@@ -39,6 +39,7 @@ import os
 
 from pixlstash.pixl_logging import get_logger
 from pixlstash.services.model_mover import discard_partial
+from pixlstash.utils.atomic_write import replace_file
 from pixlstash.utils.path_utils import resolve_path_within
 
 logger = get_logger(__name__)
@@ -157,7 +158,7 @@ def store_icon(hub_path: str, data: bytes) -> str:
     try:
         with open(partial, "wb") as handle:
             handle.write(data)
-        os.replace(partial, target)
+        replace_file(partial, target)
     except OSError:
         discard_partial(partial)
         raise

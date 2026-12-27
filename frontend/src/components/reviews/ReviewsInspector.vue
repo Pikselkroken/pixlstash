@@ -56,7 +56,12 @@
               <v-icon size="16">mdi-dots-vertical</v-icon>
             </button>
           </template>
-          <div class="ctx-menu" role="menu">
+          <div
+            class="ctx-menu"
+            role="menu"
+            tabindex="-1"
+            @keydown="onMenuKeydown"
+          >
             <!-- No "Continue" for the review already on screen. -->
             <button
               v-if="!isSessionShown(s.id)"
@@ -189,6 +194,7 @@ import { useReviewSessionsStore } from "../../stores/useReviewSessionsStore";
 import { useSidebarStore } from "../../stores/useSidebarStore";
 import { useConfirm } from "../../composables/useConfirm";
 import { isReadOnly } from "../../utils/apiClient";
+import { onMenuKeydown } from "../../utils/menuKeyboard.js";
 import AppInspector from "../widgets/AppInspector.vue";
 import AppButton from "../widgets/AppButton.vue";
 import Tooltip from "../widgets/Tooltip.vue";
@@ -314,8 +320,10 @@ const archivedGroups = computed(() => {
 
 // A receipt now only exists for a kept ending, so the number is what is still
 // true in the library: the decided rows (`progress.done`, skips excluded).
+// "Decided", not "kept": on the receipt itself "kept" counts the cards left as
+// they were, which is only part of this number.
 function archivedSummary(a) {
-  const kept = a.progress?.done ?? 0;
+  const decided = a.progress?.done ?? 0;
   const t = whenOf(a);
   const when =
     t == null
@@ -324,7 +332,7 @@ function archivedSummary(a) {
           month: "short",
           day: "numeric",
         });
-  return when ? `${kept} kept · ${when}` : `${kept} kept`;
+  return when ? `${decided} decided · ${when}` : `${decided} decided`;
 }
 
 // Per-item delete: focus the next row's delete button, or the pane's title when

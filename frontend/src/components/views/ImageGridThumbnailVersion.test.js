@@ -368,6 +368,24 @@ describe("ImageGrid - the server owns the thumbnail URL", () => {
     wrapper.unmount();
   });
 
+  it("carries the share token on a video tile's file URL", async () => {
+    // A share link's viewer has no session cookie, so the token in the URL is
+    // its only credential; without it the `<video>` request is refused.
+    const wrapper = mountGrid();
+    await settle(wrapper);
+    seedCard(wrapper, {
+      format: "MP4",
+      thumbnail: "/api/v1/pictures/thumbnails/7.webp?v=1&st=tok",
+    });
+    wrapper.vm.visibleEnd = 1;
+    await settle(wrapper);
+
+    const video = wrapper.find("video.thumbnail-img");
+    expect(video.exists()).toBe(true);
+    expect(video.attributes("src")).toBe("/api/v1/pictures/7.mp4&st=tok");
+    wrapper.unmount();
+  });
+
   it("does not re-fetch a range it has already loaded", async () => {
     // Applying the server URL changes `allGridImages`, and the range bookkeeping
     // must not read that as work still outstanding.

@@ -30,7 +30,6 @@ vi.mock("../../utils/apiClient", () => ({
     delete: vi.fn().mockResolvedValue({ data: {} }),
   },
   isReadOnly: { value: false },
-  appendShareToken: (url) => url,
 }));
 
 import ReviewSessionView from "./ReviewSessionView.vue";

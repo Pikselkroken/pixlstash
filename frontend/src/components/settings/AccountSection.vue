@@ -23,6 +23,7 @@ import Tooltip from "../widgets/Tooltip.vue";
 import SettingsSection from "./SettingsSection.vue";
 import ConnectAgentDialog from "./ConnectAgentDialog.vue";
 import { errorDetail } from "../../utils/apiError";
+import { expiryDayError, expiryTime } from "../../utils/expiryDay";
 import { useLibrariesStore } from "../../stores/useLibrariesStore";
 import { useUserPrefsStore } from "../../stores/useUserPrefsStore";
 
@@ -33,7 +34,8 @@ const props = defineProps({
 const prefs = useUserPrefsStore();
 
 // --- Account auth state ---
-const settingsUsername = ref("");
+// Null until the account is read, "" when it has no username.
+const settingsUsername = ref(null);
 const settingsHasPassword = ref(false);
 const settingsLoading = ref(false);
 const settingsError = ref("");
@@ -68,6 +70,16 @@ const tokenStripMetadata = ref(true);
 const shareResourceOptions = ref([]);
 const shareResourceLoading = ref(false);
 const shareLinkCopied = ref(false);
+// What the token just made covers, as the form sent it: the reveal describes
+// that token, not whatever the form says afterwards. Null is the whole library.
+const createdShareResource = ref(null);
+
+// The route and the reveal wording for each kind of resource a share covers.
+const SHARE_RESOURCES = {
+  picture_set: { route: "set", label: "picture set" },
+  character: { route: "character", label: "character" },
+  project: { route: "project", label: "project" },
+};
 
 
 function resetForm() {
@@ -93,6 +105,7 @@ function resetForm() {
   tokenStripMetadata.value = true;
   shareResourceOptions.value = [];
   shareLinkCopied.value = false;
+  createdShareResource.value = null;
 }
 
 async function fetchSettingsAuth() {
@@ -189,8 +202,20 @@ const shareUrl = computed(() => {
   // trailing slash there would double the one the path starts with.
   const origin =
     prefs.publicUrl?.trim().replace(/\/$/, "") || window.location.origin;
-  const base = origin + window.location.pathname;
-  return `${base}?token=${newlyCreatedToken.value}`;
+  // The link opens on what the token covers, never on the page behind
+  // Settings: a whole-library link minted on /set/10 looked like a share of
+  // set 10, and a set link minted there opened on the wrong set.
+  const res = createdShareResource.value;
+  const path = res ? `/${SHARE_RESOURCES[res.type].route}/${res.id}` : "/";
+  return `${origin}${path}?token=${newlyCreatedToken.value}`;
+});
+
+// What the reveal says the link gives access to.
+const shareAccessText = computed(() => {
+  const res = createdShareResource.value;
+  return res
+    ? `the chosen ${SHARE_RESOURCES[res.type].label}`
+    : "your whole library";
 });
 
 async function copyShareLink() {
@@ -204,22 +229,8 @@ async function copyShareLink() {
 }
 
 async function createUserToken() {
-  tokensError.value = "";
-  if (tokenExpiresAt.value) {
-    const chosen = new Date(tokenExpiresAt.value);
-    const today = new Date();
-    today.setHours(0, 0, 0, 0);
-    if (chosen < today) {
-      tokensError.value = "Expiry date must be in the future.";
-      return;
-    }
-    const maxDate = new Date();
-    maxDate.setFullYear(maxDate.getFullYear() + 1);
-    if (chosen > maxDate) {
-      tokensError.value = "Expiry date cannot be more than 1 year from now.";
-      return;
-    }
-  }
+  tokensError.value = expiryDayError(tokenExpiresAt.value);
+  if (tokensError.value) return;
   const description = tokenDescription.value.trim() || null;
   tokensLoading.value = true;
   try {
@@ -229,7 +240,7 @@ async function createUserToken() {
       resource_type:
         tokenScope.value === "READ" ? tokenResourceType.value : null,
       resource_id: tokenScope.value === "READ" ? tokenResourceId.value : null,
-      expires_at: tokenExpiresAt.value || null,
+      expires_at: expiryTime(tokenExpiresAt.value),
       include_attachments:
         tokenScope.value === "READ" && tokenResourceType.value === "project"
           ? tokenIncludeAttachments.value
@@ -238,6 +249,12 @@ async function createUserToken() {
       strip_metadata: tokenScope.value === "READ" && tokenStripMetadata.value,
     });
     newlyCreatedToken.value = created?.token || "";
+    // The server refuses a resource type without an id, so a created READ
+    // token covers either both or neither.
+    createdShareResource.value =
+      tokenScope.value === "READ" && tokenResourceType.value
+        ? { type: tokenResourceType.value, id: tokenResourceId.value }
+        : null;
     tokenDialogOpen.value = Boolean(newlyCreatedToken.value);
     if (newlyCreatedToken.value) createTokenDialogOpen.value = false;
     tokenDescription.value = "";
@@ -403,7 +420,15 @@ watch(
 <template>
   <div class="account-pane">
     <!-- ── Account ───────────────────────────────────────────────────── -->
-    <SettingsSection title="Account" first>
+    <SettingsSection
+      title="Account"
+      :desc="
+        settingsUsername === ''
+          ? 'Updating the password signs you out. Sign in again with the new password and a username you choose.'
+          : ''
+      "
+      first
+    >
       <div class="account-meta">
         <span class="account-meta__label">Username</span>
         <span class="account-meta__value">
@@ -690,6 +715,9 @@ watch(
           clearable
           :disabled="tokensLoading"
         />
+        <div v-if="!tokenResourceType" class="account-token-warning">
+          No resource chosen: anyone with the link can see your whole library.
+        </div>
         <v-select
           v-if="tokenResourceType"
           v-model="tokenResourceId"
@@ -780,8 +808,8 @@ watch(
       </div>
       <template v-if="shareUrl">
         <div class="account-token-warning">
-          Share this URL - anyone with it gets read access to the selected
-          resource.
+          Share this URL - anyone with it gets read access to
+          {{ shareAccessText }}.
         </div>
         <div class="account-token-value-row">
           <div class="account-token-value account-token-value--url">
