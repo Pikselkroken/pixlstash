@@ -1219,7 +1219,8 @@ def _run_migrations(connection, db_path: str, db_exists: bool) -> None:
         raise RuntimeError(f"Alembic config missing. Expected {expected}.")
 
     config = Config(str(alembic_ini))
-    config.set_main_option("script_location", str(migrations_dir))
+    # Alembic reads "%" in an option as the start of a placeholder.
+    config.set_main_option("script_location", str(migrations_dir).replace("%", "%%"))
     config.attributes["sqlalchemy_url"] = sqlite_url(db_path)
     # The registered-library opener has already validated this exact
     # connection. Alembic must use it rather than reopening the path and giving
