@@ -21,11 +21,7 @@ import threading
 import pytest
 
 from pixlstash.hub.workflows import model_ghost_names
-from pixlstash.services.model_shelf_service import (
-    fetch_models,
-    resolve_recipe_models,
-    update_models,
-)
+from pixlstash.services.model_shelf_service import fetch_models, resolve_recipe_models
 from pixlstash.services.model_workflow_sets import (
     WorkflowSetRefusedError,
     create_set,
@@ -412,12 +408,17 @@ class TestCollisionIsAMerge:
         first = write_model(tmp_path / "one" / "a.safetensors")
         second = write_model(tmp_path / "two" / "b.safetensors")
         digest = hashlib.sha256(second.read_bytes()).hexdigest()
-        first_id = register(hub, first)
-        second_id = register(hub, second, sha256=digest)
-        if kept:
-            update_models(hub, [first_id], {"file_kind": kept})
-        if dropped:
-            update_models(hub, [second_id], {"file_kind": dropped, "kind": "lora"})
+        first_id = register(hub, first, file_kind=kept or "checkpoint")
+        second_id = register(
+            hub, second, sha256=digest, file_kind=dropped or "checkpoint"
+        )
+        with hub.transaction() as conn:
+            for model_id, decided in ((first_id, kept), (second_id, dropped)):
+                if decided:
+                    conn.execute(
+                        "UPDATE model SET file_kind_decided = 1 WHERE id = ?",
+                        (model_id,),
+                    )
 
         CheckpointHashTask(hub, [queued(hub, first_id, first)]).run()
 
