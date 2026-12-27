@@ -1084,7 +1084,7 @@ class TestPromotingAFirstImport:
             server.library_registry, "finish_pending_import", hub_locked
         )
 
-        with pytest.raises(LibrarySwitchError):
+        with pytest.raises(LibrarySwitchError, match="Restart PixlStash"):
             server.library_switch.promote_pending_vault(pending_library)
 
         monkeypatch.undo()

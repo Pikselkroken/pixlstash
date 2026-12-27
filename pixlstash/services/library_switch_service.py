@@ -655,10 +655,17 @@ class LibrarySwitchService:
                 self._reopen_after_promotion(current, renamed=renamed)
                 if isinstance(exc, LibrarySwitchError):
                     raise
+                # A second finish is refused once vault.db exists. The startup
+                # sweep clears the mark instead.
+                next_step = (
+                    "Restart PixlStash to finish it."
+                    if renamed
+                    else "The import can be finished again."
+                )
                 raise LibrarySwitchError(
                     f'Could not finish the import into "{library.name}": {exc}. '
-                    "Nothing was indexed twice and no picture was touched; the "
-                    "import can be finished again."
+                    "Nothing was indexed twice and no picture was touched. "
+                    f"{next_step}"
                 ) from exc
 
             self._reopen_after_promotion(promoted, renamed=True)
