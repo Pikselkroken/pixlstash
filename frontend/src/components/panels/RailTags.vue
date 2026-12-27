@@ -359,7 +359,7 @@
                 type="button"
                 :aria-label="removeLabel(t)"
                 :disabled="tagActionLoading.includes(t.name)"
-                @click="onRemoveClick(t)"
+                @click="onRemoveClick(t, $event)"
                 @mouseenter="removeHot = isSelected(t.name)"
                 @mouseleave="removeHot = false"
               >
@@ -482,7 +482,7 @@
                 many ? `Accept ${p.tag} on ${p.count}` : `Accept ${p.tag}`
               "
               :disabled="predActionLoading.includes(p.tag)"
-              @click="onAcceptClick(p)"
+              @click="onAcceptClick(p, $event)"
             >
               <v-icon size="12">mdi-check</v-icon>
             </button>
@@ -1079,15 +1079,15 @@ function removeLabel(t) {
 }
 
 /** A selected chip's × removes the whole selection. */
-function onRemoveClick(t) {
-  void keepChipFocus(() =>
+function onRemoveClick(t, event) {
+  void keepChipFocus(event, () =>
     isSelected(t.name) ? removeSelection() : removeAndReject(t),
   );
 }
 
 /** ✓ on a rejected chip: the tag is added, and its chip leaves this list. */
-function onAcceptClick(p) {
-  void keepChipFocus(() => confirmPredictionOnAll(p));
+function onAcceptClick(p, event) {
+  void keepChipFocus(event, () => confirmPredictionOnAll(p));
 }
 
 /**
@@ -1095,9 +1095,11 @@ function onAcceptClick(p) {
  * accepting a rejected tag). If that leaves focus on the page, put it on the
  * chip now in the same place in the same list, the one before when it was
  * the last, or the tag field when the list is empty, so a keyboard user
- * goes on from where they were.
+ * goes on from where they were. A mouse click (its `detail` counts it) leaves
+ * focus on the page: the next key is the lightbox's or the grid's.
  */
-async function keepChipFocus(action, from = document.activeElement) {
+async function keepChipFocus(event, action, from = document.activeElement) {
+  if (event.detail) return action();
   const chipEl = from?.closest?.(".rail-chip");
   const list = chipEl?.closest(".rail-tags__applied, .rail-tags__rejected");
   if (!list || !rootRef.value?.contains(list)) return action();
@@ -1256,9 +1258,9 @@ async function menuMove(groupId) {
   await tagGroups.moveTags(names, groupId);
 }
 
-async function menuRemove() {
+async function menuRemove(event) {
   contextOpen.value = false;
-  await keepChipFocus(removeSelection, chipMenuTrigger);
+  await keepChipFocus(event, removeSelection, chipMenuTrigger);
 }
 
 function startNaming() {
@@ -1339,7 +1341,7 @@ function onWindowKeydown(e) {
   } else if (!isTypingTarget(e.target)) {
     if (e.key === "Escape") act = clearSelection;
     else if (e.key === "Delete" || e.key === "Backspace") {
-      act = () => keepChipFocus(removeSelection, e.target);
+      act = () => keepChipFocus(e, removeSelection, e.target);
     }
   }
   if (!act) return;

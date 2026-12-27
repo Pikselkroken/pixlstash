@@ -588,6 +588,21 @@ describe("selecting tags", () => {
     expect(document.activeElement).toBe(wrapper.find(".rail-tags__input").element);
   });
 
+  it("a mouse click on the only chip's × leaves the keys to the page", async () => {
+    bulkFetchTags.mockResolvedValueOnce([
+      { id: 5, tags: [{ id: 51, tag: "rain" }] },
+    ]);
+    bulkFetchTags.mockResolvedValue([{ id: 5, tags: [] }]);
+    const wrapper = await mountTags([5]);
+    const x = chip(wrapper, "rain").find(".rail-chip__x").element;
+    x.focus();
+    x.dispatchEvent(new MouseEvent("click", { bubbles: true, detail: 1 }));
+    await flush();
+    expect(bulkRemoveTag).toHaveBeenCalled();
+    expect(wrapper.find(".rail-tags__applied .rail-chip").exists()).toBe(false);
+    expect(document.activeElement).toBe(document.body);
+  });
+
   it("Esc in the tag field gives focus back to what had it", async () => {
     const wrapper = await mountTags([5]);
     const before = document.createElement("button");
