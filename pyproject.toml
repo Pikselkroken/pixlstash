@@ -180,6 +180,7 @@ pixlstash = [
     "image_plugins/built-in/*.py",
     "training_plugins/ai_toolkit/trainer_hook/*.py",
     "data/anchors/*.npy",
+    "data/licenses/*",
     "data/skin_detail/*",
     "data/studio_figures/*",
     "data/comfyui-workflows/built-in/*.json",

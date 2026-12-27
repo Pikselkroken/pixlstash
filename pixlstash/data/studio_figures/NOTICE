@@ -4,6 +4,7 @@ per unit of height, with its rig, skinning weights and faces. It was made by
 running Anny 0.6.2 (https://github.com/naver/anny), Copyright 2025 NAVER Corp.,
 licensed under the Apache License, Version 2.0:
 https://www.apache.org/licenses/LICENSE-2.0
+The full text is in ../licenses/Apache-2.0.txt.
 
 Anny's body data comes from MakeHuman's MPFB2 assets, released under
 Creative Commons CC0 1.0 Universal.
