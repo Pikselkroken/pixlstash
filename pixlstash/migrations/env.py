@@ -78,7 +78,9 @@ def _foreign_key_violations(connection) -> Counter:
     renumbers rowids of any table without an ``INTEGER PRIMARY KEY``, so the
     same pre-existing orphan would otherwise look like a new one. A rebuild
     renumbers the foreign keys too, because it writes them back in any order,
-    so the key is named by its column (no key here spans two).
+    so the key is named by its column. That works as long as no key spans two
+    columns and no migration renames a key's table or column: after a rename
+    an orphan from before the run would count as a new one.
     """
     rows = connection.execute(text("PRAGMA foreign_key_check")).all()
     columns = {

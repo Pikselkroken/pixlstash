@@ -203,6 +203,10 @@ def set_aside_unusable_vault(vault_path: str) -> str:
     whatever catalogue it does hold - somebody who deletes it to get the app
     started has thrown away work they could still have recovered.
 
+    Only a database that was read and has no table needs no "yes", because it
+    holds nothing: ``_register_first_library`` moves one out of the way of an
+    import.
+
     Returns:
         The path the vault was renamed to.
     """
