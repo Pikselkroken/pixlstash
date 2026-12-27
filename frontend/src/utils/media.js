@@ -278,6 +278,36 @@ function _readAllWebkitDirectoryEntries(reader) {
   });
 }
 
+// Folders a NAS or a drive keeps for its own thumbnails, recycle bin and
+// snapshots: the backend's `SYSTEM_FOLDER_NAMES` (`utils/media_files.py`).
+const SYSTEM_FOLDER_NAMES = new Set([
+  "@eadir",
+  "#recycle",
+  "#snapshot",
+  "@recycle",
+  "@recently-snapshot",
+  "$recycle.bin",
+  "system volume information",
+  "lost+found",
+]);
+
+function _isHiddenFolderName(name) {
+  return name.startsWith(".") || SYSTEM_FOLDER_NAMES.has(name.toLowerCase());
+}
+
+/**
+ * True for a file a folder picker found in a hidden or system folder, which
+ * the import leaves out as the server's own scans do. The picked folder itself
+ * is not judged, so the user can still pick such a folder.
+ *
+ * @param {File} file
+ * @returns {boolean}
+ */
+export function isInHiddenFolder(file) {
+  const folders = (file.webkitRelativePath || "").split("/").slice(1, -1);
+  return folders.some(_isHiddenFolderName);
+}
+
 async function _collectFromWebkitEntry(entry, uniqueMap, accept, unreadable) {
   if (!entry) return;
   if (entry.isFile) {
@@ -307,6 +337,7 @@ async function _collectFromWebkitEntry(entry, uniqueMap, accept, unreadable) {
   // A folder whose listing failed part-way still gives up what it listed.
   if (listing.error) _noteUnreadable(unreadable, entry, listing.error);
   for (const child of listing.entries) {
+    if (child.isDirectory && _isHiddenFolderName(child.name)) continue;
     await _collectFromWebkitEntry(child, uniqueMap, accept, unreadable);
   }
 }

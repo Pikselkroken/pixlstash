@@ -630,7 +630,9 @@ The component is presentational: it holds a hidden file input and a hidden
 folder input (*Copy in folder…*, `webkitdirectory`: the folder and every
 subfolder in it), clears each one's `value` after
 each `change` so the same files can be chosen twice in a row, and
-hands the chosen files up **unfiltered**. `ImageGrid.importChosenFiles` drops
+hands the chosen files up **unfiltered**. `ImageGrid.importChosenFiles` leaves
+out the files of a hidden or system folder inside the chosen one
+(`isInHiddenFolder`), then drops
 what PixlStash cannot read, against the same `isSupportedImportFile` and under
 the same `import-unsupported-files` notice key the two drop paths use — an OS
 picker's `accept` is advisory, so a button that skipped it would be the one
@@ -4416,6 +4418,7 @@ anything outside the file can reach them.
 | `isModelFile(file)` | `.safetensors` — what the model shelf catalogues, not something the picture importer ever takes. |
 | `isImportOrModelFile(file)` | `isSupportedImportFile` OR `isModelFile`: what a drop counts as found. The drop targets walk with it and import only the pictures, since the window's handler puts the model files on the shelf wherever they are dropped; a drop with nothing else in it is not reported as unsupported. |
 | `extractSupportedImportFilesFromDataTransfer(dataTransfer, { accept, onUnreadable })` | Async; recursively resolves `FileSystemEntry` trees via WebKit directory API, keeps what `accept` allows (default `isSupportedImportFile`), deduplicates by `path::size::lastModified`, where the path is the file's place in the drop without its leading `/` (the name for a file no walk found), so `a/x.png` and `b/x.png` are both kept. Call it ONCE per drop: Safari empties the DataTransfer on the first `await`, so a caller wanting two kinds out of one drop widens `accept` and splits the result. A file or folder the browser cannot read (a `readEntries` or `file()` error, a reader that will not open) is skipped and counted, never waited on, and a folder that fails part-way keeps what it listed; after the walk, if any were skipped, `onUnreadable({count, examples})` is called once with up to five of their paths. The return is still the readable files. |
+| `isInHiddenFolder(file)` | True for a file of a folder picker that lies, below the picked folder, in a dot-folder or in a folder a NAS or a drive keeps for itself (`@eaDir`, `#recycle`, `$RECYCLE.BIN`): the backend's `is_hidden_entry` rule. The drop walk skips the same folders below the dropped one. |
 | `importRelativePath(file)` | The path a walked file had in the drop (`/holiday/beach/x.png`), held in a module `WeakMap` beside the `File`; `""` for a picked file or one no walk found. `ImageImporter` sends it as the file's `relpath` (integration §10.1). |
 | `unreadableDropReporter(dataTransfer)` | An `onUnreadable` that warns through `useNoticeStore` (key `import-unreadable-items`): *1 item could not be read and was skipped* / *N items could not be read and were skipped*. A module `WeakSet` of drops makes it warn once per drop when the window's handler and the element under the pointer both walk it. Every import drop passes one: `useWindowFileImport`, `useGridDragDrop`, the two `SideBar.vue` row drops and `PhotosImportDialog`. |
 
