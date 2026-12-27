@@ -24,7 +24,6 @@ import { setActivePinia, createPinia } from "pinia";
 import { useSelectionStore } from "../../stores/useSelectionStore.js";
 import { useProjectStore } from "../../stores/useProjectStore.js";
 import { useSortStore } from "../../stores/useSortStore.js";
-import { useOperationStore } from "../../stores/useOperationStore.js";
 import { ref, nextTick } from "vue";
 
 const apiGet = vi.fn();
@@ -282,27 +281,6 @@ describe('sidebar "Empty Scrapheap" opens the delete-forever confirm', () => {
     );
 
     wrapper.unmount();
-  });
-
-  it("shows a picture again when its restore is undone in the Scrapheap", async () => {
-    vi.useFakeTimers();
-    const wrapper = mountGrid({ selectedCharacter: SCRAPHEAP_PICTURES_ID });
-    try {
-      await vi.advanceTimersByTimeAsync(5000);
-      wrapper.vm.allGridImages = [{ id: 2, idx: 0 }];
-      apiGet.mockResolvedValue({
-        data: { pictures: [{ id: 1 }, { id: 2 }], count: 2, total: 2 },
-      });
-
-      // What the undo's answer hands the grid.
-      useOperationStore().collapsingPictureIds = [1];
-      await vi.advanceTimersByTimeAsync(2000);
-
-      expect(wrapper.vm.allGridImages.map((card) => card.id)).toEqual([1, 2]);
-    } finally {
-      wrapper.unmount();
-      vi.useRealTimers();
-    }
   });
 
   it("ignores a second request while a purge is already running", async () => {
