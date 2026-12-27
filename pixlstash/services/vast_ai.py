@@ -122,7 +122,16 @@ def store_key(key: str) -> None:
                 handle.write(key)
             os.replace(staged, _key_path)
         except BaseException:
-            _delete(staged)
+            try:
+                _delete(staged)
+            except OSError as cleanup_exc:
+                # Logged, not raised: the write's own failure is the cause. The
+                # file left behind was made for this account only.
+                logger.error(
+                    "The unfinished Vast.ai key file %s could not be removed: %s",
+                    staged,
+                    cleanup_exc,
+                )
             raise
     _balance_cache.update(at=0.0, key=None, usd=None, error=None)
 

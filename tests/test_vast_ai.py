@@ -195,6 +195,25 @@ def test_the_key_is_stored_for_this_account_only_and_forgotten(tmp_path):
         vast_ai.forget_key()
 
 
+def test_a_failed_key_cleanup_keeps_the_writes_own_error(tmp_path, monkeypatch):
+    vast_ai.keep_key_in(str(tmp_path))
+    unlink = os.unlink
+
+    def no_replace(src, dst):
+        raise OSError("test-replace-failed")
+
+    def held(path):
+        # The first delete clears an old staged file; the cleanup one fails.
+        if os.path.exists(path):
+            raise PermissionError("test-file-held")
+        unlink(path)
+
+    monkeypatch.setattr(vast_ai.os, "replace", no_replace)
+    monkeypatch.setattr(vast_ai.os, "unlink", held)
+    with pytest.raises(OSError, match="test-replace-failed"):
+        vast_ai.store_key("test-vast-key-abc")
+
+
 def test_a_key_with_spaces_is_not_a_key():
     assert not vast_ai.is_key("two words here")
     assert not vast_ai.is_key("short")
