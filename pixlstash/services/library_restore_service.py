@@ -33,7 +33,6 @@ command undoes.
 from __future__ import annotations
 
 import json
-import ntpath
 import os
 import shutil
 import sqlite3
@@ -209,9 +208,10 @@ def _safe_member_target(member: tarfile.TarInfo, root: str) -> Optional[str]:
             regular file nor such a hard link) or is not something a backup
             archive contains.
     """
-    # Windows-authored archives can carry backslashes. Normalise before any
-    # check, so traversal is evaluated against the name that will be used.
-    name = member.name.replace("\\", "/")
+    # What steers a path here: on Windows a backslash separates folders, elsewhere
+    # it is a character of the name. Normalise before any check, so traversal is
+    # evaluated against the name that will be used.
+    name = member.name.replace(os.sep, "/")
     while name.startswith("./"):
         name = name[2:]
     if not name or name != os.path.normpath(name).replace(os.sep, "/"):
@@ -222,12 +222,11 @@ def _safe_member_target(member: tarfile.TarInfo, root: str) -> Optional[str]:
         raise RestoreError(
             f"Refusing archive member outside the archive: {member.name}"
         )
-    # Checked on every platform, not just Windows, and deliberately so. A
-    # component like `C:evil` makes `os.path.join` discard everything to its
-    # left *on Windows only*, so a POSIX-only gate would never see the escape
-    # it causes. Refusing it everywhere makes the Linux suite proof about the
-    # Windows behaviour, and no backup this writes ever contains one.
-    if any(ntpath.splitdrive(part)[0] for part in name.split("/")):
+    # A component like `C:evil` makes `os.path.join` discard everything to its
+    # left on Windows. Elsewhere it is an ordinary name (a folder called "9:16")
+    # and `splitdrive` finds no drive. The suite runs this with Windows' own path
+    # module, so the refusal is proved on Linux too.
+    if any(os.path.splitdrive(part)[0] for part in name.split("/")):
         raise RestoreError(
             f"Refusing archive member with a drive-qualified name: {member.name}"
         )
