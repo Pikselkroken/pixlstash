@@ -91,25 +91,44 @@ def _is_same_picture(snap: dict, live: dict) -> bool:
     return False
 
 
-def _on_a_followed_file(
-    image_root: str, pictures: dict[int, dict], followed: set[int], placed: set[int]
+def _on_another_pictures_file(
+    image_root: str,
+    pictures: dict[int, dict],
+    live_pictures: dict[int, dict],
+    followed: set[int],
+    placed: set[int],
 ) -> set[int]:
-    """The pictures at a path that is a followed picture's file now.
+    """The pictures at a path that is another picture's file now.
+
+    That is a followed picture, or a live one the snapshot may not know. A live
+    row with the same content is the same file, imported again: it takes nothing.
 
     Args:
         image_root: The vault's image root.
         pictures: The copy's picture rows by id, as the follow step left them.
+        live_pictures: The live library's picture rows by id.
         followed: Pictures it gave the place of the live library.
         placed: Pictures known to be where their row says.
     """
 
-    def file_of(pid: int) -> str:
-        path = ImageUtils.resolve_picture_path(image_root, pictures[pid]["file_path"])
+    def file_of(row: dict) -> str:
+        path = ImageUtils.resolve_picture_path(image_root, row["file_path"])
         return os.path.normcase(os.path.normpath(path)) if path else ""
 
-    files = {file_of(pid) for pid in followed}
+    unsure = {pid: file_of(row) for pid, row in pictures.items() if pid not in placed}
+    if not any(unsure.values()):
+        return set()
+    files = {file_of(pictures[pid]) for pid in followed}
+    live_shas = {file_of(row): row["pixel_sha"] for row in live_pictures.values()}
+
+    def holds_other_content(pid: int, file: str) -> bool:
+        shas = (live_shas.get(file), pictures[pid]["pixel_sha"])
+        return None not in shas and shas[0] != shas[1]
+
     return {
-        pid for pid in pictures if files and pid not in placed and file_of(pid) in files
+        pid
+        for pid, file in unsure.items()
+        if file and (file in files or holds_other_content(pid, file))
     }
 
 
@@ -412,7 +431,7 @@ class SchemaUpgradeMixin:
 
         Returns:
             The pictures that must count as missing although a file is at their
-            path: a file followed there is another picture's.
+            path: it is another picture's file now.
         """
         live_pictures, live_folders = self._vault.db.run_immediate_read_task(
             _read_locations
@@ -531,7 +550,9 @@ class SchemaUpgradeMixin:
             for pid, live in same.items()
             if pictures[pid]["file_path"] == live["file_path"]
         }
-        return _on_a_followed_file(image_root, pictures, followed, placed)
+        return _on_another_pictures_file(
+            image_root, pictures, live_pictures, followed, placed
+        )
 
     def _merge_readded_folders(self, snapshot_path: str) -> None:
         """Leave one reference folder per directory in a full restore's copy.

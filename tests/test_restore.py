@@ -1166,6 +1166,29 @@ def test_restore_gives_a_file_to_one_picture_only(server, mode):
     assert _get_picture(server, ids[old]).file_path == new
 
 
+@pytest.mark.parametrize("newer_sha, missing", [("sha-newer", 1), ("sha-older", 0)])
+def test_restore_leaves_a_reused_name_to_the_picture_added_since(
+    server, newer_sha, missing
+):
+    """The snapshot does not know the picture that has the file name now. With
+    the same content it is the old file, added again, and that one comes back."""
+    _create_file(server, "reused.jpg")
+    pid = _add_picture(server, "reused.jpg", pixel_sha="sha-older").id
+    cp = server.vault.snapshot_service.create_snapshot("MANUAL")
+
+    def _replace(session):
+        session.delete(session.get(Picture, pid))
+        session.add(Picture(id=pid + 1, file_path="reused.jpg", pixel_sha=newer_sha))
+        session.commit()
+
+    server.vault.db.run_task(_replace)
+
+    report = server.vault.restore_service.restore_full(cp.id)
+
+    assert report.missing_files_count == missing
+    assert (_get_picture(server, pid) is None) == bool(missing)
+
+
 @pytest.mark.parametrize("mode", ["full", "picture"])
 @pytest.mark.parametrize("change", ["added", "relocated", "same"])
 def test_restore_follows_a_file_into_its_reference_folder(
