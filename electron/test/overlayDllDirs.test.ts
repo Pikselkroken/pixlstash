@@ -3,7 +3,7 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { describe, it } from 'node:test';
-import { overlayDllDirs } from '../src/backend/ServerProcess';
+import { overlayDllDirs, rocmLibraryPath } from '../src/backend/ServerProcess';
 
 describe('overlayDllDirs — a Windows overlay hands torch its CUDA DLLs', () => {
   it('lists each nvidia folder that holds DLLs once, and nothing else', () => {
@@ -38,5 +38,21 @@ describe('overlayDllDirs — a Windows overlay hands torch its CUDA DLLs', () =>
     } finally {
       rmSync(overlay, { recursive: true, force: true });
     }
+  });
+});
+
+describe('rocmLibraryPath — the AMD overlay finds ROCm\'s libraries', () => {
+  const migraphx = (overlay: string) => (path: string) =>
+    path === join(overlay, 'onnxruntime', 'capi', 'libonnxruntime_providers_migraphx.so');
+
+  it('puts ROCm\'s library folder first for the AMD overlay', () => {
+    assert.equal(rocmLibraryPath('/o', undefined, '/opt/rocm/lib', migraphx('/o')), '/opt/rocm/lib');
+    assert.equal(rocmLibraryPath('/o', '/usr/local/lib', '/opt/rocm/lib', migraphx('/o')), '/opt/rocm/lib:/usr/local/lib');
+  });
+
+  it('leaves the variable alone for another overlay, no overlay, or no ROCm', () => {
+    assert.equal(rocmLibraryPath('/o', '/x', '/opt/rocm/lib', () => false), undefined);
+    assert.equal(rocmLibraryPath(null, '/x', '/opt/rocm/lib', () => true), undefined);
+    assert.equal(rocmLibraryPath('/o', '/x', null, migraphx('/o')), undefined);
   });
 });

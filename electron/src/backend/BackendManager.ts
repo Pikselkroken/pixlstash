@@ -1,7 +1,16 @@
 import { spawn } from 'node:child_process';
-import { createWriteStream, mkdirSync } from 'node:fs';
-import { mkdir, readdir, rm, rmdir, readFile, writeFile, access } from 'node:fs/promises';
+import {
+  createWriteStream,
+  existsSync,
+  lstatSync,
+  mkdirSync,
+  readdirSync,
+  realpathSync,
+  statSync,
+} from 'node:fs';
+import { cp, mkdir, readdir, rename, rm, rmdir, readFile, writeFile, access } from 'node:fs/promises';
 import { dirname, join, resolve, sep } from 'node:path';
+import { isSameOrInside } from './LibraryRecovery';
 import { SAFE_PATH } from './pythonFlags';
 import {
   Accel,
@@ -9,6 +18,7 @@ import {
   ONNX_PACKAGE,
   ORT_GPU_CUDA_PINS,
   ORT_GPU_PIN,
+  OVERLAY_MARKER,
   RETIRED_ACCELS,
   activeAccelPath,
   bundledInterpreter,
@@ -16,6 +26,9 @@ import {
   isAccel,
   isRetired,
   isRetiredWithoutReplacement,
+  normalizeBackendsRoot,
+  ROCM_LIBRARIES,
+  rocmLibraryDir,
   overlayDir,
   overlayMarkerPath,
   pipIndexUrl,
@@ -65,7 +78,7 @@ export function announcedBytes(line: string): number {
 export interface OverlayMeta {
   accel: Accel;
   /**
-   * The `onnxruntime-gpu` version installed. Absent on overlays written by an
+   * The `onnxruntime-gpu` or `onnxruntime-migraphx` version installed. Absent on overlays written by an
    * app version that installed PyTorch into the overlay; those carried a
    * `torch` field instead, and {@link planOverlayPrune} removes their torch.
    */
@@ -94,19 +107,148 @@ export interface DistInfo {
  * GPU accelerators that can be layered on top of the bundled CPU/Metal env, plus
  * the retired ones whose overlays may still be on disk (see RETIRED_ACCELS).
  */
-export const OVERLAY_ACCELS: Accel[] = ['cu132', 'cu128', 'rocm'];
+export const OVERLAY_ACCELS: Accel[] = ['cu132', 'migraphx', 'cu128', 'rocm'];
 
 /** The only package index an overlay installs from, unless the user set a mirror. */
 const PYPI_INDEX = 'https://pypi.org/simple';
+
+/** The first file an install writes into a pack folder; {@link OVERLAY_MARKER} is the last. */
+const CONSTRAINTS = 'constraints.txt';
+
+/**
+ * Refuse a pack folder that PixlStash did not make. A location can be any
+ * folder, so what is called `rocm` there may be the user's own. Every install
+ * holds one of the two marks from its first file on; an empty folder is one
+ * that stopped before that, and nothing is lost with it.
+ */
+function requirePackFolder(dir: string): void {
+  if (!existsSync(dir)) return;
+  if ([OVERLAY_MARKER, CONSTRAINTS].some((mark) => existsSync(join(dir, mark)))) return;
+  if (statSync(dir).isDirectory() && readdirSync(dir).length === 0) return;
+  throw new Error(
+    `${dir} already exists, and PixlStash does not recognise it as one of its GPU installs. Using ` +
+      'this location would delete it with everything in it. Choose a different folder, or move or ' +
+      'delete that one first.',
+  );
+}
+
+/**
+ * Delete a pack folder, its mark last. A delete that stops half-way then leaves
+ * a folder that still counts as PixlStash's own, and no longer as installed.
+ */
+async function deletePack(dir: string): Promise<void> {
+  requirePackFolder(dir);
+  // Of a link only the link goes: the files behind it are not looked at.
+  if (lstatSync(dir, { throwIfNoEntry: false })?.isDirectory()) {
+    const marker = join(dir, OVERLAY_MARKER);
+    if (existsSync(marker)) await rename(marker, join(dir, CONSTRAINTS));
+    for (const name of await readdir(dir)) {
+      if (name !== CONSTRAINTS) await rm(join(dir, name), { recursive: true, force: true });
+    }
+  }
+  await rm(dir, { recursive: true, force: true });
+}
+
+/** `path` and every folder above it. */
+function withParents(path: string): string[] {
+  const parent = dirname(path);
+  return parent === path ? [path] : [path, ...withParents(parent)];
+}
+
+/**
+ * True when `path` is `folder` or lies inside it on the disk, however the two
+ * are spelled. A mapped drive, a short name or a letter case the drive ignores
+ * does not show in a path, so the folders' own numbers are compared. A drive
+ * that numbers nothing gives 0 for every folder; the real paths decide there.
+ */
+function liesInside(path: string, folder: string): boolean {
+  // A path that is not there yet lies where its nearest existing parent does.
+  const there = withParents(path).find((p) => existsSync(p));
+  if (there === undefined) return false;
+  const real = realpathSync(there);
+  if (isSameOrInside(real, realpathSync(folder))) return true;
+  const { dev, ino } = statSync(folder, { bigint: true });
+  if (ino === 0n) return false;
+  return withParents(real).some((p) => {
+    const at = statSync(p, { bigint: true });
+    return at.dev === dev && at.ino === ino;
+  });
+}
+
+/**
+ * Refuse a new overlay location before anything is stopped, moved or recorded.
+ * The deletes check the pack folder again ({@link deletePack}).
+ *
+ * @param target  the folder the user chose
+ * @param current the overlay root in use
+ * @param def     the per-platform default root
+ * @param moving  the installed packs that move from `current` to `target`
+ */
+export function requireSafeBackendsRoot(
+  target: string,
+  current: string,
+  def: string,
+  moving: readonly Accel[],
+): void {
+  for (const accel of moving) {
+    const from = join(current, accel);
+    const to = join(target, accel);
+    if (liesInside(to, from) || (existsSync(to) && liesInside(from, to))) {
+      throw new Error(
+        `That folder is, holds or lies inside the current GPU install location (${current}). ` +
+          'Moving the GPU files there would delete them, so choose a different folder.',
+      );
+    }
+  }
+  // Every pack name, not only the installed ones: a later install empties its
+  // folder too. Setup names the root in use or the default even when it installs
+  // no pack, so there only the packs that move are checked.
+  const own = [current, def].some((root) => normalizeBackendsRoot(target, root) === null);
+  for (const accel of own ? moving : OVERLAY_ACCELS) requirePackFolder(join(target, accel));
+}
+
+/**
+ * Move a pack folder, falling back to copy-then-delete when `rename` can't
+ * cross filesystems (EXDEV) - the common case here, since the whole point is
+ * letting a user move the multi-GB overlay onto a *different* drive. A missing
+ * source is a no-op; a stale pack at the destination is cleared first so the
+ * move is clean.
+ */
+export async function moveDir(from: string, to: string): Promise<void> {
+  if (!existsSync(from)) return;
+  await mkdir(dirname(to), { recursive: true });
+  await deletePack(to);
+  try {
+    await rename(from, to);
+  } catch (e) {
+    if ((e as NodeJS.ErrnoException).code !== 'EXDEV') throw e;
+    // Cross-filesystem move: copy then delete the source. If the copy fails
+    // partway (e.g. the target drive fills up), clear the partial copy so we
+    // don't leave multiple GB of orphaned junk behind, then rethrow - the
+    // source is still intact for a retry.
+    try {
+      // The mark goes first, so a copy that is cut off can be cleared by the retry.
+      await mkdir(to);
+      await writeFile(join(to, CONSTRAINTS), '');
+      await cp(realpathSync(from), to, { recursive: true });
+    } catch (copyErr) {
+      await deletePack(to);
+      throw copyErr;
+    }
+    await deletePack(from);
+  }
+}
 
 /**
  * Build the `pip install` argument list for a GPU overlay. Pure (no I/O) so the
  * install contract is unit-testable: which index is used and which package is
  * pinned to which version.
  *
- * The overlay exists only to give ONNX Runtime the NVIDIA GPU, so it installs
- * `onnxruntime-gpu` and the CUDA wheels its models need. {@link ORT_GPU_CUDA_PINS}
- * lists those and says why the package's own `cuda` extra is not used.
+ * The overlay exists only to give ONNX Runtime the GPU. For AMD it installs
+ * `onnxruntime-migraphx==<pin>` alone: ROCm's libraries come from the system.
+ * For NVIDIA it installs `onnxruntime-gpu==<pin>` and the CUDA wheels its models
+ * need. {@link ORT_GPU_CUDA_PINS} lists those and says why the package's own
+ * `cuda` extra is not used.
  *
  * The packages and their versions ALWAYS come from the hardcoded
  * {@link ONNX_PACKAGE}, {@link ORT_GPU_PIN} and {@link ORT_GPU_CUDA_PINS} maps
@@ -127,7 +269,8 @@ export function buildOverlayPipArgs(
   dir: string,
   userIndexUrl: string | undefined,
 ): string[] {
-  if (ONNX_PACKAGE[accel] !== 'onnxruntime-gpu') {
+  const pkg = ONNX_PACKAGE[accel];
+  if (pkg !== 'onnxruntime-gpu' && pkg !== 'onnxruntime-migraphx') {
     // The other accelerators use the bundled CPU onnxruntime, so there is no
     // GPU package to put in an overlay for them.
     throw new Error(`${accel} has no GPU package to install`);
@@ -143,34 +286,37 @@ export function buildOverlayPipArgs(
     // A new GPU accel was mapped to onnxruntime-gpu without recording which
     // CUDA generation it needs. Falling back to the bundle version is exactly
     // the incident above, so fail loudly at install time instead.
-    throw new Error(`No onnxruntime-gpu pin recorded for ${accel} - add it to ORT_GPU_PIN`);
+    throw new Error(`No ${pkg} pin recorded for ${accel} - add it to ORT_GPU_PIN`);
   }
-  const cudaPins = ORT_GPU_CUDA_PINS[accel];
-  if (!cudaPins) {
-    // Without them pip takes whatever CUDA wheels NVIDIA last published.
-    throw new Error(`No CUDA wheel pins recorded for ${accel} - add them to ORT_GPU_CUDA_PINS`);
-  }
-  return [
+  const common = [
     SAFE_PATH,
     '-m',
     'pip',
     'install',
     '--no-cache-dir',
+    // Wheels only: a source package from a mirror or a pip.conf extra index
+    // would run its build code at install time.
+    '--only-binary=:all:',
     '--target',
     dir,
     '-c',
     constraints,
     '--index-url',
     userIndexUrl ?? PYPI_INDEX,
-    `onnxruntime-gpu==${ortPin}`,
-    ...cudaPins,
   ];
+  if (pkg === 'onnxruntime-migraphx') return [...common, `onnxruntime-migraphx==${ortPin}`];
+  const cudaPins = ORT_GPU_CUDA_PINS[accel];
+  if (!cudaPins) {
+    // Without them pip takes whatever CUDA wheels NVIDIA last published.
+    throw new Error(`No CUDA wheel pins recorded for ${accel} - add them to ORT_GPU_CUDA_PINS`);
+  }
+  return [...common, `onnxruntime-gpu==${ortPin}`, ...cudaPins];
 }
 
 /**
  * Reduce a `pip freeze` of the bundled env to the pins usable as overlay
  * install constraints. Dropped, two kinds:
- *  - onnxruntime/onnxruntime-gpu: the overlay replaces the bundle's CPU build,
+ *  - onnxruntime and its GPU builds: the overlay replaces the bundle's CPU build,
  *    so the bundle's pin must not constrain it.
  *  - Build tooling (setuptools/pip/wheel): constraining these serves no runtime
  *    alignment purpose, and it once broke every install. The CUDA torch wheels
@@ -183,7 +329,7 @@ export function buildOverlayPipArgs(
  * `name==version` pins survive.
  */
 export function filterConstraintsFreeze(frozen: string): string {
-  const drop = /^(onnxruntime|onnxruntime-gpu|setuptools|pip|wheel)(==|@|\s|$)/i;
+  const drop = /^(onnxruntime|onnxruntime-gpu|onnxruntime-migraphx|setuptools|pip|wheel)(==|@|\s|$)/i;
   const kept = frozen
     .split(/\r?\n/)
     .map((l) => l.trim())
@@ -226,7 +372,7 @@ export function normalizeDistName(name: string): string {
  * library (`nvidia-cublas`, `nvidia-cudnn-cu13`, ...) and its membership
  * changes with the onnxruntime-gpu release.
  */
-export const OVERLAY_OWNED_PREFIXES = ['onnxruntime-gpu', 'nvidia-'];
+export const OVERLAY_OWNED_PREFIXES = ['onnxruntime-gpu', 'onnxruntime-migraphx', 'nvidia-'];
 
 /**
  * Distributions an overlay held while PixlStash ran PyTorch, and no longer
@@ -366,16 +512,20 @@ export interface OverlayFallbackHooks {
  * e.g. an overlay whose onnxruntime-gpu is the wrong CUDA generation makes
  * `import onnxruntime` throw at module load, which kills the whole backend
  * during startup (insightface imports it in pixlstash's import chain - live
- * incident 2026-07-20). In that case we deactivate the overlay (the dir is kept
- * on disk for reinstall/inspection - only the active-accel state is cleared),
- * tell the user, and retry once without it.
+ * incident 2026-07-20). In that case we retry once without the overlay. When
+ * that start works, the overlay was at fault: it is deactivated (the dir is kept
+ * on disk for reinstall/inspection - only the active-accel state is cleared) and
+ * the user is told.
+ *
+ * When the retry fails too, the overlay is not to blame: a full disk or a held
+ * port stops both starts. It stays the chosen one, and the user sees only why
+ * the backend could not start.
  *
  * Cannot loop by construction: the retry is the literal `hooks.start(null)` call
  * in the catch block - there is no recursion and no second catch, so if the
  * bundled-env launch also fails, that error propagates to the caller's existing
- * fatal path (a genuine packaging error, not an overlay problem). A failure with
- * `accel === null` rethrows immediately: no overlay was involved, so there is
- * nothing to fall back from.
+ * fatal path. A failure with `accel === null` rethrows immediately: no overlay
+ * was involved, so there is nothing to fall back from.
  */
 export async function launchWithOverlayFallback(
   accel: Accel | null,
@@ -389,14 +539,18 @@ export async function launchWithOverlayFallback(
     const log = hooks.log ?? ((m: string) => console.error(m));
     log(
       `[overlay-fallback] backend startup failed with the ${accel} overlay active; ` +
-        `deactivating it (dir kept for reinstall/inspection) and retrying on the ` +
-        `bundled env: ${(e as Error).message}`,
+        `retrying on the bundled env: ${(e as Error).message}`,
+    );
+    // Exactly one retry, overlay-free. NOT wrapped in another try - a failure
+    // here is not the overlay's, so it must reach the caller's fatal path with
+    // the overlay still chosen.
+    await hooks.start(null);
+    log(
+      `[overlay-fallback] the bundled env started: deactivating the ${accel} overlay ` +
+        `(dir kept for reinstall/inspection)`,
     );
     await hooks.deactivateOverlay();
     hooks.notify(OVERLAY_FALLBACK_MESSAGE);
-    // Exactly one retry, overlay-free. NOT wrapped in another try - a failure
-    // here is a genuine packaging error and must reach the caller's fatal path.
-    await hooks.start(null);
   }
 }
 
@@ -449,7 +603,7 @@ export class BackendManager {
   }
 
   async remove(accel: Accel): Promise<void> {
-    await rm(overlayDir(accel), { recursive: true, force: true });
+    await deletePack(overlayDir(accel));
     if ((await this.storedActiveAccel()) === accel) await this.setActiveAccel(null);
   }
 
@@ -478,7 +632,7 @@ export class BackendManager {
         } catch {
           present = false;
         }
-        if (present) await rm(dir, { recursive: true, force: true });
+        if (present) await deletePack(dir);
         if (wasActive || present) {
           cleared.push(accel);
           console.log(
@@ -517,7 +671,8 @@ export class BackendManager {
 
   /**
    * Install the GPU wheels for `accel` into a PYTHONPATH overlay: onnxruntime-gpu
-   * at its per-accelerator pin, with its CUDA libraries (see
+   * or onnxruntime-migraphx at its per-accelerator pin, with CUDA's libraries for
+   * NVIDIA (see
    * {@link buildOverlayPipArgs}). Their shared pure-Python deps are pinned to the
    * bundled versions via a constraints file, so only the genuinely-new GPU/CUDA
    * wheels are downloaded. Streams pip output to onProgress; marks + activates
@@ -539,12 +694,20 @@ export class BackendManager {
           : `${ACCEL_LABELS[accel]} is no longer installed; PixlStash runs on the built-in runtime instead`,
       );
     }
+    // Checked before anything is deleted or downloaded: without ROCm's own
+    // libraries the AMD build cannot load, and the models would stay on the CPU.
+    if (accel === 'migraphx' && rocmLibraryDir() === null) {
+      throw new Error(
+        `${ACCEL_LABELS[accel]} needs ROCm 7 with MIGraphX installed first (${ROCM_LIBRARIES.join(', ')} ` +
+          'under $ROCM_PATH/lib or /opt/rocm/lib). Install it from AMD, then try again.',
+      );
+    }
     // Built before the directory is wiped, so an accelerator with nothing to
     // install fails without deleting anything.
     const dir = overlayDir(accel);
-    const constraints = join(dir, 'constraints.txt');
+    const constraints = join(dir, CONSTRAINTS);
     const args = buildOverlayPipArgs(accel, constraints, dir, pipIndexUrl());
-    await rm(dir, { recursive: true, force: true });
+    await deletePack(dir);
     await mkdir(dir, { recursive: true });
 
     onProgress({
@@ -717,6 +880,8 @@ export class BackendManager {
    * torch. On Linux, nothing in the 2.1.0 overlay installed cuRAND.
    */
   async requireCudaLibraries(accel: Accel): Promise<void> {
+    // An AMD pack holds no libraries: ROCm's come from the system.
+    if (ONNX_PACKAGE[accel] !== 'onnxruntime-gpu') return;
     const dists = (await readdir(overlayDir(accel)))
       .map(parseDistInfoDir)
       .filter((d): d is DistInfo => d !== null);

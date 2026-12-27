@@ -18,8 +18,7 @@
   `florence-community/Florence-2-large-ft`, are no longer used and can be
   deleted in the Models tab. On a GPU it uses more memory than before.
 - The Studio's room reading, the Saturation match plugin and the freckle
-  hair finder now run on ONNX Runtime. The hair finder works again: since
-  PyTorch 2.6 it could not open its face parser. The Studio downloads new
+  hair finder now run on ONNX Runtime. The Studio downloads new
   depth models the first time it reads a room: about 1.9 GB for Depth Pro
   and 100 MB for Depth-Anything. It also keeps a 1.9 GB converted copy of
   Depth Pro in the cache folder. Depth Pro uses up to about 7 GB of memory
@@ -41,7 +40,9 @@
   `pip install "onnxruntime-gpu~=1.32.0" "nvidia-cuda-runtime~=13.0"
   "nvidia-cuda-nvrtc~=13.0" "nvidia-curand~=10.0" "nvidia-cudnn-cu13~=9.0"`. A
   third-party plugin that uses PyTorch now has to install it itself.
-- The desktop app no longer offers its AMD (ROCm) GPU download. It only held
-  PyTorch, which PixlStash no longer uses. On Linux with an AMD GPU, the
-  desktop app now runs JoyCaption on the GPU through llama.cpp without any
-  download. The other models run on the CPU.
+- The desktop app's old AMD (ROCm) GPU download is removed. It only held
+  PyTorch, which PixlStash no longer uses, and it is deleted at start-up. On
+  Linux with an AMD GPU, JoyCaption now runs on the GPU through llama.cpp
+  without any download. With ROCm 7 and MIGraphX installed, Settings →
+  Compute offers a new AMD GPU download of about 21 MB that moves the other
+  models to the GPU too. Without it they run on the CPU.

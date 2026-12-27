@@ -15,14 +15,20 @@ import {
 } from 'electron';
 import { execFile, spawn } from 'node:child_process';
 import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
-import { cp, mkdir, rename, rm, writeFile } from 'node:fs/promises';
+import { rm, writeFile } from 'node:fs/promises';
 import { createServer } from 'node:net';
 import { homedir, networkInterfaces } from 'node:os';
 import { dirname, join, resolve, sep } from 'node:path';
 import { promisify } from 'node:util';
 import { randomUUID } from 'node:crypto';
 import { detectHardware, gpuUpgrades, Hardware } from './backend/HardwareDetector';
-import { BackendManager, OVERLAY_ACCELS, launchWithOverlayFallback } from './backend/BackendManager';
+import {
+  BackendManager,
+  OVERLAY_ACCELS,
+  launchWithOverlayFallback,
+  moveDir,
+  requireSafeBackendsRoot,
+} from './backend/BackendManager';
 import { uniqueDownloadPath } from './downloads';
 import { lightboxWindowBounds, restoredWindowSize } from './windowState';
 import { linuxTrayAvailable } from './linuxTray';
@@ -73,6 +79,7 @@ import {
 import {
   Accel,
   ACCEL_LABELS,
+  OVERLAY_DOWNLOAD,
   RuntimeInfo,
   backendDevice,
   backendsRoot,
@@ -858,8 +865,13 @@ function lanAddresses(): string[] {
   return out;
 }
 
-/** Read the backend's external-listener settings (defaults when absent). */
-function readServerSettings(): ServerSettings & { urls: string[] } {
+/**
+ * Read the backend's external-listener settings (defaults when absent).
+ *
+ * `portError` is the OS error code when the running backend could not open the
+ * port and serves the window only. No URL reaches it then, so `urls` is empty.
+ */
+function readServerSettings(): ServerSettings & { urls: string[]; portError: string | null } {
   const configPath = serverConfigPath();
   const cfg = existsSync(configPath) ? readJsonFile(configPath) : null;
   const enabled = Boolean(cfg?.external_server_enabled);
@@ -867,8 +879,10 @@ function readServerSettings(): ServerSettings & { urls: string[] } {
     typeof cfg?.port === 'number' && cfg.port > 0 ? (cfg.port as number) : DEFAULT_EXTERNAL_PORT;
   const ssl = Boolean(cfg?.require_ssl);
   const scheme = ssl ? 'https' : 'http';
-  const urls = enabled ? lanAddresses().map((ip) => `${scheme}://${ip}:${port}`) : [];
-  return { enabled, port, ssl, urls };
+  const portError = (enabled && serverProcess?.remoteAccessError) || null;
+  const urls =
+    enabled && !portError ? lanAddresses().map((ip) => `${scheme}://${ip}:${port}`) : [];
+  return { enabled, port, ssl, urls, portError };
 }
 
 /** Result of probing whether the external listener could bind a given port. */
@@ -964,34 +978,6 @@ function overlayFor(accel: Accel | null): string | null {
 }
 
 /**
- * Move a directory tree, falling back to copy-then-delete when `rename` can't
- * cross filesystems (EXDEV) - the common case here, since the whole point is
- * letting a user move the multi-GB overlay onto a *different* drive. A missing
- * source is a no-op; a stale destination is cleared first so the move is clean.
- */
-async function moveDir(from: string, to: string): Promise<void> {
-  if (!existsSync(from)) return;
-  await mkdir(dirname(to), { recursive: true });
-  await rm(to, { recursive: true, force: true });
-  try {
-    await rename(from, to);
-  } catch (e) {
-    if ((e as NodeJS.ErrnoException).code !== 'EXDEV') throw e;
-    // Cross-filesystem move: copy then delete the source. If the copy fails
-    // partway (e.g. the target drive fills up), clear the partial copy so we
-    // don't leave multiple GB of orphaned junk behind, then rethrow - the
-    // source is still intact for a retry.
-    try {
-      await cp(from, to, { recursive: true });
-    } catch (copyErr) {
-      await rm(to, { recursive: true, force: true });
-      throw copyErr;
-    }
-    await rm(from, { recursive: true, force: true });
-  }
-}
-
-/**
  * Change where GPU overlays are stored, moving any already-installed overlay to
  * the new location so the multi-GB GPU download isn't re-fetched (the `--target`
  * install has no hard-coded base path, so it survives the move). When an overlay
@@ -1007,6 +993,7 @@ async function changeBackendsLocation(rawDir: string): Promise<void> {
   const oldRoot = backendsRoot();
   const targetRoot = resolve(newDir);
   if (targetRoot === resolve(oldRoot)) return; // unchanged
+  requireSafeBackendsRoot(targetRoot, oldRoot, defaultBackendsRoot(), await manager.listInstalled());
 
   const active = await activeOverlayAccel();
   if (active) {
@@ -1045,6 +1032,7 @@ async function changeBackendsLocation(rawDir: string): Promise<void> {
 /**
  * The pixlstash inference device for an accelerator (see backendDevice).
  * rocm is not among them: it is retired and never launched (see RETIRED_ACCELS).
+ * An AMD GPU runs through migraphx instead.
  */
 function deviceFor(accel: Accel | null): string | undefined {
   if (isDevBackend()) return undefined; // dev uses the developer's own env/config
@@ -1127,13 +1115,15 @@ async function activeOverlayAccel(): Promise<Accel | null> {
 
 /**
  * Launch (or relaunch) the backend with `accel`, falling back to the bundled
- * CPU/Metal env when startup fails while a GPU overlay is active: deactivate the
- * overlay (dir kept on disk for reinstall/inspection), show the fallback dialog,
- * retry once on CPU (see {@link launchWithOverlayFallback}). EVERY launch site
- * that can start with a non-null overlay must go through this wrapper - a broken
- * overlay must never leave the app dead, and because the fallback ends with the
+ * CPU/Metal env when startup fails while a GPU overlay is active: retry once on
+ * CPU, and when that works deactivate the overlay (dir kept on disk for
+ * reinstall/inspection) and show the fallback dialog (see
+ * {@link launchWithOverlayFallback}). EVERY launch site that can start with a
+ * non-null overlay must go through this wrapper - a broken overlay must never
+ * leave the app dead, and because a fallback that worked ends with the
  * active-accel state cleared, a state read AFTER the launch can never report a
- * phantom-active GPU with no backend running (the accel:use zombie, 2026-07-20).
+ * phantom-active GPU over a CPU backend (the accel:use zombie, 2026-07-20).
+ * When the CPU start fails too, the launch throws and the overlay stays chosen.
  * With `accel === null` a failure rethrows unchanged (nothing to fall back from).
  */
 async function startWithOverlayFallback(
@@ -1696,6 +1686,7 @@ async function acceleratorState() {
       installed: installed.includes(accel),
       active: active === accel,
       recommended: upgrades[0] === accel,
+      download: OVERLAY_DOWNLOAD[accel] ?? null,
     });
   }
   return {
@@ -1916,7 +1907,13 @@ function registerIpc(): void {
         installLocation: offerPath(backendsRoot(), 'backends'),
       },
       gpu: gpu
-        ? { available: true, accel: gpu, label: ACCEL_LABELS[gpu], name: hardware?.gpuName ?? null }
+        ? {
+            available: true,
+            accel: gpu,
+            label: ACCEL_LABELS[gpu],
+            name: hardware?.gpuName ?? null,
+            download: OVERLAY_DOWNLOAD[gpu] ?? null,
+          }
         : { available: false },
     };
   });
@@ -2006,8 +2003,11 @@ function registerIpc(): void {
         gpu: gpuUpgrade() ?? null,
         legacyIdentitySource: detectedLegacyIdentitySource,
         resolvePath: (path) => resolve(path),
-        setBackendsRoot: (location) =>
-          setBackendsRoot(normalizeBackendsRoot(location, defaultBackendsRoot())),
+        setBackendsRoot: (location) => {
+          // Setup moves no pack, but the install that follows empties `<location>/<pack>`.
+          requireSafeBackendsRoot(location, backendsRoot(), defaultBackendsRoot(), []);
+          setBackendsRoot(normalizeBackendsRoot(location, defaultBackendsRoot()));
+        },
         prepareLegacyIdentity: (source) =>
           prepareLegacyIdentity(backendInterpreter(), hubPath(), source, (file, args, options) =>
             // pixlstash is not installed into the dev env; import it from the checkout.
@@ -2449,9 +2449,10 @@ function registerIpc(): void {
     const accel = raw === null || raw === undefined ? null : requireAccel(raw);
     // setActiveAccel BEFORE the start is fine only because the fallback wrapper
     // guarantees a failed overlay start ends with the active state cleared
-    // (deactivateOverlay) and a CPU backend running - and acceleratorState() is
-    // computed AFTER, so the UI can never show a phantom-active GPU over a dead
-    // backend (the 2026-07-20 zombie: active-accel.json said cu128, no server).
+    // (deactivateOverlay) and a CPU backend running, or throws because neither
+    // started - and acceleratorState() is computed AFTER, so the UI can never
+    // show a phantom-active GPU over a dead backend (the 2026-07-20 zombie:
+    // active-accel.json said cu128, no server).
     await manager.setActiveAccel(accel);
     await startWithOverlayFallback(accel);
     return acceleratorState();

@@ -40,7 +40,7 @@ function fakeOverlay(accel: 'cu132' | 'rocm'): string {
  * its RECORD, and a marker with a torch version and no onnxruntime-gpu one.
  */
 function torchEraOverlay(
-  accel: 'cu132' | 'cu128',
+  accel: 'cu132' | 'cu128' | 'migraphx',
   dists: Record<string, { version: string; files: string[] }>,
 ): string {
   const overlay = config.overlayDir(accel);
@@ -254,6 +254,11 @@ describe('an overlay written while PixlStash ran PyTorch', () => {
     );
     await new BackendManager().requireCudaLibraries('cu132');
   });
+
+  it('is still used for an AMD GPU, whose pack has no CUDA libraries', async () => {
+    torchEraOverlay('migraphx', wheels('onnxruntime_migraphx'));
+    await new BackendManager().requireCudaLibraries('migraphx');
+  });
 });
 
 describe('backendDevice', () => {
@@ -266,9 +271,38 @@ describe('backendDevice', () => {
     assert.equal(config.backendDevice('cpu', ['cu132', 'cpu']), 'cpu');
   });
 
+  it('starts the AMD overlay with cuda, and the CPU runtime beside it with auto', () => {
+    assert.equal(config.backendDevice('migraphx', ['migraphx', 'rocm', 'cpu']), 'cuda');
+    assert.equal(config.backendDevice('cpu', ['migraphx', 'rocm', 'cpu']), 'auto');
+  });
+
   it('starts an NVIDIA overlay with cuda and Metal with auto', () => {
     assert.equal(config.backendDevice('cu132', ['cu132', 'cpu']), 'cuda');
     assert.equal(config.backendDevice('cu132', ['cu132', 'rocm', 'cpu']), 'cuda');
     assert.equal(config.backendDevice('metal', ['metal', 'cpu']), 'auto');
+  });
+});
+
+describe('rocmLibraryDir', () => {
+  const both = (dir: string) => (path: string) =>
+    config.ROCM_LIBRARIES.some((name) => path === join(dir, 'lib', name));
+
+  it('finds ROCm 7 under /opt/rocm, or where ROCM_PATH says', () => {
+    assert.equal(config.rocmLibraryDir({}, both('/opt/rocm')), join('/opt/rocm', 'lib'));
+    assert.equal(config.rocmLibraryDir({ ROCM_PATH: '/srv/rocm-7.1' }, both('/srv/rocm-7.1')), join('/srv/rocm-7.1', 'lib'));
+    assert.equal(config.rocmLibraryDir({ ROCM_PATH: '/srv/rocm-7.1' }, both('/opt/rocm')), null);
+  });
+
+  it('ignores a relative ROCM_PATH or one with a colon, which would put unchecked folders on the library path', () => {
+    assert.equal(config.rocmLibraryDir({ ROCM_PATH: 'rocm' }, both('rocm')), null);
+    assert.equal(config.rocmLibraryDir({ ROCM_PATH: 'rocm' }, both('/opt/rocm')), join('/opt/rocm', 'lib'));
+    assert.equal(config.rocmLibraryDir({ ROCM_PATH: '/a:/b' }, both('/a:/b')), null);
+  });
+
+  it('needs MIGraphX and ROCm 7 HIP both', () => {
+    for (const name of config.ROCM_LIBRARIES) {
+      const only = (path: string) => path === join('/opt/rocm', 'lib', name);
+      assert.equal(config.rocmLibraryDir({}, only), null, `${name} alone is not enough`);
+    }
   });
 });

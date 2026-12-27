@@ -128,6 +128,16 @@ describe('planOverlayPrune', () => {
     );
   });
 
+  it('keeps the AMD build of ONNX Runtime, even if the bundle had one too', () => {
+    const overlay = [dist('onnxruntime_migraphx', '1.27.1'), dist('numpy', '2.5.2')];
+    const bundled = new Map(
+      ['onnxruntime-migraphx', 'numpy'].map((n) => [n, '1.0.0'] as [string, string]),
+    );
+    const { remove, keep } = planOverlayPrune(overlay, bundled);
+    assert.deepEqual(keep.map((d) => d.name), ['onnxruntime_migraphx']);
+    assert.deepEqual(remove.map((d) => d.name), ['numpy']);
+  });
+
   it('keeps a package the bundle does not have at all', () => {
     // Nothing shadows it, and a GPU wheel in the overlay may need it.
     const { keep, remove } = planOverlayPrune([dist('mpmath', '1.3.0')], new Map());

@@ -317,14 +317,12 @@ class StartupChecks:
 
         # Under the Electron desktop shell the configured host:port describes the
         # optional *external* listener, not the connection the window uses (that
-        # is an always-free ephemeral loopback port - see Server.run). So only
-        # check the configured port when remote access is actually enabled, and
-        # check it on the interface it will really bind (0.0.0.0).
+        # is an always-free ephemeral loopback port - see Server.run). A held
+        # port must not keep the window from opening, so it is not checked here:
+        # _bind_external_listener opens it, or turns remote access off and says
+        # why.
         if os.environ.get("PIXLSTASH_INSTALL_TYPE", "").strip().lower() == "electron":
-            if not self._server_config.get("external_server_enabled", False):
-                return
-            host = "0.0.0.0"
-            port = int(self._server_config.get("port", 9537))
+            return
 
         family = socket.AF_INET6 if ":" in host else socket.AF_INET
         sock = socket.socket(family, socket.SOCK_STREAM)
@@ -506,6 +504,18 @@ class StartupChecks:
                 outcome.notes.append(
                     "AMD GPU (ROCm) is experimental and unverified. The models "
                     f"will try {amd_provider}."
+                )
+            elif (
+                os.environ.get("PIXLSTASH_INSTALL_TYPE", "").strip().lower()
+                == "electron"
+            ):
+                # The desktop app offers the AMD build as a download once
+                # ROCm is there; a pip command would not reach its runtime.
+                outcome.warnings.append(
+                    "AMD GPU (ROCm) is experimental and unverified. The models "
+                    "run on CPU. For the GPU, install ROCm 7 with MIGraphX from "
+                    "AMD and restart PixlStash: Settings, Compute then offers the "
+                    "AMD GPU download."
                 )
             else:
                 outcome.warnings.append(

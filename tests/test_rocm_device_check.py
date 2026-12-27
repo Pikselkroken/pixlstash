@@ -31,9 +31,10 @@ def _checks(device="cuda"):
     return StartupChecks(cfg, "/tmp/server_config.json", logging.getLogger("test"))
 
 
-def test_rocm_passes_and_labels_experimental(patch_runtime):
+def test_rocm_passes_and_labels_experimental(patch_runtime, monkeypatch):
     # ROCm host with only the CPU ONNX Runtime: the GPU is found, but no model
     # can reach it, which is worth a warning that names the fix.
+    monkeypatch.delenv("PIXLSTASH_INSTALL_TYPE", raising=False)
     patch_runtime(ROCM, fake_ort(["CPUExecutionProvider"]))
     outcome = StartupCheckOutcome()
     _checks("cuda")._check_device_and_vram(outcome)
@@ -47,6 +48,21 @@ def test_rocm_passes_and_labels_experimental(patch_runtime):
     # Not a CUDA warning: the AMD build is the fix, and it says so.
     assert "CUDAExecutionProvider unavailable" not in warnings
     assert "pip install onnxruntime-migraphx" in warnings
+
+
+def test_the_desktop_app_points_an_amd_gpu_at_its_download(patch_runtime, monkeypatch):
+    # The desktop runtime is not the user's to pip-install into: the fix there
+    # is ROCm, then the AMD GPU download in Settings.
+    monkeypatch.setenv("PIXLSTASH_INSTALL_TYPE", "electron")
+    patch_runtime(ROCM, fake_ort(["CPUExecutionProvider"]))
+    outcome = StartupCheckOutcome()
+    _checks("cuda")._check_device_and_vram(outcome)
+
+    (warning,) = outcome.warnings
+    assert "models run on CPU" in warning
+    assert "ROCm 7 with MIGraphX" in warning
+    assert "AMD GPU download" in warning
+    assert "pip" not in warning
 
 
 def test_rocm_with_the_amd_onnx_runtime_names_its_provider(patch_runtime):

@@ -8,18 +8,18 @@ import {
   rmSync,
   writeFileSync,
 } from 'node:fs';
-import { dirname, join, posix as pathPosix, resolve, win32 as pathWin32 } from 'node:path';
+import { dirname, isAbsolute, join, posix as pathPosix, resolve, win32 as pathWin32 } from 'node:path';
 import { pathKey } from './urlPolicy';
 
 /** Compute accelerators a PixlStash runtime can target. */
-export type Accel = 'cpu' | 'cu132' | 'cu128' | 'rocm' | 'metal';
+export type Accel = 'cpu' | 'cu132' | 'cu128' | 'rocm' | 'migraphx' | 'metal';
 
 /**
  * The accepted {@link Accel} values, as a runtime array (the union type is erased
  * at compile time). The single source of truth for validating any externally
  * supplied accelerator string - keep it in step with the `Accel` union above.
  */
-export const ACCEL_VALUES: readonly Accel[] = ['cpu', 'cu132', 'cu128', 'rocm', 'metal'];
+export const ACCEL_VALUES: readonly Accel[] = ['cpu', 'cu132', 'cu128', 'rocm', 'migraphx', 'metal'];
 
 /**
  * Accelerators that are no longer offered or installed, each mapped to what
@@ -38,9 +38,9 @@ export const ACCEL_VALUES: readonly Accel[] = ['cpu', 'cu132', 'cu128', 'rocm', 
  * overlay could no longer match the bundled torch (#2755).
  *
  * rocm: the overlay held only the ROCm build of PyTorch, and PixlStash no
- * longer uses PyTorch. AMD GPUs now run JoyCaption through llama.cpp's Vulkan
- * build, and the ONNX models on the CPU. That stays so until there is an
- * onnxruntime-migraphx overlay.
+ * longer uses PyTorch. Its folder holds nothing the backend can use, so it is
+ * deleted rather than kept until a replacement runs. AMD GPUs now have the
+ * `migraphx` overlay, a different package in a different folder.
  */
 export const RETIRED_ACCELS: Partial<Record<Accel, Accel | null>> = {
   cu128: 'cu132',
@@ -63,18 +63,46 @@ export function isRetiredWithoutReplacement(accel: Accel): boolean {
 /**
  * The inference device the backend is started with, for the runtime that runs.
  *
- * An NVIDIA overlay is `cuda` and Apple's Metal is `auto`. The CPU runtime is
- * `cpu`, except on a host with an AMD GPU: there it is `auto`, so the backend
- * reads the host itself, as a pip install does, and finds the GPU. The ONNX
- * models then run on the CPU (the CPU runtime has no AMD provider) and
+ * An NVIDIA overlay is `cuda`, and so is the AMD one: the backend names an AMD
+ * GPU `cuda` too, and reaches it through MIGraphX. Apple's Metal is `auto`. The
+ * CPU runtime is `cpu`, except on a host with an AMD GPU: there it is `auto`, so
+ * the backend reads the host itself, as a pip install does, and finds the GPU.
+ * The ONNX models then run on the CPU (the CPU runtime has no AMD provider) and
  * JoyCaption on the GPU through llama.cpp's Vulkan build. With `cpu`,
  * JoyCaption would run on the CPU too.
  */
 export function backendDevice(accel: Accel, hostAccelerators: readonly Accel[]): string {
-  if (accel === 'cu132' || accel === 'cu128') return 'cuda';
+  if (accel === 'cu132' || accel === 'cu128' || accel === 'migraphx') return 'cuda';
   if (accel === 'metal') return 'auto';
   if (accel === 'cpu' && hostAccelerators.includes('rocm')) return 'auto';
   return 'cpu';
+}
+
+/**
+ * The ROCm libraries the `migraphx` overlay's ONNX Runtime links against. ROCm
+ * itself is not on PyPI, so the user installs it; the overlay holds only ONNX
+ * Runtime. `onnxruntime-migraphx` from 1.24 on links ROCm 7's HIP.
+ */
+export const ROCM_LIBRARIES = ['libmigraphx_c.so.3', 'libamdhip64.so.7'] as const;
+
+/**
+ * The folder holding every {@link ROCM_LIBRARIES} file, or null. ROCm installs
+ * under `/opt/rocm` unless `ROCM_PATH` says otherwise. The folder goes on
+ * LD_LIBRARY_PATH, so a relative `ROCM_PATH` (resolved against each child's own
+ * working folder) or one with a `:` (split into unchecked entries) is ignored.
+ *
+ * @param env  the environment to read `ROCM_PATH` from
+ * @param exists  the file check; tests pass their own
+ */
+export function rocmLibraryDir(
+  env: NodeJS.ProcessEnv = process.env,
+  exists: (path: string) => boolean = existsSync,
+): string | null {
+  const root = env.ROCM_PATH;
+  const usable = !!root && isAbsolute(root) && !root.includes(':');
+  if (root && !usable) console.warn(`[rocm] ignoring ROCM_PATH ${JSON.stringify(root)}: not an absolute path without ':'`);
+  const lib = join(usable ? root : '/opt/rocm', 'lib');
+  return ROCM_LIBRARIES.every((name) => exists(join(lib, name))) ? lib : null;
 }
 
 /** A staging path beside `target` that nobody can guess ahead of the save. */
@@ -364,19 +392,22 @@ export const ACCEL_LABELS: Record<Accel, string> = {
   cu132: 'NVIDIA GPU (CUDA 13)',
   cu128: 'NVIDIA GPU (CUDA 12.8, replaced by CUDA 13)',
   rocm: 'AMD GPU (ROCm, no longer offered)',
+  migraphx: 'AMD GPU (ROCm 7, MIGraphX)',
   metal: 'Apple Silicon (Metal)',
 };
 
 /**
- * onnxruntime distribution per accelerator. Only `onnxruntime-gpu` (CUDA) needs
- * an overlay; the others reuse the CPU `onnxruntime` already in the bundled env.
- * The overlay installs it from PyPI, with no other package index.
+ * onnxruntime distribution per accelerator. `onnxruntime-gpu` (CUDA) and
+ * `onnxruntime-migraphx` (AMD) need an overlay; the others reuse the CPU
+ * `onnxruntime` already in the bundled env. The overlay installs it from PyPI,
+ * with no other package index.
  */
 export const ONNX_PACKAGE: Record<Accel, string> = {
   cpu: 'onnxruntime',
   cu132: 'onnxruntime-gpu',
   cu128: 'onnxruntime-gpu',
-  rocm: 'onnxruntime', // retired; onnxruntime-migraphx needs system MIGraphX.
+  rocm: 'onnxruntime', // retired; replaced by migraphx.
+  migraphx: 'onnxruntime-migraphx',
   metal: 'onnxruntime',
 };
 
@@ -398,16 +429,25 @@ export const ONNX_PACKAGE: Record<Accel, string> = {
  * {@link ORT_GPU_CUDA_PINS}; moving this pin means checking that list too.
  * cu128 (retired): 1.26.0, the last CUDA-12 release; kept for the record, as a
  * retired accel is never installed.
+ * migraphx: `onnxruntime-migraphx` 1.27.1, the latest. Linux x86-64 only, glibc
+ * 2.34 or newer, and it needs ROCm 7 with MIGraphX ({@link ROCM_LIBRARIES}).
  *
  * Deliberately resolved from PyPI with NO extra package index (a new
  * supply-chain trust surface for zero need). Every accel that maps to
- * `onnxruntime-gpu` in {@link ONNX_PACKAGE} MUST have an entry here -
- * {@link buildOverlayPipArgs} throws if one is missing.
+ * `onnxruntime-gpu` or `onnxruntime-migraphx` in {@link ONNX_PACKAGE} MUST have
+ * an entry here - {@link buildOverlayPipArgs} throws if one is missing.
  */
 export const ORT_GPU_PIN: Partial<Record<Accel, string>> = {
   cu132: '1.32.0',
   cu128: '1.26.0',
+  migraphx: '1.27.1',
   // rocm: no entry - ONNX_PACKAGE.rocm is the bundled CPU 'onnxruntime'.
+};
+
+/** What an overlay downloads, for the install offer. */
+export const OVERLAY_DOWNLOAD: Partial<Record<Accel, string>> = {
+  cu132: 'ONNX Runtime and CUDA libraries (~1.3 GB)',
+  migraphx: 'ONNX Runtime for ROCm 7 (~21 MB)',
 };
 
 /**
@@ -604,9 +644,12 @@ export function overlayDir(accel: Accel): string {
   return join(backendsRoot(), accel);
 }
 
+/** File name of the marker, for a pack under a root that is not in use. */
+export const OVERLAY_MARKER = 'OVERLAY.json';
+
 /** Marker written into an overlay once its install completed successfully. */
 export function overlayMarkerPath(accel: Accel): string {
-  return join(overlayDir(accel), 'OVERLAY.json');
+  return join(overlayDir(accel), OVERLAY_MARKER);
 }
 
 /** JSON state recording the active GPU accelerator (absent => bundled env). */

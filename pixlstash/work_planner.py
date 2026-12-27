@@ -63,6 +63,7 @@ class WorkPlanner:
         reference_folder_mount_points=None,
         *,
         library_picture_path,
+        open_picture=None,
         own_folders=None,
     ):
         from pixlstash.tasks import TaskType
@@ -130,6 +131,7 @@ class WorkPlanner:
             path_mapper=effective_path_mapper,
             image_root=image_root,
             revoke_removed=revoke_share_links,
+            open_picture=open_picture,
             own_folders=own_folders,
         )
 
@@ -215,6 +217,7 @@ class WorkPlanner:
                 database=database,
                 resolve_source=library_picture_path,
                 notifier=notifier,
+                open_picture=open_picture,
             ),
             TaskType.PIXEL_SHA: MissingPixelShaFinder(
                 database=database,
