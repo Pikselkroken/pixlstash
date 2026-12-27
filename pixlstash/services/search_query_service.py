@@ -8,6 +8,7 @@ handlers.
 from __future__ import annotations
 
 import math
+from concurrent.futures import ThreadPoolExecutor
 
 import numpy as np
 from fastapi import HTTPException
@@ -31,6 +32,13 @@ from pixlstash.utils.service.filter_helpers import (
 from pixlstash.utils.service.scope_table import scope_id_subquery
 
 logger = get_logger(__name__)
+
+# A search by face loads every stored face it may compare with. One thread does
+# that for all searches: side by side they would hold the same faces in memory
+# many times, and every thread keeps its share of the memory afterwards.
+face_compare_worker = ThreadPoolExecutor(
+    max_workers=1, thread_name_prefix="face-compare"
+)
 
 
 def fetch_set_filter_candidate_ids(

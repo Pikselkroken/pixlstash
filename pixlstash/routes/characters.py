@@ -54,6 +54,7 @@ from pixlstash.services.project_membership_service import (
     set_character_projects,
 )
 from pixlstash.services.layout_move_service import rename_entity_folders
+from pixlstash.services.search_query_service import face_compare_worker
 from pixlstash.services.set_lock_service import enforce_set_not_locked
 from pixlstash.services.stack_membership import expand_picture_ids_to_stacks
 from pixlstash.tasks.face_extraction_task import CROP_EXPAND_SCALE
@@ -2277,7 +2278,9 @@ def create_router(server) -> APIRouter:
             )
 
         # ── Fetch candidate character embeddings from DB ──────────────────
-        candidates = _fetch_character_candidate_embeddings(server, scope_allowed)
+        candidates = face_compare_worker.submit(
+            _fetch_character_candidate_embeddings, server, scope_allowed
+        ).result()
         if not candidates:
             return []
 

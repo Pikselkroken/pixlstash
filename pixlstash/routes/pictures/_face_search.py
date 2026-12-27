@@ -411,17 +411,6 @@ def register_routes(router, server):
                 server.vault.db, exclude_character_id
             )
 
-        # ── Scope-based candidate restriction ────────────────────────────
-        scope_allowed = fetch_scope_allowed_picture_ids(server, request)
-        if scope_allowed is not None:
-            candidate_ids = (
-                filter_candidate_ids & scope_allowed
-                if filter_candidate_ids is not None
-                else scope_allowed
-            )
-        else:
-            candidate_ids = filter_candidate_ids  # None means unrestricted
-
         # ── Validate inputs ────────────────────────────────────────────────
         check_search_upload_count(files)
         has_files = bool(files)
@@ -601,23 +590,37 @@ def register_routes(router, server):
                     detail="No face detected in any of the uploaded images.",
                 )
 
-        # ── Fetch candidate face embeddings from DB ───────────────────────
-        candidates = search_query_service.fetch_face_candidates(
-            server.vault.db, candidate_ids, active_model_pack
-        )
-        if excluded_picture_ids:
-            candidates = [
-                entry for entry in candidates if entry[0] not in excluded_picture_ids
-            ]
-        if not candidates:
-            return []
+        def best_matches():
+            # ── Scope-based candidate restriction ────────────────────────────
+            scope_allowed = fetch_scope_allowed_picture_ids(server, request)
+            if scope_allowed is not None:
+                candidate_ids = (
+                    filter_candidate_ids & scope_allowed
+                    if filter_candidate_ids is not None
+                    else scope_allowed
+                )
+            else:
+                candidate_ids = filter_candidate_ids  # None means unrestricted
 
-        # ── Score each picture by its best-matching face ───────────────────
-        pic_ids, combined, best_face_ids, per_query = _score_best_faces(
-            query_embeddings, candidates, combine
-        )
-        if not pic_ids:
+            # ── Fetch candidate face embeddings from DB ───────────────────
+            candidates = search_query_service.fetch_face_candidates(
+                server.vault.db, candidate_ids, active_model_pack
+            )
+            if excluded_picture_ids:
+                candidates = [
+                    entry
+                    for entry in candidates
+                    if entry[0] not in excluded_picture_ids
+                ]
+            if not candidates:
+                return None
+            # ── Score each picture by its best-matching face ───────────────
+            return _score_best_faces(query_embeddings, candidates, combine)
+
+        matches = search_query_service.face_compare_worker.submit(best_matches).result()
+        if matches is None or not matches[0]:
             return []
+        pic_ids, combined, best_face_ids, per_query = matches
 
         # Apply threshold
         mask = combined >= threshold

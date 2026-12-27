@@ -2,6 +2,9 @@ import asyncio
 import json
 import tempfile
 import os
+import threading
+import time
+from concurrent.futures import ThreadPoolExecutor
 from io import BytesIO
 from types import SimpleNamespace
 
@@ -17,6 +20,7 @@ from pixlstash.db_models.face import Face
 from pixlstash.db_models.picture import Picture
 from pixlstash.db_models.picture_likeness import PictureLikeness
 from pixlstash.db_models.tag import Tag
+from pixlstash.routes import characters as characters_routes
 from pixlstash.routes.pictures import _likeness_search as _likeness_search_module
 from pixlstash.routes import _helpers as search_helpers
 from pixlstash.routes._helpers import (
@@ -2361,6 +2365,64 @@ def test_person_search_finds_a_person_whose_faces_record_no_pack(
     assert r.status_code == 200, r.text
     found = {row["character_id"]: round(row["likeness"], 1) for row in r.json()}
     assert found.get(person) == 1.0
+
+
+@pytest.mark.parametrize(
+    "path,module,loader",
+    [
+        ("/pictures/face-search", search_query_service, "fetch_face_candidates"),
+        (
+            "/characters/likeness-search",
+            characters_routes,
+            "_fetch_character_candidate_embeddings",
+        ),
+    ],
+)
+def test_searches_by_face_load_the_stored_faces_one_search_at_a_time(
+    pack_env, legacy_person, monkeypatch, path, module, loader
+):
+    """Each search loads every stored face it may compare with. Searches sent
+    together take turns, or each holds its own copy of the faces in memory."""
+    client, server, _ids, _person = pack_env
+    face = SimpleNamespace(
+        bbox=[0, 0, 10, 10], embedding=np.asarray(_E5, dtype=np.float32)
+    )
+    monkeypatch.setattr(
+        server.vault._task_runner,
+        "submit_and_wait",
+        lambda task, _timeout: [[face] for _ in task._bgr_images],
+    )
+    real_load = getattr(module, loader)
+    lock = threading.Lock()
+    loading = 0
+    most = 0
+
+    def slow_load(*args, **kwargs):
+        nonlocal loading, most
+        with lock:
+            loading += 1
+            most = max(most, loading)
+        try:
+            time.sleep(0.1)
+            return real_load(*args, **kwargs)
+        finally:
+            with lock:
+                loading -= 1
+
+    monkeypatch.setattr(module, loader, slow_load)
+    upload = random_png(9)
+
+    def search(_n):
+        return client.post(
+            f"{API_PREFIX}{path}", files=[("files", ("q.png", upload, "image/png"))]
+        )
+
+    with ThreadPoolExecutor(max_workers=4) as pool:
+        answers = list(pool.map(search, range(4)))
+
+    assert [r.status_code for r in answers] == [200] * 4, answers[0].text
+    assert answers[0].json() and all(r.json() == answers[0].json() for r in answers)
+    assert most == 1, f"{most} searches loaded the stored faces side by side"
 
 
 def test_faces_with_no_pack_do_not_stand_in_for_faces_of_another_pack(
