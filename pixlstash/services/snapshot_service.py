@@ -370,8 +370,8 @@ class SnapshotService:
                 manifest["kind"] = kind
                 manifest["created_at"] = now.isoformat()
 
-                # On disk before the row: settle_unlisted_files takes an archive
-                # without a readable manifest for one that was never finished.
+                # On disk before the row: settle_unlisted_files lists an archive
+                # again only if its manifest can be read.
                 with open(abs_manifest, "w", encoding="utf-8") as _fh:
                     json.dump(manifest, _fh, indent=2)
                     _fh.flush()
@@ -535,6 +535,10 @@ class SnapshotService:
         Returns:
             The row to list a whole snapshot of this library with. ``None``
             when the files were removed or left alone.
+
+        Raises:
+            ValueError: The manifest cannot be read. Nothing was removed.
+            OSError: A file could not be read or removed.
         """
         stats = {end: entry.stat(follow_symlinks=False) for end, entry in files.items()}
         for end, info in stats.items():
@@ -548,18 +552,7 @@ class SnapshotService:
                 return None
 
         archive = COMPRESSED_SUFFIX if COMPRESSED_SUFFIX in files else LEGACY_SUFFIX
-        manifest = None
-        if archive in files and ".manifest.json" in files:
-            try:
-                with open(files[".manifest.json"].path, encoding="utf-8") as fh:
-                    manifest = json.load(fh)
-            except ValueError as exc:
-                logger.warning(
-                    "SnapshotService: the manifest %s was not written to its end: %s",
-                    files[".manifest.json"].path,
-                    exc,
-                )
-        if not manifest:
+        if archive not in files or ".manifest.json" not in files:
             # Nothing stops a second process from working on the same library,
             # so a newer set may still be being written.
             newest = max(max(info.st_mtime, info.st_ctime) for info in stats.values())
@@ -575,6 +568,10 @@ class SnapshotService:
                 )
             return None
 
+        # The archive is finished before its manifest is begun, so it may be
+        # whole beside a damaged one: the error leaves both on disk.
+        with open(files[".manifest.json"].path, encoding="utf-8") as fh:
+            manifest = json.load(fh)
         # A folder can hold the snapshots of an earlier library, and restoring
         # one would replace this library with it. Versions before this one did
         # not write the id.

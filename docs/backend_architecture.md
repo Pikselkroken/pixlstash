@@ -7084,13 +7084,14 @@ The manifest JSON contains: `library_uuid`, `picture_count`, `picture_ids`, `pic
 
 Delete and GFS prune find a snapshot's files through its row, so neither ever removes a file with no row. `create_snapshot` therefore removes the archive, both sidecars and the `<uuid>.skin_detail` map copy when any step before the row's commit fails (a disk that fills during compression, a sidecar write, the map copy, the insert), then re-raises.
 
-An app that is killed runs no clean-up, so `Vault.__init__` calls `SnapshotService.settle_unlisted_files` once, before a snapshot can start. It looks only at names `create_snapshot` gives, in the date folders, and never at a uuid a row names. If the rows cannot be read it does nothing. Two processes can open one library, so this pass and `create_snapshot` both look for a second row of the same archive inside their own write: one archive has one row.
+An app that is killed runs no clean-up, so `Vault.__init__` calls `SnapshotService.settle_unlisted_files` once, before a snapshot can start. It looks only at names `create_snapshot` gives, in the date folders, and never at a uuid a row names. If the rows cannot be read it does nothing. Two processes can open one library, so this pass and `create_snapshot` both look for a second row of the same archive inside their own write: one archive has one row. One gap is known: if the other process lists the files and the save in `create_snapshot` then fails, `create_snapshot` removes them, and the other row points at nothing until it is deleted.
 
 | Files with no row | What happens |
 |---|---|
-| Archive or readable manifest missing (stopped while it was made or deleted) | Removed once untouched for `SNAPSHOT_SCRATCH_MAX_AGE_SECONDS` |
+| Archive or manifest missing (stopped while it was made or deleted) | Removed once untouched for `SNAPSHOT_SCRATCH_MAX_AGE_SECONDS` |
 | Whole, and the manifest names this library | Listed again, without its label. A full restore that stops after the database swap leaves the newer snapshots and its own safety snapshot like this |
 | Whole, but from another library or from a version that did not write `library_uuid` | Left alone and logged, because restoring another library's snapshot would replace this one |
+| Whole, but the manifest cannot be read | Left alone and logged at every start. The manifest is begun after the archive is finished, so the archive may be whole |
 
 "Whole" relies on the archive and the manifest being flushed to disk before the row is saved, and on delete removing the map copy last.
 
