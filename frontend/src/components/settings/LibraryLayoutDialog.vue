@@ -591,7 +591,7 @@ async function migrate() {
     // server's own detail is the more useful half, and the guidance is the half
     // the owner has to act on. Half-moved is a valid state here and the copy
     // has to say so, or it reads as damage.
-    const detail = errorDetail(err) || err?.message || "";
+    const detail = (errorDetail(err) || err?.message || "").replace(/\.$/, "");
     migrationError.value = `${
       detail
         ? `The move stopped part way: ${detail}.`
