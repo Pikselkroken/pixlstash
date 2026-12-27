@@ -197,9 +197,10 @@ def unusable_vault_from_open_failure(
 def set_aside_unusable_vault(vault_path: str) -> str:
     """Rename an unopenable vault and its sidecars out of the way.
 
-    Renamed, never deleted, and never by this function's own decision: the
-    caller has to have been told "yes" by a human first. A vault we cannot read
-    is not a vault that holds nothing, and the file is the only copy of
+    Renamed, never deleted, and never by this function's own decision. The
+    caller has either been told "yes" by a human, or has read the file and
+    found that it holds no table (:func:`_holds_no_table`). A vault we cannot
+    read is not a vault that holds nothing, and the file is the only copy of
     whatever catalogue it does hold - somebody who deletes it to get the app
     started has thrown away work they could still have recovered.
 
