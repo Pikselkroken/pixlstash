@@ -104,13 +104,15 @@ export function useRailPicture(pictureId) {
         if (!mine.signal.aborted) {
           console.warn(`Couldn't read picture ${id}'s faces for the rail`, e);
         }
-        return [];
+        return null;
       }),
     ]);
     if (mine !== request) return;
     readFailed.value = !meta;
     // A refresh that failed has no new answer: the details stay.
     if (meta || !keep) image.value = meta;
+    // So do the faces; a new picture's were emptied above.
+    if (faceRows === null) return;
     const rows = Array.isArray(faceRows) ? faceRows : (faceRows?.faces ?? []);
     faces.value = dedupeDetections(rows).filter(
       (f) =>

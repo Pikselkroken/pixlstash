@@ -775,6 +775,27 @@ describe("a picture whose details cannot be read", () => {
     expect(getPictureMetadata).toHaveBeenCalledTimes(2);
     expect(panel(wrapper).props("image").description).toBe(DETAILS[7].description);
   });
+
+  it("keeps the faces on screen when a refresh of them fails, not on the next picture", async () => {
+    listPictureFaces.mockResolvedValueOnce([
+      { id: 1, frame_index: 0, bbox: [0, 0, 10, 10] },
+    ]);
+    const wrapper = mountWithDescription();
+    const shownFaces = () =>
+      wrapper.findComponent({ name: "RailPicture" }).props("faces");
+    await select(wrapper, [7]);
+    expect(shownFaces()).toHaveLength(1);
+
+    listPictureFaces.mockRejectedValueOnce(new Error("503"));
+    useWsStore().wsResync = { key: 1 };
+    await flush();
+    expect(listPictureFaces).toHaveBeenCalledTimes(2);
+    expect(shownFaces()).toHaveLength(1);
+
+    listPictureFaces.mockRejectedValueOnce(new Error("503"));
+    await select(wrapper, [8]);
+    expect(shownFaces()).toHaveLength(0);
+  });
 });
 
 describe("the rail's rating strip", () => {
