@@ -102,7 +102,7 @@ class TextScoreTask(BaseTask):
             return ImageUtils.load_image_or_video(file_path)
         short, long = sorted((pic.width, pic.height))
         return ImageUtils.load_image_reduced(
-            file_path, math.ceil(cls.SHORT_SIDE * long / short)
+            file_path, math.ceil(cls.SHORT_SIDE * long / short), cls.SHORT_SIDE
         )
 
     @staticmethod
