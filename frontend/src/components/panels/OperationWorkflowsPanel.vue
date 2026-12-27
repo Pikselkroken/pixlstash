@@ -216,7 +216,7 @@
 </template>
 
 <script setup>
-import { computed, onBeforeUnmount, ref, useId, watch } from "vue";
+import { computed, nextTick, onBeforeUnmount, ref, useId, watch } from "vue";
 import { useRouter } from "vue-router";
 import { VIcon } from "vuetify/components";
 
@@ -534,9 +534,11 @@ function setListed(id, on) {
 /**
  * Move the listed row at *index* by *delta*; the menu follows. A ticked
  * workflow the page does not show (hidden, or gone for now) keeps its tick
- * and its place: only the shown rows trade places.
+ * and its place: only the shown rows trade places. A moved row can drop the
+ * focus inside it, here and when a refused save puts it back, so the handle
+ * takes it again.
  */
-function move(index, delta) {
+async function move(index, delta) {
   const shown = listed.value.map((card) => card.id);
   const to = index + delta;
   if (to < 0 || to >= shown.length) return;
@@ -546,7 +548,15 @@ function move(index, delta) {
   const ids = choice.value.listed.map((id) =>
     visible.has(id) ? shown[next++] : id,
   );
-  void operations.save(props.operation, { listed: ids });
+  const held = document.activeElement;
+  const saved = operations.save(props.operation, { listed: ids });
+  for (const change of [null, saved]) {
+    await change;
+    await nextTick();
+    if (document.activeElement === document.body && held?.isConnected) {
+      held.focus();
+    }
+  }
 }
 
 const dragFrom = ref(null);
