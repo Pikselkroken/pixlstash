@@ -204,7 +204,9 @@ describe("assigning pictures to a person", () => {
 
   it("counts a picture still waiting for face detection as assigned", async () => {
     const wrapper = await assignToWren({ pending_picture_ids: [10, 11] });
-    expect(wrapper.find(".ate-status").text()).toBe("Assigned to Wren");
+    expect(wrapper.find(".ate-status").text()).toBe(
+      "Assigned to Wren; 2 pictures wait for face detection",
+    );
     expect(wrapper.emitted("added")).toEqual([
       [{ characterId: 7, pictureIds: ["10", "11"] }],
     ]);
