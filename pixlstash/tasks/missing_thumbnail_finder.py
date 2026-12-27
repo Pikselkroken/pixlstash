@@ -19,11 +19,12 @@ from .thumbnail_generation_task import ThumbnailGenerationTask
 class MissingThumbnailFinder(BaseTaskFinder):
     """Find pictures missing a generated thumbnail and create a generation task."""
 
-    def __init__(self, database, resolve_source, notifier=None):
+    def __init__(self, database, resolve_source, notifier=None, open_picture=None):
         super().__init__()
         self._db = database
         self._resolve_source = resolve_source
         self._notifier = notifier
+        self._open_picture = open_picture
 
     def finder_name(self) -> str:
         return "MissingThumbnailFinder"
@@ -53,6 +54,7 @@ class MissingThumbnailFinder(BaseTaskFinder):
             pictures=selected,
             resolve_source=self._resolve_source,
             notifier=self._notifier,
+            open_picture=self._open_picture,
         )
 
     @staticmethod
