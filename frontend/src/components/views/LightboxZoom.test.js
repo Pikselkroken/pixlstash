@@ -826,6 +826,11 @@ describe("Lightbox exits - dark area and middle click", () => {
   it.each([
     ["at fit, steps to the next picture", () => {}, true],
     ["zoomed, is the pan and stays", () => press("z"), false],
+    [
+      "with the Edit tab open and no tool, steps",
+      (w) => (w.vm.sidebarTab = "edit"),
+      true,
+    ],
   ])("wide window, a quick finger swipe %s", async (_n, setUp, steps) => {
     const wrapper = await openLetterboxed();
     setUp(wrapper);
