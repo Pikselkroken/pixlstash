@@ -222,6 +222,24 @@ class ExportCancelled(Exception):
     """Raised inside an export when its starter asked to stop it (Abort)."""
 
 
+# Picture formats that are mostly saved without compression.
+_UNPACKED_EXTS = (".bmp", ".tif", ".tiff")
+
+
+class PictureZipFile(zipfile.ZipFile):
+    """A ZIP of pictures. Open it with ``ZIP_STORED``.
+
+    JPEG, PNG, WebP and video files are compressed already, so they go in as
+    they are. BMP and TIFF files mostly are not, so they are deflated.
+    """
+
+    def write(self, filename, arcname=None, compress_type=None, compresslevel=None):
+        """Add the file *filename*, deflated when its format is not compressed."""
+        if compress_type is None and str(filename).lower().endswith(_UNPACKED_EXTS):
+            compress_type = zipfile.ZIP_DEFLATED
+        super().write(filename, arcname, compress_type, compresslevel)
+
+
 class _FolderSink:
     """Write export members as plain files instead of into a ZIP archive.
 
@@ -1882,11 +1900,11 @@ class ExportUtils:
                 if is_resource_scoped_request(request)
                 else nullcontext()
             )
-            # Stored: pictures are compressed already.
+            # Stored: most pictures are compressed already.
             # A ZIP holds dates from 1980 to 2107. A file outside that range gets
             # the nearest one instead of failing the export.
             with (
-                zipfile.ZipFile(
+                PictureZipFile(
                     zip_path, "w", zipfile.ZIP_STORED, strict_timestamps=False
                 ) as zip_file,
                 copies as copy_dir,

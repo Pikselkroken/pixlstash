@@ -215,6 +215,16 @@ def _project_holding(client, pid) -> int:
     return project_id
 
 
+def test_a_zip_compresses_bmp_and_tiff_pictures_only(tmp_path):
+    names = ("a.bmp", "b.TIF", "c.tiff", "d.jpg", "e.png")
+    with export_utils.PictureZipFile(tmp_path / "out.zip", "w") as zf:
+        for name in names:
+            Image.new("RGB", (64, 64)).save(tmp_path / name)
+            zf.write(tmp_path / name, arcname=name)
+        packed = [i.filename for i in zf.infolist() if i.compress_type]
+    assert packed == ["a.bmp", "b.TIF", "c.tiff"]
+
+
 def test_a_picture_dated_before_1980_is_exported():
     """A ZIP cannot hold a date before 1980. A file with one, such as a copy that
     lost its date and reads 1970, is exported with the earliest date instead of
