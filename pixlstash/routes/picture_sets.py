@@ -620,9 +620,13 @@ def create_router(server) -> APIRouter:
             counts_by_set: dict[int, int] = {}
             top_ids_by_set: dict[int, list[int]] = {}
             if listed_ids:
+                # `IS NOT 1` starts from the sets' members. Inside a project
+                # that is slower, because one can hold nearly every picture.
                 member_conditions = [
                     PictureSetMember.set_id.in_(listed_ids),
-                    Picture.deleted.is_not(True),
+                    Picture.deleted.is_not(True)
+                    if project_filter is None
+                    else Picture.deleted.is_(False),
                 ]
                 if project_filter is not None:
                     member_conditions.append(project_filter)

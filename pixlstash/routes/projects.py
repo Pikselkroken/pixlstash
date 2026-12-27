@@ -306,7 +306,9 @@ def create_router(server) -> APIRouter:
                     .join(Picture, Picture.id == PictureProjectMember.picture_id)
                     .where(
                         PictureProjectMember.project_id.in_(listed_ids),
-                        Picture.deleted.is_not(True),
+                        # `IS 0` reads the kept pictures, not the members: one
+                        # project can hold nearly every picture.
+                        Picture.deleted.is_(False),
                     )
                     .group_by(PictureProjectMember.project_id)
                 ).all():

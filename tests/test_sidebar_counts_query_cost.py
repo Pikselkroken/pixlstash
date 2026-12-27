@@ -386,11 +386,8 @@ def test_character_count_queries_do_not_grow_with_the_number_of_characters(env):
     )
 
 
-def test_project_count_queries_do_not_grow_with_the_number_of_projects(
-    env, key_list_plan
-):
-    """One grouped count for the whole listing, at 3 projects and at 11, and at
-    11 it still searches the listed projects' members, not every kept picture."""
+def test_project_count_queries_do_not_grow_with_the_number_of_projects(env):
+    """One grouped count for the whole listing, at 3 projects and at 11."""
     client, server = env["client"], env["server"]
     with _GroupedCountQueryCounter(server, _GroupedCountQueryCounter.PROJECT) as small:
         resp = client.get(f"{API}/projects", params={"include_counts": "true"})
@@ -400,14 +397,7 @@ def test_project_count_queries_do_not_grow_with_the_number_of_projects(
     for index in range(8):
         _create_project(client, f"Extra{index:02d}")
 
-    with (
-        _GroupedCountQueryCounter(server, _GroupedCountQueryCounter.PROJECT) as large,
-        key_list_plan(
-            server.vault.db._engine,
-            "pictureprojectmember.project_id IN",
-            "ix_pictureprojectmember_project_id (project_id=?)",
-        ),
-    ):
+    with _GroupedCountQueryCounter(server, _GroupedCountQueryCounter.PROJECT) as large:
         resp = client.get(f"{API}/projects", params={"include_counts": "true"})
     assert resp.status_code == 200, resp.text
     assert len(resp.json()) == 11
