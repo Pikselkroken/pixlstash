@@ -25,7 +25,7 @@ scipy==1.17.1
 platformdirs==4.9.4
 send2trash==2.1.0
 onnxruntime==1.24.3
-tokenizers==0.23.0
+tokenizers==0.23.3
 ftfy==6.3.1
 huggingface_hub==1.16.1
 requests==2.33.0
