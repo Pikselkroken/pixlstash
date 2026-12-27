@@ -134,14 +134,14 @@ logger = get_logger(__name__)
 #: How long a reference folder that was not there is left unlooked-up. Reading
 #: a path of another computer can take milliseconds (an automounter, a network
 #: share), and every thumbnail lists the reference folders.
-MISSING_REFERENCE_FOLDER_RECHECK_S = 60
+MISSING_REFERENCE_FOLDER_RECHECK_S = 5
 
 
 def _present(keys: tuple) -> bool:
     """Whether :func:`folder_keys` found the folder: it then has a file number.
 
     A filesystem without file numbers reads as missing, so such a folder is
-    looked up once a minute instead of on every read.
+    looked up every few seconds instead of on every read.
     """
     return len(keys) > 1
 

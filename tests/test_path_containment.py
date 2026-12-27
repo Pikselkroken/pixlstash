@@ -2189,6 +2189,10 @@ def test_a_missing_folder_is_looked_up_at_most_once_across_many_thumbnails(
                 for i in (lib_id, ref_id, gone_id)
             ]
             first_lookups = len(lookups)
+            # Inside the recheck window however slow the runner is.
+            monkeypatch.setattr(
+                vault_module, "MISSING_REFERENCE_FOLDER_RECHECK_S", 3600
+            )
             for _ in range(5):
                 for pic_id in (lib_id, ref_id, gone_id):
                     served = owner.get(f"/pictures/thumbnails/{pic_id}.webp")
@@ -2208,7 +2212,7 @@ def test_a_missing_folder_is_looked_up_at_most_once_across_many_thumbnails(
 def test_a_link_that_appears_in_a_missing_reference_folder_is_refused_at_the_open(
     server, tmp_path, monkeypatch
 ):
-    """A missing reference folder is not looked up again for a minute. A link
+    """A missing reference folder is not looked up again for a moment. A link
     into PixlStash's own folder put in its place meanwhile is refused at the
     checked open, for the owner and for a share link, and the folder is
     dropped once it is looked up again."""

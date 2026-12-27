@@ -3091,7 +3091,7 @@ and on the reads named in the list below:
   once rather than on every read. A folder that is not there (an unplugged
   drive, a path of another computer, which on a Mac goes through the
   automounter) is logged once and not looked up again for
-  `MISSING_REFERENCE_FOLDER_RECHECK_S` (60 s). It stays a root by its spelling,
+  `MISSING_REFERENCE_FOLDER_RECHECK_S` (5 s). It stays a root by its spelling,
   so its pictures keep their cached thumbnails, and `library_picture_path`
   does not walk their links (`Vault.in_missing_reference_folder`). A link put in
   its place in that time is still refused by the checked open
