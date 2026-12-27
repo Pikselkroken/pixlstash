@@ -1191,7 +1191,8 @@ def _traced_scan(db):
 def test_scan_tag_holds_one_embedding_matrix_through_the_vote(tmp_path, monkeypatch):
     """By the time the kNN vote runs, the scan holds one copy of the embedding
     matrix: the loaded rows' blobs and the matrix before normalisation are gone,
-    and building it never holds more than two copies at once."""
+    and building it never holds more than two copies at once. The memory is handed
+    back to the system after the blobs are gone, not before."""
     from pixlstash.services import tag_scan_service
 
     n = 4000
@@ -1203,7 +1204,11 @@ def test_scan_tag_holds_one_embedding_matrix_through_the_vote(tmp_path, monkeypa
         traced["held"], traced["peak"] = tracemalloc.get_traced_memory()
         return real_vote(emb, has_concept, k)
 
+    def trim():
+        traced["trimmed"], _ = tracemalloc.get_traced_memory()
+
     monkeypatch.setattr(tag_scan_service, "knn_disagreement_with_neighbors", probe)
+    monkeypatch.setattr(tag_scan_service, "trim_process_memory", trim)
     db = VaultDatabase(str(tmp_path / "vault.db"))
     try:
         _seed_embedded_pictures(db, n, tagged=1)
@@ -1212,6 +1217,7 @@ def test_scan_tag_holds_one_embedding_matrix_through_the_vote(tmp_path, monkeypa
         db.close()
 
     assert res["scanned"] == n
+    assert traced["trimmed"] < 1.5 * matrix_bytes
     assert traced["held"] < 1.5 * matrix_bytes
     assert traced["peak"] < 2.5 * matrix_bytes
 

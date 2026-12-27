@@ -70,6 +70,7 @@ from pixlstash.db_models.tag_suggestion import TagSuggestion
 from pixlstash.pixl_logging import get_logger
 from pixlstash.services.set_lock_service import locked_picture_id_subquery
 from pixlstash.services.tag_health_service import EST_MISSING_MIN_CONF
+from pixlstash.utils.model_utils import trim_process_memory
 from pixlstash.utils.service.anomaly_thresholds import load_label_thresholds
 from pixlstash.utils.service.label_ledger import HUMAN, NEG
 from pixlstash.utils.service.scope_table import scope_id_subquery
@@ -555,8 +556,10 @@ def scan_tag(
             len(ids), EMBEDDING_DIM
         )
         # Let the rows' blobs go once joined: kept, they would hold a second
-        # copy of every embedding until the scan returns.
+        # copy of every embedding until the scan returns. The allocator keeps
+        # blocks this small for reuse, so ask it to hand them back.
         del emb_rows, blobs
+        trim_process_memory()
         norms = np.linalg.norm(emb, axis=1, keepdims=True)
         norms[norms == 0] = 1.0
         emb = emb / norms
