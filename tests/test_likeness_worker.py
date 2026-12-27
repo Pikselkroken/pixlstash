@@ -1,6 +1,7 @@
 import tempfile
 import os
 import time
+from datetime import datetime, timezone
 
 import numpy as np
 import pytest
@@ -440,6 +441,7 @@ def test_a_picture_with_many_lookalikes_keeps_only_its_closest_pairs():
         emb_norm=emb_norm,
         phash_vec=np.zeros(count + 1, np.uint64),
         id_to_idx={int(pid): row for row, pid in enumerate(ids)},
+        read_at=datetime.now(timezone.utc),
     )
 
     pairs = helper.compute_bulk_likeness([1], bulk)
@@ -593,6 +595,31 @@ def test_a_picture_queued_again_while_its_batch_runs_stays_queued(
             lambda s: s.exec(select(PictureLikenessQueue.picture_id)).all()
         )
         assert queued == [first]
+
+
+def test_a_picture_changed_during_a_sweep_is_compared_by_its_new_values(tmp_path):
+    """A sweep reads the embeddings when it starts. A picture that gets a new
+    embedding after that read, for example because it was rotated, is compared
+    by the new one. The pictures that did not change still pair."""
+    with Vault(image_root=str(tmp_path), disable_background_workers=True) as vault:
+        first, second, changed = _add_look_alikes(vault, ["a.png", "b.png", "c.png"])
+        finder = MissingLikenessFinder(vault.db)
+        task = finder.find_task()
+
+        def change(session):
+            unlike = np.array([1, -1] * 4, dtype=np.float32)
+            session.get(Picture, changed).image_embedding = unlike.tobytes()
+            session.commit()
+            PictureLikenessQueue.enqueue(session, [changed])
+            session.commit()
+
+        vault.db.run_task(change)
+        task.run()
+        while (task := finder.find_task()) is not None:
+            task.run()
+
+        assert _partners(vault, changed) == set()
+        assert _partners(vault, first) == {second}
 
 
 def test_write_blob_updates_skips_hard_deleted_pictures():

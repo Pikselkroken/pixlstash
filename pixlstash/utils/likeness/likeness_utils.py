@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
-from datetime import datetime
+from datetime import datetime, timezone
 from typing import Dict, List, Optional, Tuple
 
 import numpy as np
@@ -36,6 +36,7 @@ class BulkCandidateArrays:
     emb_norm: np.ndarray  # (N, emb_dim) float32 - L2-normalised
     phash_vec: np.ndarray  # (N,) uint64 - integer phash values for vectorised XOR
     id_to_idx: Dict[int, int]  # id → row index in the arrays
+    read_at: datetime  # just before the rows were read
 
 
 class LikenessUtils:
@@ -166,11 +167,14 @@ class LikenessUtils:
         embedding blobs (2 KB each) takes ~200-500 ms; caching removes this
         cost from every subsequent task in the same sweep.
         """
+        read_at = datetime.now(timezone.utc)
         rows = LikenessUtils.fetch_bulk_candidate_data(session)
-        return LikenessUtils._decode_bulk_rows(rows)
+        return LikenessUtils._decode_bulk_rows(rows, read_at)
 
     @staticmethod
-    def _decode_bulk_rows(rows: List[Tuple]) -> Optional["BulkCandidateArrays"]:
+    def _decode_bulk_rows(
+        rows: List[Tuple], read_at: datetime
+    ) -> Optional["BulkCandidateArrays"]:
         """Decode raw DB rows into a ``BulkCandidateArrays`` struct."""
         if not rows:
             return None
@@ -215,6 +219,7 @@ class LikenessUtils:
             emb_norm=emb_norm,
             phash_vec=phash_vec,
             id_to_idx=id_to_idx,
+            read_at=read_at,
         )
 
     def compute_bulk_likeness(
