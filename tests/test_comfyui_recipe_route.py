@@ -878,7 +878,7 @@ class TestPictureListWorkflowFilters:
             ("", {pic_id, alpha, beta}),
             (f"?workflow={shared}", {alpha}),
             (f"?workflow={shared}&workflow={other}", {alpha, beta}),
-            (f"?workflow={other}&comfyui_lora=example-style.safetensors", set()),
+            (f"?workflow={other}&comfyui_lora=nobody.safetensors", set()),
             (f"?workflow={shared}&workflow_lora=nobody", set()),
             # Names no workflow, so it matches nothing, not everything.
             ("?workflow=", set()),
