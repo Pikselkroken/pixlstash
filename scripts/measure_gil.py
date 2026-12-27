@@ -99,6 +99,8 @@ WATCHDOG = Path(__file__).resolve().with_name("gil_watchdog.py")
 HEARTBEAT = struct.Struct("d")
 # One frame of ``py-spy record --format raw``: ``function (file:line)``.
 FRAME = re.compile(r"^(?P<function>.*) \((?P<file>.*):(?P<line>\d+)\)$")
+# The samples ``py-spy record`` could not read, from the last line it prints.
+UNREAD = re.compile(r"Samples: \d+ Errors: (\d+)")
 # Linux prctl: let any process of this user read this one (Yama ptrace_scope).
 PR_SET_PTRACER = 0x59616D61
 PR_SET_PTRACER_ANY = ctypes.c_ulong(-1).value
@@ -700,6 +702,8 @@ class _Phase:
     def __enter__(self):
         self.process = None
         if self.sampled:
+            # Not a pipe: nobody reads one until the end, and a full one stops py-spy.
+            self.messages = open(self.samples.with_suffix(".log"), "w+")
             self.process = subprocess.Popen(
                 [
                     self.py_spy,
@@ -716,7 +720,7 @@ class _Phase:
                     "--pid",
                     str(os.getpid()),
                 ],
-                stdout=subprocess.DEVNULL,
+                stdout=self.messages,
                 stderr=subprocess.PIPE,
                 text=True,
             )
@@ -749,6 +753,12 @@ class _Phase:
             if not self.samples.exists():
                 raise SystemExit(f"py-spy wrote no samples: {errors[-2000:]}")
             self.result["gil"] = _gil_shares(self.samples, wall)
+            with self.messages:
+                self.messages.seek(0)
+                unread = UNREAD.search(self.messages.read())
+            if unread is None:
+                raise SystemExit(f"py-spy printed no sample count: {errors[-2000:]}")
+            self.result["unread"] = round(int(unread[1]) / (wall * SAMPLE_RATE_HZ), 4)
             dumps = _stall_dumps(self.stall_dumps, self.started_at, time.time())
             for stall, (woke, late) in zip(self.result["stalls"], stalls):
                 stall["held_by"] = _held_by(dumps, woke - late - WAIT_SLEEP_S, woke)
@@ -963,7 +973,10 @@ def _markdown(report: dict) -> str:
             lines += [
                 f"| {bucket} | {share:.1%} |" for bucket, share in phase["gil"].items()
             ]
-            lines.append("")
+            lines += [
+                f"| not known: py-spy could not read it | {phase['unread']:.1%} |",
+                "",
+            ]
         collected = phase.get("gc", {}).get("generations", {})
         if collected:
             lines += [
