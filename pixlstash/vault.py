@@ -108,13 +108,16 @@ from pixlstash.trusted_sqlite import TrustedSQLiteLocation
 from pixlstash.utils.library_roots import library_folders
 from pixlstash.utils.path_utils import (
     LibraryRootsUnavailable,
-    is_within,
     lexically_within,
-    open_within,
+    open_checked,
+    open_resolved,
     real_path,
 )
 from pixlstash.utils.reference_folder_validator import (
-    own_folder_refusal,
+    OwnFolders,
+    folder_holding,
+    open_reference_picture,
+    reference_link_refusal,
     validate_reference_root,
 )
 from pixlstash.tasks.missing_saved_recipe_workflow_finder import (
@@ -435,6 +438,7 @@ class Vault:
         self.set_description(description or "")
 
         self.snapshot_service = SnapshotService(self)
+        self.snapshot_service.settle_unlisted_files()
         self.restore_service = RestoreService(self)
         # The server's AuthService, attached by ``Server.__init__`` once it has
         # been constructed (it takes ``self.db``, so it cannot exist yet here).
@@ -562,6 +566,8 @@ class Vault:
             reference_folder_mount_points=self.reference_folder_mount_points,
             # A regenerated thumbnail is served, so it reads only contained files.
             library_picture_path=self.library_picture_path,
+            # The reference scan refuses a link into any of these.
+            open_picture=self.open_picture,
             # The reference scan refuses a folder that leads into one of these.
             own_folders=self.own_folders,
         )
@@ -1140,7 +1146,7 @@ class Vault:
                 f"Could not read the reference folders of {self.image_root}: {exc}"
             ) from exc
 
-        own = self.own_folders() if validated else ()
+        own = OwnFolders(self.own_folders() if validated else ())
         roots: list[str] = []
         for folder in folders:
             mapped = (
@@ -1155,10 +1161,10 @@ class Vault:
             # swapped for a link after it was added.
             refusal = (
                 validate_reference_root(folder)
-                or own_folder_refusal(folder, own)
+                or own.refusal(folder)
                 # In Docker the stored host path does not exist; its mapped form
                 # is where a link would lead.
-                or own_folder_refusal(mapped, own)
+                or (own.refusal(mapped) if mapped != folder else None)
                 if validated
                 else None
             )
@@ -1260,6 +1266,67 @@ class Vault:
         """
         return (self.image_root, *self.reference_folder_roots())
 
+    def data_folders(self) -> list[str]:
+        """Every folder a link in a reference folder may not lead into.
+
+        :meth:`own_folders`, and the folder of ``server-config.json``, where
+        ``hub.db`` is. A reference folder inside that last one stays readable,
+        but a link from it to a file beside the configuration is refused.
+
+        Raises:
+            LibraryRootsUnavailable: The hub's library list could not be read.
+        """
+        folders = self.own_folders()
+        if self._server_config_path:
+            folders.append(os.path.dirname(os.path.abspath(self._server_config_path)))
+        return folders
+
+    def picture_link_refusal(
+        self, path: str, reference_folders: Optional[tuple[str, ...]] = None
+    ) -> Optional[str]:
+        """Why the picture at *path* may not be read, or ``None``.
+
+        A reference picture is refused when it is a link into a folder of
+        PixlStash's own or a system folder (:func:`reference_link_refusal`). A
+        picture under ``image_root`` is the library's own file and is not
+        checked.
+
+        Args:
+            path: The absolute path of the picture.
+            reference_folders: :meth:`reference_folder_roots`, from a caller
+                that has already read them.
+
+        Raises:
+            LibraryRootsUnavailable: The library or reference folder list could
+                not be read.
+        """
+        if lexically_within(path, (self.image_root,)):
+            return None
+        if reference_folders is None:
+            reference_folders = self.reference_folder_roots()
+        return reference_link_refusal(path, self.data_folders(), reference_folders)
+
+    def open_picture(self, path: str) -> BinaryIO:
+        """Open the picture at *path* to read, refused as
+        :meth:`picture_link_refusal` says.
+
+        The file is opened at its resolved target, as :func:`open_resolved`
+        does, and its type is checked on the open handle: a named pipe in a
+        picture's place raises ``shutil.SpecialFileError`` instead of holding
+        the reader until something writes to it.
+
+        Raises:
+            OSError: The file is refused, is not a regular file or cannot be
+                opened.
+            LibraryRootsUnavailable: The library or reference folder list could
+                not be read.
+        """
+        if not lexically_within(path, (self.image_root,)):
+            return open_reference_picture(
+                path, self.data_folders(), self.reference_folder_roots()
+            )
+        return open_resolved(path)
+
     def library_picture_path(
         self, stored_path: Optional[str], *, raise_if_unknown: bool = False
     ) -> Optional[str]:
@@ -1269,14 +1336,14 @@ class Vault:
         a derivative from it. A relative path is joined to ``image_root``; the
         result, with ``..`` collapsed, must lie under
         :meth:`library_picture_roots` by its spelling (:func:`lexically_within`).
-        Symlinks in the path are not followed: one the owner made is served to
-        the owner, by design (§13, "Stored path containment"); a share link's
-        recipient reads through :meth:`open_contained_picture` and
-        :meth:`contained_picture_path`. Anything else answers ``None``, which
-        every caller already reads as a missing source. A path under
-        ``image_root`` is answered without reading the reference folder list;
-        for any other path a list that cannot be read answers ``None`` too: for
-        an allowlist an unknown answer refuses.
+        A link is served to the owner, by design, unless it is in a reference
+        folder and leads into a protected folder (:meth:`picture_link_refusal`;
+        §13, "Stored path containment"); a share link's recipient reads through
+        :meth:`open_contained_picture`.
+        Anything else answers ``None``, which every caller already reads as a
+        missing source. A path under ``image_root`` is answered without reading
+        the reference folder list; for any other path a list that cannot be read
+        answers ``None`` too: for an allowlist an unknown answer refuses.
 
         Args:
             stored_path: ``Picture.file_path`` as stored.
@@ -1289,8 +1356,8 @@ class Vault:
 
         Raises:
             LibraryRootsUnavailable: Only with ``raise_if_unknown``, when the
-                reference folder list could not be read for a path outside
-                ``image_root``.
+                library or reference folder list could not be read for a path
+                outside ``image_root``.
         """
         joined = ImageUtils.resolve_picture_path(self.image_root, stored_path)
         if not joined:
@@ -1305,7 +1372,8 @@ class Vault:
         if lexically_within(resolved, (self.image_root,)):
             return resolved
         try:
-            roots = self.library_picture_roots()
+            reference_folders = self.reference_folder_roots()
+            refusal = self.picture_link_refusal(resolved, reference_folders)
         except LibraryRootsUnavailable as exc:
             if raise_if_unknown:
                 raise
@@ -1315,11 +1383,13 @@ class Vault:
                 exc,
             )
             return None
-        if lexically_within(resolved, roots):
+        roots = (self.image_root, *reference_folders)
+        if lexically_within(resolved, roots) and refusal is None:
             return resolved
         logger.error(
-            "Refusing picture %s: it resolves outside the library and its reference folders",
+            "Refusing picture %s: %s",
             stored_path,
+            refusal or "it resolves outside the library and its reference folders",
         )
         return None
 
@@ -1329,7 +1399,7 @@ class Vault:
         :meth:`library_picture_path` with every link in the path resolved: the
         file must lie inside one of :meth:`library_picture_roots` (a reference
         picture inside one of :meth:`reference_folder_roots`), each resolved
-        too, or nothing is opened. :func:`open_within` opens it, so a link
+        too, or nothing is opened. :func:`open_checked` opens it, so a link
         swapped in after the check fails the open, and what is read from the
         handle is the file that was checked.
 
@@ -1340,12 +1410,12 @@ class Vault:
         path = self.library_picture_path(stored_path)
         if path is None:
             raise FileNotFoundError(f"{stored_path} is not a picture of this library")
-        folder = self._root_holding_target(path)
-        if folder is None:
+        target = self._target_in_library(path)
+        if target is None:
             raise OSError(
                 f"{stored_path} leads to {real_path(path)}, outside the library"
             )
-        return open_within(path, folder)
+        return open_checked(target)
 
     def contained_picture_path(self, stored_path: Optional[str]) -> Optional[str]:
         """:meth:`library_picture_path` for a share link's recipient.
@@ -1353,13 +1423,14 @@ class Vault:
         Also ``None`` when, with every link in the path resolved, the file lies
         outside every one of :meth:`library_picture_roots` (for a reference
         picture, every one of :meth:`reference_folder_roots`), each resolved too.
-        For a route that reads the file by path to build something from it (a
-        thumbnail, a crop, its metadata); the original's bytes are sent through
-        :meth:`open_contained_picture`. A missing file inside the library still
-        answers its path, so an offline drive keeps its cached thumbnails.
+        It decides whether something already built from the picture may be sent.
+        The file itself is read through :meth:`open_contained_picture`, never by
+        this path: it can lead elsewhere by the time it is opened. A missing
+        file inside the library still answers its path, so an offline drive
+        keeps its cached thumbnails.
         """
         path = self.library_picture_path(stored_path)
-        if path is None or self._root_holding_target(path) is not None:
+        if path is None or self._target_in_library(path) is not None:
             return path
         logger.warning(
             "Not reading picture %s for a share link: it leads to %s, outside the library",
@@ -1368,23 +1439,26 @@ class Vault:
         )
         return None
 
-    def _root_holding_target(self, path: str) -> Optional[str]:
-        """The resolved library root that holds *path* with its links resolved.
+    def _target_in_library(self, path: str) -> Optional[str]:
+        """*path* with its links resolved, when a library root holds that.
 
         A reference picture (one outside ``image_root``) is held only by a
-        reference folder that does not hold ``image_root``, so a reference
-        picture is sent only from inside a reference folder. A file inside
-        ``image_root`` is answered without reading the reference folder list;
-        for any other file a list that cannot be read answers ``None``, as in
+        reference folder that does not hold ``image_root``. A folder of
+        PixlStash's own nearer to the file than the root is refused, as
+        :meth:`picture_link_refusal` does. A library picture that ``image_root``
+        itself holds is answered without reading the reference folder list; for
+        any other file a list that cannot be read answers ``None``, as in
         :meth:`library_picture_path`.
         """
-        resolved = real_path(path)
-        library = real_path(self.image_root)
+        target = real_path(path)
         in_library = lexically_within(path, (self.image_root,))
-        if in_library and is_within(resolved, library):
-            return library
         try:
-            folders = [real_path(root) for root in self.reference_folder_roots()]
+            own = self.data_folders()
+            if in_library:
+                held = folder_holding(target, [self.image_root, *own])
+                if held is not None and held[0] == self.image_root:
+                    return target
+            roots = self.reference_folder_roots()
         except LibraryRootsUnavailable as exc:
             logger.warning(
                 "Not reading picture %s for a share link: the library's folders "
@@ -1393,12 +1467,14 @@ class Vault:
                 exc,
             )
             return None
-        for folder in folders:
-            if is_within(resolved, folder) and (
-                in_library or not is_within(library, folder)
-            ):
-                return folder
-        return None
+        if not in_library:
+            roots = [
+                root
+                for root in roots
+                if folder_holding(self.image_root, [root]) is None
+            ]
+        held = folder_holding(target, [*roots, *own])
+        return target if held is not None and held[0] in roots else None
 
     def watch_reference_folder(self, folder_id: int, folder_path: str) -> None:
         """Start watching *folder_path* for reference folder *folder_id*.

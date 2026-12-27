@@ -32,6 +32,7 @@ from pixlstash.db_models import Picture
 from pixlstash.pixl_logging import get_logger
 from pixlstash.tasks.base_task import BaseTask
 from pixlstash.utils.image_processing.image_utils import ImageUtils
+from pixlstash.utils.path_utils import open_resolved
 
 logger = get_logger(__name__)
 
@@ -41,7 +42,14 @@ class ThumbnailGenerationTask(BaseTask):
 
     BATCH_SIZE = 64
 
-    def __init__(self, database, pictures: list, resolve_source, notifier=None):
+    def __init__(
+        self,
+        database,
+        pictures: list,
+        resolve_source,
+        notifier=None,
+        open_picture=None,
+    ):
         picture_ids = [pic.id for pic in (pictures or []) if getattr(pic, "id", None)]
         super().__init__(
             task_type="ThumbnailGenerationTask",
@@ -56,6 +64,8 @@ class ThumbnailGenerationTask(BaseTask):
         # scope on the picture, so it is rendered only from a file the library
         # holds, never from wherever a stored row points.
         self._resolve_source = resolve_source
+        # `Vault.open_picture`, so what is rendered is the file that was checked.
+        self._open_picture = open_picture or open_resolved
         self._notifier = notifier
 
     # ── helpers ───────────────────────────────────────────────────────────────
@@ -99,9 +109,18 @@ class ThumbnailGenerationTask(BaseTask):
                 registry.mark_unreachable(getattr(pic, "id", None), str(resolved))
             return None
 
-        img = ImageUtils.load_image_or_video(resolved)
+        try:
+            with self._open_picture(resolved) as source:
+                img = ImageUtils.load_image_or_video(resolved, source)
+        except OSError as exc:
+            logger.warning(
+                "ThumbnailGenerationTask: could not open the source of picture %s: %s",
+                getattr(pic, "id", None),
+                exc,
+            )
+            img = None
         if img is None:
-            # The file exists but cannot be decoded. Returning None leaves
+            # The file exists but cannot be read or decoded. Returning None leaves
             # thumbnail_width NULL, which is exactly what MissingThumbnailFinder
             # selects on - without marking, the same corrupt picture is
             # re-selected on every sweep forever (#585). The registry logs one

@@ -457,9 +457,9 @@ def test_an_imported_video_reads_its_first_frame_from_the_library_copy(
     read_from = []
     real_read = VideoUtils.read_first_video_frame_bgr
 
-    def spy(path):
+    def spy(path, handle=None):
         read_from.append(path)
-        return real_read(path)
+        return real_read(path, handle)
 
     monkeypatch.setattr(VideoUtils, "read_first_video_frame_bgr", staticmethod(spy))
     root = tmp_path / "library"
@@ -599,7 +599,13 @@ def test_an_indexed_video_is_dated_without_reading_its_media(
 
     monkeypatch.setattr(builtins, "open", counting_open)
     if build == "reference_scan":
-        task = ReferenceFolderScanTask(None, 1, str(tmp_path), str(tmp_path))
+        task = ReferenceFolderScanTask(
+            None,
+            1,
+            str(tmp_path),
+            str(tmp_path),
+            open_picture=lambda path: open(path, "rb"),
+        )
         # `_run_task` loads the caption plan before any build; this calls the
         # builder alone, so it sets one that reads no captions.
         task._caption_plan = CaptionReadPlan(None, None, False)
@@ -1379,7 +1385,7 @@ def test_a_missing_copy_file_counts_as_none(copier, server, tmp_path):
 def test_a_failed_copy_is_reported_once(copier, server, tmp_path, monkeypatch):
     pic = _sound_clip(server, tmp_path)
 
-    def fail(source, dest, on_start=None):
+    def fail(source, dest, on_start=None, handle=None):
         raise RuntimeError("forced")
 
     monkeypatch.setattr(ffmpeg_utils, "make_playable_copy", fail)
@@ -1393,7 +1399,7 @@ def test_a_library_switch_forgets_the_old_job(copier, server, tmp_path, monkeypa
     pic = _sound_clip(server, tmp_path)
     release = threading.Event()
 
-    def hang(source, dest, on_start=None):
+    def hang(source, dest, on_start=None, handle=None):
         release.wait(30)
         raise RuntimeError("stopped")
 
@@ -1682,7 +1688,7 @@ def test_a_queued_copy_never_starts_after_a_clear(
     release = threading.Event()
     started = []
 
-    def hang(source, dest, on_start=None):
+    def hang(source, dest, on_start=None, handle=None):
         started.append(dest)
         release.wait(30)
         raise RuntimeError("stopped")
@@ -1724,9 +1730,9 @@ def test_the_status_reads_disk_and_db_outside_the_jobs_lock(
     held = []
     real = VideoUtils.describe
 
-    def describe(path):
+    def describe(path, handle=None):
         held.append(lock.locked())
-        return real(path)
+        return real(path, handle)
 
     monkeypatch.setattr(VideoUtils, "describe", describe)
     _status(copier, pic)
@@ -1775,13 +1781,70 @@ def test_ffmpeg_follows_no_playlist_and_no_url(tmp_path):
     assert "not on whitelist" in probe.stderr
 
 
+@pytest.mark.parametrize(
+    "text",
+    [
+        "ffconcat version 1.0\nfile 'real.mp4'\n",
+        "v=0\r\nc=IN IP4 127.0.0.1\r\nt=0 0\r\nm=video 45678 RTP/AVP 96\r\n"
+        "a=rtpmap:96 H264/90000\r\n",
+    ],
+    ids=["a list of files", "a stream description"],
+)
+def test_opencv_follows_no_list_and_no_stream_description(tmp_path, monkeypatch, text):
+    """§13. Named like a clip, one would make OpenCV's FFmpeg open the files it
+    names, or a port. By path and from an open file it is no video."""
+    monkeypatch.chdir(tmp_path)
+    _ffmpeg_clip("real.mp4")
+    Path("text.mp4").write_text(text)
+    for name, frames in (("real.mp4", 3), ("text.mp4", 0)):
+        with open(name, "rb") as opened:
+            for handle in (None, opened):
+                strip = VideoUtils.extract_storyboard_frames(name, 3, handle)
+                assert len(strip) == frames
+                assert (VideoUtils.describe(name, handle) is None) == (frames == 0)
+
+
+# FFmpeg would number the .png files. It refuses a damaged .gif, and OpenCV's own
+# picture reader, asked next, would number those.
+@pytest.mark.parametrize("ext", ["png", "gif"])
+@pytest.mark.parametrize("whole", [True, False], ids=["whole", "damaged"])
+def test_opencv_takes_no_file_name_for_a_numbered_series(tmp_path, whole, ext):
+    """A picture named ``shot%02d.png`` is that file, not ``shot00.png`` and on."""
+    other, named = tmp_path / f"shot00.{ext}", tmp_path / f"shot%02d.{ext}"
+    Image.new("RGB", (16, 16), (200, 200, 200)).save(other)
+    Image.new("RGB", (64, 32)).save(named)
+    if not whole:
+        named.write_bytes(b"not a picture")
+    frame = VideoUtils.read_first_video_frame_bgr(str(named))
+    assert (frame is not None) == whole
+    assert frame is None or frame.shape == (32, 64, 3)
+
+
+def test_opencv_reads_every_accepted_format_from_an_open_file(tmp_path):
+    """Positive control for the formats OpenCV is held to: each video extension,
+    and a cut-off JPEG, which Pillow refuses and OpenCV reads in part."""
+    for ext in VIDEO_EXTENSIONS:
+        # FFmpeg writes no MPEG-4 into a WebM; both are read as Matroska.
+        clip = _ffmpeg_clip(str(tmp_path / f"clip{ext.replace('webm', 'mkv')}"))
+        with open(clip, "rb") as handle:
+            frame = VideoUtils.read_first_video_frame_bgr(f"clip{ext}", handle)
+            assert frame is not None and frame.shape == (32, 64, 3), ext
+    noise = np.random.default_rng(0).integers(0, 255, (400, 400, 3), np.uint8)
+    whole = io.BytesIO()
+    Image.fromarray(noise).save(whole, "JPEG")
+    cut = tmp_path / "cut.jpg"
+    cut.write_bytes(whole.getvalue()[: len(whole.getvalue()) // 2])
+    with open(cut, "rb") as handle:
+        assert ImageUtils.load_image_or_video(str(cut), handle).shape == noise.shape
+
+
 def test_a_failed_waveform_is_cached_until_the_original_changes(
     copier, server, tmp_path, monkeypatch
 ):
     pic = _sound_clip(server, tmp_path)
     calls = []
 
-    def broken(source):
+    def broken(source, handle=None):
         calls.append(source)
         raise RuntimeError("forced")
 

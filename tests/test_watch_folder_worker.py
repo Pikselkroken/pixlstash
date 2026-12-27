@@ -1716,6 +1716,38 @@ def test_a_watch_folder_is_walked_at_the_path_that_was_checked(tmp_path, monkeyp
     ]
 
 
+@pytest.mark.skipif(sys.platform != "linux", reason="needs a non-UTF-8 file name")
+def test_a_name_that_cannot_be_stored_is_left_out_of_a_watch_folder(
+    tmp_path, monkeypatch, caplog
+):
+    """A file or folder whose name is not UTF-8 cannot be stored. Wrong if it is
+    offered for import, if the files beside it are not, or if it is logged on
+    every scan rather than once."""
+    (tmp_path / "picture.png").write_bytes(b"png")
+    raw = os.fsencode(tmp_path)
+    (Path(os.fsdecode(os.path.join(raw, b"caf\xe9.png")))).write_bytes(b"png")
+    odd_dir = os.path.join(raw, b"\xe9t\xe9")
+    os.mkdir(odd_dir)
+    Path(os.fsdecode(os.path.join(odd_dir, b"inside.png"))).write_bytes(b"png")
+    finder = missing_watch_folder_import_finder.MissingWatchFolderImportFinder(
+        None, resolve_source=None
+    )
+    monkeypatch.setattr(finder, "SETTLE_SECONDS", 0)
+    monkeypatch.setattr(finder, "_persist_db_last_checked", lambda updates: None)
+    rows = [ImportFolder(id=1, folder=str(tmp_path), label="odd")]
+
+    with caplog.at_level(logging.WARNING):
+        finder._find_task_from_db(rows)
+        task = finder._find_task_from_db(rows)
+        finder._find_task_from_db(rows)
+
+    assert [c["file_path"] for c in task._candidate_files] == [
+        os.path.join(os.path.realpath(tmp_path), "picture.png")
+    ]
+    said = [r for r in caplog.records if "cannot be stored" in r.getMessage()]
+    assert len(said) == 1, said
+
+
 def test_a_watch_folder_that_leads_into_the_library_is_not_scanned(
     tmp_path, monkeypatch
 ):
@@ -1759,12 +1791,13 @@ def test_a_watch_folder_that_leads_into_the_library_is_not_scanned(
         server.vault.db.run_task(add_reference_folder)
         reads = []
         read_roots = server.vault.reference_folder_roots
-        this_thread = threading.get_ident()
+
+        # Only this thread's: the reference folder scan runs beside it, and reads
+        # the folders for each picture it opens.
+        scan_thread = threading.get_ident()
 
         def count_reads(**kwargs):
-            # The server's background tasks read the folders for their own
-            # pictures at the same time.
-            if threading.get_ident() == this_thread:
+            if threading.get_ident() == scan_thread:
                 reads.append(1)
             return read_roots(**kwargs)
 
@@ -2599,6 +2632,51 @@ def test_a_watched_file_swapped_after_its_check_is_read_as_it_is_opened(
         assert pictures == []
 
 
+@pytest.mark.skipif(sys.platform != "win32", reason="junctions are Windows-only")
+def test_a_watch_folder_named_with_the_extended_prefix_imports_only_its_own_files(
+    tmp_path, monkeypatch
+):
+    """A folder can be named with the ``\\\\?\\`` prefix, and Windows spells an
+    open file's path without it. Wrong if a file in the folder is not imported
+    or, with delete after import, not deleted, or if a file whose folder is
+    swapped for a junction leading out after it was resolved is imported."""
+    import _winapi
+
+    root = Path(os.path.realpath(tmp_path))
+    watch = root / "watch"
+    outside = root / "outside"
+    (watch / "sub").mkdir(parents=True)
+    outside.mkdir()
+    Image.new("RGB", (8, 8), color=(0, 0, 200)).save(watch / "own.png")
+    Image.new("RGB", (8, 8), color=(0, 200, 0)).save(watch / "sub" / "picture.png")
+    Image.new("RGB", (8, 8), color=(200, 0, 0)).save(outside / "picture.png")
+    prefixed = "\\\\?\\" + str(watch)
+    target = os.path.join(prefixed, "sub", "picture.png")
+    swapped = []
+
+    def hook():
+        resolve = path_utils.real_path
+
+        def resolve_then_swap(path):
+            resolved = resolve(path)
+            if path == target and not swapped:
+                swapped.append(path)
+                (watch / "sub").rename(root / "scanned")
+                _winapi.CreateJunction(str(outside), str(watch / "sub"))
+            return resolved
+
+        monkeypatch.setattr(path_utils, "real_path", resolve_then_swap)
+
+    pictures = _run_watch_import(
+        tmp_path, monkeypatch, prefixed, hook, delete_after_import=True
+    )
+
+    assert swapped == [target], "the swap hook never ran"
+    assert [pic.original_file_name for pic in pictures] == ["own.png"]
+    assert not (watch / "own.png").exists()
+    assert (outside / "picture.png").exists()
+
+
 def test_a_sidecar_swapped_for_a_link_after_its_check_is_not_read(
     tmp_path, monkeypatch
 ):
@@ -2744,6 +2822,58 @@ def test_delete_after_import_leaves_a_file_put_in_place_of_the_imported_one(
     assert ImageUtils.calculate_hash_from_file_path(replaced) == (
         ImageUtils.calculate_hash_from_file_path(str(root / "replacement.png"))
     )
+
+
+def test_delete_after_import_leaves_a_file_that_changed_since_it_was_read(
+    tmp_path, monkeypatch
+):
+    """A copy that pauses is imported as far as it got, and can go on before
+    delete after import runs. Wrong if the original is deleted though it grew,
+    or was saved over in place, since the import read it, or if a later scan
+    does not import its new content."""
+    watch = Path(os.path.realpath(tmp_path)) / "watch"
+    watch.mkdir()
+    grown, saved_over = watch / "grown.png", watch / "saved_over.png"
+    Image.new("RGB", (8, 8), color=(0, 0, 200)).save(grown)
+    Image.new("RGB", (8, 8), color=(200, 0, 0)).save(saved_over)
+    changed = {
+        "grown.png": grown.read_bytes() + bytes(4096),
+        "saved_over.png": saved_over.read_bytes()[:-1] + b"\x00",
+    }
+    create = ImageUtils.create_picture_from_bytes
+
+    def create_then_change(**kwargs):
+        picture = create(**kwargs)
+        with open(watch / kwargs["original_file_name"], "r+b") as handle:
+            handle.write(changed[kwargs["original_file_name"]])
+        return picture
+
+    rows = [
+        ImportFolder(id=1, folder=str(watch), label="watch", delete_after_import=True)
+    ]
+    with Server(str(tmp_path / "server-config.json")) as server:
+        db = server.vault.db
+        finder = missing_watch_folder_import_finder.MissingWatchFolderImportFinder(db)
+        monkeypatch.setattr(finder, "SETTLE_SECONDS", 0)
+        finder._find_task_from_db(rows)
+        with monkeypatch.context() as patch:
+            patch.setattr(ImageUtils, "create_picture_from_bytes", create_then_change)
+            finder._find_task_from_db(rows).run()
+        left = {path.name: path.read_bytes() for path in watch.iterdir()}
+
+        finder._find_task_from_db(rows)
+        again = finder._find_task_from_db(rows)
+        if again is not None:
+            again.run()
+        shas = db.run_task(
+            lambda session: {pic.pixel_sha for pic in Picture.find(session)}
+        )
+
+    assert left == changed
+    assert {
+        ImageUtils.calculate_hash_from_bytes(data) for data in changed.values()
+    } <= shas
+    assert not list(watch.iterdir())
 
 
 @pytest.mark.parametrize("flush_fails", [False, True])
