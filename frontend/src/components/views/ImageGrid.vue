@@ -8798,7 +8798,7 @@ watch(
 function filterImagesByMediaType(images) {
   let filtered = images;
   if (filterStore.mediaTypeFilter === "images") {
-    filtered = filtered.filter((img) => {
+    filtered = rawRows(filtered).filter((img) => {
       if (!img) return false;
       const candidates = [img.name, img.id, img.format]
         .filter(Boolean)
@@ -8806,7 +8806,7 @@ function filterImagesByMediaType(images) {
       return candidates.some((val) => isSupportedImageFile(val));
     });
   } else if (filterStore.mediaTypeFilter === "videos") {
-    filtered = filtered.filter((img) => {
+    filtered = rawRows(filtered).filter((img) => {
       if (!img) return false;
       const candidates = [img.name, img.id, img.format]
         .filter(Boolean)
@@ -8817,10 +8817,12 @@ function filterImagesByMediaType(images) {
   return filtered;
 }
 
-const filteredGridCount = computed(() => {
-  if (!allGridImages.value) return 0;
-  return filterImagesByMediaType(allGridImages.value).length;
-});
+// Apart from the rendered window below, so that scrolling only slices it: the
+// filter reads every row of the grid, and its rows are plain ones.
+const mediaFilteredRows = computed(() =>
+  filterImagesByMediaType(allGridImages.value ?? []),
+);
+const filteredGridCount = computed(() => mediaFilteredRows.value.length);
 
 const EMPTY_STATE_DELAY_MS = 350;
 const emptyStateDelayPassed = ref(false);
@@ -9068,15 +9070,11 @@ watch(
   },
 );
 
-const gridImagesToRender = computed(() => {
-  if (!allGridImages.value) {
-    console.warn("allGridImages is undefined");
-    return [];
-  }
-
-  const filtered = filterImagesByMediaType(allGridImages.value);
-  return filtered.slice(renderStart.value, renderEnd.value);
-});
+const gridImagesToRender = computed(() =>
+  mediaFilteredRows.value
+    .slice(renderStart.value, renderEnd.value)
+    .map((row) => reactive(row)),
+);
 
 const imageCardRefs = new Map();
 const firstFocusableRenderedIndex = computed(
