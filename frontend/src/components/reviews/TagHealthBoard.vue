@@ -298,16 +298,12 @@
                   >
                 </template>
               </Tooltip>
-              <Tooltip
-                v-if="r.has_model === false"
-                text="This tag is not in the tagger's vocabulary; the board only sees neighbour-scan signals"
+              <span v-if="r.has_model === false" class="rs-board-nomodel-chip">
+                <Tooltip
+                  text="This tag is not in the tagger's vocabulary; the board only sees neighbour-scan signals"
+                  activator="parent"
+                />no model signal</span
               >
-                <template #activator="{ props: tipProps }">
-                  <span class="rs-board-nomodel-chip" v-bind="tipProps"
-                    >no model signal</span
-                  >
-                </template>
-              </Tooltip>
             </span>
             <span class="rs-board-health">
               <span class="rs-board-health-track">
@@ -318,33 +314,34 @@
               </span>
               <span class="rs-board-health-num">{{ corrections(r) }}</span>
             </span>
-            <Tooltip :text="estRawTitle(r.est_wrong, r.est_wrong_adj)">
-              <template #activator="{ props: tipProps }">
-                <span
-                  class="rs-board-num"
-                  :class="
-                    numClass(estDisplay(r.est_wrong, r.est_wrong_adj), 'error')
-                  "
-                  v-bind="tipProps"
-                  >{{ estDisplay(r.est_wrong, r.est_wrong_adj) }}</span
-                >
-              </template>
-            </Tooltip>
-            <Tooltip :text="estRawTitle(r.est_missing, r.est_missing_adj)">
-              <template #activator="{ props: tipProps }">
-                <span
-                  class="rs-board-num"
-                  :class="
-                    numClass(
-                      estDisplay(r.est_missing, r.est_missing_adj),
-                      'primary',
-                    )
-                  "
-                  v-bind="tipProps"
-                  >{{ estDisplay(r.est_missing, r.est_missing_adj) }}</span
-                >
-              </template>
-            </Tooltip>
+            <!-- Tips on a row take the parent form: it builds nothing until
+                 the pointer or focus arrives, and a board can hold a row for
+                 every tag in the library. -->
+            <span
+              class="rs-board-num"
+              :class="
+                numClass(estDisplay(r.est_wrong, r.est_wrong_adj), 'error')
+              "
+            >
+              <Tooltip
+                :text="estRawTitle(r.est_wrong, r.est_wrong_adj)"
+                activator="parent"
+              />{{ estDisplay(r.est_wrong, r.est_wrong_adj) }}</span
+            >
+            <span
+              class="rs-board-num"
+              :class="
+                numClass(
+                  estDisplay(r.est_missing, r.est_missing_adj),
+                  'primary',
+                )
+              "
+            >
+              <Tooltip
+                :text="estRawTitle(r.est_missing, r.est_missing_adj)"
+                activator="parent"
+              />{{ estDisplay(r.est_missing, r.est_missing_adj) }}</span
+            >
             <span
               class="rs-board-num"
               :class="numClass(r.mismatch, 'tertiary')"
@@ -381,34 +378,35 @@
                  a `disabled` button dispatches no pointer events in Chromium,
                  so a tip on it would never open. The wrapper is not disabled,
                  so hovering the control still explains it. -->
-            <Tooltip :text="startBlockedReason(r) || ''">
-              <template #activator="{ props: tipProps }">
-                <span class="rs-board-action" v-bind="tipProps">
-                  <button
-                    v-if="openSessionFor(r.tag)"
-                    class="rs-board-btn rs-board-btn--open"
-                    type="button"
-                    @click="store.openSession(openSessionFor(r.tag).id)"
-                  >
-                    Open <v-icon size="14">mdi-arrow-right</v-icon>
-                  </button>
-                  <!-- Disabled ONLY when this row's review is provably empty AND
+            <span class="rs-board-action">
+              <Tooltip
+                v-if="startBlockedReason(r)"
+                :text="startBlockedReason(r)"
+                activator="parent"
+              />
+              <button
+                v-if="openSessionFor(r.tag)"
+                class="rs-board-btn rs-board-btn--open"
+                type="button"
+                @click="store.openSession(openSessionFor(r.tag).id)"
+              >
+                Open <v-icon size="14">mdi-arrow-right</v-icon>
+              </button>
+              <!-- Disabled ONLY when this row's review is provably empty AND
                    the board scope is the review's scope - see
                    startBlockedReason(). The reason names the cause and the
                    remedy, so the tooltip is the whole explanation. -->
-                  <button
-                    v-else
-                    class="rs-board-btn"
-                    :class="{ 'rs-board-btn--blocked': startBlockedReason(r) }"
-                    type="button"
-                    :disabled="!!startBlockedReason(r)"
-                    @click="emit('start-review', r.tag)"
-                  >
-                    Start review
-                  </button>
-                </span>
-              </template>
-            </Tooltip>
+              <button
+                v-else
+                class="rs-board-btn"
+                :class="{ 'rs-board-btn--blocked': startBlockedReason(r) }"
+                type="button"
+                :disabled="!!startBlockedReason(r)"
+                @click="emit('start-review', r.tag)"
+              >
+                Start review
+              </button>
+            </span>
           </div>
         </div>
 
