@@ -9,6 +9,7 @@ folder the scanner is about to index.
 import glob
 import os
 import re
+from collections.abc import Callable, Iterable, Iterator
 
 from pixlstash.hub.registry import LIBRARY_MADE_ENTRIES
 from pixlstash.pixl_logging import get_logger
@@ -191,6 +192,104 @@ def is_supported_media_file(name_or_path: str) -> bool:
     return os.path.splitext(name_or_path)[1].lower() in SUPPORTED_MEDIA_EXTS
 
 
+#: Folders a file system or a NAS keeps for itself at the top of a drive or a
+#: share. Often nobody may list them, and no one moves a picture into one.
+_SYSTEM_FOLDERS = frozenset(
+    {
+        "lost+found",
+        "system volume information",
+        "$recycle.bin",
+        "#recycle",
+        "@recycle",
+    }
+)
+
+
+def is_in_system_folder(path: str, root: str) -> bool:
+    """True when *path* is, or lies under, a system's own folder below *root*.
+
+    For a caller that must know whether it could look at all of *root*: one of
+    these that cannot be listed is no part of the library it missed.
+    """
+    parts = os.path.relpath(path, root).split(os.sep)
+    return any(part.lower() in _SYSTEM_FOLDERS for part in parts)
+
+
+def is_storable_name(name: str) -> bool:
+    """True when *name* can go into the database and into a JSON answer.
+
+    A Linux file name is bytes, and Python hands over the bytes that are not
+    UTF-8 as lone surrogates. SQLite, JSON and a hash all refuse those.
+    """
+    try:
+        name.encode("utf-8")
+    except UnicodeEncodeError:
+        return False
+    return True
+
+
+def _shown(names: list[str]) -> str:
+    """The first of *names* for the log, escaped: a UTF-8 log refuses them raw."""
+    shown = [os.fsencode(n).decode("utf-8", "backslashreplace") for n in names[:5]]
+    return ", ".join(shown) + (", ..." if len(names) > 5 else "")
+
+
+def warn_unstorable(folder: str, names: Iterable[str]) -> None:
+    """Log the entries of *folder* left out for a name that cannot be stored."""
+    names = list(names)
+    if names:
+        logger.warning(
+            "Leaving out %d file(s) or folder(s) in %s whose names are not valid "
+            "UTF-8 and cannot be stored; rename them to use them: %s",
+            len(names),
+            folder,
+            _shown(names),
+        )
+
+
+def warn_missing_kept(root: str, left_out: list[str]) -> None:
+    """Log why the pictures missing from *root* are not removed from the library."""
+    logger.warning(
+        "Keeping the pictures missing from %s: one of them may have been moved to "
+        "a name that is not valid UTF-8. Rename or remove: %s",
+        root,
+        _shown(left_out),
+    )
+
+
+def warn_search_incomplete(root: str, unseen: object) -> None:
+    """Log that pictures missing from *root* stay, since *unseen* was not looked at."""
+    logger.warning(
+        "Keeping the pictures missing from %s: one of them may have been moved to "
+        "a place that could not be looked at: %s",
+        root,
+        unseen,
+    )
+
+
+def walk_storable(
+    root: str,
+    onerror: Callable[[OSError], None] | None = None,
+    left_out: list[str] | None = None,
+) -> Iterator[tuple[str, list[str], list[str]]]:
+    """``os.walk`` without the entries whose names cannot be stored.
+
+    For every walk of a picture folder, so one odd name costs that file (or that
+    folder) and not the whole walk. Their paths are added to *left_out*: a caller
+    that removes what the walk did not find must remove nothing then, since a
+    missing picture may be one of them.
+    """
+    for dirpath, dirnames, filenames in os.walk(root, onerror=onerror):
+        unstorable = [n for n in dirnames + filenames if not is_storable_name(n)]
+        if unstorable:
+            warn_unstorable(dirpath, unstorable)
+            if left_out is not None:
+                left_out.extend(os.path.join(dirpath, n) for n in unstorable)
+            dirnames[:] = [n for n in dirnames if is_storable_name(n)]
+            filenames = [n for n in filenames if is_storable_name(n)]
+        yield dirpath, dirnames, filenames
+
+
 def _walkable(dirpath: str, root: str, dirnames: list[str]) -> list[str]:
     """The subfolders a count descends into: not hidden, not the root's own."""
     at_root = dirpath == root
@@ -227,7 +326,7 @@ def has_media_files(root: str, *, entry_cap: int = DEFAULT_ENTRY_CAP) -> bool:
             error,
         )
 
-    for dirpath, dirnames, filenames in os.walk(root, onerror=_note):
+    for dirpath, dirnames, filenames in walk_storable(root, onerror=_note):
         dirnames[:] = _walkable(dirpath, root, dirnames)
         visited += len(dirnames)
         for name in filenames:
@@ -270,7 +369,7 @@ def count_media_files(
             "Skipping %s while counting under %s: %s", error.filename, root, error
         )
 
-    for dirpath, dirnames, filenames in os.walk(root, onerror=_note):
+    for dirpath, dirnames, filenames in walk_storable(root, onerror=_note):
         dirnames[:] = _walkable(dirpath, root, dirnames)
         visited += len(dirnames)
         for name in filenames:

@@ -489,17 +489,20 @@ def read_vault_folder_roots(folder: str) -> list[str]:
         return []
 
 
-def _fingerprints_match(recorded: Optional[str], observed: Optional[str]) -> bool:
+def _fingerprints_match(library: Library, observed: Optional[str]) -> bool:
     """True when a re-attached folder is provably the library we saw before.
 
-    Both absent means neither the row nor the folder carries a fingerprint (a
-    library from before this existed), and path is the only evidence available,
-    so the previous behaviour stands. One absent and one present means the
-    folder changed in a way we cannot vouch for, and a mismatch is decisive.
+    Without a recorded fingerprint, two folders still qualify. One carries none
+    either (a library from before this existed), so path is the only evidence
+    available and the previous behaviour stands. The other carries the library's
+    own uuid: only this hub issues that value, and opening a vault stamps it
+    before the hub records it, so an open that failed in between leaves exactly
+    this. Any other absence or mismatch means the folder changed in a way we
+    cannot vouch for, and is decisive.
     """
-    if recorded is None and observed is None:
-        return True
-    return recorded is not None and recorded == observed
+    if library.vault_uuid is None:
+        return observed is None or observed == library.uuid
+    return observed == library.vault_uuid
 
 
 class LibraryRegistry:
@@ -986,7 +989,7 @@ class LibraryRegistry:
             ) from exc
         return self.get(library_id)
 
-    def detach(self, name_or_id: str | int) -> Library:
+    def detach(self, name_or_id: str | int, *, allow_active: bool = False) -> Library:
         """Deregister a library. Files and share links are never destroyed.
 
         Clears the ``attached`` flag rather than deleting the row, so the
@@ -996,12 +999,18 @@ class LibraryRegistry:
         the row instead would silently revoke share links the owner had handed
         out, from a verb documented as "no files are removed".
 
+        Args:
+            allow_active: Detach it even though it is the active library, which
+                leaves no library active. For start-up alone, taking back the
+                registration of a first library that would not open.
+
         Raises:
-            ActiveLibraryError: It is the active library.
+            ActiveLibraryError: It is the active library and *allow_active* is
+                False.
             LibraryNotFoundError: Nothing matches.
         """
         library = self.get(name_or_id)
-        if library.is_active:
+        if library.is_active and not allow_active:
             raise ActiveLibraryError(
                 f'Cannot detach "{library.name}": it is the active library.\n'
                 "Switch to another library in Settings (or, with the server "
@@ -1010,7 +1019,8 @@ class LibraryRegistry:
             )
         with self._hub.transaction() as conn:
             conn.execute(
-                "UPDATE library SET attached = 0, detached_at = ? WHERE id = ?",
+                "UPDATE library SET attached = 0, is_active = 0, detached_at = ? "
+                "WHERE id = ?",
                 (datetime.now(timezone.utc).isoformat(), library.id),
             )
         logger.info(
@@ -1108,11 +1118,16 @@ class LibraryRegistry:
         Both statements share one transaction because the partial unique index
         forbids a moment with two active rows; clearing first and setting second
         inside the same transaction is the only ordering that satisfies it.
+        A detached library is attached again: the active one always is.
         """
         library = self.get(name_or_id)
         with self._hub.transaction() as conn:
             conn.execute("UPDATE library SET is_active = 0 WHERE is_active = 1")
-            conn.execute("UPDATE library SET is_active = 1 WHERE id = ?", (library.id,))
+            conn.execute(
+                "UPDATE library SET is_active = 1, attached = 1, detached_at = NULL "
+                "WHERE id = ?",
+                (library.id,),
+            )
         logger.info("Active library is now %s (id=%d)", library.name, library.id)
         return self.get(library.id)
 
@@ -1159,7 +1174,7 @@ class LibraryRegistry:
                 )
 
             fingerprint = read_vault_uuid(resolved)
-            matches = _fingerprints_match(library.vault_uuid, fingerprint)
+            matches = _fingerprints_match(library, fingerprint)
             if require_same_library and not matches:
                 logger.warning(
                     "Refused to relocate %s to %s: the library there carries "
@@ -1261,7 +1276,7 @@ class LibraryRegistry:
             )
 
         if existing is not None:
-            if _fingerprints_match(existing.vault_uuid, fingerprint):
+            if _fingerprints_match(existing, fingerprint):
                 return self._revive(
                     existing,
                     cleaned,

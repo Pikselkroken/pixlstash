@@ -20,7 +20,7 @@ from fastapi import HTTPException, Query, Request
 from pydantic import BaseModel, ConfigDict, Field
 
 from pixlstash.pixl_logging import get_logger
-from pixlstash.routes._helpers import picture_path_for
+from pixlstash.routes._helpers import open_picture_for
 from pixlstash.services import picture_service
 from pixlstash.tasks.anomaly_region_task import (
     AnomalyRegionOutcome,
@@ -165,44 +165,40 @@ def register_routes(router, server):
         if rel_path is None:
             raise HTTPException(status_code=404, detail="Picture not found")
 
-        # Before the cache: an answer cached from the owner's read through a
-        # link must not reach a request that may not read the file.
-        file_path = picture_path_for(server.vault, request, rel_path)
-        if not file_path or not os.path.isfile(file_path):
-            raise HTTPException(
-                status_code=404, detail=f"File not found for picture id={pic_id}"
-            )
-
-        # The file can go between the check above and either read below.
+        # Opened before the cache is asked: an answer cached from the owner's read
+        # through a link must not reach a request that may not read the file.
         try:
-            file_mtime_ns = os.stat(file_path).st_mtime_ns
-        except FileNotFoundError as exc:
+            picture_file = open_picture_for(server.vault, request, rel_path)
+        except OSError as exc:
+            logger.warning(
+                "anomaly_region: picture id=%s could not be opened: %s", pic_id, exc
+            )
             raise HTTPException(
                 status_code=404, detail=f"File not found for picture id={pic_id}"
             ) from exc
-        cached = _cache_get((pic_id, tag_key, int(service.version()), file_mtime_ns))
-        if cached is not None:
-            return {"picture_id": pic_id, "tag": tag_clean, **cached}
-
-        try:
-            with Image.open(file_path) as pil_img:
-                # The review card lays the region over the picture as shown.
-                rgb_image = eight_bit(exif_transposed(pil_img)).convert("RGB")
-        except FileNotFoundError as exc:
-            raise HTTPException(
-                status_code=404, detail=f"File not found for picture id={pic_id}"
-            ) from exc
-        except UnidentifiedImageError as exc:
-            # The picture is not a still image PIL can decode (e.g. a video that
-            # still carries anomaly tags). There is nothing to localise, so the
-            # task only validates the tag and answers diffuse - the UI shows
-            # nothing rather than a 500.
-            logger.debug(
-                "anomaly_region: picture id=%s is not a decodable image: %s",
-                pic_id,
-                exc,
+        with picture_file:
+            file_mtime_ns = os.fstat(picture_file.fileno()).st_mtime_ns
+            cached = _cache_get(
+                (pic_id, tag_key, int(service.version()), file_mtime_ns)
             )
-            rgb_image = None
+            if cached is not None:
+                return {"picture_id": pic_id, "tag": tag_clean, **cached}
+
+            try:
+                with Image.open(picture_file) as pil_img:
+                    # The review card lays the region over the picture as shown.
+                    rgb_image = eight_bit(exif_transposed(pil_img)).convert("RGB")
+            except UnidentifiedImageError as exc:
+                # The picture is not a still image PIL can decode (e.g. a video
+                # that still carries anomaly tags). There is nothing to localise,
+                # so the task only validates the tag and answers diffuse - the UI
+                # shows nothing rather than a 500.
+                logger.debug(
+                    "anomaly_region: picture id=%s is not a decodable image: %s",
+                    pic_id,
+                    exc,
+                )
+                rgb_image = None
 
         # The tagger load and the Grad-CAM pass run on the GPU worker, never on
         # this request thread: see AnomalyRegionTask for why.
