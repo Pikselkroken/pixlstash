@@ -268,23 +268,19 @@ def warn_search_incomplete(root: str, unseen: object) -> None:
 
 
 def walk_storable(
-    root: str,
-    onerror: Callable[[OSError], None] | None = None,
-    left_out: list[str] | None = None,
+    root: str, onerror: Callable[[OSError], None] | None = None
 ) -> Iterator[tuple[str, list[str], list[str]]]:
     """``os.walk`` without the entries whose names cannot be stored.
 
     For every walk of a picture folder, so one odd name costs that file (or that
-    folder) and not the whole walk. Their paths are added to *left_out*: a caller
-    that removes what the walk did not find must remove nothing then, since a
-    missing picture may be one of them.
+    folder) and not the whole walk. A picture renamed to such a name reads as
+    gone: the scan moves it to the Scrapheap, and only a step that deletes rows
+    for good holds back (``scrapheap_service.unstorable_rename_check``).
     """
     for dirpath, dirnames, filenames in os.walk(root, onerror=onerror):
         unstorable = [n for n in dirnames + filenames if not is_storable_name(n)]
         if unstorable:
             warn_unstorable(dirpath, unstorable)
-            if left_out is not None:
-                left_out.extend(os.path.join(dirpath, n) for n in unstorable)
             dirnames[:] = [n for n in dirnames if is_storable_name(n)]
             filenames = [n for n in filenames if is_storable_name(n)]
         yield dirpath, dirnames, filenames

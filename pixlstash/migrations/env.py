@@ -211,10 +211,10 @@ def run_migrations_online() -> None:
                 context.run_migrations()
         return
 
-    configuration = config.get_section(config.config_ini_section)
-    configuration["sqlalchemy.url"] = _get_database_url()
+    # Not config.get_section(): it also expands Alembic's own "here" option, the
+    # folder of alembic.ini, and fails when that folder has a "%" in its name.
     connectable = engine_from_config(
-        configuration,
+        {"sqlalchemy.url": _get_database_url()},
         prefix="sqlalchemy.",
         poolclass=pool.NullPool,
     )
