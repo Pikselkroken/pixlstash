@@ -1316,8 +1316,10 @@ export function useStackOrdering(
     );
     if (!orderedMembers.length) return;
     const nextGrid = applyStackOrderToList(items, stackId, orderedMembers);
-    setGridIndices(nextGrid);
-    allGridImages.value = nextGrid;
+    keepingCursor(() => {
+      setGridIndices(nextGrid);
+      allGridImages.value = nextGrid;
+    });
 
     const nextMembers = new Map(expandedStackMembers.value);
     nextMembers.set(stackId, {

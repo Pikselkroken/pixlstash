@@ -8054,10 +8054,10 @@ function reorderStackByScore(stackIndex) {
     }
     result.push(item);
   }
-  for (let i = 0; i < result.length; i += 1) {
-    result[i].idx = i;
-  }
-  allGridImages.value = result;
+  keepingCursor(() => {
+    setGridIndices(result);
+    allGridImages.value = result;
+  });
   invalidateVisibleThumbnailRanges();
 }
 

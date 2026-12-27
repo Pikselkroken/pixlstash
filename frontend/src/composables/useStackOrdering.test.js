@@ -134,6 +134,19 @@ describe("useStackOrdering: an open stack that is out of date (#4015)", () => {
     expect(stack.refetch).toHaveBeenCalledTimes(1);
   });
 
+  it("keeps the keyboard cursor on its picture as it or a neighbour moves", async () => {
+    const cursorIdx = ref(1);
+    const stack = makeStack(rows(), undefined, { cursorIdx });
+    // Picture 2 is under the cursor: its own move, then a neighbour's.
+    stack.moveStackMember(2, "later");
+    expect(stack.grid.value.map((img) => img.id)).toEqual([1, 3, 2]);
+    expect(cursorIdx.value).toBe(2);
+    stack.moveStackMember(3, "later");
+    expect(stack.grid.value.map((img) => img.id)).toEqual([1, 2, 3]);
+    expect(cursorIdx.value).toBe(1);
+    await flush();
+  });
+
   it("does not re-read when only Scrapheap members follow", async () => {
     const stack = makeStack(rows());
     setStackMemberPosition.mockResolvedValueOnce({ picture_ids: [2, 1, 3, 9] });

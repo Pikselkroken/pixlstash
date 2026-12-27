@@ -440,6 +440,23 @@ describe("the keyboard cursor when other pictures leave the grid", () => {
     expect(cardIds('.image-card[tabindex="0"]')).toEqual(["1000"]);
   });
 
+  it("stays on its picture when a new rating reorders its likeness group", async () => {
+    useSortStore().selectedSort = "LIKENESS_GROUPS";
+    const group = [1100, 1050, 1000].map((id) => ({ id, stack_index: 0 }));
+    apiGet.mockImplementation(async (url) => {
+      const path = String(url);
+      if (path.startsWith("/pictures/likeness-groups")) return { data: group };
+      if (path.startsWith("/pictures/1000/metadata"))
+        return { data: { id: 1000, score: 5 } };
+      return { data: serve(url) };
+    });
+    const grid = await mountGrid();
+    grid.cursorIdx = indexOf(1100);
+    await grid.refreshGridImage(1000, { force: true });
+    expect(indexOf(1000)).toBe(0);
+    expect(cursorId(grid)).toBe("1100");
+  });
+
   it.each([
     ["removed from a person", { selectedCharacter: 5 }],
     ["removed from a set", { selectedSet: 7, selectedSetIds: [7] }],
