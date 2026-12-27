@@ -587,10 +587,10 @@ def discard_partial(partial: str) -> None:
         )
 
 
-def discard_publication(destination_path: str, published: os.stat_result) -> None:
+def discard_publication(destination_path: str, published: os.stat_result) -> bool:
     """Remove the copy this attempt published at *destination_path*, so a retry
-    finds the name free. Never raises, for the reason :func:`discard_partial`
-    gives.
+    finds the name free. Answers False when the copy could not be removed, and
+    never raises, for the reason :func:`discard_partial` gives.
 
     *published* is the ``os.lstat`` of the partial copy taken before
     :func:`publish_no_clobber` gave it the final name. A file at that name with
@@ -611,6 +611,8 @@ def discard_publication(destination_path: str, published: os.stat_result) -> Non
             destination_path,
             exc,
         )
+        return False
+    return True
 
 
 def discard_partial_tree(partial: str) -> None:
@@ -1767,9 +1769,12 @@ class ModelMover:
             publish_no_clobber(partial, move.destination_path)
             try:
                 _fsync_directory(os.path.dirname(move.destination_path))
-            except OSError:
-                discard_publication(move.destination_path, published)
-                raise
+            except OSError as exc:
+                if discard_publication(move.destination_path, published):
+                    raise
+                raise OSError(
+                    f"{exc}. The copy at {move.destination_path} could not be removed."
+                ) from exc
         except OSError:
             discard_partial(partial)
             raise

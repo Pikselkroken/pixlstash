@@ -381,6 +381,38 @@ def test_a_copy_whose_folder_cannot_be_flushed_leaves_the_name_free(
     assert not os.path.lexists(two_folders["destination_path"])
 
 
+def test_a_copy_that_can_neither_be_saved_nor_removed_is_named(
+    two_folders, cross_device, monkeypatch
+):
+    """The next try is refused while the copy has the name, so the failure says
+    where it is."""
+    copy, unlink = two_folders["destination_path"], os.unlink
+
+    def flush_refused(path):
+        raise OSError(errno.EIO, os.strerror(errno.EIO), path)
+
+    def unlink_refused(path, **kwargs):
+        if path == copy:
+            raise OSError(errno.EROFS, os.strerror(errno.EROFS), path)
+        unlink(path, **kwargs)
+
+    monkeypatch.setattr(mover_module, "_fsync_directory", flush_refused)
+    monkeypatch.setattr(mover_module.os, "unlink", unlink_refused)
+    mover = ModelMover(two_folders["hub"])
+    report = mover.execute(
+        mover.plan(
+            [(two_folders["source_id"], "alice.safetensors")],
+            two_folders["destination_id"],
+        )
+    )
+
+    (outcome,) = report.outcomes
+    assert outcome.status == STATUS_FAILED
+    assert os.strerror(errno.EIO) in outcome.detail
+    assert f"The copy at {copy} could not be removed." in outcome.detail
+    assert os.path.exists(two_folders["source_path"])
+
+
 def test_a_file_put_at_the_source_name_after_the_copy_is_not_unlinked(
     two_folders, cross_device, monkeypatch
 ):
