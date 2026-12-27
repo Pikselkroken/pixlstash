@@ -32,7 +32,12 @@ from pixlstash.resources.ledger import fits_in_ram
 from pixlstash.tagger_plugins import llama_server
 from pixlstash.tagger_plugins.base import TagResult, TaggerPlugin
 from pixlstash.tagger_plugins.llama_server import LlamaServer, LlamaServerError
-from pixlstash.utils.accelerator import is_apple_silicon, physical_memory_mb
+from pixlstash.utils.accelerator import (
+    MPS,
+    accelerator_total_memory_mb,
+    is_apple_silicon,
+    physical_memory_mb,
+)
 from pixlstash.utils.atomic_write import replace_file
 from pixlstash.utils.model_utils import hub_files_local_first
 from pixlstash.utils.service.caption_utils import sanitise_tag
@@ -110,7 +115,9 @@ _CONTEXT_PER_SLOT = 2048
 # The KV cache of one slot: 32 layers x 8 heads x 128 dims x 2 (K and V) x
 # 2 bytes, 128 KiB a token.
 _PER_IMAGE_VRAM_MB = _CONTEXT_PER_SLOT * 128 // 1024
-# The compute buffers llama.cpp allocates beside the weights.
+# What the process takes beside the weights and the KV cache. On the CPU, with
+# Q4_K and one slot, that was 320 MB, 154 of them llama.cpp's compute buffers.
+# No GPU was measured, so this keeps more room.
 _COMPUTE_MB = 600
 _BASE_VRAM_MB = _WEIGHTS[DEFAULT_PRECISION].size_mb + _PROJECTOR.size_mb + _COMPUTE_MB
 # On the CPU every layer runs there, so the most a description waits is longer.
@@ -154,6 +161,17 @@ def footprint_mb(precision: str, slots: int) -> int:
         + _COMPUTE_MB
         + _PER_IMAGE_VRAM_MB * max(1, slots)
     )
+
+
+def _default_tag_batch_size() -> int:
+    """One picture at a time where the GPU's memory is the machine's only RAM."""
+    return 1 if is_apple_silicon() else 4
+
+
+def _tag_batch_size(parameters: dict[str, Any] | None) -> int:
+    """The ``tag_batch_size`` setting, or this machine's default."""
+    default = _default_tag_batch_size()
+    return max(1, int((parameters or {}).get("tag_batch_size", default)))
 
 
 def _squash(image: Image.Image) -> Image.Image:
@@ -511,6 +529,15 @@ class JoyCaptionService:
                 f"JoyCaption ({self._precision}) needs about {need_mb} MB of RAM "
                 "to run on the CPU and this machine does not have that free"
             )
+        # On Apple Silicon the GPU works in that same RAM. Total, not free: a
+        # Mac makes room by compressing other apps' memory, so its free figure
+        # would refuse a 16 GB machine that can run the model.
+        limit_mb = accelerator_total_memory_mb(MPS) if self._device == MPS else 0
+        if gpu and 0 < limit_mb < need_mb:
+            raise RuntimeError(
+                f"JoyCaption ({self._precision}) needs about {need_mb} MB and the "
+                f"GPU of this Mac can use about {limit_mb} MB of its RAM"
+            )
         # Downloaded here on a miss, as the transformers build did.
         paths = _verified_gguf([_WEIGHTS[self._precision], _PROJECTOR])
         llama_server.install(build)
@@ -589,8 +616,8 @@ def _precision_help() -> str:
     return (
         base + "  WARNING: device memory is system RAM on "
         f"{machine}, shared with the OS and everything else running. Q4_K "
-        "needs a 16 GB machine or better, and Q8_0 is out of reach on most "
-        "Macs. Both run on the GPU through Metal."
+        "needs a 16 GB machine or better. Q8_0 starts on 16 GB too, but "
+        "leaves little for anything else. Both run on the GPU through Metal."
     )
 
 
@@ -753,7 +780,7 @@ class JoyCaptionPlugin(TaggerPlugin):
                 "name": "tag_batch_size",
                 "label": "Tag batch size",
                 "type": "integer",
-                "default": 4,
+                "default": _default_tag_batch_size(),
                 "min": 1,
                 "max": 16,
                 "step": 1,
@@ -827,7 +854,7 @@ class JoyCaptionPlugin(TaggerPlugin):
                 ``tag_batch_size``).
         """
         precision = resolve_precision(parameters.get("precision"))
-        slots = max(1, int(parameters.get("tag_batch_size", 4)))
+        slots = _tag_batch_size(parameters)
         logger.info(
             "[JoyCaption] init() called - precision=%s, already_loaded=%s",
             precision,
@@ -956,9 +983,7 @@ class JoyCaptionPlugin(TaggerPlugin):
 
     def effective_batch_size(self, parameters: dict[str, Any] | None = None) -> int:
         """Return the GPU inference batch size (``tag_batch_size`` parameter)."""
-        if parameters:
-            return max(1, int(parameters.get("tag_batch_size", 4)))
-        return 4
+        return _tag_batch_size(parameters)
 
     def tag_images(
         self,
@@ -987,7 +1012,7 @@ class JoyCaptionPlugin(TaggerPlugin):
                 memory; the pass leaves the pictures to be tagged again.
         """
         tag_prompt = str(parameters.get("tag_prompt", _DEFAULT_TAG_PROMPT))
-        tag_batch_size = max(1, int(parameters.get("tag_batch_size", 4)))
+        tag_batch_size = _tag_batch_size(parameters)
         # Use a tag-specific token budget; fall back to the shared max_new_tokens.
         max_new_tokens_tags = int(
             parameters.get("max_new_tokens_tags")

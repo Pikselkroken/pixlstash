@@ -47,6 +47,7 @@ from pixlstash.inference.vram_budget import (
 from pixlstash.inference.workflows.tagging import TaggingWorkflow
 import pixlstash.tagger_plugins.joycaption as jc
 import pixlstash.utils.system_utils as su
+from pixlstash.resources import ledger
 from pixlstash.startup_checks import StartupCheckOutcome, StartupChecks
 from pixlstash.utils import accelerator
 from pixlstash.utils.accelerator import (
@@ -647,6 +648,47 @@ def test_the_joycaption_warning_reaches_the_rendered_schema(monkeypatch):
     schema = jc.JoyCaptionPlugin().parameter_schema()
     precision = next(p for p in schema if p["name"] == "precision")
     assert "system RAM" in precision["description"]
+
+
+@pytest.mark.parametrize(
+    "ram_gb, precision, starts",
+    [(8, "q4_k", False), (16, "q4_k", True), (16, "q8_0", True)],
+)
+def test_joycaption_starts_only_on_a_mac_whose_gpu_can_hold_it(
+    monkeypatch, ram_gb, precision, starts
+):
+    """Refused before the download, and never because other apps are open."""
+
+    class _WouldLoad(Exception):
+        pass
+
+    def _load(files):
+        raise _WouldLoad
+
+    monkeypatch.setattr(accelerator.platform, "system", lambda: "Darwin")
+    monkeypatch.setattr(accelerator.platform, "machine", lambda: "arm64")
+    monkeypatch.setattr(accelerator, "physical_memory_mb", lambda: ram_gb * 1024)
+    monkeypatch.setattr(ledger, "ram", lambda: {"available_mb": 4096})
+    monkeypatch.setattr(jc, "_verified_gguf", _load)
+
+    expected = _WouldLoad if starts else RuntimeError
+    with pytest.raises(expected, match=None if starts else "GPU of this Mac"):
+        jc.JoyCaptionService(MPS, precision=precision)._init()
+
+
+def test_joycaption_takes_one_picture_at_a_time_on_a_mac_by_default(monkeypatch):
+    """Each picture more is 256 MiB more of the machine's only RAM."""
+    monkeypatch.setattr(jc, "is_apple_silicon", lambda: True)
+    plugin = jc.JoyCaptionPlugin()
+    started = []
+    plugin._service = types.SimpleNamespace(
+        is_loaded=lambda: False, ensure_ready=lambda **kw: started.append(kw["slots"])
+    )
+
+    assert plugin.default_params()["tag_batch_size"] == 1
+    plugin.init({})
+    plugin.init({"tag_batch_size": 4})
+    assert started == [1, 4]
 
 
 # ---------------------------------------------------------------------------

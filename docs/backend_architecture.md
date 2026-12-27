@@ -2414,7 +2414,7 @@ JoyCaption needs no ML library in the backend. `tagger_plugins/llama_server.py` 
 - **A server is not left behind.** `unload()` stops it, and so does an `atexit` hook. A backend that is killed outright cannot run either, so each start leaves an empty `llama-server-<parent>-<child>.pid` file; the next start stops a child whose parent is gone, but only if the child's executable is still our binary.
 - **The model is a GGUF from the Hub cache.** `concedo/llama-joycaption-beta-one-hf-llava-mmproj-gguf` at a pinned revision: Q4_K (4.9 GB, the default) or Q8_0 (8.5 GB). The 0.9 GB vision projector comes from a second repo, `filvyb/llama-joycaption-beta-one-hf-llava-GGUF`, because the header of the first repo's own projector has CLIP's normalisation and activation instead of this model's. Each file's SHA-256 is checked on download **and** on load, since the shared Hub cache may already hold a copy from another tool. A match is remembered in `verified-gguf.json` by path, size and modification time, so the 5-9 GB hash runs once per file. A file that does not match is deleted, blob as well as link: the Hub client relinks a blob it still has rather than download it again. A load downloads the files on a miss, as the transformers build did, and `POST /taggers/{name}/download` passes the owner's saved parameters, so the precision they chose is what gets fetched. A `precision` saved by the transformers build (`nf4`, `int8`, `bf16`, `fp16`) maps to the nearest file.
 - **A dead server or a full card fails the batch.** A request the server refuses gives that picture no caption, unless its answer says the card is out of memory (`is_vram_oom`): that raises, as it did for the transformers build, and the task tries the pictures again. A server that has exited raises `LlamaServerError`, because a `None` for every picture left would clear their captions for good (§ *The consequence for callers: an OOM must be allowed to propagate*). The error carries the end of the server's log, so a full card reads as an OOM to `is_vram_oom`: CUDA's "out of memory" and Vulkan's `ErrorOutOfDeviceMemory` both match.
-- **Tags run in parallel slots.** On a GPU the server starts with `tag_batch_size` slots and a batch is sent as that many concurrent requests. On the CPU it has one slot. Each slot holds 2048 tokens: the picture's 729, the prompt and the answer.
+- **Tags run in parallel slots.** On a GPU the server starts with `tag_batch_size` slots and a batch is sent as that many concurrent requests. The default is 4, and 1 on Apple Silicon, where a slot takes the machine's only RAM. On the CPU it has one slot. Each slot holds 2048 tokens: the picture's 729, the prompt and the answer.
 - **The model gets what the original processor gave it.** llama.cpp does not know JoyCaption, so three steps are ours. The user message puts the picture between reserved tokens 70 and 71, as in training. The chat template cannot, because llama-server joins the parts of a message into one text before the template runs. `data/joycaption/chat_template.jinja` replaces the template inside the GGUF, which writes both tokens before the picture and would get today's date from llama-server instead of the original's fixed one. Every picture is squashed to 384x384 with its shape ignored, as in training. At any other size llama.cpp would pad it, and the model's author says to squash and not to pad.
 
 #### User-supplied plugins (issue #326)
@@ -2768,11 +2768,16 @@ but a batch sized from them there is not sized from evidence.
 
 **JoyCaption stays selectable on Apple Silicon and says what it costs.** It
 needs ~6 GB at Q4_K plus ~0.25 GB per parallel slot, taken from the same RAM
-the OS and everything else is using — so an 8 GB machine cannot run it at all
-and a 16 GB one is tight. The warning is surfaced in the `precision` parameter's own
-help text (computed per host, so the Auto-tagging screen renders it where the
-choice is made) and in the plugin `description`, not only in a log line. It
-runs on Metal: llama.cpp's Mac build has the Metal backend in the same binary.
+the OS and everything else is using. So it works on one picture at a time there
+by default. An 8 GB machine cannot run it, and the load is refused before the
+download because it is more than Metal's working set. A 16 GB one is tight, but
+at the default settings it is not refused. The check reads the machine's total,
+because macOS makes room by compressing other apps' memory and its free figure
+would refuse machines that can run it. The warning is surfaced in the
+`precision` parameter's own help text (computed per host, so the Auto-tagging
+screen renders it where the choice is made) and in the plugin `description`, not
+only in a log line. It runs on Metal: llama.cpp's Mac build has the Metal backend
+in the same binary.
 
 The `InferenceEngine` also exposes workflow accessor properties that wrap the tagger services:
 
