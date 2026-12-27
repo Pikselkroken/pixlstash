@@ -741,6 +741,24 @@ run the two commands for [NVIDIA](#gpu-startup-fails-cudaexecutionprovider-unava
 or [AMD](#face-extraction-and-wd14-on-an-amd-gpu-rocm-experimental) again after
 each update. The desktop app and the Docker images do not need this.
 
+pip also leaves behind the packages that PixlStash no longer uses. Versions
+before 2.3 installed PyTorch and other packages with it. On Linux they take about
+4 GB. This command removes them:
+
+```bash
+pip uninstall -y torch torchvision triton transformers accelerate bitsandbytes sentence-transformers open-clip-torch timm cuda-toolkit cuda-bindings cuda-pathfinder nvidia-cuda-cccl nvidia-cuda-cupti nvidia-cufft nvidia-cufile nvidia-cusolver nvidia-cusparse nvidia-cusparselt-cu13 nvidia-nccl-cu13 nvidia-nvjitlink nvidia-nvshmem-cu13 nvidia-nvtx
+```
+
+pip skips the names you do not have. Before you run it:
+
+- **Plugins:** a third-party plugin may still need PyTorch. If one stops working,
+  run `pip install torch torchvision`, or what the plugin's own page says.
+- **Other programs:** do not run it if other programs use the same Python
+  environment, because they may need these packages.
+- **NVIDIA GPU:** keep `nvidia-cublas`, `nvidia-cuda-nvrtc`, `nvidia-cuda-runtime`,
+  `nvidia-cudnn-cu13` and `nvidia-curand`. ONNX Runtime uses them. Without an
+  NVIDIA GPU you can remove them too. They take about 1.6 GB on Linux.
+
 ## Installing plugins
 
 PixlStash supports built-in plugins and user-created plugins.

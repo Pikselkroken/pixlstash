@@ -45,6 +45,11 @@
   Run both again after each later update, because an update installs the CPU
   build of ONNX Runtime again and the models then run on the CPU. The README
   has the commands for an AMD GPU.
+- With pip, an update does not remove PyTorch, Transformers and the other
+  packages that PixlStash no longer uses. On Linux they take about 4 GB. The
+  README has one command that removes them, under "After you update a pip
+  install". Do not run it if a third-party plugin, or another program in the
+  same Python environment, still needs them.
 - The desktop app's old AMD (ROCm) GPU download is removed. It only held
   PyTorch, which PixlStash no longer uses, and it is deleted at start-up. On
   Linux with an AMD GPU, JoyCaption now runs on the GPU through llama.cpp
