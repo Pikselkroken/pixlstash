@@ -7399,7 +7399,10 @@ and updates `file_path` on the existing row instead.
   characters back from its unchanged recorded file on the next scan, the owner's
   other edits kept (`_restore_misread_captions`); and one
   suffix for both kinds is refused everywhere a suffix is stored
-  (`suffixes_collide`). **A kind that is off is not read on import either.**
+  (`suffixes_collide`). An edit writes no caption file while the picture's own
+  file is not there: an absent drive leaves its empty folder behind, and a file
+  written into it would make the older one on the drive read as an edit.
+  **A kind that is off is not read on import either.**
   Every path that brings pictures into the library asks
   `library_settings_service.caption_read_plan`: upload and zip import (one-shot
   and staged), watch folders, the local import when the commit carries no
