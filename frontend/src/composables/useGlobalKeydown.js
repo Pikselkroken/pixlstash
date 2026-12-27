@@ -14,7 +14,8 @@ import { isApplePlatform } from "../utils/shortcutHints.js";
  * browser around it, so they did nothing. Only within the app's own history:
  * the router records on each entry whether there is one that way, and the
  * first has none (the shell's start screen is before it). Not while typing,
- * not held down, and not on macOS, where Alt+Left moves by a word.
+ * not held down, not where the focused control took the key (a Studio box is
+ * sized with it), and not on macOS, where Alt+Left moves by a word.
  *
  * @param {KeyboardEvent} e
  * @returns {boolean} whether the key went Back or Forward.
@@ -25,6 +26,7 @@ function goThroughHistory(e) {
     return false;
   }
   if (e.key !== "ArrowLeft" && e.key !== "ArrowRight") return false;
+  if (e.defaultPrevented) return false;
   if (isApplePlatform() || isTypingTarget(e.target)) return false;
   const back = e.key === "ArrowLeft";
   const entry = window.history.state;

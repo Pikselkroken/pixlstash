@@ -397,6 +397,18 @@ describe("Alt+Left and Alt+Right in the desktop app", () => {
     expect(goBack).not.toHaveBeenCalled();
   });
 
+  it("leaves the keys to a focused control that took them", () => {
+    const box = document.createElement("button");
+    document.body.appendChild(box);
+    pressAlt("ArrowLeft", { target: box });
+    expect(goBack).toHaveBeenCalledTimes(1);
+    box.addEventListener("keydown", (event) => event.preventDefault());
+    pressAlt("ArrowLeft", { target: box });
+    pressAlt("ArrowRight", { target: box });
+    expect(goBack).toHaveBeenCalledTimes(1);
+    expect(goForward).not.toHaveBeenCalled();
+  });
+
   it("leaves the keys to a browser and to macOS", () => {
     delete window.pixlstashDesktop;
     pressAlt("ArrowLeft");
