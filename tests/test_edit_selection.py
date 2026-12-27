@@ -91,6 +91,15 @@ def test_the_wand_reads_the_picture_without_copying_or_changing_it(monkeypatch):
     assert np.array_equal(picture, PICTURE)
 
 
+def test_the_wand_reads_a_picture_whose_channels_are_a_reversed_view():
+    """The body freckles of the skin detail hand their BGR picture over this way."""
+    wand = Selection(
+        steps=[{"tool": "wand", "mode": "new", "point": [0.1, 0.5], "tolerance": 10}]
+    )
+    reversed_view = PICTURE[..., ::-1].copy()[..., ::-1]
+    assert np.array_equal(render_mask(wand, reversed_view), render_mask(wand, PICTURE))
+
+
 def test_refine_fills_holes_grows_and_feathers():
     ring = [
         {"tool": "rect", "mode": "new", "box": [0.1, 0.1, 0.8, 0.8]},

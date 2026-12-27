@@ -158,9 +158,10 @@ def _shape(step: SelectionStep, image: np.ndarray) -> np.ndarray:
         flood = np.zeros((height + 2, width + 2), dtype=np.uint8)
         diff = (step.tolerance,) * 3
         # MASK_ONLY writes only to *flood*, so *image* is read as it is: it can
-        # be load_upright's cached array, which every later request reads.
+        # be load_upright's cached array, which every later request reads. Only a
+        # view OpenCV cannot read, such as the skin detail's BGR one, is copied.
         cv2.floodFill(
-            image,
+            np.ascontiguousarray(image),
             flood,
             (x, y),
             (0, 0, 0),
