@@ -3086,9 +3086,9 @@ and on the reads named in the list below:
   sent an original only through `Vault.open_contained_picture`: with every link
   in it resolved, the path must lie inside one of those roots (a reference
   picture inside a reference folder that does not hold `image_root`), each
-  resolved too, and
-  `path_utils.open_checked` opens it: a link swapped in after the check fails
-  the open, also one that leads deeper into the same folder. The bytes sent come from that handle: on
+  resolved too, and `path_utils.open_checked` opens it: a link swapped in after
+  the check fails the open, also one that leads deeper into the same folder.
+  The bytes sent come from that handle: on
   `/share/{slug}` and `GET /pictures/{id}.{ext}` (one byte range at most), and
   in the zip export and the project export, which copy each picture from it into
   a private folder and leave out one it refuses. A link that stays inside those
