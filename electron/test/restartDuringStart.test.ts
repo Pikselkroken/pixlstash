@@ -75,7 +75,7 @@ describe('restarts while the server is still starting', { skip: process.platform
     assert.equal(loaded.filter((url) => url.startsWith('http')).length, 1, 'the window was loaded once');
   });
 
-  it('keeps the GPU pack when a restart breaks the page load of the start before it', async () => {
+  it('keeps the GPU pack when the page load of a replaced start breaks', async () => {
     let breakPage: (error: Error) => void = () => undefined;
     page.load = () => new Promise((_, reject) => (breakPage = reject));
     loaded.length = 0;

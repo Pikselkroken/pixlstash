@@ -181,8 +181,12 @@ app.setPath(
 
 const manager = new BackendManager();
 let serverProcess: ServerProcess | null = null;
-// Everything that starts or stops the server takes its turn here.
-const serverLane = new ServerLane(() => void serverProcess?.stop());
+// Everything that starts or stops the server takes its turn here. A server that
+// is up (`info`) is not a start to end: the turn under way may be long file work
+// that leaves it running, and the new start stops it in its own turn.
+const serverLane = new ServerLane(() => {
+  if (!serverProcess?.info) void serverProcess?.stop();
+});
 /** Counts boot() calls: a window opened again boots again. */
 let boots = 0;
 let mainWindow: BrowserWindow | null = null;

@@ -1,8 +1,10 @@
 import assert from 'node:assert/strict';
-import { existsSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import fsp from 'node:fs/promises';
 import { join } from 'node:path';
-import { after, before, describe, it } from 'node:test';
+import { after, before, describe, it, mock } from 'node:test';
 import {
+  activePack,
   alive,
   app,
   enableServerItem,
@@ -45,6 +47,34 @@ describe('moving the GPU packs while the server restarts', { skip: process.platf
     await until('the window is on a server', () => loaded.some((url) => url.startsWith('http')));
   });
   after(endMainProcess);
+
+  it('leaves the running server up until a restart asked for during the move has its turn', async () => {
+    const chosen = readFileSync(activePack);
+    rmSync(activePack); // a move stops the server only for the pack in use
+    let release = (): void => undefined;
+    const held = new Promise<void>((resolve) => (release = resolve));
+    const { rename } = fsp;
+    const move = mock.method(fsp, 'rename', async (from: string, to: string) => {
+      await held;
+      await rename(from, to);
+    });
+    const running = alive().now;
+    folderDialog.picked = app.getPath('other');
+    const moved = invoke('backend:setLocation', await invoke('backend:pickLocation'));
+    await until('the move is under way', () => move.mock.callCount() === 1);
+    enableServerItem().click();
+    await settle();
+    const during = alive().now;
+    release();
+    await moved;
+    await until('the restart is done', () => loaded.filter((url) => url.startsWith('http')).length === 2);
+    move.mock.restore();
+    writeFileSync(activePack, chosen);
+
+    assert.deepEqual(during, running, 'the server was stopped during the move');
+    assert.ok(packIn(app.getPath('other')), 'the pack is not in the new folder');
+    assert.deepEqual([starts(), alive().now.length, alive().most], [2, 1, 1]);
+  });
 
   it('moves them when the restart is done, and starts the server on them again', async () => {
     const old = await packRoot();
