@@ -937,10 +937,45 @@ def test_an_archive_naming_a_file_twice_is_refused(temp_root, capsys):
 
     destination = os.path.join(temp_root, "twice-restored")
     assert _restore(source, archive, destination) == 1
-    assert "appears twice" in capsys.readouterr().err
+    assert "holds two files with this name" in capsys.readouterr().err
     assert not os.path.exists(destination)
     active = _active_library(source["hub_path"])
     assert active.path == os.path.realpath(source["library_dir"])
+
+
+def test_names_that_differ_only_in_case_restore_where_the_disk_keeps_both(
+    temp_root, capsys
+):
+    """A backup made on Linux can hold both; on Windows and macOS the second
+    would replace the first without a word."""
+    source = _install(temp_root, "case")
+    backup = os.path.join(temp_root, "case-good.tar")
+    argv = ["--hub", source["hub_path"], "libraries", "backup", source["name"]]
+    assert main([*argv, backup, "--no-compress"]) == 0
+
+    archive = os.path.join(temp_root, "case.tar")
+    with tarfile.open(backup) as good, tarfile.open(archive, "w") as tar:
+        for member in good.getmembers():
+            tar.addfile(member, good.extractfile(member))
+        for name in ("images/Same.png", "images/same.png"):
+            extra = tarfile.TarInfo(name)
+            extra.size = len(name)
+            tar.addfile(extra, io.BytesIO(name.encode()))
+    capsys.readouterr()
+
+    probe = os.path.join(temp_root, "Probe")
+    open(probe, "w").close()
+    destination = os.path.join(temp_root, "case-restored")
+    status = _restore(source, archive, destination)
+    if os.path.exists(os.path.join(temp_root, "probe")):
+        assert status == 1
+        assert "names that are the same on this system" in capsys.readouterr().err
+        assert not os.path.exists(destination)
+        return
+    assert status == 0
+    for name in ("Same.png", "same.png"):
+        with open(os.path.join(destination, name)) as handle:
+            assert handle.read() == f"images/{name}"
 
 
 def test_an_archive_with_a_damaged_hub_is_refused(temp_root, capsys):
