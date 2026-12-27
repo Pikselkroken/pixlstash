@@ -89,6 +89,11 @@ _TIGHT = 1.0 - 1.0 / 64.0
 pytestmark = pytest.mark.usefixtures("no_spa_fallback")
 
 
+def _last_summary(client) -> str:
+    """The undo label of the newest step."""
+    return client.get(f"{API}/operations").json()[0]["summary"]
+
+
 def _split_url(stack_id) -> str:
     return f"{MIXED_URL}/{stack_id}/split"
 
@@ -1395,6 +1400,10 @@ def test_split_that_would_leave_one_member_dissolves_the_stack_and_says_so():
         assert payload["stack_dissolved"] is True
         assert payload["remaining_picture_ids"] == []
         assert sorted(payload["split_picture_ids"]) == sorted(picture_ids)
+        # One picture was picked, and the undo label counts all that left.
+        assert _last_summary(client) == (
+            f"Split {len(picture_ids)} picture(s) out of a stack"
+        )
 
         def stack_row(session):
             return session.get(PictureStack, stack_id)
@@ -1429,6 +1438,9 @@ def test_dissolve_receipt_includes_a_scrapheaped_member_that_was_detached():
         payload = response.json()
         assert payload["stack_dissolved"] is True
         assert payload["split_picture_ids"] == sorted(picture_ids)
+        assert _last_summary(client) == (
+            "Split 2 picture(s) out of a stack (1 more in the Scrapheap)"
+        )
         assert all(
             state == (None, None)
             for state in _stack_state(server, picture_ids).values()
