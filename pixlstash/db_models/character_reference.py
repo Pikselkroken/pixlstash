@@ -21,7 +21,7 @@ class CharacterReferenceMember(LibraryScoped, table=True):
             on Scrapheap purge. Readers drop an id whose picture is gone or no
             longer carries the person's face.
         is_centre: The face the owner centred on when picking, at most one
-            a person: the cluster view ranks the cluster against it. False
+            per person: the cluster view ranks the cluster against it. False
             for every member when it was picked round a cluster's centre.
     """
 

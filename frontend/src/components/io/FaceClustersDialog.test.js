@@ -205,7 +205,7 @@ describe("FaceClustersDialog", () => {
     const compare = wrapper.find('[data-testid="fc-compare"]');
     expect(compare.text()).toContain("Below Normal (0.45), so this counts as someone else.");
     expect(compare.text()).toContain("It would join the reference at Loose.");
-    expect(compare.text()).toContain("The 3 in the reference now then rank as low likeness.");
+    expect(compare.text()).toContain("The 3 in the current reference then rank as low likeness.");
     await wrapper.find('[data-testid="fc-pick"]').trigger("click");
     await flushPromises();
     expect(api.setReferenceCluster).toHaveBeenLastCalledWith(7, [11, 12, 13], null);
@@ -280,6 +280,12 @@ describe("FaceClustersDialog", () => {
     expect(caption()).toBe(
       "Cluster 1 · face 4 of 4, least typical · 0.52 to the centre · 5★",
     );
+    await key("Escape");
+
+    // Z on Cluster 1 names Cluster 1, though the reference shares its centre.
+    await wrapper.find('[data-testid="fc-rail"]').trigger("keydown", { key: "z" });
+    await flushPromises();
+    expect(caption()).toMatch(/^Cluster 1 · face 1 of 4, most typical/);
     await key("Escape");
 
     // Z on the rail zooms the selected cluster's centre.

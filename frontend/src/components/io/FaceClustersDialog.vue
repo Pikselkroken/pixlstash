@@ -937,7 +937,7 @@ const comparison = computed(() => {
     reference: r.members[0].picture_id,
     likeness: sim,
     words,
-    consequence: `Picking it moves the reference to these ${kept.value.length} pictures. The ${refSize} in the reference now then rank as low likeness.`,
+    consequence: `Picking it moves the reference to these ${kept.value.length} pictures. The ${refSize} in the current reference then rank as low likeness.`,
   };
 });
 
@@ -1039,11 +1039,13 @@ const zoomFrom = ref("field");
 const zoomItems = computed(() => {
   switch (zoomFrom.value) {
     case "clusters": {
-      // The reference often shares its centre face with a cluster: once each.
+      // The reference or a set often shares its centre face with a cluster:
+      // once each, as the selected row's where it is one of them.
       const firsts = rows.value.map((c) => c.members[0]);
-      return firsts.filter(
-        (m, i) => firsts.findIndex((o) => o.picture_id === m.picture_id) === i,
-      );
+      const mine = firsts[selected.value];
+      return firsts
+        .filter((m, i) => firsts.findIndex((o) => o.picture_id === m.picture_id) === i)
+        .map((m) => (mine && m.picture_id === mine.picture_id ? mine : m));
     }
     case "unclustered":
       return unclustered.value;
@@ -1203,6 +1205,7 @@ async function save(ids) {
     }
     // Onto the reference's own row, ranked round the face it was picked round.
     await load();
+    if (error.value) return;
     const at = rows.value.findIndex((r) => r.kind === "reference");
     if (at >= 0) selected.value = at;
   } catch (e) {
@@ -1259,7 +1262,7 @@ function openSetName() {
       : kind === "reference"
         ? `${name.value}, reference`
         : kind === "set"
-          ? rows.value[selected.value].name
+          ? `${rows.value[selected.value].name}, again`
           : `${name.value}, cluster ${selected.value + 1 - offset.value}`;
 }
 

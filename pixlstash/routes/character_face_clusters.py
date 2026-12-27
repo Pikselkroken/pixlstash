@@ -308,7 +308,10 @@ def create_router(server) -> APIRouter:
             faces=len(faces),
             reference_cluster=reference or None,
             reference=saved_row,
-            reference_centre=reference_centre if saved_row else None,
+            # Only a centre the row was ranked round: one of another pack was not.
+            reference_centre=reference_centre
+            if saved_row and reference_centre in by_id
+            else None,
             clusters=[
                 FaceCluster(
                     members=[member(pid, c) for pid, c in clusters[i].members],
