@@ -1442,12 +1442,14 @@ class Picture(LibraryScoped, table=True):
                 # filter's `deleted IS 0` does not count. Only an unfiltered grid
                 # gains: when a filter leaves out many pictures, filling a page
                 # walks most of the index and can be slower than sorting.
+                # A request's other parameters (`fields`, `grid_lite`) also
+                # arrive in `search`; the loop above filters on columns only.
                 narrowing = predicate_filter.model_copy(
                     update={"include_deleted": True}
                 ).predicates(stack_scope)
                 if not (
                     include_deleted
-                    or search
+                    or any(hasattr(cls, name) for name in search)
                     or narrowing
                     or comfyui_models_filter
                     or comfyui_loras_filter
