@@ -1,0 +1,1 @@
+- An owner who set a password in Settings before choosing a username can now sign in with that password. The login screen asked them to register and then refused every password.
