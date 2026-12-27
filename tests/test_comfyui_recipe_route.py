@@ -646,6 +646,25 @@ class TestRecipeReadsTheWholeRecipe:
         assert body["node_classes"] == []
         assert body["node_count"] == 0
 
+    def test_an_a1111_prompt_reads_as_the_stored_one(self, env, monkeypatch):
+        """A recipe saved from the tab finds its picture by the exact prompt."""
+        server, client, _ = env
+        _comfyui_unreachable(monkeypatch)
+        parameters = A1111_PARAMETERS.replace(
+            "a castle on a hill <lora:example-style:0.8>",
+            "a castle, <lora:example-style:0.8>, on a hill",
+        )
+        pic = _upload_one(
+            client, "a1111-tag.png", _a1111_png_bytes(parameters, (190, 45, 45))
+        )
+
+        body = client.get(f"{API}/comfyui/pictures/{pic}/recipe").json()
+
+        stored = server.vault.db.run_immediate_read_task(
+            lambda session: session.get(Picture, pic).comfyui_positive_prompt
+        )
+        assert body["positive_prompt"] == stored == "a castle, on a hill"
+
     def test_a_picture_with_neither_is_still_no_prompt_chunk(self, env, monkeypatch):
         """The control: the A1111 branch must not answer for a plain photo."""
         server, client, _ = env

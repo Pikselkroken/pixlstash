@@ -19,6 +19,7 @@ from pixlstash.services.edit_selection import (
     load_upright,
     render_mask,
     upright_size,
+    write_reference_picture,
 )
 from tests.cmyk_vectors import assert_shows_through_profile, cmyk_picture, cmyk_profile
 
@@ -145,6 +146,19 @@ def test_a_cmyk_picture_is_selected_in_the_colours_its_profile_gives(tmp_path):
     path.write_bytes(data)
 
     assert_shows_through_profile(load_upright(str(path)), data, profile)
+
+
+def test_a_cmyk_reference_picture_is_shrunk_in_the_colours_its_profile_gives(tmp_path):
+    """A picture over the size cap goes to ComfyUI as a smaller PNG."""
+    profile = cmyk_profile()
+    data = cmyk_picture(profile, size=(1600, 1000))
+    path = tmp_path / "print.jpg"
+    path.write_bytes(data)
+    shrunk = tmp_path / "shrunk.png"
+
+    assert write_reference_picture(str(path), str(shrunk)) is True
+    with Image.open(shrunk) as sent:
+        assert_shows_through_profile(sent, data, profile)
 
 
 def test_the_crop_plugin_cuts_the_box_given_as_fractions():
