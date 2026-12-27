@@ -30,14 +30,18 @@ import re
 import shutil
 import subprocess
 import tempfile
-from typing import Callable, Optional
+from typing import BinaryIO, Callable, Optional
 
 import numpy as np
 
 from pixlstash.pixl_logging import get_logger
 from pixlstash.utils.atomic_write import replace_file
 from pixlstash.utils.image_processing.video_utils import VIDEO_EXTENSIONS, VideoUtils
+from pixlstash.utils.path_utils import final_path_of_handle
 from pixlstash.utils.system_utils import child_process_env
+
+if os.name == "nt":
+    import msvcrt
 
 logger = get_logger(__name__)
 
@@ -215,9 +219,24 @@ def has_zscale() -> bool:
     )
 
 
-def _input(source: str) -> list[str]:
+def _input(source: str, handle: Optional[BinaryIO] = None) -> list[str]:
     """``-i source`` behind the protocol and demuxer whitelists and the frame
-    pixel limit."""
+    pixel limit.
+
+    With *handle*, ffmpeg reads the file the caller opened, whatever is at
+    *source* by now:
+
+    - POSIX: that file is ffmpeg's standard input (:func:`_stdin`), which it
+      opens by name because it must seek.
+    - Windows: ffmpeg opens the path the handle resolves to. That is still the
+      same file: while the caller holds the handle, neither the file nor a
+      folder above it can be renamed, removed or replaced.
+    """
+    if handle is not None:
+        if os.name == "nt":
+            source = final_path_of_handle(msvcrt.get_osfhandle(handle.fileno()))
+        else:
+            source = "/dev/stdin"
     # ffmpeg takes a max_pixels of at most INT_MAX, which is its default.
     max_pixels = min(VideoUtils.frame_pixel_limit(), 2**31 - 1)
     return [
@@ -232,6 +251,16 @@ def _input(source: str) -> list[str]:
     ]
 
 
+def _stdin(handle: Optional[BinaryIO]) -> Optional[BinaryIO]:
+    """The standard input for one ffmpeg run that reads *handle*'s file."""
+    if handle is None or os.name == "nt":
+        return None
+    # On macOS opening ``/dev/stdin`` shares the handle's position, which the
+    # run before this one moved.
+    os.lseek(handle.fileno(), 0, os.SEEK_SET)
+    return handle
+
+
 def stop_running_copy() -> None:
     """Terminate the copy being made, if any. Its job then fails and cleans up."""
     proc = _running
@@ -241,12 +270,16 @@ def stop_running_copy() -> None:
 
 
 def make_playable_copy(
-    source: str, dest: str, on_start: Optional[Callable[[], None]] = None
+    source: str,
+    dest: str,
+    on_start: Optional[Callable[[], None]] = None,
+    handle: Optional[BinaryIO] = None,
 ) -> None:
     """Write an H.264/AAC MP4 of *source* to *dest*, or raise.
 
     Written to a temp file beside *dest* and renamed onto it, so *dest* is
-    either absent or whole. *on_start* is called once ffmpeg is running.
+    either absent or whole. *on_start* is called once ffmpeg is running. With
+    *handle*, the file the caller opened is read (:func:`_input`).
 
     Raises:
         RuntimeError: ffmpeg is missing, failed, or ran past the timeout. The
@@ -269,7 +302,7 @@ def make_playable_copy(
         "-hide_banner",
         "-loglevel",
         "error",
-        *_input(source),
+        *_input(source, handle),
         "-map",
         "0:v:0",
         "-map",
@@ -293,6 +326,7 @@ def make_playable_copy(
     try:
         proc = subprocess.Popen(
             cmd,
+            stdin=_stdin(handle),
             stdout=subprocess.DEVNULL,
             stderr=subprocess.PIPE,
             creationflags=_NO_WINDOW,
@@ -426,9 +460,12 @@ def add_source_audio(video: str, source: str, seconds: float) -> Optional[str]:
     return tmp
 
 
-def _run(args: list, timeout: float) -> subprocess.CompletedProcess:
+def _run(
+    args: list, timeout: float, handle: Optional[BinaryIO] = None
+) -> subprocess.CompletedProcess:
     return subprocess.run(
         [ffmpeg_executable(), "-nostdin", "-hide_banner", *args],
+        stdin=_stdin(handle),
         capture_output=True,
         timeout=timeout,
         creationflags=_NO_WINDOW,
@@ -437,25 +474,28 @@ def _run(args: list, timeout: float) -> subprocess.CompletedProcess:
 
 
 def audio_peaks(
-    source: str, buckets: int = WAVEFORM_BUCKETS
+    source: str,
+    buckets: int = WAVEFORM_BUCKETS,
+    handle: Optional[BinaryIO] = None,
 ) -> Optional[tuple[float, list[float]]]:
     """``(audio seconds, peaks in [0, 1])`` of *source*'s first audio track.
 
     ``None`` when the file has no audio track. Only ffmpeg is shipped, not
     ffprobe, so the probe reads the stream list ffmpeg prints for a bare
-    ``-i`` (which exits non-zero by design).
+    ``-i`` (which exits non-zero by design). With *handle*, the file the caller
+    opened is read (:func:`_input`).
 
     Raises:
         RuntimeError: the audio track exists but could not be decoded.
     """
-    probe = _run(_input(source), timeout=60)
+    probe = _run(_input(source, handle), timeout=60, handle=handle)
     if not _AUDIO_STREAM.search(probe.stderr.decode("utf-8", "replace")):
         return None
     decoded = _run(
         [
             "-loglevel",
             "error",
-            *_input(source),
+            *_input(source, handle),
             "-t",
             str(_PEAK_MAX_SECONDS),
             "-map",
@@ -469,6 +509,7 @@ def audio_peaks(
             "-",
         ],
         timeout=600,
+        handle=handle,
     )
     if decoded.returncode != 0:
         tail = decoded.stderr[-2048:].decode("utf-8", "replace")
@@ -488,14 +529,15 @@ def audio_peaks(
     return samples.size / _PEAK_SAMPLE_RATE, [round(float(p), 4) for p in peaks]
 
 
-def hdr_transfer(source: str) -> Optional[str]:
+def hdr_transfer(source: str, handle: Optional[BinaryIO] = None) -> Optional[str]:
     """The HDR transfer of *source*'s first video stream, or ``None``.
 
     One of ``HDR_TRANSFERS``; ``None`` for SDR, an unknown transfer or no
     video. Read off the stream list ffmpeg prints for a bare ``-i``, as
     :func:`audio_peaks` does: ``yuv420p10le(tv, bt2020nc/bt2020/smpte2084)``.
+    With *handle*, the file the caller opened is read (:func:`_input`).
     """
-    probe = _run(_input(source), timeout=60)
+    probe = _run(_input(source, handle), timeout=60, handle=handle)
     match = _VIDEO_STREAM.search(probe.stderr.decode("utf-8", "replace"))
     if not match:
         return None
@@ -513,7 +555,11 @@ def _keep_opencv_colours(reason: str) -> None:
 
 
 def tone_mapped_still(
-    source: str, seconds: float, width: int, height: int
+    source: str,
+    seconds: float,
+    width: int,
+    height: int,
+    handle: Optional[BinaryIO] = None,
 ) -> Optional[np.ndarray]:
     """The frame of an HDR *source* at *seconds*, tone-mapped to SDR, as BGR.
 
@@ -528,6 +574,8 @@ def tone_mapped_still(
     OpenCV counts from the video stream's start and ffmpeg from the file's;
     they differ only when another stream starts first, which moves a later
     frame but never the first one.
+
+    With *handle*, the file the caller opened is read (:func:`_input`).
     """
     if os.path.splitext(source)[1].lower() not in VIDEO_EXTENSIONS:
         return None
@@ -536,7 +584,7 @@ def tone_mapped_still(
         _keep_opencv_colours("no ffmpeg was found")
         return None
     try:
-        transfer = hdr_transfer(source)
+        transfer = hdr_transfer(source, handle)
     except (OSError, subprocess.SubprocessError) as exc:
         logger.warning(
             "Could not read the streams of %s, so its still keeps OpenCV's colours: %s",
@@ -554,7 +602,7 @@ def tone_mapped_still(
         "error",
         "-ss",
         f"{max(0.0, seconds - 0.001):.6f}",
-        *_input(source),
+        *_input(source, handle),
         "-map",
         "0:v:0",
         "-frames:v",
@@ -566,7 +614,7 @@ def tone_mapped_still(
         "-",
     ]
     try:
-        done = _run(args, timeout=_STILL_TIMEOUT_SECONDS)
+        done = _run(args, timeout=_STILL_TIMEOUT_SECONDS, handle=handle)
     except (OSError, subprocess.SubprocessError) as exc:
         logger.warning(
             "Could not run ffmpeg to tone-map the %s still of %s, so it keeps "
