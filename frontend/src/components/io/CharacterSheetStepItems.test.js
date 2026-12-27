@@ -53,7 +53,8 @@ vi.mock("../../api/characters", () => ({
   patchCharacter: api.patchCharacter,
 }));
 vi.mock("../../api/modelShelf", () => ({ listAdapters: api.listAdapters }));
-vi.mock("../../api/pictures", () => ({
+vi.mock("../../api/pictures", async (importOriginal) => ({
+  ...(await importOriginal()),
   pictureThumbnailUrl: (id) => `/thumb/${id}.webp`,
 }));
 vi.mock("../../api/workflows", () => ({
