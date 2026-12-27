@@ -39,7 +39,9 @@ from pixlstash.db_models import (
     Picture,
     PicturePendingPerson,
     PictureProjectMember,
+    PictureSet,
     PictureSetMember,
+    Project,
     Tag,
     TAG_PENDING_SENTINEL,
 )
@@ -1968,6 +1970,26 @@ def _assign_pictures_to_view_context(
             picture_ids=new_ids,
         )
 
+        # The run can outlast the set or project it was started for. The pictures
+        # are kept without it: a row for a missing one would fail the commit, and
+        # with it everything that still has to happen to this run's pictures.
+        for sid in [s for s in effective_set_ids if not session.get(PictureSet, s)]:
+            logger.warning(
+                "Set %s was deleted before the run's pictures %s could be added to it",
+                sid,
+                new_ids,
+            )
+            effective_set_ids.remove(sid)
+        target_project_id = project_id
+        if project_id is not None and not session.get(Project, project_id):
+            logger.warning(
+                "Project %s was deleted before the run's pictures %s could be "
+                "added to it",
+                project_id,
+                new_ids,
+            )
+            target_project_id = None
+
         for pic_id in new_ids:
             existing_sets = {
                 row.set_id
@@ -1981,7 +2003,7 @@ def _assign_pictures_to_view_context(
                 if sid not in existing_sets:
                     session.add(PictureSetMember(set_id=sid, picture_id=pic_id))
 
-            if project_id is not None:
+            if target_project_id is not None:
                 existing_projects = {
                     row.project_id
                     for row in session.exec(
@@ -1990,9 +2012,11 @@ def _assign_pictures_to_view_context(
                         )
                     ).all()
                 }
-                if project_id not in existing_projects:
+                if target_project_id not in existing_projects:
                     session.add(
-                        PictureProjectMember(project_id=project_id, picture_id=pic_id)
+                        PictureProjectMember(
+                            project_id=target_project_id, picture_id=pic_id
+                        )
                     )
         session.commit()
 

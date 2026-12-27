@@ -75,6 +75,9 @@ export function useAppNavigation({ onClearSearch, onNavigated } = {}) {
   }
 
   function clearSearchForCategoryChange() {
+    // Also the place already open: a click on it changes nothing the grid's
+    // view watcher could see, and it is the ordinary way out of a search.
+    searchStore.clearPictureSearches();
     if (
       (searchStore.searchQuery || "").trim() ||
       (searchStore.searchInput || "").trim()
