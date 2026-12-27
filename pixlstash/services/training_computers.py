@@ -144,6 +144,11 @@ def write(settings: dict) -> None:
                 os.unlink(staged)
             except FileNotFoundError:
                 logger.debug("No unfinished %s to remove.", staged)
+            except OSError as cleanup_exc:
+                # Logged, not raised: the write's own failure is the cause.
+                logger.warning(
+                    "The unfinished %s could not be removed: %s", staged, cleanup_exc
+                )
             raise
 
 

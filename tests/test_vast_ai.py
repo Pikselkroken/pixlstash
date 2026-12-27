@@ -246,6 +246,22 @@ def test_terms_round_trip_and_bad_values_fall_back(tmp_path):
     assert fallback["vast"]["limit_usd"] == 5.0
 
 
+def test_a_failed_cleanup_keeps_the_writes_own_error(tmp_path, monkeypatch):
+    training_computers.keep_in(str(tmp_path))
+    settings = training_computers.read()
+
+    def no_replace(src, dst):
+        raise OSError("test-replace-failed")
+
+    def no_unlink(path):
+        raise PermissionError("test-file-held")
+
+    monkeypatch.setattr(training_computers.os, "replace", no_replace)
+    monkeypatch.setattr(training_computers.os, "unlink", no_unlink)
+    with pytest.raises(OSError, match="test-replace-failed"):
+        training_computers.write(settings)
+
+
 @pytest.mark.parametrize(
     "patch",
     [
