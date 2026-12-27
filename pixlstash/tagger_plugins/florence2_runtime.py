@@ -15,6 +15,7 @@ model is loaded, not when the module is.
 
 from __future__ import annotations
 
+import hashlib
 import logging
 import re
 from dataclasses import dataclass
@@ -125,7 +126,7 @@ def channel_attention_scales(stage_depths: tuple[int, ...]) -> dict[str, float]:
     that as a constant for the 224 x 224 image it was traced with (1/56 in the
     first stage), but the model always sees 768 x 768 pictures (1/192). With
     the export's constant every caption, box and text read differs from
-    Microsoft's model. ONNX Runtime replaces these initializers at load time.
+    Microsoft's model. :func:`corrected_vision_encoder` writes the right ones.
 
     Args:
         stage_depths: Blocks per DaViT stage, ``(1, 1, 9, 1)`` for both
@@ -167,6 +168,57 @@ def construct_prompt(text: str) -> str:
         if task_token in text:
             return task_prompt.format(input=text.replace(task_token, "").strip())
     return text
+
+
+def corrected_vision_encoder(path: str, stage_depths: tuple[int, ...]) -> bytes:
+    """The vision encoder at *path* with the right channel-attention scales.
+
+    The constants are changed in the graph, before ONNX Runtime sees it. Its
+    own way to replace one, ``SessionOptions.add_initializer``, does not hold
+    on every provider and version, and says little or nothing when it fails:
+
+    * before 1.28 the optimizer has already copied the constant into another
+      node by the time a replacement is looked up;
+    * CUDA drops a replacement that is not in the card's own memory;
+    * CoreML and MIGraphX compile the constants that the graph holds.
+
+    The file on disk is not touched, so the shared download cache keeps the
+    bytes HuggingFace published.
+
+    Args:
+        path: The export's ``vision_encoder.onnx``.
+        stage_depths: As for :func:`channel_attention_scales`.
+
+    Returns:
+        The graph and its weights, for ``InferenceSession``.
+
+    Raises:
+        ValueError: The graph lacks one of the constants. Without it every
+            caption would read well and be wrong, so the model must not load.
+    """
+    # Local imports: see backend_architecture §3, "ML import discipline".
+    import onnx
+    from onnx import numpy_helper
+
+    from pixlstash.inference.graphs.builder import FixedShapeSessions, set_metadata
+
+    scales = channel_attention_scales(stage_depths)
+    # CoreML's cache of compiled models needs a key for a graph opened from
+    # memory (see FixedShapeSessions). The path holds the pinned revision.
+    key = hashlib.sha256(repr((path, scales)).encode()).hexdigest()[:32]
+    model = onnx.load(path)
+    for tensor in model.graph.initializer:
+        scale = scales.pop(tensor.name, None)
+        if scale is not None:
+            value = np.array(scale, dtype=np.float32)
+            tensor.CopyFrom(numpy_helper.from_array(value, tensor.name))
+    if scales:
+        raise ValueError(
+            f"{path} is not the Florence-2 vision encoder this version knows: "
+            f"it has no constant {', '.join(scales)}"
+        )
+    set_metadata(model, FixedShapeSessions.CACHE_KEY, key)
+    return model.SerializeToString()
 
 
 def preprocess_image(image: Image.Image) -> np.ndarray:
@@ -357,19 +409,17 @@ class Florence2Onnx:
         from tokenizers import Tokenizer
 
         vision, embed, encoder, decoder, tokenizer = paths
-        vision_options = _session_options(ort, providers)
-        # The session reads these when it is built; keep them alive with it.
-        self._scale_values = []
-        for name, scale in channel_attention_scales(stage_depths).items():
-            value = ort.OrtValue.ortvalue_from_numpy(np.array(scale, dtype=np.float32))
-            self._scale_values.append(value)
-            vision_options.add_initializer(name, value)
         self._vision = ort.InferenceSession(
-            vision,
-            sess_options=vision_options,
+            corrected_vision_encoder(vision, stage_depths),
+            sess_options=_session_options(ort, providers),
             providers=providers,
             **coreml_session_arguments(providers),
         )
+        # ONNX Runtime has its own copy by now. Its Python class keeps these
+        # 0.4 to 1.4 GB only to open the session again on another provider,
+        # which is what its fallback does.
+        self._vision.disable_fallback()
+        self._vision._model_bytes = None
         text_providers = text_providers or providers
         self._embed = ort.InferenceSession(
             embed,

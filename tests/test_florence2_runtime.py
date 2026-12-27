@@ -12,8 +12,10 @@ import json
 from pathlib import Path
 
 import numpy as np
+import onnx
 import onnxruntime as ort
 import pytest
+from onnx import TensorProto, helper, numpy_helper
 from PIL import Image
 
 from pixlstash.tagger_plugins import florence2_runtime as runtime
@@ -22,6 +24,7 @@ from pixlstash.tagger_plugins.florence2 import (
     FLORENCE_MODEL_VARIANTS,
     _resize_to_max_dim,
 )
+from pixlstash.utils.accelerator import onnx_execution_providers
 from pixlstash.utils.model_utils import hub_files_local_first
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
@@ -129,6 +132,78 @@ def test_the_channel_attention_scales_are_for_768_pixel_pictures():
     )
 
 
+class _Opened(Exception):
+    """Raised by the fake session, with what it was asked to open."""
+
+
+def _open_vision_graph(path: Path, monkeypatch, names) -> onnx.ModelProto:
+    """The graph the vision session opens, from an export at *path* that holds
+    the constants *names*, each with the wrong value of the first stage."""
+    names = list(names)
+    wrong = np.array(1 / 56, dtype=np.float32)
+    graph = helper.make_graph(
+        [helper.make_node("Sum", names, ["out"])],
+        "vision",
+        [],
+        [helper.make_tensor_value_info("out", TensorProto.FLOAT, [])],
+        [numpy_helper.from_array(wrong, name) for name in names],
+    )
+    onnx.save(helper.make_model(graph), path)
+
+    def opened(source, *args, **kwargs):
+        raise _Opened(source)
+
+    monkeypatch.setattr(ort, "InferenceSession", opened)
+    with pytest.raises(_Opened) as caught:
+        runtime.Florence2Onnx(
+            [str(path), "", "", "", ""], ["CPUExecutionProvider"], (1, 1, 9, 1)
+        )
+    (source,) = caught.value.args
+    if isinstance(source, bytes):
+        return onnx.load_model_from_string(source)
+    return onnx.load(source)
+
+
+def test_the_vision_session_opens_a_graph_that_holds_the_scales(tmp_path, monkeypatch):
+    """Wrong if the graph still has the export's constants when a session
+    opens it. A replacement handed to the session next to the graph is not
+    enough: ONNX Runtime ignored it on CUDA, and on the CPU before 1.28."""
+    want = runtime.channel_attention_scales((1, 1, 9, 1))
+    path = tmp_path / "vision_encoder.onnx"
+
+    graph = _open_vision_graph(path, monkeypatch, want).graph
+
+    got = {t.name: numpy_helper.to_array(t) for t in graph.initializer}
+    assert got == {name: np.float32(scale) for name, scale in want.items()}
+    assert {value.dtype for value in got.values()} == {np.dtype(np.float32)}
+
+
+def test_coreml_compiles_each_vision_encoder_under_its_own_key(tmp_path, monkeypatch):
+    """CoreML keys its cache of compiled models on the input and output names
+    of a graph opened from memory, and those are the same for both sizes."""
+    names = runtime.channel_attention_scales((1, 1, 9, 1))
+    keys = []
+    for variant in ("base", "large-ft"):
+        path = tmp_path / f"{variant}.onnx"
+        model = _open_vision_graph(path, monkeypatch, names)
+        (entry,) = model.metadata_props
+        assert entry.key == "COREML_CACHE_KEY"
+        assert entry.value.isalnum() and len(entry.value) < 64
+        keys.append(entry.value)
+        monkeypatch.undo()
+
+    assert keys[0] != keys[1]
+
+
+def test_a_vision_graph_without_one_of_the_scales_is_refused(tmp_path, monkeypatch):
+    """A new export that names a constant differently must not load: its
+    captions would read well and be wrong."""
+    first, *rest = runtime.channel_attention_scales((1, 1, 9, 1))
+
+    with pytest.raises(ValueError, match=first):
+        _open_vision_graph(tmp_path / "vision_encoder.onnx", monkeypatch, rest)
+
+
 def test_preprocessing_is_a_square_bicubic_resize_then_imagenet_normalising():
     image = Image.new("RGB", (300, 100), (255, 0, 128))
     array = runtime.preprocess_image(image)
@@ -137,13 +212,29 @@ def test_preprocessing_is_a_square_bicubic_resize_then_imagenet_normalising():
     assert np.abs(array[:, 384, 384] - want).max() < 1e-5
 
 
-@pytest.fixture(scope="module")
-def base_model():
+def _base_model(providers: list):
     spec = FLORENCE_MODEL_VARIANTS[DEFAULT_FLORENCE_VARIANT]
     paths = hub_files_local_first(
         spec["model"], list(runtime.ONNX_FILES), spec["revision"]
     )
-    return runtime.Florence2Onnx(paths, ["CPUExecutionProvider"], spec["stage_depths"])
+    return runtime.Florence2Onnx(paths, providers, spec["stage_depths"])
+
+
+@pytest.fixture(scope="module")
+def base_model():
+    return _base_model(["CPUExecutionProvider"])
+
+
+@pytest.fixture(scope="module")
+def cuda_model():
+    """The base model on an NVIDIA card, opened the way the app opens it."""
+    providers = onnx_execution_providers("cuda", ort.get_available_providers())
+    if providers[0][0] != "CUDAExecutionProvider":
+        pytest.skip("this ONNX Runtime has no CUDA provider")
+    model = _base_model(providers)
+    if model._vision.get_providers()[0] != "CUDAExecutionProvider":
+        pytest.skip("ONNX Runtime could not open a session on the card")
+    return model
 
 
 @pytest.mark.parametrize(
@@ -203,10 +294,29 @@ def _close_enough(got, want, size: tuple[int, int]) -> bool:
 def test_generation_matches_torch(base_model, variant, image, task):
     """Wrong if a caption, label or text line differs from torch's, or a box
     is more than two location bins away."""
+    _check_generation(base_model, variant, image, task)
+
+
+def test_the_vision_session_lets_go_of_the_graph_it_opened(base_model):
+    """Wrong if the graph handed to ONNX Runtime stays in RAM next to ONNX
+    Runtime's own copy, 0.4 GB for Base and 1.4 GB for Large."""
+    held = [v for v in vars(base_model._vision).values() if isinstance(v, bytes)]
+    assert held == []
+
+
+@pytest.mark.parametrize(
+    "variant, image, task", GENERATED, ids=[t.strip("<>") for *_, t in GENERATED]
+)
+def test_generation_on_cuda_matches_torch(cuda_model, variant, image, task):
+    """The same answers on an NVIDIA card. CI has none, so it skips this."""
+    _check_generation(cuda_model, variant, image, task)
+
+
+def _check_generation(model, variant: str, image: str, task: str) -> None:
     case = _case(variant, image, task)
     original = Image.open(_image_path(image)).convert("RGB")
     fed = _resize_to_max_dim(original, case["max_dim"])
-    (text,) = base_model.generate(
+    (text,) = model.generate(
         [fed],
         case["prompt"],
         max_new_tokens=case["max_new_tokens"],

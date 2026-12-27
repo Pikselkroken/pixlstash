@@ -12,7 +12,8 @@
   Q8_0. The old model, `fancyfeast/llama-joycaption-beta-one-hf-llava`, is no
   longer used and can be deleted in the Models tab.
 - Florence-2 descriptions and the Segment action now run on ONNX Runtime.
-  Descriptions match the old ones. A detected box can move by a tiny amount.
+  Descriptions match the old ones, on the CPU and on an NVIDIA GPU. A detected
+  box can move by a tiny amount.
   PixlStash downloads the new model the first time it is used: about 1.1 GB
   for Base or 3.3 GB for Large fine-tuned. The old models,
   `florence-community/Florence-2-base` and

@@ -445,7 +445,7 @@ class FixedShapeSessions:
         options = ort.SessionOptions()
         for name, size in sizes.items():
             options.add_free_dimension_override_by_name(name, int(size))
-        _set_metadata(self._model, self.CACHE_KEY, self.cache_key(sizes))
+        set_metadata(self._model, self.CACHE_KEY, self.cache_key(sizes))
         try:
             return session(self._model, self._providers, options)
         except Exception as exc:
@@ -468,7 +468,8 @@ def _static_shapes(provider):
     return ("CoreMLExecutionProvider", options)
 
 
-def _set_metadata(model: onnx.ModelProto, key: str, value: str) -> None:
+def set_metadata(model: onnx.ModelProto, key: str, value: str) -> None:
+    """Set *model*'s metadata entry *key* to *value*, replacing an old one."""
     for entry in model.metadata_props:
         if entry.key == key:
             entry.value = value
