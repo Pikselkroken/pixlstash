@@ -14,7 +14,10 @@ from sqlmodel import select
 from pixlstash.db_models import Picture, VideoCopy
 from pixlstash.pixl_logging import get_logger
 from pixlstash.services.layout_move_service import pictures_at_renders
-from pixlstash.services.scrapheap_service import picture_file_is_gone
+from pixlstash.services.scrapheap_service import (
+    picture_file_is_gone,
+    unstorable_rename_check,
+)
 from pixlstash.services.set_lock_service import locked_picture_ids
 from pixlstash.stacking import repair_stack_order
 from pixlstash.utils.image_processing.ffmpeg_utils import COPY_TMP_PREFIX
@@ -43,8 +46,7 @@ class MaintenanceMixin:
 
         roots = (self.vault.image_root, *self.vault.reference_folder_roots())
         mounts = self.vault.reference_folder_mount_points()
-        missing_ids = []
-        missing_paths = []
+        missing = []
         for row in rows:
             pic_id, file_path = row
             resolved = None
@@ -53,9 +55,12 @@ class MaintenanceMixin:
                     self.vault.image_root, file_path
                 )
             if not resolved or picture_file_is_gone(resolved, roots, mounts):
-                missing_ids.append(pic_id)
-                missing_paths.append(file_path)
+                missing.append((pic_id, file_path, resolved))
 
+        may_be_renamed = unstorable_rename_check(roots, mounts)
+        missing = [m for m in missing if not (m[2] and may_be_renamed(m[2]))]
+        missing_ids = [pic_id for pic_id, _, _ in missing]
+        missing_paths = [file_path for _, file_path, _ in missing]
         if not missing_ids:
             logger.info("Startup missing-file cleanup found no stale picture records.")
             return

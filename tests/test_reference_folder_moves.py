@@ -12,6 +12,8 @@ work onto another picture's file.
 """
 
 import os
+import shutil
+import sys
 import tempfile
 import threading
 import time
@@ -1095,6 +1097,306 @@ def test_a_named_pipe_does_not_hold_up_the_scan(server, tmp_path):
     assert [os.path.basename(p.file_path) for p in _live(server, folder_dir)] == [
         "new.png"
     ]
+
+
+@pytest.mark.skipif(sys.platform != "linux", reason="needs a non-UTF-8 file name")
+def test_a_name_that_cannot_be_stored_is_left_out_of_the_scan(server, tmp_path, caplog):
+    """One such name used to stop the scan of the whole folder.
+
+    A picture renamed to such a name reads as gone, so it goes to the Scrapheap
+    with its row kept, and it comes back once its name can be stored again.
+    """
+    folder_dir = str(tmp_path / "refs")
+    folder_id = _make_folder(server, folder_dir)
+    renamed = _make_image(os.path.join(folder_dir, "renamed.png"), (10, 20, 30))
+    _make_image(os.path.join(folder_dir, "sub", "deep", "moved.png"), (90, 5, 60), 9)
+    _make_image(os.path.join(folder_dir, "sub", "both.png"), (30, 90, 220), 17)
+    _run_scan(server, folder_id, folder_dir)
+
+    raw = os.fsencode(folder_dir)
+    odd = os.path.join(raw, b"caf\xe9.png")
+    os.rename(os.fsencode(renamed), odd)
+    os.rename(os.path.join(raw, b"sub"), os.path.join(raw, b"\xe9t\xe9"))
+    os.rename(
+        os.path.join(raw, b"\xe9t\xe9", b"both.png"),
+        os.path.join(raw, b"\xe9t\xe9", b"b\xe9.png"),
+    )
+    _make_image(os.path.join(folder_dir, "new.png"), (7, 200, 90))
+    caplog.clear()
+    _run_scan(server, folder_id, folder_dir)
+
+    assert [os.path.basename(p.file_path) for p in _live(server, folder_dir)] == [
+        "new.png"
+    ]
+    binned = [p for p in _pictures(server, folder_dir) if p.deleted]
+    assert sorted(os.path.basename(p.file_path) for p in binned) == [
+        "both.png",
+        "moved.png",
+        "renamed.png",
+    ]
+    assert all(p.vanished_at is not None for p in binned)
+    left_out = [m for m in caplog.messages if "cannot be stored; rename" in m]
+    assert len(left_out) == 1 and r"caf\xe9.png" in left_out[0], left_out
+
+    os.rename(odd, os.fsencode(renamed))
+    _run_scan(server, folder_id, folder_dir)
+    assert sorted(os.path.basename(p.file_path) for p in _live(server, folder_dir)) == [
+        "new.png",
+        "renamed.png",
+    ]
+
+
+def _remover(server, removal, folder_id, folder_dir, pic):
+    """A test for whether ``pic`` goes when one of the four removals runs.
+
+    The scan and the purge must move it to the Scrapheap and keep its row; only
+    the start-up clean-up and the restore drop it. The snapshot a restore judges
+    is taken here, so the row must still exist.
+    """
+    restore, root = server.vault.restore_service, server.vault.image_root
+    snapshot = server.vault.snapshot_service.create_snapshot("MANUAL")
+
+    def is_removed():
+        if removal == "restore":
+            opened = restore._upgrade_snapshot_schema(
+                os.path.join(root, snapshot.relative_path)
+            )
+            missing, total = restore._find_missing_file_ids(opened, root)
+            shutil.rmtree(os.path.dirname(opened))
+            preview = restore.preview_full(snapshot.id)
+            assert total and preview.summary["missing_files"] == len(missing)
+            return pic.id in missing
+        if removal == "scan":
+            _run_scan(server, folder_id, folder_dir)
+        elif removal == "purge":
+            _purge_with(server, server.vault.db, [pic])
+        else:
+            server._cleanup_missing_pictures()
+        row = server.vault.db.run_task(lambda s: s.get(Picture, pic.id))
+        if removal == "startup":
+            return row is None
+        assert row is not None, f"the {removal} deleted the row of picture {pic.id}"
+        return row.deleted and row.vanished_at is not None
+
+    return is_removed
+
+
+@pytest.mark.skipif(sys.platform != "linux", reason="needs a non-UTF-8 file name")
+@pytest.mark.parametrize("removal", ["scan", "purge"])
+def test_an_odd_name_does_not_keep_a_deleted_picture_out_of_the_scrapheap(
+    server, tmp_path, removal
+):
+    """The scan and the purge only move a vanished picture to the Scrapheap,
+    which a returning file undoes. An odd name elsewhere in the folder does not
+    hold that back."""
+    folder_dir = str(tmp_path / "refs")
+    folder_id = _make_folder(server, folder_dir)
+    gone = _make_image(os.path.join(folder_dir, "sub", "a.png"), (10, 20, 30))
+    _make_image(os.path.join(folder_dir, "sub", "stays.png"), (200, 100, 50), 30)
+    _run_scan(server, folder_id, folder_dir)
+    [pic] = [p for p in _pictures(server, folder_dir) if p.file_path == gone]
+    with open(gone, "rb") as source:
+        content = source.read()
+    os.remove(gone)
+    with open(os.path.join(os.fsencode(folder_dir), b"caf\xe9.png"), "wb") as odd:
+        odd.write(content)
+    is_removed = _remover(server, removal, folder_id, folder_dir, pic)
+
+    assert is_removed()
+
+    with open(gone, "wb") as back:
+        back.write(content)
+    _run_scan(server, folder_id, folder_dir)
+    assert gone in [p.file_path for p in _live(server, folder_dir)]
+
+
+@pytest.mark.skipif(sys.platform != "linux", reason="needs a non-UTF-8 file name")
+@pytest.mark.parametrize("removal", ["startup", "restore"])
+def test_a_move_to_a_name_that_cannot_be_stored_keeps_the_picture(
+    server, tmp_path, caplog, removal
+):
+    """No scan lists a file under such a name, so a picture moved to one looks
+    deleted. The steps that delete a row for good do not delete it while the
+    library folder holds one, however far from the old path; once no such name
+    is left, a missing file is a deleted one again."""
+    folder_dir = str(tmp_path / "refs")
+    folder_id = _make_folder(server, folder_dir)
+    moved = _make_image(os.path.join(folder_dir, "sub", "a.png"), (10, 20, 30))
+    _make_image(os.path.join(folder_dir, "sub", "stays.png"), (200, 100, 50), 30)
+    _run_scan(server, folder_id, folder_dir)
+    [pic] = [p for p in _pictures(server, folder_dir) if p.file_path == moved]
+    odd = os.path.join(os.fsencode(folder_dir), b"caf\xe9.png")
+    os.rename(os.fsencode(moved), odd)
+    is_removed = _remover(server, removal, folder_id, folder_dir, pic)
+
+    caplog.clear()
+    assert not is_removed()
+    kept = [m for m in caplog.messages if "Keeping the pictures missing" in m]
+    assert any(folder_dir in m and r"caf\xe9.png" in m for m in kept), kept
+
+    os.remove(odd)
+    assert is_removed()
+
+
+@pytest.mark.parametrize("unseen", ["unlisted", "unplugged"])
+@pytest.mark.parametrize("removal", ["scan", "purge", "startup", "restore"])
+def test_a_part_of_the_folder_nobody_could_look_in_keeps_a_missing_picture(
+    server, tmp_path, monkeypatch, caplog, removal, unseen
+):
+    """A missing picture may have been moved into a folder that cannot be
+    listed, or onto a drive that is not mounted now, so the steps that delete a
+    row for good keep it until all of the library folder was looked at. The
+    scan and the purge move it to the Scrapheap all the same: only the pictures
+    under the part nobody could look in stay out of it."""
+    if unseen == "unlisted" and getattr(os, "getuid", lambda: 0)() == 0:
+        pytest.skip("needs permission bits, which root and Windows ignore")
+    folder_dir = str(tmp_path / "refs")
+    folder_id = _make_folder(server, folder_dir)
+    moved = _make_image(os.path.join(folder_dir, "sub", "a.png"), (10, 20, 30))
+    _make_image(os.path.join(folder_dir, "sub", "stays.png"), (200, 100, 50), 30)
+    box = os.path.join(folder_dir, "box")
+    os.makedirs(box)
+    real_ismount = os.path.ismount
+    plugged = unseen == "unplugged"
+    monkeypatch.setattr(
+        os.path,
+        "ismount",
+        lambda path: (
+            plugged if os.fspath(path) == os.path.realpath(box) else real_ismount(path)
+        ),
+    )
+    _run_scan(server, folder_id, folder_dir)
+    [pic] = [p for p in _pictures(server, folder_dir) if p.file_path == moved]
+    # On the drive, or in the folder, where a look finds nothing now.
+    os.rename(moved, str(tmp_path / "a.png"))
+    is_removed = _remover(server, removal, folder_id, folder_dir, pic)
+    binned_anyway = removal in ("scan", "purge")
+
+    caplog.clear()
+    plugged = False
+    if unseen == "unlisted":
+        os.chmod(box, 0o111)
+    try:
+        assert is_removed() == binned_anyway
+    finally:
+        os.chmod(box, 0o755)
+    if not binned_anyway:
+        kept = [m for m in caplog.messages if "Keeping the pictures missing" in m]
+        assert any(folder_dir in m and box in m for m in kept), kept
+
+    plugged = unseen == "unplugged"
+    assert is_removed()
+
+
+@pytest.mark.skipif(
+    getattr(os, "getuid", lambda: 0)() == 0,
+    reason="needs permission bits, which root and Windows ignore",
+)
+@pytest.mark.parametrize("removal", ["startup", "restore"])
+def test_a_folder_of_the_file_system_does_not_keep_a_missing_picture(
+    server, tmp_path, removal
+):
+    """The top of a drive holds a folder of the file system that nobody may
+    list, and no one moves a picture into it. A picture deleted from such a
+    drive still leaves the library."""
+    folder_dir = str(tmp_path / "refs")
+    folder_id = _make_folder(server, folder_dir)
+    gone = _make_image(os.path.join(folder_dir, "a.png"), (10, 20, 30))
+    _make_image(os.path.join(folder_dir, "stays.png"), (200, 100, 50), 30)
+    _run_scan(server, folder_id, folder_dir)
+    [pic] = [p for p in _pictures(server, folder_dir) if p.file_path == gone]
+    os.remove(gone)
+    is_removed = _remover(server, removal, folder_id, folder_dir, pic)
+
+    os.mkdir(os.path.join(folder_dir, "lost+found"), 0o000)
+    try:
+        assert is_removed()
+    finally:
+        os.chmod(os.path.join(folder_dir, "lost+found"), 0o755)
+
+
+@pytest.mark.skipif(sys.platform != "linux", reason="needs a non-UTF-8 file name")
+@pytest.mark.parametrize("inside", ["linked", "hidden"])
+@pytest.mark.parametrize("removal", ["startup", "restore"])
+def test_an_odd_name_in_a_folder_no_walk_enters_keeps_its_picture(
+    server, tmp_path, removal, inside
+):
+    """A walk of the library folder goes into no linked and no hidden folder,
+    but a picture indexed before the folder became one still has its row."""
+    folder_dir = str(tmp_path / "refs")
+    folder_id = _make_folder(server, folder_dir)
+    ext = os.path.join(folder_dir, "ext")
+    moved = _make_image(os.path.join(ext, "deep", "a.png"), (10, 20, 30))
+    _make_image(os.path.join(ext, "deep", "stays.png"), (200, 100, 50), 30)
+    _make_image(os.path.join(folder_dir, "kept.png"), (7, 200, 90), 20)
+    _run_scan(server, folder_id, folder_dir)
+    [pic] = [p for p in _pictures(server, folder_dir) if p.file_path == moved]
+    if inside == "linked":
+        drive = str(tmp_path / "drive")
+        os.rename(ext, drive)
+        os.symlink(drive, ext)
+        # Links that lead back up, which a walk that followed links never leaves.
+        os.symlink(folder_dir, os.path.join(drive, "up"))
+        os.symlink(drive, os.path.join(drive, "deep", "round"))
+    else:
+        os.rename(ext, os.path.join(folder_dir, ".ext"))
+        moved = os.path.join(folder_dir, ".ext", "deep", "a.png")
+
+        def repoint(session):
+            row = session.get(Picture, pic.id)
+            row.file_path = moved
+            session.add(row)
+            session.commit()
+            session.refresh(row)
+            return row
+
+        pic = server.vault.db.run_task(repoint)
+    odd = os.path.join(os.path.dirname(os.fsencode(moved)), b"caf\xe9.png")
+    os.rename(os.fsencode(moved), odd)
+    is_removed = _remover(server, removal, folder_id, folder_dir, pic)
+
+    assert not is_removed()
+
+    os.remove(odd)
+    assert is_removed()
+
+
+@pytest.mark.skipif(sys.platform != "linux", reason="needs a non-UTF-8 file name")
+def test_a_restore_looks_for_an_odd_name_where_the_picture_is_now(server, tmp_path):
+    """The snapshot has the folder the picture was in before. No odd name is in
+    that one, only in the folder the picture was moved to since."""
+    before, after = str(tmp_path / "before"), str(tmp_path / "after")
+    before_id = _make_folder(server, before)
+    after_id = _make_folder(server, after)
+    path = _make_image(os.path.join(before, "a.png"), (10, 20, 30))
+    for folder_dir in (before, after):
+        _make_image(os.path.join(folder_dir, "stays.png"), (200, 100, 50), 30)
+    _run_scan(server, before_id, before)
+    [pic] = [p for p in _pictures(server, before) if p.file_path == path]
+    snapshot = server.vault.snapshot_service.create_snapshot("MANUAL")
+
+    def missing():
+        preview = server.vault.restore_service.preview_full(snapshot.id)
+        return preview.summary["missing_files"]
+
+    # The server is shared, so other tests' pictures may be missing as well.
+    others = missing()
+
+    def move(session):
+        row = session.get(Picture, pic.id)
+        row.file_path = os.path.join(after, "a.png")
+        row.reference_folder_id = after_id
+        session.add(row)
+        session.commit()
+
+    server.vault.db.run_task(move)
+    odd = os.path.join(os.fsencode(after), b"caf\xe9.png")
+    os.rename(os.fsencode(path), odd)
+
+    assert missing() == others
+
+    os.remove(odd)
+    assert missing() == others + 1
 
 
 def test_a_sampled_hash_collision_of_a_different_size_is_not_a_move(server, tmp_path):
