@@ -7831,8 +7831,9 @@ function onTouchEnd(event) {
   const swipeThreshold = 50;
   const maxVertical = 80;
   const maxTime = 600;
-  // Zoomed, drawing or painting, the drag was the pan, the box or the stroke.
-  const dragHasUse = isZoomed.value || drawMode.value || paintActive.value;
+  // Zoomed or drawing, the drag was the pan or the box. With a Paint tool in
+  // hand the paint layer stops its touches before they get here.
+  const dragHasUse = isZoomed.value || drawMode.value;
 
   if (
     !dragHasUse &&

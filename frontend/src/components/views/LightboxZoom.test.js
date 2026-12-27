@@ -830,6 +830,11 @@ describe("Lightbox exits - dark area and middle click", () => {
     ["at fit, steps to the next picture", () => {}, true],
     ["zoomed, is the pan and stays", () => press("z"), false],
     ["drawing a box, stays", (w) => w.vm.beginDrawMode("face"), false],
+    [
+      "with the Edit tab open and no tool, steps",
+      (w) => (w.vm.sidebarTab = "edit"),
+      true,
+    ],
   ])("phone, a quick finger swipe %s", async (_n, setUp, steps) => {
     const width = window.innerWidth;
     window.innerWidth = 800;
