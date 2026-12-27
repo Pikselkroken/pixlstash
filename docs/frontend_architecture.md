@@ -516,9 +516,9 @@ screen is not moved, and arrow keys keep the minimal scroll.
 A filter that matched nothing and an empty scrap heap keep the card they had —
 "No pictures match the current filters", "Are all your pictures that good?" —
 because those are questions with their own answers. One set, one person or one
-whole project with no filter, search or folder on says so instead ("This set has
-no pictures yet", "This person has no pictures yet", "This project has no
-pictures yet", `emptyEntityTitle`), since nothing narrowed it. A set or person
+whole project with no filter, search, folder or hidden tags on says so instead
+("This set has no pictures yet", "This person has no pictures yet", "This project
+has no pictures yet", `emptyEntityTitle`), since nothing narrowed it. A set or person
 inside a project keeps the filters card: the project narrows it to its own
 pictures. So does the view of the pictures in no project.
 

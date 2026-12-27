@@ -13,6 +13,7 @@ import { useSortStore } from "../../stores/useSortStore.js";
 import { useFilterStore } from "../../stores/useFilterStore.js";
 import { useGridStore } from "../../stores/useGridStore.js";
 import { useSearchStore } from "../../stores/useSearchStore.js";
+import { useUserPrefsStore } from "../../stores/useUserPrefsStore.js";
 import { resetFilterCounts } from "../../composables/useFilterCounts";
 import { ref, nextTick } from "vue";
 
@@ -287,6 +288,21 @@ describe("an empty set, person or project with nothing narrowing it", () => {
     const wrapper = await settle({ selectedSet: 7, selectedSetIds: [7] });
 
     expect(cardText(wrapper)).toContain("No pictures match the current filters");
+  });
+
+  // The hidden tags take pictures out like a filter, but only while they are on.
+  it.each([
+    [true, "No pictures match the current filters"],
+    [false, "This set has no pictures yet"],
+  ])("with a hidden tag and the tag filter %s", async (on, title) => {
+    answer({ count: COUNT_ZERO, stream: never });
+    Object.assign(useUserPrefsStore(), {
+      applyTagFilter: on,
+      hiddenTags: ["x"],
+    });
+    const wrapper = await settle({ selectedSet: 7, selectedSetIds: [7] });
+
+    expect(cardText(wrapper)).toContain(title);
   });
 
   const PROJECT = { projectViewMode: "project", selectedProjectId: 3 };

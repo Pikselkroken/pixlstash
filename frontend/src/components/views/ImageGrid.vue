@@ -8981,7 +8981,9 @@ const emptyEntityTitle = computed(() => {
   if (
     filterChips(filterStore).length ||
     searchStore.isSearchActive ||
-    selectionStore.selectedFolderFilter
+    selectionStore.selectedFolderFilter ||
+    // Hidden tags take pictures out too, and show no filter chip.
+    (userPrefsStore.applyTagFilter && userPrefsStore.hiddenTags?.length)
   ) {
     return null;
   }
