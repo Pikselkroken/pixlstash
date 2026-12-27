@@ -313,8 +313,11 @@ OpenCV has no colour management), the turned and watermarked renders and the
 PNG a TIFF is sent as (`derived_render`), the watermark itself, share copies
 and the export watermark sink (`share_copies._reencode`), the training-set PNG
 and the face crop in the export, the character face thumbnail, the set cover,
-the edit selection, and an uploaded watermark. Model inputs (taggers, embeddings, faces,
-anomaly and likeness scores) keep the plain conversion. Thumbnails and cached
+the edit selection, an uploaded watermark, and the pictures sent to ComfyUI that
+PixlStash makes itself: the shrunk reference (`write_reference_picture`), the
+turned location (`turn_windows`), and the location and head pictures of a figure
+shoot (`shoot.frame_of`, `swap.head_picture`). Model inputs (taggers,
+embeddings, faces, anomaly and likeness scores) keep the plain conversion. Thumbnails and cached
 renders made before this keep their colours until they are made again; the
 character and set cover caches were bumped.
 
