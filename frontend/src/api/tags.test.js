@@ -102,7 +102,7 @@ describe("api/tags", () => {
     expect(apiClient.post).toHaveBeenCalledWith(
       "/pictures/tags/bulk_add",
       { picture_ids: [1, 2], tag: "output" },
-      { headers: { "X-Operation-Batch-Id": "cli-x" } },
+      { headers: { "X-Operation-Batch-Id": "cli-x" }, timeout: 0 },
     );
   });
 
@@ -112,7 +112,7 @@ describe("api/tags", () => {
     expect(apiClient.post).toHaveBeenCalledWith(
       "/pictures/tags/bulk_remove",
       { picture_ids: [1, 2], tag: "output" },
-      { headers: { "X-Operation-Batch-Id": "cli-x" } },
+      { headers: { "X-Operation-Batch-Id": "cli-x" }, timeout: 0 },
     );
   });
 

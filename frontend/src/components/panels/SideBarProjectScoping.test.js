@@ -602,9 +602,11 @@ describe("Open in file manager on a Folders row (#2448, #2458)", () => {
     wrapper.vm.createSetFromFolder(row("f:Book/Ada/2024"));
     expect(wrapper.vm.setEditorSet).toMatchObject({ name: "2024", project_id: 3 });
     await wrapper.vm.openCreatedSet({ id: 9, name: "2024" });
-    expect(apiPost).toHaveBeenCalledWith("/picture_sets/9/members", {
-      picture_ids: [7, 8],
-    });
+    expect(apiPost).toHaveBeenCalledWith(
+      "/picture_sets/9/members",
+      { picture_ids: [7, 8] },
+      { timeout: 0 },
+    );
 
     wrapper.vm.createCharacterFromFolder(row("f:Book/Ada/2024"));
     expect(wrapper.vm.characterEditorCharacter).toMatchObject({
@@ -614,9 +616,11 @@ describe("Open in file manager on a Folders row (#2448, #2458)", () => {
     });
     await wrapper.vm.characterSaved({ id: 5, name: "2024" });
     await flushPromises();
-    expect(apiPost).toHaveBeenCalledWith("/characters/5/faces", {
-      picture_ids: [7, 8],
-    });
+    expect(apiPost).toHaveBeenCalledWith(
+      "/characters/5/faces",
+      { picture_ids: [7, 8] },
+      { timeout: 0 },
+    );
 
     // Cancelled, the folder is forgotten: a set made the ordinary way
     // afterwards is not filled from it.
@@ -847,11 +851,11 @@ describe("the All of <project> row under the dropdown", () => {
 
     wrapper.vm.chooseScope(3);
     await wrapper.vm.handleDropOnScope(pictureDrop([7, 8]));
-    expect(apiPatch).toHaveBeenCalledWith("/pictures/project", {
-      picture_ids: [7, 8],
-      project_id: 3,
-      mode: "add",
-    });
+    expect(apiPatch).toHaveBeenCalledWith(
+      "/pictures/project",
+      { picture_ids: [7, 8], project_id: 3, mode: "add" },
+      { timeout: 0 },
+    );
     expect(wrapper.emitted("images-moved").at(-1)[0]).toEqual({
       imageIds: [7, 8],
       refresh: true,

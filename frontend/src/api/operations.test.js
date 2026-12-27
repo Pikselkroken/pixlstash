@@ -23,6 +23,10 @@ beforeEach(() => {
   apiClient.post.mockReset();
 });
 
+// Undo and redo answer only when every picture is put back, so none of them
+// has a client timeout.
+const WAITS = { signal: undefined, timeout: 0 };
+
 describe("api/operations", () => {
   it("listOperations GETs /operations with the default limit only", async () => {
     apiClient.get.mockResolvedValue({ data: [{ id: 1 }] });
@@ -80,29 +84,43 @@ describe("api/operations", () => {
   it("undoLastOperation POSTs with no body when no operation is named", async () => {
     apiClient.post.mockResolvedValue({ data: { picture_count: 2 } });
     const result = await undoLastOperation();
-    expect(apiClient.post).toHaveBeenCalledWith("/operations/undo");
+    expect(apiClient.post).toHaveBeenCalledWith(
+      "/operations/undo",
+      undefined,
+      WAITS,
+    );
     expect(result).toEqual({ picture_count: 2 });
   });
 
   it("undoLastOperation POSTs the operation id when one is named", async () => {
     apiClient.post.mockResolvedValue({ data: {} });
     await undoLastOperation({ operationId: 7 });
-    expect(apiClient.post).toHaveBeenCalledWith("/operations/undo", {
-      operation_id: 7,
-    });
+    expect(apiClient.post).toHaveBeenCalledWith(
+      "/operations/undo",
+      { operation_id: 7 },
+      WAITS,
+    );
   });
 
   it("redoOperation POSTs /operations/redo with no body", async () => {
     apiClient.post.mockResolvedValue({ data: { operations: [] } });
     const result = await redoOperation();
-    expect(apiClient.post).toHaveBeenCalledWith("/operations/redo");
+    expect(apiClient.post).toHaveBeenCalledWith(
+      "/operations/redo",
+      undefined,
+      WAITS,
+    );
     expect(result).toEqual({ operations: [] });
   });
 
   it("undoOperation POSTs the per-operation undo path", async () => {
     apiClient.post.mockResolvedValue({ data: { picture_ids: [3] } });
     const result = await undoOperation(42);
-    expect(apiClient.post).toHaveBeenCalledWith("/operations/42/undo");
+    expect(apiClient.post).toHaveBeenCalledWith(
+      "/operations/42/undo",
+      undefined,
+      WAITS,
+    );
     expect(result).toEqual({ picture_ids: [3] });
   });
 
@@ -111,6 +129,8 @@ describe("api/operations", () => {
     await undoBatch("batch/1 2");
     expect(apiClient.post).toHaveBeenCalledWith(
       "/operations/batches/batch%2F1%202/undo",
+      undefined,
+      WAITS,
     );
   });
 
@@ -127,12 +147,12 @@ describe("api/operations", () => {
       params: { limit: 50 },
     });
     expect(apiClient.get).toHaveBeenCalledWith("/operations/undo-state");
-    expect(apiClient.post).toHaveBeenCalledWith("/operations/undo");
-    expect(apiClient.post).toHaveBeenCalledWith("/operations/redo");
-    expect(apiClient.post).toHaveBeenCalledWith("/operations/5/undo");
-    expect(apiClient.post).toHaveBeenCalledWith(
+    expect(apiClient.post.mock.calls.map(([url]) => url)).toEqual([
+      "/operations/undo",
+      "/operations/redo",
+      "/operations/5/undo",
       "/operations/batches/b-2/undo",
-    );
+    ]);
   });
 
   it("propagates a rejected request instead of swallowing it", async () => {

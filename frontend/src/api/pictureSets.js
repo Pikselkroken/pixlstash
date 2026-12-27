@@ -118,7 +118,8 @@ export async function getPictureSetMembership(
  * Add several pictures to a set as one recorded, undoable operation.
  *
  * Pictures already in the set are skipped, and stacks are expanded server-side,
- * so the set can gain more pictures than were named.
+ * so the set can gain more pictures than were named. No timeout: a large
+ * selection outlasts the client's default.
  *
  * @param {number|string} setId
  * @param {Array<number|string>} pictureIds
@@ -126,7 +127,11 @@ export async function getPictureSetMembership(
  */
 export async function bulkAddPicturesToSet(setId, pictureIds) {
   const result = await unwrap(
-    apiClient.post(setsUrl(`/${setId}/members`), { picture_ids: pictureIds }),
+    apiClient.post(
+      setsUrl(`/${setId}/members`),
+      { picture_ids: pictureIds },
+      { timeout: 0 },
+    ),
   );
   if (result?.added > 0) notifySetMembershipChange(setId, pictureIds, true);
   return result;

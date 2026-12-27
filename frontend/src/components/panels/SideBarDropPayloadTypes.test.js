@@ -272,9 +272,11 @@ describe("sidebar drops read the payload kind, not just imageIds", () => {
 
     await fire(row, "drop", transfer(PICTURES));
 
-    expect(apiPost).toHaveBeenCalledWith(`/picture_sets/${SET.id}/members`, {
-      picture_ids: PICTURES.imageIds,
-    });
+    expect(apiPost).toHaveBeenCalledWith(
+      `/picture_sets/${SET.id}/members`,
+      { picture_ids: PICTURES.imageIds },
+      { timeout: 0 },
+    );
     expect(wrapper.emitted("images-moved")?.[0]?.[0]).toEqual({
       imageIds: PICTURES.imageIds,
     });

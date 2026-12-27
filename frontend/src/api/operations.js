@@ -85,6 +85,10 @@ export async function getOperationPictures(operationId, { signal } = {}) {
  * the named operation is not reversible, and 423 when a locked picture set
  * freezes one of the targets.
  *
+ * The route answers only when every picture is put back, which can take minutes
+ * for a large selection, so the request has no client timeout. The same goes
+ * for the redo and the two other undo calls below.
+ *
  * @param {Object} [options]
  * @param {number|null} [options.operationId=null] - undo this specific
  *   operation instead of the newest reversible one. Sent as a body only when
@@ -96,18 +100,12 @@ export async function undoLastOperation({
   operationId = null,
   signal,
 } = {}) {
-  const url = `/operations/undo`;
-  let res;
-  if (operationId === null) {
-    res = signal
-      ? await apiClient.post(url, undefined, { signal })
-      : await apiClient.post(url);
-  } else {
-    const body = { operation_id: operationId };
-    res = signal
-      ? await apiClient.post(url, body, { signal })
-      : await apiClient.post(url, body);
-  }
+  const body =
+    operationId === null ? undefined : { operation_id: operationId };
+  const res = await apiClient.post(`/operations/undo`, body, {
+    signal,
+    timeout: 0,
+  });
   return res.data;
 }
 
@@ -123,10 +121,10 @@ export async function undoLastOperation({
  *   `{ operations, picture_ids, picture_count }`.
  */
 export async function redoOperation({ signal } = {}) {
-  const url = `/operations/redo`;
-  const res = signal
-    ? await apiClient.post(url, undefined, { signal })
-    : await apiClient.post(url);
+  const res = await apiClient.post(`/operations/redo`, undefined, {
+    signal,
+    timeout: 0,
+  });
   return res.data;
 }
 
@@ -145,9 +143,7 @@ export async function undoOperation(
   { signal } = {},
 ) {
   const url = `/operations/${operationId}/undo`;
-  const res = signal
-    ? await apiClient.post(url, undefined, { signal })
-    : await apiClient.post(url);
+  const res = await apiClient.post(url, undefined, { signal, timeout: 0 });
   return res.data;
 }
 
@@ -165,8 +161,6 @@ export async function undoOperation(
  */
 export async function undoBatch(batchId, { signal } = {}) {
   const url = `/operations/batches/${encodeURIComponent(batchId)}/undo`;
-  const res = signal
-    ? await apiClient.post(url, undefined, { signal })
-    : await apiClient.post(url);
+  const res = await apiClient.post(url, undefined, { signal, timeout: 0 });
   return res.data;
 }

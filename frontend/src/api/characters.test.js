@@ -101,9 +101,11 @@ describe("api/characters", () => {
   it("addCharacterFaces POSTs the ids to the faces sub-resource", async () => {
     apiClient.post.mockResolvedValue({ data: {} });
     await addCharacterFaces(2, [7]);
-    expect(apiClient.post).toHaveBeenCalledWith("/characters/2/faces", {
-      picture_ids: [7],
-    });
+    expect(apiClient.post).toHaveBeenCalledWith(
+      "/characters/2/faces",
+      { picture_ids: [7] },
+      { timeout: 0 },
+    );
   });
 
   it("posts exact reviewed face assignments without legacy id fields", async () => {
@@ -124,6 +126,7 @@ describe("api/characters", () => {
     await removeCharacterFaces(2, [7, 8]);
     expect(apiClient.delete).toHaveBeenCalledWith("/characters/2/faces", {
       data: { picture_ids: [7, 8] },
+      timeout: 0,
     });
   });
 

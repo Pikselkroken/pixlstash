@@ -104,7 +104,8 @@ export async function fetchTagSummary(pictureIds, { signal } = {}) {
 /**
  * Add one tag to every listed picture that lacks it, in one request.
  *
- * The whole addition is one undo step.
+ * The whole addition is one undo step. No timeout: a large selection outlasts
+ * the client's default.
  *
  * @param {Array<number|string>} pictureIds
  * @param {string} tag
@@ -118,7 +119,7 @@ export async function bulkAddTag(pictureIds, tag, { batchId } = {}) {
   return unwrap(apiClient.post(
     `/pictures/tags/bulk_add`,
     { picture_ids: pictureIds, tag },
-    operationBatchHeaders(batchId),
+    { ...operationBatchHeaders(batchId), timeout: 0 },
   ));
 }
 
@@ -126,7 +127,8 @@ export async function bulkAddTag(pictureIds, tag, { batchId } = {}) {
  * Remove one tag from every listed picture that carries it, in one request.
  *
  * The server records the human reject for each, so a re-tag does not bring
- * the tag back, and the whole removal is one undo step.
+ * the tag back, and the whole removal is one undo step. No timeout: a large
+ * selection outlasts the client's default.
  *
  * @param {Array<number|string>} pictureIds
  * @param {string} tag
@@ -140,7 +142,7 @@ export async function bulkRemoveTag(pictureIds, tag, { batchId } = {}) {
   return unwrap(apiClient.post(
     `/pictures/tags/bulk_remove`,
     { picture_ids: pictureIds, tag },
-    operationBatchHeaders(batchId),
+    { ...operationBatchHeaders(batchId), timeout: 0 },
   ));
 }
 
