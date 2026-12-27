@@ -805,22 +805,32 @@ class PreviewMixin:
         permanently_deleted = len(deleted_ids)
         if missing_files:
             kept = len(self._kept_missing_ids(snap_session, missing_ids, deleted_ids))
+            files = (
+                "1 picture file"
+                if missing_files == 1
+                else f"{missing_files} picture files"
+            )
             if kept:
+                removed = missing_files - kept
+                rows = "1 row" if removed == 1 else f"{removed} rows"
                 held = "a locked set holds" if kept == 1 else "locked sets hold"
                 preview.warnings.append(
-                    f"{missing_files} picture file(s) missing on disk; "
-                    f"{missing_files - kept} of those rows will be removed after "
+                    f"{files} missing on disk; {rows} will be removed after "
                     f"restore, and the {kept} that {held} will be kept."
                 )
             else:
+                rows = "its row" if missing_files == 1 else "their rows"
                 preview.warnings.append(
-                    f"{missing_files} picture file(s) missing on disk; "
-                    "those rows will be removed after restore."
+                    f"{files} missing on disk; {rows} will be removed after restore."
                 )
         if permanently_deleted:
+            pictures = (
+                "1 picture in this snapshot was"
+                if permanently_deleted == 1
+                else f"{permanently_deleted} pictures in this snapshot were"
+            )
             preview.warnings.append(
-                f"{permanently_deleted} picture(s) in this snapshot were "
-                "permanently deleted and will not be restored."
+                f"{pictures} permanently deleted and will not be restored."
             )
 
         preview.summary = {

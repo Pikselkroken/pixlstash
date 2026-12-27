@@ -33,8 +33,8 @@ const KEY = `auto:${"a".repeat(64)}`;
 const SHARES = [
   "the name you gave it, 'Rainy tram platform'",
   "the prompt you wrote",
-  "2 LoRA file name(s): film-grain-35mm.safetensors, mira_v2.safetensors",
-  "1 parameter setting(s)",
+  "2 LoRA file names: film-grain-35mm.safetensors, mira_v2.safetensors",
+  "1 parameter setting",
   "a model name this machine no longer holds, which you may have asked "
     + "PixlStash to forget: mira_v2.safetensors",
 ];
