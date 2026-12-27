@@ -24,6 +24,7 @@ import SettingsSection from "./SettingsSection.vue";
 import ConnectAgentDialog from "./ConnectAgentDialog.vue";
 import { errorDetail } from "../../utils/apiError";
 import { expiryDayError, expiryTime } from "../../utils/expiryDay";
+import { isLoopbackHost } from "../../utils/serverLocation";
 import { useLibrariesStore } from "../../stores/useLibrariesStore";
 import { useUserPrefsStore } from "../../stores/useUserPrefsStore";
 
@@ -208,6 +209,12 @@ const shareUrl = computed(() => {
   const path = res ? `/${SHARE_RESOURCES[res.type].route}/${res.id}` : "/";
   return `${origin}${path}?token=${newlyCreatedToken.value}`;
 });
+
+// The link is built on this page's own address, as in ShareDialog: say so when
+// that address opens nowhere else, as in the desktop app.
+const shareOnlyWorksHere = computed(
+  () => !prefs.publicUrl?.trim() && isLoopbackHost(window.location.hostname),
+);
 
 // What the reveal says the link gives access to.
 const shareAccessText = computed(() => {
@@ -815,6 +822,15 @@ watch(
             @click="copyShareLink"
           />
         </div>
+        <!-- Plain text, not a button to the setting: leaving this dialog loses
+             the token, which is shown only once. -->
+        <div v-if="shareOnlyWorksHere" class="account-token-local">
+          <v-icon size="16">mdi-alert-outline</v-icon>
+          <span>
+            This link only works on this computer. To share it with other
+            people, set a Public base URL in Privacy &amp; sharing.
+          </span>
+        </div>
       </template>
     </div>
     <template #footer>
@@ -1096,6 +1112,14 @@ watch(
 
 .account-token-value--url {
   font-size: var(--text-xs);
+}
+
+.account-token-local {
+  display: flex;
+  align-items: flex-start;
+  gap: var(--space-2);
+  font-size: var(--text-sm);
+  color: rgb(var(--v-theme-surface-warning));
 }
 
 .account-token-confirm {

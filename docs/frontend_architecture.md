@@ -1358,7 +1358,7 @@ Penalised-tags configuration. Props: `open: Boolean`. Fetches `GET /users/me/con
 #### `AccountSection.vue` (1255 lines)
 The Account & tokens pane. Props: `open: Boolean`.
 - On `open` change: resets form, fetches auth info and tokens.
-- Manages: password change, API token CRUD (create/list/delete/copy) and the share-link builder, whose link starts from `useUserPrefsStore().publicUrl` (set in Privacy & sharing by `SharingSection`).
+- Manages: password change, API token CRUD (create/list/delete/copy) and the share-link builder, whose link starts from `useUserPrefsStore().publicUrl` (set in Privacy & sharing by `SharingSection`). Without one, on a loopback host, it says the link only works on this computer, as `ShareDialog` does.
 - Owns: `tokenDialogOpen` and `tokenDeleteDialogOpen` dialogs (rendered inside this component using Vuetify's overlay teleport system).
 
 #### Settings layout primitives (`settings/`)
