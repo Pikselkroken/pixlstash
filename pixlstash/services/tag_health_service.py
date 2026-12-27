@@ -95,7 +95,7 @@ from sqlmodel import Session, delete, select
 
 from pixlstash.db_models import Picture, PictureLikeness, Tag, TagHealth
 from pixlstash.db_models.tag import DEFAULT_TAG_MERGES, is_tag_sentinel
-from pixlstash.db_models.tag_prediction import TagPrediction, is_plugin_model_version
+from pixlstash.db_models.tag_prediction import TagPrediction
 from pixlstash.db_models.tag_suggestion import TagSuggestion
 from pixlstash.db_models.tagger_run import TaggerRun
 from pixlstash.pixl_logging import get_logger
@@ -104,6 +104,10 @@ from pixlstash.utils.quality.anomaly_penalty import DEFAULT_TAG_PRECISION
 from pixlstash.utils.service.anomaly_thresholds import load_tagger_labels
 from pixlstash.utils.service.filter_helpers import fetch_tag_review_scope_picture_ids
 from pixlstash.utils.service.scope_table import scope_id_subquery
+from pixlstash.utils.service.tag_prediction_utils import (
+    model_knows_tag,
+    tags_scored_by_model,
+)
 
 if TYPE_CHECKING:
     from pixlstash.vault import Vault
@@ -322,25 +326,11 @@ def compute_tag_health_rows(
     # through ``_scoped``): it is a property of the model, not of the board's
     # scope. A scoped board whose pictures were last tagged by an earlier run
     # would otherwise report every tag as unknown.
-    #
-    # A stored score alone does not make a tag known. The tagger also stores a
-    # 0.0 placeholder for every tag on a picture it gave no score, including
-    # trigger words and names it was never trained on. The built-in tagger lists
-    # its labels; a real score covers plugin taggers, which do not.
-    known_by_model: dict[str | None, set[str]] = defaultdict(set)
-    for version, tag_value in session.exec(
-        select(TagPrediction.model_version, TagPrediction.tag)
-        .join(Picture, Picture.id == TagPrediction.picture_id)
-        .where(Picture.deleted.is_(False), TagPrediction.confidence > 0)
-        .distinct()
-    ):
-        known_by_model[version].add(tag_value)
+    known_by_model = tags_scored_by_model(session)
 
     def _knows(version: str | None, tag_value: str) -> bool:
         """Whether a score of 0.0 from this model is an opinion on the tag."""
-        return tag_value in known_by_model[version] or (
-            tag_value in tagger_labels and not is_plugin_model_version(version)
-        )
+        return model_knows_tag(version, tag_value, known_by_model, tagger_labels)
 
     # est_wrong: tagged + confidently-negative prediction, current model version only
     # (5a - an unpinned join here previously blended every model generation ever run).

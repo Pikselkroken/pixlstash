@@ -1,3 +1,6 @@
+from collections import defaultdict
+from collections.abc import Collection
+
 from sqlmodel import Session, select
 
 from pixlstash.db_models.picture import Picture
@@ -10,9 +13,53 @@ from pixlstash.db_models.tag import (
 from pixlstash.db_models.tag_prediction import (
     PLUGIN_VERSION_SEPARATOR,
     TagPrediction,
+    is_plugin_model_version,
 )
 
 PENALISED_TAG_SET = {t.strip().lower() for t in DEFAULT_SMART_SCORE_PENALIZED_TAGS}
+
+
+def tags_scored_by_model(
+    session: Session, tags: Collection[str] | None = None
+) -> dict[str | None, set[str]]:
+    """Per model version, the tags it gave a real score on some picture.
+
+    A stored score alone does not make a tag known. The tagger also stores a
+    0.0 placeholder for every tag on a picture it gave no score, including
+    trigger words and names it was never trained on.
+
+    Args:
+        session: Active session.
+        tags: Only look for these tags. ``None`` looks for every tag.
+    """
+    query = (
+        select(TagPrediction.model_version, TagPrediction.tag)
+        .join(Picture, Picture.id == TagPrediction.picture_id)
+        .where(Picture.deleted.is_(False), TagPrediction.confidence > 0)
+        .distinct()
+    )
+    if tags is not None:
+        query = query.where(TagPrediction.tag.in_(tags))
+    scored: dict[str | None, set[str]] = defaultdict(set)
+    for version, tag in session.exec(query):
+        scored[version].add(tag)
+    return scored
+
+
+def model_knows_tag(
+    version: str | None,
+    tag: str,
+    scored_by_model: dict[str | None, set[str]],
+    tagger_labels: frozenset[str],
+) -> bool:
+    """Whether a score of 0.0 from this model is an opinion on the tag.
+
+    The built-in tagger lists its labels; a real score covers plugin taggers,
+    which do not.
+    """
+    return tag in scored_by_model[version] or (
+        tag in tagger_labels and not is_plugin_model_version(version)
+    )
 
 
 def recompute_anomaly_tag_uncertainty(session: Session, picture_id: int) -> None:
