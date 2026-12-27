@@ -47,6 +47,7 @@ from pixlstash.services.layout_move_service import (
     LayoutRoot,
     OP_LAYOUT_MOVE,
     PlannedMove,
+    _decline_held_names,
     _prepare_move,
     absolute_path,
     apply_moves,
@@ -181,6 +182,7 @@ def plan_migration(
             claimed.discard(move.destination_path)
             continue
         plan.append(move)
+    plan = _decline_held_names(session, plan, skipped)
     return plan, skipped, len(pictures), last_id
 
 

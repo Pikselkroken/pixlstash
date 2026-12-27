@@ -443,7 +443,7 @@ def plan_moves(
             skipped.append((picture.id, reason))
             continue
         plan.append(move)
-    return plan, skipped
+    return _decline_held_names(session, plan, skipped), skipped
 
 
 def _destination_stays_inside(root_path: str, destination_path: str) -> bool:
@@ -1015,7 +1015,7 @@ def plan_match_moves(
             skipped.append((picture.id, reason))
             continue
         plan.append(move)
-    return plan, skipped
+    return _decline_held_names(session, plan, skipped), skipped
 
 
 def _free_name(destination_path: str, claimed: set) -> Optional[str]:
@@ -1107,6 +1107,26 @@ def _prepare_move(
         ),
         None,
     )
+
+
+def _decline_held_names(session: Session, plan: list, skipped: list) -> list:
+    """Return *plan* without the moves onto a path a picture row still names.
+
+    A row outlives a file deleted outside PixlStash until the next scan, and a
+    move onto its path would give one file two pictures. The declined moves are
+    added to *skipped*. ``file_path`` has no index, so ask once for the batch.
+    """
+    held: set = set()
+    for chunk in chunked([move.stored_path for move in plan], SQLITE_ID_CHUNK):
+        held.update(
+            session.exec(select(Picture.file_path).where(Picture.file_path.in_(chunk)))
+        )
+    skipped.extend(
+        (move.picture_id, "destination_taken")
+        for move in plan
+        if move.stored_path in held
+    )
+    return [move for move in plan if move.stored_path not in held]
 
 
 # ---------------------------------------------------------------------------

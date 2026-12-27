@@ -2755,6 +2755,49 @@ def test_a_collision_is_suffixed_and_never_overwrites_the_file_already_there(lib
         assert os.path.isfile(os.path.join(root, "2024 Shoots", "Mira", name))
 
 
+@pytest.mark.parametrize(
+    "planner, landing",
+    [
+        ("rule", "Client · Nordvik/Mira/2026-08/0412.png"),
+        ("offer", "Client · Nordvik/Mira/2026-08/0412.png"),
+        ("migration", "2024 Shoots/Mira/0412.png"),
+    ],
+)
+def test_a_name_the_row_of_a_deleted_file_still_holds_is_declined(
+    library, planner, landing
+):
+    session, root = library["session"], library["root"]
+    picture_id = library["picture_id"]
+    if planner != "migration":
+        _swap_project(library)
+    if planner == "offer":
+        # Its old folder is still true, so the move is only offered.
+        session.add(
+            PictureProjectMember(
+                picture_id=picture_id, project_id=library["project_id"]
+            )
+        )
+    gone = Picture(file_path=landing, original_file_name="0412.png")
+    session.add(gone)
+    session.commit()
+
+    def plan_moves():
+        if planner == "rule":
+            return engine.plan_moves(session, [picture_id], root)
+        if planner == "offer":
+            return engine.plan_match_moves(session, [picture_id], root)
+        return migration.plan_migration(session, root)[:2]
+
+    assert plan_moves() == ([], [(picture_id, "destination_taken")])
+
+    # The scan takes the row away, and the name is free.
+    session.delete(gone)
+    session.commit()
+    plan, skipped = plan_moves()
+    assert [move.stored_path for move in plan] == [landing]
+    assert skipped == []
+
+
 def test_the_automatic_path_still_refuses_a_taken_destination(library):
     """``uniquify`` is opt-in: the rule's own moves must not start renaming."""
     session, root = library["session"], library["root"]

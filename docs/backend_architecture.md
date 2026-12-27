@@ -10181,6 +10181,9 @@ drop the source name, carry the thumbnail and sidecars, write the row.
   it the engine is entitled to destroy. A taken destination is *declined*, never
   uniquified: renaming the owner's file to make room is a bigger liberty than
   not moving.
+  A name that a picture row still holds is declined too, the migration included
+  (`_decline_held_names`): a row outlives a file deleted outside PixlStash until
+  `MissingFilePurgeFinder` reaches it.
 - **The rollback covers the caller's whole transaction, not the move loop.**
   Everything after `apply_moves` can raise — two state captures, the operation
   row, the flag clear, the commit — and the writer thread then rolls the session
