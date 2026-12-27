@@ -43,7 +43,9 @@ At the end it applies the plan's rule for step C: step C goes ahead only if
 its bucket (the planner, the finders and their writes) holds the GIL for
 more than 25 % of the backlog's wall time, or the waiting thread is late by
 more than 20 ms at the 95th percentile and that bucket is the largest
-holder.
+holder. That share can be too low: it leaves out the samples py-spy could not
+read, and the wall time includes the wait at the end. The verdict is "too close
+to call" if only the highest share it can be meets the rule.
 
 It writes ``report.md`` and ``report.json`` to ``--out``, with py-spy's raw
 samples and the server's log beside them. Pictures are made up (gradients,
@@ -937,9 +939,17 @@ def _percentiles(values: list[float]) -> dict:
 
 
 def _rule(backlog: dict) -> dict:
+    notes = ""
+    if backlog["cut_off"]:
+        notes += "; the backlog was cut off with work left"
+    if backlog["waiting_for_gpu"]:
+        notes += (
+            f"; {', '.join(backlog['waiting_for_gpu'])} did not run for lack of GPU "
+            "memory, nor did the work that depends on it"
+        )
     gil = backlog.get("gil")
     if gil is None:
-        return {"verdict": "not judged: no GIL samples (--no-py-spy)"}
+        return {"verdict": f"not judged: no GIL samples (--no-py-spy){notes}"}
     step_c = sum(gil.get(bucket, 0.0) for bucket in STEP_C_BUCKETS)
     holders = {k: v for k, v in gil.items() if k != "any holder"}
     others = max(
@@ -948,15 +958,24 @@ def _rule(backlog: dict) -> dict:
     late_p95 = backlog["waiter_late_s"].get("p95", 0.0)
     share_rule = step_c > RULE_SHARE
     wait_rule = late_p95 > RULE_LATE_P95_S and step_c >= others
+    # Every unread sample may be step C's, and nothing held the GIL while idle.
+    highest = step_c + backlog["unread"]
+    working_s = max(backlog["wall_s"] - backlog["idle_s"], 0.1)
+    at_most = highest * backlog["wall_s"] / working_s
+    if share_rule or wait_rule:
+        verdict = "step C goes ahead"
+    elif at_most > RULE_SHARE or (late_p95 > RULE_LATE_P95_S and highest >= others):
+        verdict = "too close to call"
+    else:
+        verdict = "step C is not needed"
     return {
         "step_c_share": round(step_c, 4),
+        "step_c_share_at_most": round(at_most, 4),
         "waiter_late_p95_s": late_p95,
         "largest_other_bucket_share": round(others, 4),
         "share_over_25_percent": share_rule,
         "late_over_20_ms_and_step_c_largest": wait_rule,
-        "verdict": "step C goes ahead"
-        if share_rule or wait_rule
-        else "step C is not needed",
+        "verdict": verdict + notes,
     }
 
 

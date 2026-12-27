@@ -107,3 +107,40 @@ def test_the_backlog_says_how_it_ended(
     assert backlog["unread"] > 0
     report["rule_for_step_c"] = measure_gil._rule(backlog)
     assert f"The last {idle_s}.0 s were the wait" in measure_gil._markdown(report)
+
+
+@pytest.mark.parametrize(
+    "share, late_p95, changes, verdict",
+    [
+        (0.20, 0.005, {}, "step C is not needed"),
+        (0.30, 0.005, {}, "step C goes ahead"),
+        (0.20, 0.005, {"unread": 0.06}, "too close to call"),
+        (0.20, 0.005, {"idle_s": 250.0}, "too close to call"),
+        (0.09, 0.030, {}, "step C is not needed"),
+        (0.09, 0.030, {"idle_s": 250.0}, "step C is not needed"),
+        (0.09, 0.030, {"unread": 0.02}, "too close to call"),
+        (0.11, 0.030, {}, "step C goes ahead"),
+        (0.30, 0.005, {"cut_off": True}, "goes ahead; the backlog was cut off"),
+        (0.30, 0.005, {"waiting_for_gpu": ["OcrTask"]}, "goes ahead; OcrTask did not"),
+        (None, 0.005, {"cut_off": True}, "(--no-py-spy); the backlog was cut off"),
+    ],
+)
+def test_the_verdict_says_when_the_numbers_cannot_settle_it(
+    share, late_p95, changes, verdict
+):
+    backlog = {
+        "wall_s": 1000.0,
+        "idle_s": 0.0,
+        "unread": 0.0,
+        "cut_off": False,
+        "waiting_for_gpu": [],
+        "waiter_late_s": {"p95": late_p95},
+        **changes,
+    }
+    if share is not None:
+        backlog["gil"] = {"planner": share, "routes": 0.10}
+
+    rule = measure_gil._rule(backlog)["verdict"]
+
+    assert verdict in rule
+    assert ("; " in rule) == ("; " in verdict)
