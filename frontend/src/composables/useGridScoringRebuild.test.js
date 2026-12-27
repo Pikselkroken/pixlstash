@@ -211,19 +211,46 @@ describe("inserting new pictures into the fetched rows", () => {
     expect(lastFetchedGridImages.value.map((img) => img.id)).toEqual([1, 2, 9]);
   });
 
-  it("moves a rated card among its equals by id, as the server does", async () => {
-    const rows = [
-      { id: 7, score: 3 },
-      { id: 2, score: 3 },
-      { id: 5, score: 1 },
-    ];
-    const { scoring, allGridImages } = mountScoring(rows, "SCORE", true);
-    allGridImages.value = rows.map((img, idx) => ({ ...img, idx }));
+  it("puts a picture without a text score last under a text content sort", async () => {
+    const { scoring, lastFetchedGridImages } = mountScoring(
+      [
+        { id: 1, text_score: 0.8, score: null },
+        { id: 2, text_score: 0.2, score: null },
+      ],
+      "TEXT_CONTENT",
+      true,
+    );
+    listPicturesByIds.mockResolvedValueOnce([
+      { id: 9, text_score: null, score: null },
+    ]);
 
-    await scoring.applyScore(allGridImages.value[2], 3);
+    await scoring.insertGridImagesById([9]);
 
-    expect(allGridImages.value.map((img) => img.id)).toEqual([7, 5, 2]);
+    expect(lastFetchedGridImages.value.map((img) => img.id)).toEqual([1, 2, 9]);
   });
+
+  it.each([
+    ["card", (scoring, card) => scoring.applyScore(card, 3)],
+    [
+      "selection",
+      (scoring, card) => scoring.applyScoresForSelection([card.id], 3),
+    ],
+  ])(
+    "moves a rated %s among its equals by id, as the server does",
+    async (_, rate) => {
+      const rows = [
+        { id: 7, score: 3 },
+        { id: 2, score: 3 },
+        { id: 5, score: 1 },
+      ];
+      const { scoring, allGridImages } = mountScoring(rows, "SCORE", true);
+      allGridImages.value = rows.map((img, idx) => ({ ...img, idx }));
+
+      await rate(scoring, allGridImages.value[2]);
+
+      expect(allGridImages.value.map((img) => img.id)).toEqual([7, 5, 2]);
+    },
+  );
 
   it("reads each row on screen a bounded number of times, however many arrive", async () => {
     const reads = new Map();

@@ -473,8 +473,8 @@ export function useGridScoring({
     // selected similarity character (find_pictures_by_character_likeness_sql),
     // not stored on the picture, so it is NOT in the `fields=grid` projection
     // (the backend has no character context to compute it there). gridImageSortKey
-    // therefore falls through to `score` and would splice the card at the wrong
-    // position. Fall back to a full refetch, which DOES recompute likeness.
+    // therefore finds no value and would put the card at the end. Fall back to a
+    // full refetch, which DOES recompute likeness.
     if (isCharacterLikenessSortActive()) {
       refetchOrDeferToLightboxClose();
       return;
@@ -555,8 +555,7 @@ export function useGridScoring({
     // One stable sort and one merge give the order that inserting each arrival
     // before the first row sorting after it would, even when the rows on screen
     // are no longer in order: that first-row position only moves forward as the
-    // key moves along the sort, so ties keep their reply order behind the rows
-    // already there.
+    // key moves along the sort.
     arrivals.sort((x, y) =>
       isAfter(x.key, y.key) ? 1 : isAfter(y.key, x.key) ? -1 : 0,
     );
@@ -642,19 +641,11 @@ export function useGridScoring({
 
     if (updateSort && isScoreSortActive()) {
       const descending = gridSortDescending.value;
+      const isAfter = (a, b) => isAfterSortKey(a.key, b.key, descending);
       updatedImages = updatedImages
-        .slice()
-        .sort((a, b) => {
-          const aScore = a?.score ?? 0;
-          const bScore = b?.score ?? 0;
-          if (aScore === bScore) {
-            const aIdx = a?.idx ?? 0;
-            const bIdx = b?.idx ?? 0;
-            return aIdx - bIdx;
-          }
-          return descending ? bScore - aScore : aScore - bScore;
-        })
-        .map((img, idx) => (img ? { ...img, idx } : img));
+        .map((img) => ({ img, key: gridImageSortKey(img) }))
+        .sort((a, b) => (isAfter(a, b) ? 1 : isAfter(b, a) ? -1 : 0))
+        .map(({ img }, idx) => (img ? { ...img, idx } : img));
       allGridImages.value = updatedImages;
       invalidateVisibleThumbnailRanges();
     } else {
