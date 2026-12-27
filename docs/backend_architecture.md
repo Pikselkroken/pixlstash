@@ -326,8 +326,9 @@ make ffmpeg fetch a URL or follow a playlist to other files.
 PQ or HLG frame to BT.709 with a colorimetric intent, which clips highlights
 and washes colours out, and it exposes no setting for it (#4208).
 `VideoUtils.read_first_video_frame_bgr` (the thumbnail, the lightbox poster,
-and every first-frame consumer: tags, scores, faces) still lets OpenCV choose
-the frame, then hands its `CAP_PROP_POS_MSEC` to `tone_mapped_still()`.
+and the quality and text scores) still lets OpenCV choose the frame, then hands
+its `CAP_PROP_POS_MSEC` to `tone_mapped_still()`. Tagging, face search and the
+search index read their own frames, which are not tone-mapped.
 `hdr_transfer()` reads the transfer (`smpte2084` or `arib-std-b67`,
 `HDR_TRANSFERS`) off the stream list of a bare `ffmpeg -i` (no ffprobe is
 shipped). For an HDR clip ffmpeg seeks to that time, a millisecond early, and
@@ -341,7 +342,8 @@ colours and the reason is logged once per process at INFO. A failed run is
 warned about each time and keeps OpenCV's frame too. OpenCV counts time from
 the video stream's start and ffmpeg's `-ss` from the file's; they differ only
 when another stream starts first, which can move a later frame, never the
-first. The storyboard (`extract_storyboard_frames`) is not tone-mapped yet.
+first. The storyboard (`extract_storyboard_frames`), a frame extracted as a
+picture and the output of a video filter are not tone-mapped yet.
 
 An image plugin's video output loses no sound. `ImagePlugin.transform_video`
 writes the filtered frames with OpenCV, which writes no audio, then calls
