@@ -635,7 +635,7 @@ def test_a_name_already_in_the_destination_is_refused_before_anything_copies(she
     assert models(shelf["hub"]) == {}
 
 
-def _the_final_is_listed(shelf, state):
+def _the_final_is_listed(shelf, state, relpath="Clementine.safetensors"):
     """Another model's row at the final's name, with no file behind it."""
     with shelf["hub"].transaction() as conn:
         model_id = int(
@@ -649,9 +649,8 @@ def _the_final_is_listed(shelf, state):
         )
         conn.execute(
             "INSERT INTO model_file (model_id, model_folder_id, relpath, state, "
-            "seen_at) VALUES (?, ?, 'Clementine.safetensors', ?, "
-            "'2026-08-09T00:00:00+00:00')",
-            (model_id, shelf["destination_id"], state),
+            "seen_at) VALUES (?, ?, ?, ?, '2026-08-09T00:00:00+00:00')",
+            (model_id, shelf["destination_id"], relpath, state),
         )
     return model_id
 
@@ -1461,6 +1460,51 @@ def test_a_run_trained_longer_joins_its_stack_and_takes_the_finals_name(shelf):
     assert file_digest(
         str(shelf["destination_dir"] / "Clementine.safetensors")
     ) == file_digest(str(run_dir / "Clementine.safetensors"))
+
+
+def _old_final_without_its_file(shelf, state):
+    os.unlink(shelf["destination_dir"] / "Clementine.safetensors")
+    with shelf["hub"].transaction() as conn:
+        conn.execute(
+            "UPDATE model_file SET state = ? WHERE relpath = 'Clementine.safetensors'",
+            (state,),
+        )
+
+
+@pytest.mark.parametrize("gone", ["old final", "row at its step's name"])
+def test_a_run_trained_longer_lands_when_a_shelf_file_is_gone(shelf, gone):
+    stand_in, info, run_id = _imported_then_trained_on(shelf)
+    if gone == "old final":
+        _old_final_without_its_file(shelf, "missing")
+    else:
+        _the_final_is_listed(shelf, "missing", "Clementine_000000750.safetensors")
+    run_dir = shelf["run_dir"]
+    os.rename(
+        run_dir / "Clementine.safetensors", run_dir / "Clementine_000000750.safetensors"
+    )
+    write_adapter(run_dir / "Clementine.safetensors", seed=b"final-1250")
+
+    result = Vault._import_training_run(
+        stand_in, str(run_dir), {**info, "continued_from_step": 750}
+    )
+
+    assert result["imported"] == 1
+    files = _shelf_files(shelf["hub"], run_id)
+    assert files["Clementine.safetensors"][0] is None
+    assert ("Clementine_000000750.safetensors" in files) == (gone != "old final")
+
+
+def test_a_run_trained_longer_is_refused_while_its_old_final_is_out_of_reach(shelf):
+    stand_in, info, run_id = _imported_then_trained_on(shelf)
+    _old_final_without_its_file(shelf, "unreachable")
+    rows = _shelf_files(shelf["hub"], run_id)
+
+    with pytest.raises(RuntimeError, match="could not make room"):
+        Vault._import_training_run(
+            stand_in, str(shelf["run_dir"]), {**info, "continued_from_step": 750}
+        )
+
+    assert _shelf_files(shelf["hub"], run_id) == rows
 
 
 def test_a_run_trained_longer_over_two_tied_stacks_joins_the_newest(shelf):

@@ -14644,6 +14644,8 @@ anything is written:
   `missing` or `removed` row (`GONE_STATES`), so a refusal on it would last for
   good. A move, a folder move and an import replace it in the transaction that
   takes its key (`drop_gone_row`), and *Add file* through the scanner's upsert.
+  The import of a run trained longer also passes over such a row when it renames
+  the shelf's older copies.
   It may be another model's row: that model keeps its `model` row and all its
   curation. A `present` or `unreachable` row with no file at its path is refused
   (`is_still_listed`), because only a scan can tell a deleted file from a drive
