@@ -26,6 +26,7 @@ import { useComfyCloudStore } from "../stores/useComfyCloudStore";
 import { useFilterStore } from "../stores/useFilterStore";
 import { useTasksStore } from "../stores/useTasksStore";
 import { COMFY_CLOUD_BILLING_URL } from "../utils/comfyCloud";
+import { runKey } from "../utils/gpuMemory";
 import Tooltip from "./widgets/Tooltip.vue";
 
 // A narrow window shortens the number (TitleBar): 12,345 is 12.3K.
@@ -79,9 +80,9 @@ watch(
 );
 // A run that ended has been paid for.
 watch(
-  () => tasksStore.comfyuiRuns?.length ?? 0,
+  () => (tasksStore.comfyuiRuns ?? []).map(runKey),
   (now, before) => {
-    if (now < before) refreshIfSeen();
+    if (before.some((run) => !now.includes(run))) refreshIfSeen();
   },
 );
 </script>

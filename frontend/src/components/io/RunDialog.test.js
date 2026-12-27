@@ -8041,6 +8041,10 @@ describe("a LoRA Comfy Cloud does not have", () => {
     expect(runWorkflowCard).not.toHaveBeenCalled();
     expect(wrapper.vm.submitError).toBe("Nothing was run: No room.");
     expect(wrapper.vm.canRun).toBe(true);
+    // It is about the workflow left, not the one just chosen.
+    wrapper.vm.workflowId = OTHER;
+    await flushPromises();
+    expect(wrapper.vm.submitError).toBe("");
   });
 
   it("does not upload again when Comfy Cloud still does not list it", async () => {

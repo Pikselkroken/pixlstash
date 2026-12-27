@@ -2304,6 +2304,7 @@ async function switchCard(key, keepEdits) {
   // Refusals, and the LoRAs to upload, of the card being left.
   reasons.value = [];
   bypassed.value = [];
+  submitError.value = "";
   try {
     if (await readWorkflow(key, keepEdits)) await runPreflight();
   } catch (err) {

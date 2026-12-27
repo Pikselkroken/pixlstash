@@ -61,11 +61,16 @@ describe("Comfy Cloud credits", () => {
     await nextTick();
     expect(getComfyCloudCredits).toHaveBeenCalledTimes(2);
     await flushPromises();
-    state.tasks.comfyuiRuns = [{}];
+    state.tasks.comfyuiRuns = [{ run_id: "run-1" }];
     await nextTick();
     expect(getComfyCloudCredits).toHaveBeenCalledTimes(2);
-    state.tasks.comfyuiRuns = [];
+    // One ended and another began between two polls.
+    state.tasks.comfyuiRuns = [{ run_id: "run-2" }];
     await nextTick();
     expect(getComfyCloudCredits).toHaveBeenCalledTimes(3);
+    await flushPromises();
+    state.tasks.comfyuiRuns = [];
+    await nextTick();
+    expect(getComfyCloudCredits).toHaveBeenCalledTimes(4);
   });
 });
