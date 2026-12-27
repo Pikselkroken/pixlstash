@@ -111,7 +111,10 @@ async function openLightbox(
 
 /** Give the canvas and the image the geometry jsdom lacks, then fire the load
  * event that measures it (the same path a real decode takes). */
-async function measure(wrapper, { canvas = CANVAS, natural = NATURAL } = {}) {
+async function measure(
+  wrapper,
+  { canvas = CANVAS, natural = NATURAL, media = ".lightbox-img" } = {},
+) {
   const canvasEl = wrapper.find(".lightbox-canvas").element;
   Object.defineProperty(canvasEl, "clientWidth", {
     configurable: true,
@@ -129,17 +132,19 @@ async function measure(wrapper, { canvas = CANVAS, natural = NATURAL } = {}) {
     width: canvas.w,
     height: canvas.h,
   });
-  const img = wrapper.find(".lightbox-img");
+  const img = wrapper.find(media);
   const fit = Math.min(canvas.w / natural.w, canvas.h / natural.h);
   for (const [prop, value] of [
     ["naturalWidth", natural.w],
     ["naturalHeight", natural.h],
+    ["videoWidth", natural.w],
+    ["videoHeight", natural.h],
     ["clientWidth", natural.w * fit],
     ["clientHeight", natural.h * fit],
   ]) {
     Object.defineProperty(img.element, prop, { configurable: true, value });
   }
-  await img.trigger("load");
+  await img.trigger(media === ".lightbox-video" ? "loadedmetadata" : "load");
   await wrapper.vm.$nextTick();
 }
 
@@ -623,6 +628,35 @@ describe("Lightbox zoom - overlays ride the transform", () => {
     );
     expect(mediaTransform(wrapper).scale).toBeCloseTo(Math.exp(1), 3);
   });
+
+  it.each([
+    // Stored as 320x240: the first plays at twice that width.
+    ["stretched", 640, { left: 320, width: 160 }],
+    ["square", 320, { left: 160, width: 80 }],
+  ])(
+    "draws a video's face box over the face, %s pixels",
+    async (_, playWidth, box) => {
+      facesById = { 7: [{ bbox: [160, 60, 240, 120], frame_index: 0 }] };
+      const wrapper = await openLightbox([
+        { id: 7, format: "mp4", width: 320, height: 240, tags: [] },
+      ]);
+      await measure(wrapper, {
+        media: ".lightbox-video",
+        canvas: { w: playWidth, h: 240 },
+        natural: { w: playWidth, h: 240 },
+      });
+      press("b");
+      await wrapper.vm.$nextTick();
+      const style = wrapper.find(".face-bbox-overlay").element.style;
+      expect([style.left, style.width]).toEqual([
+        `${box.left}px`,
+        `${box.width}px`,
+      ]);
+      expect([style.top, style.height]).toEqual(["60px", "60px"]);
+      // The zoom still goes by the size the video plays at.
+      expect(zoomLabel(wrapper)).toBe("100%");
+    },
+  );
 
   it("the draw rectangle maps the cursor through the transform at 100%", async () => {
     const wrapper = await openMeasured();
