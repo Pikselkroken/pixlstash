@@ -1556,7 +1556,7 @@ class ImageUtils:
                 image_bytes, fallback_file_path=source_file_path
             )
         with open(source_file_path, "rb") as source:
-            return ImageUtils._create_picture(
+            return ImageUtils.create_picture_from_handle(
                 image_root_path,
                 source,
                 pixel_sha=pixel_sha
@@ -1605,7 +1605,7 @@ class ImageUtils:
                 only ``output_dir`` makes a path absolute, and that means a
                 reference folder. Ignored when *output_dir* is given.
         """
-        return ImageUtils._create_picture(
+        return ImageUtils.create_picture_from_handle(
             image_root_path,
             BytesIO(image_bytes),
             pixel_sha=pixel_sha or ImageUtils.calculate_hash_from_bytes(image_bytes),
@@ -1619,7 +1619,7 @@ class ImageUtils:
         )
 
     @staticmethod
-    def _create_picture(
+    def create_picture_from_handle(
         image_root_path: str,
         source: BinaryIO,
         pixel_sha: str,
