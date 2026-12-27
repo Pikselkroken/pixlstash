@@ -1,10 +1,11 @@
 import ipaddress
 import logging
+import sqlite3
 import tempfile
 import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
-from contextlib import contextmanager
+from contextlib import closing
 from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
 
@@ -1008,114 +1009,227 @@ def test_change_password_on_claimed_account_allowed_from_lan(server, monkeypatch
     assert result["status"] == "success"
 
 
-@contextmanager
-def _just_before_the_password_is_stored(server, other_request):
-    """Run *other_request* once, when a first request is about to write.
-
-    By then the first request has passed every check that comes before its
-    write, so only a condition in the write itself can still refuse it.
-    """
-    pending = [other_request]
-
-    def before_statement(conn, cursor, statement, params, context, many):
-        if pending and statement.startswith("UPDATE") and "password_hash" in statement:
-            pending.pop()()
-
-    engine = server.hub_engine.engine
-    event.listen(engine, "before_cursor_execute", before_statement)
-    try:
-        yield
-    finally:
-        event.remove(engine, "before_cursor_execute", before_statement)
-    assert not pending
+# --- An owner account with only a password, or only a username, can be finished
 
 
-@pytest.fixture
-def set_password(server, monkeypatch):
-    """Three ways to set the password, for requests that run at the same time.
-
-    Each checks the account the way it was before any of them ran.
-    """
-    monkeypatch.setattr(server.auth, "_get_real_client_ip", lambda request: "127.0.0.1")
-    before = {}
-    monkeypatch.setattr(
-        server.auth, "get_user_for_request", lambda request: before["user"]
+def _login(server, monkeypatch, host, username, password):
+    monkeypatch.setattr(server.auth, "_get_real_client_ip", lambda request: host)
+    return TestClient(server.api).post(
+        f"{API_PREFIX}/login", json={"username": username, "password": password}
     )
 
-    def change(password):
+
+def _stored_credentials(server):
+    user = server.auth.get_user()
+    return user.username, user.password_hash
+
+
+def _set_first_password(server, monkeypatch, password):
+    """Set a password the way the desktop owner does, before any username."""
+    with monkeypatch.context() as desktop:
+        owner = server.auth.get_user()
+        desktop.setattr(server.auth, "get_user_for_request", lambda request: owner)
         server.auth.change_password(
             _fake_request("127.0.0.1"),
-            SimpleNamespace(current_password=before["password"], new_password=password),
+            SimpleNamespace(current_password=None, new_password=password),
         )
+    username, password_hash = _stored_credentials(server)
+    assert username is None and password_hash
+    return password_hash
 
-    def first_sign_in(password):
-        server.auth.login(
-            auth_module.LoginRequest(username="testuser", password=password),
-            _fake_request("127.0.0.1"),
-        )
 
-    def environment(password):
-        monkeypatch.setenv(server.auth.INITIAL_OWNER_LOGIN_ENV, "testuser")
-        monkeypatch.setenv(server.auth.INITIAL_OWNER_AUTH_ENV, password)
-        if not server.auth.claim_owner_from_env():
-            raise HTTPException(status_code=401)
+def test_owner_who_set_only_a_password_signs_in_with_it(server, monkeypatch):
+    """The password proves the owner, and the username given is stored with it."""
+    password_hash = _set_first_password(server, monkeypatch, "test-first-password")
 
-    def start(claimed):
-        if claimed:
-            with TestClient(server.api) as owner:
-                _claim_owner(owner)
-        before["user"] = server.auth.get_user()
-        before["password"] = "testpassword" if claimed else None
-        assert bool(before["user"].password_hash) is claimed
-        return {
-            "change": change,
-            "first sign-in": first_sign_in,
-            "environment": environment,
-        }
+    response = _login(server, monkeypatch, "127.0.0.1", "owner", "test-first-password")
+    assert response.status_code == 200, response.text
+    assert _stored_credentials(server) == ("owner", password_hash)
 
-    return start
+    again = _login(server, monkeypatch, "127.0.0.1", "owner", "test-first-password")
+    assert again.json()["message"] == "Login successful."
+
+
+def test_a_password_without_a_username_is_not_claimable_without_it(server, monkeypatch):
+    """A wrong password, or the right one from the LAN, changes nothing."""
+    password_hash = _set_first_password(server, monkeypatch, "test-first-password")
+
+    wrong = _login(server, monkeypatch, "127.0.0.1", "other", "test-other-password")
+    assert wrong.status_code == 401
+    assert wrong.json()["detail"] == "Invalid username or password"
+    assert "session_id" not in wrong.cookies
+    assert server.auth._login_failures["127.0.0.1"][0] == 1
+
+    remote = _login(server, monkeypatch, LAN_IPV4, "other", "test-first-password")
+    assert remote.status_code == 403
+
+    assert _stored_credentials(server) == (None, password_hash)
+
+
+def test_owner_with_only_a_username_sets_the_password_for_it(server, monkeypatch):
+    """Setup stopped after the username: only that name can be given a password."""
+    server.auth.set_username("owner")
+
+    other = _login(server, monkeypatch, "127.0.0.1", "other", "test-first-password")
+    assert other.status_code == 401
+    remote = _login(server, monkeypatch, LAN_IPV4, "owner", "test-first-password")
+    assert remote.status_code == 403
+    assert _stored_credentials(server) == ("owner", None)
+
+    response = _login(server, monkeypatch, "127.0.0.1", "owner", "test-first-password")
+    assert response.status_code == 200, response.text
+    assert _stored_credentials(server)[0] == "owner"
+    assert _stored_credentials(server)[1]
 
 
 @pytest.mark.parametrize(
-    ("claimed", "first", "second"),
+    "password_first, new_name, new_hash",
     [
-        (True, "change", "change"),
-        (False, "change", "change"),
-        (False, "change", "first sign-in"),
-        (False, "first sign-in", "change"),
-        (False, "first sign-in", "first sign-in"),
-        (False, "first sign-in", "environment"),
+        pytest.param(False, "winner", "test-newer-hash", id="empty-account-claimed"),
+        pytest.param(True, None, "test-newer-hash", id="password-replaced"),
+        pytest.param(True, "winner", None, id="username-stored"),
     ],
 )
-def test_of_two_overlapping_password_writes_only_the_first_counts(
-    server, set_password, claimed, first, second
+def test_a_change_made_while_a_claim_is_checked_is_kept(
+    server, monkeypatch, password_first, new_name, new_hash
 ):
-    """A password checked against a replaced one is refused, not stored.
+    """The row is written only if it is still the one the claim was checked on.
 
-    Both requests pass their check against the same stored password (or against
-    no password, for an account nobody has claimed yet). The one that writes
-    last must not replace the password the other was just told it had set.
+    Another client claims the empty account meanwhile, replaces the password
+    after the old one was verified, or stores its own username with the same
+    password.
     """
-    ways = set_password(claimed)
+    stored_hash = None
+    if password_first:
+        stored_hash = _set_first_password(server, monkeypatch, "test-first-password")
+    real_bcrypt = auth_module.bcrypt
+
+    def _change_the_row_then(work):
+        def _run(*args):
+            if new_name:
+                server.auth.set_username(new_name)
+            if new_hash:
+                server.auth.set_password_hash(new_hash)
+            return work(*args)
+
+        return _run
+
+    monkeypatch.setattr(
+        auth_module,
+        "bcrypt",
+        SimpleNamespace(
+            hash=_change_the_row_then(real_bcrypt.hash),
+            verify=_change_the_row_then(real_bcrypt.verify),
+        ),
+    )
+
+    response = _login(server, monkeypatch, "127.0.0.1", "loser", "test-first-password")
+    assert response.status_code == 401
+    assert "session_id" not in response.cookies
+    assert _stored_credentials(server) == (new_name, new_hash or stored_hash)
+
+
+def test_two_claims_at_once_have_one_winner(server, monkeypatch):
+    """A claim cannot land between another claim's last read and its write.
+
+    The hub runs every login in its own thread, so nothing but the database
+    lock keeps the second claim out of that gap.
+    """
+    rival_won = []
+
+    def _rival_claims(_conn, _cursor, statement, *_rest):
+        if rival_won or not statement.startswith("UPDATE user "):
+            return
+        # No wait for the lock: the claim that holds it runs in this thread.
+        with closing(sqlite3.connect(server.hub_engine.path, timeout=0)) as rival:
+            try:
+                with rival:
+                    rival.execute(
+                        "UPDATE user SET username = 'rival', "
+                        "password_hash = 'test-rival-hash'"
+                    )
+                rival_won.append(True)
+            except sqlite3.OperationalError as exc:
+                assert "locked" in str(exc)
+                rival_won.append(False)
+
+    engine = server.hub_engine.engine
+    event.listen(engine, "before_cursor_execute", _rival_claims)
+    try:
+        response = _login(server, monkeypatch, "127.0.0.1", "first", "test-password")
+    finally:
+        event.remove(engine, "before_cursor_execute", _rival_claims)
+
+    first_won = response.status_code == 200
+    assert rival_won == [not first_won]
+    assert _stored_credentials(server)[0] == ("first" if first_won else "rival")
+
+
+@pytest.mark.parametrize(
+    "claimed, first",
+    [
+        pytest.param(True, "change", id="two-changes"),
+        pytest.param(False, "change", id="two-first-passwords"),
+        pytest.param(False, "sign-in", id="first-sign-in"),
+    ],
+)
+def test_of_two_overlapping_password_changes_only_the_first_counts(
+    server, monkeypatch, claimed, first
+):
+    """A change checked against a replaced password is refused, not stored.
+
+    The first request runs when the second is about to write. The second has
+    then passed every check that comes before its write, so only a condition
+    in the write itself can still refuse it.
+    """
+    if claimed:
+        with TestClient(server.api) as client:
+            _claim_owner(client)
+    owner = server.auth.get_user()
+    assert bool(owner.password_hash) is claimed
+    monkeypatch.setattr(server.auth, "get_user_for_request", lambda request: owner)
+
+    def _change(password):
+        server.auth.change_password(
+            _fake_request("127.0.0.1"),
+            SimpleNamespace(
+                current_password="testpassword" if claimed else None,
+                new_password=password,
+            ),
+        )
+
+    first_ran = []
     signed_in = {}
 
-    def first_request():
-        ways[first]("example-first-pw")
+    def _run_the_first(_conn, _cursor, statement, *_rest):
+        if first_ran or not statement.startswith("UPDATE user "):
+            return
+        first_ran.append(True)
+        if first == "change":
+            _change("example-first-pw")
+        else:
+            answer = _login(
+                server, monkeypatch, "127.0.0.1", "testuser", "example-first-pw"
+            )
+            assert answer.status_code == 200, answer.text
         signed_in.update(server.auth.active_session_ids)
 
-    with _just_before_the_password_is_stored(server, first_request):
+    engine = server.hub_engine.engine
+    event.listen(engine, "before_cursor_execute", _run_the_first)
+    try:
         with pytest.raises(HTTPException) as refused:
-            ways[second]("example-second-pw")
+            _change("example-second-pw")
+    finally:
+        event.remove(engine, "before_cursor_execute", _run_the_first)
 
+    assert first_ran
     assert refused.value.status_code == 401
-    stored = server.auth.get_user()
-    assert auth_module.bcrypt.verify("example-first-pw", stored.password_hash)
-    assert server.auth.password_hash == stored.password_hash
-    # What the first request was told still holds afterwards. The refused one
-    # ends no session and starts none.
+    username, password_hash = _stored_credentials(server)
+    assert auth_module.bcrypt.verify("example-first-pw", password_hash)
+    assert server.auth.password_hash == password_hash
+    assert username == ("testuser" if claimed or first == "sign-in" else None)
+    # The refused change ends no session of the first request.
     assert server.auth.active_session_ids == signed_in
-    expected_name = "testuser" if claimed or first == "first sign-in" else None
-    assert (stored.username or None) == expected_name
 
 
 def test_a_refused_password_change_does_not_echo_the_passwords_sent(server):
@@ -1266,6 +1380,19 @@ def test_env_claim_never_touches_claimed_account(server, monkeypatch, caplog):
     assert unchanged.username == "realowner"
     assert unchanged.password_hash == original_hash
     assert any("already claimed" in r.getMessage() for r in caplog.records)
+
+
+def test_env_claim_finishes_an_account_only_with_its_password(server, monkeypatch):
+    """A password without a username: the env password has to match it."""
+    password_hash = _set_first_password(server, monkeypatch, "test-first-password")
+
+    _set_initial_creds(monkeypatch, server, "attacker", "test-other-password")
+    assert server.auth.claim_owner_from_env() is False
+    assert _stored_credentials(server) == (None, password_hash)
+
+    _set_initial_creds(monkeypatch, server, "dockerowner", "test-first-password")
+    assert server.auth.claim_owner_from_env() is True
+    assert _stored_credentials(server) == ("dockerowner", password_hash)
 
 
 def test_env_claim_with_only_one_var_claims_nothing(server, monkeypatch, caplog):
