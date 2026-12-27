@@ -1160,7 +1160,7 @@ def _remover(server, removal, folder_id, folder_dir, pic):
             opened = restore._upgrade_snapshot_schema(
                 os.path.join(root, snapshot.relative_path)
             )
-            missing, total = restore._find_missing_file_ids(opened, root)
+            missing, total = restore._find_missing_file_ids(opened, root, set())
             shutil.rmtree(os.path.dirname(opened))
             preview = restore.preview_full(snapshot.id)
             assert total and preview.summary["missing_files"] == len(missing)
