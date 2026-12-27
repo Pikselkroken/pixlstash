@@ -368,12 +368,15 @@ describe("ImageGrid - leaving the grid", () => {
       wrapper.vm.visibleStart = 0;
       wrapper.vm.visibleEnd = 1;
       wrapper.vm.scheduleSharedPictureFetch();
+      wrapper.vm.debouncedFetchAllGridImages({ force: true });
       wrapper.unmount();
       apiPost.mockClear();
+      apiGet.mockClear();
 
       await vi.advanceTimersByTimeAsync(10_000);
 
       expect(apiPost.mock.calls.map(([url]) => url)).toEqual([]);
+      expect(apiGet.mock.calls.map(([url]) => url)).toEqual([]);
     } finally {
       vi.useRealTimers();
     }
