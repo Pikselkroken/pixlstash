@@ -13,6 +13,7 @@ import tempfile
 import uuid
 
 from collections.abc import Callable
+from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from fractions import Fraction
 import json
@@ -44,6 +45,7 @@ from pixlstash.utils.image_processing.video_utils import VideoUtils
 from pixlstash.utils.path_utils import (
     lexically_within,
     may_be_file,
+    open_resolved,
     require_regular_file,
 )
 
@@ -184,6 +186,20 @@ class _PngStreamSkippingLargeText(PngImagePlugin.PngStream):
 PngImagePlugin.PngStream = _PngStreamSkippingLargeText
 
 
+@dataclass(frozen=True)
+class _OpenedFile:
+    """A file the caller opened, as a cache key: the same file, unchanged,
+    whichever handle reads it."""
+
+    identity: tuple
+    handle: BinaryIO = field(compare=False, repr=False)
+
+    @classmethod
+    def of(cls, handle: BinaryIO) -> "_OpenedFile":
+        stat = os.fstat(handle.fileno())
+        return cls((stat.st_dev, stat.st_ino, stat.st_size, stat.st_mtime_ns), handle)
+
+
 class ImageUtils:
     """Utility methods for image loading, thumbnails, metadata, and picture creation."""
 
@@ -224,7 +240,9 @@ class ImageUtils:
         return value
 
     @staticmethod
-    def extract_embedded_metadata(file_path: str) -> dict:
+    def extract_embedded_metadata(
+        file_path: str, handle: Optional[BinaryIO] = None
+    ) -> dict:
         """Extract embedded EXIF and PNG metadata from an image file.
 
         A video answers with the graphs its container's tags carry instead, as
@@ -234,7 +252,14 @@ class ImageUtils:
 
         Results are cached in memory keyed by (file_path, mtime) so repeated
         calls for the same unchanged file (e.g. on every overlay open) are free.
+
+        With *handle*, the file the caller opened is read, never the path. It
+        is cached by the file itself, and never answers a read by path.
         """
+        if handle is not None:
+            return ImageUtils._extract_embedded_metadata_cached(
+                file_path, None, _OpenedFile.of(handle)
+            )
         if not file_path or not os.path.exists(file_path):
             return {}
         try:
@@ -245,19 +270,23 @@ class ImageUtils:
 
     @staticmethod
     @functools.lru_cache(maxsize=512)
-    def _extract_embedded_metadata_cached(file_path: str, mtime: float) -> dict:
+    def _extract_embedded_metadata_cached(
+        file_path: str, mtime: Optional[float], opened: Optional[_OpenedFile] = None
+    ) -> dict:
+        handle = opened and opened.handle
         # Pillow cannot open a video; its tags are read off the container. Only
         # the two ComfyUI writes are kept, in a block of their own: a tag is
         # named by whoever wrote the file, and one called `png` or `exif` would
         # otherwise stand where this dict's own sections do.
         if VideoUtils.is_video_file(file_path):
-            tags = VideoUtils.extract_embedded_metadata(file_path)
+            tags = VideoUtils.extract_embedded_metadata(file_path, handle)
             graphs = {key: tags[key] for key in ("prompt", "workflow") if key in tags}
             return {"comfyui": graphs} if graphs else {}
         metadata = {}
         try:
-            require_regular_file(file_path)
-            with Image.open(file_path) as img:
+            if handle is None:
+                require_regular_file(file_path)
+            with Image.open(handle or file_path) as img:
                 info = img.info or {}
                 png_text = {}
                 for key, value in info.items():
@@ -334,18 +363,20 @@ class ImageUtils:
         return graphs
 
     @staticmethod
-    def frame_count(file_path: str) -> Optional[int]:
+    def frame_count(file_path: str, handle: Optional[BinaryIO] = None) -> Optional[int]:
         """Number of frames in a video or image file, or ``None`` if unreadable.
 
         A still image is 1; an animated GIF, WebP or APNG is its frame count.
         A video's is the container's own figure, which some codecs estimate.
-        Cached by (file_path, mtime) like :meth:`extract_embedded_metadata`.
+        Cached, and *handle* read, as in :meth:`extract_embedded_metadata`.
         """
-        info = ImageUtils._frame_info(file_path)
+        info = ImageUtils._frame_info(file_path, handle)
         return info[0] if info else None
 
     @staticmethod
-    def video_duration(file_path: str) -> Optional[float]:
+    def video_duration(
+        file_path: str, handle: Optional[BinaryIO] = None
+    ) -> Optional[float]:
         """A video's length in seconds, or ``None`` for anything else.
 
         Its frame count over its frame rate, as ``VideoUtils.describe`` and
@@ -354,11 +385,17 @@ class ImageUtils:
         ``None`` when the file is not a video, cannot be read, or reports no
         frame rate. Cached with :meth:`frame_count`.
         """
-        info = ImageUtils._frame_info(file_path)
+        info = ImageUtils._frame_info(file_path, handle)
         return info[1] if info else None
 
     @staticmethod
-    def _frame_info(file_path: str) -> Optional[tuple[int, Optional[float]]]:
+    def _frame_info(
+        file_path: str, handle: Optional[BinaryIO]
+    ) -> Optional[tuple[int, Optional[float]]]:
+        if handle is not None:
+            return ImageUtils._frame_info_cached(
+                file_path, None, _OpenedFile.of(handle)
+            )
         if not file_path or not os.path.exists(file_path):
             return None
         try:
@@ -371,14 +408,14 @@ class ImageUtils:
     @staticmethod
     @functools.lru_cache(maxsize=512)
     def _frame_info_cached(
-        file_path: str, mtime: float
+        file_path: str, mtime: Optional[float], opened: Optional[_OpenedFile] = None
     ) -> Optional[tuple[int, Optional[float]]]:
         """``(frame count, video length in seconds or None)``, or ``None``."""
+        handle = opened and opened.handle
         duration = None
         try:
-            require_regular_file(file_path)
             if VideoUtils.is_video_file(file_path):
-                cap = cv2.VideoCapture(file_path)
+                cap = cv2.VideoCapture(*VideoUtils.capture_source(file_path, handle))
                 try:
                     count = int(cap.get(cv2.CAP_PROP_FRAME_COUNT))
                     fps = cap.get(cv2.CAP_PROP_FPS)
@@ -387,7 +424,9 @@ class ImageUtils:
                 if count > 0 and fps > 0:
                     duration = count / fps
             else:
-                with Image.open(file_path) as img:
+                if handle is None:
+                    require_regular_file(file_path)
+                with Image.open(handle or file_path) as img:
                     count = int(getattr(img, "n_frames", 1))
         except Exception as exc:
             logger.warning("Failed to count frames in %s: %s", file_path, exc)
@@ -1074,12 +1113,17 @@ class ImageUtils:
         return None
 
     @staticmethod
-    def load_image_or_video(file_path):
-        """Load an image or video (first frame) and return an RGB numpy array."""
+    def load_image_or_video(file_path, handle: Optional[BinaryIO] = None):
+        """Load an image or video (first frame) and return an RGB numpy array.
+
+        With *handle*, the file the caller opened is read, and *file_path* only
+        names it in the log.
+        """
         try:
-            require_regular_file(file_path)
+            if handle is None:
+                require_regular_file(file_path)
             try:
-                with Image.open(file_path) as img:
+                with Image.open(handle or file_path) as img:
                     img = eight_bit(exif_transposed(img))
                     return np.array(img.convert("RGB"))
             except Image.DecompressionBombError:
@@ -1088,7 +1132,7 @@ class ImageUtils:
                 logger.debug(
                     "PIL failed to load image %s; trying video: %s", file_path, exc
                 )
-            frame = VideoUtils.read_first_video_frame_bgr(file_path)
+            frame = VideoUtils.read_first_video_frame_bgr(file_path, handle)
             if frame is not None:
                 return cv2.cvtColor(frame, cv2.COLOR_BGR2RGB)
             raise ValueError("Could not read image or first frame from video.")
@@ -1351,8 +1395,7 @@ class ImageUtils:
     @staticmethod
     def calculate_hash_from_file_path(file_path: str) -> str:
         """Compute a content hash for a file on disk."""
-        require_regular_file(file_path)
-        with open(file_path, "rb") as f:
+        with open_resolved(file_path) as f:
             return ImageUtils.calculate_hash_from_file(f, file_path)
 
     @staticmethod
