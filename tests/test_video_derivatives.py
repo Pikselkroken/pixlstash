@@ -1801,11 +1801,14 @@ def test_opencv_follows_no_list_and_no_stream_description(tmp_path, monkeypatch,
                 assert (VideoUtils.describe(name, handle) is None) == (frames == 0)
 
 
+# FFmpeg would number the .png files. It refuses a damaged .gif, and OpenCV's own
+# picture reader, asked next, would number those.
+@pytest.mark.parametrize("ext", ["png", "gif"])
 @pytest.mark.parametrize("whole", [True, False], ids=["whole", "damaged"])
-def test_opencv_takes_no_file_name_for_a_numbered_series(tmp_path, whole):
+def test_opencv_takes_no_file_name_for_a_numbered_series(tmp_path, whole, ext):
     """A picture named ``shot%02d.png`` is that file, not ``shot00.png`` and on."""
-    other, named = tmp_path / "shot00.png", tmp_path / "shot%02d.png"
-    cv2.imwrite(str(other), np.full((16, 16, 3), 200, np.uint8))
+    other, named = tmp_path / f"shot00.{ext}", tmp_path / f"shot%02d.{ext}"
+    Image.new("RGB", (16, 16), (200, 200, 200)).save(other)
     Image.new("RGB", (64, 32)).save(named)
     if not whole:
         named.write_bytes(b"not a picture")
