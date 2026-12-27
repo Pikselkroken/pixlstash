@@ -8,6 +8,7 @@ import threading
 import cv2
 import numpy as np
 import pytest
+from pathlib import Path
 from types import SimpleNamespace
 
 from datetime import datetime, timezone
@@ -21,6 +22,7 @@ from pixlstash.db_models import make_description_sentinel
 from pixlstash.db_models.picture_set import PictureSet, PictureSetMember
 from pixlstash.utils.image_processing import ffmpeg_utils
 from pixlstash.utils.image_processing.image_utils import ImageUtils
+from pixlstash.utils.image_processing.video_utils import VideoUtils
 from pixlstash.server import Server
 from pixlstash.services import plugin_service
 from pixlstash.services.library_generation_coordinator import (
@@ -511,6 +513,27 @@ def test_a_source_ffmpeg_cannot_open_fails_the_run_and_says_why(tmp_path, caplog
         with pytest.raises(RuntimeError, match="could not open"):
             _filtered("rotate", {}, source)
     assert any(source in record.getMessage() for record in caplog.records)
+
+
+def test_a_video_is_read_from_the_open_file_and_not_by_its_path(tmp_path, monkeypatch):
+    """OpenCV and ffmpeg read the file they are handed open, which a share link
+    relies on (docs/backend_architecture.md §13). It is here because this file
+    also runs on Windows, where OpenCV loads its FFmpeg from a library of its own
+    and ffmpeg goes by the path of the open file."""
+    monkeypatch.chdir(tmp_path)
+    _tone_clip("tone.mp4")
+    Path("list.mp4").write_text("ffconcat version 1.0\nfile 'tone.mp4'\n")
+    with open("tone.mp4", "rb") as handle:
+        assert VideoUtils.describe("gone.mp4", handle)["pixel_frames"] == 12 * 64 * 48
+        frame = VideoUtils.read_first_video_frame_bgr("gone.mp4", handle)
+        assert frame.shape == (48, 64, 3)
+        seconds, _peaks = ffmpeg_utils.audio_peaks("gone.mp4", handle=handle)
+        assert seconds == pytest.approx(1.0, abs=0.1)
+        copy = str(tmp_path / "copy.mp4")
+        ffmpeg_utils.make_playable_copy("gone.mp4", copy, handle=handle)
+    assert VideoUtils.describe(copy)["frame_pixels"] == 64 * 48
+    with open("list.mp4", "rb") as handle:
+        assert VideoUtils.describe("list.mp4", handle) is None
 
 
 def test_a_filtered_silent_video_stays_silent(tmp_path):
