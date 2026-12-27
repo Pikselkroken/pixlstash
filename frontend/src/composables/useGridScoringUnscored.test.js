@@ -182,6 +182,40 @@ describe("rating a large selection", () => {
     ).toBe("Rated only 1,000 of 2,500 pictures. Library is busy");
   });
 
+  // The server lets no batch go on below a change that was saved meanwhile.
+  it("sends the rest as a second undo when another change was saved", async () => {
+    const h = harness();
+    applyScores
+      .mockResolvedValueOnce()
+      .mockRejectedValueOnce({ response: { status: 409 } });
+    await h.scoring.applyScoresForSelection(ids, 4);
+    const { calls } = applyScores.mock;
+    expect(calls.map(([scores]) => Object.keys(scores).length)).toEqual([
+      1000, 1000, 1000, 500,
+    ]);
+    const batches = calls.map((call) => call[1].batchId);
+    expect(batches[1]).toBe(batches[0]);
+    expect(batches[2]).not.toBe(batches[0]);
+    expect(batches[3]).toBe(batches[2]);
+    expect(h.allGridImages.value.every((img) => img.score === 4)).toBe(true);
+  });
+
+  it("stops when a part is refused twice", async () => {
+    const h = harness();
+    const refusal = {
+      response: { status: 409, data: { detail: "Another change was saved" } },
+    };
+    applyScores
+      .mockResolvedValueOnce()
+      .mockRejectedValueOnce(refusal)
+      .mockRejectedValueOnce(refusal);
+    await h.scoring.applyScoresForSelection(ids, 4);
+    expect(applyScores).toHaveBeenCalledTimes(3);
+    expect(
+      useNoticeStore().notices.find((n) => n.key === "score-set").text,
+    ).toBe("Rated only 1,000 of 2,500 pictures. Another change was saved");
+  });
+
   it("keeps a newer rating given while later requests ran", async () => {
     const h = harness();
     applyScores

@@ -66,7 +66,8 @@ function cutIntoParts(keys, cards) {
 
 /**
  * Make the function that sends one field (stars or hearts) of a selection in
- * parts, which share one batch id and so are one undo. It stops at the first
+ * parts, which share one batch id and so are one undo. When another change was
+ * saved in between, the rest is an undo of its own. It stops at the first
  * request that fails.
  *
  * A card has to end on what the server holds. So every picture with a change
@@ -122,7 +123,7 @@ function createPartSender() {
       if (!open.length) pictures.delete(key);
     };
 
-    const batchId = newOperationBatchId();
+    let batchId = newOperationBatchId();
     let stored = 0;
     let error = null;
     let cancelled = false;
@@ -149,7 +150,13 @@ function createPartSender() {
         const sending = new Promise((resolve) => (done = resolve));
         for (const key of part) pictures.get(key).sending = sending;
         try {
-          await send(part, batchId);
+          await send(part, batchId).catch((e) => {
+            // 409: another change was saved meanwhile, and a batch takes no
+            // more rows below it. The rest becomes an undo step of its own.
+            if (cancelled || !stored || e?.response?.status !== 409) throw e;
+            batchId = newOperationBatchId();
+            return send(part, batchId);
+          });
         } finally {
           for (const key of part) pictures.get(key).sending = null;
           done();
