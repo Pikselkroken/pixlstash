@@ -28869,7 +28869,8 @@ def test_a_digest_lora_nobody_has_yet_is_reported_missing_with_its_link(with_pac
     downloads the file, a check lists it with the other missing models.
 
     Wrong if the check is refused because the shelf does not hold the LoRA, or
-    if a strength set on that loader is refused for the same reason.
+    if a strength set on that loader is refused for the same reason. Wrong too
+    if another LoRA the shelf does not hold is let through.
     """
     env = with_pack
     listed = next(
@@ -28906,6 +28907,16 @@ def test_a_digest_lora_nobody_has_yet_is_reported_missing_with_its_link(with_pac
         assert [(m["file"], m["sha256"]) for m in missing] == [
             (digest_source(digest)["name"], digest)
         ], payload
+    # A LoRA the loader does not name is still one to pick from the shelf.
+    r = env.owner.post(
+        f"{API}/workflows/run/preflight",
+        json={
+            "workflow_id": manual,
+            "loras": [{**slot, "sha256": _h("another-lora")}],
+        },
+    )
+    assert r.status_code == 404, r.text
+    assert "not on this PixlStash's shelf" in r.json()["detail"]
 
 
 def test_a_layout_is_kept_across_the_nodes_open_puts_in(with_pack):
