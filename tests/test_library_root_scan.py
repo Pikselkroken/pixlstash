@@ -277,6 +277,8 @@ def test_a_vanished_picture_returns_in_other_capitals_only_for_its_own_file(
     is the picture's: another file is another picture."""
     root = server.vault.image_root
     old, new = f"away-{own_file}", f"Away-{own_file}"
+    # A file that stays, as in test_a_file_deleted_from_the_root_drops_its_row.
+    _make_image(os.path.join(root, f"stays-{own_file}", "keep.png"), (213, 2, 2))
     path = _make_image(os.path.join(root, old, "a.png"), (211, int(own_file), 1))
     _run_root_scan(server)
     [picture] = _managed(server, f"{old}/")
