@@ -716,6 +716,10 @@ class LlamaServer:
             str(self.slots),
             "--ctx-size",
             str(self.context_per_slot * self.slots),
+            # By default llama-server keeps up to 8 GiB of finished prompts in
+            # RAM to use again. The next request is about another picture.
+            "--cache-ram",
+            "0",
         ]
 
     def _spawn(self) -> None:

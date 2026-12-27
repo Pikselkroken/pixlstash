@@ -422,6 +422,16 @@ def _started(binary):
     return json.loads((binary.parent / "started.json").read_text())
 
 
+def _option(argv, name):
+    """The value given to *name*, or None when it is not on the command line."""
+    return argv[argv.index(name) + 1] if name in argv else None
+
+
+def test_the_server_keeps_no_finished_prompts_in_ram():
+    """llama-server keeps up to 8 GiB of them unless it is told not to."""
+    assert _option(_server("llama-server")._command(), "--cache-ram") == "0"
+
+
 @posix_only
 def test_the_server_listens_on_loopback_and_keeps_its_key_off_the_command_line(
     fake_binary, monkeypatch
