@@ -1666,7 +1666,7 @@ Located in [pixlstash/image_plugins/](../pixlstash/image_plugins/).
 
 Built-in plugins: `brightness_contrast`, `blur_sharpen`, `colour_filter`, `crop`, `extract_frame`, `pixelate`, `rotate`, `scaling`, plus `plugin_template.py` as a starter for custom plugins. `crop` takes its box as fractions of each picture (`left`, `top`, `width`, `height`) and is what the lightbox Edit tab's crop tool runs, so a crop lands in the original's stack like any plugin output. `extract_frame` (videos only) takes `time` in seconds and returns that frame of the original as a still; the lightbox's "Extract frame to picture" runs it at the video's current time. **A still from a video source is saved as a JPEG (quality 95) dated like the video**: `service._video_still_jpeg` stamps the source's `created_at` as EXIF `DateTimeOriginal` with offset `+00:00`, which import reads back as the new picture's `created_at`.
 
-**`ImagePlugin.transparency` says what happens to a picture's alpha.** The default `""` hands `run()` RGB, so the output is opaque. `"restore"` also hands it RGB, and `service._restore_alpha` puts the source's alpha back on each output of the input's size: for a filter that changes colours and moves no pixel. `"rgba"` hands it RGBA when the picture has a pixel that is not fully opaque, for a plugin that moves pixels (`crop`, `rotate`, `scaling`) and so must move the alpha too. Every built-in that takes pictures sets one of the two. `plugin_schema()` raises on any other value, so the plugin is refused at load. §8.2 says how a transparent still is stored. An animation keeps its own format.
+**`ImagePlugin.transparency` says what happens to a picture's alpha.** The default `""` hands `run()` RGB, laid over white where the picture is transparent (`opaque_rgb`, §8.2), so the output is opaque. `"restore"` hands it RGB with the colours the file stores, and `service._restore_alpha` puts the source's alpha back on each output of the input's size: for a filter that changes colours and moves no pixel. `"rgba"` hands it RGBA when the picture has a pixel that is not fully opaque, for a plugin that moves pixels (`crop`, `rotate`, `scaling`) and so must move the alpha too. Every built-in that takes pictures sets one of the two. `plugin_schema()` raises on any other value, so the plugin is refused at load. §8.2 says how a transparent still is stored. An animation keeps its own format.
 
 **An animated GIF, WebP or PNG is run frame by frame**: `_read_animation` reads every frame upright with its duration, the loop count and an APNG's poster flag, `run()` gets the frames as one batch, and `animation.save_animation` writes them back in the source's format. `animation_frames` refuses an animation whose frames together hold more than `VideoUtils.frame_pixel_limit()` pixels, from the file's frame count and size before it decodes any, then again as it reads them; the reduced-size export shares it and puts the original file in the zip. An animated picture that cannot be kept whole (that limit, a plugin without `supports_animation`, frames that cannot be read, an error on a frame, outputs of different sizes) is its own output, is listed in the answer's `skipped`, and leaves the rest of the selection to run; the run fails only when every picture was skipped. The `index` of an entry in `errors` is the picture's place in the selection.
 
@@ -1987,15 +1987,18 @@ stores a colour, often black or the removed background, and a plain
 (`ALPHA_BACKGROUND`) first. Its callers are the thumbnail (and so the colour
 shares taken from it), the `ImageUtils` loaders behind quality, plugins and
 faces, the tagger, caption and embedding inputs, search and likeness uploads,
-the dhash, the Edit tab selection, set covers, the anomaly overlay and the
-watermarked render. The thumbnail flattens after the resize, which
-premultiplies, so no hidden colour bleeds into an edge. White matches the colour
-shares' paper and the vLLM and kornia defaults. The trainer export keeps its
-own grey on purpose (`TRAINER_ALPHA_BACKGROUND`). Not covered: video and
-animated-GIF frames, which come from cv2/ffmpeg, and the Studio's own reads (3D
-figures, character sheet, location angles), which still use the plain
-conversion. A picture already processed keeps its old thumbnail, colours and
-tags until it is processed again. The watermarked render, the character
+the dhash, the Edit tab selection, set covers, the anomaly overlay, the
+watermarked render and three pictures made for ComfyUI: a turned location view
+and the location and head pictures of a figure shoot. The thumbnail flattens
+after the resize, which premultiplies, so no hidden colour bleeds into an edge.
+White matches the colour shares' paper and the vLLM and kornia defaults. The
+trainer export keeps its own grey on purpose (`TRAINER_ALPHA_BACKGROUND`), and
+a reference picture sent to ComfyUI keeps its alpha, because that is its mask.
+Not covered: video and animated-GIF frames, which come from cv2/ffmpeg, and the
+Studio's other reads (the pose and colours measured for a 3D figure, the
+character sheet, the check of a restored location view), which still use the
+plain conversion. A picture already processed keeps its old thumbnail, colours
+and tags until it is processed again. The watermarked render, the character
 thumbnail and the set cover take a new cache name or version instead.
 
 **Dropped on purpose**, because a plugin may legitimately change geometry

@@ -37,4 +37,7 @@ def opaque_rgb(img: Image.Image, *, source: str | None = None) -> Image.Image:
         return convert_for_display(img, source=source)
     rgba = convert_for_display(img, "RGBA", source=source)
     background = Image.new("RGBA", rgba.size, ALPHA_BACKGROUND + (255,))
-    return Image.alpha_composite(background, rgba).convert("RGB")
+    out = Image.alpha_composite(background, rgba).convert("RGB")
+    # The compositing drops the colour profile, which still describes these pixels.
+    out.info = {k: v for k, v in rgba.info.items() if k != "transparency"}
+    return out

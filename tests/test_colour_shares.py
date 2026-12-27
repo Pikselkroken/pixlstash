@@ -5,6 +5,7 @@ import json
 import os
 import re
 import tempfile
+from types import SimpleNamespace
 
 import numpy as np
 import pytest
@@ -17,6 +18,8 @@ from pixlstash.db_models import Picture, PictureStack
 from pixlstash.inference.workflows.tagging import tagger_items
 from pixlstash.server import Server
 from pixlstash.services.smart_sets import SmartFilterError, normalise_filter
+from pixlstash.tagger_plugins.florence2 import Florence2Service
+from pixlstash.tagger_plugins.joycaption import JoyCaptionPlugin
 from pixlstash.tasks.colour_shares_task import ColourSharesTask
 from pixlstash.tasks.missing_colour_shares_finder import MissingColourSharesFinder
 from pixlstash.tasks.task_type import TaskType
@@ -227,9 +230,63 @@ def test_the_ml_loaders_show_white_not_the_hidden_red(png_path, loader):
     _assert_white_not_red(LOADERS[loader](png_path))
 
 
-def test_the_tagger_and_captioner_input_shows_white_not_the_hidden_red(png_path):
+def test_the_tagger_input_shows_white_not_the_hidden_red(png_path):
     ((_key, image),) = tagger_items(png_path)
     _assert_white_not_red(np.asarray(image))
+
+
+def _florence(fed: list) -> Florence2Service:
+    """Florence-2 without its model: it records each picture it is given."""
+    service = Florence2Service(device="cpu")
+    service._model = object()
+
+    def processor(images, **_):
+        fed.extend(images)
+        raise RuntimeError("the pictures are read, nothing more is needed")
+
+    service._processor = processor
+    service._infer_single = fed.append
+    return service
+
+
+def _joycaption(fed: list) -> JoyCaptionPlugin:
+    """JoyCaption without its model: it records each picture it is given."""
+    plugin = JoyCaptionPlugin()
+    plugin._service = SimpleNamespace(
+        generate_caption=lambda image, *_: fed.append(image),
+        generate_captions_batch=lambda images, *_: fed.extend(images) or [""],
+    )
+    return plugin
+
+
+CAPTIONERS = {
+    "florence, one picture": lambda path, fed: _florence(fed).generate_caption(path),
+    "florence, a batch": lambda path, fed: _florence(fed).generate_captions_batch(
+        [path]
+    ),
+    "florence, find an object": lambda path, fed: _florence(fed)._run_batch(
+        [path],
+        "",
+        None,
+        what="objects",
+        num_beams=1,
+        max_new_tokens=1,
+        max_dim=64,
+    ),
+    "joycaption, tags": lambda path, fed: _joycaption(fed).tag_images([path], {}),
+    "joycaption, description": lambda path, fed: _joycaption(fed).generate_descriptions(
+        [path], {}
+    ),
+}
+
+
+@pytest.mark.parametrize("captioner", CAPTIONERS)
+def test_the_captioner_input_shows_white_not_the_hidden_red(png_path, captioner):
+    fed: list = []
+    CAPTIONERS[captioner](png_path, fed)
+    assert fed
+    for image in fed:
+        _assert_white_not_red(np.asarray(image))
 
 
 @pytest.mark.parametrize("mode", MODES)
@@ -239,6 +296,14 @@ def test_a_watermarked_render_shows_white_not_the_hidden_red(mode):
     out = apply_watermark(_hidden_red(mode), mark.getvalue())
     assert out.mode == "RGB"
     _assert_white_not_red(np.asarray(out))
+
+
+def test_a_picture_laid_over_white_keeps_its_colour_profile():
+    """The colours are still the profile's, so a render that lost it would show
+    them too dull."""
+    img = _hidden_red("RGBA")
+    img.info["icc_profile"] = b"a wide-gamut profile"
+    assert opaque_rgb(img).info == {"icc_profile": b"a wide-gamut profile"}
 
 
 # ── the query parameter ──────────────────────────────────────────────────────
