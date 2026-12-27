@@ -1,6 +1,7 @@
 """Path safety utilities for server-side file I/O."""
 
 import ctypes
+import errno
 import ntpath
 import os
 import re
@@ -14,7 +15,10 @@ try:  # Windows-only; turns a file descriptor into the handle Windows checks.
 except ImportError:  # POSIX
     msvcrt = None
 
+from pixlstash.pixl_logging import get_logger
 from pixlstash.utils.win32_api import win32
+
+logger = get_logger(__name__)
 
 # Windows' extended-length prefixes, and a drive path after the first one.
 _EXTENDED_PREFIX = "\\\\?\\"
@@ -247,6 +251,26 @@ def require_regular_file(path: str) -> None:
         raise shutil.SpecialFileError(f"{path} is not a regular file")
 
 
+#: Errors that say a path names no file. After any other one the disk gave no
+#: answer, and the file may well be there.
+NO_SUCH_FILE_ERRNOS = (errno.ENOENT, errno.ENOTDIR, errno.ELOOP, errno.ENAMETOOLONG)
+
+
+def may_be_file(path: str) -> bool:
+    """Whether a file is at *path*, or the disk gave no answer.
+
+    ``os.path.isfile`` says ``False`` to both a missing file and a failed look,
+    so a caller that is about to delete would take one for the other.
+    """
+    try:
+        return stat.S_ISREG(os.stat(path).st_mode)
+    except OSError as exc:
+        if exc.errno in NO_SUCH_FILE_ERRNOS:
+            return False
+        logger.warning("Cannot tell whether a file is at %s: %s", path, exc)
+        return True
+
+
 # The reparse tag of a Windows junction. ``stat`` names it only on Windows.
 JUNCTION_TAG = getattr(stat, "IO_REPARSE_TAG_MOUNT_POINT", 0xA0000003)
 
@@ -342,12 +366,7 @@ def final_path_of_handle(handle: int) -> str:
     buffer = ctypes.create_unicode_buffer(32768)
     if not api.GetFinalPathNameByHandleW(handle, buffer, len(buffer), 0):
         raise ctypes.WinError(ctypes.get_last_error())
-    resolved = buffer.value
-    if resolved.startswith(_EXTENDED_UNC_PREFIX):
-        return "\\\\" + resolved[len(_EXTENDED_UNC_PREFIX) :]
-    if resolved.startswith(_EXTENDED_PREFIX):
-        return resolved[len(_EXTENDED_PREFIX) :]
-    return resolved
+    return plain_path(buffer.value)
 
 
 def open_within(path: str, folder: str) -> BinaryIO:
@@ -382,7 +401,7 @@ def open_within(path: str, folder: str) -> BinaryIO:
         handle = open(resolved, "rb")
         try:
             resolved = final_path_of_handle(msvcrt.get_osfhandle(handle.fileno()))
-            if not is_within(resolved, folder):
+            if not is_within(resolved, plain_path(folder)):
                 raise OSError(f"{path} leads to {resolved}, outside {folder}")
         except BaseException:
             handle.close()
@@ -410,4 +429,32 @@ def open_within(path: str, folder: str) -> BinaryIO:
     except BaseException:
         handle.close()
         raise
+    return handle
+
+
+def open_resolved(path: str) -> BinaryIO:
+    """Open the file *path* leads to, wherever that is, as :func:`open_within`
+    does: links are followed once, before the open, and anything but a regular
+    file raises ``OSError`` without waiting for it."""
+    target = real_path(path)
+    return open_within(target, os.path.dirname(target))
+
+
+def open_checked(target: str) -> BinaryIO:
+    """Open *target*, a path that was resolved and then checked by the caller.
+
+    A link or another file that took its place, or that of a folder above it,
+    after the check is not read. ``open_within`` alone would follow a link to a
+    file further down in the same folder, so the handle is also compared with
+    what ``os.lstat`` finds at *target*.
+
+    Raises:
+        OSError: The file changed after the check, is not a regular file or
+            cannot be opened.
+    """
+    checked = os.lstat(target)
+    handle = open_within(target, os.path.dirname(target))
+    if not os.path.samestat(os.fstat(handle.fileno()), checked):
+        handle.close()
+        raise OSError(f"{target} changed after it was checked, so it was not read.")
     return handle
