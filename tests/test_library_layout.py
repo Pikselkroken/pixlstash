@@ -968,7 +968,10 @@ def test_a_move_its_undo_and_its_redo_carry_the_xmp_files(library, how, raw_file
 
     def folder_and_xmp_files():
         picture = session.get(Picture, library["picture_id"])
-        folder = os.path.dirname(os.path.join(root, picture.file_path))
+        # The stored path has forward slashes, also on Windows.
+        folder = os.path.normpath(
+            os.path.dirname(os.path.join(root, picture.file_path))
+        )
         return folder, sorted(n for n in os.listdir(folder) if n.endswith(".xmp"))
 
     operation_id = _move_the_picture(library, how)
