@@ -691,6 +691,19 @@ describe("Look up base model on Civitai", () => {
     expect(wrapper.emitted("lookup-base-model")).toBeUndefined();
   });
 
+  it("is offered on more models than one request takes", () => {
+    selectRows(
+      Array.from({ length: 101 }, (_, i) =>
+        row(i + 1, "present", { base_model: null }),
+      ),
+    );
+    const item = verb(
+      mount(ShelfSelectionBar, globalOpts),
+      "lookup-base-model",
+    );
+    expect(item.attributes("disabled")).toBeUndefined();
+  });
+
   it("waits for a lookup already in flight", async () => {
     const store = selectRows([row(1, "present", { base_model: null })]);
     store.lookupBusy = true;

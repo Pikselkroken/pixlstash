@@ -258,7 +258,6 @@ import {
   formatModelSize,
   hideModelsVerb,
   lookupEligible,
-  MAX_BASE_MODEL_LOOKUP,
   trashName,
 } from "../../utils/modelShelf";
 import { COVER_OUTLINE } from "../../utils/iconPaths";
@@ -657,20 +656,16 @@ const triggerable = computed(
 /**
  * The selected models Look up base model on Civitai would ask Civitai about.
  * Listed always, disabled with its reason when none would be, like Set trigger
- * words above; over the route's cap it says so rather than sending part.
+ * words above.
  */
 const lookupIds = computed(() =>
   store.selectedModels.filter(lookupEligible).map((row) => row.id),
 );
 
 const lookupTitle = computed(() => {
-  const eligible = lookupIds.value.length;
   if (store.lookupBusy) return "A lookup is already running";
-  if (!eligible) {
+  if (!lookupIds.value.length) {
     return "Only adapters and checkpoints with no base model and a file hash can be looked up";
-  }
-  if (eligible > MAX_BASE_MODEL_LOOKUP) {
-    return `Look up at most ${MAX_BASE_MODEL_LOOKUP} at a time; ${eligible} selected have no base model`;
   }
   return "";
 });

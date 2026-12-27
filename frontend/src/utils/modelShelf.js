@@ -902,9 +902,6 @@ export function baseModelCell(row) {
   return { text: row?.base_model || canonical, guess: null };
 }
 
-/** How many models one Civitai lookup may ask about; the route's own cap. */
-export const MAX_BASE_MODEL_LOOKUP = 100;
-
 /**
  * Whether Look up base model on Civitai would ask about this model.
  *
