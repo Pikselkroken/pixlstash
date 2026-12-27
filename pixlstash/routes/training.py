@@ -58,6 +58,7 @@ from pixlstash.services.dedup_tier_service import (
 from pixlstash.services.model_folder_scanner import SOURCE_FOLDER_KIND
 from pixlstash.services.picture_set_tree import owning_character_id
 from pixlstash.services.comfyui_service import RUN_CLIENT_ID
+from pixlstash.services import training_computers, vast_ai
 from pixlstash.services.training_service import handle_for_run
 from pixlstash.training import (
     dataset_picker,
@@ -67,6 +68,7 @@ from pixlstash.training import (
     presets,
     preview_likeness,
     registry,
+    rented_quote,
     sample_prompts,
 )
 from pixlstash.training.config_render import (
@@ -2005,6 +2007,49 @@ def create_router(server) -> APIRouter:
 
     # ── Training jobs ─────────────────────────────────────────────────────
 
+    def _rented_resolution(preset: dict, terms: dict, **run) -> tuple[dict, dict]:
+        """The recipe resolved for the Vast.ai machine a run rents, and the
+        rental: the quote's pick, within the owner's limit (#4581).
+
+        Raises:
+            HTTPException: 409 when Vast.ai is not set up or nothing fits
+                (the quote's reason), 502 when Vast.ai does not answer.
+        """
+        key = vast_ai.read_key()
+        if key is None:
+            raise HTTPException(status_code=409, detail="Vast.ai is not connected.")
+        if terms["countries"] == []:
+            raise HTTPException(
+                status_code=409,
+                detail="Choose where the machine may be in Vast.ai settings first.",
+            )
+        try:
+            answer, resolution = rented_quote.quote_run(
+                server.hub, key, terms, preset, **run
+            )
+        except vast_ai.VastRefused as exc:
+            raise HTTPException(status_code=502, detail=str(exc)) from exc
+        pick = answer["recommendation"]
+        if pick is None or resolution is None:
+            raise HTTPException(status_code=409, detail=answer["reason"])
+        logger.info(
+            "Renting offer %s (%s, ~$%.2f) for a %s run.",
+            pick["offer_id"],
+            pick["gpu_name"],
+            pick["cost_usd"],
+            preset["id"],
+        )
+        return resolution, {
+            "offer_id": pick["offer_id"],
+            "gpu_name": pick["gpu_name"],
+            "cost_usd": pick["cost_usd"],
+            "seconds": pick["seconds"],
+            "disk_gb": rented_quote.DISK_GB,
+            "idle_timeout_minutes": terms["idle_timeout_minutes"],
+            # Stopped and collected when it runs far past its estimate.
+            "max_seconds": max(2 * pick["seconds"], pick["seconds"] + 3600),
+        }
+
     @router.post(
         "/training/jobs",
         summary="Enqueue a training job",
@@ -2025,7 +2070,10 @@ def create_router(server) -> APIRouter:
             raise HTTPException(
                 status_code=404, detail=f"No training recipe '{payload.preset}'."
             )
-        refusal = _refusal(preset)
+        computers = training_computers.read()
+        on_vast = computers["default"] == "vastai"
+        # A rented run needs no trainer here; what it can train is the quote's.
+        refusal = None if on_vast else _refusal(preset)
         if refusal:
             raise HTTPException(status_code=422, detail=refusal)
         if presets.trains_clips(preset):
@@ -2061,48 +2109,61 @@ def create_router(server) -> APIRouter:
         prompts = None
         if presets.PROMPTS_KEY not in pins:
             prompts = sample_prompts.prompt_texts(written)
-        room = _room()
-        if room["ram_mb"] is None:
-            logger.warning(
-                "RAM could not be read; resolving %s for job %r without a RAM "
-                "check, so a profile that streams from RAM may not fit.",
-                preset["id"],
-                payload.name,
-            )
-        if room["vram_mb"] is None:
-            raise HTTPException(
-                status_code=422,
-                detail=(
-                    "PixlStash cannot read this GPU's memory, so it cannot "
-                    "choose how to fit the run to it."
-                ),
-            )
-        try:
-            resolution = presets.resolve(
+        rented = None
+        if on_vast:
+            resolution, rented = _rented_resolution(
                 preset,
+                computers["vast"],
                 subject=subject,
                 effort=payload.effort,
-                fit=payload.fit,
                 picture_count=picture_count,
-                vram_mb=room["vram_mb"],
-                ram_mb=room["ram_mb"],
                 pins=pins,
                 prompts=prompts,
                 preservation=sample_prompts.preservation(written),
-                lookup=_lookup(preset, _measured(preset)),
             )
-        except presets.NoProfileFits as exc:
-            raise HTTPException(
-                status_code=422,
-                detail={
-                    "message": str(exc),
-                    "budget": exc.budget,
-                    "need_mb": exc.need_mb,
-                    "free_mb": exc.free_mb,
-                },
-            ) from exc
-        except (TunableOverrideError, ValueError) as exc:
-            raise HTTPException(status_code=422, detail=str(exc)) from exc
+        else:
+            room = _room()
+            if room["ram_mb"] is None:
+                logger.warning(
+                    "RAM could not be read; resolving %s for job %r without a RAM "
+                    "check, so a profile that streams from RAM may not fit.",
+                    preset["id"],
+                    payload.name,
+                )
+            if room["vram_mb"] is None:
+                raise HTTPException(
+                    status_code=422,
+                    detail=(
+                        "PixlStash cannot read this GPU's memory, so it cannot "
+                        "choose how to fit the run to it."
+                    ),
+                )
+            try:
+                resolution = presets.resolve(
+                    preset,
+                    subject=subject,
+                    effort=payload.effort,
+                    fit=payload.fit,
+                    picture_count=picture_count,
+                    vram_mb=room["vram_mb"],
+                    ram_mb=room["ram_mb"],
+                    pins=pins,
+                    prompts=prompts,
+                    preservation=sample_prompts.preservation(written),
+                    lookup=_lookup(preset, _measured(preset)),
+                )
+            except presets.NoProfileFits as exc:
+                raise HTTPException(
+                    status_code=422,
+                    detail={
+                        "message": str(exc),
+                        "budget": exc.budget,
+                        "need_mb": exc.need_mb,
+                        "free_mb": exc.free_mb,
+                    },
+                ) from exc
+            except (TunableOverrideError, ValueError) as exc:
+                raise HTTPException(status_code=422, detail=str(exc)) from exc
         # Kept with the run's other choices, so Retry can ask for them again.
         caption_mode = payload.captions or presets.caption_mode(preset)
         resolution["captions"] = caption_mode
@@ -2121,6 +2182,7 @@ def create_router(server) -> APIRouter:
                 pins=pins,
                 caption_mode=caption_mode,
                 quit_comfyui=payload.comfyui == "quit",
+                rented=rented,
             )
         except ValueError as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc

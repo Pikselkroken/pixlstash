@@ -5763,7 +5763,8 @@ neither edge moves on a workspace switch.
   choosing, with the commission disclosure under it. A muted line says
   workflows run on the ComfyUI chosen in Settings, since they do not follow
   the slot yet. *Vast.ai settings…* opens `dialogs/VastSettingsDialog.vue`
-  (connect with a key, then places, preference and limit), which the sidebar
+  (connect with a key, then places, preference, limit and the idle timeout:
+  30 min, 2 h, 4 h, 8 h or Never), which the sidebar
   mounts. Places are The EU, Countries I choose or Anywhere, none picked until
   the owner picks; Countries I choose is `widgets/CountryMultiSelect.vue`,
   Vuetify's autocomplete in `multiple` mode with a flag in each row and chip.
@@ -5772,7 +5773,12 @@ neither edge moves on a workspace switch.
   only when shown; the names are `Intl.DisplayNames`. The choice lives in `stores/useTrainingComputerStore.js`, which the
   *Train a LoRA…* row reads for its second line ("On Vast.ai · limit $5.00 a
   run") and the Train dialog reads to swap *Fit to this GPU* for
-  `io/RentedQuote.vue` and keep Start off while renting is not ready.
+  `io/RentedQuote.vue`. On Vast.ai, Start needs Vast.ai connected with places
+  chosen, not a plan for this GPU: the server quotes and rents on Start.
+- **Settings › Training's HuggingFace token** is
+  `settings/HuggingFaceTokenSection.vue`, under AI-toolkit's setup: a link to
+  HuggingFace's read-token form, a password field and Save, then only "A token
+  is stored" with Remove. It writes through `useTrainingComputerStore`.
 - **Manage model folders is the Folders heading's gear**, beside its +, the
   section it manages (#4581; before that it was the header slot, #2203). It
   calls `store.requestShell('manage-folders', el)`.

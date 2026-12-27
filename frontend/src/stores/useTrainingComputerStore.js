@@ -4,8 +4,10 @@ import { defineStore } from "pinia";
 import {
   connectVast,
   disconnectVast,
+  forgetHuggingFaceToken,
   getTrainingComputers,
   setDefaultComputer,
+  storeHuggingFaceToken,
   updateVastTerms,
 } from "../api/trainingComputers";
 import { onSessionReset } from "../utils/apiClient";
@@ -28,6 +30,7 @@ export const useTrainingComputerStore = defineStore("trainingComputer", () => {
   const current = computed(() => listing.value?.default ?? "this");
   const vast = computed(() => listing.value?.vast ?? null);
   const onVast = computed(() => current.value === "vastai");
+  const huggingface = computed(() => listing.value?.huggingface ?? null);
 
   async function load() {
     if (loading.value) return;
@@ -62,6 +65,14 @@ export const useTrainingComputerStore = defineStore("trainingComputer", () => {
     listing.value = await updateVastTerms(patch);
   }
 
+  async function saveHuggingFaceToken(token) {
+    listing.value = await storeHuggingFaceToken(token);
+  }
+
+  async function forgetHuggingFace() {
+    listing.value = await forgetHuggingFaceToken();
+  }
+
   onSessionReset(() => {
     listing.value = null;
     error.value = "";
@@ -76,12 +87,15 @@ export const useTrainingComputerStore = defineStore("trainingComputer", () => {
     current,
     vast,
     onVast,
+    huggingface,
     load,
     ensureLoaded,
     choose,
     connect,
     disconnect,
     saveTerms,
+    saveHuggingFaceToken,
+    forgetHuggingFace,
   };
 });
 

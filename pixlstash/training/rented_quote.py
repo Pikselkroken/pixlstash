@@ -25,6 +25,9 @@ import re
 
 from pixlstash.hub.db import HubDatabase
 from pixlstash.pixl_logging import get_logger
+from pixlstash.services import huggingface, vast_ai
+from pixlstash.training import presets
+from pixlstash.training.config_render import TunableOverrideError
 
 logger = get_logger(__name__)
 
@@ -218,3 +221,161 @@ def estimate(
         "basis": ref["basis"],
         "parts": {name: round(value) for name, value in parts.items()},
     }
+
+
+#: The recipe keys that name something the trainer downloads from HuggingFace,
+#: as ``owner/repo`` or ``owner/repo/file``.
+_DOWNLOADED_KEYS = (
+    "model.name_or_path",
+    "model.extras_name_or_path",
+    "model.assistant_lora_path",
+    "model.inference_lora_path",
+)
+
+
+def gated_models(preset: dict) -> list[str]:
+    """The HuggingFace repos *preset* downloads that need a licence.
+
+    A rented machine is never given the owner's token, so it can train only a
+    recipe this answers empty for.
+    """
+    repos = []
+    for key in _DOWNLOADED_KEYS:
+        value = (preset.get("locked") or {}).get(key)
+        if isinstance(value, str) and value.count("/") >= 1:
+            repo = "/".join(value.split("/")[:2])
+            if repo not in repos:
+                repos.append(repo)
+    return [repo for repo in repos if huggingface.gated(repo)]
+
+
+def quote_run(
+    hub: HubDatabase | None,
+    key: str,
+    terms: dict,
+    preset: dict,
+    *,
+    subject: str,
+    effort: str,
+    picture_count: int,
+    pins: dict,
+    prompts: list | None = None,
+    preservation=None,
+) -> tuple[dict, dict | None]:
+    """The one machine PixlStash would rent for a run on the owner's *terms*.
+
+    Searches Vast.ai, resolves the recipe for each offered card size,
+    estimates the whole run on each offer, and picks one by the preference
+    within the limit.
+
+    Returns:
+        ``(answer, resolution)``: the quote route's answer, its
+        ``recommendation`` null with a ``reason`` when nothing fits, and the
+        recipe resolved for the picked card (None with no pick).
+
+    Raises:
+        vast_ai.VastRefused: Vast.ai refused or could not be asked.
+    """
+    out = {
+        "recommendation": None,
+        "reason": None,
+        "preference": terms["preference"],
+        "limit_usd": terms["limit_usd"],
+        "countries": terms["countries"],
+        "offers_found": 0,
+        "cheapest_usd": None,
+    }
+    locked = gated_models(preset)
+    if locked:
+        out["reason"] = (
+            f"{preset['label']} needs a HuggingFace licence ({locked[0]}), so "
+            "it cannot train on a rented machine yet. Pick a recipe whose model "
+            "anyone may download."
+        )
+        return out, None
+    countries = terms["countries"]
+    smallest = min(preset["hardware_profiles"].values(), key=lambda p: p["vram_mb"])
+    query = vast_ai.offer_query(
+        countries=countries,
+        min_vram_mb=smallest["vram_mb"],
+        min_ram_mb=smallest.get("ram_mb"),
+        disk_gb=DISK_GB,
+        # The run itself is checked per offer; this keeps out hosts that
+        # leave before the results could be collected.
+        min_duration_s=RETRIEVAL_DAYS * 86400,
+    )
+    offers = vast_ai.search_offers(key, query, countries)
+    out["offers_found"] = len(offers)
+    if not offers:
+        out["reason"] = (
+            "No machine in the allowed places meets PixlStash's terms right "
+            "now (verified datacenter, one on-demand GPU, reliability 99% or "
+            "more). Retry soon, or allow more places."
+        )
+        return out, None
+
+    resolutions: dict = {}
+    estimates = []
+    for offer in offers:
+        room = (int(offer["gpu_ram"]), int(offer["cpu_ram"] or 0) or None)
+        if room not in resolutions:
+            try:
+                resolutions[room] = presets.resolve(
+                    preset,
+                    subject=subject,
+                    effort=effort,
+                    fit="auto",
+                    picture_count=picture_count,
+                    vram_mb=room[0],
+                    ram_mb=room[1],
+                    pins=pins,
+                    prompts=prompts,
+                    preservation=preservation,
+                )
+            except presets.NoProfileFits as exc:
+                logger.debug("Offer card %s MB does not fit: %s", room[0], exc)
+                resolutions[room] = None
+            except (TunableOverrideError, ValueError) as exc:
+                # The pins were checked by the caller, so this is the offer's
+                # figures.
+                logger.warning(
+                    "Offer card %s MB could not be resolved for %s: %s",
+                    room[0],
+                    preset["id"],
+                    exc,
+                )
+                resolutions[room] = None
+        resolution = resolutions[room]
+        if resolution is None:
+            continue
+        ref = reference(hub, resolution)
+        # The previews counted as the run would draw them on that card.
+        previews = presets._preview_images(
+            resolution["values"], resolution["previews_deferred"]
+        )
+        one = estimate(
+            offer, resolution, ref, previews=previews, picture_count=picture_count
+        )
+        if one is not None:
+            one["profile_label"] = resolution["profile_label"]
+            estimates.append((one, resolution))
+
+    if not estimates:
+        out["reason"] = (
+            "Machines were found, but none PixlStash can estimate a run on "
+            "for this recipe. Retry soon, or allow more places."
+        )
+        return out, None
+    out["cheapest_usd"] = round(min(e["cost_usd"] for e, _ in estimates), 2)
+    picked = vast_ai.choose(
+        [e for e, _ in estimates], terms["preference"], terms["limit_usd"]
+    )
+    if picked is None:
+        out["reason"] = (
+            f"The cheapest machine would cost about ${out['cheapest_usd']:.2f}, "
+            f"over your ${terms['limit_usd']:.2f} limit. Raise the limit or "
+            "train less hard."
+        )
+        return out, None
+    out["recommendation"] = picked
+    return out, next(r for e, r in estimates if e is picked)

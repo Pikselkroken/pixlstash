@@ -15,11 +15,12 @@ const URL = "/training/computers";
 /**
  * Where training runs and Vast.ai's state.
  *
- * @returns {Promise<Object>} `{default, this, vast}`: `default` is `this` or
- *   `vastai`; `this` is `{gpu_name, vram_mb}`; `vast` is `{connected,
- *   balance_usd, balance_error, countries, preference, limit_usd, not_ready,
- *   referral_url, keys_url}`, `countries` null for anywhere and `[]` before
- *   the owner chose.
+ * @returns {Promise<Object>} `{default, this, vast, huggingface}`: `default`
+ *   is `this` or `vastai`; `this` is `{gpu_name, vram_mb}`; `vast` is
+ *   `{connected, balance_usd, balance_error, countries, preference,
+ *   limit_usd, idle_timeout_minutes, referral_url, keys_url}`, `countries`
+ *   null for anywhere and `[]` before the owner chose, `idle_timeout_minutes`
+ *   null for never; `huggingface` is `{connected, new_token_url}`.
  */
 export const getTrainingComputers = () => unwrap(apiClient.get(URL));
 
@@ -37,7 +38,10 @@ export const connectVast = (apiKey) =>
 /** Delete the stored key; the default moves back to this computer. */
 export const disconnectVast = () => unwrap(apiClient.delete(`${URL}/vastai/key`));
 
-/** Change any of `{countries, preference, limit_usd}`; answers the listing. */
+/**
+ * Change any of `{countries, preference, limit_usd, idle_timeout_minutes}`;
+ * answers the listing.
+ */
 export const updateVastTerms = (patch) =>
   unwrap(apiClient.patch(`${URL}/vastai/settings`, patch));
 
@@ -46,10 +50,21 @@ export const updateVastTerms = (patch) =>
  *
  * @param {{preset, subject, effort, picture_count, pins}} run
  * @returns {Promise<Object>} `{recommendation, reason, preference, limit_usd,
- *   countries, offers_found, cheapest_usd, not_ready}`. `recommendation` is
+ *   countries, offers_found, cheapest_usd}`. `recommendation` is
  *   null with a `reason` when nothing fits; else `{offer_id, gpu_name,
  *   country, place, vram_mb, seconds, cost_usd, storage_usd_per_day,
  *   retrieval_days, reliability, dph_total, basis, profile_label, parts}`.
  */
 export const quoteVast = (run) =>
   unwrap(apiClient.post(`${URL}/vastai/quote`, run));
+
+/**
+ * Check the owner's HuggingFace token and keep it on the server (a local
+ * owner only). 400 when HuggingFace refuses it. Answers the listing.
+ */
+export const storeHuggingFaceToken = (token) =>
+  unwrap(apiClient.post("/training/huggingface/token", { token }));
+
+/** Delete the stored HuggingFace token; answers the listing. */
+export const forgetHuggingFaceToken = () =>
+  unwrap(apiClient.delete("/training/huggingface/token"));

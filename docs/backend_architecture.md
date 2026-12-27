@@ -1032,6 +1032,8 @@ Public guest scoring and shared-link endpoints.
 | POST   | /api/v1/training/computers/vastai/quote                                       |                 | The machine PixlStash would rent for a run, and its cost      |
 | PATCH  | /api/v1/training/computers/vastai/settings                                    |                 | Change where and how PixlStash rents on Vast.ai               |
 | GET    | /api/v1/training/dataset                                                      |                 | What a training run of a set or character would hold          |
+| POST   | /api/v1/training/huggingface/token                                            |                 | Store the owner's HuggingFace token                           |
+| DELETE | /api/v1/training/huggingface/token                                            |                 | Delete the owner's HuggingFace token                          |
 | POST   | /api/v1/training/jobs                                                         |                 | Enqueue a training job                                        |
 | GET    | /api/v1/training/jobs                                                         |                 | List training jobs                                            |
 | GET    | /api/v1/training/jobs/{job_id}                                                |                 | Get training job detail                                       |
@@ -15456,7 +15458,8 @@ offers on the owner's terms and quotes one machine.
 
 - `services/training_computers.py`: `training-computers.json` beside the hub
   (`update()` reads, changes and writes it under one lock),
-  `{default, vast: {countries, preference, limit_usd}}`. The machine's choice,
+  `{default, vast: {countries, preference, limit_usd, idle_timeout_minutes}}`.
+  The machine's choice,
   not a library's. `countries` null is "anywhere", chosen on purpose; `[]` is
   the starting state and refuses a quote until the owner picks.
 - `services/vast_ai.py`: the key in `vast-ai.key` beside the hub, created by
@@ -15471,7 +15474,8 @@ offers on the owner's terms and quotes one machine.
 - `routes/training_computers.py`: the routes (integration §2).
 
 **The trust terms** (`vast_ai.offer_query`): verified, a datacenter host, one
-on-demand GPU (no `bid` offer), reliability at least 0.99, CUDA 12.4, at
+on-demand GPU (no `bid` offer), reliability at least 0.99, CUDA 13 (Ostris's
+image needs driver 580), at
 least 100 Mbit/s down, a direct port, the disk the run needs, the owner's
 countries, and a host rentable for the retrieval window. `clean_offer` and
 `search_offers` check again only what an offer carries reliably: not
@@ -15501,10 +15505,57 @@ equal to the cent and times equal to the minute are a tie the more reliable
 machine wins. Nothing over the limit is ever picked, and the search is never
 widened: the answer is `recommendation: null` with a `reason`.
 
-**Not built yet.** Renting needs the PixlStash worker (#4583) on the machine to
-take the dataset, train and stop its own instance. Until then the quote is
-the whole Vast.ai path: the listing and the quote carry `not_ready`, and the
-Train dialog keeps Start off while Vast.ai is the default.
+**A rented run.** With Vast.ai the default, `POST /training/jobs` skips this
+computer's checkout and GPU and runs the quote (`rented_quote.quote_run`, the
+quote route's own code). It is refused (409, the quote's reason) unless a
+machine fits within the limit. The run is enqueued with the pick as
+`rented` and the trainer `ai-toolkit-vastai`
+(`training_plugins/vast_ai`). That plugin is the ai-toolkit plugin with no
+recipes of its own, and what it launches is `runner.py`, not `run.py`, with
+the same argv, process group and pid tracking. The service's `_run_rented`
+builds the dataset and runs the usual prepare, submit, poll, early-save drop
+and import with `_RentedLease`, which holds no card here. No memory probe, no
+measurement and no deferred preview pass is made: none would be of this
+machine.
+
+The runner (`training_plugins/vast_ai/runner.py`):
+
+1. Rents the offer with Ostris's `ostris/aitoolkit` image at a pinned tag
+   (`vast_ai.IMAGE`), in SSH mode. Its `onstart` exports a fresh secret as
+   `AI_TOOLKIT_AUTH` (the UI's password; unset, the UI admits anyone), starts
+   `/start.sh`, and with a timeout starts the watchdog: when
+   `/root/.pixlstash-alive` is older than the owner's timeout, the machine
+   `DELETE`s itself with Vast's per-instance `CONTAINER_API_KEY`.
+2. Attaches a key pair made for the run to this instance only, and opens
+   `ssh -L` to the UI's port 8675, which is never opened to the internet.
+   The tunnel's remote command touches the heartbeat file for each line the
+   runner writes, and ends when the runner does. Vast publishes no host keys,
+   so the first one is kept for the run (`accept-new`).
+3. Uploads the dataset, posts the rendered config with the machine's paths
+   (it refuses a config that still names a folder here), starts the job and
+   the queue, and mirrors the job row, `log.txt`, `loss_log.db`, checkpoints
+   (once their size holds between polls) and samples into the run's files.
+4. Destroys the machine on every way out: done, failed, Stop, a signal, or
+   twice its estimate. A stopped machine still bills storage, so none is only
+   stopped. A machine that cannot be destroyed fails the run with where to
+   destroy it by hand.
+
+Stop only raises the job's stop flag; the runner stops the remote job,
+collects what it saved and destroys the machine. A runner outlives a
+restart. One found dead has its machine destroyed (`reconcile`), and a new
+runner never reuses a machine an earlier one left.
+
+The secret, the private key and the instance id are in `vast-state.json` and
+`vast-ssh-key` in the run's work dir, made for this account only. A rented
+machine is never given the owner's HuggingFace token, so the quote refuses a
+recipe whose models HuggingFace gates (`rented_quote.gated_models`, asked of
+`/api/models/{repo}`; unknown counts as gated).
+
+**The HuggingFace token** (`services/huggingface.py`): the owner's own read
+token in `huggingface.token` beside the hub, like the Vast.ai key, checked
+with `/api/whoami-v2` when stored. Local runs get it as `HF_TOKEN`, ahead of
+the server's own `HF_TOKEN` variable, which still works for a server set up
+that way.
 
 ## 26. Prompt match
 

@@ -14,6 +14,7 @@ import ComfyuiHostSection from "./ComfyuiHostSection.vue";
 import ComputeSection from "./ComputeSection.vue";
 import ModelFoldersSection from "./ModelFoldersSection.vue";
 import AiToolkitSetup from "./AiToolkitSetup.vue";
+import HuggingFaceTokenSection from "./HuggingFaceTokenSection.vue";
 import PrivacySection from "./PrivacySection.vue";
 import SharingSection from "./SharingSection.vue";
 import ScrapheapSection from "./ScrapheapSection.vue";
@@ -447,6 +448,7 @@ watch(
         aria-labelledby="settings-nav-training"
       >
         <AiToolkitSetup :open="dialogOpen && settingsTab === 'training'" />
+        <HuggingFaceTokenSection v-if="settingsTab === 'training'" />
       </div>
       <div
         v-if="!isReadOnly"

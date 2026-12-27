@@ -1,0 +1,319 @@
+"""The rented-run runner and its plugin (#4581).
+
+Vast.ai, the SSH tunnel and Ostris's UI are all faked: nothing leaves the
+machine and nothing is rented. What is proved is what costs money when it is
+wrong: every path ends with the machine destroyed, the run's password and the
+config's paths are what the machine gets, and the run's files end up where a
+local run's would.
+"""
+
+import json
+import os
+import sqlite3
+
+import pytest
+
+from pixlstash.services import vast_ai
+from pixlstash.training_plugins.ai_toolkit import AiToolkitPlugin
+from pixlstash.training_plugins.vast_ai import VastAiToolkitPlugin, runner
+
+JOB = "0123456789abcdef0123456789abcdef"
+NAME = "aria_v1_01234567"
+
+
+@pytest.fixture
+def work(tmp_path, monkeypatch):
+    """A prepared rented run: its job.db, config, dataset and order."""
+    work_dir = tmp_path / JOB
+    save_root = tmp_path / "out" / NAME
+    dataset = work_dir / "dataset"
+    for folder in (work_dir, save_root, dataset):
+        folder.mkdir(parents=True)
+    (dataset / "a.png").write_bytes(b"test-png")
+    (dataset / "a.txt").write_text("a caption")
+    config = {
+        "job": "extension",
+        "config": {
+            "name": NAME,
+            "process": [
+                {
+                    "training_folder": str(tmp_path / "out"),
+                    "sqlite_db_path": str(work_dir / "job.db"),
+                    "datasets": [{"folder_path": str(dataset)}],
+                    "train": {"steps": 10},
+                }
+            ],
+        },
+    }
+    config_path = work_dir / ".job_config.json"
+    config_path.write_text(json.dumps(config))
+    AiToolkitPlugin._create_job_db(str(work_dir / "job.db"), JOB, config)
+    handle = {
+        "job_id": JOB,
+        "work_dir": str(work_dir),
+        "training_folder": str(tmp_path / "out"),
+        "save_root": str(save_root),
+        "sqlite_db_path": str(work_dir / "job.db"),
+        "loss_db_path": str(save_root / "loss_log.db"),
+        "config_path": str(config_path),
+        "log_path": str(save_root / "log.txt"),
+        "pid": None,
+    }
+    (work_dir / runner.ORDER_FILENAME).write_text(
+        json.dumps(
+            {
+                "offer_id": 42,
+                "disk_gb": 80,
+                "idle_timeout_minutes": 120,
+                "max_seconds": 7200,
+                "handle": handle,
+                "dataset_dir": str(dataset),
+                "key_folder": None,
+            }
+        )
+    )
+    monkeypatch.setattr(vast_ai, "read_key", lambda: "test-vast-key")
+    monkeypatch.setattr(runner.time, "sleep", lambda s: None)
+    monkeypatch.setattr(runner, "_stopping", False)
+    return {"dir": work_dir, "config": str(config_path), "handle": handle}
+
+
+@pytest.fixture
+def vast(monkeypatch):
+    """Records what was rented and destroyed."""
+    calls = {"created": [], "destroyed": []}
+
+    def create(key, offer_id, *, disk_gb, onstart, label):
+        calls["created"].append((offer_id, onstart))
+        return 7
+
+    monkeypatch.setattr(vast_ai, "create_instance", create)
+    monkeypatch.setattr(
+        vast_ai, "destroy_instance", lambda key, i: calls["destroyed"].append(i)
+    )
+    return calls
+
+
+def _job_row(work) -> tuple:
+    conn = sqlite3.connect(work["handle"]["sqlite_db_path"])
+    try:
+        return conn.execute(
+            "SELECT status, info FROM Job WHERE id = ?", (JOB,)
+        ).fetchone()
+    finally:
+        conn.close()
+
+
+def _state(work) -> dict:
+    return json.loads((work["dir"] / runner.STATE_FILENAME).read_text())
+
+
+# ── the machine's start-up ───────────────────────────────────────────────────
+
+
+def test_the_startup_sets_the_password_starts_the_ui_and_arms_the_watchdog():
+    script = runner.onstart_script("abc123", 30)
+    assert "export AI_TOOLKIT_AUTH=abc123" in script
+    assert "nohup /start.sh" in script
+    assert '"$age" -gt 1800' in script
+    assert "$CONTAINER_API_KEY" in script
+    # Unlimited: no watchdog, and so no per-instance key used at all.
+    assert "CONTAINER_API_KEY" not in runner.onstart_script("abc123", None)
+    with pytest.raises(ValueError):
+        runner.onstart_script("abc; rm -rf /", 30)
+
+
+def test_the_machine_gets_its_own_paths_and_never_this_computers(work):
+    config = json.loads(open(work["config"]).read())
+    out = runner.remote_config(
+        config, "pixlstash_01234567", work["handle"], work["handle"]["work_dir"]
+    )
+    process = out["config"]["process"][0]
+    assert process["training_folder"] == "/app/ai-toolkit/output"
+    assert "sqlite_db_path" not in process
+    assert process["datasets"][0]["folder_path"] == (
+        "/app/ai-toolkit/datasets/pixlstash_01234567"
+    )
+    process["sample"] = {"note": work["handle"]["work_dir"]}
+    with pytest.raises(runner.RunFailed):
+        runner.remote_config(out, "x", work["handle"], work["handle"]["work_dir"])
+
+
+# ── every path destroys the machine ──────────────────────────────────────────
+
+
+def test_a_failed_connection_destroys_the_machine_and_fails_the_run(
+    work, vast, monkeypatch
+):
+    def no_ssh(*args):
+        raise runner.RunFailed("test-no-ssh")
+
+    monkeypatch.setattr(runner, "_connect", no_ssh)
+    assert runner.run(work["config"]) == 1
+    assert vast["created"][0][0] == 42
+    assert vast["destroyed"] == [7]
+    assert _job_row(work) == ("error", "test-no-ssh")
+    state = _state(work)
+    assert state["destroyed"] is True
+    # The secret went to the machine's start-up, never to the job's text.
+    assert f"AI_TOOLKIT_AUTH={state['secret']}" in vast["created"][0][1]
+    assert state["secret"] not in json.dumps(_job_row(work))
+    if os.name != "nt":
+        for name in (runner.STATE_FILENAME, runner.KEY_FILENAME):
+            assert os.stat(work["dir"] / name).st_mode & 0o077 == 0
+
+
+def test_a_machine_a_dead_runner_left_is_destroyed_and_not_reused(work, vast):
+    runner._save_state(str(work["dir"]), {"instance_id": 5, "secret": "test0"})
+    assert runner.run(work["config"]) == 1
+    assert vast["destroyed"] == [5]
+    assert vast["created"] == []
+    assert _job_row(work)[0] == "error"
+
+
+def test_a_machine_that_cannot_be_destroyed_says_where_to_destroy_it(
+    work, vast, monkeypatch
+):
+    def no_ssh(*args):
+        raise runner.RunFailed("test-no-ssh")
+
+    def refuse(key, instance_id):
+        raise vast_ai.VastRefused("test-refused", 500)
+
+    monkeypatch.setattr(runner, "_connect", no_ssh)
+    monkeypatch.setattr(vast_ai, "destroy_instance", refuse)
+    assert runner.run(work["config"]) == 1
+    status, info = _job_row(work)
+    assert status == "error"
+    assert "Instances page" in info
+    assert _state(work).get("destroyed") is not True
+
+
+def test_the_plugin_destroys_what_a_dead_runner_left(work, vast):
+    runner._save_state(str(work["dir"]), {"instance_id": 9, "secret": "test0"})
+    handle = VastAiToolkitPlugin.handle_for(str(work["dir"]), JOB, "aria")
+    VastAiToolkitPlugin().reconcile(handle)
+    assert vast["destroyed"] == [9]
+
+
+def test_stop_only_raises_the_flag_and_returns(work):
+    plugin = VastAiToolkitPlugin()
+    handle = VastAiToolkitPlugin.handle_for(str(work["dir"]), JOB, "aria", pid=None)
+    plugin.cancel(handle)
+    assert AiToolkitPlugin._stop_requested(handle.sqlite_db_path, JOB)
+
+
+# ── the run itself ───────────────────────────────────────────────────────────
+
+
+class FakeTunnel:
+    local_port = 1
+
+    def __init__(self):
+        self.beats = 0
+
+    def beat(self):
+        self.beats += 1
+
+    def alive(self):
+        return True
+
+    def error_text(self):
+        return ""
+
+    def close(self):
+        pass
+
+
+class FakeToolkit:
+    """Ostris's UI as the runner calls it: one job that finishes at once."""
+
+    remote = f"/app/ai-toolkit/output/{NAME}"
+
+    def __init__(self, local_port, secret, status="completed"):
+        self.secret = secret
+        self.status = status
+        self.posted = []
+        self.got = []
+        self.uploaded = []
+
+    def post(self, path, body):
+        self.posted.append((path, body))
+        if path == "/api/datasets/create":
+            return {"name": body["name"]}
+        if path == "/api/jobs":
+            return {"id": "remote-1"}
+        raise AssertionError(path)
+
+    def get(self, path, **params):
+        self.got.append(path)
+        if path == "/api/jobs":
+            return {"status": self.status, "step": 10, "info": "done", "pid": None}
+        if path.endswith("/log"):
+            # The whole tail first, then only what came after the offset.
+            if "offset" in params:
+                return {"log": "", "offset": 8, "reset": False}
+            return {"log": "step 10\n", "offset": 8, "reset": True}
+        if path.endswith("/files"):
+            return {"files": [{"path": f"{self.remote}/{NAME}.safetensors", "size": 4}]}
+        if path.endswith("/samples"):
+            return {"samples": [f"{self.remote}/samples/1__000000010_0.jpg"]}
+        return {}
+
+    def upload(self, dataset, paths):
+        self.uploaded += [os.path.basename(p) for p in paths]
+
+    def download(self, remote_path, local_path):
+        if remote_path.endswith(("loss_log.db", "config.yaml")):
+            return
+        os.makedirs(os.path.dirname(local_path), exist_ok=True)
+        with open(local_path, "wb") as handle:
+            handle.write(b"test")
+
+
+@pytest.mark.parametrize("stop", [False, True])
+def test_a_run_trains_mirrors_its_files_and_destroys_the_machine(
+    work, vast, monkeypatch, stop
+):
+    toolkits = []
+
+    def toolkit(port, secret):
+        made = FakeToolkit(port, secret, status="running" if stop else "completed")
+        toolkits.append(made)
+        return made
+
+    monkeypatch.setattr(runner, "Toolkit", toolkit)
+    monkeypatch.setattr(runner, "_connect", lambda *a: FakeTunnel())
+    if stop:
+        AiToolkitPlugin._set_stop_flag(work["handle"]["sqlite_db_path"], JOB)
+    assert runner.run(work["config"]) == 0
+    toolkit = toolkits[0]
+    assert toolkit.secret == _state(work)["secret"]
+    assert sorted(toolkit.uploaded) == ["a.png", "a.txt"]
+    job = dict(toolkit.posted)["/api/jobs"]
+    assert job["name"] == NAME
+    assert job["job_config"]["config"]["process"][0]["training_folder"] == (
+        "/app/ai-toolkit/output"
+    )
+    save_root = work["handle"]["save_root"]
+    assert os.path.exists(os.path.join(save_root, f"{NAME}.safetensors"))
+    assert os.path.exists(os.path.join(save_root, "samples", "1__000000010_0.jpg"))
+    assert open(work["handle"]["log_path"]).read() == "step 10\n"
+    assert vast["destroyed"] == [7]
+    if stop:
+        assert "/api/jobs/remote-1/stop" in toolkit.got
+        assert _job_row(work) == ("stopped", "Stopped")
+    else:
+        assert _job_row(work) == ("completed", "Completed")
+
+
+def test_a_file_outside_the_runs_folder_is_never_fetched(work):
+    toolkit = FakeToolkit(1, "test0")
+    mirror = runner.Mirror(toolkit, "remote-1", NAME, work["handle"])
+    fetched = []
+    toolkit.download = lambda remote, local: fetched.append(local)
+    mirror._fetch(f"{FakeToolkit.remote}/../../../../etc/passwd")
+    mirror._fetch("/app/ai-toolkit/datasets/other/a.png")
+    assert fetched == []
+    mirror._fetch(f"{FakeToolkit.remote}/{NAME}.safetensors")
+    assert fetched == [os.path.join(work["handle"]["save_root"], f"{NAME}.safetensors")]

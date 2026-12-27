@@ -6,10 +6,12 @@ secret (the Vast.ai key has its own file, :mod:`pixlstash.services.vast_ai`)::
 
     {"default": "this" | "vastai",
      "vast": {"countries": ["DE", "NL"] | null, "preference": "balanced",
-              "limit_usd": 5.0}}
+              "limit_usd": 5.0, "idle_timeout_minutes": 120 | null}}
 
 ``countries`` null means anywhere, chosen on purpose; an empty list is the
 starting state, where nothing is rented until the owner picks.
+``idle_timeout_minutes`` is how long a rented machine waits without hearing
+from PixlStash before it destroys itself; null never.
 """
 
 import json
@@ -28,6 +30,8 @@ COMPUTERS = ("this", "vastai")
 DEFAULT_LIMIT_USD = 5.0
 MAX_LIMIT_USD = 1000.0
 MAX_COUNTRIES = 250
+IDLE_TIMEOUTS = (30, 120, 240, 480, None)
+DEFAULT_IDLE_TIMEOUT = 120
 
 _COUNTRY_RE = re.compile(r"[A-Z]{2}")
 
@@ -49,6 +53,7 @@ def defaults() -> dict:
             "countries": [],
             "preference": "balanced",
             "limit_usd": DEFAULT_LIMIT_USD,
+            "idle_timeout_minutes": DEFAULT_IDLE_TIMEOUT,
         },
     }
 
@@ -122,6 +127,13 @@ def check_vast(patch: dict) -> dict:
                 f"The limit must be more than $0 and at most ${MAX_LIMIT_USD:.0f}."
             )
         out["limit_usd"] = round(float(limit), 2)
+    if "idle_timeout_minutes" in patch:
+        timeout = patch["idle_timeout_minutes"]
+        if isinstance(timeout, bool) or timeout not in IDLE_TIMEOUTS:
+            raise ValueError(
+                "The timeout must be 30, 120, 240 or 480 minutes, or null for none."
+            )
+        out["idle_timeout_minutes"] = timeout
     return out
 
 

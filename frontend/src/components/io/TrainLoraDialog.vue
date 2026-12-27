@@ -1429,8 +1429,13 @@ const blocker = computed(() => {
   if (store.pictureCount === 0) return "There are no pictures to train on.";
   if (!store.effectiveSubject) return "Say what the set is of.";
   if (!store.triggerWord.trim()) return "Give the LoRA a trigger word.";
-  // #4581: renting needs the PixlStash worker on the machine, not built yet.
-  if (computer.onVast) return computer.vast?.not_ready || "Training on Vast.ai is not ready yet.";
+  // #4581: a rented run needs Vast.ai set up, not this computer's GPU plan.
+  if (computer.onVast) {
+    if (!computer.vast?.connected) return "Connect Vast.ai to train there.";
+    if (Array.isArray(computer.vast.countries) && !computer.vast.countries.length)
+      return "Choose where the machine may be in Vast.ai settings.";
+    return "";
+  }
   if (presetVerdict.value === "needs_checkout")
     return "This AI-toolkit checkout cannot train this model. Update it first.";
   if (store.prompts.length && !store.prompts.some((l) => l.text.trim()))
@@ -1445,6 +1450,8 @@ const footError = computed(() => store.submitError || blocker.value);
 
 /** "About 50 min. Other GPU work pauses while it runs." */
 const footLine = computed(() => {
+  if (computer.onVast)
+    return "PixlStash rents this machine for the run and destroys it when the run ends.";
   if (comfyNeed.value && measuredSeconds.value != null)
     return `About ${formatDuration(measuredSeconds.value)}, once ComfyUI's memory is cleared.`;
   return [timeEstimate(resolution.value), "Other GPU work pauses while it runs."]
@@ -1455,7 +1462,9 @@ const footLine = computed(() => {
 // #2558: the run does not fit beside what a local ComfyUI keeps. Start asks
 // first: clear its memory (sent as "queue": the arbiter unloads ComfyUI for
 // a waiting run once its jobs are done) or quit it.
-const comfyNeed = computed(() => (resolution.value && plan.value?.comfyui) || null);
+const comfyNeed = computed(
+  () => (!computer.onVast && resolution.value && plan.value?.comfyui) || null,
+);
 const measuredSeconds = computed(() => {
   const estimate = resolution.value?.estimate;
   return estimate?.basis === "measured" ? (estimate.seconds ?? null) : null;
@@ -1503,10 +1512,12 @@ function useBeside(fit) {
 const canStart = computed(
   () =>
     !blocker.value &&
-    !!resolution.value &&
-    plan.value?.choicesKey === store.choicesKey &&
+    // On Vast.ai the server resolves the run for the machine it rents.
+    (computer.onVast ||
+      (!!resolution.value &&
+        plan.value?.choicesKey === store.choicesKey &&
+        !store.planLoading)) &&
     !store.datasetLoading &&
-    !store.planLoading &&
     !store.submitting,
 );
 

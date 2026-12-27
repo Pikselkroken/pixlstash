@@ -243,6 +243,7 @@ def test_terms_start_with_no_places_chosen(tmp_path):
         "countries": [],
         "preference": "balanced",
         "limit_usd": 5.0,
+        "idle_timeout_minutes": 120,
     }
 
 

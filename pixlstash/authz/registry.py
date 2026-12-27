@@ -2659,6 +2659,14 @@ ROUTE_POLICIES: dict[tuple[str, str], RoutePolicy] = {
         _OWNER,
         justification="Searches Vast.ai's offers with the owner's stored key and answers one estimated machine and price; rents nothing, never answers the key, takes no address from the caller; owner only",
     ),
+    ("POST", "/api/v1/training/huggingface/token"): RoutePolicy(
+        _LOCAL,
+        justification="Stores the owner's HuggingFace token on this machine, given to local training runs as HF_TOKEN; no route reads it back; a local owner only, like the other host credentials (§16.3)",
+    ),
+    ("DELETE", "/api/v1/training/huggingface/token"): RoutePolicy(
+        _LOCAL,
+        justification="Deletes the owner's stored HuggingFace token; a local owner only, as storing it is (§16.3)",
+    ),
     # ── routes/skin_detail.py (skin detail: a person's layers and sets) ─────
     ("GET", "/api/v1/characters/{character_id}/skin-detail"): RoutePolicy(
         _CHAR, id_param="character_id"

@@ -2550,19 +2550,25 @@ answers the whole listing, which the store keeps.
 
 | Route | Policy | Body → answer |
 |---|---|---|
-| `GET /training/computers` | owner | → `{default: "this"\|"vastai", this: {gpu_name, vram_mb}, vast: {connected, balance_usd, balance_error, countries, preference, limit_usd, not_ready, referral_url, keys_url}}`. Never the key. |
+| `GET /training/computers` | owner | → `{default: "this"\|"vastai", this: {gpu_name, vram_mb}, vast: {connected, balance_usd, balance_error, countries, preference, limit_usd, idle_timeout_minutes, referral_url, keys_url}, huggingface: {connected, new_token_url}}`. Never the key or the token. |
 | `PUT /training/computers/default` | owner | `{computer}` → listing |
 | `POST /training/computers/vastai/key` | local owner | `{api_key}` → listing. 400 when Vast refuses the key (not 401, which signs PixlStash out), 502 when it does not answer; neither stores it. |
 | `DELETE /training/computers/vastai/key` | local owner | → listing, `default` back to `this` |
-| `PATCH /training/computers/vastai/settings` | local owner | any of `{countries: [CC]\|null, preference, limit_usd}` → listing; 400 on a bad value |
-| `POST /training/computers/vastai/quote` | owner | `{preset, subject, effort, picture_count, pins}` → `{recommendation, reason, preference, limit_usd, countries, offers_found, cheapest_usd, not_ready}`. 409 with no key or no places chosen. |
+| `PATCH /training/computers/vastai/settings` | local owner | any of `{countries: [CC]\|null, preference, limit_usd, idle_timeout_minutes: 30\|120\|240\|480\|null}` → listing; 400 on a bad value, 422 on another timeout |
+| `POST /training/computers/vastai/quote` | owner | `{preset, subject, effort, picture_count, pins}` → `{recommendation, reason, preference, limit_usd, countries, offers_found, cheapest_usd}`. 409 with no key or no places chosen. A recipe with a gated HuggingFace model answers a `reason` and asks Vast nothing. |
+| `POST /training/huggingface/token` | local owner | `{token}` → listing. 400 when it is not a token or HuggingFace refuses it, 502 when HuggingFace does not answer. |
+| `DELETE /training/huggingface/token` | local owner | → listing |
 
 `recommendation` is `{offer_id, gpu_name, country, place, vram_mb, seconds,
 cost_usd, storage_usd_per_day, retrieval_days, reliability, dph_total, basis,
 profile_label, parts: {start, download, train, collect}}`, or null with a
 `reason` the dialog shows beside Retry. `basis` is `measured` or `rough`.
-`not_ready` is the sentence the Train dialog's footer shows while Start stays
-off on Vast.ai (the worker of #4583 is not built).
+
+**Start on Vast.ai** is the ordinary `POST /training/jobs`. With Vast.ai the
+default, the server quotes again with the run's own pictures and prompts and
+rents the pick: 409 with the quote's `reason` when nothing fits, or when
+Vast.ai is not connected or has no places. The run then follows the usual
+training events and job routes; its `trainer` is `ai-toolkit-vastai`.
 
 ## 3. API Client ([apiClient.js](../frontend/src/utils/apiClient.js))
 

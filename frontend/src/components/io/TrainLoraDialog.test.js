@@ -246,16 +246,11 @@ describe("TrainLoraDialog", () => {
     expect(training.createTrainingJob.mock.calls.at(-1)[0]).not.toHaveProperty("comfyui");
   });
 
-  it("on Vast.ai, quotes in place of Fit to this GPU and keeps Start off (#4581)", async () => {
+  it("on Vast.ai, quotes in place of Fit to this GPU and asks to connect first (#4581)", async () => {
     useTrainingComputerStore().listing = {
       default: "vastai",
       this: {},
-      vast: {
-        connected: false,
-        countries: [],
-        limit_usd: 5,
-        not_ready: "Training on Vast.ai needs the PixlStash worker.",
-      },
+      vast: { connected: false, countries: [], limit_usd: 5 },
     };
     const { wrapper } = await openDialog(
       { type: "character", id: 4, name: "Grandad" },
@@ -265,7 +260,30 @@ describe("TrainLoraDialog", () => {
     expect(wrapper.find('[data-testid="tld-fit-readout"]').exists()).toBe(false);
     expect(startButton(wrapper).attributes("disabled")).toBeDefined();
     expect(wrapper.find('[data-testid="tld-foot-text"]').text()).toBe(
-      "Training on Vast.ai needs the PixlStash worker.",
+      "Connect Vast.ai to train there.",
+    );
+  });
+
+  it("on a connected Vast.ai, Start queues the run without a plan for this GPU (#4581)", async () => {
+    useTrainingComputerStore().listing = {
+      default: "vastai",
+      this: {},
+      vast: { connected: true, countries: ["DE"], limit_usd: 5 },
+    };
+    const { wrapper, store } = await openDialog(
+      { type: "character", id: 4, name: "Grandad" },
+      dataset(),
+    );
+    store.plan = null;
+    await flushPromises();
+    expect(startButton(wrapper).attributes("disabled")).toBeUndefined();
+    expect(wrapper.find('[data-testid="tld-foot-text"]').text()).toContain(
+      "destroys it when the run ends",
+    );
+    await startButton(wrapper).trigger("click");
+    await flushPromises();
+    expect(training.createTrainingJob).toHaveBeenCalledWith(
+      expect.objectContaining({ character_id: 4 }),
     );
   });
 

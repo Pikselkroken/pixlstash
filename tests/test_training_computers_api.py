@@ -14,7 +14,7 @@ from starlette.testclient import TestClient
 
 from pixlstash.routes import training_computers as routes
 from pixlstash.server import Server
-from pixlstash.services import training_computers, vast_ai
+from pixlstash.services import huggingface, training_computers, vast_ai
 from pixlstash.training import presets
 from tests.authz_guard import no_spa_fallback  # noqa: F401
 from tests.utils import (
@@ -28,6 +28,9 @@ from tests.utils import (
 API = "/api/v1"
 BASE = f"{API}/training/computers"
 KEY = "test-vast-key-0123456789"
+HF = f"{API}/training/huggingface/token"
+# Built, so no literal in the tree has a real token's shape.
+HF_TOKEN = "hf_" + "fake0" * 5
 
 pytestmark = pytest.mark.usefixtures("no_spa_fallback")
 
@@ -100,11 +103,16 @@ def fresh(env, monkeypatch):
     path = os.path.join(env["folder"], training_computers.FILENAME)
     with contextlib.suppress(FileNotFoundError):
         os.unlink(path)
+    huggingface.forget_token()
     fake = FakeVast()
     monkeypatch.setattr(vast_ai, "_call", fake)
     vast_ai._balance_cache.update(at=0.0, key=None, usd=None)
+    # Nothing reaches HuggingFace: every recipe is ungated, every token good.
+    monkeypatch.setattr(huggingface, "gated", lambda repo: False)
+    monkeypatch.setattr(huggingface, "whoami", lambda token: "test-user")
     yield fake
     vast_ai.forget_key()
+    huggingface.forget_token()
 
 
 def _connect(owner):
@@ -120,7 +128,11 @@ def test_the_listing_starts_on_this_computer_with_vast_not_connected(env):
     assert body["vast"]["countries"] == []
     assert body["vast"]["limit_usd"] == 5.0
     assert body["vast"]["referral_url"].startswith("https://cloud.vast.ai/?ref_id=")
-    assert body["vast"]["not_ready"]
+    assert body["vast"]["idle_timeout_minutes"] == 120
+    assert body["huggingface"] == {
+        "connected": False,
+        "new_token_url": "https://huggingface.co/settings/tokens/new?tokenType=read",
+    }
 
 
 def test_connecting_checks_the_key_and_never_answers_it(env, fresh):
@@ -203,6 +215,57 @@ def test_the_terms_are_saved_and_checked(env):
     assert body["vast"]["limit_usd"] == 7.5
     bad = owner.patch(f"{BASE}/vastai/settings", json={"limit_usd": 0})
     assert bad.status_code == 400
+
+
+def test_the_idle_timeout_is_one_of_the_offered_choices(env):
+    owner = env["owner"]
+    body = owner.patch(f"{BASE}/vastai/settings", json={"idle_timeout_minutes": 30})
+    assert body.json()["vast"]["idle_timeout_minutes"] == 30
+    # Leaving it out keeps it; null is never.
+    body = owner.patch(f"{BASE}/vastai/settings", json={"limit_usd": 6}).json()
+    assert body["vast"]["idle_timeout_minutes"] == 30
+    body = owner.patch(f"{BASE}/vastai/settings", json={"idle_timeout_minutes": None})
+    assert body.json()["vast"]["idle_timeout_minutes"] is None
+    bad = owner.patch(f"{BASE}/vastai/settings", json={"idle_timeout_minutes": 45})
+    assert bad.status_code == 422
+
+
+def test_a_huggingface_token_is_checked_kept_and_never_answered(env, monkeypatch):
+    owner = env["owner"]
+    body = owner.post(HF, json={"token": HF_TOKEN}).json()
+    assert body["huggingface"]["connected"] is True
+    assert HF_TOKEN not in json.dumps(body)
+    assert HF_TOKEN not in owner.get(BASE).text
+    assert huggingface.read_token() == HF_TOKEN
+    assert owner.delete(HF).json()["huggingface"]["connected"] is False
+    assert huggingface.read_token() is None
+    # Not a token's shape, or one HuggingFace refuses: 400, nothing kept.
+    assert owner.post(HF, json={"token": "test-not-a-token"}).status_code == 400
+
+    def refuse(token):
+        raise huggingface.HuggingFaceRefused("refused", status=401)
+
+    monkeypatch.setattr(huggingface, "whoami", refuse)
+    assert owner.post(HF, json={"token": HF_TOKEN}).status_code == 400
+    assert huggingface.read_token() is None
+
+
+def test_a_recipe_with_a_gated_model_is_not_quoted_for_a_rented_machine(
+    env, fresh, monkeypatch
+):
+    owner = env["owner"]
+    _connect(owner)
+    owner.patch(f"{BASE}/vastai/settings", json={"countries": ["DE"]})
+    fresh.offers = [_offer(1, "RTX 4090", 0.30)]
+    fresh.calls.clear()
+    monkeypatch.setattr(huggingface, "gated", lambda repo: True)
+    body = owner.post(
+        f"{BASE}/vastai/quote", json={"subject": "person", "picture_count": 30}
+    ).json()
+    assert body["recommendation"] is None
+    assert "HuggingFace licence" in body["reason"]
+    # Refused before Vast.ai was asked.
+    assert fresh.calls == []
 
 
 def test_a_quote_needs_a_key_and_chosen_places(env):
@@ -303,10 +366,13 @@ def test_the_key_routes_refuse_a_remote_owner_and_admit_a_local_one(env):
             ("POST", f"{BASE}/vastai/key", {"api_key": KEY}),
             ("DELETE", f"{BASE}/vastai/key", None),
             ("PATCH", f"{BASE}/vastai/settings", {"limit_usd": 9}),
+            ("POST", HF, {"token": HF_TOKEN}),
+            ("DELETE", HF, None),
         ):
             r = owner.request(method, path, json=body, headers=remote)
             assert r.status_code == 403, (method, path, r.text)
         assert vast_ai.read_key() is None
+        assert huggingface.read_token() is None
         # The same owner on this machine is admitted.
         assert (
             owner.post(f"{BASE}/vastai/key", json={"api_key": KEY}).status_code == 200
@@ -337,6 +403,8 @@ _EVERY_ROUTE = (
     ("DELETE", f"{BASE}/vastai/key", None),
     ("PATCH", f"{BASE}/vastai/settings", {"limit_usd": 9}),
     ("POST", f"{BASE}/vastai/quote", {"subject": "person", "picture_count": 3}),
+    ("POST", HF, {"token": HF_TOKEN}),
+    ("DELETE", HF, None),
 )
 
 

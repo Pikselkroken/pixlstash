@@ -4,10 +4,9 @@ The Models sidebar's top slot picks the default computer: this one or Vast.ai.
 Vast.ai is one row, not a marketplace: the quote here searches its offers on
 the owner's terms and returns the one machine PixlStash would rent.
 
-The Vast.ai key is stored by a local owner only and no route reads it back.
-Renting itself needs the PixlStash worker (#4583) to run on the machine; until
-it exists the quote is the whole of the Vast.ai path, and the listing says so
-in ``vast.not_ready``.
+The Vast.ai key and the owner's HuggingFace token are stored by a local owner
+only, and no route reads either back. Starting a run on Vast.ai is the jobs
+route's (``pixlstash/routes/training.py``); this router only quotes.
 """
 
 import os
@@ -18,18 +17,12 @@ from pydantic import BaseModel, ConfigDict, Field, SecretStr
 
 from pixlstash.pixl_logging import get_logger
 from pixlstash.resources.ledger import ledger
-from pixlstash.services import training_computers, vast_ai
+from pixlstash.services import huggingface, training_computers, vast_ai
 from pixlstash.training import presets, rented_quote
 from pixlstash.training.config_render import TunableOverrideError
 
 logger = get_logger(__name__)
 
-# Said on the Vast.ai row and in the Train dialog until a rented machine can
-# run the PixlStash worker.
-NOT_READY = (
-    "Training on Vast.ai needs the PixlStash worker on the rented machine, "
-    "which is not ready yet. The quote shows what a run would cost."
-)
 MAX_PICTURE_COUNT = 1_000_000
 CREDIT_KEY_REFUSED = "Vast.ai did not accept this API key. Check it on the Keys page."
 CREDIT_UNREADABLE = "Vast.ai's credit could not be read. Try again soon."
@@ -43,6 +36,14 @@ class DefaultBody(BaseModel):
     computer: Literal["this", "vastai"] = Field(
         description="`this` trains here; `vastai` rents a GPU on Vast.ai."
     )
+
+
+class TokenBody(BaseModel):
+    """``POST /training/huggingface/token``."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    token: SecretStr = Field(description="A HuggingFace access token. Never returned.")
 
 
 class KeyBody(BaseModel):
@@ -71,6 +72,13 @@ class VastTermsBody(BaseModel):
         description=(
             "The most a run's estimate may come to, in US dollars: GPU time and "
             "bandwidth. Storage while results wait is quoted apart."
+        ),
+    )
+    idle_timeout_minutes: Optional[Literal[30, 120, 240, 480]] = Field(
+        default=None,
+        description=(
+            "How long a rented machine waits without hearing from PixlStash "
+            "before it destroys itself; null for never."
         ),
     )
 
@@ -107,9 +115,18 @@ class VastState(BaseModel):
     limit_usd: float = Field(
         description="The most a run's estimate may come to; storage apart."
     )
-    not_ready: str = Field(description="Why a rented run cannot start yet.")
+    idle_timeout_minutes: Optional[int] = Field(
+        description="How long a rented machine waits without PixlStash; null never."
+    )
     referral_url: str = Field(description="PixlStash's sign-up link.")
     keys_url: str = Field(description="Vast.ai's API key page.")
+
+
+class HuggingFaceState(BaseModel):
+    """The owner's HuggingFace token. Never the token."""
+
+    connected: bool = Field(description="A token is stored.")
+    new_token_url: str = Field(description="HuggingFace's form for a read token.")
 
 
 class ComputersListing(BaseModel):
@@ -118,6 +135,7 @@ class ComputersListing(BaseModel):
     default: Literal["this", "vastai"]
     this: ThisComputer
     vast: VastState
+    huggingface: HuggingFaceState
 
 
 class QuoteParts(BaseModel):
@@ -162,7 +180,6 @@ class QuoteAnswer(BaseModel):
     countries: Optional[list[str]]
     offers_found: int
     cheapest_usd: Optional[float]
-    not_ready: str
 
 
 def create_router(server) -> APIRouter:
@@ -171,6 +188,7 @@ def create_router(server) -> APIRouter:
     # The key and the settings live beside the hub: the machine's, not a library's.
     folder = os.path.dirname(server.server_config_path)
     vast_ai.keep_key_in(folder)
+    huggingface.keep_token_in(folder)
     training_computers.keep_in(folder)
 
     def _ensure_secure(request: Request) -> None:
@@ -193,7 +211,6 @@ def create_router(server) -> APIRouter:
             "connected": key is not None,
             "balance_usd": None,
             "balance_error": None,
-            "not_ready": NOT_READY,
             "referral_url": vast_ai.REFERRAL_URL,
             "keys_url": vast_ai.KEYS_URL,
         }
@@ -216,6 +233,10 @@ def create_router(server) -> APIRouter:
             "default": settings["default"],
             "this": _this_computer(),
             "vast": _vast(settings),
+            "huggingface": {
+                "connected": huggingface.read_token() is not None,
+                "new_token_url": huggingface.NEW_TOKEN_URL,
+            },
         }
 
     def _save(change) -> None:
@@ -318,6 +339,60 @@ def create_router(server) -> APIRouter:
         logger.info("Vast.ai is disconnected; its key is deleted.")
         return _listing()
 
+    @router.post(
+        "/training/huggingface/token",
+        response_model=ComputersListing,
+        summary="Store the owner's HuggingFace token",
+        description=(
+            "Checks the token with HuggingFace and keeps it on this server, "
+            "readable by this account only. Local training runs are given it; "
+            "rented ones never are. Answers the listing, never the token. 400 "
+            "when HuggingFace refuses it, 502 when it does not answer."
+        ),
+    )
+    def store_huggingface_token(payload: TokenBody, request: Request):
+        _ensure_secure(request)
+        token = payload.token.get_secret_value().strip()
+        if not huggingface.is_token(token):
+            raise HTTPException(
+                status_code=400,
+                detail="That does not look like a HuggingFace token (hf_…).",
+            )
+        try:
+            name = huggingface.whoami(token)
+        except huggingface.HuggingFaceRefused as exc:
+            # 400, not 401: a 401 would sign the owner out of PixlStash.
+            status = 400 if exc.status in (401, 403) else 502
+            raise HTTPException(status_code=status, detail=str(exc)) from exc
+        try:
+            huggingface.store_token(token)
+        except OSError as exc:
+            # The error names the file, never the token.
+            logger.error("The HuggingFace token could not be stored: %s", exc)
+            raise HTTPException(
+                status_code=500,
+                detail="The token could not be stored for this account only.",
+            ) from exc
+        logger.info("A HuggingFace token for %r is stored.", name)
+        return _listing()
+
+    @router.delete(
+        "/training/huggingface/token",
+        response_model=ComputersListing,
+        summary="Delete the owner's HuggingFace token",
+    )
+    def forget_huggingface_token(request: Request):
+        _ensure_secure(request)
+        try:
+            huggingface.forget_token()
+        except OSError as exc:
+            logger.error("The HuggingFace token could not be deleted: %s", exc)
+            raise HTTPException(
+                status_code=500, detail="The token could not be deleted."
+            ) from exc
+        logger.info("The HuggingFace token is deleted.")
+        return _listing()
+
     @router.patch(
         "/training/computers/vastai/settings",
         response_model=ComputersListing,
@@ -374,102 +449,19 @@ def create_router(server) -> APIRouter:
             pins = presets.validate_pins(preset, payload.pins)
         except (TunableOverrideError, ValueError) as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
-        smallest = min(preset["hardware_profiles"].values(), key=lambda p: p["vram_mb"])
-        query = vast_ai.offer_query(
-            countries=countries,
-            min_vram_mb=smallest["vram_mb"],
-            min_ram_mb=smallest.get("ram_mb"),
-            disk_gb=rented_quote.DISK_GB,
-            # The run itself is checked per offer; this keeps out hosts that
-            # leave before the results could be collected.
-            min_duration_s=rented_quote.RETRIEVAL_DAYS * 86400,
-        )
         try:
-            offers = vast_ai.search_offers(key, query, countries)
+            answer, _ = rented_quote.quote_run(
+                server.hub,
+                key,
+                terms,
+                preset,
+                subject=payload.subject,
+                effort=payload.effort,
+                picture_count=payload.picture_count,
+                pins=pins,
+            )
         except vast_ai.VastRefused as exc:
             raise HTTPException(status_code=502, detail=str(exc)) from exc
-
-        out = {
-            "recommendation": None,
-            "reason": None,
-            "preference": terms["preference"],
-            "limit_usd": terms["limit_usd"],
-            "countries": countries,
-            "offers_found": len(offers),
-            "cheapest_usd": None,
-            "not_ready": NOT_READY,
-        }
-        if not offers:
-            out["reason"] = (
-                "No machine in the allowed places meets PixlStash's terms right "
-                "now (verified datacenter, one on-demand GPU, reliability 99% or "
-                "more). Retry soon, or allow more places."
-            )
-            return out
-
-        resolutions: dict = {}
-        estimates = []
-        for offer in offers:
-            room = (int(offer["gpu_ram"]), int(offer["cpu_ram"] or 0) or None)
-            if room not in resolutions:
-                try:
-                    resolutions[room] = presets.resolve(
-                        preset,
-                        subject=payload.subject,
-                        effort=payload.effort,
-                        fit="auto",
-                        picture_count=payload.picture_count,
-                        vram_mb=room[0],
-                        ram_mb=room[1],
-                        pins=pins,
-                    )
-                except presets.NoProfileFits as exc:
-                    logger.debug("Offer card %s MB does not fit: %s", room[0], exc)
-                    resolutions[room] = None
-                except (TunableOverrideError, ValueError) as exc:
-                    # The pins passed above, so this is the offer's figures.
-                    logger.warning(
-                        "Offer card %s MB could not be resolved for %s: %s",
-                        room[0],
-                        payload.preset,
-                        exc,
-                    )
-                    resolutions[room] = None
-            resolution = resolutions[room]
-            if resolution is None:
-                continue
-            ref = rented_quote.reference(server.hub, resolution)
-            # The previews counted as the run would draw them on that card.
-            previews = presets._preview_images(
-                resolution["values"], resolution["previews_deferred"]
-            )
-            one = rented_quote.estimate(
-                offer,
-                resolution,
-                ref,
-                previews=previews,
-                picture_count=payload.picture_count,
-            )
-            if one is not None:
-                one["profile_label"] = resolution["profile_label"]
-                estimates.append(one)
-
-        if not estimates:
-            out["reason"] = (
-                "Machines were found, but none PixlStash can estimate a run on "
-                "for this recipe. Retry soon, or allow more places."
-            )
-            return out
-        out["cheapest_usd"] = round(min(e["cost_usd"] for e in estimates), 2)
-        picked = vast_ai.choose(estimates, terms["preference"], terms["limit_usd"])
-        if picked is None:
-            out["reason"] = (
-                f"The cheapest machine would cost about ${out['cheapest_usd']:.2f}, "
-                f"over your ${terms['limit_usd']:.2f} limit. Raise the limit or "
-                "train less hard."
-            )
-            return out
-        out["recommendation"] = picked
-        return out
+        return answer
 
     return router

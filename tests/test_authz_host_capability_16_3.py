@@ -604,6 +604,8 @@ def test_host_capability_tier_split_is_49_local_7_loopback():
     ``PATCH .../vastai/settings`` (#4581): they store, delete and set the
     spending limit of a credential that rents machines with the owner's
     credit, the class of ``POST /comfyui/link``. They take no path.
+    102 = 81 + 21 with the HuggingFace token's ``POST`` and ``DELETE``
+    (#4581): a host credential like the Vast.ai key. They take no path.
 
     Arithmetic, not judgement."""
     loopback = {
@@ -618,7 +620,7 @@ def test_host_capability_tier_split_is_49_local_7_loopback():
     }
     assert loopback == _LOOPBACK_ROUTE_KEYS, loopback
     assert len(loopback) == 21, sorted(loopback)
-    assert len(local) == 79, sorted(local)
+    assert len(local) == 81, sorted(local)
 
 
 # ===========================================================================

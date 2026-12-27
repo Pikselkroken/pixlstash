@@ -39,7 +39,8 @@ BALANCE_TTL_S = 60.0
 MAX_OFFERS = 200
 # The issue's starting floors, to be checked against real offers.
 MIN_RELIABILITY = 0.99
-MIN_CUDA = 12.4
+# Ostris's ai-toolkit image is built on CUDA 13, which needs driver 580.
+MIN_CUDA = 13.0
 # Read as Mbit/s, though Vast's API page says MB/s: the console shows Mbps,
 # and the smaller unit makes every transfer estimate longer, never shorter.
 # A slower host spends the run's first hour downloading the model.
@@ -50,6 +51,15 @@ BALANCED_COST_SLACK = 0.10
 BALANCED_TIME_SAVING = 0.15
 
 PREFERENCES = ("cheapest", "balanced", "fastest")
+
+# The trainer a rented machine runs: Ostris's published ai-toolkit image, at a
+# tag its UI's API was read against. Its UI listens on this port, reached only
+# through an SSH tunnel.
+IMAGE = "ostris/aitoolkit:0.14.8"
+UI_PORT = 8675
+# Vast's spelling, with its missing "t": SSH straight to the host, else
+# through Vast's proxy.
+SSH_RUNTYPE = "ssh_direc ssh_proxy"
 
 # An API key as it is pasted: printable, no spaces, so it fits one header.
 _KEY_RE = re.compile(r"[!-~]{8,512}")
@@ -75,6 +85,11 @@ def keep_key_in(folder: str) -> None:
     """Name the folder the key file lives in: the hub's. Called at start-up."""
     global _key_path
     _key_path = os.path.join(folder, KEY_FILENAME)
+
+
+def key_path() -> Optional[str]:
+    """Where the key file is kept, or None before start-up named it."""
+    return _key_path
 
 
 def is_key(text: str) -> bool:
@@ -418,3 +433,92 @@ def choose(estimates: list[dict], preference: str, limit_usd: float) -> Optional
     if fastest_near["seconds"] <= cheapest["seconds"] * (1 - BALANCED_TIME_SAVING):
         return fastest_near
     return cheapest
+
+
+# ── Renting ──────────────────────────────────────────────────────────────────
+
+
+def create_instance(
+    key: str, offer_id: int, *, disk_gb: int, onstart: str, label: str
+) -> int:
+    """Rent *offer_id* with :data:`IMAGE`, and answer the new instance's id.
+
+    In SSH mode Vast runs *onstart* in place of the image's own start command.
+
+    Raises:
+        VastRefused: as :func:`_call`, or Vast answered no id.
+    """
+    data = _call(
+        "PUT",
+        f"/api/v0/asks/{int(offer_id)}/",
+        key,
+        {
+            "client_id": "me",
+            "image": IMAGE,
+            "disk": int(disk_gb),
+            "label": label,
+            "onstart": onstart,
+            "runtype": SSH_RUNTYPE,
+            "env": {},
+        },
+    )
+    instance_id = data.get("new_contract")
+    if not data.get("success") or not isinstance(instance_id, int):
+        logger.warning("Vast.ai did not rent offer %s: %s", offer_id, data.get("msg"))
+        raise VastRefused(
+            "Vast.ai did not rent that machine. It may have just been taken."
+        )
+    return instance_id
+
+
+def instance(key: str, instance_id: int) -> Optional[dict]:
+    """The instance as Vast reports it, or None when it is gone.
+
+    Raises:
+        VastRefused: as :func:`_call`.
+    """
+    data = _call("GET", f"/api/v0/instances/{int(instance_id)}/?owner=me", key)
+    found = data.get("instances")
+    return found if isinstance(found, dict) and found else None
+
+
+def ssh_endpoint(found: dict) -> Optional[tuple[str, int]]:
+    """``(host, port)`` to SSH to: the host itself when it maps port 22, else
+    Vast's proxy; None until either is known."""
+    mapped = (found.get("ports") or {}).get("22/tcp") or []
+    if found.get("public_ipaddr") and mapped and mapped[0].get("HostPort"):
+        return str(found["public_ipaddr"]).strip(), int(mapped[0]["HostPort"])
+    if found.get("ssh_host") and found.get("ssh_port"):
+        return str(found["ssh_host"]), int(found["ssh_port"])
+    return None
+
+
+def attach_ssh_key(key: str, instance_id: int, public_key: str) -> None:
+    """Let *public_key* log in to this instance only.
+
+    Raises:
+        VastRefused: as :func:`_call`.
+    """
+    _call(
+        "POST",
+        f"/api/v0/instances/{int(instance_id)}/ssh/",
+        key,
+        {"ssh_key": public_key},
+    )
+
+
+def destroy_instance(key: str, instance_id: int) -> None:
+    """Destroy the instance and everything on it. Fine when it is gone.
+
+    A stopped instance still bills its storage, so PixlStash never stops one.
+
+    Raises:
+        VastRefused: as :func:`_call`, other than for an instance already gone.
+    """
+    try:
+        _call("DELETE", f"/api/v0/instances/{int(instance_id)}/", key, {})
+    except VastRefused as exc:
+        if exc.status == 404:
+            logger.info("Vast.ai instance %s was already gone.", instance_id)
+            return
+        raise

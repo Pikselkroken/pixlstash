@@ -105,6 +105,18 @@
         >
       </div>
 
+      <div class="vsd-field">
+        <FieldLabel>Shut down without PixlStash after</FieldLabel>
+        <Segmented
+          v-model="idleTimeout"
+          full
+          :options="TIMEOUT_OPTIONS"
+          aria-label="Shut down without PixlStash after"
+          data-testid="vast-timeout"
+        />
+        <span class="vsd-hint">{{ timeoutHint }}</span>
+      </div>
+
       <p v-if="error" class="vsd-bad" role="alert">{{ error }}</p>
     </template>
 
@@ -175,6 +187,15 @@ const PREFERENCE_HINTS = {
   fastest: "The quickest finish that stays within your limit.",
 };
 
+// Minutes, as the server stores them; "never" is null there.
+const TIMEOUT_OPTIONS = [
+  { id: "30", label: "30 min" },
+  { id: "120", label: "2 h" },
+  { id: "240", label: "4 h" },
+  { id: "480", label: "8 h" },
+  { id: "never", label: "Never" },
+];
+
 const store = useTrainingComputerStore();
 const vast = computed(() => store.vast);
 const connected = computed(() => Boolean(vast.value?.connected));
@@ -185,6 +206,7 @@ const where = ref(null);
 const chosenCodes = ref([]);
 const preference = ref("balanced");
 const limitText = ref("5");
+const idleTimeout = ref("120");
 const error = ref("");
 const busy = ref(false);
 
@@ -206,6 +228,12 @@ const termsProblem = computed(() => {
   }
   return "";
 });
+
+const timeoutHint = computed(() =>
+  idleTimeout.value === "never"
+    ? "If this computer sleeps or switches off mid-run, the machine keeps running, and billing, until PixlStash starts again."
+    : "If this computer stops talking to the machine for this long (it sleeps, or the run hangs), the machine destroys itself. A run that ends normally is destroyed at once.",
+);
 
 const whereHint = computed(() => {
   if (where.value === "anywhere") {
@@ -238,6 +266,10 @@ watch(
     chosenCodes.value = where.value === "countries" ? [...countries] : [];
     preference.value = saved.preference ?? "balanced";
     limitText.value = String(saved.limit_usd ?? 5);
+    idleTimeout.value =
+      saved.idle_timeout_minutes === null
+        ? "never"
+        : String(saved.idle_timeout_minutes ?? 120);
   },
   { immediate: true },
 );
@@ -276,6 +308,8 @@ async function save() {
       countries,
       preference: preference.value,
       limit_usd: Number(limitText.value),
+      idle_timeout_minutes:
+        idleTimeout.value === "never" ? null : Number(idleTimeout.value),
     });
     close();
   } catch (err) {
