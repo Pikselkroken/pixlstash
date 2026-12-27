@@ -26,6 +26,13 @@ export const COLOUR_SWATCHES = Object.freeze([
   { id: "black", label: "Black", fill: "#1b1b1b" },
 ]);
 
+// More centres of one swatch, as in the backend's `_EXTRA_CENTRES`: navy and
+// royal blue lie nearer the purple centre, and steel blue nearer the grey one.
+const EXTRA_CENTRES = Object.freeze([
+  ["blue", "#1f3a93"],
+  ["blue", "#4a7bb0"],
+]);
+
 /** The slider's range and where it starts, in percent of the picture. */
 export const COLOUR_AMOUNT_MIN = 2;
 export const COLOUR_AMOUNT_MAX = 60;
@@ -94,13 +101,16 @@ export function nearestSwatch(hex) {
   const lab = labOfHex(hex);
   let best = null;
   let bestDistance = Infinity;
-  for (const swatch of COLOUR_SWATCHES) {
-    const centre = labOfHex(swatch.fill);
-    const d = centre.reduce((sum, v, i) => sum + (v - lab[i]) ** 2, 0);
+  const centres = [
+    ...COLOUR_SWATCHES.map(({ id, fill }) => [id, fill]),
+    ...EXTRA_CENTRES,
+  ];
+  for (const [id, fill] of centres) {
+    const d = labOfHex(fill).reduce((sum, v, i) => sum + (v - lab[i]) ** 2, 0);
     if (d < bestDistance) {
       bestDistance = d;
-      best = swatch;
+      best = id;
     }
   }
-  return best;
+  return colourSwatch(best);
 }

@@ -48,8 +48,8 @@ SWATCH_COUNT = len(SWATCHES)
 
 # (swatch name, sRGB centre): more centres for a swatch above. CIELAB bends blue
 # toward purple, so one blue centre lost deep blues to purple and greyish blues
-# to teal and grey. These two count toward "blue". They are not drawn in the
-# frontend, which shows each swatch by its SWATCHES fill.
+# to teal and grey. These two count toward "blue". The frontend draws only the
+# SWATCHES fill; its screen picker has the same two (`colourSwatches.js`).
 _EXTRA_CENTRES: tuple[tuple[str, str], ...] = (
     ("blue", "#1f3a93"),
     ("blue", "#4a7bb0"),
