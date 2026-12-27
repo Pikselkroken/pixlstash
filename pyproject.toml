@@ -194,6 +194,7 @@ pixlstash = [
     "data/training-presets/*.json",
     "data/prompt-presets/*.json",
     "data/ai-toolkit-jobs/built-in/*.json",
+    "data/joycaption/*",
 ]
 
 [tool.ruff]

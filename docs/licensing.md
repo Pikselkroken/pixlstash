@@ -69,6 +69,12 @@ Basics:
 - The pip package and the Windows server installer carry no ffmpeg; they use one
   on `PATH`.
 
+### JoyCaption chat template
+- `pixlstash/data/joycaption/chat_template.jinja` is adapted from
+  `chat_template.json` in the Hugging Face repository
+  `fancyfeast/llama-joycaption-beta-one-hf-llava`. That repository ships the
+  Llama 3.1 Community License as `LLAMA_LICENSE`.
+
 To avoid ambiguity, this file does not assign license by "subject matter".
 Use the license files in each component path (for example `pixlstash/LICENSE`,
 `frontend/LICENSE`, `scripts/LICENSE`, and `tests/LICENSE`) to

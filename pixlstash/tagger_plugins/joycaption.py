@@ -4,6 +4,11 @@ The model is JoyCaption Beta One as GGUF: a quantised Llama 3.1 8B and a
 SigLIP vision projector, pinned by revision and by SHA-256. A pinned
 ``llama-server`` build runs it in a child process (see :mod:`llama_server`),
 so the plugin needs neither torch, transformers nor bitsandbytes.
+
+llama.cpp does not know this model, so three things the original processor
+does are done here: the message puts the picture between the model's two marker
+tokens, the projector file is one with the original's normalisation and
+activation, and the picture is squashed to the vision tower's own size.
 """
 
 from __future__ import annotations
@@ -17,6 +22,7 @@ import tempfile
 import threading
 import time
 from dataclasses import dataclass
+from pathlib import Path
 from typing import Any, Optional
 
 from PIL import Image
@@ -36,6 +42,8 @@ logger = get_logger(__name__)
 
 GGUF_REPO = "concedo/llama-joycaption-beta-one-hf-llava-mmproj-gguf"
 GGUF_REVISION = "acfe6bf78ae4e411cd5c7c8f4a71ba01f26a5b97"
+PROJECTOR_REPO = "filvyb/llama-joycaption-beta-one-hf-llava-GGUF"
+PROJECTOR_REVISION = "e6fcc17ea43a497fd1cbcadf8987ceb4c71977df"
 
 _SYSTEM_PROMPT = "You are a helpful image analysis assistant."
 _DEFAULT_DESCRIPTION_PROMPT = "Write a long detailed description for this image."
@@ -50,8 +58,10 @@ _DEFAULT_TAG_PROMPT = (
 
 @dataclass(frozen=True)
 class GgufFile:
-    """One file of the GGUF repo, pinned by content."""
+    """One file of a Hub repo, pinned by revision and by content."""
 
+    repo: str
+    revision: str
     filename: str
     sha256: str
     size: int
@@ -61,23 +71,33 @@ class GgufFile:
         return self.size // (1024 * 1024)
 
 
+# Not the projector in GGUF_REPO: its header has CLIP's mean and std and
+# use_gelu off, so llama.cpp runs the vision tower with the wrong normalisation
+# and activation.
 _PROJECTOR = GgufFile(
-    "llama-joycaption-beta-one-llava-mmproj-model-f16.gguf",
-    "94002cb5c354c7c9e538e64f37d593db9eceeca2e94573bae6cd3b2bd8bb1952",
-    877771808,
+    PROJECTOR_REPO,
+    PROJECTOR_REVISION,
+    "llama-joycaption-beta-one.mmproj-f16.gguf",
+    "7d1b0f94a1c792ff33cfc77fc230b3d1f5c202208939f6d90658c84095c73080",
+    871494368,
 )
 _WEIGHTS: dict[str, GgufFile] = {
     "q4_k": GgufFile(
+        GGUF_REPO,
+        GGUF_REVISION,
         "Llama-Joycaption-Beta-One-Hf-Llava-Q4_K.gguf",
         "e8ae55dd07e61d541ab741d6ed63e7810192cea65d7ef8cda69b2a99fb06dc15",
         4920735936,
     ),
     "q8_0": GgufFile(
+        GGUF_REPO,
+        GGUF_REVISION,
         "Llama-Joycaption-Beta-One-Hf-Llava-Q8_0.gguf",
         "914fccbc28d0bdf87bab2937f58707bbc33556021664cd16a9666607d4058b99",
         8540772544,
     ),
 }
+_HUB_REPOS = frozenset(gguf.repo for gguf in (*_WEIGHTS.values(), _PROJECTOR))
 DEFAULT_PRECISION = "q4_k"
 # What a setting saved by the transformers build means now. NF4 was the 4-bit
 # default; the 8-bit and 16-bit choices get the 8-bit file, the closest one
@@ -97,6 +117,17 @@ _BASE_VRAM_MB = _WEIGHTS[DEFAULT_PRECISION].size_mb + _PROJECTOR.size_mb + _COMP
 _CPU_ANSWER_TIMEOUT_S = 1800.0
 _GPU_ANSWER_TIMEOUT_S = 300.0
 _ALL_LAYERS = 999
+
+_CHAT_TEMPLATE = (
+    Path(__file__).resolve().parent.parent / "data/joycaption/chat_template.jinja"
+)
+_PICTURE_SIZE = (384, 384)
+# The model was trained with these two tokens around the picture. The message
+# carries them because the chat template never sees a picture part: before it
+# runs, llama-server joins the parts into one text, with no newline next to a
+# picture.
+_PICTURE_START = "<|reserved_special_token_70|>"
+_PICTURE_END = "<|reserved_special_token_71|>"
 
 _VIDEO_EXTS = frozenset({".mp4", ".avi", ".mov", ".mkv", ".webm", ".flv", ".wmv"})
 
@@ -125,13 +156,14 @@ def footprint_mb(precision: str, slots: int) -> int:
     )
 
 
-def _resize_to_max_dim(image: Image.Image, max_dim: int) -> Image.Image:
-    """Return *image* resized so its longest side is at most *max_dim* pixels."""
-    if max(image.size) <= max_dim:
-        return image
-    ratio = max_dim / max(image.size)
-    new_size = (int(image.size[0] * ratio), int(image.size[1] * ratio))
-    return image.resize(new_size, Image.LANCZOS)
+def _squash(image: Image.Image) -> Image.Image:
+    """*image* as the model was trained to see it: 384x384, the shape ignored.
+
+    It looks wrong and is right. The original's processor squashes every
+    picture into this square, and its author says not to pad. llama.cpp pads,
+    but it leaves a picture that already has this size alone.
+    """
+    return image.resize(_PICTURE_SIZE, Image.LANCZOS)
 
 
 def _image_url(image: Image.Image) -> str:
@@ -217,7 +249,7 @@ def _verify(path: str, gguf: GgufFile) -> None:
     if size != gguf.size:
         _discard(path)
         raise RuntimeError(
-            f"{GGUF_REPO}/{gguf.filename} is {size} bytes, not the pinned "
+            f"{gguf.repo}/{gguf.filename} is {size} bytes, not the pinned "
             f"{gguf.size}. It was deleted; it is downloaded again on the next try."
         )
     with _STAMPS_LOCK:
@@ -231,7 +263,7 @@ def _verify(path: str, gguf: GgufFile) -> None:
         if got != gguf.sha256:
             _discard(path)
             raise RuntimeError(
-                f"{GGUF_REPO}/{gguf.filename} has SHA-256 {got}, not the pinned "
+                f"{gguf.repo}/{gguf.filename} has SHA-256 {got}, not the pinned "
                 f"{gguf.sha256}. It was deleted; it is downloaded again on the "
                 "next try."
             )
@@ -241,11 +273,11 @@ def _verify(path: str, gguf: GgufFile) -> None:
 
 def _verified_gguf(files: list[GgufFile]) -> list[str]:
     """Paths to *files*, downloaded on a miss, each checked against its pin."""
-    paths = hub_files_local_first(
-        GGUF_REPO, [gguf.filename for gguf in files], GGUF_REVISION
-    )
-    for gguf, path in zip(files, paths):
+    paths = []
+    for gguf in files:
+        path = hub_files_local_first(gguf.repo, [gguf.filename], gguf.revision)[0]
         _verify(path, gguf)
+        paths.append(path)
     return paths
 
 
@@ -258,7 +290,7 @@ def _cached_gguf(files: list[GgufFile]) -> list[str] | None:
     for gguf in files:
         try:
             path = try_to_load_from_cache(
-                GGUF_REPO, gguf.filename, revision=GGUF_REVISION
+                gguf.repo, gguf.filename, revision=gguf.revision
             )
         except (OSError, ValueError) as exc:
             logger.warning(
@@ -380,8 +412,10 @@ class JoyCaptionService:
             {
                 "role": "user",
                 "content": [
+                    {"type": "text", "text": _PICTURE_START},
                     {"type": "image_url", "image_url": {"url": _image_url(image)}},
-                    {"type": "text", "text": prompt},
+                    # lstrip: the original template does it too.
+                    {"type": "text", "text": _PICTURE_END + prompt.lstrip()},
                 ],
             },
         ]
@@ -487,6 +521,7 @@ class JoyCaptionService:
             gpu_layers=_ALL_LAYERS if gpu else 0,
             slots=self._slots,
             context_per_slot=_CONTEXT_PER_SLOT,
+            chat_template=_CHAT_TEMPLATE.read_text(encoding="utf-8"),
         )
         logger.info(
             "[JoyCaption] Starting llama.cpp %s (%s) with %s, %d slot(s), on the %s",
@@ -598,6 +633,12 @@ class JoyCaptionPlugin(TaggerPlugin):
             # composite of Llama-3.1-8B-Instruct and a google/siglip2 vision
             # tower (Apache-2.0). The Llama terms are the restrictive half.
             "license": "Llama 3.1 Community License (inherited from the source model)",
+        },
+        {
+            # The vision projector. A literal for the same reason.
+            "name": "filvyb/llama-joycaption-beta-one-hf-llava-GGUF",
+            # The repo's own tag is "llama3.1", and it ships that licence.
+            "license": "Llama 3.1 Community License",
         },
     ]
     supports_tags: bool = True
@@ -772,9 +813,11 @@ class JoyCaptionPlugin(TaggerPlugin):
             progress_callback: Unused; the Hub client reports its own progress.
         """
         precision = resolve_precision((parameters or {}).get("precision"))
-        logger.info("[JoyCaption] Downloading %s (%s) …", GGUF_REPO, precision)
-        _verified_gguf([_WEIGHTS[precision], _PROJECTOR])
-        logger.info("[JoyCaption] Download complete: %s (%s)", GGUF_REPO, precision)
+        files = [_WEIGHTS[precision], _PROJECTOR]
+        names = ", ".join(f"{gguf.repo}/{gguf.filename}" for gguf in files)
+        logger.info("[JoyCaption] Downloading %s …", names)
+        _verified_gguf(files)
+        logger.info("[JoyCaption] Download complete: %s", names)
 
     def init(self, parameters: dict[str, Any]) -> None:
         """Start the server with the requested precision.
@@ -812,7 +855,7 @@ class JoyCaptionPlugin(TaggerPlugin):
         return self._service.is_loaded()
 
     def list_downloaded_artifacts(self) -> list[dict[str, Any]]:
-        """The GGUF repo in the Hub cache and the llama.cpp builds."""
+        """The GGUF repos in the Hub cache, as one entry, and the llama.cpp builds."""
         from huggingface_hub import (  # type: ignore[import]
             CacheNotFound,
             scan_cache_dir,
@@ -820,17 +863,19 @@ class JoyCaptionPlugin(TaggerPlugin):
 
         artifacts: list[dict[str, Any]] = []
         try:
-            for repo in scan_cache_dir().repos:
-                if repo.repo_id == GGUF_REPO:
-                    artifacts.append(
-                        {
-                            # "name" is what the delete route matches on.
-                            "name": "base",
-                            "id": "base",
-                            "label": "Model (GGUF)",
-                            "size_bytes": repo.size_on_disk,
-                        }
-                    )
+            cached = [
+                repo for repo in scan_cache_dir().repos if repo.repo_id in _HUB_REPOS
+            ]
+            if cached:
+                artifacts.append(
+                    {
+                        # "name" is what the delete route matches on.
+                        "name": "base",
+                        "id": "base",
+                        "label": "Model (GGUF)",
+                        "size_bytes": sum(repo.size_on_disk for repo in cached),
+                    }
+                )
         except CacheNotFound as exc:
             # The usual case before the first download.
             logger.debug("No HuggingFace cache yet, so no JoyCaption: %s", exc)
@@ -872,7 +917,7 @@ class JoyCaptionPlugin(TaggerPlugin):
                 *[
                     rev.commit_hash
                     for repo in cache_info.repos
-                    if repo.repo_id == GGUF_REPO
+                    if repo.repo_id in _HUB_REPOS
                     for rev in repo.revisions
                 ]
             )
@@ -987,7 +1032,7 @@ class JoyCaptionPlugin(TaggerPlugin):
                 continue
             try:
                 image = Image.open(path_str).convert("RGB")
-                image = _resize_to_max_dim(image, max_dim=512)
+                image = _squash(image)
             except Exception as exc:
                 logger.warning(
                     "[JoyCaption] Failed to load image %s: %s", path_str, exc
@@ -1046,7 +1091,7 @@ class JoyCaptionPlugin(TaggerPlugin):
                 continue
             try:
                 image = Image.open(path_str).convert("RGB")
-                image = _resize_to_max_dim(image, max_dim=640)
+                image = _squash(image)
             except Exception as exc:
                 logger.warning(
                     "[JoyCaption] Description failed for %s: %s", path_str, exc

@@ -20,3 +20,4 @@ recursive-include pixlstash/data/comfyui-pack *
 recursive-include pixlstash/data/training-presets *.json
 recursive-include pixlstash/data/prompt-presets *.json
 recursive-include pixlstash/data/ai-toolkit-jobs/built-in *.json
+recursive-include pixlstash/data/joycaption *

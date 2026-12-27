@@ -858,13 +858,15 @@ def test_our_own_downloaders_repos_are_facts_not_guesses():
     from pixlstash.services.model_features import OUR_REPOS, feature_for_repo
     from pixlstash.tagger_plugins.wd14 import WD14_HF_REPO
     from pixlstash.tagger_plugins.pixlstash_tagger import PIXLSTASH_TAGGER_HF_REPO
-    from pixlstash.tagger_plugins.joycaption import GGUF_REPO
+    from pixlstash.tagger_plugins.joycaption import GGUF_REPO, PROJECTOR_REPO
 
     assert WD14_HF_REPO in OUR_REPOS
     assert PIXLSTASH_TAGGER_HF_REPO in OUR_REPOS
     assert GGUF_REPO in OUR_REPOS
+    assert PROJECTOR_REPO in OUR_REPOS
     assert feature_for_repo(_repo(WD14_HF_REPO)) == "tagger"
     assert feature_for_repo(_repo(GGUF_REPO)) == "captioner"
+    assert feature_for_repo(_repo(PROJECTOR_REPO)) == "captioner"
 
 
 def test_a_base_model_in_the_shipped_table_needs_no_guess():
