@@ -833,11 +833,13 @@ class TaskRunner:
                     last.filename,
                     last.lineno,
                     last.name,
-                    exc,
+                    # Text, not the exception: a handler that keeps records
+                    # would keep its traceback and the failed batch with it.
+                    str(exc),
                     (last.line or "").strip(),
                 )
             else:
-                logger.warning("Task %s (%s) failed: %s", task.id, task.type, exc)
+                logger.warning("Task %s (%s) failed: %s", task.id, task.type, str(exc))
         finally:
             with self._active_task_lock:
                 self._active_tasks.pop(thread_ident, None)
@@ -867,8 +869,9 @@ class TaskRunner:
                 # long-lived object (about half a million on a running server)
                 # while it holds the GIL: about 0.25 s after every task, with
                 # every route waiting. What it found was a few hundred
-                # SQLAlchemy objects in cycles, never picture memory, which
-                # reference counting frees when the task lets go of it.
+                # SQLAlchemy objects in cycles. A task's pictures and tensors
+                # are freed by reference counting when the task lets go of
+                # them, a failed one's too (see the end of this method).
                 # Python's own collector takes the cycles in its own time.
                 if platform.system().lower().startswith("linux"):
                     try:
@@ -902,6 +905,10 @@ class TaskRunner:
                 elapsed_s,
             )
             self._fire_task_complete_callbacks(task, error)
+            # The error's traceback holds this frame, so keeping it is a cycle
+            # that only a garbage collection frees, with the failed batch's
+            # tensors and pictures in the frames below.
+            error = None
 
     def _fail_unhandled(self, task: BaseTask, exc: Exception | SystemExit) -> None:
         """Fail a task the worker could not finish, and keep the worker going.
