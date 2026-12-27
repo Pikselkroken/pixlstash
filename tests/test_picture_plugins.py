@@ -1,6 +1,7 @@
 import asyncio
 import logging
 import os
+import sqlite3
 import subprocess
 import sys
 import tempfile
@@ -15,8 +16,10 @@ from io import BytesIO
 
 from fastapi.testclient import TestClient
 from PIL import Image
+from sqlalchemy.exc import OperationalError
 from sqlmodel import Session, select
 
+from pixlstash.database import DATABASE_ERROR_TEXT
 from pixlstash.db_models import make_description_sentinel
 from pixlstash.db_models.picture_set import PictureSet, PictureSetMember
 from pixlstash.utils.image_processing import ffmpeg_utils
@@ -2589,6 +2592,33 @@ def test_a_plugin_that_calls_sys_exit_fails_its_run_not_the_server(monkeypatch):
     progress = [data for event, data in events if event == EventType.PLUGIN_PROGRESS]
     assert [data["status"] for data in progress] == ["started", "failed"]
     assert progress[-1]["message"] == "SystemExit: 3"
+
+
+def test_a_plugin_run_stopped_by_a_database_error_is_told_without_its_sql(
+    monkeypatch,
+):
+    from pixlstash.event_types import EventType
+
+    def apply(*_args, **_kwargs):
+        raise OperationalError(
+            "INSERT INTO picture (file_path) VALUES (?)",
+            ("private-name.png",),
+            sqlite3.OperationalError("database is locked"),
+        )
+
+    monkeypatch.setattr(plugin_service, "get_image_plugin_manager", _FoundPluginManager)
+    monkeypatch.setattr(plugin_service, "apply_plugin_to_pictures", apply)
+    events = []
+    server = _leased_server(lambda event, data: events.append((event, data)))
+
+    with pytest.raises(RuntimeError) as failure:
+        asyncio.run(
+            plugin_service.run_plugin_on_pictures(server, "example-plugin", [1], {})
+        )
+
+    assert str(failure.value) == DATABASE_ERROR_TEXT
+    progress = [data for event, data in events if event == EventType.PLUGIN_PROGRESS]
+    assert progress[-1]["message"] == DATABASE_ERROR_TEXT
 
 
 def test_a_cancelled_plugin_run_keeps_its_library_until_the_worker_ends(
