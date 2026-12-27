@@ -1439,11 +1439,11 @@ class Picture(LibraryScoped, table=True):
                 )
                 # SQLite reads a page in order from a partial leader index only
                 # when the query says `deleted = 0` as the index does; the
-                # filter's `deleted IS 0` does not count. Only the hidden tags
-                # may narrow such a page: with a filter that few pictures match,
-                # filling it walks most of the index and is slower than sorting.
+                # filter's `deleted IS 0` does not count. Only an unfiltered grid
+                # gains: when a filter leaves out many pictures, filling a page
+                # walks most of the index and can be slower than sorting.
                 narrowing = predicate_filter.model_copy(
-                    update={"hidden_tags_filter": None, "include_deleted": True}
+                    update={"include_deleted": True}
                 ).predicates(stack_scope)
                 if not (
                     include_deleted

@@ -259,7 +259,7 @@ def test_character_features_rollup_is_served_by_its_partial_index(tmp_path):
     "filters, in_order",
     [
         ({"format": []}, True),
-        ({"hidden_tags_filter": ["hidden"]}, True),
+        ({"hidden_tags_filter": ["hidden"]}, False),
         ({"tags_filter": ["rare"]}, False),
         ({"import_source_folder": "/home/me/in"}, False),
         ({"comfyui_models_filter": ["rare.safetensors"]}, False),
@@ -273,8 +273,8 @@ def test_only_an_unfiltered_smart_score_page_walks_its_stack_leader_index(
     SQLite uses a partial index only when the query's WHERE implies the index's
     WHERE term by term, and ``deleted IS 0`` does not imply the index's
     ``deleted = 0``. Smart score has no other grid index, so without this one
-    every kept picture is sorted for each page. A filter that few pictures match
-    must not walk it: filling that page reads most of the index row by row.
+    every kept picture is sorted for each page. A filtered page must not walk it:
+    when the filter leaves out many pictures, that reads most of the index.
     """
     with Vault(image_root=str(tmp_path)) as vault:
         _seed(vault, tmp_path, count=12, with_faces=False, done=10)
