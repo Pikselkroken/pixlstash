@@ -1808,42 +1808,7 @@ def select_pictures_for_listing(
             # "UNASSIGNED" means pictures with no project (project_id IS NULL).
             # A numeric value filters to that specific project.
             if project_id_raw == "UNASSIGNED":
-
-                def get_unassigned_project_ids(session):
-                    from pixlstash.db_models.picture import Picture as Pic
-
-                    rows = session.exec(
-                        select(Pic.id).where(
-                            project_unassigned_clause(Pic),
-                            Pic.deleted.is_(False),
-                        )
-                    ).all()
-                    return list(rows)
-
-                project_pic_ids = server.vault.db.run_immediate_read_task(
-                    get_unassigned_project_ids
-                )
-                if not project_pic_ids:
-                    return _empty_result()
-                existing_ids = query_params.get("id")
-                # See the comment on the analogous check in the set_filter_ids
-                # branch above: `existing_ids` may already be `[]` (a real
-                # "nothing matches this token's scope" result), which is
-                # falsy but distinct from "no id filter was ever set" (None).
-                if existing_ids is not None:
-                    # existing_ids may be a list of strings (query params, or
-                    # ids populated by an earlier filter such as
-                    # scope_picture_id, shared_only, or split -- all of which
-                    # stringify their ids), while project_pic_ids is always
-                    # list[int] (from select(Pic.id)). Intersecting the two
-                    # directly with mismatched types silently yields an empty
-                    # set every time, so `?id=5&project_id=UNASSIGNED` returned
-                    # nothing instead of the matching picture. Normalize to int
-                    # first, mirroring the set_filter_ids / character branches.
-                    existing_id_set = {int(i) for i in existing_ids if str(i).isdigit()}
-                    query_params["id"] = list(existing_id_set & set(project_pic_ids))
-                else:
-                    query_params["id"] = project_pic_ids
+                query_params["project_id"] = None
             else:
                 try:
                     query_params["project_id"] = int(project_id_raw)

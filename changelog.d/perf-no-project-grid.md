@@ -1,0 +1,1 @@
+- Pictures that are in no project now load faster in a large library.
