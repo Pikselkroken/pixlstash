@@ -2570,6 +2570,11 @@ def test_a_reference_cluster_chooses_the_reference_faces(client):
     assert too_many.status_code == 422, too_many.text
 
     cluster_url = f"{API_PREFIX}/characters/{character_id}/reference-cluster"
+    before = [
+        [m["picture_id"] for m in c["members"]]
+        for c in client.get(clusters_url).json()["clusters"]
+    ]
+    assert client.get(clusters_url).json()["reference"] is None
     put = client.put(cluster_url, json={"picture_ids": b_ids})
     assert put.status_code == 200, put.text
     assert put.json()["picture_ids"] == sorted(b_ids)
@@ -2578,10 +2583,29 @@ def test_a_reference_cluster_chooses_the_reference_faces(client):
 
     body = client.get(clusters_url).json()
     assert body["reference_cluster"] == sorted(b_ids)
-    first = body["clusters"][0]
-    assert first["is_reference"] and first["reference_share"] == 1.0
-    assert first["members"][0]["picture_id"] == b_centre
-    assert body["clusters"][1]["similarity_to_reference"] < 0.45
+    # The automatic clusters keep their order and numbers; the reference has
+    # its own entry, ranked round its own centre when none was chosen.
+    assert [[m["picture_id"] for m in c["members"]] for c in body["clusters"]] == before
+    (picked,) = [c for c in body["clusters"] if c["is_reference"]]
+    assert picked["reference_share"] == 1.0
+    (other,) = [c for c in body["clusters"] if not c["is_reference"]]
+    assert other["similarity_to_reference"] < 0.45
+    assert body["reference_centre"] is None
+    saved = body["reference"]
+    assert sorted(m["picture_id"] for m in saved["members"]) == sorted(b_ids)
+    assert saved["members"][0]["picture_id"] == b_centre
+
+    # Picked round another face: the entry ranks round that face.
+    edge = b_ids[-1] if b_ids[-1] != b_centre else b_ids[0]
+    put = client.put(cluster_url, json={"picture_ids": b_ids, "centre": edge})
+    assert put.status_code == 200, put.text
+    body = client.get(clusters_url).json()
+    assert body["reference_centre"] == edge
+    assert body["reference"]["members"][0]["picture_id"] == edge
+    assert body["reference"]["members"][0]["centrality"] == 1.0
+    outside = client.put(cluster_url, json={"picture_ids": b_ids, "centre": a_ids[0]})
+    assert outside.status_code == 422, outside.text
+    assert client.get(clusters_url).json()["reference_centre"] == edge
 
     # A picture without the person's face is refused, and nothing is stored.
     bad = client.put(cluster_url, json={"picture_ids": [b_ids[0], 999999]})
