@@ -8753,10 +8753,10 @@ watch(
 const emptyStateTitle = computed(() => {
   if (gridFetchPending.value) return "Loading…";
   if (imagesError.value) return "Couldn't load pictures";
-  if (isSetOverlapView.value) {
+  if (isSetOverlapView.value && !searchStore.isSearchActive) {
     return "No overlap";
   }
-  if (isScrapheapView.value) {
+  if (isScrapheapView.value && !searchStore.isSearchActive) {
     return "No pictures in the scrap heap";
   }
   // A text search that found nothing names the search. It names the filters
@@ -8778,10 +8778,10 @@ const emptyStateTitle = computed(() => {
 const emptyStateSubtitle = computed(() => {
   if (gridFetchPending.value) return "";
   if (imagesError.value) return imagesError.value;
-  if (isSetOverlapView.value) {
+  if (isSetOverlapView.value && !searchStore.isSearchActive) {
     return "The picture sets have no overlap.";
   }
-  if (isScrapheapView.value) {
+  if (isScrapheapView.value && !searchStore.isSearchActive) {
     return "Are all your pictures that good?";
   }
   if (searchStore.isSearchActive && !filterStripVisible.value) {

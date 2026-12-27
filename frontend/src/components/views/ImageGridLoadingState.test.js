@@ -416,4 +416,27 @@ describe("a text search that found nothing", () => {
     );
     expect(subtitle(wrapper)).toContain("Try clearing filters");
   });
+
+  // Both views have words of their own for a view that holds nothing.
+  it.each([
+    [
+      "the Scrapheap",
+      { selectedCharacter: "SCRAPHEAP" },
+      "No pictures in the scrap heap",
+    ],
+    ["a set overlap", { selectedSetIds: [1, 2] }, "No overlap"],
+  ])(
+    "names the search in %s too, and only while one is on",
+    async (_, view, own) => {
+      const wrapper = await searchFindsNothing("lion");
+      Object.assign(useSelectionStore(), view);
+      await wait(500);
+      expect(cardText(wrapper)).toContain('No pictures match "lion"');
+      expect(subtitle(wrapper)).toBe("Try other words, or clear the search.");
+
+      useSearchStore().searchQuery = "";
+      await wait(500);
+      expect(cardText(wrapper)).toContain(own);
+    },
+  );
 });
