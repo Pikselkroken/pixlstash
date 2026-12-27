@@ -658,6 +658,18 @@ describe("skip", () => {
     expect(store.reopenableSkipsFor(1)).toBe(0);
   });
 
+  it("loads the next page when the last loaded card was already gone", async () => {
+    const store = useReviewSessionsStore();
+    seedSession(store, item);
+    const next = { ...item, id: 78, picture_id: 901 };
+    apiClient.post.mockRejectedValueOnce({ response: { status: 404 } });
+    apiClient.get.mockResolvedValueOnce({ data: { items: [next] } });
+
+    await store.skip();
+
+    expect(store.queues[1].items.map((i) => i.id)).toEqual([78]);
+  });
+
   it("rolls back on a real failure", async () => {
     const store = useReviewSessionsStore();
     seedSession(store, item);
