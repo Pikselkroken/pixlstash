@@ -4197,6 +4197,10 @@ async function revokeAllShares(resourceType, resourceId) {
     sharedProjectIds.value = new Set(sharedProjectIds.value);
   } catch (e) {
     console.error("[SideBar] revokeAllShares error:", e);
+    noticeStore.error(
+      `Couldn't revoke those share links. They may still work. ${noticeDetail(e)}`,
+      { key: "revoke-shares-error" },
+    );
   }
 }
 

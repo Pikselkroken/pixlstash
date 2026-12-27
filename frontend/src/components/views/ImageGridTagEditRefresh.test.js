@@ -302,3 +302,19 @@ describe("tagging or describing a selection that the server refuses", () => {
     vi.restoreAllMocks();
   });
 });
+
+describe("revoking a picture's share links", () => {
+  it("says the links may still work when the server refuses", async () => {
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    const wrapper = mountGrid();
+    await vi.advanceTimersByTimeAsync(3000);
+    apiDelete.mockRejectedValue(new Error("Network Error"));
+    wrapper.vm.revokeSharesPending = { pictureId: 7 };
+    await wrapper.vm.confirmRevokePictureShares();
+    expect(useNoticeStore().notices.map((n) => n.text)).toEqual([
+      "Couldn't revoke those share links. They may still work. Network Error",
+    ]);
+    wrapper.unmount();
+    vi.restoreAllMocks();
+  });
+});

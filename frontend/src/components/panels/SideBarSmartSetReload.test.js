@@ -15,6 +15,7 @@ import { mount, flushPromises } from "@vue/test-utils";
 
 const apiGet = vi.fn();
 const apiPatch = vi.fn();
+const apiDelete = vi.fn();
 
 vi.mock("../../utils/apiClient", async () => {
   const { ref: makeRef } = await import("vue");
@@ -24,7 +25,7 @@ vi.mock("../../utils/apiClient", async () => {
       post: vi.fn().mockResolvedValue({ data: {} }),
       patch: (...args) => apiPatch(...args),
       put: vi.fn().mockResolvedValue({ data: {} }),
-      delete: vi.fn().mockResolvedValue({ data: {} }),
+      delete: (...args) => apiDelete(...args),
     },
     onSessionReset: () => () => {},
     activateShareToken: vi.fn(),
@@ -113,6 +114,8 @@ beforeEach(() => {
   apiGet.mockReset();
   apiPatch.mockReset();
   apiPatch.mockResolvedValue({ data: {} });
+  apiDelete.mockReset();
+  apiDelete.mockResolvedValue({ data: {} });
 });
 
 describe("smart-set actions read the grid again (#2148)", () => {
@@ -192,5 +195,15 @@ describe("a refused change to a set or person says why", () => {
     refuse(500, "The library is busy.");
     await act(wrapper.vm);
     expect(errors()).toEqual([`${text} The library is busy.`]);
+  });
+
+  it("says the share links may still work when they were not revoked", async () => {
+    const wrapper = await mountSidebar();
+    apiDelete.mockRejectedValue(new Error("Network Error"));
+    wrapper.vm.openRevokeSharesDialog("picture_set", PLAIN.id, PLAIN.name);
+    await wrapper.vm.confirmRevokeShares();
+    expect(errors()).toEqual([
+      "Couldn't revoke those share links. They may still work. Network Error",
+    ]);
   });
 });
