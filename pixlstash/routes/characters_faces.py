@@ -307,7 +307,6 @@ def create_router(server) -> APIRouter:
                     # could choose a different person under another reducer.
                     faces_to_assign.append(face)
             selection_picture_ids = []
-            waiting_picture_ids = []
             if picture_ids:
                 selection_picture_ids = expand_picture_ids_to_stacks(
                     session, picture_ids
@@ -421,7 +420,6 @@ def create_router(server) -> APIRouter:
                             # Extraction not yet run; defer assignment until it does.
                             pic = session.get(Picture, pic_id)
                             if pic is not None:
-                                waiting_picture_ids.append(int(pic_id))
                                 pic.pending_character_id = character_id
                                 session.add(pic)
                                 pending_picture_ids.append(int(pic_id))
@@ -497,7 +495,7 @@ def create_router(server) -> APIRouter:
                 # Pictures that still wait for their faces join now, as an import
                 # onto the person does: nothing joins them once a face is found.
                 joined = {int(face.picture_id) for face in unique_faces}
-                joined.update(waiting_picture_ids)
+                joined.update(pending_picture_ids)
                 # A stack moves as a unit, its members without a new face too.
                 assigned_picture_ids = expand_picture_ids_to_stacks(session, joined)
                 project_ids = character_project_ids(session, character_id)
