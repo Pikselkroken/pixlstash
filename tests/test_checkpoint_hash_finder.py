@@ -21,7 +21,11 @@ import threading
 import pytest
 
 from pixlstash.hub.workflows import model_ghost_names
-from pixlstash.services.model_shelf_service import fetch_models, resolve_recipe_models
+from pixlstash.services.model_shelf_service import (
+    fetch_models,
+    resolve_recipe_models,
+    update_models,
+)
 from pixlstash.services.model_workflow_sets import (
     WorkflowSetRefusedError,
     create_set,
@@ -393,6 +397,37 @@ class TestCollisionIsAMerge:
         (surviving,) = rows(hub)
         assert surviving["id"] == first_id
         assert surviving["icon_sha256"] == icon
+
+    @pytest.mark.parametrize(
+        "kept, dropped, expected",
+        [
+            pytest.param(None, "adapter", ("adapter", "lora", 1), id="dropped-row"),
+            pytest.param("vae", "adapter", ("vae", None, 1), id="both-rows"),
+            pytest.param(None, None, ("checkpoint", None, 0), id="neither-row"),
+        ],
+    )
+    def test_the_merge_keeps_the_file_kind_a_person_decided(
+        self, hub, tmp_path, kept, dropped, expected
+    ):
+        first = write_model(tmp_path / "one" / "a.safetensors")
+        second = write_model(tmp_path / "two" / "b.safetensors")
+        digest = hashlib.sha256(second.read_bytes()).hexdigest()
+        first_id = register(hub, first)
+        second_id = register(hub, second, sha256=digest)
+        if kept:
+            update_models(hub, [first_id], {"file_kind": kept})
+        if dropped:
+            update_models(hub, [second_id], {"file_kind": dropped, "kind": "lora"})
+
+        CheckpointHashTask(hub, [queued(hub, first_id, first)]).run()
+
+        (surviving,) = rows(hub)
+        assert surviving["id"] == first_id
+        assert (
+            surviving["file_kind"],
+            surviving["kind"],
+            surviving["file_kind_decided"],
+        ) == expected
 
     def test_the_merge_never_overwrites_what_the_survivor_already_knew(
         self, hub, tmp_path

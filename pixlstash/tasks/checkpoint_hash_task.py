@@ -156,7 +156,8 @@ class CheckpointHashTask(BaseTask):
         it has no value for from the row being dropped, so a base model somebody
         typed is not lost to the merge. The identified base model is not a
         blank-filling column: the pair with the stronger source wins, so a
-        person's answer on the dropped row beats a guess on the survivor.
+        person's answer on the dropped row beats a guess on the survivor. The
+        file kind follows the same rule: a kind a person decided wins.
 
         There is deliberately no filesystem call here. "Which path exists" was
         the old way of choosing between two paths only one column could hold;
@@ -166,7 +167,8 @@ class CheckpointHashTask(BaseTask):
         columns = (
             "id, filename, display_name, base_model, trigger_words, "
             "training_step, param_count, file_size, stack_id, family, quant, "
-            "weights_id, base_model_canonical, base_model_source, icon_sha256"
+            "weights_id, base_model_canonical, base_model_source, icon_sha256, "
+            "file_kind, kind, file_kind_decided"
         )
         holder = conn.execute(
             f"SELECT {columns} FROM model WHERE sha256 = ?", (digest,)
@@ -280,6 +282,13 @@ class CheckpointHashTask(BaseTask):
                     doomed["base_model_source"],
                     survivor["id"],
                 ),
+            )
+        if doomed["file_kind_decided"] and not survivor["file_kind_decided"]:
+            # With `kind`, which an adapter must have.
+            conn.execute(
+                "UPDATE model SET file_kind = ?, kind = ?, file_kind_decided = 1 "
+                "WHERE id = ?",
+                (doomed["file_kind"], doomed["kind"], survivor["id"]),
             )
         logger.info(
             "Merged model %s into %s on sha256 %s; %d location(s) moved across.",
