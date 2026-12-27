@@ -55,10 +55,7 @@ from pixlstash.services.project_membership_service import (
     set_character_projects,
 )
 from pixlstash.services.layout_move_service import rename_entity_folders
-from pixlstash.services.set_lock_service import (
-    enforce_set_not_locked,
-    locked_picture_ids,
-)
+from pixlstash.services.set_lock_service import enforce_set_not_locked
 from pixlstash.services.stack_membership import expand_picture_ids_to_stacks
 from pixlstash.tasks.face_extraction_task import CROP_EXPAND_SCALE
 from pixlstash.routes._helpers import (
@@ -1046,15 +1043,11 @@ def create_router(server) -> APIRouter:
                     )
                 previous_name = character.name
                 updated = False
-                # Tracked apart from ``updated`` because the invalidation below
-                # is about IDENTITY: the name and description are baked into
-                # every derived caption and text embedding of this person's
-                # pictures, so changing them has to throw those away. The
-                # thumbnail pin is not identity - it decides which existing crop
-                # is shown - and letting it flip this flag would null the
-                # description and text_embedding of EVERY picture the person
-                # appears in on a single click, deleting hand-written
-                # descriptions and queueing a library-wide re-derive.
+                # Tracked apart from ``updated``: the text embedding of every
+                # picture this person appears in holds their name and
+                # description (``Picture.text_embedding_data``), so only a
+                # change to those makes it stale. It holds neither their
+                # projects nor the thumbnail pin.
                 identity_changed = False
                 if name is not None and name != character.name:
                     character.name = name
@@ -1107,12 +1100,7 @@ def create_router(server) -> APIRouter:
                         session, character, target_project_ids
                     )
                     updated = updated or project_change.changed
-                    # A project move invalidated the derived fields before the
-                    # pin existed; keep it doing so. The pin is the ONLY thing
-                    # this change takes out of that set.
-                    identity_changed = identity_changed or project_change.changed
                 local_project_membership_updated = False
-                cleared_description_ids: list[int] = []
                 if updated:
                     session.add(character)
 
@@ -1140,11 +1128,8 @@ def create_router(server) -> APIRouter:
                         )
                         local_project_membership_updated = bool(picture_ids)
 
-                    # Invalidate machine-derived fields for this character's
-                    # pictures so they are re-derived after the change. The text
-                    # embedding is machine-derived (rule 4) and always cleared, but
-                    # the description is frozen on a locked picture (rule 3): skip
-                    # clearing it there. Character reassignment itself stays allowed.
+                    # Only the embedding is made again. No caption is built from
+                    # the person, and it may be text somebody typed.
                     if identity_changed:
                         character_pic_ids = [
                             face.picture_id
@@ -1153,16 +1138,9 @@ def create_router(server) -> APIRouter:
                             ).all()
                             if face.picture_id is not None
                         ]
-                        locked_pics = locked_picture_ids(session, character_pic_ids)
                         for pic_id in character_pic_ids:
                             pic = session.get(Picture, pic_id)
                             if pic:
-                                if (
-                                    pic.id not in locked_pics
-                                    and pic.description is not None
-                                ):
-                                    pic.description = None
-                                    cleared_description_ids.append(pic.id)
                                 pic.text_embedding = None
                                 session.add(pic)
 
@@ -1196,17 +1174,9 @@ def create_router(server) -> APIRouter:
                 # (and its attributes expired) by the time the handler returns.
                 payload = character.model_dump(exclude_unset=False)
                 payload["project_ids"] = character_project_ids(session, id)
-                return (
-                    payload,
-                    local_project_membership_updated,
-                    cleared_description_ids,
-                )
+                return payload, local_project_membership_updated
 
-            (
-                char,
-                project_membership_updated,
-                cleared_description_ids,
-            ) = server.vault.db.run_task(
+            char, project_membership_updated = server.vault.db.run_task(
                 alter_char,
                 id,
                 name,
@@ -1218,17 +1188,6 @@ def create_router(server) -> APIRouter:
                 EventType.CHANGED_CHARACTERS,
                 {"origin_client_id": origin_client_id},
             )
-            if cleared_description_ids:
-                # The rail and an open lightbox re-read the description on this
-                # event; without it they keep showing the cleared text.
-                server.vault.notify(
-                    EventType.CHANGED_DESCRIPTIONS,
-                    {
-                        "picture_ids": cleared_description_ids,
-                        "origin_client_id": origin_client_id,
-                        "change_kind": "updated",
-                    },
-                )
             if project_membership_updated:
                 server.vault.notify(
                     EventType.CHANGED_PICTURES,
