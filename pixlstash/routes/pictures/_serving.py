@@ -13,7 +13,7 @@ lives here.
 
 import os
 import re
-from contextlib import ExitStack, nullcontext
+from contextlib import ExitStack
 from email.utils import formatdate
 from io import BytesIO
 from typing import BinaryIO, Callable, Iterator
@@ -106,7 +106,7 @@ def strip_shared_metadata(data: bytes, what: str) -> bytes:
 
 
 def derived_render(
-    source: str | BinaryIO,
+    picture_file: BinaryIO,
     fmt_lower: str,
     *,
     turn: bool,
@@ -114,10 +114,13 @@ def derived_render(
     cache_path: str | None,
     transcode: bool = True,
 ) -> tuple[bytes, str]:
-    """The picture at *source*, a path or a file open to read, encoded again,
-    turned upright if *turn* and with *watermark* drawn on it if given: the
-    render both the picture route and a share link send in place of the
-    stored file.
+    """The picture read from *picture_file* encoded again, turned upright if
+    *turn* and with *watermark* drawn on it if given: the render both the
+    picture route and a share link send in place of the stored file.
+
+    *picture_file* comes from ``Vault.open_picture`` or
+    ``Vault.open_contained_picture``, never the path by name, so a named pipe
+    in the picture's place cannot hold the request.
 
     With *transcode*, a format in :data:`BROWSER_TRANSCODED_FORMATS` comes out
     in the format it maps to, which browsers can show; every other format, and
@@ -131,7 +134,7 @@ def derived_render(
     returned.
     """
     transcode_to = BROWSER_TRANSCODED_FORMATS.get(fmt_lower) if transcode else None
-    with Image.open(source) as pil_img:
+    with Image.open(picture_file) as pil_img:
         # ComfyUI provenance rides in the PNG's text chunks
         # (`workflow` / `prompt`), and a PIL re-save drops every one
         # of them. This response is what "Save image as" hands the
@@ -333,6 +336,7 @@ def register_routes(router, server):
         # own writes, so the file is refused rather than streamed.
         try:
             library_roots = server.vault.library_picture_roots()
+            refusal = server.vault.picture_link_refusal(file_path)
         except LibraryRootsUnavailable as exc:
             logger.warning(
                 "Refusing to serve picture id=%s: its folders could not be listed: %s",
@@ -348,6 +352,11 @@ def register_routes(router, server):
                 pic.id,
                 pic.file_path,
             )
+            raise HTTPException(
+                status_code=404, detail=f"File not found for picture id={pic.id}"
+            )
+        if refusal is not None:
+            logger.error("Refusing to serve picture id=%s: %s", pic.id, refusal)
             raise HTTPException(
                 status_code=404, detail=f"File not found for picture id={pic.id}"
             )
@@ -420,7 +429,7 @@ def register_routes(router, server):
                             "Cache-Control": "no-cache, must-revalidate",
                         },
                     )
-                with open(path, "rb") as fh:
+                with server.vault.open_picture(path) as fh:
                     data = _stripped(fh.read())
             except OSError as exc:
                 logger.error(
@@ -568,11 +577,11 @@ def register_routes(router, server):
             # this version renders, so its validator holds all three. The
             # watermark can change without any of them: no validator then.
             headers = {"Cache-Control": "no-cache, must-revalidate"}
-            opened = _open_shared() if shared else nullcontext(file_path)
+            opened = _open_shared() if shared else None
             try:
-                with opened as source:
+                with opened or server.vault.open_picture(file_path) as picture_file:
                     if not apply_wm:
-                        st = os.stat(source.fileno() if shared else source)
+                        st = os.fstat(picture_file.fileno())
                         etag = f'W/"{st.st_size}-{st.st_mtime_ns}-{orientation}'
                         etag += ORIENTED_CACHE_SUFFIX
                         etag += f'{STRIPPED_ETAG_SUFFIX}"' if strip else '"'
@@ -580,7 +589,7 @@ def register_routes(router, server):
                         if request.headers.get("if-none-match") == etag:
                             return Response(status_code=304, headers=headers)
                     encoded_bytes, out_mime = derived_render(
-                        source,
+                        picture_file,
                         fmt_lower,
                         turn=needs_transpose,
                         watermark=wm_bytes,
