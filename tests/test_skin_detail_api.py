@@ -9,12 +9,14 @@ import gc
 import json
 import os
 import tempfile
+from io import BytesIO
 from types import SimpleNamespace
 
 import cv2
 import numpy as np
 import pytest
 from fastapi.testclient import TestClient
+from PIL import Image, ImageCms
 from sqlmodel import select
 
 from pixlstash.db_models import Character, Face, Picture, PictureSetMember
@@ -566,6 +568,36 @@ def test_a_preview_is_a_jpeg_and_saves_nothing(env):
     decoded = cv2.imdecode(np.frombuffer(r.content, np.uint8), cv2.IMREAD_COLOR)
     assert decoded is not None and decoded.shape[:2] == (420, 420)
     assert len(env.client.get(_url(env.Alder)).json()["layers"]) == before
+
+
+def test_a_preview_keeps_the_colour_profile_of_the_photo(env):
+    """It lies over the photo in the lightbox, so a Display P3 photo would turn
+    duller while it shows."""
+    profile = ImageCms.ImageCmsProfile(ImageCms.createProfile("sRGB")).tobytes()
+    Image.new("RGB", (64, 48), (200, 30, 40)).save(
+        os.path.join(env.image_root, "skin_test", "wide.jpg"), icc_profile=profile
+    )
+
+    def add(session):
+        pic = Picture(file_path="skin_test/wide.jpg", deleted=False)
+        session.add(pic)
+        session.commit()
+        return pic.id
+
+    def remove(session):
+        session.delete(session.get(Picture, pid))
+        session.commit()
+
+    pid = env.server.vault.db.run_task(add)
+    try:
+        r = env.client.post(f"{API_PREFIX}/pictures/{pid}/skin-detail/preview", json={})
+    finally:
+        env.server.vault.db.run_task(remove)
+    assert r.status_code == 200, r.text
+    with Image.open(BytesIO(r.content)) as shown:
+        assert shown.info.get("icc_profile") == profile
+        red, _green, blue = shown.getpixel((30, 20))
+        assert red > 180 and blue < 60
 
 
 def test_a_preview_names_a_set_the_person_does_not_have(env):
