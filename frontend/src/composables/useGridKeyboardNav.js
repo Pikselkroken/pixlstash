@@ -14,7 +14,7 @@ import { FAVOURITE_KEY } from "../stores/useFavouritesStore";
 import { useTagClipboardStore } from "../stores/useTagClipboardStore";
 import { bareDigit } from "../utils/shortcutKeys";
 import { focusedControlOwnsKey, hasNativeCopyContext } from "../utils/dom.js";
-import { skipGhosts } from "../utils/gridAccessibility.js";
+import { firstTileForCursor } from "../utils/gridAccessibility.js";
 import { canCopyFiles, copyPicturesAsFiles } from "../utils/copyAsFiles.js";
 
 /** The keys a menu moves between its rows and into and out of a submenu. */
@@ -166,6 +166,19 @@ export function useGridKeyboardNav(
   // scan in the direction of travel serves all four arrow keys and both paging
   // keys, in both the uniform and the justified layout, because it is a pure
   // index predicate over `allGridImages` and touches no geometry.
+
+  /**
+   * First non-ghosted index at or after `index`, travelling in `step`.
+   * @returns {number|null} null when there is none (leave the cursor put).
+   */
+  function skipGhosts(index, step) {
+    return firstTileForCursor(
+      index,
+      step,
+      allGridImages.value.length,
+      isGhosted,
+    );
+  }
 
   /** Drop ghosted ids from a selection about to be committed. */
   function withoutGhosts(indexedIds) {
@@ -450,7 +463,7 @@ export function useGridKeyboardNav(
       }
       // Land on the first cell that is actually operable. When the whole run
       // ahead is ghosted, stay put rather than parking on an inert cell.
-      const landed = skipGhosts(newIdx, travel, total, isGhosted);
+      const landed = skipGhosts(newIdx, travel);
       if (landed === null) return;
       newIdx = landed;
       cursorIdx.value = newIdx;
@@ -521,12 +534,7 @@ export function useGridKeyboardNav(
             ? Math.min(total - 1, cursorIdx.value + delta)
             : Math.max(0, cursorIdx.value - delta);
       }
-      const landed = skipGhosts(
-        newIdx,
-        event.key === "PageDown" ? 1 : -1,
-        total,
-        isGhosted,
-      );
+      const landed = skipGhosts(newIdx, event.key === "PageDown" ? 1 : -1);
       if (landed === null) return;
       newIdx = landed;
       cursorIdx.value = newIdx;
@@ -567,12 +575,7 @@ export function useGridKeyboardNav(
     } else if (event.key === "g" || event.key === "G") {
       // Focus the first visible image in the grid
       event.preventDefault();
-      const idx = skipGhosts(
-        visibleStart.value,
-        1,
-        allGridImages.value.length,
-        isGhosted,
-      );
+      const idx = skipGhosts(visibleStart.value, 1);
       if (idx === null) return;
       const img = allGridImages.value[idx];
       if (img && img.id) {

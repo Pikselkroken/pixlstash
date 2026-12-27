@@ -22,7 +22,7 @@ export function pictureGridLabel(image, { video = false } = {}) {
  *
  * @returns {number|null} null when there is none.
  */
-export function skipGhosts(index, step, total, isGhosted) {
+export function firstTileForCursor(index, step, total, isGhosted) {
   if (index == null || index < 0 || index >= total) return null;
   const direction = step < 0 ? -1 : 1;
   for (let i = index; i >= 0 && i < total; i += direction) {

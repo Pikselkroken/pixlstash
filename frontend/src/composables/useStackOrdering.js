@@ -24,7 +24,7 @@ import {
   getPictureId,
   readInternalDragPayload,
 } from "../utils/media.js";
-import { skipGhosts } from "../utils/gridAccessibility.js";
+import { firstTileForCursor } from "../utils/gridAccessibility.js";
 import {
   isLockedRefusal,
   lockedSetsSentence,
@@ -677,8 +677,8 @@ export function useStackOrdering(
     }
     if (idx >= 0) {
       cursorIdx.value =
-        skipGhosts(idx, 1, grid.length, isGhosted) ??
-        skipGhosts(idx, -1, grid.length, isGhosted);
+        firstTileForCursor(idx, 1, grid.length, isGhosted) ??
+        firstTileForCursor(idx, -1, grid.length, isGhosted);
     }
     // After the write above, which clears it.
     cursorWaitingMember = waiting;
