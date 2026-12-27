@@ -536,8 +536,9 @@ class _FakeNvml:
 
 def test_the_notice_names_the_other_process_on_the_card(monkeypatch):
     """ "Another program is probably holding the card" was a guess; name it."""
-    names = {566190: "lms", 566191: "Xorg"}
-    fake = Ledger(_FakeNvml([(os.getpid(), 4338), (566191, 210), (566190, 18432)]))
+    own = os.getpid()
+    names = {own + 1: "lms", own + 2: "Xorg"}
+    fake = Ledger(_FakeNvml([(own, 4338), (own + 2, 210), (own + 1, 18432)]))
     monkeypatch.setattr(ledger_module, "_process_name", names.__getitem__)
     monkeypatch.setattr(task_runner_module, "ledger", lambda: fake)
     task = _OomTask(fail_times=1)
