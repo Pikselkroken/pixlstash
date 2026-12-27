@@ -2617,8 +2617,12 @@ def test_a_migration_that_orphans_a_row_is_refused_and_the_run_rolled_back():
 
         with _migration_tree_with(_BREAKING_MIGRATION) as tree:
             config = Config(os.path.join(tree, "alembic.ini"))
-            config.set_main_option("script_location", os.path.join(tree, "migrations"))
-            config.set_main_option("sqlalchemy.url", f"sqlite:///{db_path}")
+            config.set_main_option(
+                "script_location", f"{tree}/migrations".replace("%", "%%")
+            )
+            config.set_main_option(
+                "sqlalchemy.url", f"sqlite:///{db_path}".replace("%", "%%")
+            )
 
             engine = create_configured_engine(db_path)
             try:
@@ -2675,7 +2679,9 @@ def test_a_migration_that_fails_part_way_leaves_no_schema_change_behind(existing
 
         with _migration_tree_with(_FAILING_MIGRATION) as tree:
             config = Config(os.path.join(tree, "alembic.ini"))
-            config.set_main_option("script_location", os.path.join(tree, "migrations"))
+            config.set_main_option(
+                "script_location", f"{tree}/migrations".replace("%", "%%")
+            )
 
             engine = create_configured_engine(db_path)
             try:
