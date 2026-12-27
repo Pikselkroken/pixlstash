@@ -625,8 +625,8 @@ def test_a_bulk_edit_rehashes_its_pictures_in_one_flush(server):
     assert _hash_writes_during(server, _add_to_set) == 1
 
 
-def test_changing_a_person_reads_their_pictures_in_one_read(server):
-    """A person's new description clears their pictures' derived text in one read.
+def test_changing_a_person_clears_embeddings_without_reading_each_picture(server):
+    """A person's new description clears their pictures' embeddings in one step.
 
     A ``session.get`` per picture is a SELECT per picture on the single writer
     thread inside the open write transaction.
@@ -677,5 +677,5 @@ def test_changing_a_person_reads_their_pictures_in_one_read(server):
             ).scalars()
         }
     )
-    assert derived == dict.fromkeys(picture_ids, (None, None))
+    assert derived == {pid: (f"described {pid}", None) for pid in picture_ids}
     assert single_reads == 0
