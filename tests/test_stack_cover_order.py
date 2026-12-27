@@ -117,10 +117,11 @@ def test_a_stack_tag_with_an_odd_digit_in_a_file_name_is_ignored():
     assert parse_stack_tags_from_filename("a__stack_12.png") == (12, None)
 
 
-def test_the_source_of_a_run_is_read_before_the_counter_of_its_file():
-    """ComfyUI ends every name it saves with its own counter."""
+@pytest.mark.parametrize("ending", ["_00001_.png", "_00001.mp4", "_00001-audio.mp4"])
+def test_the_source_of_a_run_is_read_before_the_counter_of_its_file(ending):
+    """ComfyUI and VideoHelperSuite end every name they save with a counter."""
     name = build_stack_filename_prefix("out", 12, 7)
-    assert parse_stack_tags_from_filename(f"{name}_00001_.png") == (12, 7)
+    assert parse_stack_tags_from_filename(f"{name}{ending}") == (12, 7)
     assert parse_stack_tags_from_filename("a__src_2024_beach.png") == (None, None)
 
 

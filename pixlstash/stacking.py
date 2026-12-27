@@ -18,9 +18,12 @@ SOURCE_TAG_PREFIX = "src_"
 STACK_TAG_SEPARATOR = "__"
 WORKFLOW_TAG_PREFIX = "wf_"
 
-# The source is the last part of a run's prefix, so ComfyUI's own counter
-# follows it: ``…__src_7_00001_.png``.
-_SOURCE_TAG_RE = re.compile(rf"{SOURCE_TAG_PREFIX}([0-9]+)(?:_[0-9]{{5,}}_)?")
+# The source is the last part of a run's prefix, so the saver's own counter
+# follows it: ``…__src_7_00001_.png`` from ComfyUI, ``…_00001.mp4`` or
+# ``…_00001-audio.mp4`` from VideoHelperSuite.
+_SOURCE_TAG_RE = re.compile(
+    rf"{SOURCE_TAG_PREFIX}([0-9]+)(?:_[0-9]{{5,}}(?:_|-audio)?)?"
+)
 
 
 def build_stack_filename_prefix(base_prefix: str, stack_id: int, source_id: int) -> str:
