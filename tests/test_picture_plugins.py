@@ -17,7 +17,7 @@ from datetime import datetime, timezone
 from io import BytesIO
 
 from fastapi.testclient import TestClient
-from PIL import ExifTags, Image
+from PIL import ExifTags, Image, PngImagePlugin
 from sqlmodel import Session, select
 
 from pixlstash.db_models import make_description_sentinel
@@ -2199,6 +2199,19 @@ def test_a_tiff_is_dated_by_its_tags():
     exif[ExifTags.Base.DateTime] = "2010:02:03 04:05:06"
     buf = BytesIO()
     Image.new("RGB", (8, 8)).save(buf, format="TIFF", exif=exif)
+    assert ImageUtils.extract_created_at_from_metadata(buf.getvalue()) == datetime(
+        2010, 2, 3, 4, 5, 6
+    ).astimezone(timezone.utc)
+
+
+def test_a_png_is_dated_by_the_exif_it_stores_as_text():
+    exif = Image.Exif()
+    exif[ExifTags.Base.DateTime] = "2010:02:03 04:05:06"
+    raw = exif.tobytes()
+    info = PngImagePlugin.PngInfo()
+    info.add_text("Raw profile type exif", f"\nexif\n{len(raw):8}\n{raw.hex()}\n")
+    buf = BytesIO()
+    Image.new("RGB", (8, 8)).save(buf, format="PNG", pnginfo=info)
     assert ImageUtils.extract_created_at_from_metadata(buf.getvalue()) == datetime(
         2010, 2, 3, 4, 5, 6
     ).astimezone(timezone.utc)

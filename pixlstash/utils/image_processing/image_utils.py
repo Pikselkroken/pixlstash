@@ -922,8 +922,13 @@ class ImageUtils:
         """
         try:
             with Image.open(BytesIO(image_bytes)) as img:
-                # Pillow decodes a PNG without an EXIF chunk whole to look for one.
-                has_exif = img.format != "PNG" or "exif" in img.info
+                # Pillow decodes a PNG without EXIF whole to look for some. Older
+                # ImageMagick versions store it as text.
+                has_exif = (
+                    img.format != "PNG"
+                    or "exif" in img.info
+                    or "Raw profile type exif" in img.info
+                )
                 taken = ImageUtils.exif_date(img.getexif()) if has_exif else None
                 if taken:
                     dt, zone = taken
