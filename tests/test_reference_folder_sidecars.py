@@ -764,6 +764,13 @@ def _picture_tags(server, pic_id):
     return sorted(t.tag for t in rows if not t.tag.startswith("__"))
 
 
+def _tag_sources(server, pic_id):
+    rows = server.vault.db.run_task(
+        lambda s: s.exec(select(Tag).where(Tag.picture_id == pic_id)).all()
+    )
+    return {t.tag: t.source for t in rows}
+
+
 def _picture(server, pic_id):
     return server.vault.db.run_task(lambda s: s.get(Picture, pic_id))
 
@@ -895,6 +902,44 @@ def test_metadata_import_drops_a_tag_task_that_read_the_old_tags(server, tmp_pat
     assert _picture_tags(server, pic_id) == ["sidecar tag"]
 
 
+@pytest.mark.parametrize("how", ["scan", "metadata import"])
+def test_reset_tags_keeps_the_tags_a_caption_file_gave(server, tmp_path, how):
+    """#3910: a caption file's tag is a person's. PixlStash writes the picture's
+    tags to the same file, so one read back from it keeps the source it had: the
+    tagger's, or unknown for a tag from before sources were recorded."""
+    client = _login_client(server)
+    folder_dir = str(tmp_path / "refs")
+    folder_id = _make_folder(server, folder_dir)
+    img = _make_image(folder_dir, "cat.png")
+    pic_id = _index_picture(server, folder_id, img, tags=["dropped"])
+
+    def _tagger_writes(session: Session):
+        session.add(Tag(picture_id=pic_id, tag="tagger tag", source="model"))
+        session.add(Tag(picture_id=pic_id, tag="older tag", source=None))
+        session.commit()
+
+    server.vault.db.run_task(_tagger_writes)
+    _write(os.path.splitext(img)[0] + "_tags.txt", "tagger tag, older tag, file tag")
+
+    if how == "scan":
+        _run_scan(server, folder_id, folder_dir)
+    else:
+        resp = client.post(
+            f"/reference-folders/{folder_id}/metadata/import",
+            json={"scope_path": folder_dir, "types": ["tags"]},
+        )
+        assert resp.status_code == 200, resp.text
+    assert _tag_sources(server, pic_id) == {
+        "tagger tag": "model",
+        "older tag": None,
+        "file tag": "human",
+    }
+
+    resp = client.post("/pictures/reset_tags", json={"picture_ids": [pic_id]})
+    assert resp.status_code == 200, resp.text
+    assert _picture_tags(server, pic_id) == ["file tag"]
+
+
 def test_scan_reads_separate_tags_and_description_sidecars(server, tmp_path):
     folder_dir = str(tmp_path / "refs")
     folder_id = _make_folder(server, folder_dir)
@@ -913,7 +958,11 @@ def test_scan_reads_separate_tags_and_description_sidecars(server, tmp_path):
             select(Picture.id).where(Picture.reference_folder_id == folder_id)
         ).first()
     )
-    assert _picture_tags(server, pic_id) == ["black cat", "cat", "whiskers"]
+    assert _tag_sources(server, pic_id) == {
+        "black cat": "human",
+        "cat": "human",
+        "whiskers": "human",
+    }
     pic = _picture(server, pic_id)
     assert pic.description == "A black cat sitting on a windowsill."
     assert pic.tags_file.endswith("_tags.txt")
@@ -1376,6 +1425,7 @@ def test_a_tag_edit_keeps_a_tags_file_changed_outside_pixlstash(server, tmp_path
     assert sorted(t["tag"] for t in resp.json()["tags"]) == ["black", "cat", "tabby"]
 
     assert _split(_read(paths["tags"])) == ["black", "cat", "tabby"]
+    assert _tag_sources(server, pic_id)["black"] == "human"
     assert _read(paths["description"]) == "A black cat."
     _run_scan(server, folder_id, folder_dir)
     assert _picture_tags(server, pic_id) == ["black", "cat", "tabby"]
