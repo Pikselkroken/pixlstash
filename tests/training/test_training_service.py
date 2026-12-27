@@ -2845,6 +2845,61 @@ def test_a_re_attached_runs_failed_poll_keeps_a_stop(
     assert errors == ([job["uuid"]] if expected == "error" else [])
 
 
+def test_a_stop_that_lands_during_a_re_attached_runs_import_ends_with_the_run(
+    hub, repo_dir, monkeypatch
+):
+    """The mark that skips the remaining previews does not outlive a run that
+    was picked up again after a restart, so training it longer draws its own."""
+    stops = []
+
+    def stopped_as_it_imports(run_dir, info):
+        stops.append(service.cancel(job["id"]))
+        assert job["uuid"] in service._skip_previews
+        return {"stack_id": 7, "imported": 1}
+
+    service = _make_service(
+        hub,
+        repo_dir,
+        lease=StubLease(),
+        notify=_CapturingNotify(),
+        dataset_builder=_make_dataset_builder(),
+        importer=stopped_as_it_imports,
+    )
+    job = service.enqueue(
+        set_id=_SET_ID,
+        name="re-attached",
+        base_model="m",
+        trigger_word="t",
+        template_path=_write_template(repo_dir, steps=4, save_every=2),
+        resolution=_RESOLUTION,
+    )
+    monkeypatch.setattr(service, "_check_released", lambda *args, **kwargs: None)
+
+    def poll_to_the_end(*args, **kwargs):
+        service._update_job(job["uuid"], status="completed")
+        return TrainingProgress(
+            status="completed",
+            info="Training completed",
+            step=4,
+            total_steps=4,
+            speed="",
+            final_checkpoint=os.path.join(repo_dir, "output", "run.safetensors"),
+        )
+
+    monkeypatch.setattr(service, "_poll_until_done", poll_to_the_end)
+    service._poll_and_finalize_reattached(
+        service._make_backend(),
+        SimpleNamespace(work_dir=repo_dir),
+        training_runs.get_run(hub, _LIBRARY_UUID, job["id"]),
+        StubLease(),
+    )
+
+    assert stops == [True]
+    row = _job_status(hub, job["uuid"])
+    assert row.status == "completed" and row.completed_at
+    assert job["uuid"] not in service._skip_previews
+
+
 def test_a_finished_run_leaves_the_slot_to_a_later_run(hub, repo_dir, monkeypatch):
     """The worker's end clears the slot only if it still holds its own backend."""
     importer = _RecordingImport()
