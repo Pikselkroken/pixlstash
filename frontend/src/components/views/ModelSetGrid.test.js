@@ -2866,6 +2866,26 @@ describe("hand-made sets (#1520)", () => {
     expect(el).toBe(card.element);
   });
 
+  it("puts the cursor back on the card its closed menu refocuses", async () => {
+    const { wrapper } = await mountGrid({
+      rows: [row(1, "realvisXL_v5", "checkpoint")],
+      handMade: [handSet(10, [SET_CKPT]), handSet(11, [SET_CKPT])],
+      attach: true,
+    });
+    const [card, next] = wrapper.findAll(".msg__row");
+    await card.trigger("contextmenu", { clientX: 5, clientY: 6 });
+    // Pressed before the menu has the focus: the arrow still walks the grid.
+    await card.trigger("keydown", { key: "ArrowRight" });
+    await wrapper.vm.$nextTick();
+    expect(document.activeElement).toBe(next.element);
+    // The shelf closes the menu and focuses the card it was opened on.
+    wrapper.emitted("set-menu")[0][0].el.focus();
+    await wrapper.vm.$nextTick();
+    expect(card.attributes("tabindex")).toBe("0");
+    expect(next.attributes("tabindex")).toBe("-1");
+    wrapper.unmount();
+  });
+
   it("counts a whole section in its heading, not the rows drawn before Show all", async () => {
     const loras = Array.from({ length: 10 }, (_, i) =>
       row(20 + i, `lora_${i}`),
