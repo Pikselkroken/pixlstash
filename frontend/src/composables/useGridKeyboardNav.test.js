@@ -949,6 +949,20 @@ describe("useGridKeyboardNav - star keys and Ctrl+V (#2139)", () => {
     expect(deps.selectedImageIds.value).toEqual(["a", "b", "c"]);
   });
 
+  it("Ctrl+V is the key in the V place on a layout without Latin letters", () => {
+    const { handleKeyDown } = makeNav();
+    const paste = vi
+      .spyOn(useTagClipboardStore(), "pasteClipboard")
+      .mockResolvedValue(null);
+
+    // Bépo, a Latin layout, has a full stop there: that is not Ctrl+V.
+    handleKeyDown(keyEvent({ key: ".", code: "KeyV", ctrlKey: true }));
+    expect(paste).not.toHaveBeenCalled();
+
+    handleKeyDown(keyEvent({ key: "м", code: "KeyV", ctrlKey: true }));
+    expect(paste).toHaveBeenCalledWith(["a", "b"]);
+  });
+
   it("Ctrl+Shift+V and Ctrl+V with nothing selected are left to the browser", () => {
     const { handleKeyDown, deps } = makeNav();
     const paste = vi

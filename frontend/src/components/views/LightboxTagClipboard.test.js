@@ -44,6 +44,7 @@ vi.mock("../../api/operations", () => ({
 const pasteTags = vi.fn();
 const switchTag = vi.fn();
 const chooseKeyTag = vi.fn();
+const focusTags = vi.fn();
 const addToLastSet = vi.fn();
 const toggleMenu = vi.fn();
 
@@ -53,7 +54,13 @@ const toggleMenu = vi.fn();
 const RailPictureStub = {
   template: "<div />",
   setup(_, { expose }) {
-    expose({ pasteTags, switchTag, chooseKeyTag, focusFaceRow: vi.fn() });
+    expose({
+      pasteTags,
+      switchTag,
+      chooseKeyTag,
+      focusTags,
+      focusFaceRow: vi.fn(),
+    });
   },
 };
 
@@ -286,6 +293,26 @@ describe("Lightbox - star keys", () => {
     expect(wrapper.emitted("apply-score")).toBeUndefined();
     press("2", { code: "Digit2" });
     expect(wrapper.emitted("apply-score")).toHaveLength(1);
+  });
+});
+
+describe("Lightbox - T and S", () => {
+  it("open the tag field and switch the inspector only on their own", async () => {
+    await openLightbox();
+    const sidebar = useSidebarStore();
+    const open = sidebar.lightboxRailOpen;
+    focusTags.mockReset();
+    for (const mod of ["ctrlKey", "altKey", "metaKey"]) {
+      expect(press("t", { [mod]: true }).defaultPrevented).toBe(false);
+      // A held key: the first Ctrl+S saves the picture.
+      press("s", { [mod]: true, repeat: true });
+      expect(sidebar.lightboxRailOpen).toBe(open);
+    }
+    press("s");
+    expect(sidebar.lightboxRailOpen).toBe(!open);
+    expect(focusTags).not.toHaveBeenCalled();
+    press("t");
+    expect(focusTags).toHaveBeenCalledTimes(1);
   });
 });
 

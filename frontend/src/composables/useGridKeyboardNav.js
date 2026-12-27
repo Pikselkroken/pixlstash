@@ -653,7 +653,10 @@ export function useGridKeyboardNav(
         .filter((id) => Number.isFinite(id) && id > 0);
       if (ids.length) copyPicturesAsFiles(ids);
     } else if (
-      letterFromEvent(event) === "v" &&
+      // A Greek, Cyrillic or Hebrew layout has no key that types a Latin V, so
+      // there the key in its place counts.
+      (letterFromEvent(event) === "v" ||
+        (event.code === "KeyV" && /[^ -~]/.test(event.key))) &&
       event.ctrlKey &&
       !event.metaKey &&
       !event.shiftKey &&
