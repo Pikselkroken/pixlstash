@@ -1382,6 +1382,33 @@ def test_a_comfy_output_that_cannot_be_stored_leaves_the_others_in(
     assert sorted(saved) == sorted(written)
 
 
+def test_a_comfy_run_with_no_output_that_can_be_stored_fails_with_the_first_error(
+    owner_server, monkeypatch
+):
+    """With nothing left to show, the run must not end as a good one."""
+    srv, _client = owner_server
+    real = ImageUtils.create_picture_from_bytes
+    errors: list[ValueError] = []
+
+    def record(*args, **kwargs):
+        try:
+            return real(*args, **kwargs)
+        except ValueError as exc:
+            errors.append(exc)
+            raise
+
+    monkeypatch.setattr(ImageUtils, "create_picture_from_bytes", staticmethod(record))
+
+    with pytest.raises(ValueError) as failed:
+        _import_comfyui_outputs(
+            srv, [(b"not a picture", ".png"), (b"nor is this", ".png")]
+        )
+
+    assert len(errors) == 2
+    assert failed.value is errors[0]
+    assert _picture_ids(srv) == []
+
+
 # ---------------------------------------------------------------------------
 # What an import leaves behind for the background workers
 # ---------------------------------------------------------------------------
