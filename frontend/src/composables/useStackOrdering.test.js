@@ -274,6 +274,29 @@ describe("useStackOrdering: an open stack's layout under a sort", () => {
     expect(badges(stack)).toEqual([1]);
   });
 
+  it.each([
+    ["the stack", (stack) => stack.toggleStackExpand(member(1, 0))],
+    ["every stack", (stack) => stack.collapseAllStacks()],
+  ])("closing %s takes the pictures it hides out of the selection", async (_name, close) => {
+    const loose = (id) => ({ id, stack_id: null });
+    const run = [member(2, 1), member(3, 2), member(1, 0)];
+    const stack = openOnDateSort(member(2, 1, { stackCount: 3 }), [
+      loose(100),
+      ...run,
+      loose(101),
+    ]);
+    await stack.toggleStackExpand(member(2, 1, { stackCount: 3 }));
+    const drawn = ids(stack);
+    // 555 was never in this grid, so closing a stack says nothing about it.
+    stack.selection.value = [...drawn, 555];
+    await close(stack);
+    const hidden = drawn.filter((id) => !ids(stack).includes(id));
+    expect(hidden).toHaveLength(2);
+    expect(stack.selection.value).toEqual(
+      [...drawn, 555].filter((id) => !hidden.includes(id)),
+    );
+  });
+
   it("keeps a tile the members list does not know, at the end of the run", async () => {
     // The lightbox's filmstrip puts such a tile last too.
     listStackPictures.mockResolvedValueOnce([member(3, 1), member(1, 0)]);

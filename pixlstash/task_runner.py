@@ -627,6 +627,12 @@ class TaskRunner:
         for _ in range(self._num_workers):
             self._queue.put((TaskPriority.HIGH, next(self._queue_seq), _StopTask()))
         self._gpu_queue.put((TaskPriority.HIGH, next(self._queue_seq), _StopTask()))
+        if active:
+            logger.info(
+                "Stopping: waiting up to %d s for running work to finish (%s).",
+                _STOP_TIMEOUT_S,
+                ", ".join(sorted({str(task.type) for task in active})),
+            )
         deadline = time.monotonic() + _STOP_TIMEOUT_S
         for t in self._threads:
             t.join(timeout=max(0.0, deadline - time.monotonic()))
