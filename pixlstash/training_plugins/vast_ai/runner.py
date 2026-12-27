@@ -48,6 +48,7 @@ import signal  # noqa: E402
 import socket  # noqa: E402
 import sqlite3  # noqa: E402
 import subprocess  # noqa: E402
+import threading  # noqa: E402
 import time  # noqa: E402
 from urllib.parse import quote  # noqa: E402
 
@@ -85,6 +86,7 @@ HTTP_TIMEOUT_S = 60
 # The remote loop ends when no heartbeat line comes for this long, so a hung
 # runner drops the tunnel rather than keep the machine alive.
 HEARTBEAT_READ_S = 300
+BEAT_EVERY_S = 30.0
 
 _stopping = False
 
@@ -198,7 +200,8 @@ def onstart_script(secret: str, idle_timeout_minutes: int | None) -> str:
             "nohup bash -c 'while sleep 60; do "
             f"age=$(( $(date +%s) - $(stat -c %Y {HEARTBEAT_FILE}) )); "
             f'if [ "$age" -gt {limit_s} ]; then '
-            'curl -s -X DELETE -H "Authorization: Bearer $CONTAINER_API_KEY" '
+            'curl -s -o /dev/null -w "destroy answered %{http_code}\\n" -X DELETE '
+            '-H "Authorization: Bearer $CONTAINER_API_KEY" '
             '-H "Content-Type: application/json" -d "{}" '
             '"https://console.vast.ai/api/v0/instances/$CONTAINER_ID/"; '
             "fi; done' > /var/log/pixlstash-watchdog.log 2>&1 &"
@@ -226,6 +229,22 @@ def destroy_leftover(work_dir: str) -> None:
         )
 
 
+def _destroy_labelled(key: str, label: str) -> None:
+    """Destroy any machine of this run that a lost answer left unrecorded."""
+    for attempt in range(3):
+        try:
+            for instance_id in vast_ai.instances_labelled(key, label):
+                logger.warning("Destroying machine %s, rented unanswered.", instance_id)
+                vast_ai.destroy_instance(key, instance_id)
+            return
+        except vast_ai.VastRefused as exc:
+            logger.warning("Looking for machines labelled %r failed: %s", label, exc)
+            time.sleep(15 * (attempt + 1))
+    logger.error(
+        "A machine labelled %r may be rented; check Vast.ai's Instances page.", label
+    )
+
+
 def _vast_key(order: dict) -> str:
     if order.get("key_folder"):
         vast_ai.keep_key_in(order["key_folder"])
@@ -235,11 +254,16 @@ def _vast_key(order: dict) -> str:
     return key
 
 
-def _destroy(order: dict, state: dict, work_dir: str) -> None:
+def _destroy(order: dict, state: dict, work_dir: str, key: str | None = None) -> None:
+    """Destroy the run's machine with *key*, the one it was rented with.
+
+    The stored key is read only when none is given (a leftover from a dead
+    runner): one deleted or replaced since must not keep a machine alive.
+    """
     instance_id = state.get("instance_id")
     if not instance_id or state.get("destroyed"):
         return
-    key = _vast_key(order)
+    key = key or _vast_key(order)
     for attempt in range(5):
         try:
             vast_ai.destroy_instance(key, instance_id)
@@ -291,6 +315,7 @@ class Tunnel:
         self.work_dir = work_dir
         self.local_port = _free_port()
         self.process: subprocess.Popen | None = None
+        self._beat_lock = threading.Lock()
 
     def open(self) -> None:
         ssh = shutil.which("ssh")
@@ -301,6 +326,16 @@ class Tunnel:
             )
         argv = [
             ssh,
+            # Never the owner's ~/.ssh/config: no agent or X forwarding to a
+            # stranger's machine, no shared connection that outlives the run.
+            "-F",
+            "none",
+            "-a",
+            "-x",
+            "-o",
+            "ControlMaster=no",
+            "-o",
+            "ControlPath=none",
             "-i",
             os.path.join(self.work_dir, KEY_FILENAME),
             "-p",
@@ -333,6 +368,14 @@ class Tunnel:
             stdout=subprocess.DEVNULL,
             stderr=subprocess.PIPE,
         )
+        # Beats on its own, so a long upload or download never lets the
+        # remote loop time out.
+        threading.Thread(target=self._keep_beating, daemon=True).start()
+
+    def _keep_beating(self) -> None:
+        while self.alive():
+            self.beat()
+            time.sleep(BEAT_EVERY_S)
 
     def alive(self) -> bool:
         return self.process is not None and self.process.poll() is None
@@ -342,9 +385,10 @@ class Tunnel:
         if not self.alive():
             return
         try:
-            self.process.stdin.write(b"\n")
-            self.process.stdin.flush()
-        except OSError as exc:
+            with self._beat_lock:
+                self.process.stdin.write(b"\n")
+                self.process.stdin.flush()
+        except (OSError, ValueError) as exc:
             logger.warning("The heartbeat could not be sent: %s", exc)
 
     def error_text(self) -> str:
@@ -356,7 +400,8 @@ class Tunnel:
         if self.process is None:
             return
         try:
-            self.process.stdin.close()
+            with self._beat_lock:
+                self.process.stdin.close()
         except OSError as exc:
             logger.debug("Closing the tunnel's input failed: %s", exc)
         try:
@@ -711,18 +756,28 @@ def run(config_path: str) -> int:
         return 1
     tunnel: Tunnel | None = None
     outcome = "error:The run failed."
+    key: str | None = None
     try:
         key = _vast_key(order)
         state = {"secret": secrets.token_hex(24), "public_key": _new_ssh_key(work_dir)}
         _save_state(work_dir, state)
         set_job(info="Renting a machine on Vast.ai…")
-        state["instance_id"] = vast_ai.create_instance(
-            key,
-            int(order["offer_id"]),
-            disk_gb=int(order["disk_gb"]),
-            onstart=onstart_script(state["secret"], order.get("idle_timeout_minutes")),
-            label=f"PixlStash {handle['job_id'][:8]}",
-        )
+        label = f"PixlStash {handle['job_id']}"
+        try:
+            state["instance_id"] = vast_ai.create_instance(
+                key,
+                int(order["offer_id"]),
+                disk_gb=int(order["disk_gb"]),
+                onstart=onstart_script(
+                    state["secret"], order.get("idle_timeout_minutes")
+                ),
+                label=label,
+            )
+        except vast_ai.VastRefused as exc:
+            if exc.status is None:
+                # No answer: Vast may have rented it anyway.
+                _destroy_labelled(key, label)
+            raise
         _save_state(work_dir, state)
         logger.info(
             "Rented offer %s as machine %s.", order["offer_id"], state["instance_id"]
@@ -740,7 +795,7 @@ def run(config_path: str) -> int:
         if tunnel is not None:
             tunnel.close()
         try:
-            _destroy(order, state, work_dir)
+            _destroy(order, state, work_dir, key)
         except RunFailed as exc:
             outcome = f"error:{exc}"
         except Exception:

@@ -175,7 +175,13 @@ def _delete(path: str) -> None:
 # ── Asking Vast.ai ───────────────────────────────────────────────────────────
 
 
-def _call(method: str, path: str, key: str, body: Optional[dict] = None) -> dict:
+def _call(
+    method: str,
+    path: str,
+    key: str,
+    body: Optional[dict] = None,
+    timeout: float = TIMEOUT_S,
+) -> dict:
     """One request to the Vast.ai API, its JSON answer.
 
     Raises:
@@ -188,7 +194,7 @@ def _call(method: str, path: str, key: str, body: Optional[dict] = None) -> dict
             f"{API_ORIGIN}{path}",
             headers={"Authorization": f"Bearer {key}", "Accept": "application/json"},
             json=body,
-            timeout=TIMEOUT_S,
+            timeout=timeout,
             allow_redirects=False,
         )
     except requests.RequestException as exc:
@@ -461,6 +467,9 @@ def create_instance(
             "runtype": SSH_RUNTYPE,
             "env": {},
         },
+        # Renting can be slow to answer; a lost answer leaves a machine the
+        # caller must then find by its label (instances_labelled).
+        timeout=120,
     )
     instance_id = data.get("new_contract")
     if not data.get("success") or not isinstance(instance_id, int):
@@ -480,6 +489,25 @@ def instance(key: str, instance_id: int) -> Optional[dict]:
     data = _call("GET", f"/api/v0/instances/{int(instance_id)}/?owner=me", key)
     found = data.get("instances")
     return found if isinstance(found, dict) and found else None
+
+
+def instances_labelled(key: str, label: str) -> list[int]:
+    """The ids of the account's instances labelled *label*.
+
+    Raises:
+        VastRefused: as :func:`_call`.
+    """
+    data = _call("GET", "/api/v0/instances/?owner=me", key)
+    found = data.get("instances")
+    if not isinstance(found, list):
+        return []
+    return [
+        int(item["id"])
+        for item in found
+        if isinstance(item, dict)
+        and item.get("label") == label
+        and isinstance(item.get("id"), int)
+    ]
 
 
 def ssh_endpoint(found: dict) -> Optional[tuple[str, int]]:

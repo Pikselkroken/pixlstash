@@ -15528,15 +15528,19 @@ The runner (`training_plugins/vast_ai/runner.py`):
    `DELETE`s itself with Vast's per-instance `CONTAINER_API_KEY`.
 2. Attaches a key pair made for the run to this instance only, and opens
    `ssh -L` to the UI's port 8675, which is never opened to the internet.
-   The tunnel's remote command touches the heartbeat file for each line the
-   runner writes, and ends when the runner does. Vast publishes no host keys,
+   The ssh ignores the owner's `~/.ssh/config` (`-F none`, no agent or X
+   forwarding, no shared connection). The tunnel's remote command touches the
+   heartbeat file for each line a thread writes every 30 s, and ends when the
+   runner does. Vast publishes no host keys,
    so the first one is kept for the run (`accept-new`).
 3. Uploads the dataset, posts the rendered config with the machine's paths
    (it refuses a config that still names a folder here), starts the job and
    the queue, and mirrors the job row, `log.txt`, `loss_log.db`, checkpoints
    (once their size holds between polls) and samples into the run's files.
-4. Destroys the machine on every way out: done, failed, Stop, a signal, or
-   twice its estimate. A stopped machine still bills storage, so none is only
+4. Destroys the machine on every way out, with the key it was rented with
+   (one removed or replaced since does not keep it alive): done, failed,
+   Stop, a signal, or twice its estimate. A create whose answer is lost is
+   followed by destroying any machine labelled with the run's id. A stopped machine still bills storage, so none is only
    stopped. A machine that cannot be destroyed fails the run with where to
    destroy it by hand.
 

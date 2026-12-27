@@ -189,6 +189,61 @@ def test_a_machine_that_cannot_be_destroyed_says_where_to_destroy_it(
     assert _state(work).get("destroyed") is not True
 
 
+def test_a_key_removed_mid_run_still_destroys_the_machine(work, vast, monkeypatch):
+    destroyed_with = []
+    monkeypatch.setattr(
+        vast_ai, "destroy_instance", lambda key, i: destroyed_with.append((key, i))
+    )
+
+    def key_gone(*args):
+        # The owner disconnects Vast.ai while the machine starts.
+        monkeypatch.setattr(vast_ai, "read_key", lambda: None)
+        raise runner.RunFailed("test-no-ssh")
+
+    monkeypatch.setattr(runner, "_connect", key_gone)
+    assert runner.run(work["config"]) == 1
+    assert destroyed_with == [("test-vast-key", 7)]
+
+
+def test_a_lost_answer_to_renting_destroys_what_was_rented(work, vast, monkeypatch):
+    asked = []
+
+    def lost(key, offer_id, *, disk_gb, onstart, label):
+        asked.append(label)
+        raise vast_ai.VastRefused("test-no-answer")  # no status: no answer
+
+    monkeypatch.setattr(vast_ai, "create_instance", lost)
+    monkeypatch.setattr(
+        vast_ai,
+        "instances_labelled",
+        lambda key, label: [11] if label == asked[0] else [],
+    )
+    assert runner.run(work["config"]) == 1
+    assert asked == [f"PixlStash {JOB}"]
+    assert vast["destroyed"] == [11]
+
+
+def test_the_tunnel_never_reads_the_owners_ssh_config(work, monkeypatch):
+    argv = []
+
+    class Done:
+        stdin = stderr = None
+
+        def __init__(self, args, **kwargs):
+            argv.extend(args)
+
+        def poll(self):
+            return 0
+
+    monkeypatch.setattr(runner.shutil, "which", lambda name: "/usr/bin/ssh")
+    monkeypatch.setattr(runner.subprocess, "Popen", Done)
+    runner.Tunnel("203.0.113.5", 2222, str(work["dir"])).open()
+    for flag in ("-a", "-x", "ControlMaster=no", "ControlPath=none"):
+        assert flag in argv, flag
+    assert argv[argv.index("-F") + 1] == "none"
+    assert argv[argv.index("root@203.0.113.5") + 1].startswith("while read")
+
+
 def test_the_plugin_destroys_what_a_dead_runner_left(work, vast):
     runner._save_state(str(work["dir"]), {"instance_id": 9, "secret": "test0"})
     handle = VastAiToolkitPlugin.handle_for(str(work["dir"]), JOB, "aria")
