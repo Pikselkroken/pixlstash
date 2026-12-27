@@ -11,6 +11,7 @@ import os
 import tempfile
 import threading
 import time
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -34,7 +35,7 @@ from pixlstash.utils.media_files import (
     has_media_files,
     is_supported_media_file,
 )
-from tests.utils import reset_owner_auth
+from tests.utils import backdate_token_expiry, reset_owner_auth
 
 API = "/api/v1"
 
@@ -342,10 +343,18 @@ class TestListing:
                 "scope": "READ",
                 "resource_type": "picture_set",
                 "resource_id": set_ids[1],
-                "expires_at": "2020-01-01T00:00:00",
+                "expires_at": (
+                    datetime.now(timezone.utc) + timedelta(hours=1)
+                ).isoformat(),
             },
         )
         assert expired.status_code == 200, expired.text
+        # Minting refuses a past expiry, so move this one back.
+        backdate_token_expiry(
+            server,
+            expired.json()["token_id"],
+            datetime(2020, 1, 1, tzinfo=timezone.utc),
+        )
 
         local_entries = {
             entry["uuid"]: entry
