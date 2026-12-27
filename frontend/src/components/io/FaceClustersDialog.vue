@@ -37,14 +37,23 @@
           <span v-if="data.seeded" class="fc-lbl fc-lbl--rail" aria-hidden="true"
             >Your cluster</span
           >
+          <span v-else-if="savedRows.length" class="fc-lbl fc-lbl--rail" aria-hidden="true"
+            >Saved</span
+          >
           <span v-else class="fc-lbl fc-lbl--rail" :id="`${uid}-rail`">Clusters</span>
           <div
             class="fc-rows"
             ref="railEl"
             role="listbox"
             tabindex="0"
-            :aria-labelledby="data.seeded ? null : `${uid}-rail`"
-            :aria-label="data.seeded ? 'Your cluster and clusters' : null"
+            :aria-labelledby="offset ? null : `${uid}-rail`"
+            :aria-label="
+              data.seeded
+                ? 'Your cluster and clusters'
+                : offset
+                  ? 'Saved faces and clusters'
+                  : null
+            "
             :aria-activedescendant="`${uid}-row-${selected}`"
             aria-keyshortcuts="Z"
             data-testid="fc-rail"
@@ -58,7 +67,7 @@
                 class="fc-row"
                 role="option"
                 :aria-selected="selected === 0"
-                :aria-label="rowName(data.seeded, 0)"
+                :aria-label="rowName(seededRow, 0)"
                 data-testid="fc-row"
                 @click="select(0)"
               >
@@ -92,12 +101,55 @@
                 </span>
               </div>
               <span
-                v-if="clusters.length"
+                v-if="savedRows.length"
                 class="fc-lbl fc-lbl--rail fc-lbl--sub"
                 aria-hidden="true"
-                >Clusters</span
+                >Saved</span
               >
             </template>
+            <div
+              v-for="(c, k) in savedRows"
+              :id="`${uid}-row-${k + offset - savedRows.length}`"
+              :key="c.key"
+              class="fc-row"
+              role="option"
+              :aria-selected="k + offset - savedRows.length === selected"
+              :aria-label="rowName(c, k + offset - savedRows.length)"
+              :data-kind="c.kind"
+              data-testid="fc-row"
+              @click="select(k + offset - savedRows.length)"
+            >
+              <img
+                class="fc-row__face"
+                :src="pictureThumbnailUrl(c.members[0].picture_id)"
+                alt=""
+                data-testid="fc-row-face"
+                @dblclick="zoomIn('clusters', c.members[0].picture_id)"
+                @wheel="zoomIn('clusters', c.members[0].picture_id, $event)"
+              />
+              <span class="fc-row__text">
+                <span class="fc-row__name"
+                  >{{ rowLabel(k + offset - savedRows.length) }}
+                  <span v-if="c.kind === 'reference'" class="fc-badge fc-badge--ref"
+                    ><v-icon size="12">mdi-check</v-icon>Saved</span
+                  >
+                  <span v-else class="fc-badge fc-badge--count"
+                    ><v-icon size="12">mdi-folder-outline</v-icon>Set</span
+                  ></span
+                >
+                <span class="fc-row__meta"
+                  >{{ c.size }} pictures<template v-if="c.kind === 'reference'">
+                    · holds together at {{ fixed(c.cohesion) }}</template
+                  ></span
+                >
+              </span>
+            </div>
+            <span
+              v-if="offset && clusters.length"
+              class="fc-lbl fc-lbl--rail fc-lbl--sub"
+              aria-hidden="true"
+              >Clusters</span
+            >
             <div
               v-for="(c, i) in clusters"
               :id="`${uid}-row-${i + offset}`"
@@ -120,9 +172,6 @@
               <span class="fc-row__text">
                 <span class="fc-row__name"
                   >Cluster {{ i + 1 }}
-                  <span v-if="c.is_reference" class="fc-badge fc-badge--ref"
-                    ><v-icon size="12">mdi-check</v-icon>Reference</span
-                  >
                   <span v-if="c.from_sheets" class="fc-badge fc-badge--new"
                     >New · from sheets</span
                   ></span
@@ -175,8 +224,8 @@
             </h3>
             <h3 v-else class="fc-title">
               {{ rowLabel(selected) }}
-              <span v-if="current.is_reference" class="fc-badge fc-badge--ref"
-                ><v-icon size="12">mdi-check</v-icon>Reference</span
+              <span v-if="onReference" class="fc-badge fc-badge--ref"
+                ><v-icon size="12">mdi-check</v-icon>Saved</span
               >
             </h3>
             <span v-if="centred" class="fc-meta" data-testid="fc-count"
@@ -230,7 +279,7 @@
                 >Make these {{ name }}'s reference</AppButton
               >
             </template>
-            <template v-else-if="current.is_reference">
+            <template v-else-if="onReference">
               <AppButton
                 variant="secondary"
                 :disabled="saving"
@@ -285,7 +334,9 @@
                     ? 'Faces most like the chosen face first'
                     : onSeeded
                       ? 'Faces of your cluster, your picks first, then most alike'
-                      : `Faces of cluster ${selected + 1 - offset}, most typical first`
+                      : kindOf(selected) === 'cluster'
+                        ? `Faces of cluster ${selected + 1 - offset}, most typical first`
+                        : `Faces of ${rowLabel(selected, true)}, most typical first`
                 "
                 :style="fieldStyle"
                 data-testid="fc-field"
@@ -401,7 +452,7 @@
                       @dblclick="zoomIn('compare', comparison.reference)"
                       @wheel="zoomIn('compare', comparison.reference, $event)"
                     />
-                    <figcaption>Cluster {{ comparison.referenceN }}, centre</figcaption>
+                    <figcaption>Reference, centre</figcaption>
                   </figure>
                   <figure>
                     <img
@@ -589,7 +640,10 @@
  * "Faces and reference cluster…": a person's faces grouped by identity, and
  * the one group the owner picks as who the person is (the Cluster Inspector).
  *
- * The rail lists the clusters, reference first. The pane shows one cluster
+ * The rail lists the saved reference and the sets saved here, then the
+ * automatic clusters, largest first: saving never renumbers them. The
+ * reference is ranked against the face it was picked round, so it reopens as
+ * it was picked. The pane shows one cluster
  * centre-out, faces sized by how typical they are (`utils/clusterLayout`),
  * each with its likeness to the cluster's centre. The "Accept down to" slider
  * trims the rim before saving; what is saved is a frozen list of picture ids
@@ -682,12 +736,9 @@ const strictnessLabel = computed(
 );
 const clusters = computed(() => data.value?.clusters || []);
 const unclustered = computed(() => data.value?.unclustered || []);
-// The seeded cluster ("From your picks", #2738) leads the rail but is no
-// cluster: `clusters` keep their numbers, the grid's Likeness filter's.
-const offset = computed(() => (data.value?.seeded ? 1 : 0));
-const rows = computed(() =>
-  data.value?.seeded ? [seededRow.value, ...clusters.value] : clusters.value,
-);
+// The seeded cluster ("From your picks", #2738), the saved reference and the
+// sets saved here lead the rail but are no clusters: `clusters` keep their
+// numbers, the grid's Likeness filter's.
 // The picks first, so the layout puts them at the centre at the largest size.
 const seededRow = computed(() => {
   const seeded = data.value?.seeded;
@@ -696,10 +747,31 @@ const seededRow = computed(() => {
     ...seeded.members.filter((m) => m.pinned),
     ...seeded.members.filter((m) => !m.pinned),
   ];
-  return { ...seeded, members };
+  return { ...seeded, members, kind: "seeded", key: "seeded" };
 });
+// `centre`: the face it was picked round, sent again when it is saved.
+const referenceRow = computed(() =>
+  data.value?.reference
+    ? {
+        ...data.value.reference,
+        kind: "reference",
+        key: "reference",
+        centre: data.value.reference_centre,
+      }
+    : null,
+);
+// `{ kind: "set", key, name, members, size, centre }`, one per "Save as set"
+// since the dialog opened: the faces as they were saved.
+const savedSets = ref([]);
+const savedRows = computed(() => [referenceRow.value, ...savedSets.value].filter(Boolean));
+const offset = computed(() => (seededRow.value ? 1 : 0) + savedRows.value.length);
+const rows = computed(() => [seededRow.value, ...savedRows.value, ...clusters.value].filter(Boolean));
 const pins = computed(() => seededRow.value?.members.filter((m) => m.pinned) || []);
-const onSeeded = computed(() => offset.value === 1 && selected.value === 0);
+const kindOf = (i) => rows.value[i]?.kind || "cluster";
+const onSeeded = computed(() => kindOf(selected.value) === "seeded");
+const onReference = computed(() => kindOf(selected.value) === "reference");
+/** What the slider of row *i* is remembered by: indices move as sets are saved. */
+const rowKey = (i) => rows.value[i]?.key ?? `cluster-${i - offset.value}`;
 const current = computed(() =>
   centred.value
     ? { members: centred.value.members, size: centred.value.members.length, centred: true }
@@ -757,14 +829,11 @@ const axis = computed(() => {
   return { min, max };
 });
 
-/** Where the slider starts: the lowest saved face of the reference cluster,
- * else every face counts. */
+/** Where the slider starts: every face counts. */
 function defaultCut(c) {
   // The seeded row: the farthest pick, so it opens with every face as close.
   if (c === seededRow.value) return Math.min(...pins.value.map((m) => m.centrality));
-  const ins = c.members.filter((m) => saved.value.has(m.picture_id));
-  const counted = c.is_reference && ins.length ? ins : c.members;
-  return Math.min(...counted.map((m) => m.centrality));
+  return Math.min(...c.members.map((m) => m.centrality));
 }
 
 // Centred, the slider starts at the strictness: every face counting would
@@ -774,19 +843,15 @@ const cut = computed(() => {
     const { min, max } = axis.value;
     return centreCut.value ?? Math.min(max, Math.max(min, threshold.value));
   }
-  return cuts.value[selected.value] ?? (current.value ? defaultCut(current.value) : 0);
+  return cuts.value[rowKey(selected.value)] ?? (current.value ? defaultCut(current.value) : 0);
 });
 const cutPercent = computed(
   () => ((cut.value - axis.value.min) / (axis.value.max - axis.value.min)) * 100,
 );
 
-// The reference cluster, its slider not moved: exactly the saved faces count.
-// They may have been picked round another face, so no cut here gives them back.
+// The reference, its slider not moved: exactly the saved faces count.
 const asSaved = computed(
-  () =>
-    !centred.value &&
-    !!current.value?.is_reference &&
-    cuts.value[selected.value] === undefined,
+  () => !centred.value && onReference.value && cuts.value.reference === undefined,
 );
 
 // A pick is never cut; a probable face is cut but never kept: it is not the
@@ -853,13 +918,11 @@ const gradient = computed(() => {
   return `linear-gradient(90deg, ${stops.join(", ")})`;
 });
 
-const referenceIndex = computed(() => clusters.value.findIndex((c) => c.is_reference));
-
 /** Against the reference: on any cluster but the reference, once one exists. */
 const comparison = computed(() => {
   const c = current.value;
-  const r = referenceIndex.value;
-  if (!c || c.is_reference || r < 0 || c.similarity_to_reference == null) return null;
+  const r = referenceRow.value;
+  if (!c || !r || onReference.value || c.similarity_to_reference == null) return null;
   const sim = c.similarity_to_reference;
   const here = STRICTNESS.find((s) => s.id === strictness.value);
   const joins = STRICTNESS.find((s) => sim >= s.threshold);
@@ -871,30 +934,32 @@ const comparison = computed(() => {
         }`;
   const refSize = data.value.reference_cluster?.length || 0;
   return {
-    reference: clusters.value[r].members[0].picture_id,
-    referenceN: r + 1,
+    reference: r.members[0].picture_id,
     likeness: sim,
     words,
-    consequence: `Picking it moves the reference to these ${kept.value.length} pictures. The ${refSize} in Cluster ${r + 1} then rank as low likeness.`,
+    consequence: `Picking it moves the reference to these ${kept.value.length} pictures. The ${refSize} in the reference now then rank as low likeness.`,
   };
 });
 
 function meterOf(c) {
-  return c.is_reference ? 100 : Math.max(0, Math.round(c.similarity_to_reference * 100));
+  return c.kind === "reference" ? 100 : Math.max(0, Math.round(c.similarity_to_reference * 100));
 }
 
-/** "Cluster N" by the filter's numbering, or the seeded row's name. */
+/** "Cluster N" by the filter's numbering, or a leading row's name. */
 function rowLabel(i, inSentence = false) {
-  if (offset.value && i === 0) return inSentence ? "your cluster" : "Your cluster";
+  const kind = kindOf(i);
+  if (kind === "seeded") return inSentence ? "your cluster" : "Your cluster";
+  if (kind === "reference") return inSentence ? "the reference" : "Reference";
+  if (kind === "set") return rows.value[i].name;
   return `Cluster ${i + 1 - offset.value}`;
 }
 
 function rowName(c, i) {
-  if (offset.value && i === 0) {
+  if (c.kind === "seeded") {
     return `Your cluster, from your ${pins.value.length} picks, ${c.size} pictures`;
   }
   const bits = [`${rowLabel(i)}, ${c.size} pictures`];
-  if (c.is_reference) bits.push("the reference");
+  if (c.kind === "set") bits.push("saved as a set");
   if (c.from_sheets) bits.push("new, from sheets");
   return bits.join(", ");
 }
@@ -916,7 +981,7 @@ function select(i) {
 
 function setCut(v) {
   if (centred.value) centreCut.value = v;
-  else cuts.value = { ...cuts.value, [selected.value]: v };
+  else cuts.value = { ...cuts.value, [rowKey(selected.value)]: v };
 }
 
 /** Rank every face of the person by likeness to *pictureId*'s face. */
@@ -973,15 +1038,20 @@ function setStrictness(id) {
 const zoomFrom = ref("field");
 const zoomItems = computed(() => {
   switch (zoomFrom.value) {
-    case "clusters":
-      return rows.value.map((c) => c.members[0]);
+    case "clusters": {
+      // The reference often shares its centre face with a cluster: once each.
+      const firsts = rows.value.map((c) => c.members[0]);
+      return firsts.filter(
+        (m, i) => firsts.findIndex((o) => o.picture_id === m.picture_id) === i,
+      );
+    }
     case "unclustered":
       return unclustered.value;
     case "leftOut":
       return leftOut.value;
     case "compare":
       return comparison.value
-        ? [clusters.value[referenceIndex.value].members[0], current.value.members[0]]
+        ? [referenceRow.value.members[0], current.value.members[0]]
         : [];
     default:
       return shown.value;
@@ -1034,9 +1104,7 @@ const zoomCaption = computed(() => {
         : rank === n - 1
           ? ", least typical"
           : "";
-  const role = c.is_reference
-    ? " (reference)"
-    : m.pinned
+  const role = m.pinned
       ? " · picked by you"
       : m.probable
         ? ` · probably ${name.value}`
@@ -1116,13 +1184,27 @@ async function load({ keepCentre = false } = {}) {
   }
 }
 
+/** The face *ids* were picked round, if it is one of them: the chosen face,
+ * else the one the reference or a saved set was picked round. */
+function centreFor(ids) {
+  const c = centred.value ? centred.value.picture_id : rows.value[selected.value]?.centre;
+  return c != null && ids.includes(c) ? c : null;
+}
+
 async function save(ids) {
   saving.value = true;
   error.value = "";
   try {
-    await setReferenceCluster(props.character.id, ids);
+    await setReferenceCluster(props.character.id, ids, centreFor(ids));
     emit("changed");
-    await load({ keepCentre: true }); // the saved faces stay as they were picked
+    if (!ids.length) {
+      await load({ keepCentre: true });
+      return;
+    }
+    // Onto the reference's own row, ranked round the face it was picked round.
+    await load();
+    const at = rows.value.findIndex((r) => r.kind === "reference");
+    if (at >= 0) selected.value = at;
   } catch (e) {
     error.value = `Couldn't save the reference. ${errorDetail(e) || "Please try again."}`;
   } finally {
@@ -1155,17 +1237,30 @@ async function addProbable() {
 // and train elsewhere. The ids are taken when the name is asked for.
 const setName = ref(null); // null: the name dialog is shut
 const setIds = ref([]);
+const setFrom = ref(null); // `{ members, centre }`: the rail row the set becomes
 const setError = ref("");
 const savingSet = ref(false);
 
 function openSetName() {
   setIds.value = kept.value;
+  const ids = new Set(kept.value);
+  setFrom.value = {
+    members: current.value.members
+      .filter((m) => ids.has(m.picture_id))
+      .map((m) => ({ ...m, pinned: false, probable: false })),
+    centre: centreFor(kept.value),
+  };
   setError.value = "";
+  const kind = kindOf(selected.value);
   setName.value = centred.value
     ? `${name.value}, like one face`
-    : onSeeded.value
+    : kind === "seeded"
       ? `${name.value}, like your picks`
-      : `${name.value}, cluster ${selected.value + 1 - offset.value}`;
+      : kind === "reference"
+        ? `${name.value}, reference`
+        : kind === "set"
+          ? rows.value[selected.value].name
+          : `${name.value}, cluster ${selected.value + 1 - offset.value}`;
 }
 
 async function saveAsSet() {
@@ -1200,6 +1295,14 @@ async function saveAsSet() {
       key: "face-cluster-set",
     });
     useOperationStore().refresh();
+    // The set stays in the rail as a row of its own, and is shown.
+    const key = `set-${set.id}`;
+    const { members, centre } = setFrom.value;
+    savedSets.value = [
+      ...savedSets.value,
+      { kind: "set", key, name: set.name, members, size: members.length, centre },
+    ];
+    select(rows.value.findIndex((r) => r.key === key));
   } catch (e) {
     console.error("Couldn't add face-cluster pictures to set", set.id, e);
     noticeStore.error(`Created ${set.name}, but it is empty: couldn't add the pictures. ${errorDetail(e)}`, {
@@ -1219,6 +1322,7 @@ watch(
     strictness.value = "normal";
     data.value = null;
     setName.value = null;
+    savedSets.value = [];
     load();
   },
   { immediate: true },

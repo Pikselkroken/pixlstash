@@ -2987,6 +2987,7 @@ _COLUMNS_ADDED_AFTER_0156 |= {
     ("tag", "source"),
     ("tag_suggestion", "removed_tag_source"),
 }
+_COLUMNS_ADDED_AFTER_0156 |= {("character_reference_member", "is_centre")}
 
 # Indexes and triggers a later migration puts on a table 0156 rebuilt, by name.
 _DEPENDENTS_ADDED_AFTER_0156 = {"trg_picturestack_drop_when_empty"}
@@ -3511,6 +3512,44 @@ def test_0174_adds_tag_source_to_a_populated_vault():
                 ("typed", None)
             ]
             assert "removed_tag_source" in present_columns(conn, "tag_suggestion")
+            conn.execute("UPDATE alembic_version SET version_num = ?", (previous,))
+            conn.commit()
+        again = run_alembic(["upgrade", "head"], db_url, MIGRATIONS_DIR)
+        assert again.returncode == 0, again.stderr
+
+
+def test_0176_adds_reference_centre_to_a_populated_vault():
+    """Every saved reference member arrives as no centre, the downgrade drops
+    the column with the rows kept, and a re-run is a no-op."""
+    previous = "0175_add_picture_vanished_at"
+
+    def present_columns(conn):
+        return {
+            row[1]
+            for row in conn.execute("PRAGMA table_info(character_reference_member)")
+        }
+
+    with tempfile.TemporaryDirectory() as tmp:
+        db_path = os.path.join(tmp, "vault.db")
+        db_url = f"sqlite:///{db_path}"
+        up = run_alembic(["upgrade", "head"], db_url, MIGRATIONS_DIR)
+        assert up.returncode == 0, up.stderr
+        down = run_alembic(["downgrade", previous], db_url, MIGRATIONS_DIR)
+        assert down.returncode == 0, down.stderr
+        with contextlib.closing(sqlite3.connect(db_path)) as conn:
+            assert "is_centre" not in present_columns(conn)
+            insert_minimal_row(conn, "character", id=1, name="Ida")
+            insert_minimal_row(
+                conn, "character_reference_member", character_id=1, picture_id=5
+            )
+            conn.commit()
+
+        up = run_alembic(["upgrade", "head"], db_url, MIGRATIONS_DIR)
+        assert up.returncode == 0, up.stderr
+        with contextlib.closing(sqlite3.connect(db_path)) as conn:
+            assert conn.execute(
+                "SELECT picture_id, is_centre FROM character_reference_member"
+            ).fetchall() == [(5, 0)]
             conn.execute("UPDATE alembic_version SET version_num = ?", (previous,))
             conn.commit()
         again = run_alembic(["upgrade", "head"], db_url, MIGRATIONS_DIR)

@@ -15383,7 +15383,8 @@ translates.
   rows of the pictures it removes, as it clears a pinned thumbnail, so a
   reused picture id never joins. `reference_cluster_ids` drops an
   id whose picture is deleted or no longer carries the person's face; none left
-  means no reference cluster.
+  means no reference cluster. `is_centre` marks the face it was picked round
+  (at most one; `reference_centre_id`), so the view ranks it against that face.
 - **Steering.** `select_reference_faces_for_character` returns the person's
   faces on the reference cluster, most central first, capped at `max_refs`,
   before its star rules; so sheet ranking, the Sheets step's reference strip,
@@ -15400,8 +15401,11 @@ translates.
   reference), `similarity_to_reference` (centroid to the reference cluster's
   centroid, or the largest cluster's before one is picked) and `from_sheets`
   (most members share a source picture with three others: cut from a sheet);
-  the reference cluster first, then largest first. `PUT
-  /characters/{id}/reference-cluster` stores `picture_ids`, 422 naming any id
+  largest first, never reordered by the reference. `reference` is the saved
+  cluster on its own (`reference_cluster`, pure): its faces ranked against
+  `reference_centre`'s face, else their centroid. `PUT
+  /characters/{id}/reference-cluster` stores `picture_ids` and an optional
+  `centre` (one of them, else 422), 422 naming any id
   without the person's face, `[]` clears. Both are `OWNER_ONLY`; the GET is
   untemplated so it can also sit on `READ_BLOCKED_GET_PATHS`. The route only
   translates: `read_person` and `save_reference_cluster` are thin vault
@@ -15432,8 +15436,8 @@ translates.
   `/pictures/search`, `/pictures/likeness-groups` and `/pictures/stats` take
   `face_cluster=N` (+ `face_cluster_threshold`, default `SAME_PERSON`) beside
   one `character_id`: only that person's "Cluster N" as the view numbers it
-  (`person_cluster_ids`, which shares `reference_first` with the route, so the
-  two cannot order differently). One helper resolves it for all six
+  (`person_cluster_ids`; both keep `cluster_faces`' order, so the two cannot
+  order differently). One helper resolves it for all six
   (`routes/pictures/_helpers._face_cluster_ids`). The listing narrows through
   `query_params["id"]` like a scope; search and the likeness groups intersect
   their candidate sets; the stats narrow their picture subquery
@@ -15444,7 +15448,7 @@ translates.
   pictures in its scope. The routes' gate policies are unchanged; this is a
   parameter the gate cannot express. Each read re-reads the faces; the
   clustering itself is cached for the last four keys of (person, threshold,
-  reference, a digest of every face's picture id and embedding), because the
+  a digest of every face's picture id and embedding), because the
   grid asks once per stream batch and the linkage is about 3 s at 5k faces.
 - Not to be confused with the grid's likeness groups
   (`GET /pictures/likeness-groups`), which join near-duplicate pictures.
