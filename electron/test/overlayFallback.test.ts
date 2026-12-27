@@ -198,4 +198,12 @@ describe('startWithOverlayFallback in main.ts', () => {
     assert.equal(main.match(/shouldFallback:/g)?.length, 1);
     assert.match(main, /shouldFallback: overlayMayBeAtFault,/);
   });
+
+  it('refuses a pack without its CUDA libraries before the server starts on it', () => {
+    // Inside the start hook, so the refusal takes the fallback tested above.
+    assert.match(
+      main,
+      /start: async \(candidate\) => \{[^}]*if \(candidate && !isDevBackend\(\)\) await manager\.requireCudaLibraries\(candidate\);\s*await startAndLoad\(candidate, recovery, navigate\);\s*\},/,
+    );
+  });
 });

@@ -20,7 +20,8 @@ Object.defineProperty(process, 'resourcesPath', { value: join(dir, 'resources'),
 
 // Required after the stub, not imported, so config.ts binds to the stub: an
 // import statement would be hoisted above it.
-const { BackendManager } = require('../src/backend/BackendManager') as typeof import('../src/backend/BackendManager');
+const { BackendManager, OVERLAY_FALLBACK_MESSAGE, launchWithOverlayFallback } =
+  require('../src/backend/BackendManager') as typeof import('../src/backend/BackendManager');
 const config = require('../src/config') as typeof import('../src/config');
 
 after(() => rmSync(dir, { recursive: true, force: true }));
@@ -32,6 +33,40 @@ function fakeOverlay(accel: 'cu132' | 'rocm'): string {
   writeFileSync(join(overlay, 'torch', '__init__.py'), '# payload\n');
   writeFileSync(config.overlayMarkerPath(accel), JSON.stringify({ accel, torch: '2.10.0+rocm7.1' }));
   return overlay;
+}
+
+/**
+ * Write an overlay as an app that ran PyTorch left it: each package's files with
+ * its RECORD, and a marker with a torch version and no onnxruntime-gpu one.
+ */
+function torchEraOverlay(
+  accel: 'cu132' | 'cu128',
+  dists: Record<string, { version: string; files: string[] }>,
+): string {
+  const overlay = config.overlayDir(accel);
+  rmSync(overlay, { recursive: true, force: true });
+  for (const [name, { version, files }] of Object.entries(dists)) {
+    const info = join(overlay, `${name}-${version}.dist-info`);
+    mkdirSync(info, { recursive: true });
+    for (const rel of files) {
+      mkdirSync(join(overlay, rel, '..'), { recursive: true });
+      writeFileSync(join(overlay, rel), '# payload\n');
+    }
+    writeFileSync(join(info, 'RECORD'), files.map((f) => `${f},sha256=x,1`).join('\n') + '\n');
+  }
+  writeFileSync(
+    config.overlayMarkerPath(accel),
+    JSON.stringify({ accel, torch: '2.13.0+cpu', installedAt: 'x', appVersion: '2.0.0' }),
+  );
+  return overlay;
+}
+
+/** Stand in the new bundle's interpreter: no torch, a newer typing_extensions. */
+function fakeBundledPython(): void {
+  const python = join(dir, 'resources', 'python', 'bin', 'python3');
+  mkdirSync(join(python, '..'), { recursive: true });
+  writeFileSync(python, "#!/bin/sh\nprintf 'onnxruntime==1.24.3\\ntyping_extensions==4.16.0\\n'\n");
+  chmodSync(python, 0o755);
 }
 
 /** The accelerator the state file names, read as the file holds it. */
@@ -113,35 +148,14 @@ describe('an overlay written while PixlStash ran PyTorch', () => {
     // The bundled interpreter is stood in by a shell script.
     { skip: process.platform === 'win32' },
     async () => {
-      // `pip freeze` of the new bundle: no torch, a newer typing_extensions.
-      const python = join(dir, 'resources', 'python', 'bin', 'python3');
-      mkdirSync(join(python, '..'), { recursive: true });
-      writeFileSync(python, "#!/bin/sh\nprintf 'onnxruntime==1.24.3\\ntyping_extensions==4.16.0\\n'\n");
-      chmodSync(python, 0o755);
-
-      const overlay = config.overlayDir('cu132');
-      rmSync(overlay, { recursive: true, force: true });
-      const dists: Record<string, { version: string; files: string[] }> = {
+      fakeBundledPython();
+      const overlay = torchEraOverlay('cu132', {
         torch: { version: '2.13.0+cu132', files: ['torch/__init__.py', 'torch/lib/libc10.so'] },
         triton: { version: '3.5.0', files: ['triton/__init__.py'] },
         onnxruntime_gpu: { version: '1.32.0', files: ['onnxruntime/__init__.py'] },
         nvidia_cublas: { version: '13.1.0.3', files: ['nvidia/cublas/lib/libcublas.so.13'] },
         typing_extensions: { version: '4.15.0', files: ['typing_extensions.py'] },
-      };
-      for (const [name, { version, files }] of Object.entries(dists)) {
-        const info = join(overlay, `${name}-${version}.dist-info`);
-        mkdirSync(info, { recursive: true });
-        for (const rel of files) {
-          mkdirSync(join(overlay, rel, '..'), { recursive: true });
-          writeFileSync(join(overlay, rel), '# payload\n');
-        }
-        writeFileSync(join(info, 'RECORD'), files.map((f) => `${f},sha256=x,1`).join('\n') + '\n');
-      }
-      // The marker an older app wrote: a torch version, no onnxruntime-gpu one.
-      writeFileSync(
-        config.overlayMarkerPath('cu132'),
-        JSON.stringify({ accel: 'cu132', torch: '2.13.0+cpu', installedAt: 'x', appVersion: '2.0.0' }),
-      );
+      });
 
       const log = mock.method(console, 'log', () => {});
       let repaired: boolean;
@@ -161,6 +175,85 @@ describe('an overlay written while PixlStash ran PyTorch', () => {
       assert.equal(marker.appVersion, '2.1.0', 'a second launch does not repeat the repair');
     },
   );
+
+  /** The CUDA wheels a pack came with, as pip names them on disk. */
+  const wheels = (...names: string[]) =>
+    Object.fromEntries(names.map((name) => [name, { version: '1.0', files: [] as string[] }]));
+
+  it(
+    'is switched off, and the user told, when its only CUDA libraries went with torch',
+    { skip: process.platform === 'win32' },
+    async () => {
+      // A Windows pack from 2.0: torch 2.11's own wheel held CUDA 12, and no
+      // nvidia-* wheel was installed.
+      fakeBundledPython();
+      torchEraOverlay('cu128', {
+        torch: { version: '2.11.0+cu128', files: ['torch/__init__.py', 'torch/lib/cublas64_12.dll'] },
+        onnxruntime_gpu: { version: '1.26.0', files: ['onnxruntime/__init__.py'] },
+      });
+      const manager = new BackendManager();
+      await manager.setActiveAccel('cu128');
+      const log = mock.method(console, 'log', () => {});
+      try {
+        await manager.repairIfStale('cu128', '2.1.0');
+      } finally {
+        log.mock.restore();
+      }
+
+      const starts: Array<string | null> = [];
+      const told: string[] = [];
+      const logs: string[] = [];
+      // The hooks main.ts passes, with the server's start stood in.
+      await launchWithOverlayFallback('cu128', {
+        start: async (accel) => {
+          if (accel) await manager.requireCudaLibraries(accel);
+          starts.push(accel);
+        },
+        deactivateOverlay: () => manager.setActiveAccel(null),
+        notify: (message) => told.push(message),
+        log: (message) => logs.push(message),
+      });
+
+      assert.deepEqual(starts, [null], 'only the built-in runtime started');
+      assert.deepEqual(told, [OVERLAY_FALLBACK_MESSAGE]);
+      assert.match(logs.join('\n'), /nvidia-cublas/, 'the log names what is missing');
+      assert.equal(storedActive(), null);
+      assert.equal(await manager.isInstalled('cu128'), true, 'nothing is deleted without asking');
+    },
+  );
+
+  it('is refused without cuRAND, which 2.1.0 did not install on Linux', async () => {
+    torchEraOverlay(
+      'cu132',
+      wheels('nvidia_cublas', 'nvidia_cuda_nvrtc', 'nvidia_cuda_runtime', 'nvidia_cudnn_cu13', 'nvidia_cufft'),
+    );
+    await assert.rejects(
+      new BackendManager().requireCudaLibraries('cu132'),
+      /no nvidia-curand\./,
+      'and only cuRAND is missing',
+    );
+  });
+
+  it('is still used when its CUDA libraries came as wheels of their own', async () => {
+    // Linux from 2.0 (CUDA 12 names), then Windows from 2.1.0 and Linux from 2.1.1.
+    torchEraOverlay(
+      'cu128',
+      wheels(
+        'nvidia_cublas_cu12',
+        'nvidia_cuda_nvrtc_cu12',
+        'nvidia_cuda_runtime_cu12',
+        'nvidia_cudnn_cu12',
+        'nvidia_cufft_cu12',
+        'nvidia_curand_cu12',
+      ),
+    );
+    await new BackendManager().requireCudaLibraries('cu128');
+    torchEraOverlay(
+      'cu132',
+      wheels('nvidia_cublas', 'nvidia_cuda_nvrtc', 'nvidia_cuda_runtime', 'nvidia_cudnn_cu13', 'nvidia_curand'),
+    );
+    await new BackendManager().requireCudaLibraries('cu132');
+  });
 });
 
 describe('backendDevice', () => {

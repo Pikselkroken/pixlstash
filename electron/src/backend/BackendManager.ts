@@ -304,6 +304,22 @@ export function parseDistInfoDir(dirName: string): DistInfo | null {
 }
 
 /**
+ * The CUDA libraries onnxruntime-gpu needs that an overlay has no wheel for,
+ * by the names in {@link ORT_GPU_CUDA_PINS}.
+ *
+ * NVIDIA names some wheels after their CUDA generation (`nvidia-cublas-cu12`,
+ * `nvidia-cudnn-cu13`), so that suffix is ignored: the CUDA 12 overlays of 2.0
+ * need the same five libraries.
+ */
+function missingCudaLibraries(overlayDists: readonly DistInfo[]): string[] {
+  const library = (name: string) => normalizeDistName(name).replace(/-cu\d+$/, '');
+  const present = new Set(overlayDists.map((dist) => library(dist.name)));
+  return (ORT_GPU_CUDA_PINS.cu132 ?? [])
+    .map((pin) => library(pin.split('==')[0]))
+    .filter((name) => !present.has(name));
+}
+
+/**
  * The files a distribution's RECORD lists, resolved against `dir` and filtered
  * to those that genuinely live inside it.
  *
@@ -686,6 +702,27 @@ export class BackendManager {
     } catch (e) {
       console.warn(`[overlay] could not re-prune ${accel}: ${(e as Error).message}`);
       return false;
+    }
+  }
+
+  /**
+   * Refuse an installed overlay that lacks a CUDA library (see
+   * {@link missingCudaLibraries}), so that its launch ends in
+   * {@link launchWithOverlayFallback}: the user is told to reinstall it.
+   *
+   * Without this check the backend starts, finds no usable GPU, and runs every
+   * model on the CPU with nothing but a line in the log. Overlays installed by
+   * 2.1.0 and earlier can be in that state. On Windows, torch wheels up to 2.15
+   * held the only copy of the CUDA libraries, and {@link repairIfStale} removes
+   * torch. On Linux, nothing in the 2.1.0 overlay installed cuRAND.
+   */
+  async requireCudaLibraries(accel: Accel): Promise<void> {
+    const dists = (await readdir(overlayDir(accel)))
+      .map(parseDistInfoDir)
+      .filter((d): d is DistInfo => d !== null);
+    const missing = missingCudaLibraries(dists);
+    if (missing.length) {
+      throw new Error(`the ${accel} overlay has no ${missing.join(', ')}. It must be reinstalled`);
     }
   }
 

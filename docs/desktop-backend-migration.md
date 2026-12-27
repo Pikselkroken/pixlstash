@@ -105,6 +105,13 @@ already holds a correct copy of every one of them, so nothing is re-downloaded.
 An overlay whose marker predates pruning has no `appVersion` at all, which reads
 as stale and gets the same repair — that is how already-installed overlays heal.
 
+The repair cannot add a library that is missing. Before each launch
+`BackendManager.requireCudaLibraries` therefore checks that the overlay still has
+a wheel for every CUDA library `onnxruntime-gpu` needs. An overlay that lacks one
+takes the usual fallback: the app turns it off, starts on the CPU and asks the
+user to reinstall it. Some overlays from 2.1.0 and earlier need this. On Windows
+their only CUDA libraries were inside torch, and the repair removes torch.
+
 ## Overlay install location (issue #472)
 
 The GPU overlay is a multi-GB download, so *where* it lands matters. Originally it
