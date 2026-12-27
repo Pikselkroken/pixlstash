@@ -4093,9 +4093,10 @@ async function fetchSortOptions() {
       value: opt.key,
     }));
 
-    // Reset sortModel if it is not in the available options
+    // Reset sortModel if it is not in the available options. Only the likeness
+    // sort waits for the people list.
     if (
-      charactersLoaded.value &&
+      (charactersLoaded.value || sortModel.value !== SIMILARITY_SORT_KEY) &&
       !sortOptions.value.some((opt) => opt.value === sortModel.value)
     ) {
       sortModel.value = sortOptions.value.length

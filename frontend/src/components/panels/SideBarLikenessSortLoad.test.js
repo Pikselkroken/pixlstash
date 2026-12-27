@@ -81,6 +81,10 @@ beforeEach(() => {
  * way the detached window does after mount, then let the list arrive.
  */
 async function likenessSortThenPeople(rows, reference = 6) {
+  return sortThenPeople("CHARACTER_LIKENESS", rows, reference);
+}
+
+async function sortThenPeople(sort, rows, reference = null) {
   let releasePeople;
   const people = new Promise((resolve) => {
     releasePeople = () => resolve({ data: rows });
@@ -102,7 +106,7 @@ async function likenessSortThenPeople(rows, reference = 6) {
     },
   });
   const sortStore = useSortStore();
-  sortStore.selectedSort = "CHARACTER_LIKENESS";
+  sortStore.selectedSort = sort;
   sortStore.selectedSimilarityCharacter = reference;
   // The sidebar's first read of its lists, as on start-up.
   const reading = useEntityListsStore().refresh("characters");
@@ -133,5 +137,14 @@ describe("a likeness sort set before the people list arrives", () => {
     const sortStore = await likenessSortThenPeople([]);
     expect(sortStore.selectedSort).toBe("DATE");
     expect(sortStore.selectedSimilarityCharacter).toBe(null);
+  });
+});
+
+describe("an empty sort", () => {
+  // A share link never reads the saved settings, so this is the only thing
+  // that gives its visitor a sort. A link to one set has no people at all.
+  it("becomes date order when the people list arrives empty", async () => {
+    const sortStore = await sortThenPeople("", []);
+    expect(sortStore.selectedSort).toBe("DATE");
   });
 });
