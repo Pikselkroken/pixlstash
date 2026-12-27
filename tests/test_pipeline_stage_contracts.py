@@ -190,8 +190,9 @@ def test_every_cuda_ort_session_site_is_built_from_the_budget():
     # The Studio's 3D-figure route reads faces on the CPU, as the research did.
     assert kinds["studio_figures/figures.py"] == ["cpu"], kinds
     assert kinds["studio_figures/swap.py"] == ["cpu"], kinds
-    # Florence-2's four graphs take the list florence2.py builds.
-    assert kinds["tagger_plugins/florence2_runtime.py"] == ["ladder"] * 4, kinds
+    # Florence-2 opens its four graphs at one site, with the list florence2.py
+    # builds.
+    assert kinds["tagger_plugins/florence2_runtime.py"] == ["ladder"], kinds
     florence_source = (PACKAGE / "tagger_plugins" / "florence2.py").read_text()
     assert "providers = onnx_execution_providers(" in florence_source
     assert "cuda_options=VramBudget(device).ort_cuda_provider_options(" in (

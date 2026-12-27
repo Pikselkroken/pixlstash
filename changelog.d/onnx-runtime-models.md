@@ -18,7 +18,9 @@
   for Base or 3.3 GB for Large fine-tuned. The old models,
   `florence-community/Florence-2-base` and
   `florence-community/Florence-2-large-ft`, are no longer used and can be
-  deleted in the Models tab. On a GPU it uses more memory than before.
+  deleted in the Models tab. On a GPU it uses more memory than before: about
+  1.9 GB for Base and 4.9 GB for Large fine-tuned. If your VRAM limit is lower
+  than that, descriptions are made on the CPU.
 - The Studio's room reading, the Saturation match plugin and the freckle
   hair finder now run on ONNX Runtime. The Studio downloads new
   depth models the first time it reads a room: about 1.9 GB for Depth Pro

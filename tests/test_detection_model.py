@@ -161,6 +161,17 @@ def test_a_detection_run_replaces_only_the_boxes_of_pictures_it_answered_for():
     assert kept == ids[1:]
 
 
+def test_detection_is_charged_for_each_beam():
+    """Each of its three beams keeps an answer of its own on the card."""
+    workflow = SimpleNamespace(estimate_vram_mb=lambda count, plugin_name: count)
+    task = DetectionTask(
+        None,
+        SimpleNamespace(description_workflow=workflow),
+        [SimpleNamespace(id=1), SimpleNamespace(id=2)],
+    )
+    assert task.estimated_vram_mb() == 6
+
+
 def _seed_photo(engine, folder, orientation, box=None, image_format="JPEG", width=40):
     """Save a 40x24 photo carrying *orientation* and add its row, with the
     orientation still unread and, if *box* is given, one Segment row."""

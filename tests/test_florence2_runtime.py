@@ -304,6 +304,64 @@ def test_the_vision_session_lets_go_of_the_graph_it_opened(base_model):
     assert held == []
 
 
+def test_no_session_repeats_a_failed_run_on_the_cpu_by_itself(base_model):
+    """ONNX Runtime's Python class would, and only print that. The service has
+    to see the failure to log it and to move the whole model."""
+    for name in ("_vision", "_embed", "_encoder", "_decoder"):
+        assert getattr(base_model, name)._enable_fallback is False, name
+
+
+def test_only_the_encoders_grow_their_arena_by_exact_blocks(monkeypatch):
+    """The decoder's cache is a little larger at every step, so exact blocks
+    never fit again and one long answer fills a 4 GB card."""
+    options = []
+    open_session = ort.InferenceSession
+
+    def opened(model, sess_options, providers):
+        options.append(providers[0][1])
+        return open_session(model, providers=["CPUExecutionProvider"])
+
+    monkeypatch.setattr(ort, "InferenceSession", opened)
+    given = {"gpu_mem_limit": 7}
+    _base_model([("CUDAExecutionProvider", given), "CPUExecutionProvider"])
+
+    exact = {**given, "arena_extend_strategy": "kSameAsRequested"}
+    # Vision encoder, token table, text encoder, decoder.
+    assert options == [exact, given, exact, given]
+
+
+def test_the_vision_encoder_gets_one_picture_at_a_time(base_model, monkeypatch):
+    """On an NVIDIA card each further picture in a run needs 950 MB more."""
+    sizes = []
+
+    class Vision:
+        def run(self, names, feeds, options):
+            sizes.append(len(feeds["pixel_values"]))
+            return vision.run(names, feeds, options)
+
+    vision = base_model._vision
+    monkeypatch.setattr(base_model, "_vision", Vision())
+    images = [Image.new("RGB", (64, 64), colour) for colour in ("red", "blue")]
+    encoded = base_model._encode(images, runtime.construct_prompt("<OD>"))
+
+    assert sizes == [1, 1]
+    assert len(encoded.hidden) == 2
+
+
+def test_the_fixed_keys_and_values_are_handed_over_once(base_model):
+    """The picture's keys and values never change, and they are the larger part
+    of the cache. Copied to the card again at every token, they cost time."""
+    encoded = base_model._encode(
+        [Image.new("RGB", (64, 64))], runtime.construct_prompt("<OD>")
+    )
+    _, first = base_model._step(encoded, np.array([2]), None)
+    _, second = base_model._step(encoded, np.array([0]), first)
+
+    fixed = [name for name in first if ".encoder." in name]
+    assert fixed and all(isinstance(first[name], ort.OrtValue) for name in fixed)
+    assert all(second[name] is first[name] for name in fixed)
+
+
 @pytest.mark.parametrize(
     "variant, image, task", GENERATED, ids=[t.strip("<>") for *_, t in GENERATED]
 )

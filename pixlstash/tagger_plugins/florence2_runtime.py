@@ -408,37 +408,29 @@ class Florence2Onnx:
         import onnxruntime as ort
         from tokenizers import Tokenizer
 
+        def open_session(model: str | bytes, providers: list):
+            session = ort.InferenceSession(
+                model,
+                sess_options=_session_options(ort, providers),
+                providers=providers,
+                **coreml_session_arguments(providers),
+            )
+            # ONNX Runtime would repeat a failed run on the CPU and only print
+            # that. The service moves to the CPU itself, and logs it.
+            session.disable_fallback()
+            # Its Python class keeps a model opened from memory only for that
+            # fallback: 0.4 to 1.4 GB, next to ONNX Runtime's own copy.
+            session._model_bytes = None
+            return session
+
         vision, embed, encoder, decoder, tokenizer = paths
-        self._vision = ort.InferenceSession(
-            corrected_vision_encoder(vision, stage_depths),
-            sess_options=_session_options(ort, providers),
-            providers=providers,
-            **coreml_session_arguments(providers),
-        )
-        # ONNX Runtime has its own copy by now. Its Python class keeps these
-        # 0.4 to 1.4 GB only to open the session again on another provider,
-        # which is what its fallback does.
-        self._vision.disable_fallback()
-        self._vision._model_bytes = None
         text_providers = text_providers or providers
-        self._embed = ort.InferenceSession(
-            embed,
-            sess_options=_session_options(ort, text_providers),
-            providers=text_providers,
-            **coreml_session_arguments(text_providers),
+        self._vision = open_session(
+            corrected_vision_encoder(vision, stage_depths), _exact_growth(providers)
         )
-        self._encoder = ort.InferenceSession(
-            encoder,
-            sess_options=_session_options(ort, text_providers),
-            providers=text_providers,
-            **coreml_session_arguments(text_providers),
-        )
-        self._decoder = ort.InferenceSession(
-            decoder,
-            sess_options=_session_options(ort, text_providers),
-            providers=text_providers,
-            **coreml_session_arguments(text_providers),
-        )
+        self._embed = open_session(embed, text_providers)
+        self._encoder = open_session(encoder, _exact_growth(text_providers))
+        self._decoder = open_session(decoder, text_providers)
         self._tokenizer = Tokenizer.from_file(tokenizer)
         names = [i.name for i in self._decoder.get_inputs()]
         self._past_names = [n for n in names if n.startswith("past_key_values.")]
@@ -448,6 +440,10 @@ class Florence2Onnx:
         )
         self._heads, self._head_dim = int(sample.shape[1]), int(sample.shape[3])
         self._float = np.float32
+        self._decoder_memory = "cuda" if _on_cuda(self._decoder) else "cpu"
+        self._vision_run = _shrink_after_run(ort, self._vision)
+        self._encoder_run = _shrink_after_run(ort, self._encoder)
+        self._decoder_run = _shrink_after_run(ort, self._decoder)
 
     @property
     def providers(self) -> list[str]:
@@ -495,13 +491,23 @@ class Florence2Onnx:
                 f"{MAX_ENCODER_POSITIONS - image_tokens} fit beside the picture"
             )
         ids = np.repeat(ids[None, :], len(images), axis=0)
-        pixels = np.stack([preprocess_image(image) for image in images])
-        image_features = self._vision.run(None, {"pixel_values": pixels})[0]
+        # One picture per run. On an NVIDIA card each further picture in a run
+        # needs about 950 MB more and saves almost no time.
+        image_features = np.concatenate(
+            [
+                self._vision.run(
+                    None,
+                    {"pixel_values": preprocess_image(image)[None]},
+                    self._vision_run,
+                )[0]
+                for image in images
+            ]
+        )
         text_embeds = self._embed.run(None, {"input_ids": ids})[0]
         embeds = np.concatenate([image_features, text_embeds], axis=1)
         mask = np.ones(embeds.shape[:2], dtype=np.int64)
         hidden = self._encoder.run(
-            None, {"inputs_embeds": embeds, "attention_mask": mask}
+            None, {"inputs_embeds": embeds, "attention_mask": mask}, self._encoder_run
         )[0]
         return _Encoded(hidden=hidden, mask=mask)
 
@@ -516,8 +522,14 @@ class Florence2Onnx:
 
         Returns:
             ``(logits, past)``: the next-token logits ``(rows, vocab)`` and the
-            key/value cache to pass back in.
+            key/value cache to pass back in. The keys and values for the
+            picture and the prompt are the larger part and never change, so
+            they are ``OrtValue``s that stay in the decoder's own memory. The
+            ones for the generated tokens are arrays.
         """
+        # Local import: see backend_architecture §3, "ML import discipline".
+        from onnxruntime import OrtValue
+
         rows = tokens.shape[0]
         embeds = self._embed.run(None, {"input_ids": tokens[:, None]})[0]
         feeds = {
@@ -527,18 +539,30 @@ class Florence2Onnx:
             "use_cache_branch": np.array([past is not None]),
         }
         feeds.update(past if past is not None else self._empty_past(rows))
-        outputs = self._decoder.run(None, feeds)
+        outputs = self._decoder.run_with_ort_values(
+            None,
+            {
+                name: value
+                if isinstance(value, OrtValue)
+                else OrtValue.ortvalue_from_numpy(value)
+                for name, value in feeds.items()
+            },
+            self._decoder_run,
+        )
         names = [o.name for o in self._decoder.get_outputs()]
-        logits = outputs[0][:, -1, :].astype(np.float32)
+        logits = outputs[0].numpy()[:, -1, :].astype(np.float32)
         new_past = {}
         for name, value in zip(names[1:], outputs[1:]):
             past_name = name.replace("present.", "past_key_values.")
-            if past is not None and ".encoder." in name:
-                # The cross-attention keys and values never change; the
-                # cached branch does not recompute them.
-                new_past[past_name] = past[past_name]
+            if ".encoder." not in name:
+                new_past[past_name] = value.numpy()
+            elif past is None:
+                new_past[past_name] = OrtValue.ortvalue_from_numpy(
+                    value.numpy(), self._decoder_memory
+                )
             else:
-                new_past[past_name] = value
+                # The cached branch does not recompute these.
+                new_past[past_name] = past[past_name]
         return logits, new_past
 
     def _greedy(self, encoded: _Encoded, max_new_tokens: int) -> np.ndarray:
@@ -641,7 +665,12 @@ class Florence2Onnx:
             finished = np.take_along_axis(merged_finished, best, axis=1)
             generated = np.take_along_axis(merged_generated, best, axis=1)
 
-            past = {name: value[cache_order] for name, value in past.items()}
+            # Beams only trade places within their picture, and its fixed keys
+            # and values are the same for all of them.
+            past = {
+                name: value[cache_order] if isinstance(value, np.ndarray) else value
+                for name, value in past.items()
+            }
             cur_len += 1
 
             best_possible = running_scores[:, 0] / (
@@ -659,6 +688,48 @@ class Florence2Onnx:
         return sequences[:, 0, :length]
 
 
+def _on_cuda(session) -> bool:
+    return session.get_providers()[0] == "CUDAExecutionProvider"
+
+
+def _exact_growth(providers: list) -> list:
+    """*providers* with a CUDA arena that grows by what a run asks for.
+
+    The default doubles each step, which for the two encoders takes up to
+    450 MB more than they use. Not for the decoder: its cache is a little
+    larger at every step, so an exact block never fits the next one, and a
+    long answer fills the card.
+    """
+    return [
+        (p[0], {**p[1], "arena_extend_strategy": "kSameAsRequested"})
+        if isinstance(p, tuple) and p[0] == "CUDAExecutionProvider"
+        else p
+        for p in providers
+    ]
+
+
+def _shrink_after_run(ort, session):
+    """``RunOptions`` that hand a session's workspace back after each run.
+
+    ONNX Runtime keeps the most memory a session ever used, and the sessions
+    do not share it. The VRAM gate then finds less free memory than the next
+    batch needs, though the model holds what it asks for, and on a small card
+    moves the batch to the CPU.
+
+    Args:
+        ort: The ``onnxruntime`` module, which the caller imports.
+        session: The session the options are for.
+
+    Returns:
+        The options, or ``None`` off CUDA, where ONNX Runtime refuses them.
+    """
+    if not _on_cuda(session):
+        return None
+    options = ort.RunOptions()
+    options.add_run_config_entry("memory.enable_memory_arena_shrinkage", "gpu:0")
+    return options
+
+
 def _session_options(ort, providers: list):
     """``SessionOptions`` for one Florence-2 session over *providers*.
 
@@ -668,6 +739,9 @@ def _session_options(ort, providers: list):
     took 9.5 GB for a batch of eight pictures; without them, 4.3 GB, at about
     the same speed.
 
+    On an accelerator the weights stay out of the arena. It grows in doubling
+    blocks, so with the weights inside, 180 MB more is taken and never used.
+
     Args:
         ort: The ``onnxruntime`` module, which the caller imports.
         providers: The session's provider list.
@@ -676,4 +750,8 @@ def _session_options(ort, providers: list):
     if runs_on_cpu(providers):
         options.enable_cpu_mem_arena = False
         options.enable_mem_pattern = False
+    else:
+        options.add_session_config_entry(
+            "session.use_device_allocator_for_initializers", "1"
+        )
     return options

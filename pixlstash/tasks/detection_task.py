@@ -11,6 +11,7 @@ from sqlmodel import Session
 from pixlstash.database import DBPriority
 from pixlstash.db_models import Detection, Picture
 from pixlstash.pixl_logging import get_logger
+from pixlstash.tagger_plugins.florence2 import FLORENCE_NUM_BEAMS
 from pixlstash.tasks.base_task import BaseTask, QueueType, TaskPriority
 from pixlstash.utils.image_processing.image_utils import ImageUtils
 from pixlstash.utils.image_processing.orientation import read_orientation
@@ -88,15 +89,15 @@ class DetectionTask(BaseTask):
 
     def estimated_vram_mb(self) -> int:
         # Detection shares Florence-2 with captioning; reuse the description
-        # workflow's VRAM estimate (model weights dominate; detection's extra
-        # output tokens are negligible activation scratch). Named explicitly:
-        # detection always runs Florence-2, whatever plugin is configured to
-        # caption, and that estimate now follows the active plugin.
+        # workflow's VRAM estimate, times the beams detection decodes with.
+        # Named explicitly: detection always runs Florence-2, whatever plugin
+        # is configured to caption, and that estimate follows the active plugin.
         try:
             return max(
                 0,
                 self._engine.description_workflow.estimate_vram_mb(
-                    len(self._pictures), plugin_name="florence2"
+                    len(self._pictures) * FLORENCE_NUM_BEAMS,
+                    plugin_name="florence2",
                 ),
             )
         except Exception as exc:

@@ -13,6 +13,7 @@ import pytest
 from onnxruntime.capi.onnxruntime_pybind11_state import Fail
 from PIL import Image
 
+from pixlstash.inference import vram_budget
 from pixlstash.inference.engine import InferenceEngine
 from pixlstash.tagger_plugins import florence2
 from pixlstash.tagger_plugins.florence2 import (
@@ -23,6 +24,7 @@ from pixlstash.tagger_plugins.florence2 import (
     Florence2Plugin,
     Florence2Service,
 )
+from tests import arbiter_fakes
 
 
 def _service(**kwargs) -> Florence2Service:
@@ -155,6 +157,27 @@ class TestVramGateFollowsTheVariant:
         svc.set_model_variant(variant)
         svc.description_batch_size()
         assert seen == [expected]
+
+    def test_the_largest_batch_for_a_small_card_is_admitted_on_it(self, monkeypatch):
+        """Wrong if a batch is sized to use memory the scheduler keeps free:
+        it refuses that batch, and every caption is made on the CPU."""
+        monkeypatch.setattr(vram_budget, "query_total_vram_mb", lambda: 4096)
+        monkeypatch.setattr(arbiter_fakes, "TOTAL", 4096)
+        budget = vram_budget.VramBudget("cuda")
+        budget.set_budget_gb(4.0)
+        svc = Florence2Service(device="cuda", vram_cap_fn=budget.limited_batch_cap)
+        arbiter, _fake, _usage = arbiter_fakes.make(used_mb=300)
+
+        assert svc.description_batch_size() > 1
+        need_mb = svc.estimated_vram_mb(32)
+        assert arbiter.try_light("Captions", need_mb=need_mb) is not None
+
+    def test_a_loaded_model_is_charged_the_room_it_works_in(self):
+        """The memory a run works in is given back after it, so the next run
+        needs it again: 580 MB for five captions on Base, measured."""
+        svc = Florence2Service(device="cuda")
+        svc._model = object()
+        assert 580 <= svc.estimated_vram_mb(5) < FLORENCE_BASE_VRAM_MB
 
 
 class TestDeviceFallback:
@@ -309,6 +332,30 @@ class TestDeviceFallback:
         found = svc.detect_objects(paths, prompt="dog")
         assert list(found) == [paths[0]]
         assert found[paths[0]][0][0] == "dog"
+
+    @pytest.mark.parametrize("device, runs", [("cuda", [2, 2, 1]), ("cpu", [5])])
+    def test_a_beam_counts_as_an_answer_in_the_batch(self, tmp_path, device, runs):
+        """Six answers fit on the card, and each picture decodes with three
+        beams. All five pictures at once would take fifteen."""
+        paths = []
+        for index in range(5):
+            path = tmp_path / f"p{index}.png"
+            Image.new("RGB", (100, 100), "white").save(path)
+            paths.append(str(path))
+        seen = []
+
+        class Model:
+            def generate(self, images, prompt, *, max_new_tokens, num_beams):
+                assert num_beams == 3
+                seen.append(len(images))
+                return ["</s><s>dog<loc_0><loc_0><loc_999><loc_999></s>"] * len(images)
+
+        svc = Florence2Service(device=device, vram_cap_fn=lambda base_mb, item_mb: 6)
+        svc._model = Model()
+        svc._model_device = device
+
+        assert list(svc.detect_objects(paths)) == paths
+        assert seen == runs
 
     def test_mps_batches_are_charged_against_the_memory_budget(self):
         seen = []

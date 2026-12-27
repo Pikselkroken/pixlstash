@@ -14,7 +14,7 @@ from sqlmodel import Session, select
 from pixlstash.database import DBPriority
 from pixlstash.db_models import Picture
 from pixlstash.pixl_logging import get_logger
-from pixlstash.tagger_plugins.florence2 import FLORENCE_OCR_NUM_BEAMS
+from pixlstash.tagger_plugins.florence2 import FLORENCE_NUM_BEAMS
 from pixlstash.tasks.base_task import BaseTask, QueueType, TaskPriority
 from pixlstash.utils.image_processing.image_utils import ImageUtils
 from pixlstash.utils.media_files import SUPPORTED_IMAGE_EXTS
@@ -94,7 +94,7 @@ class OcrTask(BaseTask):
             return max(
                 0,
                 self._engine.description_workflow.estimate_vram_mb(
-                    len(self._pictures) * FLORENCE_OCR_NUM_BEAMS,
+                    len(self._pictures) * FLORENCE_NUM_BEAMS,
                     plugin_name="florence2",
                 ),
             )

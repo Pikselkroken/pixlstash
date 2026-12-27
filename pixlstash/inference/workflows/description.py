@@ -7,7 +7,6 @@ import threading
 from typing import TYPE_CHECKING
 
 from pixlstash.pixl_logging import get_logger
-from pixlstash.tagger_plugins.florence2 import FLORENCE_PER_IMAGE_VRAM_MB
 from pixlstash.utils.image_processing.image_utils import ImageUtils
 from pixlstash.utils.image_processing.video_utils import VideoUtils
 from pixlstash.utils.vram_utils import is_vram_oom
@@ -252,14 +251,14 @@ class DescriptionWorkflow:
         figure for a run that never loads Florence lets the scheduler start a
         second model alongside the plugin's and OOM.
 
-        When Florence is already resident in GPU memory only the per-image
-        activation scratch is charged, avoiding a false-positive VRAM gate
-        stall on warm runs. The cold-start charge follows the *configured*
-        checkpoint (``base`` ~900 MB, ``large-ft`` ~2.6 GB, issue #512) - a
+        When Florence is already resident in GPU memory its weights are not
+        charged again, avoiding a false-positive VRAM gate stall on warm runs.
+        The charge follows the *configured* checkpoint (issue #512) - a
         constant pinned to base would under-count and spill on large-ft.
 
         Args:
-            image_count: Number of images to be captioned.
+            image_count: Number of images to be captioned. For a Florence-2
+                task that decodes with beams, images times beams.
             plugin_name: Plugin the batch will be dispatched to, matching
                 ``generate_batch``'s ``engine_override``. ``None`` means the
                 configured ``active_description_plugin``.
@@ -290,11 +289,7 @@ class DescriptionWorkflow:
         # The gate runs before the load, so charge the variant that is about to
         # be loaded, not whichever one happens to be resident.
         service.set_model_variant(self._engine.florence_model_variant)
-        florence_batch = max(1, int(service.description_batch_size()))
-        batch = min(max(1, int(image_count or 1)), florence_batch)
-        if service.is_loaded():
-            return int(FLORENCE_PER_IMAGE_VRAM_MB * batch)
-        return int(service.base_vram_mb + FLORENCE_PER_IMAGE_VRAM_MB * batch)
+        return service.estimated_vram_mb(image_count)
 
     def _plugin_estimate_vram_mb(self, plugin_name: str, image_count: int) -> int:
         """Ask *plugin_name* what a batch of *image_count* images will cost.

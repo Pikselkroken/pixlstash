@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from pixlstash.pixl_logging import get_logger
+from pixlstash.resources.arbiter import safety_margin_mb
 from pixlstash.utils.accelerator import (
     CUDA,
     MPS,
@@ -41,9 +42,8 @@ ORT_ARENA_SHARE = {
     # batch of one) and SBERT 32 short texts, so both arenas stay small.
     "clip": None,
     "sbert": None,
-    # None: Florence-2's batches are sized by the description workflow's VRAM
-    # gate (FLORENCE_PER_IMAGE_VRAM_MB), as they were under torch. Unmeasured
-    # on a card: if its arena grows past that, cap it here as WD14's is.
+    # None: Florence-2's batches are sized from its measured need
+    # (FLORENCE_MODEL_VARIANTS), and its arenas are given back after each run.
     "florence": None,
     # None: Saturation Match parses one picture at a time, at most 1024 px.
     "saturation_match": None,
@@ -185,6 +185,10 @@ class VramBudget:
                 total_mb / 1024.0,
             )
             requested_mb = total_mb
+        if total_mb > 0:
+            # The scheduler keeps this much of the card free. A batch sized to
+            # use it is refused, and then runs on the CPU.
+            requested_mb = min(requested_mb, total_mb - safety_margin_mb(total_mb))
         self._max_vram_usage_mb = requested_mb
         clamp_accelerator_memory(self._device, requested_mb)
         if normalise_device(self._device) != CUDA:

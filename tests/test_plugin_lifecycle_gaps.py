@@ -27,7 +27,6 @@ import pytest
 from pixlstash.inference.workflows.description import DescriptionWorkflow
 from pixlstash.tagger_plugins import registry
 from pixlstash.tagger_plugins.base import TaggerPlugin
-from pixlstash.tagger_plugins.florence2 import FLORENCE_PER_IMAGE_VRAM_MB
 
 
 class _StubPlugin(TaggerPlugin):
@@ -281,13 +280,14 @@ def test_a_spillover_engine_runs_the_configured_plugins(monkeypatch, task_name):
 # ----------------------------------------------------------------------
 
 
-def _engine(active_plugin, florence_loaded=False):
+_FLORENCE_COLD_MB = 2200  # what the stub service below answers
+
+
+def _engine(active_plugin):
     """A stub with the attributes DescriptionWorkflow.estimate_vram_mb reads."""
     florence = types.SimpleNamespace(
         set_model_variant=lambda variant: None,
-        description_batch_size=lambda: 4,
-        is_loaded=lambda: florence_loaded,
-        base_vram_mb=900,
+        estimated_vram_mb=lambda answers: _FLORENCE_COLD_MB,
     )
     return types.SimpleNamespace(
         device="cuda",
@@ -298,9 +298,6 @@ def _engine(active_plugin, florence_loaded=False):
             "plugins": {"example_captioner": {"params": {"precision": "bf16"}}},
         },
     )
-
-
-_FLORENCE_COLD_MB = 900 + FLORENCE_PER_IMAGE_VRAM_MB * 4  # base + scratch * batch
 
 
 def test_estimate_asks_the_active_description_plugin(install_plugins):
