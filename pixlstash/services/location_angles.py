@@ -36,6 +36,7 @@ from pixlstash.services.character_sheet import (
     unlink_from_sheet_in_session,
 )
 from pixlstash.studio_figures import shoot as figure_shoot
+from pixlstash.utils.image_processing.colour_profile import convert_for_display
 from pixlstash.utils.image_processing.orientation import exif_transposed
 from pixlstash.utils.image_processing.pixel_depth import eight_bit
 from pixlstash.utils.image_processing.video_utils import VideoUtils
@@ -544,7 +545,7 @@ def turn_windows(server, picture_id: int, sides: list[str]) -> list[int]:
     try:
         frame = figure_shoot.frame_of(Path(path), None)
         with Image.open(path) as opened:
-            full = eight_bit(exif_transposed(opened)).convert("RGB")
+            full = convert_for_display(exif_transposed(opened), source=path)
     except (OSError, ValueError) as exc:
         logger.warning(
             "Couldn't read picture %s at %s to turn it: %s", picture_id, path, exc
