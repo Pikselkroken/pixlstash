@@ -1024,6 +1024,22 @@ def test_the_thumbnail_route_keeps_no_lock_for_a_build_that_has_finished(
     assert [i for i in picture_ids if i in locks] == []
 
 
+def test_an_empty_thumbnail_is_built_again(client, server):
+    """A power cut during an import can leave one, since that write is not synced."""
+    picture_id = _upload(client)
+    row = _picture_row(server, picture_id)
+    thumb = ImageUtils.get_thumbnail_path(server.vault.image_root, row["file_path"])
+    with open(thumb, "wb"):
+        pass
+
+    resp = client.get(f"{API}/pictures/thumbnails/{picture_id}.webp")
+
+    assert resp.status_code == 200, resp.text
+    with Image.open(io.BytesIO(resp.content)) as served:
+        assert served.format == "WEBP"
+    assert os.path.getsize(thumb) > 0
+
+
 def test_a_rotated_png_is_SERVED_turned_because_no_browser_turns_it(client, server):
     """The bug that made the whole feature look broken on a ComfyUI library.
 

@@ -726,9 +726,9 @@ class ImageUtils:
         or the new complete thumbnail, never a partial one.
 
         With *durable* the bytes are also fsynced before the rename, so a power
-        cut cannot leave an empty file in place of a good thumbnail: serving
-        does not rebuild an empty one. A new picture's first thumbnail skips
-        it, since the picture's own file is not synced either.
+        cut cannot leave an empty file in place of a good thumbnail. A new
+        picture's first thumbnail skips it, since the picture's own file is not
+        synced either. The thumbnail route builds an empty one again.
         """
         if not thumbnail:
             return None

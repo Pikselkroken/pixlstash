@@ -215,7 +215,10 @@ def register_routes(router, server):
         return lock
 
     def discard_stale_thumbnail(picture_id: int, file_path: str, thumb_path: str):
-        """Drop a cached thumbnail whose source file has been rewritten since.
+        """Drop a cached thumbnail that is empty or older than its source file.
+
+        An empty one is what a power cut can leave, because an import does not
+        wait until a new thumbnail is on the drive.
 
         Checked for EVERY picture, not only reference-folder ones. A reference
         folder's source can be swapped under a stable container path, and an
@@ -234,7 +237,9 @@ def register_routes(router, server):
         if not source_path or not os.path.exists(source_path):
             return False
         try:
-            if os.path.getmtime(source_path) <= os.path.getmtime(thumb_path):
+            if os.path.getsize(thumb_path) and os.path.getmtime(
+                source_path
+            ) <= os.path.getmtime(thumb_path):
                 return False
         except OSError as exc:
             logger.debug(
@@ -245,7 +250,9 @@ def register_routes(router, server):
             )
             return False
         logger.debug(
-            "Thumbnail stale (source newer): id=%s source=%s", picture_id, source_path
+            "Thumbnail empty or older than its source: id=%s source=%s",
+            picture_id,
+            source_path,
         )
         try:
             os.remove(thumb_path)
