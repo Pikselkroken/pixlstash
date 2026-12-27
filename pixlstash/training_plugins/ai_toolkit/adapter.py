@@ -38,10 +38,10 @@ from pixlstash.training.backend import (
 )
 from pixlstash.training.config_render import render_job_config
 from pixlstash.training_plugins.ai_toolkit import install, live
-from pixlstash.training_plugins.ai_toolkit.install import trainer_env
 from pixlstash.utils.adapter_header import read_safetensors_header
 from pixlstash.utils.atomic_write import write_json_atomic
 from pixlstash.utils.sqlite_uri import sqlite_file_uri
+from pixlstash.utils.system_utils import outside_program_env
 
 logger = get_logger(__name__)
 
@@ -752,7 +752,7 @@ class AiToolkitPlugin(TrainerBackend):
             handle: The handle returned by :meth:`prepare`.
             spec: The run spec (for GPU selection and the optional HF token).
         """
-        env = trainer_env()
+        env = outside_program_env()
         env["AITK_JOB_ID"] = spec.job_id
         env["CUDA_VISIBLE_DEVICES"] = spec.gpu_ids
         env["CUDA_DEVICE_ORDER"] = "PCI_BUS_ID"
@@ -767,7 +767,7 @@ class AiToolkitPlugin(TrainerBackend):
             env["HF_TOKEN"] = spec.hf_token
             set_env_keys.append("HF_TOKEN")
         # The trainer writes its CUDA allocator's peaks, which a poll misses
-        # (trainer_hook/sitecustomize.py). trainer_env() dropped the backend's
+        # (trainer_hook/sitecustomize.py). outside_program_env() dropped the backend's
         # own PYTHONPATH, so the hook's folder is all of it.
         peaks = self.peaks_folder(handle.work_dir)
         shutil.rmtree(peaks, ignore_errors=True)

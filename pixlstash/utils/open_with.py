@@ -44,6 +44,7 @@ import time
 from dataclasses import asdict, dataclass
 
 from pixlstash.pixl_logging import get_logger
+from pixlstash.utils.system_utils import outside_program_env
 
 logger = get_logger(__name__)
 
@@ -189,15 +190,14 @@ def launch_other(file_path: str) -> None:
         raise RuntimeError("This OS has no app chooser PixlStash can call")
 
 
-def _spawn(argv: list[str], env: dict[str, str] | None = None) -> None:
+def _spawn(argv: list[str]) -> None:
     kwargs: dict = {
         "stdin": subprocess.DEVNULL,
         "stdout": subprocess.DEVNULL,
         "stderr": subprocess.DEVNULL,
         "close_fds": True,
+        "env": outside_program_env(),
     }
-    if env:
-        kwargs["env"] = {**os.environ, **env}
     if sys.platform.startswith("win"):
         kwargs["creationflags"] = getattr(subprocess, "DETACHED_PROCESS", 0x8) | (
             getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0x200)
@@ -216,7 +216,7 @@ def _run_tool(argv: list[str], env: dict[str, str] | None = None) -> str | None:
             capture_output=True,
             text=True,
             timeout=_LIST_TIMEOUT_S,
-            env={**os.environ, **(env or {})},
+            env={**outside_program_env(), **(env or {})},
             check=False,
         )
     except (OSError, subprocess.TimeoutExpired) as exc:

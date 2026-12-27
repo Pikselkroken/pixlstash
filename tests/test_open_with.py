@@ -23,7 +23,7 @@ from pixlstash.services.edit_copies import (
     create_session,
     read_session,
 )
-from pixlstash.utils import open_with
+from pixlstash.utils import host_open, open_with
 from pixlstash.utils.image_processing.image_utils import ImageUtils
 from pixlstash.utils.open_with import OpenWithApp
 
@@ -295,6 +295,46 @@ def test_windows_launch_waits_for_the_helper_and_reports_its_failure(monkeypatch
     monkeypatch.setattr(open_with, "_run_tool", lambda argv, env=None: None)
     with pytest.raises(OSError, match="Paint"):
         open_with.launch(app, "C:\\pics\\a, b.png")
+
+
+_APP = OpenWithApp(id="app-id", name="App", launch="/usr/share/app.desktop")
+
+
+@pytest.mark.parametrize(
+    ("platform", "start"),
+    [
+        ("linux", lambda path: open_with.launch(_APP, path)),
+        ("win32", lambda path: open_with.launch(_APP, path)),
+        ("linux", host_open.open_in_file_manager),
+        ("darwin", host_open.show_in_file_manager),
+    ],
+    ids=["spawned", "windows-helper", "file-manager", "finder-selection"],
+)
+def test_an_opened_program_does_not_get_the_backends_own_environment(
+    tmp_path, monkeypatch, platform, start
+):
+    """A Python-based editor would load the desktop app's GPU packages."""
+    picture = tmp_path / "a.png"
+    picture.write_bytes(b"x")
+    environments = []
+
+    def record(argv, **kwargs):
+        environments.append(kwargs.get("env", os.environ))
+        return SimpleNamespace(returncode=0, stdout="", stderr="")
+
+    monkeypatch.setattr(open_with.subprocess, "Popen", record)
+    monkeypatch.setattr(open_with.subprocess, "run", record)
+    monkeypatch.setattr(open_with.sys, "platform", platform)
+    monkeypatch.setenv("PYTHONPATH", str(tmp_path / "overlay"))
+    monkeypatch.setenv("PIXLSTASH_DESKTOP_SESSION", "test-session")
+    monkeypatch.setenv("DISPLAY", ":7")
+
+    start(str(picture))
+
+    (env,) = environments
+    assert "PYTHONPATH" not in env
+    assert "PIXLSTASH_DESKTOP_SESSION" not in env
+    assert env["DISPLAY"] == ":7"
 
 
 # ---- edit-copy sessions ----------------------------------------------------------

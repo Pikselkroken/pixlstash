@@ -19,6 +19,7 @@ from pathlib import Path
 
 from pixlstash.pixl_logging import get_logger
 from pixlstash.utils.path_utils import strip_windows_namespace
+from pixlstash.utils.system_utils import outside_program_env
 from pixlstash.utils.win32_api import win32
 
 logger = get_logger(__name__)
@@ -59,7 +60,9 @@ def open_in_file_manager(path: str) -> bool:
             os.startfile(path)  # noqa: S606 - Windows' own shell-open verb
             return True
         opener = "open" if sys.platform == "darwin" else "xdg-open"
-        completed = subprocess.run([opener, path], check=False)
+        completed = subprocess.run(
+            [opener, path], env=outside_program_env(), check=False
+        )
         if completed.returncode != 0:
             logger.warning(
                 "%s refused to open %s (exit %s); this host most likely has no "
@@ -101,7 +104,9 @@ def show_in_file_manager(file_path: str) -> bool:
         return False
     if sys.platform == "darwin":
         try:
-            completed = subprocess.run(["open", "-R", file_path], check=False)
+            completed = subprocess.run(
+                ["open", "-R", file_path], env=outside_program_env(), check=False
+            )
         except Exception:
             logger.exception("Failed to show %s in Finder.", file_path)
             return False
