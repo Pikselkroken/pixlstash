@@ -5550,7 +5550,14 @@ const searchStatus = computed(() => {
   const scope = selectionStore.isAllPicturesActive
     ? ""
     : ` in ${props.activeCategoryLabel}`;
-  const noun = searchStore.textMatchesOnly ? "matches in text" : "matches";
+  const cached = textSearchResults.value;
+  // A full answer may have left matches out, so the pill says it is cut.
+  const cut =
+    query && cached?.query === query && cached.rows.length >= MAX_SEARCH_RESULTS
+      ? ` (first ${MAX_SEARCH_RESULTS.toLocaleString()} only)`
+      : "";
+  const noun =
+    (searchStore.textMatchesOnly ? "matches in text" : "matches") + cut;
   if (total === 0) {
     return { count: null, label: `No ${noun}${forQuery}${scope}` };
   }
