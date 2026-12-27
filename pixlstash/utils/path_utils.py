@@ -438,3 +438,23 @@ def open_resolved(path: str) -> BinaryIO:
     file raises ``OSError`` without waiting for it."""
     target = real_path(path)
     return open_within(target, os.path.dirname(target))
+
+
+def open_checked(target: str) -> BinaryIO:
+    """Open *target*, a path that was resolved and then checked by the caller.
+
+    A link or another file that took its place, or that of a folder above it,
+    after the check is not read. ``open_within`` alone would follow a link to a
+    file further down in the same folder, so the handle is also compared with
+    what ``os.lstat`` finds at *target*.
+
+    Raises:
+        OSError: The file changed after the check, is not a regular file or
+            cannot be opened.
+    """
+    checked = os.lstat(target)
+    handle = open_within(target, os.path.dirname(target))
+    if not os.path.samestat(os.fstat(handle.fileno()), checked):
+        handle.close()
+        raise OSError(f"{target} changed after it was checked, so it was not read.")
+    return handle

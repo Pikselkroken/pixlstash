@@ -13,7 +13,7 @@ from sqlmodel import select
 from pixlstash.db_models.reference_folder import ReferenceFolder
 from pixlstash.pixl_logging import get_logger
 from pixlstash.utils.path_utils import (
-    open_within,
+    open_checked,
     plain_path,
     real_path,
     strip_windows_namespace,
@@ -387,9 +387,7 @@ def open_reference_picture(
 ) -> BinaryIO:
     """Open a reference picture to read, refused as :func:`reference_link_refusal` says.
 
-    The handle is kept only if it is the file ``os.lstat`` found at the checked
-    target. ``open_within`` resolves the target again, so a link swapped in
-    after the check would otherwise be read where it leads.
+    What is read is what was checked (:func:`open_checked`).
 
     Raises:
         OSError: The file is refused, changed after the check or cannot be
@@ -399,12 +397,7 @@ def open_reference_picture(
     refusal = reference_link_refusal(target, data_folders, reference_folders)
     if refusal is not None:
         raise OSError(f"{path} is refused: {refusal}")
-    checked = os.lstat(target)
-    handle = open_within(target, os.path.dirname(target))
-    if not os.path.samestat(os.fstat(handle.fileno()), checked):
-        handle.close()
-        raise OSError(f"{path} changed after it was checked, so it was not read.")
-    return handle
+    return open_checked(target)
 
 
 def data_folder_conflict_detail(

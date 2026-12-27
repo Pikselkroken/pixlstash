@@ -1733,6 +1733,39 @@ def test_a_reference_folder_inside_the_config_folder_is_read_but_not_past_it(ser
         beside_config.unlink()
 
 
+@pytest.mark.parametrize("name", ["shown.png", "album/shown.png"])
+def test_a_link_put_in_after_the_check_never_reaches_the_settings_folder(
+    server, tmp_path, monkeypatch, name
+):
+    """§13. The folder of ``server-config.json`` can lie inside a reference
+    folder. A link into it that takes a picture's place once the picture has been
+    checked stays inside that reference folder, and is refused all the same."""
+    folder = tmp_path / "refs"
+    private = folder / "settings" / "private.png"
+    shown = folder / name
+    for path in (private, shown):
+        path.parent.mkdir(parents=True, exist_ok=True)
+        _write_png(str(path))
+    _add_reference_folder(server, str(folder))
+    monkeypatch.setattr(
+        server.vault, "_server_config_path", str(private.with_name("config.json"))
+    )
+    server.vault.open_contained_picture(str(shown)).close()
+    target, holding = os.path.realpath(shown), vault_module.folder_holding
+
+    def _checked_then_swapped(path, folders):
+        held = holding(path, folders)
+        if path == target:
+            shown.unlink()
+            shown.symlink_to(private)
+        return held
+
+    monkeypatch.setattr(vault_module, "folder_holding", _checked_then_swapped)
+    with pytest.raises(OSError):
+        server.vault.open_contained_picture(str(shown))
+    assert shown.is_symlink(), "never swapped"
+
+
 class _CaseInsensitiveDriveOs:
     """``os`` on a drive that ignores letter case, as a Mac's does.
 
@@ -3540,8 +3573,8 @@ def _swap_before_the_first_open(server, monkeypatch, pending, put):
         (Image, "open"),
         (subprocess, "Popen"),
         (builtins, "open"),
-        (vault_module, "open_within"),
-        (reference_folder_validator, "open_within"),
+        (vault_module, "open_checked"),
+        (reference_folder_validator, "open_checked"),
         (server.vault, "open_picture"),
     ):
         monkeypatch.setattr(owner, call, _swapping_first(getattr(owner, call)))
