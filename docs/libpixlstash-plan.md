@@ -717,5 +717,34 @@ The background task system:
     the GIL held for 9.4 % instead of 13.2 %, the longest writer-queue wait
     1.4 s instead of 5.3 s, and the backlog done in 21 minutes instead of
     24.
-  - Still to run: the same on a machine with a GPU, and on real pictures
-    (`--pictures-from`).
+- A run with a GPU and real pictures: 100 photos from COCO, three times, on a
+  laptop with an RTX 3050 Ti (4 GB), under WSL 2. Captions were off, because
+  the caption model leaves no room on this card. Each number is the median of
+  the three runs, with the lowest and the highest after it.
+  - Any thread held the GIL for 10.2 % of the backlog (9.9 to 10.4). Step C's
+    bucket held it for 1.1 % (1.0 to 1.3). It would be 3.3 % (3.2 to 3.5) if
+    every sample py-spy could not read was its own. The waiting thread was
+    1.2 ms late at the 95th percentile (0.8 to 2.1).
+  - A backlog took 268 s (260 to 299), and its last 60 s were the wait for
+    more work. Without that wait the shares are higher: 12.8 % (12.7 to 13.6)
+    for any thread. For step C's bucket, with every unread sample counted as
+    its own, it is 4.1 % (4.1 to 4.5).
+  - In all three runs the rule says step C is not needed.
+  - The largest holder was the tagger plugins, with 3.5 % (3.5 to 3.7).
+  - 78 of the 85 stalls over 100 ms came from three places: making an ONNX
+    Runtime session from a model in memory, reading the tagger's weights, and
+    the full `gc.collect()` in `ModelLifecycleManager.aggressive_unload`. The
+    longest stall was 0.8 s.
+  - Those three come back with every tag batch, and need not. The CPU copy of
+    the tagger should be kept for the next batch. `TagTask` writes the time of
+    its last use to the task instead of the class, so the copy looks idle
+    after any batch longer than 8 s. Then it is closed, and the next batch
+    loads it again. `DescriptionTask` has the same fault. Not fixed yet: a fix
+    must also free the copy after the last batch, because nothing else does.
+  - The limits: this is not yet the machine where the model is quick. The
+    GPU was busy for 3 to 9 % of the time, and all eight tag tasks were moved
+    to the CPU. The OCR and text embedding tasks never ran, because the GPU
+    had no room for them. Step C's bucket is the planning, and its queries
+    can take longer in a larger library. 100 pictures do not show that.
+  - Still to run: the same on a card with room for every model, with
+    captions, and in a large library.
