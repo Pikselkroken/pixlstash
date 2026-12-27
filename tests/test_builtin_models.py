@@ -29,6 +29,7 @@ from pixlstash.services.builtin_caches import (
     declare_huggingface_cache,
     declare_insightface_packs,
 )
+from pixlstash.services.model_mover import PARTIAL_SUFFIX
 from pixlstash.utils.adapter_header import FILE_CHECKPOINT, FILE_ENGINE, FILE_UNKNOWN
 from pixlstash.utils.insightface_model_utils import KNOWN_MODEL_PACKS
 
@@ -59,6 +60,10 @@ def test_the_declaration_matches_what_the_downloaders_actually_write():
     )
     from pixlstash.inference.anime_face_detector import model_path
     from pixlstash.tagger_plugins.wd14 import WD14_CSV_FILE
+    from pixlstash.skin_detail.face_parser import (
+        PARSER_FILENAME,
+        model_path as parser_path,
+    )
 
     declared = declared_paths()
     assert os.path.relpath(model_path(), builtin_model_dir()) in declared
@@ -67,6 +72,8 @@ def test_the_declaration_matches_what_the_downloaders_actually_write():
     assert PIXLSTASH_TAGGER_CONFIG_FILENAME in declared
     assert PIXLSTASH_TAGGER_LICENSE_FILENAME in declared
     assert any(path.endswith(WD14_CSV_FILE) for path in declared)
+    assert PARSER_FILENAME in declared
+    assert os.path.relpath(parser_path(), builtin_model_dir()) == PARSER_FILENAME
 
 
 def test_every_engine_names_a_role_the_shelf_can_show():
@@ -526,6 +533,48 @@ def test_the_zip_insightface_downloaded_a_pack_from_is_not_a_pack(server_hub, tm
     }
     assert "InsightFace buffalo_s" in names
     assert not any(name.endswith(".zip") for name in names)
+
+
+def test_a_pack_still_being_copied_in_is_not_a_pack(server_hub, tmp_path):
+    """A download or a relocation copies a pack into `<pack>.pixlstash-partial`
+    and moves it into place once complete. Until then it is not a pack."""
+    (tmp_path / "auraface").mkdir()
+    (tmp_path / "auraface" / "glintr100.onnx").write_bytes(b"x")
+    (tmp_path / "auraface" / "scrfd_10g_bnkps.onnx").write_bytes(b"x")
+    (tmp_path / ("buffalo_l" + PARTIAL_SUFFIX)).mkdir()
+
+    folder_id = declare_insightface_packs(server_hub, str(tmp_path))
+    states = {
+        row["display_name"]: row["state"]
+        for row in server_hub.fetchall(
+            "SELECT m.display_name, mf.state FROM model m "
+            "JOIN model_file mf ON mf.model_id = m.id WHERE mf.model_folder_id = ?",
+            (folder_id,),
+        )
+    }
+    assert states == {
+        "InsightFace auraface": "present",
+        "InsightFace buffalo_l": "not_downloaded",
+    }
+
+
+def test_an_auraface_folder_missing_a_file_is_not_downloaded_yet(server_hub, tmp_path):
+    """An older copy that stopped part-way left the detector alone. Face
+    detection downloads the rest when it next runs, so until then the shelf
+    does not call the pack present."""
+    (tmp_path / "auraface").mkdir()
+    (tmp_path / "auraface" / "scrfd_10g_bnkps.onnx").write_bytes(b"x")
+
+    folder_id = declare_insightface_packs(server_hub, str(tmp_path))
+    states = {
+        row["display_name"]: row["state"]
+        for row in server_hub.fetchall(
+            "SELECT m.display_name, mf.state FROM model m "
+            "JOIN model_file mf ON mf.model_id = m.id WHERE mf.model_folder_id = ?",
+            (folder_id,),
+        )
+    }
+    assert states["InsightFace auraface"] == "not_downloaded"
 
 
 def test_a_machine_that_has_never_run_face_detection_declares_nothing(

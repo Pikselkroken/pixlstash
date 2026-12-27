@@ -80,7 +80,8 @@ the config: a bad config fails the run, so the adapter does not re-validate the 
 ## Outputs (all under `save_root = <training_folder>/<name>`)
 
 - **Checkpoints:** `<save_root>/<name>_<step:09d>.safetensors` every `save.save_every` (250) steps;
-  pruned to newest `max_step_saves_to_keep` (4). Final (loop completes): `<save_root>/<name>.safetensors`.
+  pruned to newest `max_step_saves_to_keep` (4 in the template, 16 from every recipe but the motion
+  one; PixlStash thins the early ones once the trainer has exited). Final (loop completes): `<save_root>/<name>.safetensors`.
 - **Samples:** `<save_root>/samples/[time]__<step:09d>_<n>.<ext>`.
 - **Loss DB:** `<save_root>/loss_log.db` (always written when `use_ui_logger=true`).
 

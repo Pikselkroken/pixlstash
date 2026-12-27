@@ -119,8 +119,10 @@ def _foreign_keys_suspended(connection):
     an existing library on every open, with no way back.
 
     The PRAGMA has to be issued outside a transaction to take effect, hence the
-    commit on the way in; pysqlite does not emit ``BEGIN`` for DDL or PRAGMA,
-    so this is the last statement before Alembic opens its own transaction.
+    commit on the way in. pysqlite emits ``BEGIN`` only before INSERT, UPDATE
+    or DELETE, so the run then issues its own: otherwise each schema change
+    made before the run's first data change commits as it runs, and the
+    rollback below cannot undo it.
     """
     if connection.dialect.name != "sqlite":
         yield
@@ -144,6 +146,7 @@ def _foreign_keys_suspended(connection):
             dict(pre_existing),
         )
     connection.commit()
+    connection.exec_driver_sql("BEGIN")
 
     completed = False
     try:
@@ -184,6 +187,12 @@ def run_migrations_offline() -> None:
 def run_migrations_online() -> None:
     supplied_connection = config.attributes.get("connection")
     if supplied_connection is not None:
+        # Alembic leaves the commit to _foreign_keys_suspended only when the
+        # connection is in a transaction as it is configured. A new library's
+        # connection has run nothing yet, and Alembic would then commit each
+        # migration on its own, so a failure could not roll the run back.
+        if not supplied_connection.in_transaction():
+            supplied_connection.begin()
         context.configure(
             connection=supplied_connection,
             target_metadata=target_metadata,

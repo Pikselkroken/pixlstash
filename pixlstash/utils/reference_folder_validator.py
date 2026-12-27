@@ -5,12 +5,13 @@ import ntpath
 import os
 import socket
 import sys
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Iterable
 
 from sqlmodel import select
 
 from pixlstash.db_models.reference_folder import ReferenceFolder
 from pixlstash.pixl_logging import get_logger
+from pixlstash.utils.path_utils import plain_path, strip_windows_namespace
 
 if TYPE_CHECKING:
     from sqlmodel import Session
@@ -125,7 +126,9 @@ def validate_reference_folder_path(path: str) -> str | None:
     # of them came to be missing it. `realpath` never raises: an unmounted or
     # not-yet-created path resolves as far as it exists, which keeps the Docker
     # pending-mount callers working.
-    norm = os.path.normcase(os.path.realpath(os.path.normpath(path)))
+    # Plain too: Windows' `realpath` keeps a `\\?\` prefix the caller wrote,
+    # and `\\?\C:\Windows` must meet the `C:\Windows` entry.
+    norm = os.path.normcase(plain_path(os.path.realpath(os.path.normpath(path))))
 
     for allowed in (*_RESOLVED_ALIASES, _REMOVABLE_MEDIA):
         allowed_norm = os.path.normcase(os.path.normpath(allowed))
@@ -200,11 +203,7 @@ def whole_disk_refusal(
         if norm in {pathmod.normcase(c) for c in _CONTAINER_ROOTS}:
             return _CONTAINER_REFUSAL
         return None
-    # `normcase` has lowered the prefix too.
-    if norm.startswith("\\\\?\\unc\\"):
-        norm = "\\\\" + norm[len("\\\\?\\unc\\") :]
-    elif norm.startswith(("\\\\?\\", "\\\\.\\")):
-        norm = norm[len("\\\\?\\") :]
+    norm = strip_windows_namespace(norm)
     # Windows drops trailing dots and spaces from a name: `Users.` is `Users`.
     norm = "\\".join(part.rstrip(". ") or part for part in norm.split("\\"))
     drive, tail = ntpath.splitdrive(norm)
@@ -278,13 +277,14 @@ def canonical_path(path: str) -> str:
     registered root - the overlap this function exists to catch, reached by
     spelling instead of by symlink. It is identity on POSIX, so the gate cannot
     see the difference, which is exactly why it is applied unconditionally
-    rather than per-platform.
+    rather than per-platform. A Windows ``\\\\?\\`` prefix is dropped for the
+    same reason: ``\\\\?\\C:\\Photos`` is ``C:\\Photos`` spelled another way.
 
     Comparison only. The value is never stored or shown: a row keeps the real
     case so the scan walks the directory the owner named, and every refusal
     message quotes the caller's own spelling.
     """
-    return os.path.normcase(os.path.realpath(os.path.normpath(path)))
+    return os.path.normcase(plain_path(os.path.realpath(os.path.normpath(path))))
 
 
 def data_folder_conflict_detail(
@@ -314,6 +314,32 @@ def data_folder_conflict_detail(
             f"The PixlStash data folder ({image_root}) is inside this folder. "
             "Pick a folder that does not contain your library."
         )
+    return None
+
+
+def own_folder_refusal(path: str, own_folders: Iterable[str]) -> str | None:
+    """Refuse a reference folder that overlaps a folder PixlStash keeps its files in.
+
+    Compared where *path* leads, so a reference folder that was replaced by a
+    link after it was added is judged by its target: a link into the hub or
+    config folder would otherwise serve and index PixlStash's own files.
+
+    Args:
+        path: The reference folder. Any shape; resolved here.
+        own_folders: PixlStash's own folders (``Vault.own_folders``).
+
+    Returns:
+        An error message, or ``None`` when *path* overlaps none of them.
+    """
+    folder = canonical_path(path)
+    for own in own_folders:
+        own_norm = canonical_path(own)
+        if (
+            folder == own_norm
+            or folder.startswith(own_norm + os.sep)
+            or own_norm.startswith(folder + os.sep)
+        ):
+            return f"It overlaps a folder PixlStash keeps its own files in ({own})."
     return None
 
 

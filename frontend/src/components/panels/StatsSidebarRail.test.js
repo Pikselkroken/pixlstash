@@ -208,6 +208,24 @@ describe("the rail's head row", () => {
     expect(wrapper.findAll("button.inspector-tab")).toHaveLength(0);
   });
 
+  // The server rates no deleted picture: its stars show the rating only.
+  it("offers no rating on one picture in the Scrapheap", async () => {
+    const ratingTips = (w) =>
+      w
+        .findAll(".rail-picture__strip .tip")
+        .filter((t) => t.attributes("data-text")?.startsWith("Set rating"));
+    const library = mountRail();
+    await select(library, [7]);
+    expect(ratingTips(library)).toHaveLength(5);
+    library.unmount();
+
+    useSelectionStore().selectedCharacter = String(SCRAPHEAP_PICTURES_ID);
+    const heap = mountRail();
+    await select(heap, [7]);
+    expect(heap.find(".rail-picture__strip").exists()).toBe(true);
+    expect(ratingTips(heap)).toHaveLength(0);
+  });
+
   it("falls back to who and when, not the file name, without a description", async () => {
     listPictureFaces.mockResolvedValue([
       { id: 1, frame_index: 0, bbox: [0, 0, 10, 10], character_id: 4 },
@@ -677,6 +695,22 @@ describe("the head's title and the description", () => {
     await select(wrapper, [8]);
     expect(wrapper.find(".rail-title__quote").exists()).toBe(false);
   });
+
+  it("keeping the stored description reads the picture again", async () => {
+    const wrapper = mountWithDescription();
+    await select(wrapper, [7]);
+    const reads = getPictureMetadata.mock.calls.length;
+    getPictureMetadata.mockImplementationOnce(async () => ({
+      ...DETAILS[7],
+      description: "Newest text from another tab.",
+    }));
+
+    wrapper.findComponent(DescriptionStub).vm.$emit("reread-description", 7);
+    await flush();
+
+    expect(getPictureMetadata.mock.calls.length).toBe(reads + 1);
+    expect(title(wrapper)).toBe("Newest text from another tab");
+  });
 });
 
 describe("the rail's rating strip", () => {
@@ -696,7 +730,7 @@ describe("the rail's rating strip", () => {
     const after = { ...CARDS[7], favourite: true };
     await wrapper.setProps({ pictures: [after], scoreOf: () => 4 });
     expect(
-      wrapper.find(".star-overlay__heart").attributes("aria-pressed"),
+      wrapper.find(".star-overlay__heart-button").attributes("aria-pressed"),
     ).toBe("true");
     const lit = stars().filter((s) =>
       String(s.attributes("color")).includes("accent"),

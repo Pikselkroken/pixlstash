@@ -1,5 +1,6 @@
 // Pictures the realtime path slots into the grid (`insertGridImagesById`, the
-// add events of other tabs and the "New pictures" pill), checked on the wire.
+// add events of other tabs and the "New pictures" pill) or reads again in
+// place, checked on the wire.
 
 import { describe, it, expect, beforeEach, vi } from "vitest";
 import { mount } from "@vue/test-utils";
@@ -62,8 +63,8 @@ vi.mock("vuetify/components", async () => {
 vi.mock("vue-router", () => ({
   useRoute: () => ({ query: {}, params: {}, path: "/", name: "grid" }),
   useRouter: () => ({
-    push: vi.fn(),
-    replace: vi.fn(),
+    push: vi.fn(() => Promise.resolve()),
+    replace: vi.fn(() => Promise.resolve()),
     currentRoute: ref({ query: {} }),
   }),
 }));
@@ -163,6 +164,87 @@ describe("a picture the realtime path inserts", () => {
     expect(wrapper.vm.allGridImages.map((img) => String(img?.id))).not.toContain(
       "300",
     );
+    wrapper.unmount();
+  });
+
+  it("is dropped when it is removed while its row is read", async () => {
+    // A picture comes back to the Scrapheap and is restored before the
+    // Scrapheap view's read of it answers: the restore's removal ran first,
+    // so the late row must not put the card back.
+    let answerRow;
+    apiGet.mockImplementation((url) =>
+      String(url).includes("id=300")
+        ? new Promise((resolve) => {
+            answerRow = resolve;
+          })
+        : Promise.resolve({ data: { pictures: [], count: 0, total: 0 } }),
+    );
+    const wrapper = mountGrid();
+    await settle(wrapper);
+
+    const inserting = wrapper.vm.insertGridImagesById([300], {
+      highlight: false,
+    });
+    await settle(wrapper);
+    wrapper.vm.removeImagesById([300]);
+    answerRow({ data: [{ id: 300, created_at: "2026-01-01T00:00:00Z" }] });
+    await inserting;
+    await settle(wrapper);
+
+    expect(wrapper.vm.allGridImages.map((img) => String(img?.id))).not.toContain(
+      "300",
+    );
+    wrapper.unmount();
+  });
+});
+
+describe("a card the realtime path reads again", () => {
+  // A caption run sends a description event per picture, and the grid's rows
+  // can move while that picture's metadata read is out.
+  const shown = (wrapper) =>
+    wrapper.vm.allGridImages.map((img) => String(img?.id));
+
+  async function describeWhileRemoving(removedId) {
+    let answerMetadata;
+    apiGet.mockImplementation((url) => {
+      const u = String(url ?? "");
+      if (u.startsWith("/pictures/102/metadata")) {
+        return new Promise((resolve) => {
+          answerMetadata = resolve;
+        });
+      }
+      if (u.includes("id=101")) {
+        return Promise.resolve({
+          data: [{ id: 101 }, { id: 102 }, { id: 103 }],
+        });
+      }
+      return Promise.resolve({ data: { pictures: [], count: 0, total: 0 } });
+    });
+    const wrapper = mountGrid();
+    await settle(wrapper);
+    await wrapper.vm.insertGridImagesById([101, 102, 103]);
+    await settle(wrapper);
+    // With no sort chosen the grid is newest id first.
+    expect(shown(wrapper)).toEqual(["103", "102", "101"]);
+
+    useWsStore().wsDescriptionUpdate = { key: 1, pictureIds: [102] };
+    await settle(wrapper);
+    wrapper.vm.removeImagesById([removedId]);
+    answerMetadata({ data: { id: 102, description: "a beach" } });
+    await settle(wrapper);
+    return wrapper;
+  }
+
+  it("lands on its own card when a card above it leaves during the read", async () => {
+    const wrapper = await describeWhileRemoving(103);
+    expect(shown(wrapper)).toEqual(["102", "101"]);
+    expect(wrapper.vm.allGridImages[0].description).toBe("a beach");
+    wrapper.unmount();
+  });
+
+  it("is dropped when its own card leaves during the read", async () => {
+    const wrapper = await describeWhileRemoving(102);
+    expect(shown(wrapper)).toEqual(["103", "101"]);
     wrapper.unmount();
   });
 });
@@ -373,6 +455,41 @@ describe("the re-read after missed updates", () => {
     expect(
       urls.some((url) => url.startsWith("/pictures/count?stack_leaders_only")),
     ).toBe(true);
+    wrapper.unmount();
+  });
+});
+
+describe("a refresh the open lightbox holds back", () => {
+  it("reads the Scrapheap's listing once the lightbox closes, not before", async () => {
+    const picture = { id: 101, created_at: "2026-01-01T00:00:00Z" };
+    useSelectionStore().selectedCharacter = "SCRAPHEAP";
+    const wrapper = mountGrid();
+    await settle(wrapper);
+    wrapper.vm.openLightbox(picture);
+    await settle(wrapper);
+    expect(wrapper.vm.isLightboxOpen()).toBe(true);
+    apiGet.mockClear();
+    const listingReads = () =>
+      apiGet.mock.calls
+        .map(([url]) => String(url ?? ""))
+        .filter((url) => url.includes("only_deleted=true"));
+
+    vi.useFakeTimers();
+    try {
+      vi.setSystemTime(Date.now() + 2000);
+      wrapper.vm.markLightboxDeferredRefresh();
+      await vi.advanceTimersByTimeAsync(1000);
+      expect(listingReads()).toEqual([]);
+
+      wrapper.vm.closeLightbox();
+      await vi.advanceTimersByTimeAsync(1000);
+    } finally {
+      vi.useRealTimers();
+    }
+    await settle(wrapper);
+
+    expect(wrapper.vm.isLightboxOpen()).toBe(false);
+    expect(listingReads()).not.toEqual([]);
     wrapper.unmount();
   });
 });

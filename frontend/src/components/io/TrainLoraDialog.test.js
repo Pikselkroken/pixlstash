@@ -304,6 +304,21 @@ describe("TrainLoraDialog", () => {
     expect(store.pins).toEqual({ "datasets[*].caption_dropout_rate": 0.1 });
   });
 
+  it("says Prodigy sets its own learning rate where the field was", async () => {
+    const prodigy = plan();
+    delete prodigy.resolution.values["train.lr"];
+    prodigy.resolution.values["train.optimizer"] = { value: "prodigy", source: "pinned" };
+    training.resolveTraining.mockResolvedValue(prodigy);
+    const { wrapper } = await openDialog(
+      { type: "character", id: 4, name: "Grandad" },
+      dataset(),
+    );
+    await wrapper.find('[data-testid="tld-advanced"]').trigger("click");
+    expect(wrapper.find('[data-testid="tld-row-train.lr"]').text()).toContain(
+      "Prodigy sets its own",
+    );
+  });
+
   it("pins a typed value, keeps the choice's name, and unpins back", async () => {
     const { wrapper, store } = await openDialog(
       { type: "character", id: 4, name: "Grandad" },
