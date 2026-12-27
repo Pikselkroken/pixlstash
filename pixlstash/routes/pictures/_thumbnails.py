@@ -1,6 +1,7 @@
 import ast
 import asyncio
 import json
+import ntpath
 import os
 import re
 import threading
@@ -52,6 +53,7 @@ from pixlstash.utils.field_allowlist import FACE_CROSS_OBJECT_FIELDS
 from pixlstash.utils.query.predicate_filter import json_id
 from pixlstash.utils.service.filter_helpers import (
     fetch_scope_allowed_picture_ids,
+    is_resource_scoped_request,
     narrow_cross_object_ids,
 )
 from pixlstash.utils.watermark import (
@@ -1130,11 +1132,17 @@ def register_routes(router, server):
                 # old key was imported_at, which never changed on regen -> the
                 # browser kept painting the pre-upgrade square bitmap into the
                 # justified layout's AR cell -> squashed thumbnails.
+                version_path = pic.file_path
+                if version_path and is_resource_scoped_request(request):
+                    # A digest of the path would let this token test guesses at
+                    # the folder, which it may not read. The file name and the
+                    # import time tell two holders of one id apart as well.
+                    version_path = f"{ntpath.basename(version_path)}/{pic.imported_at}"
                 v = ImageUtils.thumbnail_cache_version(
                     getattr(pic, "thumbnail_width", None),
                     getattr(pic, "thumbnail_height", None),
                     getattr(pic, "orientation", None),
-                    file_path=pic.file_path,
+                    file_path=version_path,
                 )
                 thumbnail_url = f"/pictures/thumbnails/{pic.id}.webp?v={v}"
                 # Whole-frame AR-bitmap dimensions and the face-weighted square-crop

@@ -2176,8 +2176,10 @@ class TestResourceScopedReadTokenIsolation:
         """A folder can be named after another project, a person or the owner.
 
         A token tied to one object reads only the picture's file name, on every
-        route that serves the row, and the layout route names it no folder. The
-        owner and a read token for the whole library read the stored values.
+        route that serves the row, the layout route names it no folder, and a
+        folder filter is refused. It does not read the row's fingerprint, which
+        is made from the folder too. The owner and a read token for the whole
+        library read the stored values and may filter by them.
         """
         folders = {
             "import_source_folder": "/srv/Other Client",
@@ -2213,9 +2215,21 @@ class TestResourceScopedReadTokenIsolation:
             f"{API}/picture_sets/{env.set_a}",
             f"{picture}/metadata",
         )
+        by_folder = {"import_source_folder": folders["import_source_folder"]}
+        folder_filters = {
+            **by_folder,
+            "file_path_prefix": "/srv/Other Client",
+            "reference_folder_id": "1",
+        }
         before = _store("project/person,set", file_path=stored_path, **folders)
         try:
+            r = env.owner_client.get(f"{picture}/metadata_hash")
+            fingerprint = r.json()["metadata_hash"]
+            assert fingerprint, r.text
             for client in (env.owner_client, _guest()):
+                r = client.get(f"{picture}/metadata_hash")
+                assert r.json() == {"metadata_hash": fingerprint}
+                assert fingerprint in client.get(f"{picture}/metadata").text
                 for url in rows:
                     assert "Other Client" in client.get(url).text, url
                 assert client.get(f"{picture}/file_path").json() == {
@@ -2223,6 +2237,11 @@ class TestResourceScopedReadTokenIsolation:
                 }
                 for name, value in folders.items():
                     assert client.get(f"{picture}/{name}").json() == {name: value}
+                r = client.get(f"{API}/pictures", params=by_folder)
+                assert [row["id"] for row in r.json()] == [env.pic_a], r.text
+                for name, value in folder_filters.items():
+                    r = client.get(f"{API}/pictures", params={name: value})
+                    assert r.status_code == 200, f"{name}: {r.text}"
                 if stored_path == os.path.join("Other Client", "shoot.png"):
                     r = client.get(f"{picture}/layout")
                     assert r.json()["current_folder"] == "Other Client", r.text
@@ -2237,10 +2256,11 @@ class TestResourceScopedReadTokenIsolation:
                         continue  # the picture link does not reach the set
                     assert r.status_code == 200, r.text
                     assert "Other Client" not in r.text, url
+                    assert fingerprint not in r.text, url
                 assert link.get(f"{picture}/file_path").json() == {
                     "file_path": "shoot.png"
                 }
-                for name in folders:
+                for name in (*folders, "metadata_hash"):
                     assert link.get(f"{picture}/{name}").json() == {name: None}
                 r = link.get(f"{picture}/layout")
                 assert r.status_code == 200, r.text
@@ -2250,8 +2270,63 @@ class TestResourceScopedReadTokenIsolation:
                     "current_folder": None,
                     "suggested_folder": None,
                 }
+            for link in (
+                _guest(**in_set),
+                _guest(resource_type="picture", resource_id=env.pic_a),
+                _guest(resource_type="project", resource_id=env.project),
+            ):
+                for name, value in folder_filters.items():
+                    for url in (f"{API}/pictures", f"{API}/pictures/stats"):
+                        r = link.get(url, params={name: value})
+                        assert r.status_code == 403, f"{url} {name}: {r.text}"
         finally:
             _store(None, **before)
+
+    def test_a_links_thumbnail_address_does_not_depend_on_the_folder(self, env):
+        """The address carries a digest, and a link could test folder guesses on it.
+
+        A link's digest leaves the folder out. It still changes when another
+        file of the same name takes over the id, or the browser would go on
+        showing the old picture.
+        """
+        link = bearer_client(
+            env.server,
+            mint_read_token(
+                env.owner_client,
+                "thumbnail address",
+                resource_type="picture_set",
+                resource_id=env.set_a,
+            ),
+        )
+
+        def _store(**values) -> dict:
+            def _write(session: Session):
+                row = session.get(Picture, env.pic_a)
+                before = {name: getattr(row, name) for name in values}
+                for name, value in values.items():
+                    setattr(row, name, value)
+                session.add(row)
+                session.commit()
+                return before
+
+            return env.server.vault.db.run_task(_write)
+
+        def _address(client) -> str:
+            r = client.post(f"{API}/pictures/thumbnails", json={"ids": [env.pic_a]})
+            assert r.status_code == 200, r.text
+            return r.json()[str(env.pic_a)]["thumbnail"]
+
+        first = datetime(2026, 1, 1, tzinfo=timezone.utc)
+        before = _store(file_path="Other Client/shoot.png", imported_at=first)
+        try:
+            for_owner, for_link = _address(env.owner_client), _address(link)
+            _store(file_path="Holiday/shoot.png")
+            assert _address(link) == for_link
+            assert _address(env.owner_client) != for_owner
+            _store(imported_at=first + timedelta(days=1))
+            assert _address(link) != for_link
+        finally:
+            _store(**before)
 
     def test_scoped_token_cannot_read_other_picture_tags(self, env):
         """Set-A token must not read tags/predictions of a set-B picture, but

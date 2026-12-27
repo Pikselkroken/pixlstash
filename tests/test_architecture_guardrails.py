@@ -1727,6 +1727,39 @@ def test_project_filter_params_are_declared(built_app):
     )
 
 
+def test_folder_filter_params_are_declared(built_app):
+    """Every query parameter that names a folder is known to the folder gate.
+
+    The folder counterpart of ``test_set_filter_params_are_declared``, with the
+    same limits: ``enforce_folder_filter_scope`` refuses a scoped token's filter
+    by folder, but it sees only the names in ``FOLDER_FILTER_QUERY_PARAMS``.
+    Routes that only the owner can call are left out.
+    """
+    from pixlstash.authz.membership import FOLDER_FILTER_QUERY_PARAMS
+    from pixlstash.authz.registry import ROUTE_POLICIES
+    from pixlstash.route_inventory import iter_api_query_params
+
+    found: dict[str, set[str]] = {}
+    for method, path, name in iter_api_query_params(built_app):
+        if ROUTE_POLICIES[(method, path)].policy.name.endswith("OWNER_ONLY"):
+            continue
+        if re.search(r"folder|path|directory", name, re.IGNORECASE):
+            found.setdefault(name, set()).add(f"{method} {path}")
+
+    # Anti-vacuity: the listing and its siblings take all three.
+    assert set(FOLDER_FILTER_QUERY_PARAMS) <= set(found), sorted(found)
+    undeclared = {
+        name: sorted(routes)
+        for name, routes in found.items()
+        if name not in FOLDER_FILTER_QUERY_PARAMS
+    }
+    assert not undeclared, (
+        "Query parameter(s) name a folder but are NOT in "
+        "authz.membership.FOLDER_FILTER_QUERY_PARAMS, so a scoped token can use "
+        f"them to test which folder its pictures lie in: {undeclared}"
+    )
+
+
 def test_set_filter_params_are_declared(built_app):
     """Every set-ish QUERY parameter is known to the set-filter gate.
 
