@@ -68,7 +68,7 @@ from pixlstash.services import (
 )
 from pixlstash.utils.quality.smart_score_utils import smart_score_penalised_tags
 from pixlstash.db_models.tag import DEFAULT_SMART_SCORE_PENALIZED_TAGS
-from pixlstash.startup_checks import StartupChecks
+from pixlstash.startup_checks import StartupCheckError, StartupChecks
 from pixlstash.startup_permissions import mkdir_private
 from pixlstash.hub.bootstrap import (
     VAULT_RECREATE_ENV,
@@ -1730,7 +1730,16 @@ class Server(
             write_json_atomic(server_config_path, server_config)
         else:
             with open(server_config_path, "r", encoding="utf-8") as f:
-                server_config = json.load(f)
+                try:
+                    server_config = json.load(f)
+                except ValueError as exc:
+                    raise StartupCheckError(
+                        [
+                            f"The settings file {server_config_path} is empty or "
+                            f"not valid JSON: {exc}. Correct it, or move it away "
+                            "to start with the default settings."
+                        ]
+                    ) from exc
 
                 # Ensure server config options exist
                 if "host" not in server_config:

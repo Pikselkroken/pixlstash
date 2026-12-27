@@ -86,3 +86,21 @@ def test_setup_cut_short_leaves_the_saved_config_as_it_was(tmp_path, monkeypatch
         app_module._bootstrap_server_config(str(path), force=True)
 
     assert path.read_text(encoding="utf-8") == saved
+
+
+@pytest.mark.parametrize("terminal", [True, False])
+def test_a_start_with_a_broken_config_names_the_file_and_leaves_it_alone(
+    tmp_path, monkeypatch, capsys, terminal
+):
+    """On a terminal the first-run setup reads the file before the start does."""
+    path = tmp_path / "server-config.json"
+    path.write_text('{"port": 9999,', encoding="utf-8")
+    monkeypatch.setattr("sys.argv", ["pixlstash", "--server-config", str(path)])
+    monkeypatch.setattr("sys.stdin", SimpleNamespace(isatty=lambda: terminal))
+
+    assert app_module.main() == 1
+
+    assert f"The settings file {path} is empty or not valid JSON" in (
+        capsys.readouterr().out
+    )
+    assert path.read_text(encoding="utf-8") == '{"port": 9999,'
