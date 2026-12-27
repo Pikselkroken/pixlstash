@@ -10,8 +10,9 @@ The rule comes from the composed-images research (ideas 256, 263, 269, 275,
 284, 292, 298):
 
 - **The room** is the median HSV saturation in a ring around the person: their
-  outline grown by a quarter of their height, other people left out
-  (``_room_ring``, the one place to change what counts as room).
+  outline grown by a quarter of their height, other people and fully
+  transparent pixels left out (``_room_ring``, the one place to change what
+  counts as room).
 - **The face decides.** A face may sit up to ``ALLOWANCE`` above the room before
   anything is cut; a coat, however loud, never decides how far a person goes.
 - **A cut** takes the face to ``room + ALLOWANCE``, keeps at most ``MAX_KEPT``
@@ -184,12 +185,17 @@ def find_people(rgb8: np.ndarray, parse: Parse) -> list[Person]:
     return people
 
 
-def _room_ring(person: np.ndarray, everyone: np.ndarray, height: float) -> np.ndarray:
+def _room_ring(
+    person: np.ndarray,
+    everyone: np.ndarray,
+    height: float,
+    alpha: np.ndarray | None = None,
+) -> np.ndarray:
     """The room around one person: within ``RING_GROW`` of their height, nobody in it.
 
-    Both masks are at the working size. Distance transforms rather than a
-    dilation by a disk: the same set, at a cost that does not grow with the
-    person.
+    Both masks, and the *alpha* of a picture with transparency, are at the
+    working size. Distance transforms rather than a dilation by a disk: the
+    same set, at a cost that does not grow with the person.
     """
     outside = np.where(person, 0, 255).astype(np.uint8)
     near = (
@@ -201,10 +207,13 @@ def _room_ring(person: np.ndarray, everyone: np.ndarray, height: float) -> np.nd
         cv2.distanceTransform(nobody, cv2.DIST_L2, cv2.DIST_MASK_PRECISE)
         > RING_CLEAR * height
     )
-    return near & clear
+    ring = near & clear
+    return ring if alpha is None else ring & (alpha > 0)
 
 
-def room_saturations(rgb8: np.ndarray, people: list[Person]) -> list[float | None]:
+def room_saturations(
+    rgb8: np.ndarray, people: list[Person], alpha: np.ndarray | None = None
+) -> list[float | None]:
     """Each person's room level, ``None`` where nothing of the room shows."""
     H, W = rgb8.shape[:2]
     scale = min(1.0, WORK_WIDTH / W)
@@ -215,6 +224,8 @@ def room_saturations(rgb8: np.ndarray, people: list[Person]) -> list[float | Non
         else np.asarray(Image.fromarray(rgb8).resize((ww, wh), Image.LANCZOS))
     )
     work_s = saturation(work)
+    if alpha is not None and scale != 1.0:
+        alpha = cv2.resize(alpha, (ww, wh), interpolation=cv2.INTER_NEAREST)
     masks = []
     for p in people:
         full = np.zeros((H, W), np.uint8)
@@ -226,7 +237,7 @@ def room_saturations(rgb8: np.ndarray, people: list[Person]) -> list[float | Non
     everyone = np.any(masks, axis=0) if masks else np.zeros((wh, ww), bool)
     levels: list[float | None] = []
     for p, m in zip(people, masks):
-        ring = _room_ring(m, everyone, p.height * scale)
+        ring = _room_ring(m, everyone, p.height * scale, alpha)
         levels.append(float(np.median(work_s[ring])) if ring.any() else None)
     return levels
 
@@ -243,14 +254,22 @@ def colour_kept(person: Person, room_s: float, strength: float) -> float:
     return 1.0 - strength * (1.0 - k)
 
 
-def saturation_match(rgb8: np.ndarray, parse: Parse, strength: float) -> np.ndarray:
-    """The whole step on one RGB picture. Returns *rgb8* itself when nobody is cut."""
+def saturation_match(
+    rgb8: np.ndarray,
+    parse: Parse,
+    strength: float,
+    alpha: np.ndarray | None = None,
+) -> np.ndarray:
+    """The whole step on one RGB picture. Returns *rgb8* itself when nobody is cut.
+
+    *alpha* is the HxW uint8 alpha of a picture with transparency.
+    """
     people = find_people(rgb8, parse)
     if not people or strength <= 0:
         return rgb8
     H, W = rgb8.shape[:2]
     kmap = np.ones((H, W), np.float32)
-    for person, room_s in zip(people, room_saturations(rgb8, people)):
+    for person, room_s in zip(people, room_saturations(rgb8, people, alpha)):
         if room_s is None:
             logger.debug(
                 "Saturation match: no room shows around the person at %s; left alone.",
@@ -298,7 +317,7 @@ class SaturationMatchPlugin(ImagePlugin):
     models = [{"name": "sayeed99/segformer_b3_clothes", "license": "MIT"}]
     supports_images = True
     supports_videos = False
-    transparency = "restore"
+    transparency = "rgba"
 
     def __init__(self) -> None:
         self._parser = None
@@ -336,8 +355,18 @@ class SaturationMatchPlugin(ImagePlugin):
         for idx, image in enumerate(images):
             try:
                 rgb = np.asarray(image.convert("RGB"))
-                result = saturation_match(rgb, self._parse, strength)
-                out.append(Image.fromarray(result))
+                alpha = image.getchannel("A") if image.mode == "RGBA" else None
+                result = Image.fromarray(
+                    saturation_match(
+                        rgb,
+                        self._parse,
+                        strength,
+                        None if alpha is None else np.asarray(alpha),
+                    )
+                )
+                if alpha is not None:
+                    result.putalpha(alpha)
+                out.append(result)
                 self.report_progress(
                     progress_callback,
                     current=idx + 1,
