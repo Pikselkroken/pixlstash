@@ -453,6 +453,160 @@ def test_the_sweep_removes_an_old_session_whose_file_is_not_a_record(tmp_path):
     assert edit_copies.sweep_edit_sessions(str(tmp_path)) == 1
 
 
+def _aged_session(tmp_path, *, files=None):
+    """A session older than the sweep's age, with *files* saved beside the copy."""
+    picture, image_root = _picture(tmp_path)
+    root = str(tmp_path / "edit-copies")
+    made = create_session(
+        picture,
+        image_root,
+        root,
+        library_uuid=None,
+        app_name=None,
+        resolve_source=_resolver(image_root),
+    )
+    folder = os.path.dirname(made["path"])
+    for name, data in (files or {}).items():
+        path = os.path.join(folder, name)
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        with open(path, "wb") as fh:
+            fh.write(data)
+    _age(folder)
+    return root, folder
+
+
+def _age(folder):
+    day_ago = time.time() - edit_copies.EDIT_COPY_MAX_AGE_SECONDS - 60
+    for where, _dirs, names in os.walk(folder, topdown=False):
+        for path in [*(os.path.join(where, name) for name in names), where]:
+            os.utime(path, (day_ago, day_ago))
+
+
+@pytest.mark.parametrize(
+    "name",
+    [
+        # An editor's own project file, which its Save dialog puts beside the copy.
+        "sunset.xcf",
+        os.path.join("versions", "sunset.png"),
+        ".sunset.kra-autosave.kra",
+        "sunset.png.xmp",
+        # Under the copy's own name, but nothing PixlStash can read or import.
+        "sunset.png",
+        "sunset.png~",
+    ],
+)
+def test_the_sweep_keeps_an_old_session_with_a_file_pixlstash_did_not_make(
+    tmp_path, name
+):
+    root, folder = _aged_session(tmp_path, files={name: b"hours of work"})
+
+    assert edit_copies.sweep_edit_sessions(root) == 0
+    with open(os.path.join(folder, name), "rb") as fh:
+        assert fh.read() == b"hours of work"
+
+
+def test_the_sweep_keeps_a_saved_file_whose_session_record_is_damaged(tmp_path):
+    root, folder = _aged_session(tmp_path, files={"sunset.xcf": b"hours of work"})
+    with open(os.path.join(folder, SESSION_FILE), "w") as fh:
+        fh.write("[]")
+    _age(folder)
+
+    assert edit_copies.sweep_edit_sessions(root) == 0
+    assert os.path.isfile(os.path.join(folder, "sunset.xcf"))
+
+
+def test_the_sweep_removes_an_old_session_holding_only_nobodys_files(tmp_path):
+    root, folder = _aged_session(
+        tmp_path,
+        files={
+            ".DS_Store": b"view settings",
+            "Thumbs.db": b"thumbnails",
+            "Desktop.ini": b"view settings",
+            ".~lock.sunset.png#": b"who has it open",
+            # A write of the record that a stopped server did not finish.
+            "tmpab_c1234.tmp": b"{",
+            # An editor's backup of the copy as PixlStash made it.
+            "sunset.png~": _png(),
+        },
+    )
+
+    assert edit_copies.sweep_edit_sessions(root) == 1
+    assert not os.path.exists(folder)
+
+
+def test_the_sweep_knows_an_editors_backup_of_an_imported_save(tmp_path, monkeypatch):
+    root, folder = _aged_session(tmp_path)
+    monkeypatch.setattr(edit_copies, "_import_edit", lambda *args: [1])
+    server = SimpleNamespace(vault=SimpleNamespace(library_uuid=None))
+    copy = os.path.join(folder, "sunset.png")
+    for colour in ((1, 2, 3), (4, 5, 6)):
+        os.replace(copy, copy + "~")
+        with open(copy, "wb") as fh:
+            fh.write(_png(colour))
+        assert edit_copies.process_session(server, folder) == [1]
+    _age(folder)
+
+    # The backup is the first save, imported and since replaced in the record.
+    with open(copy + "~", "rb") as fh:
+        assert fh.read() == _png((1, 2, 3))
+    assert edit_copies.sweep_edit_sessions(root) == 1
+
+
+def test_the_sweep_knows_the_copy_in_a_session_from_an_older_build(tmp_path):
+    root, folder = _aged_session(tmp_path)
+    copy = os.path.join(folder, "sunset.png")
+    noise = BytesIO()
+    Image.effect_noise((900, 900), 50).convert("RGB").save(noise, format="BMP")
+    with open(copy, "wb") as fh:
+        fh.write(noise.getvalue())
+    # Older builds recorded the sampled hash, which a large file tells apart.
+    sampled = ImageUtils.calculate_hash_from_bytes(noise.getvalue())
+    assert sampled != ImageUtils.calculate_full_hash_from_bytes(noise.getvalue())
+    session = read_session(folder)
+    session["seen"]["sunset.png"] = sampled
+    edit_copies.write_session(folder, session)
+    _age(folder)
+
+    assert edit_copies.sweep_edit_sessions(root) == 1
+
+
+def test_the_sweep_keeps_a_session_with_a_folder_it_cannot_list(tmp_path, monkeypatch):
+    root, folder = _aged_session(tmp_path, files={"versions/a.xcf": b"hours of work"})
+    real = os.scandir
+
+    def scandir(path):
+        if str(path).endswith("versions"):
+            raise PermissionError(13, "denied", str(path))
+        return real(path)
+
+    monkeypatch.setattr(os, "scandir", scandir)
+    assert edit_copies.sweep_edit_sessions(root) == 0
+    assert os.path.isfile(os.path.join(folder, "sunset.png"))
+
+
+def test_a_kept_session_is_logged_once_over_many_sweeps(tmp_path, caplog):
+    # A readable record, so the copy is known and the editor's file is the only
+    # one to name, whatever order the folder lists in.
+    root, folder = _aged_session(tmp_path, files={"sunset.xcf": b"hours of work"})
+
+    with caplog.at_level("INFO"):
+        for _ in range(3):
+            assert edit_copies.sweep_edit_sessions(root) == 0
+    logged = [r.getMessage() for r in caplog.records if folder in r.getMessage()]
+    assert len(logged) == 1
+    assert "sunset.xcf" in logged[0]
+
+
+def test_a_session_that_could_not_be_recorded_leaves_no_folder(tmp_path, monkeypatch):
+    def full(path, value):
+        raise OSError(28, "No space left on device", path)
+
+    monkeypatch.setattr(edit_copies, "write_json_atomic", full)
+    with pytest.raises(OSError, match="No space left"):
+        _aged_session(tmp_path)
+    assert os.listdir(tmp_path / "edit-copies") == []
+
+
 def test_a_sweep_that_cannot_read_a_session_logs_and_carries_on(tmp_path, monkeypatch):
     class Unreadable:
         name = "d" * 32

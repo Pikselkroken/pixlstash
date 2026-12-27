@@ -28,6 +28,7 @@ def _add(
     real_face: bool,
     tags: list[str],
     description: str | None = None,
+    human_tags: tuple[str, ...] = (),
 ) -> int:
     pic = Picture(
         file_path=path, pixel_sha=path, format="JPEG", description=description
@@ -37,7 +38,9 @@ def _add(
     session.refresh(pic)
     session.add(Face(picture_id=pic.id, face_index=0 if real_face else -1))
     for t in tags:
-        session.add(Tag(picture_id=pic.id, tag=t))
+        session.add(
+            Tag(picture_id=pic.id, tag=t, source="human" if t in human_tags else None)
+        )
     session.commit()
     return pic.id
 
@@ -58,7 +61,11 @@ def test_clear_records_neg_and_is_no_face_gated_and_undo():
     with _session() as s:
         # p1: no face + "no humans" + person tags → no_humans strips ALL person tags.
         p1 = _add(
-            s, "/1.jpg", real_face=False, tags=["no humans", "brown hair", "face"]
+            s,
+            "/1.jpg",
+            real_face=False,
+            tags=["no humans", "brown hair", "face"],
+            human_tags=("brown hair",),
         )
         # p2: a REAL face → no-face-gated, nothing removed.
         p2 = _add(s, "/2.jpg", real_face=True, tags=["no humans", "face"])
@@ -69,7 +76,7 @@ def test_clear_records_neg_and_is_no_face_gated_and_undo():
         removed_set = set(removed)
 
         # p1: no_humans wins → both person tags gone; meta-tag itself kept.
-        assert removed_set == {(p1, "brown hair"), (p1, "face")}
+        assert removed_set == {(p1, "brown hair", "human"), (p1, "face", None)}
         assert _tags(s, p1) == {"no humans"}
         # p2 untouched (real face); p3 untouched (nothing implied).
         assert _tags(s, p2) == {"no humans", "face"}
@@ -84,6 +91,12 @@ def test_clear_records_neg_and_is_no_face_gated_and_undo():
         # Undo restores the tags and resets the ledger to UNKNOWN.
         restore_in_session(s, removed)
         assert _tags(s, p1) == {"no humans", "brown hair", "face"}
+        # The person typed "brown hair", so Reset tags must still keep it.
+        sources = dict(
+            s.exec(select(Tag.tag, Tag.source).where(Tag.picture_id == p1)).all()
+        )
+        assert sources["brown hair"] == "human"
+        assert sources["face"] is None
         for tag in ("brown hair", "face"):
             led = _ledger(s, p1, tag)
             assert led.label_state == "UNKNOWN"
@@ -95,7 +108,7 @@ def test_no_face_filter_keeps_hair():
         p = _add(s, "/x.jpg", real_face=False, tags=["brown hair", "face", "nose"])
         removed = clear_in_session(s, [p], ["no_face"])
         # only the face-requiring tags go; hair stays
-        assert set(removed) == {(p, "face"), (p, "nose")}
+        assert set(removed) == {(p, "face", None), (p, "nose", None)}
         assert _tags(s, p) == {"brown hair"}
 
 
@@ -119,9 +132,9 @@ def test_object_filter_strips_all_person_tags_via_caption():
         )
         removed = clear_in_session(s, [p_obj, p_person], ["object"])
         assert set(removed) == {
-            (p_obj, "brown hair"),
-            (p_obj, "face"),
-            (p_obj, "hand"),
+            (p_obj, "brown hair", None),
+            (p_obj, "face", None),
+            (p_obj, "hand", None),
         }
         assert _tags(s, p_obj) == {"wooden"}  # the bottle keeps only its object tag
         assert _tags(s, p_person) == {"brown hair", "face"}  # real person untouched
