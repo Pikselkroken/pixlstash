@@ -145,7 +145,10 @@ test = [
     "pytest-xdist",
     # Required by starlette's TestClient, which the suite uses everywhere.
     # Not a runtime need: nothing under pixlstash/ imports httpx.
-    "httpx>=0.28.1"
+    "httpx>=0.28.1",
+    # Not a runtime need: tests/test_workflows_api.py runs setup.py's build
+    # steps. PyTorch used to bring it in.
+    "setuptools>=42"
 ]
 dev = [
     # Pinned < 0.16: ruff 0.16 greatly expanded its default rule set (UP045,
