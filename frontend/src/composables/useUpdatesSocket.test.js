@@ -45,7 +45,8 @@ vi.mock("../api/tags", async (importOriginal) => ({
 
 const patchWorkflowCard = vi.hoisted(() => vi.fn(async () => ({})));
 const bootEpoch = vi.hoisted(() => vi.fn(() => null));
-vi.mock("../api/workflows", () => ({ patchWorkflowCard }));
+const listWorkflowCards = vi.hoisted(() => vi.fn(async () => ({ cards: [] })));
+vi.mock("../api/workflows", () => ({ patchWorkflowCard, listWorkflowCards }));
 
 vi.mock("../stores/useDedupStore", () => ({
   useDedupStore: () => ({ applyPictureEvent, resync: dedupResync }),
@@ -415,6 +416,49 @@ describe("useUpdatesSocket: a tag change makes the tag suggestions stale", () =>
 
     expect(listTags).toHaveBeenCalledTimes(2);
     expect(filterLists.lists.tags).toEqual([{ tag: "sunset", count: 1 }]);
+  });
+});
+
+// The Filter menu shows these lists on every open, and reuses a read of the
+// last 30 s. What changed since must not wait that long.
+describe("useUpdatesSocket: the Filter menu's lists follow what changes them", () => {
+  it("reads the workflows again after this tab renamed one", async () => {
+    const filterLists = useFilterListsStore();
+    listWorkflowCards
+      .mockReset()
+      .mockResolvedValueOnce({ cards: [{ id: "w1", name: "Portrait" }] })
+      .mockResolvedValueOnce({ cards: [{ id: "w1", name: "Studio portrait" }] });
+    connect();
+    useWsStore().clientId = "this-tab";
+    await filterLists.load("workflows");
+
+    receive({
+      type: "workflows_changed",
+      reason: "changed",
+      keys: ["w1"],
+      renamed: {},
+      origin_client_id: "this-tab",
+    });
+    await filterLists.load("workflows");
+
+    expect(filterLists.lists.workflows[0].name).toBe("Studio portrait");
+  });
+
+  it.each([
+    [{ type: "picture_imported" }, 2],
+    [{ type: "pictures_changed", change_kind: "removed" }, 2],
+    [{ type: "pictures_changed", change_kind: "restored" }, 2],
+    [{ type: "pictures_changed", change_kind: "updated" }, 1],
+  ])("after %o the tags have been read %i times", async (event, reads) => {
+    const filterLists = useFilterListsStore();
+    listTags.mockReset().mockResolvedValue([{ tag: "beach", count: 1 }]);
+    connect();
+    await filterLists.load("tags");
+
+    receive({ ...event, picture_ids: [7] });
+    await filterLists.load("tags");
+
+    expect(listTags).toHaveBeenCalledTimes(reads);
   });
 });
 

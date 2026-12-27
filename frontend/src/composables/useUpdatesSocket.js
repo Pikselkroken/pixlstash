@@ -465,6 +465,14 @@ export function useUpdatesSocket({
         reviewSessionsStore.refreshSoon();
       }
       if (isPictureChange) {
+        // A picture that arrives, goes to the Scrapheap or comes back changes
+        // the names and counts the Filter menu lists. An edit does not, and
+        // background work reports many of those.
+        if (payload.change_kind !== "updated") {
+          for (const kind of ["tags", "models", "loras", "workflows"]) {
+            filterListsStore.markStale(kind);
+          }
+        }
         // An arrival from an import folder: the Settings table's counts and
         // the Filter menu's "Imported from" follow.
         if (!isReadOnly.value) importFoldersStore.refreshSoon();
@@ -698,6 +706,12 @@ export function useUpdatesSocket({
           movesStore.fetchPending();
         }, EXTERNAL_MOVES_PENDING_DEBOUNCE_MS);
       } else if (payload?.type === "workflows_changed") {
+        // The Filter menu names the workflows, and what a new picture's
+        // metadata says about models and LoRAs is announced here too. Own
+        // writes count: only the grid was re-read for those.
+        for (const kind of ["models", "loras", "workflows"]) {
+          filterListsStore.markStale(kind);
+        }
         // The echo of this tab's own write is skipped: the write re-read the
         // grid itself. Everything else - another tab, the watched inbox, a
         // background regrouping that retired ids - is the store's to follow.
