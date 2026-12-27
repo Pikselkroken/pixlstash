@@ -1671,6 +1671,37 @@ def test_library_picture_path_is_the_containment_every_derivative_uses(
     assert server.vault.library_picture_path(str(ok)) is None, "unknown refuses"
 
 
+def test_a_share_link_still_opens_a_library_picture_when_the_folder_list_is_unreadable(
+    server, tmp_path, monkeypatch
+):
+    """The reference folder list decides nothing for a file inside image_root.
+    A reference picture, which only the list can place, is refused as an
+    unreadable file is (OSError), not with an error of its own."""
+    folder = tmp_path / "refs"
+    folder.mkdir()
+    reference = folder / "ok.png"
+    _write_png(str(reference))
+    _add_reference_folder(server, str(folder))
+    inside = os.path.join(server.vault.image_root, "listed", "in.png")
+    _write_png(inside)
+    link = os.path.join(server.vault.image_root, "listed", "to-reference.png")
+    os.symlink(reference, link)
+
+    assert server.vault.contained_picture_path(link) == link, "the list is readable"
+
+    def unreadable(*args, **kwargs):
+        raise LibraryRootsUnavailable("test: the folder list cannot be read")
+
+    monkeypatch.setattr(server.vault, "reference_folder_roots", unreadable)
+    assert server.vault.contained_picture_path(inside) == inside
+    with server.vault.open_contained_picture(inside) as handle:
+        assert handle.read(4) == b"\x89PNG"
+    for refused in (str(reference), link):
+        assert server.vault.contained_picture_path(refused) is None
+        with pytest.raises(OSError):
+            server.vault.open_contained_picture(refused)
+
+
 def _write_distinct_png(path, pnginfo=None) -> None:
     """A PNG whose bytes differ from _write_png's, so a byte match means a leak."""
     path.parent.mkdir(parents=True, exist_ok=True)

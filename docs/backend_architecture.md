@@ -3078,7 +3078,8 @@ and on the reads named in the list below:
   through `Vault.library_picture_path(stored)`, which is the same test and
   answers `None` (a missing source) for a refusal, or for a path outside
   `image_root` when the folder list cannot be read (a path under `image_root`
-  needs no list):
+  needs no list, and `Vault._root_holding_target` follows the same rule for a
+  share link's recipient):
   the thumbnail, storyboard, waveform and video-copy routes, the zip,
   folder and project exports (a zip for a share link's recipient takes its
   files from the handle above), the copy into another library, the pictures an

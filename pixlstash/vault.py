@@ -1373,20 +1373,30 @@ class Vault:
 
         A reference picture (one outside ``image_root``) is held only by a
         reference folder that does not hold ``image_root``, so a reference
-        picture is sent only from inside a reference folder.
+        picture is sent only from inside a reference folder. A file inside
+        ``image_root`` is answered without reading the reference folder list;
+        for any other file a list that cannot be read answers ``None``, as in
+        :meth:`library_picture_path`.
         """
         resolved = real_path(path)
-        if lexically_within(path, (self.image_root,)):
-            folders = [real_path(root) for root in self.library_picture_roots()]
-        else:
-            library = real_path(self.image_root)
-            folders = [
-                folder
-                for folder in map(real_path, self.reference_folder_roots())
-                if not is_within(library, folder)
-            ]
+        library = real_path(self.image_root)
+        in_library = lexically_within(path, (self.image_root,))
+        if in_library and is_within(resolved, library):
+            return library
+        try:
+            folders = [real_path(root) for root in self.reference_folder_roots()]
+        except LibraryRootsUnavailable as exc:
+            logger.warning(
+                "Not reading picture %s for a share link: the library's folders "
+                "could not be listed: %s",
+                path,
+                exc,
+            )
+            return None
         for folder in folders:
-            if is_within(resolved, folder):
+            if is_within(resolved, folder) and (
+                in_library or not is_within(library, folder)
+            ):
                 return folder
         return None
 
