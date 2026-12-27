@@ -411,6 +411,18 @@ describe("removing a selection from the open set", () => {
       "/picture_sets/5/members/2",
     ]);
   });
+
+  it("asks to unstack first when a filter shows one tile of a stack under Random", async () => {
+    const grid = await openSet();
+    wrapper.vm.allGridImages = openStack;
+    wrapper.vm.selectedImageIds = [1, 2];
+    grid.loadFoldsStacks = false;
+    expect(grid.partialStackGroupingReason).toBeNull();
+
+    wrapper.vm.allGridImages = [openStack[1]];
+    wrapper.vm.selectedImageIds = [2];
+    expect(grid.partialStackGroupingReason).toMatch(/^Unstack first/);
+  });
 });
 
 describe("the Scrapheap button's count", () => {

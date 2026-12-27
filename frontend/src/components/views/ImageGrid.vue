@@ -5529,12 +5529,14 @@ const partialStackGroupingReason = computed(() => {
     // A collapsed stack tile represents the whole stack → allowed.
     if (loadFoldsStacks.value && !expandedStackIds.value.has(stackId)) continue;
     // An expanded stack, or one whose members each have a tile (the Random
-    // sort), is whole-stack only when every rendered member is selected.
+    // sort), is whole-stack only when every rendered member is selected. A lone
+    // tile under Random is never the whole stack: a filter hides the rest.
     const memberIds = (gridCardsByStackId.value.get(stackId) || []).map(
       (img) => Number(img.id),
     );
     const allSelected =
-      memberIds.length > 0 && memberIds.every((mid) => idSet.has(mid));
+      memberIds.length > (loadFoldsStacks.value ? 0 : 1) &&
+      memberIds.every((mid) => idSet.has(mid));
     if (!allSelected) return PARTIAL_STACK_GROUPING_MESSAGE;
   }
   return null;
