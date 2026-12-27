@@ -5,8 +5,9 @@
   folder alone.
 - Fixed: on Windows, a library backup refuses a folder junction inside the
   library, as it already refused a symbolic link, instead of packing the folder
-  it points to. A reference folder scan no longer indexes pictures behind a
-  folder junction, as it already did not behind a folder symbolic link.
+  it points to. The scan of a reference folder or of the library folder no
+  longer adds new pictures behind a folder junction, as it already did not
+  behind a folder symbolic link. Pictures it found there earlier stay.
 - Fixed: on Windows with Python 3.11, the model folder tree no longer offers a
   folder junction, and moving a model or folder, removing a folder or making a
   new one refuses a path through one, as on newer Python versions.
