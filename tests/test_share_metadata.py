@@ -965,6 +965,45 @@ def test_a_detection_sidecar_names_the_file_in_the_zip(tmp_path, params, whole, 
     assert set(members) == {*named, *named.values(), *captions}
 
 
+def test_a_resized_animation_left_out_has_no_caption(tmp_path):
+    """A watermark is not put on an animated picture, so the picture is left out,
+    also at a smaller size. The still picture beside it goes out."""
+    red, blue = (Image.new("RGB", (8, 8), c) for c in ("red", "blue"))
+    red.save(tmp_path / "moving.gif", save_all=True, append_images=[blue])
+    red.save(tmp_path / "still.png")
+    server = SimpleNamespace(
+        vault=SimpleNamespace(library_picture_path=lambda stored: tmp_path / stored)
+    )
+    buffer = BytesIO()
+    with zipfile.ZipFile(buffer, "w") as zf:
+        ExportUtils._write_export_pictures(
+            zf,
+            server,
+            "t",
+            {"t": {"processed": 0}},
+            [
+                SimpleNamespace(id=1, file_path="moving.gif", description="one"),
+                SimpleNamespace(id=2, file_path="still.png", description="two"),
+            ],
+            {
+                "export_type_d": Picture.ExportType.FULL,
+                "caption_mode_d": "description",
+                "include_character_name_enabled": False,
+                "scale_factor": 0.5,
+                "bbox_mode_d": "coco-json",
+                "watermark_bytes": _watermark(),
+            },
+            {},
+            {},
+            {},
+        )
+    assert set(_members(buffer.getvalue())) == {
+        "image_00002.png",
+        "image_00002.txt",
+        "image_00002.json",
+    }
+
+
 def test_links_made_before_the_option_keep_sending_full_metadata(env):
     """The hub column every existing token gets on upgrade defaults to keep."""
     rows = env.server.hub_engine.run_immediate_read_task(
