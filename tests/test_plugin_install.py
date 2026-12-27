@@ -2764,6 +2764,26 @@ def test_force_deps_installs_anyway_and_says_so(
     assert installed and (plugin_install.user_dir(IMAGE) / "my_filter.py").exists()
 
 
+def test_a_failed_package_install_leaves_no_plugin_behind(
+    tmp_path, plugin_root, pip_report, monkeypatch, capsys
+):
+    source = tmp_path / "dep_filter"
+    source.mkdir()
+    (source / "dep_filter.py").write_text(IMAGE_PLUGIN, encoding="utf-8")
+    (source / "requirements.txt").write_text("newpkg==1.0\n", encoding="utf-8")
+    pip_report(("newpkg", "1.0"))
+
+    def pip_fails(_changes, **_kwargs):
+        raise PluginError("pip could not install newpkg")
+
+    monkeypatch.setattr(plugin_install, "install_requirements", pip_fails)
+
+    exit_code = cli.main(["plugins", "install", str(source), "--with-deps", "--yes"])
+    assert exit_code != cli.EXIT_OK
+    assert "pip could not install newpkg" in capsys.readouterr().err
+    assert not (plugin_install.user_dir(IMAGE) / "my_filter.py").exists()
+
+
 def test_a_plugin_whose_dependencies_are_all_present_says_so(
     tmp_path, plugin_root, pip_report, monkeypatch, capsys
 ):
