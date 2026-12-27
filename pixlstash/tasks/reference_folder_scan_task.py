@@ -161,25 +161,19 @@ def _listing_key(name: str) -> str:
 
 
 def _may_hold_known_sidecar(
-    image_path: str, sidecar_type: str, listings: dict[str, frozenset[str] | None]
+    image_path: str, sidecar_type: str, other_files: dict[str, set[str]]
 ) -> bool:
     """Whether *image_path*'s directory holds a name a known convention gives
     its *sidecar_type* sidecar.
 
-    Each directory is listed once per pass, into *listings*. One that cannot
-    be listed may hold any name, so its sidecars are probed as before.
+    *other_files* holds what the walk saw beside the pictures, by directory. A
+    directory the walk did not read may hold any name, so its sidecars are
+    probed as before.
     """
-    directory = os.path.dirname(image_path)
-    if directory not in listings:
-        try:
-            listings[directory] = frozenset(
-                _listing_key(name) for name in os.listdir(directory)
-            )
-        except OSError as exc:
-            logger.debug("Could not list %s; probing its sidecars: %s", directory, exc)
-            listings[directory] = None
-    listed = listings[directory]
-    return listed is None or any(
+    listed = other_files.get(os.path.dirname(image_path))
+    if not listed:
+        return listed is None
+    return any(
         _listing_key(os.path.basename(path)) in listed
         for path in known_sidecar_paths(image_path, sidecar_type)
     )
@@ -467,6 +461,9 @@ class ReferenceFolderScanTask(BaseTask):
         if not self._is_root and os.path.ismount(os.path.realpath(resolved)):
             found_mounts.add(".")
 
+        # The files that are not pictures, by directory: where a caption can be.
+        other_files: dict[str, set[str]] = {}
+
         for root, dirs, files in os.walk(resolved, topdown=True, onerror=_walk_error):
             # Prune subdirectories that are roots of other reference folders so
             # their files are only indexed by their own scan task; dot-folders,
@@ -516,6 +513,7 @@ class ReferenceFolderScanTask(BaseTask):
                 dirs[:] = []
                 unscanned_roots.append(root)
                 continue
+            others = other_files[root] = set()
             for file_name in files:
                 if is_hidden_entry(file_name) or file_name.endswith(_thumb_suffix):
                     continue
@@ -537,6 +535,8 @@ class ReferenceFolderScanTask(BaseTask):
                             logger.debug(
                                 "Root scan: could not stat %s: %s", full_path, exc
                             )
+                else:
+                    others.add(_listing_key(file_name))
 
         # An unplugged drive leaves its mount point behind as an ordinary
         # folder, empty or holding a guard file, so nothing under it was
@@ -1148,7 +1148,6 @@ class ReferenceFolderScanTask(BaseTask):
             if self._is_root and not (sync_tags or sync_descriptions)
             else existing_by_path.items()
         )
-        listings: dict[str, frozenset[str] | None] = {}
         for file_path, pic in sidecar_candidates:
             if file_path in removed_paths or pic.deleted:
                 # Don't touch sidecar data for removed/scrapheap pictures.
@@ -1159,7 +1158,7 @@ class ReferenceFolderScanTask(BaseTask):
                 file_path,
                 SIDECAR_TYPE_TAGS,
                 self._tags_suffix,
-                listings,
+                other_files,
                 stored_path=pic.tags_file,
                 stored_mtime=pic.tags_file_mtime,
                 sync=sync_tags,
@@ -1170,7 +1169,7 @@ class ReferenceFolderScanTask(BaseTask):
                 file_path,
                 SIDECAR_TYPE_DESCRIPTION,
                 self._description_suffix,
-                listings,
+                other_files,
                 stored_path=pic.description_file,
                 stored_mtime=pic.description_file_mtime,
                 sync=sync_descriptions,
@@ -1399,7 +1398,7 @@ class ReferenceFolderScanTask(BaseTask):
         file_path: str,
         sidecar_type: str,
         suffix: str | None,
-        listings: dict[str, frozenset[str] | None],
+        other_files: dict[str, set[str]],
         *,
         stored_path: str | None,
         stored_mtime: float | None,
@@ -1432,9 +1431,9 @@ class ReferenceFolderScanTask(BaseTask):
         # With no suffix set, each known name is probed, so a directory that
         # holds none of them is not probed at all. Either kind syncing sets both
         # suffixes, so no export follows a miss: a caption written after the
-        # listing is read next pass.
+        # walk is read next pass.
         if current_path is None and (
-            suffix or _may_hold_known_sidecar(file_path, sidecar_type, listings)
+            suffix or _may_hold_known_sidecar(file_path, sidecar_type, other_files)
         ):
             current_path = resolve_typed_sidecar(
                 file_path, sidecar_type, suffix, self._resolved_path
