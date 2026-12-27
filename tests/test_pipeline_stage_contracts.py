@@ -303,6 +303,7 @@ def test_the_wd14_session_says_so_when_it_did_not_get_the_accelerator(monkeypatc
     assert len(warnings) == 1, warnings
     assert "CPUExecutionProvider" in warnings[0]
     assert "onnxruntime-gpu" in warnings[0][-1]
+    assert "nvidia-cudnn-cu13" in warnings[0][-1]
 
     # ROCm also says "cuda": an AMD host must not be sent to the NVIDIA wheel.
     monkeypatch.setattr(wd14_module, "is_amd_gpu_host", lambda: True)

@@ -54,6 +54,31 @@ CUDA = "cuda"
 #: Apple Silicon's Metal Performance Shaders backend.
 MPS = "mps"
 
+#: The pip commands, in order, that put ONNX Runtime's NVIDIA build and the CUDA
+#: libraries it links into a pip install. Every ONNX Runtime build owns the same
+#: ``onnxruntime`` folder and PixlStash requires the CPU one, so an update writes
+#: the CPU build over the GPU one. Both are removed first: with only the CPU one
+#: gone, pip sees the GPU package as installed and leaves the folder empty. One
+#: ONNX Runtime release, because another can need another CUDA generation. The
+#: README lists the same commands.
+CUDA_PIP_COMMANDS = (
+    "pip uninstall -y onnxruntime onnxruntime-gpu",
+    'pip install "onnxruntime-gpu~=1.32.0" "nvidia-cuda-runtime~=13.0" '
+    '"nvidia-cuda-nvrtc~=13.0" "nvidia-curand~=10.0" "nvidia-cudnn-cu13~=9.0"',
+)
+
+#: The same for an AMD GPU. MIGraphX itself comes with the user's ROCm install.
+MIGRAPHX_PIP_COMMANDS = (
+    "pip uninstall -y onnxruntime onnxruntime-migraphx",
+    "pip install onnxruntime-migraphx",
+)
+
+
+def pip_steps(commands: tuple[str, ...]) -> str:
+    """The pip commands as they read in a message: `` `a`, then `b` ``."""
+    return "`" + "`, then `".join(commands) + "`"
+
+
 #: Accelerators in preference order, each with the attribute a loaded torch
 #: names it by (for :func:`empty_accelerator_cache`). Adding a fourth backend
 #: is an entry here, a field of :class:`Host`, and a provider answer in

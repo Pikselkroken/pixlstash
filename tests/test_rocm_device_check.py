@@ -12,11 +12,19 @@ one may not be quietly swapped, and the refusal has to say how to boot.
 """
 
 import logging
+from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
 from pixlstash.startup_checks import StartupCheckOutcome, StartupChecks
-from pixlstash.utils.accelerator import Gpu, Host
+from pixlstash.utils.accelerator import (
+    CUDA_PIP_COMMANDS,
+    MIGRAPHX_PIP_COMMANDS,
+    Gpu,
+    Host,
+    pip_steps,
+)
 from tests.utils import fake_ort
 
 NVIDIA = Host(nvidia=(Gpu("Fake GPU", 16_000, 8_000, "GPU-fake", (9, 0)),))
@@ -112,6 +120,47 @@ def test_a_cuda_host_with_the_cpu_onnx_runtime_is_told_the_models_run_on_cpu(
     assert "CUDAExecutionProvider unavailable" in warning
     assert "The models will run on CPU." in warning
     assert "PyTorch" not in warning
+
+
+@pytest.mark.parametrize(
+    ("installed", "said"),
+    [
+        # What `pip install -U pixlstash` leaves on an NVIDIA machine: the CPU
+        # build's files over the GPU build's, and both packages listed.
+        (("onnxruntime", "onnxruntime-gpu"), "Each update of PixlStash"),
+        (("onnxruntime",), "Detected CPU-only ONNX Runtime."),
+        ((), "Verify ONNX Runtime installation"),
+    ],
+)
+def test_the_cpu_onnx_runtime_on_nvidia_gets_the_whole_fix(
+    patch_runtime, monkeypatch, installed, said
+):
+    """Both builds have to go before the GPU one comes back: with only
+    `onnxruntime` removed, pip takes `onnxruntime-gpu` as installed and its
+    files stay gone. And the GPU build alone cannot load without the CUDA
+    wheels, so every message names them all, as the README does."""
+    from pixlstash import startup_checks
+
+    def distribution(name):
+        if name not in installed:
+            raise startup_checks.metadata.PackageNotFoundError(name)
+        return SimpleNamespace(version="1.32.0")
+
+    monkeypatch.setattr(startup_checks.metadata, "distribution", distribution)
+    patch_runtime(NVIDIA, fake_ort(["CPUExecutionProvider"]))
+    outcome = StartupCheckOutcome()
+    _checks("auto")._check_device_and_vram(outcome)
+
+    (warning,) = outcome.warnings
+    assert said in warning
+    assert warning.count(pip_steps(CUDA_PIP_COMMANDS)) == 1
+
+
+def test_the_readme_lists_the_commands_the_messages_name():
+    readme = (Path(__file__).parents[1] / "README.md").read_text(encoding="utf-8")
+
+    for commands in (CUDA_PIP_COMMANDS, MIGRAPHX_PIP_COMMANDS):
+        assert "\n" + "\n".join(commands) + "\n" in readme
 
 
 def test_cuda_libraries_that_cannot_load_are_named_with_the_fix(patch_runtime):

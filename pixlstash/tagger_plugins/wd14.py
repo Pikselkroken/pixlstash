@@ -18,12 +18,15 @@ from pixlstash.pixl_logging import get_logger
 from pixlstash.tagger_plugins.base import TagResult, TaggerPlugin
 from pixlstash.utils.accelerator import (
     CUDA,
+    CUDA_PIP_COMMANDS,
+    MIGRAPHX_PIP_COMMANDS,
     coreml_cache_dir,
     coreml_session_arguments,
     is_amd_gpu_host,
     is_accelerated,
     normalise_device,
     onnx_execution_providers,
+    pip_steps,
 )
 from pixlstash.utils.service.caption_utils import naturalize_tags, sanitise_tag
 from pixlstash.utils.vram_utils import is_vram_oom
@@ -345,11 +348,11 @@ class WD14Service:
         elif is_amd_gpu_host():
             # ROCm also answers as "cuda"; the NVIDIA wheel is no use here.
             remedy = (
-                "pip uninstall -y onnxruntime && pip install onnxruntime-migraphx "
+                f"{pip_steps(MIGRAPHX_PIP_COMMANDS)} "
                 "(needs MIGraphX from your ROCm install)"
             )
         else:
-            remedy = "pip uninstall -y onnxruntime && pip install onnxruntime-gpu"
+            remedy = pip_steps(CUDA_PIP_COMMANDS)
         logger.warning(
             "WD14 tagger asked onnxruntime for device %s, but the session "
             "loaded with %s: tagging will run on the CPU at a fraction of the "

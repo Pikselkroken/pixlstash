@@ -19,6 +19,8 @@ from pixlstash.startup_permissions import (
 )
 from pixlstash.utils.accelerator import (
     CUDA,
+    CUDA_PIP_COMMANDS,
+    MIGRAPHX_PIP_COMMANDS,
     MPS,
     VALID_DEVICE_SETTINGS,
     Host,
@@ -28,6 +30,7 @@ from pixlstash.utils.accelerator import (
     device_memory,
     load_cuda_libraries,
     normalise_device,
+    pip_steps,
     read_host,
     resolve_device,
 )
@@ -520,10 +523,9 @@ class StartupChecks:
             else:
                 outcome.warnings.append(
                     "AMD GPU (ROCm) is experimental and unverified. This ONNX "
-                    "Runtime has no AMD provider, so the models run on CPU (for "
-                    "the GPU: pip uninstall -y onnxruntime && pip install "
-                    "onnxruntime-migraphx, which needs MIGraphX from your ROCm "
-                    "install)."
+                    "Runtime has no AMD provider, so the models run on CPU. For "
+                    f"the GPU, run {pip_steps(MIGRAPHX_PIP_COMMANDS)}. "
+                    "It needs MIGraphX from your ROCm install."
                 )
         elif requested == MPS:
             # CoreML is how ONNX Runtime reaches the Apple GPU.
@@ -547,8 +549,9 @@ class StartupChecks:
             remediation = self._onnx_cuda_remediation_hint(onnx_package, gpu_arch_note)
             conflict_note = (
                 " Both 'onnxruntime' and 'onnxruntime-gpu' are installed - "
-                "this conflict likely caused the fallback to CPU. "
-                "Fix with: pip uninstall -y onnxruntime && pip install onnxruntime-gpu."
+                "this conflict likely caused the fallback to CPU. Each update of "
+                "PixlStash installs 'onnxruntime' again. Fix with "
+                f"{pip_steps(CUDA_PIP_COMMANDS)}."
                 if self._has_onnxruntime_conflict()
                 else ""
             )
@@ -570,11 +573,8 @@ class StartupChecks:
                 outcome.warnings.append(
                     "ONNX Runtime's CUDA provider cannot load its CUDA "
                     f"libraries ({missing}). The models will run on CPU. Fix "
-                    'with: pip install "onnxruntime-gpu~=1.32.0" '
-                    '"nvidia-cuda-runtime~=13.0" '
-                    '"nvidia-cuda-nvrtc~=13.0" "nvidia-curand~=10.0" '
-                    '"nvidia-cudnn-cu13~=9.0", or install CUDA and cuDNN on the '
-                    "system."
+                    f"with `{CUDA_PIP_COMMANDS[1]}`, or install CUDA and cuDNN "
+                    "on the system."
                 )
 
         # Unified memory has no "free VRAM" to read: the GPU shares one pool
@@ -697,16 +697,16 @@ class StartupChecks:
         self, onnx_package: str, gpu_arch_note: str = ""
     ) -> str:
         config_hint = self._device_config_hint()
+        pip_fix = pip_steps(CUDA_PIP_COMMANDS)
         if onnx_package.startswith("onnxruntime "):
             return (
                 "Detected CPU-only ONNX Runtime.\nInstall GPU support with "
-                "`pip uninstall -y onnxruntime && pip install onnxruntime-gpu`.\n"
-                f"{config_hint}"
+                f"{pip_fix}.\n{config_hint}"
             )
         if onnx_package == "unknown":
             return (
                 "Verify ONNX Runtime installation and ensure CUDA provider support is installed.\n"
-                f"(for pip: `pip install onnxruntime-gpu`). {config_hint}"
+                f"(for pip: {pip_fix}). {config_hint}"
             )
         return (
             "Ensure ONNX Runtime CUDA dependencies are installed and accessible on this machine.\n"

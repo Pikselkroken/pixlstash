@@ -734,6 +734,13 @@ python -m pixlstash.app --cleanup-missing-pictures
 
 Detailed installation instructions on <a href="http://pixlstash.dev/upgrade.html">pixlstash.dev</a>.
 
+### After you update a pip install
+
+An update installs the CPU build of ONNX Runtime again. To keep using your GPU,
+run the two commands for [NVIDIA](#gpu-startup-fails-cudaexecutionprovider-unavailable)
+or [AMD](#face-extraction-and-wd14-on-an-amd-gpu-rocm-experimental) again after
+each update. The desktop app and the Docker images do not need this.
+
 ## Installing plugins
 
 PixlStash supports built-in plugins and user-created plugins.
@@ -1280,10 +1287,13 @@ If startup reports that ONNX `CUDAExecutionProvider` is unavailable, you likely 
 Fix your environment:
 
 ```bash
-pip uninstall -y onnxruntime
+pip uninstall -y onnxruntime onnxruntime-gpu
 pip install "onnxruntime-gpu~=1.32.0" "nvidia-cuda-runtime~=13.0" "nvidia-cuda-nvrtc~=13.0" "nvidia-curand~=10.0" "nvidia-cudnn-cu13~=9.0"
 ```
-In some cases you may have to uninstall onnxruntime-gpu and reinstall it.
+
+Run both commands again after each update of PixlStash. The update installs the
+CPU build again, over the GPU build. Uninstall both packages, as shown: with
+only `onnxruntime` removed, pip does not install the GPU build again.
 
 The `nvidia-` packages hold CUDA's and cuDNN's libraries. Without them, ONNX
 Runtime needs CUDA and cuDNN installed on the system. If startup reports that
@@ -1314,11 +1324,12 @@ In a pip install, if MIGraphX is part of your ROCm install, the AMD build of
 ONNX Runtime does the same:
 
 ```bash
-pip uninstall -y onnxruntime
+pip uninstall -y onnxruntime onnxruntime-migraphx
 pip install onnxruntime-migraphx
 ```
 
-The startup log then names `MIGraphXExecutionProvider`.
+The startup log then names `MIGraphXExecutionProvider`. Run both commands again
+after each update of PixlStash.
 
 ### Import Folders and Reference Folders in Docker
 
