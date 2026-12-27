@@ -2309,6 +2309,36 @@ def test_a_plugin_run_reads_a_reference_picture_and_not_an_outside_one(
         _load_input_images(server, [outside_id])
 
 
+@pytest.mark.parametrize("readable", [True, False])
+def test_the_settings_folder_inside_the_library_stays_closed_to_a_share_link(
+    server, monkeypatch, readable
+):
+    """The folder of ``server-config.json`` can lie inside the library. It is
+    nearer to a file in it than ``image_root``, so a share link is refused that
+    file, also when the reference folder list cannot be read. Positive control:
+    a picture beside that folder opens."""
+    shown = os.path.join(server.vault.image_root, "closed", "in.png")
+    private = os.path.join(server.vault.image_root, "closed", "settings", "own.png")
+    for path in (shown, private):
+        _write_png(path)
+    monkeypatch.setattr(
+        server.vault,
+        "_server_config_path",
+        os.path.join(os.path.dirname(private), "server-config.json"),
+    )
+    if not readable:
+
+        def unreadable(*args, **kwargs):
+            raise LibraryRootsUnavailable("test: the folder list cannot be read")
+
+        monkeypatch.setattr(server.vault, "reference_folder_roots", unreadable)
+
+    server.vault.open_contained_picture(shown).close()
+    assert server.vault.contained_picture_path(private) is None
+    with pytest.raises(OSError):
+        server.vault.open_contained_picture(private)
+
+
 def test_import_dedup_matches_a_reference_picture_and_not_an_outside_one(
     server, tmp_path
 ):
