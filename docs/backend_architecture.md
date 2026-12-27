@@ -7409,12 +7409,18 @@ and updates `file_path` on the existing row instead.
   Removals are only ever believed for a subtree the walk actually read: a
   directory it could not list, a directory symlink it would not follow, a pruned
   folder and another reference folder's root all go into `unscanned_roots`, and
-  rows beneath any of them are kept. A directory it could not list and a recorded
-  mount point that is away may also hold a file moved there from anywhere in the
-  folder, so such a pass bins no missing row at all; the folders a file system
-  or a NAS keeps for itself (`is_in_system_folder`) do not count.
-  `scrapheap_service.unstorable_rename_check` holds the purge, the start-up
-  cleanup, the full restore and its preview to the same rule. A pass that finds no files at all while rows
+  rows beneath any of them are kept. The walk is `media_files.walk_storable`: an
+  entry whose name is not UTF-8 cannot be stored, so it is left out and logged,
+  and one such name never stops the scan. A picture renamed to such a name reads
+  as gone and goes to the Scrapheap like any other (§18.7); it comes back when
+  its file is at its path again. Only the steps that delete a row for good, the
+  start-up cleanup and the full restore with its preview, hold back while the
+  library folder holds such a name, a part that cannot be listed, or a recorded
+  mount point that is away (`scrapheap_service.unstorable_rename_check`; the
+  folders a file system or a NAS keeps for itself, `is_in_system_folder`, do not
+  count). The scan and `MissingFilePurgeTask` do not ask it. Scrapheap retention
+  does not either: the picture sat in the Scrapheap for the window the owner
+  chose. A pass that finds no files at all while rows
   exist deletes nothing — an unmounted drive is an empty directory, and
   `Vault.__init__` will have recreated the mount point. `scrapheap_removed` then
   consults the `PictureMove` journal through

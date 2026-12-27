@@ -1883,9 +1883,12 @@ def unstorable_rename_check(
     A linked or hidden folder is only searched for a picture whose path goes
     through it: the rest of the library folder is searched without it.
 
-    For the callers that do not walk the library themselves. Ask only about a
-    picture that would be removed otherwise, and after every file was looked for:
-    the first ask in a library folder walks it, and later asks reuse the answer.
+    Only for the steps that delete a row for good: the start-up cleanup and the
+    restore. The scan and ``MissingFilePurgeTask`` do not ask, because they move
+    a vanished picture to the Scrapheap, and it comes back when its file returns.
+    Build one check per pass and ask only about a picture that would be deleted
+    otherwise, after every file was looked for: the first ask in a library
+    folder walks it, and later asks reuse the answer.
 
     Args:
         roots: As for :func:`file_location_is_unreachable`.
