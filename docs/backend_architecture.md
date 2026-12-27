@@ -1639,7 +1639,7 @@ The device calls made outside a lease are counted in flight with `cuda_checkpoin
 
 A video is sampled across frames at every per-picture stage: `IMAGE_EMBEDDING` averages the CLIP embedding and aesthetic score over 3 evenly spaced frames (`VideoUtils.extract_representative_video_frames`) and keeps frame 0's dHash; `FACE_EXTRACTION` and `FACE_MODEL_REFRESH` detect on frame 0 plus every `frame_count // 3`-th frame; the Florence-2 captioner (`DescriptionWorkflow` and the plugin) tries up to 3 frames for a non-empty caption; the taggers read frame 0 through the cv2 sampler. A clip whose container reports no frame count (a WebM or MKV that a browser's recorder saved without its duration) is sampled at frame 0 alone at each of these stages. **An animated GIF takes the same path** (#1487), through `VideoUtils.is_animated_gif` (a `.gif` whose Pillow `is_animated` is true) or `is_multiframe_file` (video or animated GIF), and cv2 reads and seeks a GIF like a clip. It is consulted **only at those sampling sites**: `.gif` stays in `SUPPORTED_IMAGE_EXTS`, not `VIDEO_EXTENSIONS`, so thumbnails, export, `picture.is_video` and the player still treat it as a picture, and a one-frame GIF is a still everywhere. Export at a reduced size and the image plugins re-encode an animated GIF, WebP or PNG frame by frame through `utils/image_processing/animation.py` (§8). `.gif` is an image extension, so in the face tasks the multi-frame test has to run before the image-extension branch. The perceptual hash stays frame 0's, as a video's does, so tier-2 near-duplicates still compare first frames; the averaged embedding is what changes likeness. Faces found on a later frame have boxes measured on that frame, so every site that crops a face from the decoded first frame (face export, the tagger's quality crop, the character thumbnail) takes `frame_index == 0` faces only. **The lightbox storyboard** (#2147) is the one sampling site that refuses a partial result: `VideoUtils.extract_storyboard_frames` reads `STORYBOARD_FRAMES` (11) frames, and returns `[]` (logged, naming the moment) if any one of them cannot be read, the clip reports one frame or none, or it reports no frame rate, because a strip with a tile missing would put every later tile at the wrong time. **Tiles are placed by time, not frame number.** With `L` the clip's length (`total / fps`, what `ImageUtils.video_duration` reports and the picture detail's `duration_seconds` carries), tile `i` is the frame on screen at `first + i * L / 10`, where `first` is the first frame's own timestamp: the last frame whose time is at or before that moment, the one a paused browser shows. OpenCV's `CAP_PROP_POS_MSEC` and `CAP_PROP_POS_FRAMES` seeks both turn into a frame number at the average rate, so on a variable frame rate they land seconds off, and near the end they report success while the next read fails. The time `CAP_PROP_POS_MSEC` reads back after a `grab()` is exact, though, so `VideoUtils.frame_at` seeks to a point before the target, checks where it landed, doubles the margin and seeks again if it landed late or nowhere, then reads forward. A clip of up to `STORYBOARD_READ_THROUGH_MAX_FRAMES` (600) frames is read straight through instead, noting every frame's time (`storyboard_frame_indices`); times that repeat or go back are put in order and those within 1 ms of an earlier one dropped, as a browser does, and fewer than two distinct times refuse the strip with a warning rather than guess a spacing. The cached sprite is `{stem}_storyboard-v2.webp`; the name from before tiles were placed by time is in `RETIRED_DERIVED_MEDIA`, which `carry_derived_media` and `remove_thumbnail` delete, so an old strip is never served and is rebuilt on next view. The frame count and rate are read once per file and mtime (`_frame_info_cached`). Migration `0123` NULLs `image_embedding`, `perceptual_hash`, `aesthetic_score` and `size_bin_index` on every `.gif`, so existing GIFs re-embed and their likeness pairs are rebuilt; their `Face` rows are kept, because deleting them would drop character assignments, so an existing GIF gains later-frame faces only on a manual re-scan or a face-model-pack refresh.
 
-**A video's play size** (`Picture.display_width`/`display_height`). A clip can store stretched pixels: 320x240 with a sample aspect ratio (SAR) of 2:1 plays at 640x240 in every browser. OpenCV decodes the stored 320x240, so `width`/`height` stay the decoded size, which is the space every face box, crop and quality metric is measured in. `VideoUtils.display_size` reads `CAP_PROP_SAR_NUM`/`SAR_DEN` and widens (SAR above 1) or heightens (below 1) the way Chromium's `VideoAspectRatio::GetNaturalSize` does, keeping the other side whole. The SAR belongs to the stored frame, so on a clip turned a quarter it is applied before the turn. A ratio within 1% of square, or a backend that reports none (0:0; only the FFmpeg and Media Foundation backends report one), counts as square. The columns are NULL for a still. Import, `ThumbnailGenerationTask`, the on-demand thumbnail and the storyboard route draw the bitmap and the tiles at the play shape. A face's square crop and its thumbnail box are mapped with separate x and y scales, and `map_bbox_to_thumbnail` does not swap a video's box, because its stored size is already upright. The thumbnail sweep deletes a cached storyboard that was drawn squeezed. The metadata hash skips both columns. Migration `0176` adds them and NULLs every video's thumbnail and square crop, so `MissingThumbnailFinder` fills them in once. That redraw costs about 75 ms for a 1080p clip, and it reads the SAR in the same pass. Every response the grid, the filmstrip and a stack's members are built from carries both columns: `GridPicture` (for `GET /pictures` and `GET /pictures/stream`), `GET /stacks/{id}/pictures?fields=grid` (from `Picture.grid_fields()`), and the `POST /pictures/thumbnails` batch, which hands a card listed before the sweep its play size. Smart filters, duplicates and likeness still use the decoded size.
+**A video's play size** (`Picture.display_width`/`display_height`). A clip can store stretched pixels: 320x240 with a sample aspect ratio (SAR) of 2:1 plays at 640x240 in every browser. OpenCV decodes the stored 320x240, so `width`/`height` stay the decoded size, which is the space every face box, crop and quality metric is measured in. `VideoUtils.display_size` reads `CAP_PROP_SAR_NUM`/`SAR_DEN` and widens (SAR above 1) or heightens (below 1) the way Chromium's `VideoAspectRatio::GetNaturalSize` does, keeping the other side whole. The SAR belongs to the stored frame, so on a clip turned a quarter it is applied before the turn. A ratio within 1% of square, or a backend that reports none (0:0; only the FFmpeg and Media Foundation backends report one), counts as square. The columns are NULL for a still. Import, `ThumbnailGenerationTask`, the on-demand thumbnail and the storyboard route draw the bitmap and the tiles at the play shape. A face's square crop and its thumbnail box are mapped with separate x and y scales, and `map_bbox_to_thumbnail` does not swap a video's box, because its stored size is already upright. The thumbnail sweep deletes a cached storyboard that was drawn squeezed. The metadata hash skips both columns. Migration `0177` adds them and NULLs every video's thumbnail and square crop, so `MissingThumbnailFinder` fills them in once. That redraw costs about 75 ms for a 1080p clip, and it reads the SAR in the same pass. Every response the grid, the filmstrip and a stack's members are built from carries both columns: `GridPicture` (for `GET /pictures` and `GET /pictures/stream`), `GET /stacks/{id}/pictures?fields=grid` (from `Picture.grid_fields()`), and the `POST /pictures/thumbnails` batch, which hands a card listed before the sweep its play size. Smart filters, duplicates and likeness still use the decoded size.
 
 ---
 
@@ -3375,6 +3375,12 @@ already unpacked. It refuses every other link and never uses the linked name as
 a path. The restored names are separate files. `_library_files` leaves out
 `.pixlstash-share/`, the hard links made for a drag or a copy: they are the
 originals again, and a later share removes them.
+
+**Restore reads a member name by the rules of the system it runs on.**
+`_safe_member_target` asks `os.sep` and `os.path`. On Windows a backslash
+separates folders and a drive prefix is refused. On Linux and macOS both are
+ordinary characters, so a folder called `9:16` comes back under its own name.
+`_contained` then checks the finished path on every platform.
 
 New snapshots are scrubbed before compression and written mode `0600` on POSIX.
 All restore, preview, and resource-restore paths scrub their materialized scratch
@@ -7395,7 +7401,10 @@ and updates `file_path` on the existing row instead.
   characters back from its unchanged recorded file on the next scan, the owner's
   other edits kept (`_restore_misread_captions`); and one
   suffix for both kinds is refused everywhere a suffix is stored
-  (`suffixes_collide`). **A kind that is off is not read on import either.**
+  (`suffixes_collide`). An edit writes no caption file while the picture's own
+  file is not there: an absent drive leaves its empty folder behind, and a file
+  written into it would make the older one on the drive read as an edit.
+  **A kind that is off is not read on import either.**
   Every path that brings pictures into the library asks
   `library_settings_service.caption_read_plan`: upload and zip import (one-shot
   and staged), watch folders, the local import when the commit carries no
@@ -7454,12 +7463,18 @@ and updates `file_path` on the existing row instead.
   Removals are only ever believed for a subtree the walk actually read: a
   directory it could not list, a directory symlink it would not follow, a pruned
   folder and another reference folder's root all go into `unscanned_roots`, and
-  rows beneath any of them are kept. A directory it could not list and a recorded
-  mount point that is away may also hold a file moved there from anywhere in the
-  folder, so such a pass bins no missing row at all; the folders a file system
-  or a NAS keeps for itself (`is_in_system_folder`) do not count.
-  `scrapheap_service.unstorable_rename_check` holds the purge, the start-up
-  cleanup, the full restore and its preview to the same rule. A pass that finds no files at all while rows
+  rows beneath any of them are kept. The walk is `media_files.walk_storable`: an
+  entry whose name is not UTF-8 cannot be stored, so it is left out and logged,
+  and one such name never stops the scan. A picture renamed to such a name reads
+  as gone and goes to the Scrapheap like any other (§18.7); it comes back when
+  its file is at its path again. Only the steps that delete a row for good, the
+  start-up cleanup and the full restore with its preview, hold back while the
+  library folder holds such a name, a part that cannot be listed, or a recorded
+  mount point that is away (`scrapheap_service.unstorable_rename_check`; the
+  folders a file system or a NAS keeps for itself, `is_in_system_folder`, do not
+  count). The scan and `MissingFilePurgeTask` do not ask it. Scrapheap retention
+  does not either: the picture sat in the Scrapheap for the window the owner
+  chose. A pass that finds no files at all while rows
   exist deletes nothing — an unmounted drive is an empty directory, and
   `Vault.__init__` will have recreated the mount point. `scrapheap_removed` then
   consults the `PictureMove` journal through
@@ -15385,7 +15400,8 @@ translates.
   rows of the pictures it removes, as it clears a pinned thumbnail, so a
   reused picture id never joins. `reference_cluster_ids` drops an
   id whose picture is deleted or no longer carries the person's face; none left
-  means no reference cluster.
+  means no reference cluster. `is_centre` marks the face it was picked round
+  (at most one; `reference_centre_id`), so the view ranks it against that face.
 - **Steering.** `select_reference_faces_for_character` returns the person's
   faces on the reference cluster, most central first, capped at `max_refs`,
   before its star rules; so sheet ranking, the Sheets step's reference strip,
@@ -15402,8 +15418,11 @@ translates.
   reference), `similarity_to_reference` (centroid to the reference cluster's
   centroid, or the largest cluster's before one is picked) and `from_sheets`
   (most members share a source picture with three others: cut from a sheet);
-  the reference cluster first, then largest first. `PUT
-  /characters/{id}/reference-cluster` stores `picture_ids`, 422 naming any id
+  largest first, never reordered by the reference. `reference` is the saved
+  cluster on its own (`reference_cluster`, pure): its faces ranked against
+  `reference_centre`'s face, else their centroid. `PUT
+  /characters/{id}/reference-cluster` stores `picture_ids` and an optional
+  `centre` (one of them, else 422), 422 naming any id
   without the person's face, `[]` clears. Both are `OWNER_ONLY`; the GET is
   untemplated so it can also sit on `READ_BLOCKED_GET_PATHS`. The route only
   translates: `read_person` and `save_reference_cluster` are thin vault
@@ -15434,8 +15453,8 @@ translates.
   `/pictures/search`, `/pictures/likeness-groups` and `/pictures/stats` take
   `face_cluster=N` (+ `face_cluster_threshold`, default `SAME_PERSON`) beside
   one `character_id`: only that person's "Cluster N" as the view numbers it
-  (`person_cluster_ids`, which shares `reference_first` with the route, so the
-  two cannot order differently). One helper resolves it for all six
+  (`person_cluster_ids`; both keep `cluster_faces`' order, so the two cannot
+  order differently). One helper resolves it for all six
   (`routes/pictures/_helpers._face_cluster_ids`). The listing narrows through
   `query_params["id"]` like a scope; search and the likeness groups intersect
   their candidate sets; the stats narrow their picture subquery
@@ -15446,7 +15465,7 @@ translates.
   pictures in its scope. The routes' gate policies are unchanged; this is a
   parameter the gate cannot express. Each read re-reads the faces; the
   clustering itself is cached for the last four keys of (person, threshold,
-  reference, a digest of every face's picture id and embedding), because the
+  a digest of every face's picture id and embedding), because the
   grid asks once per stream batch and the linkage is about 3 s at 5k faces.
 - Not to be confused with the grid's likeness groups
   (`GET /pictures/likeness-groups`), which join near-duplicate pictures.

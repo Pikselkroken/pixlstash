@@ -107,6 +107,9 @@ _HASH_SKIP_COLS: frozenset = frozenset(
         "pixel_sha",
         # The layout-check scheduler's due time: internal bookkeeping.
         "layout_check_due_at",
+        # The sweep's mark on a picture whose file vanished: internal bookkeeping.
+        # The move itself shows in ``deleted`` and ``deleted_at``.
+        "vanished_at",
         # Workflow fingerprints, recomputed from the embedded ComfyUI workflow.
         # ``run_workflow_version`` stays hashed: it records which version of a
         # workflow made the picture, and nothing can recompute that.
@@ -1219,7 +1222,8 @@ def _run_migrations(connection, db_path: str, db_exists: bool) -> None:
         raise RuntimeError(f"Alembic config missing. Expected {expected}.")
 
     config = Config(str(alembic_ini))
-    config.set_main_option("script_location", str(migrations_dir))
+    # Alembic reads "%" in an option as the start of a placeholder.
+    config.set_main_option("script_location", str(migrations_dir).replace("%", "%%"))
     config.attributes["sqlalchemy_url"] = sqlite_url(db_path)
     # The registered-library opener has already validated this exact
     # connection. Alembic must use it rather than reopening the path and giving

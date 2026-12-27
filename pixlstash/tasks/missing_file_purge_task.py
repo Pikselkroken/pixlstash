@@ -12,7 +12,6 @@ from pixlstash.services.move_reconciliation_service import (
 from pixlstash.services.scrapheap_service import (
     file_location_is_unreachable,
     scrapheap_vanished_pictures_in_session,
-    unstorable_rename_check,
 )
 from pixlstash.tasks.base_task import BaseTask, TaskPriority
 from pixlstash.utils.image_processing.image_utils import ImageUtils
@@ -116,7 +115,6 @@ class MissingFilePurgeTask(BaseTask):
         mounts = ()
         if self._reference_folder_mount_points is not None:
             mounts = self._reference_folder_mount_points()
-        may_be_renamed = unstorable_rename_check(roots, mounts)
         unreachable = 0
         reachable = []
         for pic in missing:
@@ -140,8 +138,6 @@ class MissingFilePurgeTask(BaseTask):
                     pic.id,
                     resolved,
                 )
-                continue
-            if may_be_renamed(resolved):
                 continue
             reachable.append(pic)
         missing = reachable
