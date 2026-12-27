@@ -61,6 +61,14 @@ vi.mock("../../api/training", async (importOriginal) => ({
   ]),
 }));
 
+const { COMPUTERS } = vi.hoisted(() => ({
+  COMPUTERS: {
+    default: "vastai",
+    this: { gpu_name: "RTX 3060", vram_mb: 12288 },
+    vast: { connected: true, balance_usd: 18.4, countries: ["DE"], limit_usd: 5 },
+  },
+}));
+
 vi.mock("../../api/trainingComputers", async (importOriginal) => ({
   ...(await importOriginal()),
   getTrainingComputers: vi.fn(async () => COMPUTERS),
@@ -73,12 +81,6 @@ import { useLibrariesStore } from "../../stores/useLibrariesStore";
 import { useModelShelfStore } from "../../stores/useModelShelfStore";
 import { useTasksStore } from "../../stores/useTasksStore";
 import { useTrainingStore } from "../../stores/useTrainingStore";
-
-const COMPUTERS = {
-  default: "vastai",
-  this: { gpu_name: "RTX 3060", vram_mb: 12288 },
-  vast: { connected: true, balance_usd: 18.4, countries: ["DE"], limit_usd: 5 },
-};
 
 const FOLDERS = [
   { id: 1, path: "/home/me/ComfyUI/models", kind: "user", movable: "per_item", present_bytes: 9e9 },

@@ -74,6 +74,17 @@ describe("RentedQuote", () => {
     expect(card.text()).toContain("$5.00");
     expect(wrapper.text()).toContain("up to 7 days");
     expect(wrapper.text()).toContain("rough");
+    expect(card.text()).toContain("reliability 99.6%");
+  });
+
+  it("leaves out a reliability the offer does not carry", async () => {
+    setVast({ connected: true, countries: ["DE"], limit_usd: 5 });
+    const { reliability, ...bare } = PICK;
+    quoteVast.mockResolvedValue({ recommendation: bare, reason: null, limit_usd: 5 });
+    const card = (await mountQuote()).find("[data-testid='tld-rented-pick']");
+    expect(reliability).toBe(0.996);
+    expect(card.text()).not.toContain("NaN");
+    expect(card.text()).not.toContain("reliability");
   });
 
   it("says why nothing fits and offers Retry, never a wider search", async () => {

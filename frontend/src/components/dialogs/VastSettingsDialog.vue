@@ -144,6 +144,7 @@ import { computed, ref, watch } from "vue";
 import { VIcon } from "vuetify/components";
 
 import { errorMessage } from "../../utils/apiError";
+import { useNoticeStore } from "../../stores/useNoticeStore";
 import { usd, useTrainingComputerStore } from "../../stores/useTrainingComputerStore";
 import AppButton from "../widgets/AppButton.vue";
 import AppDialog from "../widgets/AppDialog.vue";
@@ -290,6 +291,10 @@ async function disconnect() {
   error.value = "";
   try {
     await store.disconnect();
+    useNoticeStore().push({
+      level: "info",
+      text: "Vast.ai is disconnected. Its key is deleted from this server.",
+    });
   } catch (err) {
     error.value = errorMessage(err, "Vast.ai could not be disconnected.");
   } finally {

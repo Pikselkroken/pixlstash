@@ -44,8 +44,9 @@
             />{{ machineName }}</span
           >
           <span class="rq-sub"
-            >Vast.ai · verified datacenter · reliability
-            {{ (pick.reliability * 100).toFixed(1) }}%</span
+            >Vast.ai · verified datacenter<template v-if="reliabilityPct">
+              · reliability {{ reliabilityPct }}</template
+            ></span
           >
         </div>
         <AppButton size="sm" variant="ghost" @click="openSettings">Change</AppButton>
@@ -127,6 +128,12 @@ const noPlaces = computed(() => {
   return Array.isArray(countries) && countries.length === 0;
 });
 const pick = computed(() => quote.value?.recommendation ?? null);
+
+/** "99.6%", or "" when the offer carries no reliability. */
+const reliabilityPct = computed(() => {
+  const r = pick.value?.reliability;
+  return Number.isFinite(r) ? `${(r * 100).toFixed(1)}%` : "";
+});
 
 /** "RTX 4090 in Germany". */
 const machineName = computed(() => {

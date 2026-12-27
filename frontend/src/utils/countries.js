@@ -2,7 +2,9 @@
 //
 // The names are the browser's own (`Intl.DisplayNames`), so they follow the
 // interface language and need no table here. The flags are `flag-icons`'
-// 4x3 SVGs, each its own asset fetched only when a row or chip shows it.
+// 4x3 SVGs, each its own asset fetched only when a row or chip shows it. The
+// eager glob bundles only their URLs: `?no-inline` keeps every SVG out of the
+// bundle, and eager keeps `flagUrl` synchronous.
 
 // Vast.ai's `geolocation` filter takes these codes.
 export const COUNTRY_CODES = [

@@ -163,7 +163,8 @@ def test_a_failed_save_on_disconnect_keeps_the_key(env, monkeypatch):
         raise OSError("test-disk-full")
 
     monkeypatch.setattr(training_computers, "update", broken)
-    assert owner.delete(f"{BASE}/vastai/key").status_code == 500
+    r = owner.delete(f"{BASE}/vastai/key")
+    assert r.status_code == 500
     # Still whole: the default points at a key that is still there.
     assert vast_ai.read_key() == KEY
 

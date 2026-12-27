@@ -284,7 +284,8 @@ def create_router(server) -> APIRouter:
         try:
             vast_ai.store_key(key)
         except OSError as exc:
-            logger.error("The Vast.ai key could not be stored: %s", type(exc).__name__)
+            # The error names the file, never the key.
+            logger.error("The Vast.ai key could not be stored: %s", exc)
             raise HTTPException(
                 status_code=500,
                 detail="The key could not be stored for this account only.",
