@@ -46,13 +46,13 @@ _INSERT_EVERY_S = 10.0
 IMPORT_YIELD_LEASE_S = 60.0
 
 
-def _sidecar_stem(name: str) -> str:
-    """Basename stem for sidecar matching.
+def _media_name(name: str) -> str:
+    """File name for sidecar matching.
 
-    Mirrors ``routes.pictures._helpers._normalise_sidecar_stem`` verbatim;
+    Mirrors ``routes.pictures._helpers._normalise_media_name`` verbatim;
     duplicated as a one-liner to avoid a routes→tasks import cycle.
     """
-    return os.path.splitext(os.path.basename(name or ""))[0].strip().lower()
+    return os.path.basename(name or "").lower()
 
 
 class PictureImportTask(BaseTask):
@@ -134,9 +134,9 @@ class PictureImportTask(BaseTask):
             character_id: Optional character id every imported picture is
                 associated with (a drop-to-character target; deferred via
                 ``Picture.pending_character_id`` until face extraction runs).
-            sidecar_tags_by_key: Optional map of ``(folder, basename stem) ->
+            sidecar_tags_by_key: Optional map of ``(folder, file name) ->
                 [tags]`` parsed from ``.txt`` caption sidecars, applied to the
-                imported picture with that stem whose staged entry has that
+                imported picture with that name whose staged entry has that
                 ``sidecar_folder``. Mirrors the one-shot import. Empty when
                 the library's tags switch is off: the commit route reads no
                 caption then.
@@ -576,14 +576,14 @@ class PictureImportTask(BaseTask):
         def caption_tags(pic: Picture) -> Optional[list[str]]:
             # A caption only tags a picture with its stem in its own folder.
             return sidecar_tags_by_key.get(
-                (folder_of[id(pic)], _sidecar_stem(pic.original_file_name or ""))
+                (folder_of[id(pic)], _media_name(pic.original_file_name or ""))
             )
 
         def insert_pictures(session: Session, batch: list[Picture]) -> list[int]:
             fresh = import_dedup_service.insert_or_adopt_in_session(session, batch)
             for pic in fresh:
                 # Apply sidecar caption tags when the picture matches one by
-                # folder and basename stem; otherwise seed the pending sentinel
+                # folder and file name; otherwise seed the pending sentinel
                 # so the tagger picks it up (mirrors WatchFolderImportTask).
                 session.add_all(plan.tag_rows(pic.id, caption_tags(pic)))
             fresh_ids = {id(pic) for pic in fresh}

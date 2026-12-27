@@ -1,8 +1,9 @@
 import concurrent.futures
+import itertools
 import os
 import re
 import uuid
-from collections import defaultdict
+from collections import Counter, defaultdict
 from collections.abc import Iterable
 from typing import Optional
 
@@ -258,6 +259,10 @@ def _normalise_sidecar_stem(filename: str) -> str:
     return os.path.splitext(os.path.basename(filename or ""))[0].strip().lower()
 
 
+def _normalise_media_name(filename: str) -> str:
+    return os.path.basename(filename or "").lower()
+
+
 def _match_sidecar_tags(
     media_keys: Iterable[tuple[str, str]],
     sidecar_text_by_key: dict[tuple[str, str], str],
@@ -265,8 +270,10 @@ def _match_sidecar_tags(
 ) -> tuple[dict[tuple[str, str], list[str]], set[tuple[str, str]]]:
     """The tags each uploaded picture takes from a ``.txt`` uploaded beside it.
 
-    Keys are ``(folder, stem)``; a ``.txt`` is keyed by its own stem, so
-    ``img_tags.txt`` is ``(folder, "img_tags")``. *tags_suffixes* is the
+    A picture is keyed ``(folder, name)`` and a ``.txt`` by its own stem, so
+    ``img_tags.txt`` is ``(folder, "img_tags")``. A picture that shares its stem
+    with another one reads the file under its full name first, as the folder
+    scan does (`attach_sidecars`). *tags_suffixes* is the
     library's `CaptionReadPlan` answer: a list names the files read, as on
     every other path, so with ``_tags.txt`` stored a ComfyUI prompt
     ``img.txt`` is not read as tags. ``None`` probes the known conventions in
@@ -287,18 +294,25 @@ def _match_sidecar_tags(
         for suffix in suffixes
         if suffix.lower().endswith(".txt")
     ]
+    stem_keys = {key: (key[0], _normalise_sidecar_stem(key[1])) for key in media_keys}
+    with_stem = Counter(stem_keys.values())
     tags_by_key: dict[tuple[str, str], list[str]] = {}
     read: set[tuple[str, str]] = set()
-    for folder, stem in media_keys:
-        for tail in stem_tails:
-            sidecar_key = (folder, stem + tail)
+    for key, stem_key in stem_keys.items():
+        folder, name = key
+        bases = [stem_key[1]]
+        if with_stem[stem_key] > 1:
+            # ``a.mov_tags.txt`` is the short name of ``a.mov.jpg`` beside it.
+            bases.insert(0, f"{name}_" if key in with_stem else name)
+        for base, tail in itertools.product(bases, stem_tails):
+            sidecar_key = (folder, base + tail)
             raw_text = sidecar_text_by_key.get(sidecar_key)
             if raw_text is None:
                 continue
             read.add(sidecar_key)
             parsed = _parse_sidecar_tags(raw_text)
             if parsed:
-                tags_by_key[(folder, stem)] = parsed
+                tags_by_key[key] = parsed
                 break
     return tags_by_key, read
 

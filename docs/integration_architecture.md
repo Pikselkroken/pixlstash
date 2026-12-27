@@ -2952,8 +2952,10 @@ entries share the zip's key; a cancelled run's unreached files have no entry.
 refuses the whole request with `400` instead. Both paths leave out the `__MACOSX/` files macOS adds to a zip.
 
 **Captions pair within one folder.** A `.txt` caption tags only the picture with the same stem in the same folder,
-on both import paths. On the staging path each `file` part may also carry a `relpath` form field (same order): the
-path the file had in the drop, such as `/holiday/x.png`. The server reads only its folder, as a label for this
+on both import paths. A picture beside another one with its stem reads the caption under its full file name first
+(`photo.mov_tags.txt`), as the folder scan does. On the staging path each `file` part may also carry a `relpath`
+form field (same order): the path the file had in the drop, such as `/holiday/x.png`. The server reads only its
+folder, as a label for this
 pairing; it is never joined to a path, opened or stored, and the staged file is still named by the server. A zip's
 members sit in the zip's own folder plus their folder inside the archive. The field is optional: a client that sends
 none (an older desktop app, the CLI) has every loose file at the top of the drop, which pairs as before. A `relpath`

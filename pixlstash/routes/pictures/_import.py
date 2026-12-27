@@ -72,6 +72,7 @@ from pixlstash.utils.service.smart_score_invalidation import (
 from ._helpers import (
     _create_picture_imports,
     _match_sidecar_tags,
+    _normalise_media_name,
     _normalise_sidecar_stem,
 )
 
@@ -536,9 +537,9 @@ def register_routes(router, server):
         logger.debug("Importing pictures to folder: " + str(dest_folder))
         os.makedirs(dest_folder, exist_ok=True)
         uploaded_files = []
-        # Captions and media are paired by ``(folder, stem)``: a caption only
-        # tags media with its stem in the same folder. A plain upload has no
-        # folder; a zip member's folder is its directory inside the archive.
+        # Media by ``(folder, name)`` and captions by ``(folder, stem)``: a
+        # caption only tags media with its stem in the same folder. A plain
+        # upload has no folder; a zip member's is its directory in the archive.
         uploaded_file_keys: list[tuple[str, str]] = []
         sidecar_text_by_key: dict[tuple[str, str], str] = {}
         allowed_caption_exts = {".txt"}
@@ -599,18 +600,17 @@ def register_routes(router, server):
                                 if not data:
                                     continue
                                 base_name = os.path.basename(info.filename)
-                                sidecar_key = (
-                                    _zip_member_folder("", info.filename),
-                                    _normalise_sidecar_stem(base_name),
-                                )
+                                folder = _zip_member_folder("", info.filename)
                                 if inner_ext in allowed_caption_exts:
                                     sidecar_text_by_key.setdefault(
-                                        sidecar_key,
+                                        (folder, _normalise_sidecar_stem(base_name)),
                                         _decode_caption(data, info.filename),
                                     )
                                     continue
                                 uploaded_files.append((data, inner_ext, base_name))
-                                uploaded_file_keys.append(sidecar_key)
+                                uploaded_file_keys.append(
+                                    (folder, _normalise_media_name(base_name))
+                                )
                                 added += 1
                             if added == 0:
                                 logger.warning(
@@ -652,7 +652,7 @@ def register_routes(router, server):
                         continue
                     uploaded_files.append((contents, ext, upload.filename))
                     uploaded_file_keys.append(
-                        ("", _normalise_sidecar_stem(upload.filename))
+                        ("", _normalise_media_name(upload.filename))
                     )
         else:
             logger.error("No files provided for import")
@@ -1978,7 +1978,7 @@ def register_routes(router, server):
             media_keys = {
                 (
                     entry["sidecar_folder"],
-                    _normalise_sidecar_stem(entry.get("original_file_name") or ""),
+                    _normalise_media_name(entry.get("original_file_name") or ""),
                 )
                 for entry in staged_files
             }
