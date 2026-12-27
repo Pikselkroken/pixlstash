@@ -1047,6 +1047,35 @@ def test_the_thumbnail_sweep_fills_the_display_size_and_drops_a_squeezed_storybo
     assert not os.path.exists(board)
 
 
+def test_a_face_found_on_a_stretched_clip_leaves_its_thumbnail_in_its_play_shape(
+    server, tmp_path, monkeypatch
+):
+    """Face extraction stores the thumbnail's size again with the square cut
+    round the face, so it has to look up the size the clip plays at."""
+    data = Path(_stretched_clip(str(tmp_path / "src.mp4"), "2/1")).read_bytes()
+    picture = ImageUtils.create_picture_from_bytes(server.vault.image_root, data)
+    pic_id = _insert(server, picture)
+    found = SimpleNamespace(bbox=[48.0, 0.0, 64.0, 32.0], embedding=None)
+    monkeypatch.setattr(
+        FaceExtractionTask,
+        "detect_faces_in_images",
+        staticmethod(lambda _app, images, **_kwargs: [[found] for _ in images]),
+    )
+    task = FaceExtractionTask(
+        server.vault.db,
+        SimpleNamespace(keep_models_in_memory=True),
+        [SimpleNamespace(id=pic_id, file_path=_file_path(server, pic_id))],
+    )
+    task._init_insightface_app = lambda: None
+    task._run_task()
+    for write in task.pending_writes:
+        write.result()
+
+    row = server.vault.db.run_immediate_read_task(lambda s: s.get(Picture, pic_id))
+    assert (row.thumbnail_width, row.thumbnail_height) == (128, 32)
+    assert row.square_crop_x > 64, "the square is not round the face"
+
+
 def test_a_stretched_clips_thumbnail_made_on_request_takes_its_play_shape(
     server, owner, tmp_path
 ):
