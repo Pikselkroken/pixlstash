@@ -202,7 +202,8 @@ def _alembic_config(sqlalchemy_url: Optional[URL] = None) -> Config:
     """
     alembic_ini, migrations_dir = _alembic_paths()
     config = Config(str(alembic_ini))
-    config.set_main_option("script_location", str(migrations_dir))
+    # Alembic reads "%" in an option as the start of a placeholder.
+    config.set_main_option("script_location", str(migrations_dir).replace("%", "%%"))
     if sqlalchemy_url is not None:
         config.attributes["sqlalchemy_url"] = sqlalchemy_url
     return config
@@ -648,7 +649,7 @@ class SchemaUpgradeMixin:
             else:
                 config = _alembic_config(sqlite_url(tmp_snapshot))
                 # The scratch folder holds no pictures: a migration that reads
-                # them (0176) looks in the library.
+                # them (0177) looks in the library.
                 config.attributes["image_root"] = self._vault.image_root
                 with _ALEMBIC_UPGRADE_LOCK:
                     command.upgrade(config, "head")
