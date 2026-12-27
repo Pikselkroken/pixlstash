@@ -234,10 +234,10 @@ def _mismatch_counts(
             mismatch[t] += tagged * (len(members) - tagged)
 
     # Stored high-likeness pairs (canonical a < b, so each pair appears once).
-    # Scoped board: both endpoints must be in scope. SQL filters the first one, so
-    # the whole pair table is not read, and the Python guard below drops any pair
-    # whose other endpoint is outside ``alive``. Empty scope → no pairs. Unscoped
-    # keeps the full scan (``alive`` is ~the whole table there).
+    # Scoped board: both endpoints must be in scope. SQL looks pairs up by the
+    # first one and checks the second, so neither the whole pair table nor a
+    # pair that leaves the scope is read into Python. Empty scope → no pairs.
+    # Unscoped keeps the full scan (``alive`` is ~the whole table there).
     pair_query = select(
         PictureLikeness.picture_id_a, PictureLikeness.picture_id_b
     ).where(PictureLikeness.likeness >= MISMATCH_LIKENESS_THRESHOLD)
@@ -245,10 +245,13 @@ def _mismatch_counts(
         if not alive:
             pairs: list = []
         else:
-            # Filtering both endpoints here makes SQLite look up every a x b
-            # combination of the scope in the primary key, so the time grows
-            # with the square of the scope.
-            pair_query = pair_query.where(PictureLikeness.picture_id_a.in_(scope_subq))
+            # ``+ 0`` keeps SQLite from using the primary key for the second
+            # endpoint. With it, SQLite would look up every a x b combination
+            # of the scope, so the time grows with the square of the scope.
+            pair_query = pair_query.where(
+                PictureLikeness.picture_id_a.in_(scope_subq),
+                (PictureLikeness.picture_id_b + 0).in_(scope_subq),
+            )
             pairs = session.exec(pair_query).all()
     else:
         pairs = session.exec(pair_query).all()

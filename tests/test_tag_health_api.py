@@ -515,8 +515,8 @@ def test_tag_health_scoped_survives_large_scope():
 
 
 def test_scoped_mismatch_reads_only_the_scoped_pictures(tmp_path):
-    """A scoped board reads the live and stacked pictures of its scope, not
-    those of the whole library."""
+    """A scoped board reads the live and stacked pictures of its scope and the
+    pairs between them, not those of the whole library."""
     from pixlstash.services.tag_health_service import _mismatch_counts
 
     engine = create_engine(f"sqlite:///{tmp_path / 'vault.db'}")
@@ -524,7 +524,7 @@ def test_scoped_mismatch_reads_only_the_scoped_pictures(tmp_path):
     picture_reads = []
 
     def record(_conn, _cursor, statement, parameters, _context, _executemany):
-        if re.search(r"\bFROM picture\b", statement):
+        if re.search(r"\bFROM picture(likeness)?\b", statement):
             picture_reads.append((statement, parameters))
 
     with Session(engine) as session:
@@ -543,6 +543,18 @@ def test_scoped_mismatch_reads_only_the_scoped_pictures(tmp_path):
                 for pid in (1, 2, 3, 10, 11)
             ],
         )
+        session.execute(
+            sa_insert(PictureLikeness),
+            [
+                {
+                    "picture_id_a": a,
+                    "picture_id_b": b,
+                    "likeness": 0.99,
+                    "metric": "cosine",
+                }
+                for a, b in ((1, 3), (1, 11), (3, 10))
+            ],
+        )
         session.commit()
         sa_event.listen(engine, "before_cursor_execute", record)
         try:
@@ -553,11 +565,11 @@ def test_scoped_mismatch_reads_only_the_scoped_pictures(tmp_path):
         # temp table still exists, to see which pictures it returned.
         connection = session.connection()
         read = [
-            {row[0] for row in connection.exec_driver_sql(statement, parameters)}
+            {tuple(row) for row in connection.exec_driver_sql(statement, parameters)}
             for statement, parameters in picture_reads
         ]
     engine.dispose()
-    assert read == [{1, 2, 3}, {1, 2}]
+    assert read == [{(1,), (2,), (3,)}, {(1, 1), (2, 1)}, {(1, 3)}]
 
 
 def test_scoped_mismatch_work_does_not_grow_with_the_square_of_the_scope(tmp_path):
