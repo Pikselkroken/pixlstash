@@ -22,7 +22,7 @@
 import { describe, it, expect, beforeEach, vi } from "vitest";
 import { mount } from "@vue/test-utils";
 import { setActivePinia, createPinia } from "pinia";
-import { ref } from "vue";
+import { ref, toRaw, watchEffect } from "vue";
 import { useSelectionStore } from "../../stores/useSelectionStore.js";
 import { useProjectStore } from "../../stores/useProjectStore.js";
 import { useSortStore } from "../../stores/useSortStore.js";
@@ -293,6 +293,39 @@ describe("ImageGrid - the server owns the thumbnail URL", () => {
     wrapper.unmount();
   });
 
+  it("checks the window against the loaded ranges without reading them reactively", async () => {
+    // Every scroll step checks each slot of the window against the loaded
+    // ranges, and a long scroll leaves one range per step behind it.
+    const wrapper = mountGrid();
+    await settle(wrapper);
+    const vm = wrapper.vm;
+    vm.allGridImages = Array.from({ length: 400 }, (_, i) => ({
+      id: i + 1,
+      idx: i,
+      format: "jpg",
+      imported_at: "2026-08-01T10:00:00",
+      thumbnail: null,
+      tags: [],
+    }));
+    vm.visibleStart = 150;
+    vm.visibleEnd = 200;
+    await settle(wrapper);
+    vm.loadedRanges = Array.from({ length: 400 }, (_, i) => [i, i + 1]);
+    const ranges = toRaw(vm.loadedRanges);
+    const rangeObjects = new Set([ranges, ...ranges]);
+    let reactiveReads = 0;
+
+    const stop = watchEffect(() => vm.updateVisibleThumbnails(), {
+      onTrack: (event) => {
+        if (rangeObjects.has(event.target)) reactiveReads += 1;
+      },
+    });
+    stop();
+
+    expect(reactiveReads).toBe(0);
+    wrapper.unmount();
+  });
+
   it("asks for thumbnails while a scroll is still going", async () => {
     // A scroll moves the window every frame for as long as it lasts, far more
     // often than the fetch delay.
@@ -332,6 +365,24 @@ describe("ImageGrid - the server owns the thumbnail URL", () => {
     } finally {
       vi.useRealTimers();
     }
+    wrapper.unmount();
+  });
+
+  it("carries the share token on a video tile's file URL", async () => {
+    // A share link's viewer has no session cookie, so the token in the URL is
+    // its only credential; without it the `<video>` request is refused.
+    const wrapper = mountGrid();
+    await settle(wrapper);
+    seedCard(wrapper, {
+      format: "MP4",
+      thumbnail: "/api/v1/pictures/thumbnails/7.webp?v=1&st=tok",
+    });
+    wrapper.vm.visibleEnd = 1;
+    await settle(wrapper);
+
+    const video = wrapper.find("video.thumbnail-img");
+    expect(video.exists()).toBe(true);
+    expect(video.attributes("src")).toBe("/api/v1/pictures/7.mp4&st=tok");
     wrapper.unmount();
   });
 

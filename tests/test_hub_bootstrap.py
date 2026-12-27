@@ -5,7 +5,9 @@ login still works, share links survive, the library they already had becomes
 library 1, and a lost hub costs preferences rather than pictures.
 """
 
+from contextlib import closing
 import json
+import logging
 import os
 from pathlib import Path
 import shutil
@@ -20,6 +22,7 @@ import pytest
 from sqlalchemy.exc import NoSuchTableError, OperationalError
 
 from pixlstash import app as app_module
+from pixlstash import startup_checks as startup_checks_module
 from pixlstash.hub import bootstrap as bootstrap_module
 from pixlstash.hub.bootstrap import (
     LIBRARY_REPLACE_ENV,
@@ -36,6 +39,7 @@ from pixlstash.hub.bootstrap import (
 from pixlstash.hub.db import HubDatabase
 from pixlstash.server import Server
 from pixlstash.hub.registry import LibraryError, LibraryRegistry, read_vault_uuid
+from pixlstash.startup_checks import StartupCheckError
 from pixlstash.trusted_sqlite import TrustedSQLiteLocation
 from pixlstash.vault import Vault
 from pixlstash import trusted_sqlite as trusted_sqlite_module
@@ -1046,8 +1050,6 @@ class TestCrashSafeOrdering:
         assert vault_query(library_folder, "SELECT COUNT(*) FROM usertoken") == [(1,)]
 
     def test_startup_refuses_a_foreign_stamped_vault_before_alembic(self, tmp_path):
-        import json
-
         from pixlstash.server import Server
 
         config_path = tmp_path / "server-config.json"
@@ -1113,8 +1115,6 @@ class TestCrashSafeOrdering:
             prevalidate_library_fingerprint(library)
 
     def test_unstamped_malformed_fingerprint_table_fails_before_alembic(self, tmp_path):
-        import json
-
         from pixlstash.server import Server
 
         folder = str(tmp_path / "library")
@@ -1208,8 +1208,6 @@ class TestCrashSafeOrdering:
         result.hub.close()
 
     def test_server_startup_wires_upgrade_copy_migrate_stamp_and_blank(self, tmp_path):
-        import json
-
         from fastapi.testclient import TestClient
         from passlib.hash import bcrypt
 
@@ -1458,6 +1456,142 @@ class TestAVanishedVault:
 
 
 GONE_UUID = "00000000-0000-4000-8000-0000000000bb"
+
+
+class TestStartupChecksTheLibraryThatOpens:
+    """``image_root`` keeps naming the first library after a switch to another."""
+
+    @pytest.fixture
+    def two_libraries(self, tmp_path):
+        """A config whose first library is on a drive, and a second at home."""
+        drive = tmp_path / "drive"
+        drive.mkdir()
+        config_path = tmp_path / "server-config.json"
+        config_path.write_text(
+            json.dumps(
+                {
+                    "image_root": str(drive / "first"),
+                    "disable_background_workers": True,
+                    "default_device": "cpu",
+                }
+            )
+        )
+        with Server(str(config_path)) as server:
+            server.library_registry.create(str(tmp_path / "second"), "Second")
+        yield config_path, drive
+        drive.chmod(0o700)
+
+    @staticmethod
+    def _activate(config_path, name):
+        hub = HubDatabase(str(config_path.parent / "hub.db"))
+        try:
+            LibraryRegistry(hub).set_active(name)
+        finally:
+            hub.close()
+
+    def test_an_unplugged_first_library_does_not_stop_the_second(self, two_libraries):
+        config_path, drive = two_libraries
+        self._activate(config_path, "Second")
+        shutil.rmtree(drive / "first")
+
+        with Server(str(config_path)) as server:
+            assert server.library_registry.active_library().name == "Second"
+        assert not (drive / "first").exists()
+
+    @pytest.mark.parametrize("unreadable", ["locked", "refused"])
+    def test_a_hub_that_cannot_be_read_is_not_a_first_start(
+        self, two_libraries, monkeypatch, unreadable
+    ):
+        """The mount folder of an unplugged drive is still there, so the first
+        library's folder would be made on the system disk."""
+        config_path, drive = two_libraries
+        self._activate(config_path, "Second")
+        shutil.rmtree(drive / "first")
+        hub_path = config_path.parent / "hub.db"
+        connect = sqlite3.connect
+        monkeypatch.setattr(
+            sqlite3, "connect", lambda *a, **kw: connect(*a, **{**kw, "timeout": 0})
+        )
+        with closing(connect(hub_path)) as other:
+            if unreadable == "locked":
+                other.execute("PRAGMA locking_mode=EXCLUSIVE")
+                other.execute("BEGIN EXCLUSIVE")
+            else:
+                hub_path.rename(hub_path.with_name("moved.db"))
+                hub_path.symlink_to("moved.db")
+            report = startup_checks_module.StartupChecks(
+                json.loads(config_path.read_text()),
+                str(config_path),
+                logging.getLogger("test"),
+            ).run()
+
+        assert not (drive / "first").exists()
+        assert any("hub.db" in warning for warning in report["warnings"])
+
+    def test_the_database_check_leaves_no_trace_in_a_folder_without_one(
+        self, two_libraries, monkeypatch
+    ):
+        config_path, drive = two_libraries
+        (drive / "first" / "vault.db").unlink()
+        (drive / "first" / "kept.txt").write_text("a picture")
+        removed = []
+        remove = os.remove
+        monkeypatch.setattr(
+            os, "remove", lambda path: (removed.append(str(path)), remove(path))
+        )
+
+        startup_checks_module.StartupChecks(
+            json.loads(config_path.read_text()),
+            str(config_path),
+            logging.getLogger("test"),
+        ).run()
+
+        assert not [path for path in removed if path.endswith("vault.db")]
+
+    @pytest.mark.skipif(os.name == "nt", reason="chmod does not lock a folder there")
+    def test_an_unplugged_active_library_reaches_the_recovery_report(
+        self, two_libraries
+    ):
+        config_path, drive = two_libraries
+        shutil.rmtree(drive / "first")
+        drive.chmod(0o500)
+
+        with pytest.raises(LibraryUnavailableError) as raised:
+            Server(str(config_path))
+
+        assert raised.value.kind == LibraryUnavailableError.FOLDER_MISSING
+        assert [lib.name for lib in raised.value.alternatives] == ["Second"]
+
+    @pytest.mark.skipif(os.name == "nt", reason="chmod does not lock a file there")
+    @pytest.mark.parametrize("locked", ["first/vault.db", "first"])
+    def test_an_unreadable_active_library_reaches_the_recovery_report(
+        self, two_libraries, locked
+    ):
+        config_path, drive = two_libraries
+        (drive / locked).chmod(0o000)
+        try:
+            with pytest.raises(LibraryUnavailableError) as raised:
+                Server(str(config_path))
+        finally:
+            (drive / locked).chmod(0o700)
+
+        assert [lib.name for lib in raised.value.alternatives] == ["Second"]
+
+    def test_the_open_library_is_the_one_checked_for_space(
+        self, two_libraries, monkeypatch
+    ):
+        config_path, drive = two_libraries
+        self._activate(config_path, "Second")
+        full = shutil.disk_usage(drive)._replace(free=0)
+        usage = shutil.disk_usage
+        monkeypatch.setattr(
+            startup_checks_module.shutil,
+            "disk_usage",
+            lambda path: full if Path(path).name == "second" else usage(path),
+        )
+
+        with pytest.raises(StartupCheckError, match="Insufficient disk space"):
+            Server(str(config_path))
 
 
 class TestTheRecoveryReport:

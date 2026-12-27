@@ -599,11 +599,19 @@ class FaceExtractionTask(BaseTask):
                     # picture in the batch as faceless. The runner retries an
                     # OOM; let it.
                     raise
+                if len(safe_images) > 1:
+                    # One image the detector cannot read must not cost the
+                    # rest of the call their faces: each runs alone, so the
+                    # "no faces" verdict is only the failing image's.
+                    for idx, img in zip(safe_indices, safe_images):
+                        results[idx] = FaceExtractionTask.detect_faces_in_images(
+                            insightface_app, [img], det_thresh
+                        )[0]
+                    return results
                 logger.warning(
-                    "Batch face detection failed (%s) for %d images "
-                    "\u2014 treating all as having no faces: %s",
+                    "Face detection failed (%s) - treating the image as having "
+                    "no faces: %s",
                     type(exc).__name__,
-                    len(safe_images),
                     exc,
                 )
         return results
@@ -820,7 +828,7 @@ class FaceExtractionTask(BaseTask):
             else:
                 need_faces = not self._has_faces(pic.id)
             precheck_s += time.time() - check_start
-            logger.debug("Looking for faces in picture %s %s", pic.id, pic.description)
+            logger.debug("Looking for faces in picture %s", pic.id)
 
             face_objects = []
             nothing_read = False

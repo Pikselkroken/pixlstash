@@ -5,6 +5,7 @@ import { clearGuestScoreSession } from "../../api/pictures";
 import { useSidebarStore } from "../../stores/useSidebarStore";
 import { useTasksStore } from "../../stores/useTasksStore";
 import { useUserPrefsStore } from "../../stores/useUserPrefsStore";
+import { reducedMotion, systemReducedMotion } from "../../utils/reducedMotion";
 import { VSwitch } from "vuetify/components";
 import AppSelect from "../widgets/AppSelect.vue";
 import AppButton from "../widgets/AppButton.vue";
@@ -302,6 +303,20 @@ async function clearGuestSession() {
           hide-details
           label="Show keyboard shortcut indicator"
         />
+        <!-- The system's own preference always counts, so it shows as on. -->
+        <v-switch
+          :model-value="reducedMotion"
+          :disabled="systemReducedMotion"
+          color="primary"
+          density="compact"
+          hide-details
+          :label="
+            systemReducedMotion
+              ? 'Reduced motion (set by your system)'
+              : 'Reduced motion'
+          "
+          @update:model-value="(on) => userPrefs.setReducedMotion(on)"
+        />
       </div>
     </SettingsSection>
 
@@ -321,7 +336,9 @@ async function clearGuestSession() {
         </div>
 
         <div class="pair-title">Mouse wheel in the viewer</div>
-        <div class="pair-desc">Ctrl+wheel always zooms, Shift+wheel browses.</div>
+        <div class="pair-desc">
+          Ctrl+wheel always zooms, Shift+wheel or Alt+wheel browses.
+        </div>
         <div class="pair-body">
           <Segmented
             class="pair-seg"
@@ -359,15 +376,17 @@ async function clearGuestSession() {
   display: grid;
   grid-template-columns: 1fr 1fr;
   gap: var(--space-5);
-  padding-bottom: var(--space-3);
+  padding-bottom: var(--space-2);
 }
 
-/* Two switches side by side (auto-hide + keyboard hint), mirroring the
-   Theme / Date Format two-column row above - one row instead of two sections. */
+/* Switches two to a row (auto-hide + keyboard hint first), mirroring the
+   Theme / Date Format two-column row above - one row instead of two sections.
+   No gap between the rows: each switch is 32px tall, and the pane must fit
+   without scrolling. */
 .appearance-switch-row {
   display: grid;
   grid-template-columns: 1fr 1fr;
-  gap: var(--space-3) var(--space-5);
+  gap: 0 var(--space-5);
   align-items: center;
 }
 

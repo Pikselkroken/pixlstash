@@ -113,6 +113,7 @@ class ThumbnailGenerationTask(BaseTask):
                     resolved,
                 )
             return None
+        self._db.unprocessable_images.read_succeeded(pic.id)
         if not isinstance(img, Image.Image):
             img = Image.fromarray(img)
 

@@ -35,13 +35,19 @@ from pixlstash.services import (
     scrapheap_service,
     workflow_ghost_service,
 )
-from pixlstash.services import display_preferences, run_log, vram_history
+from pixlstash.services import (
+    display_preferences,
+    run_log,
+    tag_shortcuts as tag_shortcut_service,
+    vram_history,
+)
 from pixlstash.services.comfyui_service import live_runs
 from pixlstash.services.model_downloads import live_downloads
 from pixlstash.resources.arbiter import arbiter
 from pixlstash.telemetry import mark_install_established
 from pixlstash.server_config_io import persist_server_config
 from pixlstash.utils.quality.smart_score_utils import smart_score_penalised_tags
+from pixlstash.utils.service.caption_utils import stored_undesired_tags
 from pixlstash.utils.service.smart_score_invalidation import (
     changed_penalised_tags,
     invalidate_all_anomaly_scores,
@@ -98,12 +104,22 @@ def create_router(server) -> APIRouter:
         payload["similarity_character"] = (
             library_settings_service.get_similarity_character(server.vault.db)
         )
+        # The tags of the lightbox's Q and R keys.
+        payload["tag_shortcuts"] = tag_shortcut_service.read(
+            server.hub, getattr(user, "id", None)
+        )
         # A table of its own in the hub (no new columns on ``user``).
         payload["auto_exclusive_after_oom"] = vram_history.auto_exclusive_after_oom(
             server.hub, getattr(user, "id", None)
         )
         # A table of its own in the hub too.
         payload["font_size"] = display_preferences.read(
+            server.hub, getattr(user, "id", None)
+        )
+        payload["random_sort_seed"] = display_preferences.read_random_sort_seed(
+            server.hub, getattr(user, "id", None)
+        )
+        payload["reduced_motion"] = display_preferences.read_reduced_motion(
             server.hub, getattr(user, "id", None)
         )
         return payload
@@ -149,6 +165,13 @@ def create_router(server) -> APIRouter:
         sort: Optional[str] = None
         sort_order: Optional[str] = None
         descending: Optional[bool] = None
+        random_sort_seed: Optional[int] = Field(
+            default=None,
+            description=(
+                "The Random sort's seed. Set while the grid is sorted by Random, "
+                "null otherwise; `sort` then holds the last other sort."
+            ),
+        )
         columns: Optional[int] = None
         thumbnail_size_level: Optional[int] = Field(
             default=None,
@@ -324,9 +347,28 @@ def create_router(server) -> APIRouter:
         )
         smart_score_penalised_tags: Optional[dict] = None
         hidden_tags: Optional[list] = None
+        undesired_tags: Optional[list[str]] = Field(
+            default=None,
+            description=(
+                "Tags auto-tagging never adds, whichever tagger runs. A re-tag "
+                "removes the ones the tagger gave a picture and keeps the ones a "
+                "person added. At most 500 tags of up to 100 characters. Null or "
+                "an empty list clears it."
+            ),
+        )
         tagger_settings: Optional[dict] = None
+        reduced_motion: Optional[bool] = Field(
+            default=None, description="Less motion in the app. False when not set."
+        )
         font_size: Optional[str] = Field(
             default=None, description="`small`, `medium` or `large`."
+        )
+        tag_shortcuts: Optional[list[str]] = Field(
+            default=None,
+            description=(
+                "The tags the lightbox's Q and R keys switch: two strings, Q's "
+                "then R's, blank for a key with no tag."
+            ),
         )
 
     class PenalisedTagsResponse(BaseModel):
@@ -659,6 +701,17 @@ def create_router(server) -> APIRouter:
             raise HTTPException(
                 status_code=400, detail="auto_exclusive_after_oom must be true or false"
             )
+        tag_shortcuts = None
+        if tag_shortcut_service.CONFIG_KEY in patch_data:
+            # Its own hub table too: checked before any write, stored after the
+            # user row, so a refused PATCH saves nothing.
+            require_hub(server, "No hub is attached to keep the Q and R tags in.")
+            try:
+                tag_shortcuts = tag_shortcut_service.validate(
+                    patch_data.pop(tag_shortcut_service.CONFIG_KEY)
+                )
+            except ValueError as exc:
+                raise HTTPException(status_code=400, detail=str(exc)) from exc
         font_size = None
         if display_preferences.CONFIG_KEY in patch_data:
             # Its own hub table, not the user row. Checked here, before any
@@ -668,6 +721,27 @@ def create_router(server) -> APIRouter:
             try:
                 font_size = display_preferences.validate(
                     patch_data.pop(display_preferences.CONFIG_KEY)
+                )
+            except ValueError as exc:
+                raise HTTPException(status_code=400, detail=str(exc)) from exc
+        # The Random sort's seed, kept the same way. Null is a value here: it
+        # says the sort is no longer Random.
+        patches_random_seed = display_preferences.RANDOM_SORT_KEY in patch_data
+        random_seed = None
+        if patches_random_seed:
+            require_hub(server, "No hub is attached to keep the Random sort in.")
+            try:
+                random_seed = display_preferences.validate_random_sort_seed(
+                    patch_data.pop(display_preferences.RANDOM_SORT_KEY)
+                )
+            except ValueError as exc:
+                raise HTTPException(status_code=400, detail=str(exc)) from exc
+        reduced_motion = None
+        if display_preferences.REDUCED_MOTION_KEY in patch_data:
+            require_hub(server, "No hub is attached to keep reduced motion in.")
+            try:
+                reduced_motion = display_preferences.validate_reduced_motion(
+                    patch_data.pop(display_preferences.REDUCED_MOTION_KEY)
                 )
             except ValueError as exc:
                 raise HTTPException(status_code=400, detail=str(exc)) from exc
@@ -825,12 +899,30 @@ def create_router(server) -> APIRouter:
             # After the commit, so the ping goes out with consent persisted
             # and the cohort classification above already on disk.
             server.send_telemetry_ping_after_opt_in()
+        tag_shortcuts_changed = tag_shortcuts is not None and tag_shortcuts != (
+            tag_shortcut_service.read(server.hub, user_id)
+        )
+        if tag_shortcuts_changed:
+            tag_shortcut_service.write(server.hub, user_id, tag_shortcuts)
+            updated = True
         # Written only when it differs, so an unchanged size is not an update.
         font_size_changed = font_size is not None and font_size != (
             display_preferences.read(server.hub, user_id)
         )
         if font_size_changed:
             display_preferences.write(server.hub, user_id, font_size)
+        random_seed_changed = patches_random_seed and random_seed != (
+            display_preferences.read_random_sort_seed(server.hub, user_id)
+        )
+        if random_seed_changed:
+            display_preferences.write_random_sort_seed(server.hub, user_id, random_seed)
+        reduced_motion_changed = reduced_motion is not None and reduced_motion != (
+            display_preferences.read_reduced_motion(server.hub, user_id)
+        )
+        if reduced_motion_changed:
+            display_preferences.write_reduced_motion(
+                server.hub, user_id, reduced_motion
+            )
         # Keep the process-local owner cache coherent with its new hub home.
         # Background work (notably smart scoring) has no request from which to
         # reload these settings.
@@ -884,6 +976,10 @@ def create_router(server) -> APIRouter:
             )
         if "max_vram_gb" in patch_data:
             server.vault.set_max_vram_usage_gb(getattr(user, "max_vram_gb", None))
+        if "undesired_tags" in patch_data:
+            server.vault.set_undesired_tags(
+                stored_undesired_tags(getattr(user, "undesired_tags", None))
+            )
         if "tagger_settings" in patch_data:
             import json as _json
 
@@ -923,7 +1019,12 @@ def create_router(server) -> APIRouter:
                     server.hub, user_id, auto_exclusive
                 )
                 updated = True
-        updated = updated or font_size_changed
+        updated = (
+            updated
+            or font_size_changed
+            or random_seed_changed
+            or reduced_motion_changed
+        )
         elapsed = time.time() - start_time
         logger.debug(
             f"[TIMING] PATCH /users/me/config completed in {elapsed:.3f} seconds"
@@ -1057,7 +1158,11 @@ def create_router(server) -> APIRouter:
             img_bytes = get_default_watermark_bytes()
         if not img_bytes:
             raise HTTPException(status_code=404, detail="No watermark available")
-        return FastAPIResponse(content=img_bytes, media_type="image/png")
+        return FastAPIResponse(
+            content=img_bytes,
+            media_type="image/png",
+            headers={"X-Content-Type-Options": "nosniff"},
+        )
 
     @router.post(
         "/users/me/watermark",

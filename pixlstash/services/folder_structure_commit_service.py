@@ -74,9 +74,12 @@ from pixlstash.db_models.picture_project import PictureProjectMember
 from pixlstash.db_models.picture_set import PictureSet, PictureSetMember
 from pixlstash.db_models.project import Project
 from pixlstash.db_models.reference_folder import ReferenceFolder, ReferenceFolderStatus
-from pixlstash.db_models.tag import Tag, TAG_PENDING_SENTINEL
+from pixlstash.db_models.tag import Tag, TAG_SOURCE_HUMAN
 from pixlstash.pixl_logging import get_logger
-from pixlstash.services.library_settings_service import seed_caption_suffixes
+from pixlstash.services.library_settings_service import (
+    caption_read_plan,
+    seed_caption_suffixes,
+)
 from pixlstash.services.project_membership_service import (
     set_character_projects,
     set_picture_set_projects,
@@ -104,6 +107,7 @@ from pixlstash.utils.media_files import (
     is_cached_render,
     is_hidden_entry,
     is_supported_media_file,
+    library_data_folders,
 )
 from pixlstash.utils.library_roots import (
     holding_folder_overlap_lock,
@@ -576,23 +580,85 @@ def _commit_owns_this_root(
     ``stage`` answers it without a column of its own: it leaves
     ``"registering"`` only once `register_reference_folder` has returned, so
     anything past that means the row at this root is this commit's own work.
+
+    One earlier commit hands its row on: the newest one at this root, when
+    the owner deferred it ("Organise later") after it registered. It applied
+    none of its mapping, and "Finish organising…" is a new commit over the
+    same folder. Removing or moving that folder withdraws the claim (see
+    `withdraw_deferred_claims`), so a different folder added at the same path
+    later is not adopted.
     """
     if not task_id:
         return False
     row = session.exec(
         select(FolderMappingCommit).where(FolderMappingCommit.task_id == task_id)
     ).first()
+    # Both sides through `canonical_path`, the same spelling
+    # `validate_reference_folder_conflicts` compares by. Comparing a
+    # merely-normalised record path would make a resumed commit under a
+    # symlinked root - or, on Windows, one whose root is spelled in another
+    # case - fail to recognise its own row and refuse to finish.
+    root = canonical_path(root_path)
+    if (
+        row is None
+        or row.state != STATE_PENDING
+        or canonical_path(row.root_path) != root
+    ):
+        return False
+    if row.stage != "registering":
+        return True
+    earlier = session.exec(
+        select(FolderMappingCommit)
+        .where(
+            FolderMappingCommit.mode == "reference",
+            FolderMappingCommit.id < row.id,
+        )
+        .order_by(FolderMappingCommit.id.desc())
+    ).all()
+    previous = next((r for r in earlier if canonical_path(r.root_path) == root), None)
     return (
-        row is not None
-        and row.state == STATE_PENDING
-        and row.stage != "registering"
-        # Both sides through `canonical_path`, the same spelling
-        # `validate_reference_folder_conflicts` compares by. Comparing a
-        # merely-normalised record path would make a resumed commit under a
-        # symlinked root - or, on Windows, one whose root is spelled in another
-        # case - fail to recognise its own row and refuse to finish.
-        and canonical_path(row.root_path) == canonical_path(root_path)
+        previous is not None
+        and previous.state == STATE_DEFERRED
+        and previous.stage != "registering"
     )
+
+
+def withdraw_deferred_claims(session: Session, folder_path: str) -> int:
+    """Stop an "Organise later" record at *folder_path* from claiming a new row.
+
+    `_commit_owns_this_root` lets "Finish organising…" adopt the reference
+    folder a deferred commit registered. The record names a path, not a row,
+    so once that folder is removed or moved away, a different folder later
+    registered at the same path would match it too, and a mapping read for the
+    old folder would be applied to the new one. Called in the same transaction
+    that removes or moves the row: the deferred records at its old path are
+    marked superseded, and a retry there is refused like any existing folder.
+
+    Returns:
+        How many records were withdrawn. The caller commits.
+    """
+    root = canonical_path(folder_path)
+    withdrawn = 0
+    for record in session.exec(
+        select(FolderMappingCommit).where(
+            FolderMappingCommit.mode == "reference",
+            FolderMappingCommit.state == STATE_DEFERRED,
+        )
+    ).all():
+        if canonical_path(record.root_path) != root:
+            continue
+        record.state = STATE_SUPERSEDED
+        record.updated_at = datetime.now(timezone.utc)
+        session.add(record)
+        withdrawn += 1
+    if withdrawn:
+        logger.info(
+            "Withdrew %d deferred folder-mapping record(s) at %s: the reference "
+            "folder they registered was removed or moved.",
+            withdrawn,
+            folder_path,
+        )
+    return withdrawn
 
 
 @holding_folder_overlap_lock
@@ -698,7 +764,11 @@ def register_reference_folder(
 def library_own_folders(image_root: str) -> set[str]:
     """Realpaths of the folders under *image_root* that no walk may index."""
     return {
-        os.path.realpath(os.path.join(image_root, name)) for name in LIBRARY_OWN_FOLDERS
+        os.path.realpath(path)
+        for path in (
+            *(os.path.join(image_root, name) for name in LIBRARY_OWN_FOLDERS),
+            *library_data_folders(image_root),
+        )
     }
 
 
@@ -748,18 +818,22 @@ def _build_managed_picture(
     for the whole import, resolved once by the caller.
     """
     pixel_sha = ImageUtils.calculate_hash_from_file_path(abs_path)
-    with open(abs_path, "rb") as fh:
-        image_bytes = fh.read()
-
-    created_at = ImageUtils.extract_created_at_from_metadata(
-        image_bytes, fallback_file_path=abs_path
-    )
+    is_video = VideoUtils.is_video_file(abs_path)
+    if is_video:
+        created_at = VideoUtils.extract_created_at_from_file(
+            abs_path
+        ) or datetime.fromtimestamp(os.path.getmtime(abs_path), tz=timezone.utc)
+    else:
+        with open(abs_path, "rb") as fh:
+            image_bytes = fh.read()
+        created_at = ImageUtils.extract_created_at_from_metadata(
+            image_bytes, fallback_file_path=abs_path
+        )
 
     width = height = None
     img_format = None
     thumbnail_bytes = None
     thumb_cols: dict = {}
-    is_video = VideoUtils.is_video_file(abs_path)
     # A video is not PIL's to open; MissingThumbnailFinder renders its frame
     # later. Trying anyway logged a WARNING per clip that read as a failure.
     if not is_video:
@@ -849,8 +923,9 @@ def local_import_pictures(
             complete and stays indexed.
         captions: The owner's answers to the read's caption patterns, read
             into tags and descriptions as each picture is built. ``None`` is
-            no answer and probes the known conventions; ``[]`` is an answer
-            of nothing and reads no file.
+            no answer: the library's own caption switches decide
+            (`CaptionReadPlan`), so with them off no file is read. ``[]`` is
+            an answer of nothing and reads no file.
 
     Returns:
         Every matching file's Picture id, existing and newly-created alike.
@@ -915,7 +990,14 @@ def local_import_pictures(
         on_progress(processed, total)
 
     # One answer for the whole import, resolved once rather than per picture.
-    tags_suffixes, description_suffixes = caption_suffixes(captions)
+    # No answer from the owner leaves it to the library's switches; whether
+    # the tagger also runs on a captioned picture is the library's either way.
+    plan = caption_read_plan(server.vault.db)
+    if captions is None:
+        tags_suffixes = plan.tags_suffixes
+        description_suffixes = plan.description_suffixes
+    else:
+        tags_suffixes, description_suffixes = caption_suffixes(captions)
 
     def _build(abs_path: str) -> Optional[Picture]:
         try:
@@ -981,14 +1063,12 @@ def local_import_pictures(
             # indexed and would never read its sidecar again.
             session.flush()
             # Sidecar tags land as real tags; a picture without any waits for
-            # the tagger under the sentinel, as the scan's `_insert_pictures` does.
-            session.add_all(
-                Tag(picture_id=pic.id, tag=tag)
-                for pic in built
-                for tag in (
-                    getattr(pic, "_sidecar_tags", None) or [TAG_PENDING_SENTINEL]
+            # the tagger under the sentinel, as the scan's `_insert_pictures`
+            # does, and so does a captioned one when the library says so.
+            for pic in built:
+                session.add_all(
+                    plan.tag_rows(pic.id, getattr(pic, "_sidecar_tags", None))
                 )
-            )
             session.commit()
             return [pic.id for pic in built] + list(taken.values())
 
@@ -1362,7 +1442,9 @@ def _link_pictures(
                 if (pic.id, tag_name) in existing_tags:
                     continue
                 existing_tags.add((pic.id, tag_name))
-                session.add(Tag(picture_id=pic.id, tag=tag_name))
+                session.add(
+                    Tag(picture_id=pic.id, tag=tag_name, source=TAG_SOURCE_HUMAN)
+                )
             session.add(pic)
 
 

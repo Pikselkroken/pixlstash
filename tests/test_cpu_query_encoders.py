@@ -229,6 +229,33 @@ def test_create_gives_the_engine_copies_only_on_metal(device, monkeypatch):
         assert engine.query_encoders is None
 
 
+def test_create_fetches_only_the_enabled_taggers(monkeypatch):
+    """WD14 is off by default. A tagger made active later fetches its model on
+    first use, so the engine build, which the first start waits for, fetches
+    only the enabled ones."""
+    from pixlstash.tagger_plugins.pixlstash_tagger import PixlStashTaggerService
+    from pixlstash.tagger_plugins.wd14 import WD14Service
+
+    fetched = []
+    for service_class, name in (
+        (WD14Service, "wd14"),
+        (PixlStashTaggerService, "pixlstash_tagger"),
+    ):
+        monkeypatch.setattr(service_class, "needs_download", lambda self: True)
+        monkeypatch.setattr(
+            service_class, "download", lambda self, _name=name: fetched.append(_name)
+        )
+
+    InferenceEngine.create(
+        force_cpu=True,
+        fast_captions=True,
+        wd14_enabled=False,
+        pixlstash_tagger_enabled=True,
+    )
+
+    assert fetched == ["pixlstash_tagger"]
+
+
 @pytest.mark.parametrize(
     "clip_loads,sbert_loads",
     [(False, True), (True, False)],
@@ -306,6 +333,7 @@ def _stand_in_vault(monkeypatch, seen):
     the copies loaded. ``seen`` collects ``self._engine`` at load time."""
     stand_in = types.SimpleNamespace(
         _engine=None,
+        _closed=False,
         _engine_build_lock=threading.Lock(),
         _disable_background_workers=False,
         _planner_finders=None,
@@ -321,6 +349,7 @@ def _stand_in_vault(monkeypatch, seen):
         _insightface_model_pack=None,
         _tagger_settings={},
         _bind_engine_services=lambda: None,
+        _reapply_engine_settings=lambda: None,
     )
     encoders = types.SimpleNamespace(load=lambda: seen.append(stand_in._engine))
     engine = types.SimpleNamespace(query_encoders=encoders)
