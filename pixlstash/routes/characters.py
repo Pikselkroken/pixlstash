@@ -63,7 +63,7 @@ from pixlstash.routes._helpers import (
     check_search_upload_bytes,
     check_search_upload_count,
     open_search_image,
-    picture_path_for,
+    open_picture_for,
     read_json_object,
 )
 from pixlstash.routes.pictures import FaceListResponse
@@ -1710,12 +1710,6 @@ def create_router(server) -> APIRouter:
             if isinstance(best_pic, list):
                 best_pic = best_pic[0]
 
-            picture_path = picture_path_for(server.vault, request, best_pic.file_path)
-            if picture_path is None:
-                # Refused like a missing file: the same 404 an unreadable one gets.
-                raise HTTPException(
-                    status_code=404, detail="Failed to crop face thumbnail"
-                )
             if isinstance(bbox, str):
                 try:
                     bbox = ast.literal_eval(bbox)
@@ -1725,23 +1719,35 @@ def create_router(server) -> APIRouter:
                 raise HTTPException(
                     status_code=404, detail="Failed to crop face thumbnail"
                 )
+            picture_path = best_pic.file_path
             try:
-                if VideoUtils.is_video_file(picture_path):
-                    frame_bgr = VideoUtils.read_first_video_frame_bgr(picture_path)
-                    if frame_bgr is None:
-                        raise ValueError("Could not read first frame from video")
-                    frame_rgb = cv2.cvtColor(frame_bgr, cv2.COLOR_BGR2RGB)
-                    image = Image.fromarray(frame_rgb)
-                else:
-                    raw = Image.open(picture_path)
-                    raw.load()  # force HEIF/lazy decoders to materialise before conversion
-                    # Turned upright, as face boxes are on the picture as shown;
-                    # the copy detaches it from any HEIF CtxImage context.
-                    image = exif_transposed(raw).convert("RGB").copy()
-            except Exception:
+                with open_picture_for(
+                    server.vault, request, picture_path
+                ) as picture_file:
+                    if VideoUtils.is_video_file(picture_path):
+                        frame_bgr = VideoUtils.read_first_video_frame_bgr(
+                            picture_path, picture_file
+                        )
+                        if frame_bgr is None:
+                            raise ValueError("Could not read first frame from video")
+                        frame_rgb = cv2.cvtColor(frame_bgr, cv2.COLOR_BGR2RGB)
+                        image = Image.fromarray(frame_rgb)
+                    else:
+                        raw = Image.open(picture_file)
+                        raw.load()  # force HEIF/lazy decoders to materialise before conversion
+                        # Turned upright, as face boxes are on the picture as shown;
+                        # the copy detaches it from any HEIF CtxImage context.
+                        image = exif_transposed(raw).convert("RGB").copy()
+            except Exception as exc:
+                logger.warning(
+                    "Could not crop a face thumbnail from picture id=%s (%s): %s",
+                    best_pic.id,
+                    picture_path,
+                    exc,
+                )
                 raise HTTPException(
                     status_code=404, detail="Failed to crop face thumbnail"
-                )
+                ) from exc
             crop_box = _face_thumbnail_crop_box(bbox, *image.size)
             if crop_box is None:
                 raise HTTPException(
