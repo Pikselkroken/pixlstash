@@ -1419,7 +1419,7 @@ def test_face_and_likeness_search_refuse_a_person_id_that_is_no_number(set_env, 
 
 def test_face_cluster_filter_lists_the_cluster_views_clusters(set_env):
     """``face_cluster=N`` narrows a person's grid to the cluster view's
-    "Cluster N", in the view's order (reference first), on both the plain and
+    "Cluster N", in the view's order (largest first), on both the plain and
     the likeness-sorted path, and the count and the stats agree."""
     client, server, ids, sets = set_env
     resp = client.post(f"{API_PREFIX}/characters", json={"name": "Ida"})
@@ -1542,7 +1542,7 @@ def test_face_cluster_filter_lists_the_cluster_views_clusters(set_env):
             headers=shared,
         )
         assert resp.status_code == 403, resp.text
-        # Cached before the swap below, after which Cluster 2 is other pictures.
+        # Cached before the pick below, which renumbers no cluster.
         resp = client.get(
             f"{API_PREFIX}/pictures/stats",
             params={"character_id": ida, "face_cluster": 2},
@@ -1550,31 +1550,32 @@ def test_face_cluster_filter_lists_the_cluster_views_clusters(set_env):
         assert resp.status_code == 200, resp.text
         assert resp.json()["total"] == len(small)
 
-        # Picking the small cluster as the reference moves it to Cluster 1.
+        # Picking the small cluster as the reference leaves the numbers alone.
         resp = client.put(
             f"{API_PREFIX}/characters/{ida}/reference-cluster",
             json={"picture_ids": [ids[k] for k in small]},
         )
         assert resp.status_code == 200, resp.text
-        assert view_clusters()[0] == listed(face_cluster=1)
-        assert listed(face_cluster=1) == sorted(ids[k] for k in small)
+        assert view_clusters()[1] == listed(face_cluster=2)
+        assert listed(face_cluster=2) == sorted(ids[k] for k in small)
+        assert listed(face_cluster=1) == sorted(ids[k] for k in big)
 
         # The likeness sort narrows to the cluster too.
         likeness = {
             "sort": "CHARACTER_LIKENESS",
             "reference_character_id": ida,
-            "face_cluster": 2,
+            "face_cluster": 1,
         }
         assert listed(**likeness) == sorted(ids[k] for k in big)
         resp = client.get(
             f"{API_PREFIX}/pictures/count",
-            params={"character_id": ida, "face_cluster": 2},
+            params={"character_id": ida, "face_cluster": 1},
         )
         assert resp.status_code == 200, resp.text
         assert resp.json()["count"] == len(big)
         resp = client.get(
             f"{API_PREFIX}/pictures/stats",
-            params={"character_id": ida, "face_cluster": 2},
+            params={"character_id": ida, "face_cluster": 1},
         )
         assert resp.status_code == 200, resp.text
         assert resp.json()["total"] == len(big)
