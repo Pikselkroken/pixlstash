@@ -178,17 +178,18 @@ describe('main.js status tokens', () => {
     )
   })
 
-  it('draws "Missing a file" on a set card in ink its photo chip carries', () => {
+  it.each([
+    ['widgets/cardCover.css', '.msc__badge', 'widgets/ModelSetCard.vue', '.msc__badge--warn'],
+    ['views/TrainingRunLive.vue', '.trl-chip', 'views/TrainingRunLive.vue', '.trl-chip'],
+    ['views/TrainingRunLive.vue', '.trl-chip', 'views/TrainingRunLive.vue', '.trl-chip--warn'],
+  ])('on the photo chip of %s %s, draws %s %s in ink it carries', (chipFile, chipRule, file, markRule) => {
     // The chip is dark in both themes and lies on any photo. A white one is
     // the worst case for light ink.
-    const read = (file) => readFileSync(resolve(HERE, file), 'utf8')
+    const read = (path) => readFileSync(resolve(HERE, path), 'utf8')
     const rule = (source, selector) =>
       source.slice(source.indexOf(`\n${selector} {`)).split('}')[0]
-    const chip = rule(read('../components/widgets/cardCover.css'), '.msc__badge')
-    const warn = rule(
-      read('../components/widgets/ModelSetCard.vue'),
-      '.msc__badge--warn',
-    )
+    const chip = rule(read(`../components/${chipFile}`), chipRule)
+    const warn = rule(read(`../components/${file}`), markRule)
     const ink = warn.match(/ color: rgb\(var\(--v-theme-([\w-]+)\)\)/)[1]
     const scrim = /background: var\((--scrim-[\w-]+)\)/
     const [, token] = warn.match(scrim) ?? chip.match(scrim)

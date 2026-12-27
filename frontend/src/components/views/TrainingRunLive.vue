@@ -2489,7 +2489,7 @@ onBeforeUnmount(() => {
   padding: 0 var(--space-2);
   border-radius: var(--radius-sm);
   background: var(--scrim-photo-strong);
-  color: rgb(var(--v-theme-on-background));
+  color: rgb(var(--v-theme-on-dark-surface));
   font-size: var(--text-2xs);
   font-weight: var(--weight-semibold);
   font-variant-numeric: tabular-nums;
@@ -2498,7 +2498,7 @@ onBeforeUnmount(() => {
 }
 
 .trl-chip--warn {
-  color: rgb(var(--v-theme-surface-warning));
+  color: rgb(var(--v-theme-dark-surface-warning));
 }
 
 img.trl-cell,
