@@ -118,7 +118,7 @@ from pixlstash.utils.image_processing.image_utils import (
 from pixlstash.utils.image_processing.orientation import read_orientation
 from pixlstash.utils.media_files import has_hidden_component
 from pixlstash.utils.image_processing.image_utils import ImageUtils
-from pixlstash.utils import reference_folder_validator
+from pixlstash.utils import path_utils, reference_folder_validator
 from pixlstash.utils.path_utils import (
     lexically_within,
     path_is_within,
@@ -2222,7 +2222,15 @@ def _tasks_that_read(server, monkeypatch, stored: str, *, after=None) -> set[str
             saw([file])
         return real_open(file, *args, **kwargs)
 
+    # The other way in: it walks down to the file without naming the whole path.
+    real_open_within = path_utils.open_within
+
+    def spying_open_within(path, folder):
+        saw([path])
+        return real_open_within(path, folder)
+
     monkeypatch.setattr(builtins, "open", spying_open)
+    monkeypatch.setattr(path_utils, "open_within", spying_open_within)
     monkeypatch.setattr(
         AnimeFaceDetector, "session", classmethod(lambda cls, engine, cpu=False: None)
     )
