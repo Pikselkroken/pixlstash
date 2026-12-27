@@ -1,13 +1,13 @@
 const ADDRESS =
-  /^(?:(https?):\/\/)?(\[[^\]/]+\]|[^\s:/?#@\\[\]]+)(?::(\d+))?\/?$/i;
+  /^(?:(https?):\/\/)?(\[[^\]/]+\]|[^\s:/?#@\\[\]]+)(?::(\d+))?\/?(?:#.*)?$/i;
 
 /** What to say when `splitComfyuiAddress` cannot read the Host box. */
 export const COMFYUI_HOST_HINT = "Enter a host, such as 127.0.0.1.";
 
 /**
  * Read what was typed or pasted in the Host box: a host, `host:port`, or an
- * address copied from the browser. IPv6 is taken with or without brackets and
- * returned bare.
+ * address copied from the browser, where ComfyUI puts `#` and the open graph's
+ * id at the end. IPv6 is taken with or without brackets and returned bare.
  *
  * @param {string} text
  * @returns {{host: string, scheme?: string, port?: string}|null} `scheme` and
