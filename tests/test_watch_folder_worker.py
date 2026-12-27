@@ -1695,6 +1695,36 @@ def test_a_watch_folder_is_walked_at_the_path_that_was_checked(tmp_path, monkeyp
     ]
 
 
+@pytest.mark.skipif(sys.platform != "linux", reason="needs a non-UTF-8 file name")
+def test_a_name_that_cannot_be_stored_is_left_out_of_a_watch_folder(
+    tmp_path, monkeypatch, caplog
+):
+    """A file or folder whose name is not UTF-8 cannot be stored. Wrong if it is
+    offered for import, if the files beside it are not, or if it is logged on
+    every scan rather than once."""
+    (tmp_path / "picture.png").write_bytes(b"png")
+    raw = os.fsencode(tmp_path)
+    (Path(os.fsdecode(os.path.join(raw, b"caf\xe9.png")))).write_bytes(b"png")
+    odd_dir = os.path.join(raw, b"\xe9t\xe9")
+    os.mkdir(odd_dir)
+    Path(os.fsdecode(os.path.join(odd_dir, b"inside.png"))).write_bytes(b"png")
+    finder = missing_watch_folder_import_finder.MissingWatchFolderImportFinder(None)
+    monkeypatch.setattr(finder, "SETTLE_SECONDS", 0)
+    monkeypatch.setattr(finder, "_persist_db_last_checked", lambda updates: None)
+    rows = [ImportFolder(id=1, folder=str(tmp_path), label="odd")]
+
+    with caplog.at_level(logging.WARNING):
+        finder._find_task_from_db(rows)
+        task = finder._find_task_from_db(rows)
+        finder._find_task_from_db(rows)
+
+    assert [c["file_path"] for c in task._candidate_files] == [
+        os.path.join(os.path.realpath(tmp_path), "picture.png")
+    ]
+    said = [r for r in caplog.records if "cannot be stored" in r.getMessage()]
+    assert len(said) == 1, said
+
+
 def test_a_watch_folder_that_leads_into_the_library_is_not_scanned(
     tmp_path, monkeypatch
 ):
@@ -2766,6 +2796,58 @@ def test_delete_after_import_leaves_a_file_put_in_place_of_the_imported_one(
     assert ImageUtils.calculate_hash_from_file_path(replaced) == (
         ImageUtils.calculate_hash_from_file_path(str(root / "replacement.png"))
     )
+
+
+def test_delete_after_import_leaves_a_file_that_changed_since_it_was_read(
+    tmp_path, monkeypatch
+):
+    """A copy that pauses is imported as far as it got, and can go on before
+    delete after import runs. Wrong if the original is deleted though it grew,
+    or was saved over in place, since the import read it, or if a later scan
+    does not import its new content."""
+    watch = Path(os.path.realpath(tmp_path)) / "watch"
+    watch.mkdir()
+    grown, saved_over = watch / "grown.png", watch / "saved_over.png"
+    Image.new("RGB", (8, 8), color=(0, 0, 200)).save(grown)
+    Image.new("RGB", (8, 8), color=(200, 0, 0)).save(saved_over)
+    changed = {
+        "grown.png": grown.read_bytes() + bytes(4096),
+        "saved_over.png": saved_over.read_bytes()[:-1] + b"\x00",
+    }
+    create = ImageUtils.create_picture_from_bytes
+
+    def create_then_change(**kwargs):
+        picture = create(**kwargs)
+        with open(watch / kwargs["original_file_name"], "r+b") as handle:
+            handle.write(changed[kwargs["original_file_name"]])
+        return picture
+
+    rows = [
+        ImportFolder(id=1, folder=str(watch), label="watch", delete_after_import=True)
+    ]
+    with Server(str(tmp_path / "server-config.json")) as server:
+        db = server.vault.db
+        finder = missing_watch_folder_import_finder.MissingWatchFolderImportFinder(db)
+        monkeypatch.setattr(finder, "SETTLE_SECONDS", 0)
+        finder._find_task_from_db(rows)
+        with monkeypatch.context() as patch:
+            patch.setattr(ImageUtils, "create_picture_from_bytes", create_then_change)
+            finder._find_task_from_db(rows).run()
+        left = {path.name: path.read_bytes() for path in watch.iterdir()}
+
+        finder._find_task_from_db(rows)
+        again = finder._find_task_from_db(rows)
+        if again is not None:
+            again.run()
+        shas = db.run_task(
+            lambda session: {pic.pixel_sha for pic in Picture.find(session)}
+        )
+
+    assert left == changed
+    assert {
+        ImageUtils.calculate_hash_from_bytes(data) for data in changed.values()
+    } <= shas
+    assert not list(watch.iterdir())
 
 
 @pytest.mark.parametrize("flush_fails", [False, True])

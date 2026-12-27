@@ -30,6 +30,7 @@ import os
 import shutil
 import subprocess
 import tempfile
+import threading
 import time
 import types
 import zipfile
@@ -62,7 +63,7 @@ from pixlstash.db_models.snapshot import Snapshot
 from pixlstash.event_types import EventType
 from pixlstash.hub import bootstrap as hub_bootstrap
 from pixlstash.hub import registry as hub_registry
-from pixlstash.routes.pictures import _misc
+from pixlstash.routes.pictures import _misc, _thumbnails
 from pixlstash.server import Server
 from pixlstash.services import folder_structure_commit_service, share_service
 from pixlstash.services.operation_log_service import apply_orientation
@@ -4894,6 +4895,43 @@ def test_a_file_swapped_before_the_thumbnail_sweep_opens_it_gets_no_thumbnail(
         )
     }
     assert rendered == set(files) - set(swapped)
+    assert [reads for reads in freed if reads] == []
+
+
+@pytest.mark.parametrize("kind", [_SWAPS[0], _SWAPS[2]])
+def test_a_video_swapped_before_its_playable_copy_is_made_gets_no_copy(
+    server, shared_reads, monkeypatch, kind
+):
+    """§13. A share visitor can be sent the playable copy the owner had made. A
+    video swapped, before the copy opens it, for a link into a protected folder
+    or for a named pipe is not copied."""
+    _, files, put = shared_reads
+    source = str(files["status.mp4"])
+    pid = server.vault.db.run_immediate_read_task(
+        lambda session: session.exec(
+            select(Picture.id).where(Picture.file_path == source)
+        ).one()
+    )
+    pending, freed, swap_now = {}, [], threading.Event()
+    _swap_before_the_first_open(
+        server, monkeypatch, pending, lambda name: freed.append(put(name, kind))
+    )
+    # One copy runs at a time, so this holds the next one back until the route
+    # has read the file it was asked about.
+    _thumbnails._copy_executor.submit(swap_now.wait, 60)
+    owner = _log_in(server)
+    try:
+        started = owner.post(f"/pictures/video-copies/{pid}", json={"confirm": True})
+        pending["status.mp4"] = os.path.realpath(source)
+        swap_now.set()
+        _thumbnails._copy_executor.submit(lambda: None).result(timeout=60)
+    finally:
+        swap_now.set()
+        owner.close()
+
+    assert started.json()["state"] == "preparing"
+    assert pending == {}, "never opened, so never swapped"
+    assert not os.path.exists(ImageUtils.video_copy_path(server.vault.image_root, pid))
     assert [reads for reads in freed if reads] == []
 
 
