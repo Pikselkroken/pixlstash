@@ -218,7 +218,8 @@ describe("when the grid's fetch failed", () => {
         if (offset === 1800) return DOWN();
         const pictures = Array.from({ length: 200 }, (_, i) => ({
           id: offset + i + 1,
-          imported_at: "2026-08-01T10:00:00",
+          // The first picture still waits for its thumbnail.
+          imported_at: offset + i === 0 ? null : "2026-08-01T10:00:00",
         }));
         return Promise.resolve({ data: { pictures } });
       },
@@ -233,7 +234,11 @@ describe("when the grid's fetch failed", () => {
 
       const cards = wrapper.findAll(".image-card");
       expect(cards.length).toBeGreaterThan(200);
-      for (const card of cards.slice(0, 200)) {
+      expect(cards[0].find(".thumbnail-placeholder--loading").exists()).toBe(
+        true,
+      );
+      expect(cards[0].find(".thumbnail-broken-icon").exists()).toBe(false);
+      for (const card of cards.slice(1, 200)) {
         expect(card.find("img.thumbnail-img").exists()).toBe(true);
       }
       for (const card of cards.slice(200)) {
