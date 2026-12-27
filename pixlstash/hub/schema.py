@@ -174,6 +174,7 @@ CREATE TABLE IF NOT EXISTS user (
     whats_changed               TEXT,
     stack_cover_order           TEXT,
     guide_welcome_seen          TEXT,
+    undesired_tags              TEXT,
 
     -- Library-scoped by §5; present only so the shared ``User`` model maps.
     -- Never read from the hub; the vault's library_settings row owns them.
@@ -2212,6 +2213,9 @@ def _apply_v2(conn: sqlite3.Connection) -> None:
     # The Guide's welcome (#2825): NULL reads as never shown.
     if "guide_welcome_seen" not in user_columns:
         conn.execute("ALTER TABLE user ADD COLUMN guide_welcome_seen TEXT")
+    # Tags auto-tagging never adds (#4269): NULL reads as none.
+    if "undesired_tags" not in user_columns:
+        conn.execute("ALTER TABLE user ADD COLUMN undesired_tags TEXT")
     # A hub an earlier build opened also has ``user.pull_comfyui_workflows``
     # (NOT NULL DEFAULT 1), the switch of the removed pull of ComfyUI's saved
     # workflows (#1854). Nothing reads or adds it; it is not worth a migration
