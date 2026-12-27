@@ -136,6 +136,16 @@ def test_the_default_tagger_batches_while_wd14_is_not_loaded():
     )
 
 
+def test_the_default_tagger_takes_one_picture_at_a_time_on_the_cpu():
+    """Also while WD14 is loaded, whose batch is larger."""
+    workflow = _build_workflow_for_budget_tests(
+        budget_mb=None, onnx_capacity=64, device="cpu"
+    )
+
+    assert workflow.effective_wd14_batch_size() > 1
+    assert workflow.effective_pixlstash_tagger_batch_size() == 1
+
+
 def test_incremental_vram_estimate_is_below_full_estimate():
     workflow = _build_workflow_for_budget_tests(
         budget_mb=4096,

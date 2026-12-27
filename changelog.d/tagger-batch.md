@@ -1,3 +1,2 @@
-- Fixed: the default tagger tagged one picture at a time, so tagging a large
-  import took several times longer than it needed to. It now tags as many
-  pictures at once as the memory budget allows.
+- Fixed: with a graphics card, the default tagger worked on one picture at a
+  time. It now takes as many pictures at once as the memory budget allows.
