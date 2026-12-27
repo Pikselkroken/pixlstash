@@ -395,6 +395,9 @@ def test_frame_at_does_not_reopen_a_clip_that_became_a_pipe(tmp_path):
         cap.release()
 
 
+@pytest.mark.skipif(
+    os.name == "nt", reason="Windows does not replace a file that is open"
+)
 def test_frame_at_does_not_reopen_a_clip_over_the_pixel_limit(
     tmp_path, monkeypatch, caplog
 ):
