@@ -298,6 +298,7 @@ class SaturationMatchPlugin(ImagePlugin):
     models = [{"name": "sayeed99/segformer_b3_clothes", "license": "MIT"}]
     supports_images = True
     supports_videos = False
+    transparency = "restore"
 
     def __init__(self) -> None:
         self._parser = None
