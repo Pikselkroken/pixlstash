@@ -320,7 +320,19 @@ one. With none of them, copies report `unavailable` with a `detail` that says
 so, and the waveform still works: it encodes nothing. Audio is ffmpeg's native
 `aac`. Every input is opened behind `-protocol_whitelist file` and a
 `-format_whitelist` derived from `VIDEO_EXTENSIONS`, so a crafted file cannot
-make ffmpeg fetch a URL or follow a playlist to other files.
+make ffmpeg fetch a URL or follow a playlist to other files. OpenCV opens files
+through its own FFmpeg, so `video_utils` gives it a format list too
+(`_CAPTURE_FORMATS`, in `OPENCV_FFMPEG_CAPTURE_OPTIONS`, read by OpenCV at every
+open): video and picture formats only. The list holds for the whole process, a
+plugin's own `cv2.VideoCapture` included, and replaces a value the variable had
+before.
+
+A share link's visitor makes ffmpeg read a file that was opened and checked
+first, so `make_playable_copy` and `audio_peaks` take that handle and never open
+the path again. On Linux and macOS the handle is ffmpeg's standard input, read
+as `/dev/stdin`, where ffmpeg can seek. On Windows ffmpeg gets the final path
+of the open handle, and the handle stays open while ffmpeg runs: Windows then
+lets nobody rename or replace the file or a folder above it.
 
 An image plugin's video output loses no sound. `ImagePlugin.transform_video`
 writes the filtered frames with OpenCV, which writes no audio, then calls
@@ -3030,7 +3042,7 @@ and on the reads named in the list below:
   holds, one of `Vault.own_folders()` (every library's folder, the per-user
   config and data folders, the desktop app's folder; not the folder of a custom
   `--server-config`, which is often the parent of the owner's photos) via
-  `own_folder_refusal` (#4495). Both the stored and the path-mapped form are
+  `OwnFolders.refusal` (#4495). Both the stored and the path-mapped form are
   checked, and the reference scan marks such a folder `mount_error` rather than
   indexing it. `validate_reference_folder_path` itself
   is unchanged, because browsing has to walk the root.
@@ -3066,15 +3078,17 @@ and on the reads named in the list below:
   blocklist (`validate_reference_folder_path`). The folder nearest to the file
   decides, so a reference folder inside the folder of a custom
   `--server-config` stays readable. One that overlaps any other of PixlStash's
-  folders is no reference root at all (`own_folder_refusal`, above).
+  folders is no reference root at all (`OwnFolders`, above). Every read of a
+  reference picture asks this of every reference folder, so `OwnFolders` looks
+  PixlStash's own folders up once for all of them.
   A share link's recipient (`/share/{slug}`, or a READ token tied to a picture,
   set, character or project: `filter_helpers.is_resource_scoped_request`) is
   sent an original only through `Vault.open_contained_picture`: with every link
   in it resolved, the path must lie inside one of those roots (a reference
   picture inside a reference folder that does not hold `image_root`), each
-  resolved too, and
-  `path_utils.open_within` opens it, so a link swapped in after the
-  check fails the open. The bytes sent come from that handle: on
+  resolved too, and `path_utils.open_checked` opens it: a link swapped in after
+  the check fails the open, also one that leads deeper into the same folder.
+  The bytes sent come from that handle: on
   `/share/{slug}` and `GET /pictures/{id}.{ext}` (one byte range at most), and
   in the zip export and the project export, which copy each picture from it into
   a private folder and leave out one it refuses. A link that stays inside those
@@ -3086,9 +3100,12 @@ and on the reads named in the list below:
   route normalises the stored path once and checks and opens that same value: a
   `..` cannot be checked in one spelling and opened in another. The reference
   scan opens each new file through `Vault.open_picture`, which refuses the
-  same links and reads the target it checked, so such a link is never indexed;
-  the serve and the other readers check the link by name before they open the
-  file. The root scan indexes links as they are. What keeps the
+  same links and reads the target it checked, so such a link is never indexed.
+  The thumbnail task opens its pictures the same way. The owner's original is
+  checked by name before it is opened. The root scan indexes links as they are,
+  but it opens each file through `path_utils.open_resolved`, as the hash
+  (`ImageUtils.calculate_hash_from_file_path`) does: the type is checked on the
+  open handle, so a named pipe is skipped and never holds the scan. What keeps the
   link trustworthy is that restore creates regular files only: it refuses every
   other archive member (`_safe_member_target`), except a hard link between two
   library files, which it copies (see "A backup stores every file in full"
@@ -3105,12 +3122,17 @@ and on the reads named in the list below:
   reach that build something from the file (thumbnail, storyboard, waveform,
   video copy, set card, character face crop, anomaly crop, picture metadata,
   ComfyUI workflow and recipe, and the LoRA list of `/pictures/workflows`)
-  take the path from `routes/_helpers.picture_path_for`. For the recipient it
-  answers `Vault.contained_picture_path`, which is also `None` when a link in
-  the path leads outside every resolved root (for a reference picture, every
-  reference folder that does not hold `image_root`). Those routes then read the file
-  by path, so the check and the read are two steps; what they send is built
-  from the file, never the file itself.
+  open it once with `routes/_helpers.open_picture_for`, which for the recipient
+  is `Vault.open_contained_picture` and for the owner `Vault.open_picture`.
+  Everything after that reads from the open handle: Pillow, OpenCV
+  (`VideoUtils.capture_source`), ffmpeg and the metadata readers all take a
+  `handle`. So the file that was checked is the file that is read, and a link or
+  a named pipe put in its place gives a refusal. **A reader that is given a
+  handle never opens the path**, which is only a name and a cache key to it. The
+  cached metadata readers are keyed by the handle's own size, times and file
+  number. `routes/_helpers.picture_path_for` still answers a path
+  (`Vault.contained_picture_path` for the recipient), only to decide whether
+  something already built from the picture may be sent.
 - **Blocklists and reachability verdicts read the raw rows.**
   `reference_folder_roots(validated=False)` keeps every row. The export
   destination check, the watch-folder overlap refusal, the missing-file purge's
@@ -3223,9 +3245,9 @@ and on the reads named in the list below:
   redirect a write.
 
 **The remaining reads are not contained.** `resolve_picture_path` does not
-police where a picture lives. The background tasks, the import's duplicate
-check, the seed a kept workflow ghost copies, the caption workflow and a
-picture's LoRA list still read through it, as do the uses of a stored path that
+police where a picture lives. The background tasks except the thumbnail task,
+the import's duplicate check, the seed a kept workflow ghost copies and the
+caption workflow still read through it, as do the uses of a stored path that
 read no bytes (existence checks, keys, paths shown to the owner). A false
 refusal (an orphaned reference-folder row, a moved mount, a path-mapper form)
 leaves a picture without its tags or scores. A new read of an original uses

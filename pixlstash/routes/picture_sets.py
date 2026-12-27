@@ -50,7 +50,7 @@ from pixlstash.services.smart_sets import (
     reset_to_automatic_in_session,
 )
 from pixlstash.services.stack_membership import expand_picture_ids_to_stacks
-from pixlstash.routes._helpers import picture_path_for
+from pixlstash.routes._helpers import open_picture_for
 from pixlstash.routes.pictures import select_pictures_for_listing
 from pixlstash.routes.pictures._helpers import (
     _enrich_stack_counts,
@@ -1314,18 +1314,16 @@ def create_router(server) -> APIRouter:
         cards = []
         for picture_id in top_ids:
             file_path = path_map.get(picture_id)
-            resolved_path = (
-                picture_path_for(server.vault, request, file_path)
-                if file_path
-                else None
-            )
-            if not resolved_path:
-                cards.append(build_card(None))
-                continue
             try:
-                with server.vault.open_picture(resolved_path) as picture_file:
+                with open_picture_for(server.vault, request, file_path) as picture_file:
                     img = exif_transposed(Image.open(picture_file)).convert("RGB")
-            except Exception:
+            except Exception as exc:
+                logger.warning(
+                    "Set cover: picture id=%s (%s) could not be read: %s",
+                    picture_id,
+                    file_path,
+                    exc,
+                )
                 img = None
             cards.append(build_card(img))
 

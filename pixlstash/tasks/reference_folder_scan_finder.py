@@ -22,6 +22,7 @@ from pixlstash.tasks.base_task_finder import BaseTaskFinder
 from pixlstash.tasks.reference_folder_scan_task import ReferenceFolderScanTask
 from pixlstash.utils.path_utils import LibraryRootsUnavailable
 from pixlstash.utils.reference_folder_validator import (
+    OwnFolders,
     stored_root_refusal,
     validate_reference_folder_accessible,
 )
@@ -91,7 +92,7 @@ class ReferenceFolderScanFinder(BaseTaskFinder):
         self._root_refusal = root_refusal or (
             lambda folder, place=None: stored_root_refusal(
                 path_mapper.resolve(folder),
-                [database.image_root],
+                OwnFolders([database.image_root]),
                 lambda: [database.image_root],
                 place,
             )

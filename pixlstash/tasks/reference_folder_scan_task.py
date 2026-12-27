@@ -81,10 +81,12 @@ from pixlstash.utils.library_layout import DEFAULT_LAYOUT, parse_layout
 from pixlstash.utils.reference_folder_watcher import ROOT_INTERNAL_DIRS, _DEBOUNCE_S
 from pixlstash.utils.path_utils import (
     LibraryRootsUnavailable,
+    open_resolved,
     path_is_within,
     real_path,
 )
 from pixlstash.utils.reference_folder_validator import (
+    OwnFolders,
     folder_unreadable,
     open_reference_picture,
     stored_root_refusal,
@@ -268,7 +270,7 @@ class ReferenceFolderScanTask(BaseTask):
         self._root_refusal = root_refusal or (
             lambda _, place=None: stored_root_refusal(
                 resolved_path,
-                [database.image_root],
+                OwnFolders([database.image_root]),
                 lambda: [database.image_root],
                 place,
             )
@@ -2084,7 +2086,7 @@ class ReferenceFolderScanTask(BaseTask):
             An unsaved Picture instance ready for insertion.
         """
         if self._is_root:
-            source = open(file_path, "rb")
+            source = open_resolved(file_path)
         else:
             source = self._open_picture(file_path)
         with source as fh:

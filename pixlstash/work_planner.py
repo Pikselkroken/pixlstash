@@ -217,6 +217,7 @@ class WorkPlanner:
                 database=database,
                 resolve_source=library_picture_path,
                 notifier=notifier,
+                open_picture=open_picture,
             ),
             TaskType.PIXEL_SHA: MissingPixelShaFinder(
                 database=database,
