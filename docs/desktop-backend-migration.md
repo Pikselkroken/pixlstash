@@ -402,7 +402,9 @@ cert we already generate in `_ensure_ssl_certificates`. Rationale (see design di
   so a bind failure on the LAN listener must surface as a clear "port in use" message and must
   **not** take down the loopback window — the app still opens, only LAN sharing is unavailable.
   So `_bind_external_listener` (`pixlstash/listeners.py`) opens the port before either listener
-  serves. When it can't, it logs why, leaves that listener out and prints
+  serves. It opens `127.0.0.1` on that port first: macOS and Windows open `0.0.0.0` beside a
+  program that holds only `127.0.0.1`, and calls from this computer then reach that program.
+  When it can't open one of them, it logs why, leaves that listener out and prints
   `PIXLSTASH_REMOTE_ACCESS_OFF=<error code>` on stderr. `ServerProcess` keeps the code
   (`remoteAccessError`), `server:getSettings` returns it as `portError`, and the Server pane
   says why remote access is off. Only the desktop does this: pip and Docker have no other port

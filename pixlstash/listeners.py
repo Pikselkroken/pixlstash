@@ -149,6 +149,20 @@ def _get_lan_ip() -> str | None:
         return None
 
 
+def _open_port(host: str, port: int) -> socket.socket:
+    sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    try:
+        if os.name == "posix":
+            # As asyncio does for a listener of its own. On Windows the
+            # option would share a port another program holds.
+            sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        sock.bind((host, port))
+    except OSError:
+        sock.close()
+        raise
+    return sock
+
+
 class ListenersMixin:
     """Startup banner and Electron desktop listener orchestration for ``Server``."""
 
@@ -284,18 +298,17 @@ class ListenersMixin:
         listener serves. On failure the reason is logged, kept for the ready log
         and the ComfyUI link, and its code is sent to the desktop shell.
 
+        macOS and Windows open 0.0.0.0 beside a program that holds 127.0.0.1 on
+        the same port, and calls from this computer then reach that program. So
+        127.0.0.1 is opened first and closed again: no system shares that one.
+
         Returns:
             The bound socket, or ``None`` when the port cannot be opened.
         """
-        sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
         try:
-            if os.name == "posix":
-                # As asyncio does for a listener of its own. On Windows the
-                # option would share a port another program holds.
-                sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
-            sock.bind((config.host, config.port))
+            _open_port("127.0.0.1", config.port).close()
+            return _open_port(config.host, config.port)
         except OSError as exc:
-            sock.close()
             self._external_listener_error = exc.strerror or str(exc)
             logger.error(
                 "Cannot open the external (remote access) listener on %s:%s: %s. "
@@ -312,7 +325,6 @@ class ListenersMixin:
             sys.stderr.write(f"{REMOTE_ACCESS_OFF_PREFIX}{code}\n")
             sys.stderr.flush()
             return None
-        return sock
 
     def _run_electron_listeners(self, version, loop_host, loop_port):
         """Serve the desktop backend's loopback and (optional) external listeners.
