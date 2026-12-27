@@ -9,6 +9,7 @@ from typing import Optional
 
 import numpy as np
 import requests
+from PIL import Image
 from sqlalchemy import bindparam, func, or_, update
 from sqlmodel import Session, select
 
@@ -20,8 +21,12 @@ from pixlstash.services.model_mover import discard_partial
 from pixlstash.tagger_plugins.clip_service import CLIP_MODEL_NAME
 
 from pixlstash.utils.atomic_write import replace_file
+from pixlstash.utils.image_processing.colour_check import needs_opaque_rgb
 from pixlstash.utils.image_processing.image_utils import ImageUtils
+from pixlstash.utils.image_processing.orientation import exif_transposed
+from pixlstash.utils.image_processing.transparency import opaque_rgb
 from pixlstash.utils.image_processing.video_utils import VideoUtils
+from pixlstash.utils.path_utils import require_regular_file
 from pixlstash.utils.torch_checkpoint import CheckpointError, read_state_dict
 from pixlstash.utils.vram_utils import is_vram_oom
 from pixlstash.pixl_logging import get_logger
@@ -184,7 +189,8 @@ class ImageEmbeddingTask(BaseTask):
         CLIP's input and the perceptual hash of the full frame. Measured on
         the GPU worker instead, that CPU work was 4 s of a 4.2 s batch of 128;
         the forward pass is a tenth of a second. Videos and animated GIFs are
-        read frame by frame here, and their frames prepared the same way.
+        read frame by frame here, and their frames prepared the same way. So is
+        a picture whose colours libpixlstash would get wrong.
 
         A picture that was being read when PixlStash crashed is read alone.
         """
@@ -243,22 +249,52 @@ class ImageEmbeddingTask(BaseTask):
     def _preload_stills(self, pictures: list) -> list[list]:
         """The preload entries of each of *pictures*, in order.
 
-        The caller holds their crash marker.
+        The caller holds their crash marker. The headers are read under it too:
+        Pillow reads some of them in C.
         """
         paths = [os.path.join(self._db.image_root, path) for _pid, path in pictures]
+        plain: list[int] = []
+        shown: list[int] = []
+        for index, path in enumerate(paths):
+            (shown if needs_opaque_rgb(path) else plain).append(index)
         inputs, hashes, errors = libpixlstash.clip_prepare_files(
-            paths,
+            [paths[index] for index in plain],
             workers=min(self._PRELOAD_WORKERS, len(pictures)),
             cancel=self._preload_cancel,
         )
-        entries = []
-        for place, (pid, file_path) in enumerate(pictures):
+        with ThreadPoolExecutor(max_workers=self._PRELOAD_WORKERS) as pool:
+            entries = pool.map(lambda i: self._preload_shown(*pictures[i]), shown)
+            prepared = dict(zip(shown, entries))
+        for place, index in enumerate(plain):
+            pid, file_path = pictures[index]
             if place in errors:
-                entries.append(self._read_failed(pid, file_path, errors[place]))
+                prepared[index] = self._read_failed(pid, file_path, errors[place])
                 continue
             self._db.unprocessable_images.read_succeeded(pid)
-            entries.append([(pid, file_path, inputs[place], hashes[place])])
-        return entries
+            prepared[index] = [(pid, file_path, inputs[place], hashes[place])]
+        return [prepared[index] for index in range(len(pictures))]
+
+    def _preload_shown(self, pid: int, file_path: str) -> list:
+        """The preload entry of a picture that needs :func:`opaque_rgb`.
+
+        The caller holds its crash marker.
+        """
+        if self._preload_cancel.is_set():
+            return []
+        full_path = os.path.join(self._db.image_root, file_path)
+        try:
+            require_regular_file(full_path)
+            with Image.open(full_path) as img:
+                pixels = np.asarray(opaque_rgb(exif_transposed(img), source=full_path))
+            inputs, hashes, errors = libpixlstash.clip_prepare_frames(
+                [pixels], threads=1
+            )
+            if errors:
+                raise errors[0]
+        except Exception as exc:
+            return self._read_failed(pid, file_path, exc)
+        self._db.unprocessable_images.read_succeeded(pid)
+        return [(pid, file_path, inputs[0], hashes[0])]
 
     def _preload_frames(self, pid: int, file_path: str) -> list:
         """The preload entries of a video or a GIF, one per frame.

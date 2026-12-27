@@ -1,3 +1,4 @@
+import errno
 import hashlib
 import io
 import json
@@ -40,6 +41,7 @@ from pixlstash.tagger_plugins.clip_service import (
 )
 from pixlstash.task_runner import TaskCancelledError
 from pixlstash.tasks.base_task import TaskStatus
+from pixlstash.tasks import image_embedding_task as embedding_task_module
 from pixlstash.tasks import missing_image_embedding_finder as embedding_finder_module
 from pixlstash.tasks.image_embedding_task import (
     AestheticHead,
@@ -49,9 +51,15 @@ from pixlstash.tasks.image_embedding_task import (
 from pixlstash.tasks.missing_image_embedding_finder import MissingImageEmbeddingFinder
 from pixlstash.utils import crash_markers
 from pixlstash.utils.crash_markers import CRASH_MARKER_DIR, CrashMarkers
+from pixlstash.utils.image_processing import colour_check
+from pixlstash.utils.image_processing.colour_check import needs_opaque_rgb
+from pixlstash.utils.image_processing.transparency import opaque_rgb
 from pixlstash.utils.image_processing.video_utils import VideoUtils
+from pixlstash.utils.likeness.likeness_parameter_utils import LikenessParameterUtils
 from pixlstash.utils.torch_checkpoint import CheckpointError, read_state_dict
+from pixlstash.utils.unprocessable_image_registry import UnprocessableImageRegistry
 from pixlstash.vault import Vault
+from tests.cmyk_vectors import cmyk_profile
 from tests.utils import serve_bytes
 
 PICTURES_DIR = os.path.join(os.path.dirname(__file__), "..", "pictures")
@@ -1447,3 +1455,164 @@ def test_a_library_that_cannot_be_written_to_still_prepares_its_pictures(
     assert [msg.split(":")[0] for msg in logged] == [
         "Could not keep track of which pictures are being read"
     ]
+
+
+def _cut_out(size=(64, 48)) -> PILImage.Image:
+    """Red on a clear background that hides black."""
+    img = PILImage.new("RGBA", size, (0, 0, 0, 0))
+    img.paste((255, 0, 0, 255), (0, 0, size[0], size[1] // 2))
+    return img
+
+
+def test_a_picture_is_embedded_in_the_colours_it_shows(tmp_path):
+    """Wrong if 16-bit grey is embedded as almost white, a cut-out on its side
+    or with the colour it hides, or CMYK without its profile; if the stage that
+    fills in a missing hash gives another one; or if an ordinary picture gets
+    another input or hash from the pixels Python made."""
+    ramp = np.linspace(0, 65535, 64 * 48).reshape(48, 64).astype(np.uint16)
+    PILImage.fromarray(ramp).save(tmp_path / "grey.png")
+    exif = PILImage.Exif()
+    exif[0x0112] = 6  # shown a quarter turn clockwise, so the red is on the right
+    _cut_out().save(tmp_path / "cut-out.png", exif=exif)
+    # Black is the darker half without the profile, and the lighter one with it.
+    cmyk = PILImage.new("CMYK", (64, 48), (0, 0, 0, 255))
+    cmyk.paste((255, 255, 0, 0), (32, 0, 64, 48))
+    cmyk.save(tmp_path / "cmyk.jpg", icc_profile=cmyk_profile(), quality=95)
+    noise = np.random.default_rng(16).integers(0, 256, (48, 64, 3), dtype=np.uint8)
+    PILImage.fromarray(noise).save(tmp_path / "plain.png")
+    names = ["grey.png", "cut-out.png", "plain.png", "cmyk.jpg"]
+    paths = [str(tmp_path / name) for name in names]
+
+    with Vault(image_root=str(tmp_path)) as vault:
+        preloaded = _preload(vault, names)
+
+    shown = [np.asarray(opaque_rgb(PILImage.open(path))) for path in paths]
+    shown[1] = np.full((64, 48, 3), 255, dtype=np.uint8)
+    shown[1][:, 24:] = (255, 0, 0)
+    inputs, hashes, _ = libpixlstash.clip_prepare_frames(shown, threads=1)
+    crate_inputs, _, _ = libpixlstash.clip_prepare_files(paths, workers=1)
+    assert [entry[:2] for entry in preloaded] == list(enumerate(names, 1))
+    for i, (_pid, name, clip_input, dhash) in enumerate(preloaded):
+        assert np.array_equal(clip_input, inputs[i]), name
+        assert dhash == hashes[i], name
+        filled_in = LikenessParameterUtils.compute_phash_from_file_static(
+            paths[i], name
+        )
+        assert filled_in == dhash, name
+        same = np.array_equal(clip_input, crate_inputs[i])
+        assert same == (name == "plain.png"), name
+
+
+@pytest.mark.parametrize(
+    "mode, name, more, expected",
+    [
+        ("I;16", "a.png", {}, True),
+        ("I;16B", "a.tif", {}, True),
+        ("CMYK", "a.jpg", {}, True),
+        ("RGBA", "a.png", {}, True),
+        ("LA", "a.png", {}, True),
+        ("P", "a.png", {"transparency": 0}, True),
+        ("RGB", "a.png", {"transparency": (0, 0, 0)}, True),
+        ("L", "a.png", {}, False),
+        ("P", "a.png", {}, False),
+        ("RGB", "a.png", {}, False),
+    ],
+)
+def test_the_header_says_which_pictures_need_opaque_rgb(
+    tmp_path, mode, name, more, expected
+):
+    """The end of the file is cut off, so a check that decodes it fails too."""
+    path = tmp_path / name
+    noise = np.random.default_rng(16).integers(0, 256, (64, 64, 8), dtype=np.uint8)
+    length = len(PILImage.new(mode, (64, 64)).tobytes())
+    img = PILImage.frombytes(mode, (64, 64), noise.tobytes()[:length])
+    if mode == "P":
+        img.putpalette(bytes(range(256)) * 3)
+    img.save(path, **more)
+    path.write_bytes(path.read_bytes()[:-200])
+    with PILImage.open(path) as img:
+        assert img.mode == mode
+    assert needs_opaque_rgb(str(path)) is expected
+
+
+def test_a_header_that_is_damaged_goes_to_the_crate_and_an_unread_one_does_not(
+    monkeypatch, tmp_path
+):
+    """Wrong if a read error that has cleared when the crate opens the file
+    gives a cut-out the embedding of its hidden colour, without an error."""
+    path = tmp_path / "a.png"
+    path.write_bytes(b"not a picture")
+    assert needs_opaque_rgb(str(path)) is False
+
+    _cut_out().save(path)
+
+    def refuse(*args, **kwargs):
+        raise OSError(errno.EIO, "example: the network drive did not answer")
+
+    monkeypatch.setattr(colour_check.Image, "open", refuse)
+    assert needs_opaque_rgb(str(path)) is True
+
+
+def test_opaque_rgb_scales_16_bit_grey_and_lays_transparency_on_white():
+    """Values worked out by hand: v // 256, and shade * a + 255 * (255 - a)
+    divided by 255 and rounded."""
+    grey = np.array([[0, 256, 32768, 65535]], dtype=np.uint16)
+    shown = np.asarray(opaque_rgb(PILImage.fromarray(grey)))
+    assert shown[0].tolist() == [[v] * 3 for v in (0, 1, 128, 255)]
+
+    pixels = np.array([[(0, 128), (100, 64), (0, 0)]], dtype=np.uint8)
+    shown = np.asarray(opaque_rgb(PILImage.fromarray(pixels, "LA")))
+    assert shown[0].tolist() == [[v] * 3 for v in (127, 216, 255)]
+
+
+def test_a_picture_read_for_its_colours_is_under_a_crash_marker_and_can_be_cancelled(
+    monkeypatch, tmp_path, markers_kept
+):
+    """Wrong if a crash in this read leaves no trace, if a suspect is read while
+    others are, or if a cancelled batch reads on."""
+    names = ["a.png", "b.png", "c.png"]
+    for name in names:
+        _cut_out().save(tmp_path / name)
+    _crash_while_reading(tmp_path, "c.png")
+    marked = []
+
+    def record(img, **kwargs):
+        marked.append(_being_read(tmp_path))
+        if len(marked) == cancel_at:
+            task._preload_cancel.set()
+        return opaque_rgb(img, **kwargs)
+
+    monkeypatch.setattr(embedding_task_module, "opaque_rgb", record)
+    monkeypatch.setattr(ImageEmbeddingTask, "_PRELOAD_WORKERS", 1)
+    with Vault(image_root=str(tmp_path)) as vault:
+        for cancel_at in (1, 0):
+            task = ImageEmbeddingTask(
+                database=vault.db, batch=list(enumerate(names, 1)), clip_workflow=None
+            )
+            task._preload_images_task()
+
+    batch = [{"a.png": False, "b.png": False}]
+    assert marked == [batch, batch, batch, [{"c.png": True}]]
+    assert [entry[1] for entry in task._preloaded_images] == names
+
+
+def test_a_failed_read_for_the_colours_is_judged_by_its_error(monkeypatch, tmp_path):
+    """Wrong if a cut-out the machine cannot read just now is held, if a good
+    read does not start the count again, or if a damaged one is not held."""
+    _cut_out().save(tmp_path / "a.png")
+    busy = [OSError(errno.EBUSY, "Device or resource busy")]
+    busy *= UnprocessableImageRegistry.TRANSIENT_MISS_LIMIT - 1
+
+    def read(img, **kwargs):
+        if failure is not None:
+            raise failure
+        return opaque_rgb(img, **kwargs)
+
+    monkeypatch.setattr(embedding_task_module, "opaque_rgb", read)
+    found = []
+    with Vault(image_root=str(tmp_path)) as vault:
+        for failure in [*busy, None, *busy, ValueError("example: damaged")]:
+            entries = _preload(vault, ["a.png"])
+            found.append([entry[2] is not None for entry in entries])
+    retried = [[] for _ in busy]
+    assert found == [*retried, [True], *retried, [False]]

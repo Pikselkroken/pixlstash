@@ -203,6 +203,12 @@ object, so that move stays open.
    the first file to the last result. Rust functions take file paths, not
    pixels: pixels from Python are copied in while the GIL is held. Plugins
    are the exception, and they take the GIL only for their own call.
+   The image embedding task has one more: a still that is 16-bit grey, CMYK
+   or transparent is turned to RGB in Python (`opaque_rgb`), because the
+   crate would give other colours than the picture shows. The file's header
+   decides this before the crate sees the picture, so it is no second try
+   after a refusal (rule 6). The exception ends when the crate does these
+   steps itself.
 6. **No fallback.** The native module is required (see "Shipping"). A
    picture Rust refuses is not handed to Pillow: it is judged by its error,
    as a picture Pillow refused was (step A, "Errors"). A fallback would keep
