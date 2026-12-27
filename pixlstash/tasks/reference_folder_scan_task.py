@@ -318,7 +318,8 @@ class ReferenceFolderScanTask(BaseTask):
                 rf.last_scanned is None,
             )
 
-        config = self._db.run_immediate_read_task(fetch_folder_config)
+        # On the writer, because it can save that the requested scan has started.
+        config = self._db.run_task(fetch_folder_config, priority=DBPriority.LOW)
         (
             self._tags_suffix,
             self._description_suffix,
