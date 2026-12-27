@@ -145,7 +145,7 @@ provides both since #2320; until #2353 runs them for real, they stay manual.
 | Test | Covers | Status |
 |------|--------|--------|
 | expands and collapses stacks from the View menu | Expand-all / collapse-all stack controls in the View menu | ✅ |
-| make a cover, take a member out and reorder in the filmstrip; each survives a reload | On a stack of four loose pictures the spec creates: Edit stack ▸ Open stack, Make cover, Take out of stack, and the lightbox filmstrip's Move later; each checked against the server's order and the grid's position chips after a fresh load (`afterAll` takes the stack apart) | ✅ |
+| make a cover, take a member out and reorder in the filmstrip; each survives a reload | On a stack of four loose pictures the spec creates: Edit stack ▸ Open stack, Make cover, Take out of stack, and the lightbox filmstrip's Move later; each checked against the server's order and the place in the grid's move bar after a fresh load (`afterAll` takes the stack apart) | ✅ |
 
 ## Tags — `tags.spec.js` (plan §5)
 | Test | Covers | Status |
@@ -170,7 +170,7 @@ provides both since #2320; until #2353 runs them for real, they stay manual.
 | a locked set refuses the import and says why | The session open answers 409, nothing is uploaded or imported, and the dialog shows the server's reason | ✅ |
 | unsupported files are left out, and a drop of nothing else is reported | Beside a picture an unsupported file is never uploaded; alone, it opens no session and raises the "None of those files…" notice | ✅ |
 | importing the same picture twice keeps one copy | The second import reports one duplicate and no new picture; the counts stay put | ✅ |
-| a .txt beside an image tags it | A same-stem caption sidecar's comma-separated tags land on the picture | ✅ |
+| a .txt beside an image is not read while caption files are off | With the library's caption tags switch off, a same-stem `.txt` (a ComfyUI prompt) does not become tags; the picture still imports | ✅ |
 | a video imports and plays in the lightbox | A canvas-recorded VP8 clip imports as a video and its playback advances in the lightbox | ✅ |
 
 Every test purges the pictures it imported and deletes the sets, characters and
@@ -353,10 +353,12 @@ Every facet is checked the same way: the strip's "N of M" is the API's `/picture
 ## Lightbox keys — `lightbox-keys.spec.js`
 | Test | Covers | Status |
 | --- | --- | --- |
-| Z | 100% and back to fit, on the fixture's tallest picture, which is larger than the stage (fit is the zoom floor) | ✅ |
+| Z | 100% and back to fit, on the fixture's tallest picture, which is larger than the stage (fit is the zoom floor); a double-click on the zoom map also ends at fit | ✅ |
 | Space, S, T | Chrome hidden and back; sidebar closed and back; caret in the tag field | ✅ |
 | 1–5 | Stars and the API's score | ✅ |
-| A | Adds the next picture to the set last added to, in a set the spec makes and deletes | ✅ |
+| A, D, X | The previous and next picture; X moves the picture to the Scrapheap and Ctrl+Z brings it back | ✅ |
+| G | Opens the Set menu before any set was used, then adds the next picture to the set last added to, in a set the spec makes and deletes | ✅ |
+| Q | With no tag, asks for one and puts it on the picture; then takes it off again | ✅ |
 | typing safety | Every lightbox key typed into the tag field types and changes nothing | ✅ |
 
 ---

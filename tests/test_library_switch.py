@@ -9,6 +9,7 @@ where the failures live (missing folder, corrupt database, a migration that will
 not apply), and until it succeeds nothing has been given up.
 """
 
+import contextlib
 import json
 import os
 import sqlite3
@@ -23,7 +24,12 @@ from sqlmodel import delete, select
 
 from pixlstash.auth import SHARE_LINK_RESET_KEY
 from pixlstash.db_models import Picture
+from pixlstash.hub import training_runs
 from pixlstash.utils.image_processing.image_utils import THUMBNAIL_DIR_NAME
+from pixlstash.utils.snapshot_compression import (
+    SNAPSHOT_SCRATCH_MAX_AGE_SECONDS,
+    SNAPSHOT_SCRATCH_PREFIX,
+)
 from pixlstash.hub.registry import (
     TEMP_VAULT_FILENAME,
     VAULT_FILENAME,
@@ -37,6 +43,14 @@ from pixlstash.services.library_switch_service import (
     known_vault_revisions,
 )
 from pixlstash.hub.registry import LibraryNotFoundError
+from pixlstash.services.library_downgrade import (
+    LAST_RELEASE,
+    LAST_RELEASE_REVISION,
+    downgrade_target,
+    downgrade_vault_file,
+)
+from pixlstash.services.restore.schema_upgrade import _alembic_config
+from alembic.script import ScriptDirectory
 from pixlstash.pixl_logging import get_logger
 
 logger = get_logger(__name__)
@@ -89,6 +103,31 @@ class TestSwitching:
         # Put it back so the module's other tests start from the original.
         server.library_switch.switch_to(original.uuid)
         assert server.vault.image_root == original.path
+
+    def test_a_library_a_newer_build_left_readable_opens_as_it_is(
+        self, server, tmp_path
+    ):
+        """A newer build's library whose floor this build knows is switched to,
+        and it is not migrated or restamped (pixlstash/schema_compat.py)."""
+        folder = str(tmp_path / "from-a-newer-build")
+        library = server.library_registry.create(folder, "Newer")
+        vault_path = os.path.join(folder, "vault.db")
+        with contextlib.closing(sqlite3.connect(vault_path)) as conn:
+            conn.execute(
+                "UPDATE alembic_version SET version_num = '9999_from_a_newer_build'"
+            )
+            conn.commit()
+        original = server.library_registry.active_library()
+        try:
+            active = server.library_switch.switch_to(library.uuid)
+            assert active.uuid == library.uuid
+            assert server.vault.image_root == folder
+        finally:
+            server.library_switch.switch_to(original.uuid)
+        with contextlib.closing(sqlite3.connect(vault_path)) as conn:
+            assert conn.execute(
+                "SELECT version_num FROM alembic_version"
+            ).fetchall() == [("9999_from_a_newer_build",)]
 
     def test_the_auth_service_follows_the_vault(self, server, second_library):
         """Guest sessions are per-library, so auth's vault handle must move."""
@@ -201,6 +240,19 @@ class TestSwitching:
         finally:
             server.library_switch.switch_to(original.uuid)
 
+    def test_switching_sweeps_the_opened_librarys_scratch(self, server, second_library):
+        scratch = Path(second_library.path) / "snapshots" / ".tmp"
+        scratch.mkdir(parents=True)
+        old = tempfile.mkdtemp(prefix=SNAPSHOT_SCRATCH_PREFIX, dir=scratch)
+        past = time.time() - SNAPSHOT_SCRATCH_MAX_AGE_SECONDS - 60
+        os.utime(old, (past, past))
+        original = server.library_registry.active_library()
+        try:
+            server.library_switch.switch_to(second_library.uuid)
+            assert not os.path.exists(old)
+        finally:
+            server.library_switch.switch_to(original.uuid)
+
 
 class TestFailingToSwitch:
     def test_a_missing_folder_leaves_the_session_where_it_was(self, server, tmp_path):
@@ -298,13 +350,20 @@ class TestFailingToSwitch:
             server.library_switch.switch_to(original.uuid)
 
     def test_a_vault_from_a_newer_build_is_refused(self, server, tmp_path):
-        """Better a clear message than this build migrating a future database."""
+        """Better a clear message than this build migrating a future database.
+
+        Refused because its floor is one this build does not know either; a
+        known floor would open it as it is (tests/test_schema_compat.py).
+        """
         folder = str(tmp_path / "from-the-future")
         library = server.library_registry.create(folder, "Future")
         before_vault = server.vault
 
         conn = sqlite3.connect(os.path.join(folder, "vault.db"))
         conn.execute("UPDATE alembic_version SET version_num = '9999_from_the_future'")
+        conn.execute(
+            "UPDATE schema_compat SET value = '9998_a_future_floor' WHERE key = 'floor'"
+        )
         conn.commit()
         conn.close()
 
@@ -466,6 +525,266 @@ class TestFailingToSwitch:
         assert finished.is_set()
         assert server.vault.image_root == library.path
         server.library_switch.switch_to(original.uuid)
+
+    def test_work_that_holds_the_library_refuses_before_the_drain(
+        self, server, second_library, monkeypatch
+    ):
+        """A folder-mapping commit keeps its read lease for minutes, so the
+        drain would only end in the same refusal after turning every request
+        away. The switch is refused before the drain starts."""
+        coordinator = server.library_coordinator
+        real_begin_switch = coordinator.begin_switch
+        drains = []
+
+        def short_drain(timeout=30.0):
+            drains.append(timeout)
+            return real_begin_switch(timeout=0.2)
+
+        monkeypatch.setattr(coordinator, "begin_switch", short_drain)
+        before_vault = server.vault
+        lease = coordinator.acquire_read()
+        with server.folder_structure_commit_lock:
+            server.folder_structure_commit = {"task_id": "held", "status": "running"}
+        try:
+            with pytest.raises(
+                LibrarySwitchError, match="a folder mapping is still being organised"
+            ):
+                server.library_switch.switch_to(second_library.uuid)
+        finally:
+            with server.folder_structure_commit_lock:
+                server.folder_structure_commit = None
+            coordinator.release_read(lease)
+
+        assert drains == []
+        assert server.vault is before_vault
+
+    def test_a_live_lora_run_holds_the_library_until_it_ends(
+        self, server, second_library, monkeypatch
+    ):
+        """A LoRA run holds no read lease, so the drain does not wait for it,
+        and closing the library stops watching a trainer that trains on. The
+        switch is refused while the run is unfinished, naming it, and goes
+        through once the run has ended."""
+        coordinator = server.library_coordinator
+        real_begin_switch = coordinator.begin_switch
+        drains = []
+
+        def counted_drain(timeout=30.0):
+            drains.append(timeout)
+            return real_begin_switch(timeout=timeout)
+
+        monkeypatch.setattr(coordinator, "begin_switch", counted_drain)
+        original = server.library_registry.active_library()
+        run_uuid = "lora-run-during-switch"
+        training_runs.create_run(
+            server.hub,
+            library_uuid=server.vault.library_uuid,
+            uuid=run_uuid,
+            name="Grandad",
+            set_id=None,
+            character_id=None,
+            base_model=None,
+            trigger_word=None,
+        )
+        training_runs.update_run(server.hub, run_uuid, status="running")
+        try:
+            with pytest.raises(
+                LibrarySwitchError, match='LoRA training "Grandad" has not finished'
+            ):
+                server.library_switch.switch_to(second_library.uuid)
+            assert drains == []
+            assert server.library_registry.active_library().uuid == original.uuid
+
+            training_runs.update_run(
+                server.hub,
+                run_uuid,
+                status="completed",
+                completed_at="2026-12-12T09:00:00+00:00",
+            )
+            server.library_switch.switch_to(second_library.uuid)
+            assert server.library_registry.active_library().uuid == second_library.uuid
+        finally:
+            training_runs.update_run(server.hub, run_uuid, status="error")
+            if server.library_registry.active_library().uuid != original.uuid:
+                server.library_switch.switch_to(original.uuid)
+
+    def test_a_queued_lora_run_holds_the_library(self, server, second_library):
+        """The training worker claims a queued run while its row still says
+        queued, and launches it after the library has closed."""
+        service = server.vault.training_service
+        service.stop()  # Its worker would claim the bare row and fail it.
+        original = server.library_registry.active_library()
+        run_uuid = "lora-run-queued-before-switch"
+        training_runs.create_run(
+            server.hub,
+            library_uuid=server.vault.library_uuid,
+            uuid=run_uuid,
+            name="Grandma",
+            set_id=None,
+            character_id=None,
+            base_model=None,
+            trigger_word=None,
+        )
+        try:
+            with pytest.raises(
+                LibrarySwitchError, match='LoRA training "Grandma" has not finished'
+            ):
+                server.library_switch.switch_to(second_library.uuid)
+            assert server.library_registry.active_library().uuid == original.uuid
+        finally:
+            training_runs.update_run(server.hub, run_uuid, status="stopped")
+            if server.library_registry.active_library().uuid != original.uuid:
+                server.library_switch.switch_to(original.uuid)
+            else:
+                service.start()
+
+    def test_a_run_queued_during_the_drain_refuses_the_switch(
+        self, server, second_library, monkeypatch
+    ):
+        """A request the drain waited for may have queued a run. The switch
+        asks again once admission is closed, and reopens the library."""
+        service = server.vault.training_service
+        service.stop()  # Its worker would claim the bare row and fail it.
+        coordinator = server.library_coordinator
+        real_begin_switch = coordinator.begin_switch
+        original = server.library_registry.active_library()
+        run_uuid = "lora-run-queued-during-drain"
+
+        def drain_then_queue(timeout=30.0):
+            real_begin_switch(timeout=timeout)
+            training_runs.create_run(
+                server.hub,
+                library_uuid=server.vault.library_uuid,
+                uuid=run_uuid,
+                name="Grandpa",
+                set_id=None,
+                character_id=None,
+                base_model=None,
+                trigger_word=None,
+            )
+
+        monkeypatch.setattr(coordinator, "begin_switch", drain_then_queue)
+        try:
+            with pytest.raises(
+                LibrarySwitchError, match='LoRA training "Grandpa" has not finished'
+            ):
+                server.library_switch.switch_to(second_library.uuid)
+            assert coordinator.state is SwitchState.READY
+            assert server.library_registry.active_library().uuid == original.uuid
+        finally:
+            monkeypatch.undo()
+            training_runs.update_run(server.hub, run_uuid, status="stopped")
+            if server.library_registry.active_library().uuid != original.uuid:
+                server.library_switch.switch_to(original.uuid)
+            else:
+                service.start()
+
+    def test_a_run_the_worker_starts_during_the_check_refuses_the_switch(
+        self, server, second_library, monkeypatch
+    ):
+        """The worker moves a claimed run from queued to running whenever it
+        launches the trainer, so the check after the drain must see the run in
+        one status or the other even when that happens while it reads."""
+        service = server.vault.training_service
+        service.stop()  # Its worker would claim the bare row and fail it.
+        coordinator = server.library_coordinator
+        real_begin_switch = coordinator.begin_switch
+        hub = server.vault.hub
+        original = server.library_registry.active_library()
+        run_uuid = "lora-run-started-during-the-check"
+        switching_thread = None
+
+        def start_the_run_after_the_first_read(read):
+            def wrapped(sql, params=()):
+                nonlocal switching_thread
+                rows = read(sql, params)
+                if (
+                    switching_thread == threading.get_ident()
+                    and "FROM training_run" in sql
+                ):
+                    switching_thread = None
+                    training_runs.update_run(hub, run_uuid, status="running")
+                return rows
+
+            return wrapped
+
+        def drain_then_queue(timeout=30.0):
+            nonlocal switching_thread
+            real_begin_switch(timeout=timeout)
+            training_runs.create_run(
+                server.hub,
+                library_uuid=server.vault.library_uuid,
+                uuid=run_uuid,
+                name="Grandpa",
+                set_id=None,
+                character_id=None,
+                base_model=None,
+                trigger_word=None,
+            )
+            switching_thread = threading.get_ident()
+
+        for name in ("fetchall", "fetchone"):
+            monkeypatch.setattr(
+                hub, name, start_the_run_after_the_first_read(getattr(hub, name))
+            )
+        monkeypatch.setattr(coordinator, "begin_switch", drain_then_queue)
+        try:
+            with pytest.raises(
+                LibrarySwitchError, match='LoRA training "Grandpa" has not finished'
+            ):
+                server.library_switch.switch_to(second_library.uuid)
+            assert server.library_registry.active_library().uuid == original.uuid
+        finally:
+            monkeypatch.undo()
+            training_runs.update_run(server.hub, run_uuid, status="stopped")
+            if server.library_registry.active_library().uuid != original.uuid:
+                server.library_switch.switch_to(original.uuid)
+            else:
+                service.start()
+
+    def test_a_check_that_fails_after_the_drain_reopens_the_library(
+        self, server, second_library, monkeypatch
+    ):
+        """Admission is closed by then. A hub error in the check must still
+        reopen it, or every request gets 503 and every later switch is refused
+        as not ready."""
+        coordinator = server.library_coordinator
+        real_begin_switch = coordinator.begin_switch
+        hub = server.vault.hub
+        original = server.library_registry.active_library()
+        switching_thread = None
+
+        def fail_after_the_drain(read):
+            def wrapped(sql, params=()):
+                if (
+                    switching_thread == threading.get_ident()
+                    and "FROM training_run" in sql
+                ):
+                    raise sqlite3.OperationalError("disk I/O error")
+                return read(sql, params)
+
+            return wrapped
+
+        def drain(timeout=30.0):
+            nonlocal switching_thread
+            real_begin_switch(timeout=timeout)
+            switching_thread = threading.get_ident()
+
+        for name in ("fetchall", "fetchone"):
+            monkeypatch.setattr(hub, name, fail_after_the_drain(getattr(hub, name)))
+        monkeypatch.setattr(coordinator, "begin_switch", drain)
+        try:
+            with pytest.raises(sqlite3.OperationalError, match="disk I/O error"):
+                server.library_switch.switch_to(second_library.uuid)
+            assert coordinator.state is SwitchState.READY
+            lease = coordinator.acquire_read()
+            assert lease is not None
+            coordinator.release_read(lease)
+            assert server.library_registry.active_library().uuid == original.uuid
+        finally:
+            monkeypatch.undo()
+            if coordinator.state is SwitchState.SWITCHING:
+                coordinator.restore_ready()
 
     def test_stale_comfyui_output_is_discarded_after_switch(
         self, server, tmp_path, monkeypatch
@@ -780,6 +1099,18 @@ class TestRefusingRequestsMidSwap:
         finally:
             server.library_coordinator.state = SwitchState.READY
 
+    def test_nothing_is_refused_when_not_switching(self, server):
+        from types import SimpleNamespace
+
+        from pixlstash.authz.gate import AuthzGate
+        from pixlstash.authz.policy import AccessPolicy, RoutePolicy
+
+        AuthzGate._refuse_while_switching(
+            SimpleNamespace(_server=server),
+            SimpleNamespace(state=SimpleNamespace()),
+            RoutePolicy(AccessPolicy.OWNER_ONLY),
+        )
+
 
 def test_unrecoverable_post_retirement_failure_is_fatal_and_unavailable(
     tmp_path, monkeypatch
@@ -793,6 +1124,9 @@ def test_unrecoverable_post_retirement_failure_is_fatal_and_unavailable(
         original = isolated.library_registry.active_library()
         target = isolated.library_registry.create(
             str(tmp_path / "fatal-target"), "Fatal target"
+        )
+        elsewhere = isolated.library_registry.create(
+            str(tmp_path / "fatal-elsewhere"), "Elsewhere"
         )
         real_build = isolated.build_vault
         recovering = False
@@ -828,6 +1162,9 @@ def test_unrecoverable_post_retirement_failure_is_fatal_and_unavailable(
         assert isolated.auth.vault_db is None
         assert isolated._fatal_shutdown_requested is True
         assert listener.should_exit is True
+        # With no library open there is nothing to ask what holds it.
+        with pytest.raises(LibrarySwitchError, match="not ready"):
+            isolated.library_switch.switch_to(elsewhere.uuid)
 
         def auth_must_not_run(_value):
             raise AssertionError("authentication ran before unavailable admission")
@@ -838,18 +1175,6 @@ def test_unrecoverable_post_retirement_failure_is_fatal_and_unavailable(
         )
         assert response.status_code == 503
         assert "no verified open library" in response.text
-
-    def test_nothing_is_refused_when_not_switching(self, server):
-        from types import SimpleNamespace
-
-        from pixlstash.authz.gate import AuthzGate
-        from pixlstash.authz.policy import AccessPolicy, RoutePolicy
-
-        AuthzGate._refuse_while_switching(
-            SimpleNamespace(_server=server),
-            SimpleNamespace(state=SimpleNamespace()),
-            RoutePolicy(AccessPolicy.OWNER_ONLY),
-        )
 
 
 def test_a_switched_vault_is_built_like_a_started_one(server, tmp_path):
@@ -1343,3 +1668,119 @@ class TestTheOneTimeSetAndPersonLinkReset:
         finally:
             server.library_switch.switch_to(original.uuid)
             self._cleanup(owner, objects)
+
+
+class TestDowngradingToTheLastRelease:
+    """Every build after 2.0.4 takes the open library down for 2.0.4."""
+
+    @pytest.mark.parametrize(
+        ("version", "expected"),
+        [
+            ("2.1.0.dev.4", LAST_RELEASE),
+            ("2.1.0-dev.4", LAST_RELEASE),
+            ("2.1.0.dev4", LAST_RELEASE),
+            ("9.0.0rc1", LAST_RELEASE),
+            ("2.1.0", LAST_RELEASE),
+            ("2.0.5", LAST_RELEASE),
+            (LAST_RELEASE, None),
+            (f"{LAST_RELEASE}rc1", None),
+            ("2.0.3", None),
+            ("unknown", None),
+        ],
+    )
+    def test_every_build_after_the_release_offers_it(self, version, expected):
+        assert downgrade_target(version) == expected
+
+    def test_the_release_revision_is_an_ancestor_of_head(self):
+        """A typo, or a revision from another branch, would fail every downgrade."""
+        script = ScriptDirectory.from_config(_alembic_config())
+        ancestors = {rev.revision for rev in script.walk_revisions()}
+        assert LAST_RELEASE_REVISION in ancestors
+        assert LAST_RELEASE_REVISION not in script.get_heads()
+
+    def test_a_failed_downgrade_reopens_the_library(self, server, monkeypatch):
+        def broken(vault_path):
+            raise RuntimeError("injected downgrade failure")
+
+        monkeypatch.setattr(
+            "pixlstash.services.library_switch_service.downgrade_vault_file", broken
+        )
+        before = server.vault
+        with pytest.raises(LibrarySwitchError, match="open again"):
+            server.library_switch.downgrade_active_library()
+
+        assert server.library_coordinator.state is SwitchState.READY
+        assert server.vault is not before
+        assert server.vault.db.is_open
+        assert server.auth.vault_db is server.vault.db
+
+    def test_an_earlier_backup_is_never_overwritten(self, tmp_path, monkeypatch):
+        vault_path = str(tmp_path / VAULT_FILENAME)
+        with contextlib.closing(sqlite3.connect(vault_path)) as conn:
+            conn.execute("CREATE TABLE t (x)")
+        monkeypatch.setattr(
+            "pixlstash.services.library_downgrade.time.strftime",
+            lambda _fmt: "20260101-000000",
+        )
+        earlier = Path(
+            f"{vault_path}.before-downgrade-to-{LAST_RELEASE}-20260101-000000"
+        )
+        earlier.write_bytes(b"test-earlier-backup")
+
+        with pytest.raises(FileExistsError):
+            downgrade_vault_file(vault_path)
+
+        assert earlier.read_bytes() == b"test-earlier-backup"
+
+    def test_a_failed_backup_leaves_no_partial_copy(self, tmp_path, monkeypatch):
+        # Not a database: SQLite opens it lazily, so the copy is created
+        # first and backup() then fails.
+        vault_path = str(tmp_path / VAULT_FILENAME)
+        Path(vault_path).write_bytes(b"test-not-a-database" * 64)
+        monkeypatch.setattr(
+            "pixlstash.services.library_downgrade.time.strftime",
+            lambda _fmt: "20260101-000000",
+        )
+
+        with pytest.raises(sqlite3.DatabaseError):
+            downgrade_vault_file(vault_path)
+
+        assert not list(tmp_path.glob("*.before-downgrade-to-*"))
+
+    def test_the_library_is_downgraded_backed_up_and_left_closed(self, tmp_path):
+        from fastapi.testclient import TestClient
+
+        with Server(str(tmp_path / "downgrade-server.json")) as isolated:
+            library = isolated.library_registry.active_library()
+            vault_path = os.path.join(library.path, VAULT_FILENAME)
+
+            downgraded, backup = isolated.library_switch.downgrade_active_library()
+
+            assert downgraded.uuid == library.uuid
+            assert isolated.library_coordinator.state is SwitchState.UNAVAILABLE
+            assert isolated.vault is None
+            assert isolated.auth.vault_db is None
+            # Nothing may reopen it: this build would upgrade it again.
+            response = TestClient(isolated.api).get("/api/v1/pictures")
+            assert response.status_code == 503
+
+            def revision_and_user_columns(path):
+                with contextlib.closing(sqlite3.connect(path)) as conn:
+                    revision = conn.execute(
+                        "SELECT version_num FROM alembic_version"
+                    ).fetchall()
+                    columns = {
+                        row[1] for row in conn.execute("PRAGMA table_info(user)")
+                    }
+                return revision, columns
+
+            revision, columns = revision_and_user_columns(vault_path)
+            assert revision == [(LAST_RELEASE_REVISION,)]
+            # 0161 added it after the release; its downgrade dropped it.
+            assert "show_set_tabs" not in columns
+
+            # The backup is the library as it was, at this build's head.
+            head = ScriptDirectory.from_config(_alembic_config()).get_current_head()
+            backup_revision, backup_columns = revision_and_user_columns(backup)
+            assert backup_revision == [(head,)]
+            assert "show_set_tabs" in backup_columns

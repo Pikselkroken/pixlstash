@@ -2045,6 +2045,74 @@ class TestModelFolderScanFinder:
         assert task.folder_id == store["id"]
         assert watcher.watched == {store["id"]: str(tmp_path / "models")}
 
+    def test_a_relocated_managed_store_is_held_to_the_path_rules(
+        self, hub, tmp_path, monkeypatch
+    ):
+        """The move checked its destination once; a destination the rules
+        refuse since, such as one swapped for a link, is not read."""
+        store = ensure_managed_folder(hub, str(tmp_path))
+        moved = tmp_path / "moved"
+        moved.mkdir()
+        with hub.transaction() as conn:
+            conn.execute(
+                "UPDATE model_folder SET path = ? WHERE id = ?",
+                (str(moved), store["id"]),
+            )
+        monkeypatch.setattr(
+            reference_folder_validator, "_RESOLVED_ALIASES", frozenset()
+        )
+        monkeypatch.setattr(
+            reference_folder_validator,
+            "_get_blocklist",
+            lambda: frozenset({os.path.realpath(moved)}),
+        )
+        watcher = _FakeWatcher()
+
+        assert self._finder(hub, watcher).find_task() is None
+        assert watcher.watched == {}
+
+    @pytest.mark.parametrize("root", ["downloads", "insightface"])
+    def test_a_relocated_declared_root_is_held_to_the_path_rules(
+        self, hub, tmp_path, monkeypatch, root
+    ):
+        """Where the default or the operator put it, it is exempt like the
+        managed store; once a relocation has recorded it elsewhere, it is not."""
+        from pixlstash.services import builtin_models
+        from pixlstash.services.builtin_caches import insightface_models_dir_under
+        from pixlstash.utils.insightface_model_utils import set_insightface_root
+
+        monkeypatch.setattr(
+            builtin_models, "_pixlstash_data_dir", lambda: str(tmp_path / "data")
+        )
+        moved = str(tmp_path / "moved")
+        if root == "insightface":
+            folder = insightface_models_dir_under(moved)
+            record = set_insightface_root
+        else:
+            folder = moved
+            record = builtin_models.set_builtin_model_dir
+        os.makedirs(folder)
+        folder_id = builtin_models.declare_folder(hub, folder, [])
+        monkeypatch.setattr(
+            reference_folder_validator, "_RESOLVED_ALIASES", frozenset()
+        )
+        monkeypatch.setattr(
+            reference_folder_validator,
+            "_get_blocklist",
+            lambda: frozenset({os.path.realpath(moved)}),
+        )
+        finder = self._finder(hub)
+        # The declaration stamped `last_checked`, so it is not due on its own.
+        finder.mark_due(folder_id)
+
+        task = finder.find_task()
+        assert task.folder_id == folder_id
+        self._finish(task)
+
+        record(moved)
+        finder.mark_due(folder_id)
+        assert finder.find_task() is None
+
     def test_the_managed_store_is_walked_not_redeclared(self, hub, tmp_path):
         """It shares PixlStash's owner with the declared roots but holds plain
         files: read as declared, a file deleted from it stayed ``present`` and

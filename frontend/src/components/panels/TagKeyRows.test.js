@@ -1,0 +1,171 @@
+// The rows for the tags of the lightbox's Q and R in the tag panel (#3898).
+
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { enableAutoUnmount, mount } from "@vue/test-utils";
+import { createPinia, setActivePinia } from "pinia";
+
+const patchUserConfig = vi.fn();
+vi.mock("../../api/config", () => ({
+  patchUserConfig: (...a) => patchUserConfig(...a),
+}));
+
+import TagKeyRows from "./TagKeyRows.vue";
+import { useUserPrefsStore } from "../../stores/useUserPrefsStore";
+
+enableAutoUnmount(afterEach);
+
+const LIBRARY = [
+  { tag: "portrait", count: 96 },
+  { tag: "portfolio", count: 214 },
+  { tag: "bird", count: 900 },
+];
+
+const flush = () => new Promise((r) => setTimeout(r, 0));
+
+async function mountRows(tags, props = {}) {
+  if (tags) useUserPrefsStore().hydrateTagShortcuts({ tag_shortcuts: tags });
+  const wrapper = mount(TagKeyRows, {
+    props: {
+      pictureId: 7,
+      applied: ["bird", "Portfolio"],
+      own: ["bird", "Portfolio"],
+      library: LIBRARY,
+      ...props,
+    },
+    global: { stubs: { "v-icon": true, Tooltip: true } },
+    attachTo: document.body,
+  });
+  await flush();
+  return wrapper;
+}
+
+const assign = (w) => w.findAll(".tag-keys__assign kbd").map((k) => k.text());
+const rows = (w) =>
+  w.findAll(".tag-keys__switch").map((b) => [
+    b.text(),
+    b.attributes("aria-checked"),
+  ]);
+const offered = (w) =>
+  w.findAll(".tag-keys__chip").map((c) => c.find("span").text());
+
+beforeEach(() => {
+  setActivePinia(createPinia());
+  patchUserConfig.mockReset().mockResolvedValue({});
+});
+
+describe("TagKeyRows", () => {
+  it("shows nothing until the saved tags are loaded", async () => {
+    const wrapper = await mountRows(null);
+    expect(wrapper.find("button").exists()).toBe(false);
+  });
+
+  it("gives a key with a tag a row, and one without a button", async () => {
+    const wrapper = await mountRows(["portfolio", ""]);
+    expect(rows(wrapper)).toEqual([["portfolio", "true"]]);
+    expect(assign(wrapper)).toEqual(["R"]);
+    useUserPrefsStore().hydrateTagShortcuts({ tag_shortcuts: ["portfolio", "x"] });
+    await flush();
+    expect(rows(wrapper)).toEqual([
+      ["portfolio", "true"],
+      ["x", "false"],
+    ]);
+    expect(wrapper.find(".tag-keys__assign").exists()).toBe(false);
+  });
+
+  it("puts Assign aside while a tag is typed", async () => {
+    const wrapper = await mountRows(["", ""], { typing: true });
+    expect(assign(wrapper)).toEqual([]);
+    await wrapper.setProps({ typing: false });
+    expect(assign(wrapper)).toEqual(["Q", "R"]);
+  });
+
+  it("only sets the key when it was asked for with Assign", async () => {
+    const wrapper = await mountRows(["", ""]);
+    await wrapper.find(".tag-keys__assign-key").trigger("click");
+    await flush();
+    const input = wrapper.find(".tag-keys__input");
+    expect(document.activeElement).toBe(input.element);
+    await input.setValue(" portfolio ");
+    await input.trigger("keydown", { key: "Enter" });
+    await flush();
+    expect(patchUserConfig).toHaveBeenCalledWith({
+      tag_shortcuts: ["portfolio", ""],
+    });
+    expect(rows(wrapper)).toEqual([["portfolio", "true"]]);
+    expect(wrapper.emitted("toggle")).toBeUndefined();
+  });
+
+  it("also tags the picture the key was pressed on", async () => {
+    const wrapper = await mountRows(["", ""]);
+    await wrapper.vm.choose(1, 7);
+    await wrapper.find(".tag-keys__input").setValue("retouch");
+    await wrapper.find(".tag-keys__input").trigger("keydown", { key: "Enter" });
+    await flush();
+    expect(wrapper.emitted("toggle")).toEqual([
+      [{ tag: "retouch", pictureId: 7, addOnly: true }],
+    ]);
+  });
+
+  it("tags nothing when the key could not be saved", async () => {
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    patchUserConfig.mockRejectedValue(new Error("400"));
+    const wrapper = await mountRows(["", ""]);
+    await wrapper.vm.choose(0, 7);
+    await wrapper.find(".tag-keys__input").setValue("__tag");
+    await wrapper.find(".tag-keys__input").trigger("keydown", { key: "Enter" });
+    await flush();
+    expect(wrapper.emitted("toggle")).toBeUndefined();
+    expect(rows(wrapper)).toEqual([]);
+  });
+
+  it("offers the picture's tags and the most used, then completions", async () => {
+    const wrapper = await mountRows(["", ""]);
+    await wrapper.vm.choose(0);
+    expect(offered(wrapper)).toEqual(["bird", "Portfolio", "portrait"]);
+    const input = wrapper.find(".tag-keys__input");
+    await input.setValue("por");
+    expect(offered(wrapper)).toEqual(["portfolio", "portrait"]);
+    // Tab completes and saves nothing.
+    await input.trigger("keydown", { key: "Tab" });
+    expect(input.element.value).toBe("portfolio");
+    expect(patchUserConfig).not.toHaveBeenCalled();
+    await input.setValue("zebra");
+    expect(wrapper.text()).toContain("New tag");
+  });
+
+  it("Escape closes the field and goes no further", async () => {
+    const wrapper = await mountRows(["portfolio", ""]);
+    const seen = vi.fn();
+    window.addEventListener("keydown", seen);
+    await wrapper.find(".tag-keys__edit").trigger("click");
+    await flush();
+    await wrapper.find(".tag-keys__input").trigger("keydown", { key: "Escape" });
+    window.removeEventListener("keydown", seen);
+    expect(seen).not.toHaveBeenCalled();
+    expect(rows(wrapper)).toEqual([["portfolio", "true"]]);
+  });
+
+  it("Clear empties the key", async () => {
+    const wrapper = await mountRows(["portfolio", "x"]);
+    await wrapper.find(".tag-keys__edit").trigger("click");
+    await wrapper.find(".tag-keys__clear").trigger("click");
+    await flush();
+    expect(patchUserConfig).toHaveBeenCalledWith({ tag_shortcuts: ["", "x"] });
+    expect(assign(wrapper)).toEqual(["Q"]);
+  });
+
+  it("drops the question when another picture opens", async () => {
+    const wrapper = await mountRows(["", ""]);
+    await wrapper.vm.choose(0, 7);
+    await wrapper.setProps({ pictureId: 8 });
+    expect(wrapper.find(".tag-keys__input").exists()).toBe(false);
+  });
+
+  it("shows the tick on a locked picture and does not switch", async () => {
+    const wrapper = await mountRows(["portfolio", ""], { locked: true });
+    expect(rows(wrapper)).toEqual([["portfolio", "true"]]);
+    expect(assign(wrapper)).toEqual([]);
+    await wrapper.find(".tag-keys__switch").trigger("click");
+    expect(wrapper.emitted("toggle")).toBeUndefined();
+  });
+});

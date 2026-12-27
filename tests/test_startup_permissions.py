@@ -15,6 +15,7 @@ from pixlstash.startup_permissions import (
 )
 from pixlstash.trusted_sqlite import (
     TrustedSQLiteLocation,
+    TrustedSQLiteLocationError,
 )
 
 
@@ -260,10 +261,11 @@ def _hub_with_active_library(path: str, library: str) -> None:
 def test_the_active_library_is_read_only_from_the_hub_that_was_checked(
     tmp_path, monkeypatch
 ):
-    """R3-3: ``_active_library_root`` verifies the hub before its first row.
+    """R3-3: ``active_library_root`` verifies the hub before its first row.
 
     A hub replaced while SQLite opens it must not decide which library the
-    permission scan walks; the read reports no active library instead.
+    permission scan walks; the read fails instead, and the scan goes on without
+    an active library.
     """
     tmp_path.chmod(0o700)
     hub_path = str(tmp_path / "hub.db")
@@ -271,7 +273,7 @@ def test_the_active_library_is_read_only_from_the_hub_that_was_checked(
     _hub_with_active_library(hub_path, "/home/me/library")
     _hub_with_active_library(decoy, "/home/me/elsewhere")
 
-    assert startup_permissions._active_library_root(hub_path) == "/home/me/library"
+    assert startup_permissions.active_library_root(hub_path) == "/home/me/library"
 
     real_connect = sqlite3.connect
 
@@ -281,4 +283,41 @@ def test_the_active_library_is_read_only_from_the_hub_that_was_checked(
 
     monkeypatch.setattr(sqlite3, "connect", swapping_connect)
 
-    assert startup_permissions._active_library_root(hub_path) is None
+    with pytest.raises(TrustedSQLiteLocationError):
+        startup_permissions.active_library_root(hub_path)
+
+
+def test_a_hub_from_before_detaching_is_not_an_unreadable_one(tmp_path):
+    """A hub with no ``attached`` column is migrated right after this read, so
+    its active library is still found rather than the hub reported unreadable."""
+    tmp_path.chmod(0o700)
+    hub_path = tmp_path / "hub.db"
+    connection = sqlite3.connect(hub_path)
+    connection.execute("CREATE TABLE library (path TEXT, is_active INTEGER)")
+    connection.execute("INSERT INTO library VALUES ('/home/me/library', 1)")
+    connection.commit()
+    connection.close()
+    os.chmod(hub_path, 0o600)
+
+    assert startup_permissions.active_library_root(str(hub_path)) == (
+        "/home/me/library"
+    )
+
+
+def test_a_hub_without_libraries_is_not_an_unreadable_one(tmp_path, monkeypatch):
+    """A first start that stopped early leaves a hub that names no library."""
+    tmp_path.chmod(0o700)
+    hub_path = tmp_path / "hub.db"
+    assert startup_permissions.active_library_root(str(hub_path)) is None
+    hub_path.touch(mode=0o600)
+    assert startup_permissions.active_library_root(str(hub_path)) is None
+
+    hub_path.write_bytes(b"not a database" * 100)
+    with pytest.raises(sqlite3.DatabaseError):
+        startup_permissions.active_library_root(str(hub_path))
+    # The scan leaves that to the start-up that opens the hub.
+    monkeypatch.setattr(
+        startup_permissions, "_ancestor_issues", lambda *_args, **_kwargs: []
+    )
+    config_path = str(tmp_path / "server-config.json")
+    assert find_startup_permission_issues(config_path, None) == []

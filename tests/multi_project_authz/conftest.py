@@ -35,13 +35,16 @@ from tests.multi_project_authz.shared_env import (
     _bearer,
     _build_fixture_entities,
     _detach_volatile_finders,
-    _enforcing,
     _good_picture_files,
     _picture_baseline,
     _reset_domain_state,
     _wait_faces_extracted,
 )
-from tests.utils import upload_pictures_and_wait, wait_likeness_settled
+from tests.utils import (
+    authz_enforcing,
+    upload_pictures_and_wait,
+    wait_likeness_settled,
+)
 
 
 @pytest.fixture(scope="module")
@@ -179,7 +182,7 @@ def env(_module_env, request):
     # must actually work on an in-scope read *now*. Without this a dead or
     # unminted credential produces exactly the 403 the negative assertions are
     # looking for, and the whole file passes for the wrong reason.
-    with _enforcing(server):
+    with authz_enforcing(server):
         for label, token in tokens.items():
             probe = anon.get(
                 f"{API}/projects/{ids['projects'][label]}", headers=_bearer(token)

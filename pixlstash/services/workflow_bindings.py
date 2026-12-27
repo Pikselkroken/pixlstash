@@ -28,6 +28,7 @@ from pixlstash.pixl_logging import get_logger
 from pixlstash.services.comfyui_recipe_service import INPUT_IMAGE_FIELDS
 from pixlstash.services.comfyui_service import PIXLSTASH_PICTURE_LOADER
 from pixlstash.services.workflow_hash import WorkflowGraphError
+from pixlstash.utils.atomic_write import replace_file
 from pixlstash.utils.comfyui_utilities import rewritten_prompt_input
 from pixlstash.services.workflow_io import (
     api_graph,
@@ -291,7 +292,7 @@ def _migrate_file(path: str) -> str:
         )
         with os.fdopen(descriptor, "w", encoding="utf-8") as handle:
             json.dump(migrated, handle, indent=2, ensure_ascii=True)
-        os.replace(temp_path, path)
+        replace_file(temp_path, path)
     except OSError as exc:
         logger.error(
             "Could not write the migrated workflow %s; it keeps its placeholder "

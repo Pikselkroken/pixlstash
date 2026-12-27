@@ -326,9 +326,10 @@ def _manual_facts_of(
         return cached[1]
     nodes, declared = _manual_reduction(workflow_id, document)
     facts = (None, None) if nodes is None else _manual_facts(workflow_id, nodes)
-    if nodes is not None and declared is not None:
-        # A built-in's own word for what it is (a face detailer, which its
-        # nodes read as inpaint) wins over the node-class rule.
+    if declared is not None and facts[0] == "inpaint":
+        # A file's own word for what it is (a face detailer, which its nodes
+        # read as inpaint) wins over the node-class rule. Only of a graph that
+        # inpaints: a copy on its way to being a detailer is not one yet.
         facts = (declared, facts[1])
     _MANUAL_FACTS[workflow_id] = (
         version,

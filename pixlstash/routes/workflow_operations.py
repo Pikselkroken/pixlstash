@@ -16,20 +16,32 @@ dialogs apply (``utils/workflowOperations.js``). Nothing here resolves an id:
 an id that names nothing today is kept, as a favourite's key is, and the
 client drops it from the menu.
 
-Authorization: both routes are ``OWNER_ONLY``. They read and write the
-owner's own hub rows, keyed by workflow ids no share token is ever scoped to.
+``POST /workflow-operations/{operation}/steps`` answers what a graph still lacks
+before the operation can use it (``services/operation_guide.py``): the guide the
+ComfyUI-PixlStash pack shows beside the graph. It stores nothing.
+
+Authorization: every route is ``OWNER_ONLY``. They read and write the owner's
+own hub rows, keyed by workflow ids no share token is ever scoped to. The steps
+are also on the ComfyUI link key's list (``auth.COMFYUI_SCOPE_ROUTES``).
 """
 
 from __future__ import annotations
 
 import json
 from datetime import datetime, timezone
-from typing import Annotated, Literal
+from typing import Annotated, Any, Literal
 
-from fastapi import APIRouter, Body, Request
+from fastapi import APIRouter, Body, HTTPException, Request
 from pydantic import BaseModel, ConfigDict, Field
 
+from pixlstash.hub.workflow_cards import _family_of_name
 from pixlstash.pixl_logging import get_logger
+from pixlstash.services.comfyui_link_service import reached_on_the_windows_port
+from pixlstash.services.operation_guide import (
+    WorkflowGraphError,
+    guide_path,
+    operation_guide,
+)
 
 logger = get_logger(__name__)
 
@@ -51,6 +63,10 @@ MAX_IDS = 500
 # A workflow id is `auto:<digest>` or `manual:<hex>`; 512 bounds what one id
 # may store, as a favourite's key is bounded.
 WorkflowId = Annotated[str, Field(min_length=1, max_length=512)]
+
+# The steps walk the graph once per sampler and mask node, and ComfyUI asks on
+# every edit. Real graphs hold tens of nodes, the largest a few hundred.
+MAX_GUIDE_NODES = 2000
 
 
 class OperationChoice(BaseModel):
@@ -78,6 +94,45 @@ class OperationChoices(BaseModel):
     """Every operation's menu. An operation with no row has the default."""
 
     operations: dict[str, OperationChoice]
+
+
+class OperationGraph(BaseModel):
+    """The canvas, as ComfyUI would submit it."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    graph: dict[str, Any] = Field(description="The API-format graph.")
+
+
+class OperationStep(BaseModel):
+    """One thing to do in ComfyUI, and whether the graph has it."""
+
+    id: str
+    title: str
+    text: str
+    done: bool = Field(
+        description="Never true of the `save` step, which ComfyUI answers itself."
+    )
+    node_id: str | None = Field(None, description="The node the step is about.")
+    hint: str = Field("", description="The few words for a mark on that node.")
+    wire_from: str = Field("", description="The output to wire, where it is a wire.")
+    wire_to: str = Field("", description="The input it goes to.")
+
+
+class OperationSteps(BaseModel):
+    """The guide for one operation, over one graph."""
+
+    label: str
+    title: str
+    steps: list[OperationStep]
+    guide_path: str | None = Field(
+        None,
+        description=(
+            "The Guide's entry, as a path on the address this was asked at. "
+            "Null where that address is the desktop app's own port, which "
+            "changes and is not to be linked to."
+        ),
+    )
 
 
 def list_choices(hub) -> OperationChoices:
@@ -182,5 +237,58 @@ def create_router(server) -> APIRouter:
         server.auth.ensure_secure_when_required(request)
         set_choice(server.hub, operation, payload)
         return list_choices(server.hub)
+
+    @router.post(
+        "/workflow-operations/{operation}/steps",
+        summary="What a graph still lacks for an operation",
+        description=(
+            "The steps that make a ComfyUI graph a workflow the operation can "
+            "use, each marked done or not by the rule its page applies. For "
+            "the guide ComfyUI shows beside a workflow opened with Clone & "
+            "edit. Stores nothing."
+        ),
+        tags=["workflows"],
+        response_model=OperationSteps,
+        responses={
+            413: {"description": "The graph has too many nodes to check."},
+            422: {"description": "The body is not a ComfyUI API-format graph."},
+        },
+    )
+    def operation_steps(
+        request: Request,
+        operation: Operation,
+        payload: OperationGraph = Body(...),
+    ):
+        server.auth.ensure_secure_when_required(request)
+        if len(payload.graph) > MAX_GUIDE_NODES:
+            raise HTTPException(
+                status_code=413,
+                detail=f"A graph past {MAX_GUIDE_NODES} nodes is not checked.",
+            )
+        shelf: list = []
+        try:
+            guide = operation_guide(
+                operation,
+                payload.graph,
+                lambda name: _family_of_name(server.hub, name, shelf),
+            )
+        # ValueError: a model "name" of more digits than Python reads as an id.
+        except (WorkflowGraphError, ValueError, RecursionError) as exc:
+            logger.info(
+                "A graph sent for the %s steps cannot be read: %s", operation, exc
+            )
+            raise HTTPException(
+                status_code=422, detail="PixlStash cannot read that graph."
+            ) from exc
+        return OperationSteps(
+            label=guide.label,
+            title=guide.title,
+            steps=[OperationStep(**vars(step)) for step in guide.steps],
+            guide_path=(
+                None
+                if reached_on_the_windows_port(server, request)
+                else guide_path(operation)
+            ),
+        )
 
     return router
