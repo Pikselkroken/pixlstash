@@ -30522,6 +30522,15 @@ def test_a_workflow_takes_an_uploaded_thumbnail_and_the_owner_unpins_it(
             )
 
 
+def _on_event_loop() -> bool:
+    """Whether the calling thread is running an asyncio event loop."""
+    try:
+        asyncio.get_running_loop()
+    except RuntimeError:
+        return False
+    return True
+
+
 def test_an_uploaded_thumbnail_reads_the_vault_off_the_event_loop(
     workflow_env, monkeypatch
 ):
@@ -30533,11 +30542,7 @@ def test_an_uploaded_thumbnail_reads_the_vault_off_the_event_loop(
     real_read = db.run_immediate_read_task
 
     def spy_read(func, *args, **kwargs):
-        try:
-            asyncio.get_running_loop()
-            on_loop.append(True)
-        except RuntimeError:
-            on_loop.append(False)
+        on_loop.append(_on_event_loop())
         return real_read(func, *args, **kwargs)
 
     monkeypatch.setattr(db, "run_immediate_read_task", spy_read)
@@ -30554,6 +30559,21 @@ def test_an_uploaded_thumbnail_reads_the_vault_off_the_event_loop(
             )
     assert on_loop, "the upload never read the vault"
     assert not any(on_loop), "a vault read ran on the event loop"
+
+
+def test_an_abort_asks_comfyui_off_the_event_loop(workflow_env, monkeypatch):
+    """It asks ComfyUI twice and gives each up to 10 seconds, so a ComfyUI that
+    hangs would stop every other request if it asked on the loop."""
+    on_loop = []
+
+    def spy_post(url, **kwargs):
+        on_loop.append(_on_event_loop())
+        return SimpleNamespace(status_code=200, text="")
+
+    monkeypatch.setattr(comfyui_service.requests, "post", spy_post)
+    r = workflow_env.owner.post(f"{API}/comfyui/abort")
+    assert r.status_code == 200, r.text
+    assert on_loop == [False, False]
 
 
 def test_a_listing_comfyui_shapes_otherwise_is_read_as_far_as_it_goes(
