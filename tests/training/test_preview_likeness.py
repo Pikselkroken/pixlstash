@@ -321,6 +321,21 @@ def test_train_longer_previews_of_a_settled_run_are_looked_at(tmp_path, monkeypa
     assert [name for name, _ in task._previews] == [new]
 
 
+def test_a_run_whose_task_failed_is_tried_again_only_after_train_longer(tmp_path):
+    """A failed task is not handed out again every sweep. Train Longer gives
+    the run a new ``continued_at``, and its previews are looked at again."""
+    run, handle = _run(tmp_path, continued_at="2026-12-01T10:00:00")
+    preview = _sample(handle, 500, 0)
+    finder = _finder(tmp_path, [run])
+    finder.on_task_complete(finder.find_task(), RuntimeError("no memory left"))
+    assert finder.find_task() is None
+
+    run["continued_at"] = "2026-12-05T10:00:00"
+    task = finder.find_task()
+    assert task is not None, "the failed run is not tried again"
+    assert [name for name, _ in task._previews] == [preview]
+
+
 def test_a_preview_that_breaks_the_detector_spares_the_rest(tmp_path, monkeypatch):
     run, handle = _run(tmp_path)
     first = _sample(handle, 0, 0)
