@@ -255,23 +255,34 @@ def test_character_features_rollup_is_served_by_its_partial_index(tmp_path):
         )
 
 
-@pytest.mark.parametrize("find", ["find", "find_unassigned"])
-def test_smart_score_grid_page_is_served_by_its_stack_leader_index(tmp_path, find):
-    """An unscoped Smart score page reads ``ix_picture_grid_leaders_smart_score``.
+@pytest.mark.parametrize(
+    "filters, in_order",
+    [
+        ({"format": []}, True),
+        ({"hidden_tags_filter": ["hidden"]}, True),
+        ({"tags_filter": ["rare"]}, False),
+        ({"import_source_folder": "/home/me/in"}, False),
+        ({"comfyui_models_filter": ["rare.safetensors"]}, False),
+    ],
+)
+def test_only_an_unfiltered_smart_score_page_walks_its_stack_leader_index(
+    tmp_path, filters, in_order
+):
+    """The whole library reads ``ix_picture_grid_leaders_smart_score`` in order.
 
     SQLite uses a partial index only when the query's WHERE implies the index's
     WHERE term by term, and ``deleted IS 0`` does not imply the index's
     ``deleted = 0``. Smart score has no other grid index, so without this one
-    every kept picture is sorted for each page. ``find`` serves the grid and
-    ``find_unassigned`` Unassigned Pictures.
+    every kept picture is sorted for each page. A filter that few pictures match
+    must not walk it: filling that page reads most of the index row by row.
     """
     with Vault(image_root=str(tmp_path)) as vault:
         _seed(vault, tmp_path, count=12, with_faces=False, done=10)
         sort = SortMechanism(SortMechanism.Keys.SMART_SCORE)
 
         def page(session: Session):
-            return getattr(Picture, find)(
-                session, sort_mech=sort, stack_leaders_only=True, limit=201
+            return Picture.find(
+                session, sort_mech=sort, stack_leaders_only=True, limit=201, **filters
             )
 
         with _StatementRecorder(
@@ -280,12 +291,11 @@ def test_smart_score_grid_page_is_served_by_its_stack_leader_index(tmp_path, fin
             vault.db.run_immediate_read_task(page)
 
         plan = _explain(vault, rec.only, rec.parameters[0])
-        assert any("ix_picture_grid_leaders_smart_score" in line for line in plan), (
-            f"Smart score page is not using its stack-leader index; plan was {plan}"
-        )
-        assert not any("TEMP B-TREE" in line.upper() for line in plan), (
-            f"Smart score page is sorted rather than read in index order; "
-            f"plan was {plan}"
+        walked = any("ix_picture_grid_leaders_smart_score" in line for line in plan)
+        # The page's own sort, not the one a filter's subquery may need.
+        is_sorted = any("FOR ORDER BY" in line.upper() for line in plan)
+        assert (walked, is_sorted) == (in_order, not in_order), (
+            f"Smart score page with {filters} has the wrong plan: {plan}"
         )
 
 

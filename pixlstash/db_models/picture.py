@@ -1437,6 +1437,22 @@ class Picture(LibraryScoped, table=True):
                 query = query.where(
                     or_(cls.stack_id.is_(None), cls.stack_position == 0)
                 )
+                # SQLite reads a page in order from a partial leader index only
+                # when the query says `deleted = 0` as the index does; the
+                # filter's `deleted IS 0` does not count. Only the hidden tags
+                # may narrow such a page: with a filter that few pictures match,
+                # filling it walks most of the index and is slower than sorting.
+                narrowing = predicate_filter.model_copy(
+                    update={"hidden_tags_filter": None, "include_deleted": True}
+                ).predicates(stack_scope)
+                if not (
+                    include_deleted
+                    or search
+                    or narrowing
+                    or comfyui_models_filter
+                    or comfyui_loras_filter
+                ):
+                    query = query.where(cls.deleted == false())
             else:
                 query = query.where(cls.stack_leader_filter(leader_scope))
         for clause in cls.comfyui_filter_clauses(
@@ -1688,8 +1704,7 @@ class Picture(LibraryScoped, table=True):
         )
         query = query.where(
             *unassigned_conditions,
-            # `=`, not `IS`, as in `PredicateFilter.predicates`.
-            Picture.deleted == false(),
+            Picture.deleted.is_(False),
         )
 
         if picture_ids is not None:

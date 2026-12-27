@@ -735,9 +735,7 @@ class PredicateFilter(BaseModel):
             if self.only_deleted:
                 preds.append(Picture.deleted.is_(True))
             elif not self.include_deleted:
-                # `=`, not `IS`: SQLite uses the stack-leader partial indexes,
-                # whose WHERE says `deleted = 0`, only for that same form.
-                preds.append(Picture.deleted == false())
+                preds.append(Picture.deleted.is_(False))
 
         if not self.include_unimported:
             preds.append(Picture.imported_at.is_not(None))
