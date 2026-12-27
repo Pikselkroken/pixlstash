@@ -6,6 +6,7 @@ No ``Server`` here: a bare runner with fake tasks reaches everything under test.
 """
 
 import gc
+import weakref
 import logging
 import subprocess
 import sys
@@ -126,10 +127,11 @@ def test_a_gpu_task_does_not_end_with_a_full_garbage_collection():
         assert finished.wait(timeout=30), "the task never finished"
         assert task.ran.is_set()
     finally:
+        # Stopped first, so a collection moved after the callbacks is seen too.
+        runner.stop()
         gc.callbacks.remove(watch)
         if was_enabled:
             gc.enable()
-        runner.stop()
 
     assert full_collections == [], (
         f"the runner ran a full collection after the task: {full_collections}"
@@ -150,3 +152,44 @@ def test_the_runner_imports_before_anything_else(module):
         timeout=300,
     )
     assert proc.returncode == 0, proc.stderr
+
+
+class _Batch:
+    """Stands in for a batch's tensors or decoded pictures."""
+
+
+class _FailingGpuTask(_GpuTask):
+    """Raises with a batch in a local, as a model run that fails mid-batch does.
+
+    Not an out-of-memory error, which the runner retries after a pause.
+    """
+
+    def _run_task(self):
+        batch = _Batch()
+        self.batch_ref = weakref.ref(batch)
+        raise RuntimeError("the batch could not be decoded")
+
+
+def test_a_failed_task_lets_go_of_its_batch_without_a_garbage_collection():
+    """The error's traceback holds every frame down to the raise, with its
+    locals. If the worker kept the error, that would be a cycle that only a
+    collection frees, and a failed batch would keep its memory meanwhile.
+    """
+    runner = TaskRunner(name="test-gc-failed-runner")
+    finished = threading.Event()
+    runner.add_task_complete_callback(lambda task, error: finished.set())
+    was_enabled = gc.isenabled()
+    gc.disable()
+    try:
+        runner.start()
+        task = _FailingGpuTask()
+        runner.submit(task)
+        assert finished.wait(timeout=30), "the task never finished"
+        # The worker is done with the task once stop() returns.
+        runner.stop()
+        assert task.status == TaskStatus.FAILED
+        assert task.batch_ref() is None, "the failed task's batch is still alive"
+    finally:
+        runner.stop()
+        if was_enabled:
+            gc.enable()
