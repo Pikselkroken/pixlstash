@@ -347,12 +347,12 @@ step B.
 
 **Writes.** The tag task's writes do not change: they go through the ORM,
 so the flush hooks run. The image embedding task writes only columns the
-metadata hash skips, so it moves to Core `executemany` on the writer
-thread. That needs two statement shapes, since `aesthetic_score` is only
-set when there is one, and a `SELECT` of the ids that still exist, as
+metadata hash skips, so it uses Core `executemany` on the writer thread.
+One statement covers the batch: a picture without a new `aesthetic_score`
+keeps the one it has. A `SELECT` first finds the ids that still exist, as
 `smart_score_task.py` does, for `updated_ids`. The ORM path also filled an
 empty `metadata_hash` on the way. The Core path does not, which is fine:
-it is filled on demand. This write needs no Rust and can ship first.
+it is filled on demand. Done.
 
 **Shipping.** The module is required on every install. A server that
 cannot import it refuses to start and says why (rule 6).

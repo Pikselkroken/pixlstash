@@ -9,7 +9,7 @@ from typing import Optional
 
 import numpy as np
 import requests
-from sqlalchemy import func, or_
+from sqlalchemy import bindparam, func, or_, update
 from sqlmodel import Session, select
 
 from pixlstash.database import DBPriority
@@ -870,19 +870,39 @@ class ImageEmbeddingTask(BaseTask):
 
     @staticmethod
     def _save_results(session: Session, updates):
-        updated_ids = []
-        for pid, emb_bytes, score, phash in updates:
-            pic = session.get(Picture, pid)
-            if pic:
-                pic.image_embedding = emb_bytes
+        # Core on Picture.__table__, as in SmartScoreTask: no column written here
+        # is part of metadata_hash, so there is nothing for the session hooks to
+        # do that would need each picture loaded.
+        table = Picture.__table__
+        existing = set(
+            session.exec(
+                select(Picture.id).where(Picture.id.in_([row[0] for row in updates]))
+            ).all()
+        )
+        rows = [
+            {"_pid": pid, "_embedding": emb_bytes, "_score": score, "_phash": phash}
+            for pid, emb_bytes, score, phash in updates
+            if pid in existing
+        ]
+        if not rows:
+            return []
+        session.execute(
+            update(table)
+            .where(table.c.id == bindparam("_pid"))
+            .values(
+                image_embedding=bindparam("_embedding"),
                 # Scored against the embedding just replaced; re-queue it.
-                pic.prompt_match = None
-                if score is not None:
-                    pic.aesthetic_score = score
-                pic.perceptual_hash = phash
-                updated_ids.append(pid)
+                prompt_match=None,
+                # No score this time keeps the one the picture has.
+                aesthetic_score=func.coalesce(
+                    bindparam("_score"), table.c.aesthetic_score
+                ),
+                perceptual_hash=bindparam("_phash"),
+            ),
+            rows,
+        )
+        updated_ids = [row["_pid"] for row in rows]
+        PictureLikenessQueue.enqueue(session, updated_ids)
+        # One commit, so an embedding is never stored without its likeness work.
         session.commit()
-        if updated_ids:
-            PictureLikenessQueue.enqueue(session, updated_ids)
-            session.commit()
         return updated_ids

@@ -7,9 +7,11 @@ import zlib
 import numpy as np
 import pytest
 from fastapi.testclient import TestClient
-from sqlmodel import Session, delete, select, text
+from sqlalchemy import event
+from sqlmodel import Session, delete, select, text, update
 
-from pixlstash.db_models import Picture
+from pixlstash.database import _compute_picture_metadata_hash
+from pixlstash.db_models import Picture, PictureLikenessQueue
 from pixlstash.scoring.prompt_match import (
     DISTRACTOR_PROMPTS,
     PROMPT_MATCH_FAILED,
@@ -317,6 +319,58 @@ def test_a_new_image_embedding_queues_the_picture_again(server, pictures):
     )
     assert _scores(server, pictures)["scored"] is None
     assert pictures["scored"] in _candidates(server, pictures)
+
+
+def test_embeddings_are_written_as_one_batch(server, pictures):
+    """Wrong if a picture deleted while it was embedded is reported as embedded,
+    if a batch without a score wipes the scores, or if an embedding can be
+    stored without the picture being queued for likeness."""
+    scored, fox = pictures["scored"], pictures["fox"]
+    gone = max(pictures.values()) + 1000
+    new = (-FOX).tobytes()
+
+    def save(session: Session):
+        session.execute(
+            update(Picture)
+            .where(Picture.id.in_([scored, fox]))
+            .values(aesthetic_score=5, perceptual_hash="old")
+        )
+        session.commit()
+        commits = []
+        event.listen(session, "after_commit", lambda _session: commits.append(1))
+        updated = ImageEmbeddingTask._save_results(
+            session,
+            [
+                (scored, new, None, "aa"),
+                (gone, new, 1.0, "bb"),
+                (fox, None, -1.0, None),
+            ],
+        )
+        # Read here, on the writer thread, before a likeness pass takes the rows.
+        queued = session.exec(select(PictureLikenessQueue.picture_id)).all()
+        rows = {
+            pic.id: (
+                pic.image_embedding,
+                pic.prompt_match,
+                pic.aesthetic_score,
+                pic.perceptual_hash,
+                pic.metadata_hash == _compute_picture_metadata_hash(session, pic.id),
+            )
+            for pic in session.exec(
+                select(Picture).where(Picture.id.in_([scored, fox, gone]))
+            )
+        }
+        return updated, len(commits), {scored, fox, gone} & set(queued), rows
+
+    updated, commits, queued, rows = server.vault.db.run_task(save)
+
+    assert updated == [scored, fox]
+    assert rows == {
+        scored: (new, None, 5.0, "aa", True),
+        fox: (None, None, -1.0, None, True),
+    }
+    assert queued == {scored, fox}
+    assert commits == 1
 
 
 def test_a_score_for_replaced_inputs_is_not_stored(server, pictures):
