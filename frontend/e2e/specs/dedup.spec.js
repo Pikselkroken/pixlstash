@@ -282,6 +282,11 @@ test.describe.serial('duplicates queue (§21)', () => {
         if ((await separate.count()) === 0) await duplicates.pressKey('x')
         await expect(separate).toHaveCount(1, { timeout: 2_000 })
       }).toPass()
+      // The case only means something on a row the narrow step applies to, and
+      // the inspector may still be sliding in.
+      await expect
+        .poll(() => duplicates.focusedRow.evaluate((row) => row.clientWidth))
+        .toBeLessThan(600)
       const fit = await duplicates.focusedRow.evaluate((row) => {
         const box = (el) => el.getBoundingClientRect()
         const lanes = ['in', 'out'].map((key) => {
@@ -308,7 +313,6 @@ test.describe.serial('duplicates queue (§21)', () => {
         }))
         const info = box(row.querySelector('.ginfo')).width
         return {
-          row: Math.round(row.clientWidth),
           overflow: Math.round(row.scrollWidth - row.clientWidth),
           info: Math.round(info),
           lanes,
@@ -316,8 +320,6 @@ test.describe.serial('duplicates queue (§21)', () => {
         }
       })
 
-      // The case only means something on a row the narrow step applies to.
-      expect(fit.row, 'the row is not at its narrow width').toBeLessThan(600)
       expect(fit.overflow, 'the row spills sideways').toBeLessThanOrEqual(1)
       expect(fit.info, 'the info column is above its floor').toBeLessThanOrEqual(150)
       for (const [i, lane] of fit.lanes.entries()) {
