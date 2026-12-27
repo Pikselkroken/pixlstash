@@ -20,8 +20,8 @@ Owner decisions (2026-10-06), which this module implements and nothing more:
   to the source address PixlStash sees on the link's round-trip check, and
   refused from anywhere else (see ``auth.TOKEN_BIND_PENDING``).
 * Automatic linking is for a ComfyUI on this computer (over PixlStash's
-  configured port, or the desktop window's loopback listener only when nothing
-  serves that port) or on the local network (the external listener, which
+  configured port, or the desktop window's loopback listener only when PixlStash
+  does not serve that port) or on the local network (the external listener, which
   must be on **with HTTPS**; the pack is handed PixlStash's certificate and
   verifies against it). Anything else is a manual exercise.
 
@@ -236,13 +236,14 @@ def reached_on_the_windows_port(server, request) -> bool:
 
 def _external_listener_up(server) -> bool:
     """Whether the desktop serves its configured port: the rule
-    ``_build_electron_configs`` binds the external listener by.
-
-    ponytail: the rule, not the socket; a port another program holds reads as
-    up, and the link's round-trip check is what then fails.
+    ``_build_electron_configs`` binds the external listener by, and that its
+    port could be opened. Another program may hold it, and must not be sent the
+    key.
     """
-    return bool(server._server_config.get("external_server_enabled", False)) and bool(
-        server._external_listener_password_ready()
+    return (
+        bool(server._server_config.get("external_server_enabled", False))
+        and server._external_listener_error is None
+        and bool(server._external_listener_password_ready())
     )
 
 
@@ -318,6 +319,13 @@ def link_target(server, where: str, pinned_url: str) -> tuple[str, Optional[str]
                 "remote_access_off",
                 "ComfyUI is on another computer, so it reaches PixlStash over "
                 "your network, and remote access is off.",
+            )
+        if server._external_listener_error is not None:
+            raise LinkRefused(
+                "remote_port_unavailable",
+                f"Remote access is on but not active: port {config.get('port', 9537)} "
+                f"could not be opened ({server._external_listener_error}). Close the "
+                "program that uses it, or choose another port, then restart PixlStash.",
             )
     else:
         host, port = listen_address(config)

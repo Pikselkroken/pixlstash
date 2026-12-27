@@ -17,6 +17,7 @@ from __future__ import annotations
 import errno
 import io
 import json
+import ntpath
 import os
 import shutil
 import sqlite3
@@ -37,10 +38,12 @@ from pixlstash.hub.engine import HubEngine
 from pixlstash.hub.db import HubDatabase
 from pixlstash.hub.registry import VAULT_FILENAME, LibraryRegistry
 from pixlstash.server_config_io import RETIRED_RENDER_SWEEP_KEY, SHARE_LINK_RESET_KEY
+from pixlstash.services import library_restore_service as restore_module
 from pixlstash.services.library_restore_service import (
     SERVER_CONFIG_FILENAME,
     RestoreError,
     _extract,
+    _safe_member_target,
     plan_restore,
 )
 from pixlstash.services.snapshot_service import _copy_skin_detail_maps
@@ -966,13 +969,6 @@ def test_an_archive_with_a_damaged_hub_is_refused(temp_root, capsys):
         "images/../../escaped.txt",
         "../escaped.txt",
         "/etc/escaped.txt",
-        "images/..\\..\\escaped.txt",
-        # Windows only in effect, but refused everywhere: os.path.join discards
-        # the root when a component carries a drive letter, so this name lands
-        # outside the staging directory on Windows while passing every check
-        # that reasons about the string.
-        "images/C:escaped.txt",
-        "images/C:/Windows/escaped.txt",
     ],
 )
 def test_archive_member_cannot_escape_the_restore_directory(member_name):
@@ -987,6 +983,109 @@ def test_archive_member_cannot_escape_the_restore_directory(member_name):
     member.size = 1
     with pytest.raises(RestoreError):
         _safe_member_target(member, os.path.join(os.sep, "scratch", "root"))
+
+
+class _WindowsOs:
+    """``os`` with the names and the path rules Windows has."""
+
+    name = "nt"
+    sep = "\\"
+    path = ntpath
+
+    def __getattr__(self, name):
+        return getattr(os, name)
+
+
+@pytest.mark.parametrize(
+    "member_name",
+    [
+        "images/../../escaped.txt",
+        "../escaped.txt",
+        "/etc/escaped.txt",
+        "\\etc\\escaped.txt",
+        "images/..\\..\\escaped.txt",
+        "images\\..\\..\\escaped.txt",
+        "images/\\\\server\\share\\escaped.txt",
+        "\\\\server\\share\\escaped.txt",
+        # os.path.join discards the root when a component carries a drive
+        # letter, so such a name passes every check that reads the string as a
+        # path and still lands outside the staging directory.
+        "images/C:escaped.txt",
+        "images/C:/Windows/escaped.txt",
+        "images/C:\\Windows\\escaped.txt",
+        "images/a/9:16/escaped.txt",
+        "C:\\escaped.txt",
+    ],
+)
+def test_archive_member_cannot_escape_the_restore_directory_on_windows(
+    monkeypatch, member_name
+):
+    """A backslash and a drive letter steer a path on Windows only, so the rule is
+    asked of the system's own path module; here that is the Windows one."""
+    monkeypatch.setattr(restore_module, "os", _WindowsOs())
+    with pytest.raises(RestoreError, match="unsafe name|outside|drive-qualified"):
+        _safe_member_target(_member(member_name), "C:\\scratch\\root")
+
+
+def test_archive_member_is_placed_by_windows_rules_on_windows(monkeypatch):
+    """The other direction: ordinary names are still unpacked there."""
+    monkeypatch.setattr(restore_module, "os", _WindowsOs())
+    for name in ("images/a/b.jpg", "images/a\\b.jpg"):
+        target = _safe_member_target(_member(name), "C:\\scratch\\root")
+        assert target == "C:\\scratch\\root\\library\\a\\b.jpg"
+
+
+# Ordinary file names on Linux and macOS. Finder stores "9/16" as "9:16", and an
+# archive unpacked with the wrong tool leaves backslashes in names.
+_ODD_NAMES = [
+    "9:16/a.png",
+    "1:1 crop.png",
+    "C:evil.png",
+    "a\\b.png",
+    "folder\\",
+    "..\\..\\up.png",
+    "\\\\server\\share\\x.png",
+    "9:16\\..\\x.png",
+]
+
+
+@pytest.mark.skipif(os.name == "nt", reason="Windows cannot hold these names")
+@pytest.mark.parametrize("name", _ODD_NAMES)
+def test_a_colon_or_backslash_is_part_of_the_name_elsewhere(name):
+    """They steer no path outside Windows: the file stays in the staging folder,
+    under exactly the name it had."""
+    root = os.path.join(os.sep, "scratch", "root")
+    target = _safe_member_target(_member(f"images/{name}"), root)
+    assert target == f"{root}/library/{name}"
+
+
+@pytest.mark.skipif(os.name == "nt", reason="Windows cannot hold these names")
+def test_a_library_with_colons_and_backslashes_in_names_is_restored(temp_root, capsys):
+    """One such file made the whole archive unreadable, or came back under a name
+    the library does not know."""
+    source = _install(temp_root, "odd-names")
+    library = source["library_dir"]
+    conn = sqlite3.connect(os.path.join(library, VAULT_FILENAME))
+    try:
+        for name in _ODD_NAMES:
+            os.makedirs(os.path.dirname(os.path.join(library, name)), exist_ok=True)
+            with open(os.path.join(library, name), "wb") as handle:
+                handle.write(name.encode())
+            conn.execute("INSERT INTO picture (file_path) VALUES (?)", (name,))
+        conn.commit()
+    finally:
+        conn.close()
+    archive = os.path.join(temp_root, "odd-names.tar.zst")
+    assert _backup(source, archive) == 0
+    capsys.readouterr()
+    beside = set(os.listdir(temp_root))
+
+    destination = os.path.join(temp_root, "odd-names-restored")
+    assert _restore(source, archive, destination) == 0, capsys.readouterr().err
+    _assert_restored_as_separate_files(
+        destination, {name: name.encode() for name in _ODD_NAMES}
+    )
+    assert set(os.listdir(temp_root)) == beside | {"odd-names-restored"}
 
 
 def test_containment_backstop_refuses_a_target_outside_the_root():
