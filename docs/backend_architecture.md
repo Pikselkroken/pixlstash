@@ -2719,6 +2719,12 @@ through
 host. The full reasoning and its costs are in that document, under "Searching:
 the CPU copies".
 
+When the engine's own CLIP or SBERT cannot be loaded for a query, for example
+offline before its first download, `Vault.generate_text_embedding` and
+`generate_clip_text_embedding` log why and return `None`. The search then runs
+without that model, as it does before the engine is built. CPU copies that fail
+to load are still a 503.
+
 On a CPU host the start-up build loads the engine's own CLIP and SBERT the same
 way, before the engine is published (`vault._load_search_models`, from
 `Vault.start_engine_build` only). Left to the first search, that load ran on

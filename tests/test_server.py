@@ -2936,6 +2936,56 @@ def test_text_search_answers_503_when_its_encoders_failed_to_load(
     assert not any(query in message for message in warnings), warnings
 
 
+@pytest.mark.parametrize("missing", ["sbert", "clip"])
+def test_text_search_without_a_model_it_cannot_download_still_answers(
+    server, client, monkeypatch, caplog, missing
+):
+    """Offline, a search model that was never downloaded cannot load. The search
+    runs without that model instead of failing, and keeps the other one.
+
+    The log says which model and why, and leaves the search text out.
+    """
+    # What huggingface_hub 1.16.1 raises when the machine has no network.
+    reason = "Cannot send a request, as the client has been closed."
+    sbert_vector = np.full(384, 0.5, dtype=np.float32)
+    clip_vector = np.full(512, 0.25, dtype=np.float32)
+
+    def encoder(name, answer):
+        def encode(text):
+            if name == missing:
+                raise RuntimeError(reason)
+            return answer
+
+        return encode
+
+    workflow = SimpleNamespace(
+        encode_query=encoder("sbert", [sbert_vector]),
+        encode_clip_query=encoder("clip", clip_vector),
+    )
+    monkeypatch.setattr(
+        server.vault, "_engine", SimpleNamespace(text_embedding_workflow=workflow)
+    )
+    searches = []
+
+    def spy_semantic_search(cls, session, *args, **kwargs):
+        searches.append(kwargs)
+        return []
+
+    monkeypatch.setattr(Picture, "semantic_search", classmethod(spy_semantic_search))
+    query = "private holiday snaps"
+    with caplog.at_level(logging.WARNING, logger="pixlstash.vault"):
+        resp = client.get("/pictures/search", params={"query": query})
+
+    assert resp.status_code == 200, resp.text
+    assert len(searches) == 1, searches
+    expected = {"sbert": sbert_vector, "clip": clip_vector, missing: None}
+    assert searches[0]["query_embedding"] is expected["sbert"]
+    assert searches[0]["clip_query_embedding"] is expected["clip"]
+    assert f"The {missing.upper()} search model failed" in caplog.text
+    assert reason in caplog.text
+    assert query not in caplog.text
+
+
 # A scope larger than SQLite's variable limit as the tests below cap it.
 _LARGE_SCOPE_SIZE = 1200
 _OUTSIDE_SCOPE_SIZE = 50

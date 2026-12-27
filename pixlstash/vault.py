@@ -39,6 +39,7 @@ from .pixl_logging import get_logger
 from .scoring import match_faces_to_characters
 from .scoring.likeness_ranking_cache import LikenessRankingCache
 from pixlstash.startup_permissions import mkdir_private
+from pixlstash.inference.cpu_query_encoders import CpuQueryEncodersNotReadyError
 from pixlstash.inference.engine import InferenceEngine
 from .utils.image_processing.image_utils import ImageUtils
 from .tasks.face_extraction_task import FaceExtractionTask
@@ -2522,7 +2523,16 @@ class Vault:
         """
         if self._engine is None:
             return None
-        embedding = self._engine.text_embedding_workflow.encode_query(query)
+        try:
+            embedding = self._engine.text_embedding_workflow.encode_query(query)
+        except CpuQueryEncodersNotReadyError:
+            raise
+        except Exception:
+            logger.warning(
+                "The SBERT search model failed; this search runs without it",
+                exc_info=True,
+            )
+            return None
         return embedding[0] if embedding is not None and len(embedding) > 0 else None
 
     def generate_clip_text_embedding(self, query: str) -> Optional[np.ndarray]:
@@ -2531,7 +2541,16 @@ class Vault:
         """
         if self._engine is None:
             return None
-        return self._engine.text_embedding_workflow.encode_clip_query(query)
+        try:
+            return self._engine.text_embedding_workflow.encode_clip_query(query)
+        except CpuQueryEncodersNotReadyError:
+            raise
+        except Exception:
+            logger.warning(
+                "The CLIP search model failed; this search runs without it",
+                exc_info=True,
+            )
+            return None
 
     def set_description(self, description: str):
         def op(session: Session):
