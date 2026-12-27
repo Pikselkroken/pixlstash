@@ -17,9 +17,11 @@ from pixlstash.db_models.picture import (
 from pixlstash.db_models.picture_likeness import PictureLikeness, PictureLikenessQueue
 from pixlstash.db_models.quality import Quality
 from pixlstash.utils.image_processing.image_utils import ImageUtils
+from pixlstash.utils.image_processing.orientation import exif_transposed
 from pixlstash.utils.image_processing.video_utils import VideoUtils
 from pixlstash.utils.service.scope_table import scope_id_subquery
 from pixlstash.pixl_logging import get_logger
+from pixlstash.utils.path_utils import require_regular_file
 
 logger = get_logger(__name__)
 
@@ -445,10 +447,12 @@ class LikenessParameterUtils:
                     if phash:
                         return phash
                 return None
+            require_regular_file(full_path)
             with Image.open(full_path) as img:
-                if img.mode != "RGB":
-                    img = img.convert("RGB")
-                return LikenessParameterUtils.compute_dhash(img)
+                # Hashed as shown, like the embedding stage's hash.
+                return LikenessParameterUtils.compute_dhash(
+                    exif_transposed(img).convert("RGB")
+                )
         except Exception as exc:
             logger.warning(
                 "LikenessParameterUtils: Failed to compute phash for %s (%s)",
@@ -467,6 +471,7 @@ class LikenessParameterUtils:
                 return ImageUtils.extract_created_at_from_metadata(
                     b"", fallback_file_path=full_path
                 )
+            require_regular_file(full_path)
             with open(full_path, "rb") as handle:
                 image_bytes = handle.read()
             return ImageUtils.extract_created_at_from_metadata(

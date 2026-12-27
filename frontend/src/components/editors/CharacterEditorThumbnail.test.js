@@ -5,7 +5,7 @@
 // to the automatic choice", and it is NOT sent when nothing was touched - an
 // absent key is what tells the backend to leave an existing pin alone.
 
-import { describe, it, expect, beforeEach, vi } from "vitest";
+import { describe, it, expect, beforeEach, afterEach, vi } from "vitest";
 import { setActivePinia, createPinia } from "pinia";
 import { mount, flushPromises } from "@vue/test-utils";
 import { createVuetify } from "vuetify";
@@ -44,6 +44,12 @@ const vuetify = createVuetify({
   directives: vuetifyDirectives,
 });
 
+const mounted = [];
+
+afterEach(() => {
+  while (mounted.length) mounted.pop().unmount();
+});
+
 beforeEach(() => {
   setActivePinia(createPinia());
   vi.clearAllMocks();
@@ -68,6 +74,7 @@ async function openEditor(character) {
       },
     },
   });
+  mounted.push(wrapper);
   await flushPromises();
   return wrapper;
 }
@@ -177,7 +184,6 @@ describe("CharacterEditor - thumbnail pin", () => {
     await wrapper.findAll(".ref-picture-zoom")[0].trigger("click");
     await flushPromises();
     expect(document.querySelector(".ref-preview-overlay")).not.toBeNull();
-    wrapper.unmount();
   });
 
   it("shows the server's versioned thumbnail URLs", async () => {
@@ -192,7 +198,6 @@ describe("CharacterEditor - thumbnail pin", () => {
     expect(document.querySelector(".ref-preview-img").getAttribute("src")).toBe(
       "http://x/pictures/thumbnails/11.webp?v=64x64o3-ab",
     );
-    wrapper.unmount();
   });
 
   it("shows the reference pictures when the thumbnail batch fails", async () => {

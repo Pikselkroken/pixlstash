@@ -15,16 +15,18 @@ import json
 import os
 import tempfile
 import threading
-from concurrent.futures import Future, ThreadPoolExecutor
+from concurrent.futures import Future, ThreadPoolExecutor, wait
 from datetime import datetime, timezone
+from io import BytesIO
 from types import SimpleNamespace
 
 import numpy as np
 import pytest
 from fastapi.testclient import TestClient
+from PIL import Image
 
 from pixlstash.database import DBPriority
-from pixlstash.db_models import Character, Face, Picture
+from pixlstash.db_models import Character, Face, Picture, PictureStack, Project
 from pixlstash.db_models.tag import Tag
 from pixlstash.event_types import EventType
 from pixlstash.scoring.likeness_ranking_cache import LikenessRankingCache
@@ -390,6 +392,19 @@ def test_text_search_and_tag_reads_answer_while_the_writer_is_held(
         session.add(pic)
         session.flush()
         session.add(Tag(picture_id=pic.id, tag="heldwriterteapot"))
+        # A named face, so the thumbnails also read the person's name.
+        character = Character(name="Held Writer Teapot Person")
+        session.add(character)
+        session.flush()
+        session.add(
+            Face(
+                picture_id=pic.id,
+                frame_index=0,
+                face_index=0,
+                character_id=character.id,
+                bbox=[0, 0, 10, 10],
+            )
+        )
         session.commit()
         return int(pic.id)
 
@@ -438,12 +453,168 @@ def test_text_search_and_tag_reads_answer_while_the_writer_is_held(
         assert scored.status_code == 200, scored.text
         thumbnails = thumbs.result(timeout=5)
         assert thumbnails.status_code == 200, thumbnails.text
-        assert str(picture_id) in thumbnails.json(), thumbnails.text
+        assert [
+            face["character_name"]
+            for face in thumbnails.json()[str(picture_id)]["faces"]
+        ] == ["Held Writer Teapot Person"], thumbnails.text
         assert writer_future.done() is False
     finally:
         release_writer.set()
         executor.shutdown(wait=True)
         writer_future.result(timeout=5)
+
+
+def test_stack_folder_project_and_person_reads_answer_while_the_writer_is_held(
+    shared_server,
+):
+    """The stack, folder, project, person, likeness, undo and training reads skip the writer.
+
+    They queued on the single writer thread, so during an import each one
+    waited for the batch in flight before it answered (#3254, #4569).
+    """
+    client, server = shared_server
+
+    def _insert(session):
+        stack = PictureStack(name=None)
+        project = Project(name="held writer project")
+        character = Character(name="Held Writer Person")
+        stranger = Character(name="Held Writer Stranger")
+        session.add_all([stack, project, character, stranger])
+        session.flush()
+        cover, member = (
+            Picture(
+                file_path=f"held_writer_stack_{position}.jpg",
+                score=1,
+                imported_at=datetime.now(timezone.utc),
+                stack_id=stack.id,
+                stack_position=position,
+            )
+            for position in (0, 1)
+        )
+        session.add_all([cover, member])
+        session.flush()
+        session.add(
+            Face(
+                picture_id=int(cover.id),
+                face_index=0,
+                character_id=int(character.id),
+                bbox=[0, 0, 16, 16],
+                features=np.ones(8, dtype=np.float32).tobytes(),
+            )
+        )
+        session.commit()
+        return (
+            int(stack.id),
+            int(cover.id),
+            int(member.id),
+            int(project.id),
+            int(character.id),
+            int(stranger.id),
+        )
+
+    stack_id, cover_id, member_id, project_id, character_id, stranger_id = (
+        server.vault.db.run_task(_insert)
+    )
+    upload = BytesIO()
+    Image.new("RGB", (8, 8)).save(upload, format="PNG")
+    likeness = {"reference_character_id": character_id}
+    reads = {
+        "stack": ("get", f"/stacks/{stack_id}", {}),
+        "stack pictures": ("get", f"/stacks/{stack_id}/pictures", {}),
+        "picture stack": ("get", f"/pictures/{cover_id}/stack", {}),
+        "reference folders": ("get", "/reference-folders", {}),
+        "import folders": ("get", "/import-folders", {}),
+        "project": ("get", f"/projects/{project_id}", {}),
+        "project sets": ("get", f"/projects/{project_id}/picture_sets", {}),
+        "attachments": ("get", f"/projects/{project_id}/attachments", {}),
+        "reference pictures": (
+            "get",
+            f"/characters/{character_id}/reference_pictures",
+            {},
+        ),
+        "likeness unassigned": (
+            "get",
+            f"/pictures/{cover_id}/character_likeness",
+            {"params": {**likeness, "character_id": "UNASSIGNED"}},
+        ),
+        # Names the person on the face, so it reaches the face and reference reads.
+        "likeness": (
+            "get",
+            f"/pictures/{cover_id}/character_likeness",
+            {"params": {**likeness, "character_id": str(character_id)}},
+        ),
+        "likeness batch": (
+            "post",
+            "/pictures/character_likeness/batch",
+            {
+                "json": {
+                    **likeness,
+                    "picture_ids": [cover_id],
+                    "character_id": str(character_id),
+                }
+            },
+        ),
+        # A person with no faces answers before any face detection.
+        "upload likeness": (
+            "post",
+            "/pictures/score_character_likeness",
+            {
+                "data": {"reference_character_id": str(stranger_id)},
+                "files": [("files", ("held.png", upload.getvalue(), "image/png"))],
+            },
+        ),
+        "undo state": ("get", "/operations/undo-state", {}),
+        "operations": ("get", "/operations", {}),
+        "training dataset": (
+            "get",
+            "/training/dataset",
+            {"params": {"character_id": character_id}},
+        ),
+    }
+    release_writer = threading.Event()
+    writer_started = threading.Event()
+
+    def long_low_slice(_session):
+        writer_started.set()
+        assert release_writer.wait(timeout=30)
+
+    writer_future = server.vault.db.submit_task(long_low_slice, priority=DBPriority.LOW)
+    executor = ThreadPoolExecutor(max_workers=len(reads))
+    try:
+        # Generous: the shared server's own background work may be queued ahead.
+        assert writer_started.wait(timeout=20)
+        pending = {
+            name: executor.submit(getattr(client, method), path, **kwargs)
+            for name, (method, path, kwargs) in reads.items()
+        }
+        _done, blocked = wait(pending.values(), timeout=5)
+        assert [name for name, f in pending.items() if f in blocked] == []
+        answers = {name: future.result() for name, future in pending.items()}
+        for name, answer in answers.items():
+            assert answer.status_code == 200, (name, answer.text)
+        assert answers["stack"].json()["picture_ids"] == [cover_id, member_id]
+        assert answers["picture stack"].json()["id"] == stack_id
+        assert answers["project"].json()["id"] == project_id
+        assert answers["reference pictures"].json() == {
+            "reference_picture_ids": [cover_id]
+        }
+        assert answers["likeness unassigned"].json()["eligible"] is False
+        assert answers["likeness"].json()["ready"] is True
+        assert answers["likeness"].json()["eligible"] is True
+        assert [
+            r["picture_id"] for r in answers["likeness batch"].json()["results"]
+        ] == [cover_id]
+        assert answers["upload likeness"].json()["results"] == [
+            {"index": 0, "character_likeness": None, "eligible": False}
+        ]
+        assert "can_undo" in answers["undo state"].json()
+        assert "folders" in answers["import folders"].json()
+        assert answers["training dataset"].json()["character"]["id"] == character_id
+        assert writer_future.done() is False
+    finally:
+        release_writer.set()
+        executor.shutdown(wait=True)
+        writer_future.result(timeout=20)
 
 
 def test_stream_continues_when_hidden_tag_post_filter_shrinks_batches():
@@ -986,3 +1157,72 @@ def test_face_extraction_clears_likeness_rankings():
     generation = vault.likeness_rankings.generation
     deferred_write.set_result(None)
     assert vault.likeness_rankings.generation > generation
+
+
+def test_random_sort_is_stable_per_seed_and_shows_every_stack_member(
+    shared_server,
+):
+    """Random keeps one order across pages and reloads for a seed, gives
+    another order for another seed, and lists every member of a stack even
+    when the grid asks for stack leaders (#3822)."""
+    client, server = shared_server
+
+    def _insert(session):
+        loose = [Picture(file_path=f"random_sort/loose_{i:02d}.jpg") for i in range(40)]
+        session.add_all(loose)
+        stack = PictureStack()
+        session.add(stack)
+        session.flush()
+        members = [
+            Picture(
+                file_path=f"random_sort/member_{i}.jpg",
+                stack_id=stack.id,
+                stack_position=i,
+            )
+            for i in range(3)
+        ]
+        session.add_all(members)
+        session.commit()
+        return [p.id for p in loose], [p.id for p in members]
+
+    loose_ids, member_ids = server.vault.db.run_task(
+        _insert, priority=DBPriority.IMMEDIATE
+    )
+    every_id = set(loose_ids) | set(member_ids)
+    scope = "fields=grid&file_path_prefix=random_sort&sort=RANDOM"
+
+    def listed(seed, *, limit=None, offset=0):
+        page = f"&limit={limit}&offset={offset}" if limit is not None else ""
+        resp = client.get(f"/pictures?{scope}&sort_seed={seed}{page}")
+        assert resp.status_code == 200, resp.text
+        return [p["id"] for p in resp.json()]
+
+    whole = listed(11)
+    assert set(whole) == every_id
+    assert len(whole) == len(every_id)
+    paged = []
+    for offset in range(0, len(whole), 7):
+        paged.extend(listed(11, limit=7, offset=offset))
+    assert paged == whole
+    assert listed(11) == whole
+    other = listed(12)
+    assert set(other) == every_id
+    assert other != whole
+    assert whole not in (sorted(whole), sorted(whole, reverse=True))
+
+    streamed, _ = _drain_stream(
+        client,
+        batch_limit=9,
+        extra_params="&file_path_prefix=random_sort&sort=RANDOM&sort_seed=11"
+        "&stack_leaders_only=true",
+    )
+    assert [p["id"] for p in streamed] == whole
+    count = client.get(
+        "/pictures/count?stack_leaders_only=true&file_path_prefix=random_sort"
+        "&sort=RANDOM&sort_seed=11"
+    )
+    assert count.status_code == 200, count.text
+    assert count.json()["count"] == len(every_id)
+
+    refused = client.get(f"/pictures?{scope}&sort_seed=soon")
+    assert refused.status_code == 422, refused.text
