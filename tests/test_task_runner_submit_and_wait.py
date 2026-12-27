@@ -1,14 +1,17 @@
 """``TaskRunner.submit_and_wait``: a request that gives up leaves nothing behind.
-A stop waits for its stuck workers once, not once each.
+A stop waits for its stuck workers once, not once each. A failed task lets go of
+the pictures it had loaded.
 
 No ``Server`` here: a bare runner with fake tasks reaches everything under test.
 """
 
+import gc
 import logging
 import subprocess
 import sys
 import threading
 import time
+import weakref
 from pathlib import Path
 
 import pytest
@@ -104,3 +107,41 @@ def test_the_runner_imports_before_anything_else(module):
         timeout=300,
     )
     assert proc.returncode == 0, proc.stderr
+
+
+def test_a_failed_tasks_pictures_are_freed_without_a_garbage_collection(
+    caplog, monkeypatch
+):
+    """The error and the runner's frame point at each other, so reference
+    counting alone never freed what the failed task had loaded."""
+
+    class _Pictures:
+        """Stands in for the images a batch loads."""
+
+    class _FailingTask(_GpuTask):
+        def _run_task(self):
+            pictures = _Pictures()
+            self.pictures = weakref.ref(pictures)
+            raise RuntimeError("the model failed")
+
+    # The test run keeps every log record, and the warning about a failed task
+    # carries the error.
+    caplog.set_level(logging.CRITICAL, logger="pixlstash.task_runner")
+    monkeypatch.setattr(gc, "collect", lambda *args: 0)
+    runner = TaskRunner(name="test-runner")
+    settled = []
+    runner.add_task_complete_callback(lambda task, error: settled.append(str(error)))
+    task = _FailingTask()
+    gc.disable()
+    try:
+        runner.start()
+        runner.submit(task)
+        assert task._done_event.wait(timeout=30), "the task never settled"
+        runner.stop()
+        still_held = task.pictures() is not None
+    finally:
+        gc.enable()
+        runner.stop()
+
+    assert settled == ["the model failed"]
+    assert not still_held, "the failed batch's pictures stayed in memory"

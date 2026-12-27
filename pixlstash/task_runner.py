@@ -896,6 +896,10 @@ class TaskRunner:
                 elapsed_s,
             )
             self._fire_task_complete_callbacks(task, error)
+            # The error's traceback holds this frame, and this frame holds the
+            # error. Left alone, the two keep the pictures a failed task had
+            # loaded until a full garbage collection finds them.
+            error = None
 
     def _fail_unhandled(self, task: BaseTask, exc: Exception | SystemExit) -> None:
         """Fail a task the worker could not finish, and keep the worker going.
