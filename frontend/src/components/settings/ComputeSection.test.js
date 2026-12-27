@@ -8,8 +8,9 @@
 //     text and action buttons swap), so the section reads correctly right
 //     after a failed GPU activation reverts to the built-in runtime.
 
-import { describe, it, expect, beforeEach, vi } from "vitest";
+import { describe, it, expect, beforeEach, afterEach, vi } from "vitest";
 import { mount, flushPromises } from "@vue/test-utils";
+import { createPinia, setActivePinia } from "pinia";
 import { nextTick } from "vue";
 
 vi.mock("../../utils/apiClient", () => ({
@@ -46,6 +47,8 @@ vi.mock("../../api/config", () => ({
   patchUserConfig: (...args) => compute.patchUserConfig(...args),
 }));
 
+import { apiClient } from "../../utils/apiClient";
+import { useNoticeStore } from "../../stores/useNoticeStore";
 import ComputeSection from "./ComputeSection.vue";
 
 function installDesktop(accelState) {
@@ -452,11 +455,41 @@ describe("Which GPU PixlStash uses", () => {
     await flushPromises();
     expect(wrapper.text()).toContain("Failed to load the sharing settings.");
     expect(wrapper.findComponent({ name: "v-slider" }).attributes("disabled")).toBe("true");
+    // The error stands alone: no 2 GB floor and no "Loading…" that never ends.
+    expect(wrapper.find(".vram-meta").text()).toBe("");
     // Nor the run-alone switch: its default is not the stored value.
     const sw = wrapper.findAllComponents({ name: "v-switch" }).find(
       (c) => c.attributes("aria-label") === "Run a workflow alone after it runs out of memory",
     );
     expect(sw.attributes("disabled")).toBe("true");
+  });
+
+  // The card's size comes from the progress poll, which can take seconds on a
+  // large library. Until it lands the row's refs hold the 2 GB floor, which is
+  // neither the stored limit nor the card's range.
+  it("shows no VRAM limit until the card's size arrives, then the stored one", async () => {
+    let answerPoll;
+    const poll = new Promise((resolve) => {
+      answerPoll = resolve;
+    });
+    apiClient.get.mockImplementation((url) =>
+      url === "/workers/progress" ? poll : Promise.resolve({ data: {} }),
+    );
+    try {
+      const wrapper = mount(ComputeSection, { props: { view: "compute" } });
+      await flushPromises();
+      expect(wrapper.find(".vram-value").text()).toBe("—");
+      expect(wrapper.find(".vram-meta").text()).toBe("Loading…");
+      expect(wrapper.findComponent({ name: "v-slider" }).attributes("disabled")).toBe("true");
+
+      answerPoll({ data: { process: { vram_total_gb: 24 } } });
+      await flushPromises();
+      expect(wrapper.find(".vram-value").text()).toBe("8 GB");
+      expect(wrapper.find(".vram-meta").text()).toBe("max 22 GB");
+      expect(compute.patchUserConfig).not.toHaveBeenCalled();
+    } finally {
+      apiClient.get.mockReset().mockResolvedValue({ data: {} });
+    }
   });
 
   it("writes the run-alone switch through the user config", async () => {
@@ -487,6 +520,54 @@ describe("Which GPU PixlStash uses", () => {
     } finally {
       vi.useRealTimers();
     }
+  });
+
+  // With the pane gone, its own error line is drawn nowhere.
+  it("says so in a notice when that save fails after Settings has closed", async () => {
+    setActivePinia(createPinia());
+    const notices = useNoticeStore();
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    compute.patchUserConfig.mockRejectedValue(new Error("offline"));
+    const wrapper = mount(ComputeSection, { props: { view: "compute", open: true } });
+    await flushPromises();
+    vi.useFakeTimers();
+    try {
+      wrapper.findComponent({ name: "v-slider" }).vm.$emit("update:modelValue", 6);
+      await nextTick();
+      wrapper.unmount();
+    } finally {
+      vi.useRealTimers();
+    }
+    await flushPromises();
+
+    expect(notices.notices.map(({ level, text }) => ({ level, text }))).toEqual([
+      { level: "error", text: "Could not save the VRAM limit." },
+    ]);
+    expect(warn).toHaveBeenCalledWith("Could not save the VRAM limit.", expect.any(Error));
+    warn.mockRestore();
+  });
+
+  // While the pane is open its own error line says it; a notice would say it twice.
+  it("shows a failed VRAM limit save in the pane, not in a notice, while Settings is open", async () => {
+    setActivePinia(createPinia());
+    const notices = useNoticeStore();
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    compute.patchUserConfig.mockRejectedValue(new Error("offline"));
+    const wrapper = mount(ComputeSection, { props: { view: "compute", open: true } });
+    await flushPromises();
+    vi.useFakeTimers();
+    try {
+      wrapper.findComponent({ name: "v-slider" }).vm.$emit("update:modelValue", 6);
+      await vi.advanceTimersByTimeAsync(500);
+    } finally {
+      vi.useRealTimers();
+    }
+    await flushPromises();
+
+    expect(wrapper.find(".vram-err").text()).toBe("Failed to update VRAM budget.");
+    expect(notices.notices).toEqual([]);
+    warn.mockRestore();
+    wrapper.unmount();
   });
 });
 
@@ -526,5 +607,50 @@ describe("Server › API reference", () => {
     await flushPromises();
     expect(titles(wrapper)).toEqual(["Remote access", "Desktop", "API"]);
     expect(wrapper.find('[data-guide="api.reference"]').exists()).toBe(true);
+  });
+});
+
+describe("ComputeSection remote access", () => {
+  // The owner has a login, and remote access is on over port 9537. The port
+  // check answers "in use" either way: our own listener holds it, or another app.
+  async function mountServer(settings) {
+    apiClient.get.mockResolvedValue({ data: { username: "owner", has_password: true } });
+    const desktop = installDesktop({ runtime: null, accelerators: [] });
+    desktop.getServerSettings = vi
+      .fn()
+      .mockResolvedValue({ enabled: true, port: 9537, ssl: false, ...settings });
+    desktop.checkServerPort = vi.fn().mockResolvedValue({ available: false, code: "EADDRINUSE" });
+    const wrapper = mount(ComputeSection, { props: { view: "backend" } });
+    await flushPromises();
+    vi.advanceTimersByTime(300);
+    await flushPromises();
+    return wrapper;
+  }
+
+  beforeEach(() => {
+    vi.useFakeTimers();
+  });
+  afterEach(() => {
+    vi.useRealTimers();
+    apiClient.get.mockResolvedValue({ data: {} });
+  });
+
+  it("says why it is off when another app holds the port", async () => {
+    const wrapper = await mountServer({ urls: [], portError: "EADDRINUSE" });
+    expect(wrapper.findAll(".settings-error").map((line) => line.text())).toEqual([
+      "Remote access is enabled but not active. Port 9537 is already in use by another app. " +
+        "Pick a different port, or free this one and restart PixlStash.",
+    ]);
+    expect(wrapper.find(".server-urls").exists()).toBe(false);
+    expect(wrapper.find(".server-port-control").text()).toContain(
+      "Port 9537 is already in use by another app. Pick a different port.",
+    );
+  });
+
+  it("shows the address, and no warning, while our own listener holds the port", async () => {
+    const wrapper = await mountServer({ urls: ["http://192.0.2.7:9537"], portError: null });
+    expect(wrapper.find(".settings-error").exists()).toBe(false);
+    expect(wrapper.find(".server-port-control").text()).not.toContain("already in use");
+    expect(wrapper.find(".server-urls").text()).toContain("http://192.0.2.7:9537");
   });
 });

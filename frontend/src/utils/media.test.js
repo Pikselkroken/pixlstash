@@ -385,6 +385,14 @@ describe('extractSupportedImportFilesFromDataTransfer: a dropped folder tree', (
     expect(importRelativePath(fileOf('x.png'))).toBe('')
   })
 
+  it('has the path a folder picker gave a file, written as a drop writes it', () => {
+    const file = Object.defineProperty(fileOf('x.png'), 'webkitRelativePath', {
+      value: 'holiday/beach/x.png',
+    })
+
+    expect(importRelativePath(file)).toBe('/holiday/beach/x.png')
+  })
+
   it('finishes, and reports the folder, when a folder cannot be listed', async () => {
     const onUnreadable = vi.fn()
     const drop = entriesDrop(
@@ -475,6 +483,17 @@ describe('extractSupportedImportFilesFromDataTransfer: a dropped folder tree', (
     })
   })
 
+  it('leaves out a top-level file it could not read, though the drop lists it again', async () => {
+    const drop = entriesDrop(
+      fileEntry('/gone.png', { fail: true }),
+      fileEntry('/kept.png'),
+    )
+
+    const files = await extractSupportedImportFilesFromDataTransfer(drop)
+
+    expect(files.map((file) => file.name)).toEqual(['kept.png'])
+  })
+
   it('reports a folder whose reader cannot be opened', async () => {
     const onUnreadable = vi.fn()
     const broken = {
@@ -508,6 +527,18 @@ describe('extractSupportedImportFilesFromDataTransfer: a dropped folder tree', (
     const [{ count, examples }] = onUnreadable.mock.calls[0]
     expect(count).toBe(7)
     expect(examples).toEqual(gone.slice(0, 5).map((entry) => entry.fullPath))
+  })
+
+  it('keeps the drop files when one item gives no file, though the drop lists it', async () => {
+    const drop = {
+      types: ['Files'],
+      files: [fileOf('kept.png')],
+      items: [{ kind: 'file', webkitGetAsEntry: () => null, getAsFile: () => null }],
+    }
+
+    const files = await extractSupportedImportFilesFromDataTransfer(drop)
+
+    expect(files.map((file) => file.name)).toEqual(['kept.png'])
   })
 
   it('says nothing when every item could be read', async () => {

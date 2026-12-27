@@ -1,10 +1,13 @@
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import { join } from 'node:path';
 import { describe, it } from 'node:test';
 import {
   OVERLAY_FALLBACK_MESSAGE,
   OverlayFallbackHooks,
   launchWithOverlayFallback,
 } from '../src/backend/BackendManager';
+import { overlayMayBeAtFault, StartupTimeoutError } from '../src/backend/ServerProcess';
 import { Accel } from '../src/config';
 
 /** Recording hooks: every effect is captured; `failOn` makes start() reject for those accels. */
@@ -90,15 +93,16 @@ describe('launchWithOverlayFallback — a broken overlay must never prevent laun
     assert.deepEqual(rec.notifications, []);
   });
 
-  it('overlay launch fails AND the CPU retry fails → rethrows the CPU error, exactly two attempts', async () => {
-    // Both fail: the overlay fallback ran (deactivate + notify), and then the
-    // bundled-env failure propagates to the caller's fatal path. The retry is a
-    // plain call in the catch block, so a third attempt is impossible.
+  it('overlay launch fails AND the CPU retry fails → rethrows the CPU error, and the overlay stays chosen', async () => {
+    // The CPU start fails as well, so nothing says the overlay is at fault: a
+    // full disk or a held port stops both. The caller's fatal path gets the CPU
+    // error, and the next launch starts with the same accelerator again. The
+    // retry is a plain call in the catch block, so a third attempt is impossible.
     const rec = recordingHooks(['cu128', null]);
     await assert.rejects(launchWithOverlayFallback('cu128', rec.hooks), /bundled env/);
     assert.deepEqual(rec.starts, ['cu128', null], 'exactly two attempts, never a loop');
-    assert.equal(rec.deactivations, 1, 'the broken overlay was still deactivated');
-    assert.deepEqual(rec.notifications, [OVERLAY_FALLBACK_MESSAGE]);
+    assert.equal(rec.deactivations, 0, 'the chosen overlay was not turned off');
+    assert.deepEqual(rec.notifications, [], 'the overlay was not blamed');
   });
 });
 
@@ -152,5 +156,47 @@ describe('launchWithOverlayFallback — IPC handler-shaped flows (accel:use / ac
 
     assert.ok(overlayDirsOnDisk.has('cu128'), 'the installed overlay dir survives the failed start');
     assert.equal(activeAccel, null, 'only the active state was cleared');
+  });
+});
+
+describe('a GPU runtime that hangs falls back to the CPU', () => {
+  it('accel:use shape: a start that times out ends on the CPU with no overlay active', async () => {
+    // No upgrade record, so the start window closed: the pack hung. The
+    // fallback must run, or the pack stays active with no server running.
+    let activeAccel: Accel | null = null;
+    const starts: Array<Accel | null> = [];
+    const hooks: OverlayFallbackHooks = {
+      start: async (accel) => {
+        starts.push(accel);
+        if (accel === 'cu128') throw new StartupTimeoutError(120_000, 'server.log');
+      },
+      deactivateOverlay: async () => {
+        activeAccel = null;
+      },
+      notify: () => {},
+      log: () => {},
+      shouldFallback: overlayMayBeAtFault,
+    };
+
+    activeAccel = 'cu128';
+    await launchWithOverlayFallback('cu128', hooks);
+
+    assert.deepEqual(starts, ['cu128', null], 'CPU retry happened');
+    assert.equal(activeAccel, null, 'the pack is no longer active');
+  });
+});
+
+/**
+ * Source text: `main.ts` boots Electron when imported, so its hooks cannot be
+ * called here (the same reason accelIpcValidation.test.ts reads it).
+ */
+describe('startWithOverlayFallback in main.ts', () => {
+  const main = readFileSync(join(__dirname, '..', '..', 'src', 'main.ts'), 'utf8');
+
+  it('decides the fallback with the predicate tested above', () => {
+    // Every launch, accel:use, accel:install and accel:remove included, goes
+    // through startWithOverlayFallback, and it is the one shouldFallback.
+    assert.equal(main.match(/shouldFallback:/g)?.length, 1);
+    assert.match(main, /shouldFallback: overlayMayBeAtFault,/);
   });
 });

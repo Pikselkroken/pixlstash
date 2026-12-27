@@ -56,9 +56,11 @@ def _database_is_at_script_head() -> bool:
     can be broken: skip them.
 
     A ``downgrade`` also starts from head and so skips the scans. That is
-    deliberate - downgrades only ever run through the standalone Alembic CLI
-    (``tests/test_migrations.py``), never against a live vault. The
-    suspension itself is not skipped, so the rebuild still works.
+    deliberate - downgrades only ever run on a standalone engine against a
+    closed vault (the Alembic CLI in ``tests/test_migrations.py``, and a dev
+    build's downgrade, ``services/library_downgrade.py``), never against a
+    live vault. The suspension itself is not skipped, so the rebuild still
+    works.
 
     Must be called after ``context.configure()``.
     """
@@ -69,15 +71,22 @@ def _database_is_at_script_head() -> bool:
 
 
 def _foreign_key_violations(connection) -> Counter:
-    """Count dangling foreign keys per (child table, parent table, FK id).
+    """Count dangling foreign keys per (child table, parent table, column).
 
     ``PRAGMA foreign_key_check`` reports one row per violation as
     ``(table, rowid, parent, fkid)``. The rowid is dropped: a batch rebuild
     renumbers rowids of any table without an ``INTEGER PRIMARY KEY``, so the
-    same pre-existing orphan would otherwise look like a new one.
+    same pre-existing orphan would otherwise look like a new one. A rebuild
+    renumbers the foreign keys too, because it writes them back in any order,
+    so the key is named by its column (no key here spans two).
     """
     rows = connection.execute(text("PRAGMA foreign_key_check")).all()
-    return Counter((row[0], row[2], row[3]) for row in rows)
+    columns = {
+        (table, key[0]): key[3]
+        for table in {row[0] for row in rows}
+        for key in connection.execute(text(f'PRAGMA foreign_key_list("{table}")'))
+    }
+    return Counter((row[0], row[2], columns[row[0], row[3]]) for row in rows)
 
 
 @contextmanager
@@ -117,8 +126,10 @@ def _foreign_keys_suspended(connection):
     an existing library on every open, with no way back.
 
     The PRAGMA has to be issued outside a transaction to take effect, hence the
-    commit on the way in; pysqlite does not emit ``BEGIN`` for DDL or PRAGMA,
-    so this is the last statement before Alembic opens its own transaction.
+    commit on the way in. pysqlite emits ``BEGIN`` only before INSERT, UPDATE
+    or DELETE, so the run then issues its own: otherwise each schema change
+    made before the run's first data change commits as it runs, and the
+    rollback below cannot undo it.
     """
     if connection.dialect.name != "sqlite":
         yield
@@ -142,6 +153,7 @@ def _foreign_keys_suspended(connection):
             dict(pre_existing),
         )
     connection.commit()
+    connection.exec_driver_sql("BEGIN")
 
     completed = False
     try:
@@ -182,6 +194,12 @@ def run_migrations_offline() -> None:
 def run_migrations_online() -> None:
     supplied_connection = config.attributes.get("connection")
     if supplied_connection is not None:
+        # Alembic leaves the commit to _foreign_keys_suspended only when the
+        # connection is in a transaction as it is configured. A new library's
+        # connection has run nothing yet, and Alembic would then commit each
+        # migration on its own, so a failure could not roll the run back.
+        if not supplied_connection.in_transaction():
+            supplied_connection.begin()
         context.configure(
             connection=supplied_connection,
             target_metadata=target_metadata,
@@ -193,10 +211,10 @@ def run_migrations_online() -> None:
                 context.run_migrations()
         return
 
-    configuration = config.get_section(config.config_ini_section)
-    configuration["sqlalchemy.url"] = _get_database_url()
+    # Not config.get_section(): it also expands Alembic's own "here" option, the
+    # folder of alembic.ini, and fails when that folder has a "%" in its name.
     connectable = engine_from_config(
-        configuration,
+        {"sqlalchemy.url": _get_database_url()},
         prefix="sqlalchemy.",
         poolclass=pool.NullPool,
     )

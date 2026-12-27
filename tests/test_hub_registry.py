@@ -6,6 +6,7 @@ inert, ``detach`` never touches files, and the hub file is not group- or
 world-readable.
 """
 
+import io
 import os
 from pathlib import Path
 import shutil
@@ -463,6 +464,13 @@ class TestActiveLibrary:
         with pytest.raises(LibraryNotFoundError):
             registry.set_active("does-not-exist")
 
+    def test_a_library_named_with_an_odd_digit_is_found_by_name(
+        self, registry, tmp_path
+    ):
+        """ "²" passes ``isdigit()`` but ``int()`` refuses it: it is a name."""
+        library = registry.attach(make_vault_folder(tmp_path), "²")
+        assert registry.get("²").id == library.id
+
 
 class TestDetach:
     def test_detach_refuses_the_active_library(self, registry, tmp_path):
@@ -696,6 +704,24 @@ class TestFingerprintGuardsRevival:
 
         assert registry.attach(folder).uuid == library.uuid
 
+    @pytest.mark.parametrize("stamped_by_this_hub", [True, False])
+    def test_a_stamp_the_hub_never_recorded_revives_only_its_own_library(
+        self, registry, hub, tmp_path, stamped_by_this_hub
+    ):
+        """An open that failed after stamping the vault leaves the row without one."""
+        registry.attach(make_vault_folder(tmp_path, "first"))
+        folder = make_vault_folder(tmp_path, "second")
+        library = registry.attach(folder)
+        _add_token(hub, library.uuid)
+        registry.detach(library.id)
+        foreign = "22222222-2222-4222-8222-222222222222"
+        set_vault_uuid(folder, library.uuid if stamped_by_this_hub else foreign)
+
+        attached = registry.attach(folder)
+
+        assert (attached.uuid == library.uuid) is stamped_by_this_hub
+        assert _token_rows(hub, library.uuid) == 1, "kept either way"
+
     def test_the_fingerprint_is_never_used_as_the_token_binding(
         self, registry, tmp_path
     ):
@@ -829,6 +855,24 @@ class TestCli:
         out = capsys.readouterr().out
         assert "family" in out
         assert "* " in out
+
+    def test_list_into_a_cp1252_pipe_prints_a_non_ascii_path(
+        self, tmp_path, monkeypatch
+    ):
+        """``libraries list > out.txt`` on Windows writes to a cp1252 stream.
+
+        Printing a library path outside cp1252 raised UnicodeEncodeError there.
+        """
+        hub_path = str(tmp_path / "hub.db")
+        folder = make_vault_folder(tmp_path, "ø 測試 ü")
+        assert cli_main(["--hub", hub_path, "libraries", "attach", folder]) == 0
+        pipe = io.TextIOWrapper(io.BytesIO(), encoding="cp1252")
+        monkeypatch.setattr("sys.stdout", pipe)
+
+        assert cli_main(["--hub", hub_path, "libraries", "list"]) == 0
+
+        pipe.flush()
+        assert "ø 測試 ü" in pipe.buffer.getvalue().decode("utf-8")
 
     def test_attach_of_a_non_vault_fails_with_a_usable_message(self, tmp_path, capsys):
         empty = tmp_path / "empty"

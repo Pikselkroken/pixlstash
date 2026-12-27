@@ -72,4 +72,11 @@ describe("AppTextarea caret", () => {
     expect([field.selectionStart, field.selectionEnd]).toEqual([18, 18]);
     wrapper.unmount();
   });
+
+  it("holds its textarea to a limit only when given one", () => {
+    const limit = (props) =>
+      mount(AppTextarea, { props }).find("textarea").attributes("maxlength");
+    expect(limit({ maxlength: 500 })).toBe("500");
+    expect(limit({})).toBeUndefined();
+  });
 });

@@ -1664,6 +1664,14 @@ defineExpose({ reveal });
   font-weight: var(--weight-medium);
 }
 
+/* High Contrast drops the wash; the rail in Highlight carries the open folder
+   (the resting rail is Canvas, SideBar.global.css). */
+@media (forced-colors: active) {
+  .mft-row.active {
+    border-left-color: Highlight;
+  }
+}
+
 .mft-row:focus-visible {
   box-shadow: var(--focus-ring-inset);
   outline: none;
