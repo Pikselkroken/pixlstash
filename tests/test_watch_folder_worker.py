@@ -2853,7 +2853,9 @@ def test_delete_after_import_leaves_a_file_that_changed_since_it_was_read(
     ]
     with Server(str(tmp_path / "server-config.json")) as server:
         db = server.vault.db
-        finder = missing_watch_folder_import_finder.MissingWatchFolderImportFinder(db)
+        finder = missing_watch_folder_import_finder.MissingWatchFolderImportFinder(
+            db, server.vault.library_picture_path
+        )
         monkeypatch.setattr(finder, "SETTLE_SECONDS", 0)
         finder._find_task_from_db(rows)
         with monkeypatch.context() as patch:
