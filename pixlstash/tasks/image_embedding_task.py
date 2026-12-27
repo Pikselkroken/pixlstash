@@ -185,29 +185,42 @@ class ImageEmbeddingTask(BaseTask):
         the GPU worker instead, that CPU work was 4 s of a 4.2 s batch of 128;
         the forward pass is a tenth of a second. Videos and animated GIFs are
         read frame by frame here, and their frames prepared the same way.
+
+        A picture that was being read when PixlStash crashed is read alone.
         """
         image_root = self._db.image_root
+        markers = self._db.crash_markers
         stills: list[int] = []
         frames: list[int] = []
-        for index, (_pid, file_path) in enumerate(self._batch):
-            full_path = os.path.join(image_root, file_path)
-            (frames if VideoUtils.is_multiframe_file(full_path) else stills).append(
-                index
-            )
+        alone: list[int] = []
         prepared: dict[int, list] = {}
-        if stills and not self._preload_cancel.is_set():
-            inputs, hashes, errors = libpixlstash.clip_prepare_files(
-                [os.path.join(image_root, self._batch[i][1]) for i in stills],
-                workers=min(self._PRELOAD_WORKERS, len(stills)),
-                cancel=self._preload_cancel,
-            )
-            for place, index in enumerate(stills):
-                pid, file_path = self._batch[index]
-                if place in errors:
-                    prepared[index] = self._read_failed(pid, file_path, errors[place])
-                    continue
-                self._db.unprocessable_images.read_succeeded(pid)
-                prepared[index] = [(pid, file_path, inputs[place], hashes[place])]
+        for index, (pid, file_path) in enumerate(self._batch):
+            full_path = os.path.join(image_root, file_path)
+            if markers.is_held(file_path):
+                self._db.unprocessable_images.mark_unprocessable(
+                    pid,
+                    full_path,
+                    reason="PixlStash crashed twice while reading it, the second "
+                    "time reading nothing else",
+                )
+                prepared[index] = [(pid, file_path, None, None)]
+            elif VideoUtils.is_video_file(full_path) or full_path.lower().endswith(
+                ".gif"
+            ):
+                # Whether a GIF is animated is native code's answer too, so it
+                # is asked under the GIF's own marker.
+                frames.append(index)
+            elif markers.is_suspect(file_path):
+                alone.append(index)
+            else:
+                stills.append(index)
+        for group in [stills, *([index] for index in alone)]:
+            if not group or self._preload_cancel.is_set():
+                continue
+            pictures = [self._batch[index] for index in group]
+            file_paths = [file_path for _pid, file_path in pictures]
+            with markers.reading(file_paths, self._preload_cancel):
+                prepared.update(zip(group, self._preload_stills(pictures)))
         if frames:
             with ThreadPoolExecutor(
                 max_workers=min(self._PRELOAD_WORKERS, len(frames))
@@ -227,23 +240,51 @@ class ImageEmbeddingTask(BaseTask):
             len(self._batch),
         )
 
+    def _preload_stills(self, pictures: list) -> list[list]:
+        """The preload entries of each of *pictures*, in order.
+
+        The caller holds their crash marker.
+        """
+        paths = [os.path.join(self._db.image_root, path) for _pid, path in pictures]
+        inputs, hashes, errors = libpixlstash.clip_prepare_files(
+            paths,
+            workers=min(self._PRELOAD_WORKERS, len(pictures)),
+            cancel=self._preload_cancel,
+        )
+        entries = []
+        for place, (pid, file_path) in enumerate(pictures):
+            if place in errors:
+                entries.append(self._read_failed(pid, file_path, errors[place]))
+                continue
+            self._db.unprocessable_images.read_succeeded(pid)
+            entries.append([(pid, file_path, inputs[place], hashes[place])])
+        return entries
+
     def _preload_frames(self, pid: int, file_path: str) -> list:
-        """The preload entries of a video or an animated GIF, one per frame."""
+        """The preload entries of a video or a GIF, one per frame.
+
+        A GIF that is not animated is prepared like any other still.
+        """
         if self._preload_cancel.is_set():
             return []
         full_path = os.path.join(self._db.image_root, file_path)
         try:
-            frames = VideoUtils.extract_representative_video_frames(full_path, count=3)
-            if not frames:
-                # OpenCV answers a video it cannot open with no frames, not
-                # an error. Raised here, it is judged below like a read that
-                # raises, by the read error if there is one.
-                ImageUtils.require_readable(full_path)
-                raise ValueError("no frames could be read")
-            inputs, hashes, errors = libpixlstash.clip_prepare_frames(
-                [np.asarray(frame.convert("RGB")) for frame in frames],
-                threads=1,
-            )
+            with self._db.crash_markers.reading([file_path], self._preload_cancel):
+                if not VideoUtils.is_multiframe_file(full_path):
+                    return self._preload_stills([(pid, file_path)])[0]
+                frames = VideoUtils.extract_representative_video_frames(
+                    full_path, count=3
+                )
+                if not frames:
+                    # OpenCV answers a video it cannot open with no frames, not
+                    # an error. Raised here, it is judged below like a read that
+                    # raises, by the read error if there is one.
+                    ImageUtils.require_readable(full_path)
+                    raise ValueError("no frames could be read")
+                inputs, hashes, errors = libpixlstash.clip_prepare_frames(
+                    [np.asarray(frame.convert("RGB")) for frame in frames],
+                    threads=1,
+                )
             if errors:
                 raise next(iter(errors.values()))
         except Exception as exc:

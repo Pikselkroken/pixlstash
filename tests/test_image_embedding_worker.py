@@ -5,20 +5,30 @@ import logging
 import os
 import pickle
 import shutil
+import subprocess
+import sys
+import threading
 import time
 import zipfile
 from datetime import datetime, timezone
 from pathlib import Path
 from types import SimpleNamespace
+from uuid import uuid4
 
+import cv2
 import numpy as np
+import PIL
+import pillow_heif
 import pytest
 from huggingface_hub.errors import LocalEntryNotFoundError
 from PIL import Image as PILImage
 
 from sqlmodel import Session, text
 
+from pixlstash import app
+from pixlstash.database import _EngineRWLock
 from pixlstash.db_models import Picture
+from pixlstash.native import libpixlstash
 from pixlstash.tagger_plugins.clip_service import (
     CLIP_MODEL_NAME,
     CLIP_ONNX_REPO,
@@ -37,6 +47,9 @@ from pixlstash.tasks.image_embedding_task import (
     ImageEmbeddingTask,
 )
 from pixlstash.tasks.missing_image_embedding_finder import MissingImageEmbeddingFinder
+from pixlstash.utils import crash_markers
+from pixlstash.utils.crash_markers import CRASH_MARKER_DIR, CrashMarkers
+from pixlstash.utils.image_processing.video_utils import VideoUtils
 from pixlstash.utils.torch_checkpoint import CheckpointError, read_state_dict
 from pixlstash.vault import Vault
 from tests.utils import serve_bytes
@@ -1035,3 +1048,402 @@ def test_a_non_finite_vector_is_not_stored_and_its_picture_is_not_retried(
     assert embedding is None, "a NaN vector was stored as the embedding"
     assert perceptual_hash is not None, "the hash of a picture that decoded was dropped"
     assert again is None, "the picture was handed out again on the next sweep"
+
+
+def _crash_while_reading(image_root, *file_paths):
+    """Leave what a process leaves that crashes while it reads *file_paths*."""
+    folder = Path(image_root) / CRASH_MARKER_DIR
+    folder.mkdir(parents=True, exist_ok=True)
+    markers = CrashMarkers(str(image_root), _EngineRWLock())
+    alone = len(file_paths) == 1 and markers.is_suspect(file_paths[0])
+    log = Path(image_root) / "crash.log"
+    log.write_text("Fatal Python error: Segmentation fault")
+    suspects = {
+        name: {"file": markers._signature(name), "held": alone} for name in file_paths
+    }
+    marker = {"log": str(log), "log_size": 0, "suspects": suspects}
+    (folder / f"{uuid4().hex}.json").write_text(json.dumps(marker))
+
+
+@pytest.fixture
+def markers_kept(monkeypatch, tmp_path_factory):
+    """Without a crash log, which only the server starts, no marker is kept."""
+    with open(str(tmp_path_factory.mktemp("settings") / "crash.log"), "wb") as log:
+        monkeypatch.setattr(crash_markers, "_crash_log", log)
+        yield
+
+
+def _being_read(image_root) -> list[dict[str, bool]]:
+    """The files of each marker there is now, and whether a crash holds them."""
+    return [
+        {name: entry["held"] for name, entry in json.loads(text)["suspects"].items()}
+        for text in (
+            path.read_text()
+            for path in (Path(image_root) / CRASH_MARKER_DIR).glob("*.json")
+            if path.name != "suspects.json"
+        )
+    ]
+
+
+def _record_reads(monkeypatch) -> list[list[str]]:
+    """The names each ``clip_prepare_files`` call reads from now on."""
+    calls = []
+    real = libpixlstash.clip_prepare_files
+
+    def prepare(paths, **kwargs):
+        calls.append([os.path.basename(path) for path in paths])
+        return real(paths, **kwargs)
+
+    monkeypatch.setattr(libpixlstash, "clip_prepare_files", prepare)
+    return calls
+
+
+def _preload(vault, names) -> list:
+    task = ImageEmbeddingTask(
+        database=vault.db,
+        clip_workflow=None,
+        batch=[(i + 1, name) for i, name in enumerate(names)],
+    )
+    task._preload_images_task()
+    return task._preloaded_images
+
+
+def test_pictures_read_during_a_crash_are_read_one_at_a_time_once(
+    monkeypatch, tmp_path, caplog
+):
+    """Wrong if a crash with a batch in flight sets good pictures aside, or if
+    the batch goes to native code together again, so nothing is learnt."""
+    names = ["a.png", "b.png", "c.png"]
+    for name in names:
+        PILImage.new("RGB", (32, 24), "blue").save(tmp_path / name)
+    # Twice, so that a batch counted against its pictures would hold them.
+    _crash_while_reading(tmp_path, "a.png", "b.png")
+    _crash_while_reading(tmp_path, "a.png", "b.png")
+    folder = tmp_path / CRASH_MARKER_DIR
+    (folder / "cut-short.json").write_text("")
+    calls = _record_reads(monkeypatch)
+    with Vault(image_root=str(tmp_path)) as vault:
+        with caplog.at_level(logging.WARNING):
+            first = _preload(vault, names)
+        second = _preload(vault, names)
+
+    assert calls == [["c.png"], ["a.png"], ["b.png"], names]
+    assert [entry[1] for entry in first] == names
+    assert all(entry[2] is not None for entry in first + second)
+    assert "a.png, b.png" in caplog.text
+    assert [path.name for path in folder.iterdir()] == ["suspects.json"]
+    assert json.loads((folder / "suspects.json").read_text()) == {}
+
+
+@pytest.mark.parametrize("name", ["a.png", "a.gif"])
+def test_a_picture_that_crashed_pixlstash_twice_alone_is_held_until_it_changes(
+    monkeypatch, tmp_path, caplog, name
+):
+    """Wrong if the same file ends PixlStash at every start, if one crash is
+    enough to hold a picture, or if a repaired file stays held."""
+    path = tmp_path / name
+    frames = [PILImage.new("RGB", (32, 24), c) for c in ("red", "green", "blue")]
+    more = {"save_all": True, "append_images": frames[1:]} if name == "a.gif" else {}
+    frames[0].save(path, **more)
+
+    def markers():
+        return CrashMarkers(str(tmp_path), _EngineRWLock())
+
+    _crash_while_reading(tmp_path, name)
+    assert markers().is_suspect(name) and not markers().is_held(name)
+    _crash_while_reading(tmp_path, name)
+
+    with Vault(image_root=str(tmp_path)) as vault:
+        with caplog.at_level(logging.WARNING):
+            held = _preload(vault, [name])
+        suppressed = vault.db.unprocessable_images.is_suppressed(1)
+        os.utime(path, (1, 1))
+        released = _preload(vault, [name])
+
+    assert held == [(1, name, None, None)]
+    assert suppressed
+    assert f"path={path} could not be decoded (PixlStash crashed twice" in caplog.text
+    assert released[0][2] is not None
+
+    # The changed file starts from nothing. Held as well, it is released by
+    # another version of what reads it.
+    _crash_while_reading(tmp_path, name)
+    assert not markers().is_held(name)
+    _crash_while_reading(tmp_path, name)
+    assert markers().is_held(name)
+    monkeypatch.setattr(crash_markers, "_READERS", "libpixlstash 99")
+    assert not markers().is_held(name)
+
+
+# Starts a server's crash log, reads the pictures it is given, and dies then.
+_DIE_WHILE_READING = """
+import os, signal, sys
+from contextlib import nullcontext
+from types import SimpleNamespace
+from pixlstash.utils import crash_markers
+
+settings, library, ending, *names = sys.argv[1:]
+crash_markers.start_crash_log(settings)
+if not names:
+    os.abort()
+lock = SimpleNamespace(read=nullcontext, write=nullcontext)
+markers = crash_markers.CrashMarkers(library, lock)
+assert not markers.is_held(names[0])
+if ending == "killed after an error was handled":
+    os.write(crash_markers._crash_log.fileno(), b"access violation")
+with markers.reading(names, SimpleNamespace(is_set=lambda: False)):
+    os.write(1, b"reading")
+    if ending == "crash":
+        os.abort()
+    os.kill(os.getpid(), getattr(signal, "SIGKILL", signal.SIGTERM))
+"""
+
+
+def test_only_a_crash_makes_suspects_and_only_a_second_one_alone_holds(
+    tmp_path, caplog
+):
+    """With real deaths. Wrong if a forced quit slows the next start or sets a
+    picture aside, or if a crash is not seen."""
+    settings, library = tmp_path / "settings", tmp_path / "library"
+    settings.mkdir()
+    library.mkdir()
+    for name in ("a.png", "b.png"):
+        (library / name).write_bytes(b"a")
+    # CI turns faulthandler on for every Python, and then no marker is kept.
+    env = {k: v for k, v in os.environ.items() if k != "PYTHONFAULTHANDLER"}
+
+    def die(ending, *names):
+        script = [_DIE_WHILE_READING, str(settings), str(library), ending, *names]
+        result = subprocess.run(
+            [sys.executable, "-c", *script],
+            cwd=Path(__file__).parent.parent,
+            env=env,
+            capture_output=True,
+            text=True,
+            timeout=120,
+        )
+        assert result.returncode, "it did not die"
+        assert result.stdout == ("reading" if names else ""), result.stderr
+
+    def suspects() -> dict[str, bool]:
+        """What the next start suspects, and whether each is held."""
+        markers = CrashMarkers(str(library), _EngineRWLock())
+        return {
+            name: markers.is_held(name)
+            for name in ("a.png", "b.png")
+            if markers.is_suspect(name)
+        }
+
+    die("killed", "a.png", "b.png")
+    assert suspects() == {}
+    die("killed after an error was handled", "a.png", "b.png")
+    assert suspects() == {}
+    die("killed", "a.png", "b.png")
+    die("crash of the next run, before it reads this library")
+    assert suspects() == {}
+    assert caplog.text == ""
+    die("crash", "a.png", "b.png")
+    assert suspects() == {"a.png": False, "b.png": False}
+    assert "a.png, b.png" in caplog.text and "Fatal Python error" in caplog.text
+    die("killed", "a.png")
+    assert suspects() == {"a.png": False, "b.png": False}
+    die("crash", "a.png")
+    assert suspects() == {"a.png": True, "b.png": False}
+
+
+@pytest.fixture
+def faulthandler_off(monkeypatch):
+    """As in the server. The files that faulthandler is then given."""
+    given = []
+    monkeypatch.setattr(crash_markers, "_crash_log", None)
+    monkeypatch.setattr(crash_markers.faulthandler, "is_enabled", lambda: False)
+    monkeypatch.setattr(crash_markers.faulthandler, "enable", given.append)
+    yield given
+    for log in given:
+        log.close()
+
+
+def test_the_crash_log_starts_again_once_it_is_large(faulthandler_off, tmp_path):
+    log = tmp_path / "crash.log"
+    log.write_bytes(b"a" * 1024 * 1024)
+    crash_markers.start_crash_log(str(tmp_path))
+    assert log.stat().st_size > 1024 * 1024
+    crash_markers.start_crash_log(str(tmp_path))
+    assert log.read_bytes().startswith(b"PixlStash started ")
+
+
+@pytest.mark.parametrize("reason", ["faulthandler is on", "it cannot be opened"])
+def test_without_a_crash_log_no_marker_is_kept(
+    monkeypatch, faulthandler_off, tmp_path, caplog, reason
+):
+    """Wrong if CI's own trace of a crash goes to the log instead, or if a
+    settings folder that cannot be written to stops the server."""
+    if reason == "faulthandler is on":
+        monkeypatch.setattr(crash_markers.faulthandler, "is_enabled", lambda: True)
+    else:
+        (tmp_path / "crash.log").mkdir()
+    with caplog.at_level(logging.INFO):
+        crash_markers.start_crash_log(str(tmp_path))
+    markers = CrashMarkers(str(tmp_path), _EngineRWLock())
+    with markers.reading(["a.png"], libpixlstash.Cancel()):
+        assert _being_read(tmp_path) == []
+    assert faulthandler_off == []
+    assert [r.name for r in caplog.records] == [crash_markers.__name__]
+
+
+@pytest.mark.skipif(not os.path.isdir("/proc/self/fd"), reason="needs Linux's /proc")
+def test_the_server_logs_a_crash_beside_its_settings_and_not_in_a_library(
+    monkeypatch, faulthandler_off, tmp_path
+):
+    """Wrong if a library's drive cannot be ejected after PixlStash has switched
+    to another library, because a file on it is still open."""
+    settings, library = tmp_path / "settings", tmp_path / "library"
+    settings.mkdir()
+    library.mkdir()
+    PILImage.new("RGB", (32, 24), "blue").save(library / "a.png")
+    marked = []
+    real = libpixlstash.clip_prepare_files
+
+    def prepare(paths, **kwargs):
+        marked.append(_being_read(library))
+        return real(paths, **kwargs)
+
+    class LeavesTheLibrary(app.Server):
+        def __init__(self, **_kwargs):
+            with Vault(image_root=str(library)) as vault:
+                _preload(vault, ["a.png"])
+            raise app.StartupCheckError([])
+
+    monkeypatch.setattr(libpixlstash, "clip_prepare_files", prepare)
+    monkeypatch.setattr(app, "Server", LeavesTheLibrary)
+    monkeypatch.setattr(app, "_configure_logging", lambda _config: None)
+    config = str(settings / "server-config.json")
+    monkeypatch.setattr(sys, "argv", ["pixlstash", "--server-config", config])
+    app.main()
+
+    links = [f"/proc/self/fd/{fd}" for fd in os.listdir("/proc/self/fd")]
+    opened = [os.path.realpath(link) for link in links]
+    assert marked == [[{"a.png": False}]]
+    assert str(settings / "crash.log") in opened
+    assert [path for path in opened if path.startswith(str(library))] == []
+
+
+def test_a_video_and_a_gif_are_read_under_a_crash_marker(
+    monkeypatch, tmp_path, markers_kept
+):
+    """Wrong if a crash in OpenCV, or in the check whether a GIF is animated,
+    leaves no trace, or if that check clears a suspect before it is read."""
+    names = ["a.gif", "b.mp4"]
+    frames = [PILImage.new("RGB", (32, 24), c) for c in ("red", "green")]
+    frames[0].save(tmp_path / "a.gif", save_all=True, append_images=frames[1:])
+    (tmp_path / "b.mp4").write_bytes(b"read by the stand-in below")
+    _crash_while_reading(tmp_path, "a.gif")
+    seen = []
+    is_animated = libpixlstash.gif_is_animated
+
+    def check(path):
+        seen.append(("check", os.path.basename(path), _being_read(tmp_path)))
+        return is_animated(path)
+
+    def read(path, count):
+        seen.append(("read", os.path.basename(path), _being_read(tmp_path)))
+        return [np.zeros((24, 32, 3), dtype=np.uint8)]
+
+    monkeypatch.setattr(libpixlstash, "gif_is_animated", check)
+    monkeypatch.setattr(VideoUtils, "extract_representative_video_frames", read)
+    with Vault(image_root=str(tmp_path)) as vault:
+        _preload(vault, names)
+
+    assert sorted(seen, key=str) == [
+        ("check", "a.gif", [{"a.gif": True}]),
+        ("read", "a.gif", [{"a.gif": True}]),
+        ("read", "b.mp4", [{"b.mp4": False}]),
+    ]
+
+
+def test_a_suspect_is_read_while_nothing_else_is(tmp_path):
+    """Wrong if a crash in another task's read is counted against it."""
+    for name in ("a.png", "b.png"):
+        (tmp_path / name).write_bytes(b"a")
+    _crash_while_reading(tmp_path, "a.png")
+    markers = CrashMarkers(str(tmp_path), _EngineRWLock())
+    alone = threading.Event()
+
+    def read_suspect():
+        with markers.reading(["a.png"], libpixlstash.Cancel()):
+            alone.set()
+
+    with markers.reading(["b.png"], libpixlstash.Cancel()):
+        thread = threading.Thread(target=read_suspect)
+        thread.start()
+        assert not alone.wait(0.3)
+    thread.join(10)
+    assert alone.is_set()
+
+
+def test_a_suspect_whose_read_was_cancelled_stays_one(tmp_path):
+    """Wrong if closing PixlStash before the picture is read clears it."""
+    (tmp_path / "a.png").write_bytes(b"a")
+    _crash_while_reading(tmp_path, "a.png")
+    markers = CrashMarkers(str(tmp_path), _EngineRWLock())
+    cancel = libpixlstash.Cancel()
+    with markers.reading(["a.png"], cancel):
+        cancel.set()
+    assert markers.is_suspect("a.png")
+
+
+@pytest.mark.parametrize(
+    "name, wrong",
+    [
+        ("suspects.json", []),
+        ("suspects.json", None),
+        ("suspects.json", "a.png"),
+        ("suspects.json", {"a.png": {"held": True}}),
+        ("marker.json", []),
+        ("marker.json", None),
+        ("marker.json", {"log_size": 0, "suspects": {}}),
+        ("marker.json", {"log": __file__, "log_size": "0", "suspects": {}}),
+        ("marker.json", {"log": __file__, "log_size": 0, "suspects": ["a.png"]}),
+        ("marker.json", {"log": __file__, "log_size": 0, "suspects": {"a.png": {}}}),
+    ],
+)
+def test_a_crash_marker_of_another_shape_is_ignored(tmp_path, name, wrong):
+    """Wrong if a damaged file, or one of another version of PixlStash, ends
+    every pass of the embeddings, or hides the marker of a real crash."""
+    (tmp_path / "b.png").write_bytes(b"a")
+    _crash_while_reading(tmp_path, "b.png")
+    (tmp_path / CRASH_MARKER_DIR / name).write_text(json.dumps(wrong))
+    markers = CrashMarkers(str(tmp_path), _EngineRWLock())
+    assert not markers.is_suspect("a.png")
+    assert markers.is_suspect("b.png")
+
+
+def test_an_update_of_any_library_that_reads_a_picture_releases_it():
+    """Wrong if a picture stays held after the update that repairs its crash."""
+    for reader, version in (
+        ("libpixlstash", libpixlstash.__version__),
+        ("OpenCV", cv2.__version__),
+        ("Pillow", PIL.__version__),
+        ("pillow-heif", pillow_heif.__version__),
+    ):
+        assert f"{reader} {version}" in crash_markers._READERS
+
+
+def test_a_library_that_cannot_be_written_to_still_prepares_its_pictures(
+    tmp_path, caplog, markers_kept
+):
+    """Wrong if a read-only or full disk stops embedding, or logs every read."""
+    names = ["a.png", "b.png"]
+    for name in names:
+        PILImage.new("RGB", (32, 24), "blue").save(tmp_path / name)
+    with Vault(image_root=str(tmp_path)) as vault:
+        # A file where the folder must go: refused on every system, and to root.
+        (tmp_path / "tmp").write_text("")
+        with caplog.at_level(logging.WARNING):
+            preloaded = _preload(vault, names) + _preload(vault, names)
+
+    assert all(entry[2] is not None for entry in preloaded)
+    logged = [r.msg for r in caplog.records if r.name == crash_markers.__name__]
+    assert [msg.split(":")[0] for msg in logged] == [
+        "Could not keep track of which pictures are being read"
+    ]

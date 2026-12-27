@@ -42,6 +42,7 @@ from pixlstash import schema_compat
 from pixlstash.pixl_logging import get_logger
 from pixlstash.trusted_sqlite import TrustedSQLiteLocationError, create_private_file
 from pixlstash.upgrade_notice import UpgradeNotice
+from pixlstash.utils.crash_markers import CrashMarkers
 from pixlstash.utils.image_processing.image_utils import ImageUtils
 from pixlstash.utils.tag_reset_registry import TagResetRegistry
 from pixlstash.utils.sql_chunking import SQLITE_ID_CHUNK, chunked
@@ -1357,6 +1358,9 @@ class VaultDatabase:
         # decoded (issue #585). Shared by task threads (marking) and finder
         # threads (suppression); reachable from both via their ``self._db``.
         self.unprocessable_images = UnprocessableImageRegistry()
+        # Which pictures native code is reading, kept on disk so that a crash
+        # says which one to leave out.
+        self.crash_markers = CrashMarkers(self.image_root, _EngineRWLock())
         # When each picture's tags were last reset, so a tag task that read the
         # picture before a retag does not write over it (#1361).
         self.tag_resets = TagResetRegistry()

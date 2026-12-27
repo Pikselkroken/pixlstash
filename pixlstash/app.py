@@ -37,6 +37,7 @@ from pixlstash.startup_permissions import (  # noqa: E402
 )
 from pixlstash.trusted_sqlite import TrustedSQLiteLocationError  # noqa: E402
 from pixlstash.utils.atomic_write import write_json_atomic  # noqa: E402
+from pixlstash.utils.crash_markers import start_crash_log  # noqa: E402
 from pixlstash.utils.std_streams import force_utf8_streams  # noqa: E402
 
 logger = get_logger(__name__)
@@ -704,6 +705,7 @@ def main():
     _prepare_startup_permissions(args.server_config, server_config)
 
     _configure_logging(server_config)
+    start_crash_log(os.path.dirname(args.server_config))
     if gpu_select.NOTE is not None:
         logger.log(*gpu_select.NOTE)
 

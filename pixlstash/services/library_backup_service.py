@@ -116,6 +116,12 @@ _VIDEO_COPY_DIR = os.path.join(".pixlstash-thumbnails", "video-copies")
 # ``share_copies.SHARE_LINKS_DIRNAME``.
 _SHARE_LINKS_DIR = ".pixlstash-share"
 
+# Notes of the reads running now. One can go while the files are listed, and
+# in a restored library they would tell of a crash that never was. Spelled out
+# for the same reason; a test asserts it equals
+# ``crash_markers.CRASH_MARKER_DIR``.
+_CRASH_MARKER_DIR = os.path.join("tmp", "crash_markers")
+
 
 @dataclass
 class BackupResult:
@@ -291,7 +297,11 @@ def _library_files(library_root: str) -> list[tuple[str, str]]:
         ):
             subdirs[:] = []
             continue
-        if relative_directory in (_VIDEO_COPY_DIR, _SHARE_LINKS_DIR):
+        if relative_directory in (
+            _VIDEO_COPY_DIR,
+            _SHARE_LINKS_DIR,
+            _CRASH_MARKER_DIR,
+        ):
             subdirs[:] = []
             continue
         for dirname in subdirs:

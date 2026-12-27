@@ -327,9 +327,21 @@ step B.
   clear by itself is tried again later, and anything else is held as
   undecodable until the file changes. A JPEG Pillow refuses but Rust opens
   is used.
-- Python writes a crash marker file with the batch's picture ids before
-  each call, and removes it after. On the next start the pictures in a
-  left-over marker are set aside, and the log names them.
+- The embedding task writes a crash marker, a small file in the library
+  folder that names the pictures, before each native call, and removes it
+  after. Python's `faulthandler` writes a crash of the server to `crash.log`
+  beside `server-config.json`. A marker left behind counts only if the same
+  run logged a crash after the call began, so a forced quit counts for
+  nothing. After a crash the pictures in the marker are read one at a time.
+  One that crashes PixlStash again then is set aside, and the log names it,
+  until its file or the version of a library that reads it changes:
+  libpixlstash, OpenCV, Pillow or pillow-heif.
+- The marker has limits. A Rust abort on Windows and, on Linux, a stack
+  overflow outside the main thread are not logged, so a picture that causes
+  one can still end PixlStash at every start. Two servers with one settings
+  folder share the log, so a crash of one can count for a read that was
+  forced to quit in the other. A log over 1 MB is emptied at the next start,
+  and a library that was not opened since the crash then misses it.
 - WebP is decoded in Rust, lossless, with alpha and animated too, so no
   WebP gate is needed. `image-webp` 0.2.5 built every Huffman group up to
   the highest one a picture names, so a 3.8 MB file of one pixel took about
