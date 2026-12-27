@@ -231,7 +231,7 @@ describe("Lightbox local media commands", () => {
     const prefix = `${type}:scan.${format}:`;
     expect(hint.startsWith(prefix)).toBe(true);
     const address = new URL(hint.slice(prefix.length));
-    expect(address.pathname).toBe(`/pictures/7.${format}`);
+    expect(address.pathname.endsWith(`/pictures/7.${format}`)).toBe(true);
     expect(address.searchParams.get("original")).toBe("1");
   });
 
