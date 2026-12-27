@@ -406,15 +406,6 @@ def register_routes(router, server):
                     detail="The picture's metadata could not be removed",
                 ) from exc
 
-        # Suggest the original file name for "Save image as" on every render,
-        # 'inline' so the image still renders in the page. A HEIC is sent as
-        # JPEG, which its own name would mislabel.
-        disposition = None
-        if pic.original_file_name and fmt_lower not in ("heic", "heif"):
-            disposition = content_disposition(
-                "inline", pic.original_file_name.replace('"', "")
-            )
-
         def _stripped_file_response(path: str, media_type: str) -> Response:
             """*path* sent without its metadata, with its own ETag."""
             try:
@@ -471,6 +462,15 @@ def register_routes(router, server):
         as_stored = original and not (apply_wm or strip or orientation != 1)
         keeps_format = as_stored or (original and fmt_lower in DOWNLOAD_KEEPS_FORMAT)
         transcoded = fmt_lower in BROWSER_TRANSCODED_FORMATS and not keeps_format
+
+        # Suggest the original file name for "Save image as" on every response
+        # that sends the picture, 'inline' so it still renders in the page. A
+        # transcoded one is in another format, which that name would mislabel.
+        disposition = None
+        if pic.original_file_name and not transcoded:
+            disposition = content_disposition(
+                "inline", pic.original_file_name.replace('"', "")
+            )
 
         # Does this response have to arrive already turned?
         #
@@ -619,8 +619,6 @@ def register_routes(router, server):
                 return response
         else:
             response = FileResponse(file_path, media_type=media_type)
-            if disposition:
-                response.headers["Content-Disposition"] = disposition
             try:
                 stat = os.stat(file_path)
                 etag = f'W/"{stat.st_size}-{int(stat.st_mtime)}"'
@@ -632,6 +630,8 @@ def register_routes(router, server):
             except OSError:
                 response.headers["Cache-Control"] = "no-cache, must-revalidate"
         response.headers["X-Content-Type-Options"] = "nosniff"
+        if disposition:
+            response.headers["Content-Disposition"] = disposition
         origin = request.headers.get("origin")
         if origin and (
             origin in server.allow_origins

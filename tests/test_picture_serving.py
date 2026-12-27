@@ -469,6 +469,58 @@ def test_a_turned_render_is_served_with_the_original_name(server):
     ] * 2
 
 
+@pytest.mark.parametrize(
+    ("who", "name", "suggested"),
+    [
+        ("owner", "scan.tif", None),
+        ("share link", "photo.png", 'inline; filename="photo.png"'),
+    ],
+)
+def test_the_suggested_name_fits_the_file_that_is_sent(
+    server, tmp_path, who, name, suggested
+):
+    """A TIFF is shown as a PNG, which its own name would mislabel, so it is
+    sent without one. A stored file sent to a share link keeps its name."""
+    folder = tmp_path / "refs"
+    folder.mkdir()
+    stored = folder / name
+    Image.new("RGB", (8, 6), (10, 20, 30)).save(stored)
+    pic_id = _add_picture(
+        server, str(stored), _add_reference_folder(server, str(folder))
+    )
+
+    def _name(session):
+        pic = session.get(Picture, pic_id)
+        pic.original_file_name = name
+        session.add(pic)
+        session.commit()
+
+    server.vault.db.run_task(_name)
+    client = TestClient(server.api)
+    try:
+        login = client.post(
+            "/login", json={"username": "testuser", "password": "testpassword"}
+        )
+        assert login.status_code == 200, login.text
+        if who == "share link":
+            link = mint_read_token(
+                client,
+                who,
+                resource_type="picture",
+                resource_id=pic_id,
+                watermark=False,
+            )
+            client.close()
+            client = bearer_client(server, link)
+        served = client.get(f"/pictures/{pic_id}{stored.suffix}")
+    finally:
+        client.close()
+
+    assert served.status_code == 200, served.text
+    assert served.headers["content-type"] == "image/png"
+    assert served.headers.get("content-disposition") == suggested
+
+
 @pytest.mark.parametrize("earlier", ["_oriented", "_watermarked-v2"])
 def test_a_render_cached_under_an_earlier_name_is_not_served(server, earlier):
     """A cached render is valid by mtime alone, so one cached under a name an
