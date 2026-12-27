@@ -1801,6 +1801,19 @@ def test_opencv_follows_no_list_and_no_stream_description(tmp_path, monkeypatch,
                 assert (VideoUtils.describe(name, handle) is None) == (frames == 0)
 
 
+@pytest.mark.parametrize("whole", [True, False], ids=["whole", "damaged"])
+def test_opencv_takes_no_file_name_for_a_numbered_series(tmp_path, whole):
+    """A picture named ``shot%02d.png`` is that file, not ``shot00.png`` and on."""
+    other, named = tmp_path / "shot00.png", tmp_path / "shot%02d.png"
+    cv2.imwrite(str(other), np.full((16, 16, 3), 200, np.uint8))
+    Image.new("RGB", (64, 32)).save(named)
+    if not whole:
+        named.write_bytes(b"not a picture")
+    frame = VideoUtils.read_first_video_frame_bgr(str(named))
+    assert (frame is not None) == whole
+    assert frame is None or frame.shape == (32, 64, 3)
+
+
 def test_opencv_reads_every_accepted_format_from_an_open_file(tmp_path):
     """Positive control for the formats OpenCV is held to: each video extension,
     and a cut-off JPEG, which Pillow refuses and OpenCV reads in part."""

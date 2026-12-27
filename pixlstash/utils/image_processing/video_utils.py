@@ -77,15 +77,15 @@ _CAPTURE_FORMATS = (
     "jpeg_pipe,jpegls_pipe,jpegxl_anim,jpegxl_pipe,png_pipe,psd_pipe,tiff_pipe,"
     "webp_pipe"
 )
-# OpenCV takes FFmpeg's options from here, at each open.
+# OpenCV takes FFmpeg's options from here, at each open. With no pattern type a
+# picture named "shot%02d.png" is that file, not shot00.png and on.
 _CAPTURE_OPTIONS_ENV = "OPENCV_FFMPEG_CAPTURE_OPTIONS"
-os.environ[_CAPTURE_OPTIONS_ENV] = f"format_whitelist;{_CAPTURE_FORMATS}"
+_CAPTURE_OPTIONS = f"format_whitelist;{_CAPTURE_FORMATS}|pattern_type;none"
+os.environ[_CAPTURE_OPTIONS_ENV] = _CAPTURE_OPTIONS
 if os.name == "nt":
     # OpenCV's FFmpeg library is built on the older C runtime, which keeps an
     # environment of its own.
-    ctypes.cdll.msvcrt._putenv(
-        f"{_CAPTURE_OPTIONS_ENV}=format_whitelist;{_CAPTURE_FORMATS}".encode()
-    )
+    ctypes.cdll.msvcrt._putenv(f"{_CAPTURE_OPTIONS_ENV}={_CAPTURE_OPTIONS}".encode())
 
 _EBML_MAGIC = b"\x1a\x45\xdf\xa3"
 # Matroska element ids, as written (the length marker is part of an id).
@@ -474,7 +474,10 @@ class VideoUtils:
         """
         if handle is None:
             require_regular_file(file_path)
-            return file_path, cv2.CAP_ANY, params
+            # OpenCV's own picture reader, its last try, takes a "%" as the
+            # number of a series and would read another file.
+            backend = cv2.CAP_FFMPEG if "%" in file_path else cv2.CAP_ANY
+            return file_path, backend, params
         handle.seek(0)
         return handle, cv2.CAP_FFMPEG, params
 
