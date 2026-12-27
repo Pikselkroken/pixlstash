@@ -895,7 +895,8 @@ def test_a_retag_that_overtakes_a_file_write_keeps_the_file(env, monkeypatch):
 
 def test_the_captioners_answer_is_written_to_the_description_file(env):
     """The same for a new description. A file edited meanwhile is left as it
-    is, and the scan reads it in."""
+    is, and the scan reads it in. So is the file of a picture the captioner gave
+    no text."""
     server = env["server"]
     pictures = {"cat": ["kept"], "typed": ["kept"], "nothing": ["kept"]}
     with _captioned(server, "recaption", pictures) as made:
@@ -912,10 +913,17 @@ def test_the_captioners_answer_is_written_to_the_description_file(env):
         )
         answers = {"cat": "A new text.", "typed": "A new text.", "nothing": ""}
         _run_model(server, DescriptionTask, ids, answers)
-        expected = {"cat": "A new text.", "typed": "Typed by hand.", "nothing": ""}
-        assert {n: _beside(made.folder, n)[1] for n in ids} == expected
+        assert {n: _beside(made.folder, n)[1] for n in ids} == {
+            "cat": "A new text.",
+            "typed": "Typed by hand.",
+            "nothing": "An old text.",
+        }
         made.scan()
-        assert {n: _stored(server, i)[1] for n, i in ids.items()} == expected
+        assert {n: _stored(server, i)[1] for n, i in ids.items()} == {
+            "cat": "A new text.",
+            "typed": "Typed by hand.",
+            "nothing": "",
+        }
 
 
 _STACK_ROUTES = (

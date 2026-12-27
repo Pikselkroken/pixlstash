@@ -2774,7 +2774,10 @@ class Vault:
             return
 
         if task.type == "DescriptionTask":
-            self._write_caption_files({pic_id: () for _, pic_id, _, _ in changed})
+            # A picture the captioner gave no text keeps the old text in its file.
+            self._write_caption_files(
+                {pic_id: () for _, pic_id, _, text in changed if text}
+            )
             self._notify_worker_ids_processed(TaskType.DESCRIPTION, changed)
             picture_ids = [pic_id for _, pic_id, _, _ in changed]
             self.notify(
