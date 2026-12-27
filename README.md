@@ -280,7 +280,7 @@ install shares its library with a pip or Docker install on the same machine. If
 you add GPU acceleration, the desktop app stores the downloaded GPU wheels under
 the app's own user-data directory.
 
-> **Model downloads:** On first startup, PixlStash automatically downloads the AI models required for tagging, captioning, and quality scoring. This includes several hundred MB of model weights. Downloads are stored in the platform user data directory:
+> **Model downloads:** On first startup, PixlStash automatically downloads the AI models required for tagging, captioning, and quality scoring. With the default settings this is about 2.5 GB of model weights. Most of them are stored in the Hugging Face cache (`~/.cache/huggingface`) and in `~/.insightface`. The PixlStash tagger and some small models, about 0.4 GB, are stored in the platform user data directory:
 >
 > | OS | Path |
 > |----|------|

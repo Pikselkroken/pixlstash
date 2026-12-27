@@ -660,13 +660,13 @@
   !endif
 
   # --- PixlStash addition: set honest expectations for the long extraction. ---
-  # The bundled ~2 GB / ~30k-file AI runtime is extracted next. For our (non-web)
+  # The bundled ~0.9 GB / ~16k-file AI runtime is extracted next. For our (non-web)
   # target electron-builder does NOT use NSIS `File /r`: it embeds an app-*.7z and
   # extracts it with `Nsis7z::Extract` into a temp dir, then `CopyFiles /SILENT`
   # every file into place (see extractAppPackage.nsh / extractUsing7za). Nsis7z
   # drives its own progress bar but prints no per-file detail; the CopyFiles pass
   # is /SILENT, so it shows nothing at all and the bar can sit still for minutes
-  # while ~30k files are copied and antivirus scans them twice (once per pass).
+  # while ~16k files are copied and antivirus scans them twice (once per pass).
   # That silent window is what gets reported as a hang (GitHub #520). We can't add
   # live motion without overriding electron-builder's extract macro, so we set
   # accurate expectations instead: tell the user the bar may stop and NOT to
@@ -676,7 +676,7 @@
   !ifndef BUILD_UNINSTALLER
     SetDetailsPrint both
     DetailPrint "----------------------------------------------------------------"
-    DetailPrint "Installing the PixlStash AI runtime (~2 GB, thousands of files)."
+    DetailPrint "Installing the PixlStash AI runtime (~0.9 GB, thousands of files)."
     DetailPrint "This can take several minutes -- 10-30 min on a slow disk or with"
     DetailPrint "antivirus active. The progress bar may appear to STOP for a while;"
     DetailPrint "this is normal. Please wait and do NOT cancel."
@@ -693,7 +693,7 @@
     !endif
     GetDlgItem $0 $HWNDPARENT 1038
     ${If} $0 != 0
-      SendMessage $0 ${WM_SETTEXT} 0 "STR:Installing a large AI runtime (~2 GB) -- this can take several minutes. The progress bar may pause; please wait and do not cancel."
+      SendMessage $0 ${WM_SETTEXT} 0 "STR:Installing a large AI runtime (~0.9 GB) -- this can take several minutes. The progress bar may pause; please wait and do not cancel."
     ${EndIf}
     System::Call 'kernel32::GetTickCount()i .r0'
     StrCpy $PixlExtractStartTick $0
