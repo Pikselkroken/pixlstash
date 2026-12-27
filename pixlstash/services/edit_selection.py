@@ -38,12 +38,12 @@ import numpy as np
 from PIL import Image
 from pydantic import BaseModel, Field, model_validator
 
+from pixlstash.utils.image_processing.colour_profile import convert_for_display
 from pixlstash.utils.image_processing.orientation import (
     exif_transposed,
     opens_upright,
     readable_exif,
 )
-from pixlstash.utils.image_processing.pixel_depth import eight_bit
 from pixlstash.utils.image_processing.transparency import opaque_rgb
 
 MAX_STEPS = 200
@@ -352,8 +352,8 @@ def write_reference_picture(path: str, out_path: str) -> bool:
             return False
         scale = (REFERENCE_MAX_PIXELS / (width * height)) ** 0.5
         has_alpha = "A" in image.getbands() or "transparency" in image.info
-        upright = eight_bit(exif_transposed(image)).convert(
-            "RGBA" if has_alpha else "RGB"
+        upright = convert_for_display(
+            exif_transposed(image), "RGBA" if has_alpha else "RGB", source=path
         )
         size = (
             max(1, round(upright.width * scale)),
