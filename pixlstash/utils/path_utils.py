@@ -1,6 +1,7 @@
 """Path safety utilities for server-side file I/O."""
 
 import ctypes
+import errno
 import ntpath
 import os
 import re
@@ -14,7 +15,10 @@ try:  # Windows-only; turns a file descriptor into the handle Windows checks.
 except ImportError:  # POSIX
     msvcrt = None
 
+from pixlstash.pixl_logging import get_logger
 from pixlstash.utils.win32_api import win32
+
+logger = get_logger(__name__)
 
 # Windows' extended-length prefixes, and a drive path after the first one.
 _EXTENDED_PREFIX = "\\\\?\\"
@@ -245,6 +249,26 @@ def require_regular_file(path: str) -> None:
     """
     if not stat.S_ISREG(os.stat(path).st_mode):
         raise shutil.SpecialFileError(f"{path} is not a regular file")
+
+
+#: Errors that say a path names no file. After any other one the disk gave no
+#: answer, and the file may well be there.
+NO_SUCH_FILE_ERRNOS = (errno.ENOENT, errno.ENOTDIR, errno.ELOOP, errno.ENAMETOOLONG)
+
+
+def may_be_file(path: str) -> bool:
+    """Whether a file is at *path*, or the disk gave no answer.
+
+    ``os.path.isfile`` says ``False`` to both a missing file and a failed look,
+    so a caller that is about to delete would take one for the other.
+    """
+    try:
+        return stat.S_ISREG(os.stat(path).st_mode)
+    except OSError as exc:
+        if exc.errno in NO_SUCH_FILE_ERRNOS:
+            return False
+        logger.warning("Cannot tell whether a file is at %s: %s", path, exc)
+        return True
 
 
 # The reparse tag of a Windows junction. ``stat`` names it only on Windows.
