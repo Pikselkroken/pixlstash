@@ -262,7 +262,7 @@ describe("while a view streams in", () => {
   // background batches from offset 200. Row 300, in the first background
   // batch, is a stack of two; the request at offset 5200 is held.
   const TOTAL = 12_000;
-  function streamWithHeldBatch() {
+  function streamWithHeldBatch(ext = "png") {
     let rejectLater;
     let laterAsked = false;
     const later = new Promise((_, reject) => {
@@ -286,7 +286,7 @@ describe("while a view streams in", () => {
         }
         const pictures = Array.from({ length: limit }, (_, i) => ({
           id: offset + i + 1,
-          name: `test-${offset + i + 1}.png`,
+          name: `test-${offset + i + 1}.${ext}`,
           ...(offset + i === 300 ? { stack_id: 77, stack_count: 2 } : {}),
         }));
         return Promise.resolve({ data: { pictures } });
@@ -330,12 +330,15 @@ describe("while a view streams in", () => {
     }
   });
 
-  it("draws each picture at its own slot under the Images filter", async () => {
+  it.each([
+    ["images", "png"],
+    ["videos", "mp4"],
+  ])("draws each file at its own slot, filter on %s", async (filter, ext) => {
     // With the batch at 5200 held, rows 5200 to 11799 are not filled yet and
     // the early tail has filled the rows after them. The window sits in that
     // tail, so every slot it covers holds a picture.
-    useFilterStore().mediaTypeFilter = "images";
-    const reads = streamWithHeldBatch();
+    useFilterStore().mediaTypeFilter = filter;
+    const reads = streamWithHeldBatch(ext);
     const wrapper = mountGrid();
     try {
       await vi.waitFor(() => expect(reads.laterAsked()).toBe(true));
