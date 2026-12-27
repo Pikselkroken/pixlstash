@@ -1513,11 +1513,7 @@ def test_a_tag_task_loads_no_model_before_the_gpu_admits_it(tmp_path, monkeypatc
     monkeypatch.setattr(
         TagTask,
         "_acquire_cpu_spillover_engine",
-        classmethod(
-            lambda cls, image_root, settings, undesired_tags: SimpleNamespace(
-                tagging_workflow=cpu_workflow
-            )
-        ),
+        classmethod(lambda cls, *_args: SimpleNamespace(tagging_workflow=cpu_workflow)),
     )
     path = _png(tmp_path, "admission.png")
     task = TagTask(
