@@ -7,6 +7,7 @@ import importlib.util
 import inspect
 import os
 import sys
+from collections.abc import Callable
 from dataclasses import dataclass
 from threading import Lock, RLock
 from types import ModuleType
@@ -514,9 +515,9 @@ def unload_loaded_tagger_plugins() -> None:
 
     * The registry is process-wide, and the vault's engine is the one its
       plugins are bound to (``Vault._bind_engine_services``). Hanging this off
-      ``InferenceEngine.close()`` instead would mean reaping a throwaway CPU
-      spillover engine - which ``DescriptionTask`` and ``TagTask`` do on the
-      hot path, before every batch - unloading the GPU engine's models.
+      ``InferenceEngine.close()`` instead would mean closing an idle CPU
+      spillover engine, which the vault does while batches are still running
+      on the GPU, unloading the GPU engine's models.
     * A plugin's ``unload()`` may arrive while its own load is in flight, which
       is memory-unsafe rather than merely wrong (``tests/test_model_unload_race.py``).
       The built-in services hold one lock across load and unload; a third-party
@@ -556,7 +557,9 @@ def get_tagger_plugin_manager() -> TaggerPluginManager:
 
 
 def plugin_allows_cpu_spillover(
-    plugin_name: str | None, tagger_settings: dict | None = None
+    plugin_name: str | None,
+    tagger_settings: dict | None = None,
+    make_room: Callable[[], None] | None = None,
 ) -> bool:
     """Whether a batch for *plugin_name* may move to the CPU when the GPU is full.
 
@@ -570,6 +573,8 @@ def plugin_allows_cpu_spillover(
         plugin_name: The plugin the batch will run.
         tagger_settings: The engine's plugin settings, for the plugin's
             parameters.
+        make_room: Frees RAM. Called once, and only when free RAM is all that
+            stops the batch; the check then runs again.
 
     Returns:
         Whether the batch may move, and ``False`` when the lookup fails, so the
@@ -594,4 +599,9 @@ def plugin_allows_cpu_spillover(
             exc,
         )
         return False
-    return fits_in_ram(need_mb, f"plugin {plugin_name!r}")
+    what = f"plugin {plugin_name!r}"
+    fits = fits_in_ram(need_mb, what)
+    if not fits and make_room is not None:
+        make_room()
+        fits = fits_in_ram(need_mb, what)
+    return fits

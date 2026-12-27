@@ -573,9 +573,12 @@ unload runs between tasks on the worker and never under one:
   whatever a finder's `on_all_tasks_complete` returns.
 - **Stopping the vault.** `TaskRunner.stop()` gives its workers 60 s in all to
   finish. If the GPU worker is still alive after that, `Vault.stop()` skips the
-  face-model and embedding-model release and `engine.close()` and logs a
-  warning, leaving the models for the process exit rather than flushing under
-  it.
+  face-model, embedding-model and CPU spillover release and `engine.close()`
+  and logs a warning, leaving the models for the process exit rather than
+  flushing under it.
+
+The idle timer frees an idle CPU spillover engine the same way, because closing
+one flushes the device cache too.
 
 `URGENT` matters for the arbiter: a non-urgent GPU task is refused while
 another tenant's exclusive lease waits, which is exactly when making room has

@@ -57,7 +57,9 @@ from .tasks.quality_task import QualityTask
 from .tasks.smart_score_task import SmartScoreTask
 from .utils.likeness.likeness_parameter_utils import LikenessParameterUtils
 from .tasks.base_task import TaskStatus
+from .tasks.description_task import DescriptionTask
 from .tasks.device_release_task import DeviceReleaseTask
+from .tasks.tag_task import TagTask
 from .task_runner import TaskRunner
 from .resources import cuda_checkpoint
 from .resources.aitoolkit_tenant import AiToolkitProbe
@@ -142,6 +144,15 @@ CUDA_SUSPEND_TASK = "SuspendCuda"
 #: A face of an edit's picture overlapping its source's face of a person by at
 #: least this much is taken to be that person's face.
 SOURCE_FACE_MIN_IOU = 0.3
+
+#: The tasks that keep an engine on the CPU for batches the GPU had no room for.
+CPU_SPILLOVER_TASKS = (TagTask, DescriptionTask)
+
+
+def release_cpu_spillover_engines(force: bool = False) -> None:
+    """Close the CPU spillover engines: the idle ones, or all with *force*."""
+    for task in CPU_SPILLOVER_TASKS:
+        task.release_idle_cpu_spillover_engine(force=force)
 
 
 def _face_where_the_source_has(
@@ -1634,6 +1645,11 @@ class Vault:
             if not self._disable_background_workers and not keep_off_device:
                 FaceExtractionTask.release_detection_models()
                 ImageEmbeddingTask.release_models()
+                # Shared by every vault in the process. One that never started,
+                # closed after a failed library switch, ran no batch on them,
+                # and the previous library's worker may be running one now.
+                if self._started:
+                    release_cpu_spillover_engines(force=True)
             if self._engine:
                 if not keep_off_device:
                     self._engine.close()
@@ -2339,7 +2355,6 @@ class Vault:
     ) -> None:
         if self._engine is None:
             return
-        from pixlstash.tasks.tag_task import TagTask
 
         def _fetch_pic(session: Session):
             return session.get(Picture, picture_id)
@@ -2369,7 +2384,6 @@ class Vault:
         """
         if self._engine is None:
             return
-        from pixlstash.tasks.description_task import DescriptionTask
 
         def _fetch_pic(session: Session):
             return session.get(Picture, picture_id)
@@ -3837,16 +3851,36 @@ class Vault:
         browser; this runs it on a server nobody is watching.
         """
         while not self._idle_release_stop.wait(self.AGGRESSIVE_UNLOAD_INTERVAL):
-            # The sweep would return here too, after the snapshot's reads.
-            if self._keep_models_in_memory:
-                continue
             try:
+                self._queue_idle_cpu_spillover_release()
+                # The sweep would return here too, after the snapshot's reads.
+                if self._keep_models_in_memory:
+                    continue
                 self._maybe_aggressive_unload(self._build_worker_progress_snapshot())
             except Exception:
                 logger.exception(
                     "The idle sweep failed; trying again in %ss.",
                     self.AGGRESSIVE_UNLOAD_INTERVAL,
                 )
+
+    def _queue_idle_cpu_spillover_release(self) -> None:
+        """Queue the release of CPU spillover engines no batch has used lately.
+
+        They exist only because the GPU was full, so they go whatever
+        ``keep_models_in_memory`` says. On the GPU worker, which runs this
+        library's spilled batches too, so none of them loses its engine.
+        """
+        if not any(
+            task._cpu_spillover_engine is not None for task in CPU_SPILLOVER_TASKS
+        ):
+            return
+        self._task_runner.submit(
+            DeviceReleaseTask(
+                "ReleaseCpuSpillover",
+                release_cpu_spillover_engines,
+                cpu_only=True,
+            )
+        )
 
     def _maybe_aggressive_unload(self, progress: dict):
         """Queue an unload of every model when all the workers are idle.
@@ -3939,10 +3973,11 @@ class Vault:
     def unload_models(self) -> None:
         """Unload every model PixlStash holds, whatever ``keep_models_in_memory`` says.
 
-        The engine's services, tagger plugins, face detection and the embedding
-        models, then a malloc_trim. The one exception is the CPU query encoders
-        on Metal, kept while a search is encoding or used them in the last
-        ``IDLE_UNLOAD_S`` (``InferenceEngine.close``). Runs on the GPU worker, queued by
+        The engine's services, tagger plugins, face detection, the embedding
+        models and the CPU spillover engines, then a malloc_trim. The one
+        exception is the CPU query encoders on Metal, kept while a search is
+        encoding or used them in the last ``IDLE_UNLOAD_S``
+        (``InferenceEngine.close``). Runs on the GPU worker, queued by
         :meth:`_unload_models_on_worker`: unloading under a running caption
         batch makes it return nothing for every picture in it, and on Metal
         the flush at the end kills the process beside a running model.
@@ -3975,6 +4010,7 @@ class Vault:
             logger.warning(
                 "Aggressive unload failed for image embedding models: %s", exc
             )
+        release_cpu_spillover_engines(force=True)
         if platform.system().lower().startswith("linux"):
             try:
                 ctypes.CDLL("libc.so.6").malloc_trim(0)

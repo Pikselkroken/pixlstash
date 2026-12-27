@@ -10,18 +10,28 @@ A real ``TaskRunner`` with plain fake tasks: no ``Server``, nothing to load.
 """
 
 import queue
+import sys
 import threading
 import time
 from types import SimpleNamespace
 
 import pytest
 
+from pixlstash.db_models import Picture
+from pixlstash.inference.engine import InferenceEngine
+from pixlstash.inference.workflows.description import DescriptionWorkflow
+from pixlstash.resources import ledger
 from pixlstash.resources.arbiter import LeaseState, ResourceArbiter
 from pixlstash.resources.ledger import DeviceReading
+from pixlstash.tagger_plugins import registry
 from pixlstash.task_runner import TaskCancelledError, TaskRunner
-from pixlstash.tasks.base_task import BaseTask, QueueType, TaskPriority
+from pixlstash.tasks.base_task import BaseTask, QueueType, TaskPriority, TaskStatus
+from pixlstash.tasks.description_task import DescriptionTask
+from pixlstash.tasks.device_release_task import DeviceReleaseTask
 from pixlstash.tasks.missing_ocr_finder import MissingOcrFinder
+from pixlstash.tasks.tag_task import TagTask
 from pixlstash.tasks.task_type import TaskType
+from pixlstash.utils.unprocessable_image_registry import UnprocessableImageRegistry
 from pixlstash.vault import Vault
 
 
@@ -568,6 +578,35 @@ def test_the_idle_sweep_runs_with_nothing_polling(monkeypatch, tmp_path):
     )
 
 
+def _started_vault(**fields):
+    """The slice of a running ``Vault`` that ``stop`` reads."""
+    return SimpleNamespace(
+        **{
+            "_changed_tags_notify_lock": threading.Lock(),
+            "_changed_tags_flush_timer": None,
+            "_changed_tags_pending_ids": set(),
+            "_started": True,
+            "_idle_release_stop": threading.Event(),
+            "_idle_release_thread": SimpleNamespace(join=lambda timeout: None),
+            "training_service": None,
+            "_ref_folder_watcher": None,
+            "_model_folder_watcher": None,
+            "_work_planner": None,
+            "_arbiter": ResourceArbiter(_NoCard(), usage=lambda: None),
+            "_yield_gpu": None,
+            "_on_resource_lease": None,
+            "_task_runner": SimpleNamespace(
+                stop=lambda: None, gpu_worker_alive=lambda: False
+            ),
+            "_engine_build_lock": threading.Lock(),
+            "_disable_background_workers": False,
+            "_engine": None,
+            "db": None,
+            **fields,
+        }
+    )
+
+
 def test_stop_leaves_the_models_to_a_worker_that_outlived_the_wait(monkeypatch):
     """``TaskRunner.stop()`` gives up after 60 s; a flush beside it would crash."""
     released = []
@@ -575,23 +614,328 @@ def test_stop_leaves_the_models_to_a_worker_that_outlived_the_wait(monkeypatch):
         "pixlstash.vault.FaceExtractionTask.release_detection_models",
         lambda: released.append("faces"),
     )
+    for cls in (TagTask, DescriptionTask):
+        copy = SimpleNamespace(close=lambda name=cls.__name__: released.append(name))
+        monkeypatch.setattr(cls, "_cpu_spillover_engine", copy)
     for alive in (True, False):
-        vault = SimpleNamespace(
-            _changed_tags_notify_lock=threading.Lock(),
-            _changed_tags_flush_timer=None,
-            _changed_tags_pending_ids=set(),
-            _started=False,
-            _task_runner=SimpleNamespace(gpu_worker_alive=lambda alive=alive: alive),
-            _engine_build_lock=threading.Lock(),
-            _disable_background_workers=False,
+        vault = _started_vault(
+            _task_runner=SimpleNamespace(
+                stop=lambda: None, gpu_worker_alive=lambda alive=alive: alive
+            ),
             _engine=SimpleNamespace(close=lambda: released.append("engine")),
-            db=None,
         )
         Vault.stop(vault)
         assert vault._engine is None
         if alive:
             assert released == [], "flushed beside a worker that is still running"
-    assert released == ["faces", "engine"], "a stopped runner releases as before"
+    assert released == ["faces", "TagTask", "DescriptionTask", "engine"], (
+        "a stopped runner releases them all"
+    )
+
+
+# ── the CPU copy of a tagger or captioner the GPU had no room for ──────────
+# It is loaded once for a run of spilled batches, and the vault frees it.
+
+
+class _CpuEngine:
+    """The CPU copy, and the workflow it runs: a batch takes a minute."""
+
+    is_pixlstash_tagger_enabled = False
+    tagger_settings = {"active_description_plugin": "example"}
+    undesired_tags = ()
+
+    def __init__(self, clock):
+        self.tagging_workflow = self.description_workflow = self
+        self.clock = clock
+        self.in_batch = threading.Event()
+        self.go_on = threading.Event()
+        self.go_on.set()
+        self.closed_on = []
+
+    def _run_batch(self, *_args, **_kwargs):
+        self.in_batch.set()
+        self.go_on.wait(5)
+        self.clock.now += 60
+        return {}
+
+    tag_images = generate_batch = _run_batch
+
+    def close(self):
+        _record_thread(self.closed_on)()
+
+    def active_plugin_name(self, engine_override=None):
+        return "example"
+
+    def whole_face_crop(self):
+        return False
+
+    def full_pass_input(self, image, engine_override=None):
+        return None
+
+    def active_model_version(self, engine_override=None):
+        return None
+
+    def pixlstash_tagger_image_size_quality_crop(self):
+        return 32
+
+    def set_tagger_settings(self, settings):
+        pass
+
+    def set_undesired_tags(self, tags):
+        pass
+
+    def ensure_active_plugin_ready(self, engine_override=None):
+        pass
+
+    def estimated_incremental_vram_mb(self, count):
+        return 0
+
+    estimate_vram_mb = estimated_incremental_vram_mb
+
+
+@pytest.fixture(params=[TagTask, DescriptionTask], ids=lambda cls: cls.__name__)
+def spilling(request, monkeypatch):
+    """A runner on a full GPU, so every batch of the task class spills."""
+
+    class _FullCard(ResourceArbiter):
+        def try_light(self, *args, **kwargs):
+            return None
+
+    task_cls = request.param
+    clock = SimpleNamespace(now=1000.0)
+    loaded = []
+
+    def load(**_kwargs):
+        loaded.append(_CpuEngine(clock))
+        return loaded[-1]
+
+    module = sys.modules[task_cls.__module__]
+    monkeypatch.setattr(module, "time", SimpleNamespace(perf_counter=lambda: clock.now))
+    monkeypatch.setattr(
+        registry,
+        "get_tagger_plugin_manager",
+        # A plugin nobody knows may always spill.
+        lambda: SimpleNamespace(get_plugin=lambda name: None),
+    )
+    monkeypatch.setattr(module, "locked_picture_ids", lambda *args: set())
+    monkeypatch.setattr(InferenceEngine, "create", staticmethod(load))
+    for cls in (TagTask, DescriptionTask):
+        monkeypatch.setattr(cls, "_cpu_spillover_engine", None)
+        monkeypatch.setattr(cls, "_cpu_spillover_last_used_at", 0.0)
+    db = SimpleNamespace(
+        image_root=None,
+        run_task=lambda *args, **kwargs: [],
+        run_immediate_read_task=lambda *args, **kwargs: {},
+        unprocessable_images=UnprocessableImageRegistry(),
+    )
+    runner = TaskRunner(
+        name="spill-test",
+        resource_arbiter=_FullCard(_NoCard(), usage=lambda: None),
+    )
+
+    def submit():
+        picture = Picture(id=1, file_path="/nonexistent/example.png")
+        task = task_cls(db, _CpuEngine(clock), [picture])
+        runner.submit(task)
+        return task
+
+    def run_batch():
+        task = submit()
+        assert task._done_event.wait(30)
+        assert task.status is TaskStatus.COMPLETED, task.error
+
+    def idle_timer_tick():
+        """One turn of the vault's timer, with "keep models in memory" on."""
+        turns = iter([False, True])
+        vault = _vault_on(
+            runner,
+            None,
+            _keep_models_in_memory=True,
+            _idle_release_stop=SimpleNamespace(wait=lambda _s: next(turns)),
+        )
+        vault._queue_idle_cpu_spillover_release = lambda: (
+            Vault._queue_idle_cpu_spillover_release(vault)
+        )
+        Vault._idle_release_loop(vault)
+
+    def drain():
+        """Wait for everything queued on the GPU worker so far."""
+        last = DeviceReleaseTask("Drain", lambda: None, cpu_only=True)
+        runner.submit(last)
+        assert last.wait(30)
+
+    runner.start()
+    yield SimpleNamespace(
+        clock=clock,
+        loaded=loaded,
+        runner=runner,
+        submit=submit,
+        run_batch=run_batch,
+        idle_timer_tick=idle_timer_tick,
+        drain=drain,
+    )
+    for engine in loaded:
+        engine.go_on.set()
+    runner.stop()
+
+
+def test_long_spilled_batches_share_one_cpu_copy(spilling):
+    """Each batch is longer than the time after which a copy counts as idle,
+    and so is the wait between them."""
+    spilling.run_batch()
+    spilling.clock.now += 60
+    spilling.run_batch()
+    assert len(spilling.loaded) == 1, "the second batch loaded the model again"
+    assert spilling.loaded[0].closed_on == []
+
+
+@pytest.mark.parametrize(
+    "total_mb, may_spill, closes, runs",
+    [
+        pytest.param(9_000, True, True, True, id="room for one"),
+        pytest.param(7_000, True, True, False, id="room for none"),
+        pytest.param(9_000, False, False, False, id="never spills"),
+        pytest.param(20_000, True, False, True, id="room for all"),
+    ],
+)
+def test_a_spill_with_no_free_ram_closes_the_kept_copies_first(
+    spilling, monkeypatch, total_mb, may_spill, closes, runs
+):
+    """Each copy and the next load take 3000 MB. The tagger's copy goes for a
+    captioner too, and nothing is closed for a plugin that never spills."""
+    spilling.run_batch()
+    kept = [spilling.loaded[0], _CpuEngine(spilling.clock)]
+    for cls in (TagTask, DescriptionTask):
+        if cls._cpu_spillover_engine is None:
+            monkeypatch.setattr(cls, "_cpu_spillover_engine", kept[1])
+    plugin = SimpleNamespace(
+        cpu_spillover=may_spill,
+        default_params=dict,
+        estimated_cpu_ram_mb=lambda params: 3_000,
+    )
+    monkeypatch.setattr(
+        registry,
+        "get_tagger_plugin_manager",
+        lambda: SimpleNamespace(get_plugin=lambda name: plugin),
+    )
+    monkeypatch.setattr(
+        ledger,
+        "ram",
+        lambda: {
+            "total_mb": total_mb,
+            "available_mb": total_mb - 3_000 * sum(not e.closed_on for e in kept),
+        },
+    )
+
+    batch = spilling.submit()
+    assert _until(
+        lambda: batch._done_event.is_set() or batch.id in spilling.runner._requeued
+    )
+    assert [bool(engine.closed_on) for engine in kept] == [closes, closes]
+    assert batch._done_event.is_set() is runs
+
+
+def test_the_idle_timer_frees_the_cpu_copy_once_no_batch_uses_it(spilling):
+    """With "keep models in memory" on too, and while the GPU is refused."""
+    spilling.run_batch()
+    engine = spilling.loaded[0]
+    spilling.idle_timer_tick()
+    spilling.drain()
+    assert engine.closed_on == [], "freed between two batches"
+
+    spilling.clock.now += 60
+    spilling.idle_timer_tick()
+    spilling.drain()
+    assert engine.closed_on == ["spill-test-gpu"]
+    spilling.run_batch()
+    assert len(spilling.loaded) == 2, "the next batch ran on the closed copy"
+
+
+def test_the_idle_timer_leaves_a_cpu_copy_in_use(spilling):
+    spilling.run_batch()
+    engine = spilling.loaded[0]
+    engine.in_batch.clear()
+    engine.go_on.clear()
+    batch = spilling.submit()
+    assert engine.in_batch.wait(5)
+    spilling.clock.now += 60
+
+    spilling.idle_timer_tick()
+    assert engine.closed_on == [], "closed under the batch that runs on it"
+    engine.go_on.set()
+    assert batch._done_event.wait(30)
+    spilling.drain()
+    assert engine.closed_on == [], "closed as its batch ended"
+
+
+def test_unloading_the_models_frees_the_cpu_copy(spilling, monkeypatch):
+    """Whatever its age: the owner, or another tenant, asked for the memory."""
+    for release in (
+        "unload_loaded_tagger_plugins",
+        "FaceExtractionTask.release_detection_models",
+        "ImageEmbeddingTask.release_models",
+    ):
+        monkeypatch.setattr(f"pixlstash.vault.{release}", lambda: None)
+    spilling.run_batch()
+    Vault.unload_models(
+        SimpleNamespace(_engine=SimpleNamespace(aggressive_unload=lambda: None))
+    )
+    assert len(spilling.loaded[0].closed_on) == 1
+
+
+def test_closing_a_vault_that_never_started_leaves_a_cpu_copy_in_use(
+    spilling, tmp_path
+):
+    """A failed library switch closes the new vault, which no worker ever used,
+    while the old library's worker may still run a batch on the copy."""
+    spilling.run_batch()
+    engine = spilling.loaded[0]
+    engine.in_batch.clear()
+    engine.go_on.clear()
+    batch = spilling.submit()
+    assert engine.in_batch.wait(5)
+
+    Vault(image_root=str(tmp_path), disable_background_workers=False).close()
+    assert engine.closed_on == [], "closed under the batch that runs on it"
+    engine.go_on.set()
+    assert batch._done_event.wait(30)
+
+
+def test_a_captioner_kept_past_a_library_switch_reads_the_new_folder(
+    monkeypatch, tmp_path
+):
+    """``Vault.stop`` leaves the copy open when the GPU worker outlived the wait
+    or CUDA is suspended, and the next library's batch then runs on it."""
+    loaded, folders = [], []
+
+    def load(image_root, **_kwargs):
+        loaded.append(InferenceEngine("cpu", *[None] * 7, image_root=image_root))
+        return loaded[-1]
+
+    def caption(workflow, *_args, **_kwargs):
+        folders.append(workflow._image_root)
+        return {}
+
+    monkeypatch.setattr(InferenceEngine, "create", staticmethod(load))
+    monkeypatch.setattr(DescriptionWorkflow, "generate_batch", caption)
+    monkeypatch.setattr(DescriptionTask, "_cpu_spillover_engine", None)
+    monkeypatch.setattr("pixlstash.vault.cuda_checkpoint.suspended", lambda: True)
+    roots = [str(tmp_path / "old"), str(tmp_path / "new")]
+    for root in roots:
+        db = SimpleNamespace(
+            image_root=root,
+            run_task=lambda *args, **kwargs: [],
+            run_immediate_read_task=lambda *args, **kwargs: set(),
+            unprocessable_images=UnprocessableImageRegistry(),
+        )
+        picture = Picture(id=1, file_path="example.png")
+        task = DescriptionTask(db, SimpleNamespace(tagger_settings={}), [picture])
+        task.enable_cpu_spillover()
+        task.run()
+        assert task.status is TaskStatus.COMPLETED, task.error
+        Vault.stop(_started_vault())
+    assert len(loaded) == 1, "the switch did not keep the copy"
+    assert folders == roots
 
 
 def test_a_task_requeued_as_the_runner_stops_is_cancelled_not_stranded():

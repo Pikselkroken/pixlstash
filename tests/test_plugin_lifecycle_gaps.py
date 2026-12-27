@@ -9,7 +9,7 @@ Two gaps this pins, both "the contract declares a method and nothing calls it":
   vault's idle sweep, which is the process-wide decision; hanging it off
   ``InferenceEngine.close()`` would have made reaping a throwaway CPU spillover
   engine unload the *GPU* engine's plugins, because the registry is bound to
-  the vault's engine and the spillover reap runs before every batch.
+  the vault's engine and the spillover reap runs between its batches.
 * ``estimated_vram_mb()`` existed and was never called: the description gate
   charged the Florence-2 figure whichever plugin was about to run, so it billed
   for a model that was not loading and nothing for the one that was.

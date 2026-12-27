@@ -704,9 +704,13 @@ class TagTask(BaseTask):
         return QueueType.GPU
 
     def allow_cpu_spillover(self) -> bool:
+        # Not at the top: the vault imports this module.
+        from pixlstash.vault import release_cpu_spillover_engines
+
         return plugin_allows_cpu_spillover(
             self._tagging_workflow.active_plugin_name(self._engine_override),
             self._tagging_workflow.tagger_settings,
+            make_room=lambda: release_cpu_spillover_engines(force=True),
         )
 
     def enable_cpu_spillover(self) -> None:
@@ -1096,7 +1100,6 @@ class TagTask(BaseTask):
             pic_by_path[file_path] = pic
 
         tagged_pictures = []
-        self.release_idle_cpu_spillover_engine(force=False)
         active_workflow: TaggingWorkflow = self._tagging_workflow
         cpu_spillover_engine = None
         if self._cpu_spillover_enabled:
@@ -1456,9 +1459,10 @@ class TagTask(BaseTask):
                         )
         finally:
             if cpu_spillover_engine is not None:
+                # On the class, where release_idle_cpu_spillover_engine reads
+                # it. The vault frees the engine once it is idle.
                 with self._cpu_spillover_lock:
-                    self._cpu_spillover_last_used_at = time.perf_counter()
-                self.release_idle_cpu_spillover_engine(force=False)
+                    type(self)._cpu_spillover_last_used_at = time.perf_counter()
 
         return tagged_pictures
 
