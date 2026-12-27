@@ -157,6 +157,7 @@ function createSyncScheduler() {
  * @param {Object} deps.grid                        Imperative grid API (the ImageGrid template-ref's exposed methods, or spies in tests). Expected: insertGridImagesById, refreshGridImage, refreshSmartScoreForImage, refreshStackFacets, refreshSetIds, applyRotatedCards, refetchInPlace, removeImagesById, isImagesLoading, isSearchResultsActive, hasPendingGridImages, isLightboxOpen, markLightboxDeferredRefresh.
  * @param {Object} deps.wsStore                     useWsStore instance (pill ids + setters).
  * @param {(fields: string[]) => boolean} deps.pictureChangeAffectsView
+ * @param {() => boolean} deps.viewReadsRatingOrFaces
  * @param {() => string} deps.getSelectedSort       Active sort key (e.g. "SMART_SCORE", "DATE_TAKEN").
  * @param {Object} [deps.logger]                    console-like; defaults to console.
  * @param {() => void} [deps.reload]                Full-reload fallback.
@@ -169,6 +170,7 @@ export function useGridRealtimeSync(deps) {
     grid,
     wsStore,
     pictureChangeAffectsView,
+    viewReadsRatingOrFaces,
     getSelectedSort,
     logger = console,
     reload = () => {},
@@ -570,6 +572,15 @@ export function useGridRealtimeSync(deps) {
     // MAX_TARGETED_UPDATE (see flushCoalesced), so many sub-cap events whose
     // distinct ids sum past 50 still escalate to a single reload there.
     enqueueUpdated(pictureIds, fields);
+    // The refresh above leaves every card where it is. Where the view reads
+    // what a rating or a face edit changes, offer the reload as well.
+    if (
+      !fields.length &&
+      viewReadsRatingOrFaces() &&
+      !deferWhileLightboxOpen()
+    ) {
+      enqueueSortPill(pictureIds);
+    }
     return { action: TARGETED, reason: "foreign-ui-updated" };
   }
 

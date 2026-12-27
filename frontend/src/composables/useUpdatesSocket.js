@@ -286,6 +286,21 @@ export function useUpdatesSocket({
     return fields.some(pictureChangeFieldAffectsView);
   }
 
+  // True when a rating, a heart or a face changed elsewhere can move a card in
+  // this view, or take one in or out. Those edits name no field.
+  function viewReadsRatingOrFaces() {
+    return (
+      sortStore.selectedSort === "SCORE" ||
+      sortStore.selectedSort === "CHARACTER_LIKENESS" ||
+      filterStore.minScoreFilter != null ||
+      filterStore.maxScoreFilter != null ||
+      filterStore.unscoredOnlyFilter ||
+      filterStore.favouriteOnlyFilter ||
+      filterStore.faceBboxFilter != null ||
+      filterStore.noCharacterFilter
+    );
+  }
+
   function sendUpdatesFilters() {
     if (!updatesSocket) return;
     if (updatesSocket.readyState !== WebSocket.OPEN) return;
@@ -356,6 +371,7 @@ export function useUpdatesSocket({
     grid: gridApi,
     wsStore,
     pictureChangeAffectsView,
+    viewReadsRatingOrFaces,
     getSelectedSort: () => sortStore.selectedSort,
     reload: fullGridReload,
     refreshSidebar: (flash) => refreshSidebarPicturesDebounced(flash),

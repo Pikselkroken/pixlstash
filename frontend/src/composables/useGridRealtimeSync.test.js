@@ -52,6 +52,7 @@ function makeHarness(overrides = {}) {
     grid,
     wsStore,
     pictureChangeAffectsView,
+    viewReadsRatingOrFaces: () => overrides.readsRating === true,
     getSelectedSort: () => selectedSort.value,
     logger: { warn: vi.fn() },
     reload,
@@ -149,6 +150,37 @@ describe("useGridRealtimeSync decision table", () => {
     expect(h.grid.refreshGridImage).toHaveBeenCalledWith(3);
     expect(h.grid.refreshGridImage).toHaveBeenCalledWith(4);
   });
+
+  // A rating or a heart names no field, and the card refresh moves no card.
+  it.each([
+    ["reads ratings", { readsRating: true }, true, false],
+    ["does not read ratings", {}, false, false],
+    [
+      "reads ratings behind an open lightbox",
+      { readsRating: true, lightboxOpen: true },
+      false,
+      true,
+    ],
+  ])(
+    "foreign-ui rating in a view that %s",
+    (_name, overrides, offersRefresh, deferred) => {
+      h = makeHarness(overrides);
+      h.sync.handleMessage({
+        type: "pictures_changed",
+        source: "ui",
+        origin_client_id: OTHER_ID,
+        picture_ids: [3],
+        change_kind: "updated",
+      });
+      expect(h.grid.refreshGridImage).toHaveBeenCalledWith(3);
+      expect(h.wsStore.addSortChangedExternalIds.mock.calls).toEqual(
+        offersRefresh ? [[[3]]] : [],
+      );
+      expect(h.grid.markLightboxDeferredRefresh).toHaveBeenCalledTimes(
+        deferred ? 1 : 0,
+      );
+    },
+  );
 
   it("foreign-ui updated with sort-field change -> reposition", () => {
     h.selectedSort.value = "SMART_SCORE";
@@ -972,6 +1004,7 @@ function makeCoalescingHarness(overrides = {}) {
     grid,
     wsStore,
     pictureChangeAffectsView,
+    viewReadsRatingOrFaces: () => false,
     getSelectedSort: () => selectedSort.value,
     logger: { warn: vi.fn() },
     reload,

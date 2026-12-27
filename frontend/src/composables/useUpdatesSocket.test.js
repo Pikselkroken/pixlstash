@@ -82,6 +82,8 @@ import { useNoticeStore } from "../stores/useNoticeStore";
 import { useWsStore } from "../stores/useWsStore";
 import { useTasksStore } from "../stores/useTasksStore";
 import { useGridStore } from "../stores/useGridStore";
+import { useFilterStore } from "../stores/useFilterStore";
+import { useSortStore } from "../stores/useSortStore";
 import { useSelectionStore } from "../stores/useSelectionStore";
 import { useWorkflowsStore } from "../stores/useWorkflowsStore";
 import { useModelShelfStore } from "../stores/useModelShelfStore";
@@ -1283,6 +1285,22 @@ describe("useUpdatesSocket: pictures were rated (#3826)", () => {
     receive(rated({ change_kind: "removed" }));
     receive(rated({ fields: ["detections"] }));
     expect(wsStore.wsRatingUpdate.key).toBe(0);
+  });
+});
+
+describe("useUpdatesSocket: which views a rating or a face can change", () => {
+  it.each([
+    ["sorted by rating", () => (useSortStore().selectedSort = "SCORE")],
+    ["from two stars up", () => (useFilterStore().minScoreFilter = 2)],
+    ["only unrated", () => (useFilterStore().unscoredOnlyFilter = true)],
+    ["only favourites", () => (useFilterStore().favouriteOnlyFilter = true)],
+    ["without a person", () => (useFilterStore().noCharacterFilter = true)],
+  ])("%s", (_name, arrange) => {
+    connect();
+    useSortStore().selectedSort = "DATE";
+    expect(realtimeDeps.viewReadsRatingOrFaces()).toBe(false);
+    arrange();
+    expect(realtimeDeps.viewReadsRatingOrFaces()).toBe(true);
   });
 });
 
