@@ -317,7 +317,10 @@ def test_585_thumbnail_task_suppresses_corrupt_image(tmp_path):
 
     with Vault(image_root=str(tmp_path)) as vault:
         pic_id = _seed_picture(vault, corrupt_path)
-        held = vault.db.unprocessable_images.active_suppressed_ids
+
+        def remaining():
+            progress = vault._build_worker_progress_snapshot()
+            return progress[TaskType.THUMBNAIL_GENERATION.value]["remaining"]
 
         # The finder selects it (thumbnail_width is NULL) and builds a task,
         # and the "Upgrading thumbnails" progress count sees it as remaining.
@@ -325,7 +328,7 @@ def test_585_thumbnail_task_suppresses_corrupt_image(tmp_path):
         task = finder.find_task()
         assert task is not None
         assert task.params["picture_ids"] == [pic_id]
-        assert vault.db.run_task(vault._count_missing_thumbnails, held()) == 1
+        assert remaining() == 1
 
         # The task fails to decode the source: no columns are written...
         result = task._run_task()
@@ -337,7 +340,7 @@ def test_585_thumbnail_task_suppresses_corrupt_image(tmp_path):
         assert vault.db.unprocessable_images.is_suppressed(pic_id)
         finder.on_task_complete(task, None)
         assert finder.find_task() is None
-        assert vault.db.run_task(vault._count_missing_thumbnails, held()) == 0
+        assert remaining() == 0
 
 
 def test_585_quality_metadata_backfill_marks_instead_of_raising(tmp_path):
@@ -1174,6 +1177,16 @@ def _give_a_text_score(session, picture_id):
     session.get(Picture, picture_id).text_score = 0.5
 
 
+def _worker_count(worker_type):
+    """The query behind *worker_type*'s "remaining" number in the Tasks tab."""
+
+    def _count(vault, session, held):
+        missing, _totals = vault._count_picture_work(session, held, "buffalo_l")
+        return missing[worker_type]
+
+    return _count
+
+
 # Each query that leaves out the held set, with what a picture needs to be its
 # work. A finder's query returns the pictures it picks, a counter's a number.
 _HELD_SET_QUERIES = [
@@ -1200,7 +1213,7 @@ _HELD_SET_QUERIES = [
     ),
     pytest.param(
         _give_a_thumbnail,
-        lambda vault, session, held: vault._count_missing_colour_shares(session, held),
+        _worker_count(TaskType.COLOUR_SHARES),
         id="colour-shares-count",
     ),
     pytest.param(
@@ -1212,14 +1225,12 @@ _HELD_SET_QUERIES = [
     ),
     pytest.param(
         _give_a_face,
-        lambda vault, session, held: vault._count_missing_drawn_faces(session, held),
+        _worker_count(TaskType.DRAWN_FACES),
         id="drawn-faces-count",
     ),
     pytest.param(
         None,
-        lambda vault, session, held: vault._count_missing_feature_extractions(
-            session, held
-        ),
+        _worker_count(TaskType.FACE_EXTRACTION),
         id="face-extraction-count",
     ),
     pytest.param(
@@ -1238,7 +1249,7 @@ _HELD_SET_QUERIES = [
     ),
     pytest.param(
         None,
-        lambda vault, session, held: vault._count_missing_orientations(session, held),
+        _worker_count(TaskType.ORIENTATION),
         id="orientation-count",
     ),
     pytest.param(
@@ -1257,7 +1268,7 @@ _HELD_SET_QUERIES = [
     ),
     pytest.param(
         None,
-        lambda vault, session, held: vault._count_missing_thumbnails(session, held),
+        _worker_count(TaskType.THUMBNAIL_GENERATION),
         id="thumbnails-count",
     ),
     pytest.param(
@@ -1276,7 +1287,7 @@ _HELD_SET_QUERIES = [
     ),
     pytest.param(
         None,
-        lambda vault, session, held: vault._count_missing_quality(session, held),
+        _worker_count(TaskType.QUALITY),
         id="quality-count",
     ),
     pytest.param(
@@ -1288,7 +1299,7 @@ _HELD_SET_QUERIES = [
     ),
     pytest.param(
         None,
-        lambda vault, session, held: vault._count_missing_text_score(session, held),
+        _worker_count(TaskType.TEXT_SCORE),
         id="text-score-count",
     ),
     pytest.param(
@@ -1300,7 +1311,7 @@ _HELD_SET_QUERIES = [
     ),
     pytest.param(
         None,
-        lambda vault, session, held: vault._count_missing_descriptions(session, held),
+        _worker_count(TaskType.DESCRIPTION),
         id="description-count",
     ),
     pytest.param(
@@ -1312,9 +1323,7 @@ _HELD_SET_QUERIES = [
     ),
     pytest.param(
         None,
-        lambda vault, session, held: vault._count_missing_comfyui_extraction(
-            session, held
-        ),
+        _worker_count(TaskType.COMFYUI_EXTRACTION),
         id="comfyui-count",
     ),
     pytest.param(
@@ -1326,7 +1335,7 @@ _HELD_SET_QUERIES = [
     ),
     pytest.param(
         _give_a_text_score,
-        lambda vault, session, held: vault._count_ocr_progress(session, held)[1],
+        _worker_count(TaskType.OCR),
         id="ocr-count",
     ),
 ]
@@ -1400,6 +1409,38 @@ def test_the_tag_and_text_embedding_rows_leave_out_a_held_picture(tmp_path):
         assert progress[TaskType.TAGGER.value]["remaining"] == 1
         assert progress[TaskType.TAG_PREDICTION_BACKFILL.value]["remaining"] == 1
         assert progress[TaskType.TEXT_EMBEDDING.value]["remaining"] == 1
+
+
+def test_the_progress_rows_read_the_whole_picture_table_once(tmp_path):
+    """The Tasks tab asks every two seconds, and each full read of a large
+    library's picture table takes tens of milliseconds."""
+    with Vault(image_root=str(tmp_path / "library")) as vault:
+        _seed_picture(vault, str(tmp_path / "a.jpg"))
+        ran = []
+
+        def _record(_conn, _cursor, statement, parameters, *_):
+            if "FROM picture" in statement:
+                ran.append((statement, parameters))
+
+        event.listen(vault.db._engine, "before_cursor_execute", _record)
+        try:
+            vault._build_worker_progress_snapshot()
+        finally:
+            event.remove(vault.db._engine, "before_cursor_execute", _record)
+
+        def _full_reads(session):
+            connection = session.connection()
+            return [
+                statement
+                for statement, parameters in ran
+                for step in connection.exec_driver_sql(
+                    f"EXPLAIN QUERY PLAN {statement}", parameters
+                )
+                if step[3] == "SCAN picture"
+            ]
+
+        full_reads = vault.db.run_task(_full_reads)
+        assert len(full_reads) == 1, full_reads
 
 
 def _await_a_prompt_match(session, picture_id):

@@ -89,13 +89,20 @@ class LikenessTask(BaseTask):
         return result or 0
 
     @staticmethod
+    def candidate_filter() -> tuple:
+        """The pictures that can be compared at all, as WHERE terms."""
+        return (
+            Picture.image_embedding.is_not(None),
+            Picture.likeness_parameters.is_not(None),
+            Picture.perceptual_hash.is_not(None),
+        )
+
+    @staticmethod
     def count_total_candidates(session: Session) -> int:
         result = session.exec(
             select(func.count())
             .select_from(Picture)
-            .where(Picture.image_embedding.is_not(None))
-            .where(Picture.likeness_parameters.is_not(None))
-            .where(Picture.perceptual_hash.is_not(None))
+            .where(*LikenessTask.candidate_filter())
         ).one()
         if isinstance(result, (tuple, list)):
             return result[0]

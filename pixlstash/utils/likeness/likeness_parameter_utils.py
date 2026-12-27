@@ -65,10 +65,10 @@ class LikenessParameterUtils:
         return LikenessParameterUtils._find_size_bin_batch(session, scan_limit)
 
     @staticmethod
-    def count_pending_parameters(
+    def pending_parameters_filter(
         session: Session, suppressed_ids: set[int] | None = None
-    ) -> int:
-        """Return a count of pictures missing likeness parameters.
+    ) -> tuple:
+        """The pictures missing likeness parameters, as WHERE terms.
 
         With all parameters written atomically, ``size_bin_index IS NULL`` is
         the single authoritative indicator.  Pictures without width/height are
@@ -78,22 +78,33 @@ class LikenessParameterUtils:
         The same holds for a picture in *suppressed_ids*, the unprocessable
         image registry's held set, until it has a quality score.
         """
-        stmt = (
-            select(func.count())
-            .select_from(Picture)
-            .where(Picture.size_bin_index.is_(None))
-            .where(Picture.width.is_not(None))
-            .where(Picture.height.is_not(None))
-            .where(Picture.deleted.is_(False))
+        terms = (
+            Picture.size_bin_index.is_(None),
+            Picture.width.is_not(None),
+            Picture.height.is_not(None),
+            Picture.deleted.is_(False),
         )
-        if suppressed_ids:
-            stmt = stmt.where(
-                or_(
-                    Picture.id.notin_(scope_id_subquery(session, suppressed_ids)),
-                    LikenessParameterUtils._quality_done(),
-                )
-            )
-        result = session.exec(stmt).one()
+        if not suppressed_ids:
+            return terms
+        return (
+            *terms,
+            or_(
+                Picture.id.notin_(scope_id_subquery(session, suppressed_ids)),
+                LikenessParameterUtils._quality_done(),
+            ),
+        )
+
+    @staticmethod
+    def count_pending_parameters(
+        session: Session, suppressed_ids: set[int] | None = None
+    ) -> int:
+        """Return a count of pictures missing likeness parameters."""
+        terms = LikenessParameterUtils.pending_parameters_filter(
+            session, suppressed_ids
+        )
+        result = session.exec(
+            select(func.count()).select_from(Picture).where(*terms)
+        ).one()
         if isinstance(result, (tuple, list)):
             return result[0]
         return result or 0

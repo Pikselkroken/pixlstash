@@ -1601,15 +1601,20 @@ def unstack_in_session(
 # --- The cohesion cache write path ------------------------------------------
 
 
-def stale_cohesion_stack_ids_in_session(session: Session, limit: int) -> list[int]:
+def stale_cohesion_stack_ids_in_session(
+    session: Session, limit: int, stack_ids: Optional[list[int]] = None
+) -> list[int]:
     """Up to *limit* live stacks whose cached cohesion row is missing or stale.
+
+    *stack_ids* is :func:`live_stack_ids_in_session`, when the caller has it.
 
     The finder's query. Database triggers delete the derived row whenever an
     input changes, including a hash arriving after an unhashed row was cached.
     Presence is therefore validity and absence is the only stale state; the
     finder never needs to reread every member hash merely to validate a hit.
     """
-    stack_ids = live_stack_ids_in_session(session)
+    if stack_ids is None:
+        stack_ids = live_stack_ids_in_session(session)
     if not stack_ids:
         return []
     cached: set[int] = set()

@@ -7,7 +7,6 @@ import os
 import threading
 from typing import TYPE_CHECKING
 
-from sqlalchemy import func
 from sqlalchemy.orm import load_only
 from sqlmodel import Session, select
 
@@ -195,11 +194,8 @@ class OcrTask(BaseTask):
 
     @staticmethod
     def _unread_query(query):
-        return (
-            query.where(Picture.ocr_text.is_(None))
-            .where(Picture.text_score >= OCR_MIN_TEXT_SCORE)
-            .where(Picture.deleted.is_(False))
-            .where(Picture.file_path.is_not(None))
+        return query.where(Picture.ocr_text.is_(None)).where(
+            *OcrTask.candidate_filter()
         )
 
     @staticmethod
@@ -222,18 +218,10 @@ class OcrTask(BaseTask):
         return session.exec(stmt.order_by(Picture.text_score.desc()).limit(limit)).all()
 
     @staticmethod
-    def count_progress(
-        session: Session, suppressed_ids: set[int] | None = None
-    ) -> tuple[int, int]:
-        """Return ``(qualifying, unread)``: pictures worth reading, and those not
-        yet read, leaving out *suppressed_ids*."""
-        stmt = (
-            select(func.count(), func.count(Picture.ocr_text))
-            .select_from(Picture)
-            .where(Picture.text_score >= OCR_MIN_TEXT_SCORE)
-            .where(Picture.deleted.is_(False))
-            .where(Picture.file_path.is_not(None))
+    def candidate_filter() -> tuple:
+        """The pictures worth reading, read or not, as WHERE terms."""
+        return (
+            Picture.text_score >= OCR_MIN_TEXT_SCORE,
+            Picture.deleted.is_(False),
+            Picture.file_path.is_not(None),
         )
-        stmt = without_ids(stmt, session, suppressed_ids, Picture.id)
-        qualifying, read = session.exec(stmt).one()
-        return int(qualifying or 0), int((qualifying or 0) - (read or 0))

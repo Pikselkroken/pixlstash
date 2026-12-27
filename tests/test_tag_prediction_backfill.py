@@ -71,6 +71,11 @@ def _add_picture(session, file_path, tags=(), predictions=(), deleted=False):
     return pic.id
 
 
+def _remaining(session):
+    missing, _totals = Vault._count_picture_work(session, set(), "buffalo_l")
+    return missing[TaskType.TAG_PREDICTION_BACKFILL]
+
+
 def test_finder_selects_only_tagged_pictures_without_predictions(tmp_path):
     engine = _make_engine(tmp_path)
     with Session(engine) as session:
@@ -88,8 +93,7 @@ def test_finder_selects_only_tagged_pictures_without_predictions(tmp_path):
         found = MissingTagPredictionFinder._fetch_missing_predictions(session, 100)
         assert [p.id for p in found] == [target]
 
-        count = Vault._count_missing_tag_predictions(session)
-        assert count == 1
+        assert _remaining(session) == 1
 
 
 def test_backfill_writes_predictions_without_touching_tags(tmp_path):
@@ -151,7 +155,7 @@ def test_backfill_marks_unscored_pictures_so_they_drop_out(tmp_path):
         # It now has a prediction, so the finder no longer selects it.
         found = MissingTagPredictionFinder._fetch_missing_predictions(session, 100)
         assert pic_id not in [p.id for p in found]
-        assert Vault._count_missing_tag_predictions(session) == 0
+        assert _remaining(session) == 0
 
 
 class _RecordingWorkflow:
