@@ -470,6 +470,18 @@ def test_a_clip_shorter_than_the_strip_repeats_frames(tmp_path):
     assert abs(_mean(frames[-1]) - _shade(4)) < 3
 
 
+def test_a_long_clips_strip_is_read_from_the_open_file(tmp_path, monkeypatch):
+    """A tile near the start opens the clip again. That must be the file the
+    caller checked and holds open, not whatever is at the path by then."""
+    monkeypatch.setattr(video_utils, "STORYBOARD_READ_THROUGH_MAX_FRAMES", 0)
+    checked = _write_clip(str(tmp_path / "checked.mp4"), 30)
+    now_at_the_path = _write_clip(str(tmp_path / "clip.mp4"), 2)
+    with open(checked, "rb") as handle:
+        frames = VideoUtils.extract_storyboard_frames(now_at_the_path, 4, handle)
+    # The path's own clip is over after its second frame, at shade 8.
+    assert [round(_mean(frame) / 8) for frame in frames] == [0, 10, 20, 29]
+
+
 def test_one_unreadable_frame_refuses_the_whole_strip(tmp_path, monkeypatch, caplog):
     clip = _write_clip(str(tmp_path / "broken.mp4"), 30)
     real = cv2.VideoCapture
