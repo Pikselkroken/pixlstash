@@ -302,6 +302,19 @@ describe("the lightbox toolbar on a narrow column", () => {
     expect(row.text()).toContain("Compare the two pictures picked");
   });
 
+  it("puts keyboard focus on the picture when its Full screen row goes", async () => {
+    const wrapper = await openMeasured();
+    await openMenu(wrapper);
+    const row = wrapper.find(".lightbox-overflow-fullscreen").element;
+    row.focus();
+    row.click();
+    await flush();
+    expect(row.isConnected).toBe(false);
+    expect(document.activeElement).toBe(
+      wrapper.find(".lightbox-canvas").element,
+    );
+  });
+
   it("moves between the ⋯ rows with the arrows, not between pictures", async () => {
     const wrapper = await openMeasured();
     const before = wrapper.find(".lightbox-position").text();

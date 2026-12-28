@@ -347,6 +347,7 @@
               aria-keyshortcuts="F"
               @click.stop="
                 close({ focusTrigger: false });
+                lightboxCanvasRef?.focus();
                 toggleFullscreen();
               "
             >
