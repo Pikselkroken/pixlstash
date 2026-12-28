@@ -595,12 +595,14 @@ def test_full_restore_keeps_a_snapshot_made_while_it_waits_for_tasks(
 
 @pytest.mark.parametrize("removed_by", ["the next daily snapshot", "a request"])
 def test_full_restore_keeps_its_snapshot_until_it_ends(
-    server, task_runner, monkeypatch, removed_by
+    server, task_runner, monkeypatch, caplog, removed_by
 ):
     """The restore copies skin detail maps from the snapshot after the swap.
     Wrong if the snapshot can be removed before that: the restore then reports
     success, and a layer deleted since the snapshot comes back without its map.
+    Wrong too if the log shows the refused request as an error.
     """
+    caplog.set_level(logging.INFO, logger="pixlstash.database")
     monkeypatch.setattr(snapshot_service_module, "GFS_KEEP_DAILY", 1)
     skin_map = Path(
         server.vault.image_root, snapshot_service_module.SKIN_DETAIL_DIR, "3", "a.npz"
@@ -638,6 +640,8 @@ def test_full_restore_keeps_its_snapshot_until_it_ends(
     assert listed_id() is not None
     assert not server.auth.is_auth_closed_for_restore()
     assert _live_picture_paths(server) == {"kept.jpg"}
+    refusals = [r.levelname for r in caplog.records if "being restored" in r.message]
+    assert refusals == (["INFO"] if removed_by == "a request" else [])
 
     # Only while the restore runs: afterwards it goes like any other.
     owner = _owner(server)

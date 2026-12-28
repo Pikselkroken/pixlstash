@@ -15,6 +15,7 @@ import uuid
 from datetime import datetime, timezone
 from typing import TYPE_CHECKING, Optional
 
+from fastapi import HTTPException
 from sqlalchemy import bindparam as sa_bindparam, update as sa_update
 from sqlmodel import select
 
@@ -454,19 +455,17 @@ class SnapshotService:
             True if the snapshot was found and deleted, False otherwise.
 
         Raises:
-            RestoreInProgressError: If a full restore of this snapshot is
-                running; it still needs the snapshot's files.
+            HTTPException: 409 if a full restore of this snapshot is running;
+                it still needs the snapshot's files.
         """
-        # Imported here because the restore package imports this module.
-        from pixlstash.services.restore import RestoreInProgressError
-
         vault_root = self._vault.image_root
 
         def _delete(session):
             if snapshot_id == self._snapshot_id_being_restored():
-                raise RestoreInProgressError(
-                    "This snapshot is being restored. Delete it when the "
-                    "restore has ended."
+                raise HTTPException(
+                    status_code=409,
+                    detail="This snapshot is being restored. Delete it when the "
+                    "restore has ended.",
                 )
             cp = session.get(Snapshot, snapshot_id)
             if cp is None:
@@ -900,6 +899,9 @@ class SnapshotService:
         must not be removed before that. Ask on the writer thread: a restore
         that starts just after the answer waits there for the removal, then
         finds the archive gone and refuses before it changes anything.
+
+        The id holds for as long as it is needed: the snapshot rows get new ids
+        in the clean-up after the swap, and by then the maps are copied.
         """
         job = self._vault.restore_service.get_active_job()
         return job["snapshot_id"] if job else None

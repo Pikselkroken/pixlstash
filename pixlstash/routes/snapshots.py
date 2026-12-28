@@ -281,8 +281,8 @@ def create_router(server) -> APIRouter:
             raise HTTPException(status_code=404, detail="Snapshot not found.")
         try:
             server.vault.snapshot_service.delete_snapshot(snapshot_id)
-        except RestoreInProgressError as exc:
-            raise HTTPException(status_code=409, detail=str(exc)) from exc
+        except HTTPException:
+            raise
         except Exception as exc:
             logger.error(
                 "Failed to delete snapshot %d: %s",
