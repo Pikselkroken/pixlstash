@@ -8,9 +8,17 @@ import type * as Backend from '../src/backend/ServerProcess';
 
 const dir = mkdtempSync(join(tmpdir(), 'remote-access-port-'));
 
-/** Answers /version as the real backend does, after what `FAKE_STDERR` says. */
+/**
+ * Answers /version as the real backend does, after what `FAKE_STDERR` says.
+ * With `FAKE_LEFTOVER` it exits at once and leaves that shell script running on
+ * its output.
+ */
 const BACKEND = `#!${process.execPath}
 process.stderr.write(process.env.FAKE_STDERR || '');
+if (process.env.FAKE_LEFTOVER) {
+  require('node:child_process').spawn('/bin/sh', ['-c', process.env.FAKE_LEFTOVER], { stdio: 'inherit' });
+  process.exit(1);
+}
 require('node:http')
   .createServer((_req, res) => {
     res.writeHead(200, { 'content-type': 'application/json' });
@@ -26,7 +34,7 @@ stub.exports = { app: { isPackaged: false, getPath: () => dir } };
 require.cache[electronId] = stub;
 
 // The fake backend is a script with a #! line, which Windows does not run.
-describe('a backend that could not open the remote access port', { skip: process.platform === 'win32' }, () => {
+describe('a backend that has trouble starting', { skip: process.platform === 'win32' }, () => {
   let backend: typeof Backend;
 
   before(async () => {
@@ -43,7 +51,7 @@ describe('a backend that could not open the remote access port', { skip: process
     rmSync(dir, { recursive: true, force: true });
   });
 
-  it('starts, and its server knows the reason until the next start', { timeout: 20_000 }, async () => {
+  it('starts without the remote access port, and its server knows the reason until the next start', { timeout: 20_000 }, async () => {
     process.env.FAKE_STDERR = 'PIXLSTASH_REMOTE_ACCESS_OFF=EADDRINUSE\n';
     const held = new backend.ServerProcess();
     try {
@@ -63,5 +71,29 @@ describe('a backend that could not open the remote access port', { skip: process
     } finally {
       await open.stop();
     }
+  });
+
+  const crash = async (leftover: string) => {
+    process.env.FAKE_LEFTOVER = leftover;
+    try {
+      await new backend.ServerProcess().start(null);
+    } finally {
+      delete process.env.FAKE_LEFTOVER;
+    }
+  };
+
+  it('reports what a crash wrote last, also when that is read after the exit', { timeout: 20_000 }, async () => {
+    await assert.rejects(crash('sleep 0.2; echo test-last-words >&2'), /test-last-words/);
+  });
+
+  it('reports a crash soon while a process it left behind keeps the output open', { timeout: 20_000 }, async () => {
+    const started = Date.now();
+    await assert.rejects(crash('echo test-last-words >&2; sleep 8'), /test-last-words/);
+    assert.ok(Date.now() - started < 6000, 'the report waited for the process left behind');
+  });
+
+  it('reports a crash also when its health check is answered after the exit', { timeout: 20_000 }, async () => {
+    const answers = 'FAKE_LEFTOVER= "$PIXLSTASH_DEV_BACKEND" & sleep 3; kill $!';
+    await assert.rejects(crash(`echo test-last-words >&2; ${answers}`), /test-last-words/);
   });
 });

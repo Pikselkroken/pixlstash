@@ -531,6 +531,21 @@ function waitForExit(child: ChildProcess, timeoutMs: number): Promise<void> {
 }
 
 /**
+ * Resolves once everything an exited child wrote has been read. 'exit' can come
+ * first, with the reason for a crash still in the pipes. Bounded, because a
+ * process the child started can outlive it and hold those pipes open.
+ */
+function waitForOutput(child: ChildProcess, timeoutMs: number): Promise<void> {
+  return new Promise((resolve) => {
+    const timer = setTimeout(resolve, timeoutMs);
+    child.once('close', () => {
+      clearTimeout(timer);
+      resolve();
+    });
+  });
+}
+
+/**
  * Owns the lifecycle of one PixlStash backend process: spawn it on a stable
  * loopback port with a one-time desktop session token, wait until /version is
  * healthy, stream its logs to a file, and tear the whole process tree down on
@@ -695,11 +710,13 @@ export class ServerProcess {
     // If the process dies before it is healthy, reject startup immediately
     // instead of waiting out the health-check window.
     let ready = false;
+    let crashed = false;
     let failStartup: ((e: Error) => void) | null = null;
     const startupCrash = new Promise<never>((_, reject) => {
       failStartup = reject;
     });
-    this.child.on('exit', (code, signal) => {
+    const child = this.child;
+    child.on('exit', async (code, signal) => {
       this.exited = true;
       this.running = null;
       if (this.stopping) {
@@ -711,6 +728,8 @@ export class ServerProcess {
         this.onExit?.(code);
       } else {
         // Crashed during startup - fail fast with the captured reason.
+        crashed = true;
+        await waitForOutput(child, 1000);
         failStartup?.(startupFailureError(code, signal, tail.text()));
       }
     });
@@ -722,8 +741,11 @@ export class ServerProcess {
       // so a crashing backend reports at once rather than after the full
       // timeout.
       const keepWaiting = () => upgrading && !this.exited && !this.stopping;
+      // An answer that arrives while the crash's last output is read is too late.
       await Promise.race([
-        pollHealth(`${url}/version`, 120_000, healthNonce, serverLogPath(), keepWaiting),
+        pollHealth(`${url}/version`, 120_000, healthNonce, serverLogPath(), keepWaiting).then(() =>
+          crashed ? startupCrash : undefined,
+        ),
         startupCrash,
       ]);
     } catch (e) {
