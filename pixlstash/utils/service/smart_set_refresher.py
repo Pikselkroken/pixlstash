@@ -19,6 +19,7 @@ from starlette.requests import Request
 from pixlstash.database import DBPriority
 from pixlstash.event_types import EventType
 from pixlstash.pixl_logging import get_logger
+from pixlstash.services.set_lock_service import set_change_lock
 from pixlstash.services.smart_sets import (
     SmartFilterError,
     apply_members_in_session,
@@ -198,23 +199,20 @@ def _refresh_smart_sets_locked(
                 joining, leaving = vault.db.run_immediate_read_task(
                     member_changes_in_session, set_id, ids, project_ids
                 )
-                begun = False
-                for join, leave in zip_longest(
-                    chunked(joining, WRITE_PORTION),
-                    chunked(leaving, WRITE_PORTION),
-                    fillvalue=(),
-                ):
-                    written = vault.db.run_task(
-                        apply_members_in_session,
-                        set_id,
-                        join,
-                        leave,
-                        project_ids,
-                        begun,
-                        priority=DBPriority.IMMEDIATE,
-                    )
-                    changed_this_pass += written
-                    begun = begun or bool(written)
+                with set_change_lock(set_id):
+                    for join, leave in zip_longest(
+                        chunked(joining, WRITE_PORTION),
+                        chunked(leaving, WRITE_PORTION),
+                        fillvalue=(),
+                    ):
+                        changed_this_pass += vault.db.run_task(
+                            apply_members_in_session,
+                            set_id,
+                            join,
+                            leave,
+                            project_ids,
+                            priority=DBPriority.IMMEDIATE,
+                        )
                 up_to_date.add(set_id)
                 _refused.pop(refusal_key, None)
             except HTTPException as exc:

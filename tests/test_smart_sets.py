@@ -36,8 +36,11 @@ from pixlstash.db_models import (
     Tag,
 )
 from pixlstash.event_types import EventType
+from pixlstash.routes import picture_sets
 from pixlstash.server import Server
 from pixlstash.services.project_membership_service import set_picture_set_projects
+from pixlstash.services.restore import resource_restore
+from pixlstash.services.set_lock_service import set_change_lock
 from pixlstash.services.smart_sets import (
     SmartFilterError,
     apply_members_in_session,
@@ -1224,34 +1227,123 @@ def test_a_large_change_lets_other_saves_in_between(
     assert _members(client, set_id) == set(pictures[5:])
 
 
-def test_a_set_locked_between_two_portions_gets_the_whole_change(
-    env, monkeypatch, no_timed_refresh, caplog
-):
-    """A locked set is a snapshot. A lock that arrives when a part of a change
-    is written must not keep a set that is half old and half new."""
-    server, client = env
-    a, b, c, d = _pictures(server, "smart-lock-between", [5, 5, 1, 1])
-    set_id = _smart(client, "Lock between", "tag=smart-lock-between&min_score=4")
+def _after_first_portion(server, monkeypatch, set_id, action):
+    """Write one picture per portion and run ``action`` after the first portion
+    of ``set_id``. Returns the list of what each portion wrote."""
     monkeypatch.setattr(smart_set_refresher, "WRITE_PORTION", 1)
-    write = smart_set_refresher.apply_members_in_session
+    run_task = server.vault.db.run_task
     writes = []
 
-    def write_then_lock(session, written_id, *args):
-        written = write(session, written_id, *args)
-        if written_id == set_id:
+    def recorded(func, *args, **kwargs):
+        written = run_task(func, *args, **kwargs)
+        if func is apply_members_in_session and args[0] == set_id:
             writes.append(written)
-            session.get(PictureSet, set_id).locked = True
-            session.commit()
+            if len(writes) == 1:
+                action()
         return written
 
-    monkeypatch.setattr(
-        smart_set_refresher, "apply_members_in_session", write_then_lock
-    )
+    monkeypatch.setattr(server.vault.db, "run_task", recorded)
+    return writes
+
+
+def _lock_by_patch(_server, client, set_id, _snapshot_id):
+    r = client.patch(f"/picture_sets/{set_id}", json={"locked": True})
+    assert r.status_code == 200, r.text
+
+
+def _lock_by_restore(server, _client, set_id, snapshot_id):
+    server.vault.restore_service.restore_resource(snapshot_id, "picture_set", set_id)
+
+
+@pytest.mark.parametrize(
+    ("module", "lock"),
+    [(picture_sets, _lock_by_patch), (resource_restore, _lock_by_restore)],
+    ids=["patch", "restore"],
+)
+def test_a_lock_waits_for_the_whole_running_change(
+    env, monkeypatch, no_timed_refresh, caplog, module, lock
+):
+    """A locked set is a snapshot. A lock that arrives when a part of a change
+    is written is answered after the rest, and nothing changes after that."""
+    server, client = env
+    tag = f"smart-lock-waits{lock.__name__}"
+    set_id = _smart(client, tag, f"tag={tag}&min_score=4")
+
+    def set_locked(session, locked):
+        session.get(PictureSet, set_id).locked = locked
+        session.commit()
+
+    # The snapshot holds the set locked and without pictures, so restoring it
+    # changes the set's own row and no member.
+    server.vault.db.run_task(set_locked, True)
+    snapshot_id = server.vault.snapshot_service.create_snapshot("MANUAL").id
+    server.vault.db.run_task(set_locked, False)
+    a, b, c, d = _pictures(server, tag, [5, 5, 1, 1])
+    _refresh(server, caplog, set_id)
+    assert _members(client, set_id) == {a, b}
     for pid, score in ((a, 1), (b, 1), (c, 5), (d, 5)):
         _set_score(server, pid, score)
+
+    asked = threading.Event()
+
+    def ask(asked_id):
+        asked.set()
+        return set_change_lock(asked_id)
+
+    monkeypatch.setattr(module, "set_change_lock", ask)
+    at_answer = []
+
+    def request():
+        lock(server, client, set_id, snapshot_id)
+        at_answer.append(_members(client, set_id))
+
+    thread = threading.Thread(target=request, daemon=True)
+
+    def send_the_lock():
+        thread.start()
+        deadline = time.monotonic() + 10
+        while thread.is_alive() and not asked.is_set():
+            assert time.monotonic() < deadline, "the lock request never came"
+            time.sleep(0.01)
+        # Time to be answered too early, if nothing holds it back.
+        thread.join(0.5)
+
+    writes = _after_first_portion(server, monkeypatch, set_id, send_the_lock)
     _refresh(server, caplog, set_id)
+    thread.join(10)
     assert writes == [[c, a], [d, b]]
+    assert at_answer == [{c, d}]
+    assert _row(client, set_id)["locked"] is True
     assert _members(client, set_id) == {c, d}
+
+
+def test_a_lock_does_not_wait_for_another_sets_change(
+    env, monkeypatch, no_timed_refresh, caplog
+):
+    """A pass goes over every smart set; a lock waits for its own set only."""
+    server, client = env
+    ids = _pictures(server, "smart-lock-other", [1, 1])
+    changing = _smart(client, "Changing", "tag=smart-lock-other&min_score=4")
+    other = _smart(client, "Locked meanwhile", "tag=smart-lock-other&min_score=5")
+    for pid in ids:
+        _set_score(server, pid, 4)
+
+    thread = threading.Thread(
+        target=_lock_by_patch, args=(server, client, other, None), daemon=True
+    )
+    locked_in_between = []
+
+    def lock_the_other():
+        thread.start()
+        thread.join(5)
+        locked_in_between.append(_row(client, other)["locked"])
+
+    writes = _after_first_portion(server, monkeypatch, changing, lock_the_other)
+    _refresh(server, caplog, changing)
+    thread.join(10)
+    assert locked_in_between == [True]
+    assert len(writes) == 2
+    assert _members(client, changing) == set(ids)
 
 
 def _take_out(session, set_id, leaves, joins):

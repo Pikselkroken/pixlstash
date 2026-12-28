@@ -33,6 +33,7 @@ severs a freeze that reached it through the stack, so an unguarded detach turns 
 hard ``423`` into a soft delete two calls later.
 """
 
+import threading
 from dataclasses import dataclass
 from typing import Optional
 
@@ -50,6 +51,20 @@ logger = get_logger(__name__)
 # 423 Locked - semantically exact for "the resource is frozen"; distinct from the
 # 403 (token scope) and 409 (name conflict) codes already used on these routes.
 LOCKED_STATUS_CODE = 423
+
+# One per set id, kept for the process; see `set_change_lock`.
+_change_locks: dict[int, threading.Lock] = {}
+
+
+def set_change_lock(set_id: int) -> threading.Lock:
+    """The lock held while a smart set's rule change is written.
+
+    The refresh writes a large change in portions and holds this for all of
+    them. A write that may lock the set holds it too, so the lock comes before
+    the whole change or after it, and does not wait for other sets. Take it
+    outside the writer thread: its holder waits for the writer.
+    """
+    return _change_locks.setdefault(int(set_id), threading.Lock())
 
 
 def _picture_stack_ids(session: Session, picture_ids) -> dict[int, Optional[int]]:

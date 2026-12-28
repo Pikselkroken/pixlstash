@@ -383,7 +383,6 @@ def apply_members_in_session(
     joining: Iterable[int],
     leaving: Iterable[int],
     project_ids: Iterable[int],
-    begun: bool = False,
 ) -> list[int]:
     """Write what :func:`member_changes_in_session` found, or a portion of it;
     returns the ids that joined or left, empty when nothing changed, and commits
@@ -395,14 +394,9 @@ def apply_members_in_session(
     has made their own stays. When the set is no longer in exactly
     ``project_ids``, nothing is written. A new member joins every project the
     set is in, as a hand add does.
-
-    ``begun`` says that a portion of the same change is already written. A set
-    locked since then still gets the rest, or the lock would keep half a change.
     """
     picture_set = session.get(PictureSet, set_id)
-    if picture_set is None or not picture_set.smart:
-        return []
-    if picture_set.locked and not begun:
+    if picture_set is None or not picture_set.smart or picture_set.locked:
         return []
     project_ids = sorted(int(pid) for pid in project_ids)
     # The rule matched within the old projects; joining its pictures would put
