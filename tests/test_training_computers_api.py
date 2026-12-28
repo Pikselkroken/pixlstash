@@ -335,6 +335,46 @@ def test_a_folder_this_computer_cannot_use_is_refused_and_said(env):
     assert problem and "can't be used on this computer" in problem
 
 
+def test_a_folder_already_holding_models_or_marked_is_not_taken(env):
+    owner = env["owner"]
+    hub = env["server"].hub
+    chosen = tempfile.mkdtemp(dir=env["folder"])
+    with hub.transaction() as conn:
+        conn.execute(
+            "INSERT INTO model_folder (path, kind, owner, movable, created_at, "
+            "is_download_target) VALUES (?, 'user', NULL, 'per_item', '', 1)",
+            (os.path.realpath(chosen),),
+        )
+    r = owner.put(OUT, json={"path": chosen})
+    assert r.status_code == 400, r.text
+    row = hub.fetchone(
+        "SELECT kind FROM model_folder WHERE path = ?", (os.path.realpath(chosen),)
+    )
+    assert row["kind"] == "user"
+    # An empty, unmarked one on the shelf becomes the training folder.
+    with hub.transaction() as conn:
+        conn.execute(
+            "UPDATE model_folder SET is_download_target = 0 WHERE path = ?",
+            (os.path.realpath(chosen),),
+        )
+    assert owner.put(OUT, json={"path": chosen}).status_code == 200
+
+
+def test_the_folder_is_not_changed_while_a_run_is_going(env, monkeypatch):
+    from pixlstash.hub import training_runs
+
+    monkeypatch.setattr(training_runs, "unfinished_runs", lambda hub, lib: [{}])
+    r = env["owner"].put(OUT, json={"path": None})
+    assert r.status_code == 409
+    assert "still going" in r.json()["detail"]
+
+
+def test_in_docker_an_unchosen_folder_says_where_to_set_it(env, monkeypatch):
+    monkeypatch.setattr(env["server"], "running_in_docker", lambda: True)
+    problem = env["owner"].get(OUT).json()["problem"]
+    assert problem and "Model folders" in problem
+
+
 def test_a_quote_needs_a_key_and_chosen_places(env):
     owner = env["owner"]
     ask = {"subject": "person", "picture_count": 30}

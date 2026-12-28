@@ -49,18 +49,28 @@ def unusable_because(path: str) -> str | None:
     return "This folder does not exist on this computer."
 
 
-def status(hub, config_dir: str) -> dict:
+#: In Docker a shelf folder needs its host path, which only Model folders asks.
+DOCKER_PROBLEM = (
+    "In Docker, add the folder in Settings › Model folders as an ai-toolkit "
+    "output folder, with its host path."
+)
+
+
+def status(hub, config_dir: str, in_docker: bool = False) -> dict:
     """The setting as the Training pane shows it."""
     found = current(hub)
     default = default_folder(config_dir)
     path = found["path"] if found else default
+    problem = unusable_because(path)
+    if found is None and in_docker:
+        problem = DOCKER_PROBLEM
     return {
         "path": path,
         "chosen": found is not None,
         # Resolved: the shelf stores a folder through its symlinks.
         "is_default": os.path.realpath(path) == os.path.realpath(default),
         "default_path": default,
-        "problem": unusable_because(path),
+        "problem": problem,
     }
 
 
@@ -78,8 +88,8 @@ def demote_others(
     )
     with hub.transaction() as conn:
         conn.execute(
-            "UPDATE model_folder SET kind = 'user', movable = ?, owner = ? "
-            "WHERE kind = ? AND id != ?",
+            "UPDATE model_folder SET kind = 'user', movable = ?, owner = ?, "
+            "delete_after_import = 0 WHERE kind = ? AND id != ?",
             (movable, owner, SOURCE_FOLDER_KIND, keep_id),
         )
     demoted = [(int(row["id"]), row["path"]) for row in others]

@@ -3022,7 +3022,9 @@ def create_router(server) -> APIRouter:
     )
     def get_training_output_folder(request: Request):
         _ensure_secure(request)
-        return training_output.status(server.hub, _config_dir())
+        return training_output.status(
+            server.hub, _config_dir(), server.running_in_docker()
+        )
 
     @router.put(
         "/training/output-folder",
@@ -3049,12 +3051,32 @@ def create_router(server) -> APIRouter:
         problem = training_output.unusable_because(target)
         if problem:
             raise HTTPException(status_code=400, detail=problem)
+        if training_runs.unfinished_runs(*_store()):
+            raise HTTPException(
+                status_code=409,
+                detail="A training run is still going. Change the folder when it ends.",
+            )
         found = server.hub.fetchone(
-            "SELECT id, kind FROM model_folder WHERE path = ?",
+            "SELECT id, kind, is_default, is_download_target, "
+            "(SELECT COUNT(*) FROM model_file WHERE model_folder_id = model_folder.id) "
+            "AS files FROM model_folder WHERE path = ?",
             (os.path.realpath(target),),
         )
         if found is None:
             folder_id = register_model_folder(server, target, SOURCE_FOLDER_KIND)
+        elif found["kind"] == "user" and (
+            found["files"] or found["is_default"] or found["is_download_target"]
+        ):
+            # A training folder is never scanned in place and never written
+            # into by downloads, so one already holding models or marked as a
+            # destination cannot become one.
+            raise HTTPException(
+                status_code=400,
+                detail=(
+                    "That folder already holds models on the shelf. Choose an "
+                    "empty folder, or a new one inside it."
+                ),
+            )
         elif found["kind"] == "user":
             movable, owner = _DERIVED_BY_KIND[SOURCE_FOLDER_KIND]
             with server.hub.transaction() as conn:
@@ -3078,7 +3100,9 @@ def create_router(server) -> APIRouter:
             # Now an ordinary folder, its LoRAs are catalogued in place.
             queue_model_folder_scan(server, demoted_id, demoted_path, "user")
         logger.info("Trained LoRAs now go to %s.", target)
-        return training_output.status(server.hub, _config_dir())
+        return training_output.status(
+            server.hub, _config_dir(), server.running_in_docker()
+        )
 
     # ── Recipes ───────────────────────────────────────────────────────────
 
