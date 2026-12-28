@@ -524,20 +524,22 @@ class ImageUtils:
     ) -> None:
         """Delete *file_path*'s derived files under retired names, if any.
 
-        A failure is logged, not raised: no version reads the file, so it is
-        only left on disk.
+        No version reads such a file, so one that stays is only left on disk.
         """
         for path in ImageUtils._retired_derived_media_paths(image_root, file_path):
-            try:
-                os.remove(path)
-            except FileNotFoundError:
-                continue
-            except OSError as exc:
-                logger.warning(
-                    "Could not delete %s, a derived file under a retired name: %s",
-                    path,
-                    exc,
-                )
+            ImageUtils._remove_derived_file(path, "under a retired name")
+
+    @staticmethod
+    def _remove_derived_file(path: Optional[str], why: str) -> None:
+        """Delete one derived file, if it is there. A failure is logged with *why*."""
+        if not path:
+            return
+        try:
+            os.remove(path)
+        except FileNotFoundError:
+            return
+        except OSError as exc:
+            logger.warning("Could not delete %s, a derived file %s: %s", path, why, exc)
 
     @staticmethod
     def video_copy_path(image_root: str, picture_id: int, checked: bool) -> str:
@@ -584,7 +586,13 @@ class ImageUtils:
         for kind in DERIVED_MEDIA_KINDS:
             old = ImageUtils.derived_media_path(image_root, old_stored, kind)
             new = ImageUtils.derived_media_path(image_root, new_stored, kind)
-            if not old or not new or old == new or not os.path.isfile(old):
+            if not old or not new or old == new:
+                continue
+            if not os.path.isfile(old):
+                if kind == "shared-thumbnail":
+                    # The picture has none, so one at its new name is of a
+                    # picture that had that name before.
+                    ImageUtils._remove_derived_file(new, "of another picture")
                 continue
             try:
                 os.makedirs(os.path.dirname(new), exist_ok=True)
@@ -888,11 +896,19 @@ class ImageUtils:
         can observe a 0-byte or partial file and cache a broken image. A rename
         is atomic on the same filesystem, so readers always see either the old
         or the new complete thumbnail, never a partial one.
+
+        The thumbnail share links are sent is deleted, so the next visitor's
+        view makes it again: a new thumbnail means the picture may have changed.
         """
         if not thumbnail:
             return None
         thumb_path = ImageUtils.get_thumbnail_path(image_root, file_path)
-        return ImageUtils._write_atomic(thumb_path, thumbnail)
+        saved = ImageUtils._write_atomic(thumb_path, thumbnail)
+        ImageUtils._remove_derived_file(
+            ImageUtils.derived_media_path(image_root, file_path, "shared-thumbnail"),
+            "older than the picture's thumbnail",
+        )
+        return saved
 
     @staticmethod
     def write_derived_media_bytes(

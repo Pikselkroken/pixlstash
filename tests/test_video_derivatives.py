@@ -881,6 +881,21 @@ def test_what_a_share_link_is_sent_moves_and_goes_with_its_picture(tmp_path):
     assert cached("b/clip.mp4") == []
 
 
+@pytest.mark.parametrize("event", ["new_thumbnail", "another_picture_moved_there"])
+def test_a_share_links_old_thumbnail_goes_when_the_picture_changes(tmp_path, event):
+    root = str(tmp_path)
+    old = ImageUtils.write_derived_media_bytes(
+        root, "b.png", "shared-thumbnail", b"of the picture that was here"
+    )
+    if event == "new_thumbnail":
+        ImageUtils.write_thumbnail_bytes(root, "b.png", b"new")
+    else:
+        ImageUtils.write_thumbnail_bytes(root, "a.png", b"new")
+        assert ImageUtils.carry_thumbnail(root, "a.png", "b.png") is True
+    assert Path(ImageUtils.get_thumbnail_path(root, "b.png")).read_bytes() == b"new"
+    assert not os.path.exists(old)
+
+
 # ---------------------------------------------------------------------------
 # The route, on one shared server
 # ---------------------------------------------------------------------------
