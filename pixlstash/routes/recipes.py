@@ -124,8 +124,10 @@ class SavedRecipeEdit(BaseModel):
 
     The workflow is absent on purpose - a recipe does not move between
     workflows - and so is ``position``, which is ``PUT /recipes/order``'s job.
+    ``models`` is the whole list of pins; null pins nothing.
     """
 
+    models: Optional[list[RunModel]] = Field(None, max_length=MAX_MODELS)
     name: Optional[str] = Field(None, max_length=MAX_NAME_LENGTH)
     prompt: Optional[str] = Field(None, max_length=MAX_PROMPT_LENGTH)
     negative: Optional[str] = Field(None, max_length=MAX_PROMPT_LENGTH)
@@ -524,6 +526,10 @@ def create_router(server) -> APIRouter:
         changes = payload.model_dump(exclude_unset=True)
         if "loras" in changes and payload.loras is not None:
             changes["loras"] = [lora.model_dump() for lora in payload.loras]
+        if payload.models is not None:
+            changes["models"] = [
+                model.model_dump(exclude_none=True) for model in payload.models
+            ]
         try:
             recipe = saved_recipe_service.update_recipe(
                 server.vault, recipe_id, changes

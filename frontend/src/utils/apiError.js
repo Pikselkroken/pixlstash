@@ -17,8 +17,10 @@ import { isLockedRefusal, lockedSetsSentence } from "./dedup";
  * The server's sentence for a rejection, or "" when it did not give one.
  *
  * Always a string. A structured locked-set refusal becomes the sentence naming
- * the sets; any other non-string detail becomes "", so the caller's own
- * fallback is what the user reads.
+ * the sets. Any other structured refusal that carries its own `message` (the
+ * purged-picture 410, the not-the-newest-step undo 409) gives that message.
+ * Any other non-string detail becomes "", so the caller's own fallback is what
+ * the user reads.
  *
  * @param {*} err - the rejection a catch block received.
  * @returns {string}
@@ -27,6 +29,7 @@ export function errorDetail(err) {
   const detail = err?.response?.data?.detail;
   if (typeof detail === "string") return detail.trim();
   if (isLockedRefusal(err)) return lockedSetsSentence(detail?.sets);
+  if (typeof detail?.message === "string") return detail.message.trim();
   return "";
 }
 

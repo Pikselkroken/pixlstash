@@ -669,7 +669,7 @@ ROUTE_POLICIES: dict[tuple[str, str], RoutePolicy] = {
     # spawn rather than the input.
     ("POST", "/api/v1/models/{model_id}/open-location"): RoutePolicy(
         _LOOPBACK,
-        justification="§16.3.1 RED LINE: opens a model's folder in the host file manager (open_in_file_manager → os.startfile/open/xdg-open - the same host-GUI spawn as pictures/open-location and reference-folders/open); loopback-only, allow_remote_host_ops can NOT loosen it",
+        justification="§16.3.1 RED LINE: shows a model's file selected in the host file manager (show_in_file_manager, the helper pictures/open-location uses - the same host-GUI spawn as pictures/open-location and reference-folders/open); loopback-only, allow_remote_host_ops can NOT loosen it",
     ),
     # The base-model field's completion list. OWNER_ONLY on the same default
     # pin as the rest of the shelf, and NOT ANY_TOKEN: it returns per-object
@@ -2692,10 +2692,6 @@ ROUTE_POLICIES: dict[tuple[str, str], RoutePolicy] = {
         _PIC,
         id_param="picture_id",
     ),
-    ("POST", "/api/v1/pictures/{picture_id}/skin-detail/redraw"): RoutePolicy(
-        _OWNER,
-        justification="Redraw a skin-detail result in place, over its file; POST blocked for READ tokens; owner only",
-    ),
     ("GET", "/api/v1/pictures/{picture_id}/skin-detail/paint"): RoutePolicy(
         _PIC,
         id_param="picture_id",
@@ -2713,6 +2709,11 @@ ROUTE_POLICIES: dict[tuple[str, str], RoutePolicy] = {
     ): RoutePolicy(
         _OWNER,
         justification="Delete a person's body freckles on a picture; DELETE blocked for READ tokens; owner only",
+    ),
+    # Lists nothing to a token scoped to a resource: the stack may hold pictures outside its scope.
+    ("GET", "/api/v1/pictures/{picture_id}/skin-detail/versions"): RoutePolicy(
+        _PIC,
+        id_param="picture_id",
     ),
     # Returns the original's id only when that picture is in the token's scope too.
     ("GET", "/api/v1/pictures/{picture_id}/skin-detail/original"): RoutePolicy(

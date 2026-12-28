@@ -467,6 +467,33 @@ def _free_ram(monkeypatch, available_mb):
     )
 
 
+def test_joycaption_lists_nothing_quietly_before_the_first_download(
+    monkeypatch, caplog
+):
+    """No cache is normal on a first start. Any other error is a fault, and the
+    log says which."""
+    import huggingface_hub
+
+    from pixlstash.tagger_plugins.joycaption import JoyCaptionPlugin
+
+    def failing_scan(error):
+        def scan():
+            raise error
+
+        return scan
+
+    missing = huggingface_hub.CacheNotFound("example-no-cache", cache_dir="absent")
+    monkeypatch.setattr(huggingface_hub, "scan_cache_dir", failing_scan(missing))
+    with caplog.at_level("INFO"):
+        assert JoyCaptionPlugin().list_downloaded_artifacts() == []
+    assert caplog.text == ""
+
+    unreadable = PermissionError("example-unreadable-cache")
+    monkeypatch.setattr(huggingface_hub, "scan_cache_dir", failing_scan(unreadable))
+    assert JoyCaptionPlugin().list_downloaded_artifacts() == []
+    assert "example-unreadable-cache" in caplog.text
+
+
 def test_joycaption_does_not_spill_to_the_cpu():
     """On the CPU JoyCaption loads in float32, about 34 GB. A spilled batch
     ended the server with a native allocation failure on every start."""
