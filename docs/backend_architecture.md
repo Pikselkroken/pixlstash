@@ -10332,7 +10332,14 @@ could not be put back is pointed at the file where it is, and a file that cannot
 be seen keeps its row for the next scan. A scan's repair checks again in its own
 write that the move is still open, and does not touch the disk there.
 `repoint_moved_pictures` changes a picture's path and its reference folder
-together, since removing a folder deletes every picture that names it.
+together, since removing a folder deletes the pictures that name it. A path in no
+reference folder leaves the picture in its old folder, so
+`DELETE /reference-folders/{folder_id}` looks at where each file is, by the
+picture's path or its open move. A file in another reference folder keeps its
+picture, which is filed there. A file in none refuses the removal with 409, until
+its place is a reference folder. In Docker only an open move counts: a folder
+whose mount is gone is known by its host path, while its pictures have container
+paths.
 
 `ReferenceFolderScanTask`'s result carries `external_moved_picture_ids` — the
 moves it attributes to the owner — which is exactly Phase 5's input.

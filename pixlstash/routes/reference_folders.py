@@ -22,6 +22,7 @@ from pixlstash.db_models.tag import (
     is_tag_sentinel,
 )
 from pixlstash.db_models.picture import Picture
+from pixlstash.db_models.picture_move import REASON_FOLDER, PictureMove
 from pixlstash.db_models.reference_folder import ReferenceFolder, ReferenceFolderStatus
 from pixlstash.pixl_logging import get_logger
 from pixlstash.services.folder_structure_commit_service import (
@@ -30,6 +31,7 @@ from pixlstash.services.folder_structure_commit_service import (
 from pixlstash.services.layout_move_service import (
     close_folder_moves,
     open_folder_moves,
+    repoint_moved_pictures,
 )
 from pixlstash.services.model_mover import (
     discard_partial,
@@ -41,6 +43,7 @@ from pixlstash.services.portable_identity import (
     _fsync_directory,
     _fsync_file_and_parent,
 )
+from pixlstash.services.scrapheap_service import is_vanished
 from pixlstash.services.set_lock_service import (
     enforce_pictures_not_locked,
     locked_picture_ids,
@@ -78,7 +81,11 @@ from pixlstash.utils.reference_folder_validator import (
     validate_reference_root,
 )
 from pixlstash.utils.image_processing.image_utils import ImageUtils
-from pixlstash.utils.path_utils import path_is_within, resolve_path_within
+from pixlstash.utils.path_utils import (
+    path_is_within,
+    real_path,
+    resolve_path_within,
+)
 from pixlstash.utils.service.caption_utils import replace_tags_from_caption_file
 from pixlstash.utils.service.smart_score_invalidation import (
     invalidate_on_anomaly_change,
@@ -2114,12 +2121,62 @@ def create_router(server) -> APIRouter:
             "tags, ratings, descriptions, faces and set, person and project "
             "memberships: they do not go to the Scrapheap and the removal cannot "
             "be undone. The original files on disk are left untouched; only the "
-            "thumbnails PixlStash generated for them are removed."
+            "thumbnails PixlStash generated for them are removed. A move that "
+            "failed or was interrupted can leave a picture's file outside the "
+            "folder. If another reference folder holds the file, the picture is "
+            "kept there. If none does, the removal is refused with 409 and "
+            "nothing changes."
         ),
         tags=["folders"],
         response_model=ReferenceFolderDeleteResponse,
     )
     def delete_reference_folder(folder_id: int, request: Request):
+
+        def open_moves(session: Session) -> dict[int, tuple[int, str, str]]:
+            """The last move of each picture here that has not ended:
+            ``(journal id, old path, new path)`` by picture id."""
+            rows = session.exec(
+                select(PictureMove)
+                .join(Picture, Picture.id == PictureMove.picture_id)
+                .where(Picture.reference_folder_id == folder_id)
+                .where(Picture.file_path == PictureMove.old_path)
+                .where(PictureMove.reason == REASON_FOLDER)
+                .order_by(PictureMove.id)
+            ).all()
+            return {
+                row.picture_id: (row.id, row.old_path, row.new_path) for row in rows
+            }
+
+        def slashed(path: str) -> str:
+            # Either separator: a library can come from another system.
+            return os.path.normcase(path).replace("\\", "/")
+
+        def prefix(root: str) -> str:
+            return slashed(root).rstrip("/") + "/"
+
+        def read(session: Session):
+            rf = session.get(ReferenceFolder, folder_id)
+            paths = session.exec(
+                select(Picture.file_path).where(
+                    Picture.reference_folder_id == folder_id
+                )
+            ).all()
+            return rf.folder if rf else "", paths, open_moves(session)
+
+        # Read before the write: a look at a hung share inside it would hold up
+        # every other write. The folder's own disk is only asked when a path is
+        # outside it as it is spelled, so a folder on a dead share can go.
+        folder, paths, moves = server.vault.db.run_immediate_read_task(read)
+        root = server.path_mapper.resolve(folder)
+        paths = [*paths, *(new_path for _, _, new_path in moves.values())]
+        if not all(slashed(path).startswith(prefix(root)) for path in paths if path):
+            root = real_path(root)
+        never_left = {
+            move_id
+            for move_id, old_path, new_path in moves.values()
+            if os.path.isfile(old_path) and not os.path.isfile(new_path)
+        }
+        in_docker = server.running_in_docker()
 
         def remove(session: Session):
             rf = session.get(ReferenceFolder, folder_id)
@@ -2132,6 +2189,47 @@ def create_router(server) -> APIRouter:
             pictures = session.exec(
                 select(Picture).where(Picture.reference_folder_id == folder_id)
             ).all()
+            # Except a picture whose file is not in it. A relocation that could
+            # not be undone leaves files at its destination, and a move that a
+            # crash or an unplugged drive left open may have done so.
+            roots = (prefix(server.path_mapper.resolve(folder_path)), prefix(root))
+            moving = {
+                picture_id: new_path
+                for picture_id, (move_id, _, new_path) in open_moves(session).items()
+                if move_id not in never_left
+            }
+            # In Docker nothing is relocated, and a folder whose mount was taken
+            # away is known by its host path only, so there a picture's own path
+            # says nothing. A vanished picture's file is gone everywhere.
+            elsewhere = [
+                (pic, path)
+                for pic in pictures
+                if (path := moving.get(pic.id) or (not in_docker and pic.file_path))
+                and not is_vanished(pic)
+                and not slashed(path).startswith(roots)
+            ]
+            carried = [
+                (pic.file_path, path)
+                for pic, path in elsewhere
+                if pic.file_path != path
+            ]
+            repoint_moved_pictures(session, elsewhere, server.path_mapper)
+            stuck = [
+                path for pic, path in elsewhere if pic.reference_folder_id == folder_id
+            ]
+            if stuck:
+                raise HTTPException(
+                    status_code=409,
+                    detail=(
+                        f"{len(stuck)} picture(s) of this folder have their files "
+                        f"outside it, for example {stuck[0]}. Removing the folder "
+                        "would delete these pictures. Add the folder where their "
+                        "files are as a reference folder first, or delete the "
+                        "pictures and empty the Scrapheap. Then remove this folder."
+                    ),
+                )
+            kept = {pic.id for pic, _ in elsewhere}
+            pictures = [pic for pic in pictures if pic.id not in kept]
             file_paths = [p.file_path for p in pictures if p.file_path]
             picture_ids = [p.id for p in pictures]
             # The removal deletes these pictures for good, so it is refused
@@ -2146,15 +2244,18 @@ def create_router(server) -> APIRouter:
             session.delete(rf)
             session.commit()
             logger.info(
-                "Reference folder removed: %s (%d pictures deleted)",
+                "Reference folder removed: %s (%d pictures deleted, %d kept in "
+                "the reference folder that holds their files)",
                 folder_path,
                 len(pictures),
+                len(kept),
             )
-            return folder_path, file_paths, picture_ids
+            return folder_path, file_paths, picture_ids, carried
 
-        folder_path, file_paths, picture_ids = server.vault.db.run_task(
+        folder_path, file_paths, picture_ids, carried = server.vault.db.run_task(
             remove, priority=DBPriority.IMMEDIATE
         )
+        _carry_cached_files(carried)
         # The deleted pictures' faces leave the likeness rankings; no event
         # announces them.
         server.vault.likeness_rankings.clear()

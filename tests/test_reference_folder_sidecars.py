@@ -43,9 +43,13 @@ from pixlstash.routes.reference_folders import (
     _move_and_flush,
     _validate_sidecar_suffix,
 )
+from pixlstash.routes import reference_folders as reference_folders_routes
 from pixlstash.routes.pictures import _crud as crud_routes
 from pixlstash.server import Server
 from pixlstash.services.model_mover import publish_no_clobber, unlink_source
+from pixlstash.services.scrapheap_service import (
+    scrapheap_vanished_pictures_in_session,
+)
 from pixlstash.tasks import TaskType, reference_folder_scan_task
 from pixlstash.tasks.base_task import TaskStatus
 from pixlstash.tasks.missing_description_finder import MissingDescriptionFinder
@@ -3748,7 +3752,9 @@ def test_files_saved_at_the_old_names_do_not_get_a_relocated_pictures_data(
     server, tmp_path, monkeypatch
 ):
     """The same for a relocation, of a picture in a folder and of one that is
-    not. The last one to move is not seen by any scan."""
+    not. The last one to move is not seen by any scan. The files are in no
+    reference folder then, so removing the one they left is refused. Once their
+    place is a reference folder, the removal files them there."""
     monkeypatch.setattr(server, "running_in_docker", lambda: False)
     client = _login_client(server)
     old_root, new_root = str(tmp_path / "old"), str(tmp_path / "new")
@@ -3787,6 +3793,139 @@ def test_files_saved_at_the_old_names_do_not_get_a_relocated_pictures_data(
             with Image.open(os.path.join(old_root, name)) as other:
                 assert other.getpixel((0, 0)) == (200, 0, 0)
         _run_scan(server, folder_id, old_root)
+
+    def others():
+        paths = [os.path.join(old_root, name) for name in pictures.values()]
+        return server.vault.db.run_task(
+            lambda s: s.exec(
+                select(Picture.id).where(Picture.file_path.in_(paths))
+            ).all()
+        )
+
+    assert len(others()) == 2
+    resp = client.delete(f"/reference-folders/{folder_id}")
+    assert resp.status_code == 409, resp.text
+    assert new_root in resp.json()["detail"]
+    assert len(others()) == 2, "a refused removal deletes nothing"
+    resp = client.post("/reference-folders", json={"folder": new_root})
+    assert resp.status_code == 200, resp.text
+    new_id = resp.json()["id"]
+    _run_scan(server, new_id, new_root)
+    resp = client.delete(f"/reference-folders/{folder_id}")
+    assert resp.status_code == 200, resp.text
+    assert others() == []
+    _run_scan(server, new_id, new_root)
+    for pic_id, name in pictures.items():
+        _assert_curated_at(server, pic_id, os.path.join(new_root, name))
+        assert _picture(server, pic_id).reference_folder_id == new_id
+
+
+@pytest.mark.parametrize("file_is", ["moved", "moved-name-taken", "away", "not-moved"])
+def test_a_folder_removed_while_a_move_is_open_keeps_the_moved_picture(
+    server, tmp_path, monkeypatch, file_is
+):
+    """A crash left the move open and no scan has looked at it yet, so the
+    picture still has its old path. Only a file seen there and not at its new
+    path is the folder's."""
+    monkeypatch.setattr(server, "running_in_docker", lambda: False)
+    client = _login_client(server)
+    old_root, new_root = str(tmp_path / "old"), str(tmp_path / "new")
+    folder_id = _make_folder(server, old_root)
+    img = _make_image(old_root, "cat.png")
+    pic_id = _index_picture(server, folder_id, img)
+    _curate(server, pic_id)
+    os.makedirs(new_root)
+    landed = os.path.join(new_root, "cat.png")
+
+    def _open(session: Session):
+        session.add(
+            PictureMove(
+                picture_id=pic_id, old_path=img, new_path=landed, reason="folder"
+            )
+        )
+        session.commit()
+
+    server.vault.db.run_task(_open)
+    away = str(tmp_path / "away.png")
+    if file_is != "not-moved":
+        os.rename(img, away if file_is == "away" else landed)
+    if file_is == "moved-name-taken":
+        _make_image(old_root, "cat.png", color=(200, 0, 0))
+
+    resp = client.delete(f"/reference-folders/{folder_id}")
+
+    if file_is == "not-moved":
+        assert resp.status_code == 200, resp.text
+        assert _picture(server, pic_id) is None
+        return
+    assert resp.status_code == 409, resp.text
+    assert landed in resp.json()["detail"]
+    assert _picture(server, pic_id).file_path == img
+    if file_is == "away":
+        os.rename(away, landed)
+    new_id = _make_folder(server, new_root)
+    resp = client.delete(f"/reference-folders/{folder_id}")
+    assert resp.status_code == 200, resp.text
+    _run_scan(server, new_id, new_root)
+    picture = _picture(server, pic_id)
+    assert (picture.file_path, picture.reference_folder_id) == (landed, new_id)
+    assert not picture.deleted
+    assert (picture.score, _picture_tags(server, pic_id)) == (5, ["mine"])
+    assert os.path.isfile(
+        ImageUtils.get_thumbnail_path(server.vault.image_root, landed)
+    )
+
+
+@pytest.mark.parametrize(
+    "saved", ["unmounted", "link", "vanished", "dead-share", "other-system"]
+)
+def test_a_folder_that_no_file_was_moved_out_of_is_removed(
+    server, tmp_path, monkeypatch, saved
+):
+    """A picture's path outside the folder does not always mean that its file
+    is elsewhere: in Docker the folder is known by its host path alone once its
+    mount is gone, a folder can be saved by a link to it, and a file that was
+    left behind by a move may since have been deleted. A library brought from
+    another system has that system's separators. A folder that holds all
+    its pictures by their paths goes without a look at its disk."""
+    monkeypatch.setattr(server, "running_in_docker", lambda: saved == "unmounted")
+    client = _login_client(server)
+    files = str(tmp_path / "files")
+    os.makedirs(files)
+    img = _make_image(files, "cat.png")
+    folder_dir = files if saved == "dead-share" else str(tmp_path / "saved")
+    if saved == "link":
+        try:
+            os.symlink(files, folder_dir, target_is_directory=True)
+        except OSError as exc:
+            pytest.skip(f"cannot make a link here: {exc}")
+    folder_id = _make_folder(server, folder_dir)
+    pic_id = _index_picture(server, folder_id, img)
+    if saved == "vanished":
+        os.remove(img)
+        server.vault.db.run_task(
+            scrapheap_vanished_pictures_in_session, [(pic_id, img)], "test"
+        )
+        assert _picture(server, pic_id).deleted
+    if saved == "dead-share":
+
+        def _no_answer(path):
+            raise AssertionError(f"looked at the disk of {path}")
+
+        monkeypatch.setattr(reference_folders_routes, "real_path", _no_answer)
+    if saved == "other-system":
+
+        def _from_windows(session: Session):
+            session.get(ReferenceFolder, folder_id).folder = "C:\\photos"
+            session.get(Picture, pic_id).file_path = "C:\\photos\\cat.png"
+            session.commit()
+
+        server.vault.db.run_task(_from_windows)
+
+    resp = client.delete(f"/reference-folders/{folder_id}")
+
+    assert resp.status_code == 200, resp.text
+    assert _picture(server, pic_id) is None
 
 
 @pytest.mark.parametrize("file_is", ["away", "back"])
