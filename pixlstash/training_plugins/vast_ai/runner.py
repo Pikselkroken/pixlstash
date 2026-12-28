@@ -15,9 +15,10 @@ a PixlStash restart.
    opened to the internet. The tunnel's remote command is the heartbeat: it
    touches :data:`HEARTBEAT_FILE` for each line the runner sends, and ends
    when the runner does.
-3. **Train**: upload the dataset, create the job from the config PixlStash
-   rendered, start it, and mirror its status, log, loss log, checkpoints and
-   samples into the run's local files.
+3. **Train**: copy PixlStash's trainer hook over SSH, upload the dataset,
+   create the job from the config PixlStash rendered, start it, and mirror
+   its status, log, loss log, checkpoints and samples into the run's local
+   files.
 4. **Destroy** the machine, always: on success, failure, Stop, a signal, or a
    run far past its estimate. A stopped machine still bills storage, so it is
    never only stopped.
@@ -75,6 +76,16 @@ HEARTBEAT_FILE = "/root/.pixlstash-alive"
 REMOTE_ROOT = "/app/ai-toolkit"
 REMOTE_OUTPUT = f"{REMOTE_ROOT}/output"
 REMOTE_DATASETS = f"{REMOTE_ROOT}/datasets"
+# PixlStash's trainer hook, as a local run gets it: without it a recipe's
+# preview LoRA (Krea 2 Raw's Turbo) fails the first preview in stock ai-toolkit.
+TRAINER_HOOK = os.path.join(
+    os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
+    "ai_toolkit",
+    "trainer_hook",
+    "sitecustomize.py",
+)
+REMOTE_HOOK_DIR = "/root/pixlstash-hook"
+PUT_TIMEOUT_S = 120
 
 POLL_S = 15.0
 FILES_EVERY_S = 60.0
@@ -214,6 +225,9 @@ def onstart_script(
 
     *hf_token*, when the owner allowed it, is exported as ``HF_TOKEN`` so the
     trainer can download a model whose licence they accepted.
+
+    ``PYTHONPATH`` names :data:`REMOTE_HOOK_DIR`, where the runner puts the
+    trainer hook before it starts the job.
     """
     if not secret.isalnum():
         raise ValueError("the secret must be letters and digits only")
@@ -244,6 +258,7 @@ def onstart_script(
         # allocation fails beside memory reserved but split.
         "export PYTORCH_CUDA_ALLOC_CONF=expandable_segments:True",
         *([f"export HF_TOKEN={hf_token}"] if hf_token else []),
+        f"export PYTHONPATH={REMOTE_HOOK_DIR}${{PYTHONPATH:+:$PYTHONPATH}}",
         f"touch {HEARTBEAT_FILE}",
         "nohup /start.sh > /var/log/aitoolkit.log 2>&1 &",
         f"nohup bash -c '{watchdog}' > /var/log/pixlstash-watchdog.log 2>&1 &",
@@ -389,13 +404,62 @@ class Tunnel:
         self._beat_lock = threading.Lock()
 
     def open(self) -> None:
+        argv = [
+            *self._ssh(),
+            "-o",
+            "ExitOnForwardFailure=yes",
+            "-o",
+            "ServerAliveInterval=30",
+            "-o",
+            "ServerAliveCountMax=4",
+            "-L",
+            f"127.0.0.1:{self.local_port}:127.0.0.1:{vast_ai.UI_PORT}",
+            f"root@{self.host}",
+            f"while read -t {HEARTBEAT_READ_S} _; do touch {HEARTBEAT_FILE}; done",
+        ]
+        # A file, not a pipe: ssh's warnings over hours of training would fill
+        # a pipe nobody reads until it exits, and then block ssh.
+        self.log_path = os.path.join(self.work_dir, SSH_LOG_FILENAME)
+        with open(self.log_path, "wb") as log:
+            self.process = subprocess.Popen(  # noqa: S603 - argv list, never shell
+                argv,
+                stdin=subprocess.PIPE,
+                stdout=subprocess.DEVNULL,
+                stderr=log,
+            )
+        # Beats on its own, so a long upload or download never lets the
+        # remote loop time out.
+        threading.Thread(target=self._keep_beating, daemon=True).start()
+
+    def put(self, path: str, remote_dir: str) -> None:
+        """Copy the file at *path* into *remote_dir* on the machine."""
+        name = os.path.basename(path)
+        with open(path, "rb") as source:
+            done = subprocess.run(  # noqa: S603 - argv list, never shell
+                [
+                    *self._ssh(),
+                    f"root@{self.host}",
+                    f"mkdir -p {remote_dir} && cat > {remote_dir}/{name}",
+                ],
+                stdin=source,
+                capture_output=True,
+                timeout=PUT_TIMEOUT_S,
+            )
+        if done.returncode != 0:
+            raise RunFailed(
+                f"PixlStash could not copy {name} to the rented machine: "
+                f"{done.stderr.decode('utf-8', 'replace').strip()[-500:]}"
+            )
+
+    def _ssh(self) -> list[str]:
+        """ssh and the options every connection to the machine uses."""
         ssh = shutil.which("ssh")
         if ssh is None:
             raise RunFailed(
                 "This computer has no ssh program, which PixlStash needs to reach "
                 "the rented machine safely."
             )
-        argv = [
+        return [
             ssh,
             # Never the owner's ~/.ssh/config: no agent or X forwarding to a
             # stranger's machine, no shared connection that outlives the run.
@@ -421,31 +485,8 @@ class Tunnel:
             "-o",
             f"UserKnownHostsFile={os.path.join(self.work_dir, KNOWN_HOSTS_FILENAME)}",
             "-o",
-            "ExitOnForwardFailure=yes",
-            "-o",
-            "ServerAliveInterval=30",
-            "-o",
-            "ServerAliveCountMax=4",
-            "-o",
             "ConnectTimeout=20",
-            "-L",
-            f"127.0.0.1:{self.local_port}:127.0.0.1:{vast_ai.UI_PORT}",
-            f"root@{self.host}",
-            f"while read -t {HEARTBEAT_READ_S} _; do touch {HEARTBEAT_FILE}; done",
         ]
-        # A file, not a pipe: ssh's warnings over hours of training would fill
-        # a pipe nobody reads until it exits, and then block ssh.
-        self.log_path = os.path.join(self.work_dir, SSH_LOG_FILENAME)
-        with open(self.log_path, "wb") as log:
-            self.process = subprocess.Popen(  # noqa: S603 - argv list, never shell
-                argv,
-                stdin=subprocess.PIPE,
-                stdout=subprocess.DEVNULL,
-                stderr=log,
-            )
-        # Beats on its own, so a long upload or download never lets the
-        # remote loop time out.
-        threading.Thread(target=self._keep_beating, daemon=True).start()
 
     def _keep_beating(self) -> None:
         while self.alive():
@@ -826,6 +867,7 @@ def _train(order: dict, state: dict, work_dir: str, link: Link, set_job) -> str:
     config = _read_json(handle["config_path"])
     name = config["config"]["name"]
     if not state.get("remote_job_id"):
+        link.tunnel.put(TRAINER_HOOK, REMOTE_HOOK_DIR)
         dataset = _upload(
             link.toolkit,
             order["dataset_dir"],

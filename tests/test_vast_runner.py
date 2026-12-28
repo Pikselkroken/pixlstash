@@ -118,6 +118,7 @@ def test_the_startup_sets_the_password_starts_the_ui_and_arms_the_watchdog():
     assert "export AI_TOOLKIT_AUTH=abc123" in script
     assert "nohup /start.sh" in script
     assert "export PYTORCH_CUDA_ALLOC_CONF=expandable_segments:True" in script
+    assert "export PYTHONPATH=/root/pixlstash-hook${PYTHONPATH:+:$PYTHONPATH}" in script
     # The limit stops it training or not; away too long, only once idle.
     assert "-gt 7200 ]; then reason=limit" in script
     assert '"$age" -gt 1800' in script
@@ -255,6 +256,33 @@ def test_the_tunnel_never_reads_the_owners_ssh_config(work, monkeypatch):
     assert argv[argv.index("root@203.0.113.5") + 1].startswith("while read")
 
 
+def test_the_hook_is_copied_over_the_same_locked_down_ssh(work, monkeypatch):
+    calls = []
+
+    def run(argv, stdin, **kwargs):
+        calls.append((argv, stdin.read()))
+        return runner.subprocess.CompletedProcess(argv, 0, b"", b"")
+
+    monkeypatch.setattr(runner.shutil, "which", lambda name: "/usr/bin/ssh")
+    monkeypatch.setattr(runner.subprocess, "run", run)
+    tunnel = runner.Tunnel("203.0.113.5", 2222, str(work["dir"]))
+    tunnel.put(runner.TRAINER_HOOK, runner.REMOTE_HOOK_DIR)
+    ((argv, sent),) = calls
+    assert argv[argv.index("-F") + 1] == "none"
+    assert "-a" in argv and "-L" not in argv
+    assert argv[-1] == (
+        "mkdir -p /root/pixlstash-hook && cat > /root/pixlstash-hook/sitecustomize.py"
+    )
+    assert b"_attach_preview_lora" in sent
+
+    def refused(argv, stdin, **kwargs):
+        return runner.subprocess.CompletedProcess(argv, 255, b"", b"test-refused")
+
+    monkeypatch.setattr(runner.subprocess, "run", refused)
+    with pytest.raises(runner.RunFailed, match="test-refused"):
+        tunnel.put(runner.TRAINER_HOOK, runner.REMOTE_HOOK_DIR)
+
+
 def test_a_refused_password_closes_the_tunnel(work, vast, monkeypatch):
     closed = []
 
@@ -313,9 +341,13 @@ class FakeTunnel:
 
     def __init__(self):
         self.beats = 0
+        self.put_files = []
 
     def beat(self):
         self.beats += 1
+
+    def put(self, path, remote_dir):
+        self.put_files.append((os.path.basename(path), remote_dir))
 
     def alive(self):
         return True
@@ -384,13 +416,15 @@ def test_a_run_trains_mirrors_its_files_and_destroys_the_machine(
         toolkits.append(made)
         return made
 
+    tunnel = FakeTunnel()
     monkeypatch.setattr(runner, "Toolkit", toolkit)
-    monkeypatch.setattr(runner, "_connect", lambda *a: FakeTunnel())
+    monkeypatch.setattr(runner, "_connect", lambda *a: tunnel)
     if stop:
         AiToolkitPlugin._set_stop_flag(work["handle"]["sqlite_db_path"], JOB)
     assert runner.run(work["config"]) == 0
     toolkit = toolkits[0]
     assert toolkit.secret == _state(work)["secret"]
+    assert tunnel.put_files == [("sitecustomize.py", "/root/pixlstash-hook")]
     assert sorted(toolkit.uploaded) == ["a.png", "a.txt"]
     job = dict(toolkit.posted)["/api/jobs"]
     assert job["name"] == NAME
