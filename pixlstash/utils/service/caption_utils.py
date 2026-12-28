@@ -405,7 +405,8 @@ def sync_picture_sidecar(
         server: The Server instance providing vault/db access.
         pic_id: Primary key of the Picture.
         edited_tags: The tags the caller added to or removed from the picture.
-        description_edited: Whether the caller changed the description.
+        description_edited: Whether the caller wrote or cleared the
+            description. Asking for a new one is neither.
         reset_generation: ``tag_resets.current()`` as it was when the caller
             changed the tags. A picture cleared for the tagger since then can
             have lost that change, so its tags file waits. Read it before the

@@ -894,33 +894,42 @@ def test_a_retag_that_overtakes_a_file_write_keeps_the_file(env, monkeypatch):
 
 
 def test_the_captioners_answer_is_written_to_the_description_file(env):
-    """The same for a new description. A file edited meanwhile is left as it
-    is, and the scan reads it in. So is the file of a picture the captioner gave
-    no text, also after a tag change, until a person clears the description."""
+    """The same for a new description, also one asked for in the app, which
+    sends null. A file edited meanwhile is left as it is, and the scan reads it
+    in. So is the file of a picture the captioner gave no text, also after a tag
+    change, until a person clears the description."""
     server, owner = env["server"], env["owner"]
-    pictures = {"cat": ["kept"], "typed": ["kept"], "nothing": ["kept"]}
-    with _captioned(server, "recaption", pictures) as made:
+    names = ("cat", "asked", "typed", "nothing")
+    with _captioned(server, "recaption", {n: ["kept"] for n in names}) as made:
         ids = made.ids
-        server.vault.reset_descriptions(list(ids.values()))
+        server.vault.reset_descriptions([ids[n] for n in names if n != "asked"])
+        asked = owner.patch(
+            f"{API}/pictures/{ids['asked']}", json={"description": None}
+        )
+        assert asked.status_code == 200, asked.text
         made.scan()
         assert _stored(server, ids["cat"])[1].startswith("__description::")
+        assert _stored(server, ids["asked"])[1] is None
         assert _beside(made.folder, "cat")[1] == "An old text."
+        assert _beside(made.folder, "asked")[1] == "An old text."
 
         _write(
             os.path.join(made.folder, "typed_caption.txt"),
             "Typed by hand.",
             when=time.time() + 5,
         )
-        answers = {"cat": "A new text.", "typed": "A new text.", "nothing": ""}
+        answers = {n: "A new text." for n in names} | {"nothing": ""}
         _run_model(server, DescriptionTask, ids, answers)
         assert {n: _beside(made.folder, n)[1] for n in ids} == {
             "cat": "A new text.",
+            "asked": "A new text.",
             "typed": "Typed by hand.",
             "nothing": "An old text.",
         }
         made.scan()
         assert {n: _stored(server, i)[1] for n, i in ids.items()} == {
             "cat": "A new text.",
+            "asked": "A new text.",
             "typed": "Typed by hand.",
             "nothing": "",
         }

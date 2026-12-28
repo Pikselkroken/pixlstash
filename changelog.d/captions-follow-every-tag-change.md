@@ -6,4 +6,5 @@
 - Fixed: a picture that waits for the tagger is no longer skipped when its tags
   file was changed outside PixlStash and you then remove one of its tags.
 - Fixed: when the captioner found no text for a picture, a later tag change no
-  longer empties its description file. Only clearing the description does.
+  longer empties its description file. Asking for a new description does not
+  empty it either. Only clearing the description does.

@@ -1612,12 +1612,13 @@ def register_routes(router, server):
             if "description" in updated_fields:
                 server.vault.notify(EventType.CHANGED_DESCRIPTIONS, dict(announcement))
 
-        # Write back description to caption sidecar when enabled.
+        # Write back description to caption sidecar when enabled. NULL asks for
+        # a new caption and "" clears the text: only the clear empties the file.
         sync_picture_sidecar(
             server,
             picture_id,
             edited_tags=edited_tags,
-            description_edited="description" in params,
+            description_edited=params.get("description") is not None,
         )
 
         if picture is None:
