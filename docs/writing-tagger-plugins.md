@@ -251,10 +251,8 @@ def tag_images(self, image_paths, parameters, preloaded=None, stop_event=None):
 - `stop_event` is a `threading.Event` set when the user cancels or the server shuts
   down. **Check it between images and return what you have** — a batch that runs to
   the end regardless holds up shutdown for as long as your slowest image takes.
-  `DescriptionWorkflow.generate_batch` passes one to `generate_descriptions`; the tag
-  path does **not** pass one to `tag_images` yet (`TagTask` calls
-  `TaggingWorkflow.tag_images` without it), and nothing stops a caller invoking your
-  plugin directly. So it can still be `None` — guard the access.
+  Leave out the pictures you did not reach: PixlStash asks for them again later. A
+  caller may invoke your plugin without one, so it can be `None` — guard the access.
 - `TagResult.confidence` may be `None` for models that do not produce probabilities.
 
 ## 6. Downloads

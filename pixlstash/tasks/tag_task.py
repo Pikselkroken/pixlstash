@@ -190,6 +190,7 @@ class TagTask(BaseTask):
         self._model_preload_error: Exception | None = None
 
     def on_queued(self) -> None:
+        super().on_queued()
         self._leave_out_special_files()
         # Start image preloading immediately so it overlaps with model loading.
         if self._preload_thread is None or not self._preload_thread.is_alive():
@@ -289,6 +290,7 @@ class TagTask(BaseTask):
             self._model_preload_done.set()
 
     def on_cancel(self) -> None:
+        super().on_cancel()
         self._preload_cancel.set()
         if self._preload_thread is not None:
             self._preload_thread.join(timeout=10)
@@ -1185,14 +1187,28 @@ class TagTask(BaseTask):
                 # full pass's identity is the whole question.
                 crop_is_full_pass_model = full_pass == "pixlstash_tagger"
                 failed_paths: set[str] = set()
+                # Not for the built-in taggers: they finish a batch in seconds,
+                # and WD14 answers a stop without the pictures it had finished.
+                stop_event = (
+                    None
+                    if full_pass in TaggingWorkflow._BUILTIN_TAG_PLUGIN_NAMES
+                    else self._cancel_event
+                )
                 inference_start = time.perf_counter()
                 tag_results = active_workflow.tag_images(
                     image_paths,
+                    stop_event=stop_event,
                     preloaded_images=preloaded_images,
                     out_raw_scores=full_scores_by_path,
                     engine_override=self._engine_override,
                     out_failed_paths=failed_paths,
                 )
+                if stop_event is not None and stop_event.is_set():
+                    # A picture without tags may be one the plugin did not
+                    # reach. It keeps its pending mark, so it is tagged later.
+                    tag_results = {p: tags for p, tags in tag_results.items() if tags}
+                    batch = [pic_by_path[path] for path in tag_results]
+                    failed_paths.clear()
                 # A picture on an unplugged drive says nothing about the tagger,
                 # and comes back by itself when the drive does.
                 self._failed_picture_ids = sorted(
