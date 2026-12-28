@@ -365,6 +365,8 @@ READ_BLOCKED_GET_PATHS: frozenset[str] = frozenset(
         "/api/v1/favourites",
         "/api/v1/insights",
         "/api/v1/libraries",
+        # When each person's and set's pictures last changed.
+        "/api/v1/library/changes",
         # The Folders tree (#2458): the owner's folder names and counts.
         "/api/v1/library/folders",
         # The pictures one Folders-tree folder holds (#3831).
@@ -418,6 +420,8 @@ READ_BLOCKED_GET_PATHS: frozenset[str] = frozenset(
         "/api/v1/comfyui/link",
         # Every ComfyUI address the owner saved (#2167).
         "/api/v1/comfyui/connections",
+        # The balance of the owner's Comfy Cloud account, asked with their key.
+        "/api/v1/comfyui/connections/cloud/credits",
         # Every stored workflow file by name: the workflow library's listing
         # under another path, hidden workflows included.
         "/api/v1/comfyui/workflows",

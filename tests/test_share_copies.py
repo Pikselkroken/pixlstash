@@ -12,7 +12,7 @@ from types import SimpleNamespace
 
 import pytest
 from fastapi.testclient import TestClient
-from PIL import Image, ImageCms, PngImagePlugin
+from PIL import ExifTags, Image, ImageCms, PngImagePlugin
 
 from pixlstash.db_models.picture import Picture
 from pixlstash.routes.pictures import _misc as pictures_misc
@@ -41,6 +41,7 @@ from pixlstash.utils.service.export_utils import ExportUtils
 from tests.utils import (
     API_PREFIX,
     exif_that_does_not_write_back,
+    two_image_jpeg,
     upload_pictures_and_wait,
 )
 
@@ -1162,6 +1163,21 @@ def test_export_strips_unless_asked_to_keep(library, scale_factor):
 
     # A caller that never says (the training dataset) keeps the files as they are.
     assert b"KSampler" in _export(library, scale_factor)["image_00001.png"]
+
+
+def test_a_jpeg_with_a_second_image_exports_stripped_and_watermarked(library):
+    """Stored under Pillow's name for it (.mpo), as older versions did."""
+    library["add"](two_image_jpeg(), "aa11.mpo")
+
+    stripped = _export(library, 1.0, keep_generation_data=False)["image_00001.mpo"]
+    with Image.open(BytesIO(stripped)) as img:
+        assert img.format == "JPEG"
+        assert not img.getexif().get_ifd(ExifTags.IFD.GPSInfo)
+
+    mark = BytesIO()
+    Image.new("RGBA", (8, 8), (255, 0, 0, 255)).save(mark, format="PNG")
+    marked = _export(library, 1.0, watermark_bytes=mark.getvalue())
+    assert sorted(marked) == ["image_00001.jpg", "image_00001.txt"]
 
 
 def test_an_export_request_strips_unless_it_says_keep():

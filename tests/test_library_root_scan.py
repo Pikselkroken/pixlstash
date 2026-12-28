@@ -1147,14 +1147,14 @@ def test_a_gif_in_the_root_is_indexed_and_kept(server):
 def test_unsupported_file_row_is_kept_until_file_is_deleted(server):
     root = server.vault.image_root
     keeper = _make_image(os.path.join(root, "odd", "keep.png"), (31, 32, 33))
-    legacy_path = _make_image(os.path.join(root, "odd", "photo.mpo"), (34, 35, 36))
+    legacy_path = _make_image(os.path.join(root, "odd", "photo.tga"), (34, 35, 36))
     picture_id = _insert_managed(
-        server, "odd/photo.mpo", pixel_sha="odd-mpo", size_bytes=1
+        server, "odd/photo.tga", pixel_sha="odd-tga", size_bytes=1
     )
 
     _run_root_scan(server)
 
-    assert [p.id for p in _managed(server, "odd/photo.mpo")] == [picture_id]
+    assert [p.id for p in _managed(server, "odd/photo.tga")] == [picture_id]
 
     # Unsupported files are not discovered by the walk, but their row is only
     # protected while the file is actually still present. Keep another supported
@@ -1163,7 +1163,7 @@ def test_unsupported_file_row_is_kept_until_file_is_deleted(server):
     _settle_root(root)
     _run_root_scan(server)
 
-    assert _live_managed(server, "odd/photo.mpo") == []
+    assert _live_managed(server, "odd/photo.tga") == []
     assert os.path.isfile(keeper)
 
 
