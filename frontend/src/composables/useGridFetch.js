@@ -26,6 +26,7 @@ import {
   PIL_IMAGE_EXTENSIONS,
   VIDEO_EXTENSIONS,
 } from "../utils/media.js";
+import { getPictureStackId } from "../utils/stack.js";
 import { debounce } from "../utils/utils";
 import { captureScrollAnchor, resolveScrollAnchor } from "../utils/scrollAnchor";
 import {
@@ -1517,24 +1518,31 @@ export function useGridFetch(
           });
         }
 
-        // A move to the Scrapheap leaves its rows in the grid, ghosted, while
-        // its undo is open, but takes them out of the server's list at once:
-        // past them, the server's offsets are lower by their count. The
-        // Scrapheap's own list keeps them, so there they shift nothing.
-        const ghostsBefore = (end) => {
-          if (
-            selectionParams.has("only_deleted") ||
-            !operationStore.ghostPictureIds.length
-          ) {
-            return 0;
-          }
+        // The server's offset of grid cell `end`: how many rows of its list
+        // the cells before it hold. An opened stack fills a cell per member,
+        // while the server lists a folded stack once. A move to the Scrapheap
+        // leaves its rows in the grid, ghosted, while its undo is open, but
+        // takes them out of the server's list at once. The Scrapheap's own
+        // list keeps them, so there they shift nothing.
+        const serverRowsBefore = (end) => {
           const ghosts = new Set(
-            operationStore.ghostPictureIds.map(getPictureId),
+            selectionParams.has("only_deleted")
+              ? []
+              : operationStore.ghostPictureIds.map(getPictureId),
           );
+          if (allGridImages.value === streamGrid && !ghosts.size) return end;
           const grid = toRaw(allGridImages.value);
+          const stacks = new Set();
           let count = 0;
           for (let i = 0; i < Math.min(end, grid.length); i++) {
-            if (ghosts.has(getPictureId(grid[i]?.id))) count += 1;
+            const row = toRaw(grid[i]);
+            if (ghosts.has(getPictureId(row?.id))) continue;
+            const stackId = foldsStacks ? getPictureStackId(row) : null;
+            if (stackId !== null) {
+              if (stacks.has(stackId)) continue;
+              stacks.add(stackId);
+            }
+            count += 1;
           }
           return count;
         };
@@ -1545,7 +1553,8 @@ export function useGridFetch(
         if (lastResTimed?.body) {
           if (
             allGridImages.value === streamGrid &&
-            ghostsBefore(potentialLastBatchStart) === 0
+            serverRowsBefore(potentialLastBatchStart) ===
+              potentialLastBatchStart
           ) {
             const lastPics = lastResTimed?.body?.pictures ?? [];
             splicePictures(lastPics, potentialLastBatchStart);
@@ -1572,35 +1581,36 @@ export function useGridFetch(
         // batch is rendered.  Sequential (not parallel) to avoid DB contention
         // that would slow the already-visible first-batch response.
         let bgOff = FIRST_BATCH;
-        // A removal replaces the grid with a copy that has k fewer loaded rows
-        // before `bgOff`, and the server's offsets past those rows drop by k
-        // too. When the grid has been replaced, step back over the placeholders
-        // to the first unfilled cell, so the next request starts there. A batch
-        // on its way during the removal may have been read on either side of
-        // it, so that batch is read again from the new offset.
+        // A removal, or a stack opened or closed, replaces the grid with a copy
+        // whose unfilled cells begin and end somewhere else. When the grid has
+        // been replaced, find both ends again, so the next batch lands in the
+        // first unfilled cell and the last one reaches the last. The old
+        // position is no guide: it can now lie inside the early tail.
         let bgGrid = streamGrid;
-        const followRemovals = () => {
-          const grid = allGridImages.value;
-          if (grid === bgGrid) return false;
-          bgGrid = grid;
-          const from = bgOff;
-          while (bgOff > 0 && grid[bgOff - 1]?.id == null) bgOff -= 1;
-          return bgOff !== from;
+        const followGrid = () => {
+          if (allGridImages.value === bgGrid) return;
+          bgGrid = allGridImages.value;
+          const unfilled = (row) => row?.id == null;
+          const grid = toRaw(bgGrid);
+          bgOff = grid.findIndex(unfilled);
+          lastBatchStart = grid.findLastIndex(unfilled) + 1;
+          if (bgOff < 0) bgOff = lastBatchStart;
         };
-        while (bgOff < lastBatchStart) {
+        for (followGrid(); bgOff < lastBatchStart; followGrid()) {
           if (fetchAllGridImages.lastRequestId !== requestId) return;
-          followRemovals();
-          const ghosts = ghostsBefore(bgOff);
+          const offset = serverRowsBefore(bgOff);
           const limit = Math.min(BG_BATCH, lastBatchStart - bgOff);
           const bgResTimed = await timeRequest(
             streamPictures(streamQuery, {
-              offset: bgOff - ghosts,
+              offset,
               batchLimit: limit,
             }),
           );
           if (fetchAllGridImages.lastRequestId !== requestId) return;
-          // A move or its undo while the batch was out: read it again.
-          if (followRemovals() || ghostsBefore(bgOff) !== ghosts) continue;
+          // Rows left the server's list, or came back, while the batch was
+          // out: it may have been read on either side of that, so read it again.
+          followGrid();
+          if (serverRowsBefore(bgOff) !== offset) continue;
           const bgOffset = bgOff;
           bgOff += limit;
           const bgNetworkElapsedMs = bgResTimed.elapsedMs;

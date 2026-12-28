@@ -1002,6 +1002,94 @@ describe("useGridFetch: the fetched rows stay in step with a streaming grid", ()
     },
   );
 
+  // Picture 3 covers a stack of three. The server lists the stack once, while
+  // the open stack fills a cell per member.
+  it.each([
+    ["opened before the background stream", 1_400, { 0: "open" }, [0, 200]],
+    [
+      "opened while the early tail is in flight",
+      TOTAL,
+      { 0: "open" },
+      [0, TAIL_START, 200, 5200, 10200],
+    ],
+    [
+      "opened while a background batch is in flight",
+      TOTAL,
+      { 5200: "open" },
+      [0, TAIL_START, 200, 5200, 10200],
+    ],
+    [
+      "opened and closed again during the stream",
+      TOTAL,
+      { 5200: "open", 10200: "close" },
+      [0, TAIL_START, 200, 5200, 10200],
+    ],
+    [
+      "closed again while the last cell before the early tail is read",
+      10_401,
+      { 5200: "open", 10200: "close" },
+      [0, 10_201, 200, 5200, 10200],
+    ],
+    [
+      "open when a picture is deleted",
+      TOTAL,
+      { 5200: "open", 10200: "delete" },
+      [0, TAIL_START, 200, 5200, 10200, 10199],
+    ],
+  ])(
+    "keeps every picture in its own cell with a stack %s",
+    async (_case, total, moments, offsets) => {
+      const members = [3, 900_001, 900_002].map((id) => ({ id, stack_id: 7 }));
+      let server = Array.from({ length: total }, (_, i) =>
+        i === 2 ? members[0] : { id: i + 1 },
+      );
+      let expected = server;
+      let refs = null;
+      const act = {
+        open() {
+          const cells = refs.allGridImages.value.slice();
+          cells.splice(2, 1, ...members);
+          refs.allGridImages.value = cells;
+          expected = [...server.slice(0, 2), ...members, ...server.slice(3)];
+        },
+        close() {
+          refs.allGridImages.value = refs.allGridImages.value.filter(
+            (row) => row.id < 900_000 || row.id == null,
+          );
+          expected = server;
+        },
+        delete() {
+          const kept = (row) => row.id !== 5;
+          server = server.filter(kept);
+          expected = expected.filter(kept);
+          refs.allGridImages.value = refs.allGridImages.value.filter(kept);
+          refs.lastFetchedGridImages.value =
+            refs.lastFetchedGridImages.value.filter(kept);
+        },
+      };
+      const asked = [];
+      getPictureCount.mockResolvedValue({ count: total });
+      streamPictures.mockImplementation((_query, { offset, batchLimit }) => {
+        asked.push(offset);
+        if (offset > 0) act[moments[offset]]?.();
+        return Promise.resolve({
+          pictures: server.slice(offset, offset + batchLimit),
+        });
+      });
+      const harness = makeHarness();
+      refs = harness.refs;
+      harness.callbacks.onGridVisibleMetadataReady.mockImplementation(() =>
+        act[moments[0]]?.(),
+      );
+
+      await harness.grid.fetchAllGridImages({ force: true });
+
+      const ids = (rows) => rows.map((row) => row.id);
+      expect(ids(refs.allGridImages.value)).toEqual(ids(expected));
+      expect(asked).toEqual(offsets);
+    },
+  );
+
   it("keeps every picture in its own cell when a redo ghosts one in the Scrapheap's own list", async () => {
     // A redone move ghosts picture 3, which stays in the Scrapheap's list.
     const all = Array.from({ length: TOTAL }, (_, i) => i + 1);
