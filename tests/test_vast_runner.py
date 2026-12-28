@@ -124,7 +124,8 @@ def test_the_startup_sets_the_password_starts_the_ui_and_arms_the_watchdog():
 
 
 def test_the_machine_gets_its_own_paths_and_never_this_computers(work):
-    config = json.loads(open(work["config"]).read())
+    with open(work["config"]) as handle:
+        config = json.load(handle)
     out = runner.remote_config(
         config, "pixlstash_01234567", work["handle"], work["handle"]["work_dir"]
     )
@@ -244,6 +245,42 @@ def test_the_tunnel_never_reads_the_owners_ssh_config(work, monkeypatch):
     assert argv[argv.index("root@203.0.113.5") + 1].startswith("while read")
 
 
+def test_a_refused_password_closes_the_tunnel(work, vast, monkeypatch):
+    closed = []
+
+    class Tunnel:
+        local_port = 1
+
+        def __init__(self, host, port, work_dir):
+            pass
+
+        def open(self):
+            pass
+
+        def alive(self):
+            return True
+
+        def close(self):
+            closed.append(True)
+
+    def refused(toolkit, tunnel, set_info):
+        raise runner.RunFailed("test-refused-password")
+
+    monkeypatch.setattr(runner, "Tunnel", Tunnel)
+    monkeypatch.setattr(runner, "_wait_for_ui", refused)
+    monkeypatch.setattr(
+        runner,
+        "_wait_running",
+        lambda key, i, set_info: {"public_ipaddr": "203.0.113.5", "ports": {}},
+    )
+    monkeypatch.setattr(vast_ai, "attach_ssh_key", lambda key, i, pub: None)
+    monkeypatch.setattr(vast_ai, "ssh_endpoint", lambda found: ("203.0.113.5", 22))
+    assert runner.run(work["config"]) == 1
+    assert closed == [True]
+    assert _job_row(work) == ("error", "test-refused-password")
+    assert vast["destroyed"] == [7]
+
+
 def test_the_plugin_destroys_what_a_dead_runner_left(work, vast):
     runner._save_state(str(work["dir"]), {"instance_id": 9, "secret": "test0"})
     handle = VastAiToolkitPlugin.handle_for(str(work["dir"]), JOB, "aria")
@@ -353,7 +390,9 @@ def test_a_run_trains_mirrors_its_files_and_destroys_the_machine(
     save_root = work["handle"]["save_root"]
     assert os.path.exists(os.path.join(save_root, f"{NAME}.safetensors"))
     assert os.path.exists(os.path.join(save_root, "samples", "1__000000010_0.jpg"))
-    assert open(work["handle"]["log_path"]).read() == "step 10\n"
+    with open(work["handle"]["log_path"]) as handle:
+        log = handle.read()
+    assert log == "step 10\n"
     assert vast["destroyed"] == [7]
     if stop:
         assert "/api/jobs/remote-1/stop" in toolkit.got

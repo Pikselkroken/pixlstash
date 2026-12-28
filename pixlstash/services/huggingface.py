@@ -85,8 +85,11 @@ def store_token(token: str) -> None:
     """Replace the stored token, written beside the file and moved over it.
 
     Raises:
+        ValueError: *token* is not a token's shape, so it is never kept.
         OSError: it could not be written for this account only.
     """
+    if not is_token(token):
+        raise ValueError("not a HuggingFace token")
     if _token_path is None:
         raise OSError("PixlStash has no folder to keep the HuggingFace token in.")
     staged = f"{_token_path}.new"

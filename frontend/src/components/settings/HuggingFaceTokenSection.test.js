@@ -46,6 +46,9 @@ describe("HuggingFaceTokenSection", () => {
     storeHuggingFaceToken.mockResolvedValue(listing(true));
     const wrapper = mountSection();
     await flushPromises();
+    // One row until the owner asks to add a token.
+    expect(wrapper.find('[data-testid="hf-token-input"]').exists()).toBe(false);
+    await wrapper.find('[data-testid="hf-token-add"]').trigger("click");
     expect(wrapper.find("a").attributes("href")).toBe(FORM);
     await wrapper.find('[data-testid="hf-token-input"] input').setValue("test-token");
     await wrapper.find('[data-testid="hf-token-save"]').trigger("click");
@@ -64,6 +67,6 @@ describe("HuggingFaceTokenSection", () => {
     await wrapper.find('[data-testid="hf-token-remove"]').trigger("click");
     await flushPromises();
     expect(forgetHuggingFaceToken).toHaveBeenCalled();
-    expect(wrapper.find('[data-testid="hf-token-input"]').exists()).toBe(true);
+    expect(wrapper.find('[data-testid="hf-token-add"]').exists()).toBe(true);
   });
 });

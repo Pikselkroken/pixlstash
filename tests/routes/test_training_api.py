@@ -92,6 +92,7 @@ class _FakeTrainingService:
         pins=None,
         caption_mode=None,
         quit_comfyui=False,
+        rented=None,
     ):
         if set_id is None and character_id is None:
             raise ValueError("A training run needs a set_id or a character_id.")

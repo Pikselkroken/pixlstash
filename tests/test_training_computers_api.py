@@ -237,7 +237,8 @@ def test_a_huggingface_token_is_checked_kept_and_never_answered(env, monkeypatch
     assert HF_TOKEN not in json.dumps(body)
     assert HF_TOKEN not in owner.get(BASE).text
     assert huggingface.read_token() == HF_TOKEN
-    assert owner.delete(HF).json()["huggingface"]["connected"] is False
+    gone = owner.delete(HF).json()
+    assert gone["huggingface"]["connected"] is False
     assert huggingface.read_token() is None
     # Not a token's shape, or one HuggingFace refuses: 400, nothing kept.
     assert owner.post(HF, json={"token": "test-not-a-token"}).status_code == 400

@@ -1,52 +1,63 @@
 <template>
   <!-- Settings › Training (#4581): the owner's own HuggingFace token. Local
-       runs are given it; a rented machine never is. -->
-  <SettingsSection
-    title="HuggingFace token"
-    desc="Some models can only be downloaded with an accepted licence and your own token. Make a read-only token on HuggingFace and paste it here. It stays on this PixlStash server, is used by training on this computer only, and is never shown again."
-  >
-    <div class="hft" data-testid="hf-token-section">
-      <template v-if="connected">
-        <span class="hft-ok" data-testid="hf-token-connected">
-          <v-icon size="16" aria-hidden="true">mdi-check-circle-outline</v-icon>
-          A token is stored.
-        </span>
+       runs are given it; a rented machine never is. One row until the owner
+       adds a token, so the pane still fits without scrolling. -->
+  <SettingsSection>
+    <SettingsRow
+      label="HuggingFace token"
+      :sub="
+        connected
+          ? 'Stored. Training on this computer uses it.'
+          : 'For models with a licence. Training on this computer uses it.'
+      "
+      data-testid="hf-token-section"
+    >
+      <AppButton
+        v-if="connected"
+        variant="ghost"
+        size="sm"
+        :disabled="busy"
+        data-testid="hf-token-remove"
+        @click="remove"
+        >Remove</AppButton
+      >
+      <AppButton
+        v-else-if="!adding"
+        variant="secondary"
+        size="sm"
+        data-testid="hf-token-add"
+        @click="adding = true"
+        >Add…</AppButton
+      >
+    </SettingsRow>
+    <span v-if="connected" class="visually-hidden" data-testid="hf-token-connected"
+      >A token is stored.</span
+    >
+    <div v-if="adding && !connected" class="hft">
+      <a class="hft-link" :href="newTokenUrl" target="_blank" rel="noopener noreferrer"
+        >Make a read token on HuggingFace
+        <v-icon size="x-small" aria-hidden="true">mdi-open-in-new</v-icon></a
+      >
+      <div class="hft-row">
+        <AppInput
+          v-model="token"
+          type="password"
+          label="Token"
+          mono
+          autofocus
+          :error="error"
+          data-testid="hf-token-input"
+        />
+        <AppButton variant="ghost" :disabled="busy" @click="cancel">Cancel</AppButton>
         <AppButton
-          variant="ghost"
-          size="sm"
-          :disabled="busy"
-          data-testid="hf-token-remove"
-          @click="remove"
-          >Remove</AppButton
+          variant="primary"
+          :disabled="busy || !token.trim()"
+          data-testid="hf-token-save"
+          @click="save"
+          >Save</AppButton
         >
-      </template>
-      <template v-else>
-        <a
-          class="hft-link"
-          :href="newTokenUrl"
-          target="_blank"
-          rel="noopener noreferrer"
-          >Make a read token on HuggingFace
-          <v-icon size="x-small" aria-hidden="true">mdi-open-in-new</v-icon></a
-        >
-        <div class="hft-row">
-          <AppInput
-            v-model="token"
-            type="password"
-            label="Token"
-            mono
-            :error="error"
-            data-testid="hf-token-input"
-          />
-          <AppButton
-            variant="secondary"
-            :disabled="busy || !token.trim()"
-            data-testid="hf-token-save"
-            @click="save"
-            >Save</AppButton
-          >
-        </div>
-      </template>
+      </div>
+      <p class="hft-note">It stays on this PixlStash server and is never shown again.</p>
     </div>
   </SettingsSection>
 </template>
@@ -58,6 +69,7 @@ import { useTrainingComputerStore } from "../../stores/useTrainingComputerStore"
 import { errorMessage } from "../../utils/apiError";
 import AppButton from "../widgets/AppButton.vue";
 import AppInput from "../widgets/AppInput.vue";
+import SettingsRow from "./SettingsRow.vue";
 import SettingsSection from "./SettingsSection.vue";
 
 const store = useTrainingComputerStore();
@@ -67,11 +79,18 @@ const newTokenUrl = computed(
     store.huggingface?.new_token_url ||
     "https://huggingface.co/settings/tokens/new?tokenType=read",
 );
+const adding = ref(false);
 const token = ref("");
 const error = ref("");
 const busy = ref(false);
 
 onMounted(() => store.ensureLoaded());
+
+function cancel() {
+  adding.value = false;
+  token.value = "";
+  error.value = "";
+}
 
 async function save() {
   if (busy.value || !token.value.trim()) return;
@@ -80,6 +99,7 @@ async function save() {
   try {
     await store.saveHuggingFaceToken(token.value.trim());
     token.value = "";
+    adding.value = false;
   } catch (err) {
     error.value = errorMessage(err, "The token could not be saved.");
   } finally {
@@ -118,15 +138,14 @@ async function remove() {
   flex: 1;
 }
 
-.hft-ok {
-  display: inline-flex;
-  align-items: center;
-  gap: var(--space-1);
-  font-size: var(--text-sm);
-}
-
 .hft-link {
   color: rgb(var(--v-theme-primary));
   font-size: var(--text-sm);
+}
+
+.hft-note {
+  margin: 0;
+  font-size: var(--text-xs);
+  opacity: var(--opacity-text-secondary);
 }
 </style>

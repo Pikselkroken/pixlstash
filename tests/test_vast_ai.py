@@ -7,7 +7,7 @@ import stat
 
 import pytest
 
-from pixlstash.services import training_computers, vast_ai
+from pixlstash.services import huggingface, training_computers, vast_ai
 from pixlstash.training import rented_quote
 
 
@@ -16,8 +16,10 @@ def _keep_module_paths():
     """Put back the key and settings paths a test repoints at its tmp_path,
     so no later test in the process writes there."""
     key_path, settings_path = vast_ai._key_path, training_computers._path
+    token_path = huggingface._token_path
     yield
     vast_ai._key_path, training_computers._path = key_path, settings_path
+    huggingface._token_path = token_path
     vast_ai._balance_cache.update(at=0.0, key=None, usd=None, error=None)
 
 
@@ -289,6 +291,7 @@ def test_a_failed_cleanup_keeps_the_writes_own_error(tmp_path, monkeypatch):
         {"countries": "DE"},
         {"preference": "slow"},
         {"limit_usd": 0},
+        {"limit_usd": 0.004},
         {"limit_usd": 5000},
         {"limit_usd": True},
     ],
@@ -419,3 +422,23 @@ def test_the_credit_is_read_before_the_balance_and_a_refusal_is_kept(monkeypatch
     with pytest.raises(vast_ai.VastRefused):
         vast_ai.balance("test-key-credit")
     assert len(calls) == 2
+
+
+def test_a_huggingface_token_is_kept_for_this_account_only_and_only_its_shape(
+    tmp_path,
+):
+    token = "hf_" + "fake0" * 5
+    huggingface.keep_token_in(str(tmp_path))
+    try:
+        with pytest.raises(ValueError):
+            huggingface.store_token("test-not-a-token")
+        assert huggingface.read_token() is None
+        huggingface.store_token(token)
+        assert huggingface.read_token() == token
+        if os.name != "nt":
+            path = tmp_path / huggingface.TOKEN_FILENAME
+            assert stat.S_IMODE(path.stat().st_mode) == 0o600
+        huggingface.forget_token()
+        assert huggingface.read_token() is None
+    finally:
+        huggingface.forget_token()

@@ -287,6 +287,24 @@ describe("TrainLoraDialog", () => {
     );
   });
 
+  it("on Vast.ai, still refuses Start while every sample prompt is blank (#4581)", async () => {
+    useTrainingComputerStore().listing = {
+      default: "vastai",
+      this: {},
+      vast: { connected: true, countries: ["DE"], limit_usd: 5 },
+    };
+    const { wrapper, store } = await openDialog(
+      { type: "character", id: 4, name: "Grandad" },
+      dataset(),
+    );
+    store.prompts = [{ text: "  " }];
+    await flushPromises();
+    expect(startButton(wrapper).attributes("disabled")).toBeDefined();
+    expect(wrapper.find('[data-testid="tld-foot-text"]').text()).toBe(
+      "Keep at least one sample prompt.",
+    );
+  });
+
   it("asks a set what it is of, and refuses Start until it is answered", async () => {
     const { wrapper, store } = await openDialog(
       { type: "set", id: 9, name: "Pub nights" },

@@ -136,7 +136,9 @@ class _RentedLease:
     """
 
     device = None
-    warnings: list = []
+
+    def __init__(self) -> None:
+        self.warnings: list = []
 
     def wait(self, stop) -> bool:
         return True

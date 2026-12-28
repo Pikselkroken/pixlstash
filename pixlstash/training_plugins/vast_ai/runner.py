@@ -40,6 +40,7 @@ if __name__ == "__main__" and not __package__:
     )
 
 import argparse  # noqa: E402
+import contextlib  # noqa: E402
 import json  # noqa: E402
 import logging  # noqa: E402
 import secrets  # noqa: E402
@@ -67,6 +68,7 @@ ORDER_FILENAME = "vast-order.json"
 STATE_FILENAME = "vast-state.json"
 KEY_FILENAME = "vast-ssh-key"
 KNOWN_HOSTS_FILENAME = "vast-known-hosts"
+SSH_LOG_FILENAME = "vast-ssh.log"
 
 AUTH_ENV = "AI_TOOLKIT_AUTH"
 HEARTBEAT_FILE = "/root/.pixlstash-alive"
@@ -362,12 +364,16 @@ class Tunnel:
             f"root@{self.host}",
             f"while read -t {HEARTBEAT_READ_S} _; do touch {HEARTBEAT_FILE}; done",
         ]
-        self.process = subprocess.Popen(  # noqa: S603 - argv list, never shell
-            argv,
-            stdin=subprocess.PIPE,
-            stdout=subprocess.DEVNULL,
-            stderr=subprocess.PIPE,
-        )
+        # A file, not a pipe: ssh's warnings over hours of training would fill
+        # a pipe nobody reads until it exits, and then block ssh.
+        self.log_path = os.path.join(self.work_dir, SSH_LOG_FILENAME)
+        with open(self.log_path, "wb") as log:
+            self.process = subprocess.Popen(  # noqa: S603 - argv list, never shell
+                argv,
+                stdin=subprocess.PIPE,
+                stdout=subprocess.DEVNULL,
+                stderr=log,
+            )
         # Beats on its own, so a long upload or download never lets the
         # remote loop time out.
         threading.Thread(target=self._keep_beating, daemon=True).start()
@@ -392,9 +398,15 @@ class Tunnel:
             logger.warning("The heartbeat could not be sent: %s", exc)
 
     def error_text(self) -> str:
+        """The end of what ssh wrote, once it has exited."""
         if self.process is None or self.process.poll() is None:
             return ""
-        return (self.process.stderr.read() or b"").decode("utf-8", "replace").strip()
+        try:
+            with open(self.log_path, "rb") as log:
+                return log.read()[-2000:].decode("utf-8", "replace").strip()
+        except OSError as exc:
+            logger.warning("ssh's output could not be read: %s", exc)
+            return ""
 
     def close(self) -> None:
         if self.process is None:
@@ -442,13 +454,14 @@ class Toolkit:
         return response.json()
 
     def upload(self, dataset: str, paths: list[str]) -> None:
-        handles = []
-        try:
-            files = []
-            for path in paths:
-                handle = open(path, "rb")  # noqa: SIM115 - closed below
-                handles.append(handle)
-                files.append(("files", (os.path.basename(path), handle)))
+        with contextlib.ExitStack() as stack:
+            files = [
+                (
+                    "files",
+                    (os.path.basename(path), stack.enter_context(open(path, "rb"))),
+                )
+                for path in paths
+            ]
             response = self.session.post(
                 f"{self.base}/api/datasets/upload",
                 data={"datasetName": dataset},
@@ -456,9 +469,6 @@ class Toolkit:
                 timeout=HTTP_TIMEOUT_S * 10,
             )
             response.raise_for_status()
-        finally:
-            for handle in handles:
-                handle.close()
 
     def download(self, remote_path: str, local_path: str) -> None:
         """Fetch one file under the UI's roots, written beside and moved over."""
@@ -522,6 +532,9 @@ def _connect(order: dict, state: dict, work_dir: str, key: str, set_info) -> Tun
                 return tunnel
             except ConnectionError as exc:
                 last_error = str(exc)
+            except BaseException:
+                tunnel.close()
+                raise
         else:
             last_error = tunnel.error_text()
         tunnel.close()
@@ -755,7 +768,6 @@ def run(config_path: str) -> int:
         set_job(status="error", info="The run was interrupted; start it again.")
         return 1
     tunnel: Tunnel | None = None
-    outcome = "error:The run failed."
     key: str | None = None
     try:
         key = _vast_key(order)

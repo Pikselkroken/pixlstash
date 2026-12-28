@@ -121,7 +121,8 @@ def check_vast(patch: dict) -> dict:
         if (
             isinstance(limit, bool)
             or not isinstance(limit, (int, float))
-            or not 0 < limit <= MAX_LIMIT_USD
+            # Checked as stored, so $0.004 is not kept as a $0.00 limit.
+            or not 0 < round(float(limit), 2) <= MAX_LIMIT_USD
         ):
             raise ValueError(
                 f"The limit must be more than $0 and at most ${MAX_LIMIT_USD:.0f}."
