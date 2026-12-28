@@ -5764,8 +5764,7 @@ neither edge moves on a workspace switch.
   workflows run on the ComfyUI chosen in Settings, since they do not follow
   the slot yet. *Vast.ai settings…* opens `dialogs/VastSettingsDialog.vue`
   (connect with a key, then places, preference, limit and the idle timeout:
-  30 min, 2 h, 4 h, 8 h or Never), which the sidebar
-  mounts. Places are The EU, Countries I choose or Anywhere, none picked until
+  30 min, 2 h, 4 h, 8 h or Never), which `App.vue` mounts. Places are The EU, Countries I choose or Anywhere, none picked until
   the owner picks; Countries I choose is `widgets/CountryMultiSelect.vue`,
   Vuetify's autocomplete in `multiple` mode with a flag in each row and chip.
   The flags are the `flag-icons` package's 4x3 SVGs, globbed with
@@ -5775,10 +5774,17 @@ neither edge moves on a workspace switch.
   run") and the Train dialog reads to swap *Fit to this GPU* for
   `io/RentedQuote.vue`. On Vast.ai, Start needs Vast.ai connected with places
   chosen, not a plan for this GPU: the server quotes and rents on Start.
-- **Settings › Training's HuggingFace token** is
-  `settings/HuggingFaceTokenSection.vue`, under AI-toolkit's setup: a link to
-  HuggingFace's read-token form, a password field and Save, then only "A token
-  is stored" with Remove. It writes through `useTrainingComputerStore`.
+- **Settings › Training** (the tab was AI-toolkit) is four groups, in this
+  order, and fits without scrolling: `settings/TrainingComputerSection.vue`
+  (this computer or Vast.ai, the slot's choice through
+  `useTrainingComputerStore`; Vast.ai unconnected opens its connect step),
+  `settings/TrainingOutputSection.vue` (where trained LoRAs go, `GET`/`PUT
+  /training/output-folder`; a folder this computer cannot use shows why, with
+  Use PixlStash's folder and Choose another…), `settings/HuggingFaceTokenSection.vue`
+  (one line, Add… opens the link, field and Save) and `settings/AiToolkitSetup.vue`,
+  now one summary row (Ready, Found or Not set up) whose button opens the
+  setup card it always had. `dialogs/VastSettingsDialog.vue` is mounted once,
+  in `App.vue`, so the slot and this pane open the same one.
 - **Manage model folders is the Folders heading's gear**, beside its +, the
   section it manages (#4581; before that it was the header slot, #2203). It
   calls `store.requestShell('manage-folders', el)`.

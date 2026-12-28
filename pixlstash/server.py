@@ -177,6 +177,7 @@ from pixlstash.routes.model_files import create_router as create_model_files_rou
 from pixlstash.routes.model_folders import create_router as create_model_folders_router
 from pixlstash.routes.model_folders import register_model_folder
 from pixlstash.services.model_folder_scanner import SOURCE_FOLDER_KIND
+from pixlstash.services import training_output
 from pixlstash.routes.model_imports import create_router as create_model_imports_router
 from pixlstash.routes.model_moves import create_router as create_model_moves_router
 from pixlstash.routes.model_shelf import create_router as create_model_shelf_router
@@ -1470,6 +1471,9 @@ class Server(
         # "No model shelf folder is set up".
         vault.training_service.set_source_folder_registrar(
             lambda path: register_model_folder(self, path, SOURCE_FOLDER_KIND)
+        )
+        vault.training_service.default_output_folder = training_output.default_folder(
+            os.path.dirname(self.server_config_path)
         )
         return vault
 

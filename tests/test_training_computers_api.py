@@ -29,6 +29,7 @@ API = "/api/v1"
 BASE = f"{API}/training/computers"
 KEY = "test-vast-key-0123456789"
 HF = f"{API}/training/huggingface/token"
+OUT = f"{API}/training/output-folder"
 # Built, so no literal in the tree has a real token's shape.
 HF_TOKEN = "hf_" + "fake0" * 5
 
@@ -113,6 +114,8 @@ def fresh(env, monkeypatch):
     yield fake
     vast_ai.forget_key()
     huggingface.forget_token()
+    with env["server"].hub.transaction() as conn:
+        conn.execute("DELETE FROM model_folder WHERE kind IN ('source', 'user')")
 
 
 def _connect(owner):
@@ -269,6 +272,69 @@ def test_a_recipe_with_a_gated_model_is_not_quoted_for_a_rented_machine(
     assert fresh.calls == []
 
 
+def test_trained_loras_go_to_pixlstashs_own_folder_until_one_is_chosen(env):
+    owner = env["owner"]
+    default = os.path.join(env["folder"], "trained-loras")
+    body = owner.get(OUT).json()
+    assert body == {
+        "path": default,
+        "chosen": False,
+        "is_default": True,
+        "default_path": default,
+        "problem": None,
+    }
+    body = owner.put(OUT, json={"path": None}).json()
+    assert body["chosen"] is True and body["is_default"] is True
+    assert os.path.isdir(default)
+    rows = env["server"].hub.fetchall(
+        "SELECT path, kind FROM model_folder WHERE kind IN ('source', 'user')"
+    )
+    assert [(r["path"], r["kind"]) for r in rows] == [
+        (os.path.realpath(default), "source")
+    ]
+
+
+def test_choosing_a_folder_keeps_the_old_one_on_the_shelf(env):
+    owner = env["owner"]
+    owner.put(OUT, json={"path": None})
+    chosen = tempfile.mkdtemp(dir=env["folder"])
+    body = owner.put(OUT, json={"path": chosen}).json()
+    assert body["path"] == os.path.realpath(chosen)
+    assert body["is_default"] is False
+    kinds = {
+        r["path"]: r["kind"]
+        for r in env["server"].hub.fetchall(
+            "SELECT path, kind FROM model_folder WHERE kind IN ('source', 'user')"
+        )
+    }
+    assert kinds == {
+        os.path.realpath(chosen): "source",
+        os.path.realpath(os.path.join(env["folder"], "trained-loras")): "user",
+    }
+    # And back: the ordinary folder becomes the training folder again.
+    body = owner.put(OUT, json={"path": None}).json()
+    assert body["is_default"] is True
+
+
+def test_a_folder_this_computer_cannot_use_is_refused_and_said(env):
+    owner = env["owner"]
+    for path in ("relative/folder", os.path.join(env["folder"], "missing"), "/usr"):
+        r = owner.put(OUT, json={"path": path})
+        assert r.status_code == 400, (path, r.text)
+    assert (
+        env["server"].hub.fetchone("SELECT 1 FROM model_folder WHERE kind = 'source'")
+        is None
+    )
+    # One already on the shelf from another computer says why it can't be used.
+    with env["server"].hub.transaction() as conn:
+        conn.execute(
+            "INSERT INTO model_folder (path, kind, owner, movable, created_at) "
+            "VALUES ('/usr/test-elsewhere', 'source', 'ai-toolkit', 'external', '')"
+        )
+    problem = owner.get(OUT).json()["problem"]
+    assert problem and "can't be used on this computer" in problem
+
+
 def test_a_quote_needs_a_key_and_chosen_places(env):
     owner = env["owner"]
     ask = {"subject": "person", "picture_count": 30}
@@ -369,6 +435,8 @@ def test_the_key_routes_refuse_a_remote_owner_and_admit_a_local_one(env):
             ("PATCH", f"{BASE}/vastai/settings", {"limit_usd": 9}),
             ("POST", HF, {"token": HF_TOKEN}),
             ("DELETE", HF, None),
+            ("GET", OUT, None),
+            ("PUT", OUT, {"path": None}),
         ):
             r = owner.request(method, path, json=body, headers=remote)
             assert r.status_code == 403, (method, path, r.text)
@@ -382,6 +450,7 @@ def test_the_key_routes_refuse_a_remote_owner_and_admit_a_local_one(env):
             owner.patch(f"{BASE}/vastai/settings", json={"limit_usd": 9}).status_code
             == 200
         )
+        assert owner.get(OUT).status_code == 200
         # The owner-only reads still answer a remote owner.
         assert owner.get(BASE, headers=remote).status_code == 200
 
@@ -406,6 +475,8 @@ _EVERY_ROUTE = (
     ("POST", f"{BASE}/vastai/quote", {"subject": "person", "picture_count": 3}),
     ("POST", HF, {"token": HF_TOKEN}),
     ("DELETE", HF, None),
+    ("GET", OUT, None),
+    ("PUT", OUT, {"path": None}),
 )
 
 
@@ -443,5 +514,6 @@ def test_a_read_token_cannot_read_the_listing_even_with_the_gate_rolled_back(env
     server.authz._enforcing = False
     try:
         assert client.get(BASE).status_code == 403
+        assert client.get(OUT).status_code == 403
     finally:
         server.authz._enforcing = prev

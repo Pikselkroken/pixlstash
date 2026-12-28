@@ -303,6 +303,10 @@ class TrainingService:
         self.poll_interval_s = poll_interval_s
         self._disable_background_workers = disable_background_workers
         self._register_source_folder = register_source_folder
+        # Where trained LoRAs go when the shelf has no training folder yet:
+        # PixlStash's own (services/training_output), named by the server.
+        # None leaves the trainer's suggestion.
+        self.default_output_folder: str | None = None
         self._adopt_gpu = adopt_gpu
         self._tenant = tenant
         # Leases granted at start-up to runs that outlived the restart, by job
@@ -2607,7 +2611,11 @@ class TrainingService:
             self.owner_config(trainer.name),
             os.path.join(self._training_root, info["uuid"]),
             info["uuid"],
-            self.ensure_source_folder,
+            # Every trainer's runs land in one folder, not one its checkout
+            # names (#4581).
+            lambda suggested: self.ensure_source_folder(
+                self.default_output_folder or suggested
+            ),
         )
 
     def ensure_source_folder(self, folder: str) -> str:
@@ -2633,8 +2641,8 @@ class TrainingService:
             if refusal is not None:
                 logger.warning("Not training into %s: %s", training_folder, refusal)
                 raise RuntimeError(
-                    "The model shelf's ai-toolkit folder is not allowed now; the "
-                    "server log says why."
+                    "Trained LoRAs can't go to the folder set for them on this "
+                    "computer. Choose another in Settings › Training."
                 )
             return training_folder
         if self._register_source_folder is None:

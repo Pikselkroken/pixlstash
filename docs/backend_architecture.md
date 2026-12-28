@@ -1047,6 +1047,8 @@ Public guest scoring and shared-link endpoints.
 | GET    | /api/v1/training/jobs/{job_id}/status                                         |                 | Poll training job status                                      |
 | GET    | /api/v1/training/jobs/{job_id}/train-longer                                   |                 | What a training job can be trained on from                    |
 | POST   | /api/v1/training/jobs/{job_id}/train-longer                                   |                 | Train a training job longer                                   |
+| GET    | /api/v1/training/output-folder                                                |                 | Where trained LoRAs go                                        |
+| PUT    | /api/v1/training/output-folder                                                |                 | Choose where trained LoRAs go                                 |
 | GET    | /api/v1/training/presets                                                      |                 | List training recipes                                         |
 | POST   | /api/v1/training/presets/check                                                |                 | Check pixlstash.dev for newer training recipes                |
 | POST   | /api/v1/training/resolve                                                      |                 | Preview what a training run would use                         |
@@ -15554,6 +15556,18 @@ The secret, the private key and the instance id are in `vast-state.json` and
 machine is never given the owner's HuggingFace token, so the quote refuses a
 recipe whose models HuggingFace gates (`rented_quote.gated_models`, asked of
 `/api/models/{repo}`; unknown counts as gated).
+
+**Where trained LoRAs go** (`services/training_output.py`,
+`GET`/`PUT /training/output-folder`, both local-owner): one shelf `source`
+folder takes every run, local or rented, the oldest such row being the one
+used. It no longer comes from an ai-toolkit checkout: linking one registers
+nothing, and with no folder chosen the first run registers PixlStash's own,
+`trained-loras` beside the hub (`TrainingService.default_output_folder`, set
+by the server). Choosing a folder makes it the `source` row and every other
+`source` row an ordinary `user` folder, scanned at once, so their LoRAs stay
+on the shelf; nothing is moved or deleted. A folder the path rules refuse on
+this computer (one from another machine's library) is answered with a
+`problem`, and a run that meets it fails pointing at Settings › Training.
 
 **The HuggingFace token** (`services/huggingface.py`): the owner's own read
 token in `huggingface.token` beside the hub, like the Vast.ai key, checked

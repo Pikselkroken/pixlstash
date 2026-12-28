@@ -54,7 +54,9 @@ describe("HuggingFaceTokenSection", () => {
     await wrapper.find('[data-testid="hf-token-save"]').trigger("click");
     await flushPromises();
     expect(storeHuggingFaceToken).toHaveBeenCalledWith("test-token");
-    expect(wrapper.find('[data-testid="hf-token-connected"]').exists()).toBe(true);
+    expect(wrapper.find('[data-testid="hf-token-section"]').text()).toContain(
+      "A token is stored.",
+    );
     // The token is not on screen once stored.
     expect(wrapper.html()).not.toContain("test-token");
   });

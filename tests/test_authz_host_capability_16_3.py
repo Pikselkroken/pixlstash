@@ -606,6 +606,9 @@ def test_host_capability_tier_split_is_49_local_7_loopback():
     credit, the class of ``POST /comfyui/link``. They take no path.
     102 = 81 + 21 with the HuggingFace token's ``POST`` and ``DELETE``
     (#4581): a host credential like the Vast.ai key. They take no path.
+    104 = 83 + 21 with ``GET`` and ``PUT /training/output-folder`` (#4581):
+    the host folder trained LoRAs land in, read like ``ai-toolkit/status``
+    and set like a model folder.
 
     Arithmetic, not judgement."""
     loopback = {
@@ -620,7 +623,7 @@ def test_host_capability_tier_split_is_49_local_7_loopback():
     }
     assert loopback == _LOOPBACK_ROUTE_KEYS, loopback
     assert len(loopback) == 21, sorted(loopback)
-    assert len(local) == 81, sorted(local)
+    assert len(local) == 83, sorted(local)
 
 
 # ===========================================================================

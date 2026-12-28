@@ -2558,6 +2558,8 @@ answers the whole listing, which the store keeps.
 | `POST /training/computers/vastai/quote` | owner | `{preset, subject, effort, picture_count, pins}` → `{recommendation, reason, preference, limit_usd, countries, offers_found, cheapest_usd}`. 409 with no key or no places chosen. A recipe with a gated HuggingFace model answers a `reason` and asks Vast nothing. |
 | `POST /training/huggingface/token` | local owner | `{token}` → listing. 400 when it is not a token or HuggingFace refuses it, 502 when HuggingFace does not answer. |
 | `DELETE /training/huggingface/token` | local owner | → listing |
+| `GET /training/output-folder` | local owner | → `{path, chosen, is_default, default_path, problem}`: where every trained LoRA lands; `problem` is why this computer cannot use it, else null. On `READ_BLOCKED_GET_PATHS`. |
+| `PUT /training/output-folder` | local owner | `{path}` (an existing absolute folder, or null for PixlStash's own) → as GET. 400 for a folder this computer cannot use. The other training folders stay on the shelf as ordinary ones. |
 
 `recommendation` is `{offer_id, gpu_name, country, place, vram_mb, seconds,
 cost_usd, storage_usd_per_day, retrieval_days, reliability, dph_total, basis,

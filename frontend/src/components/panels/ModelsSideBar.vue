@@ -16,7 +16,6 @@
          at the toolbar's height (#2203): the computer training runs on
          (#4581). Manage model folders is the Folders heading's gear. -->
     <TrainingComputerSlot />
-    <VastSettingsDialog />
 
     <!-- Places and Training are one fixed block, and only the Folders tree
          scrolls under it, so no expansion can push Training out of sight. -->
@@ -207,7 +206,6 @@ import ModelFolderTree from "./ModelFolderTree.vue";
 import SidebarFooterBand from "./SidebarFooterBand.vue";
 import SidebarResizeHandle from "./SidebarResizeHandle.vue";
 import TrainingComputerSlot from "./TrainingComputerSlot.vue";
-import VastSettingsDialog from "../dialogs/VastSettingsDialog.vue";
 
 const store = useModelShelfStore();
 const foldersStore = useModelFoldersStore();

@@ -2633,6 +2633,14 @@ ROUTE_POLICIES: dict[tuple[str, str], RoutePolicy] = {
         _LOCAL,
         justification="§16.3 discloses host paths: the configured checkout, its interpreter, its datasets folder and the run folder, with their run counts; owner + loopback/LAN/Tailscale, or remote owner iff allow_remote_host_ops=true (§16.3.1)",
     ),
+    ("GET", "/api/v1/training/output-folder"): RoutePolicy(
+        _LOCAL,
+        justification="§16.3 discloses a host path: the folder every trained LoRA lands in, and PixlStash's own folder beside the hub; owner + loopback/LAN/Tailscale, or remote owner iff allow_remote_host_ops=true (§16.3.1), like ai-toolkit/status (#4581)",
+    ),
+    ("PUT", "/api/v1/training/output-folder"): RoutePolicy(
+        _LOCAL,
+        justification="§16.3 chooses a host folder every later training run writes into, and makes the shelf's other training folders ordinary ones; it moves and deletes nothing; a local owner only (#4581)",
+    ),
     ("PUT", "/api/v1/training/ai-toolkit/config"): RoutePolicy(
         _LOOPBACK,
         justification="§16.3 RED LINE (#2295): stores the Python that is argv[0] of every later trainer process and the checkout it runs in, both checked on this host; loopback-only, allow_remote_host_ops can NOT loosen it",

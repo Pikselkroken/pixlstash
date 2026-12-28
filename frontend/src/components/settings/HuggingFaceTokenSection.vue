@@ -2,16 +2,13 @@
   <!-- Settings › Training (#4581): the owner's own HuggingFace token. Local
        runs are given it; a rented machine never is. One row until the owner
        adds a token, so the pane still fits without scrolling. -->
-  <SettingsSection>
-    <SettingsRow
-      label="HuggingFace token"
-      :sub="
+  <SettingsSection title="HuggingFace token">
+    <div class="hft-line" data-testid="hf-token-section">
+      <span class="hft-text">{{
         connected
-          ? 'Stored. Training on this computer uses it.'
-          : 'For models with a licence. Training on this computer uses it.'
-      "
-      data-testid="hf-token-section"
-    >
+          ? "A token is stored. Training on this computer uses it; a rented machine never gets it."
+          : "None stored. Only some models need one."
+      }}</span>
       <AppButton
         v-if="connected"
         variant="ghost"
@@ -29,10 +26,7 @@
         @click="adding = true"
         >Add…</AppButton
       >
-    </SettingsRow>
-    <span v-if="connected" class="visually-hidden" data-testid="hf-token-connected"
-      >A token is stored.</span
-    >
+    </div>
     <div v-if="adding && !connected" class="hft">
       <a class="hft-link" :href="newTokenUrl" target="_blank" rel="noopener noreferrer"
         >Make a read token on HuggingFace
@@ -69,7 +63,6 @@ import { useTrainingComputerStore } from "../../stores/useTrainingComputerStore"
 import { errorMessage } from "../../utils/apiError";
 import AppButton from "../widgets/AppButton.vue";
 import AppInput from "../widgets/AppInput.vue";
-import SettingsRow from "./SettingsRow.vue";
 import SettingsSection from "./SettingsSection.vue";
 
 const store = useTrainingComputerStore();
@@ -136,6 +129,17 @@ async function remove() {
 
 .hft-row > :first-child {
   flex: 1;
+}
+
+.hft-line {
+  display: flex;
+  align-items: center;
+  gap: var(--space-3);
+}
+
+.hft-text {
+  flex: 1;
+  font-size: var(--text-sm);
 }
 
 .hft-link {

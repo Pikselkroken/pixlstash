@@ -1,0 +1,91 @@
+"""Where trained LoRAs go: the model shelf's training-output folder (#4581).
+
+One ``source`` folder on the shelf takes every run, trained on this computer
+or rented; the oldest such row is the one used. It no longer comes from an
+ai-toolkit checkout. With none chosen, the first run registers PixlStash's own
+folder, :data:`DEFAULT_DIRNAME` beside the hub. Choosing another keeps the old
+one on the shelf as an ordinary model folder, so its LoRAs stay listed.
+"""
+
+from __future__ import annotations
+
+import os
+
+from pixlstash.pixl_logging import get_logger
+from pixlstash.services.model_folder_scanner import SOURCE_FOLDER_KIND
+from pixlstash.utils.reference_folder_validator import validate_reference_folder_path
+
+logger = get_logger(__name__)
+
+DEFAULT_DIRNAME = "trained-loras"
+
+
+def default_folder(config_dir: str) -> str:
+    """PixlStash's own folder for trained LoRAs, beside the hub."""
+    return os.path.join(config_dir, DEFAULT_DIRNAME)
+
+
+def current(hub) -> dict | None:
+    """The folder runs go to now (the oldest ``source`` row), or None."""
+    row = hub.fetchone(
+        "SELECT id, path FROM model_folder WHERE kind = ? ORDER BY id LIMIT 1",
+        (SOURCE_FOLDER_KIND,),
+    )
+    return dict(row) if row is not None else None
+
+
+def unusable_because(path: str) -> str | None:
+    """Why runs cannot go to *path* on this computer, or None when they can."""
+    refusal = validate_reference_folder_path(path)
+    if refusal:
+        return f"This folder can't be used on this computer: {refusal}."
+    if os.path.isdir(path):
+        if not os.access(path, os.W_OK):
+            return "PixlStash cannot write to this folder."
+        return None
+    parent = os.path.dirname(os.path.abspath(path))
+    if os.path.isdir(parent) and os.access(parent, os.W_OK):
+        return None  # made when the first run lands
+    return "This folder does not exist on this computer."
+
+
+def status(hub, config_dir: str) -> dict:
+    """The setting as the Training pane shows it."""
+    found = current(hub)
+    default = default_folder(config_dir)
+    path = found["path"] if found else default
+    return {
+        "path": path,
+        "chosen": found is not None,
+        # Resolved: the shelf stores a folder through its symlinks.
+        "is_default": os.path.realpath(path) == os.path.realpath(default),
+        "default_path": default,
+        "problem": unusable_because(path),
+    }
+
+
+def demote_others(
+    hub, keep_id: int, user_kind: tuple[str, str | None]
+) -> list[tuple[int, str]]:
+    """Make every other ``source`` folder an ordinary one; answer them.
+
+    *user_kind* is ``(movable, owner)`` as a ``user`` folder is registered.
+    """
+    movable, owner = user_kind
+    others = hub.fetchall(
+        "SELECT id, path FROM model_folder WHERE kind = ? AND id != ?",
+        (SOURCE_FOLDER_KIND, keep_id),
+    )
+    with hub.transaction() as conn:
+        conn.execute(
+            "UPDATE model_folder SET kind = 'user', movable = ?, owner = ? "
+            "WHERE kind = ? AND id != ?",
+            (movable, owner, SOURCE_FOLDER_KIND, keep_id),
+        )
+    demoted = [(int(row["id"]), row["path"]) for row in others]
+    if demoted:
+        logger.info(
+            "Trained LoRAs no longer go to %s; it stays on the shelf.",
+            [path for _, path in demoted],
+        )
+    return demoted
