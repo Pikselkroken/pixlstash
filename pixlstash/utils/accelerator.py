@@ -54,6 +54,10 @@ CUDA = "cuda"
 #: Apple Silicon's Metal Performance Shaders backend.
 MPS = "mps"
 
+#: The oldest compute capability a CUDA 13 build of ONNX Runtime has GPU code
+#: for (Turing, the GTX 16 and RTX 20 series).
+CUDA13_MIN_CAPABILITY = (7, 5)
+
 #: The pip commands, in order, that put ONNX Runtime's NVIDIA build and the CUDA
 #: libraries it links into a pip install. Every ONNX Runtime build owns the same
 #: ``onnxruntime`` folder and PixlStash requires the CPU one, so an update writes
@@ -752,6 +756,30 @@ def coreml_cache_dir() -> str:
     return os.path.join(user_cache_dir("pixlstash"), "coreml-cache")
 
 
+def onnx_card_problem(host: Host | None = None) -> str | None:
+    """Why ONNX Runtime cannot run on PixlStash's NVIDIA card, or ``None``.
+
+    On a card older than :data:`CUDA13_MIN_CAPABILITY` a CUDA 13 build creates
+    its sessions, because drivers 580 to 582 run CUDA 13 there, and then fails
+    every run. An installed CUDA 12 build still has code for these cards. A card
+    whose compute capability cannot be read is taken to work.
+    """
+    gpu = device_memory(CUDA, host)
+    have = gpu.compute_capability if gpu is not None else None
+    if have is None or have >= CUDA13_MIN_CAPABILITY:
+        return None
+    import onnxruntime as ort
+
+    # The CUDA version the installed build is for; empty in one without CUDA.
+    cuda = getattr(ort, "cuda_version", "")
+    if cuda and int(cuda.partition(".")[0]) < 13:
+        return None
+    return (
+        "{} is too old for ONNX Runtime with CUDA 13: it has compute capability "
+        "{}.{}, and {}.{} is needed"
+    ).format(gpu.name, *have, *CUDA13_MIN_CAPABILITY)
+
+
 def _load_onnx_cuda_libraries() -> None:
     """Load the CUDA libraries ONNX Runtime links to, before its first session.
 
@@ -848,6 +876,9 @@ def onnx_execution_providers(
             "CPUExecutionProvider",
         ]
     if "CUDAExecutionProvider" in available:
+        if problem := onnx_card_problem():
+            logger.warning("%s. The model runs on the CPU.", problem)
+            return ["CPUExecutionProvider"]
         _load_onnx_cuda_libraries()
         return [
             ("CUDAExecutionProvider", dict(cuda_options or {})),

@@ -16,7 +16,10 @@ from pixlstash.inference.engine import (
     _MAX_CONCURRENT_CPU,
 )
 from pixlstash.inference.workflows.tagging import TaggingWorkflow
+from pixlstash.tasks.face_extraction_task import FaceExtractionTask
 from pixlstash.tasks.missing_tag_finder import MissingTagFinder
+from pixlstash.tasks.prompt_match_task import PromptMatchTask
+from pixlstash.tasks.text_embedding_task import TextEmbeddingTask
 from pixlstash.utils.accelerator import normalise_device
 from pixlstash.utils.tag_reset_registry import TagResetRegistry
 
@@ -152,7 +155,7 @@ class _StubTagPlugin:
         return self._mb_per_image * image_count
 
 
-def _workflow_running(monkeypatch, plugin):
+def _workflow_running(monkeypatch, plugin, device="cuda"):
     monkeypatch.setattr(
         "pixlstash.tagger_plugins.registry.get_tagger_plugin_manager",
         lambda: SimpleNamespace(
@@ -160,7 +163,9 @@ def _workflow_running(monkeypatch, plugin):
         ),
     )
     return _build_workflow_for_budget_tests(
-        use_wd14=False, tagger_settings={"active_tag_plugin": plugin.name}
+        use_wd14=False,
+        device=device,
+        tagger_settings={"active_tag_plugin": plugin.name},
     )
 
 
@@ -170,6 +175,36 @@ def test_the_active_tag_plugin_is_charged_its_own_estimate(monkeypatch):
 
     assert workflow.estimated_incremental_vram_mb(image_count=64) == 4000
     assert workflow.estimated_vram_mb(image_count=64) == 4000
+
+
+@pytest.mark.parametrize("device", ["cuda", "cpu"])
+def test_models_on_the_cpu_are_not_charged_gpu_memory(monkeypatch, device):
+    """The NVIDIA card may still be there, too old for ONNX Runtime: a charge
+    would hold the task back until the card has room it does not use."""
+    monkeypatch.setattr(FaceExtractionTask, "_global_insightface_app", object())
+    on_device = SimpleNamespace(device=device)
+    engine = SimpleNamespace(
+        force_cpu=device == "cpu",
+        keep_models_in_memory=True,
+        face_embedding_workflow=None,
+    )
+    charges = [
+        _build_workflow_for_budget_tests(device=device).estimated_incremental_vram_mb(
+            4
+        ),
+        TextEmbeddingTask(None, on_device, []).estimated_vram_mb(),
+        PromptMatchTask(None, on_device, []).estimated_vram_mb(),
+        FaceExtractionTask(None, engine, []).estimated_vram_mb(),
+    ]
+
+    assert [charge > 0 for charge in charges] == [device == "cuda"] * 4
+
+
+def test_a_tag_plugin_is_charged_though_the_models_run_on_the_cpu(monkeypatch):
+    plugin = _StubTagPlugin(mb_per_image=1000)
+    workflow = _workflow_running(monkeypatch, plugin, device="cpu")
+
+    assert workflow.estimated_incremental_vram_mb(image_count=64) == 4000
 
 
 def test_a_tag_plugin_that_declares_nothing_keeps_the_default_charge(monkeypatch):

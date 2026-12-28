@@ -234,6 +234,21 @@ def test_create_gives_the_engine_copies_only_on_metal(device, monkeypatch):
         assert engine.query_encoders is None
 
 
+def test_create_puts_the_models_on_the_cpu_when_the_card_is_too_old(monkeypatch):
+    """The whole engine moves, so batches and memory estimates follow. Plugins
+    keep the GPU: JoyCaption's llama.cpp build still runs on such a card."""
+    monkeypatch.setattr(engine_module, "resolve_device", lambda *_a, **_k: "cuda")
+    monkeypatch.setattr(
+        engine_module, "onnx_card_problem", lambda: "GTX 1080 is too old"
+    )
+
+    engine = InferenceEngine.create(force_cpu=False, fast_captions=True)
+
+    assert (engine.device, engine.force_cpu) == ("cpu", True)
+    assert engine.clip_service.device == "cpu"
+    assert engine.plugin_device == "cuda"
+
+
 def test_create_fetches_only_the_enabled_taggers(monkeypatch):
     """WD14 is off by default. A tagger made active later fetches its model on
     first use, so the engine build, which the first start waits for, fetches

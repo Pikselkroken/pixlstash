@@ -307,7 +307,10 @@ class FaceExtractionTask(BaseTask):
         return self._engine.keep_models_in_memory
 
     def estimated_vram_mb(self) -> int:
-        if FaceExtractionTask._global_insightface_app is not None:
+        if (
+            FaceExtractionTask._global_insightface_app is not None
+            and not self._engine.force_cpu
+        ):
             # InsightFace models are already resident in VRAM; only charge for
             # the inference activation scratch, not the cold model-load cost.
             return INSIGHTFACE_INFERENCE_SCRATCH_MB

@@ -1,6 +1,15 @@
 import assert from 'node:assert/strict';
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { describe, it } from 'node:test';
-import { detectHardware, driverRunsCuda13, gpuUpgrades, Hardware } from '../src/backend/HardwareDetector';
+import {
+  anyCardRunsCuda13,
+  detectHardware,
+  driverRunsCuda13,
+  gpuUpgrades,
+  Hardware,
+} from '../src/backend/HardwareDetector';
 import { ACCEL_LABELS } from '../src/config';
 
 /**
@@ -92,6 +101,46 @@ describe('driverRunsCuda13', () => {
     assert.equal(driverRunsCuda13(undefined), true);
     assert.equal(driverRunsCuda13(''), true);
     assert.equal(driverRunsCuda13('[N/A]'), true);
+  });
+});
+
+describe('anyCardRunsCuda13', () => {
+  it('withholds the download when every card is older than compute capability 7.5', () => {
+    assert.equal(anyCardRunsCuda13('6.1\n'), false); // GTX 10
+    assert.equal(anyCardRunsCuda13('5.2\r\n7.0\r\n'), false); // GTX 900 and Titan V
+  });
+
+  it('offers it when one card is new enough, whichever nvidia-smi lists first', () => {
+    assert.equal(anyCardRunsCuda13('7.5\n'), true);
+    assert.equal(anyCardRunsCuda13('6.1\n12.0\n'), true);
+  });
+
+  it('offers it when the value is unreadable rather than hiding the GPU', () => {
+    assert.equal(anyCardRunsCuda13(''), true);
+    assert.equal(anyCardRunsCuda13('[N/A]\n'), true);
+  });
+});
+
+describe('detectHardware on an NVIDIA card too old for CUDA 13', () => {
+  // The probe runs whatever nvidia-smi is on PATH, so a script stands in for it.
+  it('names the card but does not offer cu132', { skip: process.platform !== 'linux' }, async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'pixlstash-nvidia-smi-'));
+    const path = process.env.PATH;
+    try {
+      writeFileSync(
+        join(dir, 'nvidia-smi'),
+        '#!/bin/sh\ncase "$1" in\n*compute_cap*) echo 6.1 ;;\n*) echo "NVIDIA GeForce GTX 1080, 580.65.06" ;;\nesac\n',
+        { mode: 0o755 },
+      );
+      process.env.PATH = `${dir}:${path}`;
+      const hw = await detectHardware(null, () => null, async () => null);
+      assert.equal(hw.gpuName, 'NVIDIA GeForce GTX 1080');
+      assert.deepEqual(hw.accelerators, ['cu128', 'cpu']);
+      assert.deepEqual(gpuUpgrades(hw, 'cpu'), []);
+    } finally {
+      process.env.PATH = path;
+      rmSync(dir, { recursive: true, force: true });
+    }
   });
 });
 

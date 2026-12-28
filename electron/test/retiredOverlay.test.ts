@@ -266,7 +266,11 @@ describe('backendDevice', () => {
     assert.equal(config.backendDevice('cpu', ['rocm', 'cpu']), 'auto');
   });
 
-  it('starts the CPU runtime with cpu where there is no AMD GPU', () => {
+  it('does the same for an NVIDIA card too old for cu132', () => {
+    assert.equal(config.backendDevice('cpu', ['cu128', 'cpu']), 'auto');
+  });
+
+  it('starts the CPU runtime with cpu where a GPU download is offered or there is no GPU', () => {
     assert.equal(config.backendDevice('cpu', ['cpu']), 'cpu');
     assert.equal(config.backendDevice('cpu', ['cu132', 'cpu']), 'cpu');
   });

@@ -131,7 +131,7 @@ class DescriptionWorkflow:
 
         try:
             if hasattr(plugin, "setup"):
-                plugin.setup(self._engine.device)
+                plugin.setup(self._engine.plugin_device)
             plugin.init(params)
         except Exception as exc:
             if is_vram_oom(exc):
@@ -272,8 +272,6 @@ class DescriptionWorkflow:
         cover. That is a known gap: charging it would mean measuring
         Florence-2 on Metal too, which shares this path.
         """
-        if self._engine.device != "cuda":
-            return 0
         active = (
             plugin_name
             if plugin_name is not None
@@ -281,7 +279,11 @@ class DescriptionWorkflow:
                 "active_description_plugin", "florence2"
             )
         )
-        if active and active != "florence2":
+        by_plugin = active and active != "florence2"
+        engine = self._engine
+        if (engine.plugin_device if by_plugin else engine.device) != "cuda":
+            return 0
+        if by_plugin:
             estimate = self._plugin_estimate_vram_mb(active, image_count)
             if estimate > 0:
                 return estimate

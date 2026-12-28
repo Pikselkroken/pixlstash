@@ -12,6 +12,7 @@ one may not be quietly swapped, and the refusal has to say how to boot.
 """
 
 import logging
+import sys
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -202,13 +203,27 @@ def test_cuda_libraries_are_not_loaded_where_the_provider_is_absent(
     assert asked == []
 
 
-def test_a_blackwell_card_is_named_when_onnx_runtime_cannot_use_it(patch_runtime):
-    blackwell = Host(nvidia=(Gpu("RTX 5090", 32_000, 30_000, "GPU-b", (12, 0)),))
-    patch_runtime(blackwell, fake_ort(["CPUExecutionProvider"]))
+@pytest.mark.parametrize("device", ["auto", "cuda"])
+def test_a_card_too_old_for_cuda_13_is_named_and_kept_for_joycaption(
+    patch_runtime, monkeypatch, device
+):
+    """Every check before this one passes on a GTX 10 with driver 580, and then
+    every model fails. llama.cpp's own build still runs on it."""
+    gtx = Host(nvidia=(Gpu("GTX 1080", 8_000, 7_000, "GPU-p", (6, 1)),))
+    ort = fake_ort(["CUDAExecutionProvider", "CPUExecutionProvider"])
+    ort.cuda_version = "13.0"
+    monkeypatch.setitem(sys.modules, "onnxruntime", ort)
+    patch_runtime(gtx, ort)
     outcome = StartupCheckOutcome()
-    _checks("auto")._check_device_and_vram(outcome)
+    _checks(device)._check_device_and_vram(outcome)
 
-    assert "GPU RTX 5090 (sm_120, Blackwell)" in outcome.warnings[0]
+    (warning,) = outcome.warnings
+    assert "GTX 1080 is too old for ONNX Runtime with CUDA 13" in warning
+    assert "The models will run on CPU" in warning
+    assert ("default_device is set to cuda" in warning) is (device == "cuda")
+    assert "using CUDA inference for JoyCaption only." in " ".join(outcome.notes)
+    assert not outcome.forced_cpu
+    assert not outcome.hard_failures
 
 
 # ---------------------------------------------------------------------------

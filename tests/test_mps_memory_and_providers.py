@@ -413,6 +413,43 @@ def test_a_cuda_session_gets_its_cuda_libraries_loaded_first(
     assert calls == [""] * loads
 
 
+@pytest.mark.parametrize(
+    ("capability", "cuda_version", "too_old"),
+    [
+        ((6, 1), "13.0", True),
+        # The CPU build: the CUDA 13 one would not help this card.
+        ((7, 0), "", True),
+        # onnxruntime-gpu 1.26 has GPU code for these cards.
+        ((6, 1), "12.8", False),
+        ((7, 5), "13.0", False),
+        (None, "13.0", False),
+    ],
+)
+def test_a_card_is_too_old_only_for_cuda_13(
+    monkeypatch, capability, cuda_version, too_old
+):
+    fake = types.SimpleNamespace(cuda_version=cuda_version)
+    monkeypatch.setitem(sys.modules, "onnxruntime", fake)
+    host = Host(nvidia=(Gpu("GTX 1080", 8_000, 7_000, "GPU-a", capability),))
+
+    problem = accelerator.onnx_card_problem(host)
+
+    assert bool(problem) is too_old
+    if too_old:
+        assert "GTX 1080 is too old" in problem
+        assert "{}.{}, and 7.5 is needed".format(*capability) in problem
+
+
+def test_a_session_for_a_card_too_old_runs_on_the_cpu_and_says_so(monkeypatch, caplog):
+    """Such a session starts, and then every run of it fails."""
+    monkeypatch.setattr(accelerator, "onnx_card_problem", lambda: "GTX 1080 is too old")
+    providers = onnx_execution_providers(
+        CUDA, ["CUDAExecutionProvider", "CPUExecutionProvider"]
+    )
+    assert providers == ["CPUExecutionProvider"]
+    assert "GTX 1080 is too old. The model runs on the CPU." in caplog.text
+
+
 def test_an_onnx_runtime_without_preload_still_gets_cuda(monkeypatch, caplog):
     """``preload_dlls`` exists only from ONNX Runtime 1.21."""
     monkeypatch.setitem(sys.modules, "onnxruntime", types.SimpleNamespace())

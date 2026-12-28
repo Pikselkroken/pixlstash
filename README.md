@@ -1326,6 +1326,10 @@ python -c "import onnxruntime as ort; print(ort.get_available_providers())"
 
 Expected output should include `CUDAExecutionProvider`.
 
+This ONNX Runtime needs driver 580 or newer and a GTX 16, RTX 20 or newer card
+(compute capability 7.5). On an older card, such as a GTX 1080, the models run
+on the CPU. JoyCaption still uses the GPU.
+
 If you prefer CPU mode, set `"default_device": "cpu"` in `server-config.json`.
 
 ### Face extraction and WD14 on an AMD GPU (ROCm, experimental)

@@ -17,10 +17,12 @@ from pixlstash.pixl_logging import get_logger
 from pixlstash.resources import cuda_checkpoint
 from pixlstash.services.builtin_models import builtin_model_dir
 from pixlstash.utils.accelerator import (
+    CPU,
     CUDA,
     MPS,
     configure_metal_model_loading,
     normalise_device,
+    onnx_card_problem,
     resolve_device,
 )
 
@@ -114,6 +116,8 @@ class InferenceEngine:
         tagger_settings: dict | None = None,
     ) -> None:
         self.device = device
+        # What a tagger plugin is set up on; `create` says when it differs.
+        self.plugin_device = device
         self.clip_service = clip_service
         self.sbert_service = sbert_service
         self.wd14_service = wd14_service
@@ -645,6 +649,14 @@ class InferenceEngine:
         # honest on a developer machine that has Metal.
         device = resolve_device(device, force_cpu=force_cpu)
 
+        # The whole engine, not session by session, so batch sizes and memory
+        # estimates follow. Plugins keep the card: JoyCaption brings its own
+        # GPU build (llama.cpp), which still runs on it.
+        plugin_device = device
+        if device == CUDA and (problem := onnx_card_problem()):
+            logger.info("%s. The models run on the CPU.", problem)
+            device = CPU
+
         clip_service = ClipService(device=device)
         sbert_service = SBertService(device=device)
 
@@ -737,6 +749,7 @@ class InferenceEngine:
             pixlstash_tagger_threshold_offset=pixlstash_tagger_threshold_offset,
             tagger_settings=tagger_settings,
         )
+        engine.plugin_device = plugin_device
         _engine_cell[0] = engine
 
         florence_service = Florence2Service(

@@ -26,6 +26,7 @@ import types
 import pytest
 
 from pixlstash.inference.workflows.description import DescriptionWorkflow
+from pixlstash.inference.workflows.tagging import TaggingWorkflow
 from pixlstash.tagger_plugins import registry
 from pixlstash.tagger_plugins.base import TaggerPlugin
 from pixlstash.tasks.description_task import DescriptionTask
@@ -309,6 +310,7 @@ def _engine(active_plugin):
     )
     return types.SimpleNamespace(
         device="cuda",
+        plugin_device="cuda",
         florence_service=florence,
         florence_model_variant="base",
         tagger_settings={
@@ -391,10 +393,38 @@ def test_estimate_stays_zero_on_cpu(install_plugins):
     plugin = _StubPlugin("example_captioner", vram=7000)
     install_plugins(plugin)
     engine = _engine("example_captioner")
-    engine.device = "cpu"
+    engine.device = engine.plugin_device = "cpu"
 
     assert DescriptionWorkflow(engine, image_root=None).estimate_vram_mb(8) == 0
     assert plugin.vram_asked_for is None
+
+
+def test_a_plugin_keeps_the_gpu_that_onnx_runtime_cannot_use(install_plugins):
+    """An NVIDIA card too old for ONNX Runtime still runs JoyCaption: it is set
+    up on the card and charged for it, and Florence-2, on the CPU, is not."""
+    plugin = _StubPlugin("example_captioner", vram=7000)
+    plugin.supports_tags = True
+    plugin.tag_images = lambda image_paths, **_kwargs: {p: [] for p in image_paths}
+    set_up_on = []
+    plugin.setup = set_up_on.append
+    install_plugins(plugin)
+    engine = _engine("example_captioner")
+    engine.device = "cpu"
+    captions = DescriptionWorkflow(engine, image_root=None)
+    tagging = TaggingWorkflow(
+        engine=engine,
+        use_wd14=False,
+        use_pixlstash_tagger=False,
+        tagger_settings={"active_tag_plugin": "example_captioner"},
+    )
+
+    captions.generate_batch([types.SimpleNamespace(id=1, file_path="/tmp/a.png")])
+    tagging.ensure_active_plugin_ready()
+    tagging.tag_images(["/tmp/a.png"])
+
+    assert set_up_on == ["cuda", "cuda", "cuda"]
+    assert captions.estimate_vram_mb(8) == 7000
+    assert captions.estimate_vram_mb(8, plugin_name="florence2") == 0
 
 
 def test_the_vault_idle_sweep_is_the_caller(install_plugins):

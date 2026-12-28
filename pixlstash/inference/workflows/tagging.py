@@ -471,7 +471,7 @@ class TaggingWorkflow:
             cfg = plugins_cfg.get(active, {})
             params = {**plugin.default_params(), **cfg.get("params", {})}
             if hasattr(plugin, "setup"):
-                plugin.setup(self._engine.device)
+                plugin.setup(self._engine.plugin_device)
             plugin.init(params)
 
     # ------------------------------------------------------------------
@@ -644,7 +644,7 @@ class TaggingWorkflow:
 
         try:
             if hasattr(plugin, "setup"):
-                plugin.setup(self._engine.device)
+                plugin.setup(self._engine.plugin_device)
             plugin.init(params)
             raw = self._call_plugin_tagger(
                 plugin, plugin_name, image_paths, params, stop_event
@@ -983,6 +983,9 @@ class TaggingWorkflow:
 
     def estimated_incremental_vram_mb(self, image_count: int) -> int:
         """Incremental VRAM estimate (activations only) for *image_count* images."""
+        built_in = self.active_plugin_name() in self._BUILTIN_TAG_PLUGIN_NAMES
+        if built_in and not is_accelerated(self._engine.device):
+            return 0
         candidates = [256]
         if self._use_wd14:
             wd14_batch = min(

@@ -45,6 +45,34 @@ export function driverRunsCuda13(driverVersion: string | undefined): boolean {
   return Number.isNaN(major) || major >= MIN_CUDA13_DRIVER;
 }
 
+/**
+ * The oldest compute capability the cu132 overlay's onnxruntime-gpu has GPU code
+ * for (GTX 16, RTX 20). Drivers 580 to 582 still run the older cards, but every
+ * model would fail on one.
+ */
+export const MIN_CUDA13_CAPABILITY = 7.5;
+
+/**
+ * True unless every card in `computeCaps`, nvidia-smi's one line per GPU ("6.1"),
+ * is older than {@link MIN_CUDA13_CAPABILITY}. As with the driver, a value that
+ * cannot be read must not hide the GPU.
+ */
+export function anyCardRunsCuda13(computeCaps: string): boolean {
+  const caps = computeCaps.split('\n').filter((l) => l.trim().length > 0);
+  return caps.length === 0 || caps.some((cap) => !(Number.parseFloat(cap) < MIN_CUDA13_CAPABILITY));
+}
+
+/** Its own query: an nvidia-smi that does not know the field fails the whole call. */
+async function nvidiaComputeCaps(): Promise<string> {
+  try {
+    const args = ['--query-gpu=compute_cap', '--format=csv,noheader'];
+    return (await execFileP('nvidia-smi', args, { timeout: 4000 })).stdout;
+  } catch (e) {
+    console.warn('[hardware] could not read the GPU compute capability:', e);
+    return '';
+  }
+}
+
 async function nvidiaGpu(): Promise<{ name: string; driver?: string } | null> {
   try {
     const { stdout } = await execFileP(
@@ -148,7 +176,16 @@ export async function detectHardware(
 
   const nvidia = await nvidiaGpu();
   if (nvidia && os !== 'mac') {
-    if (driverRunsCuda13(nvidia.driver)) {
+    if (driverRunsCuda13(nvidia.driver) && !anyCardRunsCuda13(await nvidiaComputeCaps())) {
+      // Listed as the retired cu128, which is never offered, so that JoyCaption
+      // still gets the GPU (see backendDevice).
+      accelerators.push('cu128');
+      gpuName = nvidia.name;
+      console.warn(
+        `[hardware] ${nvidia.name} is older than compute capability ${MIN_CUDA13_CAPABILITY}, which ` +
+          'GPU acceleration needs, so it is not offered',
+      );
+    } else if (driverRunsCuda13(nvidia.driver)) {
       accelerators.push('cu132');
       gpuName = nvidia.name;
     } else {
