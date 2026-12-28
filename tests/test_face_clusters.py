@@ -5,9 +5,13 @@ from types import SimpleNamespace
 
 import numpy as np
 import pytest
+from fastapi import FastAPI
+from fastapi.testclient import TestClient
+from sqlalchemy.pool import StaticPool
 from sqlmodel import Session, SQLModel, create_engine, select
 
 from pixlstash.db_models import Character, Face, Picture
+from pixlstash.routes import character_face_clusters
 from pixlstash.services import face_clusters
 from pixlstash.services.face_clusters import (
     NotThePersonsFace,
@@ -380,3 +384,228 @@ def test_person_clusters_are_recomputed_when_a_face_changes(monkeypatch):
     )
     clusters = face_clusters.person_cluster_ids(None, 99)
     assert [sorted(c) for c in clusters] == [[3, 4, 5], [1, 2]]
+
+
+def _features(vec):
+    return vec.astype(np.float32).tobytes()
+
+
+@pytest.fixture
+def view(monkeypatch):
+    """The cluster view's route over one person: pictures 1-6 one look, 7-12 a
+    second one, 13 a stranger. 14 is an unassigned face of the first look.
+
+    ``grouped`` records how many faces each clustering linked.
+    """
+    rng = np.random.default_rng(5)
+    first, stranger, other_pack = (rng.standard_normal(DIM) for _ in range(3))
+    second = first + rng.standard_normal(DIM)
+
+    def face(pid, look, **fields):
+        fields = {"character_id": 1, "model_pack": "buffalo_l", **fields}
+        features = _features(look + rng.standard_normal(DIM) * 0.3)
+        return Face(picture_id=pid, features=features, **fields)
+
+    engine = create_engine(
+        "sqlite://", connect_args={"check_same_thread": False}, poolclass=StaticPool
+    )
+    SQLModel.metadata.create_all(engine)
+    with Session(engine) as session:
+        session.add(Character(id=1, name="Person"))
+        session.add_all([Picture(id=pid, score=pid % 5) for pid in range(1, 15)])
+        session.commit()
+        session.add_all([face(pid, first) for pid in range(1, 7)])
+        session.add_all([face(pid, second) for pid in range(7, 13)])
+        session.add(face(13, stranger))
+        session.add(face(14, first, character_id=None))
+        session.add_all(
+            [
+                face(pid, other_pack, face_index=1, model_pack="antelopev2")
+                for pid in (6, 12)
+            ]
+        )
+        session.commit()
+
+    def read(func, *args):
+        with Session(engine) as session:
+            return func(session, *args)
+
+    vault = SimpleNamespace(
+        db=SimpleNamespace(run_immediate_read_task=read),
+        _insightface_model_pack="buffalo_l",
+    )
+    app = FastAPI()
+    # Under the server's prefix: the test client adds it to every path.
+    app.include_router(
+        character_face_clusters.create_router(SimpleNamespace(vault=vault)),
+        prefix="/api/v1",
+    )
+    client = TestClient(app)
+
+    def get(**params):
+        answer = client.get("/face-clusters", params={"character_id": 1, **params})
+        assert answer.status_code == 200, answer.text
+        return answer.json()
+
+    grouped = []
+    real_linkage = face_clusters.linkage
+
+    def counted_linkage(units, **kwargs):
+        grouped.append(len(units))
+        return real_linkage(units, **kwargs)
+
+    monkeypatch.setattr(face_clusters, "linkage", counted_linkage)
+    monkeypatch.setattr(face_clusters, "_PERSON_CLUSTERS", {})
+    return SimpleNamespace(engine=engine, vault=vault, get=get, grouped=grouped)
+
+
+# The strictness that tells the view fixture's two looks apart.
+APART = 0.8
+
+
+def _groups(answer):
+    """The view's clusters and unclustered faces, as sorted picture ids."""
+    return (
+        [sorted(m["picture_id"] for m in c["members"]) for c in answer["clusters"]],
+        [face["picture_id"] for face in answer["unclustered"]],
+    )
+
+
+def test_the_view_and_the_grid_filter_group_a_persons_faces_once(view):
+    """A centre, picks and the grid filter change nothing about the groups, so
+    none of them may pay for another clustering; a new strictness does."""
+    opened = view.get()
+    assert _groups(opened) == ([list(range(1, 13))], [13])
+    assert view.get(centre=3)["centred"][0]["picture_id"] == 3
+    assert view.get(seed=[2, 3])["seeded"]["size"] == 13
+    assert face_clusters.person_cluster_ids(view.vault, 1) == [
+        [m["picture_id"] for m in c["members"]] for c in opened["clusters"]
+    ]
+    assert view.grouped == [13]
+    strict = view.get(threshold=APART)
+    assert _groups(strict) == ([list(range(1, 7)), list(range(7, 13))], [13])
+    assert view.get() == opened
+    assert view.grouped == [13, 13]
+
+
+@pytest.mark.parametrize("threshold", [face_clusters.SAME_PERSON, APART])
+@pytest.mark.parametrize(
+    "asked",
+    [{}, {"centre": 9}, {"seed": [2, 8]}, {"centre": 13, "seed": [13, 14]}],
+    ids=["open", "centre", "seed", "both"],
+)
+def test_kept_groups_answer_as_fresh_ones_whatever_the_reference(
+    view, threshold, asked
+):
+    """The reference is read on every call: only the groups are kept."""
+    view.get(threshold=threshold)
+    for picked, centre in [([], None), ([8, 9, 10], None), ([1, 2, 13], 13)]:
+        with Session(view.engine) as session:
+            set_reference_cluster(session, 1, picked, centre)
+        view.grouped.clear()
+        kept = view.get(threshold=threshold, **asked)
+        assert view.grouped == []
+        face_clusters._PERSON_CLUSTERS.clear()
+        assert view.get(threshold=threshold, **asked) == kept
+        assert view.grouped == [13]
+        assert kept["reference_cluster"] == (picked or None)
+        assert kept["reference_centre"] == centre
+
+
+def _change_faces(session):
+    """Pictures 1 and 2 are read again, as the second look."""
+    for pid, like in ((1, 7), (2, 8)):
+        changed, other = (
+            session.exec(select(Face).where(Face.picture_id == picture)).one()
+            for picture in (pid, like)
+        )
+        changed.features = other.features
+
+
+def _unassign(session):
+    for face in session.exec(select(Face).where(Face.picture_id == 6)):
+        face.character_id = None
+
+
+def _move_to_another_picture(session):
+    """The stranger's face, its embedding the same, is on a picture 15 now."""
+    session.add(Picture(id=15))
+    session.flush()
+    session.exec(select(Face).where(Face.picture_id == 13)).one().picture_id = 15
+
+
+@pytest.mark.parametrize(
+    ("change", "model_pack", "clusters", "unclustered"),
+    [
+        (_change_faces, "buffalo_l", [[1, 2, *range(7, 13)], [3, 4, 5, 6]], [13]),
+        (_unassign, "buffalo_l", [[*range(7, 13)], [1, 2, 3, 4, 5]], [13]),
+        (
+            _move_to_another_picture,
+            "buffalo_l",
+            [[*range(1, 7)], [*range(7, 13)]],
+            [15],
+        ),
+        (None, "antelopev2", [[6, 12]], []),
+    ],
+    ids=["face", "assignment", "picture", "model-pack"],
+)
+def test_a_changed_person_is_grouped_afresh(
+    view, change, model_pack, clusters, unclustered
+):
+    before = [[*range(1, 7)], [*range(7, 13)]]
+    assert _groups(view.get(threshold=APART)) == (before, [13])
+    if change:
+        with Session(view.engine) as session:
+            change(session)
+            session.commit()
+    view.vault._insightface_model_pack = model_pack
+    assert _groups(view.get(threshold=APART)) == (clusters, unclustered)
+
+
+def test_a_caller_cannot_change_the_kept_groups(view):
+    faces = face_clusters.read_person(view.vault, 1, "buffalo_l")[0]
+    clusters, unclustered = face_clusters.person_clusters(faces, APART)
+    members = [list(c.members) for c in clusters]
+    centroids = [c.centroid.copy() for c in clusters]
+    for cluster in clusters:
+        cluster.members.reverse()
+        with pytest.raises(ValueError, match="read-only"):
+            cluster.centroid *= 2
+    clusters.pop()
+    unclustered.append(99)
+    again, unclustered = face_clusters.person_clusters(faces, APART)
+    assert [c.members for c in again] == members
+    assert np.array_equal([c.centroid for c in again], centroids)
+    assert unclustered == [13]
+    assert view.grouped == [13]
+
+
+def test_groups_are_kept_for_the_last_four_strictnesses(view):
+    asked = [0.3, 0.4, 0.5, 0.6, 0.7]
+    for threshold in [*asked, *asked[1:]]:
+        view.get(threshold=threshold)
+    assert len(view.grouped) == 5
+    view.get(threshold=asked[0])
+    assert len(view.grouped) == 6
+
+
+def test_groups_in_use_stay_when_others_have_to_go(view):
+    for threshold in [0.3, 0.4, 0.5, 0.6, 0.3, 0.7, 0.3]:
+        view.get(threshold=threshold)
+    assert len(view.grouped) == 5
+
+
+def test_two_requests_for_the_same_new_groups_take_one_place(view, monkeypatch):
+    for threshold in [0.3, 0.4, 0.5]:
+        view.get(threshold=threshold)
+
+    def grouped_meanwhile(faces, threshold):
+        monkeypatch.setattr(face_clusters, "cluster_faces", cluster_faces)
+        face_clusters.person_cluster_ids(view.vault, 1, threshold)
+        return cluster_faces(faces, threshold)
+
+    monkeypatch.setattr(face_clusters, "cluster_faces", grouped_meanwhile)
+    view.get(threshold=0.6)
+    assert len(view.grouped) == 5
+    view.get(threshold=0.3)
+    assert len(view.grouped) == 5

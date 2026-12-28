@@ -15428,8 +15428,11 @@ translates.
   `centre=<picture id>` the GET also answers `centred`: every face of the
   person ranked by likeness to that picture's face (`ranked_by_likeness`, one
   matrix-vector product), the same member rows; 422 when the picture is not
-  one of the person's faces. Nothing is stored. The route still clusters on
-  such a call, so a re-centre costs a full clustering (about 3 s at 5k faces).
+  one of the person's faces. Nothing is stored. The groups come from
+  `person_clusters`, which keeps the four clusterings used last in memory, keyed
+  on the threshold and a digest of every face's picture id and embedding: the
+  linkage is about 3 s at 5k faces, and a re-centre or going back to an earlier
+  strictness asks for the same groups again.
 - **Seeded from picked pictures** (#2738). `seed=<picture id>`, repeated (at
   most `MAX_SEEDS` = 500), answers `seeded`: a `FaceCluster` whose members are
   every face of the person ranked by likeness to the centroid of the seeds'
@@ -15462,9 +15465,8 @@ translates.
   person's whole library, so a token could otherwise read it through the
   pictures in its scope. The routes' gate policies are unchanged; this is a
   parameter the gate cannot express. Each read re-reads the faces; the
-  clustering itself is cached for the last four keys of (person, threshold,
-  a digest of every face's picture id and embedding), because the
-  grid asks once per stream batch and the linkage is about 3 s at 5k faces.
+  clustering is the one `person_clusters` keeps for the view too, because the
+  grid asks once per stream batch.
 - Not to be confused with the grid's likeness groups
   (`GET /pictures/likeness-groups`), which join near-duplicate pictures.
 
