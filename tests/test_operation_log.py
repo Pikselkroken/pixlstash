@@ -859,7 +859,7 @@ def _pairs_past_the_variable_limit(server):
         dbapi_connection.setlimit(sqlite3.SQLITE_LIMIT_VARIABLE_NUMBER, 200)
 
     engine = vault.db._engine
-    vault._work_planner.stop()
+    assert vault._work_planner.stop(timeout_s=120)
     vault._task_runner.stop()
     try:
         vault.db.run_task(_seed)

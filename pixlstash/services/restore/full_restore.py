@@ -94,8 +94,9 @@ _ERROR_SHARING_VIOLATION = 32
 # survives; another SQLite connection does not, and the swap then refuses.
 _SIDECAR_REMOVE_RETRY_DELAYS_S = (0.05, 0.1, 0.2, 0.4, 0.8, 1.5, 2.0)
 
-# How long the tasks still running at the restore have to stop. A batch that
-# cannot stop early finishes first; one that outlasts this refuses the restore.
+# How long the planner's thread, and then the tasks still running at the restore,
+# have to stop. A batch that cannot stop early finishes first; one that outlasts
+# this refuses the restore.
 _RUNNING_TASKS_STOP_S = 60.0
 
 
@@ -458,15 +459,21 @@ class FullRestoreMixin:
         planner = self._vault._work_planner
         task_runner = self._vault._task_runner
 
-        if planner is not None:
-            planner.stop()
-            logger.info("RestoreService: WorkPlanner stopped for full restore.")
-
-        # Everything after the pause runs in try/finally so the planner always
+        # The pause and everything after it runs in try/finally so the planner always
         # restarts - if a step below raises, leaving the planner stopped
         # would silently halt every background worker (daily snapshots,
         # missing-file detection, embedding generation, ...) until restart.
         try:
+            if planner is not None:
+                # A task the planner is still handing over would be queued after
+                # the cancel below, and run on the restored library.
+                if not planner.stop(_RUNNING_TASKS_STOP_S):
+                    raise RuntimeError(
+                        "Background work was still starting a task "
+                        f"{_RUNNING_TASKS_STOP_S:.0f} s after it was asked to stop - "
+                        "refusing to overwrite the live DB."
+                    )
+                logger.info("RestoreService: WorkPlanner stopped for full restore.")
             if task_runner is not None:
                 cancelled = task_runner.cancel_pending_tasks()
                 if cancelled:
