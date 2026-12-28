@@ -236,6 +236,16 @@ describe("SetTabs", () => {
     expect(shelf().exists()).toBe(false);
   });
 
+  it("does not open for a card that moved while the pointer rested", async () => {
+    vi.useFakeTimers();
+    const wrapper = mountTabs({ sets: SETS, cardIdx: 4 });
+    await wrapper.get('[data-testid="set-tabs"]').trigger("mouseenter");
+    await wrapper.setProps({ cardIdx: 7 });
+    vi.advanceTimersByTime(1000);
+    await wrapper.vm.$nextTick();
+    expect(shelf().exists()).toBe(false);
+  });
+
   it("a press elsewhere closes the pinned shelf without taking focus back", async () => {
     const wrapper = mountTabs({ sets: SETS });
     await wrapper.get('[data-testid="set-tab-more"]').trigger("click");
