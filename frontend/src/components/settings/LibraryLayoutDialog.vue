@@ -208,6 +208,8 @@ async function load() {
  */
 const SAVE_DEBOUNCE_MS = 500;
 let saveTimer = null;
+/** The edits the next save sends: a level and the folder name can both wait. */
+let pendingPatch = null;
 /** Bumped per edit, so a response for a superseded edit is not applied. */
 let editSeq = 0;
 /** The last edit whose save has finished, stored or refused. */
@@ -240,12 +242,24 @@ function scheduleWrite(patch) {
   previewSeq += 1;
   editSeq += 1;
   const seq = editSeq;
+  pendingPatch = { ...pendingPatch, ...patch };
   window.clearTimeout(saveTimer);
-  saveTimer = window.setTimeout(() => save(patch, seq), SAVE_DEBOUNCE_MS);
+  saveTimer = window.setTimeout(() => {
+    const next = pendingPatch;
+    pendingPatch = null;
+    save(next, seq);
+  }, SAVE_DEBOUNCE_MS);
 }
 
 onUnmounted(() => {
   window.clearTimeout(saveTimer);
+  // Closing Settings unmounts the dialog: an edit still inside its debounce is
+  // saved now rather than dropped.
+  if (pendingPatch) {
+    setLayoutSettings(pendingPatch).catch((err) => {
+      console.error("Could not save the library layout on close:", err);
+    });
+  }
   // Stops the pass loop below: the run is resumable, so abandoning it mid-way
   // is safe and finishing it is one more click.
   cancelled = true;

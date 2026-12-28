@@ -1104,6 +1104,42 @@ describe("LibraryLayoutDialog", () => {
     expect(setLayoutSettings).toHaveBeenCalledTimes(1);
   });
 
+  it("saves an edit still inside its debounce when Settings closes", async () => {
+    vi.useFakeTimers();
+    const wrapper = mountDialog();
+    await flushPromises();
+    editLevel(wrapper, 0, ["tag"]);
+    wrapper.unmount();
+    await vi.advanceTimersByTimeAsync(1000);
+
+    expect(setLayoutSettings.mock.calls).toEqual([[{ layout: "tag/person,set" }]]);
+  });
+
+  it("saves nothing on close once the edit has been sent", async () => {
+    vi.useFakeTimers();
+    const wrapper = mountDialog();
+    await flushPromises();
+    editLevel(wrapper, 0, ["tag"]);
+    await vi.advanceTimersByTimeAsync(600);
+    wrapper.unmount();
+    await flushPromises();
+
+    expect(setLayoutSettings).toHaveBeenCalledTimes(1);
+  });
+
+  it("saves a level and the unfiled folder edited inside one debounce", async () => {
+    vi.useFakeTimers();
+    const wrapper = mountDialog();
+    await flushPromises();
+    editLevel(wrapper, 0, ["tag"]);
+    await wrapper.find(".layout-unfiled__name input").setValue("Loose");
+    await vi.advanceTimersByTimeAsync(600);
+
+    expect(setLayoutSettings.mock.calls).toEqual([
+      [{ layout: "tag/person,set", layoutUnfiled: "Loose" }],
+    ]);
+  });
+
   // ---- a save a newer edit replaced ----------------------------------------
 
   it("drops the failure of a save a newer edit has replaced", async () => {
