@@ -37,10 +37,11 @@ destroy or no-op (#1223).
 """
 
 import functools
+import os
 
 from fastapi import HTTPException
 
-from pixlstash.hub.registry import FOLDER_OVERLAP_LOCK
+from pixlstash.hub.registry import FOLDER_OVERLAP_LOCK, read_vault_folder_roots
 from pixlstash.pixl_logging import get_logger
 from pixlstash.services.config_service import get_import_folder_paths
 from pixlstash.utils.path_utils import LibraryRootsUnavailable, path_is_within
@@ -52,9 +53,8 @@ logger = get_logger(__name__)
 PATH_INSIDE_LIBRARY_DETAIL = (
     "That folder is part of your library - PixlStash reads it - so anything "
     "put there would be imported straight back in, or moved out from under "
-    "the library that owns it. Choose a folder outside this library, its "
-    "reference folders and its import folders, and outside any other "
-    "library's folder."
+    "the library that owns it. Choose a folder outside your libraries and "
+    "outside their reference folders and import folders."
 )
 
 
@@ -165,13 +165,35 @@ def watch_and_reference_folders(vault) -> list[str]:
     ]
 
 
+def other_libraries_watch_and_reference_folders(registry, vault) -> list[str]:
+    """The watch and reference folders of every registered library but *vault*.
+
+    Read from each library's vault file, as the registry's own overlap check
+    reads them. A folder export into another library's reference folder comes
+    back as duplicates on that library's next scan, and into its watch folder
+    is imported, or deleted after import, there (#4574). Detached libraries
+    count, for the reason :func:`library_folders` gives.
+
+    Raises:
+        LibraryError: A vault could not be read just now (locked, busy).
+            :func:`library_content_roots` turns that into a refusal.
+    """
+    active = os.path.realpath(vault.image_root) if vault.image_root else None
+    roots: list[str] = []
+    for library in registry.list_libraries(include_detached=True):
+        # The active library's folders come from its open vault instead.
+        if os.path.realpath(library.path) == active:
+            continue
+        roots.extend(read_vault_folder_roots(library.path))
+    return roots
+
+
 def library_content_roots(server, vault) -> list[str]:
     """Every directory this installation reads or writes as library content.
 
-    The library folders plus this library's watch and reference folders. Only
-    the active lease's vault is read: another library's watch and reference
-    folders live in ITS vault, and opening someone else's vault to answer this
-    question is a worse trade than the narrower check.
+    The library folders plus the watch and reference folders of every
+    registered library: the active one's through its open vault, the others'
+    from their vault files.
 
     Args:
         server: The running server, for the hub's library registry.
@@ -187,6 +209,9 @@ def library_content_roots(server, vault) -> list[str]:
     roots = library_folders(server.library_registry, vault)
     try:
         roots.extend(watch_and_reference_folders(vault))
+        roots.extend(
+            other_libraries_watch_and_reference_folders(server.library_registry, vault)
+        )
     except Exception as exc:
         # Including LibraryRootsUnavailable, deliberately: one failure shape for
         # the caller to map, and the original is chained for the log.
