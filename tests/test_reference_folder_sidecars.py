@@ -4164,7 +4164,27 @@ def test_a_restored_caption_is_not_written_over_another_pictures_file(server, tm
 
     pair.scan()
     assert _picture(server, pair.jpg).description == "Un café"
+    # Its text was read from that file too, so its lost character is there.
+    assert _picture(server, pair.png).description == "Mon café"
     assert Path(pair.shared["description"]).read_bytes() == caption
+
+
+def test_a_caption_is_not_restored_from_another_pictures_changed_file(server, tmp_path):
+    pair = _pair(server, tmp_path, recorded=("jpg", "png"), sync=False)
+
+    def _damage(session: Session):
+        pic = session.get(Picture, pair.png)
+        pic.description = "Mon caf\ufffd"
+        session.add(Tag(picture_id=pair.png, tag="caf\ufffd"))
+        session.commit()
+
+    server.vault.db.run_task(_damage)
+    for path in pair.shared.values():
+        Path(path).write_bytes("cafè".encode("cp1252"))
+
+    pair.scan()
+    assert _texts(server, pair.jpg) == (["cafè"], "cafè")
+    assert _texts(server, pair.png) == (["caf\ufffd", "dog"], "Mon caf\ufffd")
 
 
 def test_metadata_export_and_import_keep_two_pictures_with_one_name_apart(

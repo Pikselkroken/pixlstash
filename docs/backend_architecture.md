@@ -7432,8 +7432,9 @@ and updates `file_path` on the existing row instead.
   (`photo.mov_tags.txt`, the `own_ext` that comes before the suffix), so its
   text is on disk as well and is not replaced by a file its partner leaves
   behind. No existing file is renamed, and a record of another picture's file is
-  kept but not used. With sync off the other picture gets no file: its text
-  stays in the library only.
+  kept but not used; only `_restore_misread_captions` reads that file, while it
+  is still the one this picture's text was read from. With sync off the other
+  picture gets no file: its text stays in the library only.
   **A picture deleted for good leaves its caption files behind** and no row that
   tells whose they are, so `_left_behind` asks the deletion ledger above. A
   file last written before a picture that could have that name was deleted is

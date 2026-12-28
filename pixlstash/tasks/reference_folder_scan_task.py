@@ -1589,10 +1589,12 @@ class ReferenceFolderScanTask(BaseTask):
         """Queue back the characters an earlier read of a sidecar lost.
 
         Only for a recorded file `_reconcile_sidecar` had nothing to do for:
-        one that changed is read in whole instead. A caption the owner edited
-        while it was damaged was kept out of its file (`write_sidecar`), so a
-        synced one is queued to be written once it is applied, unless the file
-        is another picture's, as *owners* says.
+        one that changed is read in whole instead. One that is another
+        picture's, as *owners* says, is read only while it is still the file
+        this picture's caption was read from. A caption the owner edited while
+        it was damaged was kept out of its file (`write_sidecar`), so a synced
+        one is queued to be written once it is applied, unless the file is
+        another picture's.
         """
         for sidecar_type, content, sync, restore, new_key in (
             (SIDECAR_TYPE_TAGS, tags, sync_tags, restore_misread_tags, "new_tags"),
@@ -1613,6 +1615,9 @@ class ReferenceFolderScanTask(BaseTask):
             if recorded is None:
                 continue
             own, _ = owners.own_sidecar(pic, file_path, sidecar_type, None)
+            recorded_mtime = getattr(pic, f"{sidecar_type}_file_mtime")
+            if own is None and get_sidecar_mtime(recorded) != recorded_mtime:
+                continue
             restored = restore(content, recorded, self._resolved_path)
             if restored is None:
                 continue
