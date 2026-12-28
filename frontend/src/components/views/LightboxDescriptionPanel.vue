@@ -333,13 +333,51 @@
             }}<mark>{{ descriptionDraft.slice(markRange[0], markRange[1]) }}</mark
             >{{ descriptionDraft.slice(markRange[1]) }}</div>
           </div>
+          <div
+            v-if="descriptionConflict"
+            class="description-conflict"
+            role="alert"
+          >
+            <div class="description-conflict-text">
+              <v-icon size="12" class="description-conflict-icon"
+                >mdi-alert-outline</v-icon
+              >
+              <span :id="conflictTextId"
+                >This description changed after you started editing.</span
+              >
+            </div>
+            <div class="description-conflict-actions">
+              <button
+                class="picture-text-mini"
+                type="button"
+                :disabled="isSavingDescription"
+                @mousedown.prevent
+                @click.stop="saveMineAnyway"
+              >
+                Save mine anyway
+              </button>
+              <button
+                class="picture-text-mini"
+                type="button"
+                :disabled="isSavingDescription"
+                @mousedown.prevent
+                @click.stop="keepCurrentDescription"
+              >
+                Keep the current one
+              </button>
+            </div>
+          </div>
           <div class="description-actions">
             <template v-if="isEditingDescription">
+              <!-- Held back, not disabled, while the conflict shows: it keeps
+                   its focus, so the edit stays open, and says why. -->
               <button
                 class="lightbox-icon-btn"
                 type="button"
                 aria-label="Save description"
                 :disabled="isSavingDescription"
+                :aria-disabled="descriptionConflict ? 'true' : undefined"
+                :aria-describedby="descriptionConflict ? conflictTextId : undefined"
                 @mousedown.prevent
                 @click.stop="saveDescription"
               >
@@ -436,6 +474,8 @@ const readOnly = computed(() => isReadOnly.value || props.locked);
 
 const emit = defineEmits([
   "update-description",
+  // Read the picture's description again: the one shown may be out of date.
+  "reread-description",
   "editing-finished",
   "pick-tab",
   "select-word",
@@ -448,6 +488,7 @@ const emit = defineEmits([
 const descTabId = useId();
 const textTabId = useId();
 const descPanelId = useId();
+const conflictTextId = useId();
 const textPanelId = useId();
 const descTabRef = ref(null);
 const textTabRef = ref(null);
@@ -607,6 +648,17 @@ const descriptionState = computed(() => {
 
 const isEditingDescription = ref(false);
 const isSavingDescription = ref(false);
+// The description the edit started from. The save sends it, and the server
+// refuses the save when the description has changed since (a captioner
+// finished, another tab saved), rather than writing over the newer text.
+const editBaseDescription = ref(null);
+// That refusal, holding the description now stored, until the person picks
+// their text or the current one.
+const descriptionConflict = ref(null);
+// Which edit is open: every start and cancel moves it on, so a save or reset
+// answered after the person left the edit (another picture) cannot act on
+// the edit open now.
+let editSerial = 0;
 const descriptionDraft = ref(
   formatDescriptionSentinel(props.image?.description) || "",
 );
@@ -703,6 +755,9 @@ function startEditDescription() {
   // An edit already open keeps its draft when focus or a click comes back.
   if (isEditingDescription.value) return;
   descriptionDraft.value = props.image?.description || "";
+  editBaseDescription.value = props.image?.description ?? null;
+  descriptionConflict.value = null;
+  editSerial += 1;
   isEditingDescription.value = true;
   nextTick(() => {
     if (descriptionEditorRef.value) {
@@ -770,8 +825,10 @@ function selectText(text) {
 }
 
 function cancelEditDescription() {
+  editSerial += 1;
   isEditingDescription.value = false;
   isSavingDescription.value = false;
+  descriptionConflict.value = null;
   descriptionDraft.value =
     formatDescriptionSentinel(props.image?.description) || "";
   // Editing is over, so the keyboard must leave the field: a textarea that
@@ -781,7 +838,37 @@ function cancelEditDescription() {
   emit("editing-finished");
 }
 
-async function saveDescription() {
+function saveDescription() {
+  // The base was just refused: sending it again is refused again. The
+  // person picks one of the conflict's two choices instead.
+  if (descriptionConflict.value) return;
+  return submitDescription({
+    checkBase: true,
+    stored: editBaseDescription.value,
+  });
+}
+
+// The conflict's first choice: the person's text, over the newer one. The
+// refusal named what is stored now, so an empty draft clears it.
+function saveMineAnyway() {
+  return submitDescription({
+    checkBase: false,
+    stored: descriptionConflict.value?.description ?? null,
+  });
+}
+
+// The conflict's second choice: drop the edit and show the stored text. The
+// host reads it again rather than taking the refusal's copy: another save
+// may have landed while the choices were open, and the refusal's text would
+// then put an older description back on screen.
+function keepCurrentDescription() {
+  if (!props.image || !descriptionConflict.value) return;
+  const { pictureId } = descriptionConflict.value;
+  cancelEditDescription();
+  emit("reread-description", pictureId);
+}
+
+async function submitDescription({ checkBase, stored }) {
   if (
     !props.image ||
     isSavingDescription.value ||
@@ -790,24 +877,58 @@ async function saveDescription() {
     return;
   isSavingDescription.value = true;
   const capturedImageId = props.image.id;
+  const capturedEdit = editSerial;
+  const isSameEdit = () =>
+    capturedEdit === editSerial &&
+    String(props.image?.id) === String(capturedImageId);
   const newDescription = descriptionDraft.value.trim();
-  const payload = { description: newDescription || null };
+  // A clear is "", which the captioner leaves alone: NULL is the refresh's
+  // "caption it again". An empty save over no description keeps its NULL.
+  const payload = {
+    description: newDescription || (stored === null ? null : ""),
+  };
+  if (checkBase) payload.base_description = editBaseDescription.value;
   try {
     await patchPicture(capturedImageId, payload);
     emit("update-description", capturedImageId, newDescription);
+    // The person left this edit while it saved: the edit open now is not
+    // the one that was saved.
+    if (!isSameEdit()) return;
+    descriptionConflict.value = null;
     isEditingDescription.value = false;
     // Same contract as cancel: a save ends the edit, so the keyboard goes
     // back to the lightbox (the parent refocuses its canvas on this signal).
     descriptionEditorRef.value?.blur?.();
     emit("editing-finished");
   } catch (err) {
+    const detail = err?.response?.data?.detail;
+    if (
+      err?.response?.status === 409 &&
+      detail?.code === "description_changed"
+    ) {
+      if (!isSameEdit()) {
+        // The edit is gone, so there is nothing to choose from: say the
+        // text was not saved.
+        noticeStore.error(`Couldn't save the description. ${detail.message}`, {
+          key: "description-save",
+        });
+        return;
+      }
+      // The edit stays open, with its text, for the person to choose.
+      descriptionConflict.value = {
+        pictureId: capturedImageId,
+        description: detail.description ?? null,
+      };
+      return;
+    }
     console.error("Failed to update description", err);
     noticeStore.error(
       `Couldn't save the description. ${errorDetail(err) || err?.message || "Please try again."}`,
       { key: "description-save" },
     );
   } finally {
-    isSavingDescription.value = false;
+    // A cancel already cleared it, and a save of the next edit may be busy.
+    if (isSameEdit()) isSavingDescription.value = false;
   }
 }
 
@@ -856,7 +977,11 @@ async function refreshDescription(model = null) {
       );
     }
     emit("update-description", capturedImageId, null);
-    cancelEditDescription();
+    // An edit of the picture being reset is over; one of another picture
+    // the person moved to meanwhile is not.
+    if (String(props.image?.id) === String(capturedImageId)) {
+      cancelEditDescription();
+    }
   } catch (err) {
     console.error("Failed to reset description", err);
     // The server's 409 asks for the request to be sent again "with your
@@ -1052,6 +1177,31 @@ defineExpose({
   scrollbar-color: rgba(var(--v-theme-on-dark-surface), 0.55) transparent;
 }
 
+.description-conflict {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+  margin-top: var(--space-2);
+  font-size: var(--text-2xs);
+  color: rgba(var(--v-theme-on-dark-surface), var(--opacity-text-secondary));
+}
+
+.description-conflict-text {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+}
+
+.description-conflict-icon {
+  color: rgb(var(--v-theme-dark-surface-warning));
+}
+
+.description-conflict-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-2);
+}
+
 .description-actions {
   margin-top: 6px;
   display: flex;
@@ -1070,8 +1220,13 @@ defineExpose({
   font-size: 1em;
 }
 
-.lightbox-icon-btn:hover {
+.lightbox-icon-btn:not([aria-disabled="true"]):hover {
   background: rgba(var(--v-theme-on-dark-surface), 0.16);
+}
+
+.lightbox-icon-btn[aria-disabled="true"] {
+  opacity: var(--opacity-disabled);
+  cursor: not-allowed;
 }
 
 /* ── Description / Text tabs ─────────────────────────────────────────────
