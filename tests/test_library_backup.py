@@ -13,6 +13,8 @@ import shutil
 import sqlite3
 import stat
 import tarfile
+import tempfile
+import time
 
 import pytest
 import zstandard
@@ -24,6 +26,10 @@ from pixlstash.services import library_backup_service as backup_module
 from pixlstash.services import model_mover as mover_module
 from pixlstash.services.library_backup_service import BackupError, create_backup
 from pixlstash.utils.service.share_copies import SHARE_LINKS_DIRNAME
+from pixlstash.utils.system_utils import (
+    TEMP_LEFTOVER_MAX_AGE_SECONDS,
+    sweep_temp_leftovers,
+)
 
 
 def make_vault(folder, *, pictures=3, reference_folders=()):
@@ -898,6 +904,26 @@ class TestDestinationHandling:
 
         assert not other.exists()
         assert not destination.exists()
+
+
+def test_a_killed_backups_database_copies_go_at_a_later_server_start(
+    registry, library, tmp_path, monkeypatch
+):
+    """A killed backup cleans nothing up, so its copies of vault.db and hub.db
+    stay in the temporary folder. A server start calls the sweep used here."""
+    system_tmp = tmp_path / "temp"
+    system_tmp.mkdir()
+    monkeypatch.setattr(tempfile, "tempdir", str(system_tmp))
+    monkeypatch.setattr(backup_module, "_remove_tree", lambda path: None)
+    create_backup(library, str(tmp_path / "out.tar.zst"), registry.hub_path)
+    (left,) = system_tmp.iterdir()
+    assert {"vault.db", "hub.db"} <= {file.name for file in left.iterdir()}
+    past = time.time() - TEMP_LEFTOVER_MAX_AGE_SECONDS - 60
+    os.utime(left, (past, past))
+
+    sweep_temp_leftovers()
+
+    assert not left.exists()
 
 
 class TestTheCli:

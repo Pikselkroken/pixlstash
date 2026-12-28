@@ -1,5 +1,10 @@
+import logging
+import os
+import shutil
 import subprocess
 import sys
+import tempfile
+import time
 import types
 
 import pytest
@@ -100,3 +105,133 @@ def test_a_windows_drive_type_is_read_through_the_shared_binding(monkeypatch):
 
     assert system_utils.device_kind("E:") == system_utils.DEVICE_KIND_REMOVABLE
     assert asked == ["E:\\"]
+
+
+_LEFTOVER_ID = "0f8fad5b-d9cb-469f-a165-70867728950e"
+
+
+def _make_old(path):
+    past = time.time() - system_utils.TEMP_LEFTOVER_MAX_AGE_SECONDS - 60
+    os.utime(path, (past, past))
+
+
+def _export_folder(root, name):
+    folder = root / name
+    folder.mkdir()
+    (folder / "export.zip").write_bytes(b"test-zip")
+    return folder
+
+
+def test_the_temporary_folder_keeps_what_pixlstash_did_not_write(tmp_path, monkeypatch):
+    """A person's folder can share a writer's prefix, and even have eight
+    characters after it. Only a name with the writer's uuid goes."""
+    monkeypatch.setattr(tempfile, "tempdir", str(tmp_path))
+    ours = _export_folder(tmp_path, f"pixlstash_export_{_LEFTOVER_ID}_ab12_xyz")
+    theirs = [
+        _export_folder(tmp_path, name)
+        for name in (
+            "pixlstash_backup_20261228",
+            "pixlstash_export_holidays",
+            f"pixlstash_export_{_LEFTOVER_ID}",
+            f"pixlstash_export_{_LEFTOVER_ID}_ab12_xyz-mine",
+            f"my_pixlstash_export_{_LEFTOVER_ID}_ab12_xyz",
+            f"pixlstash_other_{_LEFTOVER_ID}_ab12_xyz",
+        )
+    ]
+    for folder in (ours, *theirs):
+        _make_old(folder)
+
+    system_utils.sweep_temp_leftovers()
+
+    assert not ours.exists()
+    assert [f.name for f in theirs if not (f / "export.zip").exists()] == []
+
+
+def test_the_temporary_folder_keeps_an_export_another_server_may_be_using(
+    tmp_path, monkeypatch
+):
+    """Two servers can share a temporary folder, so an entry younger than the
+    age limit stays."""
+    monkeypatch.setattr(tempfile, "tempdir", str(tmp_path))
+    running = _export_folder(tmp_path, f"pixlstash_export_{_LEFTOVER_ID}_running1")
+    almost = time.time() - system_utils.TEMP_LEFTOVER_MAX_AGE_SECONDS + 3600
+    os.utime(running, (almost, almost))
+
+    system_utils.sweep_temp_leftovers()
+
+    assert (running / "export.zip").exists()
+
+
+@pytest.mark.skipif(
+    os.utime not in os.supports_follow_symlinks, reason="cannot set the age of a link"
+)
+def test_the_temporary_folder_sweep_follows_no_link(tmp_path, monkeypatch, caplog):
+    """A link with a writer's name stays, and so does what it points at. rmtree
+    refuses a link as well and the sweep logs that, so the empty log is what
+    shows the link was left alone."""
+    root = tmp_path / "temp"
+    root.mkdir()
+    monkeypatch.setattr(tempfile, "tempdir", str(root))
+    elsewhere = _export_folder(tmp_path, "elsewhere")
+    link = root / f"pixlstash_export_{_LEFTOVER_ID}_symlink1"
+    link.symlink_to(elsewhere, target_is_directory=True)
+    past = time.time() - system_utils.TEMP_LEFTOVER_MAX_AGE_SECONDS - 60
+    os.utime(link, (past, past), follow_symlinks=False)
+
+    with caplog.at_level(logging.WARNING, logger=system_utils.__name__):
+        system_utils.sweep_temp_leftovers()
+
+    assert not caplog.records
+    assert link.is_symlink()
+    assert (elsewhere / "export.zip").exists()
+
+
+def test_the_temporary_folder_sweep_goes_on_past_an_entry_it_cannot_remove(
+    tmp_path, monkeypatch, caplog
+):
+    """A file another program holds open cannot be removed on Windows, nor can
+    another account's folder. The sweep runs while the server starts, so it logs
+    that one and still removes the rest."""
+    monkeypatch.setattr(tempfile, "tempdir", str(tmp_path))
+    folders = [
+        _export_folder(tmp_path, f"pixlstash_export_{_LEFTOVER_ID}_leftove{number}")
+        for number in (1, 2)
+    ]
+    for folder in folders:
+        _make_old(folder)
+    rmtree = shutil.rmtree
+    refused = []
+
+    def _refuse_the_first(path, *args, **kwargs):
+        if not refused:
+            refused.append(str(path))
+            raise PermissionError(13, "Permission denied", str(path))
+        rmtree(path, *args, **kwargs)
+
+    monkeypatch.setattr(shutil, "rmtree", _refuse_the_first)
+
+    with caplog.at_level(logging.WARNING, logger=system_utils.__name__):
+        system_utils.sweep_temp_leftovers()
+
+    assert [str(folder) for folder in folders if folder.exists()] == refused
+    assert refused[0] in caplog.text
+
+
+def test_a_temporary_folder_that_cannot_be_listed_is_logged(
+    tmp_path, monkeypatch, caplog
+):
+    """The sweep runs while the server starts, so neither a folder it cannot
+    list nor a system with no usable temporary folder stops it."""
+    missing = str(tmp_path / "missing")
+    monkeypatch.setattr(tempfile, "tempdir", missing)
+
+    def _no_usable_folder():
+        raise FileNotFoundError(2, "No usable temporary directory found")
+
+    with caplog.at_level(logging.WARNING, logger=system_utils.__name__):
+        system_utils.sweep_temp_leftovers()
+        monkeypatch.setattr(tempfile, "gettempdir", _no_usable_folder)
+        system_utils.sweep_temp_leftovers()
+
+    assert missing in caplog.text
+    assert "No usable temporary directory found" in caplog.text

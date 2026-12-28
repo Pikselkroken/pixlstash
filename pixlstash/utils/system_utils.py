@@ -6,6 +6,8 @@ import os
 import re
 import shutil
 import sys
+import tempfile
+import time
 from dataclasses import dataclass
 from typing import Optional
 
@@ -533,3 +535,46 @@ def space_shortfall(path: str, needed_bytes: int) -> Optional[tuple[int, int]]:
         )
         return (required, 0)
     return None if free >= required else (required, int(free))
+
+
+# The folders PixlStash makes under the system's temporary folder for a picture
+# export, a backup's database copies and a restore's look at its archive. Each
+# name is the writer's prefix, a uuid, and the eight characters tempfile adds,
+# so no name a person would choose reads as one.
+_TEMP_LEFTOVER_NAME = re.compile(
+    "pixlstash(?:_export_|_backup_|-restore-peek-)"
+    "[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}_[a-z0-9_]{8}"
+)
+
+# Another PixlStash server or a command line backup can share the temporary
+# folder, and a folder's date does not change while its files are written,
+# downloaded or archived. None of that takes a week.
+TEMP_LEFTOVER_MAX_AGE_SECONDS = 7 * 24 * 60 * 60
+
+
+def sweep_temp_leftovers() -> None:
+    """Remove what a killed run left in the system's temporary folder.
+
+    Only folders named by one of the writers and untouched for
+    :data:`TEMP_LEFTOVER_MAX_AGE_SECONDS` go. A link is left alone, and a folder
+    that cannot be removed is logged and tried again at the next start.
+    """
+    try:
+        entries = list(os.scandir(tempfile.gettempdir()))
+    except OSError as exc:
+        logger.warning("Could not list the temporary folder: %s", exc)
+        return
+    cutoff = time.time() - TEMP_LEFTOVER_MAX_AGE_SECONDS
+    for entry in entries:
+        if not _TEMP_LEFTOVER_NAME.fullmatch(entry.name):
+            continue
+        try:
+            if not entry.is_dir(follow_symlinks=False):
+                continue
+            if entry.stat(follow_symlinks=False).st_mtime >= cutoff:
+                continue
+            shutil.rmtree(entry.path)
+        except OSError as exc:
+            logger.warning("Could not remove temporary data %s: %s", entry.path, exc)
+            continue
+        logger.info("Removed temporary data %s left by an earlier run", entry.path)

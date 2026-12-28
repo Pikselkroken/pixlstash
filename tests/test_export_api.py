@@ -33,6 +33,7 @@ from pixlstash.utils.service.export_utils import (
     _names_taken_in,
     _unique_export_stem,
 )
+from pixlstash.utils.system_utils import TEMP_LEFTOVER_MAX_AGE_SECONDS
 from tests.utils import (
     API_PREFIX,
     bearer_client,
@@ -147,6 +148,46 @@ def test_an_export_nobody_downloads_is_dropped_with_its_zip_by_a_later_export():
         assert not os.path.lexists(abandoned_dir)
         resp = client.get(f"{API_PREFIX}/pictures/export/download/{recent}")
         assert resp.status_code == 200, resp.text
+    finally:
+        server.close()
+        temp_dir.cleanup()
+        gc.collect()
+
+
+def _bytes_in(folder) -> int:
+    return sum(f.stat().st_size for f in Path(folder).rglob("*") if f.is_file())
+
+
+def test_a_server_start_removes_the_zip_an_earlier_killed_server_left(
+    tmp_path, monkeypatch
+):
+    """Exports are known only in memory, so a killed server leaves its ZIPs in
+    the temporary folder. The next start removes one from an earlier week and
+    keeps a recent one, which another running server may still be offering."""
+    temp_dir, client, server = _setup()
+    try:
+        _upload_picture(client)
+        monkeypatch.setattr(tempfile, "tempdir", str(tmp_path))
+        folders = []
+        for _ in range(2):
+            resp = client.get("/pictures/export")
+            assert resp.status_code == 200, resp.text
+            task_id = resp.json()["task_id"]
+            _wait_for_export(client, task_id)
+            folders.append(server.export_tasks[task_id]["private_dir"])
+        earlier, recent = folders
+        assert _bytes_in(earlier) == _bytes_in(recent) > 0
+        # A killed server cleans nothing up: its tasks are gone, its files stay.
+        server.export_tasks.clear()
+        server.close()
+        past = time.time() - TEMP_LEFTOVER_MAX_AGE_SECONDS - 60
+        os.utime(earlier, (past, past))
+
+        server = Server(os.path.join(temp_dir.name, "server-config.json"))
+
+        assert _bytes_in(earlier) == 0
+        assert not os.path.lexists(earlier)
+        assert _bytes_in(recent) > 0
     finally:
         server.close()
         temp_dir.cleanup()

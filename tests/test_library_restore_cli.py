@@ -25,6 +25,7 @@ import stat
 import tarfile
 import logging
 import tempfile
+import time
 from datetime import datetime, timezone
 
 import pytest
@@ -48,6 +49,10 @@ from pixlstash.services.library_restore_service import (
 )
 from pixlstash.services.snapshot_service import _copy_skin_detail_maps
 from pixlstash.utils.service.share_copies import make_share_copies, share_links_root
+from pixlstash.utils.system_utils import (
+    TEMP_LEFTOVER_MAX_AGE_SECONDS,
+    sweep_temp_leftovers,
+)
 
 _VAULT_SCHEMA = (
     "CREATE TABLE picture (id INTEGER PRIMARY KEY, file_path TEXT)",
@@ -875,6 +880,31 @@ def test_an_interrupted_peek_leaves_no_copy_of_the_hub_behind(
     destination = os.path.join(temp_root, "interrupted-restored")
     assert _restore(source, archive, destination) == 1
     assert "Stopped." in capsys.readouterr().err
+    assert os.listdir(system_tmp) == []
+
+
+def test_a_killed_peeks_copy_of_the_hub_goes_at_a_later_server_start(
+    temp_root, monkeypatch
+):
+    """A kill skips the peek's own clean-up, so the copy of hub.db stays."""
+    source = _install(temp_root, "killed-peek")
+    archive = os.path.join(temp_root, "killed-peek.tar.zst")
+    assert _backup(source, archive) == 0
+    system_tmp = os.path.join(temp_root, "killed-peek-tmp")
+    os.makedirs(system_tmp)
+    monkeypatch.setattr(tempfile, "tempdir", system_tmp)
+    monkeypatch.setattr(restore_module, "remove_scratch", lambda path: None)
+    plan_restore(
+        archive, os.path.join(temp_root, "killed-peek-restored"), source["hub_path"]
+    )
+    (left,) = os.listdir(system_tmp)
+    left = os.path.join(system_tmp, left)
+    assert os.path.getsize(os.path.join(left, "hub.db")) > 0
+
+    old = time.time() - TEMP_LEFTOVER_MAX_AGE_SECONDS - 60
+    os.utime(left, (old, old))
+    sweep_temp_leftovers()
+
     assert os.listdir(system_tmp) == []
 
 
