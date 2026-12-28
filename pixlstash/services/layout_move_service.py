@@ -1109,18 +1109,28 @@ def _prepare_move(
     )
 
 
+def path_holders(session: Session, stored_paths: list) -> dict:
+    """The ids of the pictures that name each of *stored_paths*, Scrapheap included.
+
+    A row outlives a file deleted outside PixlStash, and a move onto its path
+    would give one file two pictures. ``file_path`` has no index, so ask once for
+    a batch. A path that no picture names is left out.
+    """
+    holders: dict = {}
+    for chunk in chunked(stored_paths, SQLITE_ID_CHUNK):
+        for picture_id, stored in session.exec(
+            select(Picture.id, Picture.file_path).where(Picture.file_path.in_(chunk))
+        ):
+            holders.setdefault(stored, []).append(picture_id)
+    return holders
+
+
 def _decline_held_names(session: Session, plan: list, skipped: list) -> list:
     """Return *plan* without the moves onto a path a picture row still names.
 
-    A row outlives a file deleted outside PixlStash until the next scan, and a
-    move onto its path would give one file two pictures. The declined moves are
-    added to *skipped*. ``file_path`` has no index, so ask once for the batch.
+    The declined moves are added to *skipped*.
     """
-    held: set = set()
-    for chunk in chunked([move.stored_path for move in plan], SQLITE_ID_CHUNK):
-        held.update(
-            session.exec(select(Picture.file_path).where(Picture.file_path.in_(chunk)))
-        )
+    held = path_holders(session, [move.stored_path for move in plan])
     skipped.extend(
         (move.picture_id, "destination_taken")
         for move in plan
@@ -1854,6 +1864,7 @@ def restore_location(
     *,
     image_root: Optional[str],
     applied: Optional[list] = None,
+    holders: Optional[dict] = None,
 ) -> bool:
     """Put a picture's file back at *stored_path*. The undo half of a move.
 
@@ -1863,7 +1874,8 @@ def restore_location(
 
     It refuses anything it cannot prove is a move *within one root*: no root, a
     path that resolves outside it, a symlink, a destination that is already
-    taken. Every refusal leaves the file exactly where it is and says so - this
+    taken, by a file or by the row of a file deleted outside PixlStash. Every
+    refusal leaves the file exactly where it is and says so - this
     walks the owner's own library and there is no file in it that an undo is
     entitled to destroy.
 
@@ -1877,6 +1889,8 @@ def restore_location(
             later in its transaction raises. An undo renames the file before the
             transaction commits, and a row left naming a path with no file at it
             is what ``MissingFilePurgeTask`` deletes a picture over.
+        holders: :func:`path_holders` for every path the caller restores, which
+            an undo of many pictures reads once. Read here when left out.
 
     Returns:
         Whether the file was actually moved.
@@ -1949,6 +1963,22 @@ def restore_location(
             picture_id,
             source,
             destination,
+        )
+        return False
+    if holders is None:
+        holders = path_holders(session, [stored_path])
+    for other_id in holders.get(stored_path, ()):
+        # Read again: this undo may have moved the other picture already.
+        other = session.get(Picture, other_id)
+        if other_id == picture_id or other is None or other.file_path != stored_path:
+            continue
+        logger.error(
+            "Layout undo: picture %s stays at %r, because picture %s still has the "
+            "name %r.",
+            picture_id,
+            source,
+            other_id,
+            stored_path,
         )
         return False
 

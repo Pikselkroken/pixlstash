@@ -86,6 +86,7 @@ from pixlstash.db_models.operation import (
 from pixlstash.event_types import EventType
 from pixlstash.pixl_logging import get_logger
 from pixlstash.services.layout_move_service import (
+    path_holders,
     restore_location,
     rollback_applied_moves,
 )
@@ -2287,6 +2288,14 @@ def apply_state_in_session(
     # A restored rating resets smart scores when it moves the scorer's anchor
     # lists, exactly as the forward rating write does (#2875).
     restores_a_rating = any(FACET_SCORE in (f or {}) for f in (state or {}).values())
+    holders = path_holders(
+        session,
+        [
+            facets[FACET_LOCATION]
+            for facets in (state or {}).values()
+            if (facets or {}).get(FACET_LOCATION)
+        ],
+    )
     with (
         invalidate_on_anomaly_change(
             session,
@@ -2467,6 +2476,7 @@ def apply_state_in_session(
                             value,
                             image_root=image_root,
                             applied=applied,
+                            holders=holders,
                         )
                     except (OSError, ValueError) as exc:
                         logger.error(

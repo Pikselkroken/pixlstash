@@ -47,7 +47,6 @@ from pixlstash.services.layout_move_service import (
     LayoutRoot,
     OP_LAYOUT_MOVE,
     PlannedMove,
-    _decline_held_names,
     _prepare_move,
     absolute_path,
     apply_moves,
@@ -55,6 +54,7 @@ from pixlstash.services.layout_move_service import (
     journal_moves,
     move_planned_files,
     layout_roots,
+    path_holders,
     picture_facets,
     relative_folder,
     record_moves,
@@ -182,7 +182,24 @@ def plan_migration(
             claimed.discard(move.destination_path)
             continue
         plan.append(move)
-    plan = _decline_held_names(session, plan, skipped)
+    # A name that a picture row still holds is taken like one on the disk.
+    # ``claimed`` keeps it, so planning the picture again gives it the next suffix.
+    while held := path_holders(session, [move.stored_path for move in plan]):
+        taken = [move for move in plan if move.stored_path in held]
+        plan = [move for move in plan if move.stored_path not in held]
+        for move in taken:
+            renamed, reason = _prepare_move(
+                session.get(Picture, move.picture_id),
+                root,
+                move.source_path,
+                relative_folder(move.destination_path, root),
+                claimed,
+                uniquify=True,
+            )
+            if renamed is None:
+                skipped.append((move.picture_id, reason))
+            else:
+                plan.append(renamed)
     return plan, skipped, len(pictures), last_id
 
 
