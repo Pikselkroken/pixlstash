@@ -45,6 +45,8 @@
   downloaded. On a GPU its tags, scores and anomaly hints are the same as
   before. On the CPU a few can differ, because it uses 8-bit math there. On a
   GPU it uses more memory per picture, so its batches can be smaller.
+- On an NVIDIA GPU, the PixlStash tagger and WD14 now give their working memory
+  back after each batch. Other models no longer have to wait or unload for it.
 - PixlStash no longer installs PyTorch. A pip install is several gigabytes
   smaller, and so is the desktop app's NVIDIA GPU download, which now holds
   ONNX Runtime with CUDA's libraries. A third-party plugin that uses PyTorch

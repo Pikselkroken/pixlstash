@@ -13,6 +13,7 @@ from types import SimpleNamespace
 import cv2
 import numpy as np
 import pytest
+from onnxruntime.capi.onnxruntime_pybind11_state import EPFail
 from PIL import Image
 from safetensors.numpy import save_file
 
@@ -331,6 +332,21 @@ def test_a_gpu_out_of_memory_reruns_the_batch_on_the_cpu(model_dir, monkeypatch)
     assert failing.calls == 1
     assert list(scores) == [key for key, _ in items]
     assert scores["p0.png"]["malformed hand"] == pytest.approx(expected[0][0], abs=1e-5)
+
+
+def test_a_failed_gpu_run_reruns_the_batch_on_the_cpu(model_dir):
+    """cuDNN could not set up a convolution. The pictures stayed untagged and the
+    same task was handed out again at once, without end."""
+    items = _pictures(3)
+    expected = _probabilities(model_dir, items)
+    service = _service(model_dir)
+    service._device = "cuda"
+    service._model = _FailingModel(EPFail("CUDNN_FE failure 11: CUDNN_BACKEND_API"))
+
+    scores = service.score_items(items, min_confidence=0.0)
+
+    assert service._device == "cpu"
+    assert scores["p2.png"]["malformed hand"] == pytest.approx(expected[2][0], abs=1e-5)
 
 
 def test_another_failure_ends_the_run_without_moving_to_the_cpu(model_dir, monkeypatch):

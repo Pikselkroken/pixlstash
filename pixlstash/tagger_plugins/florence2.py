@@ -21,7 +21,6 @@ from pixlstash.tagger_plugins.base import TaggerPlugin
 from pixlstash.tagger_plugins.florence2_runtime import (
     ONNX_FILES,
     Florence2Onnx,
-    onnx_run_failures,
     post_process_generation,
 )
 from pixlstash.utils.accelerator import (
@@ -30,6 +29,7 @@ from pixlstash.utils.accelerator import (
     is_device_error,
     normalise_device,
     onnx_execution_providers,
+    onnx_run_failures,
     without_shape_compiling,
 )
 from pixlstash.utils.model_utils import hub_files_local_first
@@ -348,7 +348,7 @@ class Florence2Service:
         """Return the GPU memory a run needs beyond what the model holds now.
 
         A loaded model still needs its workspace: it is given back to the card
-        after every run (see ``florence2_runtime._shrink_after_run``).
+        after every run (see ``accelerator.shrink_after_run``).
 
         Args:
             answers: Pictures times beams. Capped at the batch size, because

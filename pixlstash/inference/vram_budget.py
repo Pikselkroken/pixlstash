@@ -48,7 +48,7 @@ ORT_ARENA_SHARE = {
     # None: Saturation Match parses one picture at a time, at most 1024 px.
     "saturation_match": None,
     # None: the tagger's batches are sized by its own memory model below
-    # (PIXLSTASH_TAGGER_CUDA_*), which is the gate that keeps them small.
+    # (PIXLSTASH_TAGGER_CUDA_*), and its arena is given back after each run.
     "pixlstash_tagger": None,
 }
 
@@ -218,8 +218,9 @@ class VramBudget:
         """CUDAExecutionProvider options for one ONNX Runtime session.
 
         ORT's default arena doubles on every growth (``kNextPowerOfTwo``) and
-        never shrinks, which is where the "20+ GB" arenas came from and why
-        the finders used to tear sessions down on every drain.
+        shrinks only when a run asks for it (``accelerator.shrink_after_run``),
+        which is where the "20+ GB" arenas came from and why the finders used
+        to tear sessions down on every drain.
         ``kSameAsRequested`` grows by what was asked for, and ``HEURISTIC``
         skips the EXHAUSTIVE cudnn search that cost seconds per reload for an
         input size that never changes. The limit is ``share`` of the budget
@@ -250,7 +251,8 @@ class VramBudget:
         options: dict[str, object] = {"cudnn_conv_algo_search": "HEURISTIC"}
         if share is None:
             # Uncapped, and ORT's own arena strategy with it: kSameAsRequested
-            # only pays off against a limit, and fragments without one.
+            # fragments an arena that is kept from run to run. A session that
+            # gives its memory back asks for it with ``exact_arena_growth``.
             return options
         options["arena_extend_strategy"] = "kSameAsRequested"
         if self._max_vram_usage_mb is not None:

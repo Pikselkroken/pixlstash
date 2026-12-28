@@ -1003,6 +1003,67 @@ def runs_on_cpu(providers: list) -> bool:
     return (first if isinstance(first, str) else first[0]) == "CPUExecutionProvider"
 
 
+def onnx_run_failures() -> tuple[type[BaseException], ...]:
+    """The exceptions ONNX Runtime raises when a run fails on a device."""
+    # Local import: see backend_architecture §3, "ML import discipline".
+    from onnxruntime.capi.onnxruntime_pybind11_state import (
+        EPFail,
+        Fail,
+        RuntimeException,
+    )
+
+    return (EPFail, Fail, RuntimeException)
+
+
+def on_cuda(session) -> bool:
+    """Whether ONNX Runtime gave *session* the CUDA provider."""
+    return session.get_providers()[0] == "CUDAExecutionProvider"
+
+
+def exact_arena_growth(providers: list) -> list:
+    """*providers* with a CUDA arena that grows by what a run asks for.
+
+    The default doubles each time, which can take far more than the run uses.
+    Use it with :func:`shrink_after_run`: kept from one run to the next, exact
+    blocks do not fit another batch size and the arena only grows. Not for a
+    session whose input is a little larger at every run, such as a decoder
+    with its cache.
+    """
+    return [
+        (p[0], {**p[1], "arena_extend_strategy": "kSameAsRequested"})
+        if isinstance(p, tuple) and p[0] == "CUDAExecutionProvider"
+        else p
+        for p in providers
+    ]
+
+
+def shrink_after_run(ort, session):
+    """``RunOptions`` that hand a session's workspace back after each run.
+
+    ONNX Runtime keeps the most memory a session ever used, and the sessions
+    do not share it. The VRAM gate then finds less free memory than the next
+    batch needs, though the model holds what it asks for, and on a small card
+    unloads a model or moves the batch to the CPU.
+
+    ONNX Runtime can answer a failed run by moving the session to the CPU,
+    with no more than a printed line. The CPU refuses these options, so that
+    is switched off here: the caller gets the error, and moves to the CPU itself.
+
+    Args:
+        ort: The ``onnxruntime`` module, which the caller imports.
+        session: The session the options are for.
+
+    Returns:
+        The options, or ``None`` off CUDA, where ONNX Runtime refuses them.
+    """
+    if not on_cuda(session):
+        return None
+    session.disable_fallback()
+    options = ort.RunOptions()
+    options.add_run_config_entry("memory.enable_memory_arena_shrinkage", "gpu:0")
+    return options
+
+
 #: torch's own default MPS high-water mark, as a multiple of Metal's
 #: recommended working set. It is deliberately *above* the recommendation, and
 #: on an 8 GiB machine 1.7x lands above physical RAM.

@@ -23,7 +23,13 @@ from dataclasses import dataclass
 import numpy as np
 from PIL import Image
 
-from pixlstash.utils.accelerator import coreml_session_arguments, runs_on_cpu
+from pixlstash.utils.accelerator import (
+    coreml_session_arguments,
+    exact_arena_growth,
+    on_cuda,
+    runs_on_cpu,
+    shrink_after_run,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -105,18 +111,6 @@ _PHRASE_TEXT_PATTERN = re.compile(
 )
 _BOX_PATTERN = re.compile(r"<loc_(\d+)><loc_(\d+)><loc_(\d+)><loc_(\d+)>")
 _SPECIAL_TEXT = ("<s>", "</s>", "<pad>")
-
-
-def onnx_run_failures() -> tuple[type[BaseException], ...]:
-    """The exceptions ONNX Runtime raises when a run fails on a device."""
-    # Local import: see backend_architecture §3, "ML import discipline".
-    from onnxruntime.capi.onnxruntime_pybind11_state import (
-        EPFail,
-        Fail,
-        RuntimeException,
-    )
-
-    return (EPFail, Fail, RuntimeException)
 
 
 def channel_attention_scales(stage_depths: tuple[int, ...]) -> dict[str, float]:
@@ -426,10 +420,13 @@ class Florence2Onnx:
         vision, embed, encoder, decoder, tokenizer = paths
         text_providers = text_providers or providers
         self._vision = open_session(
-            corrected_vision_encoder(vision, stage_depths), _exact_growth(providers)
+            corrected_vision_encoder(vision, stage_depths),
+            exact_arena_growth(providers),
         )
         self._embed = open_session(embed, text_providers)
-        self._encoder = open_session(encoder, _exact_growth(text_providers))
+        # Not the decoder: its cache is a little larger at every step, so an
+        # exact block never fits the next one, and a long answer fills the card.
+        self._encoder = open_session(encoder, exact_arena_growth(text_providers))
         self._decoder = open_session(decoder, text_providers)
         self._tokenizer = Tokenizer.from_file(tokenizer)
         names = [i.name for i in self._decoder.get_inputs()]
@@ -440,10 +437,10 @@ class Florence2Onnx:
         )
         self._heads, self._head_dim = int(sample.shape[1]), int(sample.shape[3])
         self._float = np.float32
-        self._decoder_memory = "cuda" if _on_cuda(self._decoder) else "cpu"
-        self._vision_run = _shrink_after_run(ort, self._vision)
-        self._encoder_run = _shrink_after_run(ort, self._encoder)
-        self._decoder_run = _shrink_after_run(ort, self._decoder)
+        self._decoder_memory = "cuda" if on_cuda(self._decoder) else "cpu"
+        self._vision_run = shrink_after_run(ort, self._vision)
+        self._encoder_run = shrink_after_run(ort, self._encoder)
+        self._decoder_run = shrink_after_run(ort, self._decoder)
 
     @property
     def providers(self) -> list[str]:
@@ -686,48 +683,6 @@ class Florence2Onnx:
         # The best finished beam per picture, cut to the longest of them.
         length = decoder_prompt_len + int(generated[:, 0].max())
         return sequences[:, 0, :length]
-
-
-def _on_cuda(session) -> bool:
-    return session.get_providers()[0] == "CUDAExecutionProvider"
-
-
-def _exact_growth(providers: list) -> list:
-    """*providers* with a CUDA arena that grows by what a run asks for.
-
-    The default doubles each step, which for the two encoders takes up to
-    450 MB more than they use. Not for the decoder: its cache is a little
-    larger at every step, so an exact block never fits the next one, and a
-    long answer fills the card.
-    """
-    return [
-        (p[0], {**p[1], "arena_extend_strategy": "kSameAsRequested"})
-        if isinstance(p, tuple) and p[0] == "CUDAExecutionProvider"
-        else p
-        for p in providers
-    ]
-
-
-def _shrink_after_run(ort, session):
-    """``RunOptions`` that hand a session's workspace back after each run.
-
-    ONNX Runtime keeps the most memory a session ever used, and the sessions
-    do not share it. The VRAM gate then finds less free memory than the next
-    batch needs, though the model holds what it asks for, and on a small card
-    moves the batch to the CPU.
-
-    Args:
-        ort: The ``onnxruntime`` module, which the caller imports.
-        session: The session the options are for.
-
-    Returns:
-        The options, or ``None`` off CUDA, where ONNX Runtime refuses them.
-    """
-    if not _on_cuda(session):
-        return None
-    options = ort.RunOptions()
-    options.add_run_config_entry("memory.enable_memory_arena_shrinkage", "gpu:0")
-    return options
 
 
 def _session_options(ort, providers: list):

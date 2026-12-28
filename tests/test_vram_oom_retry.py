@@ -17,6 +17,7 @@ from types import SimpleNamespace
 import numpy as np
 import pytest
 from onnxruntime.capi.onnxruntime_pybind11_state import (
+    EPFail,
     RuntimeException as OrtRuntimeException,
 )
 from PIL import Image
@@ -424,7 +425,7 @@ _ARENA_LIMIT = (
 def test_a_wd14_picture_that_runs_out_of_gpu_memory_on_its_own_is_raised():
     """Raised, for the task runner to retry: as no tags it would complete the task."""
 
-    def run(_outputs, _feed):
+    def run(_outputs, _feed, _options):
         raise OrtRuntimeException(_ARENA_LIMIT)
 
     service = WD14Service(
@@ -503,7 +504,7 @@ def test_a_wd14_batch_too_large_for_gpu_memory_is_run_in_halves():
     """#3272: a model heavier than the one the batch size was measured on."""
     sizes = []
 
-    def run(_outputs, feed):
+    def run(_outputs, feed, _options):
         batch = len(feed["input"])
         sizes.append(batch)
         if batch > 2:
@@ -554,6 +555,34 @@ class _FakeNvml:
             SimpleNamespace(pid=pid, usedGpuMemory=mb * 1024 * 1024)
             for pid, mb in self._processes
         ]
+
+
+def test_wd14_moves_to_the_cpu_when_its_gpu_fails():
+    """The pictures stayed untagged and came back at once, without end."""
+    providers = ["CUDAExecutionProvider"]
+
+    def run(_outputs, feed, options):
+        if providers == ["CUDAExecutionProvider"]:
+            raise EPFail("CUDNN_FE failure 11: CUDNN_BACKEND_API_FAILED")
+        assert options is None  # the CPU refuses the GPU's option
+        return [np.full((len(feed["input"]), 5), 0.9, dtype=np.float32)]
+
+    def set_providers(new):
+        providers[:] = new
+
+    service = WD14Service(
+        device="cuda", model_dir="/nonexistent", batch_size_fn=lambda: 2
+    )
+    service._ort_sess = SimpleNamespace(
+        run=run, get_providers=lambda: providers, set_providers=set_providers
+    )
+    service._run_options = object()
+    service._input_name = "input"
+    service._general_tags = ["cat"]
+    images = {name: Image.new("RGB", (8, 8)) for name in ("a.png", "b.png", "c.png")}
+
+    tags = service.tag_images(list(images), preloaded_map=images)
+    assert tags == {name: ["cat"] for name in images}
 
 
 def test_the_notice_names_the_other_process_on_the_card(monkeypatch):
