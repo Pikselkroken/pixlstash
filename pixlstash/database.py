@@ -682,9 +682,44 @@ LEVENSHTEIN_STOPWORDS = {
     "with",
 }
 
-# How far a tag word may be from a search word and still be that word with a
-# typing mistake: one edit in three letters, a swap of two letters being one.
+# The most of a tag word's letters that can differ for `_is_mistyped` to accept it.
 TAG_WORD_MAX_DISTANCE = 1 / 3
+
+
+def _match_words(text) -> list[str]:
+    """The words of *text* in lower case, without accents and brackets.
+
+    "Café" is "cafe", and "fate" is a word of "saber (fate)".
+    """
+    text = str(text).lower().replace("(", " ").replace(")", " ")
+    if not text.isascii():
+        letters = re.sub("[\u0300-\u036f]", "", unicodedata.normalize("NFD", text))
+        text = unicodedata.normalize("NFC", letters)
+    return text.split()
+
+
+@functools.lru_cache(maxsize=4096)
+def _is_mistyped(word: str, tag_word: str) -> bool:
+    """Whether the search word *word* is *tag_word* with a typing mistake.
+
+    One mistake from four letters, two from eight; two swapped letters are one.
+    In a shorter word another letter is mostly another word ("car", "cat"), so
+    there only a swap counts. A wrong first letter counts twice for the same
+    reason ("coat", "goat"). A number is never mistyped: "2023" is not "2024",
+    but "girls" is in "2girls".
+    """
+    numbers, tag_numbers = re.findall(r"\d+", word), re.findall(r"\d+", tag_word)
+    if numbers and tag_numbers:
+        if numbers != tag_numbers:
+            return False
+    elif numbers or tag_numbers:
+        word, tag_word = re.sub(r"\d", "", word), re.sub(r"\d", "", tag_word)
+    mistakes = OSA.distance(word, tag_word)
+    is_swap = mistakes == 1 and sorted(word) == sorted(tag_word)
+    if mistakes and not is_swap and word[:1] != tag_word[:1]:
+        mistakes += 1
+    allowed = 2 if len(word) >= 8 else 1 if len(word) >= 4 or is_swap else 0
+    return mistakes <= allowed
 
 
 def softmin(distances, beta=1.0):
@@ -698,14 +733,8 @@ def softmin(distances, beta=1.0):
 
 
 def _levenshtein_internal(concatenated_tags, query, picture_id=None):
-    # Split the concatenated tags into tags
-    tags = (
-        concatenated_tags.split()
-        if isinstance(concatenated_tags, str)
-        else [concatenated_tags]
-    )
-    query_words = query.split() if isinstance(query, str) else [query]
-    d_query_words = [str(word).lower() for word in query_words]
+    d_tags = [] if concatenated_tags is None else _match_words(concatenated_tags)
+    d_query_words = _match_words(query)
     filtered_query_words = [
         word
         for word in d_query_words
@@ -713,8 +742,6 @@ def _levenshtein_internal(concatenated_tags, query, picture_id=None):
     ]
     if filtered_query_words:
         d_query_words = filtered_query_words
-
-    d_tags = [str(tag).lower() for tag in tags if tag is not None]
 
     # One tags x words matrix in a single C call; both minima below read it.
     # Per-pair Python calls, twice over, were most of a search's cost (#3033).
@@ -726,14 +753,28 @@ def _levenshtein_internal(concatenated_tags, query, picture_id=None):
         min([1.0, *(row[j] for row in matrix)]) for j in range(len(d_query_words))
     ]
 
-    # A tag word answers a search word when it is that word, misspelled or not,
-    # or when one starts the other ("run", "running"). The letters "car" shares
+    # A tag word answers a search word when it is that word, mistyped or not, or
+    # when one starts the other ("run", "running"). The letters "car" shares
     # with "scarf" are no match. Most pictures of a library end here.
-    if min([1.0, *query_dists]) > TAG_WORD_MAX_DISTANCE:
+    nearest = min([1.0, *query_dists])
+    if nearest > TAG_WORD_MAX_DISTANCE or (
+        nearest > 0
+        and not any(
+            row[j] <= TAG_WORD_MAX_DISTANCE and _is_mistyped(word, tag)
+            for j, word in enumerate(d_query_words)
+            if query_dists[j] <= TAG_WORD_MAX_DISTANCE
+            for tag, row in zip(d_tags, matrix)
+        )
+    ):
         tag_text = " " + " ".join(d_tags)
         tag_starts = tuple(d_tags)
         if not any(
-            f" {word}" in tag_text or word.startswith(tag_starts)
+            f" {word}" in tag_text
+            # The small words of a tag count for nothing: "on" is not "oni".
+            or (
+                word.startswith(tag_starts)
+                and word.startswith(tuple(set(d_tags) - LEVENSHTEIN_STOPWORDS))
+            )
             for word in d_query_words
         ):
             return 1.0
@@ -758,7 +799,7 @@ def _levenshtein_internal(concatenated_tags, query, picture_id=None):
             best_dists,
             picture_id,
             best_k,
-            len(tags),
+            len(d_tags),
             mean_best,
             mean_query,
             softmin_value,
@@ -786,8 +827,8 @@ def _levenshtein_internal(concatenated_tags, query, picture_id=None):
 
     # Apply a mild penalty for very few tags so single-tag matches don't dominate.
     min_tags = 5
-    if len(tags) < min_tags and len(tags) > 0:
-        scarcity_penalty = min_tags / float(len(tags))
+    if len(d_tags) < min_tags and len(d_tags) > 0:
+        scarcity_penalty = min_tags / float(len(d_tags))
         base_score = min(1.0, base_score * scarcity_penalty)
 
     return base_score

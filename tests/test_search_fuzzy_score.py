@@ -33,7 +33,8 @@ GOLDEN = [
     # Shared letters alone are no match.
     ("scarf hat street night rain city", "car", 1.0),
     ("Red CAR street night rain city", "of", 1.0),
-    ("Café naïve résumé tag five", "cafe resume", 0.3510821731137636),
+    # Accents do not count.
+    ("Café naïve résumé tag five", "cafe resume", 0.048636472205935415),
     ("", "cat", 1.0),
     ("cat dog bird fish frog", "", 1.0),
 ]
@@ -42,6 +43,42 @@ GOLDEN = [
 @pytest.mark.parametrize("tags,query,expected", GOLDEN)
 def test_score_is_unchanged(tags, query, expected):
     assert levenshtein_with_id(tags, query, 1) == expected
+
+
+@pytest.mark.parametrize(
+    ("tag", "word", "found"),
+    [
+        # One mistake from four letters, two from eight.
+        ("grey hair", "gray", True),
+        ("necklace", "nekclase", True),
+        ("bracelet", "brecelot", True),
+        ("jacket", "jeckot", False),
+        # In three letters another letter is another word; a swap is a mistake.
+        ("cat", "car", False),
+        ("cat", "cta", True),
+        # A wrong first letter counts twice, unless it is swapped.
+        ("goat", "coat", False),
+        ("goat", "ogat", True),
+        ("umbrella", "imbrella", True),
+        # A number is no typing mistake, and "girls" is in "2girls".
+        ("2024", "2023", False),
+        ("3girls", "2girls", False),
+        ("2girls", "girls", True),
+        ("1girl", "girl", True),
+        # Accents and brackets do not count.
+        ("résumé", "resume", True),
+        ("ete", "été", True),
+        ("saber (fate)", "fate", True),
+        ("saber(fate)", "saber(fate", True),
+        ("ガラス", "カラス", False),
+        # The small words of a tag do not start a search word.
+        ("hand on hip", "oni", False),
+    ],
+)
+def test_which_words_find_a_tag(tag, word, found):
+    """A typing mistake still finds its tag; another word does not."""
+    match = 1 - levenshtein_with_id(f"{tag} sky tree window light table", word, 1)
+    assert (match >= database.SEARCH_MATCH_FLOORS["tags"]) is found
 
 
 def test_repeated_query_word_still_counts_twice():
