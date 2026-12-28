@@ -580,3 +580,20 @@ def test_a_string_that_is_not_a_repo_id_is_never_asked_with_the_token(monkeypatc
     monkeypatch.setattr(huggingface.requests, "head", head)
     for repo in ("evil.example/x?y", "a/../../b", "../x"):
         assert huggingface.access(repo, "hf_" + "fake0" * 5) == "unknown"
+
+
+def test_machines_are_found_by_label_across_the_v1_pages(monkeypatch):
+    asked = []
+    pages = [
+        {"instances": [{"id": 1, "label": "other"}], "next_token": "t1"},
+        {"instances": [{"id": 2, "label": "PixlStash run"}], "next_token": None},
+    ]
+
+    def call(method, path, key, body=None, timeout=None):
+        asked.append(path)
+        return pages[len(asked) - 1]
+
+    monkeypatch.setattr(vast_ai, "_call", call)
+    assert vast_ai.instances_labelled("test-key", "PixlStash run") == [2]
+    assert all(p.startswith("/api/v1/instances/?") for p in asked)
+    assert "after_token=%22t1%22" in asked[1]

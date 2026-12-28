@@ -268,9 +268,9 @@ def destroy_leftover(work_dir: str) -> None:
         )
 
 
-def _destroy_labelled(key: str, label: str) -> None:
+def _destroy_labelled(key: str, label: str, tries: int = 3) -> None:
     """Destroy any machine of this run that a lost answer left unrecorded."""
-    for attempt in range(3):
+    for attempt in range(tries):
         try:
             for instance_id in vast_ai.instances_labelled(key, label):
                 logger.warning("Destroying machine %s, rented unanswered.", instance_id)
@@ -278,7 +278,8 @@ def _destroy_labelled(key: str, label: str) -> None:
             return
         except vast_ai.VastRefused as exc:
             logger.warning("Looking for machines labelled %r failed: %s", label, exc)
-            time.sleep(15 * (attempt + 1))
+            if attempt + 1 < tries:
+                time.sleep(15 * (attempt + 1))
     logger.error(
         "A machine labelled %r may be rented; check Vast.ai's Instances page.", label
     )
@@ -881,6 +882,7 @@ def _train(order: dict, state: dict, work_dir: str, link: Link, set_job) -> str:
                 or _stopping
                 or _stop_requested(handle["sqlite_db_path"], handle["job_id"])
             ):
+                set_job(info="Stopping: the rented machine is saving what it has…")
                 link.toolkit.get(f"/api/jobs/{job_id}/stop")
                 _wait_stopped(link.toolkit, job_id, link.tunnel)
                 set_job(info="Collecting the results from the rented machine…")
@@ -975,7 +977,8 @@ def run(config_path: str) -> int:
         set_job(info="Renting a machine on Vast.ai…")
         label = f"PixlStash {handle['job_id']}"
         # One a runner rented and died before recording is this run's too.
-        _destroy_labelled(key, label)
+        # Asked once: the run is not held up by a slow list.
+        _destroy_labelled(key, label, tries=1)
         try:
             state["instance_id"] = vast_ai.create_instance(
                 key,

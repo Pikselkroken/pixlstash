@@ -11,12 +11,14 @@ answers with it; the listing says only whether one is stored. It is sent only
 to :data:`API_ORIGIN`, in a header.
 """
 
+import json
 import math
 import os
 import re
 import threading
 import time
 from typing import Optional
+from urllib.parse import quote_plus
 
 import requests
 
@@ -57,6 +59,8 @@ PREFERENCES = ("cheapest", "balanced", "fastest")
 # through an SSH tunnel.
 IMAGE = "ostris/aitoolkit:0.14.8"
 UI_PORT = 8675
+# An account holds a few machines; this many pages of 25 is plenty.
+_MAX_INSTANCE_PAGES = 20
 # Vast's spelling, with its missing "t": SSH straight to the host, else
 # through Vast's proxy.
 SSH_RUNTYPE = "ssh_direc ssh_proxy"
@@ -510,20 +514,34 @@ def instance(key: str, instance_id: int) -> Optional[dict]:
 def instances_labelled(key: str, label: str) -> list[int]:
     """The ids of the account's instances labelled *label*.
 
+    Pages through ``/api/v1/instances/`` (the v0 list answers 410 Gone), each
+    query value JSON-encoded as Vast's own client sends it, and matches the
+    label here.
+
     Raises:
         VastRefused: as :func:`_call`.
     """
-    data = _call("GET", "/api/v0/instances/?owner=me", key)
-    found = data.get("instances")
-    if not isinstance(found, list):
-        return []
-    return [
-        int(item["id"])
-        for item in found
-        if isinstance(item, dict)
-        and item.get("label") == label
-        and isinstance(item.get("id"), int)
-    ]
+    ids: list[int] = []
+    params = {
+        "select_filters": {},
+        "order_by": [{"col": "id", "dir": "asc"}],
+        "limit": 25,
+    }
+    for _ in range(_MAX_INSTANCE_PAGES):
+        query = "&".join(f"{k}={quote_plus(json.dumps(v))}" for k, v in params.items())
+        data = _call("GET", f"/api/v1/instances/?{query}", key)
+        for item in data.get("instances") or []:
+            if (
+                isinstance(item, dict)
+                and item.get("label") == label
+                and isinstance(item.get("id"), int)
+            ):
+                ids.append(int(item["id"]))
+        token = data.get("next_token")
+        if not token:
+            break
+        params["after_token"] = token
+    return ids
 
 
 def ssh_endpoint(found: dict) -> Optional[tuple[str, int]]:
