@@ -264,18 +264,25 @@ def collect_ghost_candidates_in_session(
             Picture.workflow_structural_hash,
             Picture.comfyui_positive_prompt,
             Picture.file_path,
-        ).where(Picture.id.in_(scope))
-    ).all()
+        )
+        .where(Picture.id.in_(scope))
+        .execution_options(yield_per=1000)
+    )
     candidates = []
+    # Many pictures share a workflow, so each of its hashes is held once.
+    structural_hashes: dict[str | None, str | None] = {}
     for row in rows:
         if not row.workflow_instance_hash:
             continue
+        structural_hash = row.workflow_structural_hash
         candidates.append(
             GhostCandidate(
                 picture_id=row.id,
                 pixel_sha=row.pixel_sha,
                 instance_hash=row.workflow_instance_hash,
-                structural_hash=row.workflow_structural_hash,
+                structural_hash=structural_hashes.setdefault(
+                    structural_hash, structural_hash
+                ),
                 positive_prompt=row.comfyui_positive_prompt,
                 file_path=row.file_path,
             )

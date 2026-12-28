@@ -12,6 +12,7 @@ purge that ever runs is the one a test drives explicitly.
 
 import contextlib
 import errno
+import gc
 import json
 import os
 import shutil
@@ -28,7 +29,7 @@ import pytest
 from PIL import Image
 from fastapi.testclient import TestClient
 from sqlmodel import Session, delete, select
-from sqlalchemy import event
+from sqlalchemy import event, insert
 
 from pixlstash.database import DBPriority
 from pixlstash.db_models import (
@@ -2598,6 +2599,16 @@ def test_correcting_the_ledger_changes_the_first_row_of_each_owned_path(server):
     assert flags == [False, True, True, False, *[False] * len(many), False, True]
 
 
+def _heap_peak(session: Session, work, *args):
+    """Run *work* and return its result with the top of the Python heap in MiB."""
+    tracemalloc.start()
+    try:
+        result = work(session, *args)
+        return result, tracemalloc.get_traced_memory()[1] / 2**20
+    finally:
+        tracemalloc.stop()
+
+
 @pytest.mark.parametrize("logged_before", [False, True])
 def test_a_purge_holds_the_ledger_rows_of_one_group_at_a_time(server, logged_before):
     """The memory for the ledger does not grow with the pictures, neither for
@@ -2631,14 +2642,6 @@ def test_a_purge_holds_the_ledger_rows_of_one_group_at_a_time(server, logged_bef
         if statement.startswith("INSERT INTO deleted_file_log"):
             inserted.append(len(params) if many else 1)
 
-    def _heap_peak(session, work, *args):
-        tracemalloc.start()
-        try:
-            result = work(session, *args)
-            return result, tracemalloc.get_traced_memory()[1] / 2**20
-        finally:
-            tracemalloc.stop()
-
     engine = server.vault.db._engine
     event.listen(engine, "before_cursor_execute", _record)
     try:
@@ -2656,6 +2659,87 @@ def test_a_purge_holds_the_ledger_rows_of_one_group_at_a_time(server, logged_bef
     assert max(inserted, default=0) <= count / 2
     assert purge_mib < 2, "one object for each row is over 4 MiB"
     assert correction_mib < 1, "one object for each row is over 4 MiB"
+
+
+def test_a_purge_reads_pictures_in_parts(server, monkeypatch):
+    """A purge reads the paths of all pictures that remain, and the workflow data
+    of all pictures that it deletes. Neither is in memory as a whole. The rows
+    that the plan is made from are freed before anything is deleted, and the
+    records for the ledger as soon as they are written. The ids and the paths of
+    the deleted pictures are held once, and so is a hash that many share."""
+    count = 20000
+    paths = [f"{'folder/' * 20}{n}.png" for n in range(count)]
+
+    def _insert(session: Session):
+        session.execute(
+            insert(Picture),
+            [
+                {
+                    "file_path": path,
+                    "format": "PNG",
+                    "deleted": True,
+                    "workflow_instance_hash": f"instance {n}" if n < 2 else None,
+                    "workflow_structural_hash": "the same workflow",
+                }
+                for n, path in enumerate(paths)
+            ],
+        )
+        session.commit()
+        return session.exec(select(Picture.id).order_by(Picture.id)).all()
+
+    ids = server.vault.db.run_task(_insert)
+    first, last = paths[0], paths[-1]
+    plan = scrapheap_service.ScrapheapPurgePlan(
+        removal_targets=[
+            (None, path, False, None)
+            for path in (first.upper(), last.upper(), paths[3000], "not-there.png")
+        ]
+    )
+
+    found, paths_mib = server.vault.db.run_task(
+        _heap_peak, scrapheap_service.other_spellings_in_session, plan
+    )
+    candidates, workflows_mib = server.vault.db.run_task(
+        _heap_peak, scrapheap_service.collect_ghost_candidates_in_session, ids
+    )
+
+    assert found == {first.upper(): [first], last.upper(): [last]}
+    assert [candidate.picture_id for candidate in candidates] == ids[:2]
+    assert candidates[0].structural_hash is candidates[1].structural_hash
+    assert paths_mib < 2, "the paths of all pictures at once are over 5 MiB"
+    assert workflows_mib < 5, "the data of all pictures at once is over 9 MiB"
+
+    purge_rows = scrapheap_service.purge_rows_in_session
+    held = []
+
+    def _purge_rows(session, picture_ids, log_records):
+        gc.collect()
+        rows = sum(
+            type(one) is scrapheap_service.ScrapheapRow for one in gc.get_objects()
+        )
+        held.extend((rows, log_records))
+        return purge_rows(session, picture_ids, log_records)
+
+    def _stop(_session, picture_ids):
+        raise RuntimeError(f"{len(picture_ids)} pictures to delete")
+
+    with monkeypatch.context() as patched:
+        patched.setattr(scrapheap_service, "purge_rows_in_session", _purge_rows)
+        patched.setattr(scrapheap_service, "clear_links_to_source_pictures", _stop)
+        with pytest.raises(RuntimeError, match="^20000 pictures to delete$"):
+            scrapheap_service.purge_scrapheap_pictures(server.vault, None, False)
+    assert held[0] == 0, "the rows that the plan was made from are still there"
+    assert len(held[1]) == 0, "the records are still there after they were written"
+
+    outcome, ids_mib = server.vault.db.run_task(_heap_peak, purge_rows, ids, [])
+    plan.removal_targets = [(None, path, False, None) for path in paths]
+    found, targets_mib = server.vault.db.run_task(
+        _heap_peak, scrapheap_service.other_spellings_in_session, plan
+    )
+
+    assert (outcome, found) == ((count, set(), set(), set()), {})
+    assert ids_mib < 8, "with a second set of all the ids it is over 9 MiB"
+    assert targets_mib < 5, "with a list for each path it is over 5 MiB"
 
 
 def test_a_purge_that_fails_half_way_leaves_pictures_and_ledger_as_they_were(

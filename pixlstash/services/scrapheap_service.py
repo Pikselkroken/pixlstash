@@ -938,6 +938,7 @@ def purge_rows_in_session(
     """Write the permanent-deletion ledger and delete the picture rows.
 
     Logged and deleted in the same transaction so the two can never diverge.
+    *log_records* is emptied once its records are in the ledger.
 
     **The ``deleted`` predicate is re-evaluated HERE, in the same session that
     issues the DELETE, and it is the load-bearing safety property of this
@@ -985,9 +986,10 @@ def purge_rows_in_session(
     """
     if not picture_ids:
         return 0, set(), set(), set()
-    requested = {int(pid) for pid in picture_ids if pid is not None}
-    purgeable = still_scrapheaped_ids_in_session(session, list(requested))
-    skipped_ids = requested - purgeable
+    purgeable = still_scrapheaped_ids_in_session(session, picture_ids)
+    skipped_ids = {
+        int(pid) for pid in picture_ids if pid is not None and int(pid) not in purgeable
+    }
     if skipped_ids:
         logger.warning(
             "Delete-forever: SKIPPING %d picture id(s) that left the scrapheap "
@@ -1079,6 +1081,8 @@ def purge_rows_in_session(
             # One batch. With session.add the ORM reads every new key back, and on
             # SQLite it then sends one INSERT per row.
             session.execute(DeletedFileLog.__table__.insert(), list(new_rows.values()))
+    # All of them are in the ledger, so free them before the DELETE needs memory.
+    log_records.clear()
     # ``deleted`` is repeated in the DELETE itself, not just in the SELECT
     # above: belt-and-braces against anything that could commit between the
     # two statements in this same session.
@@ -1104,11 +1108,10 @@ def purge_rows_in_session(
     session.exec(
         delete(Picture).where(Picture.id.in_(purge_scope), Picture.deleted.is_(True))
     )
-    # The DELETE is authoritative, not the re-check above. Read the removed set
+    # The DELETE is authoritative, not the re-check above. Read the spared rows
     # back BEFORE committing: a row its predicate spared must keep its file and
     # must not be ledgered, which needs identity, not a rowcount.
-    removed_ids = purgeable - existing_picture_ids_in_session(session, purgeable_ids)
-    spared_by_the_delete = purgeable - removed_ids
+    spared_by_the_delete = existing_picture_ids_in_session(session, purgeable_ids)
     if spared_by_the_delete:
         # Only reachable if something committed between the SELECT and the
         # DELETE in this same session, which the single DB worker thread makes
@@ -1127,9 +1130,9 @@ def purge_rows_in_session(
             len(purgeable_ids),
             sorted(spared_by_the_delete),
         )
-        return 0, set(), requested, set()
+        return 0, set(), purgeable | skipped_ids, set()
     session.commit()
-    return len(removed_ids), owned_path_shas, skipped_ids, kept_paths
+    return len(purgeable), owned_path_shas, skipped_ids, kept_paths
 
 
 def locked_scrapheap_picture_ids_in_session(session: Session, picture_ids) -> set[int]:
@@ -1469,16 +1472,27 @@ def other_spellings_in_session(
     a candidate: whether the two are one file is the disk's answer, asked by
     :func:`remove_picture_files` off the writer thread.
     """
-    targets: dict[str, list[str]] = {}
-    for _, path, _, _ in plan.removal_targets:
-        targets.setdefault(_match_key(path.replace("\\", "/")), []).append(path)
+    # A dict, because a set takes several times the memory for as many strings.
+    targets = dict.fromkeys(
+        _match_key(path.replace("\\", "/")) for _, path, _, _ in plan.removal_targets
+    )
     if not targets:
         return {}
-    found: dict[str, list[str]] = {}
+    respelled: dict[str, list[str]] = {}
+    # This reads the whole library, so only a part of it is in memory at a time.
     for stored in session.exec(
-        select(Picture.file_path).where(Picture.file_path.is_not(None))
+        select(Picture.file_path)
+        .where(Picture.file_path.is_not(None))
+        .execution_options(yield_per=1000)
     ):
-        for path in targets.get(_match_key(stored.replace("\\", "/")), ()):
+        key = _match_key(stored.replace("\\", "/"))
+        if key in targets:
+            respelled.setdefault(key, []).append(stored)
+    if not respelled:
+        return {}
+    found: dict[str, list[str]] = {}
+    for _, path, _, _ in plan.removal_targets:
+        for stored in respelled.get(_match_key(path.replace("\\", "/")), ()):
             if stored != path:
                 found.setdefault(path, []).append(stored)
     return found
@@ -1537,6 +1551,8 @@ def plan_and_purge_in_session(
     plan = build_purge_plan(
         rows, no_delete_folder_ids, locked_ids, include_protected, retention_guard
     )
+    # The plan has all that is needed from here on, so free the rows.
+    del rows
     # Before the DELETE: the prompt, the hashes and the paths live on the rows
     # that are about to stop existing.
     candidates = collect_ghost_candidates_in_session(session, plan.picture_ids)
