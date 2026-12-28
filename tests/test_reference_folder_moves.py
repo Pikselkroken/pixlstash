@@ -1160,7 +1160,7 @@ def _remover(server, removal, folder_id, folder_dir, pic):
             opened = restore._upgrade_snapshot_schema(
                 os.path.join(root, snapshot.relative_path)
             )
-            missing, total = restore._find_missing_file_ids(opened, root)
+            missing, total = restore._find_missing_file_ids(opened, root, set())
             shutil.rmtree(os.path.dirname(opened))
             preview = restore.preview_full(snapshot.id)
             assert total and preview.summary["missing_files"] == len(missing)
@@ -2612,6 +2612,51 @@ def test_the_purge_sweep_keeps_the_rows_of_a_folder_that_dropped_before_its_writ
     assert _ledger_rows(server, on_share) == [], (
         "a purge that did not happen must not bar the path from import"
     )
+
+
+@pytest.mark.parametrize(
+    ("sweep", "module", "last_ask"),
+    [
+        ("purge", "pixlstash.tasks.missing_file_purge_task", 2),
+        ("start", "pixlstash.services.scrapheap_service", 1),
+        ("scan", "pixlstash.tasks.reference_folder_scan_task", 1),
+    ],
+)
+def test_a_share_that_is_back_when_its_folder_is_asked_keeps_its_rows(
+    server, tmp_path, monkeypatch, sweep, module, last_ask
+):
+    """A share is away when a sweep looks for a file and back when it asks the
+    folder. The folder answers, but the look before it found nothing only
+    because the share was away."""
+    folder_dir = str(tmp_path / "refs")
+    folder_id = _make_folder(server, folder_dir)
+    on_share = _make_image(os.path.join(folder_dir, "mira_042.png"), (10, 20, 30))
+    _make_image(os.path.join(folder_dir, "kept.png"), (200, 100, 50))
+    _run_scan(server, folder_id, folder_dir)
+    [pic] = [p for p in _pictures(server, folder_dir) if p.file_path == on_share]
+    away = str(tmp_path / "mira_042.png")
+    os.rename(on_share, away)
+    asked = []
+
+    def share_is_back(file_path, roots, mount_points=()):
+        # The start-up sweep asks about the rows other tests left behind too.
+        if file_path == on_share:
+            asked.append(file_path)
+            if len(asked) == last_ask:
+                os.rename(away, on_share)
+        return file_location_is_unreachable(file_path, roots, mount_points)
+
+    monkeypatch.setattr(f"{module}.file_location_is_unreachable", share_is_back)
+    if sweep == "purge":
+        _purge_with(server, server.vault.db, [pic])
+    elif sweep == "start":
+        server._cleanup_missing_pictures()
+    else:
+        _run_scan(server, folder_id, folder_dir)
+
+    assert asked == [on_share] * last_ask
+    assert server.vault.db.run_task(lambda s: s.get(Picture, pic.id)) is not None
+    assert _ledger_rows(server, on_share) == []
 
 
 def _looked_from(monkeypatch, check, path):
