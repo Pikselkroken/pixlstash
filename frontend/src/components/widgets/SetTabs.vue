@@ -141,6 +141,8 @@ const props = defineProps({
   sets: { type: Array, default: () => [] },
   /** A set being dragged onto the card (`activeSetDrag`), drawn dashed. */
   slotSet: { type: Object, default: null },
+  /** The card's place in the list: the shelf does not follow it to another. */
+  cardIdx: { type: Number, default: null },
 });
 
 const emit = defineEmits(["open"]);
@@ -331,6 +333,12 @@ watch(
       place();
     }
   },
+);
+
+// The shelf stands where the card was when it opened.
+watch(
+  () => props.cardIdx,
+  () => close(),
 );
 
 onBeforeUnmount(close);

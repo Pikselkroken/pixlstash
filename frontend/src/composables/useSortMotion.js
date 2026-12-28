@@ -291,8 +291,8 @@ export function useSortMotion(scrollWrapper, gridContainer) {
     layer.style.top = `${viewBox.top - box.top}px`;
     layer.style.left = `${viewBox.left - box.left}px`;
     for (const { el, at } of cards) {
-      // Vue keeps the element when the picture has the same number in the new
-      // order but is off screen, and drops it otherwise.
+      // Vue keeps the element when the picture is still drawn in the new order
+      // but off screen, and drops it otherwise.
       const card = el.isConnected ? el.cloneNode(true) : el;
       card.style.cssText = `position:absolute;left:${at.x}px;top:${at.y}px;width:${at.w}px;height:${at.h}px;margin:0`;
       layer.append(card);

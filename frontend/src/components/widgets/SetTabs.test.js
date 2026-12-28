@@ -227,6 +227,15 @@ describe("SetTabs", () => {
     expect(document.activeElement?.dataset.testid).toBe("set-tab-more");
   });
 
+  it("closes when its card moves to another place in the list", async () => {
+    const wrapper = mountTabs({ sets: SETS, cardIdx: 4 });
+    await wrapper.find('[data-testid="set-tab-more"]').trigger("click");
+    await flushPromises();
+    expect(shelf().exists()).toBe(true);
+    await wrapper.setProps({ cardIdx: 7 });
+    expect(shelf().exists()).toBe(false);
+  });
+
   it("a press elsewhere closes the pinned shelf without taking focus back", async () => {
     const wrapper = mountTabs({ sets: SETS });
     await wrapper.get('[data-testid="set-tab-more"]').trigger("click");

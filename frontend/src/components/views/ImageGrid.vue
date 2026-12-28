@@ -607,7 +607,7 @@
         ></div>
         <div
           v-for="(img, idx) in gridImagesToRender"
-          :key="img.id ? `img-${img.id}-${img.idx}` : `placeholder-${img.idx}`"
+          :key="cardKeys[idx]"
           :style="getJustifiedCardStyle(img, idx)"
           :class="[
             'image-card',
@@ -634,7 +634,6 @@
             },
           ]"
           :data-picture-id="img.id"
-          :ref="(element) => setImageCardRef(img.idx, element)"
           :role="img.id && !isImageGhosted(img) ? 'row' : 'presentation'"
           :tabindex="imageCardTabIndex(img)"
           :aria-label="img.id ? imageCardAriaLabel(img) : undefined"
@@ -1131,6 +1130,7 @@
                    what a set dragged over the card would do. -->
               <SetTabs
                 :sets="cardSetTabs(img)"
+                :card-idx="img.idx"
                 :slot-set="
                   setDropFor(img) && !setDropFor(img).refused
                     ? setDropFor(img).drag
@@ -3342,19 +3342,22 @@ function getDetectionBboxOverlays(img) {
 // ============================================================
 // HOVER STATE + THUMBNAIL INFO DISPLAY ITEMS
 // ============================================================
-const hoveredImageIdx = ref(null);
+// The picture is what is kept, not its place: an opened stack moves the cards
+// behind it while the pointer stands still.
+const hoveredImageId = ref(null);
+const hoveredImageIdx = computed(() => drawnIdxOf(hoveredImageId.value));
 const hoveredStackId = ref(null);
 
 function handleImageMouseEnter(img) {
   // `inert` already blocks the event in supporting browsers; this is the
-  // testable half of the same rule. `hoveredImageIdx` is what the digit-scoring
+  // testable half of the same rule. `hoveredImageId` is what the digit-scoring
   // shortcut acts on when nothing is selected, so a ghost must never be hovered.
   if (isImageGhosted(img)) return;
-  hoveredImageIdx.value = img.idx;
+  hoveredImageId.value = img.id ?? null;
   hoveredStackId.value = getPictureStackId(img) ?? null;
 }
 function handleImageMouseLeave(img) {
-  if (hoveredImageIdx.value === img.idx) hoveredImageIdx.value = null;
+  if (hoveredImageId.value === img.id) hoveredImageId.value = null;
   if (hoveredStackId.value && getPictureStackId(img) === hoveredStackId.value) {
     hoveredStackId.value = null;
   }
@@ -6729,6 +6732,18 @@ const {
   getAspectRatios: () => gridAspectRatios.value,
 });
 
+// Rows packed again give a card that stays another size, and the face and
+// object boxes on it are measured from the card.
+watch(
+  justifiedLayout,
+  () => {
+    if (gridStore.showFaceBboxes || gridStore.showDetections) {
+      triggerFaceOverlayRedraw();
+    }
+  },
+  { flush: "post" },
+);
+
 // ---- Justified-mode card geometry ----
 // Each card carries an exact inline width/height from the packed layout so the
 // flex-wrap lines break exactly where useJustifiedLayout computed the rows -
@@ -8284,7 +8299,7 @@ async function focusGridIfDropped(index) {
     (grid?.contains(active) && active.classList.contains("image-card"));
   if (!dropped) return;
   const tile =
-    (index != null && imageCardRefs.get(Number(index))) ||
+    (index != null && imageCardAt(index)) ||
     grid?.querySelector('.image-card[tabindex="0"]');
   tile?.focus({ preventScroll: true });
 }
@@ -9108,7 +9123,19 @@ const gridImagesToRender = computed(() => {
   return filtered.slice(renderStart.value, renderEnd.value);
 });
 
-const imageCardRefs = new Map();
+// One key per drawn card that stays with its picture, so a card whose place in
+// the list shifts is kept and not built again. A picture can be drawn twice:
+// its next cards add their count.
+const cardKeys = computed(() => {
+  const drawn = new Map();
+  return gridImagesToRender.value.map((img) => {
+    if (!img.id) return `placeholder-${img.idx}`;
+    const count = (drawn.get(img.id) ?? 0) + 1;
+    drawn.set(img.id, count);
+    return count === 1 ? `img-${img.id}` : `img-${img.id}-${count}`;
+  });
+});
+
 const firstFocusableRenderedIndex = computed(
   () =>
     gridImagesToRender.value.find(
@@ -9116,11 +9143,12 @@ const firstFocusableRenderedIndex = computed(
     )?.idx ?? -1,
 );
 
-function setImageCardRef(index, element) {
-  const normalizedIndex = Number(index);
-  if (!Number.isFinite(normalizedIndex)) return;
-  if (element) imageCardRefs.set(normalizedIndex, element);
-  else imageCardRefs.delete(normalizedIndex);
+/** The drawn card of the picture at `index` in the list, if there is one. */
+function imageCardAt(index) {
+  const place = gridImagesToRender.value.findIndex(
+    (img) => img.idx === Number(index),
+  );
+  return gridContainer.value?.querySelectorAll(":scope > .image-card")[place];
 }
 
 function imageCardTabIndex(image) {
@@ -9137,12 +9165,33 @@ function imageCardAriaLabel(image) {
 
 async function focusGridCursor(index) {
   await nextTick();
-  imageCardRefs.get(Number(index))?.focus({ preventScroll: true });
+  imageCardAt(index)?.focus({ preventScroll: true });
 }
 
 function handleImageCardFocus(image) {
-  if (image?.id && !isImageGhosted(image)) cursorIdx.value = image.idx;
+  if (!image?.id || isImageGhosted(image)) return;
+  cursorIdx.value = image.idx;
+  focusedImageId.value = image.id;
 }
+
+/** The place in the list of a drawn picture, or null. */
+function drawnIdxOf(id) {
+  if (id === null) return null;
+  return gridImagesToRender.value.find((img) => img.id === id)?.idx ?? null;
+}
+
+// A card keeps the focus when pictures before it come or go, so the cursor
+// goes with it.
+const focusedImageId = ref(null);
+watch(
+  () => drawnIdxOf(focusedImageId.value),
+  (now, before) => {
+    if (now === null || before === null || cursorIdx.value !== before) return;
+    if (document.activeElement?.classList.contains("image-card")) {
+      cursorIdx.value = now;
+    }
+  },
+);
 
 // Batch fetch metadata (including thumbnail) for visible range
 // ============================================================
