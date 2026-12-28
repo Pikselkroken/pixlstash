@@ -186,6 +186,14 @@ def test_patch_rejects_tag_only_plugin_as_active_description():
         apply_user_config_patch(user, patch)
 
 
+def test_patch_stores_only_what_the_patch_sets():
+    """A stored default would stay when a later version ships a better one."""
+    user = _make_user()
+    patch = {"plugins": {"pixlstash_tagger": {"params": {"threshold_offset": 0.1}}}}
+    apply_user_config_patch(user, {"tagger_settings": patch})
+    assert json.loads(user.tagger_settings) == patch
+
+
 def test_patch_merges_without_overwriting_other_plugins():
     user = _make_user()
     # Enable pixlstash_tagger first.

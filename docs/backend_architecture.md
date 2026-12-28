@@ -2515,7 +2515,7 @@ User plugin preferences are stored in a single `User.tagger_settings` JSON colum
 
 - **Tag plugins** carry an `enabled` flag; outputs union across all enabled plugins (max confidence wins).
 - **Description plugins** are selected via the single `active_description_plugin` value (radio-select). Florence-2 is the fallback if the configured plugin is unavailable.
-- Missing entries are filled with per-plugin defaults on every serialise; unknown plugin names are preserved on read for downgrade safety.
+- Missing entries are filled with per-plugin defaults on every serialise; unknown plugin names are preserved on read for downgrade safety. A save stores only what the patch sets, never a default, so a default that changes later still reaches everyone who did not choose a value.
 - Written exclusively through `PATCH /users/me/config` (`tagger_settings` key); `user_settings_utils._apply_tagger_settings_patch` validates all plugin names and parameter names against the live registry.
 
 Models are lazily loaded on first `init()` call and can be unloaded after idle to free device memory unless `keep_models_in_memory` is set.
