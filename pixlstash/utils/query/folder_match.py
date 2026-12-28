@@ -8,11 +8,11 @@ that approves ``/library/photos`` while the queue also takes
 Both halves compare **case-sensitively** and accept **either separator** after
 the folder, so ``/a/b`` takes ``/a/b/x`` and ``/a/b\\x`` but not ``/a/bc`` or
 ``/a/B/x``. SQLite's ``LIKE`` folds ASCII case, which is why the SQL half is a
-``GLOB``: it is case-sensitive, and its literal prefix can use an index on the
-column.
+``GLOB``, which is case-sensitive.
 """
 
-from sqlalchemy.sql.elements import ColumnElement
+from sqlalchemy.sql import operators
+from sqlalchemy.sql.elements import ColumnElement, UnaryExpression
 
 _SEPARATORS = ("/", "\\")
 # GLOB's wildcards, each made literal by wrapping it in a one-character class.
@@ -34,7 +34,12 @@ def path_under_folder(path: str, folder: str) -> bool:
 def under_folder_clause(column, folder: str) -> ColumnElement:
     """SQL twin of :func:`path_under_folder` for *column*."""
     pattern = _folder(folder).translate(_GLOB_LITERAL) + "[/\\]*"
-    return column.op("GLOB")(pattern)
+    # The unary "+" keeps SQLite from serving this from an index on *column*. A
+    # folder view shows one page in date or score order, read from that order's
+    # own index. In a database that holds ANALYZE statistics SQLite would take
+    # the path index instead, and collect and sort the whole folder per page.
+    unindexed = UnaryExpression(column, operator=operators.custom_op("+"))
+    return unindexed.op("GLOB")(pattern)
 
 
 def directly_in_folder_clause(column, folder: str) -> ColumnElement:

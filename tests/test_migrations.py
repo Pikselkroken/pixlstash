@@ -2998,6 +2998,7 @@ _COLUMNS_ADDED_AFTER_0156 |= {("character_reference_member", "is_centre")}
 # Indexes and triggers a later migration puts on a table 0156 rebuilt, by name.
 _DEPENDENTS_ADDED_AFTER_0156 = {"trg_picturestack_drop_when_empty"}
 _DEPENDENTS_ADDED_AFTER_0156 |= {"ix_picture_unscored"}
+_DEPENDENTS_ADDED_AFTER_0156 |= {"ix_picture_file_path_deleted"}
 
 # Columns whose values a data-only migration after 0156 clears, so that a
 # finder computes them again. The 0156 test leaves their values out of its row
@@ -3047,6 +3048,8 @@ def test_0156_stops_a_populated_library_reusing_deleted_ids():
                 if col not in before["columns"][t]
             }
             assert added == _COLUMNS_ADDED_AFTER_0156
+            names = {row[0] for row in conn.execute("SELECT name FROM sqlite_master")}
+            assert _DEPENDENTS_ADDED_AFTER_0156 <= names
             after = _schema_and_rows(conn, known=before)
             for key in before:
                 assert after[key] == before[key], f"the rebuild changed {key}"
