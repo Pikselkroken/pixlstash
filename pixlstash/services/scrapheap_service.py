@@ -876,6 +876,7 @@ def restore_pictures(
             EventType.CHANGED_PICTURES,
             {
                 "picture_ids": restored_ids,
+                "source": source,
                 "origin_client_id": origin_client_id,
                 "change_kind": "restored",
             },

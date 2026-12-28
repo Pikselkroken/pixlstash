@@ -824,6 +824,20 @@ def test_restore_announces_exactly_the_pictures_it_restored(owner_server):
         r = client.post(f"{API}/pictures/scrapheap/restore")
         assert r.status_code == 200, r.text
         assert [event["picture_ids"] for event in emitted] == [[heaped_id]]
+        # No tab sent it, so an open grid asks before it changes.
+        assert [event["source"] for event in emitted] == ["external"]
+
+        # From a tab, the owner's other tabs put the card back in place.
+        _scrapheap(client, heaped_id)
+        emitted.clear()
+        r = client.post(
+            f"{API}/pictures/scrapheap/restore",
+            json={"picture_ids": [heaped_id]},
+            headers={"X-Client-Id": "tab-1"},
+        )
+        assert r.status_code == 200, r.text
+        assert [event["picture_ids"] for event in emitted] == [[heaped_id]]
+        assert [event["source"] for event in emitted] == ["ui"]
 
         emitted.clear()
         r = client.post(

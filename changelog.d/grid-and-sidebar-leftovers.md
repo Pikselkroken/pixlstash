@@ -4,3 +4,5 @@
   after another, such as during a long tagging run.
 - Fixed: a text search after pictures arrived in an empty grid no longer marks
   all its results as new.
+- Fixed: pictures restored from the Scrapheap now appear at once in your other
+  open windows, instead of the "View changed externally" button.
