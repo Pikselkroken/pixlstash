@@ -631,7 +631,8 @@ def test_suppressed_tokens_become_a_ban_the_server_understands():
     )
     assert options["logit_bias"] == [[791, False], [2028, False]]
     assert options["max_tokens"] == 99
-    assert options["min_p"] == 0.0
+    # The order of the transformers build, and none of llama.cpp's other samplers.
+    assert options["samplers"] == ["temperature", "top_k", "top_p"]
     assert "logit_bias" not in joycaption._sampling_options({})
 
 

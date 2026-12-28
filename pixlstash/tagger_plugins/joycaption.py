@@ -349,14 +349,14 @@ def _cached_gguf(files: list[GgufFile]) -> list[str] | None:
 def _sampling_options(parameters: dict[str, Any]) -> dict[str, Any]:
     """The chat request's sampling fields from the plugin parameters.
 
-    ``min_p`` is turned off because llama.cpp's default of 0.05 is a filter
-    the transformers build never applied.
+    ``samplers`` is what the transformers build applied, in its order. On its
+    own, llama.cpp applies the temperature last and adds ``min_p`` at 0.05.
     """
     options: dict[str, Any] = {
         "temperature": max(0.0, float(parameters.get("temperature", 0.1))),
         "top_k": max(0, int(parameters.get("top_k", 0))),
         "top_p": float(parameters.get("top_p", 0.3)),
-        "min_p": 0.0,
+        "samplers": ["temperature", "top_k", "top_p"],
         "max_tokens": int(parameters.get("max_new_tokens", 256)),
     }
     suppress = _parse_suppress_tokens(parameters.get("suppress_tokens", ""))
