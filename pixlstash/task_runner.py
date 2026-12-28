@@ -1,5 +1,6 @@
 import ctypes
 import itertools
+import math
 import platform
 import queue
 import threading
@@ -44,18 +45,21 @@ class TaskRunner:
     # queues behind this and has a 60 s budget. Two pauses is the worst case.
     VRAM_OOM_RETRY_PAUSE_S = 5.0
 
-    # A task the arbiter refuses GPU memory, and that cannot spill to the CPU,
-    # goes back on its queue after this long, doubling to the cap. The worker
-    # never waits on it: it takes the next task meanwhile.
+    # A task the arbiter refuses GPU memory, that unloading the models does not
+    # help and that cannot spill to the CPU, goes back on its queue after this
+    # long, doubling to the cap. The worker never waits on it: it takes the next
+    # task meanwhile.
     VRAM_REQUEUE_BASE_S = 1.0
     VRAM_REQUEUE_MAX_S = 15.0
 
-    # Refusals before PixlStash's own models are unloaded for such a task: with
-    # the backoff above, that is its sixth attempt, 30 s after the first. Then
-    # the least time until the next unload, ten times as long when it did not
-    # make the room: each one costs the running work a reload.
-    VRAM_UNLOAD_AFTER_REFUSALS = 5
-    VRAM_UNLOAD_PAUSE_S = 60.0
+    # After two unloads in a row that did not make the room, none for this long
+    # for a task that needs as much: another program holds the memory then. After
+    # one, it can be a model that a new task loaded again in the meantime.
+    VRAM_UNLOAD_PAUSE_S = 600.0
+
+    # How often a task goes behind queued work that uses the loaded models before
+    # they are unloaded for it anyway. That work can go on for hours.
+    VRAM_OTHERS_FIRST = 20
 
     def __init__(
         self,
@@ -73,9 +77,11 @@ class TaskRunner:
         self._notifier = notifier
         # Every task that may touch the GPU asks it for a LIGHT lease first.
         self._arbiter = resource_arbiter or arbiter()
-        # Unloads every model, on the GPU worker; False when it could not.
+        # Unloads every model, on the GPU worker. False when it could not.
         self._unload_models = unload_models or (lambda: False)
-        self._next_unload_at = 0.0
+        # Until when, and from which need in MB on, an unload does not help.
+        # The need alone, with a time that has passed, is one unload in vain.
+        self._no_unload = (0.0, math.inf)
         self._num_workers = max(1, int(num_workers))
         # CPU queue: serviced by num_workers threads.
         self._queue: queue.PriorityQueue[tuple[int, int, BaseTask]] = (
@@ -376,6 +382,21 @@ class TaskRunner:
     def _interactive(task: BaseTask) -> bool:
         return task.priority == TaskPriority.URGENT or getattr(task, "_awaited", False)
 
+    def _need_mb(self, task: BaseTask) -> int:
+        """The GPU memory *task* says it needs; 0 when it cannot say."""
+        try:
+            return max(0, int(task.estimated_vram_mb()))
+        except Exception as exc:
+            # Not SystemExit, which _run turns into a failed task: a plugin
+            # that quits while estimating is the code this task would run next.
+            logger.warning(
+                "Task %s (%s) VRAM estimate failed; asking for none: %s",
+                task.id,
+                task.type,
+                exc,
+            )
+            return 0
+
     def _admit(
         self, task: BaseTask, work_queue: queue.PriorityQueue
     ) -> tuple[bool, Optional[Lease]]:
@@ -391,21 +412,11 @@ class TaskRunner:
             ``(run_now, lease)``. ``run_now`` False means the task was put
             aside and must not run on this pass.
         """
-        try:
-            need_mb = max(0, int(task.estimated_vram_mb()))
-        except Exception as exc:
-            # Not SystemExit, which _run turns into a failed task: a plugin
-            # that quits while estimating is the code this task would run next.
-            logger.warning(
-                "Task %s (%s) VRAM estimate failed; asking for none: %s",
-                task.id,
-                task.type,
-                exc,
-            )
-            need_mb = 0
+        need_mb = self._need_mb(task)
         if task.queue_type != QueueType.GPU and need_mb <= 0:
             return True, None
         never_fits = None
+        others_first = False
         try:
             lease = self._arbiter.try_light(
                 task.type,
@@ -415,8 +426,8 @@ class TaskRunner:
             )
             if lease is None:
                 never_fits = self._arbiter.never_fits(need_mb)
-                if not never_fits and not task.allow_cpu_spillover():
-                    lease = self._make_room(task, need_mb, work_queue)
+                if not never_fits:
+                    lease, others_first = self._make_room(task, need_mb, work_queue)
         except Exception as exc:
             # Raised here, it would end the worker thread and every task
             # queued behind this one. Taken as a refusal instead: it spills
@@ -432,7 +443,7 @@ class TaskRunner:
         if lease is not None:
             self._requeue_counts.pop(task.id, None)
             return True, lease
-        if task.allow_cpu_spillover():
+        if task.allow_cpu_spillover() and not others_first:
             try:
                 task.enable_cpu_spillover()
                 logger.info(
@@ -467,7 +478,8 @@ class TaskRunner:
         # The exponent is capped: a task that waits out a long GPU run is requeued
         # thousands of times, and ``2**attempts`` overflows the float conversion
         # past ~1024. 64 doublings is far past the cap for any real base.
-        delay = min(
+        # Behind work that fits now it needs none.
+        delay = (not others_first) * min(
             self.VRAM_REQUEUE_MAX_S,
             self.VRAM_REQUEUE_BASE_S * (2 ** min(attempts, 64)),
         )
@@ -494,20 +506,24 @@ class TaskRunner:
 
     def _make_room(
         self, task: BaseTask, need_mb: int, work_queue: queue.PriorityQueue
-    ) -> Optional[Lease]:
-        """Unload PixlStash's own models for *task* once it has waited long enough.
+    ) -> tuple[Optional[Lease], bool]:
+        """Unload PixlStash's own models when they may hold the memory *task* needs.
 
-        They can hold the memory it waits for, and nothing else unloads them
-        while other tasks keep using them. The GPU worker calls this between
-        two tasks, so only a CPU-queue task or a search can be using one now.
+        The GPU worker calls this between two tasks, so only a CPU-queue task
+        or a search can be using one now.
 
         Returns:
-            The lease *task* got after an unload, or None: it goes on waiting.
+            ``(lease, others_first)``: the lease *task* got after an unload, or
+            None. ``others_first`` True means queued work uses the loaded
+            models, and *task* goes behind it.
         """
         urgent = self._interactive(task)
         code, why = self._arbiter.why_refused(need_mb, urgent) or ("", "")
-        attempts = self._requeue_counts.get(task.id, 0)
-        if why and attempts == 0:
+        if (
+            why
+            and task.id not in self._requeue_counts
+            and not task.allow_cpu_spillover()
+        ):
             logger.info(
                 "Task %s (%s) waits for GPU memory (%s MB): %s",
                 task.id,
@@ -515,32 +531,57 @@ class TaskRunner:
                 need_mb,
                 why,
             )
+        no_unload_until, no_unload_from_mb = self._no_unload
         with self._active_task_lock:
             in_use = bool(self._leased_on_gpu)
         if (
             code != "vram"
-            or attempts < self.VRAM_UNLOAD_AFTER_REFUSALS
-            or time.monotonic() < self._next_unload_at
             or work_queue is not self._gpu_queue
+            or (need_mb >= no_unload_from_mb and time.monotonic() < no_unload_until)
             or in_use
-            or not self._unload_models()
         ):
-            return None
+            return None, False
+        behind = self._requeue_counts.get(task.id, 0)
+        if behind < self.VRAM_OTHERS_FIRST and self._other_work_fits(task):
+            return None, True
+        if not self._unload_models():
+            return None, False
         # Asked again: a model that was loaded now has to be loaded first.
-        need_mb = max(0, int(task.estimated_vram_mb()))
+        need_mb = self._need_mb(task)
         lease = self._arbiter.try_light(
             task.type, need_mb, worker_type=task.type, urgent=urgent, fresh=True
         )
-        self._next_unload_at = time.monotonic() + self.VRAM_UNLOAD_PAUSE_S * (
-            1 if lease else 10
-        )
+        in_vain_before = need_mb >= no_unload_from_mb
+        if lease is None:
+            if in_vain_before:
+                no_unload_until = time.monotonic() + self.VRAM_UNLOAD_PAUSE_S
+            self._no_unload = (no_unload_until, min(need_mb, no_unload_from_mb))
+        elif in_vain_before:
+            self._no_unload = (0.0, math.inf)
         logger.info(
             "Unloaded PixlStash's models to make room for task %s (%s): %s",
             task.id,
             task.type,
             "it starts now" if lease else "there is still too little free",
         )
-        return lease
+        return lease, False
+
+    def _other_work_fits(self, task: BaseTask) -> bool:
+        """Whether queued work at least as urgent as *task* has the room it needs.
+
+        The loaded models are not idle then. Unloaded now, they are loaded again
+        for that work, and two kinds of task would swap them at every batch.
+        """
+        with self._gpu_queue.mutex:
+            others = {
+                other.type: other
+                for priority, _seq, other in self._gpu_queue.queue
+                if priority <= task.priority and isinstance(other, BaseTask)
+            }
+        return any(
+            self._arbiter.why_refused(self._need_mb(other)) is None
+            for other in others.values()
+        )
 
     def _refusal_locked(
         self, task: BaseTask, leased_in: Optional[int] = None
