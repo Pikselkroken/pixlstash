@@ -1,15 +1,22 @@
+import time
 from typing import Callable
 
 from .base_task_finder import BaseTaskFinder
-from .image_embedding_task import ImageEmbeddingTask
+from .image_embedding_task import EmbeddingBackendError, ImageEmbeddingTask
 from pixlstash.worker_config import (
     IMAGE_EMBEDDING_MAX_INFLIGHT,
     IMAGE_TASK_PIXEL_BUDGET,
 )
 
 from pixlstash.pixl_logging import get_logger
+from pixlstash.tasks.base_task import TaskCancelledError
+from pixlstash.utils.vram_utils import is_vram_oom
 
 logger = get_logger(__name__)
+
+# How long CLIP failing to embed anything pauses the pass, so the load is not
+# tried again on every planner sweep.
+RETRY_AFTER_FAILURE_S = 600.0
 
 
 class MissingImageEmbeddingFinder(BaseTaskFinder):
@@ -17,10 +24,12 @@ class MissingImageEmbeddingFinder(BaseTaskFinder):
 
     def __init__(self, database, engine_getter: Callable):
         super().__init__()
+        self._paused_until = 0.0
         self._db = database
         self._engine_getter = engine_getter
         # Pictures a task reported as ``deferred`` (CLIP gave them a non-finite
-        # vector): left out for the session, or each is embedded every sweep.
+        # vector, or could not embed them), or whose batch failed: left out for
+        # the session, or each is embedded again every sweep.
         self._deferred: set[int] = set()
 
     def finder_name(self) -> str:
@@ -31,7 +40,7 @@ class MissingImageEmbeddingFinder(BaseTaskFinder):
 
     def find_task(self):
         engine = self._engine_getter()
-        if engine is None:
+        if engine is None or time.monotonic() < self._paused_until:
             return None
 
         batch_size = ImageEmbeddingTask.BATCH_SIZE
@@ -81,4 +90,29 @@ class MissingImageEmbeddingFinder(BaseTaskFinder):
         # Recorded before the claims are released: the planner may run
         # `find_task` in between and would hand the pictures straight back.
         self._deferred.update((getattr(task, "result", None) or {}).get("deferred", []))
+        if isinstance(error, EmbeddingBackendError):
+            # CLIP embeds nothing: every batch would fail the same way.
+            self._paused_until = time.monotonic() + RETRY_AFTER_FAILURE_S
+            logger.warning(
+                "Image embedding failed (%s); pausing it for %d s.",
+                error,
+                RETRY_AFTER_FAILURE_S,
+            )
+        elif (
+            error is not None
+            and not isinstance(error, TaskCancelledError)
+            and not is_vram_oom(error)
+        ):
+            # A stop to make room on the GPU, or a GPU that was briefly full,
+            # says nothing about the pictures. Any other failure belongs to
+            # this batch: the next sweep would hand the same one out again.
+            picture_ids = (getattr(task, "params", None) or {}).get("picture_ids", [])
+            self._deferred.update(picture_ids)
+            logger.warning(
+                "Image embedding failed on a batch of %d pictures (%s); they are "
+                "left out until a restart: %s",
+                len(picture_ids),
+                error,
+                picture_ids,
+            )
         super().on_task_complete(task, error)

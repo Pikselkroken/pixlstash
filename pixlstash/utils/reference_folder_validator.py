@@ -5,12 +5,19 @@ import ntpath
 import os
 import socket
 import sys
-from typing import TYPE_CHECKING
+from functools import cache
+from typing import TYPE_CHECKING, BinaryIO, Iterable, Iterator, Mapping
 
 from sqlmodel import select
 
 from pixlstash.db_models.reference_folder import ReferenceFolder
 from pixlstash.pixl_logging import get_logger
+from pixlstash.utils.path_utils import (
+    open_checked,
+    plain_path,
+    real_path,
+    strip_windows_namespace,
+)
 
 if TYPE_CHECKING:
     from sqlmodel import Session
@@ -89,6 +96,15 @@ _WINDOWS_BLOCKLIST: frozenset[str] = frozenset(
 )
 
 
+# Every folder named above, for `folder_holding`, which looks each up once.
+_SYSTEM_FOLDERS: frozenset[str] = (
+    _LINUX_BLOCKLIST
+    | _MACOS_BLOCKLIST
+    | _WINDOWS_BLOCKLIST
+    | _RESOLVED_ALIASES
+    | {_REMOVABLE_MEDIA}
+)
+
 NUL_PATH_ERROR = "Path must not contain a NUL character."
 
 
@@ -98,6 +114,116 @@ def _get_blocklist() -> frozenset[str]:
     if sys.platform == "darwin":
         return _LINUX_BLOCKLIST | _MACOS_BLOCKLIST
     return _LINUX_BLOCKLIST
+
+
+def canonical_path(path: str) -> str:
+    """One canonical spelling of *path*, for comparing two paths as strings.
+
+    ``realpath`` never raises: an unmounted or not-yet-created path resolves as
+    far as it exists, which keeps the Docker pending-mount callers working.
+
+    ``normcase`` last, and it is not cosmetic: Windows and macOS spell one
+    directory in several cases, so without it ``C:\\Photos`` and ``c:\\photos``
+    compare unequal and every containment check below walks straight past a
+    registered root - the overlap this function exists to catch, reached by
+    spelling instead of by symlink. It is identity on POSIX, so the gate cannot
+    see the difference, which is exactly why it is applied unconditionally
+    rather than per-platform. A Windows ``\\\\?\\`` prefix is dropped for the
+    same reason: ``\\\\?\\C:\\Photos`` is ``C:\\Photos`` spelled another way.
+
+    Comparison only. The value is never stored or shown: a row keeps the real
+    case so the scan walks the directory the owner named, and every refusal
+    message quotes the caller's own spelling.
+    """
+    return os.path.normcase(plain_path(os.path.realpath(os.path.normpath(path))))
+
+
+def folder_holding(
+    path: str,
+    folders: Iterable[str],
+    known: Mapping[str, tuple[object, ...]] | None = None,
+) -> tuple[str, str] | None:
+    """The one of *folders* that *path* leads into, or ``None``.
+
+    The nearest one wins, and of two names for one folder the one listed first.
+    So a caller lists the folders it allows before the ones it refuses, and a
+    folder nested in the other kind is judged by itself.
+
+    Every link in *path* and in *folders* is resolved. Each folder above the
+    target is then compared by its device and file number as well as by its
+    spelling. The spelling alone is not enough: ``realpath`` keeps the letter
+    case it was given, so on a Mac, whose drive ignores case, ``/PRIVATE/etc``
+    names a folder that no comparison with ``/private`` finds. A folder that
+    does not exist has only its spelling.
+
+    Args:
+        path: The file to place.
+        folders: The folders to look for, in order of preference.
+        known: :func:`folder_keys` of some of *folders*, looked up earlier by a
+            caller that asks about them for every picture.
+
+    Returns:
+        The folder as given, and its path as spelled in the resolved *path*.
+    """
+    folders = list(folders)
+    known = known or {}
+    order: dict[object, int] = {}
+    for index, folder in enumerate(folders):
+        if folder in known:
+            keys = known[folder]
+        elif folder in _SYSTEM_FOLDERS:
+            keys = _system_folder_keys(folder)
+        else:
+            keys = _folder_keys(folder)
+        for key in keys:
+            order.setdefault(key, index)
+    for step, keys in _folders_above(path):
+        found = [order[key] for key in keys if key in order]
+        if found:
+            return folders[min(found)], step
+    return None
+
+
+def _folders_above(path: str) -> Iterator[tuple[str, tuple[object, ...]]]:
+    """Where *path* leads, then each folder above that, with what it is matched on."""
+    step = os.path.realpath(os.path.normpath(path))
+    while True:
+        spelling, number = os.path.normcase(plain_path(step)), _file_number(step)
+        yield step, (spelling,) if number is None else (spelling, number)
+        parent = os.path.dirname(step)
+        if parent == step:
+            return
+        step = parent
+
+
+def _folder_keys(folder: str) -> tuple[object, ...]:
+    """What a folder above a target is matched on: its spelling, then its number."""
+    spelling = canonical_path(folder)
+    number = _file_number(spelling)
+    return (spelling,) if number is None else (spelling, number)
+
+
+def folder_keys(folders: Iterable[str]) -> dict[str, tuple[object, ...]]:
+    """What :func:`folder_holding` matches each of *folders* on, looked up now."""
+    return {folder: _folder_keys(folder) for folder in folders}
+
+
+# Every picture that is read asks about these folders, several times over, and
+# they stay where they are while the server runs. One that is mounted later is
+# still matched by its spelling.
+_system_folder_keys = cache(_folder_keys)
+
+
+def _file_number(path: str) -> tuple[int, int] | None:
+    """The device and file number of *path*, or ``None`` when it has none."""
+    try:
+        found = os.stat(path)
+    except OSError as exc:
+        # Ordinary for an unmounted folder or one of another platform.
+        logger.debug("No file number for %s: %s", path, exc)
+        return None
+    # A filesystem without file numbers reports 0 for every file.
+    return (found.st_dev, found.st_ino) if found.st_ino else None
 
 
 def validate_reference_folder_path(path: str) -> str | None:
@@ -117,29 +243,17 @@ def validate_reference_folder_path(path: str) -> str | None:
     if not os.path.isabs(path):
         return "Path must be absolute."
 
-    # Resolved before it is compared, because the blocklist is literal. Checking
-    # the string as given lets a symlink the caller owns through: `~/to-etc`
-    # matches no entry, and the route behind this check then operates on `/etc`.
-    # Callers pass every shape - some resolve first, most do not - so the
-    # resolution belongs here rather than at each call site, which is how seven
-    # of them came to be missing it. `realpath` never raises: an unmounted or
-    # not-yet-created path resolves as far as it exists, which keeps the Docker
-    # pending-mount callers working.
-    norm = os.path.normcase(os.path.realpath(os.path.normpath(path)))
-
-    for allowed in (*_RESOLVED_ALIASES, _REMOVABLE_MEDIA):
-        allowed_norm = os.path.normcase(os.path.normpath(allowed))
-        if norm == allowed_norm or norm.startswith(allowed_norm + os.sep):
-            return None
-
-    for blocked in _get_blocklist():
-        # Both sides are case-folded, or `c:\windows` walks past an entry
-        # spelled `C:\Windows`. `normcase` is identity on POSIX.
-        blocked_norm = os.path.normcase(os.path.normpath(blocked))
-        if norm == blocked_norm or norm.startswith(blocked_norm + os.sep):
-            return f"Path is in a restricted system directory: {blocked}"
-
-    return None
+    # Compared where it leads, not as given: `~/to-etc` matches no entry, and
+    # the route behind this check then operates on `/etc`. Callers pass every
+    # shape - some resolve first, most do not - so the resolution belongs here
+    # rather than at each call site, which is how seven of them came to be
+    # missing it. An unmounted or not-yet-created path resolves as far as it
+    # exists, which keeps the Docker pending-mount callers working.
+    allowed = (*_RESOLVED_ALIASES, _REMOVABLE_MEDIA)
+    held = folder_holding(path, (*allowed, *_get_blocklist()))
+    if held is None or held[0] in allowed:
+        return None
+    return f"Path is in a restricted system directory: {held[0]}"
 
 
 # Directories that hold every account's folders but are not a folder anyone
@@ -200,11 +314,7 @@ def whole_disk_refusal(
         if norm in {pathmod.normcase(c) for c in _CONTAINER_ROOTS}:
             return _CONTAINER_REFUSAL
         return None
-    # `normcase` has lowered the prefix too.
-    if norm.startswith("\\\\?\\unc\\"):
-        norm = "\\\\" + norm[len("\\\\?\\unc\\") :]
-    elif norm.startswith(("\\\\?\\", "\\\\.\\")):
-        norm = norm[len("\\\\?\\") :]
+    norm = strip_windows_namespace(norm)
     # Windows drops trailing dots and spaces from a name: `Users.` is `Users`.
     norm = "\\".join(part.rstrip(". ") or part for part in norm.split("\\"))
     drive, tail = ntpath.splitdrive(norm)
@@ -266,25 +376,61 @@ def resolve_and_validate_folder_path(path: str) -> tuple[str, str | None]:
     return resolved, validate_reference_folder_path(resolved)
 
 
-def canonical_path(path: str) -> str:
-    """One canonical spelling of *path*, for comparing two paths as strings.
+def reference_link_refusal(
+    path: str,
+    data_folders: Iterable[str],
+    reference_folders: Iterable[str] = (),
+    known: Mapping[str, tuple[object, ...]] | None = None,
+) -> str | None:
+    """Why a reference picture at *path* may not be read, or ``None``.
 
-    ``realpath`` never raises: an unmounted or not-yet-created path resolves as
-    far as it exists, which keeps the Docker pending-mount callers working.
+    A reference folder may hold links, and a link to an ordinary location is
+    followed. One whose target lies inside a folder PixlStash keeps its own
+    files in, or inside a system folder, is refused: anyone who can write to the
+    reference folder could otherwise expose that file as a reference picture, to
+    a share link scoped to it among others.
 
-    ``normcase`` last, and it is not cosmetic: Windows and macOS spell one
-    directory in several cases, so without it ``C:\\Photos`` and ``c:\\photos``
-    compare unequal and every containment check below walks straight past a
-    registered root - the overlap this function exists to catch, reached by
-    spelling instead of by symlink. It is identity on POSIX, so the gate cannot
-    see the difference, which is exactly why it is applied unconditionally
-    rather than per-platform.
+    Args:
+        path: An absolute path to a file in a reference folder.
+        data_folders: PixlStash's own folders (``Vault.data_folders``).
+        reference_folders: The reference folders. One that lies inside a data
+            folder is not refused for that.
+        known: :func:`folder_keys` of the data folders, from a caller that
+            looked them up earlier.
 
-    Comparison only. The value is never stored or shown: a row keeps the real
-    case so the scan walks the directory the owner named, and every refusal
-    message quotes the caller's own spelling.
+    Returns:
+        The reason, or ``None`` when the file may be read.
     """
-    return os.path.normcase(os.path.realpath(os.path.normpath(path)))
+    allowed = list(reference_folders)
+    held = folder_holding(path, [*allowed, *data_folders], known)
+    if held is not None and held[0] not in allowed:
+        return f"it leads into a folder of PixlStash's own ({held[0]})"
+    return validate_reference_folder_path(path)
+
+
+class ReferenceLinkRefused(OSError):
+    """A reference picture that :func:`reference_link_refusal` refuses."""
+
+
+def open_reference_picture(
+    path: str,
+    data_folders: Iterable[str],
+    reference_folders: Iterable[str] = (),
+    known: Mapping[str, tuple[object, ...]] | None = None,
+) -> BinaryIO:
+    """Open a reference picture to read, refused as :func:`reference_link_refusal` says.
+
+    What is read is what was checked (:func:`open_checked`).
+
+    Raises:
+        OSError: The file is refused, changed after the check or cannot be
+            opened.
+    """
+    target = real_path(path)
+    refusal = reference_link_refusal(target, data_folders, reference_folders, known)
+    if refusal is not None:
+        raise ReferenceLinkRefused(f"{path} is refused: {refusal}")
+    return open_checked(target)
 
 
 def data_folder_conflict_detail(
@@ -315,6 +461,83 @@ def data_folder_conflict_detail(
             "Pick a folder that does not contain your library."
         )
     return None
+
+
+def _is_below(path: str, folder: str) -> bool:
+    """Whether *path* lies somewhere below *folder*, both canonical.
+
+    ``join`` adds the separator only where *folder* has none: a whole drive
+    (``E:\\``) already ends in one, and a second one matched nothing.
+    """
+    return path.startswith(os.path.join(folder, ""))
+
+
+class OwnFolders:
+    """The folders PixlStash keeps its files in, to compare reference folders with.
+
+    They are looked up once, here, because every read of a reference picture
+    compares every reference folder with them.
+
+    Args:
+        folders: PixlStash's own folders (``Vault.own_folders``).
+    """
+
+    def __init__(self, folders: Iterable[str]):
+        self._folders = list(folders)
+        # What each of them, and each folder above one, is matched on.
+        self._own: dict[object, int] = {}
+        self._above: dict[object, int] = {}
+        for index, folder in enumerate(self._folders):
+            above = [keys for _, keys in _folders_above(folder)]
+            for key in above[0]:
+                self._own.setdefault(key, index)
+            for keys in above:
+                for key in keys:
+                    self._above.setdefault(key, index)
+
+    def refusal(self, path: str) -> str | None:
+        """Refuse a reference folder that is, lies in or holds one of them.
+
+        Compared where *path* leads, so a reference folder that was replaced by
+        a link after it was added is judged by its target: a link into the hub
+        or config folder would otherwise serve and index PixlStash's own files.
+        Folders are matched as :func:`folder_holding` does, so one in other
+        letter case and a whole drive are found too.
+
+        Args:
+            path: The reference folder. Any shape; resolved here.
+
+        Returns:
+            An error message, or ``None`` when *path* overlaps none of them.
+        """
+        own = self.holder(path)
+        if own is None:
+            return None
+        return own_folder_overlap(own)
+
+    def holder(self, path: str) -> str | None:
+        """The one of the folders that *path* is, lies in or holds, or ``None``.
+
+        For :meth:`refusal`, and for a caller that keeps this object: a folder
+        it names may have been deleted since, and its file number given to
+        another folder, so the caller looks it up again before it believes
+        the answer.
+        """
+        above = [keys for _, keys in _folders_above(path)]
+        found = [self._above[key] for key in above[0] if key in self._above]
+        found += [self._own[key] for keys in above for key in keys if key in self._own]
+        return self._folders[min(found)] if found else None
+
+
+def own_folder_overlap(own: str) -> str:
+    """The refusal of a reference folder that overlaps *own*, one of
+    PixlStash's own folders."""
+    return f"It overlaps a folder PixlStash keeps its own files in ({own})."
+
+
+def own_folder_refusal(path: str, own_folders: Iterable[str]) -> str | None:
+    """:meth:`OwnFolders.refusal` for a single reference folder."""
+    return OwnFolders(own_folders).refusal(path)
 
 
 def validate_reference_folder_conflicts(
@@ -362,8 +585,8 @@ def validate_reference_folder_conflicts(
         root = canonical_path(image_root)
         error = data_folder_conflict_detail(
             image_root,
-            inside=folder == root or folder.startswith(root + os.sep),
-            contains=folder == root or root.startswith(folder + os.sep),
+            inside=folder == root or _is_below(folder, root),
+            contains=folder == root or _is_below(root, folder),
         )
         if error:
             return error
@@ -373,9 +596,9 @@ def validate_reference_folder_conflicts(
         other_norm = canonical_path(other.folder)
         if folder == other_norm:
             return "A reference folder with this path already exists."
-        if folder.startswith(other_norm + os.sep):
+        if _is_below(folder, other_norm):
             return f"Path is inside an existing reference folder: {other.folder}"
-        if other_norm.startswith(folder + os.sep):
+        if _is_below(other_norm, folder):
             return f"An existing reference folder is inside this path: {other.folder}"
     return None
 

@@ -108,7 +108,7 @@
          takes its own size, darkness and colour between the two ends). Each row: its name and value on one
          line, the slider the panel's full width below; all drawn alike. -->
     <template v-if="kind === 'freckles'">
-      <!-- The three looks measured on real faces (Subtle, Medium, Full) set every slider below; moving any
+      <!-- The three looks measured on real faces (Subtle, Medium, Rich) set every slider below; moving any
            slider makes it Custom. -->
       <Segmented
         v-if="presetOptions"
@@ -470,7 +470,7 @@ watch(
 );
 
 // The freckle presets the server gives (each a set of slider values), then Custom: whatever matches none.
-const PRESET_LABELS = { subtle: "Subtle", medium: "Medium", full: "Full" };
+const PRESET_LABELS = { subtle: "Subtle", medium: "Medium", rich: "Rich" };
 // The research the freckles are drawn from, on the website: opens outside the app.
 const FRECKLE_RESEARCH_PDF = "https://pixlstash.dev/freckle-distributions.pdf";
 const presetOptions = computed(() => {

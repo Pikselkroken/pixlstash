@@ -12,13 +12,14 @@ import logging
 import os
 
 from fastapi import APIRouter, Request
-from fastapi.responses import FileResponse, HTMLResponse, Response
+from fastapi.responses import HTMLResponse, Response
 
 from pixlstash.routes.pictures import MEDIA_TYPE_BY_FORMAT
 from pixlstash.routes.pictures._serving import (
     BROWSER_ORIENTED_FORMATS,
-    STRIPPED_ETAG_SUFFIX,
+    BROWSER_TRANSCODED_FORMATS,
     derived_render,
+    shared_file_response,
     strip_shared_metadata,
 )
 from pixlstash.services import share_service
@@ -83,14 +84,18 @@ def create_router(server) -> APIRouter:
         if fmt_lower != ext:
             return _not_found
 
-        # Contained like every other read of a stored original: a row naming a
-        # file outside the library and its reference folders is not served.
-        file_path = server.vault.library_picture_path(pic.file_path)
-        if not file_path or not os.path.isfile(file_path):
+        # Contained like every other read of a stored original, and through
+        # every link in its path (§13): a file outside the library and its
+        # reference folders is not served. Every read below is from this handle.
+        try:
+            handle = server.vault.open_contained_picture(pic.file_path)
+        except OSError as exc:
+            logger.info("Refusing shared picture id=%s: %s", pic_id, exc)
             return _not_found
 
         apply_wm = bool(getattr(matched_token, "watermark", False))
         if apply_wm and pic.is_video:
+            handle.close()
             logger.info("Refused shared video id=%s to a watermark link", pic_id)
             return HTMLResponse(content=VIDEO_WATERMARK_REFUSAL, status_code=403)
         wm_bytes = (
@@ -101,6 +106,7 @@ def create_router(server) -> APIRouter:
             else None
         )
         if apply_wm and not wm_bytes:
+            handle.close()
             return HTMLResponse(content="503 Service Unavailable", status_code=503)
         # The owner's choice for this link (#3143), applied as the last step
         # of both branches below, as on the picture route.
@@ -110,10 +116,10 @@ def create_router(server) -> APIRouter:
         # The browser applies the EXIF orientation of a JPEG and of no other
         # format, and a re-encode drops the tag, so a picture stored on its side
         # is turned here unless its bytes go out as stored and are a JPEG.
-        is_heic = fmt_lower in ("heic", "heif")
+        transcoded = fmt_lower in BROWSER_TRANSCODED_FORMATS
         orientation = int(getattr(pic, "orientation", None) or 1)
         needs_transpose = orientation != 1 and (
-            is_heic or apply_wm or fmt_lower not in BROWSER_ORIENTED_FORMATS
+            transcoded or apply_wm or fmt_lower not in BROWSER_ORIENTED_FORMATS
         )
 
         # Turned with no watermark, the render is the same for every link, so
@@ -122,16 +128,19 @@ def create_router(server) -> APIRouter:
         # every time and reads no cache. None for a reference-folder picture,
         # which renders per request.
         cache_path = None
-        if needs_transpose and not (is_heic or apply_wm):
+        if needs_transpose and not (transcoded or apply_wm):
             cache_path = ImageUtils.render_cache_path(
                 server.vault.image_root, pic.file_path, ORIENTED_CACHE_SUFFIX
             )
         if cache_path and os.path.isfile(cache_path):
             try:
-                if os.path.getmtime(cache_path) >= os.path.getmtime(file_path):
+                checked = os.fstat(handle.fileno())
+                if os.path.getmtime(cache_path) >= checked.st_mtime:
                     # Sent below as a stored file is, stripped if the link
                     # says so.
-                    file_path, needs_transpose = cache_path, False
+                    cached = open(cache_path, "rb")
+                    handle.close()
+                    handle, needs_transpose = cached, False
             except OSError as exc:
                 logger.warning(
                     "Failed to access derived-render cache for shared picture "
@@ -140,18 +149,19 @@ def create_router(server) -> APIRouter:
                     exc,
                 )
 
-        # Transcode HEIC/HEIF to JPEG - browsers cannot display these natively.
-        # For watermarked images, re-encode in the original format so the URL
-        # extension and Content-Type remain consistent.
-        if is_heic or apply_wm or needs_transpose:
+        # Transcode HEIC/HEIF to JPEG and TIFF to PNG - browsers cannot display
+        # these natively. For watermarked images, re-encode in the original
+        # format so the URL extension and Content-Type remain consistent.
+        if transcoded or apply_wm or needs_transpose:
             try:
-                content, out_mime = derived_render(
-                    file_path,
-                    fmt_lower,
-                    turn=needs_transpose,
-                    watermark=wm_bytes,
-                    cache_path=cache_path,
-                )
+                with handle:
+                    content, out_mime = derived_render(
+                        handle,
+                        fmt_lower,
+                        turn=needs_transpose,
+                        watermark=wm_bytes,
+                        cache_path=cache_path,
+                    )
                 if strip:
                     # A ValueError (a file that cannot be walked) falls to
                     # this block's ``except Exception``: logged with the
@@ -175,51 +185,18 @@ def create_router(server) -> APIRouter:
                     content="500 Internal Server Error", status_code=500
                 )
 
-        from email.utils import formatdate
-
         media_type = MEDIA_TYPE_BY_FORMAT.get(fmt_lower, "application/octet-stream")
-        if strip:
-            try:
-                # Answered before the read, as the picture route does: the
-                # file is read and stripped again only when it changed.
-                stat = os.stat(file_path)
-                etag = f'W/"{stat.st_size}-{int(stat.st_mtime)}{STRIPPED_ETAG_SUFFIX}"'
-                if request.headers.get("if-none-match") == etag:
-                    return Response(
-                        status_code=304,
-                        headers={
-                            "ETag": etag,
-                            "Cache-Control": "no-cache, must-revalidate",
-                        },
-                    )
-                with open(file_path, "rb") as fh:
-                    content = strip_shared_metadata(fh.read(), what)
-            except (OSError, ValueError) as exc:
-                logger.error(
-                    "Refused shared picture id=%s: its metadata could not be "
-                    "removed: %s",
-                    pic_id,
-                    exc,
-                )
-                return HTMLResponse(
-                    content="500 Internal Server Error", status_code=500
-                )
-            response = Response(content=content, media_type=media_type)
-        else:
-            response = FileResponse(file_path, media_type=media_type)
-        response.headers["X-Content-Type-Options"] = "nosniff"
         try:
-            stat = os.stat(file_path)
-            etag = f'W/"{stat.st_size}-{int(stat.st_mtime)}'
-            etag += f'{STRIPPED_ETAG_SUFFIX}"' if strip else '"'
-            response.headers["ETag"] = etag
-            response.headers["Last-Modified"] = formatdate(stat.st_mtime, usegmt=True)
-            # Use no-cache so that token revocation takes effect on the next request.
-            # The ETag/Last-Modified headers still allow conditional GETs (304) so
-            # bandwidth is not wasted for unchanged files.
-            response.headers["Cache-Control"] = "no-cache, must-revalidate"
-        except OSError:
-            response.headers["Cache-Control"] = "no-cache"
+            response = shared_file_response(
+                handle,
+                media_type,
+                request,
+                (lambda data: strip_shared_metadata(data, what)) if strip else None,
+            )
+        except (OSError, ValueError) as exc:
+            logger.error("Refused shared picture id=%s: %s", pic_id, exc)
+            return HTMLResponse(content="500 Internal Server Error", status_code=500)
+        response.headers["X-Content-Type-Options"] = "nosniff"
         return response
 
     return router

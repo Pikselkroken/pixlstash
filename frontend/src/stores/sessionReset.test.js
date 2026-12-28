@@ -83,12 +83,23 @@ import { useTagClipboardStore } from "./useTagClipboardStore";
 import { useTagGroupsStore } from "./useTagGroupsStore";
 import { useLocationDrawStore } from "./useLocationDrawStore";
 import { useSheetDrawsStore } from "./useSheetDrawsStore";
+import { useComfyCloudStore } from "./useComfyCloudStore";
 
 /**
  * The matrix. One row per store that holds server-sourced data: how to fill it
  * with a previous credential's rows, and what "dropped" means for it.
  */
 const STORES = [
+  {
+    // What is left on the owner's Comfy Cloud account.
+    name: "useComfyCloudStore",
+    use: useComfyCloudStore,
+    seed: (s) => {
+      s.connected = true;
+      s.credits = 100;
+    },
+    isEmpty: (s) => !s.connected && s.credits === null,
+  },
   {
     // Sheet draws closed mid-way (#2819): their runs and sheets are the
     // library's, and a person's id means another person in another one.
@@ -501,9 +512,13 @@ const STORES = [
     use: useOperationStore,
     seed: (s) => {
       s.operations = [{ id: 1, status: "applied", op_type: "pictures.score" }];
+      s.appliedOperations = s.operations;
       s.canUndo = true;
     },
-    isEmpty: (s) => s.operations.length === 0 && s.canUndo === false,
+    isEmpty: (s) =>
+      s.operations.length === 0 &&
+      s.appliedOperations.length === 0 &&
+      s.canUndo === false,
   },
   {
     name: "useLibrariesStore",
