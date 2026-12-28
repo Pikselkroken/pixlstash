@@ -517,6 +517,7 @@ _EVERY_ROUTE = (
     ("DELETE", HF, None),
     ("GET", OUT, None),
     ("PUT", OUT, {"path": None}),
+    ("POST", f"{API}/training/huggingface/licences", {"preset": "zimage-turbo"}),
 )
 
 

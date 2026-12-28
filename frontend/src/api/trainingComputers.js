@@ -65,6 +65,14 @@ export const quoteVast = (run) =>
 export const storeHuggingFaceToken = (token) =>
   unwrap(apiClient.post("/training/huggingface/token", { token }));
 
+/**
+ * The recipe's gated models and whether the owner's token may download each:
+ * `{models: [{repo, access, url}]}`, `access` one of `open`, `accepted`,
+ * `needs_licence`, `no_token`, `unknown`.
+ */
+export const getModelLicences = (preset) =>
+  unwrap(apiClient.post("/training/huggingface/licences", { preset }));
+
 /** Delete the stored HuggingFace token; answers the listing. */
 export const forgetHuggingFaceToken = () =>
   unwrap(apiClient.delete("/training/huggingface/token"));

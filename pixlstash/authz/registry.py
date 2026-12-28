@@ -2697,6 +2697,10 @@ ROUTE_POLICIES: dict[tuple[str, str], RoutePolicy] = {
         _LOCAL,
         justification="Stores the owner's HuggingFace token on this machine, given to local training runs as HF_TOKEN; no route reads it back; a local owner only, like the other host credentials (§16.3)",
     ),
+    ("POST", "/api/v1/training/huggingface/licences"): RoutePolicy(
+        _OWNER,
+        justification="Asks HuggingFace, with the owner's stored token, whether each gated model a recipe downloads may be downloaded; never answers the token, takes no URL; POST blocked for READ tokens; owner only (#4581)",
+    ),
     ("DELETE", "/api/v1/training/huggingface/token"): RoutePolicy(
         _LOCAL,
         justification="Deletes the owner's stored HuggingFace token; a local owner only, as storing it is (§16.3)",

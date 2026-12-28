@@ -3,8 +3,13 @@
 **The token.** The owner makes their own read-only token on HuggingFace and
 pastes it once. It is kept in one file beside the hub, for this account only,
 like the Vast.ai key, and no route answers with it. A local training run is
-given it as ``HF_TOKEN``; a rented run never is, so a rented machine trains
-only models anyone may download (:func:`gated`).
+given it as ``HF_TOKEN``; a rented run only when the owner allows it in
+Vast.ai settings.
+
+**Licences.** A gated model downloads only once its licence is accepted on
+HuggingFace by the token's account; no API accepts it for them. PixlStash
+links to the model's page and asks, with the token, whether one of its files
+may be downloaded (:func:`access`).
 """
 
 import os
@@ -168,6 +173,64 @@ def gated(repo: str) -> bool:
     answer = data.get("gated") not in (False, None)
     _gated_cache[repo] = (now, answer)
     return answer
+
+
+def model_url(repo: str) -> str:
+    """The model's page, where its licence is accepted."""
+    return f"{API_ORIGIN}/{repo}"
+
+
+def access(repo: str, token: Optional[str]) -> str:
+    """Whether the token's account may download *repo*.
+
+    Returns:
+        ``"open"`` (not gated), ``"accepted"``, ``"needs_licence"`` (gated and
+        not accepted, or the token was refused), ``"no_token"`` (gated, no
+        token stored) or ``"unknown"`` (HuggingFace could not be asked).
+    """
+    if not gated(repo):
+        return "open"
+    if not token:
+        return "no_token"
+    try:
+        info = _get(f"/api/models/{repo}", None)
+    except HuggingFaceRefused as exc:
+        logger.warning("Could not read %s from HuggingFace: %s", repo, exc)
+        return "unknown"
+    # A file the licence guards: anything but the card and the licence text.
+    files = [
+        s.get("rfilename")
+        for s in info.get("siblings") or []
+        if isinstance(s, dict) and isinstance(s.get("rfilename"), str)
+    ]
+    guarded = next(
+        (
+            f
+            for f in files
+            if f not in ("README.md", "LICENSE.md", "LICENSE", ".gitattributes")
+        ),
+        None,
+    )
+    if guarded is None:
+        return "unknown"
+    try:
+        response = requests.head(
+            f"{API_ORIGIN}/{repo}/resolve/main/{guarded}",
+            headers={"Authorization": f"Bearer {token}"},
+            timeout=TIMEOUT_S,
+            allow_redirects=False,
+        )
+    except requests.RequestException as exc:
+        logger.warning(
+            "HuggingFace could not be reached for %s: %s", repo, type(exc).__name__
+        )
+        return "unknown"
+    if response.status_code in (401, 403):
+        return "needs_licence"
+    if response.status_code < 400:
+        return "accepted"
+    logger.warning("HuggingFace answered %s for %s.", response.status_code, repo)
+    return "unknown"
 
 
 def _get(path: str, token: Optional[str]) -> dict:

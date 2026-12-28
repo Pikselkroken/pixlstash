@@ -536,3 +536,26 @@ def test_a_blip_while_the_machine_boots_is_waited_out(monkeypatch):
     monkeypatch.setattr(runner, "_stopping", False)
     found = runner._wait_running("test-vast-key", 7, lambda text: None)
     assert found["actual_status"] == "running"
+
+
+def test_an_allowed_token_reaches_the_machine_and_only_a_token_does():
+    token = "hf_" + "fake0" * 5
+    assert f"export HF_TOKEN={token}" in runner.onstart_script("abc", 30, 60, token)
+    assert "HF_TOKEN" not in runner.onstart_script("abc", 30, 60)
+    with pytest.raises(ValueError):
+        runner.onstart_script("abc", 30, 60, "hf_x; curl evil")
+
+
+def test_a_run_allowed_the_token_with_none_stored_fails_before_renting(
+    work, vast, monkeypatch
+):
+    from pixlstash.services import huggingface
+
+    monkeypatch.setattr(huggingface, "read_token", lambda: None)
+    order_path = work["dir"] / runner.ORDER_FILENAME
+    order = json.loads(order_path.read_text())
+    order["send_hf_token"] = True
+    order_path.write_text(json.dumps(order))
+    assert runner.run(work["config"]) == 1
+    assert vast["created"] == []
+    assert "HuggingFace token" in _job_row(work)[1]

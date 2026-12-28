@@ -7,7 +7,8 @@ secret (the Vast.ai key has its own file, :mod:`pixlstash.services.vast_ai`)::
     {"default": "this" | "vastai",
      "vast": {"countries": ["DE", "NL"] | null, "preference": "balanced",
               "limit_usd": 5.0, "idle_timeout_minutes": 120 | null,
-              "limit_kind": "cost" | "time", "max_run_hours": 8}}
+              "limit_kind": "cost" | "time", "max_run_hours": 8,
+              "send_hf_token": false}}
 
 ``countries`` null means anywhere, chosen on purpose; an empty list is the
 starting state, where nothing is rented until the owner picks.
@@ -64,6 +65,7 @@ def defaults() -> dict:
             "idle_timeout_minutes": DEFAULT_IDLE_TIMEOUT,
             "limit_kind": "cost",
             "max_run_hours": DEFAULT_MAX_RUN_HOURS,
+            "send_hf_token": False,
         },
     }
 
@@ -145,6 +147,10 @@ def check_vast(patch: dict) -> dict:
                 "The timeout must be 30, 120, 240 or 480 minutes, or null for none."
             )
         out["idle_timeout_minutes"] = timeout
+    if "send_hf_token" in patch:
+        if not isinstance(patch["send_hf_token"], bool):
+            raise ValueError("send_hf_token is true or false.")
+        out["send_hf_token"] = patch["send_hf_token"]
     if "limit_kind" in patch:
         if patch["limit_kind"] not in LIMIT_KINDS:
             raise ValueError("A run is limited by cost or by time.")

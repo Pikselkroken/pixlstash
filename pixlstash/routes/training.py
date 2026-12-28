@@ -2052,6 +2052,10 @@ def create_router(server) -> APIRouter:
             "seconds": pick["seconds"],
             "disk_gb": rented_quote.DISK_GB,
             "idle_timeout_minutes": terms["idle_timeout_minutes"],
+            # The token itself is read by the runner from its own file; only
+            # the owner's permission travels in the order.
+            "send_hf_token": bool(terms.get("send_hf_token"))
+            and bool(rented_quote.gated_models(preset)),
             # The machine stops itself at the run's limit: the hours given, or
             # the GPU time the cost limit pays for.
             "max_seconds": hard_stop_seconds(terms, pick["dph_total"]),

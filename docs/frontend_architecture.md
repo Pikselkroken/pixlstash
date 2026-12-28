@@ -5782,7 +5782,13 @@ neither edge moves on a workspace switch.
   (connect with a key, then places, preference, the run's limit by Cost or
   by Time, and how long a finished run's machine waits for PixlStash before
   it stops: 30 min, 2 h, 4 h, 8 h or Never), which `App.vue` mounts. The
-  quote card's Limit shows the limit and what it fixes on that machine. Places are The EU, Countries I choose or Anywhere, none picked until
+  quote card's Limit shows the limit and what it fixes on that machine.
+  The Train dialog's `io/ModelLicences.vue` lists a gated recipe's models
+  (`POST /training/huggingface/licences`) with a link to accept each licence
+  on HuggingFace and Check again; until all are accepted it sets
+  `useTrainingComputerStore().licenceBlock`, which holds Start, here or
+  rented. Vast.ai settings has the switch that lets rented machines use the
+  owner's HuggingFace token. Places are The EU, Countries I choose or Anywhere, none picked until
   the owner picks; Countries I choose is `widgets/CountryMultiSelect.vue`,
   Vuetify's autocomplete in `multiple` mode with a flag in each row and chip.
   The flags are the `flag-icons` package's 4x3 SVGs, globbed with

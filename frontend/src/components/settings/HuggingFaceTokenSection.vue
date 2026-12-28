@@ -6,7 +6,7 @@
     <div class="hft-line" data-testid="hf-token-section">
       <span class="hft-text">{{
         connected
-          ? "A token is stored. Training on this computer uses it; a rented machine never gets it."
+          ? "A token is stored. Training on this computer uses it; a rented machine only when you allow it in Vast.ai settings."
           : "None stored. Only some models need one."
       }}</span>
       <AppButton

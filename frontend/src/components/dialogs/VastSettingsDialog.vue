@@ -123,6 +123,21 @@
       </div>
 
       <div class="vsd-field">
+        <v-switch
+          v-model="sendHfToken"
+          label="Let rented machines use my HuggingFace token"
+          color="primary"
+          density="compact"
+          hide-details
+          data-testid="vast-send-hf-token"
+        />
+        <span class="vsd-hint"
+          >Only for a model whose licence you accepted. The machine is someone
+          else's computer for the run, so use a read-only token.</span
+        >
+      </div>
+
+      <div class="vsd-field">
         <FieldLabel>Stop the machine when PixlStash is away for</FieldLabel>
         <Segmented
           v-model="idleTimeout"
@@ -173,7 +188,7 @@
 
 <script setup>
 import { computed, ref, watch } from "vue";
-import { VIcon } from "vuetify/components";
+import { VIcon, VSwitch } from "vuetify/components";
 
 import { errorMessage } from "../../utils/apiError";
 import { useNoticeStore } from "../../stores/useNoticeStore";
@@ -235,6 +250,7 @@ const preference = ref("balanced");
 const limitText = ref("5");
 const idleTimeout = ref("120");
 const limitKind = ref("cost");
+const sendHfToken = ref(false);
 const maxHours = ref("8");
 const error = ref("");
 const busy = ref(false);
@@ -303,6 +319,7 @@ watch(
         ? "never"
         : String(saved.idle_timeout_minutes ?? 120);
     limitKind.value = saved.limit_kind ?? "cost";
+    sendHfToken.value = Boolean(saved.send_hf_token);
     maxHours.value = String(saved.max_run_hours ?? 8);
   },
   { immediate: true },
@@ -342,6 +359,7 @@ async function save() {
       countries,
       preference: preference.value,
       limit_kind: limitKind.value,
+      send_hf_token: sendHfToken.value,
       max_run_hours: Number(maxHours.value),
       ...(limitKind.value === "cost" ? { limit_usd: Number(limitText.value) } : {}),
       idle_timeout_minutes:

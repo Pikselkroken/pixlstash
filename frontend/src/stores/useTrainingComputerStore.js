@@ -28,6 +28,8 @@ export const useTrainingComputerStore = defineStore("trainingComputer", () => {
   const vastDialogOpen = ref(false);
   /** The Train dialog's Vast.ai quote found a machine within the terms. */
   const quotePicked = ref(false);
+  /** Why the chosen recipe's model licences stop Start; "" when they do not. */
+  const licenceBlock = ref("");
 
   const current = computed(() => listing.value?.default ?? "this");
   const vast = computed(() => listing.value?.vast ?? null);
@@ -80,6 +82,7 @@ export const useTrainingComputerStore = defineStore("trainingComputer", () => {
     error.value = "";
     vastDialogOpen.value = false;
     quotePicked.value = false;
+    licenceBlock.value = "";
   });
 
   return {
@@ -88,6 +91,7 @@ export const useTrainingComputerStore = defineStore("trainingComputer", () => {
     error,
     vastDialogOpen,
     quotePicked,
+    licenceBlock,
     current,
     vast,
     onVast,

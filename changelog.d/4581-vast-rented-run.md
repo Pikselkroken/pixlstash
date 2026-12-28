@@ -14,3 +14,7 @@
   itself once the run has ended and keeps the results, and PixlStash collects
   them when it is back. Each run is limited by cost or by time, and the
   machine stops itself at that limit.
+- Added: recipes whose model needs a HuggingFace licence can now be trained.
+  Train a LoRA links to the model's page to accept it with your own account
+  and checks it with your token. A rented machine gets your token only if you
+  allow it in Vast.ai settings.

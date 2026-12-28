@@ -23,7 +23,7 @@ a PixlStash restart.
    never only stopped.
 
 The runner's own log goes to its stdout (``trainer_output.log``). The secret,
-the private key and the Vast key never reach it.
+the private key, the Vast key and the HuggingFace token never reach it.
 """
 
 from __future__ import annotations
@@ -59,7 +59,7 @@ from cryptography.hazmat.primitives.asymmetric.ed25519 import (  # noqa: E402
     Ed25519PrivateKey,
 )
 
-from pixlstash.services import vast_ai  # noqa: E402
+from pixlstash.services import huggingface, vast_ai  # noqa: E402
 from pixlstash.trusted_sqlite import create_private_file  # noqa: E402
 
 logger = logging.getLogger("pixlstash.vast_runner")
@@ -193,7 +193,10 @@ def _new_ssh_key(work_dir: str) -> str:
 
 
 def onstart_script(
-    secret: str, idle_timeout_minutes: int | None, max_seconds: int
+    secret: str,
+    idle_timeout_minutes: int | None,
+    max_seconds: int,
+    hf_token: str | None = None,
 ) -> str:
     """What Vast runs in place of the image's start command (SSH mode).
 
@@ -208,9 +211,14 @@ def onstart_script(
       *idle_timeout_minutes* (never with None).
 
     PixlStash starts a stopped machine again to collect, then destroys it.
+
+    *hf_token*, when the owner allowed it, is exported as ``HF_TOKEN`` so the
+    trainer can download a model whose licence they accepted.
     """
     if not secret.isalnum():
         raise ValueError("the secret must be letters and digits only")
+    if hf_token is not None and not huggingface.is_token(hf_token):
+        raise ValueError("not a HuggingFace token")
     idle_s = int(idle_timeout_minutes) * 60 if idle_timeout_minutes else 0
     limit_s = int(max_seconds)
     # [r]un.py, so pgrep never matches this loop's own command line.
@@ -232,6 +240,7 @@ def onstart_script(
     lines = [
         "#!/bin/bash",
         f"export {AUTH_ENV}={secret}",
+        *([f"export HF_TOKEN={hf_token}"] if hf_token else []),
         f"touch {HEARTBEAT_FILE}",
         "nohup /start.sh > /var/log/aitoolkit.log 2>&1 &",
         f"nohup bash -c '{watchdog}' > /var/log/pixlstash-watchdog.log 2>&1 &",
@@ -273,6 +282,25 @@ def _destroy_labelled(key: str, label: str) -> None:
     logger.error(
         "A machine labelled %r may be rented; check Vast.ai's Instances page.", label
     )
+
+
+def _hf_token(order: dict) -> str | None:
+    """The owner's HuggingFace token, when they allowed rented machines it.
+
+    Raises:
+        RunFailed: allowed, but none is stored.
+    """
+    if not order.get("send_hf_token"):
+        return None
+    if order.get("key_folder"):
+        huggingface.keep_token_in(order["key_folder"])
+    token = huggingface.read_token()
+    if token is None:
+        raise RunFailed(
+            "This model needs your HuggingFace token, and none is stored. Add it "
+            "in Settings › Training."
+        )
+    return token
 
 
 def _vast_key(order: dict) -> str:
@@ -957,6 +985,7 @@ def run(config_path: str) -> int:
                     state["secret"],
                     order.get("idle_timeout_minutes"),
                     int(order["max_seconds"]),
+                    _hf_token(order),
                 ),
                 label=label,
             )

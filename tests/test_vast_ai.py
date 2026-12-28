@@ -248,6 +248,7 @@ def test_terms_start_with_no_places_chosen(tmp_path):
         "idle_timeout_minutes": 120,
         "limit_kind": "cost",
         "max_run_hours": 8,
+        "send_hf_token": False,
     }
 
 
@@ -488,3 +489,85 @@ def test_a_model_on_disk_is_never_asked_about_as_a_gated_repo(monkeypatch):
     monkeypatch.setattr(huggingface, "gated", ask)
     for path in ("/models/flux-dev", "./checkpoints/mine", "C:\\models\\x"):
         assert rented_quote.gated_models({"locked": {"model.name_or_path": path}}) == []
+
+
+class _Head:
+    def __init__(self, status_code):
+        self.status_code = status_code
+
+
+@pytest.mark.parametrize(
+    "gated, token, status, expected",
+    [
+        (False, None, None, "open"),
+        (True, None, None, "no_token"),
+        (True, "hf_" + "fake0" * 5, 403, "needs_licence"),
+        (True, "hf_" + "fake0" * 5, 302, "accepted"),
+        (True, "hf_" + "fake0" * 5, 500, "unknown"),
+    ],
+)
+def test_licence_access_is_asked_of_a_guarded_file(
+    monkeypatch, gated, token, status, expected
+):
+    asked = []
+    monkeypatch.setattr(huggingface, "gated", lambda repo: gated)
+    monkeypatch.setattr(
+        huggingface,
+        "_get",
+        lambda path, tok: {
+            "siblings": [{"rfilename": "README.md"}, {"rfilename": "model.safetensors"}]
+        },
+    )
+
+    def head(url, **kwargs):
+        asked.append((url, kwargs["headers"]["Authorization"]))
+        return _Head(status)
+
+    monkeypatch.setattr(huggingface.requests, "head", head)
+    assert huggingface.access("test/model", token) == expected
+    if status is not None:
+        # The licence guards the weights, not the card.
+        assert asked[0][0].endswith("/test/model/resolve/main/model.safetensors")
+
+
+def _gated_terms(**over):
+    return {
+        "countries": ["DE"],
+        "preference": "cheapest",
+        "limit_usd": 5.0,
+        "limit_kind": "cost",
+        "max_run_hours": 8,
+        "send_hf_token": False,
+        **over,
+    }
+
+
+def test_a_gated_recipe_is_quoted_only_with_the_token_allowed_and_accepted(
+    monkeypatch,
+):
+    preset = {"id": "x", "label": "Gated", "locked": {"model.name_or_path": "a/b"}}
+    monkeypatch.setattr(huggingface, "gated", lambda repo: True)
+    answer, _ = rented_quote.quote_run(
+        None,
+        "test-key",
+        _gated_terms(),
+        preset,
+        subject="person",
+        effort="standard",
+        picture_count=10,
+        pins={},
+    )
+    assert "Allow that in Vast.ai settings" in answer["reason"]
+    monkeypatch.setattr(huggingface, "read_token", lambda: "hf_" + "fake0" * 5)
+    monkeypatch.setattr(huggingface, "access", lambda repo, tok: "needs_licence")
+    answer, _ = rented_quote.quote_run(
+        None,
+        "test-key",
+        _gated_terms(send_hf_token=True),
+        preset,
+        subject="person",
+        effort="standard",
+        picture_count=10,
+        pins={},
+    )
+    assert "Accept the licence for a/b" in answer["reason"]

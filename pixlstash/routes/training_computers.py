@@ -38,6 +38,28 @@ class DefaultBody(BaseModel):
     )
 
 
+class LicencesBody(BaseModel):
+    """``POST /training/huggingface/licences``."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    preset: str = Field(default=presets.DEFAULT_PRESET)
+
+
+class ModelLicence(BaseModel):
+    """One gated model a recipe downloads."""
+
+    repo: str
+    access: Literal["open", "accepted", "needs_licence", "no_token", "unknown"]
+    url: str = Field(description="The model's page, where its licence is accepted.")
+
+
+class LicencesAnswer(BaseModel):
+    models: list[ModelLicence] = Field(
+        description="The recipe's gated models; empty when none is gated."
+    )
+
+
 class TokenBody(BaseModel):
     """``POST /training/huggingface/token``."""
 
@@ -76,6 +98,13 @@ class VastTermsBody(BaseModel):
     )
     limit_kind: Optional[Literal["cost", "time"]] = Field(
         default=None, description="Whether a run is limited by cost or by time."
+    )
+    send_hf_token: Optional[bool] = Field(
+        default=None,
+        description=(
+            "Give a rented machine the owner's HuggingFace token, for a model "
+            "whose licence they accepted."
+        ),
     )
     max_run_hours: Optional[Literal[1, 2, 4, 8, 12, 24]] = Field(
         default=None, description="The longest a run may take, with a time limit."
@@ -131,6 +160,9 @@ class VastState(BaseModel):
         description="A run is limited by `limit_usd` or by `max_run_hours`."
     )
     max_run_hours: int = Field(description="The longest a run may take, by time.")
+    send_hf_token: bool = Field(
+        description="A rented machine is given the owner's HuggingFace token."
+    )
     referral_url: str = Field(description="PixlStash's sign-up link.")
     keys_url: str = Field(description="Vast.ai's API key page.")
 
@@ -391,6 +423,25 @@ def create_router(server) -> APIRouter:
         logger.info("A HuggingFace token for %r is stored.", name)
         return _listing()
 
+    @router.post(
+        "/training/huggingface/licences",
+        response_model=LicencesAnswer,
+        summary="Which of a recipe's models need a licence, and whether it is accepted",
+        description=(
+            "Asks HuggingFace, with the owner's stored token, whether each gated "
+            "model the recipe downloads may be downloaded. Never answers the "
+            "token. Owner-only."
+        ),
+    )
+    def huggingface_licences(payload: LicencesBody, request: Request):
+        _ensure_secure(request)
+        preset = presets.get_preset(payload.preset)
+        if preset is None:
+            raise HTTPException(
+                status_code=404, detail=f"No training recipe '{payload.preset}'."
+            )
+        return {"models": rented_quote.licences(preset, huggingface.read_token())}
+
     @router.delete(
         "/training/huggingface/token",
         response_model=ComputersListing,
@@ -418,7 +469,7 @@ def create_router(server) -> APIRouter:
         patch = payload.model_dump(exclude_unset=True)
         if "preference" in patch and patch["preference"] is None:
             del patch["preference"]
-        for name in ("limit_usd", "limit_kind", "max_run_hours"):
+        for name in ("limit_usd", "limit_kind", "max_run_hours", "send_hf_token"):
             if name in patch and patch[name] is None:
                 del patch[name]
         try:

@@ -277,6 +277,7 @@
 
     <!-- #4581: on Vast.ai PixlStash picks the machine, so the quote takes
          the place of fitting the run to this GPU. -->
+    <ModelLicences :preset="store.selectedPreset" />
     <RentedQuote v-if="computer.onVast" :run="rentedRun" />
     <div v-else class="tld-field">
       <div class="tld-label-row">
@@ -703,6 +704,7 @@ import Segmented from "../widgets/Segmented.vue";
 import PinnedChip from "./TrainLoraPinnedChip.vue";
 import ComfyQuitConfirm from "./ComfyQuitConfirm.vue";
 import RentedQuote from "./RentedQuote.vue";
+import ModelLicences from "./ModelLicences.vue";
 import { useRouter } from "vue-router";
 import { characterThumbnailUrl } from "../../api/characters";
 import { pictureSetThumbnailUrl } from "../../api/pictureSets";
@@ -1438,6 +1440,7 @@ const blocker = computed(() => {
   if (store.prompts.length && !store.prompts.some((l) => l.text.trim()))
     return "Keep at least one sample prompt.";
   if (Object.keys(fieldErrors).length) return "Fix the Advanced value marked in red.";
+  if (computer.licenceBlock) return computer.licenceBlock;
   // #4581: a rented run needs Vast.ai set up and a machine within the terms,
   // not this computer's GPU plan.
   if (computer.onVast) {

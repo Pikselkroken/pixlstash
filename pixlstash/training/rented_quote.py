@@ -248,11 +248,25 @@ _DOWNLOADED_KEYS = (
 
 
 def gated_models(preset: dict) -> list[str]:
-    """The HuggingFace repos *preset* downloads that need a licence.
+    """The HuggingFace repos *preset* downloads that need a licence."""
+    return [repo for repo in downloaded_repos(preset) if huggingface.gated(repo)]
 
-    A rented machine is never given the owner's token, so it can train only a
-    recipe this answers empty for.
-    """
+
+def licences(preset: dict, token: str | None) -> list[dict]:
+    """Each gated model *preset* downloads: ``{repo, access, url}``, ``access``
+    as :func:`huggingface.access` answers it for the owner's *token*."""
+    return [
+        {
+            "repo": repo,
+            "access": huggingface.access(repo, token),
+            "url": huggingface.model_url(repo),
+        }
+        for repo in gated_models(preset)
+    ]
+
+
+def downloaded_repos(preset: dict) -> list[str]:
+    """The HuggingFace repos *preset* downloads, ``owner/name``."""
     repos = []
     for key in _DOWNLOADED_KEYS:
         value = (preset.get("locked") or {}).get(key)
@@ -266,7 +280,7 @@ def gated_models(preset: dict) -> list[str]:
             repo = "/".join(value.split("/")[:2])
             if repo not in repos:
                 repos.append(repo)
-    return [repo for repo in repos if huggingface.gated(repo)]
+    return repos
 
 
 def quote_run(
@@ -307,14 +321,25 @@ def quote_run(
         "offers_found": 0,
         "cheapest_usd": None,
     }
-    locked = gated_models(preset)
-    if locked:
-        out["reason"] = (
-            f"{preset['label']} needs a HuggingFace licence ({locked[0]}), so "
-            "it cannot train on a rented machine yet. Pick a recipe whose model "
-            "anyone may download."
-        )
-        return out, None
+    if gated_models(preset):
+        if not terms.get("send_hf_token"):
+            out["reason"] = (
+                f"{preset['label']} needs a HuggingFace licence, so the rented "
+                "machine needs your HuggingFace token. Allow that in Vast.ai "
+                "settings, or pick a recipe whose model anyone may download."
+            )
+            return out, None
+        pending = [
+            m["repo"]
+            for m in licences(preset, huggingface.read_token())
+            if m["access"] != "accepted"
+        ]
+        if pending:
+            out["reason"] = (
+                f"Accept the licence for {pending[0]} on HuggingFace first. "
+                "Train a LoRA links to it under Model licences."
+            )
+            return out, None
     countries = terms["countries"]
     smallest = min(preset["hardware_profiles"].values(), key=lambda p: p["vram_mb"])
     query = vast_ai.offer_query(
