@@ -1564,6 +1564,7 @@ def test_metadata_export_keeps_the_captions_of_a_picture_that_waits_for_new_ones
         for name, marks in (
             ("waiting", ()),
             ("cleared", ()),
+            ("blank", ()),
             ("partly", (TAG_PENDING_SENTINEL,)),
             ("described again", ()),
         )
@@ -1595,7 +1596,11 @@ def test_metadata_export_keeps_the_captions_of_a_picture_that_waits_for_new_ones
 
     cleared = pic_ids["cleared"]
     assert client.delete(f"/pictures/{cleared}/tags").status_code == 200
-    for name, description in (("cleared", ""), ("described again", None)):
+    for name, description in (
+        ("cleared", ""),
+        ("blank", "  "),
+        ("described again", None),
+    ):
         resp = client.patch(
             f"/pictures/{pic_ids[name]}", json={"description": description}
         )
@@ -1612,9 +1617,10 @@ def test_metadata_export_keeps_the_captions_of_a_picture_that_waits_for_new_ones
 
     assert files("waiting") == ("cat, dog", "A cat.")
     assert files("cleared") == ("", "")
+    assert files("blank") == ("cat, dog", "")
     assert files("partly") == ("cat, dog", "A cat.")
     assert files("described again") == ("cat, dog", "A cat.")
-    assert (counts["tags_count"], counts["descriptions_count"]) == (2, 2)
+    assert (counts["tags_count"], counts["descriptions_count"]) == (3, 3)
 
 
 def test_metadata_import_reads_the_captions_of_a_mapped_folder(

@@ -18,6 +18,7 @@ from pixlstash.db_models.tag import (
     TAG_PENDING_SENTINEL,
     Tag,
     description_caption_content,
+    is_description_sentinel,
     is_tag_sentinel,
 )
 from pixlstash.db_models.picture import Picture
@@ -1813,8 +1814,8 @@ def create_router(server) -> APIRouter:
 
             # A caption that is still being made again leaves its file alone:
             # what the database holds is not the whole text, and nothing would
-            # write the file once it is made. A description the owner cleared
-            # is "". NULL asks for a new one, as a sentinel does.
+            # write the file once it is made. NULL asks for a new description, as
+            # a sentinel does. One the owner cleared is a blank text.
             tags_count = 0
             descriptions_count = 0
             skipped_count = 0
@@ -1844,7 +1845,11 @@ def create_router(server) -> APIRouter:
                             dirty = True
                 if SIDECAR_TYPE_DESCRIPTION in requested_types:
                     description = description_caption_content(pic.description)
-                    if description or (pic.description_file and pic.description == ""):
+                    if description or (
+                        pic.description_file
+                        and pic.description is not None
+                        and not is_description_sentinel(pic.description)
+                    ):
                         target = writeback_path(
                             pic.file_path,
                             SIDECAR_TYPE_DESCRIPTION,
