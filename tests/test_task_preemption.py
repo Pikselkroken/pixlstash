@@ -15,6 +15,7 @@ import threading
 import time
 from collections import Counter
 from types import SimpleNamespace
+from unittest.mock import MagicMock
 
 import pytest
 
@@ -645,18 +646,15 @@ def test_stop_leaves_the_models_to_a_worker_that_outlived_the_wait(monkeypatch):
         monkeypatch.setattr(
             task_class, "_cpu_spillover_last_used_at", time.perf_counter()
         )
-    # Without workers, the library was opened beside the live one, to move
-    # pictures into it: the copies belong to the live library's tasks.
-    for alive, no_workers in ((True, False), (False, True), (False, False)):
+    # Never started, the library was opened beside the live one, to move pictures
+    # into it or to switch to it: the models belong to the live library's tasks.
+    for alive, started in ((True, True), (False, False), (False, True)):
         released.clear()
-        vault = SimpleNamespace(
-            _changed_tags_notify_lock=threading.Lock(),
+        vault = MagicMock(
             _changed_tags_flush_timer=None,
-            _changed_tags_pending_ids=set(),
-            _started=False,
-            _task_runner=SimpleNamespace(gpu_worker_alive=lambda alive=alive: alive),
+            _started=started,
+            _task_runner=MagicMock(gpu_worker_alive=lambda alive=alive: alive),
             _engine_build_lock=threading.Lock(),
-            _disable_background_workers=no_workers,
             _engine=SimpleNamespace(close=lambda: released.append("engine")),
             db=None,
         )
@@ -664,7 +662,7 @@ def test_stop_leaves_the_models_to_a_worker_that_outlived_the_wait(monkeypatch):
         assert vault._engine is None
         if alive:
             assert released == [], "flushed beside a worker that is still running"
-        elif no_workers:
+        elif not started:
             assert released == ["engine"], "took the live library's models"
     assert released == ["faces", "tag copy", "text copy", "engine"]
 

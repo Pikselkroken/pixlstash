@@ -173,8 +173,12 @@ def test_a_vault_closed_during_the_build_waits_and_releases_it(monkeypatch):
     stand_in._changed_tags_notify_lock = threading.Lock()
     stand_in._changed_tags_flush_timer = None
     stand_in._changed_tags_pending_ids = set()
-    stand_in._started = False
-    stand_in._task_runner = None
+    # A switch closes a library that is running; its workers are left out here.
+    stand_in._started = True
+    stand_in._idle_release_stop = threading.Event()
+    stand_in._idle_release_thread = types.SimpleNamespace(join=lambda timeout: None)
+    stand_in.training_service = stand_in._work_planner = stand_in._task_runner = None
+    stand_in._ref_folder_watcher = stand_in._model_folder_watcher = None
     stand_in.db = None
     stand_in.stop = lambda: Vault.stop(stand_in)
     monkeypatch.setattr(

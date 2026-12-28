@@ -6567,10 +6567,11 @@ run and a newer vault is refused), yields it, and closes it; it is never
 published and the active library stays active. Two things differ from a
 switch's candidate:
 
-- **It is built with `build_vault(..., workers=False)`.** `Vault.stop()` on a
-  worker-capable vault releases the class-level detection and embedding models
-  and the tasks' CPU copies, which are shared with the active library's running tasks. A vault that can
-  never run workers skips that release.
+- **It is built with `build_vault(..., workers=False)`**, so it can never run
+  workers. `Vault.stop()` on a started vault releases the class-level detection
+  and embedding models and the tasks' CPU copies, which are shared with the
+  active library's running tasks. A vault that was never started skips that
+  release, as does a switch's candidate that fails before the old vault closes.
 - **It holds the switch lock for as long as it is open.** A switch, or a second
   move, is refused with 409 rather than opening the same database twice. The
   request also holds an active-library lease like any other, so a switch cannot

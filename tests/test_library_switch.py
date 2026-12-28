@@ -434,6 +434,33 @@ class TestFailingToSwitch:
         assert columns == {"id", "library_uuid"}
         assert sentinel == ("untouched",)
 
+    def test_failure_before_old_close_leaves_the_open_library_its_models(
+        self, server, second_library, monkeypatch
+    ):
+        """Its tasks may be running them: the task classes share one set."""
+        open_vault = server.vault
+        released = []
+        for name in (
+            "FaceExtractionTask.release_detection_models",
+            "ImageEmbeddingTask.release_models",
+            "TagTask.release_idle_cpu_spillover_engine",
+            "DescriptionTask.release_idle_cpu_spillover_engine",
+        ):
+            monkeypatch.setattr(
+                f"pixlstash.vault.{name}",
+                lambda name=name, **_kwargs: released.append(name),
+            )
+
+        def fail(vault, library):
+            raise RuntimeError("candidate settings fault")
+
+        monkeypatch.setattr(server, "reconcile_library_settings", fail)
+        with pytest.raises(LibrarySwitchError, match="still using the previous"):
+            server.library_switch.switch_to(second_library.uuid)
+
+        assert server.vault is open_vault
+        assert released == []
+
     def test_failure_after_old_close_reopens_previous_vault(
         self, server, tmp_path, monkeypatch
     ):

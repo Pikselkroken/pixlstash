@@ -1640,12 +1640,13 @@ class Vault:
             # that blocks until the run ends; they were unloaded before the
             # suspend.
             keep_off_device = worker_alive or cuda_checkpoint.suspended()
-            if not self._disable_background_workers and not keep_off_device:
+            # The task classes share these models between libraries. A vault
+            # that never started ran no task, and is closed beside the live one.
+            if self._started and not keep_off_device:
                 FaceExtractionTask.release_detection_models()
                 ImageEmbeddingTask.release_models()
-            if not self._disable_background_workers and not worker_alive:
-                # Kept by the task classes, so they would outlive this library.
-                # They are on the CPU: a suspended card does not matter.
+            if self._started and not worker_alive:
+                # On the CPU: a suspended card does not matter.
                 for task_class in (TagTask, DescriptionTask):
                     task_class.release_idle_cpu_spillover_engine(force=True)
             if self._engine:
