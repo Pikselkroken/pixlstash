@@ -469,8 +469,8 @@ def test_a_restore_writes_the_restored_captions_to_their_files(
     were, and the next scan read those in over the restored tags. The files now
     follow the restore, in the library and in a reference folder. A file edited
     outside PixlStash and not read in yet still wins, as it does over an edit.
-    A caption file PixlStash writes while the restore reads the snapshot, for an
-    earlier edit or restore, is not taken for such an outside edit."""
+    A caption file PixlStash writes while the restore is prepared, for an earlier
+    edit or restore, is not taken for such an outside edit."""
     server, owner = env["server"], env["owner"]
     restorer = server.vault.restore_service
     root = os.path.join(server.vault.image_root, f"restored-{mode}")
@@ -538,13 +538,12 @@ def test_a_restore_writes_the_restored_captions_to_their_files(
         for pic_id in ids.values():
             _give(server, pic_id, "later", description="Later.")
 
-        def read_snapshot(*args, _read=restorer._upgrade_snapshot_schema, **kwargs):
-            copy = _read(*args, **kwargs)
+        def follow_files(*args, _follow=restorer._follow_live_files, **kwargs):
+            _follow(*args, **kwargs)
             for pic_id in ids.values():
                 sync_picture_sidecar(server, pic_id)
-            return copy
 
-        monkeypatch.setattr(restorer, "_upgrade_snapshot_schema", read_snapshot)
+        monkeypatch.setattr(restorer, "_follow_live_files", follow_files)
 
         base = f"{API}/snapshots/{snapshot.id}/restore"
         if mode == "full":

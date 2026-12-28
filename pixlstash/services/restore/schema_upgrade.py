@@ -541,6 +541,34 @@ class SchemaUpgradeMixin:
         if installs_folders:
             self._merge_readded_folders(snapshot_path)
 
+    def _take_caption_times(self, snapshot_path: str) -> None:
+        """Take the times of the caption files written since the copy was made.
+
+        :meth:`_follow_live_files` did the rest. This is for the writer job of a
+        full restore, where every other write waits, so it looks at no file: one
+        on a slow drive would hold them all up.
+        """
+        live_pictures, _ = self._vault.db.run_immediate_read_task(_read_locations)
+        engine = snapshot_engine(snapshot_path)
+        try:
+            with engine.begin() as connection:
+                for pid, snap in _read_locations(connection)[0].items():
+                    live = live_pictures.get(pid)
+                    if (
+                        live is None
+                        or not _is_same_picture(snap, live)
+                        or live["file_path"] != snap["file_path"]
+                    ):
+                        continue
+                    times = tuple(
+                        f"{caption}_mtime"
+                        for caption in CAPTION_FILE_COLUMNS
+                        if live[caption] == snap[caption]
+                    )
+                    _take_live(connection, snap, live, times)
+        finally:
+            engine.dispose()
+
     def _merge_readded_folders(self, snapshot_path: str) -> None:
         """Leave one reference folder per directory in a full restore's copy.
 
