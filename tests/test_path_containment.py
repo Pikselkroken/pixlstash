@@ -2792,6 +2792,24 @@ def test_background_tasks_still_read_a_reference_folder_picture(
     }
 
 
+def test_a_folder_row_with_a_nul_does_not_stop_the_background_tasks(server, tmp_path):
+    """A restored archive can hold a reference folder whose path has a NUL. The
+    pictures of the other reference folders are still read."""
+    folder = tmp_path / "refs"
+    ok = str(folder / "ok.png")
+    _write_png(ok)
+    pid = _add_picture(server, ok, _add_reference_folder(server, str(folder)))
+    _add_reference_folder(server, str(tmp_path / "bad\x00name"))
+    vault = server.vault
+    pics = vault.db.run_task(
+        lambda s: list(s.exec(select(Picture).where(Picture.id == pid)).all())
+    )
+
+    done = OrientationTask(vault.db, pics, vault.library_picture_path)._run_task()
+
+    assert done["changed_count"] == 1
+
+
 def test_each_background_task_holds_a_picture_stored_outside_the_library(
     server, tmp_path, monkeypatch
 ):
