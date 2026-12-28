@@ -1613,7 +1613,12 @@ def register_routes(router, server):
                 server.vault.notify(EventType.CHANGED_DESCRIPTIONS, dict(announcement))
 
         # Write back description to caption sidecar when enabled.
-        sync_picture_sidecar(server, picture_id, edited_tags=edited_tags)
+        sync_picture_sidecar(
+            server,
+            picture_id,
+            edited_tags=edited_tags,
+            description_edited="description" in params,
+        )
 
         if picture is None:
             picture = safe_model_dict(pic)

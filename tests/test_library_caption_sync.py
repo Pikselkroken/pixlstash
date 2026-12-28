@@ -896,8 +896,8 @@ def test_a_retag_that_overtakes_a_file_write_keeps_the_file(env, monkeypatch):
 def test_the_captioners_answer_is_written_to_the_description_file(env):
     """The same for a new description. A file edited meanwhile is left as it
     is, and the scan reads it in. So is the file of a picture the captioner gave
-    no text."""
-    server = env["server"]
+    no text, also after a tag change, until a person clears the description."""
+    server, owner = env["server"], env["owner"]
     pictures = {"cat": ["kept"], "typed": ["kept"], "nothing": ["kept"]}
     with _captioned(server, "recaption", pictures) as made:
         ids = made.ids
@@ -924,6 +924,14 @@ def test_the_captioners_answer_is_written_to_the_description_file(env):
             "typed": "Typed by hand.",
             "nothing": "",
         }
+
+        nothing = f"{API}/pictures/{ids['nothing']}"
+        added = owner.post(f"{nothing}/tags", json={"tag": "added"})
+        assert added.status_code == 200, added.text
+        assert _beside(made.folder, "nothing") == (["added", "kept"], "An old text.")
+        cleared = owner.patch(nothing, json={"description": ""})
+        assert cleared.status_code == 200, cleared.text
+        assert _beside(made.folder, "nothing") == (["added", "kept"], "")
 
 
 _STACK_ROUTES = (

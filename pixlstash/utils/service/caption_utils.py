@@ -366,6 +366,7 @@ def sync_picture_sidecar(
     pic_id: int,
     *,
     edited_tags: Collection[str] = (),
+    description_edited: bool = False,
     reset_generation: int | None = None,
 ) -> list[dict]:
     """Write current tags and description back to their sidecar files.
@@ -393,6 +394,8 @@ def sync_picture_sidecar(
     - While a model has yet to fill in a cleared kind, its file is left alone.
       The task that stores the answer writes it; if none comes, the file
       still holds the old text rather than nothing.
+    - Only an edit of the description empties its file. A picture the captioner
+      gave no text has an empty one too, and the file may hold the last copy.
 
     A reference picture follows its folder's toggles and suffixes; a managed
     picture follows the library's own (`LibrarySettings`). Early-exits when
@@ -402,6 +405,7 @@ def sync_picture_sidecar(
         server: The Server instance providing vault/db access.
         pic_id: Primary key of the Picture.
         edited_tags: The tags the caller added to or removed from the picture.
+        description_edited: Whether the caller changed the description.
         reset_generation: ``tag_resets.current()`` as it was when the caller
             changed the tags. A picture cleared for the tagger since then can
             have lost that change, so its tags file waits. Read it before the
@@ -529,8 +533,12 @@ def sync_picture_sidecar(
                 pic_db.tags_file_mtime = new_mtime
                 dirty = True
 
-        if rf.sync_descriptions and not is_description_sentinel(pic_db.description):
-            description = description_caption_content(pic_db.description)
+        description = description_caption_content(pic_db.description)
+        if (
+            rf.sync_descriptions
+            and not is_description_sentinel(pic_db.description)
+            and (description or description_edited)
+        ):
             target = writeback_target(
                 image_path,
                 SIDECAR_TYPE_DESCRIPTION,
