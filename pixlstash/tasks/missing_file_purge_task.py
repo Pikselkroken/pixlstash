@@ -181,7 +181,9 @@ class MissingFilePurgeTask(BaseTask):
             if file_location_is_unreachable(resolved, roots, mounts):
                 unplugged += 1
                 continue
-            still_missing.append(pic)
+            # A share that came back between the two looks has the file.
+            if not os.path.isfile(resolved):
+                still_missing.append(pic)
         missing = still_missing
         if unplugged:
             logger.warning(
