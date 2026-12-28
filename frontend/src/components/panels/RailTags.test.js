@@ -1209,6 +1209,26 @@ describe("a large selection's tags (#3323)", () => {
     ).toBe("true");
   });
 
+  it("redraws its chips without going through all of them for each one", async () => {
+    const names = Array.from({ length: 60 }, (_, i) => `tag ${i}`);
+    fetchTagSummary.mockResolvedValue({
+      total: 600,
+      tags: names.map((tag) => ({ tag, count: 600, locked: 0 })),
+    });
+    const wrapper = await mountTags(ids);
+    const lookups = vi.spyOn(Array.prototype, "includes");
+    let asked;
+    try {
+      await chip(wrapper, "tag 7").find(".rail-chip__label").trigger("click");
+      asked = lookups.mock.calls.filter(([name]) => names.includes(name)).length;
+    } finally {
+      lookups.mockRestore();
+    }
+    expect(chip(wrapper, "tag 7").classes()).toContain("rail-chip--selected");
+    // A few per chip, not one per chip for every other chip (3,600).
+    expect(asked).toBeLessThan(names.length * 10);
+  });
+
   it("removes without a question: the undo notice says how many (#3858)", async () => {
     const ask = vi.spyOn(window, "confirm").mockReturnValue(false);
     try {

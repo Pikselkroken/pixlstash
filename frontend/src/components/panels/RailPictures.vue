@@ -6,15 +6,15 @@
   <div class="rail-pictures">
     <div class="rail-pictures__thumbs" aria-label="Selected pictures">
       <img
-        v-for="card in cards"
+        v-for="card in shownCards"
         :key="card.id"
         :src="card.thumbnail || pictureThumbnailUrl(card.id)"
         alt=""
         draggable="false"
         loading="lazy"
       />
-      <span v-if="ids.length > cards.length" class="rail-pictures__more"
-        >+{{ (ids.length - cards.length).toLocaleString() }}</span
+      <span v-if="ids.length > shownCards.length" class="rail-pictures__more"
+        >+{{ (ids.length - shownCards.length).toLocaleString() }}</span
       >
     </div>
 
@@ -58,6 +58,11 @@ const props = defineProps({
 const emit = defineEmits(["tags-applied"]);
 
 const BAR_MAX = 28; // px, the tallest column; the count sits over it
+// The strip draws this many pictures and counts the rest: an element each for
+// a select-all of a large library holds the window for seconds.
+const MAX_THUMBS = 200;
+
+const shownCards = computed(() => props.cards.slice(0, MAX_THUMBS));
 
 const histogram = computed(() => {
   const counts = [0, 0, 0, 0, 0, 0];
