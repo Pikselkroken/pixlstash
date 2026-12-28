@@ -2523,7 +2523,7 @@ describe("deleteReceipt", () => {
   });
 
   it("says plainly when a model lost copies before the delete failed", () => {
-    // The one refusal that has already destroyed something.
+    // A refusal that has already destroyed something.
     const text = deleteReceipt(
       0,
       [{ id: 1, reason: "partly_deleted" }],
@@ -2532,6 +2532,17 @@ describe("deleteReceipt", () => {
       1,
     );
     expect(text).toContain("lost some of its copies");
+    expect(text).not.toContain("Nothing was deleted");
+  });
+
+  it("says a file is gone when Windows deleted it for good", () => {
+    const refused = [{ id: 1, reason: "deleted_for_good" }];
+    expect(deleteReceipt(0, refused, false, "Recycle Bin", 0)).toBe(
+      "Windows deleted a file of 1 model for good instead of moving it to the Recycle Bin. The shelf still lists the model, so you can see what was lost.",
+    );
+    expect(mergeReceipt(0, refused, false, "Recycle Bin", 0)).toBe(
+      "Windows deleted a spare copy of 1 model for good instead of moving it to the Recycle Bin.",
+    );
   });
 
   it("keeps the refusals apart, because they are acted on differently", () => {

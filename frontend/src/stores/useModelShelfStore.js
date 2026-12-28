@@ -558,6 +558,12 @@ const orTooBig = (trash, n) =>
     ? `, or ${n === 1 ? "the file is" : "the files are"} too big for it`
     : "";
 
+/** Whether a refused model lost a file all the same. */
+const someWent = (refused) =>
+  (refused || []).some((item) =>
+    ["partly_deleted", "deleted_for_good"].includes(item?.reason),
+  );
+
 /**
  * Say what a merge removed, where it put it, and what it left alone.
  *
@@ -634,6 +640,11 @@ export function mergeReceipt(
     (n) => `${modelCount(n)} lost some spare copies before the removal failed.`,
   );
   note(
+    "deleted_for_good",
+    (n) =>
+      `Windows deleted a spare copy of ${modelCount(n)} for good instead of moving it to the ${trash}.`,
+  );
+  note(
     "escapes_its_folder",
     (n) =>
       `${modelCount(n)} is recorded outside its own folder. The next scan of that folder corrects it.`,
@@ -647,6 +658,7 @@ export function mergeReceipt(
     notes.push(`${modelCount(rest)} was left alone; the server said why.`);
   }
   if (!gone) {
+    if (someWent(refused)) return notes.join(" ");
     return notes.length
       ? `Nothing was removed. ${notes.join(" ")}`
       : "There was nothing to merge.";
@@ -727,6 +739,11 @@ export function deleteReceipt(
       `${modelCount(n)} lost some of ${n === 1 ? "its" : "their"} copies before the delete failed, and ${n === 1 ? "was" : "were"} kept on the shelf so you can see what is left.`,
   );
   note(
+    "deleted_for_good",
+    (n) =>
+      `Windows deleted a file of ${modelCount(n)} for good instead of moving it to the ${trash}. The shelf still lists ${n === 1 ? "the model" : "the models"}, so you can see what was lost.`,
+  );
+  note(
     "escapes_its_folder",
     (n) =>
       `${modelCount(n)} ${n === 1 ? "is" : "are"} recorded at a path outside the folder ${n === 1 ? "it belongs" : "they belong"} to; the next scan of that folder corrects it.`,
@@ -746,6 +763,7 @@ export function deleteReceipt(
   }
 
   if (!gone) {
+    if (someWent(refused)) return notes.join(" ");
     return notes.length
       ? `Nothing was deleted. ${notes.join(" ")}`
       : "Nothing to delete.";

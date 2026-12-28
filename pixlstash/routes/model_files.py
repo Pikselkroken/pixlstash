@@ -136,7 +136,12 @@ from pixlstash.utils.path_utils import (
     resolve_path_within,
 )
 from pixlstash.utils.system_utils import TRASH_NAME
-from pixlstash.utils.trash import TRASH_REFUSED, TrashPermissionError, send2trash
+from pixlstash.utils.trash import (
+    TRASH_REFUSED,
+    DeletedForGood,
+    TrashPermissionError,
+    send2trash,
+)
 from pixlstash.utils.trash_restore import NotInTrash, fingerprint, restore_from_trash
 
 logger = get_logger(__name__)
@@ -337,8 +342,10 @@ class DeleteRefusal(BaseModel):
             "row), `trash_unavailable` (this machine has no trash we can reach, "
             "or on Windows the file is too big for it; a permanent delete would "
             "still work), `partly_deleted` (some "
-            "copies went and one failed, so the rows were kept - the only "
-            "refusal that has already destroyed something) or `delete_failed` "
+            "copies went and one failed, so the rows were kept), "
+            "`deleted_for_good` (Windows deleted a file instead of moving it to "
+            "the Recycle Bin, so nothing brings it back; the rows were kept) or "
+            "`delete_failed` "
             "(nothing was removed and the server log says why)."
         )
     )
@@ -353,7 +360,10 @@ class DeleteModelsResponse(BaseModel):
         description="Ids whose files are gone and whose rows went with them, ascending."
     )
     files_removed: int = Field(
-        description="How many files were actually unlinked or trashed."
+        description=(
+            "How many files were actually unlinked or trashed. A file refused as "
+            "`deleted_for_good` is not in the trash and not counted."
+        )
     )
     permanent: bool = Field(
         description="What was done, echoed: trashed (false) or unlinked (true)."
@@ -1049,6 +1059,17 @@ def _remove(path: str, *, permanent: bool) -> bool:
     return True
 
 
+def _failure_reason(exc: OSError, done: int) -> str:
+    """The ``DeleteRefusal`` reason for *exc*, *done* copies having gone before it."""
+    if isinstance(exc, DeletedForGood):
+        return "deleted_for_good"
+    if done:
+        return "partly_deleted"
+    if isinstance(exc, TrashPermissionError):
+        return "trash_unavailable"
+    return "delete_failed"
+
+
 def _holds_only_samples(directory: str) -> bool:
     """Whether every entry is a preview the trainer wrote, and nothing else.
 
@@ -1147,6 +1168,8 @@ def _remove_samples(model_path: str, *, permanent: bool) -> bool:
         return True
     except FileNotFoundError:
         logger.debug("No samples directory at %s to remove.", directory)
+    except DeletedForGood as exc:
+        logger.warning("An undo cannot bring back %s: %s", directory, exc)
     except (TrashPermissionError, OSError) as exc:
         logger.warning(
             "Deleted %s but could not remove its training previews at %s: %s. "
@@ -1515,16 +1538,6 @@ def create_router(server) -> APIRouter:
                     # the refusal says which of the two happened - "could not be
                     # deleted" over a model that lost half its copies is the one
                     # sentence a reader must not be given.
-                    partly = done > 0
-                    reason = (
-                        "partly_deleted"
-                        if partly
-                        else (
-                            "trash_unavailable"
-                            if isinstance(exc, TrashPermissionError)
-                            else "delete_failed"
-                        )
-                    )
                     logger.error(
                         "Could not delete %s (%s). Model %s keeps its rows; %d "
                         "of its %d copies were already removed, and a rescan of "
@@ -1536,7 +1549,9 @@ def create_router(server) -> APIRouter:
                         len(paths),
                         exc_info=not isinstance(exc, TrashPermissionError),
                     )
-                    refused.append({"id": model_id, "reason": reason})
+                    refused.append(
+                        {"id": model_id, "reason": _failure_reason(exc, done)}
+                    )
                 else:
                     deleted.append(model_id)
                     emptied[model_id] = [
@@ -1790,15 +1805,8 @@ def create_router(server) -> APIRouter:
                             # not.
                             _warn_about_samples(path)
                     except (TrashPermissionError, OSError) as exc:
-                        reason = (
-                            "partly_deleted"
-                            if done
-                            else (
-                                "trash_unavailable"
-                                if isinstance(exc, TrashPermissionError)
-                                else "delete_failed"
-                            )
-                        )
+                        # The copy Windows deleted for good went too.
+                        went = done + isinstance(exc, DeletedForGood)
                         logger.error(
                             "Could not remove %s (%s). Model %s keeps every copy "
                             "it still has; the %d of its %d redundant copies that "
@@ -1806,7 +1814,7 @@ def create_router(server) -> APIRouter:
                             paths[done],
                             exc,
                             model_id,
-                            done,
+                            went,
                             len(paths),
                             exc_info=not isinstance(exc, TrashPermissionError),
                         )
@@ -1815,8 +1823,10 @@ def create_router(server) -> APIRouter:
                         # `present` would draw the owner a broken row for a file
                         # they successfully removed - and lose, for exactly those
                         # copies, the record the whole design rests on.
-                        _mark_removed(server.hub, plan["remove"][:done])
-                        refused.append({"id": model_id, "reason": reason})
+                        _mark_removed(server.hub, plan["remove"][:went])
+                        refused.append(
+                            {"id": model_id, "reason": _failure_reason(exc, done)}
+                        )
                     else:
                         merged.append(model_id)
                         _mark_removed(server.hub, plan["remove"])
@@ -2039,9 +2049,11 @@ def create_router(server) -> APIRouter:
                     exc,
                     exc_info=True,
                 )
+                what = "remove" if payload.permanent else "move"
+                where = "" if payload.permanent else f" to the {TRASH_NAME}"
                 raise HTTPException(
                     status_code=500,
-                    detail=f"Could not remove {subpath!r}: {exc.strerror or exc}",
+                    detail=f"Could not {what} {subpath!r}{where}: {exc.strerror or exc}",
                 ) from exc
             # Re-read after the bytes went, so a row a scan added meanwhile goes
             # too rather than naming a file that is not there.

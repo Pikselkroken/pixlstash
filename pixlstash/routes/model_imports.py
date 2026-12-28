@@ -582,7 +582,10 @@ def create_router(server) -> APIRouter:
             )
             raise HTTPException(
                 status_code=500,
-                detail=f"Could not remove {run_name!r}: {exc.strerror or exc}",
+                detail=(
+                    f"Could not move {run_name!r} to the {TRASH_NAME}: "
+                    f"{exc.strerror or exc}"
+                ),
             ) from exc
         finally:
             SHELF_IO_LOCK.release()

@@ -77,6 +77,10 @@ _recycler = ThreadPoolExecutor(max_workers=1, thread_name_prefix="recycle-bin")
 _first_capacity: dict[str, int] = {}
 
 
+class DeletedForGood(OSError):
+    """Windows deleted the item instead of moving it to the Recycle Bin."""
+
+
 def send2trash(path: str | os.PathLike) -> None:
     """Move *path* to the system trash; it is never deleted for good.
 
@@ -86,6 +90,8 @@ def send2trash(path: str | os.PathLike) -> None:
     Raises:
         TrashPermissionError: There is no trash that can take the item, which
             is still where it was.
+        DeletedForGood: Windows deleted the item anyway. It is gone, so the
+            answer to the user must not say it was kept.
         OSError: The item could not be moved, a file in use for example.
     """
     if sys.platform == "win32":
@@ -166,8 +172,6 @@ class _DeletionSink:
         return _E_ABORT
 
     def _post_delete(self, _this, _flags, _item, result, in_bin):
-        if self.refused:
-            return 0
         if result < 0:
             self.error = result
         elif in_bin:
@@ -203,12 +207,10 @@ def _recycle(path: str) -> None:
     result, aborted = _delete_through_shell(shell_path, sink)
     if sink.deleted:
         logger.error(
-            "Windows deleted %s for good although it had said it would recycle it.",
+            "Windows deleted %s for good instead of moving it to the Recycle Bin.",
             path,
         )
-        raise OSError(
-            None, "Windows deleted it instead of moving it to the Recycle Bin", path
-        )
+        raise DeletedForGood(None, "Windows deleted it for good instead", path)
     if sink.refused:
         logger.warning("Kept %s: Windows would have deleted it for good.", path)
         raise _refusal(path)

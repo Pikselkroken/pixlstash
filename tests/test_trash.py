@@ -16,7 +16,12 @@ from types import SimpleNamespace
 import pytest
 
 from pixlstash.utils import trash
-from pixlstash.utils.trash import TRASH_REFUSED, TrashPermissionError, send2trash
+from pixlstash.utils.trash import (
+    TRASH_REFUSED,
+    DeletedForGood,
+    TrashPermissionError,
+    send2trash,
+)
 
 _MIB = 1 << 20
 _WILL_RECYCLE = 0x80
@@ -31,7 +36,7 @@ class _FakeShell:
         self.bin_dir = bin_dir
         self.has_bin = True  # what the volume says before the operation
         self.recycles = True  # the flag PreDeleteItem carries
-        self.deletes_anyway = False  # recycles the flag, not the item
+        self.deletes_anyway = False  # whatever it said, or the sink answered
         self.failure = 0
         self.performed = 0
         self._item = ctypes.create_unicode_buffer(32768)
@@ -77,7 +82,8 @@ class _FakeShell:
                 ctypes.c_void_p(self._shell_item if in_bin else None),
             )
 
-        if trash._call(self._sink, 11, flags, item) < 0:
+        vetoed = trash._call(self._sink, 11, flags, item) < 0
+        if vetoed and not self.deletes_anyway:
             post(_USER_CANCELLED, False)
             return _USER_CANCELLED
         if self.failure:
@@ -198,12 +204,14 @@ def test_a_bin_made_bigger_does_not_count_until_a_restart(shell, tmp_path, monke
     assert big.exists() and shell.performed == 1
 
 
-def test_a_delete_windows_made_anyway_is_never_a_success(shell, item):
+@pytest.mark.parametrize("recycles", [True, False], ids=["promised", "vetoed"])
+def test_a_delete_windows_made_anyway_says_the_item_is_gone(shell, item, recycles):
+    """Not the refusal, whose answer says the item is still there."""
     shell.deletes_anyway = True
-    with pytest.raises(OSError, match="deleted it instead") as gone:
+    shell.recycles = recycles
+    with pytest.raises(DeletedForGood):
         send2trash(str(item))
-    # Not the refusal, whose answer says the item is still there.
-    assert not isinstance(gone.value, TrashPermissionError)
+    assert not item.exists()
 
 
 def test_a_file_in_use_is_an_error_that_says_so(shell, item, monkeypatch):

@@ -278,7 +278,8 @@ def install(comfyui_url: Optional[str]) -> dict:
                 _discard_partial(partial)
                 raise PackInstallRefused(
                     f"Could not move the older copy at {folder} to the trash "
-                    f"({exc}). Remove it yourself, then install again."
+                    f"({exc}). If it is still there, remove it yourself. "
+                    "Then install again."
                 ) from exc
             replaced.append(str(folder))
     try:

@@ -11677,9 +11677,11 @@ longer wants was a file manager and then a rescan.
   a bin switched off and a folder over the bin's size. **A single file over the bin's
   size is the exception:** the shell flags it as recyclable and deletes it anyway, so
   the helper compares its size with the bin's (`MaxCapacity` in the registry, or
-  Windows' default for a bin never used) before it asks. The shell reads that size
+  Windows' default for a bin never used) before it asks, and keeps a file on a volume
+  without a name, whose bin size it cannot read. The shell reads that size
   once per process, so a bin made bigger counts after a restart. An item the shell
-  deletes against its own flag is an `OSError` that says so, never a success.
+  deletes all the same is `DeletedForGood`, never a success: the shelf's delete and
+  merge answer `deleted_for_good`, and the merge marks that copy `removed`.
 - **Only the folders whose contents are the owner's.** `user`, and the
   `managed` store PixlStash keeps for files it was *given* — which is where
   `Add file` and an import land, so a shelf that could not delete from it could
@@ -11733,7 +11735,8 @@ longer wants was a file manager and then a rescan.
   file nothing on the shelf can see, which is the tombstone invariant the
   mover's ordering exists to protect, read in the other direction. A model whose
   unlink fails keeps its rows; the refusal distinguishes `delete_failed`
-  (nothing went) from **`partly_deleted`** (some copies went and one did not),
+  (nothing went) from **`partly_deleted`** (some copies went and one did not)
+  and from `deleted_for_good` (Windows deleted one instead of recycling it),
   because "could not be deleted" over a model that has already lost half its
   copies is the one sentence this route must not produce.
 - **The gate reads share one transaction, and the purge has a gate of its own.**
@@ -11822,9 +11825,9 @@ follows from it.
   verbatim, including the refusal of a model with an `unreachable` copy (an
   unplugged drive is not a deletion, and the shelf cannot know whether the copy
   on it is one of the two being reduced to one), `_contained_path` containment,
-  the same `trash_unavailable`/`partly_deleted`/`delete_failed` reporting, and the
-  same `SHELF_IO_LOCK` slot — which the ComfyUI read is deliberately **outside**,
-  because a 15 s-per-phase HTTP call inside it refuses every move, import, add and
+  the same `trash_unavailable`/`partly_deleted`/`deleted_for_good`/`delete_failed`
+  reporting, and the same `SHELF_IO_LOCK` slot — which the ComfyUI read is
+  deliberately **outside**, because a 15 s-per-phase HTTP call inside it refuses every move, import, add and
   delete on the machine for the duration, with a sentence about a move that is not
   running.
 - **A `<stem>_samples/` directory does NOT go with the copy**, which is the one
