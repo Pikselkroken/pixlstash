@@ -224,7 +224,8 @@ class DescriptionTask(BaseTask):
             picture_ids,
         )
 
-        self.release_idle_cpu_spillover_engine(force=False)
+        if not self._cpu_spillover_enabled:
+            self.release_idle_cpu_spillover_engine(force=False)
         active_workflow = self._workflow
         cpu_spillover_engine = None
         if self._cpu_spillover_enabled:
@@ -281,9 +282,9 @@ class DescriptionTask(BaseTask):
             raise
         finally:
             if cpu_spillover_engine is not None:
-                with self._cpu_spillover_lock:
-                    self._cpu_spillover_last_used_at = time.perf_counter()
-                self.release_idle_cpu_spillover_engine(force=False)
+                # On the class, where the next batch looks: not on this task.
+                with DescriptionTask._cpu_spillover_lock:
+                    DescriptionTask._cpu_spillover_last_used_at = time.perf_counter()
 
         # Blanking is how a picture the model genuinely cannot caption stops
         # being retried for ever - MissingDescriptionFinder selects only NULL

@@ -293,6 +293,74 @@ def test_a_reused_cpu_copy_reads_the_pictures_of_the_open_library(monkeypatch):
 
 
 @pytest.mark.parametrize("task_class", [TagTask, DescriptionTask])
+def test_one_cpu_copy_serves_every_batch_that_moves_to_the_cpu(monkeypatch, task_class):
+    """A batch of more than 8 s closed the copy when it ended, and so did a wait
+    of more than 8 s before the next one: each batch loaded the model again."""
+    from pixlstash.inference.engine import InferenceEngine
+
+    loaded, closed = [], []
+
+    def an_hour_passes():
+        monkeypatch.setattr(
+            task_class, "_cpu_spillover_last_used_at", time.perf_counter() - 3600
+        )
+
+    class _CpuCopy:
+        def __init__(self):
+            loaded.append(self)
+
+        def set_tagger_settings(self, settings):
+            pass
+
+        def set_undesired_tags(self, tags):
+            pass
+
+        def close(self):
+            closed.append(self)
+
+        @property
+        def workflow(self):
+            an_hour_passes()  # in the batch, which reads this when it begins
+            return workflow
+
+        tagging_workflow = description_workflow = workflow
+
+    workflow = types.SimpleNamespace(
+        tagger_settings={},
+        undesired_tags=(),
+        generate_batch=lambda pictures, **_kwargs: {},
+        active_plugin_name=lambda override: "pixlstash_tagger",
+        pixlstash_tagger_image_size_quality_crop=lambda: 448,
+        whole_face_crop=lambda: False,
+    )
+    monkeypatch.setattr(InferenceEngine, "create", lambda **_kwargs: _CpuCopy())
+    monkeypatch.setattr(task_class, "_cpu_spillover_engine", None)
+    db = types.SimpleNamespace(
+        image_root="/home/me", run_immediate_read_task=lambda *_args: set()
+    )
+
+    def run_a_batch(on_the_cpu):
+        task = task_class(db, workflow, [])
+        task._cpu_spillover_enabled = on_the_cpu
+        if task_class is TagTask:
+            task._tag_pictures_batch()
+        else:
+            task._generate_descriptions_batch([])
+
+    run_a_batch(on_the_cpu=True)
+    assert closed == [], "closed after a long batch"
+    run_a_batch(on_the_cpu=False)
+    assert closed == [], "closed by a GPU batch right after it was used"
+    an_hour_passes()
+    run_a_batch(on_the_cpu=True)
+    assert len(loaded) == 1, "loaded again after a long wait"
+
+    an_hour_passes()
+    run_a_batch(on_the_cpu=False)
+    assert closed == loaded, "kept although the batches are back on the GPU"
+
+
+@pytest.mark.parametrize("task_class", [TagTask, DescriptionTask])
 def test_unloading_every_model_closes_the_cpu_copies_too(
     monkeypatch, install_plugins, task_class
 ):

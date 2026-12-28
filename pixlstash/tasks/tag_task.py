@@ -1101,7 +1101,8 @@ class TagTask(BaseTask):
             pic_by_path[file_path] = pic
 
         tagged_pictures = []
-        self.release_idle_cpu_spillover_engine(force=False)
+        if not self._cpu_spillover_enabled:
+            self.release_idle_cpu_spillover_engine(force=False)
         active_workflow: TaggingWorkflow = self._tagging_workflow
         cpu_spillover_engine = None
         if self._cpu_spillover_enabled:
@@ -1461,9 +1462,9 @@ class TagTask(BaseTask):
                         )
         finally:
             if cpu_spillover_engine is not None:
-                with self._cpu_spillover_lock:
-                    self._cpu_spillover_last_used_at = time.perf_counter()
-                self.release_idle_cpu_spillover_engine(force=False)
+                # On the class, where the next batch looks: not on this task.
+                with TagTask._cpu_spillover_lock:
+                    TagTask._cpu_spillover_last_used_at = time.perf_counter()
 
         return tagged_pictures
 
