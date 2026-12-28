@@ -409,11 +409,17 @@ def read_vault_uuid(folder: str) -> Optional[str]:
         return None
 
 
-def read_vault_folder_roots(folder: str) -> list[str]:
+def read_vault_folder_roots(
+    folder: str, kinds: tuple[str, ...] = ("import_folder", "reference_folder")
+) -> list[str]:
     """The watch (import) and reference folders the library at *folder* records.
 
     Read-only, straight from the vault file, so the answer covers every
     registered library rather than only the one the server has open.
+
+    Args:
+        folder: The library's folder.
+        kinds: The tables to read, for a caller that needs one kind only.
 
     Returns:
         The folders as stored; empty when the folder holds no vault file (an
@@ -447,7 +453,7 @@ def read_vault_folder_roots(folder: str) -> list[str]:
             }
             return [
                 row[0]
-                for table in ("import_folder", "reference_folder")
+                for table in kinds
                 if table in tables
                 for row in conn.execute(f"SELECT folder FROM {table}")
                 if row[0]

@@ -16,6 +16,7 @@ from pixlstash.db_models.picture import Picture
 from pixlstash.event_types import EventType
 from pixlstash.pixl_logging import get_logger
 from pixlstash.tasks.missing_watch_folder_import_finder import (
+    other_libraries_reference_folders,
     watch_folder_missing,
     watch_folder_overlap_roots,
     watch_folder_refusal,
@@ -164,6 +165,9 @@ def create_router(server) -> APIRouter:
         overlap_roots = functools.cache(
             functools.partial(watch_folder_overlap_roots, server.vault)
         )
+        others_reference_folders = functools.cache(
+            functools.partial(other_libraries_reference_folders, server.vault)
+        )
         responses = []
         for folder in folders:
             count, latest = stats_by_folder.get(folder.folder, (0, None))
@@ -172,7 +176,7 @@ def create_router(server) -> APIRouter:
             )
             if not response.missing:
                 _, response.refused = watch_folder_refusal(
-                    folder, folders, overlap_roots
+                    folder, folders, overlap_roots, others_reference_folders
                 )
             responses.append(response)
         return ImportFoldersListResponse(folders=responses)

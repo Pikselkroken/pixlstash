@@ -14,9 +14,11 @@ from pixlstash.pixl_logging import get_logger
 from pixlstash.utils.image_processing.video_utils import VideoUtils
 from pixlstash.utils.library_roots import (
     ADDED_FOLDER_OVERLAPS_LIBRARY_DETAIL,
+    ADDED_FOLDER_WOULD_DELETE_ANOTHER_LIBRARYS_FILES_DETAIL,
     ROOTS_UNAVAILABLE_DETAIL,
     added_folder_overlaps_folder_detail,
     library_folders,
+    other_libraries_watch_and_reference_folders,
     overlapping_folder,
 )
 from pixlstash.utils.media_files import (
@@ -70,10 +72,23 @@ def watch_folder_overlap_roots(vault) -> tuple[list[str], tuple[str, ...]] | Non
         return None
 
 
+def other_libraries_reference_folders(vault) -> list[str] | None:
+    """The reference folders of every registered library but *vault*'s, or None
+    when one of those libraries cannot be read just now."""
+    try:
+        return other_libraries_watch_and_reference_folders(
+            LibraryRegistry(vault.hub), vault, ("reference_folder",)
+        )
+    except Exception as exc:
+        logger.warning("Could not read the other libraries' reference folders: %s", exc)
+        return None
+
+
 def watch_folder_refusal(
     entry: ImportFolder,
     watch_folders: list[ImportFolder],
     overlap_roots: Callable[[], tuple[list[str], tuple[str, ...]] | None] | None,
+    others_reference_folders: Callable[[], list[str] | None] | None,
 ) -> tuple[str, str | None]:
     """Where the watch folder *entry* leads now, and why the scan may not walk
     it, or None.
@@ -87,6 +102,9 @@ def watch_folder_refusal(
 
     A folder the server may not list or enter is refused too. The add does not
     check that, so a folder whose permissions are set later can still be added.
+    So is a folder that deletes after import and overlaps another library's
+    reference folder, whose files that library shows from where they are. The add
+    does not check that either, since deleting can be turned on later.
 
     Args:
         entry: The watch folder's row.
@@ -94,6 +112,9 @@ def watch_folder_refusal(
             others.
         overlap_roots: Gives :func:`watch_folder_overlap_roots` for this pass,
             read once by the caller; None checks the path rules only.
+        others_reference_folders: Gives
+            :func:`other_libraries_reference_folders` the same way; asked only
+            for a folder that deletes after import.
 
     Returns:
         ``(resolved, refusal)``, as
@@ -111,12 +132,18 @@ def watch_folder_refusal(
     libraries, reference_roots = roots
     others = [row.folder for row in watch_folders if row.id != entry.id]
     found = overlapping_folder(resolved, libraries, [*others, *reference_roots])
-    if found is None:
-        return resolved, None
-    root, is_library = found
-    if is_library:
-        return resolved, ADDED_FOLDER_OVERLAPS_LIBRARY_DETAIL
-    return resolved, added_folder_overlaps_folder_detail(root)
+    if found is not None:
+        root, is_library = found
+        if is_library:
+            return resolved, ADDED_FOLDER_OVERLAPS_LIBRARY_DETAIL
+        return resolved, added_folder_overlaps_folder_detail(root)
+    if entry.delete_after_import and others_reference_folders is not None:
+        theirs = others_reference_folders()
+        if theirs is None:
+            return resolved, ROOTS_UNAVAILABLE_DETAIL
+        if overlapping_folder(resolved, [], theirs) is not None:
+            return resolved, ADDED_FOLDER_WOULD_DELETE_ANOTHER_LIBRARYS_FILES_DETAIL
+    return resolved, None
 
 
 class MissingWatchFolderImportFinder(BaseTaskFinder):
@@ -233,10 +260,13 @@ class MissingWatchFolderImportFinder(BaseTaskFinder):
         unstorable_before = self._unstorable_by_folder
         self._unstorable_by_folder = {}
         # Read when the first folder needs them, then kept for the pass.
-        overlap_roots = None
+        overlap_roots = others_reference_folders = None
         if self._vault is not None:
             overlap_roots = functools.cache(
                 functools.partial(watch_folder_overlap_roots, self._vault)
+            )
+            others_reference_folders = functools.cache(
+                functools.partial(other_libraries_reference_folders, self._vault)
             )
         elif not self._said_no_vault:
             logger.warning(
@@ -259,7 +289,7 @@ class MissingWatchFolderImportFinder(BaseTaskFinder):
             # path that was checked, so a link in the saved path that is
             # re-pointed after the check is not followed.
             resolved, refusal = watch_folder_refusal(
-                entry, watch_folders, overlap_roots
+                entry, watch_folders, overlap_roots, others_reference_folders
             )
             if refusal is not None:
                 if refused_before.get(int(entry.id)) != refusal:
