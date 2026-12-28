@@ -23,6 +23,7 @@ import re
 import sqlite3
 import tempfile
 import threading
+from contextlib import contextmanager
 from types import SimpleNamespace
 
 import pytest
@@ -2990,6 +2991,30 @@ def _picture_walks(plan: list[str]) -> list[str]:
     ]
 
 
+@contextmanager
+def _explained_reads(server, marker: str):
+    """Collect the plan of every SELECT naming *marker*, on its own connection."""
+    engine = server.vault.db._engine
+    plans: list[list[str]] = []
+
+    def explain(_conn, cursor, statement, parameters, _context, executemany):
+        collapsed = " ".join(statement.split()).lower()
+        if executemany or not collapsed.startswith("select"):
+            return
+        if marker not in collapsed:
+            return
+        rows = cursor.connection.execute(
+            "EXPLAIN QUERY PLAN " + statement, parameters
+        ).fetchall()
+        plans.append([str(row[-1]) for row in rows])
+
+    event.listen(engine, "after_cursor_execute", explain)
+    try:
+        yield plans
+    finally:
+        event.remove(engine, "after_cursor_execute", explain)
+
+
 def test_the_dry_run_reads_members_through_their_group_not_the_library(server):
     """The preview's member read must cost the groups, not the library.
 
@@ -3011,27 +3036,10 @@ def test_the_dry_run_reads_members_through_their_group_not_the_library(server):
     _seed(server, specs)
     _scan(server)
 
-    engine = server.vault.db._engine
-    plans: list[list[str]] = []
-
-    def explain(_conn, cursor, statement, parameters, _context, executemany):
-        collapsed = " ".join(statement.split()).lower()
-        if executemany or not collapsed.startswith("select"):
-            return
-        if "_pixlstash_dry_run_" not in collapsed:
-            return
-        rows = cursor.connection.execute(
-            "EXPLAIN QUERY PLAN " + statement, parameters
-        ).fetchall()
-        plans.append([str(row[-1]) for row in rows])
-
-    event.listen(engine, "after_cursor_execute", explain)
-    try:
+    with _explained_reads(server, "_pixlstash_dry_run_") as plans:
         report = _run(
             server, verdicts.bulk_auto_stack_in_session, None, None, True, None
         )
-    finally:
-        event.remove(engine, "after_cursor_execute", explain)
 
     assert report["dry_run_summary"]["groups"] == 3
     assert plans, "the summary ran no statement over its scopes"
@@ -3043,6 +3051,19 @@ def test_the_dry_run_reads_members_through_their_group_not_the_library(server):
     ), plans
     # ...and no statement walks the library to find them.
     assert [walk for plan in plans for walk in _picture_walks(plan)] == [], plans
+
+
+def test_stack_facts_are_read_through_the_stack_not_the_library(server):
+    """A verdict asks for the stacks of one group, a queue page for fifty.
+
+    With ``deleted`` as an equality term, SQLite reached a page's stacks through
+    ``ix_picture_deleted`` and read every live picture.
+    """
+    with _explained_reads(server, "stack_id in") as plans:
+        _run(server, tiers.load_stack_facts, range(1, 61))
+
+    assert len(plans) == 1
+    assert _picture_walks(plans[0]) == [], plans
 
 
 def test_the_dry_run_leaves_out_a_member_scrapheaped_after_the_scan(server):
@@ -3433,12 +3454,10 @@ def test_auto_stack_keeps_the_leader_of_a_stack_an_earlier_page_touched(server):
     assert leaders == [stacked_a]
 
 
-def test_auto_stack_ignores_a_stack_only_an_undone_page_touched(server):
+def test_auto_stack_keeps_the_leader_when_the_earlier_page_was_undone(server):
     """The same paged run, but the first page is undone before the second page
-    runs under the same batch id, and the first group is left off it. Its
-    verdict is reopened, so the run has touched nothing the second group holds,
-    and the second group keeps its own preselection, as a group no page touched
-    does.
+    runs under the same batch id, and the first group is left off it. The second
+    group is applied alone, still under the cover of the user's stack.
     """
     stacked_a, stacked_b, copy_a, copy_b = _seed(
         server,

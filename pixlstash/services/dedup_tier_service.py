@@ -1198,7 +1198,7 @@ class StackFacts:
         return self.member_ids[0]
 
 
-def _stack_member_order_key(
+def stack_member_order_key(
     picture_id: int,
     stack_position: Optional[int],
     score: Optional[int],
@@ -1253,6 +1253,9 @@ def load_stack_facts(
     ] = {}
     for start in range(0, len(ordered), ID_CHUNK):
         chunk = ordered[start : start + ID_CHUNK]
+        # ``is_not(True)``, not ``is_(False)``: SQLite (no ANALYZE statistics)
+        # would take ``ix_picture_deleted`` for that and walk every live picture
+        # for a handful of stacks.
         rows = session.exec(
             select(
                 Picture.id,
@@ -1264,7 +1267,7 @@ def load_stack_facts(
                 Picture.thumbnail_height,
                 Picture.orientation,
                 Picture.file_path,
-            ).where(Picture.stack_id.in_(chunk), Picture.deleted.is_(False))
+            ).where(Picture.stack_id.in_(chunk), Picture.deleted.is_not(True))
         ).all()
         for (
             picture_id,
@@ -1278,7 +1281,7 @@ def load_stack_facts(
             file_path,
         ) in rows:
             rows_by_stack[int(stack_id)].append(
-                _stack_member_order_key(picture_id, stack_position, score, created_at)
+                stack_member_order_key(picture_id, stack_position, score, created_at)
             )
             thumbnails[int(picture_id)] = (
                 thumbnail_width,
