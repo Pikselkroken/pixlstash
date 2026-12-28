@@ -28,6 +28,7 @@ from pixlstash.utils.service.filter_helpers import (
     project_membership_exists_clause,
     project_unassigned_clause,
 )
+from pixlstash.utils.service.scope_table import scope_id_subquery
 
 logger = get_logger(__name__)
 
@@ -162,7 +163,7 @@ def fetch_signature_tags(
     def _fetch(session) -> list[str]:
         rows = session.exec(
             select(Tag.tag)
-            .where(Tag.picture_id.in_(member_ids))
+            .where(Tag.picture_id.in_(scope_id_subquery(session, member_ids)))
             .where(Tag.tag.is_not(None))
             .where(
                 ~Tag.tag.like(
@@ -245,7 +246,9 @@ def fetch_face_candidates(
         if candidate_ids is not None:
             if not candidate_ids:
                 return []
-            query = query.where(Face.picture_id.in_(candidate_ids))
+            query = query.where(
+                Face.picture_id.in_(scope_id_subquery(session, candidate_ids))
+            )
 
         rows = session.execute(query).all()
         if model_pack:
@@ -427,7 +430,7 @@ def fetch_candidate_clip_embeddings(
             .where(Picture.image_embedding.is_not(None))
         )
         if candidate_ids is not None:
-            stmt = stmt.where(Picture.id.in_(candidate_ids))
+            stmt = stmt.where(Picture.id.in_(scope_id_subquery(session, candidate_ids)))
         return session.exec(stmt).all()
 
     rows = db.run_immediate_read_task(_query)
