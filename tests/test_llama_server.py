@@ -34,6 +34,7 @@ from pixlstash.tagger_plugins.llama_server import (
     LlamaServer,
     LlamaServerError,
 )
+from pixlstash.utils.accelerator import Gpu
 
 posix_only = pytest.mark.skipif(
     os.name == "nt", reason="the stand-in server is a script run by its shebang"
@@ -638,13 +639,43 @@ def test_the_cpu_runs_one_picture_at_a_time_and_a_card_runs_a_batch():
     assert joycaption.JoyCaptionService("cuda")._slots_for(8) == 8
 
 
-def test_the_larger_file_and_more_slots_cost_more():
+def test_the_larger_file_and_more_slots_cost_more(monkeypatch):
+    monkeypatch.setattr(joycaption, "device_memory", lambda _device: None)
     plugin = joycaption.JoyCaptionPlugin()
     q4 = plugin.estimated_vram_mb(1, {"precision": "q4_k", "tag_batch_size": 1})
     q8 = plugin.estimated_vram_mb(1, {"precision": "q8_0", "tag_batch_size": 1})
     wide = plugin.estimated_vram_mb(1, {"precision": "q4_k", "tag_batch_size": 8})
-    assert joycaption._BASE_VRAM_MB <= q4 < q8
+    assert joycaption._WEIGHTS["q4_k"].size_mb < q4 < q8
     assert wide > q4
+
+
+@pytest.mark.parametrize("precision, in_ram_mb", [("q4_k", 281), ("q8_0", 532)])
+def test_the_token_embeddings_count_only_where_the_gpu_works_in_ram(
+    monkeypatch, precision, in_ram_mb
+):
+    """llama.cpp keeps them in RAM beside a card, so they take no VRAM there."""
+    plugin = joycaption.JoyCaptionPlugin()
+    asked = {"precision": precision, "tag_batch_size": 1}
+    monkeypatch.setattr(joycaption, "is_apple_silicon", lambda: False)
+    on_a_card = plugin.estimated_vram_mb(1, asked)
+    monkeypatch.setattr(joycaption, "is_apple_silicon", lambda: True)
+
+    assert plugin.estimated_vram_mb(1, asked) - on_a_card == in_ram_mb
+
+
+@pytest.mark.parametrize(
+    "card_mb, slots", [(4096, 1), (8188, 1), (10240, 4), (0, 4), (None, 4)]
+)
+def test_a_card_of_8_gb_or_less_works_on_one_picture_at_a_time(
+    monkeypatch, card_mb, slots
+):
+    """Also when the settings file already holds the default of 4."""
+    card = Gpu("card", card_mb, 0) if card_mb is not None else None
+    monkeypatch.setattr(joycaption, "device_memory", lambda _device: card)
+
+    plugin = joycaption.JoyCaptionPlugin()
+    assert plugin.effective_batch_size({"tag_batch_size": 4}) == slots
+    assert plugin.effective_batch_size({}) == slots
 
 
 def test_needs_download_asks_about_the_chosen_file(monkeypatch):
@@ -953,7 +984,10 @@ def test_a_server_that_died_fails_the_batch_instead_of_clearing_captions(tmp_pat
         _loaded(answer).tag_images(paths, {"tag_batch_size": 2})
 
 
-def test_tags_come_back_for_the_right_pictures_in_a_parallel_batch(tmp_path):
+def test_tags_come_back_for_the_right_pictures_in_a_parallel_batch(
+    tmp_path, monkeypatch
+):
+    monkeypatch.setattr(joycaption, "device_memory", lambda _device: None)
     colors = {"red": (255, 0, 0), "green": (0, 128, 0), "blue": (0, 0, 255)}
     sizes = set()
 

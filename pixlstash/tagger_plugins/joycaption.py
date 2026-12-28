@@ -17,6 +17,7 @@ import base64
 import hashlib
 import io
 import json
+import math
 import os
 import tempfile
 import threading
@@ -33,8 +34,10 @@ from pixlstash.tagger_plugins import llama_server
 from pixlstash.tagger_plugins.base import TagResult, TaggerPlugin
 from pixlstash.tagger_plugins.llama_server import LlamaServer, LlamaServerError
 from pixlstash.utils.accelerator import (
+    CUDA,
     MPS,
     accelerator_total_memory_mb,
+    device_memory,
     is_apple_silicon,
     physical_memory_mb,
 )
@@ -119,7 +122,11 @@ _PER_IMAGE_VRAM_MB = _CONTEXT_PER_SLOT * 128 // 1024
 # Q4_K and one slot, that was 320 MB, 154 of them llama.cpp's compute buffers.
 # No GPU was measured, so this keeps more room.
 _COMPUTE_MB = 600
-_BASE_VRAM_MB = _WEIGHTS[DEFAULT_PRECISION].size_mb + _PROJECTOR.size_mb + _COMPUTE_MB
+# The size of ``token_embd.weight``. llama.cpp keeps it in RAM, also when every
+# layer runs on a card.
+_EMBEDDINGS_MB = {"q4_k": 281, "q8_0": 532}
+# Below this a card was sold as 8 GB or less.
+_ONE_SLOT_CARD_MB = 9 * 1024
 # On the CPU every layer runs there, so the most a description waits is longer.
 _CPU_ANSWER_TIMEOUT_S = 1800.0
 _GPU_ANSWER_TIMEOUT_S = 300.0
@@ -163,13 +170,28 @@ def footprint_mb(precision: str, slots: int) -> int:
     )
 
 
+def _gpu_footprint_mb(precision: str, slots: int) -> int:
+    """The part of :func:`footprint_mb` in the GPU's memory; on a Mac, all of it."""
+    whole_mb = footprint_mb(precision, slots)
+    if is_apple_silicon():
+        return whole_mb
+    return whole_mb - _EMBEDDINGS_MB[resolve_precision(precision)]
+
+
 def _default_tag_batch_size() -> int:
     """One picture at a time where the GPU's memory is the machine's only RAM."""
     return 1 if is_apple_silicon() else 4
 
 
 def _tag_batch_size(parameters: dict[str, Any] | None) -> int:
-    """The ``tag_batch_size`` setting, or this machine's default."""
+    """The ``tag_batch_size`` setting, or this machine's default.
+
+    Always 1 on a card of 8 GB or less: Q4_K with one slot is all that fits
+    the highest VRAM limit there. Descriptions use one slot anyway.
+    """
+    card = device_memory(CUDA)
+    if card is not None and 0 < card.total_mb < _ONE_SLOT_CARD_MB:
+        return 1
     default = _default_tag_batch_size()
     return max(1, int((parameters or {}).get("tag_batch_size", default)))
 
@@ -602,15 +624,21 @@ def _precision_help() -> str:
     the OS and everything else running, so the same numbers mean something much
     worse, which is worth saying where the choice is made.
     """
-    q4 = footprint_mb("q4_k", 1) / 1024.0
-    q8 = footprint_mb("q8_0", 1) / 1024.0
+    q4 = _gpu_footprint_mb("q4_k", 1) / 1024.0
+    q8 = _gpu_footprint_mb("q8_0", 1) / 1024.0
     base = (
         f"Quantisation of the model file. Q4_K needs about {q4:.0f} GB of "
         f"device memory and Q8_0 about {q8:.0f} GB. Q8_0 is a little more "
         "accurate and a larger download."
     )
     if not is_apple_silicon():
-        return base
+        slots = _tag_batch_size(None)
+        q4_limit = math.ceil(_gpu_footprint_mb("q4_k", slots) / 1024)
+        q8_limit = math.ceil(_gpu_footprint_mb("q8_0", slots) / 1024)
+        return (
+            f"{base} With the default tag batch size, set PixlStash's VRAM limit "
+            f"to at least {q4_limit} GB for Q4_K and {q8_limit} GB for Q8_0."
+        )
     ram_gb = physical_memory_mb() / 1024.0
     machine = f"this {ram_gb:.0f} GB machine" if ram_gb > 0 else "this machine"
     return (
@@ -712,8 +740,8 @@ class JoyCaptionPlugin(TaggerPlugin):
 
     def parameter_schema(self) -> list[dict[str, Any]]:
         """Return parameter definitions for JoyCaption."""
-        q4 = footprint_mb("q4_k", 1) / 1024.0
-        q8 = footprint_mb("q8_0", 1) / 1024.0
+        q4 = _gpu_footprint_mb("q4_k", 1) / 1024.0
+        q8 = _gpu_footprint_mb("q8_0", 1) / 1024.0
         return [
             {
                 "name": "precision",
@@ -785,7 +813,7 @@ class JoyCaptionPlugin(TaggerPlugin):
                 "min": 1,
                 "max": 16,
                 "step": 1,
-                "description": "Number of pictures the GPU works on at once. Higher = faster but more VRAM. On the CPU it is always 1.",
+                "description": "Number of pictures the GPU works on at once. Higher = faster but more VRAM. On the CPU and on a card of 8 GB or less it is always 1.",
             },
             {
                 "name": "suppress_tokens",
@@ -980,14 +1008,14 @@ class JoyCaptionPlugin(TaggerPlugin):
         precision = resolve_precision((parameters or {}).get("precision"))
         # The server sets aside every slot's cache when it starts, however many
         # pictures a batch then sends.
-        return footprint_mb(precision, self.effective_batch_size(parameters))
+        return _gpu_footprint_mb(precision, self.effective_batch_size(parameters))
 
     def loaded_vram_mb(self) -> int:
         """What the running server holds on the GPU; 0 once it has ended."""
         service = self._service
         if service is None or not service.is_loaded() or service._model_device == "cpu":
             return 0
-        return footprint_mb(service._precision, service._slots)
+        return _gpu_footprint_mb(service._precision, service._slots)
 
     def effective_batch_size(self, parameters: dict[str, Any] | None = None) -> int:
         """Return the GPU inference batch size (``tag_batch_size`` parameter)."""
