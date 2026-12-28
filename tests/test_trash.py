@@ -173,6 +173,19 @@ def test_a_file_over_the_bins_size_is_never_given_to_windows(shell, tmp_path):
     assert (shell.bin_dir / big.name).exists()
 
 
+def test_a_file_whose_bin_size_is_unknown_is_never_given_to_windows(shell, item):
+    """A volume without a name can have a bin, but its size cannot be read."""
+    shell.has_bin = False
+    if item.is_file():
+        with pytest.raises(TrashPermissionError):
+            send2trash(str(item))
+        assert item.exists() and not shell.performed
+    else:
+        # Windows compares a folder with the bin itself.
+        send2trash(str(item))
+        assert (shell.bin_dir / item.name).exists()
+
+
 def test_a_bin_made_bigger_does_not_count_until_a_restart(shell, tmp_path, monkeypatch):
     """The shell keeps the size it read first, for as long as the process runs."""
     small, big = tmp_path / "small", tmp_path / "big"

@@ -189,13 +189,13 @@ def _recycle(path: str) -> None:
     # The shell flags a single file as recyclable whatever its size, and then
     # deletes it when the bin is smaller. A folder it judges by its contents.
     capacity = _bin_capacity(shell_path)
-    if capacity is not None and stat.S_ISREG(info.st_mode) and info.st_size > capacity:
+    if stat.S_ISREG(info.st_mode) and (capacity is None or info.st_size > capacity):
         logger.warning(
-            "Kept %s: its %d bytes do not fit the %d bytes of this volume's "
-            "Recycle Bin. A bin made bigger counts after a restart.",
+            "Kept %s: its %d bytes are not known to fit this volume's Recycle Bin "
+            "(%s bytes). A bin made bigger counts after a restart.",
             path,
             info.st_size,
-            capacity,
+            "unknown" if capacity is None else capacity,
         )
         raise _refusal(path)
 
@@ -286,7 +286,7 @@ def _call(com_object: ctypes.c_void_p, slot: int, *args) -> int:
 
 
 def _bin_capacity(path: str) -> int | None:
-    """The bytes the Recycle Bin of *path*'s volume holds; None without a bin.
+    """The bytes the Recycle Bin of *path*'s volume holds; None when it has no name.
 
     Raises:
         OSError: Windows does not say which volume *path* is on.
