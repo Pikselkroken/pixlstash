@@ -50,7 +50,7 @@ from pixlstash.services.smart_sets import (
     reset_to_automatic_in_session,
 )
 from pixlstash.services.stack_membership import expand_picture_ids_to_stacks
-from pixlstash.routes._helpers import picture_path_for
+from pixlstash.routes._helpers import open_picture_for
 from pixlstash.routes.pictures import select_pictures_for_listing
 from pixlstash.routes.pictures._helpers import (
     _enrich_stack_counts,
@@ -80,6 +80,7 @@ from pixlstash.scoring import (
 )
 from pixlstash.utils.http_cache import conditional_file_response
 from pixlstash.utils.image_processing.orientation import exif_transposed
+from pixlstash.utils.service.scope_table import scope_id_subquery
 from pixlstash.utils.service.smart_set_refresher import (
     refresh_smart_sets,
     refusal_reason,
@@ -306,7 +307,9 @@ def _in_scope_stack_mates(
     grant. *member_filter*, when given, narrows both *ids* and the members.
     """
     seed_query = select(Picture.stack_id).where(
-        Picture.id.in_(ids),
+        Picture.id.in_(
+            scope_id_subquery(session, ids, name="_pixlstash_stack_mate_seed_ids")
+        ),
         Picture.deleted.is_(False),
         Picture.stack_id.is_not(None),
     )
@@ -315,7 +318,13 @@ def _in_scope_stack_mates(
     stack_ids = list(set(session.exec(seed_query).all()))
     if not stack_ids:
         return set()
-    member_query = select(Picture.id).where(Picture.stack_id.in_(stack_ids))
+    member_query = select(Picture.id).where(
+        Picture.stack_id.in_(
+            scope_id_subquery(
+                session, stack_ids, name="_pixlstash_stack_mate_stack_ids"
+            )
+        )
+    )
     if not include_deleted:
         member_query = member_query.where(Picture.deleted.is_(False))
     if member_filter is not None:
@@ -495,9 +504,12 @@ def create_router(server) -> APIRouter:
         if not picture_ids or not hidden_tags:
             return picture_ids
         hidden_tag_set = {str(tag).strip().lower() for tag in hidden_tags if tag}
+        id_scope = scope_id_subquery(
+            session, picture_ids, name="_pixlstash_set_hidden_check_ids"
+        )
         rows = session.exec(
             select(Tag.picture_id).where(
-                Tag.picture_id.in_(picture_ids),
+                Tag.picture_id.in_(id_scope),
                 Tag.tag.is_not(None),
                 func.lower(Tag.tag).in_(hidden_tag_set),
             )
@@ -1142,7 +1154,13 @@ def create_router(server) -> APIRouter:
             )
 
             # Find all set memberships for the expanded id set.
-            filters = [PictureSetMember.picture_id.in_(expanded_ids)]
+            filters = [
+                PictureSetMember.picture_id.in_(
+                    scope_id_subquery(
+                        session, expanded_ids, name="_pixlstash_membership_ids"
+                    )
+                )
+            ]
             if not include_deleted:
                 filters.append(Picture.deleted.is_(False))
             rows = session.exec(
@@ -1296,17 +1314,16 @@ def create_router(server) -> APIRouter:
         cards = []
         for picture_id in top_ids:
             file_path = path_map.get(picture_id)
-            resolved_path = (
-                picture_path_for(server.vault, request, file_path)
-                if file_path
-                else None
-            )
-            if not resolved_path:
-                cards.append(build_card(None))
-                continue
             try:
-                img = exif_transposed(Image.open(resolved_path)).convert("RGB")
-            except Exception:
+                with open_picture_for(server.vault, request, file_path) as picture_file:
+                    img = exif_transposed(Image.open(picture_file)).convert("RGB")
+            except Exception as exc:
+                logger.warning(
+                    "Set cover: picture id=%s (%s) could not be read: %s",
+                    picture_id,
+                    file_path,
+                    exc,
+                )
                 img = None
             cards.append(build_card(img))
 

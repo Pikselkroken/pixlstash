@@ -19,6 +19,7 @@ import requests
 from fastapi import HTTPException
 
 from pixlstash.pixl_logging import get_logger
+from pixlstash.services import comfy_cloud
 from pixlstash.services.comfyui_service import (
     NO_PROXY,
     _extract_history_entry,
@@ -138,6 +139,11 @@ def embellish(
     caller's library; one already being asked for is refused. Raises
     :class:`PromptLlmUnavailable` with the reason, :class:`PromptLlmStopped`
     when it was stopped."""
+    if comfy_cloud.is_cloud(base_url):
+        raise PromptLlmUnavailable(
+            "Comfy Cloud hands back pictures, not the text this needs. Pick "
+            "another ComfyUI under Run on to rewrite the prompt."
+        )
     graph = generate_graph(
         loader, prompt, EMBELLISH_INSTRUCTION, secrets.randbelow(2**32)
     )

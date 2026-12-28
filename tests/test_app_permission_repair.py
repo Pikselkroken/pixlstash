@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import io
+import json
 import logging
 import os
 import stat
@@ -194,3 +195,44 @@ class TestTheFirstRunCredentialsPrompt:
 
         assert recorded == {}, "declining sets nothing"
         assert console.lines == ["before the question"]
+
+    @pytest.mark.parametrize("answers", ["", "y\n", "y\nme\n"])
+    def test_input_that_ends_starts_without_a_password(
+        self, monkeypatch, console, answers
+    ):
+        """Windows calls NUL a terminal, so being asked does not mean somebody
+        can answer. The start must go on without the owner's credentials."""
+        server, recorded = self._server()
+        monkeypatch.setattr("sys.stdin", TerminalInput(answers))
+
+        def no_password(_prompt):
+            raise EOFError
+
+        monkeypatch.setattr(app.getpass, "getpass", no_password)
+
+        app._prompt_bootstrap_credentials(server)
+
+        assert recorded == {}
+        assert len(console.lines) == 1
+        assert "username and password were not changed" in console.lines[0]
+
+
+@pytest.mark.parametrize("answers, port", [("", None), ("\n9611\n", 9611)])
+def test_the_setup_questions_keep_their_defaults_when_the_input_ends(
+    tmp_path, monkeypatch, answers, port
+):
+    config_path = tmp_path / "server-config.json"
+    monkeypatch.setattr("sys.stdin", TerminalInput(answers))
+
+    assert app._bootstrap_server_config(str(config_path)) is True
+
+    config = json.loads(config_path.read_text(encoding="utf-8"))
+    assert config["port"] == (port or app.Server.DEFAULT_PORT)
+    assert config["require_ssl"] is False
+
+
+def test_a_first_start_without_any_input_asks_nothing(tmp_path, monkeypatch):
+    """A process started with its input closed has no ``sys.stdin`` at all."""
+    monkeypatch.setattr("sys.stdin", None)
+    assert app._bootstrap_server_config(str(tmp_path / "server-config.json")) is False
+    app._prompt_bootstrap_credentials(None)

@@ -111,6 +111,7 @@ from pixlstash.utils.rate_limiter import RateLimitMiddleware
 from pixlstash.utils.service.picture_stats import clear_stats_cache
 from tests.authz_guard import assert_real_route
 from tests.utils import (
+    backdate_token_expiry,
     bearer_client,
     let_next_insert_reuse_id,
     mint_read_token,
@@ -2269,6 +2270,34 @@ class TestResourceScopedReadTokenIsolation:
         assert r.status_code == 200, (
             f"a grant that carries include_attachments must still open: {r.text}"
         )
+
+    def test_an_attachment_downloads_by_url_token_only_with_the_grant(self, env):
+        """Project Files downloads through a plain link, so a share link's token
+        rides in ``?token=``; the grant decides it there as in a header."""
+        r = env.owner_client.post(
+            f"{API}/projects/{env.project}/attachments",
+            files={"file": ("brief.txt", b"brief", "text/plain")},
+        )
+        assert r.status_code == 200, r.text
+        path = f"{API}/projects/{env.project}/attachments/{r.json()['id']}"
+
+        def download(include_attachments):
+            token = mint_read_token(
+                env.owner_client,
+                f"project token, include_attachments={include_attachments}",
+                resource_type="project",
+                resource_id=env.project,
+                include_attachments=include_attachments,
+            )
+            return TestClient(env.server.api).get(path, params={"token": token})
+
+        try:
+            r = download(include_attachments=True)
+            assert r.status_code == 200 and r.content == b"brief", r.text
+            r = download(include_attachments=False)
+            assert r.status_code == 403, r.text
+        finally:
+            assert env.owner_client.delete(path).status_code == 200
 
     def test_export_cannot_include_out_of_scope_pictures(self, env):
         """GET /pictures/export must not package pictures outside the token's set."""
@@ -5899,17 +5928,23 @@ class TestExpiredToken(_SharedPictureLibrary):
     """
 
     def test_expired_token_is_rejected(self, library_env):
-        past = (datetime.now(timezone.utc) - timedelta(days=1)).isoformat()
+        # Minting refuses a past expiry, so mint one and move it back.
+        soon = (datetime.now(timezone.utc) + timedelta(hours=1)).isoformat()
         r = library_env.owner_client.post(
             f"{API}/users/me/token",
             json={
                 "description": "expired",
                 "scope": "READ",
-                "expires_at": past,
+                "expires_at": soon,
             },
         )
         assert r.status_code == 200, r.text
         expired_token = r.json()["token"]
+        backdate_token_expiry(
+            library_env.server,
+            r.json()["token_id"],
+            datetime.now(timezone.utc) - timedelta(days=1),
+        )
 
         r = TestClient(library_env.server.api).get(
             f"{API}/pictures",
