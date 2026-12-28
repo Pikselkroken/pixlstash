@@ -47,6 +47,9 @@ RELATIVE_SPEED = {
     "RTX 4070S Ti": 0.95,
     "RTX 4080": 1.3,
     "RTX 4080S": 1.35,
+    # The long spellings of the SUPER cards, as a host may report them.
+    "RTX 4080 SUPER": 1.35,
+    "RTX 4070 Ti SUPER": 0.95,
     "RTX 4090": 1.9,
     "RTX 5070 Ti": 1.2,
     "RTX 5080": 1.5,
@@ -253,6 +256,12 @@ def gated_models(preset: dict) -> list[str]:
     repos = []
     for key in _DOWNLOADED_KEYS:
         value = (preset.get("locked") or {}).get(key)
+        # A folder on disk (absolute, relative or Windows) is no repo to ask
+        # HuggingFace about.
+        if isinstance(value, str) and (
+            value.startswith((".", "/", "~")) or "\\" in value or ":" in value
+        ):
+            continue
         if isinstance(value, str) and value.count("/") >= 1:
             repo = "/".join(value.split("/")[:2])
             if repo not in repos:

@@ -21,6 +21,12 @@ vi.mock("../../api/training", () => ({
   putAiToolkitConfig: vi.fn(),
   resolveTraining: vi.fn(),
 }));
+// The Vast.ai quote is asked for and never answers here; a test says whether
+// it found a machine through the store.
+vi.mock("../../api/trainingComputers", async (importOriginal) => ({
+  ...(await importOriginal()),
+  quoteVast: vi.fn(() => new Promise(() => {})),
+}));
 vi.mock("../../api/config", () => ({
   getUserConfig: vi.fn(async () => ({
     ai_toolkit_repo_path: "/home/me/ai-toolkit",
@@ -281,6 +287,13 @@ describe("TrainLoraDialog", () => {
     );
     store.plan = null;
     await flushPromises();
+    // No machine found within the terms yet: Start waits for one.
+    expect(startButton(wrapper).attributes("disabled")).toBeDefined();
+    expect(wrapper.find('[data-testid="tld-foot-text"]').text()).toBe(
+      "Start needs a machine within your terms.",
+    );
+    useTrainingComputerStore().quotePicked = true;
+    await flushPromises();
     expect(startButton(wrapper).attributes("disabled")).toBeUndefined();
     expect(wrapper.find('[data-testid="tld-foot-text"]').text()).toContain(
       "destroys it when the run ends",
@@ -303,6 +316,7 @@ describe("TrainLoraDialog", () => {
       { type: "character", id: 4, name: "Grandad" },
       dataset(),
     );
+    useTrainingComputerStore().quotePicked = true;
     await flushPromises();
     expect(wrapper.text()).not.toContain("AI-toolkit isn't set up yet");
     expect(startButton(wrapper).attributes("disabled")).toBeUndefined();

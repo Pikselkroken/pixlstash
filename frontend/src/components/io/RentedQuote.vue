@@ -188,6 +188,15 @@ async function refresh() {
   }
 }
 
+// Start waits for a machine within the terms (the Train dialog reads it).
+watch(
+  () => quote.value?.recommendation,
+  (picked) => {
+    computer.quotePicked = Boolean(picked);
+  },
+  { immediate: true },
+);
+
 // Each change of the run or the terms asks again, once typing settles: every
 // ask is a search on Vast.ai.
 // The terms that change the answer, not the credit, which changes on its own.

@@ -88,6 +88,8 @@ def vast(monkeypatch):
         return 7
 
     monkeypatch.setattr(vast_ai, "create_instance", create)
+    # No machine of this run's is left over from an earlier runner.
+    monkeypatch.setattr(vast_ai, "instances_labelled", lambda key, label: [])
     monkeypatch.setattr(
         vast_ai, "destroy_instance", lambda key, i: calls["destroyed"].append(i)
     )
@@ -224,7 +226,7 @@ def test_a_lost_answer_to_renting_destroys_what_was_rented(work, vast, monkeypat
     monkeypatch.setattr(
         vast_ai,
         "instances_labelled",
-        lambda key, label: [11] if label == asked[0] else [],
+        lambda key, label: [11] if asked and label == asked[0] else [],
     )
     assert runner.run(work["config"]) == 1
     assert asked == [f"PixlStash {JOB}"]
@@ -503,3 +505,34 @@ def test_the_plugin_resumes_only_a_run_whose_job_is_on_a_live_machine(
     )
     assert plugin.resume(handle) is True
     assert launched[0].job_id == JOB
+
+
+def test_a_machine_that_cannot_be_destroyed_on_resume_is_said_on_the_run(
+    work, vast, monkeypatch
+):
+    def refuse(key, instance_id):
+        raise vast_ai.VastRefused("test-refused", 500)
+
+    monkeypatch.setattr(vast_ai, "destroy_instance", refuse)
+    runner._save_state(str(work["dir"]), {"instance_id": 5, "secret": "test0"})
+    assert runner.run(work["config"]) == 1
+    status, info = _job_row(work)
+    assert status == "error"
+    assert "Instances page" in info
+
+
+def test_a_blip_while_the_machine_boots_is_waited_out(monkeypatch):
+    answers = [vast_ai.VastRefused("test-blip"), {"actual_status": "running"}]
+
+    def instance(key, i):
+        answer = answers.pop(0)
+        if isinstance(answer, Exception):
+            raise answer
+        return answer
+
+    monkeypatch.setattr(vast_ai, "instance", instance)
+    monkeypatch.setattr(vast_ai, "ssh_endpoint", lambda found: ("203.0.113.5", 22))
+    monkeypatch.setattr(runner.time, "sleep", lambda s: None)
+    monkeypatch.setattr(runner, "_stopping", False)
+    found = runner._wait_running("test-vast-key", 7, lambda text: None)
+    assert found["actual_status"] == "running"

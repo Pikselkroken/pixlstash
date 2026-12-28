@@ -1276,6 +1276,7 @@ class TrainingService:
                 if backend is not None and self._active_backend is backend:
                     self._active_backend = None
                     self._active_job_uuid = None
+            lease.release()
             self._drop_pending_spec(job_uuid)
 
     @staticmethod

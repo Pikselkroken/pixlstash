@@ -135,6 +135,9 @@
       </div>
 
       <p v-if="error" class="vsd-bad" role="alert">{{ error }}</p>
+      <p v-else-if="termsProblem" class="vsd-hint" data-testid="vast-terms-problem">
+        {{ termsProblem }}
+      </p>
     </template>
 
     <template #footer>
@@ -274,9 +277,12 @@ const whereHint = computed(() => {
 
 /** The dialog opens on what is saved. */
 watch(
-  () => store.vastDialogOpen,
-  (isOpen) => {
+  // Again when a key is connected with the dialog open: the new connection's
+  // terms, never the last one's.
+  () => [store.vastDialogOpen, connected.value],
+  ([isOpen], previous) => {
     if (!isOpen) return;
+    if (previous && previous[0] && previous[1] === connected.value) return;
     apiKey.value = "";
     error.value = "";
     const saved = vast.value ?? {};

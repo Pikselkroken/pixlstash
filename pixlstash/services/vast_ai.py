@@ -125,8 +125,11 @@ def store_key(key: str) -> None:
     failure leaves the old one whole.
 
     Raises:
+        ValueError: *key* is not a key's shape, so it is never kept.
         OSError: it could not be written for this account only.
     """
+    if not is_key(key):
+        raise ValueError("not a Vast.ai API key")
     if _key_path is None:
         raise OSError("PixlStash has no folder to keep the Vast.ai key in.")
     staged = f"{_key_path}.new"

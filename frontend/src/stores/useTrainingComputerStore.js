@@ -26,6 +26,8 @@ export const useTrainingComputerStore = defineStore("trainingComputer", () => {
   const error = ref("");
   /** The Vast.ai settings dialog is open (the slot's menu and the quote open it). */
   const vastDialogOpen = ref(false);
+  /** The Train dialog's Vast.ai quote found a machine within the terms. */
+  const quotePicked = ref(false);
 
   const current = computed(() => listing.value?.default ?? "this");
   const vast = computed(() => listing.value?.vast ?? null);
@@ -77,6 +79,7 @@ export const useTrainingComputerStore = defineStore("trainingComputer", () => {
     listing.value = null;
     error.value = "";
     vastDialogOpen.value = false;
+    quotePicked.value = false;
   });
 
   return {
@@ -84,6 +87,7 @@ export const useTrainingComputerStore = defineStore("trainingComputer", () => {
     loading,
     error,
     vastDialogOpen,
+    quotePicked,
     current,
     vast,
     onVast,

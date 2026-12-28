@@ -321,7 +321,15 @@ def _wait_running(key: str, instance_id: int, set_info) -> dict:
     deadline = time.monotonic() + BOOT_TIMEOUT_S
     while time.monotonic() < deadline:
         _check_signal()
-        found = vast_ai.instance(key, instance_id)
+        try:
+            found = vast_ai.instance(key, instance_id)
+        except vast_ai.VastRefused as exc:
+            if exc.status in (401, 403):
+                raise
+            # A blip in a boot that can take half an hour is not the end.
+            logger.info("Vast.ai did not answer about machine %s: %s", instance_id, exc)
+            time.sleep(POLL_S)
+            continue
         if found is None:
             raise RunFailed("The rented machine disappeared while it started.")
         status = found.get("actual_status")
@@ -747,27 +755,31 @@ class Mirror:
         self.sizes = sizes
         samples = self.toolkit.get(f"/api/jobs/{self.job_id}/samples")
         for path in samples.get("samples", []):
-            if path not in self.fetched:
-                self._fetch(path)
+            # A sample can be listed a moment before it can be downloaded:
+            # tried again on the next poll, never the end of the run.
+            if path not in self.fetched and self._fetch(path, required=False):
                 self.fetched[path] = 0
         for extra in ("loss_log.db",) + (("config.yaml",) if final else ()):
             self._fetch(f"{self.remote_dir}/{extra}", required=False)
 
-    def _fetch(self, remote_path: str, required: bool = True) -> None:
+    def _fetch(self, remote_path: str, required: bool = True) -> bool:
+        """Download one file of the run's folder; answer whether it came."""
         if not remote_path.startswith(f"{self.remote_dir}/"):
             logger.warning("Not fetching %s, outside the run's folder.", remote_path)
-            return
+            return False
         relative = remote_path[len(self.remote_dir) + 1 :]
         local = os.path.normpath(os.path.join(self.save_root, relative))
         if not local.startswith(os.path.normpath(self.save_root) + os.sep):
             logger.warning("Not fetching %s, outside the run's folder.", remote_path)
-            return
+            return False
         try:
             self.toolkit.download(remote_path, local)
         except requests.HTTPError as exc:
             if required:
                 raise
             logger.debug("%s is not there yet: %s", remote_path, exc)
+            return False
+        return True
 
 
 def _train(order: dict, state: dict, work_dir: str, link: Link, set_job) -> str:
@@ -910,8 +922,13 @@ def run(config_path: str) -> int:
     resuming = bool(state.get("instance_id") and not state.get("destroyed"))
     if resuming and not state.get("remote_job_id"):
         # A runner before this one died before the job was made: start over.
-        _destroy(order, state, work_dir)
-        set_job(status="error", info="The run was interrupted; start it again.")
+        info = "The run was interrupted; start it again."
+        try:
+            _destroy(order, state, work_dir)
+        except RunFailed as exc:
+            logger.error("Machine %s left behind: %s", state.get("instance_id"), exc)
+            info = str(exc)
+        set_job(status="error", info=info)
         return 1
     link: Link | None = None
     key: str | None = None
@@ -929,6 +946,8 @@ def run(config_path: str) -> int:
         _save_state(work_dir, state)
         set_job(info="Renting a machine on Vast.ai…")
         label = f"PixlStash {handle['job_id']}"
+        # One a runner rented and died before recording is this run's too.
+        _destroy_labelled(key, label)
         try:
             state["instance_id"] = vast_ai.create_instance(
                 key,

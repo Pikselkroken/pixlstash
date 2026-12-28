@@ -469,3 +469,22 @@ def test_either_limit_is_also_a_firm_stop_on_the_machine():
 def test_bad_limits_are_refused(patch):
     with pytest.raises(ValueError):
         training_computers.check_vast(patch)
+
+
+def test_a_malformed_vast_key_is_never_stored(tmp_path):
+    vast_ai.keep_key_in(str(tmp_path))
+    try:
+        with pytest.raises(ValueError):
+            vast_ai.store_key("test key with spaces")
+        assert not (tmp_path / vast_ai.KEY_FILENAME).exists()
+    finally:
+        vast_ai.forget_key()
+
+
+def test_a_model_on_disk_is_never_asked_about_as_a_gated_repo(monkeypatch):
+    def ask(repo):
+        raise AssertionError(f"asked HuggingFace about {repo}")
+
+    monkeypatch.setattr(huggingface, "gated", ask)
+    for path in ("/models/flux-dev", "./checkpoints/mine", "C:\\models\\x"):
+        assert rented_quote.gated_models({"locked": {"model.name_or_path": path}}) == []

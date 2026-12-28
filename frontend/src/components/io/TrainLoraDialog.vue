@@ -1437,16 +1437,18 @@ const blocker = computed(() => {
   if (!store.triggerWord.trim()) return "Give the LoRA a trigger word.";
   if (store.prompts.length && !store.prompts.some((l) => l.text.trim()))
     return "Keep at least one sample prompt.";
-  // #4581: a rented run needs Vast.ai set up, not this computer's GPU plan.
+  if (Object.keys(fieldErrors).length) return "Fix the Advanced value marked in red.";
+  // #4581: a rented run needs Vast.ai set up and a machine within the terms,
+  // not this computer's GPU plan.
   if (computer.onVast) {
     if (!computer.vast?.connected) return "Connect Vast.ai to train there.";
     if (Array.isArray(computer.vast.countries) && !computer.vast.countries.length)
       return "Choose where the machine may be in Vast.ai settings.";
+    if (!computer.quotePicked) return "Start needs a machine within your terms.";
     return "";
   }
   if (presetVerdict.value === "needs_checkout")
     return "This AI-toolkit checkout cannot train this model. Update it first.";
-  if (Object.keys(fieldErrors).length) return "Fix the Advanced value marked in red.";
   if (planError.value) return planError.value;
   if (!resolution.value) return "";
   return "";
