@@ -267,6 +267,14 @@ describe("design drift", () => {
     ).toEqual([]);
   });
 
+  // One such rule makes the browser restyle every element of the page each
+  // time a tooltip opens or a control is pressed.
+  it("ends no rule with :has() in a bare *", () => {
+    expect(
+      hits(/:has\((?:[^(){};]|\([^()]*\))*\)[^{},;]*[\s>+~]\*\s*(?=[,{])/g),
+    ).toEqual([]);
+  });
+
   it("writes no z-index as a number", () => {
     expect(hits(/z-index:[^;}]*\d[^;}]*/g)).toEqual([
       "components/panels/FilterStrip.vue: z-index: calc(var(--z-sticky) - 1)",

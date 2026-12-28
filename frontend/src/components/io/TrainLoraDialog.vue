@@ -2062,7 +2062,7 @@ function goToSettings() {
   width: 240px;
 }
 
-.tld-table tr:has(+ .tld-prompts-row) > * {
+.tld-table tr:has(+ .tld-prompts-row) > :is(th, td) {
   border-bottom: 0;
 }
 
