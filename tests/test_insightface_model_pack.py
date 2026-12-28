@@ -1605,6 +1605,35 @@ def test_redetect_finding_nothing_keeps_the_persons_face(tmp_path):
     assert [(f.id, f.character_id) for f in faces] == [(face_id, char_id)]
 
 
+@pytest.mark.parametrize("found_elsewhere", [True, False])
+def test_a_named_face_the_new_model_misses_keeps_its_person(tmp_path, found_elsewhere):
+    """A model change that finds other faces, or none, takes no person off the
+    picture. The old model's embedding goes, or the picture is offered forever."""
+    engine = _make_sqlite(tmp_path)
+    pic_id, char_id, face_id = _picture_with_person_face(
+        engine, [10, 10, 30, 30], _unit(0)
+    )
+    other = _detected(pic_id, [300, 300, 320, 320], _unit(1))
+    other.model_pack = "auraface"
+
+    with Session(engine) as session:
+        FaceModelRefreshTask._refresh_picture_faces(
+            session, pic_id, [other] if found_elsewhere else [], "auraface"
+        )
+
+    faces = {f.id: f for f in _faces(engine, pic_id)}
+    named = faces.pop(face_id)
+    assert (named.character_id, named.bbox) == (char_id, [10, 10, 30, 30])
+    assert (named.features, named.model_pack) == (None, "auraface")
+    assert [f.bbox for f in faces.values()] == (
+        [[300, 300, 320, 320]] if found_elsewhere else []
+    )
+    with Session(engine) as session:
+        assert not MissingFaceModelRefreshFinder._fetch_stale_pack_pictures(
+            session, "auraface"
+        )
+
+
 def test_a_new_face_above_does_not_take_the_persons_row(tmp_path):
     """Index 0 goes to a face found above the person's; the index match must not
     pair the two, or the person moves onto a stranger."""
