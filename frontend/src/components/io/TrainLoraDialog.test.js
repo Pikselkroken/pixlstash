@@ -252,7 +252,7 @@ describe("TrainLoraDialog", () => {
       this: {},
       vast: { connected: false, countries: [], limit_usd: 5 },
     };
-    const { wrapper } = await openDialog(
+    const { wrapper, store } = await openDialog(
       { type: "character", id: 4, name: "Grandad" },
       dataset(),
     );
@@ -262,6 +262,11 @@ describe("TrainLoraDialog", () => {
     expect(wrapper.find('[data-testid="tld-foot-text"]').text()).toBe(
       "Connect Vast.ai to train there.",
     );
+    // This computer's ai-toolkit does not decide what a rented machine trains.
+    store.presets = [{ id: "zimage-turbo", label: "Z-Image Turbo", offered: false }];
+    store.plan = { ...store.plan, presets: [{ id: "zimage-turbo", verdict: "needs_checkout" }] };
+    await flushPromises();
+    expect(wrapper.text()).not.toContain("Needs a newer ai-toolkit");
   });
 
   it("on a connected Vast.ai, Start queues the run without a plan for this GPU (#4581)", async () => {

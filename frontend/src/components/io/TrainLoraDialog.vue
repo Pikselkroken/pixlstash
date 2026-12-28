@@ -1169,7 +1169,11 @@ const presetOptions = computed(() => {
     (plan.value?.presets || []).map((p) => [p.id, p.verdict]),
   );
   return (store.presets || []).map((p) => {
-    const verdict = verdicts[p.id] || (p.offered ? null : "needs_checkout");
+    // On Vast.ai how a recipe fits this computer does not matter; the quote
+    // says what a rented machine can train.
+    const verdict = computer.onVast
+      ? null
+      : verdicts[p.id] || (p.offered ? null : "needs_checkout");
     const chips = verdict ? [VERDICT_LABELS[verdict]] : [];
     // A motion recipe has nothing to learn from a set of stills alone.
     const unusable = store.presetUnusable(p);
@@ -1177,10 +1181,11 @@ const presetOptions = computed(() => {
     return { label: p.label, value: p.id, name: p.label, chips, disabled: unusable };
   });
 });
-const presetVerdict = computed(
-  () =>
-    (plan.value?.presets || []).find((p) => p.id === store.selectedPreset)
-      ?.verdict || null,
+const presetVerdict = computed(() =>
+  computer.onVast
+    ? null
+    : (plan.value?.presets || []).find((p) => p.id === store.selectedPreset)
+        ?.verdict || null,
 );
 const selectedRecipe = computed(() =>
   (store.presets || []).find((p) => p.id === store.selectedPreset),
