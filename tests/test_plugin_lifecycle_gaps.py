@@ -280,6 +280,18 @@ def test_a_spillover_engine_runs_the_configured_plugins(monkeypatch, task_name):
     )
 
 
+def test_a_reused_cpu_copy_reads_the_pictures_of_the_open_library(monkeypatch):
+    """After a library switch it looked in the old folder, found no picture and
+    stored an empty description, so the picture was never described."""
+    cpu_copy = types.SimpleNamespace(
+        image_root="/home/me/old", set_tagger_settings=lambda settings: None
+    )
+    monkeypatch.setattr(DescriptionTask, "_cpu_spillover_engine", cpu_copy)
+    engine = DescriptionTask._acquire_cpu_spillover_engine("/home/me/new", {})
+    assert engine is cpu_copy
+    assert engine.image_root == "/home/me/new"
+
+
 @pytest.mark.parametrize("task_class", [TagTask, DescriptionTask])
 def test_unloading_every_model_closes_the_cpu_copies_too(
     monkeypatch, install_plugins, task_class

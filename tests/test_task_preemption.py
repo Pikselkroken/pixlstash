@@ -20,7 +20,9 @@ from pixlstash.resources.arbiter import LeaseState, ResourceArbiter
 from pixlstash.resources.ledger import DeviceReading
 from pixlstash.task_runner import TaskCancelledError, TaskRunner
 from pixlstash.tasks.base_task import BaseTask, QueueType, TaskPriority
+from pixlstash.tasks.description_task import DescriptionTask
 from pixlstash.tasks.missing_ocr_finder import MissingOcrFinder
+from pixlstash.tasks.tag_task import TagTask
 from pixlstash.tasks.task_type import TaskType
 from pixlstash.vault import Vault
 
@@ -620,7 +622,17 @@ def test_stop_leaves_the_models_to_a_worker_that_outlived_the_wait(monkeypatch):
         "pixlstash.vault.FaceExtractionTask.release_detection_models",
         lambda: released.append("faces"),
     )
-    for alive in (True, False):
+    # The CPU copies, which would keep the old library's folder and their RAM.
+    for task_class, name in ((TagTask, "tag copy"), (DescriptionTask, "text copy")):
+        cpu_copy = SimpleNamespace(close=lambda name=name: released.append(name))
+        monkeypatch.setattr(task_class, "_cpu_spillover_engine", cpu_copy)
+        monkeypatch.setattr(
+            task_class, "_cpu_spillover_last_used_at", time.perf_counter()
+        )
+    # Without workers, the library was opened beside the live one, to move
+    # pictures into it: the copies belong to the live library's tasks.
+    for alive, no_workers in ((True, False), (False, True), (False, False)):
+        released.clear()
         vault = SimpleNamespace(
             _changed_tags_notify_lock=threading.Lock(),
             _changed_tags_flush_timer=None,
@@ -628,7 +640,7 @@ def test_stop_leaves_the_models_to_a_worker_that_outlived_the_wait(monkeypatch):
             _started=False,
             _task_runner=SimpleNamespace(gpu_worker_alive=lambda alive=alive: alive),
             _engine_build_lock=threading.Lock(),
-            _disable_background_workers=False,
+            _disable_background_workers=no_workers,
             _engine=SimpleNamespace(close=lambda: released.append("engine")),
             db=None,
         )
@@ -636,7 +648,9 @@ def test_stop_leaves_the_models_to_a_worker_that_outlived_the_wait(monkeypatch):
         assert vault._engine is None
         if alive:
             assert released == [], "flushed beside a worker that is still running"
-    assert released == ["faces", "engine"], "a stopped runner releases as before"
+        elif no_workers:
+            assert released == ["engine"], "took the live library's models"
+    assert released == ["faces", "tag copy", "text copy", "engine"]
 
 
 def test_a_task_requeued_as_the_runner_stops_is_cancelled_not_stranded():

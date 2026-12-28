@@ -1652,7 +1652,7 @@ A device with no NVML (`measurable: false`: Metal, ROCm) runs heavy work one at 
 
 - `try_light` refuses every lease, URGENT included.
 - `empty_accelerator_cache` (which JoyCaption's unload now goes through) and `unload_models` do nothing.
-- `Vault.stop` leaves the models where they are.
+- `Vault.stop` leaves the models where they are, except the CPU copies of tasks that did not fit on the GPU.
 - The ledger's NVML binding (`_GatedNvml`) answers from `nvidia-smi` (`SmiNvml`). `HardwareMonitor` and the GPU picker read through the same binding.
 
 The device calls made outside a lease are counted in flight with `cuda_checkpoint.enter_device_call`: NVML through the ledger, a search's query encode (on CPU copies while suspended, `InferenceEngine.query_services`), `TagTask`'s model preload and the planner's utilisation sample. A suspend waits for them to drain and turns new ones away. It then unloads every model once more (`Vault._release_models`, passed as `release`), because a search may have loaded its encoders onto the GPU since the first unload. ONNX Runtime frees a session's memory with the session, so after that only the context is left, which is what the estimate counts. The context check in `cuda_checkpoint.available()` is itself such a call: made after the lock, it would block until the restore, which runs on the same poll thread. A drain or lock that times out is retried on the next pass; a failed checkpoint is not retried for that lease. A driver that refuses the lock as unsupported (CUresult 801, WSL's libcuda) is treated as one without the API until a restart. The process is not suspended where the card cannot be measured or it has no CUDA context: `cuda_checkpoint.available()` asks the driver whether any device's primary context is active (`cuDevicePrimaryCtxGetState`), which is the context ONNX Runtime's CUDA provider works in, and only once `libcuda` is in the process. The measurements above were taken with a torch context; an ONNX Runtime context is checkpointed by the same driver call, verified by `test_the_driver_suspends_and_restores_a_real_context` on a machine that has the API. UVM and CUDA IPC memory cannot be checkpointed, and nothing in the server uses either; `expandable_segments` allocations restore fine.
@@ -6564,8 +6564,8 @@ published and the active library stays active. Two things differ from a
 switch's candidate:
 
 - **It is built with `build_vault(..., workers=False)`.** `Vault.stop()` on a
-  worker-capable vault releases the class-level detection and embedding models,
-  which are shared with the active library's running tasks. A vault that can
+  worker-capable vault releases the class-level detection and embedding models
+  and the tasks' CPU copies, which are shared with the active library's running tasks. A vault that can
   never run workers skips that release.
 - **It holds the switch lock for as long as it is open.** A switch, or a second
   move, is refused with 409 rather than opening the same database twice. The

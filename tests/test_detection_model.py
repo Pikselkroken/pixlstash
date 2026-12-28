@@ -234,6 +234,25 @@ def test_a_segment_run_on_the_gpu_closes_an_idle_cpu_copy(monkeypatch):
     assert closed == [True]
 
 
+def test_a_long_run_on_the_cpu_copy_does_not_count_as_idle_time(monkeypatch):
+    """Counted from its start, the next batch would close and reload the model."""
+    closed = []
+    cpu_copy = SimpleNamespace(
+        set_tagger_settings=lambda settings: None, close=lambda: closed.append(True)
+    )
+    monkeypatch.setattr(DescriptionTask, "_cpu_spillover_engine", cpu_copy)
+    own_engine = SimpleNamespace(device="cuda", tagger_settings={})
+    task = DetectionTask(SimpleNamespace(image_root="/home/me"), own_engine, [])
+    task.enable_cpu_spillover()
+    with task._florence_engine() as used:
+        assert used is cpu_copy
+        monkeypatch.setattr(
+            DescriptionTask, "_cpu_spillover_last_used_at", time.perf_counter() - 3600
+        )
+    DescriptionTask.release_idle_cpu_spillover_engine()
+    assert closed == []
+
+
 def _seed_photo(engine, folder, orientation, box=None, image_format="JPEG", width=40):
     """Save a 40x24 photo carrying *orientation* and add its row, with the
     orientation still unread and, if *box* is given, one Segment row."""
