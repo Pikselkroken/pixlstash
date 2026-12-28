@@ -5011,7 +5011,7 @@ Guarded today: `CharacterEditor`, `PictureSetEditor`, `FolderBrowser`, `ProjectF
 
 | Setting | Value |
 |---------|-------|
-| Plugin | `@vitejs/plugin-vue` |
+| Plugins | `@vitejs/plugin-vue`, and `compressBuild.js`, which writes a gzip copy beside each built script and style sheet |
 | Output directory | `../pixlstash/frontend/dist` (served by FastAPI static mount) |
 | `__APP_VERSION__` | Read from root `pyproject.toml` at build time |
 | Chunk size warning | 1 024 KB |

@@ -20,6 +20,7 @@ test is guaranteed to run after the ones it would be watching.
 """
 
 import contextlib
+import gzip
 import numpy as np
 import logging
 import os
@@ -2347,6 +2348,45 @@ def test_the_assets_mount_never_resolves_a_windows_device_name(tmp_path, name):
 
     assert assets.lookup_path(name) == ("", None)
     assert assets.lookup_path("example-asset.js")[1] is not None
+
+
+def test_the_assets_mount_sends_the_gzip_copy_to_a_browser_that_takes_it(tmp_path):
+    """A script is sent as its gzip copy, still as a script. A client that
+    does not take gzip, and a file without a copy, get the file itself."""
+    script = "const example = 1;\n" * 500
+    (tmp_path / "example.js").write_text(script, newline="")
+    copy = gzip.compress(script.encode())
+    (tmp_path / "example.js.gz").write_bytes(copy)
+    (tmp_path / "no-copy.css").write_text("a{}", newline="")
+    browser = TestClient(BuildAssets(directory=str(tmp_path)))
+    plain = {"Accept-Encoding": "identity"}
+
+    compressed = browser.request(
+        "GET", "/example.js", headers={"Accept-Encoding": "gzip, br"}
+    )
+    assert compressed.headers["content-encoding"] == "gzip"
+    assert compressed.headers["content-length"] == str(len(copy))
+    assert compressed.headers["content-type"].startswith("text/javascript")
+    assert compressed.text == script
+    whole = browser.request("GET", "/example.js", headers=plain)
+    assert "content-encoding" not in whole.headers
+    assert whole.text == script
+    without_copy = browser.request("GET", "/no-copy.css")
+    assert "content-encoding" not in without_copy.headers
+    assert without_copy.text == "a{}"
+
+    # A cache in between keeps both forms apart, and a return visit
+    # downloads neither of them again.
+    assert compressed.headers["vary"] == whole.headers["vary"] == "Accept-Encoding"
+    assert compressed.headers["etag"] != whole.headers["etag"]
+    for first, asked in ((compressed, {}), (whole, plain)):
+        again = browser.request(
+            "GET",
+            "/example.js",
+            headers={**asked, "If-None-Match": first.headers["etag"]},
+        )
+        assert again.status_code == 304
+        assert again.headers["vary"] == "Accept-Encoding"
 
 
 def test_post_logo_identical_upload(server, client):

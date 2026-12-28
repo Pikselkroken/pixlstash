@@ -32,6 +32,8 @@ from fastapi.staticfiles import StaticFiles
 from fastapi.exceptions import RequestValidationError
 from pydantic import BaseModel, ConfigDict, Field
 from pillow_heif import register_heif_opener
+from starlette.datastructures import Headers
+from starlette.types import Scope
 
 
 from pixlstash.db_models import (
@@ -231,12 +233,34 @@ class BuildAssets(StaticFiles):
     ``StaticFiles.lookup_path`` resolves and stats the request path, and on
     Windows a device name in it (``COM1.js``, ``nul:``) opens the device. No
     build asset is named that way, so such a path is simply not found.
+
+    The build writes a gzip copy beside each script and style sheet
+    (``frontend/compressBuild.js``). A browser that takes gzip gets that copy.
     """
 
     def lookup_path(self, path: str) -> tuple[str, os.stat_result | None]:
         if names_windows_device(path):
             return "", None
         return super().lookup_path(path)
+
+    def file_response(
+        self,
+        full_path: str,
+        stat_result: os.stat_result,
+        scope: Scope,
+        status_code: int = 200,
+    ) -> Response:
+        compressed = f"{full_path}.gz"
+        use_compressed = "gzip" in Headers(scope=scope).get(
+            "accept-encoding", ""
+        ) and os.path.isfile(compressed)
+        if use_compressed:
+            full_path, stat_result = compressed, os.stat(compressed)
+        response = super().file_response(full_path, stat_result, scope, status_code)
+        if use_compressed and response.status_code != 304:
+            response.headers["Content-Encoding"] = "gzip"
+        response.headers.add_vary_header("Accept-Encoding")
+        return response
 
 
 # Logging will be set up after config is loaded

@@ -3160,11 +3160,11 @@ Backend rule: errors must use FastAPI's `HTTPException(status_code, detail=...)`
 
 ### Build output
 
-[vite.config.js](../frontend/vite.config.js) writes the build to **`../pixlstash/frontend/dist`** — directly into the Python package. This is intentional: `pip install -e .` then ships the built SPA along with the backend.
+[vite.config.js](../frontend/vite.config.js) writes the build to **`../pixlstash/frontend/dist`** — directly into the Python package. This is intentional: `pip install -e .` then ships the built SPA along with the backend. [compressBuild.js](../frontend/compressBuild.js) writes a gzip copy (`.gz`) beside each script and style sheet.
 
 ### Serving order (in `_setup_routes`)
 
-1. `/assets/*` is mounted as `StaticFiles(directory=…/frontend/dist/assets)`.
+1. `/assets/*` is mounted as `BuildAssets(directory=…/frontend/dist/assets)`, a `StaticFiles` that sends the `.gz` copy to a browser that takes gzip.
 2. `/` returns `frontend/dist/index.html` (the SPA shell). If the dist directory is missing (e.g. a clean dev checkout), the root returns a small JSON status so the user sees a clear error.
 3. All API routers are mounted under `/api/v1/`.
 4. Other top-level routes are added explicitly for public sharing.
