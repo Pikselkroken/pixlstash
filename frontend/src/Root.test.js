@@ -19,7 +19,11 @@ vi.mock("./utils/apiClient", async () => {
 
 vi.mock("./api/session", () => ({ getSessionContext: vi.fn() }));
 
-import { checkSession } from "./utils/apiClient";
+import {
+  checkSession,
+  isAuthenticated,
+  sessionContext,
+} from "./utils/apiClient";
 import { getSessionContext } from "./api/session";
 import Root from "./Root.vue";
 
@@ -37,7 +41,11 @@ async function mountRoot() {
 }
 
 describe("Root start screen", () => {
-  afterEach(() => window.history.replaceState(null, "", "/"));
+  afterEach(() => {
+    window.history.replaceState(null, "", "/");
+    isAuthenticated.value = false;
+    sessionContext.value = null;
+  });
 
   it("says the server could not be reached when the session check fails", async () => {
     checkSession.mockResolvedValueOnce({ status: "unreachable" });
@@ -76,4 +84,24 @@ describe("Root start screen", () => {
       expect(wrapper.text()).toContain(said);
     },
   );
+
+  it("says why when a share link ends while its tab is open", async () => {
+    window.history.replaceState(null, "", "/?token=test-share-token");
+    getSessionContext.mockResolvedValueOnce({ scope: "READ" });
+    const wrapper = await mountRoot();
+    expect(isAuthenticated.value).toBe(true);
+
+    isAuthenticated.value = false;
+    await flushPromises();
+    expect(wrapper.text()).toContain("The share link is invalid or has expired.");
+
+    // Signing in drops the link, so a later sign-out has no reason to give.
+    sessionContext.value = null;
+    isAuthenticated.value = true;
+    await flushPromises();
+    isAuthenticated.value = false;
+    await flushPromises();
+    expect(wrapper.find(".login-screen").exists()).toBe(true);
+    expect(wrapper.find(".token-error-banner").exists()).toBe(false);
+  });
 });

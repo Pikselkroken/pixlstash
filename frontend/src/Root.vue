@@ -10,7 +10,7 @@
 </template>
 
 <script setup>
-import { computed, defineAsyncComponent, onMounted, ref } from "vue";
+import { computed, defineAsyncComponent, onMounted, ref, watch } from "vue";
 import { RouterView, useRoute } from "vue-router";
 import {
   activateShareToken,
@@ -28,6 +28,7 @@ const PublicGuide = defineAsyncComponent(
 
 const isChecking = ref(true);
 const tokenError = ref(null);
+const LINK_ENDED = "The share link is invalid or has expired.";
 const UNREACHABLE =
   "The server could not be reached. Reload the page to try again.";
 
@@ -47,6 +48,12 @@ const showsGuideOnly = computed(
     route.name === "guide-concept",
 );
 
+// A share link can also end while its tab is open. Only a link has a session
+// context, and signing out drops it first, so an owner's sign-out says nothing.
+watch(isAuthenticated, (signedIn) => {
+  tokenError.value = !signedIn && sessionContext.value ? LINK_ENDED : null;
+});
+
 onMounted(async () => {
   // This gate blocks App.vue from rendering at all until it resolves, so its
   // cost is pure "blank screen" time - see the boot-breakdown report.
@@ -65,7 +72,7 @@ onMounted(async () => {
       // Only these two refuse the link. Any other failure, such as the 503
       // while the library is switched, says nothing about it.
       tokenError.value = [401, 403].includes(err?.response?.status)
-        ? "The share link is invalid or has expired."
+        ? LINK_ENDED
         : UNREACHABLE;
       isChecking.value = false;
       markEnd("pixlstash:auth-check");
