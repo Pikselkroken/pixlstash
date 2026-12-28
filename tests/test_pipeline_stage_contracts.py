@@ -405,8 +405,18 @@ def test_a_finished_face_batch_is_not_re_selected_while_its_rows_are_in_flight(
         )
 
 
-def test_a_full_card_is_never_recorded_as_no_faces():
-    """An ORT allocation failure must propagate to the runner's OOM retry.
+@pytest.mark.parametrize(
+    "message",
+    [
+        "[ONNXRuntimeError] : 1 : FAIL : Failed to allocate memory for "
+        "requested buffer of size 64241920",
+        "[ONNXRuntimeError] : 1 : FAIL : Non-zero status code returned while "
+        "running Conv node. CUDNN_STATUS_EXECUTION_FAILED",
+    ],
+    ids=["full", "failing"],
+)
+def test_a_full_or_failing_card_is_never_recorded_as_no_faces(message):
+    """An ORT allocation or device failure must reach the task runner.
 
     Swallowed, it returned "no faces" for the whole batch, and inside
     FaceExtractionTask that is a sentinel row per picture - permanent, because
@@ -417,18 +427,12 @@ def test_a_full_card_is_never_recorded_as_no_faces():
 
     from pixlstash.tasks.face_extraction_task import FaceExtractionTask
 
-    class _FullCardApp:
-        pass
-
     class _Runner:
         def __init__(self, _app, **_kwargs):
             pass
 
         def run_batch(self, _images):
-            raise RuntimeError(
-                "[ONNXRuntimeError] : 1 : FAIL : Failed to allocate memory for "
-                "requested buffer of size 64241920"
-            )
+            raise RuntimeError(message)
 
     import pixlstash.tasks.face_extraction_task as module
 
@@ -436,8 +440,8 @@ def test_a_full_card_is_never_recorded_as_no_faces():
     module.BatchedFaceRunner = _Runner
     try:
         image = np.zeros((256, 256, 3), dtype=np.uint8)
-        with pytest.raises(RuntimeError, match="Failed to allocate memory"):
-            FaceExtractionTask.detect_faces_in_images(_FullCardApp(), [image, image])
+        with pytest.raises(RuntimeError, match="ONNXRuntimeError"):
+            FaceExtractionTask.detect_faces_in_images(object(), [image, image])
     finally:
         module.BatchedFaceRunner = original
 

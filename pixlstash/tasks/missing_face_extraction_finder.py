@@ -21,9 +21,9 @@ logger = get_logger(__name__)
 
 FACE_EXTRACTION_BATCH_LIMIT = 100
 
-# How long a failed face task (the face model not loading, most likely: a bad
-# picture is caught inside the task) pauses face work, so the load is not
-# tried again on every planner sweep.
+# How long a failed face task (the face model not loading or the graphics card
+# failing: a bad picture is caught inside the task) pauses face work, so it is
+# not tried again on every planner sweep.
 RETRY_AFTER_FAILURE_S = 600.0
 
 
@@ -111,10 +111,11 @@ class MissingFaceExtractionFinder(BaseTaskFinder):
         from the last future's completion callback on the writer thread.
 
         A failed task pauses face work: one undecodable picture is caught
-        inside the task, so a failure means the face model did not load, and
-        handing the same batch out again would only load it again. The pause
-        ends early when the model's files change. A stop to make room on the
-        GPU, or a GPU that was full for a moment, is no pause.
+        inside the task, so a failure means the face model did not load or the
+        graphics card failed, and handing the same batch out again would only
+        fail again. The pause ends early when the model's files change. A stop
+        to make room on the GPU, or a GPU that was full for a moment, is no
+        pause.
         """
         if (
             error is not None

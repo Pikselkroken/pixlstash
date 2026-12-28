@@ -90,7 +90,8 @@ class MissingFaceModelRefreshFinder(BaseTaskFinder):
 
     def on_task_complete(self, task, error) -> None:
         # The same rule as face extraction: a failure means the face model did
-        # not load, so pause rather than hand the batch out again each sweep.
+        # not load or the graphics card failed, so pause rather than hand the
+        # batch out again each sweep.
         if (
             error is not None
             and not isinstance(error, TaskCancelledError)

@@ -1851,6 +1851,40 @@ def test_a_stop_between_detection_chunks_keeps_the_faces_it_did_not_reach(
     assert result["picture_ids"] == [pic_ids[0]]
 
 
+def test_a_failing_graphics_card_fails_the_refresh_and_keeps_the_faces(
+    tmp_path, monkeypatch
+):
+    """The finder pauses only after a failed task. Ending normally with the
+    pictures still stale would have it offer them again at once."""
+    engine = _make_sqlite(tmp_path)
+    img_root = tmp_path / "imgs"
+    img_root.mkdir()
+    pic_id = _seed_stale_picture(engine)
+    db = _AsyncFakeDB(engine, str(img_root), commit_delay_s=0.0)
+    with Session(engine) as session:
+        pics = list(session.exec(select(Picture)).all())
+    task = FaceModelRefreshTask(
+        database=db, engine=_make_engine("auraface"), pictures=pics
+    )
+    _patch_detection(monkeypatch, task)
+
+    def _card_failed(app, images, det_thresh=None):
+        raise RuntimeError("CUDNN_STATUS_EXECUTION_FAILED")
+
+    monkeypatch.setattr(
+        FaceExtractionTask, "detect_faces_in_images", staticmethod(_card_failed)
+    )
+
+    try:
+        with pytest.raises(RuntimeError, match="CUDNN"):
+            task.run()
+    finally:
+        db.shutdown()
+
+    kept = _faces(engine, pic_id)
+    assert [(f.face_index, f.model_pack) for f in kept] == [(0, "buffalo_l")]
+
+
 def test_a_stop_while_frames_load_keeps_the_faces_of_loaded_pictures(
     tmp_path, monkeypatch
 ):
