@@ -477,6 +477,41 @@ def test_a_filtered_video_keeps_its_sound_in_step_with_the_picture(
     assert abs(length - 1.0) < 0.1, f"audio runs {length:.3f} s"
 
 
+# The two containers report a varying rate differently: MP4 an average, Matroska
+# the highest rate and a frame count worked out from it.
+@pytest.mark.parametrize("ext", [".mp4", ".mkv"])
+def test_a_filtered_video_keeps_the_timing_of_a_source_whose_rate_varies(ext, tmp_path):
+    """The picture turns white with the tone, and the clip is as long as before."""
+    source = str(tmp_path / f"varying{ext}")
+    # Black for 1 s at 12 fps, then white for 2 s at 6 fps with a tone.
+    _ffmpeg(
+        *("-f", "lavfi", "-i", "color=black:d=1:s=64x48:r=12"),
+        *("-f", "lavfi", "-i", "color=white:d=2:s=64x48:r=6"),
+        *("-f", "lavfi", "-i", "sine=f=440:d=2,adelay=1000:all=1"),
+        *(
+            "-filter_complex",
+            "[0][1]concat=n=2,settb=1/12[v]",
+            "-map",
+            "[v]",
+            "-map",
+            "2",
+        ),
+        *("-fps_mode", "passthrough", "-c:v", "mpeg4", "-c:a", "aac", source),
+    )
+    out = _filtered("rotate", {}, source)
+    cap = cv2.VideoCapture(out)
+    fps = cap.get(cv2.CAP_PROP_FPS)
+    white = []
+    while (read := cap.read())[0]:
+        white.append(read[1].mean() > 128)
+    cap.release()
+    onset, length = _tone_onset_and_length(out)
+    assert abs(white.index(True) / fps - 1.0) < 0.05
+    assert abs(onset - 1.0) < 0.05, f"tone starts at {onset:.3f} s"
+    assert abs(len(white) / fps - 3.0) < 0.1
+    assert abs(length - 3.0) < 0.1, f"audio runs {length:.3f} s"
+
+
 @pytest.mark.parametrize("sound", [30.0, 0.4])
 def test_sound_of_another_length_leaves_the_filtered_video_as_long_as_its_picture(
     sound, tmp_path
