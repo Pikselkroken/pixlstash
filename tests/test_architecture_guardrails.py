@@ -189,6 +189,7 @@ def test_services_no_direct_db_calls():
         # record run in ONE queued task; the wrapper owning that submission is
         # the atomicity guarantee, not transitional debt.
         "pixlstash/services/operation_log_service.py",  # vault-injection pattern; atomic record-with-mutation task
+        "pixlstash/services/picture_changes_service.py",  # vault-injection pattern; thin read-only wrappers around entity_changes and folder_changes
         # v1.11 Phase 4b. The two vault-taking entry points (picture_layout,
         # move_to_match) exist so the routes do not, and move_to_match owes the
         # same atomicity the op-log wrapper above does: plan, move the files,
