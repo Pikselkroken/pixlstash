@@ -931,7 +931,7 @@
                 <!-- Face bounding box overlays: must be rendered after the image for correct stacking -->
                 <template v-if="isThumbnailReady(img.id) && img.thumbnail">
                   <button
-                    v-for="overlay in getFaceBboxOverlays(img)"
+                    v-for="overlay in getFaceBboxOverlays(img, idx)"
                     :key="
                       overlay.faceId +
                       '-' +
@@ -982,7 +982,7 @@
                 <!-- Object detection (segmentation) overlays -->
                 <template v-if="isThumbnailReady(img.id) && img.thumbnail">
                   <div
-                    v-for="overlay in getDetectionBboxOverlays(img)"
+                    v-for="overlay in getDetectionBboxOverlays(img, idx)"
                     :key="'det-' + overlay.detId + '-' + img.id"
                     class="face-bbox-overlay"
                     :style="overlay.style"
@@ -3229,12 +3229,9 @@ function getSquareCropImgStyle(img) {
 // Helper to calculate face/detection bbox overlay style. Square-crop mode maps
 // the bitmap-space bbox through the stored crop; otherwise it mirrors the
 // object-fit:cover render (justified whole-bitmap, or the square-mode fallback).
-function getFaceBboxStyle(bbox, idx, img, el, isSelected) {
-  if (!el) return { display: "none" };
-  const container = el.parentElement;
+function getFaceBboxStyle(bbox, idx, img, container, isSelected) {
   if (!container) return { display: "none" };
-  const containerWidth = container.clientWidth;
-  const containerHeight = container.clientHeight;
+  const { width: containerWidth, height: containerHeight } = container;
   const naturalWidth = img.thumbnail_width || img.width || 1;
   const naturalHeight = img.thumbnail_height || img.height || 1;
   const cropParams = isSquareCropActive(img) ? squareCropParams(img) : null;
@@ -3268,7 +3265,22 @@ function getFaceBboxStyle(bbox, idx, img, el, isSelected) {
   };
 }
 
-function getFaceBboxOverlays(img) {
+// The size of the box a card's picture fills. A packed row knows it, so a card
+// that stays when its row is packed again has its boxes right in the same
+// render. Measured then, it would still have its old size.
+function getThumbBoxSize(img, localIdx, el) {
+  const geo = _justifiedItemGeometry(img, localIdx);
+  if (geo) {
+    return {
+      width: geo.width,
+      height: geo.cardHeight - justifiedInfoRowExtra.value,
+    };
+  }
+  const box = el.parentElement;
+  return box && { width: box.clientWidth, height: box.clientHeight };
+}
+
+function getFaceBboxOverlays(img, localIdx) {
   void faceOverlayRedrawKey.value; // depend on redraw key
   void selectedFaceIds.value;
   void thumbnailReadyMap[img.id];
@@ -3283,6 +3295,7 @@ function getFaceBboxOverlays(img) {
   }
   const el = thumbnailRefs[img.id];
   if (!el) return [];
+  const container = getThumbBoxSize(img, localIdx, el);
   const firstFrameFaces = img.faces
     .map((face, faceIdx) => ({ face, faceIdx }))
     .filter((entry) => entry.face.frame_index === 0);
@@ -3291,7 +3304,7 @@ function getFaceBboxOverlays(img) {
       entry.face.bbox,
       colorIdx,
       img,
-      el,
+      container,
       isFaceSelected(img.id, entry.faceIdx),
     ),
     faceIdx: entry.faceIdx,
@@ -3303,7 +3316,7 @@ function getFaceBboxOverlays(img) {
 
 // Detection (object) bbox overlays - mirror getFaceBboxOverlays, but colour
 // each box by its label so boxes sharing a label share a colour.
-function getDetectionBboxOverlays(img) {
+function getDetectionBboxOverlays(img, localIdx) {
   void faceOverlayRedrawKey.value; // depend on redraw key
   void thumbnailReadyMap[img.id];
   if (
@@ -3317,6 +3330,7 @@ function getDetectionBboxOverlays(img) {
   }
   const el = thumbnailRefs[img.id];
   if (!el) return [];
+  const container = getThumbBoxSize(img, localIdx, el);
   const labelColorIndex = new Map();
   const firstFrameDetections = img.detections
     .map((det, detIdx) => ({ det, detIdx }))
@@ -3328,7 +3342,7 @@ function getDetectionBboxOverlays(img) {
     }
     const colorIdx = labelColorIndex.get(label);
     return {
-      style: getFaceBboxStyle(entry.det.bbox, colorIdx, img, el, false),
+      style: getFaceBboxStyle(entry.det.bbox, colorIdx, img, container, false),
       detIdx: entry.detIdx,
       detId: entry.det.id,
       det: entry.det,
@@ -6731,18 +6745,6 @@ const {
   afterRowHeightUpdate: () => refreshAllThumbnailInfoDisplays(),
   getAspectRatios: () => gridAspectRatios.value,
 });
-
-// Rows packed again give a card that stays another size, and the face and
-// object boxes on it are measured from the card.
-watch(
-  justifiedLayout,
-  () => {
-    if (gridStore.showFaceBboxes || gridStore.showDetections) {
-      triggerFaceOverlayRedraw();
-    }
-  },
-  { flush: "post" },
-);
 
 // ---- Justified-mode card geometry ----
 // Each card carries an exact inline width/height from the packed layout so the

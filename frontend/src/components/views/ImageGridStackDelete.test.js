@@ -186,10 +186,10 @@ afterEach(() => {
   vi.restoreAllMocks();
 });
 
-async function mountGrid() {
+async function mountGrid(props = {}) {
   wrapper = mount(ImageGrid, {
     shallow: true,
-    props: { backendUrl: "/api/v1" },
+    props: { backendUrl: "/api/v1", ...props },
     global: {
       stubs: { "v-icon": true, "v-snackbar": true },
       config: {
@@ -444,9 +444,20 @@ describe("the cards when their place in the list shifts", () => {
     ).toBe(false);
   });
 
-  it("draw their face boxes at the size the row gives them", async () => {
+  const px = (value) => parseFloat(value) || 0;
+  const packedIds = [1300, 1190, 1140, 1201, 1130, 1160, 1110, 1150];
+  // Pictures of different widths, each with a face that fills it.
+  const packedRows = (ids) =>
+    ids.map((id, idx) => ({
+      id,
+      idx,
+      width: 100 + (id % 100),
+      height: 100,
+      thumbnail: `/${id}`,
+      faces: [{ id, frame_index: 0, bbox: [0, 0, 100 + (id % 100), 100] }],
+    }));
+  const mountPackedGrid = async (props) => {
     // jsdom lays nothing out: a box has the size its card was given.
-    const px = (value) => parseFloat(value) || 0;
     vi.spyOn(HTMLElement.prototype, "clientWidth", "get").mockImplementation(
       function () {
         return px(this.closest(".image-card")?.style.width);
@@ -461,34 +472,58 @@ describe("the cards when their place in the list shifts", () => {
       width: 804,
     });
     useGridStore().thumbnailMode = "justified";
+    await mountGrid(props);
+  };
+
+  it("draw their face boxes at the size the row gives them", async () => {
     useGridStore().showFaceBboxes = true;
-    await mountGrid();
-    const rows = (ids) =>
-      ids.map((id, idx) => ({
-        id,
-        idx,
-        width: 100 + (id % 100),
-        height: 100,
-        thumbnail: `/${id}`,
-        faces: [{ id, frame_index: 0, bbox: [0, 0, 100 + (id % 100), 100] }],
-      }));
+    await mountPackedGrid();
     const widths = () =>
       drawnIds().map((id) => [
         px(card(id).style.width),
         px(card(id).querySelector(".face-bbox-overlay").style.width),
       ]);
 
-    const ids = [1300, 1190, 1140, 1201, 1130, 1160, 1110, 1150];
-    wrapper.vm.allGridImages = rows(ids);
+    wrapper.vm.allGridImages = packedRows(packedIds);
     await flushPromises();
     const before = card(1140).style.width;
     // No card is added, so only the new sizes ask for new boxes.
-    wrapper.vm.allGridImages = rows(ids.toSpliced(1, 1));
+    wrapper.vm.allGridImages = packedRows(packedIds.toSpliced(1, 1));
     await flushPromises();
     expect(card(1140).style.width).not.toBe(before);
     // The box covers the picture, which fills its card but for whole pixels.
     for (const [cardWidth, box] of widths()) {
       expect(Math.abs(box - cardWidth)).toBeLessThan(1);
     }
+  });
+
+  it("are drawn no more often with their face boxes on", async () => {
+    const drawn = vi.fn();
+    await mountPackedGrid({ onVnodeUpdated: drawn });
+    const drawsFor = async (change) => {
+      drawn.mockClear();
+      change();
+      await flushPromises();
+      return drawn.mock.calls.length;
+    };
+    const draws = async (boxes) => {
+      useGridStore().showFaceBboxes = boxes;
+      wrapper.vm.allGridImages = packedRows(packedIds);
+      await settle(1000);
+      const cards = wrapper.vm.allGridImages;
+      return {
+        // The rows are packed again and every size stays.
+        sameSizes: await drawsFor(() => {
+          cards[2] = { ...cards[2], score: 4 };
+        }),
+        newSizes: await drawsFor(() => {
+          wrapper.vm.allGridImages = packedRows(packedIds.toSpliced(1, 1));
+        }),
+      };
+    };
+
+    const boxesOff = await draws(false);
+    expect(boxesOff.sameSizes).toBeGreaterThan(0);
+    expect(await draws(true)).toEqual(boxesOff);
   });
 });
