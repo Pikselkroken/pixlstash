@@ -607,7 +607,7 @@ def _import_output_images(
     indexed_paths: set[str] = set()
     if any(output_dirs or []):
         indexed_paths = server.vault.db.run_immediate_read_task(
-            import_dedup_service.indexed_edit_paths_in_session
+            import_dedup_service.indexed_paths_in_session, "_edit"
         )
 
     new_pictures = []

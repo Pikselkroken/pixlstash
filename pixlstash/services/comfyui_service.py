@@ -1757,7 +1757,7 @@ def _import_comfyui_outputs(
     indexed_paths: set[str] = set()
     if output_dir:
         indexed_paths = server.vault.db.run_immediate_read_task(
-            import_dedup_service.indexed_edit_paths_in_session
+            import_dedup_service.indexed_paths_in_session, "_edit"
         )
 
     new_picture_map = {}

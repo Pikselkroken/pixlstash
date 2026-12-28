@@ -339,18 +339,18 @@ def store_full_shas_in_session(session: Session, learned: LearnedShas) -> None:
     session.commit()
 
 
-def indexed_edit_paths_in_session(session: Session) -> set[str]:
-    """The path of every picture named like an edit, Scrapheap included.
+def indexed_paths_in_session(session: Session, part: str) -> set[str]:
+    """The path of every picture with *part* in it, Scrapheap included.
 
-    An edit in a reference folder is named ``{stem}_edit{n}{ext}``. A row
-    outlives a file deleted outside PixlStash, so a name is only free when no
-    row holds it either: the new edit would give that path two pictures.
-    ``file_path`` has no index, so ask once for a run.
+    For a caller that looks for a free file name. A row outlives a file deleted
+    outside PixlStash, so a name is only free when no row holds it either: a new
+    file there would give that path two pictures. ``file_path`` has no index, so
+    ask once for a run.
     """
     return set(
         session.exec(
             select(Picture.file_path).where(
-                Picture.file_path.contains("_edit", autoescape=True)
+                Picture.file_path.contains(part, autoescape=True)
             )
         )
     )

@@ -7375,8 +7375,9 @@ and updates `file_path` on the existing row instead.
   Scrapheap with the same path, hash and size; a row that shares only the path
   belongs to an earlier file of that name and is left alone. An edit written
   beside a reference-folder picture takes the first `{stem}_edit{n}{ext}` that
-  neither a file nor a row holds (`indexed_edit_paths_in_session`), because a
-  row outlives a file deleted outside PixlStash.
+  neither a file nor a row holds (`indexed_paths_in_session`), because a row
+  outlives a file deleted outside PixlStash. A picture that
+  `POST /reference-folders/{id}/move-pictures` moves takes its name the same way.
   Removals are only ever believed for a subtree the walk actually read: a
   directory it could not list, a directory symlink it would not follow, a pruned
   folder and another reference folder's root all go into `unscanned_roots`, and

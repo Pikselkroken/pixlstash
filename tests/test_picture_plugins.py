@@ -1146,7 +1146,9 @@ def test_an_edit_after_a_deleted_one_is_a_new_picture(
 
     if not rows_read:
         monkeypatch.setattr(
-            import_dedup_service, "indexed_edit_paths_in_session", lambda session: set()
+            import_dedup_service,
+            "indexed_paths_in_session",
+            lambda session, part: set(),
         )
     first = _make_png_bytes((200, 0, 0))
     second = _make_png_bytes((0, 0, 200))

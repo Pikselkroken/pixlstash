@@ -22,6 +22,7 @@ from pixlstash.db_models.tag import (
 from pixlstash.db_models.picture import Picture
 from pixlstash.db_models.reference_folder import ReferenceFolder, ReferenceFolderStatus
 from pixlstash.pixl_logging import get_logger
+from pixlstash.services import import_dedup_service
 from pixlstash.services.folder_structure_commit_service import (
     withdraw_deferred_claims,
 )
@@ -697,11 +698,13 @@ def create_router(server) -> APIRouter:
         destination_dir: str,
         sidecar_suffixes: list[str],
         unpublished: list | None = None,
+        indexed_paths: frozenset[str] | set[str] = frozenset(),
     ) -> str:
         """Move *source_path* to the first free name in *destination_dir*.
 
         A name counts as free only when no file named after it with one of
-        *sidecar_suffixes* is there either. The next name is tried when
+        *sidecar_suffixes* is there either, and no picture row in
+        *indexed_paths* holds it. The next name is tried when
         another writer took one between the check and the move. A copy that
         a taken name refused, here or in the caller's *unpublished*, goes to
         the next name, and is removed if none takes it while *source_path* is
@@ -730,7 +733,9 @@ def create_router(server) -> APIRouter:
                     _sidecar_sibling_path(candidate, suffix)
                     for suffix in sidecar_suffixes
                 )
-                if not any(os.path.exists(path) for path in collisions):
+                if candidate not in indexed_paths and not any(
+                    os.path.exists(path) for path in collisions
+                ):
                     os.makedirs(os.path.dirname(candidate), exist_ok=True)
                     try:
                         _move_file(source_path, candidate, unpublished)
@@ -1606,6 +1611,9 @@ def create_router(server) -> APIRouter:
                 },
             )
 
+        indexed_paths = server.vault.db.run_immediate_read_task(
+            import_dedup_service.indexed_paths_in_session, destination_dir
+        )
         moved: list[dict] = []
         rollback_moves: list[tuple[str, str]] = []
         try:
@@ -1626,7 +1634,10 @@ def create_router(server) -> APIRouter:
                     sidecar_suffixes.append(suffix)
 
                 destination_path = _move_to_free_name(
-                    source_path, destination_dir, sidecar_suffixes
+                    source_path,
+                    destination_dir,
+                    sidecar_suffixes,
+                    indexed_paths=indexed_paths,
                 )
                 rollback_moves.append((destination_path, source_path))
 
