@@ -587,6 +587,7 @@ class Florence2Service:
             num_beams=3,
             max_new_tokens=1024,
             max_dim=max_dim,
+            exif_transpose=True,
         )
 
     def read_text(
