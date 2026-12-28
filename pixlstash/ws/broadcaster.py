@@ -80,6 +80,7 @@ class WsBroadcasterMixin:
             EventType.CHANGED_PICTURES,
             EventType.PICTURE_IMPORTED,
             EventType.QUALITY_UPDATED,
+            EventType.CHANGED_CHARACTERS,
             EventType.RESTORE_COMPLETED,
         ):
             clear_stats_cache()

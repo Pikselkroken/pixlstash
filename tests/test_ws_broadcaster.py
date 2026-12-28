@@ -318,8 +318,11 @@ def test_models_arrived_says_whether_the_downloads_intake_moved_them():
     assert sent[1]["from_downloads"] is False
 
 
-def test_a_completed_restore_drops_the_cached_stats(monkeypatch):
-    """A restore puts back tags and scores, so counts cached before it are stale."""
+@pytest.mark.parametrize(
+    "event", [EventType.RESTORE_COMPLETED, EventType.CHANGED_CHARACTERS]
+)
+def test_an_event_that_moves_the_counts_drops_the_cached_stats(monkeypatch, event):
+    """A restore puts back tags and scores; naming a face adds to a person."""
     computed: list[int] = []
 
     def compute(vault, params):
@@ -332,7 +335,7 @@ def test_a_completed_restore_drops_the_cached_stats(monkeypatch):
     hub = WsBroadcasterMixin()
     hub._ws_loop = None
 
-    hub.handle_vault_event(EventType.RESTORE_COMPLETED, {"resource_type": "full"})
+    hub.handle_vault_event(event)
 
     assert picture_stats.get_cached_picture_stats(None, None, "sidebar") != before
 
