@@ -1,4 +1,5 @@
 from sqlalchemy import exists as sa_exists
+from sqlalchemy.orm import aliased
 from sqlmodel import Session, select
 
 from pixlstash.db_models import Face, Picture
@@ -13,7 +14,11 @@ class MissingSourceFaceLikenessCharacterFinder(SimpleMissingFinder):
     A picture is eligible once:
     - ``source_picture_id`` is not NULL (set during T2I import), and
     - at least one of its faces has a non-NULL ``features`` embedding (face
-      extraction has completed).
+      extraction has completed), and
+    - no named face of the source has an embedding of another model than its
+      own faces. Those do not compare, and the task clears
+      ``source_picture_id`` either way, so the picture waits until the face
+      model refresh has reached both.
     """
 
     def finder_name(self) -> str:
@@ -26,12 +31,28 @@ class MissingSourceFaceLikenessCharacterFinder(SimpleMissingFinder):
     def candidate_filter() -> tuple:
         """The eligible pictures, as WHERE terms; the Tasks row counts the
         same ones."""
+        source_face = aliased(Face)
+        # A NULL pack among them makes the NOT IN below NULL, so nothing waits
+        # for a face without a pack.
+        own_packs = (
+            select(Face.model_pack)
+            .where(Face.picture_id == Picture.id, Face.features.is_not(None))
+            .correlate(Picture)
+        )
         return (
             Picture.source_picture_id.is_not(None),
             sa_exists(
                 select(Face.id).where(
                     Face.picture_id == Picture.id,
                     Face.features.is_not(None),
+                )
+            ),
+            ~sa_exists(
+                select(source_face.id).where(
+                    source_face.picture_id == Picture.source_picture_id,
+                    source_face.character_id.is_not(None),
+                    source_face.features.is_not(None),
+                    source_face.model_pack.not_in(own_packs),
                 )
             ),
         )

@@ -27,7 +27,11 @@ from pixlstash.routes._helpers import (
 from pixlstash.scoring.character_likeness import count_pictures_by_character_likeness
 from pixlstash.services import search_query_service
 from pixlstash.services.face_clusters import model_pack_of
-from pixlstash.tasks import SourceFaceLikenessTask, TaskType
+from pixlstash.tasks import (
+    MissingSourceFaceLikenessCharacterFinder,
+    SourceFaceLikenessTask,
+    TaskType,
+)
 from pixlstash.vault import Vault
 from tests.utils import (
     API_PREFIX,
@@ -2484,3 +2488,42 @@ def test_source_face_likeness_assigns_within_one_pack(tmp_path):
             ).all()
         )
         assert sorted(named) == [(2, None), (3, bob), (5, carol)]
+
+
+def test_a_picture_waits_for_the_face_refresh_of_its_source(tmp_path):
+    """A picture generated while the face model changes has faces of the new
+    model and a source with a face of the old one. It is offered once the
+    refresh has reached the source, and then takes the person."""
+    with Vault(image_root=str(tmp_path), disable_background_workers=True) as vault:
+
+        def seed(session):
+            alice = Character(name="Alice")
+            source = Picture(file_path="source.png", format="png")
+            target = Picture(file_path="target.png", format="png")
+            session.add_all([alice, source, target])
+            session.flush()
+            target.source_picture_id = source.id
+            source_face, target_face = (
+                Face(picture_id=pid, face_index=0, features=_unit(_E1), model_pack=pack)
+                for pid, pack in ((source.id, _STALE_PACK), (target.id, "buffalo_l"))
+            )
+            source_face.character_id = alice.id
+            session.add_all([source_face, target_face])
+            session.commit()
+            return alice.id, source_face.id, target_face.id
+
+        alice, source_face, target_face = vault.db.run_task(seed)
+        finder = MissingSourceFaceLikenessCharacterFinder(vault.db)
+        assert finder.find_task() is None
+
+        def refresh_source(session):
+            session.get(Face, source_face).model_pack = "buffalo_l"
+            session.commit()
+
+        vault.db.run_task(refresh_source)
+        finder.find_task().run()
+
+        named = vault.db.run_immediate_read_task(
+            lambda session: session.get(Face, target_face).character_id
+        )
+        assert named == alice
