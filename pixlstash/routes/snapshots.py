@@ -8,6 +8,7 @@ from pydantic import BaseModel, ConfigDict
 from pixlstash.pixl_logging import get_logger
 from pixlstash.services.restore import (
     MissingDependenciesError,
+    RestoreBusyError,
     RestoreInProgressError,
     ReusedIdError,
     SafetySnapshotFailedError,
@@ -441,6 +442,9 @@ def create_router(server) -> APIRouter:
         except ValueError as exc:
             raise HTTPException(status_code=404, detail=str(exc)) from exc
         except RestoreInProgressError as exc:
+            raise HTTPException(status_code=409, detail=str(exc)) from exc
+        except RestoreBusyError as exc:
+            logger.warning("Full restore of snapshot %d refused: %s", snapshot_id, exc)
             raise HTTPException(status_code=409, detail=str(exc)) from exc
         except SafetySnapshotFailedError as exc:
             raise HTTPException(status_code=412, detail=str(exc)) from exc

@@ -23,7 +23,7 @@ from sqlalchemy import (
     update as sa_update,
 )
 
-from pixlstash.auth import token_covers_library
+from pixlstash.auth import RestoreDrainTimeoutError, token_covers_library
 from pixlstash.database import DBPriority, create_configured_engine
 from pixlstash.db_models import (
     DeletedFileLog,
@@ -56,6 +56,7 @@ from pixlstash.utils.service.source_links import clear_links_to_source_pictures
 from pixlstash.utils.sql_chunking import chunked
 
 from ._models import (
+    RestoreBusyError,
     RestoreInProgressError,
     RestoreReport,
     SafetySnapshotFailedError,
@@ -160,6 +161,9 @@ class FullRestoreMixin:
                 missing from disk.
             SafetySnapshotFailedError: If the safety snapshot fails and
                 ``allow_without_safety`` is False.
+            RestoreInProgressError: If another restore is already running.
+            RestoreBusyError: If a request or a background task was still
+                running when the wait for it ended. Nothing was swapped.
         """
         if not self._restore_lock.acquire(blocking=False):
             raise RestoreInProgressError(
@@ -485,7 +489,12 @@ class FullRestoreMixin:
                 # cancelling the task releases it.
                 cancelled = task_runner.cancel_pending_tasks()
             if auth_service is not None:
-                auth_service.close_auth_for_restore(restore_request_lease)
+                try:
+                    auth_service.close_auth_for_restore(restore_request_lease)
+                except RestoreDrainTimeoutError as exc:
+                    raise RestoreBusyError(
+                        task_runner.active_task_types() if task_runner else []
+                    ) from exc
             if task_runner is not None:
                 cancelled += task_runner.cancel_pending_tasks()
                 if cancelled:
@@ -496,11 +505,7 @@ class FullRestoreMixin:
                 # A running task keeps writing, and marking pictures, by id; after
                 # the swap those ids name the restored library's pictures.
                 if not task_runner.stop_running_tasks(_RUNNING_TASKS_STOP_S):
-                    raise RuntimeError(
-                        "A background task was still running "
-                        f"{_RUNNING_TASKS_STOP_S:.0f} s after it was asked to stop - "
-                        "refusing to overwrite the live DB."
-                    )
+                    raise RestoreBusyError(task_runner.active_task_types())
                 # A stopped task can leave its last writes queued; the swap runs
                 # at IMMEDIATE and would go ahead of them, so they would land on
                 # the restored library. A LOW write runs after every one queued.

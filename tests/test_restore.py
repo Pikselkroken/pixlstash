@@ -476,8 +476,8 @@ class _DescribingTask(BaseTask):
 class _HeldTask(BaseTask):
     """A batch that cannot stop early: it ends only when released."""
 
-    def __init__(self):
-        super().__init__(task_type="TagTask")
+    def __init__(self, task_type="TagTask"):
+        super().__init__(task_type=task_type)
         self.started = threading.Event()
         self.release = threading.Event()
 
@@ -510,7 +510,9 @@ def test_full_restore_is_refused_while_a_task_does_not_stop(
     server, task_runner, monkeypatch
 ):
     """Swapping under the task would bring back the case above, so the restore
-    refuses, and the background work it paused starts again."""
+    refuses, and the background work it paused starts again. The answer says
+    that nothing changed and what was still running."""
+    owner = _owner(server)
     cp, later = _snapshot_then_add_a_later_picture(server, "held")
     planner = WorkPlanner(task_runner=task_runner, task_finders={})
     monkeypatch.setattr(server.vault, "_work_planner", planner)
@@ -519,13 +521,15 @@ def test_full_restore_is_refused_while_a_task_does_not_stop(
     task_runner.submit(task)
     assert task.started.wait(5)
     try:
-        with pytest.raises(RuntimeError, match="still running"):
-            server.vault.restore_service.restore_full(cp.id)
+        r = owner.post(f"/api/v1/snapshots/{cp.id}/restore", json={})
         assert planner.is_running()
     finally:
         task.release.set()
         planner.stop()
 
+    assert r.status_code == 409, r.text
+    assert "did not start and nothing changed" in r.json()["detail"]
+    assert "still running other work (Tag)." in r.json()["detail"]
     assert later in _live_picture_paths(server)
 
 
@@ -618,28 +622,41 @@ def test_full_restore_refuses_requests_while_it_waits_for_a_task(
     assert later in _live_picture_paths(server)
 
 
+@pytest.mark.parametrize(
+    "task_type, running",
+    [("AnomalyRegionTask", "other work (Anomaly Region)."), (None, "other work.")],
+)
 def test_full_restore_starts_the_planner_again_when_the_drain_times_out(
-    server, task_runner, monkeypatch
+    server, task_runner, monkeypatch, task_type, running
 ):
     """Background work is paused before the restore drains authenticated
-    requests. A request that outlasts the drain refuses the restore, and the
-    paused work must start again. Nothing was swapped, so requests are let in
-    again too."""
+    requests. A request that outlasts the drain, such as one waiting on a
+    running task, refuses the restore, and the paused work must start again.
+    Nothing was swapped, so requests are let in again too, and the answer says
+    so and names the task."""
+    owner = _owner(server)
     cp, later = _snapshot_then_add_a_later_picture(server, "drained")
+    task = _HeldTask(task_type)
+    if task_type:
+        task_runner.submit(task)
+        assert task.started.wait(5)
     planner = WorkPlanner(task_runner=task_runner, task_finders={})
     monkeypatch.setattr(server.vault, "_work_planner", planner)
     monkeypatch.setattr(server.auth, "_RESTORE_DRAIN_TIMEOUT_SECONDS", 0.01)
     lease = server.auth._acquire_restore_http_lease()
     assert lease is not None
     try:
-        with pytest.raises(RuntimeError, match="Timed out draining"):
-            server.vault.restore_service.restore_full(cp.id)
+        r = owner.post(f"/api/v1/snapshots/{cp.id}/restore", json={})
         assert planner.is_running()
         assert not server.auth.is_auth_closed_for_restore()
     finally:
+        task.release.set()
         server.auth._release_restore_http_lease(lease)
         planner.stop()
 
+    assert r.status_code == 409, r.text
+    assert "did not start and nothing changed" in r.json()["detail"]
+    assert f"still running {running}" in r.json()["detail"]
     assert later in _live_picture_paths(server)
 
 

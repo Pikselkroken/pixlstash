@@ -842,6 +842,10 @@ def _loop_limiter(
         return limiter
 
 
+class RestoreDrainTimeoutError(RuntimeError):
+    """Requests or sockets outlasted the wait for a restore to swap the database."""
+
+
 class AuthService:
     def __init__(
         self, db: VaultDatabase, server_config: dict, server_config_path: str, logger
@@ -1357,7 +1361,7 @@ class AuthService:
                         http_count,
                         websocket_count,
                     )
-                    raise RuntimeError(
+                    raise RestoreDrainTimeoutError(
                         "Timed out draining authenticated traffic before database "
                         "restore; the database was not replaced."
                     )

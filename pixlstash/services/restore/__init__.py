@@ -15,6 +15,7 @@ from pixlstash.pixl_logging import get_logger
 from ._models import (
     MissingDependenciesError,
     ResourcePreview,
+    RestoreBusyError,
     RestoreInProgressError,
     RestorePreview,
     RestoreReport,
@@ -96,6 +97,7 @@ __all__ = [
     "RestoreReport",
     "RestorePreview",
     "ResourcePreview",
+    "RestoreBusyError",
     "RestoreInProgressError",
     "SafetySnapshotFailedError",
     "MissingDependenciesError",
