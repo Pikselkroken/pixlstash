@@ -556,7 +556,8 @@ def test_declining_the_prompt_changes_nothing(temp_root, capsys, monkeypatch):
 
 
 @pytest.mark.parametrize(
-    "damage", ["bad-header", "cut-short", "zeroed-header", "zeroed-tail"]
+    "damage",
+    ["bad-header", "cut-short", "zeroed-header", "zeroed-tail", "zeroed-last-record"],
 )
 def test_a_damaged_archive_is_refused_rather_than_partly_restored(
     temp_root, capsys, damage
@@ -564,7 +565,9 @@ def test_a_damaged_archive_is_refused_rather_than_partly_restored(
     """Past the first member, tarfile ends the member list quietly at a damaged
     header, where a file cut short between members ends, or at an all-zero
     block, which it reads as the end-of-archive marker. Taken for the end of
-    the archive, that restored the pictures before it and exited 0."""
+    the archive, that restored the pictures before it and exited 0. A zeroed
+    tail no longer than one record reads exactly like the marker and its
+    padding; the file count in the manifest tells the two apart."""
     source = _install(temp_root, f"damaged-{damage}")
     archive = os.path.join(temp_root, f"damaged-{damage}.tar")
     argv = ["--hub", source["hub_path"], "libraries", "backup", source["name"]]
@@ -583,6 +586,10 @@ def test_a_damaged_archive_is_refused_rather_than_partly_restored(
         elif damage == "zeroed-header":
             handle.seek(offset)
             handle.write(bytes(tarfile.BLOCKSIZE))
+        elif damage == "zeroed-last-record":
+            handle.seek(offset)
+            handle.write(bytes(tarfile.RECORDSIZE))
+            handle.truncate()
         else:
             # Longer than any end-of-archive padding, as when a file was
             # allocated in full and the end of it never written.
@@ -802,6 +809,7 @@ def test_restore_refuses_an_archive_it_did_not_write(temp_root, capsys):
             b'{"library_uuid": "u", "metadata_only": "false"}',
             "metadata_only",
         ),
+        ("text-files", b'{"library_uuid": "u", "file_count": "6"}', "file_count"),
     ],
 )
 def test_a_refused_manifest_leaves_no_copy_of_the_hub_behind(
@@ -850,6 +858,31 @@ def test_a_manifest_without_the_optional_fields_reads_their_defaults(temp_root):
         [],
         False,
     )
+
+
+def test_a_backup_whose_manifest_has_no_file_count_restores(temp_root):
+    """Backups made before the manifest recorded its file count restore whole,
+    without the count check."""
+    source = _install(temp_root, "uncounted")
+    written = os.path.join(temp_root, "uncounted-written.tar")
+    argv = ["--hub", source["hub_path"], "libraries", "backup", source["name"]]
+    assert main([*argv, written, "--no-compress"]) == 0
+    archive = os.path.join(temp_root, "uncounted.tar")
+    with tarfile.open(written) as old, tarfile.open(archive, "w") as new:
+        for member in old.getmembers():
+            data = old.extractfile(member).read()
+            if member.name == "manifest.json":
+                manifest = json.loads(data)
+                del manifest["file_count"]
+                data = json.dumps(manifest).encode()
+                member.size = len(data)
+            new.addfile(member, io.BytesIO(data))
+
+    destination = os.path.join(temp_root, "uncounted-restored")
+    assert _restore(source, archive, destination) == 0
+    assert sorted(
+        name for name in os.listdir(destination) if name.startswith("picture-")
+    ) == ["picture-0.jpg", "picture-1.jpg", "picture-2.jpg"]
 
 
 def test_an_interrupted_peek_leaves_no_copy_of_the_hub_behind(

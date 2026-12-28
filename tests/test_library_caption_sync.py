@@ -539,9 +539,10 @@ def test_a_restore_writes_the_restored_captions_to_their_files(
             _give(server, pic_id, "later", description="Later.")
 
         def follow_files(*args, _follow=restorer._follow_live_files, **kwargs):
-            _follow(*args, **kwargs)
+            taken_ids = _follow(*args, **kwargs)
             for pic_id in ids.values():
                 sync_picture_sidecar(server, pic_id)
+            return taken_ids
 
         monkeypatch.setattr(restorer, "_follow_live_files", follow_files)
 

@@ -96,6 +96,47 @@ def _is_same_picture(snap: dict, live: dict) -> bool:
     return False
 
 
+def _on_another_pictures_file(
+    image_root: str,
+    pictures: dict[int, dict],
+    live_pictures: dict[int, dict],
+    followed: set[int],
+    placed: set[int],
+) -> set[int]:
+    """The pictures at a path that is another picture's file now.
+
+    That is a followed picture, or a live one the snapshot may not know. A live
+    row with the same content is the same file, imported again: it takes nothing.
+
+    Args:
+        image_root: The vault's image root.
+        pictures: The copy's picture rows by id, as the follow step left them.
+        live_pictures: The live library's picture rows by id.
+        followed: Pictures it gave the place of the live library.
+        placed: Pictures known to be where their row says.
+    """
+
+    def file_of(row: dict) -> str:
+        path = ImageUtils.resolve_picture_path(image_root, row["file_path"])
+        return os.path.normcase(os.path.normpath(path)) if path else ""
+
+    unsure = {pid: file_of(row) for pid, row in pictures.items() if pid not in placed}
+    if not any(unsure.values()):
+        return set()
+    files = {file_of(pictures[pid]) for pid in followed}
+    live_shas = {file_of(row): row["pixel_sha"] for row in live_pictures.values()}
+
+    def holds_other_content(pid: int, file: str) -> bool:
+        shas = (live_shas.get(file), pictures[pid]["pixel_sha"])
+        return None not in shas and shas[0] != shas[1]
+
+    return {
+        pid
+        for pid, file in unsure.items()
+        if file and (file in files or holds_other_content(pid, file))
+    }
+
+
 def _bring_folder(
     connection, live: dict, folders: dict[int, dict], kept_ids: set[int]
 ) -> bool:
@@ -408,7 +449,7 @@ class SchemaUpgradeMixin:
 
     def _follow_live_files(
         self, snapshot_path: str, *, installs_folders: bool = False
-    ) -> None:
+    ) -> set[int]:
         """Tell the scratch copy what the live library knows about the files.
 
         A file moved since the snapshot (a renamed project, another folder
@@ -436,6 +477,10 @@ class SchemaUpgradeMixin:
             installs_folders: True for a full restore and its preview, where the
                 copy's folder rows become the library's. Any other restore writes
                 into the live library, so there the live rows count.
+
+        Returns:
+            The pictures that must count as missing although a file is at their
+            path: it is another picture's file now.
         """
         live_pictures, live_folders = self._vault.db.run_immediate_read_task(
             _read_locations
@@ -445,7 +490,7 @@ class SchemaUpgradeMixin:
         mounts = self._vault.reference_folder_mount_points()
         may_be_renamed = unstorable_rename_check(roots, mounts)
         folder = ReferenceFolder.__table__
-        followed = 0
+        followed: set[int] = set()
         engine = snapshot_engine(snapshot_path)
         try:
             with engine.begin() as connection:
@@ -506,7 +551,7 @@ class SchemaUpgradeMixin:
                         ):
                             continue
                         _take_live(connection, snap, live, _LOCATION_COLUMNS)
-                        followed += 1
+                        followed.add(pid)
                     # A file moved back needs its folder at that place. Following
                     # another picture can take the folder away from it.
                     moved = {
@@ -536,10 +581,18 @@ class SchemaUpgradeMixin:
             logger.info(
                 "RestoreService: %d picture(s) moved since the snapshot; "
                 "their rows keep the current place.",
-                followed,
+                len(followed),
             )
         if installs_folders:
             self._merge_readded_folders(snapshot_path)
+        placed = moved_back | {
+            pid
+            for pid, live in same.items()
+            if pictures[pid]["file_path"] == live["file_path"]
+        }
+        return _on_another_pictures_file(
+            image_root, pictures, live_pictures, followed, placed
+        )
 
     def _take_caption_times(self, snapshot_path: str) -> None:
         """Take the times of the caption files written since the copy was made.
