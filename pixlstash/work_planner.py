@@ -553,6 +553,7 @@ class WorkPlanner:
         logger.info("WorkPlanner stopped.")
 
     def _run_finders_once(self) -> bool:
+        gpu_held = self._held_for(uses_gpu=True) > 0
         # One immutable snapshot per cycle. The finder set is mutated from other
         # threads (detach_finders), and indexing the live list against a length
         # captured a moment earlier throws IndexError, which used to unwind the
@@ -562,6 +563,13 @@ class WorkPlanner:
         with self._lock:
             finders = list(self._task_finders)
             order_idx = self._finder_order_idx
+            if gpu_held:
+                # Imports go on while these are held, so their last "no more
+                # work" no longer counts: a finder that depends on one waits for
+                # its next turn. Done before the cycle, whose order changes.
+                for finder in finders:
+                    if finder.uses_gpu:
+                        self._finder_exhausted[finder.finder_name()] = False
         if not finders:
             return False
 
@@ -606,14 +614,9 @@ class WorkPlanner:
             _PlannerStopping: Shutdown began mid-turn; the caller must abandon
                 the whole cycle rather than move on to the next finder.
         """
-        finder_name = finder.finder_name()
         if self._held_for(finder.uses_gpu) > 0:
-            # Imports may go on while it is held, so its last "no more work" no
-            # longer counts: a finder that depends on it waits for its next turn.
-            with self._lock:
-                if finder in self._task_finders:  # not detached since the snapshot
-                    self._finder_exhausted[finder_name] = False
             return submitted_any
+        finder_name = finder.finder_name()
         max_inflight = max(1, int(finder.max_inflight_tasks()))
 
         blocking_finders = finder.depends_on()

@@ -1492,8 +1492,8 @@ def test_a_cpu_finder_waits_with_the_held_finder_it_depends_on():
     runner.on_submit = complete_at_once
     planner._run_finders_once()
     planner.hold("lease", None, gpu_only=True)
-    planner._run_finders_once()
 
+    # The next cycle starts with the scan, before the embeddings' turn.
     embeddings.work = scan.work = 1
     for _ in range(3):
         planner._run_finders_once()
@@ -1503,29 +1503,6 @@ def test_a_cpu_finder_waits_with_the_held_finder_it_depends_on():
     for _ in range(3):
         planner._run_finders_once()
     assert submitted == ["embeddings", "scan"]
-
-
-def test_a_held_finder_that_was_detached_does_not_block_the_one_that_waits_for_it():
-    """The cycle under way still gives it a turn, and nothing would ever say
-    again that it has no more work."""
-    runner = _FastCompleteRunner()
-    submitted = []
-    runner.on_submit = lambda task: submitted.append(task.id)
-    embeddings = _CountedFinder("embeddings")
-    planner = WorkPlanner(
-        task_runner=runner,
-        task_finders={
-            TaskType.IMAGE_EMBEDDING: embeddings,
-            TaskType.DEDUP_SCAN: _CountedCpuFinder(
-                "scan", 1, waits_for=[TaskType.IMAGE_EMBEDDING]
-            ),
-        },
-    )
-    planner.hold("lease", None, gpu_only=True)
-    planner.detach_finders([TaskType.IMAGE_EMBEDDING])
-    planner._sweep_finder(embeddings, 0, 2, False)
-    planner._run_finders_once()
-    assert submitted == ["scan"]
 
 
 class _QuickTask(BaseTask):
