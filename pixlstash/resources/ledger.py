@@ -23,6 +23,7 @@ import time
 from dataclasses import dataclass
 from types import SimpleNamespace
 
+from pixlstash.gpu_select import compute_capability
 from pixlstash.pixl_logging import get_logger
 from pixlstash.resources import cuda_checkpoint
 from pixlstash.utils.accelerator import is_amd_gpu_host, is_apple_silicon
@@ -294,7 +295,7 @@ class Ledger:
                             total_mb=total,
                             used_mb=used,
                             free_mb=max(0, total - used),
-                            compute_capability=_compute_capability(nvml, handle),
+                            compute_capability=compute_capability(nvml, handle),
                         )
                     )
             except Exception as exc:
@@ -339,12 +340,10 @@ class Ledger:
         """The UUID of the GPU this process's ``cuda:0`` is.
 
         ``gpu_select`` puts the chosen GPU's UUID in ``CUDA_VISIBLE_DEVICES``
-        before CUDA starts, so that names it. An index there, or nothing, is
-        taken as NVML's device at that index.
-
-        ponytail: NVML orders by PCI bus and CUDA, by default, fastest first;
-        an index on a mixed two-GPU box can name the other card. Set the
-        variable to a UUID (or pick the GPU in Settings) when that matters.
+        before CUDA starts, so that names it. An index there is NVML's device
+        at that index, because ``gpu_select`` makes CUDA count the same way,
+        unless the owner set another ``CUDA_DEVICE_ORDER``. Nothing there is
+        taken as the first device.
         """
         devices = self.devices()
         if not devices:
@@ -509,20 +508,6 @@ def fits_in_ram(need_mb: int, what: str) -> bool:
 def _accelerator_in_use() -> bool:
     """A GPU NVML cannot see: Metal, or an AMD card through ROCm."""
     return is_apple_silicon() or is_amd_gpu_host()
-
-
-def _compute_capability(nvml, handle) -> tuple[int, int] | None:
-    """The card's CUDA compute capability, or None where it cannot be read.
-
-    ``nvidia-smi``, which answers while the context is suspended, has no such
-    call, and the reading is only a hint, so its failure leaves the rest.
-    """
-    try:
-        major, minor = nvml.nvmlDeviceGetCudaComputeCapability(handle)
-        return int(major), int(minor)
-    except Exception as exc:
-        logger.debug("Could not read the card's compute capability: %s", exc)
-        return None
 
 
 def _process_name(pid: int) -> str:

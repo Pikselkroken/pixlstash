@@ -38,6 +38,7 @@ import platform
 import sys
 from dataclasses import dataclass
 
+from pixlstash.gpu_select import CUDA13_MIN_CAPABILITY
 from pixlstash.pixl_logging import get_logger
 from pixlstash.resources import cuda_checkpoint
 from pixlstash.utils.model_utils import loaded_module
@@ -53,10 +54,6 @@ CUDA = "cuda"
 
 #: Apple Silicon's Metal Performance Shaders backend.
 MPS = "mps"
-
-#: The oldest compute capability a CUDA 13 build of ONNX Runtime has GPU code
-#: for (Turing, the GTX 16 and RTX 20 series).
-CUDA13_MIN_CAPABILITY = (7, 5)
 
 #: The pip commands, in order, that put ONNX Runtime's NVIDIA build and the CUDA
 #: libraries it links into a pip install. Every ONNX Runtime build owns the same
@@ -281,9 +278,9 @@ def _visible(readings: list, visible: str) -> list:
     CUDA reads the list up to the first entry it cannot match, so this does
     too: ``""`` and ``-1`` hide every card, and so does a card named twice or
     a UUID prefix that fits more than one card. An index is NVML's order,
-    which is CUDA's unless ``CUDA_DEVICE_ORDER`` says otherwise. A MIG slice
-    is not matched to its card: NVML lists whole cards here, and the slice's
-    memory is not theirs.
+    which :func:`pixlstash.gpu_select.apply` makes CUDA's too, unless the owner
+    set another ``CUDA_DEVICE_ORDER``. A MIG slice is not matched to its card:
+    NVML lists whole cards here, and the slice's memory is not theirs.
     """
     chosen = []
     for entry in (part.strip() for part in visible.split(",")):
@@ -756,13 +753,22 @@ def coreml_cache_dir() -> str:
     return os.path.join(user_cache_dir("pixlstash"), "coreml-cache")
 
 
-def onnx_card_problem(host: Host | None = None) -> str | None:
+def onnx_card_problem(
+    host: Host | None = None, available: list[str] | None = None
+) -> str | None:
     """Why ONNX Runtime cannot run on PixlStash's NVIDIA card, or ``None``.
 
     On a card older than :data:`CUDA13_MIN_CAPABILITY` a CUDA 13 build creates
     its sessions, because drivers 580 to 582 run CUDA 13 there, and then fails
-    every run. An installed CUDA 12 build still has code for these cards. A card
-    whose compute capability cannot be read is taken to work.
+    every run. An installed CUDA 12 build still has code for these cards, but
+    needs cuDNN 9.10 or older with it: 9.11 dropped them. A card whose compute
+    capability cannot be read is taken to work.
+
+    Args:
+        host: The host probed already, if any.
+        available: ONNX Runtime's providers, if read already. The card does not
+            matter when :func:`onnx_execution_providers` picks one that is not
+            NVIDIA's.
     """
     gpu = device_memory(CUDA, host)
     have = gpu.compute_capability if gpu is not None else None
@@ -770,6 +776,13 @@ def onnx_card_problem(host: Host | None = None) -> str | None:
         return None
     import onnxruntime as ort
 
+    if available is None:
+        available = ort.get_available_providers()
+    if "OpenVINOExecutionProvider" in available or (
+        "CUDAExecutionProvider" not in available
+        and {"ROCMExecutionProvider", "MIGraphXExecutionProvider"} & set(available)
+    ):
+        return None
     # The CUDA version the installed build is for; empty in one without CUDA.
     cuda = getattr(ort, "cuda_version", "")
     if cuda and int(cuda.partition(".")[0]) < 13:

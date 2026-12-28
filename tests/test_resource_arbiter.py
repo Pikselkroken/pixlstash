@@ -1028,6 +1028,27 @@ def test_auto_shares_the_biggest_card_when_no_spare_is_big_enough():
     assert "Shares" in reason
 
 
+@pytest.mark.parametrize(
+    ("ages", "expected"),
+    [
+        (((8, 9), (6, 1)), "GPU-0"),
+        (((8, 9), None), "GPU-1"),
+        (((6, 1), (6, 1)), "GPU-1"),
+    ],
+    ids=["too-old", "age-unknown", "all-too-old"],
+)
+def test_auto_passes_over_a_bigger_card_too_old_for_the_models(ages, expected):
+    """An RTX 4060 with ComfyUI on it, beside a GTX 1080 Ti: on the bigger card
+    every model but JoyCaption would run on the CPU."""
+    nvml = _two_card_nvml(
+        nvmlDeviceGetMemoryInfo=lambda handle: SimpleNamespace(
+            total=(8188, 11264)[handle] * 1024 * 1024, free=0
+        ),
+        nvmlDeviceGetCudaComputeCapability=lambda handle: ages[handle],
+    )
+    assert gpu_select.choose(gpu_select.inventory(nvml), "auto", None)[0] == expected
+
+
 def test_a_chosen_gpu_wins_and_a_vanished_one_falls_back_to_auto():
     assert gpu_select.choose([BIG, SPARE], "GPU-big", "GPU-big")[0] == "GPU-big"
     assert gpu_select.choose([BIG, SPARE], "GPU-gone", "GPU-big")[0] == "GPU-spare"
@@ -1040,6 +1061,7 @@ def test_apply_sets_the_visible_device_and_an_own_setting_wins(monkeypatch, tmp_
     config.write_text('{"compute_gpu": "auto", "comfyui_gpu_uuid": "GPU-big"}')
     monkeypatch.setattr(gpu_select, "inventory", lambda nvml=None: [BIG, SPARE])
     monkeypatch.delenv("CUDA_VISIBLE_DEVICES", raising=False)
+    monkeypatch.delenv("CUDA_DEVICE_ORDER", raising=False)
     monkeypatch.delenv(gpu_select.RESOLVED_ENV, raising=False)
     # A GPU test earlier in the process may have started CUDA; apply refuses
     # then, which is the guard being exercised second.
@@ -1052,6 +1074,8 @@ def test_apply_sets_the_visible_device_and_an_own_setting_wins(monkeypatch, tmp_
     monkeypatch.setenv("CUDA_VISIBLE_DEVICES", "1")
     assert gpu_select.apply(str(config)) is None
     assert os.environ["CUDA_VISIBLE_DEVICES"] == "1"
+    # CUDA's card 1 is then the one NVML, which measures it, calls 1.
+    assert os.environ["CUDA_DEVICE_ORDER"] == "PCI_BUS_ID"
     monkeypatch.delenv("CUDA_VISIBLE_DEVICES")
     monkeypatch.setattr(gpu_select, "cuda_driver_loaded", lambda: True)
     assert gpu_select.apply(str(config)) is None, "too late once CUDA started"

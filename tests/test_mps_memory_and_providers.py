@@ -414,21 +414,27 @@ def test_a_cuda_session_gets_its_cuda_libraries_loaded_first(
 
 
 @pytest.mark.parametrize(
-    ("capability", "cuda_version", "too_old"),
+    ("capability", "cuda_version", "provider", "too_old"),
     [
-        ((6, 1), "13.0", True),
+        ((6, 1), "13.0", "CUDA", True),
         # The CPU build: the CUDA 13 one would not help this card.
-        ((7, 0), "", True),
+        ((7, 0), "", "CPU", True),
         # onnxruntime-gpu 1.26 has GPU code for these cards.
-        ((6, 1), "12.8", False),
-        ((7, 5), "13.0", False),
-        (None, "13.0", False),
+        ((6, 1), "12.8", "CUDA", False),
+        ((7, 5), "13.0", "CUDA", False),
+        (None, "13.0", "CUDA", False),
+        # The models run on another GPU, so this card's age does not matter.
+        ((6, 1), "", "OpenVINO", False),
+        ((6, 1), "", "MIGraphX", False),
     ],
 )
 def test_a_card_is_too_old_only_for_cuda_13(
-    monkeypatch, capability, cuda_version, too_old
+    monkeypatch, capability, cuda_version, provider, too_old
 ):
-    fake = types.SimpleNamespace(cuda_version=cuda_version)
+    fake = types.SimpleNamespace(
+        cuda_version=cuda_version,
+        get_available_providers=lambda: [f"{provider}ExecutionProvider"],
+    )
     monkeypatch.setitem(sys.modules, "onnxruntime", fake)
     host = Host(nvidia=(Gpu("GTX 1080", 8_000, 7_000, "GPU-a", capability),))
 

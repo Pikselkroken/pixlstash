@@ -544,7 +544,7 @@ class StartupChecks:
                     "ONNX CoreMLExecutionProvider is available; the models that "
                     "support it will run on the GPU."
                 )
-        elif ort is not None and (card_problem := onnx_card_problem(host)):
+        elif ort is not None and (card_problem := onnx_card_problem(host, providers)):
             setting = (
                 ", although default_device is set to cuda" if is_explicit_gpu else ""
             )
