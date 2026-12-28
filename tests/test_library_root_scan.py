@@ -9,6 +9,7 @@ drops what they deleted - the same code path a reference folder gets, with
 """
 
 import builtins
+import contextlib
 import errno
 import ntpath
 import os
@@ -50,6 +51,7 @@ from pixlstash.tasks import TaskType, reference_folder_scan_task
 from pixlstash.tasks.missing_file_purge_finder import MissingFilePurgeFinder
 from pixlstash.tasks.reference_folder_scan_finder import ReferenceFolderScanFinder
 from pixlstash.tasks.reference_folder_scan_task import ReferenceFolderScanTask
+from pixlstash.utils import path_utils
 from pixlstash.utils.image_processing.image_utils import (
     ORIENTED_CACHE_SUFFIX,
     RENDER_CACHE_SUFFIXES,
@@ -59,6 +61,7 @@ from pixlstash.utils.image_processing.image_utils import (
 from pixlstash.utils.library_layout import DEFAULT_LAYOUT, format_layout
 from pixlstash.utils.media_files import in_library_data_folder
 from pixlstash.utils.path_mapper import PathMapper
+from tests.utils import named_pipe
 
 # Same reasoning as tests/test_reference_folder_moves.py: the planner is live
 # for the module server, and each of these would race a scan run by hand.
@@ -135,6 +138,12 @@ def _managed(server, prefix):
     )
 
 
+def _live_managed(server, prefix):
+    """``_managed`` without the Scrapheap: a picture whose file vanished goes
+    there rather than being deleted."""
+    return [p for p in _managed(server, prefix) if not p.deleted]
+
+
 def _tag(server, picture_id, tag):
     def _add(session: Session):
         session.add(Tag(picture_id=picture_id, tag=tag))
@@ -203,6 +212,43 @@ def test_a_file_dropped_into_the_root_is_indexed_as_a_managed_picture(server):
     thumb = ImageUtils.get_thumbnail_path(root, pic.file_path)
     assert os.path.isfile(thumb), thumb
     assert not os.path.exists(os.path.join(root, "drop", "Mira", "one_thumb.webp"))
+
+
+@pytest.mark.skipif(not hasattr(os, "mkfifo"), reason="no named pipes on Windows")
+@pytest.mark.parametrize("nth", [1, 2], ids=["to hash it", "to index it"])
+def test_a_named_pipe_swapped_in_before_an_open_does_not_hold_up_the_root_scan(
+    server, monkeypatch, nth
+):
+    """A new file is opened to hash it and again to index it. A named pipe put in
+    its place just before either open is not waited on, and the file beside it
+    is indexed."""
+    folder = os.path.join(server.vault.image_root, f"swap{nth}")
+    _make_image(os.path.join(folder, "kept.png"), (40, 20, nth))
+    swapped = _make_image(os.path.join(folder, "swapped.png"), (50, 20, nth))
+    opens = []
+    reads = []
+
+    with contextlib.ExitStack() as pipes:
+
+        def swapping(real):
+            def opened(path, *args, **kwargs):
+                if path == os.path.realpath(swapped):
+                    opens.append(path)
+                    if len(opens) == nth:
+                        os.remove(path)
+                        reads.append(pipes.enter_context(named_pipe(path)))
+                return real(path, *args, **kwargs)
+
+            return opened
+
+        monkeypatch.setattr(builtins, "open", swapping(open))
+        monkeypatch.setattr(path_utils, "open_within", swapping(path_utils.open_within))
+        _run_root_scan(server)
+
+    assert reads == [[]], "the pipe was never put in place, or the scan waited on it"
+    assert [p.file_path for p in _managed(server, f"swap{nth}/")] == [
+        f"swap{nth}/kept.png"
+    ]
 
 
 def test_a_rename_in_the_root_keeps_the_row_and_carries_the_thumbnail(server):
@@ -289,7 +335,8 @@ def test_a_vanished_pictures_renders_are_not_served_for_the_next_file_there(
 ):
     """A cached render is used while it is not older than the picture, so one
     left at a moved or deleted picture's old name is served for an older file
-    put there."""
+    put there. A deleted picture waits in the Scrapheap with its renders, and
+    gives them up with its path when a different file arrives there."""
     root = server.vault.image_root
     folder = os.path.join(root, f"rehome-{vanish}")
     old = _make_image(os.path.join(folder, "a.png"), (red, 1, 1))
@@ -312,9 +359,9 @@ def test_a_vanished_pictures_renders_are_not_served_for_the_next_file_there(
     else:
         os.remove(old)
     _run_root_scan(server)
-    left_behind = [r for r in renders if os.path.exists(r)]
     _make_image(old, (red, 5, 5))
     _run_root_scan(server)
+    left_behind = [r for r in renders if os.path.exists(r)]
     (newcomer,) = [
         p for p in _managed(server, f"rehome-{vanish}/") if p.id not in known
     ]
@@ -379,7 +426,7 @@ def test_a_file_deleted_from_the_root_drops_its_row(server):
     os.remove(path)
     _run_root_scan(server)
 
-    assert [p.file_path for p in _managed(server, "gone/")] == ["gone/keep.png"]
+    assert [p.file_path for p in _live_managed(server, "gone/")] == ["gone/keep.png"]
     assert os.path.isfile(keeper)
 
 
@@ -399,7 +446,7 @@ def test_a_deletion_keeps_a_picture_renamed_to_its_render_name(server):
     os.rename(c, renamed)
     _run_root_scan(server)
 
-    after = {p.id: p.file_path for p in _managed(server, "rnd-gone/")}
+    after = {p.id: p.file_path for p in _live_managed(server, "rnd-gone/")}
     assert after == {c_id: f"rnd-gone/a{ORIENTED_CACHE_SUFFIX}.png"}
     assert os.path.isfile(renamed)
 
@@ -418,7 +465,7 @@ def test_a_deletion_keeps_a_picture_renamed_to_its_render_name_unfollowed(server
     os.remove(copy)
     _run_root_scan(server)
 
-    assert [p.file_path for p in _managed(server, "unfollowed-gone/")] == [
+    assert [p.file_path for p in _live_managed(server, "unfollowed-gone/")] == [
         "unfollowed-gone/keep.png"
     ]
     assert os.path.isfile(renamed)
@@ -427,8 +474,8 @@ def test_a_deletion_keeps_a_picture_renamed_to_its_render_name_unfollowed(server
 def test_a_deletion_keeps_a_picture_renamed_to_its_legacy_thumbnail_name(server):
     """The scan never indexes a legacy thumbnail's name, so a picture renamed
     there is not followed, and its file stays. A file at a deleted picture's
-    legacy thumbnail name stays too: it may be another tool's. Its cached
-    thumbnail goes."""
+    legacy thumbnail name stays too: it may be another tool's. The picture
+    goes to the Scrapheap, which shows its cached thumbnail."""
     root = server.vault.image_root
     folder = os.path.join(root, "legacy-thumb-gone")
     a = _make_image(os.path.join(folder, "a.png"), (195, 1, 1))
@@ -450,11 +497,11 @@ def test_a_deletion_keeps_a_picture_renamed_to_its_legacy_thumbnail_name(server)
     _run_root_scan(server)
     assert os.path.isfile(sibling)
 
-    assert [p.file_path for p in _managed(server, "legacy-thumb-gone/")] == [
+    assert [p.file_path for p in _live_managed(server, "legacy-thumb-gone/")] == [
         "legacy-thumb-gone/keep.png"
     ]
     assert os.path.isfile(renamed)
-    assert not os.path.exists(thumbnail)
+    assert os.path.isfile(thumbnail)
 
 
 def test_delete_forever_keeps_a_picture_renamed_to_its_render_name(server):
@@ -1115,7 +1162,7 @@ def test_unsupported_file_row_is_kept_until_file_is_deleted(server):
     _settle_root(root)
     _run_root_scan(server)
 
-    assert _managed(server, "odd/photo.mpo") == []
+    assert _live_managed(server, "odd/photo.mpo") == []
     assert os.path.isfile(keeper)
 
 

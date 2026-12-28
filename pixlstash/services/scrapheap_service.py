@@ -106,6 +106,7 @@ import threading
 import time
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
+from functools import cache
 from typing import Callable, Optional
 
 from sqlalchemy import and_, delete, or_, update
@@ -134,7 +135,14 @@ from pixlstash.services.workflow_ghost_service import (
 )
 from pixlstash.utils.image_processing.image_utils import ImageUtils
 from pixlstash.utils.library_layout import _match_key
-from pixlstash.utils.media_files import in_library_data_folder
+from pixlstash.utils.media_files import (
+    in_library_data_folder,
+    is_hidden_entry,
+    is_in_system_folder,
+    is_storable_name,
+    warn_missing_kept,
+    warn_search_incomplete,
+)
 from pixlstash.utils.path_utils import (
     NO_SUCH_FILE_ERRNOS,
     LibraryRootsUnavailable,
@@ -543,6 +551,227 @@ def still_scrapheaped_ids_in_session(
     return {int(pid) for pid in rows if pid is not None}
 
 
+def scrapheap_vanished_pictures_in_session(
+    session: Session, decisions: list[tuple[int, str]], who: str
+) -> list[int]:
+    """Move live pictures whose files have vanished into the Scrapheap.
+
+    The two sweeps that notice a file gone from a reachable folder, the library
+    and reference-folder scan and ``MissingFilePurgeTask``, used to delete the
+    row outright. A file the owner moved out of the library in a file manager
+    reads exactly like a deleted one, so tidying up in Explorer took the
+    picture's tags, scores, faces and set memberships with it, and the purge's
+    ``file_removed=True`` ledger row then stopped even a snapshot restore from
+    bringing them back. A soft delete keeps all of it until the Scrapheap's own
+    retention empties it, which writes the ledger then, and the owner can see
+    what went and restore it once the file is back at its path.
+
+    *decisions* are ``(picture_id, file_path)`` pairs read before this write was
+    queued. A row since repointed to another path may name a live file, so only
+    a row still at the path the sweep read is moved. A row a locked set holds is
+    left live, as the bulk delete leaves it, and a row already in the Scrapheap
+    is left to its retention.
+
+    ``vanished_at`` is stamped with the same time as ``deleted_at``, so the scan
+    can tell these pictures from ones the owner binned and bring them back once
+    the file returns (:func:`restore_returned_pictures_in_session`).
+
+    Not recorded in the operation log: undoing it would bring back a card whose
+    file is still missing, and the next sweep would move it again.
+
+    Args:
+        session: An open write session; committed here.
+        decisions: ``(picture_id, file_path)`` pairs the sweep found vanished.
+        who: The sweep's name, for the log lines.
+
+    Returns:
+        The ids moved into the Scrapheap.
+    """
+    ids = [pic_id for pic_id, _ in decisions]
+    locked = locked_picture_ids(session, ids)
+    if locked:
+        logger.info(
+            "%s: keeping %d vanished picture(s) a locked set holds %s",
+            who,
+            len(locked),
+            sorted(locked),
+        )
+    deleted_at = datetime.now(timezone.utc)
+    moved: list[int] = []
+    affected_stacks: set[int] = set()
+    for pic_id, seen_path in decisions:
+        if pic_id in locked:
+            continue
+        pic = session.get(Picture, pic_id)
+        if pic is None or pic.deleted:
+            continue
+        if pic.file_path != seen_path:
+            logger.info(
+                "%s: not moving picture %d to the Scrapheap - it moved from %s "
+                "to %s after this pass read it.",
+                who,
+                pic_id,
+                seen_path,
+                pic.file_path,
+            )
+            continue
+        pic.deleted = True
+        pic.deleted_at = deleted_at
+        pic.vanished_at = deleted_at
+        session.add(pic)
+        if pic.stack_id is not None:
+            affected_stacks.add(pic.stack_id)
+        moved.append(int(pic_id))
+    for stack_id in affected_stacks:
+        normalize_stack_positions(session, stack_id)
+    session.commit()
+    if moved:
+        logger.warning(
+            "%s: moved %d picture(s) whose files are gone to the Scrapheap, "
+            "keeping their tags, scores and sets until retention empties it: %s",
+            who,
+            len(moved),
+            moved,
+        )
+    return moved
+
+
+def is_vanished(picture: Picture) -> bool:
+    """Whether a sweep put *picture* in the Scrapheap because its file vanished.
+
+    True only while ``vanished_at`` still equals ``deleted_at``: a later restore
+    clears it, and a later bin by the owner stamps a new ``deleted_at``. A stale
+    value an older build left behind therefore reads as False.
+    """
+    return bool(
+        picture.deleted
+        and picture.vanished_at is not None
+        and picture.deleted_at is not None
+        and _as_utc(picture.vanished_at) == _as_utc(picture.deleted_at)
+    )
+
+
+def take_out_of_scrapheap(picture: Picture) -> None:
+    """Clear the Scrapheap fields of a vanished picture whose file is back.
+
+    The caller re-folds the picture's stack with ``normalize_stack_positions``
+    and commits.
+    """
+    picture.deleted = False
+    picture.deleted_at = None
+    picture.vanished_at = None
+
+
+def restore_returned_pictures_in_session(
+    session: Session, decisions: list[tuple[int, str]], who: str
+) -> list[int]:
+    """Take vanished pictures whose files are back out of the Scrapheap.
+
+    Without this a picture whose file the owner moved back would stay in the
+    Scrapheap, since the scan already knows its path and does not import it.
+    Retention would then empty it and remove the very file the owner put back.
+
+    *decisions* are ``(picture_id, file_path)`` pairs for files the scan found
+    at the path the row names. Only a picture :func:`is_vanished` still calls
+    vanished, at that same path, is restored: one the owner binned stays.
+
+    Args:
+        session: An open write session; committed here.
+        decisions: ``(picture_id, file_path)`` pairs whose file is on disk.
+        who: The scan's name, for the log line.
+
+    Returns:
+        The ids restored.
+    """
+    restored: list[int] = []
+    affected_stacks: set[int] = set()
+    for pic_id, seen_path in decisions:
+        pic = session.get(Picture, pic_id)
+        if pic is None or pic.file_path != seen_path or not is_vanished(pic):
+            continue
+        take_out_of_scrapheap(pic)
+        session.add(pic)
+        if pic.stack_id is not None:
+            affected_stacks.add(pic.stack_id)
+        restored.append(int(pic_id))
+    for stack_id in affected_stacks:
+        normalize_stack_positions(session, stack_id)
+    session.commit()
+    if restored:
+        logger.info(
+            "%s: the files of %d picture(s) moved to the Scrapheap when they "
+            "vanished are back; restored them: %s",
+            who,
+            len(restored),
+            restored,
+        )
+    return restored
+
+
+def forget_replaced_vanished_pictures_in_session(
+    session: Session, decisions: list[tuple[int, str]], who: str
+) -> list[int]:
+    """Delete vanished pictures whose path now holds a different file.
+
+    The scan knows a vanished picture's path, so a new file put there would
+    never be imported while the row holds it, and Delete forever would later
+    remove that new file as the row's own. The row gives the path up instead,
+    as the scan did before vanished pictures went to the Scrapheap: no ledger
+    row, since the path now holds a live file. Its curation is lost; the file
+    it described was not seen again.
+
+    Only a row :func:`is_vanished` still calls vanished, at the path read, and
+    not frozen by a locked set, is deleted.
+
+    Args:
+        session: An open write session; committed here.
+        decisions: ``(picture_id, file_path)`` pairs whose path holds a file
+            with different content.
+        who: The scan's name, for the log line.
+
+    Returns:
+        The ids deleted.
+    """
+    locked = locked_picture_ids(session, [pic_id for pic_id, _ in decisions])
+    doomed: list[Picture] = []
+    for pic_id, seen_path in decisions:
+        if pic_id in locked:
+            continue
+        pic = session.get(Picture, pic_id)
+        if pic is None or pic.file_path != seen_path or not is_vanished(pic):
+            continue
+        doomed.append(pic)
+    deleted = [int(pic.id) for pic in doomed]
+    if deleted:
+        # As purge_rows_in_session does: the new file is imported in this same
+        # pass and can take a freed id, and source_picture_id is a foreign key
+        # with no ON DELETE action, so a generated child would fail the delete.
+        session.exec(
+            update(Character)
+            .where(Character.thumbnail_picture_id.in_(deleted))
+            .values(thumbnail_picture_id=None)
+        )
+        session.exec(
+            delete(CharacterReferenceMember).where(
+                CharacterReferenceMember.picture_id.in_(deleted)
+            )
+        )
+        clear_links_to_source_pictures(session, deleted)
+    for pic in doomed:
+        session.delete(pic)
+    session.commit()
+    if deleted:
+        logger.warning(
+            "%s: a different file now sits at the path of %d picture(s) that "
+            "were in the Scrapheap because their files vanished; deleted them so "
+            "the new file is imported: %s",
+            who,
+            len(deleted),
+            deleted,
+        )
+    return deleted
+
+
 def restore_pictures(
     vault,
     picture_ids: Optional[list[int]],
@@ -590,6 +819,7 @@ def restore_pictures(
             # the CURRENT stay in the scrapheap only; a re-delete writes a
             # fresh one.
             pic.deleted_at = None
+            pic.vanished_at = None
             session.add(pic)
             if pic.stack_id is not None:
                 affected_stack_ids.add(pic.stack_id)
@@ -1636,6 +1866,88 @@ def picture_file_is_gone(
     return not os.path.isfile(file_path) and not file_location_is_unreachable(
         file_path, roots, mount_points
     )
+
+
+def unstorable_rename_check(
+    roots: tuple[str, ...], mount_points: tuple[str, ...] = ()
+) -> Callable[[str], bool]:
+    """A test for a picture that reads as gone but may only have been moved.
+
+    No scan lists a file under a name that cannot be stored (``walk_storable``),
+    so a picture moved to such a name, or into a folder with one, looks deleted.
+    Which picture it was cannot be told, so every picture missing from a library
+    folder is kept while there is such a name anywhere below that folder. The
+    same goes while part of the folder cannot be looked at, a drive that is not
+    mounted now included, since the picture may be there.
+
+    A linked or hidden folder is only searched for a picture whose path goes
+    through it: the rest of the library folder is searched without it.
+
+    Only for the steps that delete a row for good: the start-up cleanup and the
+    restore. The scan and ``MissingFilePurgeTask`` do not ask, because they move
+    a vanished picture to the Scrapheap, and it comes back when its file returns.
+    Build one check per pass and ask only about a picture that would be deleted
+    otherwise, after every file was looked for: the first ask in a library
+    folder walks it, and later asks reuse the answer.
+
+    Args:
+        roots: As for :func:`file_location_is_unreachable`.
+        mount_points: Likewise.
+    """
+
+    def library_folder(path: str) -> str:
+        within = [root for root in roots if path_is_within(path, root)]
+        return max(within, key=len, default=os.path.dirname(path))
+
+    @cache
+    def may_hold_unstorable(top: str) -> bool:
+        def stop(exc: OSError) -> None:
+            if not is_in_system_folder(exc.filename or top, top):
+                raise exc
+
+        for mount in mount_points:
+            if library_folder(mount) == top and not os.path.ismount(
+                os.path.realpath(mount)
+            ):
+                warn_search_incomplete(top, f"{mount} is not mounted now")
+                return True
+
+        # The folders its scan goes into: not a hidden one, not another root.
+        # A linked one is not entered either, so a walk always ends.
+        try:
+            for folder, dirs, files in os.walk(top, onerror=stop):
+                odd = [n for n in dirs + files if not is_storable_name(n)]
+                if odd:
+                    warn_missing_kept(top, [os.path.join(folder, n) for n in odd])
+                    return True
+                dirs[:] = [
+                    name
+                    for name in dirs
+                    if not is_hidden_entry(name)
+                    and os.path.join(folder, name) not in roots
+                ]
+        except OSError as exc:
+            warn_search_incomplete(top, exc)
+            return True
+        return False
+
+    def may_be_renamed(file_path: str) -> bool:
+        folder = os.path.dirname(file_path)
+        root = library_folder(file_path)
+        if may_hold_unstorable(root):
+            return True
+        # Folders on the way to the file that the walk above did not enter.
+        while folder != root and path_is_within(folder, root):
+            if (
+                (os.path.islink(folder) or is_hidden_entry(os.path.basename(folder)))
+                and os.path.isdir(folder)
+                and may_hold_unstorable(folder)
+            ):
+                return True
+            folder = os.path.dirname(folder)
+        return False
+
+    return may_be_renamed
 
 
 def file_is_the_row_picture(file_path: str, pixel_sha: Optional[str]) -> bool:
