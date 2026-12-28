@@ -648,25 +648,56 @@ def test_keep_cover_only_gives_its_person_to_the_face_already_found_undoably(ser
     assert _person_state(server, ids) == (None, None)
 
 
-def test_undoing_a_redo_leaves_a_face_found_since_the_merge_unnamed(server):
+def test_undo_and_redo_reach_the_face_a_waiting_person_got_since(server):
+    """A person waits on a copy whose faces are not read yet, and face detection
+    names a face without an operation. Undo takes the person off that face, and
+    a redo names it again instead of waiting for a detection that has run. The
+    faces of other people, and the person's face on the first picture, stay."""
     ids = _seed_person_pair(server, second_has_face=False)
     _scan(server)
     verdicts.apply_stack_verdict(server.vault, _one_signature(server))
-    operation_log_service.undo(server.vault)
-
-    def extract(session):
-        face = Face(picture_id=ids["other"], face_index=0, bbox=[0, 0, 30, 30])
-        session.add(face)
-        session.commit()
-        return int(face.id)
-
-    ids["unnamed_face"] = _run(server, extract)
-
-    operation_log_service.redo(server.vault)
     assert _person_state(server, ids) == (ids["alice"], None)
 
-    operation_log_service.undo(server.vault)
-    assert _person_state(server, ids) == (None, None)
+    def extract(session):
+        bob = Character(name="Bob")
+        session.add(bob)
+        session.flush()
+        found = Face(picture_id=ids["other"], face_index=0, bbox=[0, 0, 30, 30])
+        named = Face(
+            picture_id=ids["other"],
+            face_index=1,
+            bbox=[50, 0, 90, 40],
+            character_id=bob.id,
+        )
+        session.add_all([found, named])
+        session.commit()
+        return int(found.id), int(bob.id)
+
+    ids["unnamed_face"], bob = _run(server, extract)
+    server.vault._process_pending_character_assignments([ids["other"]]).result(
+        timeout=10
+    )
+
+    def other_people(session):
+        return sorted(
+            (face.picture_id == ids["other"], face.character_id)
+            for face in session.exec(
+                select(Face).where(Face.id != ids["unnamed_face"])
+            ).all()
+        )
+
+    others = _run(server, other_people)
+    assert others == [(False, ids["alice"]), (True, bob)]
+    assert _person_state(server, ids) == (None, ids["alice"])
+
+    for restore, person in (
+        (operation_log_service.undo, None),
+        (operation_log_service.redo, ids["alice"]),
+        (operation_log_service.undo, None),
+    ):
+        restore(server.vault)
+        assert _person_state(server, ids) == (None, person), restore.__name__
+        assert _run(server, other_people) == others, restore.__name__
 
 
 def test_a_pending_person_dropped_when_extraction_finds_no_face_is_logged(
