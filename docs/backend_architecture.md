@@ -1023,6 +1023,7 @@ Public guest scoring and shared-link endpoints.
 | POST   | /api/v1/tag_groups/import                                                     | tag_groups      | Import a Danbooru tag file (.xlsx or .csv) as tag groups      |
 | PUT    | /api/v1/tag_groups/order                                                      | tag_groups      | Reorder the tag groups                                        |
 | GET    | /api/v1/tag_groups/tags                                                       | tag_groups      | Page through tags by group, with library picture counts       |
+| PATCH  | /api/v1/tag_groups/{group_id}                                                 | tag_groups      | Change a tag group's settings                                 |
 | GET    | /api/v1/tag_health                                                            | tag_health      | Tag health board rows                                         |
 | POST   | /api/v1/tag_health/rebuild                                                    | tag_health      | Rebuild the tag health cache                                  |
 | GET    | /api/v1/tag_suggestions                                                       | tag_suggestions | List ranked tag-fix suggestions                               |
@@ -1336,7 +1337,7 @@ should name it the "uncut ranking" and break its ties.
 
 ```text
 TagGroup: id, name (1-64 chars, unique case-insensitively in the service),
-          position (display order)
+          position (display order), hidden_from_stats
 TagGroupMember: tag (PK, exact tag name), group_id (FK tag_group.id,
                 ON DELETE CASCADE, indexed), is_default (provenance)
 LibrarySettings.tag_groups_seeded_version (NULL = never seeded)
@@ -1447,7 +1448,16 @@ made. A move (`assign`) and an import both write False.
   `PredicateFilter` (listing, search, stats, set listing, counts) reads a
   group term identically. A malformed `__group:abc` stays a literal tag name.
   `hidden_tag` and the tag-confidence params take no group terms.
-- **Authorization.** All six routes are `OWNER_ONLY`; `GET /tag_groups` and
+- **Hidden from statistics.** `PATCH /tag_groups/{group_id}` sets
+  `hidden_from_stats` (migration `0177_add_tag_group_hidden_from_stats`), for tags that
+  say where a picture came from and would fill the statistics. Only `top_tags` and
+  `top_cooccurrences` of `GET /pictures/stats` read it, through
+  `picture_stats.py::_outside_hidden_groups`: a tag filed in a hidden group is left out,
+  and so is a pair with one such tag. The totals, the averages, the filters, the tag
+  chips and the taggers count the tag as before. With no hidden group the queries carry
+  no extra condition. The route clears the statistics cache. Like creating and
+  reordering a group, it is not an operation, because no filing changes.
+- **Authorization.** All seven routes are `OWNER_ONLY`; `GET /tag_groups` and
   `GET /tag_groups/tags` are also on `READ_BLOCKED_GET_PATHS`. Tests:
   `tests/test_tag_groups.py`.
 

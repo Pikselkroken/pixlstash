@@ -27,6 +27,7 @@ vi.mock("../../api/tagGroups", () => ({
   reorderTagGroups: vi.fn(),
   assignTagsToGroup: vi.fn(),
   importTagGroups: vi.fn(),
+  setTagGroupHidden: vi.fn(),
 }));
 
 // moveTags refreshes the history control after a filing; that is not under test.
@@ -344,6 +345,50 @@ describe("TagGroupsBoard: the chooser", () => {
     expect(wrapper.find(".tgb-scope-note").text()).toContain(
       "whole library",
     );
+  });
+});
+
+describe("TagGroupsBoard: hide from statistics", () => {
+  const box = (wrapper) => wrapper.find(".tgb-hide input");
+  const hiddenMap = (id) => ({
+    ...GROUP_MAP,
+    groups: GROUPS.map((g) => ({ ...g, hidden_from_stats: g.id === id })),
+  });
+
+  it("is offered on a group, not on All or Ungrouped", async () => {
+    const wrapper = await mountBoard();
+    expect(box(wrapper).exists()).toBe(false);
+    await groupRow(wrapper, 2).trigger("click");
+    expect(box(wrapper).element.checked).toBe(false);
+    expect(wrapper.find(".tgb-hide").text()).toContain("Hide from statistics");
+  });
+
+  it("saves the choice, marks the row, and does not read the tags again", async () => {
+    tagGroupsApi.setTagGroupHidden.mockResolvedValue(hiddenMap(2));
+    const wrapper = await mountBoard();
+    await groupRow(wrapper, 2).trigger("click");
+    await flushPromises();
+    expect(wrapper.find(".tgb-row-hidden").exists()).toBe(false);
+    tagGroupsApi.listGroupTags.mockClear();
+    await box(wrapper).setValue(true);
+    await flushPromises();
+    expect(tagGroupsApi.setTagGroupHidden).toHaveBeenCalledWith(2, true);
+    expect(groupRow(wrapper, 2).find(".tgb-row-hidden").text()).toContain(
+      "Hidden from statistics",
+    );
+    expect(groupRow(wrapper, 1).find(".tgb-row-hidden").exists()).toBe(false);
+    expect(box(wrapper).element.checked).toBe(true);
+    expect(tagGroupsApi.listGroupTags).not.toHaveBeenCalled();
+  });
+
+  it("puts the box back when the save is refused", async () => {
+    tagGroupsApi.setTagGroupHidden.mockRejectedValue(new Error("offline"));
+    const wrapper = await mountBoard();
+    await groupRow(wrapper, 2).trigger("click");
+    await box(wrapper).setValue(true);
+    await flushPromises();
+    expect(box(wrapper).element.checked).toBe(false);
+    expect(useNoticeStore().notices.at(-1).text).toContain("Meta");
   });
 });
 

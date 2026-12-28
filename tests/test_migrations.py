@@ -3560,3 +3560,40 @@ def test_0176_adds_reference_centre_to_a_populated_vault():
             conn.commit()
         again = run_alembic(["upgrade", "head"], db_url, MIGRATIONS_DIR)
         assert again.returncode == 0, again.stderr
+
+
+def test_0177_adds_hidden_from_stats_to_a_populated_vault():
+    """Every existing tag group arrives as shown, the downgrade drops the column
+    with the groups and their filings kept, and a re-run is a no-op."""
+    previous = "0176_add_character_reference_centre"
+
+    def present_columns(conn):
+        return {row[1] for row in conn.execute("PRAGMA table_info(tag_group)")}
+
+    with tempfile.TemporaryDirectory() as tmp:
+        db_path = os.path.join(tmp, "vault.db")
+        db_url = f"sqlite:///{db_path}"
+        up = run_alembic(["upgrade", "head"], db_url, MIGRATIONS_DIR)
+        assert up.returncode == 0, up.stderr
+        with contextlib.closing(sqlite3.connect(db_path)) as conn:
+            insert_minimal_row(conn, "tag_group", id=7, name="Folders")
+            insert_minimal_row(conn, "tag_group_member", tag="output", group_id=7)
+            conn.commit()
+        down = run_alembic(["downgrade", previous], db_url, MIGRATIONS_DIR)
+        assert down.returncode == 0, down.stderr
+        with contextlib.closing(sqlite3.connect(db_path)) as conn:
+            assert "hidden_from_stats" not in present_columns(conn)
+
+        up = run_alembic(["upgrade", "head"], db_url, MIGRATIONS_DIR)
+        assert up.returncode == 0, up.stderr
+        with contextlib.closing(sqlite3.connect(db_path)) as conn:
+            assert conn.execute(
+                "SELECT id, name, hidden_from_stats FROM tag_group"
+            ).fetchall() == [(7, "Folders", 0)]
+            assert conn.execute(
+                "SELECT tag, group_id FROM tag_group_member"
+            ).fetchall() == [("output", 7)]
+            conn.execute("UPDATE alembic_version SET version_num = ?", (previous,))
+            conn.commit()
+        again = run_alembic(["upgrade", "head"], db_url, MIGRATIONS_DIR)
+        assert again.returncode == 0, again.stderr

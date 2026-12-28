@@ -2170,7 +2170,7 @@ video, a read-only session or a multi-selection. Backend:
 
 ### 2.6 The `/tag_groups` contract (#2469)
 
-The library-wide map from a tag **name** to a group (Character, Copyright, Meta…). All six
+The library-wide map from a tag **name** to a group (Character, Copyright, Meta…). All seven
 routes are `OWNER_ONLY`; `GET /tag_groups` and `GET /tag_groups/tags` are on the
 read-blocked belt. Backend: `docs/backend_architecture.md` §6.1.
 
@@ -2178,8 +2178,9 @@ read-blocked belt. Backend: `docs/backend_architecture.md` §6.1.
 |---|---|---|---|
 | `GET` | `/api/v1/tag_groups` | — | the map (shape below) |
 | `GET` | `/api/v1/tag_groups/tags` | query: `group`, `q`, `sort`, `offset`, `limit` | one page of the listing (shape below). `group` is a group id, `none` or `all`; unknown id → 404; malformed `group` → 400; `limit` 1–500 (default 200), `offset` ≥ 0, `sort` `pictures` (default) or `name` → 422 otherwise |
-| `POST` | `/api/v1/tag_groups` | `{"name": str}` | the map plus `"group": {id, name, position, tag_count}`; new group last. Name trimmed, 1–64 chars (else 400); case-insensitive duplicate → 409 |
+| `POST` | `/api/v1/tag_groups` | `{"name": str}` | the map plus `"group": {id, name, position, tag_count, hidden_from_stats}`; new group last. Name trimmed, 1–64 chars (else 400); case-insensitive duplicate → 409 |
 | `PUT` | `/api/v1/tag_groups/order` | `{"ids": [int]}` | the map; `ids` must be exactly the existing group ids (else 400) |
+| `PATCH` | `/api/v1/tag_groups/{group_id}` | `{"hidden_from_stats": bool}`, optional | the map; a field left out keeps its value; unknown id → 404. Not undoable |
 | `POST` | `/api/v1/tag_groups/assign` | `{"tags": [str], "group_id": int \| null}` | the map; `null` makes the tags Ungrouped; unknown `group_id` → 404; pending-retag markers → 400; over 5000 tags → 400 |
 | `POST` | `/api/v1/tag_groups/import` | multipart: `file` (`.xlsx` or `.csv`, ≤ 64 MB), `dry_run` (bool), `overwrite_user` (bool) | a dry run: `{"plan": {...}}` only. A real run: `{"plan", "groups", "tags", "ungrouped_count", "all_count"}`. Wrong type or unreadable → 400; missing `english`/`category` column → 400 naming it; DTD in the workbook → 400; over 64 MB → 413; more than 50 new categories → 400 |
 
@@ -2187,7 +2188,7 @@ read-blocked belt. Backend: `docs/backend_architecture.md` §6.1.
 
 ```json
 {
-  "groups": [{"id": 3, "name": "Character", "position": 2, "tag_count": 114066}],
+  "groups": [{"id": 3, "name": "Character", "position": 2, "tag_count": 114066, "hidden_from_stats": false}],
   "tags": {"arisel uwu": 3},
   "ungrouped_count": 3728,
   "all_count": 214134
@@ -2195,6 +2196,8 @@ read-blocked belt. Backend: `docs/backend_architecture.md` §6.1.
 ```
 
 - `groups`: position order. `tag_count` counts every tag filed in the group, library or not.
+  `hidden_from_stats`: `top_tags` and `top_cooccurrences` of `GET /pictures/stats` leave
+  the group's tags out; the totals there still count them.
 - `tags`: **only** tags some picture carries (sentinels excluded), name → group id. A
   filed tag no picture carries is not here; read it from the listing.
 - `ungrouped_count`: tags some picture outside the Scrapheap carries, with no filing.

@@ -17,13 +17,21 @@ from .library import LibraryScoped
 
 
 class TagGroup(LibraryScoped, table=True):
-    """One named group. ``name`` is unique case-insensitively, enforced in the service."""
+    """One named group. ``name`` is unique case-insensitively, enforced in the service.
+
+    ``hidden_from_stats`` leaves the group's tags out of the two tag lists of the
+    statistics (top tags and co-occurrences). Nothing else reads it.
+    """
 
     __tablename__ = "tag_group"
 
     id: Optional[int] = Field(default=None, primary_key=True)
     name: str = Field(max_length=64)
     position: int = Field(default=0, index=True)
+    hidden_from_stats: bool = Field(
+        default=False,
+        sa_column=Column(Boolean, nullable=False, server_default="0"),
+    )
 
 
 class TagGroupMember(LibraryScoped, table=True):

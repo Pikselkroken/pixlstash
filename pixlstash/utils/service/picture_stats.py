@@ -9,7 +9,14 @@ from fastapi import HTTPException
 from sqlalchemy import Integer, and_, case, cast, desc, exists, func, or_
 from sqlmodel import Session, select
 
-from pixlstash.db_models import Face, Picture, Tag, TagPrediction
+from pixlstash.db_models import (
+    Face,
+    Picture,
+    Tag,
+    TagGroup,
+    TagGroupMember,
+    TagPrediction,
+)
 from pixlstash.db_models.picture import AssignmentScope
 from pixlstash.db_models.tag import TAG_SENTINEL_LIKE_PATTERN, TAG_SENTINEL_ESCAPE_CHAR
 from pixlstash.pixl_logging import get_logger
@@ -298,6 +305,39 @@ def _build_filtered_picture_subquery(
     return pic_q.subquery()
 
 
+def _outside_hidden_groups(session: Session, *tag_cols) -> list:
+    """Conditions that keep the given tag columns out of the hidden tag groups.
+
+    Only the lists of tags use this. The totals and averages count every tag.
+
+    Args:
+        session: Active database session.
+        tag_cols: The columns that hold a tag name in the caller's query.
+
+    Returns:
+        One condition per column, or ``[]`` when no group is hidden, so the
+        query of a library that hides nothing does no extra work.
+    """
+    hidden_ids = session.exec(
+        select(TagGroup.id).where(TagGroup.hidden_from_stats.is_(True))
+    ).all()
+    if not hidden_ids:
+        return []
+    # NOT EXISTS probes the filing by its key. NOT IN would first list every tag
+    # filed in the group, and an imported group can hold hundreds of thousands.
+    return [
+        ~exists(
+            select(TagGroupMember.tag)
+            .where(
+                TagGroupMember.tag == tag_col,
+                TagGroupMember.group_id.in_(hidden_ids),
+            )
+            .correlate(tag_col.table)
+        )
+        for tag_col in tag_cols
+    ]
+
+
 def _compute_basic_counts(
     session: Session, pic_subq, params: PictureStatsParams
 ) -> dict:
@@ -345,8 +385,12 @@ def _compute_basic_counts(
     )
     if params.penalised_tag_set:
         top_tags_q = top_tags_q.where(func.lower(Tag.tag).in_(params.penalised_tag_set))
+    # HAVING, so the filing is looked up once per tag and not once per picture.
     top_tags_rows = session.exec(
-        top_tags_q.group_by(Tag.tag).order_by(desc("cnt")).limit(20)
+        top_tags_q.group_by(Tag.tag)
+        .having(*_outside_hidden_groups(session, Tag.__table__.c.tag))
+        .order_by(desc("cnt"))
+        .limit(20)
     ).all()
     top_tags = [{"tag": row[0], "count": row[1]} for row in top_tags_rows]
 
@@ -401,6 +445,8 @@ def _compute_cooccurrences(
             t2.c.tag.notlike(
                 TAG_SENTINEL_LIKE_PATTERN, escape=TAG_SENTINEL_ESCAPE_CHAR
             ),
+            # A pair with one hidden side is left out too.
+            *_outside_hidden_groups(session, t1.c.tag, t2.c.tag),
         )
     )
     if params.penalised_tag_set:

@@ -2140,6 +2140,10 @@ ROUTE_POLICIES: dict[tuple[str, str], RoutePolicy] = {
         _OWNER,
         justification="Library-wide tag vocabulary (tag name -> group), not a picture fact; a share token's scope cannot narrow it meaningfully (same reasoning as tag_health); owner only",
     ),
+    ("PATCH", "/api/v1/tag_groups/{group_id}"): RoutePolicy(
+        _OWNER,
+        justification="Library-wide setting of a tag group (whether the statistics list its tags); it changes what every session's statistics show, so owner only",
+    ),
     ("POST", "/api/v1/tag_groups/assign"): RoutePolicy(
         _OWNER,
         justification="Library-wide tag vocabulary (tag name -> group), not a picture fact; a share token's scope cannot narrow it meaningfully (same reasoning as tag_health); owner only",
