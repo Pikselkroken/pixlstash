@@ -24,6 +24,7 @@ from pixlstash.tagger_plugins.clip_service import ClipService
 from pixlstash.tasks.face_extraction_task import FaceExtractionTask
 from pixlstash.tasks.missing_tag_finder import MissingTagFinder
 from pixlstash.tasks.prompt_match_task import PromptMatchTask
+from pixlstash.tasks.tag_prediction_backfill_task import TagPredictionBackfillTask
 from pixlstash.tasks.text_embedding_task import TextEmbeddingTask
 from pixlstash.utils.accelerator import normalise_device
 from pixlstash.utils.tag_reset_registry import TagResetRegistry
@@ -265,6 +266,16 @@ def test_a_batch_tagged_by_hand_is_charged_for_the_tagger_it_names(monkeypatch):
     assert in_settings.quality_crop_vram_mb(64) == 0
     in_settings._tagger_settings = {"active_tag_plugin": "wd14"}
     assert in_settings.estimated_incremental_vram_mb(64, "stub_tagger") == 4000
+
+
+@pytest.mark.parametrize("device, need_mb", [("cuda", 10 * 90), ("cpu", 0)])
+def test_a_prediction_backfill_is_charged_for_the_pixlstash_tagger(device, need_mb):
+    """It asked for nothing, so it could start on a card that was full."""
+    workflow = _build_workflow_for_budget_tests(device=device)
+    pictures = [SimpleNamespace(id=i) for i in range(1, 65)]
+    task = TagPredictionBackfillTask(None, workflow, pictures)
+
+    assert task.estimated_vram_mb() == need_mb
 
 
 def test_a_tag_plugin_that_exits_while_sizing_a_batch_is_skipped(monkeypatch, caplog):

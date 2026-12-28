@@ -89,6 +89,11 @@ class TagPredictionBackfillTask(BaseTask):
         # Runs the tagger, so it belongs on the serialised GPU queue.
         return QueueType.GPU
 
+    def estimated_vram_mb(self) -> int:
+        return self._tagging_workflow.estimated_incremental_vram_mb(
+            len(self._pictures), "pixlstash_tagger"
+        )
+
     def _run_task(self) -> dict:
         workflow = self._tagging_workflow
         n_pictures = len(self._pictures)
