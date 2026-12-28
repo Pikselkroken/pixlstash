@@ -301,6 +301,56 @@ describe("a restore that works when the grid's update after it fails", () => {
     }));
 });
 
+// Restoring a full Scrapheap takes a while, and the person can open another
+// view before the server answers.
+describe("a Restore all that answers", () => {
+  it.each([
+    ["after another view was opened", ALL_PICTURES_ID, [7, 8], [8]],
+    ["with the Scrapheap still open", SCRAPHEAP_PICTURES_ID, [], []],
+  ])(
+    "%s leaves the grid and the selection right",
+    async (_case, openView, tiles, selected) => {
+      vi.spyOn(window, "confirm").mockReturnValue(true);
+      let answer;
+      apiPost.mockImplementation((url) =>
+        String(url).includes("/pictures/scrapheap/restore")
+          ? new Promise((resolve) => (answer = resolve))
+          : Promise.resolve({ data: {} }),
+      );
+      const wrapper = mountGrid({ selectedCharacter: SCRAPHEAP_PICTURES_ID });
+      try {
+        await vi.waitFor(() => expect(wrapper.vm.imagesLoading).toBe(false));
+        wrapper.vm.allGridImages = [{ id: 1, idx: 0 }];
+        const restoring = wrapper.vm.confirmRestoreScrapheap();
+        useSelectionStore().selectedCharacter = openView;
+        await nextTick();
+        await vi.waitFor(() => expect(wrapper.vm.imagesLoading).toBe(false));
+        wrapper.vm.allGridImages = [
+          { id: 7, idx: 0 },
+          { id: 8, idx: 1 },
+        ];
+        wrapper.vm.selectedImageIds = [8];
+        const reads = apiGet.mock.calls.length;
+        // The read that follows never answers, so the grid shows what the
+        // restore itself did to it.
+        apiGet.mockReturnValue(new Promise(() => {}));
+
+        answer({ data: {} });
+        await restoring;
+
+        expect(wrapper.vm.allGridImages.map((card) => card.id)).toEqual(tiles);
+        expect(wrapper.vm.selectedImageIds).toEqual(selected);
+        await vi.waitFor(() =>
+          expect(apiGet.mock.calls.length).toBeGreaterThan(reads),
+        );
+      } finally {
+        wrapper.unmount();
+        window.confirm.mockRestore();
+      }
+    },
+  );
+});
+
 describe('sidebar "Empty Scrapheap" opens the delete-forever confirm', () => {
   it("requests the destruction preview even though the grid is still fetching", async () => {
     apiPost.mockResolvedValue({

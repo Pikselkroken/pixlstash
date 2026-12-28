@@ -6239,6 +6239,7 @@ async function confirmRestoreScrapheap() {
     "Restore all scrapheap pictures? This will make them visible again.",
   );
   if (!confirmed) return;
+  const view = currentViewKey();
   scrapheapRestoring.value = true;
   try {
     await restoreScrapheap(undefined);
@@ -6254,13 +6255,18 @@ async function confirmRestoreScrapheap() {
   // The pictures are restored from here on: a fault in the grid's own update
   // must not report the restore as failed.
   try {
-    allGridImages.value = [];
-    selectedImageIds.value = [];
-    selectedFaceIds.value = [];
-    lastSelectedImageId.value = null;
-    updateVisibleThumbnails();
+    // A view opened meanwhile keeps its cards and its selection. It is read
+    // again in place, since it may lack the restored pictures.
+    const stillOpen = currentViewKey() === view;
+    if (stillOpen) {
+      allGridImages.value = [];
+      selectedImageIds.value = [];
+      selectedFaceIds.value = [];
+      lastSelectedImageId.value = null;
+      updateVisibleThumbnails();
+    }
     emit("refresh-sidebar");
-    fetchAllGridImages().then(() => {
+    fetchAllGridImages({ force: true, preserveScroll: !stillOpen }).then(() => {
       updateVisibleThumbnails();
     });
   } catch (e) {
