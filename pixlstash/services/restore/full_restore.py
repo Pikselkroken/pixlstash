@@ -43,7 +43,10 @@ from pixlstash.db_models.picture_likeness import (
 from pixlstash.db_models.snapshot import Snapshot
 from pixlstash.event_types import EventType
 from pixlstash.pixl_logging import get_logger
-from pixlstash.services.scrapheap_service import picture_file_is_gone
+from pixlstash.services.scrapheap_service import (
+    picture_file_is_gone,
+    unstorable_rename_check,
+)
 from pixlstash.services.set_lock_service import locked_picture_ids
 from pixlstash.services.snapshot_service import restore_skin_detail_maps
 from pixlstash.services.workflow_ghost_service import requeue_library_ghosts
@@ -1065,7 +1068,7 @@ class FullRestoreMixin:
 
         roots = (vault_root, *self._vault.reference_folder_roots())
         mounts = self._vault.reference_folder_mount_points()
-        missing: list[int] = []
+        missing: list[tuple[int, str]] = []
         total: int = 0
         try:
             engine = snapshot_engine(abs_snapshot)
@@ -1081,7 +1084,7 @@ class FullRestoreMixin:
                                 vault_root, pic.file_path
                             )
                             if picture_file_is_gone(resolved, roots, mounts):
-                                missing.append(pic.id)
+                                missing.append((pic.id, resolved))
                         except Exception as exc:
                             logger.debug(
                                 "RestoreService: could not resolve path for picture %s: %s",
@@ -1096,7 +1099,8 @@ class FullRestoreMixin:
                 exc,
                 exc_info=True,
             )
-        return missing, total
+        may_be_renamed = unstorable_rename_check(roots, mounts)
+        return [i for i, resolved in missing if not may_be_renamed(resolved)], total
 
     def _load_deleted_file_index(self) -> tuple[set[str], set[str]]:
         """Read the live ``deleted_file_log`` into (path_shas, pixel_shas).

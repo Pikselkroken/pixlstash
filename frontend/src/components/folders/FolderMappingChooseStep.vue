@@ -292,7 +292,6 @@ onMounted(() => {
 
   <FolderBrowser
     :open="browserOpen"
-    allow-create-folder
     :registered-paths="registeredPaths"
     already-registered-label="Already a library"
     :initial-path="path || null"
