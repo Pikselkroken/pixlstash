@@ -99,7 +99,7 @@ class ModelLifecycleManager:
             pixlstash_tagger_service: Optional :class:`PixlStashTaggerService` to unload.
             florence_service: Optional :class:`Florence2Service` to unload.
         """
-        logger.warning("ModelLifecycleManager.aggressive_unload() called.")
+        logger.debug("ModelLifecycleManager.aggressive_unload() called.")
         try:
             if clip_service is not None:
                 clip_service.unload()
