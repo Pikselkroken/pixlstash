@@ -63,6 +63,7 @@ class ReferenceFolderScanFinder(BaseTaskFinder):
         path_mapper,
         image_root=None,
         revoke_removed=None,
+        open_picture=None,
         own_folders=None,
     ) -> None:
         """Initialize the finder.
@@ -76,6 +77,8 @@ class ReferenceFolderScanFinder(BaseTaskFinder):
                 reference folder under the id ``None``. ``None`` disables the
                 root scan (tests that build the finder without a root).
             revoke_removed: Handed to each task; see ``ReferenceFolderScanTask``.
+            open_picture: Handed to each reference folder's task; see
+                ``ReferenceFolderScanTask``.
             own_folders: Returns PixlStash's own folders (``Vault.own_folders``);
                 a reference folder that leads into or holds one is not scanned.
                 ``None`` protects only *image_root*.
@@ -83,6 +86,7 @@ class ReferenceFolderScanFinder(BaseTaskFinder):
         super().__init__()
         self._db = database
         self._revoke_removed = revoke_removed
+        self._open_picture = open_picture
         self._path_mapper = path_mapper
         self._image_root = os.path.abspath(image_root) if image_root else None
         self._own_folders = own_folders or (
@@ -224,6 +228,7 @@ class ReferenceFolderScanFinder(BaseTaskFinder):
             return ReferenceFolderScanTask(
                 database=self._db,
                 revoke_removed=self._revoke_removed,
+                open_picture=self._open_picture,
                 folder_id=rf.id,
                 folder_path=rf.folder,
                 resolved_path=resolved,

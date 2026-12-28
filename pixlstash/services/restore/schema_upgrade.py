@@ -37,6 +37,7 @@ from pixlstash.services.portable_identity import sanitize_vault_file
 from pixlstash.services.scrapheap_service import (
     file_is_the_row_picture,
     picture_file_is_gone,
+    unstorable_rename_check,
 )
 from pixlstash.utils.image_processing.image_utils import ImageUtils
 from pixlstash.utils.path_utils import lexically_within, real_path
@@ -89,6 +90,47 @@ def _is_same_picture(snap: dict, live: dict) -> bool:
         if snap[field] is not None and live[field] is not None:
             return snap[field] == live[field]
     return False
+
+
+def _on_another_pictures_file(
+    image_root: str,
+    pictures: dict[int, dict],
+    live_pictures: dict[int, dict],
+    followed: set[int],
+    placed: set[int],
+) -> set[int]:
+    """The pictures at a path that is another picture's file now.
+
+    That is a followed picture, or a live one the snapshot may not know. A live
+    row with the same content is the same file, imported again: it takes nothing.
+
+    Args:
+        image_root: The vault's image root.
+        pictures: The copy's picture rows by id, as the follow step left them.
+        live_pictures: The live library's picture rows by id.
+        followed: Pictures it gave the place of the live library.
+        placed: Pictures known to be where their row says.
+    """
+
+    def file_of(row: dict) -> str:
+        path = ImageUtils.resolve_picture_path(image_root, row["file_path"])
+        return os.path.normcase(os.path.normpath(path)) if path else ""
+
+    unsure = {pid: file_of(row) for pid, row in pictures.items() if pid not in placed}
+    if not any(unsure.values()):
+        return set()
+    files = {file_of(pictures[pid]) for pid in followed}
+    live_shas = {file_of(row): row["pixel_sha"] for row in live_pictures.values()}
+
+    def holds_other_content(pid: int, file: str) -> bool:
+        shas = (live_shas.get(file), pictures[pid]["pixel_sha"])
+        return None not in shas and shas[0] != shas[1]
+
+    return {
+        pid
+        for pid, file in unsure.items()
+        if file and (file in files or holds_other_content(pid, file))
+    }
 
 
 def _bring_folder(
@@ -201,7 +243,8 @@ def _alembic_config(sqlalchemy_url: Optional[URL] = None) -> Config:
     """
     alembic_ini, migrations_dir = _alembic_paths()
     config = Config(str(alembic_ini))
-    config.set_main_option("script_location", str(migrations_dir))
+    # Alembic reads "%" in an option as the start of a placeholder.
+    config.set_main_option("script_location", str(migrations_dir).replace("%", "%%"))
     if sqlalchemy_url is not None:
         config.attributes["sqlalchemy_url"] = sqlalchemy_url
     return config
@@ -364,14 +407,15 @@ class SchemaUpgradeMixin:
 
     def _follow_live_files(
         self, snapshot_path: str, *, installs_folders: bool = False
-    ) -> None:
+    ) -> set[int]:
         """Give the scratch copy's pictures the place their files are in now.
 
         A file moved since the snapshot (a renamed project, another folder
         layout, a move in the file manager) has its new path on the live row
         only. By the old path it would count as deleted, and the restore would
         drop the picture. Only a row known to be the same picture is followed,
-        and only to a file that was not deleted.
+        and only to a file that was not deleted. One that may only have a name no
+        scan lists now (:func:`unstorable_rename_check`) was not.
 
         A live place that cannot be looked at now, on an unplugged drive, may be
         out of date as well: a file moved back by hand is where the snapshot has
@@ -387,6 +431,10 @@ class SchemaUpgradeMixin:
             installs_folders: True for a full restore and its preview, where the
                 copy's folder rows become the library's. Any other restore writes
                 into the live library, so there the live rows count.
+
+        Returns:
+            The pictures that must count as missing although a file is at their
+            path: it is another picture's file now.
         """
         live_pictures, live_folders = self._vault.db.run_immediate_read_task(
             _read_locations
@@ -394,8 +442,9 @@ class SchemaUpgradeMixin:
         image_root = self._vault.image_root
         roots = self._vault.library_picture_roots()
         mounts = self._vault.reference_folder_mount_points()
+        may_be_renamed = unstorable_rename_check(roots, mounts)
         folder, picture = ReferenceFolder.__table__, Picture.__table__
-        followed = 0
+        followed: set[int] = set()
         engine = snapshot_engine(snapshot_path)
         try:
             with engine.begin() as connection:
@@ -427,8 +476,9 @@ class SchemaUpgradeMixin:
                     path = os.path.normpath(
                         ImageUtils.resolve_picture_path(image_root, live["file_path"])
                     )
-                    if not lexically_within(path, roots) or picture_file_is_gone(
-                        path, roots, mounts
+                    if not lexically_within(path, roots) or (
+                        picture_file_is_gone(path, roots, mounts)
+                        and not may_be_renamed(path)
                     ):
                         continue
                     old_path = ImageUtils.resolve_picture_path(
@@ -466,7 +516,7 @@ class SchemaUpgradeMixin:
                             .where(picture.c.id == pid)
                             .values(changed)
                         )
-                        followed += 1
+                        followed.add(pid)
                     # A file moved back needs its folder at that place. Following
                     # another picture can take the folder away from it.
                     moved = {
@@ -496,10 +546,18 @@ class SchemaUpgradeMixin:
             logger.info(
                 "RestoreService: %d picture(s) moved since the snapshot; "
                 "their rows keep the current place.",
-                followed,
+                len(followed),
             )
         if installs_folders:
             self._merge_readded_folders(snapshot_path)
+        placed = moved_back | {
+            pid
+            for pid, live in same.items()
+            if pictures[pid]["file_path"] == live["file_path"]
+        }
+        return _on_another_pictures_file(
+            image_root, pictures, live_pictures, followed, placed
+        )
 
     def _merge_readded_folders(self, snapshot_path: str) -> None:
         """Leave one reference folder per directory in a full restore's copy.

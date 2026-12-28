@@ -10,10 +10,12 @@ import { createPinia, setActivePinia } from "pinia";
 const probeComfyui = vi.fn();
 const listComfyuiConnections = vi.fn();
 const addComfyuiConnection = vi.fn();
+const connectComfyCloud = vi.fn();
 vi.mock("../../api/comfyui", () => ({
   probeComfyui: (...args) => probeComfyui(...args),
   listComfyuiConnections: (...args) => listComfyuiConnections(...args),
   addComfyuiConnection: (...args) => addComfyuiConnection(...args),
+  connectComfyCloud: (...args) => connectComfyCloud(...args),
 }));
 const patchUserConfig = vi.fn();
 vi.mock("../../api/config", () => ({
@@ -66,6 +68,7 @@ beforeEach(() => {
   listComfyuiConnections.mockReset();
   listComfyuiConnections.mockResolvedValue({ connections: [], current: null });
   addComfyuiConnection.mockReset();
+  connectComfyCloud.mockReset();
   patchUserConfig.mockReset();
   probeComfyui.mockReset();
   probeComfyui.mockImplementation(async (url) => ({
@@ -271,5 +274,70 @@ describe("with several ComfyUI saved (#2167)", () => {
     );
     expect(patchUserConfig).not.toHaveBeenCalled();
     expect(filterStore.comfyuiUrl).toBe(LOCAL);
+  });
+});
+
+describe("Comfy Cloud", () => {
+  const CLOUD = "https://cloud.comfy.org/";
+  const KEY = "test-comfy-cloud-key";
+  const pc = { id: "saved", name: "This PC", url: LOCAL, status: "connected", gpu: null };
+  const cloud = { id: "c1", name: "Comfy Cloud", url: CLOUD, status: "connected", cloud: true };
+  const connect = "Connect Comfy Cloud…";
+  const press = (wrapper, label) =>
+    wrapper
+      .find('[data-testid="dialog"]')
+      .findAll("button")
+      .find((b) => b.text().startsWith(label))
+      .trigger("click");
+
+  beforeEach(() => {
+    listComfyuiConnections.mockResolvedValue({ connections: [pc], current: "saved" });
+  });
+
+  it("takes one key, then is the machine runs go to, listed like any other", async () => {
+    const after = { connections: [pc, cloud], current: "c1" };
+    connectComfyCloud.mockResolvedValue(after);
+    const { wrapper, filterStore } = await mountSlot();
+    await item(wrapper, connect).trigger("click");
+    const inputs = wrapper.find('[data-testid="dialog"]').findAll("input");
+    expect(inputs).toHaveLength(1);
+    expect(inputs[0].attributes("type")).toBe("password");
+    await inputs[0].setValue(` ${KEY} `);
+    listComfyuiConnections.mockResolvedValue(after);
+    await press(wrapper, "Connect");
+    await flushPromises();
+
+    expect(connectComfyCloud).toHaveBeenCalledWith(KEY);
+    expect(filterStore.comfyuiUrl).toBe(CLOUD);
+    // The server switched already.
+    expect(patchUserConfig).not.toHaveBeenCalled();
+    expect(slot(wrapper).text()).toContain("Comfy Cloud");
+    const rows = wrapper.findAll('[role="menuitemradio"]');
+    expect(rows.map((r) => r.attributes("aria-checked"))).toEqual(["false", "true"]);
+    // Connected once, so not offered again.
+    expect(item(wrapper, connect)).toBeUndefined();
+  });
+
+  it("keeps the dialog open and says why when the key is refused", async () => {
+    connectComfyCloud.mockRejectedValue({
+      response: { status: 400, data: { detail: "Comfy Cloud did not accept the API key." } },
+    });
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    const { wrapper, filterStore } = await mountSlot();
+    await item(wrapper, connect).trigger("click");
+    await wrapper.find('[data-testid="dialog"] input').setValue(KEY);
+    await press(wrapper, "Connect");
+    await flushPromises();
+    expect(wrapper.find('[data-testid="dialog"]').text()).toContain(
+      "Comfy Cloud did not accept the API key.",
+    );
+    // Selected, so pasting another key replaces it.
+    const field = wrapper.find('[data-testid="dialog"] input').element;
+    expect(document.activeElement).toBe(field);
+    expect([field.selectionStart, field.selectionEnd]).toEqual([0, KEY.length]);
+    expect(filterStore.comfyuiUrl).toBe(LOCAL);
+    // The failed request holds the key: only its status is logged.
+    expect(JSON.stringify(warn.mock.calls)).not.toContain(KEY);
+    warn.mockRestore();
   });
 });
