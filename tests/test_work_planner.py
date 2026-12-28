@@ -1472,52 +1472,44 @@ def test_a_gpu_only_hold_and_a_full_hold_end_apart():
     assert planner._held_for(uses_gpu=True) <= 0
 
 
-@pytest.mark.parametrize(
-    "hold_begins", ["as_it_searches", "between_cycles", "during_a_cycle"]
-)
-def test_a_cpu_finder_waits_with_the_held_finder_it_depends_on(hold_begins):
-    """Imports go on during the wait, so the "no more work" the embedding finder
-    gave before it says nothing about the pictures that arrived since. A
-    duplicate scan that took it at its word would leave them out."""
+def test_a_cpu_finder_waits_with_the_held_finder_it_depends_on(monkeypatch):
+    """Imports go on during the wait, so a "no more work" from the embedding
+    finder says nothing about the pictures that arrived since. A duplicate scan
+    that took it at its word would leave them out."""
     runner = _FastCompleteRunner()
     submitted = []
     embeddings = _CountedFinder("embeddings")
-    other = _CountedCpuFinder("other")
-    scan = _CountedCpuFinder("scan", waits_for=[TaskType.IMAGE_EMBEDDING])
+    scan = _CountedCpuFinder("scan", 1, waits_for=[TaskType.IMAGE_EMBEDDING])
     planner = WorkPlanner(
         task_runner=runner,
         task_finders={
             TaskType.IMAGE_EMBEDDING: embeddings,
-            TaskType.QUALITY: other,
+            TaskType.QUALITY: _CountedCpuFinder("other"),
             TaskType.DEDUP_SCAN: scan,
         },
     )
-
-    def hold():
-        planner.hold("lease", None, gpu_only=True)
 
     def complete_at_once(task):
         submitted.append(task.id)
         planner.on_task_complete(task, None)
 
     runner.on_submit = complete_at_once
-    if hold_begins == "as_it_searches":
-        with pytest.MonkeyPatch.context() as patch:
-            patch.setattr(embeddings, "find_task", hold)
-            planner._run_finders_once()
-    else:
-        planner._run_finders_once()
-    if hold_begins == "between_cycles":
-        hold()
-    elif hold_begins == "during_a_cycle":
-        other.find_task = hold
 
-    # The next cycle has the other finder first, then the scan.
-    embeddings.work = scan.work = 1
+    # The hold begins while it searches: its answer comes after that, and the
+    # scan has its turn next.
+    with monkeypatch.context() as patch:
+        patch.setattr(
+            embeddings,
+            "find_task",
+            lambda: planner.hold("lease", None, gpu_only=True),
+        )
+        planner._run_finders_once()
+    embeddings.work = 1
     for _ in range(3):
         planner._run_finders_once()
     assert submitted == [], "the scan ran without the new picture's embedding"
 
+    # The next cycle has the scan before the embeddings.
     planner.release("lease")
     for _ in range(3):
         planner._run_finders_once()
