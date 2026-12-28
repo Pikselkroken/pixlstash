@@ -1093,6 +1093,15 @@ operationStore.$onAction(({ name, args, after }) => {
     ? stackUndoViewportSnapshot(touched)
     : null;
   after(async (result) => {
+    // The Mixed stacks page has a list of its own, which the split or unstack
+    // took the stack out of. Not read before it is opened: the first read can
+    // be slow.
+    if (
+      undoActionSucceeded(name, result) &&
+      (store.mixedLoaded || store.showingMixed)
+    ) {
+      store.loadMixedStacks();
+    }
     if (snapshot) {
       if (undoActionSucceeded(name, result)) {
         await reloadStackUndoInPlace(snapshot);

@@ -1468,6 +1468,46 @@ describe("DuplicateQueue - undo puts the queue back", () => {
     wrapper.unmount();
   });
 
+  it("undo of a split puts the stack back on the Mixed stacks page, redo takes it off", async () => {
+    const both = [mixedStack({ stack_id: 42 }), mixedStack({ stack_id: 43 })];
+    listMixedStacks.mockResolvedValue(mixedPage(both));
+    splitMixedStack.mockResolvedValue({ stack_id: 42, batch_id: "b5" });
+    const { wrapper, store } = await mountQueue([group("g1")]);
+    const shown = () =>
+      wrapper
+        .findAll('[data-testid^="mixed-stack-"]')
+        .map((row) => row.attributes("data-testid"));
+    const split = { id: 14, op_type: "dedup.split_stack", batch_id: "b5" };
+    __operationStoreMock.nextUndo = split;
+    __operationStoreMock.nextRedo = split;
+
+    // A list nobody has opened is not read: its first read can be slow.
+    await runUndoAction("undo");
+    await flushPromises();
+    expect(listMixedStacks).not.toHaveBeenCalled();
+
+    await store.showMixedStacks();
+    await store.resolveMixedStack(store.mixedStacks[0], [11]);
+    await flushPromises();
+    expect(shown()).toEqual(["mixed-stack-43"]);
+
+    // An undo that failed changed nothing.
+    listMixedStacks.mockClear();
+    await runUndoAction("undo", [], null);
+    await flushPromises();
+    expect(listMixedStacks).not.toHaveBeenCalled();
+
+    await runUndoAction("undo");
+    await flushPromises();
+    expect(shown()).toEqual(["mixed-stack-42", "mixed-stack-43"]);
+
+    listMixedStacks.mockResolvedValue(mixedPage([both[1]]));
+    await runUndoAction("redo");
+    await flushPromises();
+    expect(shown()).toEqual(["mixed-stack-43"]);
+    wrapper.unmount();
+  });
+
   it("does not reconcile the queue when a stack undo fails", async () => {
     const { wrapper } = await mountQueue([group("g1"), group("g2")]);
     __operationStoreMock.nextUndo = { id: 9, op_type: "dedup.stack" };

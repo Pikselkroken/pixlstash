@@ -8887,7 +8887,8 @@ it touched, and the queue's polite live region says "Group restored" with its
 position. If none came back and the focused group is gone too, the cursor
 stays at the same index. On the
 Mixed stacks page the hidden queue is reloaded the same way, without the
-announcement. That hook exists because the backend's
+announcement. The Mixed stacks list is a read of its own, so a successful undo
+or redo reloads it too, once it has been opened. That hook exists because the backend's
 post-restore hook reopens the verdict and returns the group to the unresolved
 queue, but the undo's own WebSocket echo is own-origin and suppressed like any
 other, and only the counts refresh via the sidebar path — without the

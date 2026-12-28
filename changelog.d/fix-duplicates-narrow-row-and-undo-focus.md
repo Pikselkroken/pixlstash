@@ -5,3 +5,5 @@
 - Fixed: undoing Keep separate, Reopen, Split stack or Unstack in Duplicates
   no longer sends you back to the first group. The queue keeps its place,
   moves to the group that came back and says "Group restored".
+- Fixed: undoing a split or an unstack on the Mixed stacks page now puts the
+  stack back in the list.
