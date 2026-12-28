@@ -98,6 +98,7 @@ from pixlstash.hub.workflows import filed_instance_hashes, recipes_missing_a_mod
 from pixlstash.pixl_logging import get_logger
 from pixlstash.services import operation_log_service, scrapheap_service
 from pixlstash.services.dedup_verdict_service import apply_metadata_union_in_session
+from pixlstash.services.move_reconciliation_service import person_refusal
 from pixlstash.services.set_lock_service import (
     enforce_pictures_not_locked,
     locked_sets_for_pictures,
@@ -513,25 +514,27 @@ def _tags_by_picture(session: Session, picture_ids: list[int]) -> dict[int, set[
     return tags
 
 
-def _faces_by_picture(session: Session, picture_ids: list[int]) -> dict[int, set[int]]:
-    """Assigned character ids per picture, in one query."""
-    faces: dict[int, set[int]] = {}
+def _faces_by_picture(session: Session, picture_ids: list[int]) -> dict[int, list]:
+    """Every face row per picture, the no-face sentinel included, in one query."""
+    faces: dict[int, list] = {}
     if not picture_ids:
         return faces
-    for picture_id, character_id in session.exec(
-        select(Face.picture_id, Face.character_id).where(
-            Face.picture_id.in_(picture_ids),
-            Face.character_id.is_not(None),
+    for row in session.exec(
+        select(Face.picture_id, Face.face_index, Face.character_id).where(
+            Face.picture_id.in_(picture_ids)
         )
     ).all():
-        if character_id is None:
-            continue
-        faces.setdefault(int(picture_id), set()).add(int(character_id))
+        faces.setdefault(int(row.picture_id), []).append(row)
     return faces
 
 
+def _characters_on(faces: Iterable) -> set[int]:
+    """The characters these face rows name."""
+    return {int(f.character_id) for f in faces if f.character_id is not None}
+
+
 def _character_loss(
-    members: list[Picture], faces_by_picture: dict[int, set[int]]
+    members: list[Picture], faces_by_picture: dict[int, list]
 ) -> dict[int, list[int]]:
     """Characters this stack would lose, mapped to the copies that carry them.
 
@@ -542,7 +545,9 @@ def _character_loss(
     * The union assigns a character to the cover: to its largest unnamed face,
       or through ``pending_character_id`` until its faces are read, never a
       fabricated ``Face`` row, only when the stack references **exactly one**
-      character. That case therefore loses nothing and is not reported here.
+      character. That case loses nothing, unless the cover has no room for the
+      person (:func:`person_refusal`): no face was found in it, or it already
+      waits for somebody else.
     * With more than one character the union writes nothing, so every character
       the cover does not already hold walks out with its copy.
 
@@ -564,23 +569,28 @@ def _character_loss(
     cover = members[0]
     stack_characters: set[int] = set()
     for member in members:
-        stack_characters |= faces_by_picture.get(int(member.id), set())
+        stack_characters |= _characters_on(faces_by_picture.get(int(member.id), []))
     if not stack_characters:
         return {}
 
-    retained = set(faces_by_picture.get(int(cover.id), set()))
+    cover_faces = faces_by_picture.get(int(cover.id), [])
+    retained = _characters_on(cover_faces)
     if cover.pending_character_id is not None:
         retained.add(int(cover.pending_character_id))
     if len(stack_characters) == 1:
-        # The union propagates the single unambiguous character onto the cover.
-        retained |= stack_characters
+        # The union gives the cover the single unambiguous character, if it can.
+        (character_id,) = stack_characters
+        if person_refusal(cover, character_id, cover_faces) is None:
+            retained.add(character_id)
 
     lost = stack_characters - retained
     if not lost:
         return {}
     carriers: dict[int, list[int]] = {}
     for member in members[1:]:
-        for character_id in faces_by_picture.get(int(member.id), set()) & lost:
+        for character_id in (
+            _characters_on(faces_by_picture.get(int(member.id), [])) & lost
+        ):
             carriers.setdefault(character_id, []).append(int(member.id))
     return {cid: sorted(pids) for cid, pids in carriers.items()}
 

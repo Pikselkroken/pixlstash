@@ -428,6 +428,37 @@ def test_character_only_on_a_copy_skips_the_stack_and_names_it():
         _teardown(temp_dir, server)
 
 
+@pytest.mark.parametrize("cover_state", ["no_face_found", "waits_for_another"])
+def test_a_cover_with_no_room_for_the_person_skips_the_stack(cover_state):
+    """The union cannot name anyone on such a cover, so the link would be lost."""
+    temp_dir, client, server = _env()
+    try:
+        stack_id, pics = _make_stack(server, [{}, {}])
+        stranded = _assign_character(server, pics[1], "Copy Character")
+
+        def prepare_cover(session):
+            if cover_state == "no_face_found":
+                session.add(Face(picture_id=pics[0], frame_index=0, face_index=-1))
+            else:
+                other = Character(name="Expected Character")
+                session.add(other)
+                session.flush()
+                session.get(Picture, pics[0]).pending_character_id = other.id
+            session.commit()
+
+        _run(server, prepare_cover)
+
+        preview = client.post(PREVIEW_URL, json={"stack_ids": [stack_id]}).json()
+        row = _rows_by_stack(preview)[stack_id]
+        assert row["skip_reason"] == keep_cover_only_service.SKIP_CHARACTER_ON_COPY
+        assert [c["id"] for c in row["lost_characters"]] == [stranded]
+
+        body = client.post(COLLAPSE_URL, json={"stack_ids": [stack_id]}).json()
+        assert body["pictures_moved"] == 0
+    finally:
+        _teardown(temp_dir, server)
+
+
 def test_a_single_character_on_a_copy_is_propagated_not_skipped():
     """Over-blocking is its own regression: the union handles the one-character case.
 
