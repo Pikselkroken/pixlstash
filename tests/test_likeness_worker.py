@@ -3,6 +3,7 @@ import os
 import time
 
 import numpy as np
+import pytest
 
 from pixlstash.pixl_logging import get_logger
 from pixlstash.server import Server
@@ -506,6 +507,18 @@ def _add_look_alikes(vault, names) -> list[int]:
     return vault.db.run_task(seed)
 
 
+def _partners(vault, picture_id) -> set[int]:
+    """The pictures *picture_id* is paired with."""
+
+    def read(session):
+        pairs = session.exec(
+            select(PictureLikeness.picture_id_a, PictureLikeness.picture_id_b)
+        ).all()
+        return {b if a == picture_id else a for a, b in pairs if picture_id in (a, b)}
+
+    return vault.db.run_task(read)
+
+
 def test_a_picture_ready_during_a_sweep_is_paired(tmp_path):
     """A sweep scores every batch against the candidates it read when it
     started. A look-alike that becomes ready after that read, while the sweep
@@ -523,13 +536,47 @@ def test_a_picture_ready_during_a_sweep_is_paired(tmp_path):
         while (task := finder.find_task()) is not None:
             task.run()
 
-        def partners(session):
-            pairs = session.exec(
-                select(PictureLikeness.picture_id_a, PictureLikeness.picture_id_b)
-            ).all()
-            return {b if a == late else a for a, b in pairs if late in (a, b)}
+        assert _partners(vault, late) == {first, second}
 
-        assert vault.db.run_task(partners) == {first, second}
+
+def test_a_picture_turned_during_a_sweep_is_paired_as_it_looks_now(tmp_path):
+    """Turning a picture upright embeds it again. A sweep that read its old
+    embedding still pairs it with the pictures it looks like now."""
+    with Vault(image_root=str(tmp_path), disable_background_workers=True) as vault:
+        first, second, turned = _add_look_alikes(vault, ["a.png", "b.png", "c.png"])
+
+        def embed(session, embedding):
+            session.get(Picture, turned).image_embedding = embedding.tobytes()
+            session.commit()
+
+        on_its_side = np.array([1, -1] * 4, dtype=np.float32)
+        vault.db.run_task(embed, on_its_side)
+        task = MissingLikenessFinder(vault.db).find_task()
+        assert isinstance(task, LikenessTask)
+
+        vault.db.run_task(embed, np.ones(8, dtype=np.float32))
+        task.run()
+
+        assert _partners(vault, turned) == {first, second}
+
+
+def test_a_batch_that_did_not_change_uses_the_arrays_of_its_sweep(
+    tmp_path, monkeypatch
+):
+    """Reading every candidate again for each batch would make a sweep of a
+    large library far slower."""
+    with Vault(image_root=str(tmp_path), disable_background_workers=True) as vault:
+        first, second = _add_look_alikes(vault, ["a.png", "b.png"])
+        task = MissingLikenessFinder(vault.db).find_task()
+        monkeypatch.setattr(
+            LikenessUtils,
+            "build_bulk_arrays",
+            lambda _session: pytest.fail("the candidates were read again"),
+        )
+
+        task.run()
+
+        assert _partners(vault, first) == {second}
 
 
 def test_write_blob_updates_skips_hard_deleted_pictures():
