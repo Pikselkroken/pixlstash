@@ -17,6 +17,7 @@ from __future__ import annotations
 import errno
 import io
 import json
+import ntpath
 import os
 import shutil
 import sqlite3
@@ -37,12 +38,15 @@ from pixlstash.hub.engine import HubEngine
 from pixlstash.hub.db import HubDatabase
 from pixlstash.hub.registry import VAULT_FILENAME, LibraryRegistry
 from pixlstash.server_config_io import RETIRED_RENDER_SWEEP_KEY, SHARE_LINK_RESET_KEY
+from pixlstash.services import library_restore_service as restore_module
 from pixlstash.services.library_restore_service import (
     SERVER_CONFIG_FILENAME,
     RestoreError,
     _extract,
+    _safe_member_target,
     plan_restore,
 )
+from pixlstash.services import library_backup_service as backup_module
 from pixlstash.services.snapshot_service import _copy_skin_detail_maps
 from pixlstash.utils.service.share_copies import make_share_copies, share_links_root
 
@@ -81,6 +85,22 @@ def _make_library(folder: str, *, pictures: int, revision: str) -> str:
     finally:
         conn.close()
     return library_uuid
+
+
+def _add_project_upload(library_dir: str) -> None:
+    """Put one file in a project's folder and name it in the catalogue."""
+    name = "projects/3/attachments/brief.pdf"
+    path = os.path.join(library_dir, *name.split("/"))
+    os.makedirs(os.path.dirname(path))
+    with open(path, "wb") as handle:
+        handle.write(b"%PDF-")
+    conn = sqlite3.connect(os.path.join(library_dir, VAULT_FILENAME))
+    try:
+        conn.execute("CREATE TABLE projectattachment (stored_path TEXT)")
+        conn.execute("INSERT INTO projectattachment VALUES (?)", (name,))
+        conn.commit()
+    finally:
+        conn.close()
 
 
 def _current_revision() -> str:
@@ -553,7 +573,15 @@ def test_declining_the_prompt_changes_nothing(temp_root, capsys, monkeypatch):
 
 
 @pytest.mark.parametrize(
-    "damage", ["bad-header", "cut-short", "zeroed-header", "zeroed-tail"]
+    "damage",
+    [
+        "bad-header",
+        "cut-short",
+        "zeroed-header",
+        "zeroed-tail",
+        "zeroed-last-record",
+        "zeroed-last-upload",
+    ],
 )
 def test_a_damaged_archive_is_refused_rather_than_partly_restored(
     temp_root, capsys, damage
@@ -561,14 +589,20 @@ def test_a_damaged_archive_is_refused_rather_than_partly_restored(
     """Past the first member, tarfile ends the member list quietly at a damaged
     header, where a file cut short between members ends, or at an all-zero
     block, which it reads as the end-of-archive marker. Taken for the end of
-    the archive, that restored the pictures before it and exited 0."""
+    the archive, that restored the pictures before it and exited 0. A zeroed
+    tail no longer than one record reads exactly like the marker and its
+    padding; the file count in the manifest and the files the catalogue names
+    tell the two apart."""
     source = _install(temp_root, f"damaged-{damage}")
+    if damage == "zeroed-last-upload":
+        # A file uploaded to a project, in a folder the backup reads last.
+        _add_project_upload(source["library_dir"])
     archive = os.path.join(temp_root, f"damaged-{damage}.tar")
     argv = ["--hub", source["hub_path"], "libraries", "backup", source["name"]]
     assert main([*argv, archive, "--no-compress"]) == 0
     with tarfile.open(archive) as tar:
-        pictures = [m for m in tar.getmembers() if m.name.startswith("images/")]
-    offset = pictures[-1].offset  # where the last picture's header starts
+        files = [m for m in tar.getmembers() if m.name.startswith("images/")]
+    offset = files[-1].offset  # where the last library file's header starts
     with open(archive, "r+b") as handle:
         if damage == "bad-header":
             handle.seek(offset + 148)  # the header's checksum field
@@ -580,6 +614,10 @@ def test_a_damaged_archive_is_refused_rather_than_partly_restored(
         elif damage == "zeroed-header":
             handle.seek(offset)
             handle.write(bytes(tarfile.BLOCKSIZE))
+        elif damage in ("zeroed-last-record", "zeroed-last-upload"):
+            handle.seek(offset)
+            handle.write(bytes(tarfile.RECORDSIZE))
+            handle.truncate()
         else:
             # Longer than any end-of-archive padding, as when a file was
             # allocated in full and the end of it never written.
@@ -799,6 +837,7 @@ def test_restore_refuses_an_archive_it_did_not_write(temp_root, capsys):
             b'{"library_uuid": "u", "metadata_only": "false"}',
             "metadata_only",
         ),
+        ("text-files", b'{"library_uuid": "u", "file_count": "6"}', "file_count"),
     ],
 )
 def test_a_refused_manifest_leaves_no_copy_of_the_hub_behind(
@@ -846,6 +885,61 @@ def test_a_manifest_without_the_optional_fields_reads_their_defaults(temp_root):
         0,
         [],
         False,
+    )
+
+
+def test_a_backup_whose_manifest_has_no_file_count_restores(temp_root):
+    """Backups made before the manifest recorded its file count restore whole,
+    without the count check."""
+    source = _install(temp_root, "uncounted")
+    written = os.path.join(temp_root, "uncounted-written.tar")
+    argv = ["--hub", source["hub_path"], "libraries", "backup", source["name"]]
+    assert main([*argv, written, "--no-compress"]) == 0
+    archive = os.path.join(temp_root, "uncounted.tar")
+    with tarfile.open(written) as old, tarfile.open(archive, "w") as new:
+        for member in old.getmembers():
+            data = old.extractfile(member).read()
+            if member.name == "manifest.json":
+                manifest = json.loads(data)
+                del manifest["file_count"]
+                data = json.dumps(manifest).encode()
+                member.size = len(data)
+            new.addfile(member, io.BytesIO(data))
+
+    destination = os.path.join(temp_root, "uncounted-restored")
+    assert _restore(source, archive, destination) == 0
+    assert sorted(
+        name for name in os.listdir(destination) if name.startswith("picture-")
+    ) == ["picture-0.jpg", "picture-1.jpg", "picture-2.jpg"]
+
+
+def test_a_backup_that_left_out_a_removed_file_restores(temp_root, monkeypatch, caplog):
+    """The manifest is written before the files are read, so it counts a snapshot
+    PixlStash prunes in between. Such a backup is whole all the same."""
+    source = _install(temp_root, "pruned-meanwhile")
+    _add_project_upload(source["library_dir"])
+    snapshot = os.path.join(source["library_dir"], "snapshots", "old.sqlite.zst")
+    os.makedirs(os.path.dirname(snapshot))
+    with open(snapshot, "wb") as handle:
+        handle.write(b"an old snapshot")
+    real_write = backup_module._write_archive
+
+    def prune_then_write(*args):
+        os.remove(snapshot)
+        return real_write(*args)
+
+    monkeypatch.setattr(backup_module, "_write_archive", prune_then_write)
+    archive = os.path.join(temp_root, "pruned-meanwhile.tar.zst")
+    assert _backup(source, archive) == 0
+
+    destination = os.path.join(temp_root, "pruned-meanwhile-restored")
+    with caplog.at_level(logging.WARNING):
+        assert _restore(source, archive, destination) == 0
+    # The manifest, the two databases, three pictures and the upload, of eight.
+    assert "holds 7 of the 8 file(s)" in caplog.text
+    assert os.path.isfile(os.path.join(destination, "picture-2.jpg"))
+    assert os.path.isfile(
+        os.path.join(destination, "projects", "3", "attachments", "brief.pdf")
     )
 
 
@@ -966,13 +1060,6 @@ def test_an_archive_with_a_damaged_hub_is_refused(temp_root, capsys):
         "images/../../escaped.txt",
         "../escaped.txt",
         "/etc/escaped.txt",
-        "images/..\\..\\escaped.txt",
-        # Windows only in effect, but refused everywhere: os.path.join discards
-        # the root when a component carries a drive letter, so this name lands
-        # outside the staging directory on Windows while passing every check
-        # that reasons about the string.
-        "images/C:escaped.txt",
-        "images/C:/Windows/escaped.txt",
     ],
 )
 def test_archive_member_cannot_escape_the_restore_directory(member_name):
@@ -987,6 +1074,109 @@ def test_archive_member_cannot_escape_the_restore_directory(member_name):
     member.size = 1
     with pytest.raises(RestoreError):
         _safe_member_target(member, os.path.join(os.sep, "scratch", "root"))
+
+
+class _WindowsOs:
+    """``os`` with the names and the path rules Windows has."""
+
+    name = "nt"
+    sep = "\\"
+    path = ntpath
+
+    def __getattr__(self, name):
+        return getattr(os, name)
+
+
+@pytest.mark.parametrize(
+    "member_name",
+    [
+        "images/../../escaped.txt",
+        "../escaped.txt",
+        "/etc/escaped.txt",
+        "\\etc\\escaped.txt",
+        "images/..\\..\\escaped.txt",
+        "images\\..\\..\\escaped.txt",
+        "images/\\\\server\\share\\escaped.txt",
+        "\\\\server\\share\\escaped.txt",
+        # os.path.join discards the root when a component carries a drive
+        # letter, so such a name passes every check that reads the string as a
+        # path and still lands outside the staging directory.
+        "images/C:escaped.txt",
+        "images/C:/Windows/escaped.txt",
+        "images/C:\\Windows\\escaped.txt",
+        "images/a/9:16/escaped.txt",
+        "C:\\escaped.txt",
+    ],
+)
+def test_archive_member_cannot_escape_the_restore_directory_on_windows(
+    monkeypatch, member_name
+):
+    """A backslash and a drive letter steer a path on Windows only, so the rule is
+    asked of the system's own path module; here that is the Windows one."""
+    monkeypatch.setattr(restore_module, "os", _WindowsOs())
+    with pytest.raises(RestoreError, match="unsafe name|outside|drive-qualified"):
+        _safe_member_target(_member(member_name), "C:\\scratch\\root")
+
+
+def test_archive_member_is_placed_by_windows_rules_on_windows(monkeypatch):
+    """The other direction: ordinary names are still unpacked there."""
+    monkeypatch.setattr(restore_module, "os", _WindowsOs())
+    for name in ("images/a/b.jpg", "images/a\\b.jpg"):
+        target = _safe_member_target(_member(name), "C:\\scratch\\root")
+        assert target == "C:\\scratch\\root\\library\\a\\b.jpg"
+
+
+# Ordinary file names on Linux and macOS. Finder stores "9/16" as "9:16", and an
+# archive unpacked with the wrong tool leaves backslashes in names.
+_ODD_NAMES = [
+    "9:16/a.png",
+    "1:1 crop.png",
+    "C:evil.png",
+    "a\\b.png",
+    "folder\\",
+    "..\\..\\up.png",
+    "\\\\server\\share\\x.png",
+    "9:16\\..\\x.png",
+]
+
+
+@pytest.mark.skipif(os.name == "nt", reason="Windows cannot hold these names")
+@pytest.mark.parametrize("name", _ODD_NAMES)
+def test_a_colon_or_backslash_is_part_of_the_name_elsewhere(name):
+    """They steer no path outside Windows: the file stays in the staging folder,
+    under exactly the name it had."""
+    root = os.path.join(os.sep, "scratch", "root")
+    target = _safe_member_target(_member(f"images/{name}"), root)
+    assert target == f"{root}/library/{name}"
+
+
+@pytest.mark.skipif(os.name == "nt", reason="Windows cannot hold these names")
+def test_a_library_with_colons_and_backslashes_in_names_is_restored(temp_root, capsys):
+    """One such file made the whole archive unreadable, or came back under a name
+    the library does not know."""
+    source = _install(temp_root, "odd-names")
+    library = source["library_dir"]
+    conn = sqlite3.connect(os.path.join(library, VAULT_FILENAME))
+    try:
+        for name in _ODD_NAMES:
+            os.makedirs(os.path.dirname(os.path.join(library, name)), exist_ok=True)
+            with open(os.path.join(library, name), "wb") as handle:
+                handle.write(name.encode())
+            conn.execute("INSERT INTO picture (file_path) VALUES (?)", (name,))
+        conn.commit()
+    finally:
+        conn.close()
+    archive = os.path.join(temp_root, "odd-names.tar.zst")
+    assert _backup(source, archive) == 0
+    capsys.readouterr()
+    beside = set(os.listdir(temp_root))
+
+    destination = os.path.join(temp_root, "odd-names-restored")
+    assert _restore(source, archive, destination) == 0, capsys.readouterr().err
+    _assert_restored_as_separate_files(
+        destination, {name: name.encode() for name in _ODD_NAMES}
+    )
+    assert set(os.listdir(temp_root)) == beside | {"odd-names-restored"}
 
 
 def test_containment_backstop_refuses_a_target_outside_the_root():

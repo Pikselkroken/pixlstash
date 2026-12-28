@@ -28,7 +28,10 @@ from pixlstash.utils.image_processing.animation import (
     animation_frames,
     save_animation,
 )
-from pixlstash.utils.image_processing.generation_data import strip_generation_data
+from pixlstash.utils.image_processing.generation_data import (
+    can_strip,
+    strip_generation_data,
+)
 from pixlstash.utils.image_processing.image_utils import ImageUtils
 from pixlstash.utils.image_processing.orientation import exif_transposed
 from pixlstash.utils.image_processing.video_utils import VideoUtils
@@ -318,9 +321,6 @@ class _FolderSink:
             raise
 
 
-_STRIPPABLE_EXTS = frozenset({".png", ".jpg", ".jpeg", ".webp"})
-
-
 class _StripGenerationDataSink:
     """Wrap an export sink so every image member leaves without generation data.
 
@@ -329,15 +329,12 @@ class _StripGenerationDataSink:
     every branch of :meth:`ExportUtils._write_export_pictures` - the original
     file, a resized re-encode, a trainer PNG, a face crop - in one place. A
     format :func:`strip_generation_data` does not handle (videos, GIF, TIFF)
-    goes through unchanged, as it does for share copies.
+    goes through unchanged, as it does for share copies. The bytes say which
+    format a member is, not its name: a JPEG can be stored under another one.
     """
 
     def __init__(self, sink):
         self._sink = sink
-
-    @staticmethod
-    def _strippable(arcname: str) -> bool:
-        return os.path.splitext(arcname)[1].lower() in _STRIPPABLE_EXTS
 
     @staticmethod
     def _strip(data: bytes, arcname: str, source: str):
@@ -358,13 +355,15 @@ class _StripGenerationDataSink:
             return False
 
     def write(self, full_path: str, arcname: str) -> None:
-        if not self._strippable(arcname):
-            self._sink.write(full_path, arcname=arcname)
-            return
         # ponytail: reads the whole image into memory; fine for pictures, a
         # streaming chunk walker if huge originals ever show up here.
         with open(full_path, "rb") as fh:
-            stripped = self._strip(fh.read(), arcname, full_path)
+            head = fh.read(12)
+            stripped = (
+                self._strip(head + fh.read(), arcname, full_path)
+                if can_strip(head)
+                else None
+            )
         if stripped is False:
             return
         if stripped is None:
@@ -373,7 +372,7 @@ class _StripGenerationDataSink:
         self._sink.writestr(arcname, stripped)
 
     def writestr(self, arcname: str, data) -> None:
-        if isinstance(data, (bytes, bytearray)) and self._strippable(arcname):
+        if isinstance(data, (bytes, bytearray)):
             stripped = self._strip(bytes(data), arcname, "re-encoded")
             if stripped is False:
                 return

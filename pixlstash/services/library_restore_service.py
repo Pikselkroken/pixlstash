@@ -33,7 +33,6 @@ command undoes.
 from __future__ import annotations
 
 import json
-import ntpath
 import os
 import shutil
 import sqlite3
@@ -53,6 +52,8 @@ from pixlstash.server_config_io import RETIRED_RENDER_SWEEP_KEY, SHARE_LINK_RESE
 from pixlstash.startup_permissions import makedirs_private
 from pixlstash.trusted_sqlite import create_private_temp_file
 from pixlstash.services.library_backup_service import (
+    BackupError,
+    _required_internal_files,
     human_bytes,
 )
 from pixlstash.utils.atomic_write import replace_file, write_json_atomic
@@ -139,6 +140,9 @@ class RestorePlan:
     preserved_dir: str
     other_libraries: int
     space_warning: Optional[str] = None
+    #: How many files the manifest says the archive holds; None for a backup
+    #: whose manifest does not record it.
+    file_count: Optional[int] = None
 
     @property
     def preserved_config(self) -> str:
@@ -209,9 +213,10 @@ def _safe_member_target(member: tarfile.TarInfo, root: str) -> Optional[str]:
             regular file nor such a hard link) or is not something a backup
             archive contains.
     """
-    # Windows-authored archives can carry backslashes. Normalise before any
-    # check, so traversal is evaluated against the name that will be used.
-    name = member.name.replace("\\", "/")
+    # What steers a path here: on Windows a backslash separates folders, elsewhere
+    # it is a character of the name. Normalise before any check, so traversal is
+    # evaluated against the name that will be used.
+    name = member.name.replace(os.sep, "/")
     while name.startswith("./"):
         name = name[2:]
     if not name or name != os.path.normpath(name).replace(os.sep, "/"):
@@ -222,12 +227,11 @@ def _safe_member_target(member: tarfile.TarInfo, root: str) -> Optional[str]:
         raise RestoreError(
             f"Refusing archive member outside the archive: {member.name}"
         )
-    # Checked on every platform, not just Windows, and deliberately so. A
-    # component like `C:evil` makes `os.path.join` discard everything to its
-    # left *on Windows only*, so a POSIX-only gate would never see the escape
-    # it causes. Refusing it everywhere makes the Linux suite proof about the
-    # Windows behaviour, and no backup this writes ever contains one.
-    if any(ntpath.splitdrive(part)[0] for part in name.split("/")):
+    # A component like `C:evil` makes `os.path.join` discard everything to its
+    # left on Windows. Elsewhere it is an ordinary name (a folder called "9:16")
+    # and `splitdrive` finds no drive. The suite runs this with Windows' own path
+    # module, so the refusal is proved on Linux too.
+    if any(os.path.splitdrive(part)[0] for part in name.split("/")):
         raise RestoreError(
             f"Refusing archive member with a drive-qualified name: {member.name}"
         )
@@ -379,6 +383,7 @@ def _read_manifest(scratch: str, archive: str) -> dict:
         "picture_count": 0,
         "reference_folders": [],
         "metadata_only": False,
+        "file_count": None,
         **loaded,
     }
     picture_count = manifest["picture_count"]
@@ -405,7 +410,35 @@ def _read_manifest(scratch: str, archive: str) -> dict:
             f"{archive} has a malformed {_MANIFEST_NAME}: metadata_only is not "
             "true or false."
         )
+    file_count = manifest["file_count"]
+    if file_count is not None and (
+        isinstance(file_count, bool)
+        or not isinstance(file_count, int)
+        or file_count < 0
+    ):
+        raise RestoreError(
+            f"{archive} has a malformed {_MANIFEST_NAME}: file_count is not a "
+            "whole number of zero or more."
+        )
     return manifest
+
+
+def _lacks_a_catalogued_file(scratch: str) -> bool:
+    """Whether the unpacked ``vault.db`` names a library file that was not unpacked."""
+    staged = os.path.join(scratch, "library")
+    vault = os.path.join(scratch, VAULT_FILENAME)
+    try:
+        conn = sqlite3.connect(
+            sqlite_file_uri(vault, read_only=True), uri=True, timeout=5
+        )
+        try:
+            required = _required_internal_files(conn, staged)
+        finally:
+            conn.close()
+    # UnicodeDecodeError: see `_count_other_libraries`.
+    except (BackupError, sqlite3.Error, UnicodeDecodeError) as exc:
+        raise RestoreError(f"The archived library is not readable: {exc}") from exc
+    return not all(os.path.isfile(path) for path in required)
 
 
 def _require_extracted_members(scratch: str, archive: str) -> None:
@@ -621,6 +654,7 @@ def plan_restore(
         preserved_dir=os.path.join(config_dir, f"pre-restore-{stamp}"),
         other_libraries=other_libraries,
         space_warning=_space_warning(archive, folder),
+        file_count=manifest["file_count"],
     )
 
 
@@ -913,6 +947,23 @@ def perform_restore(plan: RestorePlan, scratch: str) -> RestoreResult:
     _announce_start(plan)
     file_count = _extract(plan.archive, scratch)
     _require_extracted_members(scratch, plan.archive)
+    # A plain tar whose tail was overwritten with zeros, no more than the
+    # end-of-archive padding, reads as a complete archive with fewer files. So
+    # does a good backup PixlStash removed one of its own files from meanwhile.
+    if plan.file_count is not None and file_count < plan.file_count:
+        if _lacks_a_catalogued_file(scratch):
+            raise RestoreError(
+                f"Could not read the archive {plan.archive}: it is damaged or cut "
+                f"short ({file_count} of the {plan.file_count} file(s) its manifest "
+                "lists were read)."
+            )
+        logger.warning(
+            "%s holds %d of the %d file(s) its manifest lists. Every picture and "
+            "project attachment is there, so the restore goes on.",
+            plan.archive,
+            file_count,
+            plan.file_count,
+        )
 
     staged_library = os.path.join(scratch, "library")
     os.replace(

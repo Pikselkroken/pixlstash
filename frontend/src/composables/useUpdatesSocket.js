@@ -325,6 +325,7 @@ export function useUpdatesSocket({
     isLightboxOpen: () => gridContainer.value?.isLightboxOpen?.() ?? false,
     markLightboxDeferredRefresh: () =>
       gridContainer.value?.markLightboxDeferredRefresh?.(),
+    isScrapheapView: () => gridContainer.value?.isScrapheapView?.() ?? false,
     leaveDeletedLightboxPictures: (ids) =>
       gridContainer.value?.leaveDeletedLightboxPictures?.(ids),
   };
@@ -622,7 +623,10 @@ export function useUpdatesSocket({
           ? payload.picture_ids
           : [];
         const nextKey = (wsStore.wsDescriptionUpdate?.key || 0) + 1;
-        wsStore.wsDescriptionUpdate = { key: nextKey, pictureIds };
+        const external = !(
+          payload.origin_client_id && payload.origin_client_id === wsStore.clientId
+        );
+        wsStore.wsDescriptionUpdate = { key: nextKey, pictureIds, external };
       } else if (payload?.type === "plugin_progress") {
         wsStore.wsPluginProgress = {
           key: Date.now(),
