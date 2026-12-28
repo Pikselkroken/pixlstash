@@ -386,13 +386,20 @@ class TestCatchingUpADormantLibrary:
     def test_emptying_the_penalised_tags_while_closed_invalidates_on_open(self, server):
         """An emptied table is a change from the defaults, not a return to them."""
         from pixlstash.db_models import Picture
+        from pixlstash.db_models.tag import DEFAULT_SMART_SCORE_PENALIZED_TAGS
+        from pixlstash.services.library_settings_service import (
+            reconcile_settings_fingerprint,
+        )
 
         library = server.library_registry.active_library()
         client = _owner(server)
-        client.patch(
-            f"{API}/users/me/config", json={"smart_score_penalised_tags": None}
+        client.patch(f"{API}/users/me/config", json={"smart_score_penalised_tags": {}})
+        # This library was last open with the default table.
+        reconcile_settings_fingerprint(
+            server.vault.db,
+            library.settings_salt,
+            DEFAULT_SMART_SCORE_PENALIZED_TAGS,
         )
-        server.reconcile_library_settings(server.vault, library)
 
         def _add(session: Session):
             picture = Picture(file_path="/tmp/emptied.png", smart_score=4.4)
@@ -402,7 +409,6 @@ class TestCatchingUpADormantLibrary:
             return picture.id
 
         picture_id = server.vault.db.run_task(_add)
-        client.patch(f"{API}/users/me/config", json={"smart_score_penalised_tags": {}})
 
         server.reconcile_library_settings(server.vault, library)
 
