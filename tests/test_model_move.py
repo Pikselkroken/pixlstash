@@ -456,9 +456,13 @@ def test_a_source_that_cannot_be_removed_is_reported_as_kept(
 ):
     """Windows refuses to rename a model ComfyUI holds open. The copy is already
     registered, so the move is not a failure, and not a clean move either."""
+    real_rename = os.rename
 
     def held_open(source, destination):
-        raise PermissionError(13, "in use", source)
+        # Only the source is held: Windows publishes the copy with a rename too.
+        if source == two_folders["source_path"]:
+            raise PermissionError(13, "in use", source)
+        real_rename(source, destination)
 
     monkeypatch.setattr(mover_module.os, "rename", held_open)
     mover = ModelMover(two_folders["hub"])
@@ -509,6 +513,9 @@ def test_a_source_swapped_for_a_link_at_its_copy_is_not_read(
     assert not os.path.exists(two_folders["destination_path"] + PARTIAL_SUFFIX)
 
 
+@pytest.mark.skipif(
+    os.name == "nt", reason="Windows lets no file replace one that is open"
+)
 def test_a_copy_takes_its_times_and_mode_from_the_file_it_read(tmp_path):
     """Another file can take the source name while the copy runs. The copy
     carries the mtime and mode of the bytes it holds, not of that file."""
@@ -1353,7 +1360,8 @@ def test_a_symlink_is_published_as_the_link(tmp_path):
 
     mover_module.publish_no_clobber(str(link), published)
 
-    assert os.readlink(published) == str(real)
+    # Windows reads a link back with its long-path prefix.
+    assert os.readlink(published).removeprefix("\\\\?\\") == str(real)
     assert not os.path.lexists(link)
 
 

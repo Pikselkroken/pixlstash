@@ -1176,7 +1176,9 @@ jobs:
             tests/test_open_with_windows.py \
             tests/test_openapi_response_schemas.py \
             tests/test_find_orphaned_files.py \
+            tests/test_library_backup.py \
             tests/test_library_layout.py \
+            tests/test_model_move.py \
             tests/test_reference_folder_sidecars.py \
             tests/test_server.py \
             tests/test_server_external_listener.py \
