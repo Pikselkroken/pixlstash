@@ -195,8 +195,8 @@ def _refresh_smart_sets_locked(
                         apply_members_in_session,
                         set_id,
                         joining,
-                        project_ids,
                         leaving,
+                        project_ids,
                         priority=DBPriority.IMMEDIATE,
                     )
                 up_to_date.add(set_id)

@@ -60,6 +60,10 @@ from pixlstash.utils.service.scope_table import scope_id_subquery
 
 logger = get_logger(__name__)
 
+# Another picture of the same stack. One alias for every call: a new one makes
+# SQLAlchemy compile the query again each time.
+_StackMate = aliased(Picture)
+
 # The `GET /pictures` keys a rule may keep: the ones that say which pictures,
 # as `PictureListFilters` documents them. Left out on purpose: sort, paging,
 # fields and search (`query`) describe a view, not a set of pictures;
@@ -328,28 +332,11 @@ def reads_members(query: str) -> bool:
     return any(key in MEMBER_KEYS for key, _ in parse_qsl(query))
 
 
-def _set_to_refresh_in_session(
-    session: Session, set_id: int, project_ids: Iterable[int]
-) -> PictureSet | None:
-    """The set while a refresh may change it: smart, unlocked and in exactly
-    ``project_ids``, the projects its rule was matched in; else None.
-
-    A rule matched in the set's old projects would put its pictures in the new
-    ones.
-    """
-    picture_set = session.get(PictureSet, set_id)
-    if picture_set is None or not picture_set.smart or picture_set.locked:
-        return None
-    if picture_set_project_ids(session, set_id) != sorted(int(p) for p in project_ids):
-        return None
-    return picture_set
-
-
 def member_changes_in_session(
     session: Session, set_id: int, rule_ids: Iterable[int], project_ids: Iterable[int]
-) -> tuple[list[int], list[PictureSetMember]]:
+) -> tuple[list[int], list[int]]:
     """What a smart set needs to match its rule now: the pictures that join,
-    and the member rows that leave.
+    and the ones that leave.
 
     The rule's pictures join, whole stacks at a time like every set, less what
     the owner took out; a ``smart_auto`` row the rule no longer matches leaves.
@@ -359,10 +346,10 @@ def member_changes_in_session(
     is in projects, a matched picture in none of them is left out, and its rule
     row leaves.
     """
-    project_ids = list(project_ids)
-    picture_set = _set_to_refresh_in_session(session, set_id, project_ids)
-    if picture_set is None:
+    picture_set = session.get(PictureSet, set_id)
+    if picture_set is None or not picture_set.smart:
         return [], []
+    project_ids = list(project_ids)
     if project_ids:
         # A picture taken out of the set's projects since the rule matched it
         # would join the set and be put back in them.
@@ -385,24 +372,16 @@ def member_changes_in_session(
         ).all()
     )
     joining = sorted(wanted.difference(members))
-    leaving = [pid for pid, auto in members.items() if auto and pid not in wanted]
-    if not leaving:
-        return joining, []
-    left = scope_id_subquery(session, leaving, name="_pixlstash_smart_leaving_ids")
-    rows = session.exec(
-        select(PictureSetMember)
-        .where(PictureSetMember.set_id == set_id, PictureSetMember.picture_id.in_(left))
-        .order_by(PictureSetMember.picture_id)
-    ).all()
-    return joining, list(rows)
+    leaving = sorted(pid for pid, auto in members.items() if auto and pid not in wanted)
+    return joining, leaving
 
 
 def apply_members_in_session(
     session: Session,
     set_id: int,
     joining: Iterable[int],
+    leaving: Iterable[int],
     project_ids: Iterable[int],
-    leaving: Iterable[PictureSetMember] = (),
 ) -> list[int]:
     """Write what :func:`member_changes_in_session` found; returns the ids that
     joined or left, empty when nothing changed, and commits only then.
@@ -410,53 +389,60 @@ def apply_members_in_session(
     The read came before this write, so each change is checked again and the
     rest of the set is not: a picture added or taken out by hand since does not
     join, nor does one whose stack left the set's projects, and a row the owner
-    has made their own stays. A new member joins every project the set is in,
-    as a hand add does.
+    has made their own stays. When the set is no longer in exactly
+    ``project_ids``, nothing is written. A new member joins every project the
+    set is in, as a hand add does.
     """
-    project_ids = list(project_ids)
-    picture_set = _set_to_refresh_in_session(session, set_id, project_ids)
-    if picture_set is None:
+    picture_set = session.get(PictureSet, set_id)
+    if picture_set is None or not picture_set.smart or picture_set.locked:
+        return []
+    project_ids = sorted(int(pid) for pid in project_ids)
+    # The rule matched within the old projects; joining its pictures would put
+    # them in the new ones.
+    if picture_set_project_ids(session, set_id) != project_ids:
         return []
     joining, leaving = set(joining), list(leaving)
     changed = scope_id_subquery(
-        session,
-        joining.union(row.picture_id for row in leaving),
-        name="_pixlstash_smart_changed_ids",
+        session, joining.union(leaving), name="_pixlstash_smart_changed_ids"
     )
-    held = dict(
-        session.exec(
-            select(PictureSetMember.picture_id, PictureSetMember.smart_auto).where(
+    held = {
+        int(m.picture_id): m
+        for m in session.exec(
+            select(PictureSetMember).where(
                 PictureSetMember.set_id == set_id,
                 PictureSetMember.picture_id.in_(changed),
             )
         ).all()
-    )
+    }
     joining -= held.keys() | set(picture_set.smart.get("removed") or [])
     if joining and project_ids:
-        mate = aliased(Picture)
         joining &= set(
             session.exec(
                 select(Picture.id)
                 .join(
-                    mate,
-                    or_(mate.id == Picture.id, mate.stack_id == Picture.stack_id),
+                    _StackMate,
+                    or_(
+                        _StackMate.id == Picture.id,
+                        _StackMate.stack_id == Picture.stack_id,
+                    ),
                 )
-                .join(PictureProjectMember, PictureProjectMember.picture_id == mate.id)
+                .join(
+                    PictureProjectMember,
+                    PictureProjectMember.picture_id == _StackMate.id,
+                )
                 .where(
                     Picture.id.in_(changed),
-                    mate.deleted.is_not(True),
+                    _StackMate.deleted.is_not(True),
                     PictureProjectMember.project_id.in_(project_ids),
                 )
             ).all()
         )
     joining = sorted(joining)
-    leaving = [row for row in leaving if held.get(row.picture_id)]
+    leaving = [pid for pid in leaving if pid in held and held[pid].smart_auto]
     if not joining and not leaving:
         return []
-    left = [row.picture_id for row in leaving]
-    # Through the session, so that the flush hooks see each row that goes.
-    for row in leaving:
-        session.delete(row)
+    for pid in leaving:
+        session.delete(held[pid])
     for pid in joining:
         session.add(PictureSetMember(set_id=set_id, picture_id=pid, smart_auto=True))
     reconcile_entity_projects_change(
@@ -470,6 +456,6 @@ def apply_members_in_session(
         "Smart set %s: %d picture(s) joined, %d left",
         set_id,
         len(joining),
-        len(left),
+        len(leaving),
     )
-    return joining + left
+    return joining + leaving

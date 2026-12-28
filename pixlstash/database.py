@@ -160,6 +160,17 @@ def _compute_picture_metadata_hashes(session: Session, picture_ids) -> dict[int,
     if not ids:
         return {}
 
+    # Iterate only persisted columns - NOT ``model_fields``, which also
+    # contains SQLModel relationship fields (``tags``, ``faces``,
+    # ``project``, ...). ``getattr`` on a relationship triggers a lazy load
+    # whose ORM objects aren't JSON-serialisable; ``json.dumps(...,
+    # default=str)`` then digests Python ``repr()`` (memory addresses) and
+    # the hash becomes non-deterministic across reloads.
+    columns = [
+        attr.key
+        for attr in sa_inspect(Picture).column_attrs
+        if attr.key not in _HASH_SKIP_COLS
+    ]
     hashes: dict[int, str] = {}
     # One chunk is loaded and hashed at a time: its pictures are full rows.
     for start in range(0, len(ids), _HASH_ID_CHUNK):
@@ -214,17 +225,8 @@ def _compute_picture_metadata_hashes(session: Session, picture_ids) -> dict[int,
             pic = pictures.get(pid)
             if pic is None:
                 continue
-            # Iterate only persisted columns - NOT ``model_fields``, which also
-            # contains SQLModel relationship fields (``tags``, ``faces``,
-            # ``project``, ...). ``getattr`` on a relationship triggers a lazy load
-            # whose ORM objects aren't JSON-serialisable; ``json.dumps(...,
-            # default=str)`` then digests Python ``repr()`` (memory addresses) and
-            # the hash becomes non-deterministic across reloads.
             col_vals: dict = {}
-            for col_attr in sa_inspect(type(pic)).column_attrs:
-                col = col_attr.key
-                if col in _HASH_SKIP_COLS:
-                    continue
+            for col in columns:
                 val = getattr(pic, col, None)
                 if isinstance(val, np.ndarray):
                     continue

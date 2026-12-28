@@ -1169,9 +1169,10 @@ def test_a_set_locked_during_a_pass_keeps_its_members(env, monkeypatch, caplog):
     assert _members(client, set_id) == {a}
 
 
-def _take_out(session, set_id, _leaves, joins):
+def _take_out(session, set_id, leaves, joins):
     picture_set = session.get(PictureSet, set_id)
-    picture_set.smart = {**picture_set.smart, "removed": [joins]}
+    picture_set.smart = {**picture_set.smart, "removed": [leaves, joins]}
+    session.delete(session.get(PictureSetMember, (set_id, leaves)))
 
 
 def _add_by_hand(session, set_id, _leaves, joins):
