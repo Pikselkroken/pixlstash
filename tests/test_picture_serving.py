@@ -23,6 +23,7 @@ from pixlstash.server import Server
 from pixlstash.utils.image_processing.image_utils import (
     ORIENTED_CACHE_SUFFIX,
     WATERMARK_CACHE_SUFFIX,
+    ImageUtils,
 )
 from tests.utils import bearer_client, mint_read_token, wipe_tables
 
@@ -350,7 +351,12 @@ def test_a_turned_tiff_sent_as_png_never_uses_the_turned_picture_cache(server):
         session.commit()
 
     server.vault.db.run_task(_turn)
-    cache = os.path.splitext(path)[0] + ORIENTED_CACHE_SUFFIX + ".tif"
+    caches = [
+        ImageUtils.render_cache_path(
+            server.vault.image_root, rel, ORIENTED_CACHE_SUFFIX, shared=shared
+        )
+        for shared in (False, True)
+    ]
 
     owner = TestClient(server.api)
     try:
@@ -376,23 +382,26 @@ def test_a_turned_tiff_sent_as_png_never_uses_the_turned_picture_cache(server):
                 }
 
             first = _both()
-            assert not os.path.exists(cache)
+            assert not any(os.path.exists(cache) for cache in caches)
             # A newer TIFF of other pixels in the cache, which a read of it
             # would send.
             decoy = BytesIO()
             Image.new("RGB", (8, 16), (0, 200, 0)).save(decoy, format="TIFF")
-            with open(cache, "wb") as fh:
-                fh.write(decoy.getvalue())
             future = time.time() + 60
-            os.utime(cache, (future, future))
+            for cache in caches:
+                os.makedirs(os.path.dirname(cache), exist_ok=True)
+                with open(cache, "wb") as fh:
+                    fh.write(decoy.getvalue())
+                os.utime(cache, (future, future))
             second = _both()
         finally:
             visitor.close()
     finally:
         owner.close()
 
-    with open(cache, "rb") as fh:
-        assert fh.read() == decoy.getvalue()
+    for cache in caches:
+        with open(cache, "rb") as fh:
+            assert fh.read() == decoy.getvalue()
     for name, response in [*first.items(), *second.items()]:
         assert response.status_code == 200, (name, response.text)
         assert response.headers["content-type"] == "image/png", name

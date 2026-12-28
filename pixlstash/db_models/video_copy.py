@@ -1,7 +1,8 @@
 """A playable copy of a video the browser refuses (#2807).
 
 One row per copy, keyed by its picture: the file is
-``<library root>/.pixlstash-thumbnails/video-copies/<picture id>.mp4``
+``<library root>/.pixlstash-thumbnails/video-copies/<picture id>.mp4``, or
+``<picture id>-checked.mp4`` when a share link's recipient may be sent it
 (``ImageUtils.video_copy_path``). The original's size and modified time when
 the copy was made say whether it is still fresh; a row whose file is gone or
 whose original changed counts as no copy. ``pixel_frames / seconds`` of the

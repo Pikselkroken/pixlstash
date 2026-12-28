@@ -456,8 +456,9 @@ def register_routes(router, server):
         #
         # Disk cache for watermarked images: stored as
         # {stem}{WATERMARK_CACHE_SUFFIX}{ext}
-        # next to the original. Valid while the cached file is at least as new as
-        # the source. Served directly via FileResponse so the browser can also
+        # next to the original, or in SHARED_CACHE_DIR for a share link's
+        # recipient. Valid while the cached file is at least as new as the
+        # source. Served directly via FileResponse so the browser can also
         # cache it by ETag.
         # Never disk-cached: the cache file keeps the original's extension,
         # and the media type of a cache hit is taken from it.
@@ -530,6 +531,7 @@ def register_routes(router, server):
             server.vault.image_root,
             pic.file_path,
             WATERMARK_CACHE_SUFFIX if apply_wm else ORIENTED_CACHE_SUFFIX,
+            shared=shared,
         )
         if not transcoded and wm_cache_path and (apply_wm or needs_transpose):
             if os.path.isfile(wm_cache_path):

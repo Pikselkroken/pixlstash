@@ -135,10 +135,11 @@ class MaintenanceMixin:
             if not os.path.isdir(folder):
                 return
             owned = {
-                f"{picture_id}.mp4"
+                f"{picture_id}{checked}.mp4"
                 for picture_id in self.vault.db.run_immediate_read_task(
                     lambda session: session.exec(select(VideoCopy.picture_id)).all()
                 )
+                for checked in ("", "-checked")
             }
             leftovers = [
                 name

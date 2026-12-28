@@ -107,9 +107,10 @@ RETIRED_DERIVED_MEDIA = (("_storyboard.webp", THUMBNAIL_DIR_NAME),)
 #: named by its id, so they are not a derived kind: a move needs no carry. Kept
 #: out of backups; their ``video_copy`` rows say which are still fresh.
 VIDEO_COPY_DIR = os.path.join(THUMBNAIL_DIR_NAME, "video-copies")
-#: A finished copy's file name. Nothing else in the folder is ever deleted as
+#: A finished copy's file name, "-checked" when it was made from a file a share
+#: link's recipient may read. Nothing else in the folder is ever deleted as
 #: a copy, so a stray file the owner put there is left alone.
-VIDEO_COPY_NAME = re.compile(r"^\d+\.mp4$")
+VIDEO_COPY_NAME = re.compile(r"^\d+(-checked)?\.mp4$")
 # The picture route caches a watermarked or turned render of a picture in the
 # vault beside its original, as ``{stem}{suffix}{ext}``. A cached render is
 # valid by mtime alone, so a cache takes a new name whenever what its renders
@@ -127,6 +128,22 @@ RENDER_CACHE_SUFFIXES = (
     "_watermarked-v2",
     "_watermarked",
     "_oriented",
+)
+#: What a share link's recipient is served, and nobody else writes: each file
+#: here was built from a file opened by ``Vault.open_contained_picture``. The
+#: owner's own files may come from a link the recipient's rule refuses.
+SHARED_CACHE_DIR = os.path.join(THUMBNAIL_DIR_NAME, "shared")
+DERIVED_MEDIA_KINDS.update(
+    {
+        f"shared-{kind}": (suffix, SHARED_CACHE_DIR)
+        for kind, suffix in {
+            "thumbnail": f"_thumb{THUMBNAIL_EXTENSION}",
+            "storyboard": DERIVED_MEDIA_KINDS["storyboard"][0],
+            "waveform": DERIVED_MEDIA_KINDS["waveform"][0],
+            WATERMARK_CACHE_SUFFIX: WATERMARK_CACHE_SUFFIX,
+            ORIENTED_CACHE_SUFFIX: ORIENTED_CACHE_SUFFIX,
+        }.items()
+    }
 )
 
 
@@ -523,9 +540,15 @@ class ImageUtils:
                 )
 
     @staticmethod
-    def video_copy_path(image_root: str, picture_id: int) -> str:
-        """Where picture *picture_id*'s playable copy lives (``VIDEO_COPY_DIR``)."""
-        return os.path.join(image_root, VIDEO_COPY_DIR, f"{picture_id}.mp4")
+    def video_copy_path(image_root: str, picture_id: int, checked: bool) -> str:
+        """Where picture *picture_id*'s playable copy lives (``VIDEO_COPY_DIR``).
+
+        *checked* names the copy made from a file opened by
+        ``Vault.open_contained_picture``, the only one a share link's recipient
+        is sent.
+        """
+        name = f"{picture_id}-checked.mp4" if checked else f"{picture_id}.mp4"
+        return os.path.join(image_root, VIDEO_COPY_DIR, name)
 
     @staticmethod
     def remove_video_copy(image_root: str, picture_id: int) -> int:
@@ -534,16 +557,18 @@ class ImageUtils:
         A failure is logged, not raised: the copy is only a cache, and the
         start-up sweep removes a copy file that has no row.
         """
-        path = ImageUtils.video_copy_path(image_root, picture_id)
-        try:
-            size = os.path.getsize(path)
-            os.remove(path)
-            return size
-        except FileNotFoundError:
-            return 0
-        except OSError as exc:
-            logger.warning("Failed to delete the video copy %s: %s", path, exc)
-            return 0
+        freed = 0
+        for checked in (True, False):
+            path = ImageUtils.video_copy_path(image_root, picture_id, checked)
+            try:
+                size = os.path.getsize(path)
+                os.remove(path)
+                freed += size
+            except FileNotFoundError:
+                continue
+            except OSError as exc:
+                logger.warning("Failed to delete the video copy %s: %s", path, exc)
+        return freed
 
     @staticmethod
     def carry_derived_media(
@@ -730,7 +755,10 @@ class ImageUtils:
 
     @staticmethod
     def render_cache_path(
-        image_root: Optional[str], file_path: Optional[str], suffix: str
+        image_root: Optional[str],
+        file_path: Optional[str],
+        suffix: str,
+        shared: bool = False,
     ) -> Optional[str]:
         """Where the picture route caches a *suffix* render of *file_path*.
 
@@ -738,7 +766,8 @@ class ImageUtils:
         ``None`` for a reference-folder picture, whose stored path is absolute:
         nothing is cached beside it, so a file there with a render's name is
         the owner's own. ``None`` too for a stored path that leaves
-        *image_root*.
+        *image_root*. With *shared*, the render for a share link's recipient,
+        kept in ``SHARED_CACHE_DIR``.
         """
         if not image_root or not file_path or os.path.isabs(file_path):
             return None
@@ -747,6 +776,10 @@ class ImageUtils:
         resolved = os.path.normpath(os.path.join(image_root, file_path))
         if not lexically_within(resolved, (image_root,)):
             return None
+        if shared:
+            return ImageUtils.derived_media_path(
+                image_root, file_path, f"shared-{suffix}"
+            )
         stem, ext = os.path.splitext(resolved)
         return f"{stem}{suffix}{ext}"
 

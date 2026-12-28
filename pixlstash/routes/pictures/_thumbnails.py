@@ -10,7 +10,7 @@ from collections import defaultdict
 from concurrent.futures import Future, ThreadPoolExecutor
 from dataclasses import dataclass
 from datetime import datetime, timezone
-from typing import Optional
+from typing import BinaryIO, Optional
 
 from PIL import Image
 from fastapi import (
@@ -50,6 +50,7 @@ from pixlstash.utils.image_processing.image_utils import (
 from pixlstash.utils.image_processing.video_utils import VideoUtils
 
 from pixlstash.utils.field_allowlist import FACE_CROSS_OBJECT_FIELDS
+from pixlstash.utils.path_utils import LibraryRootsUnavailable
 from pixlstash.utils.query.predicate_filter import json_id
 from pixlstash.utils.service.filter_helpers import (
     fetch_scope_allowed_picture_ids,
@@ -137,6 +138,16 @@ def _copy_answer(
         "duration_seconds": info.get("duration"),
         "detail": detail,
     }
+
+
+def cache_kind_for(request: Request, kind: str) -> str:
+    """The ``DERIVED_MEDIA_KINDS`` entry *request* is served and writes.
+
+    A share link's recipient has files of its own, all built from what
+    ``open_picture_for`` opened for a recipient. The owner's may be built from a
+    file the recipient may not read.
+    """
+    return f"shared-{kind}" if is_resource_scoped_request(request) else kind
 
 
 def register_routes(router, server):
@@ -289,8 +300,16 @@ def register_routes(router, server):
         # exactly here. `find_thumbnail` is the read that also brings a
         # pre-#1164 bitmap home, and may answer a legacy path if that move
         # failed, so the two are deliberately separate variables.
-        thumb_path = ImageUtils.get_thumbnail_path(vault.image_root, file_path)
-        existing = ImageUtils.find_thumbnail(vault.image_root, file_path)
+        # A share link's recipient has a thumbnail of its own (`cache_kind_for`).
+        shared = is_resource_scoped_request(request)
+        if shared:
+            thumb_path = ImageUtils.derived_media_path(
+                vault.image_root, file_path, "shared-thumbnail"
+            )
+            existing = thumb_path if os.path.isfile(thumb_path or "") else None
+        else:
+            thumb_path = ImageUtils.get_thumbnail_path(vault.image_root, file_path)
+            existing = ImageUtils.find_thumbnail(vault.image_root, file_path)
         if existing:
             if not discard_stale_thumbnail(id, source_path, existing):
                 elapsed_ms = (
@@ -348,9 +367,14 @@ def register_routes(router, server):
                 if not thumbnail_bytes:
                     return "encode-failed", None, None
 
-                saved_thumb_path = ImageUtils.write_thumbnail_bytes(
-                    vault.image_root, file_path, thumbnail_bytes
-                )
+                if shared:
+                    saved_thumb_path = ImageUtils.write_derived_media_bytes(
+                        vault.image_root, file_path, "shared-thumbnail", thumbnail_bytes
+                    )
+                else:
+                    saved_thumb_path = ImageUtils.write_thumbnail_bytes(
+                        vault.image_root, file_path, thumbnail_bytes
+                    )
                 if saved_thumb_path and os.path.exists(saved_thumb_path):
                     return "saved", None, saved_thumb_path
 
@@ -441,9 +465,8 @@ def register_routes(router, server):
         vault = server.vault
         generation = getattr(server, "library_generation", 0)
         file_path, source_path = video_file_path(id, request)
-        cached = ImageUtils.derived_media_path(
-            vault.image_root, file_path, "storyboard"
-        )
+        kind = cache_kind_for(request, "storyboard")
+        cached = ImageUtils.derived_media_path(vault.image_root, file_path, kind)
 
         def fresh_cache() -> bool:
             return bool(
@@ -477,7 +500,7 @@ def register_routes(router, server):
                 data = ImageUtils.render_storyboard(frames)
                 if data:
                     ImageUtils.write_derived_media_bytes(
-                        vault.image_root, file_path, "storyboard", data
+                        vault.image_root, file_path, kind, data
                     )
                 return data
 
@@ -517,7 +540,8 @@ def register_routes(router, server):
         vault = server.vault
         generation = getattr(server, "library_generation", 0)
         file_path, source_path = video_file_path(id, request)
-        cached = ImageUtils.derived_media_path(vault.image_root, file_path, "waveform")
+        kind = cache_kind_for(request, "waveform")
+        cached = ImageUtils.derived_media_path(vault.image_root, file_path, kind)
 
         def read_cached() -> Optional[dict]:
             if not cached or not os.path.isfile(cached):
@@ -573,7 +597,7 @@ def register_routes(router, server):
                 ImageUtils.write_derived_media_bytes(
                     vault.image_root,
                     file_path,
-                    "waveform",
+                    kind,
                     json.dumps(built).encode("utf-8"),
                 )
                 return built
@@ -593,28 +617,37 @@ def register_routes(router, server):
 
     # -- Playable copies of videos the browser refuses (#2807) ---------------
 
-    def fresh_copy(vault, picture_id: int, source: Optional[str]) -> Optional[str]:
+    def fresh_copy(
+        vault, picture_id: int, source: Optional[str], shared: bool
+    ) -> Optional[str]:
         """The copy's path if it is still a copy of *source*, else ``None``.
 
-        A row whose file is gone, or whose original changed size or modified
-        time since, is removed with its file: it counts as no copy.
+        A share link's recipient (*shared*) is sent only a copy made from a file
+        it may read, and removes none. For the owner a row whose file is gone, or
+        whose original changed size or modified time since, is removed with its
+        file: it counts as no copy.
         """
         row = vault.db.run_immediate_read_task(
             lambda session: session.get(VideoCopy, picture_id)
         )
         if row is None:
             return None
-        path = ImageUtils.video_copy_path(vault.image_root, picture_id)
         try:
             stat = os.stat(source) if source else None
         except OSError:
             stat = None
-        if (
-            stat is not None
-            and os.path.isfile(path)
-            and (stat.st_size, stat.st_mtime) == (row.source_bytes, row.source_mtime)
+        if stat is not None and (stat.st_size, stat.st_mtime) == (
+            row.source_bytes,
+            row.source_mtime,
         ):
-            return path
+            for checked in (True,) if shared else (True, False):
+                path = ImageUtils.video_copy_path(vault.image_root, picture_id, checked)
+                # The row's own size: an older version can leave a copy under
+                # the other name behind.
+                if os.path.isfile(path) and os.path.getsize(path) == row.bytes:
+                    return path
+        if shared:
+            return None
         logger.info("Video copy of picture %s is stale; removing it", picture_id)
         delete_copy_rows(vault, [picture_id])
         ImageUtils.remove_video_copy(vault.image_root, picture_id)
@@ -651,22 +684,36 @@ def register_routes(router, server):
             return DEFAULT_COPY_RATE
         return row.pixel_frames / max(row.seconds, 0.01)
 
-    def make_copy(vault, generation, picture_id, source, job: _CopyJob) -> None:
+    def open_for_copy(vault, picture_id: int, stored: str) -> tuple[BinaryIO, bool]:
+        """The original, opened, and whether a share link's recipient may read it."""
+        try:
+            return vault.open_contained_picture(stored), True
+        except (OSError, LibraryRootsUnavailable) as exc:
+            logger.info(
+                "The video copy of picture %s is for the owner only: %s",
+                picture_id,
+                exc,
+            )
+        return open_picture_for(vault, None, stored), False
+
+    def make_copy(vault, generation, picture_id, stored, job: _CopyJob) -> None:
         """Run on ``_copy_executor``: make the copy, then record its row."""
         if generation != getattr(server, "library_generation", 0):
             raise RuntimeError("The library changed before the copy started.")
-        dest = ImageUtils.video_copy_path(vault.image_root, picture_id)
+        dest = None
         try:
             began = time.monotonic()
 
             def on_start():
                 job.started = time.monotonic()
 
-            with vault.open_picture(source) as original:
+            original, checked = open_for_copy(vault, picture_id, stored)
+            dest = ImageUtils.video_copy_path(vault.image_root, picture_id, checked)
+            with original:
                 # Read before the copy, so a change made during it reads as stale.
                 stat = os.fstat(original.fileno())
                 ffmpeg_utils.make_playable_copy(
-                    source, dest, on_start=on_start, handle=original
+                    stored, dest, on_start=on_start, handle=original
                 )
             row = VideoCopy(
                 picture_id=picture_id,
@@ -687,7 +734,7 @@ def register_routes(router, server):
             logger.warning(
                 "Playable copy of picture %s (%s -> %s) failed: %s: %s",
                 picture_id,
-                source,
+                stored,
                 dest,
                 type(exc).__name__,
                 exc,
@@ -726,7 +773,7 @@ def register_routes(router, server):
     def copy_status(
         picture_id: int, request: Request
     ) -> tuple[dict, Optional[str], dict]:
-        """The copy status, plus the original's path and OpenCV facts for "none"."""
+        """The copy status, plus the stored path and OpenCV facts for "none"."""
         vault = server.vault
         file_path, source = picture_file_path(picture_id, request)
         if not VideoUtils.is_video_file(file_path):
@@ -740,7 +787,7 @@ def register_routes(router, server):
         answer = job_answer((vault.image_root, picture_id))
         if answer is not None:
             return answer, None, {}
-        if fresh_copy(vault, picture_id, source):
+        if fresh_copy(vault, picture_id, source, is_resource_scoped_request(request)):
             return _copy_answer("ready"), None, {}
         try:
             with open_picture_for(vault, request, file_path) as original:
@@ -758,7 +805,7 @@ def register_routes(router, server):
             return _copy_answer("unavailable", detail=detail), None, {}
         pixel_frames = info.get("pixel_frames")
         estimate = pixel_frames / copy_rate(vault) if pixel_frames else None
-        return _copy_answer("none", info, estimate), source, info
+        return _copy_answer("none", info, estimate), file_path, info
 
     @router.get(
         "/pictures/video-copies/{id}/status",
@@ -794,7 +841,7 @@ def register_routes(router, server):
     ):
         vault = server.vault
         generation = getattr(server, "library_generation", 0)
-        status, source, info = copy_status(id, request)
+        status, file_path, info = copy_status(id, request)
         if status["state"] != "none":
             return status
         estimate = status["estimate_seconds"]
@@ -809,7 +856,7 @@ def register_routes(router, server):
             else:
                 job = _CopyJob(info=info, estimate=estimate)
                 job.future = _copy_executor.submit(
-                    make_copy, vault, generation, id, source, job
+                    make_copy, vault, generation, id, file_path, job
                 )
                 copy_jobs[key] = job
         return _copy_answer("preparing", job.info, job.estimate, job.remaining())
@@ -838,7 +885,8 @@ def register_routes(router, server):
         with copy_jobs_lock:
             job = copy_jobs.get((vault.image_root, id))
             preparing = job is not None and not job.future.done()
-        path = None if preparing else fresh_copy(vault, id, source)
+        shared = is_resource_scoped_request(request)
+        path = None if preparing else fresh_copy(vault, id, source, shared)
         if not path:
             raise HTTPException(status_code=404, detail="No playable copy")
         return FileResponse(

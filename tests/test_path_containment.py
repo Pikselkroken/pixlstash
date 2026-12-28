@@ -56,6 +56,7 @@ from pixlstash.db_models import (
     PictureSetMember,
     PictureSetProjectMember,
 )
+from pixlstash.db_models.picture_stack import PictureStack
 from pixlstash.db_models.project import Project
 from pixlstash.db_models.reference_folder import ReferenceFolder, ReferenceFolderStatus
 from pixlstash.db_models.snapshot import Snapshot
@@ -3235,8 +3236,8 @@ def test_a_share_recipient_is_not_sent_a_cached_render_of_a_file_outside_the_lib
     server, tmp_path
 ):
     """§13. The link check runs before the render cache is looked up, so a turned
-    copy cached beside a picture whose file leads outside the library is refused
-    on both routes. Positive control: the cached copy of a picture inside the
+    copy cached for a picture whose file leads outside the library is refused on
+    both routes. Positive control: the cached copy of a picture inside the
     library is sent, so the cache is what would have answered."""
     root = server.vault.image_root
     outside = tmp_path / "outside" / "turned.png"
@@ -3249,9 +3250,12 @@ def test_a_share_recipient_is_not_sent_a_cached_render_of_a_file_outside_the_lib
     ids = {}
     for name, stored in (("in", inside), ("out", link)):
         ids[name] = _add_picture(server, stored.name, format="PNG", orientation=6)
-        render = ImageUtils.render_cache_path(root, stored.name, ORIENTED_CACHE_SUFFIX)
+        render = ImageUtils.render_cache_path(
+            root, stored.name, ORIENTED_CACHE_SUFFIX, shared=True
+        )
         # Not a picture: only a cache hit can send these bytes.
         renders[name] = f"cached render of {name}".encode()
+        os.makedirs(os.path.dirname(render), exist_ok=True)
         Path(render).write_bytes(renders[name])
 
     owner = _log_in(server)
@@ -3285,6 +3289,122 @@ def test_a_share_recipient_is_not_sent_a_cached_render_of_a_file_outside_the_lib
         assert served["in"][route].content == renders["in"], route
         assert served["out"][route].status_code == 404, route
         assert renders["out"] not in served["out"][route].content, route
+
+
+@pytest.mark.parametrize("suffix", [ORIENTED_CACHE_SUFFIX, WATERMARK_CACHE_SUFFIX])
+def test_a_share_recipient_has_a_render_cache_of_its_own(server, suffix):
+    """§13. The render cached beside the original may be the owner's, so neither
+    route sends it to a recipient. The recipient's first view fills a cache of
+    its own, and the next one is sent from there."""
+    root = server.vault.image_root
+    stored = f"own-render{suffix}-of.png"
+    _write_png(os.path.join(root, stored))
+    pid = _add_picture(server, stored, format="PNG", orientation=6)
+    owners, recipients = (
+        Path(ImageUtils.render_cache_path(root, stored, suffix, shared=shared))
+        for shared in (False, True)
+    )
+    owners.write_bytes(b"the owner's render")
+
+    owner = _log_in(server)
+    token = mint_read_token(
+        owner,
+        "render cache",
+        resource_type="picture",
+        resource_id=pid,
+        watermark=suffix == WATERMARK_CACHE_SUFFIX,
+        strip_metadata=False,
+    )
+    recipient, anonymous = bearer_client(server, token), TestClient(server.api)
+    routes = [(recipient, f"/pictures/{pid}.png")]
+    if suffix == ORIENTED_CACHE_SUFFIX:  # A marked link renders every time.
+        routes.append((anonymous, f"http://testserver/share/{token}.png"))
+    try:
+        for client, url in routes:
+            first = client.get(url)
+            assert first.status_code == 200, url
+            assert Image.open(BytesIO(first.content)).size == (8, 8), url
+            assert recipients.read_bytes() == first.content, url
+            recipients.write_bytes(b"the recipient's render")
+            second = client.get(url)
+            assert second.content == b"the recipient's render", url
+            assert second.headers["content-type"] == "image/png", url
+            recipients.unlink()
+        if suffix == ORIENTED_CACHE_SUFFIX:
+            assert owner.get(routes[0][1]).content == b"the owner's render"
+    finally:
+        anonymous.close()
+        recipient.close()
+        owner.close()
+
+
+def test_a_share_visitors_thumbnail_is_built_once_and_never_the_owners(
+    server, tmp_path, monkeypatch
+):
+    """§13. A library picture, a video and the cover of a stack each have the
+    owner's thumbnail already. A visitor's first view builds one of its own; the
+    second opens no original."""
+    root = Path(server.vault.image_root)
+    _write_shared_media(
+        root / "once" / "a.mp4", root / "once" / "a.png", (20, 170, 20), 1, "shared"
+    )
+    shutil.copy(root / "once" / "a.png", root / "once" / "cover.png")
+
+    def _add_stack(session):
+        stack = PictureStack()
+        session.add(stack)
+        session.commit()
+        return stack.id
+
+    stack_id = server.vault.db.run_task(_add_stack)
+    ids = {
+        "once/a.png": _add_picture(server, "once/a.png"),
+        "once/a.mp4": _add_picture(server, "once/a.mp4"),
+        "once/cover.png": _add_picture(
+            server, "once/cover.png", stack_id=stack_id, stack_position=0
+        ),
+    }
+    for stored in ids:
+        ImageUtils.write_thumbnail_bytes(str(root), stored, b"the owner's")
+    opened = []
+    contained_open = server.vault.open_contained_picture
+
+    def _counted(stored_path):
+        opened.append(stored_path)
+        return contained_open(stored_path)
+
+    monkeypatch.setattr(server.vault, "open_contained_picture", _counted)
+
+    owner = _log_in(server)
+    try:
+
+        def _views():
+            views = {}
+            for stored, pid in ids.items():
+                token = mint_read_token(
+                    owner, stored, resource_type="picture", resource_id=pid
+                )
+                visitor = bearer_client(server, token)
+                views[stored] = visitor.get(f"/pictures/thumbnails/{pid}.webp")
+                visitor.close()
+            return views
+
+        first = _views()
+        assert {name: _seen(r) for name, r in first.items()} == dict.fromkeys(
+            ids, "shared"
+        )
+        assert set(opened) == set(ids)
+        opened.clear()
+        second = _views()
+        assert {name: r.content for name, r in second.items()} == {
+            name: r.content for name, r in first.items()
+        }
+        assert opened == []
+        for pid in ids.values():
+            seen = owner.get(f"/pictures/thumbnails/{pid}.webp").content
+            assert seen == b"the owner's"
+    finally:
+        owner.close()
 
 
 def test_a_share_recipient_is_not_sent_a_library_file_a_reference_link_leads_to(
@@ -3780,9 +3900,9 @@ def shared_reads(server, tmp_path, monkeypatch):
     """Every route that reads a picture for a share link's visitor, each with a
     file of its own in a reference folder.
 
-    Yields ``read(name)``, what the visitor is given for that file; the files,
-    by name; and ``put(name, kind)``, which puts a link or a named pipe in a
-    file's place.
+    Yields ``read(name)``, what the visitor (or the owner, with ``as_owner``) is
+    given for that file; the files, by name; and ``put(name, kind)``, which puts a
+    link or a named pipe in a file's place.
     """
     folder = tmp_path / "refs"
     _write_shared_media(
@@ -3867,7 +3987,7 @@ def shared_reads(server, tmp_path, monkeypatch):
 
     server.vault.db.run_task(_add_faces)
 
-    def _read(name):
+    def _read(name, as_owner=False):
         pid, kind = ids[name], name.partition(".")[0]
         scope = {"resource_type": "picture", "resource_id": pid}
         params = {}
@@ -3897,7 +4017,7 @@ def shared_reads(server, tmp_path, monkeypatch):
         )
         visitor = bearer_client(server, token)
         try:
-            answer = visitor.get(url, params=params)
+            answer = (owner if as_owner else visitor).get(url, params=params)
         finally:
             visitor.close()
         if kind == "anomaly" and answer.status_code == 200:
@@ -4058,8 +4178,100 @@ def test_a_video_swapped_before_its_playable_copy_is_made_gets_no_copy(
 
     assert started.json()["state"] == "preparing"
     assert pending == {}, "never opened, so never swapped"
-    assert not os.path.exists(ImageUtils.video_copy_path(server.vault.image_root, pid))
+    for checked in (True, False):
+        assert not os.path.exists(
+            ImageUtils.video_copy_path(server.vault.image_root, pid, checked)
+        )
     assert [reads for reads in freed if reads] == []
+
+
+def _put_back(path, pad=False):
+    """Put the shared file back in the link's place, with the time of the file
+    the link leads to and, with *pad*, its size too."""
+    linked = os.stat(path)
+    os.unlink(path)
+    shutil.copy(path.with_name(f"own{path.suffix}"), path)
+    if pad:
+        with open(path, "ab") as handle:
+            handle.write(bytes(linked.st_size - path.stat().st_size))
+    os.utime(path, ns=(linked.st_atime_ns, linked.st_mtime_ns))
+
+
+def test_a_share_visitor_is_not_sent_what_was_cached_from_another_file(shared_reads):
+    """§13. Each file was a link out of the shared folder while the owner looked
+    at it, so what is cached shows the file it led to. The visitor gets the file
+    that is there now."""
+    read, files, put = shared_reads
+    for name in files:
+        put(name, "outside")
+    owner_saw = {name: read(name, as_owner=True) for name in files}
+    for path in files.values():
+        _put_back(path)
+
+    cached = {
+        "thumbnail.mp4": "secret",
+        "thumbnail.png": "secret",
+        "storyboard.mp4": "secret",
+        "anomaly.png": "secret",
+        "waveform.mp4": 2,
+    }
+    assert {name: owner_saw[name] for name in cached} == cached
+    assert {name: read(name) for name in files} == {
+        name: shared for name, (_, shared, _) in _SHARED_READS.items()
+    }
+
+
+def test_a_share_visitor_keeps_its_previews_while_the_drive_is_away(shared_reads):
+    """§13. What a visitor has seen stays cached for visitors, so it is sent
+    again when the folder, and with it every original, is not there."""
+    read, files, _ = shared_reads
+    names = ("thumbnail.mp4", "thumbnail.png", "storyboard.mp4", "waveform.mp4")
+    first = {name: read(name) for name in names}
+    assert first == {name: _SHARED_READS[name][1] for name in names}
+
+    folder = files["thumbnail.mp4"].parent
+    folder.rename(folder.with_name("unplugged"))
+
+    assert {name: read(name) for name in names} == first
+
+
+@pytest.mark.parametrize("kind, sent", [(None, True), ("outside", False)])
+def test_a_share_visitor_is_sent_only_a_copy_of_a_file_it_may_read(
+    server, shared_reads, kind, sent
+):
+    """§13. The owner had a playable copy made. A visitor is sent it when it was
+    made from the shared file, and not when that was a link out of the folder.
+    The owner keeps it either way."""
+    _, files, put = shared_reads
+    source = files["status.mp4"]
+    pid = server.vault.db.run_immediate_read_task(
+        lambda session: session.exec(
+            select(Picture.id).where(Picture.file_path == str(source))
+        ).one()
+    )
+    if kind:
+        put("status.mp4", kind)
+    owner = _log_in(server)
+    token = mint_read_token(
+        owner, "copy", resource_type="picture", resource_id=pid, watermark=False
+    )
+    visitor = bearer_client(server, token)
+
+    def _answers(client):
+        status = client.get(f"/pictures/video-copies/{pid}/status").json()["state"]
+        return status, client.get(f"/pictures/video-copies/{pid}.mp4").status_code
+
+    try:
+        owner.post(f"/pictures/video-copies/{pid}", json={"confirm": True})
+        _thumbnails._copy_executor.submit(lambda: None).result(timeout=60)
+        assert _answers(owner) == ("ready", 200)
+        if kind:
+            _put_back(source, pad=True)
+        assert _answers(visitor) == (("ready", 200) if sent else ("none", 404))
+        assert _answers(owner) == ("ready", 200)
+    finally:
+        visitor.close()
+        owner.close()
 
 
 @pytest.mark.parametrize("kind", [None, *_SWAPS])
