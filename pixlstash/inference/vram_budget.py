@@ -78,15 +78,12 @@ WD14_PER_ITEM_MB = 220
 PIXLSTASH_TAGGER_MPS_BASE_MB = 450
 PIXLSTASH_TAGGER_MPS_PER_ITEM_MB = 340
 
-#: The tagger's CUDA figures. **Estimates, not measured on a card.** The graph
-#: runs float32 with unfused attention, and its arena grew by about 160 MiB
-#: per 576 px picture on the CPU (156 at batch 4, 163 at batch 8); the same
-#: tensors live on the card. The base is the CUDA context (~400 MiB) and the
-#: 345 MiB of float32 weights. torch's fp16 path with fused attention measured
-#: 700 + 90n; these are higher on purpose, as fewer pictures per batch is the
-#: safe side of a wrong guess.
+#: The tagger's CUDA figures, for float32 with unfused attention. Measured on a
+#: 4 GB laptop card (ONNX Runtime 1.32, 576 px): the process holds 680 MiB once
+#: loaded and 191 to 202 MiB more for each picture of a batch, from 1 to 14. The
+#: base leaves room for the larger CUDA context of larger cards.
 PIXLSTASH_TAGGER_CUDA_BASE_MB = 800
-PIXLSTASH_TAGGER_CUDA_PER_ITEM_MB = 170
+PIXLSTASH_TAGGER_CUDA_PER_ITEM_MB = 200
 
 #: The same session's **ORT arena** in MiB, which is a different quantity: ORT's
 #: ``gpu_mem_limit`` governs only the CUDA EP's own allocator, not the context

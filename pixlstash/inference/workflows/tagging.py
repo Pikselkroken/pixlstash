@@ -898,7 +898,7 @@ class TaggingWorkflow:
         Two device models, not one. The CUDA pair is for a card; the MPS pair
         is sized for Apple Silicon's unified memory (see ``vram_budget.py`` for
         how each was derived), and they differ enough (450 + 340n against
-        800 + 170n) that reusing either for the other would misprice the
+        800 + 200n) that reusing either for the other would misprice the
         batch. The tagger runs float32 on every device, so neither follows a
         dtype.
 
@@ -985,7 +985,8 @@ class TaggingWorkflow:
             custom_batch = min(
                 self.effective_pixlstash_tagger_batch_size(), image_count
             )
-            candidates.append(700 + 90 * custom_batch)
+            base_mb, per_item_mb = self._pixlstash_tagger_memory_model()
+            candidates.append(base_mb + per_item_mb * custom_batch)
         candidates.append(self._active_extra_plugin_vram_mb(image_count))
         return int(max(candidates))
 
@@ -1000,6 +1001,7 @@ class TaggingWorkflow:
             and self._engine.pixlstash_tagger_service.is_loaded()
         ):
             return 0
+        # Measured per crop: up to 50 MiB at 320 px, the default, and 146 at 512.
         return 90 * min(
             self.effective_pixlstash_tagger_batch_size(), max(1, int(image_count or 1))
         )
@@ -1027,7 +1029,8 @@ class TaggingWorkflow:
                 self.effective_pixlstash_tagger_batch_size(),
                 max(1, int(image_count or 1)),
             )
-            candidates.append(90 * custom_batch)
+            _, per_item_mb = self._pixlstash_tagger_memory_model()
+            candidates.append(per_item_mb * custom_batch)
         else:
             candidates.append(self.quality_crop_vram_mb(image_count))
         # A plugin's figure is its whole cost, weights included. The arbiter

@@ -653,7 +653,7 @@ def _workflow_on(device):
 
 
 def test_the_tagger_memory_model_follows_the_device():
-    """700 + 90n is a CUDA figure and was being charged on Apple Silicon."""
+    """The CUDA figures were being charged on Apple Silicon."""
     assert _workflow_on(MPS)._pixlstash_tagger_memory_model() == (
         PIXLSTASH_TAGGER_MPS_BASE_MB,
         PIXLSTASH_TAGGER_MPS_PER_ITEM_MB,
@@ -665,11 +665,13 @@ def test_the_tagger_memory_model_follows_the_device():
 
 
 def test_the_cuda_model_covers_the_float32_measurement():
-    """The tagger runs float32 on ONNX Runtime. Its arena grew by about 163 MiB
-    per 576 px picture on the CPU; a card adds the ~400 MiB CUDA context to the
-    345 MiB of float32 weights."""
-    assert PIXLSTASH_TAGGER_CUDA_BASE_MB >= 400 + 345
-    assert PIXLSTASH_TAGGER_CUDA_PER_ITEM_MB >= 163
+    """The process's peak in MiB for each batch size of 576 px pictures, on a
+    4 GB card with ONNX Runtime 1.32."""
+    for pictures, peak in {1: 881, 4: 1453, 7: 2029, 10: 2593, 14: 3347}.items():
+        assert (
+            PIXLSTASH_TAGGER_CUDA_BASE_MB + PIXLSTASH_TAGGER_CUDA_PER_ITEM_MB * pictures
+            >= peak
+        )
 
 
 def test_the_mps_model_covers_the_vit_estimate():

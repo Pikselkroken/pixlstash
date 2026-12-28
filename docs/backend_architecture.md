@@ -2787,13 +2787,13 @@ Batch sizing charges a memory model per device. The tagger runs float32 on
 ONNX Runtime everywhere, with attention unfused. `PIXLSTASH_TAGGER_MPS_*`
 (450 MB + 340 MB/image) are an **estimate**: the ConvNeXt tagger's measured
 fp32 MPS peak plus what the ViT's unfused attention adds at batch 8.
-`PIXLSTASH_TAGGER_CUDA_*` (800 MB + 170 MB/image) are an **estimate** too: the
-graph's arena grew about 160 MB per 576 px picture on the CPU, on top of the
-CUDA context and 345 MB of float32 weights. torch's fp16 path with fused
-attention measured 700 + 90n; neither new pair is measured on its hardware. **WD14's figures are CUDA
-measurements reused unverified on the CoreML path**, where ORT's arena
-accounting is not comparable; the concurrency cap binds first on Apple Silicon,
-but a batch sized from them there is not sized from evidence.
+`PIXLSTASH_TAGGER_CUDA_*` (800 MB + 200 MB/image) are measured on a 4 GB card:
+680 MB once loaded and 191 to 202 MB more for each 576 px picture. A tag task
+is sized with these figures, and its batch asks the VRAM gate for 200 MB per
+picture. **WD14's figures are CUDA measurements reused unverified on the CoreML
+path**, where ORT's arena accounting is not comparable; the concurrency cap
+binds first on Apple Silicon, but a batch sized from them there is not sized
+from evidence.
 
 **JoyCaption stays selectable on Apple Silicon and says what it costs.** It
 needs ~6 GB at Q4_K plus ~0.25 GB per parallel slot, taken from the same RAM

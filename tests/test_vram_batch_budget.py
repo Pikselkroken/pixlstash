@@ -7,6 +7,7 @@ import pytest
 from pixlstash.inference.vram_budget import (
     MAX_CONCURRENT_GPU_IMAGES,
     ORT_ARENA_SHARE,
+    PIXLSTASH_TAGGER_CUDA_PER_ITEM_MB,
     VramBudget,
     WD14_BASE_MB,
     WD14_PER_ITEM_MB,
@@ -146,6 +147,20 @@ def test_incremental_vram_estimate_is_below_full_estimate():
     assert incremental_estimate >= 256
 
 
+def test_a_tagger_batch_is_charged_what_it_was_sized_with():
+    """The lease asked for less than the figures that sized the batch."""
+    workflow = _build_workflow_for_budget_tests(
+        budget_mb=4096,
+        use_wd14=False,
+        use_pixlstash_tagger=True,
+    )
+    base_mb, per_item_mb = workflow._pixlstash_tagger_memory_model()
+    batch = workflow.effective_pixlstash_tagger_batch_size()
+
+    assert workflow.estimated_vram_mb(64) == base_mb + per_item_mb * batch
+    assert workflow.estimated_incremental_vram_mb(64) == per_item_mb * batch
+
+
 class _StubTagPlugin:
     """A third-party tag plugin that declares *mb_per_image* per picture."""
 
@@ -257,7 +272,10 @@ def test_a_batch_tagged_by_hand_is_charged_for_the_tagger_it_names(monkeypatch):
     """Not for the one in Settings, which may be a model of another size."""
     in_settings = _workflow_running(monkeypatch, _StubTagPlugin(mb_per_image=1000))
     assert in_settings.estimated_incremental_vram_mb(64, "wd14") == 10 * 220
-    assert in_settings.estimated_incremental_vram_mb(64, "pixlstash_tagger") == 10 * 90
+    assert (
+        in_settings.estimated_incremental_vram_mb(64, "pixlstash_tagger")
+        == 10 * PIXLSTASH_TAGGER_CUDA_PER_ITEM_MB
+    )
 
     # The built-in taggers are on the CPU here, the plugin is not.
     in_settings._engine.pixlstash_tagger_service.is_loaded = lambda: True
@@ -268,7 +286,9 @@ def test_a_batch_tagged_by_hand_is_charged_for_the_tagger_it_names(monkeypatch):
     assert in_settings.estimated_incremental_vram_mb(64, "stub_tagger") == 4000
 
 
-@pytest.mark.parametrize("device, need_mb", [("cuda", 10 * 90), ("cpu", 0)])
+@pytest.mark.parametrize(
+    "device, need_mb", [("cuda", 10 * PIXLSTASH_TAGGER_CUDA_PER_ITEM_MB), ("cpu", 0)]
+)
 def test_a_prediction_backfill_is_charged_for_the_pixlstash_tagger(device, need_mb):
     """It asked for nothing, so it could start on a card that was full."""
     workflow = _build_workflow_for_budget_tests(device=device)

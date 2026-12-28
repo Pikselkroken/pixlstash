@@ -757,7 +757,7 @@ pip skips the names you do not have. Before you run it:
   environment, because they may need these packages.
 - **NVIDIA GPU:** keep `nvidia-cublas`, `nvidia-cuda-nvrtc`, `nvidia-cuda-runtime`,
   `nvidia-cudnn-cu13` and `nvidia-curand`. ONNX Runtime uses them. Without an
-  NVIDIA GPU you can remove them too. They take about 1.6 GB on Linux.
+  NVIDIA GPU you can remove them too. They take about 1.7 GB on Linux.
 
 ## Installing plugins
 
