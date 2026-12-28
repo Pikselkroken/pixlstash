@@ -2869,12 +2869,14 @@ def _stack_siblings_in_session(session: Session, moved: set[int]) -> list[int]:
 def _keep_later_memberships(
     session: Session, state: dict[str, dict], replaced: dict[str, dict]
 ) -> dict[str, dict]:
-    """Return *state* with the tags, sets and projects added or removed since.
+    """Return *state* with the tags, sets, projects and people changed since kept.
 
     These facets are recorded as whole lists, but a tagger run, a caption-file
     sync or a picture joining a stack changes them without an operation.
     Writing the recorded list back would drop what those added, so a restore
-    reverses only the difference between the two recorded sides.
+    reverses only the difference between the two recorded sides. The people on
+    faces are recorded whole too: only the faces that differ between the two
+    sides are written back.
 
     The pending-tagging sentinel is not put back once the picture has tags
     written since: it has been tagged, or waits under a newer sentinel.
@@ -2922,6 +2924,15 @@ def _keep_later_memberships(
                 added = {tag for tag in added if not is_tag_sentinel(tag)}
             result = (current - (left - wanted)) | added
             facets[facet] = sorted(result)
+    for picture_id, facets in kept.items():
+        people = facets.get(FACET_CHARACTERS)
+        left = (replaced.get(picture_id) or {}).get(FACET_CHARACTERS)
+        if isinstance(people, dict) and isinstance(left, dict):
+            facets[FACET_CHARACTERS] = {
+                face_id: person
+                for face_id, person in people.items()
+                if face_id not in left or left[face_id] != person
+            }
     _keep_later_tag_sources(session, kept, replaced)
     _settle_main_projects(session, state, kept)
     return kept
