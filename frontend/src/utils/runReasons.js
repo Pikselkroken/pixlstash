@@ -43,12 +43,57 @@ export const MISSING_MODELS = "missing_models";
 /**
  * Where a missing model is not, from its `on_shelf` (sent only when true):
  * without it, in neither PixlStash nor ComfyUI; with it, on the shelf, but
- * this ComfyUI cannot load it from there.
+ * this ComfyUI cannot load it from there. `on_cloud` is sent, as false, only
+ * when the run goes to Comfy Cloud, which loads none of the owner's files.
  */
 export function missingModelWhere(model) {
+  if (model?.upload_sha256) return "can be uploaded to Comfy Cloud";
+  if (model?.upload_refused) return "cannot be uploaded to Comfy Cloud";
+  if (model?.on_cloud === false) return "not on Comfy Cloud";
   return model?.on_shelf
     ? "on your model shelf, but this ComfyUI cannot load it from there"
     : "not in PixlStash or in ComfyUI";
+}
+
+/** A LoRA Run uploads to Comfy Cloud first: nothing is wrong. */
+export const CLOUD_LORA_SUPPORTED = "cloud_lora_supported";
+/** A LoRA that cannot be uploaded there, and what to do about it. */
+export const CLOUD_LORA_REFUSED = "cloud_lora_refused";
+
+/**
+ * *notes* for a dialog whose Run uploads LoRAs by itself: each LoRA that only
+ * has to be uploaded, or cannot be, is taken out of the note that calls it
+ * missing and said in a note of its own.
+ *
+ * @param {Array<Object>} notes - refusals and `loras_bypassed` notes.
+ * @returns {Array<Object>}
+ */
+export function withCloudLoras(notes) {
+  const supported = new Map();
+  const refused = new Map();
+  const rest = [];
+  for (const note of notes) {
+    if (![MISSING_MODELS, LORAS_BYPASSED].includes(note?.code)) {
+      rest.push(note);
+      continue;
+    }
+    const others = (note.models || []).filter((model) => {
+      if (model?.upload_sha256) supported.set(model.upload_sha256, model);
+      else if (model?.upload_refused) {
+        refused.set(model.file, { ...model, skipped: note.code === LORAS_BYPASSED });
+      } else return true;
+      return false;
+    });
+    if (others.length === (note.models || []).length) rest.push(note);
+    else if (others.length) rest.push({ ...note, models: others });
+  }
+  return [
+    ...rest,
+    ...[...refused.values()].map((model) => ({ code: CLOUD_LORA_REFUSED, model })),
+    ...(supported.size
+      ? [{ code: CLOUD_LORA_SUPPORTED, models: [...supported.values()] }]
+      : []),
+  ];
 }
 
 /** Node classes this ComfyUI lacks; `packs` names a pack PixlStash can install. */
@@ -150,6 +195,8 @@ export const MISSING_CHOICES = "missing_choices";
 
 /** One value per `fix`, so a caller switches on a constant and not on prose. */
 export const FIX_SETTINGS = "settings";
+/** Sign up for a Comfy Cloud plan that takes the owner's own LoRAs. */
+export const FIX_CLOUD_PLAN = "cloud_plan";
 export const FIX_DROP_LORA = "drop-lora";
 export const FIX_EDIT_LORAS = "edit-loras";
 export const FIX_INSTALL_PACK = "install-pack";
@@ -198,11 +245,50 @@ export function readReason(reason) {
     retry: UNCHECKED_CODES.includes(code),
   });
   switch (code) {
+    case CLOUD_LORA_SUPPORTED: {
+      const models = reason.models || [];
+      const files = names(models, "file").map((file) => file.split(/[\\/]/).pop());
+      const one = files.length === 1;
+      const unsure = models.some((model) => model.upload_unsure);
+      return {
+        ...read(
+          `${files.join(", ")}. Run uploads ${one ? "it" : "them"} to your Comfy Cloud account first.` +
+            (unsure
+              ? " PixlStash could not check your plan: only Creator and Pro take your own LoRAs."
+              : ""),
+          null,
+          [],
+          false,
+        ),
+        lead: unsure
+          ? `${one ? "LoRA" : "LoRAs"} ready to upload:`
+          : `${one ? "LoRA" : "LoRAs"} supported:`,
+        ok: !unsure,
+      };
+    }
+    case CLOUD_LORA_REFUSED: {
+      const { file, upload_needs_plan: plan, upload_refused: why, skipped } = reason.model;
+      const help = plan
+        ? "Your Comfy Cloud plan does not take your own LoRAs. Sign up for Creator or Pro to use it there."
+        : why;
+      return {
+        ...read(
+          `${String(file).split(/[\\/]/).pop()}. ${help}` +
+            (skipped ? " Until then the run goes ahead without it." : ""),
+          plan ? FIX_CLOUD_PLAN : null,
+          [],
+          false,
+        ),
+        lead: plan ? "LoRA not supported:" : "LoRA cannot be uploaded:",
+        // Its file, or the plan, is put right somewhere else.
+        retry: true,
+      };
+    }
     case LORAS_BYPASSED: {
       const files = (reason.models || []).filter(Boolean);
       const count = files.length;
       return read(
-        `${count === 1 ? "A LoRA this workflow uses is" : `${count} LoRAs this workflow uses are`} not in this ComfyUI, so ${count === 1 ? "its loader is" : "their loaders are"} skipped and the run goes ahead without ${count === 1 ? "it" : "them"}. The result will look different.`,
+        `${count === 1 ? "A LoRA this workflow uses is" : `${count} LoRAs this workflow uses are`} not ${files.some((file) => file.on_cloud === false) ? "on Comfy Cloud" : "in this ComfyUI"}, so ${count === 1 ? "its loader is" : "their loaders are"} skipped and the run goes ahead without ${count === 1 ? "it" : "them"}. The result will look different.`,
         null,
         files,
         false,
@@ -355,6 +441,13 @@ export function readReason(reason) {
         .filter(Boolean)
         .map((file) => ({ ...file, downloading: true }));
       const one = files.length === 1;
+      if (files.some((file) => file.uploading)) {
+        return read(
+          `${one ? "A LoRA it needs is" : `${files.length} LoRAs it needs are`} still being uploaded to Comfy Cloud. Run it once ${one ? "it is" : "they are"} there: the Tasks list in the title bar shows how far.`,
+          null,
+          files,
+        );
+      }
       return read(
         `${one ? "A model it needs is" : `${files.length} models it needs are`} still downloading. Run it once ${one ? "it has" : "they have"} finished: the Tasks list in the title bar shows how far.`,
         null,

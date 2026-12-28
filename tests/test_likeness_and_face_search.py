@@ -54,6 +54,24 @@ def _wait_for_image_embeddings(server, picture_ids, timeout_s=120):
     poll_until_zero(server, _count_missing, "image embeddings", timeout_s=timeout_s)
 
 
+def _photo_stored_on_its_side() -> bytes:
+    """A JPEG stored on its side with EXIF orientation 6: sky over grass, with
+    a sun at the top left, once it is turned to show."""
+    upright = np.zeros((512, 384, 3), dtype=np.uint8)
+    upright[:256] = (90, 150, 235)
+    upright[256:] = (40, 140, 50)
+    yy, xx = np.ogrid[:512, :384]
+    upright[(yy - 90) ** 2 + (xx - 90) ** 2 < 50**2] = (255, 220, 60)
+    # Orientation 6 is "turn 90 degrees clockwise to show", so the stored
+    # frame is the upright one turned 90 degrees anticlockwise.
+    stored = Image.fromarray(upright).transpose(Image.Transpose.ROTATE_90)
+    exif = Image.Exif()
+    exif[0x0112] = 6
+    buf = BytesIO()
+    stored.save(buf, format="JPEG", exif=exif, quality=95)
+    return buf.getvalue()
+
+
 def test_likeness_search_basic():
     with tempfile.TemporaryDirectory() as temp_dir:
         server_config_path = os.path.join(temp_dir, "server_config.json")
@@ -64,9 +82,11 @@ def test_likeness_search_basic():
             )
             assert response.status_code == 200
 
+            sideways = _photo_stored_on_its_side()
             images = [
                 ("file", ("img1.png", random_png(0), "image/png")),
                 ("file", ("img2.png", random_png(1), "image/png")),
+                ("file", ("side.jpg", sideways, "image/jpeg")),
             ]
             import_status = upload_pictures_and_wait(client, images)
             assert import_status["status"] == "completed"
@@ -86,6 +106,18 @@ def test_likeness_search_basic():
             # Should include the source image itself
             ids = [r["picture_id"] for r in data]
             assert picture_ids[0] in ids
+
+            # The same photo uploaded as the query is read upright, as the
+            # library read it, so it finds itself.
+            resp = client.post(
+                f"{API_PREFIX}/pictures/likeness-search",
+                params={"top_n": 10, "threshold": 0.01},
+                files=[("files", ("side.jpg", sideways, "image/jpeg"))],
+            )
+            assert resp.status_code == 200, resp.text
+            top = resp.json()[0]
+            assert top["picture_id"] == picture_ids[2], resp.json()
+            assert top["likeness"] > 0.99, top
 
 
 def test_score_character_likeness_basic():
@@ -1387,7 +1419,7 @@ def test_face_and_likeness_search_refuse_a_person_id_that_is_no_number(set_env, 
 
 def test_face_cluster_filter_lists_the_cluster_views_clusters(set_env):
     """``face_cluster=N`` narrows a person's grid to the cluster view's
-    "Cluster N", in the view's order (reference first), on both the plain and
+    "Cluster N", in the view's order (largest first), on both the plain and
     the likeness-sorted path, and the count and the stats agree."""
     client, server, ids, sets = set_env
     resp = client.post(f"{API_PREFIX}/characters", json={"name": "Ida"})
@@ -1510,7 +1542,7 @@ def test_face_cluster_filter_lists_the_cluster_views_clusters(set_env):
             headers=shared,
         )
         assert resp.status_code == 403, resp.text
-        # Cached before the swap below, after which Cluster 2 is other pictures.
+        # Cached before the pick below, which renumbers no cluster.
         resp = client.get(
             f"{API_PREFIX}/pictures/stats",
             params={"character_id": ida, "face_cluster": 2},
@@ -1518,31 +1550,32 @@ def test_face_cluster_filter_lists_the_cluster_views_clusters(set_env):
         assert resp.status_code == 200, resp.text
         assert resp.json()["total"] == len(small)
 
-        # Picking the small cluster as the reference moves it to Cluster 1.
+        # Picking the small cluster as the reference leaves the numbers alone.
         resp = client.put(
             f"{API_PREFIX}/characters/{ida}/reference-cluster",
             json={"picture_ids": [ids[k] for k in small]},
         )
         assert resp.status_code == 200, resp.text
-        assert view_clusters()[0] == listed(face_cluster=1)
-        assert listed(face_cluster=1) == sorted(ids[k] for k in small)
+        assert view_clusters()[1] == listed(face_cluster=2)
+        assert listed(face_cluster=2) == sorted(ids[k] for k in small)
+        assert listed(face_cluster=1) == sorted(ids[k] for k in big)
 
         # The likeness sort narrows to the cluster too.
         likeness = {
             "sort": "CHARACTER_LIKENESS",
             "reference_character_id": ida,
-            "face_cluster": 2,
+            "face_cluster": 1,
         }
         assert listed(**likeness) == sorted(ids[k] for k in big)
         resp = client.get(
             f"{API_PREFIX}/pictures/count",
-            params={"character_id": ida, "face_cluster": 2},
+            params={"character_id": ida, "face_cluster": 1},
         )
         assert resp.status_code == 200, resp.text
         assert resp.json()["count"] == len(big)
         resp = client.get(
             f"{API_PREFIX}/pictures/stats",
-            params={"character_id": ida, "face_cluster": 2},
+            params={"character_id": ida, "face_cluster": 1},
         )
         assert resp.status_code == 200, resp.text
         assert resp.json()["total"] == len(big)
@@ -1927,6 +1960,38 @@ def test_photo_likeness_compares_only_faces_of_the_active_pack(pack_env, monkeyp
         return round(found.get(person, 0.0), 1), round(frame["character_likeness"], 1)
 
     assert (likeness(_E1), likeness(_E2)) == ((1.0, 1.0), (0.0, 0.0))
+
+
+def test_gate_score_reads_uploads_upright_and_within_the_pixel_cap(
+    pack_env, monkeypatch
+):
+    """The gate's uploads are turned by their EXIF orientation before faces are
+    looked for, as the other upload searches are, and an image over the
+    per-image pixel cap is refused before it is decoded."""
+    client, server, _ids, person = pack_env
+    shapes = []
+
+    def detect(task, _timeout):
+        shapes.extend(img.shape for img in task._bgr_images)
+        return [[] for _ in task._bgr_images]
+
+    monkeypatch.setattr(server.vault._task_runner, "submit_and_wait", detect)
+    r = client.post(
+        f"{API_PREFIX}/pictures/score_character_likeness",
+        files=[("files", ("side.jpg", _photo_stored_on_its_side(), "image/jpeg"))],
+        data={"reference_character_id": person},
+    )
+    assert r.status_code == 200, r.text
+    assert shapes == [(512, 384, 3)]
+
+    monkeypatch.setattr(search_helpers, "SEARCH_UPLOAD_MAX_PIXELS", 10_000)
+    r = client.post(
+        f"{API_PREFIX}/pictures/score_character_likeness",
+        files=[("files", ("wide.png", _png(200, 200), "image/png"))],
+        data={"reference_character_id": person},
+    )
+    assert r.status_code == 413, r.text
+    assert "too large in pixels" in r.json()["detail"]
 
 
 def test_stored_likeness_scores_no_face_across_packs(pack_env):
