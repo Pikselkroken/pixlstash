@@ -5778,7 +5778,7 @@ function moveSelectedStackMember(where) {
 
 function openSelectedStack() {
   const id = selectedImageIds.value[0];
-  const img = allGridImages.value.find(
+  const img = rawRows(allGridImages.value).find(
     (item) => item?.id != null && String(item.id) === String(id),
   );
   if (img && !isStackExpandedForImage(img)) void toggleStackExpand(img);

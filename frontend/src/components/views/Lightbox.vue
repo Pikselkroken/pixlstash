@@ -2320,7 +2320,7 @@ const lightboxStackReloadToken = ref(0);
 // reconcile so the now-non-matching picture leaves the grid. The currently
 // displayed card stays fresh independently: it lives in `image.value` and is
 // updated by local edits / fetchLightboxMetadata, not by this snapshot.
-const frozenAllImages = ref(null);
+const frozenAllImages = shallowRef(null);
 // Pending id → the picture on screen when this gesture began, for Undo.
 const pendingDeletes = ref(new Map());
 const deletePreview = ref(null);
@@ -2351,14 +2351,14 @@ function liveImages() {
   const list = Array.isArray(allImages.value) ? allImages.value : [];
   const ratings = liveRatings.value;
   if (!ratings.size) return list;
-  return list.map((item) => {
+  return rawRows(list).map((item) => {
     const changed = ratings.get(String(item?.id));
     return changed ? { ...item, ...changed } : item;
   });
 }
 
 function captureFrozenAllImages() {
-  frozenAllImages.value = liveImages().slice();
+  frozenAllImages.value = rawRows(liveImages());
 }
 
 const allImageById = computed(() => {
@@ -2447,7 +2447,7 @@ function setLightboxImageById(nextId) {
     // one, so re-capture it: the filmstrip and next/prev must agree with what
     // is on screen. Without this the move is a silent no-op and the lightbox
     // stays on the old picture.
-    const live = (Array.isArray(allImages.value) ? allImages.value : []).find(
+    const live = rawRows(allImages.value).find(
       (item) => item?.id != null && String(item.id) === nextIdKey,
     );
     if (live) {
@@ -3613,7 +3613,7 @@ watch(
       if (!open.value || image.value?.id == null) return false;
       const key = String(image.value.id);
       if (allImageById.value.has(key)) return true;
-      return (Array.isArray(allImages.value) ? allImages.value : []).some(
+      return rawRows(allImages.value).some(
         (item) => item?.id != null && String(item.id) === key,
       );
     },
@@ -8857,7 +8857,7 @@ function handleDescriptionUpdate(imageId, newDescription) {
     image.value = { ...image.value, description: newDescription };
   }
   if (Array.isArray(allImages.value)) {
-    const idx = allImages.value.findIndex(
+    const idx = rawRows(allImages.value).findIndex(
       (img) => img && String(img.id) === String(imageId),
     );
     if (idx !== -1) {

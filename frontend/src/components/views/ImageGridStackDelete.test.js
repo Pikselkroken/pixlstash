@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { flushPromises, mount } from "@vue/test-utils";
 import { createPinia, setActivePinia } from "pinia";
-import { ref } from "vue";
+import { isReactive, ref, toRaw } from "vue";
 import { useSelectionStore } from "../../stores/useSelectionStore";
 import { useSortStore } from "../../stores/useSortStore";
 import { useOperationStore } from "../../stores/useOperationStore";
@@ -328,4 +328,30 @@ describe("deleting pictures from a stack", () => {
     expect(leaders(5).map((p) => String(p.id))).toEqual(["1300", "1100"]);
     expect(shownIds()).toEqual(["1300", "1100"]);
   }, 30000);
+});
+
+describe("opening the selected stack", () => {
+  it("opens it without reading the rows through their proxies", async () => {
+    const grid = await mountGrid();
+    let proxyReads = 0;
+    for (const row of toRaw(wrapper.vm.allGridImages)) {
+      const id = toRaw(row).id;
+      Object.defineProperty(toRaw(row), "id", {
+        enumerable: true,
+        get() {
+          if (isReactive(this)) proxyReads += 1;
+          return id;
+        },
+      });
+    }
+    wrapper.vm.selectedImageIds = [1201];
+    proxyReads = 0;
+
+    grid.openSelectedStack();
+    expect(proxyReads).toBe(0);
+
+    await flushPromises();
+    expect([...grid.expandedStackIds]).toEqual(["22"]);
+    expect(shownIds()).toEqual(liveIds());
+  });
 });
