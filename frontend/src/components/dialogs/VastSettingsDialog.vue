@@ -123,13 +123,16 @@
       </div>
 
       <div class="vsd-field">
+        <!-- Saved the moment it is flipped: a switch reads as done. -->
         <v-switch
-          v-model="sendHfToken"
+          :model-value="sendHfToken"
+          :disabled="hfSaving"
           label="Let rented machines use my HuggingFace token"
           color="primary"
           density="compact"
           hide-details
           data-testid="vast-send-hf-token"
+          @update:model-value="setSendHfToken"
         />
         <span class="vsd-hint"
           >Only for a model whose licence you accepted. The machine is someone
@@ -253,6 +256,7 @@ const limitText = ref("5");
 const idleTimeout = ref("120");
 const limitKind = ref("cost");
 const sendHfToken = ref(false);
+const hfSaving = ref(false);
 const maxHours = ref("8");
 const error = ref("");
 const busy = ref(false);
@@ -361,7 +365,6 @@ async function save() {
       countries,
       preference: preference.value,
       limit_kind: limitKind.value,
-      send_hf_token: sendHfToken.value,
       max_run_hours: Number(maxHours.value),
       ...(limitKind.value === "cost" ? { limit_usd: Number(limitText.value) } : {}),
       idle_timeout_minutes:
@@ -372,6 +375,21 @@ async function save() {
     error.value = errorMessage(err, "The Vast.ai settings could not be saved.");
   } finally {
     busy.value = false;
+  }
+}
+
+async function setSendHfToken(value) {
+  const next = Boolean(value);
+  sendHfToken.value = next;
+  hfSaving.value = true;
+  error.value = "";
+  try {
+    await store.saveTerms({ send_hf_token: next });
+  } catch (err) {
+    sendHfToken.value = !next;
+    error.value = errorMessage(err, "That setting could not be saved.");
+  } finally {
+    hfSaving.value = false;
   }
 }
 
