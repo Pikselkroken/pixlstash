@@ -4086,6 +4086,10 @@ tag), and `WatchFolderImportTask` reads it back
 it without a `workflow` key breaks custom nodes (Impact Pack's Switch) that
 read `extra_pnginfo["workflow"]` whenever it is set, and that key stays empty
 (#628). A saver of any other class, or a wired prefix, goes untagged.
+`%date:<format>%` in a prefix is ComfyUI's editor's own placeholder, which the
+ComfyUI server does not know. `_submit_comfyui_prompt` fills it in as each run
+is sent, by the editor's rule and for the nodes the editor does it for, so a
+stored graph keeps the placeholder and every run gets its own date.
 
 **A run started in ComfyUI files the same way.** Every editor-format document
 stored as a manual workflow carries its id at `extra.pixlstash_workflow_id`

@@ -102,6 +102,38 @@ PIXLSTASH_NODE_PREFIX = "PixlStash"
 # it in the prompt's history, for PixlStash to download.
 FILE_SAVE_NODE_CLASSES = frozenset({"SaveImage"}) | VIDEO_SAVE_CLASSES
 
+# The nodes whose ``filename_prefix`` ComfyUI's editor fills in as it queues a
+# graph: ComfyUI's own savers, and VideoHelperSuite's combine, which asks the
+# editor to. Every other node is sent the prefix as it was typed.
+_EDITOR_FILLED_PREFIX_CLASSES = frozenset(
+    {
+        "CLIPSave",
+        "LoraSave",
+        "ModelSave",
+        "Save3DAdvanced",
+        "SaveAnimatedPNG",
+        "SaveAnimatedWEBP",
+        "SaveAudio",
+        "SaveAudioAdvanced",
+        "SaveAudioMP3",
+        "SaveAudioOpus",
+        "SaveGLB",
+        "SaveGaussianSplat",
+        "SaveImage",
+        "SaveImageAdvanced",
+        "SaveLatent",
+        "SavePointCloud",
+        "SaveSVGNode",
+        "SaveVideo",
+        "SaveWEBM",
+        "VAESave",
+        "VHS_VideoCombine",
+    }
+)
+# The editor's own two patterns: a placeholder, and the parts of a date in one.
+_PLACEHOLDER_RE = re.compile(r"%([^%]+)%")
+_DATE_PART_RE = re.compile(r"dd?|MM?|hh?|mm?|ss?|yyy?y?")
+
 # Every class that ends a graph with a picture or video PixlStash can end up
 # owning.
 SAVE_NODE_CLASSES = FILE_SAVE_NODE_CLASSES | PIXLSTASH_SAVER_CLASSES
@@ -929,23 +961,59 @@ def _upload_image_to_comfyui(
     return name
 
 
+def _fill_date_placeholders(prefix: str, now: datetime) -> str:
+    """*prefix* with each ``%date:<format>%`` as ComfyUI's editor writes it.
+
+    ComfyUI itself does not know this placeholder. Any other one is left as
+    typed: ComfyUI fills in some of them, such as ``%width%``.
+    """
+    values = {"d": now.day, "M": now.month, "h": now.hour}
+    values |= {"m": now.minute, "s": now.second}
+    years = {"yy": f"{now.year % 100:02d}", "yyyy": str(now.year)}
+
+    def part(match: re.Match) -> str:
+        text = match.group()
+        if text[0] == "y":
+            return years.get(text, text)
+        return str(values[text[0]]).zfill(len(text))
+
+    def fill(match: re.Match) -> str:
+        kind, colon, date_format = match.group(1).partition(":")
+        if kind != "date" or not colon:
+            return match.group()
+        return _DATE_PART_RE.sub(part, date_format)
+
+    return _PLACEHOLDER_RE.sub(fill, prefix)
+
+
+def _node_to_submit(node: dict, now: datetime) -> dict:
+    """*node* as ComfyUI is sent it, the graph it comes from left as it is."""
+    # `is_changed` is ComfyUI's own cache annotation, copied into every prompt
+    # chunk it writes. ComfyUI recomputes it, and an unreadable file leaves it
+    # NaN, which no JSON request can carry: drop it rather than send it back.
+    sent = {key: value for key, value in node.items() if key != "is_changed"}
+    inputs = node.get("inputs")
+    if node.get("class_type") in _EDITOR_FILLED_PREFIX_CLASSES and inputs:
+        prefix = inputs.get("filename_prefix")
+        # A list is a wire from another node, whose value is its own.
+        if isinstance(prefix, str):
+            filled = _fill_date_placeholders(prefix, now)
+            sent["inputs"] = {**inputs, "filename_prefix": filled}
+    return sent
+
+
 def _submit_comfyui_prompt(
     base_url: str,
     workflow: dict,
     client_id: str | None = None,
 ) -> dict:
+    # Local time, as ComfyUI's editor writes the date.
+    now = datetime.now(timezone.utc).astimezone()
     # Strip PixlStash-specific metadata keys before sending to ComfyUI.
     # ComfyUI iterates all top-level entries as nodes and will crash on any
     # non-dict value (e.g. the list stored in "pixlstash_output_nodes").
-    # `is_changed` is ComfyUI's own cache annotation, copied into every prompt
-    # chunk it writes. ComfyUI recomputes it, and an unreadable file leaves it
-    # NaN, which no JSON request can carry: drop it rather than send it back.
     clean_workflow = {
-        k: (
-            {key: value for key, value in v.items() if key != "is_changed"}
-            if isinstance(v, dict)
-            else v
-        )
+        k: _node_to_submit(v, now) if isinstance(v, dict) else v
         for k, v in workflow.items()
         if not k.startswith("pixlstash_")
     }

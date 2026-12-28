@@ -9,6 +9,7 @@ writes the correct ``prompt`` chunk itself, so nothing needs to be embedded.
 
 import contextlib
 import json as stdlib_json
+from datetime import datetime
 
 import pytest
 import requests
@@ -102,6 +103,45 @@ class TestSubmitPayload:
         assert stdlib_json.loads(sent["body"])["prompt"] == {
             "81": {"class_type": "LoadImage", "inputs": {"image": "a.png"}}
         }
+
+    @pytest.mark.parametrize(
+        ("class_type", "typed", "sent"),
+        [
+            ("SaveImage", "%date:yyyy-MM-dd%/cat", "2026-03-05/cat"),
+            ("SaveVideo", "a_%date:yy.M.d_hh-m-ss%__wf_ab", "a_26.3.5_09-7-04__wf_ab"),
+            ("VHS_VideoCombine", "%date:yyyyMMdd%%date:hh%", "2026030509"),
+            # What ComfyUI fills in itself, or never does, stays as typed.
+            ("SaveImage", "%date%_%width%_%year%", "%date%_%width%_%year%"),
+            ("SaveImage", "%KSampler.seed%_100%", "%KSampler.seed%_100%"),
+            ("SaveImage", ["7", 0], ["7", 0]),
+            # A node the editor does not fill in may read the placeholder itself.
+            ("Image Save", "%date:yyyy%", "%date:yyyy%"),
+        ],
+    )
+    def test_a_date_in_a_file_name_is_filled_in_as_the_editor_does(
+        self, monkeypatch, class_type, typed, sent
+    ):
+        class _Clock(datetime):
+            @classmethod
+            def now(cls, tz=None):
+                return cls(2026, 3, 5, 9, 7, 4).astimezone(tz)
+
+        monkeypatch.setattr(comfyui_service, "datetime", _Clock)
+        payloads = []
+        monkeypatch.setattr(
+            comfyui_service.requests,
+            "post",
+            lambda url, json=None, **_kwargs: payloads.append(json) or _FakeResponse(),
+        )
+        inputs = {"filename_prefix": typed, "images": ["3", 0]}
+        graph = {"9": {"class_type": class_type, "inputs": inputs}}
+        comfyui_service._submit_comfyui_prompt("http://comfy.test", graph)
+        assert payloads[0]["prompt"]["9"]["inputs"] == {
+            "filename_prefix": sent,
+            "images": ["3", 0],
+        }
+        # The graph that ran is kept as it was, for its next run's own date.
+        assert graph["9"]["inputs"]["filename_prefix"] == typed
 
 
 # --- the runs in flight, and the one socket that follows them (#1862) --------
