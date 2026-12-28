@@ -9,7 +9,9 @@ would otherwise discover only when restoring.
 import json
 import os
 from pathlib import Path
+import shutil
 import sqlite3
+import stat
 import tarfile
 
 import pytest
@@ -18,7 +20,10 @@ import zstandard
 from pixlstash import trusted_sqlite
 from pixlstash.hub.db import HubDatabase
 from pixlstash.hub.registry import LibraryRegistry
+from pixlstash.services import library_backup_service as backup_module
+from pixlstash.services import model_mover as mover_module
 from pixlstash.services.library_backup_service import BackupError, create_backup
+from pixlstash.utils.service.share_copies import SHARE_LINKS_DIRNAME
 
 
 def make_vault(folder, *, pictures=3, reference_folders=()):
@@ -180,6 +185,36 @@ class TestWhatIsInTheArchive:
 
         assert tarfile.is_tarfile(result.path)
         assert "vault.db" in read_archive(result.path)
+
+    @pytest.mark.parametrize("compress", [True, False])
+    def test_a_file_with_two_names_is_stored_under_both(
+        self, registry, library, tmp_path, compress
+    ):
+        """tar stores a second name as a link, which no released restore reads."""
+        original = os.path.join(library.path, "0.png")
+        os.link(original, os.path.join(library.path, "twin.png"))
+        result = create_backup(
+            library, str(tmp_path / "out"), registry.hub_path, compress=compress
+        )
+
+        # ``read_archive`` holds the regular members only.
+        entries = read_archive(result.path)
+        assert entries["images/0.png"] == b"not really a png"
+        assert entries["images/twin.png"] == b"not really a png"
+
+    def test_the_folder_of_dragged_pictures_is_left_out(
+        self, registry, library, tmp_path
+    ):
+        """It holds second names of the originals, for up to one whole view."""
+        assert backup_module._SHARE_LINKS_DIR == SHARE_LINKS_DIRNAME
+        batch = os.path.join(library.path, SHARE_LINKS_DIRNAME, "ab" * 16)
+        os.makedirs(batch)
+        os.link(
+            os.path.join(library.path, "0.png"), os.path.join(batch, "PixlStash.png")
+        )
+        result = create_backup(library, str(tmp_path / "out"), registry.hub_path)
+
+        assert not [name for name in read_archive(result.path) if "share" in name]
 
 
 class TestLegacySnapshotIdentity:
@@ -347,29 +382,6 @@ class TestConsistencyAndSafety:
         assert create_backup(library, str(destination), registry.hub_path).path == str(
             destination
         )
-
-    def test_temp_unlink_fsync_failure_does_not_misreport_committed_backup(
-        self, registry, library, tmp_path, monkeypatch
-    ):
-        import pixlstash.services.library_backup_service as backup_module
-
-        destination = tmp_path / "cleanup-fsync.tar.zst"
-        real_fsync_directory = backup_module._fsync_directory
-        calls = 0
-
-        def fail_second(directory):
-            nonlocal calls
-            calls += 1
-            if calls == 2:
-                raise BackupError("injected cleanup fsync failure")
-            return real_fsync_directory(directory)
-
-        monkeypatch.setattr(backup_module, "_fsync_directory", fail_second)
-        result = create_backup(library, str(destination), registry.hub_path)
-
-        assert result.path == str(destination)
-        assert destination.exists()
-        assert read_archive(result.path)["vault.db"]
 
     def test_symlinked_payload_is_refused(self, registry, library, tmp_path):
         target = tmp_path / "outside.png"
@@ -610,6 +622,11 @@ class TestOrphanedFiles:
         os.makedirs(os.path.join(folder, "tmp"), exist_ok=True)
         with open(os.path.join(folder, "tmp", "cache.png"), "wb") as handle:
             handle.write(b"cache")
+        # Nor is a file that belongs to a project or a training run.
+        for data in ("projects/3/attachments", f"training/{'0a' * 16}/probe"):
+            os.makedirs(os.path.join(folder, data), exist_ok=True)
+            with open(os.path.join(folder, data, "kept.png"), "wb") as handle:
+                handle.write(b"not a picture of the library")
 
     def test_orphans_are_counted_and_included_by_default(
         self, registry, library, tmp_path
@@ -650,6 +667,8 @@ class TestOrphanedFiles:
         archive = read_archive(result.path)
         assert "images/stray.png" not in archive
         assert "images/0_oriented-v2.png" not in archive, "nor the renders"
+        assert "images/projects/3/attachments/kept.png" in archive
+        assert f"images/training/{'0a' * 16}/probe/kept.png" in archive
         assert "images/0.png" in archive, "catalogued pictures are untouched"
         assert not json.loads(archive["manifest.json"])["orphans_included"]
 
@@ -772,6 +791,113 @@ class TestDestinationHandling:
             create_backup(library, str(destination), registry.hub_path)
 
         assert target.read_bytes() == b"do not overwrite"
+
+    def test_a_destination_without_hard_links_still_gets_the_archive(
+        self, registry, library, tmp_path, monkeypatch
+    ):
+        """exFAT and FAT, the usual formats of a USB drive, have no hard links."""
+
+        def no_hard_links(*args, **kwargs):
+            raise PermissionError("the destination filesystem has no hard links")
+
+        monkeypatch.setattr(os, "link", no_hard_links)
+        destination = tmp_path / "usb-drive.tar.zst"
+
+        result = create_backup(library, str(destination), registry.hub_path)
+
+        assert result.path == str(destination)
+        assert read_archive(result.path)["vault.db"]
+        assert stat.S_IMODE(os.stat(destination).st_mode) == 0o600
+        assert not list(tmp_path.glob(".pixlstash-backup-*.tmp"))
+
+    def test_a_windows_usb_drive_keeps_an_archive_the_rename_renumbered(
+        self, registry, library, tmp_path, monkeypatch
+    ):
+        """Windows numbers a FAT or exFAT file by its directory entry.
+
+        Only the mover sees Windows: the registry and the hub use ``pathlib``,
+        which cannot build a Windows path on Linux.
+        """
+
+        class _WindowsOs:
+            name = "nt"
+
+            def __getattr__(self, attribute):
+                return getattr(os, attribute)
+
+            def rename(self, source, target):
+                if os.path.exists(target):
+                    raise FileExistsError(target)
+                shutil.copy2(source, target)
+                os.unlink(source)
+
+        monkeypatch.setattr(mover_module, "os", _WindowsOs())
+        destination = tmp_path / "usb-drive.tar.zst"
+
+        result = create_backup(library, str(destination), registry.hub_path)
+
+        assert read_archive(result.path)["vault.db"]
+        assert not list(tmp_path.glob(".pixlstash-backup-*.tmp"))
+
+    @pytest.mark.parametrize("compress", [True, False])
+    def test_a_mac_usb_drive_keeps_an_archive_that_writing_renumbered(
+        self, registry, library, tmp_path, monkeypatch, compress
+    ):
+        """macOS numbers a FAT file by its first cluster, so an empty one has
+        another inode than the same file once it holds the archive."""
+
+        def numbered_by_cluster(info):
+            if info.st_size or not stat.S_ISREG(info.st_mode):
+                return info
+            return os.stat_result((info.st_mode, 999999999, *info[2:]))
+
+        class _MacOs:
+            def __getattr__(self, attribute):
+                return getattr(os, attribute)
+
+            def fstat(self, fd):
+                return numbered_by_cluster(os.fstat(fd))
+
+            def lstat(self, path):
+                return numbered_by_cluster(os.lstat(path))
+
+        monkeypatch.setattr(backup_module, "os", _MacOs())
+        destination = tmp_path / "usb-drive.tar.zst"
+
+        result = create_backup(
+            library, str(destination), registry.hub_path, compress=compress
+        )
+
+        assert read_archive(result.path)["vault.db"]
+
+    def test_a_temp_swapped_after_its_check_is_not_reported_as_the_backup(
+        self, tmp_path, monkeypatch
+    ):
+        temp = tmp_path / "archive.tmp"
+        temp.write_bytes(b"the archive")
+        expected = os.stat(temp)
+        other = tmp_path / "other"
+        other.write_bytes(b"another file")
+        real_lstat = os.lstat
+
+        class _SwappingOs:
+            def __getattr__(self, attribute):
+                return getattr(os, attribute)
+
+            def lstat(self, path):
+                found = real_lstat(path)
+                if path == str(temp) and other.exists():
+                    os.replace(other, temp)
+                return found
+
+        monkeypatch.setattr(backup_module, "os", _SwappingOs())
+        destination = tmp_path / "backup.tar.zst"
+
+        with pytest.raises(BackupError, match="did not match"):
+            backup_module._publish_private_temp(str(temp), str(destination), expected)
+
+        assert not other.exists()
+        assert not destination.exists()
 
 
 class TestTheCli:

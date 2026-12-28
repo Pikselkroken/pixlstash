@@ -41,6 +41,7 @@ from pixlstash.utils.library_roots import refuse_path_inside_a_library
 from pixlstash.utils.image_processing.image_utils import ImageUtils
 from pixlstash.utils.quality.smart_score_utils import SmartScoreUtils
 from pixlstash.utils.serialization_utils import safe_model_dict
+from pixlstash.utils.service.scope_table import scope_id_subquery
 from pixlstash.utils.sql_chunking import chunked
 from pixlstash.services import plugin_service
 from pixlstash.services import skin_detail_service
@@ -68,7 +69,7 @@ from pixlstash.utils.query.predicate_filter import (
     numeric_id,
 )
 
-from pixlstash.routes._helpers import picture_path_for
+from pixlstash.routes._helpers import open_picture_for
 from ._helpers import (
     _face_cluster_ids,
     _fetch_hidden_picture_ids,
@@ -204,11 +205,13 @@ def _embedded_loras(server, request: Request, pic_id: int) -> list[dict] | None:
     pics = server.vault.db.run_immediate_read_task(
         Picture.find, id=pic_id, select_fields=["id", "file_path"]
     )
-    path = picture_path_for(server.vault, request, pics[0].file_path) if pics else None
-    if not path:
+    if not pics:
         return None
+    path = pics[0].file_path
     try:
-        graph = find_comfy_api_prompt(ImageUtils.extract_embedded_metadata(path))
+        with open_picture_for(server.vault, request, path) as picture_file:
+            metadata = ImageUtils.extract_embedded_metadata(path, picture_file)
+        graph = find_comfy_api_prompt(metadata)
     except Exception as exc:
         logger.warning(
             "Could not read the embedded workflow of picture id=%s (%s): %s; "
@@ -644,15 +647,13 @@ def register_routes(router, server):
             elif (person_id := numeric_id(character_id)) is not None:
 
                 def fetch_character_ids(session, character_id):
-                    faces = session.exec(
-                        select(Face).where(Face.character_id == character_id)
-                    ).all()
-                    picture_ids = {face.picture_id for face in faces}
-                    if not picture_ids:
-                        return []
                     rows = session.exec(
                         select(Picture.id).where(
-                            Picture.id.in_(picture_ids),
+                            Picture.id.in_(
+                                select(Face.picture_id).where(
+                                    Face.character_id == character_id
+                                )
+                            ),
                             Picture.deleted.is_(False),
                         )
                     ).all()
@@ -825,8 +826,11 @@ def register_routes(router, server):
         if groups:
 
             def fetch_stack_map(session, ids, deleted_only: bool):
+                id_scope = scope_id_subquery(
+                    session, ids, name="_pixlstash_likeness_group_ids"
+                )
                 query = select(Picture.id, Picture.stack_id).where(
-                    Picture.id.in_(ids),
+                    Picture.id.in_(id_scope),
                 )
                 if deleted_only:
                     query = query.where(Picture.deleted.is_(True))
@@ -846,8 +850,11 @@ def register_routes(router, server):
             def fetch_stack_members(session, stack_ids, deleted_only: bool):
                 if not stack_ids:
                     return []
+                stack_scope = scope_id_subquery(
+                    session, stack_ids, name="_pixlstash_likeness_group_stack_ids"
+                )
                 query = select(Picture.id, Picture.stack_id).where(
-                    Picture.stack_id.in_(stack_ids),
+                    Picture.stack_id.in_(stack_scope),
                 )
                 if deleted_only:
                     query = query.where(Picture.deleted.is_(True))
@@ -955,7 +962,12 @@ def register_routes(router, server):
                 created_from_value=None,
                 created_before_value=None,
             ):
-                query = select(Picture.id).where(Picture.id.in_(candidate_ids_list))
+                id_scope = scope_id_subquery(
+                    session,
+                    candidate_ids_list,
+                    name="_pixlstash_likeness_group_filter_ids",
+                )
+                query = select(Picture.id).where(Picture.id.in_(id_scope))
                 # This post-filter narrows an already-id-bounded set; only the
                 # deleted lifecycle clause plus score/comfyui/tag predicates apply
                 # (no format/buckets/face - those were handled when the candidate
@@ -1106,7 +1118,7 @@ def register_routes(router, server):
         summary="Open picture location",
         description=(
             "Opens the containing folder of a picture in the OS file manager, "
-            "the file selected on Windows and macOS."
+            "the file selected where the file manager can."
         ),
         response_model=OpenLocationResponse,
     )
