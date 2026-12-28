@@ -86,7 +86,7 @@ def _reset_face_globals():
 @pytest.mark.parametrize("cpu_spillover", [False, True])
 def test_get_or_init_passes_model_pack_name(pack, cpu_spillover):
     _reset_face_globals()
-    engine = _make_engine(pack)
+    engine = _make_engine(pack, force_cpu=not cpu_spillover)
 
     fake_app = mock.MagicMock(name="FaceAnalysisInstance")
     with (
@@ -117,6 +117,19 @@ def test_get_or_init_passes_model_pack_name(pack, cpu_spillover):
     # The root is passed explicitly rather than left to FaceAnalysis's own
     # `~/.insightface` default, which is what makes it relocatable at all.
     assert kwargs.get("root") == model_utils.insightface_root()
+    _reset_face_globals()
+
+
+def test_an_engine_on_the_cpu_makes_no_second_face_app():
+    _reset_face_globals()
+    engine = _make_engine("buffalo_l", force_cpu=True)
+    with (
+        mock.patch("pixlstash.tasks.face_extraction_task.ensure_model_pack_available"),
+        mock.patch("insightface.app.FaceAnalysis") as fa,
+    ):
+        FaceExtractionTask.get_or_init_insightface(engine)
+        FaceExtractionTask.get_or_init_insightface(engine, cpu_spillover=True)
+    fa.assert_called_once()
     _reset_face_globals()
 
 
@@ -336,7 +349,8 @@ def test_get_or_init_loads_from_the_recorded_root(tmp_path, monkeypatch, cpu_spi
             ),
         ):
             FaceExtractionTask.get_or_init_insightface(
-                _make_engine("buffalo_l"), cpu_spillover=cpu_spillover
+                _make_engine("buffalo_l", force_cpu=not cpu_spillover),
+                cpu_spillover=cpu_spillover,
             )
         assert fa.call_args.kwargs.get("root") == relocated
     finally:

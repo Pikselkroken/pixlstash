@@ -372,7 +372,8 @@ class FaceExtractionTask(BaseTask):
             engine: :class:`~pixlstash.inference.engine.InferenceEngine` used to
                 determine whether to use CUDA or CPU-only execution.
             cpu_spillover: When ``True`` use the CPU-only fallback app instead
-                of the GPU app.
+                of the GPU app. No difference when the engine runs on the CPU:
+                its app is the CPU one already.
 
         Returns:
             An initialised :class:`insightface.app.FaceAnalysis` instance.
@@ -403,7 +404,7 @@ class FaceExtractionTask(BaseTask):
         # whole point of both going through `insightface_root()`.
         root = insightface_root()
 
-        if cpu_spillover:
+        if cpu_spillover and not engine.force_cpu:
             with cls._cpu_insightface_lock:
                 if cls._global_cpu_insightface_app is None:
                     logger.debug(

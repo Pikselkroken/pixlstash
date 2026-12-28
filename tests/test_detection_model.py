@@ -198,6 +198,7 @@ def test_a_batch_over_the_vram_limit_runs_on_the_cpu(
     monkeypatch.setattr(DescriptionTask, "_cpu_spillover_engine", cpu_copy)
     # No detect_objects or read_text: the task's own engine is not to be used.
     own_engine = SimpleNamespace(
+        device="cuda",
         tagger_settings={},
         description_workflow=SimpleNamespace(
             estimate_vram_mb=lambda count, plugin_name: 4850

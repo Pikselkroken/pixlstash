@@ -14,6 +14,7 @@ from pixlstash.pixl_logging import get_logger
 from pixlstash.services.set_lock_service import locked_picture_ids
 from pixlstash.tagger_plugins.registry import plugin_allows_cpu_spillover
 from pixlstash.tasks.base_task import BaseTask, QueueType, TaskPriority
+from pixlstash.utils.accelerator import is_accelerated
 from pixlstash.utils.image_processing.image_utils import ImageUtils
 from pixlstash.utils.vram_utils import is_vram_oom
 
@@ -74,16 +75,24 @@ class DescriptionTask(BaseTask):
     def queue_type(self) -> QueueType:
         return QueueType.GPU
 
+    def _plugin_name(self) -> str:
+        if self._engine_override is not None:
+            return self._engine_override
+        return self._workflow.tagger_settings.get(
+            "active_description_plugin", "florence2"
+        )
+
     def allow_cpu_spillover(self) -> bool:
-        plugin_name = self._engine_override
-        if plugin_name is None:
-            plugin_name = self._workflow.tagger_settings.get(
-                "active_description_plugin", "florence2"
-            )
-        return plugin_allows_cpu_spillover(plugin_name, self._workflow.tagger_settings)
+        return plugin_allows_cpu_spillover(
+            self._plugin_name(), self._workflow.tagger_settings
+        )
 
     def enable_cpu_spillover(self) -> None:
-        self._cpu_spillover_enabled = True
+        # Not when the model is on the CPU already (a card too old for ONNX
+        # Runtime): a second engine would only load it into RAM twice.
+        self._cpu_spillover_enabled = is_accelerated(
+            self._workflow.device_for(self._plugin_name())
+        )
 
     @classmethod
     def _acquire_cpu_spillover_engine(
@@ -338,7 +347,8 @@ class Florence2CpuSpillover:
         return plugin_allows_cpu_spillover("florence2", self._engine.tagger_settings)
 
     def enable_cpu_spillover(self) -> None:
-        self._cpu_spillover_enabled = True
+        # As in DescriptionTask: no second copy of a model already on the CPU.
+        self._cpu_spillover_enabled = is_accelerated(self._engine.device)
 
     @contextmanager
     def _florence_engine(self) -> "Iterator[InferenceEngine]":

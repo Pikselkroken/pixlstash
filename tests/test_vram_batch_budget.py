@@ -37,6 +37,7 @@ class _FakeEngine:
         self.vram_budget = vram_budget
         self.wd14_service = wd14_service
         self.device = device
+        self.plugin_device = "cuda"
 
     def max_concurrent_images(self):
         """Mirror ``InferenceEngine.max_concurrent_images``.

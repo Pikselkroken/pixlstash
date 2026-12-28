@@ -30,6 +30,8 @@ from pixlstash.inference.workflows.tagging import TaggingWorkflow
 from pixlstash.tagger_plugins import registry
 from pixlstash.tagger_plugins.base import TaggerPlugin
 from pixlstash.tasks.description_task import DescriptionTask
+from pixlstash.tasks.detection_task import DetectionTask
+from pixlstash.tasks.ocr_task import OcrTask
 from pixlstash.tasks.tag_task import TagTask
 from pixlstash.vault import Vault
 
@@ -425,6 +427,36 @@ def test_a_plugin_keeps_the_gpu_that_onnx_runtime_cannot_use(install_plugins):
     assert set_up_on == ["cuda", "cuda", "cuda"]
     assert captions.estimate_vram_mb(8) == 7000
     assert captions.estimate_vram_mb(8, plugin_name="florence2") == 0
+
+
+def test_a_model_already_on_the_cpu_gets_no_second_copy():
+    """On that card a refused task moves to the CPU only if a plugin runs it:
+    the other models are there already, and a copy would fill RAM twice."""
+    engine = _engine("florence2")
+    engine.device = "cpu"
+    captions = DescriptionWorkflow(engine, image_root=None)
+    tagging = TaggingWorkflow(
+        engine=engine,
+        use_wd14=True,
+        use_pixlstash_tagger=False,
+        tagger_settings={"active_tag_plugin": "wd14"},
+    )
+    moved = {}
+    for name, task in {
+        "segment": DetectionTask(None, engine, []),
+        "ocr": OcrTask(None, engine, []),
+        "caption": DescriptionTask(None, captions, []),
+        "tag": TagTask(None, tagging, []),
+        "plugin caption": DescriptionTask(None, captions, [], engine_override="x"),
+        "plugin tag": TagTask(None, tagging, [], engine_override="x"),
+    }.items():
+        task.enable_cpu_spillover()
+        moved[name] = task._cpu_spillover_enabled
+
+    assert [name for name, on_copy in moved.items() if on_copy] == [
+        "plugin caption",
+        "plugin tag",
+    ]
 
 
 def test_the_vault_idle_sweep_is_the_caller(install_plugins):

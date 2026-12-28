@@ -171,6 +171,11 @@ class TaggingWorkflow:
             return engine_override
         return self._tagger_settings.get("active_tag_plugin") or "pixlstash_tagger"
 
+    def device_for(self, plugin_name: str) -> str:
+        """The device a batch tagged by *plugin_name* runs on."""
+        built_in = plugin_name in self._BUILTIN_TAG_PLUGIN_NAMES
+        return self._engine.device if built_in else self._engine.plugin_device
+
     def active_model_version(self, engine_override: str | None = None) -> str:
         """The ``model_version`` to stamp on predictions from the active plugin.
 
@@ -983,8 +988,7 @@ class TaggingWorkflow:
 
     def estimated_incremental_vram_mb(self, image_count: int) -> int:
         """Incremental VRAM estimate (activations only) for *image_count* images."""
-        built_in = self.active_plugin_name() in self._BUILTIN_TAG_PLUGIN_NAMES
-        if built_in and not is_accelerated(self._engine.device):
+        if not is_accelerated(self.device_for(self.active_plugin_name())):
             return 0
         candidates = [256]
         if self._use_wd14:

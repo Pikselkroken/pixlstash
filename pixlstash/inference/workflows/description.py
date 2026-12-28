@@ -243,6 +243,11 @@ class DescriptionWorkflow:
 
         return results
 
+    def device_for(self, plugin_name: str) -> str:
+        """The device a batch captioned by *plugin_name* runs on."""
+        by_plugin = plugin_name and plugin_name != "florence2"
+        return self._engine.plugin_device if by_plugin else self._engine.device
+
     def estimate_vram_mb(self, image_count: int, plugin_name: str | None = None) -> int:
         """Estimate incremental VRAM (in MB) required to caption *image_count* images.
 
@@ -279,11 +284,9 @@ class DescriptionWorkflow:
                 "active_description_plugin", "florence2"
             )
         )
-        by_plugin = active and active != "florence2"
-        engine = self._engine
-        if (engine.plugin_device if by_plugin else engine.device) != "cuda":
+        if self.device_for(active) != "cuda":
             return 0
-        if by_plugin:
+        if active and active != "florence2":
             estimate = self._plugin_estimate_vram_mb(active, image_count)
             if estimate > 0:
                 return estimate

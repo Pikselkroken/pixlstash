@@ -49,6 +49,7 @@ from pixlstash.resources import cuda_checkpoint
 from pixlstash.services.set_lock_service import locked_picture_ids
 from pixlstash.tagger_plugins.registry import plugin_allows_cpu_spillover
 from pixlstash.tasks.base_task import BaseTask, QueueType, TaskPriority
+from pixlstash.utils.accelerator import is_accelerated
 from pixlstash.utils.unprocessable_image_registry import read_error_is_transient
 
 
@@ -710,7 +711,11 @@ class TagTask(BaseTask):
         )
 
     def enable_cpu_spillover(self) -> None:
-        self._cpu_spillover_enabled = True
+        # As in DescriptionTask: no second copy of a model already on the CPU.
+        workflow = self._tagging_workflow
+        self._cpu_spillover_enabled = is_accelerated(
+            workflow.device_for(workflow.active_plugin_name(self._engine_override))
+        )
 
     @classmethod
     def _acquire_cpu_spillover_engine(
