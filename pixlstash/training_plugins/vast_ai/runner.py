@@ -922,7 +922,9 @@ def _wait_stopped(toolkit: Toolkit, job_id: str, tunnel: Tunnel) -> None:
     while time.monotonic() < deadline:
         tunnel.beat()
         row = toolkit.get("/api/jobs", id=job_id) or {}
-        if not row.get("pid"):
+        # ai-toolkit leaves the pid on a stopped job's row, so its status says
+        # it has ended too.
+        if not row.get("pid") or row.get("status") in ("stopped", "error", "completed"):
             return
         time.sleep(5)
     logger.warning("Remote job %s did not exit within %ss.", job_id, STOP_TIMEOUT_S)

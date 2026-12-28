@@ -559,3 +559,16 @@ def test_a_run_allowed_the_token_with_none_stored_fails_before_renting(
     assert runner.run(work["config"]) == 1
     assert vast["created"] == []
     assert "HuggingFace token" in _job_row(work)[1]
+
+
+def test_a_stop_ends_when_the_job_says_stopped_though_its_pid_stays(monkeypatch):
+    polls = []
+
+    class Toolkit:
+        def get(self, path, **params):
+            polls.append(path)
+            return {"status": "stopped", "pid": 4242}
+
+    monkeypatch.setattr(runner.time, "sleep", lambda s: None)
+    runner._wait_stopped(Toolkit(), "remote-1", FakeTunnel())
+    assert len(polls) == 1
