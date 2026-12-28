@@ -442,7 +442,7 @@ class TaskRunner:
             )
             lease = None
         if lease is not None:
-            self._requeue_counts.pop(task.id, None)
+            self._forget_refusals(task.id)
             return True, lease
         if task.allow_cpu_spillover() and not others_first:
             try:
@@ -453,7 +453,7 @@ class TaskRunner:
                     task.type,
                     need_mb,
                 )
-                self._requeue_counts.pop(task.id, None)
+                self._forget_refusals(task.id)
                 return True, self._arbiter.note_on_cpu(task.type, task.type)
             except Exception as exc:
                 logger.warning(
@@ -463,10 +463,9 @@ class TaskRunner:
                     task.type,
                     exc,
                 )
-        if never_fits and not getattr(task, "_told_never_fits", False):
-            # Once per task: it is asked again every few seconds.
-            task._told_never_fits = True
-            text = f"{task.model_name()} {never_fits}"
+        text = f"{task.model_name()} {never_fits}" if never_fits else None
+        # Logged once: it is asked again every few seconds.
+        if self._arbiter.note_never_fits(task.id, task.type, text):
             logger.warning(
                 "Task %s (%s) cannot start on the GPU, however long it waits "
                 "(%s MB). %s",
@@ -474,13 +473,6 @@ class TaskRunner:
                 task.type,
                 need_mb,
                 text,
-            )
-            self._arbiter.warn(
-                None,
-                "vram_never_fits",
-                text,
-                tenant="pixlstash",
-                worker_type=task.type,
             )
         attempts = self._requeue_counts.get(task.id, 0)
         self._requeue_counts[task.id] = attempts + 1
@@ -663,6 +655,11 @@ class TaskRunner:
             return None
         entry[0].cancel()
         return entry[1]
+
+    def _forget_refusals(self, task_id: str) -> None:
+        """Drop what a task left behind while it waited for GPU memory."""
+        self._requeue_counts.pop(task_id, None)
+        self._arbiter.note_never_fits(task_id, None, None)
 
     def _requeue(self, task_id: str, work_queue: queue.PriorityQueue) -> None:
         with self._active_task_lock:
@@ -1064,7 +1061,7 @@ class TaskRunner:
             exc,
             exc_info=True,
         )
-        self._requeue_counts.pop(task.id, None)
+        self._forget_refusals(task.id)
         if task._done_event.is_set():
             return
         # The same error text BaseTask.run gives a task that raised.
@@ -1107,7 +1104,7 @@ class TaskRunner:
             task: The task being cancelled; it has been taken off its queue.
             reason: Why it was cancelled, for the log and the callback error.
         """
-        self._requeue_counts.pop(task.id, None)
+        self._forget_refusals(task.id)
         try:
             task.on_cancel()
         except Exception as exc:

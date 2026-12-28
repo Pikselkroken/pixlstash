@@ -387,6 +387,17 @@ export const useTasksStore = defineStore("tasks", () => {
     }
   }
 
+  // Told once per window: the worker's row says it for as long as it waits.
+  const toldNeverFits = new Set();
+
+  function noteNeverFits(list) {
+    for (const { text } of list) {
+      if (toldNeverFits.has(text)) continue;
+      toldNeverFits.add(text);
+      useNoticeStore().push({ level: "warning", text, key: "vram-never-fits" });
+    }
+  }
+
   async function waitingAction(call, failure) {
     let answer = null;
     try {
@@ -655,7 +666,11 @@ export const useTasksStore = defineStore("tasks", () => {
           : null,
       });
     }
-    for (const [index, stopped] of (resources.value?.preempted ?? []).entries()) {
+    const stoppedTasks = [
+      ...(resources.value?.preempted ?? []),
+      ...(resources.value?.never_fits ?? []),
+    ];
+    for (const [index, stopped] of stoppedTasks.entries()) {
       // Each waiting run that paused a worker names it once, so two runs can
       // name one worker: still one task, paused for both reasons.
       const own = stopped.worker_type ? byWorker.get(stopped.worker_type) : null;
@@ -843,6 +858,7 @@ export const useTasksStore = defineStore("tasks", () => {
       );
       resources.value = progress?.resources ?? null;
       noteClearPhases(resources.value?.leases ?? []);
+      noteNeverFits(resources.value?.never_fits ?? []);
       const now = Date.now() / 1000;
       nowSeconds.value = now;
       const nextSeries = { ...series.value };
@@ -949,6 +965,7 @@ export const useTasksStore = defineStore("tasks", () => {
     finishedPolled = false;
     resources.value = null;
     seenClearPhase.clear();
+    toldNeverFits.clear();
     modelDownloads.value = [];
     seenDownloadStatus.clear();
     clearTransientProgress();

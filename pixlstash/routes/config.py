@@ -495,8 +495,8 @@ def create_router(server) -> APIRouter:
                 "The VRAM arbiter's view of this machine's GPUs: each device's "
                 "memory and budget, who holds it, every lease (granted or "
                 "waiting, with why it waits and what can be done), and the "
-                "PixlStash work paused to make room. Null for any token but "
-                "the owner's."
+                "PixlStash work paused to make room or too big for the VRAM "
+                "limit or the card. Null for any token but the owner's."
             ),
         )
 

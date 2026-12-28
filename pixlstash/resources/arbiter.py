@@ -281,6 +281,8 @@ class ResourceArbiter:
         self._pixlstash_cap_mb: int | None = None
         self._baseline: dict[tuple[Tenant, str], int] = {}
         self._preempted: list[dict] = []
+        # Task id -> what it can never get the memory for (note_never_fits).
+        self._never_fits: dict[str, dict] = {}
         self._devices: list[DeviceReading] = []
         self._ram_now = {"total_mb": 0, "available_mb": 0}
         self._pixlstash_usage: int | None = None
@@ -519,6 +521,22 @@ class ResourceArbiter:
                 "compute. If Settings does not offer that much, choose a smaller model."
             )
         return None
+
+    def note_never_fits(
+        self, task_id: str, worker_type: str | None, text: str | None
+    ) -> bool:
+        """Keep why a waiting task can never start, for the snapshot.
+
+        A window reads it whenever it opens. ``text`` None drops it. True when
+        there is something new to say.
+        """
+        with self._lock:
+            before = self._never_fits.pop(task_id, None)
+            if text is None:
+                return False
+            entry = {"worker_type": worker_type, "text": text}
+            self._never_fits[task_id] = entry
+            return entry != before
 
     def note_on_cpu(self, label: str, worker_type: str | None = None) -> Lease:
         """Record a PixlStash task that spilled to the CPU, for the snapshot."""
@@ -762,6 +780,7 @@ class ResourceArbiter:
                 "holders": holders,
                 "leases": [self._lease_row(lease) for lease in ordered],
                 "preempted": [dict(entry) for entry in self._preempted],
+                "never_fits": [dict(entry) for entry in self._never_fits.values()],
                 "summary": {
                     "state": "waiting"
                     if waiting

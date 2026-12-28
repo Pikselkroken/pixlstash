@@ -763,14 +763,12 @@ def test_a_joycaption_batch_that_never_fits_tells_the_app_what_helps(
     """With the default limit of an 8 GB card it waited for ever, and only the log
     said so."""
     host = on_the_card(total_mb, 4)
-    events = []
-    host.arbiter.add_listener(events.append)
 
-    assert host.ask(kind, "q4_k") is None
+    host.runner._admit(host.task(kind, "q4_k"), host.runner._gpu_queue)
+    told = host.arbiter.snapshot()["never_fits"]
+    host.runner._cancel_requeued("the test has its answer")
 
-    assert [(e["change"], e["code"], e["text"]) for e in events] == [
-        ("warning", "vram_never_fits", said)
-    ]
+    assert [entry["text"] for entry in told] == [said]
 
 
 @pytest.mark.parametrize("limit_gb, loads", [(4, False), (6, True)])
