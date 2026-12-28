@@ -188,20 +188,22 @@ truth between calls — the settings table polls it.
 | `setup(device)` | optional | **Yes** — via `hasattr`, just before `init()`. The only way to learn the device (`"cuda"`, `"cpu"`, …), so implement it if you use a GPU. |
 | `init(parameters)` | yes | **Yes**, before every batch. Return early when already loaded. |
 | `is_loaded()` | yes | **Yes** — the settings table, and `plugin_schema()`. |
-| `unload()` | yes (abstract) | **Yes** — when the workers go idle with "Keep models in memory" off. See below. |
+| `unload()` | yes (abstract) | **Yes** — when PixlStash needs the memory, or goes idle with "Keep models in memory" off. See below. |
 | `estimated_vram_mb(image_count, parameters)` | no | **Yes**, before your batch is scheduled, as the active description or tag plugin. See below. |
 | `effective_batch_size(parameters)` | no | **Yes** — it caps the `image_count` your VRAM estimate is asked about, and sizes a tag batch. |
 
 **Two of these arrive from outside your batch**, so they are worth reading before you
 implement them (issue #967 wired both; older guides say they are never called):
 
-- **`unload()` is called when the user turns "Keep models in memory" off and every worker
-  has gone idle.** The host unloads its own services first and then walks the plugin
-  registry, calling `unload()` on every plugin whose `is_loaded()` returns true. It runs
-  on the sweep's thread, not yours. The idle condition means it will not normally land
-  mid-batch, but it is not a guarantee you should lean on: **serialise unload against
-  load** — the built-in services hold one lock across both — rather than freeing memory
-  another thread is still writing into, which is a segfault and not an exception. A raise
+- **`unload()` can be called between any two batches**, also with "Keep models in memory"
+  on: when a task waits for GPU memory that loaded models hold, and when a training run or
+  ComfyUI needs the GPU. With the setting off it is also called once every worker is idle.
+  The host unloads its own services first and then walks the plugin registry, calling
+  `unload()` on every plugin whose `is_loaded()` returns true. It runs on the thread that
+  runs the GPU batches, so not during one of yours, but a tag plugin is also loaded from
+  another thread, as soon as a batch of pictures is queued. **Hold one lock across load
+  and across unload**, as the built-in services do. Without it `unload()` can free memory
+  that a load is still writing into, which is a segfault and not an exception. A raise
   here is logged and contained; it will not stop the other plugins being released.
 - **`estimated_vram_mb()` is asked before a batch runs**, when your plugin is the active
   description plugin or the active tag plugin. `image_count` is already capped at your

@@ -1584,7 +1584,7 @@ The write path has to tell the two apart. Blanking a description is how a pictur
 
 **A failed aesthetic-scorer load is tried again after a wait.** When `ImageEmbeddingTask._ensure_model` cannot download or read the scorer it sets `_aesthetic_retry_at` to `AESTHETIC_RETRY_AFTER_FAILURE_S` (300 s) from now. Until then `_is_aesthetic_disabled` is true, so pictures are embedded without a score and `fetch_work` leaves out those that need only a score. The first pass after the wait loads the scorer again. While the scorer is wanted but not loaded, `_run_task` drops the pictures that already have an embedding from its batch, so a scorer that fails again does not embed them again, clear their `prompt_match` and queue them for likeness after every wait. Only a CLIP model with no scorer turns scoring off for the life of the process.
 
-**A CPU spillover engine runs the configured plugins.** `TagTask` and `DescriptionTask` build their spillover engine with `InferenceEngine.create(device="cpu")` and no settings, then hand it the spilling workflow's `tagger_settings` on every acquire, so a spilled batch runs the owner's tagger, captioner and crop settings rather than the defaults. `DetectionTask` and `OcrTask` (`Florence2CpuSpillover`) share `DescriptionTask`'s engine, since all three run Florence-2. A task whose model already runs on the CPU (`device_for`, `engine.device`), as on a card too old for ONNX Runtime, stays on its own engine: a second one would only fill RAM with the same model. The engine stays in RAM until a later task of its kind finds it idle for 8 s, or until `Vault.unload_models` closes it: the idle sweep with *Keep models in memory* off, or room made for another GPU job.
+**A CPU spillover engine runs the configured plugins.** `TagTask` and `DescriptionTask` build their spillover engine with `InferenceEngine.create(device="cpu")` and no settings, then hand it the spilling workflow's `tagger_settings` on every acquire, so a spilled batch runs the owner's tagger, captioner and crop settings rather than the defaults. `DetectionTask` and `OcrTask` (`Florence2CpuSpillover`) share `DescriptionTask`'s engine, since all three run Florence-2. A task whose model already runs on the CPU (`device_for`, `engine.device`), as on a card too old for ONNX Runtime, stays on its own engine: a second one would only fill RAM with the same model. The engine stays in RAM until a later task of its kind that runs on the GPU finds it idle for 8 s, or until `Vault.unload_models` closes it: the idle sweep with *Keep models in memory* off, or room made for another GPU job.
 
 **A plugin too large for free RAM never spills.** A model that does not fit in RAM does not raise `MemoryError`: the weight loader's native allocator aborts the whole server with no traceback. So `TagTask` and `DescriptionTask` ask `plugin_allows_cpu_spillover` (`tagger_plugins/registry.py`) about the plugin the batch will run, override first; `DetectionTask` and `OcrTask` ask about `florence2`. The plugin must have `cpu_spillover` (default `True`), and its `estimated_cpu_ram_mb()` plus 4 GB headroom must fit in free RAM (`ledger.fits_in_ram`). That estimate defaults to the plugin's one-image VRAM figure, because a model takes at least that much RAM. A refused spill waits for the GPU on the normal backoff. A failed lookup also refuses. An unknown need (0) or unreadable RAM still spills, as before. JoyCaption sets `cpu_spillover = False`: on the CPU it loads in float32, about 34 GB, and runs at about 100 s per image. Its CPU loader also calls `fits_in_ram` before loading and raises if the model will not fit, for hosts without CUDA that load it on the CPU directly. The workflow then falls back to Florence-2.
 
@@ -2510,16 +2510,18 @@ declared":
   registry. Until this, a plugin's model stayed resident for the life of the process and
   *Keep models in memory = off* could not free it — a multi-GB problem for a VLM
   captioner. **Where it is called from is the whole design.** The one caller is
-  `Vault._maybe_aggressive_unload`, the setting's own sweep, which fires only once every
-  worker is idle. Hanging it off `ModelLifecycleManager.aggressive_unload` instead reads
+  `Vault._release_models`, on the GPU worker between two tasks: for the setting's own
+  sweep once every worker is idle, and with the setting on to make room on the GPU (for a
+  task that waits for memory, a training run or ComfyUI). Hanging it off `ModelLifecycleManager.aggressive_unload` instead reads
   as the tidier place and is wrong twice over: the registry is process-wide and bound to
   the *vault's* engine (`_bind_engine_services`), while `InferenceEngine.close()` is also
   what `DescriptionTask` and `TagTask` call to reap a throwaway CPU spillover engine —
   on the hot path, before every batch — so a per-engine walk would unload the GPU
-  engine's Florence-2 immediately before captioning with it. Waiting for idle also keeps
-  the walk away from a plugin's in-flight load, which is memory-unsafe rather than merely
-  wrong (`tests/test_model_unload_race.py`); the built-in services hold one lock across
-  load and unload, and a third-party plugin may not. Each plugin is guarded on its own,
+  engine's Florence-2 immediately before captioning with it. The walk can meet a tag
+  plugin's in-flight load (`TagTask` loads it on another thread when a batch is queued),
+  which is memory-unsafe rather than merely wrong (`tests/test_model_unload_race.py`); the
+  built-in services hold one lock across load and unload, and the plugin guide tells
+  third-party authors to do the same. Each plugin is guarded on its own,
   and `is_loaded()` gates the call — which is also what keeps the walk off a built-in
   wrapper with no service bound, whose `unload()` would raise. It never builds the
   registry: a registry nothing has imported is holding nothing.

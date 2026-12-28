@@ -516,19 +516,20 @@ _manager_lock = Lock()
 def unload_loaded_tagger_plugins() -> None:
     """Release every loaded plugin in the process-wide registry.
 
-    The one caller is :meth:`~pixlstash.vault.Vault._maybe_aggressive_unload`,
-    the *Keep models in memory = off* sweep, which runs only once every worker
-    is idle. That is deliberate on both counts:
+    The one caller is :meth:`~pixlstash.vault.Vault._release_models`, which
+    runs on the GPU worker between two tasks: for the *Keep models in memory =
+    off* sweep, and with the setting on to make room on the GPU.
 
     * The registry is process-wide, and the vault's engine is the one its
       plugins are bound to (``Vault._bind_engine_services``). Hanging this off
       ``InferenceEngine.close()`` instead would mean reaping a throwaway CPU
       spillover engine - which ``DescriptionTask`` and ``TagTask`` do on the
       hot path, before every batch - unloading the GPU engine's models.
-    * A plugin's ``unload()`` may arrive while its own load is in flight, which
-      is memory-unsafe rather than merely wrong (``tests/test_model_unload_race.py``).
-      The built-in services hold one lock across load and unload; a third-party
-      plugin may not, and waiting for idle is what keeps that window shut.
+    * A tag plugin's ``unload()`` may arrive while ``TagTask`` loads it for a
+      queued batch on another thread, which is memory-unsafe rather than merely
+      wrong (``tests/test_model_unload_race.py``). The built-in services hold
+      one lock across load and unload, and a third-party plugin has to as well
+      (``docs/writing-tagger-plugins.md``).
 
     Never triggers a load: a registry nothing has built holds nothing resident,
     and importing every plugin module in order to free memory would be the

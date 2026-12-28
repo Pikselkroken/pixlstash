@@ -1331,7 +1331,7 @@ def test_the_vault_unloads_for_a_waiting_task_unless_a_search_encodes(encoding):
     """``keep_models_in_memory`` does not stop it: the task would wait for ever."""
     unloaded = []
     engine = InferenceEngine.__new__(InferenceEngine)
-    engine._query_lock = threading.RLock()
+    engine._query_lock = threading.Lock()
     vault = _vault_on(
         None, lambda: unloaded.append(1), _engine=engine, _keep_models_in_memory=True
     )
@@ -1349,6 +1349,7 @@ def test_the_vault_unloads_for_a_waiting_task_unless_a_search_encodes(encoding):
     try:
         assert Vault._unload_for_waiting_task(vault) is not encoding
         assert unloaded == ([] if encoding else [1])
+        assert engine._query_lock.locked() is encoding, "the next search would wait"
     finally:
         release.set()
         if encoding:
