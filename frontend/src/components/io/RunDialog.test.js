@@ -33,6 +33,7 @@ const saveWorkflow = vi.fn();
 const saveWorkflowAsNew = vi.fn();
 const openWorkflowRun = vi.fn();
 const getPixlstashNode = vi.fn();
+const uploadCloudLora = vi.fn();
 
 const stackMemberIds = vi.fn();
 vi.mock("../../utils/stackMembers", () => ({
@@ -64,6 +65,7 @@ vi.mock("../../api/workflowOperations", () => ({
 vi.mock("../../api/comfyui", () => ({
   getPictureRecipe: (...args) => getPictureRecipe(...args),
   getPixlstashNode: (...args) => getPixlstashNode(...args),
+  uploadCloudLora: (...args) => uploadCloudLora(...args),
 }));
 const listAdapters = vi.fn();
 const fetchWorkflowSets = vi.fn();
@@ -129,6 +131,7 @@ import { useRunDialogStore } from "../../stores/useRunDialogStore";
 import { useTasksStore } from "../../stores/useTasksStore";
 import { notifySessionReset } from "../../utils/apiClient";
 import { pictureThumbnailUrl } from "../../api/pictures";
+import { FIX_CLOUD_PLAN, readReason } from "../../utils/runReasons";
 
 const KEY = `auto:${"a".repeat(64)}`;
 const OTHER = `auto:${"b".repeat(64)}`;
@@ -1280,6 +1283,29 @@ describe("the LoRAs a graph already loads", () => {
     ]);
   });
 
+  it.each([
+    ["follows where the picture had the two as one number", 0.85, 0.4],
+    ["stays where the picture had them apart", 0.3, 0.3],
+  ])("a picture's CLIP strength %s", async (_name, clip, sent) => {
+    const slot = filenameSlot("mira_v2.safetensors");
+    getPictureRecipe.mockResolvedValue({
+      available: true,
+      workflow_id: KEY,
+      settings: {},
+      lora_slots: [{ ...slot, strengths: { model: 0.85, clip } }],
+    });
+    const wrapper = await mountRun();
+    wrapper.vm.loras[0].strength = 0.4;
+    await wrapper.vm.$nextTick();
+
+    await wrapper.vm.submit();
+    await flushPromises();
+    expect(runWorkflowCard.mock.calls[0][0].loras[0]).toMatchObject({
+      strength_model: 0.4,
+      strength_clip: sent,
+    });
+  });
+
   it("sends a strength the owner changed on an otherwise untouched row", async () => {
     getPictureRecipe.mockResolvedValue({
       available: true,
@@ -2164,6 +2190,121 @@ describe("the body it sends", () => {
     expect(runWorkflowCard.mock.calls[0][0].models).toEqual(
       models.map(({ address }) => ({ address, filename: "other.safetensors" })),
     );
+  });
+
+  describe("on a saved recipe that pins its models", () => {
+    const CKPT = "core:ckpt/ckpt_name";
+    const VAE = { address: "core:vae/vae_name", filename: "recipe_vae.safetensors" };
+    const PIN = { address: CKPT, filename: "recipe.safetensors" };
+
+    async function openPinned(models = [PIN, VAE], others = []) {
+      getWorkflowCard.mockImplementation(async (id) => ({
+        card: card({
+          id,
+          default_recipe: {
+            models: [
+              { address: CKPT, kind: "checkpoint", filename: "default.safetensors" },
+              { address: VAE.address, kind: "vae", filename: "default_vae.safetensors" },
+              ...others,
+            ],
+            loras: [],
+            values: [],
+            stages: {},
+          },
+        }),
+      }));
+      return mountRun({
+        kind: "card",
+        workflowId: KEY,
+        savedRecipe: { id: 4, workflow_id: KEY, name: "Rainy", prompt: "rain", models },
+      });
+    }
+
+    async function sentModels(wrapper) {
+      await wrapper.vm.submit();
+      await flushPromises();
+      return runWorkflowCard.mock.calls[0][0].models;
+    }
+
+    it("shows the recipe's checkpoint and runs every model it pins", async () => {
+      const wrapper = await openPinned();
+      expect(wrapper.vm.checkpointValue).toBe("recipe.safetensors");
+      expect(await sentModels(wrapper)).toEqual([PIN, VAE]);
+    });
+
+    it("runs the checkpoint picked here with the recipe's other models", async () => {
+      const wrapper = await openPinned();
+      wrapper.vm.setCheckpoint("picked.safetensors");
+      expect(await sentModels(wrapper)).toEqual([
+        { address: CKPT, filename: "picked.safetensors" },
+        VAE,
+      ]);
+    });
+
+    it("keeps a checkpoint pinned by its digest until another is picked", async () => {
+      const digest = { address: CKPT, sha256: "a".repeat(64) };
+      const wrapper = await openPinned([digest]);
+      expect(wrapper.vm.runModels).toEqual([digest]);
+      wrapper.vm.setCheckpoint("picked.safetensors");
+      expect(wrapper.vm.runModels).toEqual([
+        { address: CKPT, filename: "picked.safetensors" },
+      ]);
+    });
+
+    it("shows a checkpoint pinned by its digest, and the default can take its place", async () => {
+      const digest = { address: CKPT, sha256: "a".repeat(64) };
+      const wrapper = await openPinned([digest]);
+      expect(wrapper.vm.checkpointValue).toBe(digest.sha256);
+      wrapper.vm.setCheckpoint("default.safetensors");
+      expect(wrapper.vm.runModels).toEqual([
+        { address: CKPT, filename: "default.safetensors" },
+      ]);
+    });
+
+    it("runs a checkpoint pinned for one of two loaders on that loader only", async () => {
+      const second = { address: "core:ckpt2/ckpt_name", filename: "default.safetensors" };
+      const wrapper = await openPinned([PIN], [{ ...second, kind: "checkpoint" }]);
+      expect(await sentModels(wrapper)).toEqual([PIN, second]);
+    });
+
+    it("leaves its pins behind on another workflow", async () => {
+      const wrapper = await openPinned();
+      wrapper.vm.workflowId = OTHER;
+      await flushPromises();
+      expect(wrapper.vm.runModels).toEqual([
+        { address: CKPT, filename: "default.safetensors" },
+      ]);
+    });
+
+    it("hands Save as recipe the pins, so a changed copy keeps them", async () => {
+      const wrapper = await openPinned();
+      wrapper.vm.prompt = "snow";
+      wrapper.vm.saveOpen = true;
+      await wrapper.vm.$nextTick();
+      expect(wrapper.findComponent({ name: "SaveRecipeDialog" }).props("models")).toEqual(
+        [PIN, VAE],
+      );
+    });
+  });
+
+  it("hands Save as recipe an emptied negative prompt, and none it never had", async () => {
+    const saved = (wrapper) => wrapper.vm.thisSave.negative;
+    expect(saved(await mountRun())).toBe(null);
+    getPictureRecipe.mockResolvedValue({
+      available: true,
+      workflow_id: KEY,
+      positive_prompt: "a rainy tram platform",
+      negative_prompt: "blurry",
+      settings: {},
+      lora_slots: [],
+    });
+    const wrapper = await mountRun();
+    expect(saved(wrapper)).toBe("blurry");
+    wrapper.vm.negative = "";
+    expect(saved(wrapper)).toBe("");
+    wrapper.vm.saveOpen = true;
+    await wrapper.vm.$nextTick();
+    expect(wrapper.findComponent({ name: "SaveRecipeDialog" }).props("negative")).toBe("");
   });
 
   it("offers seed variance as a stage, named as the rail names it", async () => {
@@ -6276,6 +6417,34 @@ describe("Save what you ran", () => {
   });
 });
 
+describe("the set the last run was filed to", () => {
+  const LAST_SET = "pixlstash:runDialogSetId";
+  beforeEach(() => localStorage.setItem(LAST_SET, "7"));
+  afterEach(() => localStorage.removeItem(LAST_SET));
+
+  async function ranInto() {
+    const wrapper = await mountRun({ kind: "card", workflowId: KEY });
+    await wrapper.vm.submit();
+    return runWorkflowCard.mock.calls[0][0].destination?.set_id;
+  }
+
+  it("is not asked for once that set has been deleted", async () => {
+    listPictureSets.mockResolvedValue([{ id: 8, name: "Portraits" }]);
+    expect(await ranInto()).toBe(undefined);
+  });
+
+  it("is kept while it exists, and when the sets could not be read", async () => {
+    listPictureSets.mockResolvedValue([{ id: 7, name: "Portraits" }]);
+    expect(await ranInto()).toBe(7);
+
+    // The list read before knows nothing of a set another window made.
+    localStorage.setItem(LAST_SET, "9");
+    runWorkflowCard.mockClear();
+    listPictureSets.mockRejectedValue(new Error("offline"));
+    expect(await ranInto()).toBe(9);
+  });
+});
+
 describe("a LoRA row's ×, for the keyboard", () => {
   // The × goes with its row, and focus with it: to the page, unless it is
   // handed on. To the × that moved up, else to Add LoRA.
@@ -7870,5 +8039,165 @@ describe("Detail face", () => {
       expect(body.add_loras).toHaveLength(1);
       expect(body.expression).toBe("a frown");
     });
+  });
+});
+
+describe("a LoRA Comfy Cloud does not have", () => {
+  const SHA = "c".repeat(64);
+  const upload = (status, extra = {}) => ({
+    id: "u1",
+    sha256: SHA,
+    file: "character.safetensors",
+    status,
+    error: "",
+    ...extra,
+  });
+  const answer = (...reasons) => ({
+    ok: !reasons.length,
+    runs: 1,
+    groups: [{ workflow_id: KEY, reasons }],
+  });
+  const missing = (extra = { upload_sha256: SHA }) =>
+    answer({
+      code: "missing_models",
+      models: [{ file: "character.safetensors", folder: "loras", on_cloud: false, ...extra }],
+    });
+  const uploading = () =>
+    answer({
+      code: "models_downloading",
+      models: [{ file: "character.safetensors", percent: 40, uploading: true }],
+    });
+
+  async function pressed() {
+    preflightWorkflowRun.mockResolvedValue(missing());
+    uploadCloudLora.mockResolvedValue(upload("running"));
+    const wrapper = await mountRun();
+    vi.spyOn(useTasksStore(), "nudge").mockImplementation(() => {});
+    expect(wrapper.vm.canRun).toBe(true);
+    expect(wrapper.vm.runLabel).toMatch(/^Upload and run/);
+    const [note] = wrapper.vm.runNotes;
+    expect(readReason(note)).toMatchObject({ lead: "LoRA supported:", ok: true });
+    expect(wrapper.vm.runNotes).toHaveLength(1);
+    await wrapper.vm.submit();
+    await flushPromises();
+    expect(uploadCloudLora.mock.calls).toEqual([[SHA]]);
+    expect(runWorkflowCard).not.toHaveBeenCalled();
+    expect(wrapper.vm.canRun).toBe(false);
+    return wrapper;
+  }
+
+  it("is uploaded by Run, which starts once it is there", async () => {
+    const wrapper = await pressed();
+    // A poll that does not list it yet: the server says it is on its way.
+    preflightWorkflowRun.mockResolvedValue(uploading());
+    useTasksStore().cloudUploads = [];
+    await flushPromises();
+    expect(runWorkflowCard).not.toHaveBeenCalled();
+    preflightWorkflowRun.mockResolvedValue(answer());
+    useTasksStore().cloudUploads = [upload("done")];
+    await flushPromises();
+    expect(runWorkflowCard).toHaveBeenCalledTimes(1);
+    expect(uploadCloudLora).toHaveBeenCalledTimes(1);
+    expect(wrapper.vm.submitError).toBe("");
+  });
+
+  it("runs nothing when the upload fails, and says why", async () => {
+    const wrapper = await pressed();
+    useTasksStore().cloudUploads = [upload("failed", { error: "No room." })];
+    await flushPromises();
+    expect(runWorkflowCard).not.toHaveBeenCalled();
+    expect(wrapper.vm.submitError).toBe("Nothing was run: No room.");
+    expect(wrapper.vm.canRun).toBe(true);
+    // It is about the workflow left, not the one just chosen.
+    wrapper.vm.workflowId = OTHER;
+    await flushPromises();
+    expect(wrapper.vm.submitError).toBe("");
+  });
+
+  it("does not upload again when Comfy Cloud still does not list it", async () => {
+    const wrapper = await pressed();
+    useTasksStore().cloudUploads = [upload("done")];
+    await flushPromises();
+    expect(runWorkflowCard).not.toHaveBeenCalled();
+    expect(uploadCloudLora).toHaveBeenCalledTimes(1);
+    expect(wrapper.vm.submitError).toContain("does not list it yet");
+  });
+
+  it("runs nothing once the window is closed", async () => {
+    const wrapper = await pressed();
+    // Closed while the last check is still out.
+    let checked;
+    preflightWorkflowRun.mockReturnValue(new Promise((done) => (checked = done)));
+    useTasksStore().cloudUploads = [upload("done")];
+    await flushPromises();
+    wrapper.unmount();
+    checked(answer());
+    await flushPromises();
+    expect(runWorkflowCard).not.toHaveBeenCalled();
+  });
+
+  it("never uploads the last workflow's LoRA for the one just chosen", async () => {
+    preflightWorkflowRun.mockResolvedValue(missing());
+    const wrapper = await mountRun();
+    preflightWorkflowRun.mockReturnValue(new Promise(() => {}));
+    wrapper.vm.workflowId = OTHER;
+    await flushPromises();
+    expect(wrapper.vm.toUpload.size).toBe(0);
+    void wrapper.vm.submit();
+    await flushPromises();
+    expect(uploadCloudLora).not.toHaveBeenCalled();
+  });
+
+  it("asks again before it uploads, and sends no file it did not name", async () => {
+    preflightWorkflowRun.mockResolvedValue(missing());
+    const wrapper = await mountRun();
+    preflightWorkflowRun.mockResolvedValue(missing({ upload_sha256: "d".repeat(64) }));
+    await wrapper.vm.submit();
+    await flushPromises();
+    expect(uploadCloudLora).not.toHaveBeenCalled();
+    expect(runWorkflowCard).not.toHaveBeenCalled();
+    expect(wrapper.vm.submitError).toContain("have changed");
+  });
+
+  it("takes no edits while it uploads: what was pressed is what runs", async () => {
+    const wrapper = await pressed();
+    const fields = wrapper.findAllComponents({ name: "AppSelect" });
+    expect(fields.length).toBeGreaterThan(0);
+    expect(wrapper.vm.busy).toBe(true);
+    expect(fields.every((field) => field.attributes("disabled") === "true")).toBe(true);
+    // Closing ends the wait, so that one stays open.
+    expect(wrapper.vm.close()).toBe(true);
+    useTasksStore().cloudUploads = [upload("failed", { error: "No room." })];
+    await flushPromises();
+    expect(wrapper.vm.busy).toBe(false);
+  });
+
+  it("runs nothing for the account that signs in next", async () => {
+    await pressed();
+    preflightWorkflowRun.mockResolvedValue(answer());
+    // The task list drops its uploads with the session, which ends the wait.
+    notifySessionReset("logout");
+    await flushPromises();
+    expect(runWorkflowCard).not.toHaveBeenCalled();
+  });
+
+  it("says a plan without own LoRAs, not a missing file, and how to fix it", async () => {
+    preflightWorkflowRun.mockResolvedValue(
+      missing({ upload_refused: "Your plan.", upload_needs_plan: true }),
+    );
+    const wrapper = await mountRun();
+    expect(wrapper.vm.canRun).toBe(false);
+    const said = wrapper.vm.runNotes.map(readReason);
+    expect(said).toHaveLength(1);
+    expect(said[0]).toMatchObject({ lead: "LoRA not supported:", fix: FIX_CLOUD_PLAN });
+    expect(said[0].text).toContain("Sign up for Creator or Pro");
+  });
+
+  it("still stops the run when one file cannot be uploaded", async () => {
+    preflightWorkflowRun.mockResolvedValue(missing({}));
+    const wrapper = await mountRun();
+    expect(wrapper.vm.canRun).toBe(false);
+    await wrapper.vm.submit();
+    expect(uploadCloudLora).not.toHaveBeenCalled();
   });
 });

@@ -4,7 +4,7 @@
     :size="faceDetail && !severalFaces ? 'md' : 'lg'"
     :title="title"
     :subtitle="subtitle"
-    :persistent="submitting || dirty"
+    :persistent="busy || dirty"
     @close="close"
     @accept="severalFaces && submit()"
     @keydown.esc="!isImeKey($event) && onEscape($event)"
@@ -77,7 +77,7 @@
               hide-label
               compact
               :options="targetOptions"
-              :disabled="submitting"
+              :disabled="busy"
             />
           </dd>
           <dd v-else-if="!picksDestination">{{ destinationLine }}</dd>
@@ -137,7 +137,7 @@
                     variant="ghost"
                     data-focus="undo"
                     :aria-label="`Link the pictures to ${row.name} again`"
-                    :disabled="submitting"
+                    :disabled="busy"
                     @click="restorePerson(row)"
                   >
                     Undo
@@ -151,7 +151,7 @@
                         ? `Do not link the pictures to ${row.name}; their LoRA still runs`
                         : `Do not link the pictures to ${row.name}`
                     "
-                    :disabled="submitting"
+                    :disabled="busy"
                     @click="removePerson(row)"
                   />
                 </li>
@@ -164,7 +164,7 @@
                 hide-label
                 compact
                 :options="addOptions"
-                :disabled="submitting"
+                :disabled="busy"
                 @update:model-value="addPerson"
               />
               <p v-if="ofPeopleIds.length > 1" class="rund-note">
@@ -324,7 +324,7 @@
                     hide-label
                     compact
                     :options="faceLoraOptions(openLoraRow)"
-                    :disabled="submitting"
+                    :disabled="busy"
                   />
                   <AppInput
                     v-model.number="openLoraRow.strength"
@@ -332,7 +332,7 @@
                     type="number"
                     min="-10"
                     max="10"
-                    :disabled="submitting"
+                    :disabled="busy"
                     @keydown.stop
                   />
                 </div>
@@ -358,7 +358,7 @@
                   hide-label
                   :rows="2"
                   :maxlength="MAX_EXPRESSION"
-                  :disabled="submitting"
+                  :disabled="busy"
                   @keydown.stop
                 />
               </div>
@@ -407,7 +407,7 @@
                         step="0.05"
                         :value="redrawOf(openFace)"
                         :aria-valuetext="redrawOf(openFace).toFixed(2)"
-                        :disabled="submitting"
+                        :disabled="busy"
                         @input="setRedraw($event.target.value)"
                       />
                       <span class="rund-range-ends" aria-hidden="true">
@@ -429,7 +429,7 @@
                         :max="FACE_BLEND_MAX"
                         step="0.01"
                         :aria-valuetext="faceBlendText"
-                        :disabled="submitting"
+                        :disabled="busy"
                       />
                       <span class="rund-range-ends" aria-hidden="true">
                         <span>Hard edge</span><span>Fades out wider</span>
@@ -445,7 +445,7 @@
                     ref="undoBothButton"
                     size="sm"
                     variant="ghost"
-                    :disabled="submitting"
+                    :disabled="busy"
                     data-testid="rund-both-undo"
                     @click="undoBoth"
                   >
@@ -456,7 +456,7 @@
                     size="sm"
                     :icon-left="slidersSame ? 'check' : ''"
                     :aria-disabled="slidersSame ? 'true' : undefined"
-                    :disabled="submitting"
+                    :disabled="busy"
                     data-testid="rund-both-apply"
                     @click="applyBoth"
                   >
@@ -482,7 +482,7 @@
                     class="rund-box"
                     type="checkbox"
                     :checked="runValue(field) === true"
-                    :disabled="submitting"
+                    :disabled="busy"
                     @change="setValue(field, $event.target.checked)"
                   />
                   <label :for="`${checkId}-${address(field)}`">{{
@@ -495,7 +495,7 @@
                     v-model="stack"
                     class="rund-box"
                     type="checkbox"
-                    :disabled="submitting"
+                    :disabled="busy"
                   />
                   <label :for="stackId">Stack with the original</label>
                 </div>
@@ -508,7 +508,7 @@
                   type="number"
                   min="1"
                   :max="String(MAX_COUNT)"
-                  :disabled="submitting"
+                  :disabled="busy"
                   @keydown.stop
                 />
               </div>
@@ -519,7 +519,7 @@
                   label="New pictures go to"
                   hide-label
                   :options="targetOptions"
-                  :disabled="submitting"
+                  :disabled="busy"
                   data-testid="rund-face-destination"
                 />
               </div>
@@ -567,7 +567,7 @@
               variant="ghost"
               icon-left="sitemap-outline"
               tooltip="Close this and show the workflow in the Workflows view"
-              :disabled="submitting || Boolean(saving)"
+              :disabled="busy || Boolean(saving)"
               @click="openInWorkflows"
             >
               Open in Workflows
@@ -579,7 +579,7 @@
             hide-label
             compact
             :options="workflowOptions"
-            :disabled="submitting"
+            :disabled="busy"
           />
         </div>
 
@@ -724,7 +724,7 @@
             label="Prompt"
             :placeholder="isEdit ? 'Describe the change, e.g. make it night time' : ''"
             :rows="3"
-            :disabled="submitting"
+            :disabled="busy"
             :highlight="personTriggers.map((trigger) => trigger.word)"
             @update:model-value="typePrompt"
             @keydown.stop
@@ -760,7 +760,7 @@
                   class="rund-trigger-add"
                   size="sm"
                   :aria-label="add.hint"
-                  :disabled="submitting"
+                  :disabled="busy"
                   @click="addTriggers(add.words)"
                 >
                   {{ add.label }}
@@ -776,7 +776,7 @@
             :assist="graphPrompt?.assist || null"
             :model="photoLook"
             :words="prompt"
-            :disabled="submitting"
+            :disabled="busy"
             @change="runPreflight()"
           />
           <!-- A language model rewrites this prompt before the encoder reads
@@ -792,7 +792,7 @@
                 type="checkbox"
                 data-testid="rund-enhance"
                 :checked="enhancePrompt"
-                :disabled="submitting"
+                :disabled="busy"
                 :aria-describedby="`${enhanceId}-hint`"
                 @change="setEnhancePrompt($event.target.checked)"
               />
@@ -816,7 +816,7 @@
                 type="checkbox"
                 data-testid="rund-blank"
                 :checked="blankPicture"
-                :disabled="submitting"
+                :disabled="busy"
                 :aria-describedby="`${blankId}-hint`"
                 @change="setBlankPicture($event.target.checked)"
               />
@@ -837,7 +837,7 @@
                 type="checkbox"
                 data-testid="rund-lightning"
                 :checked="lightning"
-                :disabled="submitting"
+                :disabled="busy"
                 :aria-describedby="`${lightningId}-hint`"
                 @change="setLightning($event.target.checked)"
               />
@@ -884,7 +884,7 @@
             :people="personTiles"
             :model-value="chosenPersonIds"
             :fixed-id="fixedPerson?.id ?? null"
-            :disabled="submitting"
+            :disabled="busy"
             aria-label="Person"
             @toggle="pickPerson"
           />
@@ -917,7 +917,7 @@
               size="sm"
               data-focus="back"
               :aria-label="`Put ${rowName(row)} back`"
-              :disabled="submitting"
+              :disabled="busy"
               @click="useGraphLora(row)"
             >
               Put back
@@ -930,7 +930,7 @@
               hide-label
               compact
               :options="optionsFor(row)"
-              :disabled="submitting"
+              :disabled="busy"
               @update:model-value="(sha256) => sha256 || resetLora(row)"
             />
             <AppInput
@@ -939,7 +939,7 @@
               type="number"
               min="-10"
               max="10"
-              :disabled="submitting || holdsUnnamedFile(row)"
+              :disabled="busy || holdsUnnamedFile(row)"
               @keydown.stop
             />
             <!-- One gesture, ×, on either kind of row. A row the owner ADDED
@@ -952,7 +952,7 @@
               icon="close"
               data-focus="remove"
               :tooltip="row.added ? `Remove LoRA ${index + 1}` : `Remove ${rowName(row)}`"
-              :disabled="submitting"
+              :disabled="busy"
               @click="row.added ? removeLora(index) : skipGraphLora(row)"
             />
           </div>
@@ -996,7 +996,7 @@
               hide-label
               compact
               :options="row.person == null ? adapterOptions : personLoraOptions(row)"
-              :disabled="submitting"
+              :disabled="busy"
             />
             <AppInput
               v-model.number="row.strength"
@@ -1004,7 +1004,7 @@
               type="number"
               min="-10"
               max="10"
-              :disabled="submitting"
+              :disabled="busy"
               @keydown.stop
             />
             <!-- Not on a fixed person's row: the popup was opened to make
@@ -1014,7 +1014,7 @@
               class="rund-lora-act"
               icon="close"
               :tooltip="`Remove ${addedRowName(row, index)}`"
-              :disabled="submitting"
+              :disabled="busy"
               @click="removeAddedLora(index)"
             />
           </div>
@@ -1026,7 +1026,7 @@
             size="sm"
             icon-left="plus"
             data-focus="add-lora"
-            :disabled="submitting"
+            :disabled="busy"
             @click="addLora"
           >
             Add LoRA
@@ -1050,7 +1050,7 @@
               :model-value="currentValue(field)"
               :aria-label="field.label"
               type="number"
-              :disabled="submitting"
+              :disabled="busy"
               @update:model-value="(v) => typeValue(field, v)"
               @blur="settleDraft(field)"
               @keydown.stop
@@ -1072,7 +1072,7 @@
             :model-value="currentValue(field)"
             :aria-label="field.label"
             type="number"
-            :disabled="submitting"
+            :disabled="busy"
             @update:model-value="(v) => typeValue(field, v)"
             @blur="settleDraft(field)"
             @keydown.stop
@@ -1114,7 +1114,7 @@
             hide-label
             compact
             :options="choicesFor(formOptions, field, currentValue(field))"
-            :disabled="submitting"
+            :disabled="busy"
             data-testid="rund-param-choice"
             @update:model-value="(v) => typeValue(field, v)"
           />
@@ -1122,7 +1122,7 @@
             v-else
             :model-value="String(currentValue(field))"
             :aria-label="field.label"
-            :disabled="submitting"
+            :disabled="busy"
             @update:model-value="(v) => typeValue(field, v)"
             @blur="settleDraft(field)"
             @keydown.stop
@@ -1145,7 +1145,7 @@
             hide-label
             compact
             :options="fix.options"
-            :disabled="submitting"
+            :disabled="busy"
           />
           <p class="rund-note">
             {{ fix.value }} is not in this ComfyUI, so this run uses the one
@@ -1161,7 +1161,7 @@
             type="number"
             min="1"
             :max="String(MAX_COUNT)"
-            :disabled="submitting"
+            :disabled="busy"
             @keydown.stop
           />
         </div>
@@ -1174,7 +1174,7 @@
             hide-label
             compact
             :options="seedOptions"
-            :disabled="submitting"
+            :disabled="busy"
           />
           <!-- Deliberately a TEXT field: `type="number"` hands back a
                `Number`, which is exactly the rounding this avoids. -->
@@ -1184,7 +1184,7 @@
             aria-label="Seed"
             mono
             :error="seedError"
-            :disabled="submitting"
+            :disabled="busy"
             @keydown.stop
           />
         </div>
@@ -1213,7 +1213,7 @@
             v-model="stack"
             class="rund-box"
             type="checkbox"
-            :disabled="submitting"
+            :disabled="busy"
           />
           <label :for="stackId">Stack new pictures with the ones they came from</label>
         </div>
@@ -1237,7 +1237,7 @@
               class="rund-box"
               type="checkbox"
               :checked="stageOn(stage.name)"
-              :disabled="submitting"
+              :disabled="busy"
               @change="setStage(stage.name, $event.target.checked)"
             />
             <label :for="`${stageId}-${stage.name}`"
@@ -1263,7 +1263,7 @@
               type="checkbox"
               data-testid="rund-added-upscale"
               :checked="addedUpscale"
-              :disabled="submitting"
+              :disabled="busy"
               @change="setAddedUpscale($event.target.checked)"
             />
             <label :for="`${stageId}-added-upscale`"
@@ -1279,7 +1279,7 @@
               v-if="addedUpscale"
               class="rund-upscale-choice"
               :size="outputSize"
-              :disabled="submitting"
+              :disabled="busy"
             />
           </div>
         </fieldset>
@@ -1313,7 +1313,7 @@
             hide-label
             compact
             :options="checkpointOptions"
-            :disabled="submitting"
+            :disabled="busy"
             @update:model-value="pickCheckpoint"
           />
           <AppInput
@@ -1321,7 +1321,7 @@
             :model-value="checkpointValue"
             aria-label="Checkpoint"
             mono
-            :disabled="submitting"
+            :disabled="busy"
             @update:model-value="setCheckpoint"
             @keydown.stop
           />
@@ -1356,7 +1356,7 @@
             hide-label
             compact
             :options="modelOptions(row)"
-            :disabled="submitting"
+            :disabled="busy"
             @update:model-value="(file) => pickModel(row, file)"
           />
           <span v-else class="rund-fixed-value" :title="modelValue(row)">{{
@@ -1383,7 +1383,7 @@
               v-model="negative"
               label="Negative prompt"
               :rows="2"
-              :disabled="submitting"
+              :disabled="busy"
               @keydown.stop
             />
           </details>
@@ -1426,7 +1426,7 @@
                 size="sm"
                 variant="ghost"
                 :loading="freeing === address(field)"
-                :disabled="submitting || Boolean(freeing)"
+                :disabled="busy || Boolean(freeing)"
                 :aria-label="`Set ${field.label} each run`"
                 @click="freeField(field)"
               >
@@ -1460,7 +1460,7 @@
         <div
           v-if="runNotes.length"
           class="rund-f rund-f--4 rund-reasons"
-          :role="shownRefusals.length ? 'alert' : 'status'"
+          :role="reasonsBlock(reasons) && runBlocker ? 'alert' : 'status'"
         >
         <RunReasonNotice
           v-for="(reason, index) in runNotes"
@@ -1473,6 +1473,14 @@
           @edit-loras="editLoras"
         />
         </div>
+        <p
+          v-if="uploadNote"
+          class="rund-f rund-f--4 rund-note"
+          role="status"
+          data-testid="rund-upload-note"
+        >
+          {{ uploadNote }}
+        </p>
         <p v-if="submitError" class="rund-f rund-f--4 rund-note rund-note--bad" role="alert">
           {{ submitError }}
         </p>
@@ -1550,7 +1558,7 @@
           <AppButton
             ref="asNewButton"
             size="sm"
-            :disabled="submitting || Boolean(saving)"
+            :disabled="busy || Boolean(saving)"
             @click="askName"
           >
             Save as new…
@@ -1563,7 +1571,7 @@
             size="sm"
             icon-left="content-save-outline"
             :loading="saving === 'save'"
-            :disabled="submitting"
+            :disabled="busy"
             :class="{ 'run-refused': Boolean(saveClosed) }"
             :aria-disabled="saveClosed ? 'true' : undefined"
             :aria-describedby="saveClosed ? saveReasonId : undefined"
@@ -1684,7 +1692,7 @@
       <AppButton
         v-if="!faceDetail"
         :icon-left="keptAs ? 'check' : 'bookmark-plus-outline'"
-        :disabled="!activeKey || !formRead || submitting || Boolean(saving)"
+        :disabled="!activeKey || !formRead || busy || Boolean(saving)"
         :aria-disabled="keptAs ? 'true' : undefined"
         :aria-describedby="keptAs ? savedReasonId : undefined"
         @click="onSave"
@@ -1704,13 +1712,24 @@
         data-testid="rund-open-comfyui"
         :tooltip="openTip"
         :loading="opening"
-        :disabled="!activeKey || !formRead || submitting || Boolean(saving)"
+        :disabled="!activeKey || !formRead || busy || Boolean(saving)"
         :class="{ 'run-refused': Boolean(openRefusal) }"
         :aria-disabled="openRefusal ? 'true' : undefined"
         @click="openInComfyui"
       >
         <template #icon="{ size }"><ComfyuiIcon :size="size" /></template>
         Open in ComfyUI
+      </AppButton>
+      <!-- Comfy Cloud reads no run of ours: the workflow opens as it is. -->
+      <AppButton
+        v-else-if="onComfyCloud && !faceDetail"
+        data-testid="rund-open-cloud"
+        tooltip="Opens the workflow on Comfy Cloud, without these settings. What you save there comes back here"
+        :disabled="!activeKey || !formRead || busy || Boolean(saving)"
+        @click="openWorkflowInComfyui(activeKey)"
+      >
+        <template #icon="{ size }"><ComfyuiIcon :size="size" /></template>
+        Open on Comfy Cloud
       </AppButton>
       <span class="rund-sp" />
       <AppButton
@@ -1727,7 +1746,7 @@
         variant="primary"
         icon-left="play"
         :key-hint="severalFaces ? 'enter' : ''"
-        :loading="submitting"
+        :loading="busy"
         :class="{ 'run-refused': !canRun }"
         :aria-disabled="canRun ? undefined : 'true'"
         :aria-describedby="runWhyId"
@@ -1744,10 +1763,10 @@
   <SaveRecipeDialog
     v-if="saveOpen"
     :workflow-id="activeKey"
-    :models="formChanges.models.length ? runModels : null"
+    :models="recipeModels"
     :suggested-name="card?.name || ''"
     :prompt="prompt"
-    :negative="negative"
+    :negative="recipeNegative"
     :loras="recipeLoras"
     :overrides="recipeOverrides"
     :seed="seedMode === 'fixed' ? String(seed).trim() : ''"
@@ -1798,6 +1817,7 @@ import {
   onBeforeUnmount,
   reactive,
   ref,
+  shallowRef,
   useId,
   watch,
 } from "vue";
@@ -1807,7 +1827,7 @@ import FieldLabel from "../widgets/FieldLabel.vue";
 import Segmented from "../widgets/Segmented.vue";
 
 import { characterThumbnailUrl } from "../../api/characters";
-import { getPictureRecipe } from "../../api/comfyui";
+import { getPictureRecipe, uploadCloudLora } from "../../api/comfyui";
 import { fetchWorkflowSets, listAdapters } from "../../api/modelShelf";
 import { pictureThumbnailUrl } from "../../api/pictures";
 import { stackMemberIds } from "../../utils/stackMembers";
@@ -1828,7 +1848,7 @@ import {
   setWorkflowPins,
   workflowCoverUrl,
 } from "../../api/workflows";
-import { useComfyuiOpen } from "../../composables/useComfyuiOpen";
+import { openWorkflowInComfyui, useComfyuiOpen } from "../../composables/useComfyuiOpen";
 import { useModelPickUp } from "../../composables/useModelPickUp";
 import { usePromptAssist } from "../../composables/usePromptAssist";
 import { useEntityListsStore } from "../../stores/useEntityListsStore";
@@ -1839,7 +1859,9 @@ import { useUpscaleStore } from "../../stores/useUpscaleStore";
 import { useTasksStore } from "../../stores/useTasksStore";
 import { useWorkflowsStore } from "../../stores/useWorkflowsStore";
 import { useWorkflowOperationsStore } from "../../stores/useWorkflowOperationsStore";
+import { onSessionReset } from "../../utils/apiClient";
 import { errorMessage } from "../../utils/apiError";
+import { isComfyCloud } from "../../utils/comfyCloud";
 import { comfyuiLink } from "../../utils/comfyuiLink";
 import { normalizeRunId } from "../../utils/gpuMemory";
 import { focusLater } from "../../utils/dom";
@@ -1882,12 +1904,15 @@ import {
 } from "../../utils/workflowPins";
 import {
   MISSING_CHOICES,
+  MISSING_MODELS,
+  MODELS_DOWNLOADING,
   PICTURE_INPUT_UNFILLED,
   LORAS_BYPASSED,
   reasonsBlock,
   STAGE_LABELS,
   repairNotices,
   unplacedNotice,
+  withCloudLoras,
 } from "../../utils/runReasons";
 import PersonPicker from "./PersonPicker.vue";
 import SaveRecipeDialog from "./SaveRecipeDialog.vue";
@@ -1979,6 +2004,11 @@ const loading = ref(false);
 const loadFailed = ref("");
 const loadFailedLine = ref(null);
 const submitting = ref(false);
+/** The LoRAs (digest to file) this run waits for on their way there, or null. */
+// Shallow: a wait that ended is told from a new one by which map this is.
+const sending = shallowRef(null);
+/** Queuing, or uploading first: what was pressed is what runs, so no edits. */
+const busy = computed(() => submitting.value || Boolean(sending.value));
 const submitError = ref("");
 const preflighting = ref(false);
 const preflightError = ref("");
@@ -2272,6 +2302,10 @@ async function switchCard(key, keepEdits) {
   clearPicks();
   pictureInputs.value = [];
   inputsKey.value = "";
+  // Refusals, and the LoRAs to upload, of the card being left.
+  reasons.value = [];
+  bypassed.value = [];
+  submitError.value = "";
   try {
     if (await readWorkflow(key, keepEdits)) await runPreflight();
   } catch (err) {
@@ -2607,11 +2641,34 @@ function inPlaceOf(file) {
   return savedReplacement(file)?.now || file;
 }
 
-/** The checkpoint the recipe names: the picture's own, else the default's. */
+/**
+ * The models the saved recipe pins over the workflow's default recipe, while
+ * the form is still on the workflow it was saved from: a pin names a loader by
+ * address, which says nothing about another workflow's.
+ */
+const recipePins = computed(() =>
+  savedRecipe.value && activeKey.value === props.source?.workflowId
+    ? savedRecipe.value.models || []
+    : [],
+);
+
+/** A pin's file, or its digest where it names the model by that. */
+const pinName = (pin) => pin?.filename ?? pin?.sha256;
+
+/**
+ * The checkpoint the recipe names: the saved recipe's pin, else the picture's
+ * own, else the default's. The row stands for every loader of its file, so a
+ * pin on only some of them is not the row's: it is sent for its own loader.
+ */
 const checkpointNamed = computed(() => {
-  const own = runsOwnWorkflow.value
-    ? recipe.value?.settings?.[CHECKPOINT_INPUT]
-    : null;
+  const pinned = new Set(
+    checkpointModels.value.map((model) =>
+      pinName(recipePins.value.find((pin) => pin.address === model.address)),
+    ),
+  );
+  const own =
+    (pinned.size === 1 && [...pinned][0]) ||
+    (runsOwnWorkflow.value ? recipe.value?.settings?.[CHECKPOINT_INPUT] : null);
   return String(own || checkpointModel.value?.filename || "");
 });
 /** The owner's saved replacement for that checkpoint, or null. */
@@ -2639,20 +2696,39 @@ function setCheckpoint(raw, typed = true) {
 const checkpointRunModels = computed(() =>
   checkpointModel.value && checkpointValue.value && !checkpointFiles.value
     ? // Every loader of the one file: two loaders of it read as one row.
-      checkpointModels.value.map((model) => ({
-        address: model.address,
-        filename: checkpointValue.value,
-      }))
+      checkpointModels.value.map((model) =>
+        // A recipe's pin by digest goes back as a digest, not as a file name.
+        recipePins.value.some(
+          (pin) => pin.sha256 && pin.sha256 === checkpointValue.value,
+        )
+          ? { address: model.address, sha256: checkpointValue.value }
+          : { address: model.address, filename: checkpointValue.value },
+      )
     : [],
 );
 /**
- * Every model this run names: the checkpoint row, with the other rows the
- * owner changed and the picks still waiting in the Workflow tab on top.
+ * Every model this run names: the checkpoint row, the saved recipe's pins that
+ * row does not show, and on top the other rows the owner changed and the picks
+ * still waiting in the Workflow tab. The pins are sent because a request that
+ * names any model replaces the recipe's whole list.
  */
-const runModels = computed(
-  () =>
-    over({ models: checkpointRunModels.value }, { models: runChanges.value.models })
-      .models,
+const runModels = computed(() => {
+  const row = checkpointRunModels.value;
+  const shown = (pin) =>
+    pinName(pin) === checkpointNamed.value &&
+    row.some((model) => model.address === pin.address);
+  const models = recipePins.value.filter((pin) => !shown(pin));
+  return over(over({ models: row }, { models }), { models: runChanges.value.models })
+    .models;
+});
+/**
+ * The models a saved recipe would pin: all of the run's when the owner changed
+ * one here or the recipe this opened on pins one, else none.
+ */
+const recipeModels = computed(() =>
+  formChanges.value.models.length || recipePins.value.length
+    ? runModels.value
+    : [],
 );
 
 /** ComfyUI's folders for a base model, as `missing_models` names them. */
@@ -2900,7 +2976,7 @@ const samplerOptions = computed(() =>
   SAMPLER_CHOICES.map((o) => ({
     ...o,
     testid: `rund-sampler-${o.id}`,
-    disabled: submitting.value,
+    disabled: busy.value,
   })),
 );
 
@@ -3505,7 +3581,7 @@ const canSaveRecipe = computed(
     !severalFaces.value &&
     Boolean(activeKey.value) &&
     formRead.value &&
-    !submitting.value &&
+    !busy.value &&
     !saving.value &&
     !keptAs.value,
 );
@@ -3513,7 +3589,7 @@ const canOpenNow = computed(
   () =>
     Boolean(activeKey.value) &&
     formRead.value &&
-    !submitting.value &&
+    !busy.value &&
     !saving.value &&
     !openRefusal.value &&
     !opening.value,
@@ -3636,6 +3712,16 @@ const baseNegative = computed(
 );
 
 /**
+ * The negative prompt as a recipe keeps it: `""` is one the owner emptied, so
+ * the recipe runs without it; `null` leaves the workflow's own alone.
+ */
+const recipeNegative = computed(() => {
+  if (negative.value.trim()) return negative.value;
+  const emptied = baseNegative.value && !negativeUnset.value;
+  return emptied || savedRecipe.value?.negative === "" ? "" : null;
+});
+
+/**
  * The LoRAs as a recipe keeps them: by name and strength, not by slot.
  *
  * A row the shelf could name goes by its digest, which finds it again after a
@@ -3714,11 +3800,12 @@ const savedReasonId = useId();
  */
 const thisSave = computed(() => ({
   prompt: prompt.value,
-  negative: negative.value,
+  negative: recipeNegative.value,
   loras: recipeLoras.value,
   overrides: Object.fromEntries(
     recipeOverrides.value.map((row) => [row.address, row.value]),
   ),
+  models: recipeModels.value,
 }));
 
 /**
@@ -3760,7 +3847,7 @@ watch(
 
 /** The gesture, refused here rather than by a `disabled` nobody can reach. */
 function onSave() {
-  if (keptAs.value || !activeKey.value || submitting.value) return;
+  if (keptAs.value || !activeKey.value || busy.value) return;
   saveOpen.value = true;
 }
 
@@ -4485,6 +4572,37 @@ const seedError = computed(() => {
   return BigInt(text) > MAX_SEED ? "That is larger than ComfyUI's biggest seed." : "";
 });
 
+/** A refusal that Run ends by itself: each file it names can be uploaded. */
+function onlyNeedsUpload(reason) {
+  return (
+    reason?.code === MISSING_MODELS &&
+    Boolean(reason.models?.length) &&
+    reason.models.every((model) => model.upload_sha256)
+  );
+}
+/**
+ * The LoRAs Run sends to Comfy Cloud before it runs, once each: the missing
+ * ones, and the ones the run would otherwise go ahead without.
+ */
+const toUpload = computed(() => {
+  const files = new Map();
+  for (const note of [...shownRefusals.value, ...bypassed.value]) {
+    for (const model of note.models || []) {
+      if (model.upload_sha256) files.set(model.upload_sha256, model.file);
+    }
+  }
+  return files;
+});
+/** Whether every upload in `sending` was asked for, so the wait can end. */
+let allAsked = false;
+
+const uploadNote = computed(() => {
+  const names = [...(sending.value || new Map()).values()].map(loraStem).join(", ");
+  return names
+    ? `Uploading ${names} to Comfy Cloud. The run starts when it is there. Closing this window stops the run, not the upload.`
+    : "";
+});
+
 const runBlocker = computed(() => {
   if (!activeKey.value) {
     return loraFitNote.value === NO_SHARED_DETAILER
@@ -4508,7 +4626,8 @@ const runBlocker = computed(() => {
     const titles = unfilledInputs.value.map(inputTitle).join(", ");
     return `Choose a picture for ${titles} first.`;
   }
-  if (reasonsBlock(reasons.value)) return "This run cannot start; see below.";
+  if (reasonsBlock(reasons.value.filter((reason) => !onlyNeedsUpload(reason))))
+    return "This run cannot start; see below.";
   return "";
 });
 /**
@@ -4524,7 +4643,11 @@ const runWait = computed(() => {
   return saving.value ? "Run waits for the save to finish." : "";
 });
 const canRun = computed(
-  () => formRead.value && !saving.value && !runBlocker.value && !submitting.value,
+  () =>
+    formRead.value &&
+    !saving.value &&
+    !runBlocker.value &&
+    !busy.value,
 );
 /** The sentence that says why Run does nothing, wherever it is printed. */
 const runWhyId = computed(() => {
@@ -4541,7 +4664,9 @@ const shownRefusals = computed(() =>
   reasons.value.filter((reason) => reason?.code !== PICTURE_INPUT_UNFILLED),
 );
 /** One list on screen: the refusals first, then what the run will do anyway. */
-const runNotes = computed(() => [...shownRefusals.value, ...bypassed.value]);
+const runNotes = computed(() =>
+  withCloudLoras([...shownRefusals.value, ...bypassed.value]),
+);
 
 // ── The other models (#1850) ──────────────────────────────────────────────
 
@@ -4943,7 +5068,7 @@ function tellSaved(key, savedAs = "") {
  * again and the chips go; prompt, seed, count, people and pictures stay.
  */
 async function saveOver() {
-  if (saving.value || submitting.value || !band.value.count || saveClosed.value) return;
+  if (saving.value || busy.value || !band.value.count || saveClosed.value) return;
   await keep("save", async (key) => {
     await saveWorkflow(key, {
       changes: saveChanges.value,
@@ -5039,7 +5164,7 @@ async function keep(verb, write) {
 
 /** Save as new…: the band becomes its one question, the name. */
 async function askName() {
-  if (saving.value || submitting.value) return;
+  if (saving.value || busy.value) return;
   // The picked checkpoint by the name its picker shows it under.
   const picked = checkpointEdited.value
     ? checkpointOptions.value.find((option) => option.value === checkpointValue.value)
@@ -5067,7 +5192,7 @@ async function backFromName() {
  */
 async function saveAsNew() {
   const name = newName.value.trim();
-  if (saving.value || submitting.value || !name || !band.value.count) return;
+  if (saving.value || busy.value || !name || !band.value.count) return;
   await keep("new", async (key) => {
     const saved = await saveWorkflowAsNew(key, { name, changes: saveChanges.value });
     return {
@@ -5097,7 +5222,7 @@ const stackOffered = computed(
  */
 const setupReady = computed(
   () =>
-    !submitting.value &&
+    !busy.value &&
     !inputsBusy.value &&
     !preflighting.value &&
     Boolean(activeKey.value) &&
@@ -5325,7 +5450,7 @@ const runLabel = computed(() => {
   if (severalFaces.value) {
     return `Detail ${faces.value.length} faces${planned > 1 ? `, ${planned} times` : ""}`;
   }
-  return `Run ${planned}`;
+  return toUpload.value.size ? `Upload and run ${planned}` : `Run ${planned}`;
 });
 
 /** The body both the pre-flight and the run take, so the two never disagree. */
@@ -5565,6 +5690,8 @@ function loraRow(slot, { added = false } = {}) {
     slot.sha256 ||
     (slot.by === "digest" ? graphValue : shelfDigestFor(graphValue));
   const strength = Number(slot.strengths?.model ?? 1);
+  const baseClip =
+    slot.strengths && "clip" in slot.strengths ? slot.strengths.clip : undefined;
   return {
     key: `${slot.field}@${slot.node_id}`,
     node_id: String(slot.node_id),
@@ -5575,10 +5702,10 @@ function loraRow(slot, { added = false } = {}) {
     skipped: false,
     baseSha: sha256,
     baseStrength: strength,
-    // Only a loader read off the workflow's chain says its CLIP strength,
-    // and whether the graph had it as one number with the model's.
-    baseClip: slot.strengths && "clip" in slot.strengths ? slot.strengths.clip : undefined,
-    clipTied: Boolean(slot.strengths?.tied),
+    // Only a loader read off the workflow's chain says whether the graph had
+    // CLIP as one number with the model's; a picture's slots give just the two.
+    baseClip,
+    clipTied: slot.strengths?.tied ?? baseClip === slot.strengths?.model,
     sha256,
     strength,
   };
@@ -5624,6 +5751,7 @@ const bypassedFiles = computed(
       bypassed.value
         .filter((note) => note.code === LORAS_BYPASSED)
         .flatMap((note) => note.models || [])
+        .filter((model) => !model?.upload_sha256)
         .map((model) => loraBase(model?.file)),
     ),
 );
@@ -5658,7 +5786,9 @@ function loraFlag(row) {
   if (row.added || row.skipped) return "";
   const file = loraBase(row.graphValue);
   if (file && bypassedFiles.value.has(file)) {
-    return "Not in this ComfyUI. The run leaves this loader out.";
+    return onComfyCloud.value
+      ? "Not on Comfy Cloud. The run leaves this loader out."
+      : "Not in this ComfyUI. The run leaves this loader out.";
   }
   if (holdsUnnamedFile(row)) {
     return "Not on your model shelf: PixlStash cannot identify this file, so its strength cannot be changed here.";
@@ -5683,7 +5813,7 @@ function focusLoraRow(key, which) {
  * as left out instead.
  */
 async function skipGraphLora(row) {
-  if (row.added || submitting.value) return;
+  if (row.added || busy.value) return;
   row.skipped = true;
   loraLive.value = `${rowName(row)} is removed. Put back is on the same row.`;
   await focusLoraRow(row.key, "back");
@@ -6243,9 +6373,110 @@ async function runPreflight() {
 watch(
   () => tasksStore.downloadsLanded,
   () => {
-    if (!submitting.value) void runPreflight();
+    if (!busy.value) void runPreflight();
   },
 );
+
+/** Ask about the form as it is now; false when the answer is not known. */
+async function checkNow(files) {
+  do await runPreflight();
+  // Overtaken by an edit's own ask, whose answer is not awaited here.
+  while (preflighting.value && sending.value === files);
+  return inputsKey.value === activeKey.value && !preflightError.value;
+}
+const NOT_CHECKED = "PixlStash could not check this run. Press Run to retry.";
+
+/** Start the uploads this run needs; `runWhenSent` runs it once they land. */
+async function sendLoras() {
+  const files = new Map(toUpload.value);
+  sending.value = files;
+  allAsked = false;
+  submitError.value = "";
+  // The list on screen may be from before the last edit. What is sent is what
+  // the run needs now, and never a file the window did not name.
+  const checked = await checkNow(files);
+  if (sending.value !== files) return;
+  const needed = toUpload.value;
+  const unnamed = [...needed.keys()].some((sha256) => !files.has(sha256));
+  if (!checked || runBlocker.value || unnamed) {
+    sending.value = null;
+    if (!checked) submitError.value = NOT_CHECKED;
+    else if (unnamed) {
+      submitError.value =
+        "The files to upload have changed. Check the names above, then press Run again.";
+    }
+    return;
+  }
+  for (const sha256 of files.keys()) if (!needed.has(sha256)) files.delete(sha256);
+  try {
+    for (const sha256 of files.keys()) {
+      if (tasksStore.runningUpload(sha256)) continue;
+      const upload = await uploadCloudLora(sha256);
+      if (sending.value !== files) return;
+      tasksStore.uploadStarted(upload);
+    }
+  } catch (err) {
+    if (sending.value !== files) return;
+    sending.value = null;
+    submitError.value = errorMessage(err, "Could not upload to Comfy Cloud.");
+    return;
+  }
+  allAsked = true;
+  await runWhenSent();
+}
+
+/**
+ * Run once every LoRA sent is there, as each poll lists the uploads. The
+ * pre-flight has the last word: a poll asked before the upload began does not
+ * list it, and the server still says it is on its way.
+ */
+async function runWhenSent() {
+  const files = sending.value;
+  if (!files || !allAsked) return;
+  const uploads = tasksStore.cloudUploads.filter((u) => files.has(u.sha256));
+  if (uploads.some((u) => u.status === "running")) return;
+  const failed = uploads.find(
+    (u) =>
+      u.status !== "done" &&
+      !uploads.some((o) => o.sha256 === u.sha256 && o.status === "done"),
+  );
+  if (failed) {
+    sending.value = null;
+    submitError.value =
+      failed.status === "cancelled"
+        ? "The upload was cancelled, so nothing was run."
+        : `Nothing was run: ${failed.error || "the upload failed."}`;
+    void runPreflight();
+    return;
+  }
+  if (preflighting.value) return;
+  const checked = await checkNow(files);
+  if (sending.value !== files) return;
+  if (checked && reasons.value.some((r) => r.code === MODELS_DOWNLOADING)) return;
+  sending.value = null;
+  // Not asked, so not known to be there: the owner presses Run again.
+  if (!checked) {
+    submitError.value = NOT_CHECKED;
+  } else if (toUpload.value.size) {
+    submitError.value = "Comfy Cloud has the file but does not list it yet. Try again in a moment.";
+  } else {
+    await submit();
+  }
+}
+watch(() => tasksStore.cloudUploads, runWhenSent);
+// Another workflow in the picker: this run is no longer the one pressed.
+watch(activeKey, () => {
+  sending.value = null;
+});
+/** Closed, or another account signed in: nobody here pressed Run. */
+function dropSending() {
+  sending.value = null;
+}
+const unsubscribeSessionReset = onSessionReset(dropSending);
+onBeforeUnmount(() => {
+  dropSending();
+  unsubscribeSessionReset();
+});
 
 async function load() {
   const ask = ++readAsk;
@@ -6314,11 +6545,15 @@ async function load() {
     destinationSetId.value =
       loraSource.value?.entityType === "set"
         ? String(loraSource.value.entityId)
-        : readLastSet() ||
-          (props.context?.set_id ? String(props.context.set_id) : "");
+        : readLastSet() || viewedSet();
     // Both branches need the names: one to pick a set, the other to say which
     // one the output is going into.
-    void entityLists.refresh("sets");
+    const known = entityLists.pictureSets;
+    void entityLists.refresh("sets").then(() => {
+      // A read that failed leaves the old list, which says nothing about what
+      // is gone.
+      if (entityLists.pictureSets !== known) dropDeletedSet();
+    });
     await runPreflight();
   } catch (err) {
     if (mine()) {
@@ -6371,12 +6606,28 @@ function applySavedRecipe() {
   }
 }
 
+/** The set the popup was opened from, or "" for none. */
+function viewedSet() {
+  return props.context?.set_id ? String(props.context.set_id) : "";
+}
+
 function readLastSet() {
   try {
     return window.localStorage?.getItem(LAST_SET_KEY) || "";
   } catch {
     return "";
   }
+}
+
+/**
+ * The last set may have been deleted since. The menu would show nothing while
+ * the run still asked for it, so it falls back as if none was remembered.
+ */
+function dropDeletedSet() {
+  const last = readLastSet();
+  if (!last || destinationSetId.value !== last) return;
+  if (entityLists.pictureSets.some((row) => String(row.id) === last)) return;
+  destinationSetId.value = viewedSet();
 }
 
 function rememberSet(value) {
@@ -6388,7 +6639,8 @@ function rememberSet(value) {
 }
 
 /**
- * Close, unless a run or a band save is out: either is this popup's work, and
+ * Close, unless a run or a band save is out (an upload is not: closing ends
+ * the wait for it, and with it the run): either is this popup's work, and
  * closing over it would leave its answer nowhere to land. Every close is made
  * here but the run's own, which is that answer. True when it closed.
  */
@@ -6466,6 +6718,7 @@ const filterStore = useFilterStore();
 // (`open_run.js`), so the link would open whatever ComfyUI had last.
 const { canOpenComfyui, comfyuiOpensNoRuns, comfyuiDown, comfyuiDownReason } =
   useComfyuiOpen();
+const onComfyCloud = computed(() => isComfyCloud(filterStore.comfyuiUrl));
 const opening = ref(false);
 const openError = ref("");
 /** Why Open in ComfyUI does nothing, or "". */
@@ -6538,6 +6791,10 @@ async function openInComfyui() {
 
 async function submit() {
   if (!canRun.value) return;
+  if (toUpload.value.size) {
+    await sendLoras();
+    return;
+  }
   submitting.value = true;
   submitError.value = "";
   try {

@@ -96,6 +96,16 @@ _CONTROL_VALUES = frozenset({"fixed", "increment", "decrement", "randomize"})
 _MEDIA_UPLOAD_OPTIONS = ("image_upload", "video_upload", "animated_image_upload")
 
 
+def said_of(value) -> str:
+    """*value* as a problem names it: never a text, which may be a credential
+    and is both shown and logged."""
+    if isinstance(value, str):
+        return f"a text of {len(value)} characters"
+    if isinstance(value, (list, dict)):
+        return "a list" if isinstance(value, list) else "an object"
+    return repr(value)
+
+
 def _empty(value) -> bool:
     """A button's slot."""
     return value is None
@@ -393,7 +403,7 @@ def _has_upload_button(declared: list) -> bool:
     return False
 
 
-def _control_by_name(name: str, type_field, options: dict) -> bool:
+def control_by_name(name: str, type_field, options: dict) -> bool:
     """Whether the editor gives this input a control widget by its name alone.
 
     An INT named ``seed`` or ``noise_seed`` gets one when it does not
@@ -866,7 +876,7 @@ class _Converter:
         holds = _TYPE_HOLDS.get(type_field) if isinstance(type_field, str) else None
         if holds is not None and not holds(literal.value):
             self.problems.append(
-                f"{where} has {literal.value!r} from a {_PRIMITIVE_NODE} where "
+                f"{where} has {said_of(literal.value)} from a {_PRIMITIVE_NODE} where "
                 f"its {name!r} input takes a {type_field}"
             )
             return None
@@ -960,7 +970,7 @@ class _Converter:
         nested = _dynamic_option_inputs(name, options, chosen)
         if nested is None:
             self.problems.append(
-                f"{where} has {chosen!r} for its {name!r}, which this ComfyUI's "
+                f"{where} has {said_of(chosen)} for its {name!r}, which this ComfyUI's "
                 "version of the node does not offer"
             )
             return False
@@ -978,13 +988,13 @@ class _Converter:
         hold a control value, or the node is refused as misaligned. A file that
         ends before the slot has nothing to check.
         """
-        if not _control_by_name(name, type_field, options):
+        if not control_by_name(name, type_field, options):
             return 0
         if at < len(positional):
             value = positional[at]
             if not (isinstance(value, str) and value in _CONTROL_VALUES):
                 self.problems.append(
-                    f"{where} has {value!r} where the editor keeps the control "
+                    f"{where} has {said_of(value)} where the editor keeps the control "
                     f"for its {name!r}, so its widget values do not line up "
                     "with the node this ComfyUI has"
                 )
@@ -1143,7 +1153,7 @@ class _Converter:
                 )
                 if holds is not None and not holds(value):
                     self.problems.append(
-                        f"{where} has {value!r} where its {name!r} input takes "
+                        f"{where} has {said_of(value)} where its {name!r} input takes "
                         f"a {type_field}, so its widget values do not line up "
                         "with the node this ComfyUI has"
                     )
@@ -1225,7 +1235,7 @@ class _Converter:
                 break
             if not holds(positional[consumed]):
                 self.problems.append(
-                    f"{where} has {positional[consumed]!r} where the editor keeps "
+                    f"{where} has {said_of(positional[consumed])} where the editor keeps "
                     "a widget of its own, so its widget values do not line up "
                     "with the node this ComfyUI has"
                 )
@@ -1341,7 +1351,7 @@ def convert_ui_graph_to_api(workflow, object_info) -> tuple[dict | None, list[st
                 seen.append(problem)
         logger.info(
             "[comfyui] Editor graph could not be converted to an API prompt: %s",
-            "; ".join(seen),
+            "; ".join(seen)[:2000],
         )
         return None, seen
     if not prompt:
