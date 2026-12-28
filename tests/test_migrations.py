@@ -1952,6 +1952,60 @@ def test_0130_hands_back_a_picture_with_a_graph_and_no_prompt():
         }
 
 
+def test_0177_hands_back_a_webp_with_empty_generation_columns():
+    """A WebP's EXIF is read for its graphs now, so one stored with no prompt,
+    model or LoRA is re-offered. A WebP that has any of them, and any other
+    format, keep both markers.
+    """
+    with tempfile.TemporaryDirectory() as tmp:
+        db_path = os.path.join(tmp, "vault.db")
+        db_url = f"sqlite:///{db_path}"
+        up = run_alembic(["upgrade", "head"], db_url, MIGRATIONS_DIR)
+        assert up.returncode == 0, up.stderr
+
+        empty = dict(
+            workflow_hash_version="v2", comfyui_models="[]", comfyui_loras="[]"
+        )
+        rows = {
+            "empty.webp": empty,
+            "UPPER.WEBP": empty,
+            "prompt.webp": {**empty, "comfyui_positive_prompt": "a castle"},
+            "model.webp": {**empty, "comfyui_models": '["sdxl.safetensors"]'},
+            "lora.webp": {**empty, "comfyui_loras": '["film.safetensors"]'},
+            "photo.jpg": empty,
+        }
+        with contextlib.closing(sqlite3.connect(db_path)) as conn:
+            for file_path, values in rows.items():
+                insert_minimal_row(conn, "picture", file_path=file_path, **values)
+            conn.execute(
+                "UPDATE alembic_version SET version_num = "
+                "'0176_add_character_reference_centre'"
+            )
+            conn.commit()
+
+        up = run_alembic(["upgrade", "head"], db_url, MIGRATIONS_DIR)
+        assert up.returncode == 0, up.stderr
+
+        with contextlib.closing(sqlite3.connect(db_path)) as conn:
+            handed_back = {
+                row[0]
+                for row in conn.execute(
+                    "SELECT file_path FROM picture "
+                    "WHERE workflow_hash_version IS NULL AND comfyui_models IS NULL"
+                )
+            }
+            kept = {
+                row[0]
+                for row in conn.execute(
+                    "SELECT file_path FROM picture "
+                    "WHERE workflow_hash_version = 'v2' "
+                    "AND comfyui_models IS NOT NULL"
+                )
+            }
+        assert handed_back == {"empty.webp", "UPPER.WEBP"}
+        assert kept == {"prompt.webp", "model.webp", "lora.webp", "photo.jpg"}
+
+
 def test_0131_rescores_only_pictures_carrying_malformed_eyes():
     """A picture with the tag applied, or a human POS for it, loses its cached
     score; one with only an unapplied model prediction, or another tag, keeps it.
