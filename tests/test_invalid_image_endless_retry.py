@@ -871,6 +871,7 @@ _reading_steps = pytest.mark.parametrize(
 
 
 @_reading_steps
+@pytest.mark.usefixtures("no_retry_pauses")
 def test_a_file_another_program_holds_is_left_for_a_later_sweep(
     tmp_path, monkeypatch, make_task, stored
 ):
@@ -913,6 +914,7 @@ def test_a_file_another_program_holds_is_left_for_a_later_sweep(
 
 
 @_reading_steps
+@pytest.mark.usefixtures("no_retry_pauses")
 def test_a_good_read_by_any_step_starts_the_count_again(tmp_path, make_task, stored):
     """The steps share one count of failed reads in a row, so each of them ends
     it when it reads the picture."""
@@ -944,6 +946,7 @@ def test_a_good_read_by_any_step_starts_the_count_again(tmp_path, make_task, sto
 
 
 @_score_steps
+@pytest.mark.usefixtures("no_retry_pauses")
 def test_a_good_read_by_the_other_score_step_starts_the_count_again(
     tmp_path, monkeypatch, score, read_score
 ):
@@ -982,6 +985,7 @@ def test_a_good_read_by_the_other_score_step_starts_the_count_again(
 
 
 @_score_steps
+@pytest.mark.usefixtures("no_retry_pauses")
 def test_a_score_final_at_minus_one_leaves_room_to_count_the_next_picture(
     tmp_path, monkeypatch, score, read_score
 ):
@@ -1166,6 +1170,7 @@ def test_a_refused_hash_read_is_judged_by_its_own_error(tmp_path, monkeypatch):
         assert vault.db.unprocessable_images.is_suppressed(pic_id)
 
 
+@pytest.mark.usefixtures("no_retry_pauses")
 def test_a_hash_read_that_keeps_failing_holds_the_picture_at_the_limit(
     tmp_path, monkeypatch
 ):
@@ -1190,6 +1195,102 @@ def test_a_hash_read_that_keeps_failing_holds_the_picture_at_the_limit(
 
         assert registry.is_suppressed(pic_id)
         assert finder.find_task() is None
+
+
+@pytest.fixture
+def registry_clock(monkeypatch):
+    """The clock the registry reads, set by hand: ``registry_clock.now``."""
+    clock = SimpleNamespace(now=1000.0)
+    clock.monotonic = lambda: clock.now
+    monkeypatch.setattr("pixlstash.utils.unprocessable_image_registry.time", clock)
+    return clock
+
+
+@pytest.mark.parametrize(
+    ("held_for_s", "hashed"),
+    [(20, True), (float("inf"), False)],
+    ids=["freed-after-20-s", "never-freed"],
+)
+def test_the_tries_of_a_held_file_are_spread_over_time(
+    tmp_path, monkeypatch, registry_clock, held_for_s, hashed
+):
+    """The planner sweeps again as soon as a task ends. Three reads in a row
+    would all fail while a virus scanner or a sync tool holds a new file for a
+    few seconds. The other pictures do not wait for it."""
+    monkeypatch.setattr(PixelShaTask, "BATCH_SIZE", 1)
+    for name in ("held.jpg", "other.jpg"):
+        (tmp_path / name).write_bytes(name.encode())
+    start = registry_clock.now
+    read = ImageUtils.calculate_hash_from_file_path
+    reads = []
+
+    def _read(path):
+        reads.append(os.path.basename(str(path)))
+        if reads[-1] == "held.jpg" and registry_clock.now - start < held_for_s:
+            raise _sharing_violation()
+        return read(path)
+
+    monkeypatch.setattr(ImageUtils, "calculate_hash_from_file_path", _read)
+    with Vault(image_root=str(tmp_path)) as vault:
+        held = _seed_picture(vault, str(tmp_path / "held.jpg"))
+        _seed_picture(vault, str(tmp_path / "other.jpg"))
+        finder = MissingPixelShaFinder(vault.db)
+
+        while registry_clock.now - start < 120:
+            task = finder.find_task()
+            if task is None:
+                registry_clock.now += 1
+                continue
+            task.run()
+            finder.on_task_complete(task, None)
+
+        assert reads == ["held.jpg", "other.jpg", "held.jpg", "held.jpg"]
+        sha = vault.db.run_task(lambda session: session.get(Picture, held).pixel_sha)
+        assert (sha is not None) is hashed
+        assert vault.db.unprocessable_images.is_suppressed(held) is not hashed
+
+
+def test_steps_that_fail_on_a_held_file_together_use_up_one_try(
+    tmp_path, monkeypatch, registry_clock
+):
+    """Several steps can have a new picture in a batch while a program holds
+    its file. Each would keep a "nothing here" value for good if its failed
+    read were the third."""
+    path = _write_corrupt_jpeg(tmp_path / "corrupt.jpg")
+
+    def _open(file, *args, **kwargs):
+        if os.path.basename(str(file)) == "corrupt.jpg":
+            raise _sharing_violation()
+        return open(file, *args, **kwargs)
+
+    monkeypatch.setattr(
+        "pixlstash.utils.unprocessable_image_registry.open", _open, raising=False
+    )
+    with Vault(image_root=str(tmp_path)) as vault:
+        pic_id = _seed_picture(vault, path)
+        pic = SimpleNamespace(
+            id=pic_id, file_path=path, format="jpg", width=64, height=64
+        )
+
+        for step in (OrientationTask, QualityTask, TextScoreTask):
+            step(vault.db, [pic])._run_task()
+
+        def _values(session):
+            picture = session.get(Picture, pic_id)
+            quality = select(Quality.sharpness).where(Quality.picture_id == pic_id)
+            return (
+                picture.orientation,
+                session.exec(quality).first(),
+                picture.text_score,
+            )
+
+        assert vault.db.run_task(_values) == (None, None, None)
+        # Some finders ask about one picture, others leave out the whole set.
+        registry = vault.db.unprocessable_images
+        for waits in (True, False):
+            assert registry.is_suppressed(pic_id) is waits
+            assert (pic_id in registry.active_suppressed_ids()) is waits
+            registry_clock.now += registry.TRANSIENT_RETRY_PAUSES_S[0]
 
 
 @pytest.mark.parametrize(
@@ -1231,6 +1332,7 @@ def test_an_embedding_read_is_retried_only_when_the_machine_failed(
         assert (pic_id in work) is not held
 
 
+@pytest.mark.usefixtures("no_retry_pauses")
 def test_an_embedding_read_that_keeps_failing_holds_the_picture_at_the_limit(
     tmp_path, monkeypatch
 ):
@@ -1266,6 +1368,7 @@ def test_an_embedding_read_that_keeps_failing_holds_the_picture_at_the_limit(
         assert finder.find_task() is None
 
 
+@pytest.mark.usefixtures("no_retry_pauses")
 def test_a_good_read_between_failed_reads_starts_the_count_again(tmp_path, monkeypatch):
     """A network mount that fails now and then fails a few reads of the same
     picture over a long session. Only failures with no good read between them

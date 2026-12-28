@@ -592,6 +592,7 @@ def test_a_tagger_that_answers_none_of_several_pictures_gives_only_the_first_zer
         assert (rows, [p.id for p in due]) == ([(ids[0], 0.0)], ids[1:])
 
 
+@pytest.mark.usefixtures("no_retry_pauses")
 def test_a_file_that_stays_unreadable_is_held_rather_than_scored_zero(
     tmp_path, monkeypatch
 ):
@@ -630,6 +631,7 @@ def test_a_file_that_stays_unreadable_is_held_rather_than_scored_zero(
         assert (rows, held) == ([], {busy})
 
 
+@pytest.mark.usefixtures("no_retry_pauses")
 def test_failed_reads_with_a_good_read_between_them_do_not_hold_the_picture(
     tmp_path, monkeypatch
 ):

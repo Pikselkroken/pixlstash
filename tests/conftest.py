@@ -31,6 +31,7 @@ from pixlstash.server import Server, _log_install_detection_once
 from pixlstash.tasks.face_extraction_task import FaceExtractionTask
 from pixlstash.tasks.image_embedding_task import ImageEmbeddingTask
 from pixlstash.tasks.tag_task import TagTask
+from pixlstash.utils.unprocessable_image_registry import UnprocessableImageRegistry
 from tests.process_teardown import exit_if_enabled, remember_session
 
 # pytest appends the phase it is in to PYTEST_CURRENT_TEST.
@@ -445,6 +446,17 @@ def hub(tmp_path):
     """
     with HubDatabase(str(tmp_path / "hub.db")) as database:
         yield database
+
+
+@pytest.fixture
+def no_retry_pauses(monkeypatch):
+    """Let a test fail one read of a picture right after another.
+
+    The registry counts no failed read during the pause that follows the last
+    one, so a test that counts them one by one needs the pauses to be zero.
+    """
+    pauses = tuple(0.0 for _ in UnprocessableImageRegistry.TRANSIENT_RETRY_PAUSES_S)
+    monkeypatch.setattr(UnprocessableImageRegistry, "TRANSIENT_RETRY_PAUSES_S", pauses)
 
 
 @pytest.fixture
