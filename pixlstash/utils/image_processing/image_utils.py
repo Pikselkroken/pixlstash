@@ -88,6 +88,9 @@ STORYBOARD_TILE_HEIGHT = 160
 #: (``BROWSER_TRANSCODED_FORMATS`` in the picture route). Made again on the next
 #: open, so backups leave this folder out.
 BROWSER_VIEW_DIR = os.path.join(THUMBNAIL_DIR_NAME, "browser-views")
+#: A finished view's file name. As with ``VIDEO_COPY_NAME``, only these are ever
+#: counted or deleted from Settings.
+BROWSER_VIEW_NAME = re.compile(r"_[0-9a-f]{16}_view\.(png|jpg)$")
 #: Files derived from a picture's file and kept beside its thumbnail, keyed by
 #: the same path hash: kind -> (file-name suffix, folder under the library
 #: root). Deleting and moving a picture handle every kind listed here.

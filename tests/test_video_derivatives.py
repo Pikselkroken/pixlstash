@@ -1208,14 +1208,27 @@ def test_settings_count_and_delete_the_copies(copier, server, tmp_path):
     assert copier.get(COPIES).json() == {"count": 0, "bytes": 0}
     pic = _sound_clip(server, tmp_path)
     size = os.path.getsize(_make_copy(copier, pic))
-    stranger = os.path.join(server.vault.image_root, VIDEO_COPY_DIR, "abc.mp4")
-    Path(stranger).write_bytes(b"not ours")
+    root = server.vault.image_root
+    views = [
+        ImageUtils.derived_media_path(root, "scan.tif", "view_png"),
+        ImageUtils.derived_media_path(root, "phone.heic", "view_jpeg"),
+    ]
+    strangers = [
+        os.path.join(root, VIDEO_COPY_DIR, "abc.mp4"),
+        os.path.join(root, BROWSER_VIEW_DIR, "my_view.png"),
+    ]
+    os.makedirs(os.path.join(root, BROWSER_VIEW_DIR), exist_ok=True)
+    for path in views + strangers:
+        Path(path).write_bytes(b"12345")
+    size += 5 * len(views)
     try:
-        assert copier.get(COPIES).json() == {"count": 1, "bytes": size}
-        assert copier.delete(COPIES).json() == {"deleted": 1, "bytes": size}
-        assert os.path.isfile(stranger)
+        assert copier.get(COPIES).json() == {"count": 3, "bytes": size}
+        assert copier.delete(COPIES).json() == {"deleted": 3, "bytes": size}
+        assert not any(map(os.path.exists, views))
+        assert all(map(os.path.isfile, strangers))
     finally:
-        os.remove(stranger)
+        for path in strangers:
+            os.remove(path)
     assert _row(server, pic) is None
     assert _status(copier, pic)["state"] == "none"
 

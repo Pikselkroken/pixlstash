@@ -1,9 +1,9 @@
 <template>
-  <!-- Settings › Libraries & imports, third section (#2807): the playable
-       copies of videos this browser can't play, which live in the open
-       library's folder. Only there when the library has some. Never gives way
-       to the lists above it. -->
-  <SettingsSection v-if="summary?.count" title="Video copies">
+  <!-- Settings › Libraries & imports, third section (#2807): the copies the
+       open library's folder keeps of files a browser can't show (videos, TIFF
+       and HEIC pictures). Only there when the library has some. Never gives
+       way to the lists above it. -->
+  <SettingsSection v-if="summary?.count" title="Copies for the browser">
     <template #action>
       <AppButton
         size="sm"
@@ -22,8 +22,8 @@
         {{ formatModelSize(summary.bytes) }}</b
       >
       <span
-        >Playable copies of videos this browser can't play. A deleted copy is
-        made again when its clip is next opened.</span
+        >Copies of videos and of TIFF and HEIC pictures the browser can't show. A
+        deleted copy is made again when its original is next opened.</span
       >
     </p>
   </SettingsSection>
@@ -52,7 +52,7 @@ async function refresh() {
     summary.value = await fetchVideoCopiesSummary();
   } catch (err) {
     // Nothing to show is the honest answer when it cannot be read.
-    console.warn("Could not read the library's video copies", err);
+    console.warn("Could not read the library's browser copies", err);
     summary.value = null;
   }
 }
@@ -65,19 +65,19 @@ watch(
   { immediate: true },
 );
 
-// No confirmation: a copy is a cache, made again when its clip is opened.
+// No confirmation: a copy is a cache, made again when its original is opened.
 async function removeAll() {
   deleting.value = true;
   try {
     const { deleted, bytes } = await deleteVideoCopies();
     noticeStore.success(
-      `Deleted ${deleted} video ${deleted === 1 ? "copy" : "copies"} (${formatModelSize(bytes)}).`,
+      `Deleted ${deleted} ${deleted === 1 ? "copy" : "copies"} (${formatModelSize(bytes)}).`,
       { key: "video-copies-deleted" },
     );
   } catch (err) {
-    console.error("Failed to delete the library's video copies", err);
+    console.error("Failed to delete the library's browser copies", err);
     noticeStore.error(
-      `Couldn't delete the video copies. ${errorDetail(err) || ""}`.trim(),
+      `Couldn't delete the copies. ${errorDetail(err) || ""}`.trim(),
       { key: "video-copies-delete" },
     );
   } finally {

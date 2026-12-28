@@ -765,8 +765,8 @@ Public guest scoring and shared-link endpoints.
 | PATCH  | /api/v1/libraries/{library_uuid}                                              | libraries       | Rename a library                                              |
 | DELETE | /api/v1/libraries/{library_uuid}                                              | libraries       | Stop using a library                                          |
 | POST   | /api/v1/libraries/{library_uuid}/discard                                      | libraries       | Give a folder back: undo a first import                       |
-| GET    | /api/v1/library/video-copies                                                  | pictures        | Count the playable video copies                               |
-| DELETE | /api/v1/library/video-copies                                                  | pictures        | Delete every playable video copy                              |
+| GET    | /api/v1/library/video-copies                                                  | pictures        | Count the copies kept for the browser                         |
+| DELETE | /api/v1/library/video-copies                                                  | pictures        | Delete the copies kept for the browser                        |
 | GET    | /api/v1/login                                                                 | auth            | Check Registration                                            |
 | POST   | /api/v1/login                                                                 | auth            | Login                                                         |
 | POST   | /api/v1/logout                                                                | auth            | Logout                                                        |
@@ -6097,7 +6097,9 @@ and every unfinished `.copy-tmp-*` file, and nothing else (`VIDEO_COPY_NAME`;
 logged; start-up carries on. Backups skip the folder
 (`library_backup_service._library_files`); snapshots copy only the database, so
 a restored row without its file is simply no copy. Settings counts and clears
-them through `GET`/`DELETE /library/video-copies`. Known limit: on Windows
+them through `GET`/`DELETE /library/video-copies`, together with the browser
+views of TIFF and HEIC pictures (`BROWSER_VIEW_NAME`). Neither folder has a
+size cap: a picture has at most one copy, and it goes with the picture. Known limit: on Windows
 `os.replace` onto a copy that a response is still streaming fails, so that job
 fails and the next open retries.
 
