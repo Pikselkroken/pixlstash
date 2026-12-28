@@ -383,17 +383,18 @@ class PreviewMixin:
             # lock is reentrant, so the nested _backfill_snapshot call
             # re-enters safely.
             with self._snapshot_file_lock(snapshot_path):
-                if not _snapshot_schema_is_current(snapshot_path):
-                    # One-time fix: alembic-upgrade the file to head and write
-                    # the hashes into it. The check is revision-based, not a
-                    # single-column probe: the NULL-hash path below does a full
-                    # ORM entity load, which selects *every* column of the
-                    # current Picture model, so anything short of head fails.
-                    self._backfill_snapshot(snapshot_path)
-
-                # Read hashes from the (possibly just backfilled) file.
                 _snap_engine = None
                 try:
+                    if not _snapshot_schema_is_current(snapshot_path):
+                        # One-time fix: alembic-upgrade the file to head and
+                        # write the hashes into it. The check is revision-based,
+                        # not a single-column probe: the NULL-hash path below
+                        # does a full ORM entity load, which selects *every*
+                        # column of the current Picture model, so anything short
+                        # of head fails. A damaged file raises here.
+                        self._backfill_snapshot(snapshot_path)
+
+                    # Read hashes from the (possibly just backfilled) file.
                     _snap_engine = snapshot_engine(snapshot_path)
                     with Session(_snap_engine) as snap_session:
                         snap_rows = []

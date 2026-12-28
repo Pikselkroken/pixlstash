@@ -6218,6 +6218,29 @@ def test_a_damaged_snapshot_file_is_refused_and_says_so(server, content):
     assert not _restore_scratch(server)
 
 
+@pytest.mark.parametrize("content", [b"", b"not a snapshot"], ids=["empty", "damaged"])
+def test_comparing_with_a_damaged_old_snapshot_reports_all_as_changed(server, content):
+    """An old plain snapshot has its hashes in the file itself, so the
+    comparison opens the file. The refusal is for a restore only."""
+    pic = _add_picture(server, filename="compared.jpg")
+    cp = server.vault.snapshot_service.create_snapshot("MANUAL")
+    old_id, old_file = _register_legacy_uncompressed_snapshot(
+        server, cp, with_sidecar=False
+    )
+    with open(old_file, "wb") as fh:
+        fh.write(content)
+
+    r = _owner(server).post(
+        f"/api/v1/snapshots/{old_id}/hash-compare", json={"picture_ids": [pic.id]}
+    )
+
+    assert (r.status_code, r.json()) == (
+        200,
+        {"identical_ids": [], "changed_ids": [pic.id]},
+    )
+    assert not _restore_scratch(server)
+
+
 # ---------------------------------------------------------------------------
 # A resource restore does not change what a locked set freezes
 # ---------------------------------------------------------------------------
