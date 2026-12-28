@@ -20,6 +20,13 @@ class LikenessTask(BaseTask):
         Picture.likeness_parameters.is_not(None),
         Picture.perceptual_hash.is_not(None),
     )
+    # A queued picture that is ready. EXISTS and not a join: SQLite walks a join
+    # from the picture side, so an empty queue would still read every picture.
+    READY_QUEUED = (
+        select(Picture.id)
+        .where(Picture.id == PictureLikenessQueue.picture_id, *READY_CANDIDATE)
+        .exists()
+    )
 
     @property
     def priority(self) -> TaskPriority:
@@ -95,16 +102,7 @@ class LikenessTask(BaseTask):
         result = session.exec(
             select(func.count())
             .select_from(PictureLikenessQueue)
-            # EXISTS and not a join: SQLite walks a join from the picture side,
-            # so an empty queue would still read the whole picture table.
-            .where(
-                select(Picture.id)
-                .where(Picture.id == PictureLikenessQueue.picture_id)
-                .where(Picture.image_embedding.is_not(None))
-                .where(Picture.likeness_parameters.is_not(None))
-                .where(Picture.perceptual_hash.is_not(None))
-                .exists()
-            )
+            .where(LikenessTask.READY_QUEUED)
         ).one()
         if isinstance(result, (tuple, list)):
             return result[0]

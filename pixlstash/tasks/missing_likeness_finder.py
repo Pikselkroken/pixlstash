@@ -100,13 +100,15 @@ class MissingLikenessFinder(BaseTaskFinder):
 
     @staticmethod
     def _likeness_state(session: Session) -> tuple[bool, bool, bool]:
-        """Whether the queue, the ready candidates and the pairs have a row."""
+        """Whether a ready queued picture, a ready candidate and a pair exist."""
 
         def any_row(statement) -> bool:
             return session.exec(statement.limit(1)).first() is not None
 
         return (
-            any_row(select(PictureLikenessQueue.picture_id)),
+            any_row(
+                select(PictureLikenessQueue.picture_id).where(LikenessTask.READY_QUEUED)
+            ),
             any_row(select(Picture.id).where(*LikenessTask.READY_CANDIDATE)),
             any_row(select(PictureLikeness.picture_id_a)),
         )
