@@ -282,6 +282,13 @@ def test_the_hook_is_copied_over_the_same_locked_down_ssh(work, monkeypatch):
     with pytest.raises(runner.RunFailed, match="test-refused"):
         tunnel.put(runner.TRAINER_HOOK, runner.REMOTE_HOOK_DIR)
 
+    def hung(argv, stdin, **kwargs):
+        raise runner.subprocess.TimeoutExpired(argv, kwargs["timeout"])
+
+    monkeypatch.setattr(runner.subprocess, "run", hung)
+    with pytest.raises(runner.RunFailed, match="took over 120 s"):
+        tunnel.put(runner.TRAINER_HOOK, runner.REMOTE_HOOK_DIR)
+
 
 def test_a_refused_password_closes_the_tunnel(work, vast, monkeypatch):
     closed = []

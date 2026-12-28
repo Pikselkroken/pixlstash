@@ -434,17 +434,22 @@ class Tunnel:
     def put(self, path: str, remote_dir: str) -> None:
         """Copy the file at *path* into *remote_dir* on the machine."""
         name = os.path.basename(path)
-        with open(path, "rb") as source:
-            done = subprocess.run(  # noqa: S603 - argv list, never shell
-                [
-                    *self._ssh(),
-                    f"root@{self.host}",
-                    f"mkdir -p {remote_dir} && cat > {remote_dir}/{name}",
-                ],
-                stdin=source,
-                capture_output=True,
-                timeout=PUT_TIMEOUT_S,
-            )
+        try:
+            with open(path, "rb") as source:
+                done = subprocess.run(  # noqa: S603 - argv list, never shell
+                    [
+                        *self._ssh(),
+                        f"root@{self.host}",
+                        f"mkdir -p {remote_dir} && cat > {remote_dir}/{name}",
+                    ],
+                    stdin=source,
+                    capture_output=True,
+                    timeout=PUT_TIMEOUT_S,
+                )
+        except subprocess.TimeoutExpired as exc:
+            raise RunFailed(
+                f"Copying {name} to the rented machine took over {PUT_TIMEOUT_S} s."
+            ) from exc
         if done.returncode != 0:
             raise RunFailed(
                 f"PixlStash could not copy {name} to the rented machine: "
