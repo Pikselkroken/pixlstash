@@ -63,6 +63,12 @@ describe("the remove-metadata box", () => {
     expect((await create(wrapper)).strip_metadata).toBe(true);
   });
 
+  it("is offered for a JPEG that holds a second image", async () => {
+    const wrapper = await dialog({ resourceFormat: "MPO" });
+    expect(stripBox(wrapper).attributes("aria-checked")).toBe("true");
+    expect((await create(wrapper)).strip_metadata).toBe(true);
+  });
+
   it("remembers an untick for the next link", async () => {
     const wrapper = await dialog({ resourceFormat: "png" });
     await stripBox(wrapper).trigger("click");
@@ -76,12 +82,6 @@ describe("the remove-metadata box", () => {
     const wrapper = await dialog({ resourceFormat: format });
     expect(stripBox(wrapper).attributes("aria-checked")).toBe("true");
     expect(wrapper.text()).not.toMatch(/exactly as stored/);
-    expect((await create(wrapper)).strip_metadata).toBe(true);
-  });
-
-  it("is offered for an MPO, which is a JPEG with several pictures", async () => {
-    const wrapper = await dialog({ resourceFormat: "mpo" });
-    expect(stripBox(wrapper).attributes("aria-checked")).toBe("true");
     expect((await create(wrapper)).strip_metadata).toBe(true);
   });
 

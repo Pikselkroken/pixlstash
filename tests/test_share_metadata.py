@@ -825,11 +825,12 @@ def test_a_tiff_sent_as_a_png_keeps_a_profile_that_fits_its_colours(
 
 
 def test_an_mpo_is_sent_as_its_first_picture():
-    clean, _ext = strip_or_convert(BytesIO(_mpo()), "phone.mpo")
-    with Image.open(BytesIO(_mpo())) as stored, Image.open(BytesIO(clean)) as sent:
-        assert (stored.n_frames, getattr(sent, "n_frames", 1)) == (2, 1)
-        assert sent.tobytes() == stored.tobytes()
-    assert clean.count(b"\xff\xd8\xff") == 1
+    stored = _mpo()
+    clean, _ext = strip_or_convert(BytesIO(stored), "phone.mpo")
+    with Image.open(BytesIO(stored)) as photo, Image.open(BytesIO(clean)) as sent:
+        assert sent.tobytes() == photo.tobytes()
+    start = b"\xff\xd8\xff"
+    assert (stored.count(start), clean.count(start)) == (2, 1)
 
 
 def test_an_owners_export_cleans_only_what_it_can_clean_as_it_is(tmp_path):
