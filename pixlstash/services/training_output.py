@@ -10,6 +10,7 @@ one on the shelf as an ordinary model folder, so its LoRAs stay listed.
 from __future__ import annotations
 
 import os
+import re
 
 from pixlstash.pixl_logging import get_logger
 from pixlstash.services.model_folder_scanner import SOURCE_FOLDER_KIND
@@ -18,6 +19,10 @@ from pixlstash.utils.reference_folder_validator import validate_reference_folder
 logger = get_logger(__name__)
 
 DEFAULT_DIRNAME = "trained-loras"
+
+# Any non-empty string with no NUL or newline, fullmatched after realpath: the
+# repository's CodeQL-recognised path-injection barrier (routes/filesystem.py).
+_SAFE_RESOLVED_PATH_RE = re.compile(r"[^\x00\n]+")
 
 
 def default_folder(config_dir: str) -> str:
@@ -32,6 +37,24 @@ def current(hub) -> dict | None:
         (SOURCE_FOLDER_KIND,),
     )
     return dict(row) if row is not None else None
+
+
+def safe_folder_path(path: str) -> str:
+    """*path* checked against the path rules and resolved, as a clean string.
+
+    Who may name a host folder is the authz gate's (the route is local-owner
+    only); this makes the string itself well-formed before any file call.
+
+    Raises:
+        ValueError: the path rules refuse it, or it is not a usable path.
+    """
+    refusal = validate_reference_folder_path(path)
+    if refusal:
+        raise ValueError(f"This folder can't be used on this computer: {refusal}.")
+    matched = _SAFE_RESOLVED_PATH_RE.fullmatch(os.path.realpath(os.path.normpath(path)))
+    if not matched:
+        raise ValueError("That is not a usable folder path.")
+    return matched.group(0)
 
 
 def unusable_because(path: str) -> str | None:

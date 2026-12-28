@@ -3043,8 +3043,16 @@ def create_router(server) -> APIRouter:
             target = default
             os.makedirs(target, exist_ok=True)
         else:
-            target = payload.path.strip()
-            if not os.path.isabs(target) or not os.path.isdir(target):
+            typed = payload.path.strip()
+            if not os.path.isabs(typed):
+                raise HTTPException(
+                    status_code=400, detail="Choose a folder that exists."
+                )
+            try:
+                target = training_output.safe_folder_path(typed)
+            except ValueError as exc:
+                raise HTTPException(status_code=400, detail=str(exc)) from exc
+            if not os.path.isdir(target):
                 raise HTTPException(
                     status_code=400, detail="Choose a folder that exists."
                 )
