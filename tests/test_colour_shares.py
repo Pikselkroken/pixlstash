@@ -224,12 +224,16 @@ def test_the_route_rejects_a_bad_swatch_with_422(client):
 
 
 def test_finder_and_task_fill_the_column_and_stop_selecting(server, pictures):
-    finder = MissingColourSharesFinder(server.vault.db)
+    def candidates():
+        held = server.vault.db.unprocessable_images.active_suppressed_ids()
+        return server.vault.db.run_immediate_read_task(
+            lambda session: {
+                p.id
+                for p in MissingColourSharesFinder.fetch_missing(session, 1000, held)
+            }
+        )
 
-    def candidates(session: Session):
-        return {p.id for p in finder._fetch_candidates(session, 1000)}
-
-    before = server.vault.db.run_immediate_read_task(candidates)
+    before = candidates()
     assert {
         pictures["todo_red"],
         pictures["todo_garbage"],
@@ -265,7 +269,7 @@ def test_finder_and_task_fill_the_column_and_stop_selecting(server, pictures):
     assert stored[pictures["todo_garbage"]] is None
     assert stored[pictures["todo_missing"]] is None
 
-    after = server.vault.db.run_immediate_read_task(candidates)
+    after = candidates()
     assert pictures["todo_red"] not in after
     assert pictures["todo_garbage"] not in after
     assert pictures["todo_missing"] not in after

@@ -133,9 +133,7 @@ class MissingTagPredictionFinder(SimpleMissingFinder):
         return super().find_task()
 
     def _fetch_candidates(self, session: Session, limit: int) -> list:
-        return self._fetch_missing_predictions(
-            session, limit, self._db.unprocessable_images.active_suppressed_ids()
-        )
+        return self._fetch_missing_predictions(session, limit, self._suppressed_ids)
 
     @staticmethod
     def _fetch_missing_predictions(

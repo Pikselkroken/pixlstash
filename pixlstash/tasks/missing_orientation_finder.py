@@ -25,7 +25,7 @@ class MissingOrientationFinder(SimpleMissingFinder):
 
     def _fetch_candidates(self, session, limit: int) -> list:
         return OrientationTask.find_pictures_missing_orientation(
-            session, limit, self._db.unprocessable_images.active_suppressed_ids()
+            session, limit, self._suppressed_ids
         )
 
     def _create_task(self, pictures: list):

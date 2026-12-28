@@ -60,7 +60,7 @@ class MissingOcrFinder(SimpleMissingFinder, BaseDeferringFinder):
         pictures = OcrTask.find_unread_pictures(
             session,
             limit + len(self._deferred),
-            self._db.unprocessable_images.active_suppressed_ids(),
+            self._suppressed_ids,
         )
         return [pic for pic in pictures if pic.id not in self._deferred]
 

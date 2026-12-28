@@ -63,8 +63,7 @@ class MissingComfyUIExtractionFinder(SimpleMissingFinder):
         )
         # A held picture (an unplugged drive) is scanned once it is back, and
         # must not fill the window ahead of ones that can be scanned now.
-        suppressed_ids = self._db.unprocessable_images.active_suppressed_ids()
-        stmt = without_ids(stmt, session, suppressed_ids, Picture.id)
+        stmt = without_ids(stmt, session, self._suppressed_ids, Picture.id)
         return session.exec(stmt.order_by(Picture.id).limit(limit)).all()
 
     def _create_task(self, pictures: list):

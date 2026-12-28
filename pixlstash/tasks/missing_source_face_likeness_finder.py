@@ -40,8 +40,7 @@ class MissingSourceFaceLikenessCharacterFinder(SimpleMissingFinder):
         stmt = select(Picture).where(*self.candidate_filter())
         # A held picture (an unplugged drive) must not fill the window ahead
         # of ones that can be matched now.
-        suppressed_ids = self._db.unprocessable_images.active_suppressed_ids()
-        stmt = without_ids(stmt, session, suppressed_ids, Picture.id)
+        stmt = without_ids(stmt, session, self._suppressed_ids, Picture.id)
         return session.exec(stmt.limit(limit)).all()
 
     def _create_task(self, pictures: list):

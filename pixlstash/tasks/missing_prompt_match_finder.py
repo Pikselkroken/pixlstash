@@ -44,8 +44,7 @@ class MissingPromptMatchFinder(SimpleMissingFinder, BaseDeferringFinder):
         query = self.candidate_query(limit + len(self._deferred))
         # A held picture (an unplugged drive) must not fill the window ahead
         # of ones that can be scored now.
-        suppressed_ids = self._db.unprocessable_images.active_suppressed_ids()
-        query = without_ids(query, session, suppressed_ids, Picture.id)
+        query = without_ids(query, session, self._suppressed_ids, Picture.id)
         pictures = session.exec(query).all()
         return [pic for pic in pictures if pic.id not in self._deferred]
 

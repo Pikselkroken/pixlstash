@@ -28,9 +28,7 @@ class MissingColourSharesFinder(SimpleMissingFinder):
         return ColourSharesTask.BATCH_SIZE
 
     def _fetch_candidates(self, session, limit: int) -> list:
-        return self.fetch_missing(
-            session, limit, self._db.unprocessable_images.active_suppressed_ids()
-        )
+        return self.fetch_missing(session, limit, self._suppressed_ids)
 
     @staticmethod
     def fetch_missing(
