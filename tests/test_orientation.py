@@ -41,7 +41,7 @@ from pixlstash.utils.image_processing.orientation import (
     supports_in_place_rotation,
     write_orientation,
 )
-from tests.utils import exif_that_does_not_write_back
+from tests.utils import exif_that_does_not_write_back, two_image_jpeg
 
 # A 3x2 tile with six distinct pixels: asymmetric in both axes and in colour,
 # so all eight dihedral transforms of it are distinguishable from one another.
@@ -622,6 +622,7 @@ def test_a_failed_write_leaves_the_original_intact_and_no_temp_file(tmp_path):
         ("A.JPG", True),
         ("a.png", True),
         ("a.PNG", True),
+        ("a.mpo", True),
         ("a.webp", False),
         ("a.tif", False),
         ("a.tiff", False),
@@ -669,6 +670,17 @@ def test_a_tiff_opens_upright_whatever_the_case_of_its_format(image_format):
 # ---------------------------------------------------------------------------
 # Import records the orientation, rather than leaving it to the backfill
 # ---------------------------------------------------------------------------
+
+
+def test_a_jpeg_with_a_second_image_imports_as_a_jpeg(tmp_path):
+    """An iPhone portrait: Pillow names it MPO, which no other program reads."""
+    picture = ImageUtils.create_picture_from_bytes(
+        str(tmp_path), two_image_jpeg(), original_file_name="IMG_0001.JPG"
+    )
+
+    assert picture.format == "JPEG"
+    assert picture.file_path.endswith(".jpeg")
+    assert ImageUtils.frame_count(str(tmp_path / picture.file_path)) == 1
 
 
 @pytest.mark.parametrize("stored,expected", [(None, 1), (1, 1), (6, 6), (8, 8)])

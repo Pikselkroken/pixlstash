@@ -3206,6 +3206,8 @@ and on the reads named in the list below:
   now as unreachable. The purge, the start-up cleanup, delete-forever and the
   restores (and their preview) pass it; the scan itself skips such a mount
   point as an unscanned subtree. A folder not yet scanned is judged as before.
+  Whoever found no file looks for it again once its location answered: a share
+  can come back between the two, and the picture would count as deleted.
 - **The in-place rotate** (`operation_log_service.apply_orientation`, §21.5)
   contains `Picture.file_path` with `resolve_path_within(image_root, …)` and
   then reads and writes **the resolved path**, so the value that was checked is
@@ -7241,7 +7243,7 @@ Whether such a legacy file needs upgrading is decided by **schema currency, not 
 
 Full restore takes an `OPPORTUNISTIC` safety snapshot first, pauses the `WorkPlanner`, **decompresses** the archive to a scratch file and alembic-upgrades it (`_upgrade_snapshot_schema` → `materialize_snapshot`), disposes the current SQLAlchemy engine, swaps the upgraded snapshot over the live DB path, re-creates the engine, clears API tokens, resets the in-memory auth state, drops `Picture` rows whose files are missing, and resumes the planner. `RESTORE_STARTED` / `RESTORE_COMPLETED` events are broadcast. `RESTORE_STARTED` goes out only after the safety snapshot, the schema upgrade and the missing-file check (`_restore_full_checks`), so a restore those refuse, or a dry run, tells no other tab. Until then other tabs stay live: an edit made in one after the safety snapshot is in neither that snapshot nor the restored database. The server stops admitting requests only at the swap. The swap can still refuse after `RESTORE_STARTED` when another handle holds the database open (see below), and that emits `RESTORE_FAILED`. Derived columns (`smart_score`, `text_score`, `text_embedding`, `image_embedding`) are **no longer** NULL-reset — snapshots now carry these blobs, so the swapped-in DB is already populated and the WorkPlanner has nothing to regenerate (only genuinely-NULL rows get picked up). The snapshot index itself is re-inserted after the swap so newer snapshots aren't hidden by restoring an older one. A non-blocking `_restore_lock` rejects concurrent restores with `RestoreInProgressError`.
 
-**A restore follows files that were moved since the snapshot.** The snapshot holds the old path, which would read as a deleted file. So every restore, preview and batch check first writes the live place (`file_path`, reference folder, caption file names) into its upgraded scratch copy (`_follow_live_files`), before anything else reads it. A row is followed only when it is known to be the same picture: `imported_at` decides, then `pixel_sha`, never the id alone. A live place that cannot be looked at now (an unplugged drive) gives way to the snapshot's when the file there has the content the live row recorded: it was moved back by hand. That needs a folder row that still names the old directory. If the folder stays on the drive, because another of its pictures is followed or because the restore writes into the live library, the picture keeps its live place too: one row names one directory. The hash backfill, which writes the copy back over an old snapshot, does not follow. A picture moved into a reference folder brings that folder's live row along. For a full restore, which installs the copy's folder rows, and for its preview (`installs_folders=True`), `_merge_readded_folders` then leaves one row where such a live row and a row of the snapshot name the same directory, or one inside the other: a scan knows only the pictures of its own row and would import the rest again. The outer row keeps the pictures of both; for the same directory that is the snapshot's row. Each row left also gets every mount point at or below it that a row of either library recorded (`mount_points`), so the next scan still knows which drives may be away. **A full restore does not make a protected original deletable.** `allow_delete_file` is asked only of the folder row a picture is filed under, so a row left in the copy is set to protected when a row of either library protects its directory, or one inside or around it, and when a picture filed under it is in a protected folder today. The folder a file lies in decides: a picture the owner moved from a protected folder into a deletable one stays deletable. A followed row whose digest changed has no stored hash, and the full preview computes it from the copy instead of using the snapshot's hash file.
+**A restore follows files that were moved since the snapshot.** The snapshot holds the old path, which would read as a deleted file. So every restore, preview and batch check first writes the live place (`file_path`, reference folder, caption file names) into its upgraded scratch copy (`_follow_live_files`), before anything else reads it. A row is followed only when it is known to be the same picture: `imported_at` decides, then `pixel_sha`, never the id alone. A live place that cannot be looked at now (an unplugged drive) gives way to the snapshot's when the file there has the content the live row recorded: it was moved back by hand. That needs a folder row that still names the old directory. If the folder stays on the drive, because another of its pictures is followed or because the restore writes into the live library, the picture keeps its live place too: one row names one directory. One file belongs to one picture: a row left at a path that is a followed picture's file now counts as missing. So does a row at the path of a live picture with other content, which may have come after the snapshot. The same content there is the old file, imported again. The hash backfill, which writes the copy back over an old snapshot, does not follow. A picture moved into a reference folder brings that folder's live row along. For a full restore, which installs the copy's folder rows, and for its preview (`installs_folders=True`), `_merge_readded_folders` then leaves one row where such a live row and a row of the snapshot name the same directory, or one inside the other: a scan knows only the pictures of its own row and would import the rest again. The outer row keeps the pictures of both; for the same directory that is the snapshot's row. Each row left also gets every mount point at or below it that a row of either library recorded (`mount_points`), so the next scan still knows which drives may be away. **A full restore does not make a protected original deletable.** `allow_delete_file` is asked only of the folder row a picture is filed under, so a row left in the copy is set to protected when a row of either library protects its directory, or one inside or around it, and when a picture filed under it is in a protected folder today. The folder a file lies in decides: a picture the owner moved from a protected folder into a deletable one stays deletable. A followed row whose digest changed has no stored hash, and the full preview computes it from the copy instead of using the snapshot's hash file.
 
 **A locked set's picture keeps its row though its file is missing.** A locked set's membership cannot change, so `_post_restore_cleanup` leaves out of that drop every picture `locked_picture_ids` reports, read in the restored database. A picture the permanent-deletion ledger drops is still dropped.
 
@@ -10792,8 +10794,8 @@ chose.
 - **Tag is not reconciled.** The default layout never places by tag and Phase
   4c (custom layouts) has not shipped, so a tag-typed layout segment is
   unreachable through the product today; `reconcile_move` still classifies a
-  hypothetical one correctly, the applier skips it, logs it and reports it
-  as the move's reason in `skipped_moves`.
+  hypothetical one correctly, the applier skips the whole move, logs it and
+  reports the tag as the move's reason in `skipped_moves`.
   `ponytail:` marked in the service module for when 4c ships a layout builder
   that can select `Facet.TAG`.
 
@@ -10810,13 +10812,13 @@ already have been picked upstream. `read_named_components` closes that:
 building its key→name map, two different names landing on the same key mark
 that key **unreadable** rather than keeping whichever the vocabulary query
 happened to return last — the same safe direction as an unparseable
-component, not a coin flip between two real entities. A name refused at
-either layer is logged and the one change it belonged to is skipped; the rest
-of the review's changes (and every other review in the batch) still apply.
+component, not a coin flip between two real entities. An unreadable key
+reads as a folder the layout does not know, so it forms no change of its own.
 A review that changes a locked set is skipped whole (`_apply_one`, logged): a
 locked set's membership cannot change, and applying only the other half of a
 move from one set's folder to another's would leave the picture in both sets
-or in neither.
+or in neither. A name `_resolve_entity_id` refuses skips the whole review for
+the same reason. Every other review in the batch still applies.
 **Every review sent is cleared from the queue** (it was explicitly acted on
 by id), and each change it could not make is reported back with a reason.
 `_apply_one` returns whether the picture changed and one sentence per refused
