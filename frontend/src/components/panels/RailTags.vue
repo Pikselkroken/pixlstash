@@ -802,16 +802,16 @@ const isAnomaly = (name) => anomalies.value.has(fold(name));
 const isBoxed = (name) => props.boxedTags.has(fold(name));
 
 // The reader's hidden tags, while their filter is on. A tag added here stays
-// in sight until the selection changes, or it would vanish as it is typed. It
-// is kept in the form the server stores it, which may not be how it was typed.
+// in sight until the selection changes, or it would vanish as it is typed. Both
+// are compared in the form the server stores a tag, as it compares them itself.
 const keptInSight = ref(new Set());
 const hiddenTagKeys = computed(() =>
   userPrefsStore.applyTagFilter
-    ? new Set((userPrefsStore.hiddenTags || []).map(fold).filter(Boolean))
+    ? new Set((userPrefsStore.hiddenTags || []).map(normaliseTag).filter(Boolean))
     : new Set(),
 );
 const isHidden = (name) =>
-  hiddenTagKeys.value.has(fold(name)) &&
+  hiddenTagKeys.value.has(normaliseTag(name)) &&
   !keptInSight.value.has(normaliseTag(name));
 
 function keepInSight(names) {

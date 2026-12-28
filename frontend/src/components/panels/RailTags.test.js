@@ -644,6 +644,31 @@ describe("selecting tags", () => {
     expect(chip(wrapper, "lamp").exists()).toBe(true);
   });
 
+  it.each([
+    ["long_hair", "long hair"],
+    ["long hair", "Long_Hair"],
+  ])(
+    "hides every spelling of a hidden tag: %s hides %s",
+    async (hidden, stored) => {
+      const prefs = useUserPrefsStore();
+      prefs.hiddenTags = [hidden];
+      prefs.applyTagFilter = true;
+      bulkFetchTags.mockResolvedValue([
+        {
+          id: 5,
+          tags: [stored, "very long hair", "longhair"].map((tag, i) => ({
+            id: 60 + i,
+            tag,
+          })),
+        },
+      ]);
+      const wrapper = await mountTags([5]);
+      expect(chip(wrapper, stored).exists()).toBe(false);
+      expect(chip(wrapper, "very long hair").exists()).toBe(true);
+      expect(chip(wrapper, "longhair").exists()).toBe(true);
+    },
+  );
+
   it("keeps a just-added tag in sight in the form the server stored it", async () => {
     const prefs = useUserPrefsStore();
     prefs.hiddenTags = ["long hair"];
