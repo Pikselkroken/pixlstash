@@ -908,7 +908,7 @@ class TaskRunner:
             # The error's traceback holds this frame, so keeping it is a cycle
             # that only a garbage collection frees, with the failed batch's
             # tensors and pictures in the frames below.
-            error = None
+            del error
 
     def _fail_unhandled(self, task: BaseTask, exc: Exception | SystemExit) -> None:
         """Fail a task the worker could not finish, and keep the worker going.
