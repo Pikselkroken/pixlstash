@@ -104,7 +104,7 @@ _ROTATE_CW_STEP = {1: 6, 2: 7, 3: 8, 4: 5, 5: 2, 6: 3, 7: 4, 8: 1}
 _ROTATE_CCW_STEP = {after: before for before, after in _ROTATE_CW_STEP.items()}
 
 # Extensions whose container we can splice an orientation into.
-_IN_PLACE_EXTENSIONS = {".jpg", ".jpeg", ".png"}
+_IN_PLACE_EXTENSIONS = {".jpg", ".jpeg", ".mpo", ".png"}
 
 _PNG_SIGNATURE = b"\x89PNG\r\n\x1a\n"
 _JPEG_SIGNATURE = b"\xff\xd8"
@@ -310,6 +310,34 @@ def opens_upright(image_format: str | None) -> bool:
     file's extension.
     """
     return (image_format or "").upper() in ("TIFF", "TIF")
+
+
+def shown_box(box: list, orientation: int, width: int, height: int) -> list[int]:
+    """Return *box*, in the frame of a file's pixels, as the picture is shown.
+
+    The moves ``ImageOps.exif_transpose`` makes on the pixels, clamped to the
+    size the picture is shown at.
+
+    Args:
+        box: ``[x1, y1, x2, y2]`` in the file's own frame.
+        orientation: The file's EXIF orientation, 1-8.
+        width: Width of the file's pixels, before the orientation is applied.
+        height: Height of the file's pixels, before the orientation is applied.
+    """
+    x1, y1, x2, y2 = (int(value) for value in box)
+    if orientation in (5, 6, 7, 8):
+        x1, y1, x2, y2 = y1, x1, y2, x2
+        width, height = height, width
+    if orientation in (2, 3, 6, 7):
+        x1, x2 = width - x2, width - x1
+    if orientation in (3, 4, 7, 8):
+        y1, y2 = height - y2, height - y1
+    return [
+        min(max(x1, 0), width),
+        min(max(y1, 0), height),
+        min(max(x2, 0), width),
+        min(max(y2, 0), height),
+    ]
 
 
 def write_orientation(file_path: str, orientation: int) -> None:

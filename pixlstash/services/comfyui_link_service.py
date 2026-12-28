@@ -20,8 +20,8 @@ Owner decisions (2026-10-06), which this module implements and nothing more:
   to the source address PixlStash sees on the link's round-trip check, and
   refused from anywhere else (see ``auth.TOKEN_BIND_PENDING``).
 * Automatic linking is for a ComfyUI on this computer (over PixlStash's
-  configured port, or the desktop window's loopback listener only when nothing
-  serves that port) or on the local network (the external listener, which
+  configured port, or the desktop window's loopback listener only when PixlStash
+  does not serve that port) or on the local network (the external listener, which
   must be on **with HTTPS**; the pack is handed PixlStash's certificate and
   verifies against it). Anything else is a manual exercise.
 
@@ -58,6 +58,7 @@ from pixlstash.auth import (
 )
 from pixlstash.database import DBPriority
 from pixlstash.db_models import UserToken
+from pixlstash.listeners import listen_address
 from pixlstash.pixl_logging import get_logger
 from pixlstash.server_config_io import persist_server_config
 from pixlstash.services import comfyui_connections
@@ -220,8 +221,7 @@ def _is_desktop() -> bool:
 
 
 def _loopback_port(server) -> int:
-    port = os.environ.get("PIXLSTASH_PORT", "").strip()
-    return int(port) if port else int(server._server_config.get("port", 9537))
+    return listen_address(server._server_config)[1]
 
 
 def reached_on_the_windows_port(server, request) -> bool:
@@ -236,13 +236,14 @@ def reached_on_the_windows_port(server, request) -> bool:
 
 def _external_listener_up(server) -> bool:
     """Whether the desktop serves its configured port: the rule
-    ``_build_electron_configs`` binds the external listener by.
-
-    ponytail: the rule, not the socket; a port another program holds reads as
-    up, and the link's round-trip check is what then fails.
+    ``_build_electron_configs`` binds the external listener by, and that its
+    port could be opened. Another program may hold it, and must not be sent the
+    key.
     """
-    return bool(server._server_config.get("external_server_enabled", False)) and bool(
-        server._external_listener_password_ready()
+    return (
+        bool(server._server_config.get("external_server_enabled", False))
+        and server._external_listener_error is None
+        and bool(server._external_listener_password_ready())
     )
 
 
@@ -302,6 +303,9 @@ def link_target(server, where: str, pinned_url: str) -> tuple[str, Optional[str]
         # listener, always plain HTTP, re-sent each session (`reannounce`).
         return f"http://127.0.0.1:{_loopback_port(server)}", None
 
+    # The desktop serves another computer on the config's own port, never on the
+    # window's.
+    port = int(config.get("port", 9537))
     if _is_desktop():
         # Password first: remote access will not bind without one, so turning
         # it on before there is a password only moves the refusal.
@@ -316,19 +320,27 @@ def link_target(server, where: str, pinned_url: str) -> tuple[str, Optional[str]
                 "ComfyUI is on another computer, so it reaches PixlStash over "
                 "your network, and remote access is off.",
             )
-    elif str(config.get("host", "127.0.0.1")) in ("127.0.0.1", "localhost", "::1"):
-        raise LinkRefused(
-            "remote_access_off",
-            "PixlStash only listens on this computer, so ComfyUI on another "
-            "computer cannot reach it.",
-        )
+        if server._external_listener_error is not None:
+            raise LinkRefused(
+                "remote_port_unavailable",
+                f"Remote access is on but not active: port {config.get('port', 9537)} "
+                f"could not be opened ({server._external_listener_error}). Close the "
+                "program that uses it, or choose another port, then restart PixlStash.",
+            )
+    else:
+        host, port = listen_address(config)
+        if host in ("127.0.0.1", "localhost", "::1"):
+            raise LinkRefused(
+                "remote_access_off",
+                "PixlStash only listens on this computer, so ComfyUI on another "
+                "computer cannot reach it.",
+            )
     if not https:
         raise LinkRefused(
             "https_off",
             "Remote access is on without HTTPS. A ComfyUI on your network is "
             "only linked over HTTPS.",
         )
-    port = int(config.get("port", 9537))
     comfy = urlsplit(pinned_url)
     comfy_host = (comfy.hostname or "").strip("[]")
     comfy_port = comfy.port or (443 if comfy.scheme == "https" else 80)

@@ -3,20 +3,24 @@
 The desktop shell runs the backend as a private loopback service on an ephemeral
 HTTP port, and can *optionally* expose a second, external listener (fixed port,
 optional HTTPS) for remote devices. These tests cover the config defaulting and
-the listener-config construction without binding any sockets, except one that
-runs a loopback listener in a child process to see it stop with the shell.
+the listener-config construction without binding any sockets, except those that
+run a listener in a child process to see it stop with the shell, or to see what
+it serves when the remote access port is held.
 """
 
 import asyncio
 import json
 import logging
 import os
+import re
 import signal
 import socket
 import subprocess
 import sys
 import threading
 import time
+import urllib.error
+import urllib.request
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -177,6 +181,7 @@ def _fake_lifespan_server(config, password_set=True):
         _ws_loop=None,
         _shutdown_on_lifespan=False,
         vault=SimpleNamespace(start=lambda: None, close=lambda: None),
+        _external_listener_error=None,
         # lifespan pings telemetry right after vault.start() (cf4da2bf). These
         # tests only exercise the ready/remote-access logging, so the ping is a
         # no-op here - consent and payload are covered by the telemetry suite.
@@ -236,6 +241,22 @@ def test_lifespan_warns_remote_access_inactive_without_password(monkeypatch, cap
     assert "Remote access is configured but NOT active" in caplog.text
 
 
+def test_lifespan_warns_remote_access_inactive_when_its_port_was_held(
+    monkeypatch, caplog
+):
+    """The ready log says why, and does not claim remote access is enabled."""
+
+    monkeypatch.setenv("PIXLSTASH_INSTALL_TYPE", "electron")
+    server = _fake_lifespan_server({"external_server_enabled": True, "port": 9537})
+    server._external_listener_error = "Address already in use"
+    with caplog.at_level(logging.INFO, logger="pixlstash.server"):
+        _drive_lifespan(server)
+
+    assert "Remote access enabled" not in caplog.text
+    assert "Remote access is configured but NOT active: port 9537" in caplog.text
+    assert "Address already in use" in caplog.text
+
+
 def _run_startup_port_check(server_config, server_config_path, logger):
     checks = StartupChecks(
         server_config=server_config,
@@ -248,38 +269,94 @@ def _run_startup_port_check(server_config, server_config_path, logger):
     return outcome
 
 
-def test_port_check_skipped_for_disabled_electron_external(tmp_path, monkeypatch):
-    """In electron mode with remote access off, the configured port is not checked.
+@pytest.mark.parametrize(
+    ("install_type", "remote_access", "refused"),
+    [
+        # The window uses a free loopback port of its own, so the desktop starts
+        # whoever holds the configured one, with remote access on or off.
+        ("electron", False, False),
+        ("electron", True, False),
+        # pip and Docker have no other port to serve.
+        ("pip", False, True),
+        ("docker", False, True),
+    ],
+)
+def test_a_held_port_stops_every_install_but_the_desktop(
+    tmp_path, monkeypatch, install_type, remote_access, refused
+):
+    """We hold the configured port first, then ask the startup check about it."""
 
-    The loopback uses an ephemeral port, so a busy configured port must not fail
-    startup. We bind the configured port first, then assert the check passes.
-    """
-
-    monkeypatch.setenv("PIXLSTASH_INSTALL_TYPE", "electron")
-    blocker = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
-    blocker.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
-    blocker.bind(("127.0.0.1", 0))
-    busy_port = blocker.getsockname()[1]
-    blocker.listen(1)
-    try:
+    monkeypatch.setenv("PIXLSTASH_INSTALL_TYPE", install_type)
+    # create_server leaves SO_REUSEADDR off on Windows, where two sockets that
+    # both set it share one port and nothing is held.
+    with socket.create_server(("127.0.0.1", 0)) as blocker:
+        busy_port = blocker.getsockname()[1]
         config = {
             "host": "127.0.0.1",
             "port": busy_port,
-            "external_server_enabled": False,
+            "external_server_enabled": remote_access,
         }
         outcome = _run_startup_port_check(
             config, os.path.join(tmp_path, "server-config.json"), logging.getLogger()
         )
+    if refused:
+        [failure] = outcome.hard_failures
+        assert f"Server cannot bind to 127.0.0.1:{busy_port}" in failure
+    else:
         assert not outcome.hard_failures
-    finally:
-        blocker.close()
+
+
+@pytest.mark.parametrize("host", ["127.0.0.1", "::"])
+def test_port_check_looks_at_the_address_set_in_the_environment(
+    tmp_path, monkeypatch, host
+):
+    """PIXLSTASH_HOST and PIXLSTASH_PORT decide what the server binds, so a busy
+    port in the config does not stop the start and a busy one there does.
+
+    "::" is bound as IPv6 alone, as asyncio does, so it needs its own socket
+    family.
+    """
+    monkeypatch.delenv("PIXLSTASH_INSTALL_TYPE", raising=False)
+    family = socket.AF_INET6 if ":" in host else socket.AF_INET
+    if family == socket.AF_INET6 and not socket.has_ipv6:
+        pytest.skip("no IPv6 on this machine")
+    config_path = os.path.join(tmp_path, "server-config.json")
+    with (
+        socket.create_server(("127.0.0.1", 0)) as configured,
+        socket.create_server((host, 0), family=family) as chosen,
+    ):
+        config = {"host": "127.0.0.1", "port": configured.getsockname()[1]}
+        port = chosen.getsockname()[1]
+        monkeypatch.setenv("PIXLSTASH_HOST", host)
+        monkeypatch.setenv("PIXLSTASH_PORT", str(port))
+
+        busy = _run_startup_port_check(config, config_path, logging.getLogger())
+        chosen.close()
+        free = _run_startup_port_check(config, config_path, logging.getLogger())
+
+    assert len(busy.hard_failures) == 1
+    assert f"{host}:{port}" in busy.hard_failures[0]
+    assert free.hard_failures == []
+
+
+def test_ready_message_names_the_address_set_in_the_environment(monkeypatch, caplog):
+    """The link must open the server. A wildcard address is shown as loopback."""
+    monkeypatch.delenv("PIXLSTASH_INSTALL_TYPE", raising=False)
+    monkeypatch.setenv("PIXLSTASH_HOST", "0.0.0.0")
+    monkeypatch.setenv("PIXLSTASH_PORT", "61234")
+    server = _fake_lifespan_server({"host": "localhost", "port": 9537})
+
+    with caplog.at_level(logging.INFO, logger="pixlstash.server"):
+        _drive_lifespan(server)
+
+    assert "Open in your browser: http://127.0.0.1:61234/" in caplog.text
 
 
 if __name__ == "__main__":
     raise SystemExit(pytest.main([__file__, "-v"]))
 
 
-def test_ctrl_c_shuts_down_without_a_traceback(monkeypatch):
+def test_ctrl_c_shuts_down_without_a_traceback(monkeypatch, tmp_path):
     """Ctrl-C is how a foreground server is stopped, not a crash.
 
     ``Server.run`` calls ``uvicorn.Server.run()`` directly rather than
@@ -310,6 +387,7 @@ def test_ctrl_c_shuts_down_without_a_traceback(monkeypatch):
     server = SimpleNamespace(
         api=object(),
         _server_config={"host": "127.0.0.1", "port": 9537},
+        _server_config_path=str(tmp_path / "server-config.json"),
         _shutdown_on_lifespan=False,
         _uvicorn_servers=[],
         vault=SimpleNamespace(),
@@ -326,7 +404,7 @@ def test_ctrl_c_shuts_down_without_a_traceback(monkeypatch):
     )
 
 
-def test_a_server_started_off_the_main_thread_runs_and_closes(monkeypatch):
+def test_a_server_started_off_the_main_thread_runs_and_closes(monkeypatch, tmp_path):
     """Only the main thread may set signal handlers; uvicorn skips them elsewhere."""
     monkeypatch.delenv("PIXLSTASH_INSTALL_TYPE", raising=False)
     monkeypatch.delenv("PIXLSTASH_HOST", raising=False)
@@ -345,6 +423,7 @@ def test_a_server_started_off_the_main_thread_runs_and_closes(monkeypatch):
     server = SimpleNamespace(
         api=object(),
         _server_config={"host": "127.0.0.1", "port": 9537},
+        _server_config_path=str(tmp_path / "server-config.json"),
         vault=SimpleNamespace(),
         _get_version=lambda: "0.0.0-test",
         _print_banner=lambda *a, **k: None,
@@ -367,7 +446,7 @@ def test_a_server_started_off_the_main_thread_runs_and_closes(monkeypatch):
     assert events == ["served", "vault", "hub"]
 
 
-def test_run_bounds_how_long_shutdown_waits_for_open_requests(monkeypatch):
+def test_run_bounds_how_long_shutdown_waits_for_open_requests(monkeypatch, tmp_path):
     """A stopping server cancels requests still open after a bound."""
     monkeypatch.delenv("PIXLSTASH_INSTALL_TYPE", raising=False)
     monkeypatch.delenv("PIXLSTASH_HOST", raising=False)
@@ -388,6 +467,7 @@ def test_run_bounds_how_long_shutdown_waits_for_open_requests(monkeypatch):
     server = SimpleNamespace(
         api=object(),
         _server_config={},
+        _server_config_path=str(tmp_path / "server-config.json"),
         vault=None,
         _get_version=lambda: "0.0.0-test",
         _print_banner=lambda *a, **k: None,
@@ -420,13 +500,41 @@ def test_the_desktop_backend_records_its_window_for_pixlstash_mcp(
         _server_config_path=str(config_path),
         _get_version=lambda: "0.0.0-test",
         _run_electron_listeners=lambda version, host, port: served.append(
-            mcp_server.desktop_window_url(str(config_path))
+            mcp_server.recorded_server_url(str(config_path))
         ),
     )
 
     Server.run(server)
 
     assert served == ["http://127.0.0.1:62811"]
+
+
+def test_a_standalone_server_records_its_address_for_pixlstash_mcp(
+    monkeypatch, tmp_path
+):
+    """The config does not name an address that came from the environment, so
+    pixlstash-mcp called the configured port and found nothing there."""
+    monkeypatch.delenv("PIXLSTASH_INSTALL_TYPE", raising=False)
+    monkeypatch.setenv("PIXLSTASH_HOST", "0.0.0.0")
+    monkeypatch.setenv("PIXLSTASH_PORT", "61234")
+    monkeypatch.setattr(
+        uvicorn, "Server", lambda config: SimpleNamespace(run=lambda: None)
+    )
+    monkeypatch.setattr(uvicorn, "Config", lambda *a, **k: None)
+    config_path = str(tmp_path / "server-config.json")
+    server = SimpleNamespace(
+        api=object(),
+        _server_config={"port": 9537, "require_ssl": True},
+        _server_config_path=config_path,
+        vault=None,
+        _get_version=lambda: "0.0.0-test",
+        _print_banner=lambda *a, **k: None,
+        _close_hub=lambda: None,
+    )
+
+    Server.run(server)
+
+    assert mcp_server.recorded_server_url(config_path) == "https://127.0.0.1:61234"
 
 
 _DESKTOP_LISTENER = """
@@ -476,6 +584,7 @@ def test_the_desktop_backend_stops_when_the_shell_is_gone():
 
 _STANDARD_SERVER = """
 import logging
+import sys
 from types import SimpleNamespace
 from pixlstash.server import Server
 
@@ -489,6 +598,7 @@ async def app(scope, receive, send):
 stand_in = SimpleNamespace(
     api=app,
     _server_config={"host": "127.0.0.1", "port": 0},
+    _server_config_path=sys.argv[1],
     _get_version=lambda: "0.0.0-test",
     _print_banner=lambda *args: None,
     vault=SimpleNamespace(),
@@ -520,7 +630,9 @@ uvicorn.server.HANDLED_SIGNALS += (signal.SIGBREAK,)
         ),
     ],
 )
-def test_a_stop_signal_still_closes_the_vault_and_the_hub(prelude, stop_signal):
+def test_a_stop_signal_still_closes_the_vault_and_the_hub(
+    prelude, stop_signal, tmp_path
+):
     """A stop signal closes the library like Ctrl-C does.
 
     ``kill`` and ``systemctl stop`` send SIGTERM, and Ctrl+Break on Windows
@@ -533,7 +645,12 @@ def test_a_stop_signal_still_closes_the_vault_and_the_hub(prelude, stop_signal):
         if key not in ("PIXLSTASH_INSTALL_TYPE", "PIXLSTASH_HOST", "PIXLSTASH_PORT")
     }
     backend = subprocess.Popen(
-        [sys.executable, "-c", prelude + _STANDARD_SERVER],
+        [
+            sys.executable,
+            "-c",
+            prelude + _STANDARD_SERVER,
+            str(tmp_path / "server-config.json"),
+        ],
         cwd=REPO_ROOT,
         env=env,
         stdout=subprocess.PIPE,
@@ -596,6 +713,91 @@ def test_the_desktop_backend_stops_when_the_shell_process_exits():
         backend.kill()
         backend.wait()
     assert backend.returncode == 0, "".join(output)
+
+
+_DESKTOP_WITH_REMOTE_ACCESS = """
+import sys
+from types import SimpleNamespace
+from pixlstash.listeners import ListenersMixin
+from pixlstash.utils.std_streams import force_utf8_streams
+
+async def app(scope, receive, send):
+    if scope["type"] != "http":
+        return
+    await send({"type": "http.response.start", "status": 200, "headers": []})
+    await send({"type": "http.response.body", "body": b"served"})
+
+class Backend(ListenersMixin):
+    api = staticmethod(app)
+    auth = SimpleNamespace(
+        get_user=lambda: SimpleNamespace(password_hash="test-hash")
+    )
+    _server_config = {"external_server_enabled": True, "port": int(sys.argv[2])}
+
+force_utf8_streams()  # as the app does; a Windows pipe takes no banner otherwise
+sys.stdout.reconfigure(line_buffering=True)  # the banner, before the kill
+Backend()._run_electron_listeners("0.0.0-test", "127.0.0.1", int(sys.argv[1]))
+"""
+
+
+def _free_port():
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as probe:
+        probe.bind(("127.0.0.1", 0))
+        return probe.getsockname()[1]
+
+
+def _answer(port, backend):
+    """What *port* serves, once it does; ``None`` when *backend* ends first."""
+    deadline = time.monotonic() + 30
+    while backend.poll() is None and time.monotonic() < deadline:
+        try:
+            with urllib.request.urlopen(f"http://127.0.0.1:{port}/", timeout=10) as got:
+                return got.read()
+        except urllib.error.URLError:
+            time.sleep(0.1)
+    return None
+
+
+@pytest.mark.parametrize("held", [False, True], ids=["free port", "held port"])
+def test_the_window_is_served_whoever_holds_the_remote_access_port(held):
+    """Another program on that port turns remote access off, not the app.
+
+    The shell learns it from the record on stderr. With the port free both
+    listeners serve and there is no record.
+    """
+    window_port = _free_port()
+    remote_port = _free_port()
+    holder = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    if held:
+        holder.bind(("0.0.0.0", remote_port))
+        holder.listen(1)
+    backend = subprocess.Popen(
+        [
+            sys.executable,
+            "-c",
+            _DESKTOP_WITH_REMOTE_ACCESS,
+            str(window_port),
+            str(remote_port),
+        ],
+        cwd=REPO_ROOT,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        encoding="utf-8",
+    )
+    try:
+        window = _answer(window_port, backend)
+        remote = None if held else _answer(remote_port, backend)
+    finally:
+        backend.kill()
+        stdout, stderr = backend.communicate()
+        holder.close()
+    assert window == b"served", stderr
+    assert held or remote == b"served", stderr
+    # Windows has two codes for a held port.
+    record = re.findall(r"^PIXLSTASH_REMOTE_ACCESS_OFF=(.*)$", stderr, re.MULTILINE)
+    assert record in ([["EADDRINUSE"], ["EACCES"]] if held else [[]]), stderr
+    # The banner names only what is served.
+    assert ("Remote" in stdout) is not held
 
 
 class _ListenerUntilTheWatchEnds:

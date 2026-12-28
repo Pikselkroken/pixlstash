@@ -13,6 +13,7 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import sys
 import tempfile
 import time
 from types import SimpleNamespace
@@ -614,18 +615,19 @@ def test_local_import_reads_the_confirmed_caption_files(owner_env):
             )
         }
         tags = {
-            name: sorted(
-                t.tag for t in session.exec(select(Tag).where(Tag.picture_id == pic.id))
-            )
+            name: {
+                t.tag: t.source
+                for t in session.exec(select(Tag).where(Tag.picture_id == pic.id))
+            }
             for name, pic in pics.items()
         }
         return pics, tags
 
     pics, tags = server.vault.db.run_task(read_rows)
-    assert tags["a.jpg"] == ["1girl", "red hair", "solo"]
+    assert tags["a.jpg"] == {"1girl": "human", "red hair": "human", "solo": "human"}
     assert pics["a.jpg"].tags_file == os.path.join(root, "a.txt")
     assert pics["a.jpg"].description is None, "an ignored pattern is never read"
-    assert tags["b.jpg"] == [TAG_PENDING_SENTINEL]
+    assert tags["b.jpg"] == {TAG_PENDING_SENTINEL: None}
     assert pics["b.jpg"].description == "A woman by a window."
 
 
@@ -788,6 +790,41 @@ def test_local_import_does_not_read_a_named_pipe(owner_env):
 
     assert freed == [], "the import opened the named pipe"
     assert len(ids) == 1
+
+
+@pytest.mark.skipif(sys.platform != "linux", reason="needs a non-UTF-8 file name")
+def test_a_name_that_cannot_be_stored_is_left_out_of_picker_read_and_import(owner_env):
+    """One such name used to stop the folder picker, the read's status and the
+    import for everything beside it."""
+    server, owner = owner_env["server"], owner_env["owner"]
+    root = os.path.join(server.vault.image_root, "odd-names")
+    _make_tree(root, {"": ["a.jpg"], "Trip": ["b.jpg"], "odd": ["c.jpg"]})
+    raw = os.fsencode(root)
+    with open(os.path.join(raw, b"a.jpg"), "rb") as source:
+        picture = source.read()
+    for name in (b"caf\xe9.jpg", b"a_\xe9.txt"):
+        with open(os.path.join(raw, name), "wb") as target:
+            target.write(picture)
+    os.rename(os.path.join(raw, b"odd"), os.path.join(raw, b"\xe9t\xe9"))
+
+    listing = owner.get(f"{API}/filesystem/browse", params={"path": root})
+    assert listing.status_code == 200, listing.text
+    assert [entry["name"] for entry in listing.json()["entries"]] == ["Trip"]
+
+    started = owner.post(_READ, json={"path": root})
+    read = _drain_read(owner, started.json()["task_id"])
+    assert read["result"]["picture_count"] == 2, read
+    committed = owner.post(
+        _COMMIT,
+        json={
+            "task_id": started.json()["task_id"],
+            "mode": "local_import",
+            "assignments": [],
+        },
+    )
+    body = _drain_commit(owner, committed.json()["task_id"])
+    assert body["status"] == "completed", body
+    assert body["result"]["pictures_indexed"] == 2
 
 
 def test_local_import_skips_dot_folders(owner_env):

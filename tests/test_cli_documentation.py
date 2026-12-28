@@ -18,7 +18,7 @@ from pathlib import Path
 
 import pytest
 
-from pixlstash import app, cli
+from pixlstash import app, cli, mcp_server
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 
@@ -131,6 +131,19 @@ def test_the_help_is_the_documentation_it_claims_to_be():
     # it does nothing for, and rewording that is not a regression.
     hub = next(action for action in parser._actions if action.dest == "hub")
     assert "plugins" in hub.help
+
+
+@pytest.mark.parametrize("module", [app, cli, mcp_server])
+def test_help_names_a_default_path_with_a_percent_sign(module, monkeypatch):
+    """A raw ``%`` in a help text made ``--help`` fail instead of printing it."""
+    path = "/home/100% me/default"
+    monkeypatch.setenv("COLUMNS", "1000")
+    if module is cli:
+        monkeypatch.setattr(cli, "default_hub_path", lambda: path)
+    else:
+        monkeypatch.setattr(module, "SERVER_CONFIG_PATH", path)
+
+    assert path in module.build_parser().format_help()
 
 
 @pytest.mark.parametrize("module", [cli, app], ids=["cli", "app"])

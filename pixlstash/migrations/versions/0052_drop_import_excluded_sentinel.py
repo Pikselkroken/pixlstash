@@ -131,15 +131,14 @@ def upgrade() -> None:
     )
 
     sentinel_rows = bind.execute(
-        sa.select(picture.c.id, picture.c.file_path, picture.c.pixel_sha).where(
+        sa.select(picture.c.file_path, picture.c.pixel_sha).where(
             picture.c.deleted == 1,
             picture.c.import_excluded == 1,
         )
     ).fetchall()
 
     now = datetime.now(timezone.utc)
-    converted_ids: list[int] = []
-    for pic_id, file_path, pixel_sha in sentinel_rows:
+    for file_path, pixel_sha in sentinel_rows:
         path_sha = hashlib.sha256((file_path or "").encode("utf-8")).hexdigest()
         already_logged = bind.execute(
             sa.select(log.c.id).where(log.c.path_sha == path_sha).limit(1)
@@ -152,11 +151,29 @@ def upgrade() -> None:
                     deleted_at=now,
                 )
             )
-        if pic_id is not None:
-            converted_ids.append(pic_id)
 
-    if converted_ids:
-        bind.execute(sa.delete(picture).where(picture.c.id.in_(converted_ids)))
+    # Foreign keys are off during a migration run, so deleting a picture does
+    # not cascade: what points at these pictures is cleared here, read from the
+    # keys of the schema at hand. The rows used to be left behind, env.py then
+    # refused the whole run, and the library never opened. The run stops at
+    # this revision, so no later migration can repair that and this shipped one
+    # has to. A library that is already past it has returned above.
+    # One level is enough: at this revision nothing points at those rows.
+    if sentinel_rows:
+        converted = "SELECT id FROM picture WHERE deleted = 1 AND import_excluded = 1"
+        for table in inspector.get_table_names():
+            keys = bind.execute(sa.text(f'PRAGMA foreign_key_list("{table}")'))
+            for key in keys.mappings().fetchall():
+                if key["table"] != "picture":
+                    continue
+                column = key["from"]
+                action = (
+                    f'DELETE FROM "{table}"'
+                    if key["on_delete"] == "CASCADE"
+                    else f'UPDATE "{table}" SET "{column}" = NULL'
+                )
+                op.execute(f'{action} WHERE "{column}" IN ({converted})')
+        op.execute("DELETE FROM picture WHERE deleted = 1 AND import_excluded = 1")
 
     # --- Drop indexes referencing import_excluded, then the column ---
     existing_indexes = {ix["name"] for ix in inspector.get_indexes("picture")}
