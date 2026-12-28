@@ -13630,6 +13630,11 @@ too, so the copies can belong to several takes. A copy already named for its
 take keeps that name. The old final's `model.training_step` is set when the run
 is queued, so the cover maps to its own step meanwhile.
 
+An import the app closed on is finished when the worker reconciles the run at
+the next start. The files of the run folder that the shelf holds already under
+the same name, compared by content (`_brought_in`), are neither imported nor
+renamed again; the others join the stack of those that landed.
+
 `/training/jobs*` lists and addresses only the open library's runs; another
 library's run answers as one that does not exist. The worker claims and
 reconciles only its own library's runs, so a queued or unfinished run of another

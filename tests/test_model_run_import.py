@@ -1406,6 +1406,82 @@ def test_a_run_trained_longer_joins_its_stack_and_takes_the_finals_name(shelf):
     ) == file_digest(str(run_dir / "Clementine.safetensors"))
 
 
+def _cut_short_after(monkeypatch, files, bring_in):
+    """Run *bring_in*, and end it like a closed app once *files* have landed."""
+    copy = importer_module.copy_and_digest
+    lands = iter(range(files))
+
+    def copy_or_end(source, partial):
+        if next(lands, None) is None:
+            with open(partial, "wb") as handle:
+                handle.write(b"half a file")
+            raise Crash("the app closed")
+        return copy(source, partial)
+
+    with monkeypatch.context() as patched:
+        patched.setattr(importer_module, "copy_and_digest", copy_or_end)
+        with pytest.raises(Crash):
+            bring_in()
+
+
+def test_an_import_the_app_closed_on_goes_on_with_the_files_left(shelf, monkeypatch):
+    """The next start imports the run again: the files that landed stay as they
+    are, and the others join them in one stack, behind the final as its cover."""
+    hub = shelf["hub"]
+    run_id = _a_training_run(hub)
+    _download_target(shelf)
+    stand_in = _train_longer_stand_in(hub)
+    info = {"id": run_id, "uuid": "run-clementine", "name": "Clementine"}
+
+    def bring_in():
+        return Vault._import_training_run(stand_in, str(shelf["run_dir"]), info)
+
+    _cut_short_after(monkeypatch, 1, bring_in)
+    assert list(_shelf_files(hub, run_id)) == ["Clementine.safetensors"]
+    result = bring_in()
+
+    assert result["imported"] == 3
+    assert _shelf_files(hub, run_id) == {
+        "Clementine.safetensors": (None, 0, result["stack_id"]),
+        "Clementine_000000500.safetensors": (500, 1, result["stack_id"]),
+        "Clementine_000000250.safetensors": (250, 2, result["stack_id"]),
+    }
+    assert _seeds_on_shelf(shelf, _FIRST_TAKE) == {
+        "": "final",
+        "_000000500": "step500",
+        "_000000250": "step250",
+    }
+
+
+@pytest.mark.parametrize("files", [1, 2])
+def test_a_rewind_the_app_closed_on_goes_on_with_the_files_left(
+    shelf, monkeypatch, files
+):
+    """The new take's files that landed keep their names: they are in no take."""
+    stand_in, info, run_id = _imported_then_trained_on(shelf)
+    take = _rewound(shelf, 250, 750, {500: b"b500", 750: b"b750", None: b"b1000"})
+
+    def bring_in():
+        return _land(shelf, stand_in, info, 250, take, 1000)
+
+    _cut_short_after(monkeypatch, files, bring_in)
+    assert len(_shelf_files(shelf["hub"], run_id)) == 3 + files
+    result = bring_in()
+
+    assert result["imported"] == 3
+    assert _seeds_on_shelf(shelf, _FIRST_TAKE | {b"b500", b"b750", b"b1000"}) == {
+        "_000000250": "step250",
+        "_take-1_000000500": "step500",
+        "_take-1_000000750": "final",
+        "_000000500": "b500",
+        "_000000750": "b750",
+        "": "b1000",
+    }
+    placed = _shelf_files(shelf["hub"], run_id).values()
+    assert {stack for _, _, stack in placed} == {result["stack_id"]}
+    assert sorted(position for _, position, _ in placed) == [0, 1, 2, 3, 4, 5]
+
+
 def test_a_run_trained_longer_over_two_tied_stacks_joins_the_newest(shelf):
     """The owner moved one step into a stack made later and unstacked another,
     so each stack holds one of the run's models."""

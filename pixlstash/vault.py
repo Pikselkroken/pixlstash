@@ -221,6 +221,44 @@ def _take_holding(run_dir: str, names: set[str], sha256: str) -> Optional[str]:
     return None
 
 
+def _brought_in(hub, run_dir: str, run_id: int, folder_id: int) -> set[str]:
+    """The files of a run folder that the shelf holds already, under their names.
+
+    Some are there after an import that was cut short, as when the app closed.
+    Compared by content, because a run trained longer writes a name again.
+    """
+    names = set()
+    for row in hub.fetchall(
+        "SELECT mf.relpath, m.sha256 FROM model_file mf "
+        "JOIN model m ON m.id = mf.model_id "
+        "WHERE mf.model_folder_id = ? AND m.training_run_id = ?",
+        (folder_id, run_id),
+    ):
+        name = os.path.basename(row["relpath"])
+        path = os.path.join(run_dir, name)
+        if os.path.isfile(path) and file_digest(path) == row["sha256"]:
+            names.add(name)
+    return names
+
+
+def _stack_to_join(hub, run_id: int) -> dict:
+    """Where the importer adds a run's next files: the stack its models are in,
+    after the last of them. Empty when none of them is in a stack.
+    """
+    stack = hub.fetchone(
+        "SELECT stack_id, MAX(stack_position) AS last FROM model "
+        "WHERE training_run_id = ? AND stack_id IS NOT NULL "
+        "GROUP BY stack_id ORDER BY COUNT(*) DESC, stack_id DESC LIMIT 1",
+        (run_id,),
+    )
+    if stack is None:
+        return {}
+    return {
+        "stack_id": stack["stack_id"],
+        "first_position": (stack["last"] or 0) + 1,
+    }
+
+
 def _uncovered_run_lora(hub, run_id: int):
     """The LoRA of a trained run whose stack has no cover: its final, or its
     highest step without one (``id``, ``sha256``).
@@ -1815,6 +1853,9 @@ class Vault:
         LoRA download follows), with provenance ``trained``. The cover (stack
         position 0) is then attached to the job's character or set.
 
+        An import that was cut short, as when the app closed, goes on with the
+        files that did not land, in the same stack.
+
         Args:
             run_dir: The ai-toolkit run folder holding the checkpoints.
             info: The run's fields (``id``, ``name``, ``set_id``,
@@ -1878,19 +1919,26 @@ class Vault:
                 run_dir, info, folder, subfolder, delete_source
             )
         with SHELF_IO_LOCK:
+            brought_in = _brought_in(hub, run_dir, info["id"], folder["id"])
             report = RunImporter(hub).import_run(
                 run_dir,
                 folder["id"],
+                steps=[
+                    c.step
+                    for c in read_run(run_dir).checkpoints
+                    if c.filename not in brought_in
+                ],
                 subfolder=subfolder,
                 delete_source=delete_source,
                 training_run_id=info["id"],
+                **_stack_to_join(hub, info["id"]),
             )
         landed = [o for o in report.outcomes if o.status == STATUS_IMPORTED]
         if not landed:
             raise RuntimeError(f"No checkpoint of {report.run_name} could be imported.")
         return {
             "stack_id": report.stack_id,
-            "imported": len(landed),
+            "imported": len(brought_in) + len(landed),
             "cover_sha256": _settle_trained_cover(self, info, report.stack_id),
         }
 
@@ -1940,10 +1988,11 @@ class Vault:
                 (folder["id"], info["id"]),
             )
             taken = {os.path.basename(location["relpath"]) for location in locations}
+            brought_in = _brought_in(hub, run_dir, info["id"], folder["id"])
             for location in locations:
                 name = os.path.basename(location["relpath"])
                 step = location["training_step"]
-                if step is None or not written.fullmatch(name):
+                if step is None or name in brought_in or not written.fullmatch(name):
                     continue
                 stamped = f"{stem}_{step:09d}.safetensors"
                 take = _take_holding(run_dir, {name, stamped}, location["sha256"])
@@ -2024,17 +2073,12 @@ class Vault:
                             undo_exc,
                         )
                     raise
-            stack = hub.fetchone(
-                "SELECT stack_id, MAX(stack_position) AS last FROM model "
-                "WHERE training_run_id = ? AND stack_id IS NOT NULL "
-                "GROUP BY stack_id ORDER BY COUNT(*) DESC, stack_id DESC LIMIT 1",
-                (info["id"],),
-            )
-            steps = [
-                c.step
+            wanted = [
+                c
                 for c in read_run(run_dir).checkpoints
                 if c.step is None or c.step > from_step or c.step in set_aside_steps
             ]
+            steps = [c.step for c in wanted if c.filename not in brought_in]
             report = RunImporter(hub).import_run(
                 run_dir,
                 folder["id"],
@@ -2042,15 +2086,14 @@ class Vault:
                 subfolder=subfolder,
                 delete_source=delete_source,
                 training_run_id=info["id"],
-                stack_id=stack["stack_id"] if stack else None,
-                first_position=(stack["last"] or 0) + 1 if stack else 0,
+                **_stack_to_join(hub, info["id"]),
             )
         landed = [o for o in report.outcomes if o.status == STATUS_IMPORTED]
         if not landed:
             raise RuntimeError(f"No checkpoint of {report.run_name} could be imported.")
         return {
             "stack_id": report.stack_id,
-            "imported": len(landed),
+            "imported": len(wanted) - len(steps) + len(landed),
             "cover_sha256": None,
         }
 
