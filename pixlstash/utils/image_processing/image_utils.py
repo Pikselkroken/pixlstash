@@ -22,7 +22,7 @@ from io import BytesIO
 from typing import BinaryIO, Optional
 
 import numpy as np
-from PIL import ExifTags, Image, ImageFile, PngImagePlugin
+from PIL import ExifTags, Image, ImageFile, JpegImagePlugin, PngImagePlugin
 
 try:
     from PIL.TiffImagePlugin import IFDRational
@@ -52,6 +52,15 @@ from pixlstash.utils.path_utils import (
 )
 
 logger = get_logger(__name__)
+
+# Pillow opens a JPEG that holds a second image (an iPhone portrait's depth
+# map, a camera's large preview) as "MPO", with two frames. Its bytes are a
+# JPEG and every viewer shows the first image, so it opens as a JPEG here.
+Image.register_open(
+    "JPEG",
+    JpegImagePlugin.JpegImageFile,
+    lambda prefix: prefix.startswith(b"\xff\xd8\xff"),
+)
 
 THUMBNAIL_FORMAT = "WEBP"
 THUMBNAIL_EXTENSION = ".webp"

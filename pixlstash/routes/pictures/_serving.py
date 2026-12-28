@@ -344,8 +344,9 @@ def register_routes(router, server):
         # folder. Anything else is a row that did not come from this library's
         # own writes, so the file is refused rather than streamed.
         try:
-            library_roots = server.vault.library_picture_roots()
-            refusal = server.vault.picture_link_refusal(file_path)
+            reference_folders = server.vault.reference_folder_roots()
+            library_roots = (server.vault.image_root, *reference_folders)
+            refusal = server.vault.picture_link_refusal(file_path, reference_folders)
         except LibraryRootsUnavailable as exc:
             logger.warning(
                 "Refusing to serve picture id=%s: its folders could not be listed: %s",
