@@ -151,6 +151,7 @@ from pixlstash.utils.path_utils import (
 )
 from pixlstash.utils.service.scope_table import scope_id_subquery
 from pixlstash.utils.service.source_links import clear_links_to_source_pictures
+from pixlstash.utils.sql_chunking import chunked
 
 logger = get_logger(__name__)
 
@@ -899,6 +900,24 @@ def existing_picture_ids_in_session(
     return {int(pid) for pid in rows if pid is not None}
 
 
+def _ledger_rows_by_path(
+    session: Session, path_shas: list[str]
+) -> dict[str, DeletedFileLog]:
+    """Return the ledger row of each of *path_shas* that has one.
+
+    No constraint makes a path unique in the ledger; the oldest row counts.
+    """
+    rows: dict[str, DeletedFileLog] = {}
+    for chunk in chunked(path_shas):
+        for row in session.exec(
+            select(DeletedFileLog)
+            .where(DeletedFileLog.path_sha.in_(chunk))
+            .order_by(DeletedFileLog.id)
+        ):
+            rows.setdefault(row.path_sha, row)
+    return rows
+
+
 def purge_rows_in_session(
     session: Session, picture_ids: list[int], log_records: list[dict]
 ) -> tuple[int, set[str], set[int], set[str]]:
@@ -994,6 +1013,11 @@ def purge_rows_in_session(
         )
     kept_path_shas = {DeletedFileLog.hash_path(path) for path in kept_paths}
     owned_path_shas: set[str] = set()
+    logged = _ledger_rows_by_path(
+        session,
+        [record["path_sha"] for record in log_records if record.get("path_sha")],
+    )
+    new_rows: dict[str, dict] = {}
     for record in log_records:
         record_id = record.get("picture_id")
         if record_id is not None and int(record_id) not in purgeable:
@@ -1003,21 +1027,22 @@ def purge_rows_in_session(
         path_sha = record.get("path_sha")
         if not path_sha:
             continue
-        already_logged = session.exec(
-            select(DeletedFileLog).where(DeletedFileLog.path_sha == path_sha)
-        ).first()
+        already_logged = logged.get(path_sha)
         new_file_removed = (
             record.get("file_removed", True) and path_sha not in kept_path_shas
         )
         if already_logged is None:
-            session.add(
-                DeletedFileLog(
-                    path_sha=path_sha,
-                    pixel_sha=record.get("pixel_sha"),
-                    deleted_at=now,
-                    file_removed=new_file_removed,
-                )
+            new_row = new_rows.setdefault(
+                path_sha,
+                {
+                    "path_sha": path_sha,
+                    "pixel_sha": record.get("pixel_sha"),
+                    "deleted_at": now,
+                    "file_removed": new_file_removed,
+                },
             )
+            # A second picture of the same path only raises False -> True.
+            new_row["file_removed"] = new_row["file_removed"] or new_file_removed
             owned_path_shas.add(path_sha)
         elif new_file_removed and not already_logged.file_removed:
             # A path first logged file_removed=False (protected file kept on
@@ -1027,12 +1052,15 @@ def purge_rows_in_session(
             # raise False -> True; never downgrade a genuine permanent deletion
             # back to "kept".
             already_logged.file_removed = True
-            session.add(already_logged)
             owned_path_shas.add(path_sha)
         # else: the row was ALREADY file_removed=True before this call - it
         # records some earlier purge's permanently destroyed content, not ours.
         # Deliberately NOT owned, so a failed removal here can never reach back
         # and downgrade it.
+    if new_rows:
+        # One batch. With session.add the ORM reads every new key back, and on
+        # SQLite it then sends one INSERT per row.
+        session.execute(DeletedFileLog.__table__.insert(), list(new_rows.values()))
     # ``deleted`` is repeated in the DELETE itself, not just in the SELECT
     # above: belt-and-braces against anything that could commit between the
     # two statements in this same session.
@@ -2229,6 +2257,7 @@ def mark_files_kept_in_session(
     if not path_shas:
         return 0
     corrected = 0
+    logged = _ledger_rows_by_path(session, path_shas)
     for path_sha in path_shas:
         if path_sha not in owned_path_shas:
             # Not written by this purge: it records an earlier permanent
@@ -2240,9 +2269,7 @@ def mark_files_kept_in_session(
                 path_sha,
             )
             continue
-        row = session.exec(
-            select(DeletedFileLog).where(DeletedFileLog.path_sha == path_sha)
-        ).first()
+        row = logged.get(path_sha)
         if row is None or not row.file_removed:
             continue
         row.file_removed = False

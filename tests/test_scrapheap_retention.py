@@ -2367,6 +2367,221 @@ def test_failed_removal_downgrades_a_row_this_purge_raised_from_false(
     )
 
 
+@pytest.mark.parametrize("unplugged", [False, True])
+def test_delete_forever_reads_and_writes_the_ledger_in_groups(
+    server, tmp_path, unplugged
+):
+    """The statements of one purge do not grow with its pictures, neither where
+    the files are gone nor where their drive is unplugged and every ledger row
+    is corrected."""
+    client = _client(server)
+    folder = tmp_path / "drive"
+    if not unplugged:
+        folder.mkdir()
+        (folder / "still-here.txt").write_text("the drive is there")
+
+    def _insert_folder(session: Session):
+        row = ReferenceFolder(
+            folder=str(folder), allow_delete_file=True, status="active"
+        )
+        session.add(row)
+        session.commit()
+        return row.id
+
+    folder_id = server.vault.db.run_task(_insert_folder)
+
+    def _purge(count):
+        paths = [str(folder / f"{count}-{n}.png") for n in range(count)]
+
+        def _insert(session: Session):
+            session.add_all(
+                Picture(
+                    file_path=path,
+                    reference_folder_id=folder_id,
+                    format="PNG",
+                    deleted=True,
+                    deleted_at=datetime.now(timezone.utc),
+                )
+                for path in paths
+            )
+            session.commit()
+
+        server.vault.db.run_task(_insert)
+        token = _confirm_token(client)
+        statements = []
+
+        def _record(_conn, _cursor, statement, _params, _context, _many):
+            statements.append(statement)
+
+        engine = server.vault.db._engine
+        event.listen(engine, "before_cursor_execute", _record)
+        try:
+            body = _delete_forever(client, False, confirm_token=token)
+        finally:
+            event.remove(engine, "before_cursor_execute", _record)
+        assert body["deleted_count"] == count, body
+        flags = [_ledger_flags_for(server, path) for path in paths]
+        assert flags == [[not unplugged]] * count
+        return len(statements)
+
+    few, many = _purge(20), _purge(200)
+    assert many - few < 20, f"{few} statements for 20 pictures, {many} for 200"
+
+
+def test_purge_rows_writes_raises_or_keeps_the_ledger_row_of_each_path(server):
+    """A new path gets one row, an earlier "file kept" row is raised, and an
+    earlier permanent deletion stays as it is. The purge names more paths than
+    one SQLite statement can bind."""
+    earlier = datetime(2020, 1, 1, tzinfo=timezone.utc)
+    # (path, pixel_sha, file_removed) of each record, in the order of the purge.
+    asked = [
+        ("raised.png", "pixel-raised", True),
+        ("kept.png", "pixel-kept", False),
+        ("twice.png", "pixel-first", False),
+        ("twice.png", "pixel-second", True),
+        ("stays.png", "pixel-stays", True),
+        ("stays.png", "pixel-later", False),
+        ("Case.png", "pixel-upper", True),
+        ("case.png", None, True),
+        *((f"many-{n}.png", f"pixel-{n}", True) for n in range(1000)),
+        ("gone-before.png", "pixel-now", True),
+        ("raised-last.png", "pixel-raised-last", True),
+    ]
+    logged_before = [
+        ("raised.png", "old", False),
+        # Nothing makes a path unique, and the first row is the one that counts.
+        ("raised.png", "old-duplicate", False),
+        ("gone-before.png", "old", True),
+        ("raised-last.png", "old", False),
+    ]
+
+    def _insert(session: Session):
+        session.add_all(
+            DeletedFileLog(
+                path_sha=DeletedFileLog.hash_path(path),
+                pixel_sha=pixel_sha,
+                deleted_at=earlier,
+                file_removed=file_removed,
+            )
+            for path, pixel_sha, file_removed in logged_before
+        )
+        pictures = [
+            Picture(
+                file_path=path,
+                pixel_sha=pixel_sha,
+                format="PNG",
+                deleted=True,
+                deleted_at=earlier,
+            )
+            for path, pixel_sha, _ in [*asked, (None, "pixel-pathless", True)]
+        ]
+        session.add_all(pictures)
+        session.commit()
+        return [picture.id for picture in pictures]
+
+    ids = server.vault.db.run_task(_insert)
+    records = [
+        {
+            "picture_id": picture_id,
+            "path_sha": DeletedFileLog.hash_path(path),
+            "pixel_sha": pixel_sha,
+            "file_removed": file_removed,
+        }
+        for picture_id, (path, pixel_sha, file_removed) in zip(ids, asked)
+    ]
+    records.append(
+        {"picture_id": ids[-1], "path_sha": None, "pixel_sha": "pixel-pathless"}
+    )
+
+    started = datetime.now(timezone.utc)
+    with sqlite_variable_limit(server):
+        deleted_count, owned, skipped, kept = server.vault.db.run_task(
+            scrapheap_service.purge_rows_in_session, ids, records
+        )
+
+    assert (deleted_count, skipped, kept) == (len(ids), set(), set())
+    rows = server.vault.db.run_immediate_read_task(
+        lambda session: session.exec(
+            select(DeletedFileLog).order_by(DeletedFileLog.id)
+        ).all()
+    )
+    expected = [
+        ("raised.png", "old", True),
+        ("raised.png", "old-duplicate", False),
+        ("gone-before.png", "old", True),
+        ("raised-last.png", "old", True),
+        ("kept.png", "pixel-kept", False),
+        ("twice.png", "pixel-first", True),
+        ("stays.png", "pixel-stays", True),
+        ("Case.png", "pixel-upper", True),
+        ("case.png", None, True),
+        *((f"many-{n}.png", f"pixel-{n}", True) for n in range(1000)),
+    ]
+    assert [(row.path_sha, row.pixel_sha, row.file_removed) for row in rows] == [
+        (DeletedFileLog.hash_path(path), pixel_sha, file_removed)
+        for path, pixel_sha, file_removed in expected
+    ]
+    assert {row.deleted_at for row in rows[:4]} == {earlier}
+    assert all(row.deleted_at >= started for row in rows[4:])
+    assert owned == {
+        DeletedFileLog.hash_path(path)
+        for path, _, _ in asked
+        if path != "gone-before.png"
+    }
+
+
+def test_a_purge_that_fails_half_way_leaves_pictures_and_ledger_as_they_were(
+    server, tmp_path, monkeypatch
+):
+    """An error after the ledger is written takes the new row and the raised row
+    back with the pictures."""
+    client = _client(server)
+    ids, paths = zip(
+        *(
+            _make_reference_picture(
+                server, str(tmp_path / name), f"{name}.png", allow_delete=True
+            )
+            for name in ("fresh", "kept-before")
+        )
+    )
+    for pic_id in ids:
+        assert client.delete(f"/pictures/{pic_id}").status_code == 200
+
+    def _seed(session: Session):
+        session.add(
+            DeletedFileLog(
+                path_sha=DeletedFileLog.hash_path(paths[1]),
+                deleted_at=datetime.now(timezone.utc),
+                file_removed=False,
+            )
+        )
+        session.commit()
+
+    server.vault.db.run_task(_seed)
+    seen = []
+
+    def _fail(session, _picture_ids):
+        seen.extend(
+            session.exec(
+                select(DeletedFileLog.file_removed).order_by(DeletedFileLog.id)
+            ).all()
+        )
+        raise RuntimeError("the purge stops here")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(scrapheap_service, "clear_links_to_source_pictures", _fail)
+        with pytest.raises(RuntimeError, match="the purge stops here"):
+            scrapheap_service.purge_scrapheap_pictures(server.vault, None, False)
+
+    assert seen == [True, True], "the ledger was written before the error"
+    assert [_ledger_flags_for(server, path) for path in paths] == [[], [False]]
+    assert all(_get_picture(server, pic_id).deleted for pic_id in ids)
+    assert all(os.path.isfile(path) for path in paths)
+
+    assert _delete_forever(client, False)["deleted_count"] == 2
+    assert [_ledger_flags_for(server, path) for path in paths] == [[True], [True]]
+
+
 def test_unreachable_location_corrects_the_ledger_to_file_kept(server, tmp_path):
     """An unmounted volume looks exactly like a deleted file to os.path.isfile.
 
