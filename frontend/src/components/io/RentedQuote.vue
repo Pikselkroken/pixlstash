@@ -61,7 +61,7 @@
           </div>
           <div>
             <dt>Limit</dt>
-            <dd>{{ usd(quote.limit_usd) }}</dd>
+            <dd data-testid="tld-rented-limit">{{ limitLine }}</dd>
           </div>
         </dl>
       </div>
@@ -128,6 +128,24 @@ const noPlaces = computed(() => {
   return Array.isArray(countries) && countries.length === 0;
 });
 const pick = computed(() => quote.value?.recommendation ?? null);
+
+/**
+ * The run's limit and what it fixes on this machine, at its price an hour:
+ * "$5.00 · stops after ~10 h", or "8 h · at most ~$4.80".
+ */
+const limitLine = computed(() => {
+  const q = quote.value;
+  const price = pick.value?.dph_total;
+  if (!q) return "";
+  if (q.limit_kind === "time") {
+    const hours = q.max_run_hours;
+    const most = price > 0 ? ` · at most ~${usd(hours * price)}` : "";
+    return `${hours} h${most}`;
+  }
+  const stops =
+    price > 0 ? ` · stops after ~${formatDuration((q.limit_usd / price) * 3600)}` : "";
+  return `${usd(q.limit_usd)}${stops}`;
+});
 
 /** "99.6%", or "" when the offer carries no reliability. */
 const reliabilityPct = computed(() => {

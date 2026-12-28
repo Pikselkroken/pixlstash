@@ -74,6 +74,12 @@ class VastTermsBody(BaseModel):
             "bandwidth. Storage while results wait is quoted apart."
         ),
     )
+    limit_kind: Optional[Literal["cost", "time"]] = Field(
+        default=None, description="Whether a run is limited by cost or by time."
+    )
+    max_run_hours: Optional[Literal[1, 2, 4, 8, 12, 24]] = Field(
+        default=None, description="The longest a run may take, with a time limit."
+    )
     idle_timeout_minutes: Optional[Literal[30, 120, 240, 480]] = Field(
         default=None,
         description=(
@@ -116,8 +122,15 @@ class VastState(BaseModel):
         description="The most a run's estimate may come to; storage apart."
     )
     idle_timeout_minutes: Optional[int] = Field(
-        description="How long a rented machine waits without PixlStash; null never."
+        description=(
+            "How long a machine whose run has ended waits for PixlStash before "
+            "it stops, keeping the results; null never."
+        )
     )
+    limit_kind: Literal["cost", "time"] = Field(
+        description="A run is limited by `limit_usd` or by `max_run_hours`."
+    )
+    max_run_hours: int = Field(description="The longest a run may take, by time.")
     referral_url: str = Field(description="PixlStash's sign-up link.")
     keys_url: str = Field(description="Vast.ai's API key page.")
 
@@ -177,6 +190,8 @@ class QuoteAnswer(BaseModel):
     reason: Optional[str]
     preference: Literal["cheapest", "balanced", "fastest"]
     limit_usd: float
+    limit_kind: Literal["cost", "time"]
+    max_run_hours: Optional[int]
     countries: Optional[list[str]]
     offers_found: int
     cheapest_usd: Optional[float]
@@ -403,8 +418,9 @@ def create_router(server) -> APIRouter:
         patch = payload.model_dump(exclude_unset=True)
         if "preference" in patch and patch["preference"] is None:
             del patch["preference"]
-        if "limit_usd" in patch and patch["limit_usd"] is None:
-            del patch["limit_usd"]
+        for name in ("limit_usd", "limit_kind", "max_run_hours"):
+            if name in patch and patch[name] is None:
+                del patch[name]
         try:
             checked = training_computers.check_vast(patch)
         except ValueError as exc:

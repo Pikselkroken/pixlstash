@@ -2011,6 +2011,8 @@ def create_router(server) -> APIRouter:
 
     # ── Training jobs ─────────────────────────────────────────────────────
 
+    hard_stop_seconds = rented_quote.hard_stop_seconds
+
     def _rented_resolution(preset: dict, terms: dict, **run) -> tuple[dict, dict]:
         """The recipe resolved for the Vast.ai machine a run rents, and the
         rental: the quote's pick, within the owner's limit (#4581).
@@ -2050,8 +2052,9 @@ def create_router(server) -> APIRouter:
             "seconds": pick["seconds"],
             "disk_gb": rented_quote.DISK_GB,
             "idle_timeout_minutes": terms["idle_timeout_minutes"],
-            # Stopped and collected when it runs far past its estimate.
-            "max_seconds": max(2 * pick["seconds"], pick["seconds"] + 3600),
+            # The machine stops itself at the run's limit: the hours given, or
+            # the GPU time the cost limit pays for.
+            "max_seconds": hard_stop_seconds(terms, pick["dph_total"]),
         }
 
     @router.post(

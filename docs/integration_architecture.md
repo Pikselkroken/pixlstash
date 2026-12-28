@@ -2570,8 +2570,8 @@ answers the whole listing, which the store keeps.
 | `PUT /training/computers/default` | owner | `{computer}` → listing |
 | `POST /training/computers/vastai/key` | local owner | `{api_key}` → listing. 400 when Vast refuses the key (not 401, which signs PixlStash out), 502 when it does not answer; neither stores it. |
 | `DELETE /training/computers/vastai/key` | local owner | → listing, `default` back to `this` |
-| `PATCH /training/computers/vastai/settings` | local owner | any of `{countries: [CC]\|null, preference, limit_usd, idle_timeout_minutes: 30\|120\|240\|480\|null}` → listing; 400 on a bad value, 422 on another timeout |
-| `POST /training/computers/vastai/quote` | owner | `{preset, subject, effort, picture_count, pins}` → `{recommendation, reason, preference, limit_usd, countries, offers_found, cheapest_usd}`. 409 with no key or no places chosen. A recipe with a gated HuggingFace model answers a `reason` and asks Vast nothing. |
+| `PATCH /training/computers/vastai/settings` | local owner | any of `{countries: [CC]\|null, preference, limit_usd, limit_kind: "cost"\|"time", max_run_hours: 1\|2\|4\|8\|12\|24, idle_timeout_minutes: 30\|120\|240\|480\|null}` → listing; 400 on a bad value, 422 on another timeout |
+| `POST /training/computers/vastai/quote` | owner | `{preset, subject, effort, picture_count, pins}` → `{recommendation, reason, preference, limit_usd, limit_kind, max_run_hours, countries, offers_found, cheapest_usd}`. 409 with no key or no places chosen. A recipe with a gated HuggingFace model answers a `reason` and asks Vast nothing. |
 | `POST /training/huggingface/token` | local owner | `{token}` → listing. 400 when it is not a token or HuggingFace refuses it, 502 when HuggingFace does not answer. |
 | `DELETE /training/huggingface/token` | local owner | → listing |
 | `GET /training/output-folder` | local owner | → `{path, chosen, is_default, default_path, problem}`: where every trained LoRA lands; `problem` is why this computer cannot use it, else null. On `READ_BLOCKED_GET_PATHS`. |

@@ -90,7 +90,16 @@
       </div>
 
       <div class="vsd-field">
+        <FieldLabel>Limit each run by</FieldLabel>
+        <Segmented
+          v-model="limitKind"
+          full
+          :options="LIMIT_KIND_OPTIONS"
+          aria-label="Limit each run by"
+          data-testid="vast-limit-kind"
+        />
         <AppInput
+          v-if="limitKind === 'cost'"
           v-model="limitText"
           type="number"
           label="Spending limit per run, in US dollars"
@@ -98,20 +107,28 @@
           max="1000"
           data-testid="vast-limit"
         />
-        <span class="vsd-hint"
-          >PixlStash never picks a machine whose estimate for the run (GPU time
-          and data transfer) is over this, and never raises it for you. Storage
-          while results wait is shown apart.</span
-        >
+        <Segmented
+          v-else
+          v-model="maxHours"
+          full
+          :options="HOURS_OPTIONS"
+          aria-label="Longest a run may take"
+          data-testid="vast-max-hours"
+        />
+        <span class="vsd-hint">{{
+          limitKind === "cost"
+            ? "PixlStash only picks a machine whose estimate (GPU time and data transfer) is within this, and the machine stops itself once it has used the GPU time the limit pays for. Storage while results wait is shown apart."
+            : "PixlStash only picks a machine estimated to finish in this time, and the machine stops itself when it is up, keeping what it saved. The quote shows the most that can cost."
+        }}</span>
       </div>
 
       <div class="vsd-field">
-        <FieldLabel>Shut down without PixlStash after</FieldLabel>
+        <FieldLabel>Stop the machine when PixlStash is away for</FieldLabel>
         <Segmented
           v-model="idleTimeout"
           full
           :options="TIMEOUT_OPTIONS"
-          aria-label="Shut down without PixlStash after"
+          aria-label="Stop the machine when PixlStash is away for"
           data-testid="vast-timeout"
         />
         <span class="vsd-hint">{{ timeoutHint }}</span>
@@ -187,6 +204,13 @@ const PREFERENCE_HINTS = {
   fastest: "The quickest finish that stays within your limit.",
 };
 
+const LIMIT_KIND_OPTIONS = [
+  { id: "cost", label: "Cost" },
+  { id: "time", label: "Time" },
+];
+
+const HOURS_OPTIONS = [1, 2, 4, 8, 12, 24].map((h) => ({ id: String(h), label: `${h} h` }));
+
 // Minutes, as the server stores them; "never" is null there.
 const TIMEOUT_OPTIONS = [
   { id: "30", label: "30 min" },
@@ -207,6 +231,8 @@ const chosenCodes = ref([]);
 const preference = ref("balanced");
 const limitText = ref("5");
 const idleTimeout = ref("120");
+const limitKind = ref("cost");
+const maxHours = ref("8");
 const error = ref("");
 const busy = ref(false);
 
@@ -223,7 +249,7 @@ const termsProblem = computed(() => {
     if (!chosenCodes.value.length) return "Choose at least one country.";
   }
   const limit = Number(limitText.value);
-  if (!(limit > 0 && limit <= 1000)) {
+  if (limitKind.value === "cost" && !(limit > 0 && limit <= 1000)) {
     return "The limit must be more than $0 and at most $1000.";
   }
   return "";
@@ -231,8 +257,8 @@ const termsProblem = computed(() => {
 
 const timeoutHint = computed(() =>
   idleTimeout.value === "never"
-    ? "If this computer sleeps or switches off mid-run, the machine keeps running, and billing, until PixlStash starts again."
-    : "If this computer stops talking to the machine for this long (it sleeps, or the run hangs), the machine destroys itself. A run that ends normally is destroyed at once.",
+    ? "Training goes on without this computer. A finished run's machine keeps running, and billing, until PixlStash comes back to collect it; the run's limit still stops it."
+    : "Training goes on without this computer. Once the run has ended, the machine waits this long for PixlStash, then stops and keeps the results on its disk, costing only storage until PixlStash collects them.",
 );
 
 const whereHint = computed(() => {
@@ -270,6 +296,8 @@ watch(
       saved.idle_timeout_minutes === null
         ? "never"
         : String(saved.idle_timeout_minutes ?? 120);
+    limitKind.value = saved.limit_kind ?? "cost";
+    maxHours.value = String(saved.max_run_hours ?? 8);
   },
   { immediate: true },
 );
@@ -307,7 +335,9 @@ async function save() {
     await store.saveTerms({
       countries,
       preference: preference.value,
-      limit_usd: Number(limitText.value),
+      limit_kind: limitKind.value,
+      max_run_hours: Number(maxHours.value),
+      ...(limitKind.value === "cost" ? { limit_usd: Number(limitText.value) } : {}),
       idle_timeout_minutes:
         idleTimeout.value === "never" ? null : Number(idleTimeout.value),
     });

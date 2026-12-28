@@ -15689,9 +15689,12 @@ The runner (`training_plugins/vast_ai/runner.py`):
 1. Rents the offer with Ostris's `ostris/aitoolkit` image at a pinned tag
    (`vast_ai.IMAGE`), in SSH mode. Its `onstart` exports a fresh secret as
    `AI_TOOLKIT_AUTH` (the UI's password; unset, the UI admits anyone), starts
-   `/start.sh`, and with a timeout starts the watchdog: when
-   `/root/.pixlstash-alive` is older than the owner's timeout, the machine
-   `DELETE`s itself with Vast's per-instance `CONTAINER_API_KEY`.
+   `/start.sh`, and starts the watchdog, which never touches a machine that
+   is training (`pgrep run.py`), so a run goes on with this computer asleep.
+   It STOPS the machine (disk and results kept) with Vast's per-instance
+   `CONTAINER_API_KEY` when the run's limit is up since the machine started,
+   training or not, or when nothing trains and `/root/.pixlstash-alive` is
+   older than the owner's timeout (never with no timeout).
 2. Attaches a key pair made for the run to this instance only, and opens
    `ssh -L` to the UI's port 8675, which is never opened to the internet.
    The ssh ignores the owner's `~/.ssh/config` (`-F none`, no agent or X
@@ -15703,17 +15706,29 @@ The runner (`training_plugins/vast_ai/runner.py`):
    (it refuses a config that still names a folder here), starts the job and
    the queue, and mirrors the job row, `log.txt`, `loss_log.db`, checkpoints
    (once their size holds between polls) and samples into the run's files.
-4. Destroys the machine on every way out, with the key it was rented with
-   (one removed or replaced since does not keep it alive): done, failed,
-   Stop, a signal, or twice its estimate. A create whose answer is lost is
-   followed by destroying any machine labelled with the run's id. A stopped machine still bills storage, so none is only
-   stopped. A machine that cannot be destroyed fails the run with where to
-   destroy it by hand.
+4. Destroys the machine once it has collected, with the key it was rented
+   with (one removed or replaced since does not keep it alive): done,
+   failed, Stop, a signal, or the run's limit. A create whose answer is lost
+   is followed by destroying any machine labelled with the run's id. A
+   machine that cannot be destroyed fails the run with where to destroy it
+   by hand.
+
+**PixlStash away.** A lost connection (a laptop asleep) is not a failed run:
+`Link.reconnect` waits for the network and Vast for up to 7 days, starts a
+machine its watchdog stopped (`state.restarted`), and reopens the tunnel. A
+restarted machine has finished training, so the runner collects and the run
+is completed if its final LoRA came back. A runner that died (a reboot) is
+replaced at the next start: `reconcile_on_startup` asks the plugin to
+`resume` a run whose job is on a live machine, then watches it as a live
+run. One that died before its job was made has its machine destroyed.
+
+**The limit** is by cost or by time (`limit_kind`). By cost, the quote picks
+within `limit_usd`; by time, an estimate within `max_run_hours`. Either is
+also the machine's firm stop (`rented_quote.hard_stop_seconds`): the hours,
+or the GPU time the dollars buy at the machine's price an hour.
 
 Stop only raises the job's stop flag; the runner stops the remote job,
-collects what it saved and destroys the machine. A runner outlives a
-restart. One found dead has its machine destroyed (`reconcile`), and a new
-runner never reuses a machine an earlier one left.
+collects what it saved and destroys the machine.
 
 The secret, the private key and the instance id are in `vast-state.json` and
 `vast-ssh-key` in the run's work dir, made for this account only. A rented

@@ -10,3 +10,7 @@
 - Added: you can choose where trained LoRAs go, local or rented. By default
   they go to PixlStash's own folder, and a folder this computer cannot use now
   says so with a way out. Linking an AI-toolkit checkout no longer decides it.
+- Added: a rented run goes on while your computer sleeps. Its machine stops
+  itself once the run has ended and keeps the results, and PixlStash collects
+  them when it is back. Each run is limited by cost or by time, and the
+  machine stops itself at that limit.

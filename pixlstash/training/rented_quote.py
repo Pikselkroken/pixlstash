@@ -223,6 +223,17 @@ def estimate(
     }
 
 
+def hard_stop_seconds(terms: dict, dph_total: float) -> int:
+    """How long a rented machine may run before it stops itself.
+
+    By time, the owner's hours. By cost, the GPU time the limit pays for at
+    the machine's price an hour: storage and bandwidth are small beside it.
+    """
+    if terms.get("limit_kind") == "time":
+        return int(terms["max_run_hours"]) * 3600
+    return int(float(terms["limit_usd"]) / max(float(dph_total), 0.01) * 3600)
+
+
 #: The recipe keys that name something the trainer downloads from HuggingFace,
 #: as ``owner/repo`` or ``owner/repo/file``.
 _DOWNLOADED_KEYS = (
@@ -281,6 +292,8 @@ def quote_run(
         "reason": None,
         "preference": terms["preference"],
         "limit_usd": terms["limit_usd"],
+        "limit_kind": terms.get("limit_kind", "cost"),
+        "max_run_hours": terms.get("max_run_hours"),
         "countries": terms["countries"],
         "offers_found": 0,
         "cheapest_usd": None,
@@ -367,15 +380,27 @@ def quote_run(
         )
         return out, None
     out["cheapest_usd"] = round(min(e["cost_usd"] for e, _ in estimates), 2)
+    by_time = terms.get("limit_kind") == "time"
+    hours = terms.get("max_run_hours")
     picked = vast_ai.choose(
-        [e for e, _ in estimates], terms["preference"], terms["limit_usd"]
+        [e for e, _ in estimates],
+        terms["preference"],
+        math.inf if by_time else terms["limit_usd"],
+        max_seconds=hours * 3600 if by_time else None,
     )
     if picked is None:
-        out["reason"] = (
-            f"The cheapest machine would cost about ${out['cheapest_usd']:.2f}, "
-            f"over your ${terms['limit_usd']:.2f} limit. Raise the limit or "
-            "train less hard."
-        )
+        if by_time:
+            quickest = min(e["seconds"] for e, _ in estimates)
+            out["reason"] = (
+                f"The quickest machine would take about {quickest / 3600:.1f} h, "
+                f"over your {hours} h limit. Raise the limit or train less hard."
+            )
+        else:
+            out["reason"] = (
+                f"The cheapest machine would cost about ${out['cheapest_usd']:.2f}, "
+                f"over your ${terms['limit_usd']:.2f} limit. Raise the limit or "
+                "train less hard."
+            )
         return out, None
     out["recommendation"] = picked
     return out, next(r for e, r in estimates if e is picked)

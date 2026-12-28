@@ -131,6 +131,38 @@ class VastAiToolkitPlugin(AiToolkitPlugin):
         logger.info("Cancelling rented job %s (cooperative stop)", handle.job_id)
         self._set_stop_flag(handle.sqlite_db_path, handle.job_id)
 
+    def resume(self, handle: TrainingHandle) -> bool:
+        """Start a new runner for a run whose runner died but whose machine
+        trains on (a restart, a reboot); answer whether one was started.
+
+        The run is resumable once its job is on the machine and the machine
+        was never destroyed. *handle*'s pid is the new runner's.
+        """
+        state = runner.load_state(handle.work_dir)
+        if not (
+            state.get("instance_id")
+            and state.get("remote_job_id")
+            and not state.get("destroyed")
+        ):
+            return False
+        logger.info(
+            "Rented job %s: resuming on machine %s.",
+            handle.job_id,
+            state["instance_id"],
+        )
+        self.submit(
+            handle,
+            TrainingSpec(
+                job_id=handle.job_id,
+                job_name="",
+                template_path="",
+                dataset_dir="",
+                trigger_word="",
+                work_dir=handle.work_dir,
+            ),
+        )
+        return True
+
     def reconcile(self, handle: TrainingHandle) -> TrainingProgress:
         """As ai-toolkit's, and a machine its dead runner left is destroyed."""
         progress = super().reconcile(handle)

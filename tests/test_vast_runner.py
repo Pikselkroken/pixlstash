@@ -112,15 +112,22 @@ def _state(work) -> dict:
 
 
 def test_the_startup_sets_the_password_starts_the_ui_and_arms_the_watchdog():
-    script = runner.onstart_script("abc123", 30)
+    script = runner.onstart_script("abc123", 30, 7200)
     assert "export AI_TOOLKIT_AUTH=abc123" in script
     assert "nohup /start.sh" in script
+    # The limit stops it training or not; away too long, only once idle.
+    assert "-gt 7200 ]; then reason=limit" in script
     assert '"$age" -gt 1800' in script
+    assert 'pgrep -f "[r]un\\.py"' in script
+    # It stops, keeping the results; it never destroys itself.
+    assert '\\"state\\":\\"stopped\\"' in script
+    assert "DELETE" not in script
     assert "$CONTAINER_API_KEY" in script
-    # Unlimited: no watchdog, and so no per-instance key used at all.
-    assert "CONTAINER_API_KEY" not in runner.onstart_script("abc123", None)
+    # Never: no idle stop, and the limit still holds.
+    never = runner.onstart_script("abc123", None, 3600)
+    assert "[ 0 -gt 0 ]" in never and "-gt 3600 ]" in never
     with pytest.raises(ValueError):
-        runner.onstart_script("abc; rm -rf /", 30)
+        runner.onstart_script("abc; rm -rf /", 30, 3600)
 
 
 def test_the_machine_gets_its_own_paths_and_never_this_computers(work):
@@ -411,3 +418,88 @@ def test_a_file_outside_the_runs_folder_is_never_fetched(work):
     assert fetched == []
     mirror._fetch(f"{FakeToolkit.remote}/{NAME}.safetensors")
     assert fetched == [os.path.join(work["handle"]["save_root"], f"{NAME}.safetensors")]
+
+
+# ── PixlStash away: reconnect, restart, resume ───────────────────────────────
+
+
+class DroppingToolkit(FakeToolkit):
+    """Answers like FakeToolkit, but the first job poll finds no machine."""
+
+    dropped = False
+
+    def get(self, path, **params):
+        if path == "/api/jobs" and not DroppingToolkit.dropped:
+            DroppingToolkit.dropped = True
+            raise runner.requests.ConnectionError("test-laptop-asleep")
+        return super().get(path, **params)
+
+
+@pytest.fixture
+def away(work, vast, monkeypatch):
+    """The laptop sleeps once mid-run; Vast says what became of the machine."""
+    DroppingToolkit.dropped = False
+    machine = {"actual_status": "running", "intended_status": "running"}
+    started = []
+    monkeypatch.setattr(runner, "Toolkit", DroppingToolkit)
+    monkeypatch.setattr(runner, "_connect", lambda *a: FakeTunnel())
+    monkeypatch.setattr(vast_ai, "instance", lambda key, i: dict(machine))
+    monkeypatch.setattr(vast_ai, "start_instance", lambda key, i: started.append(i))
+    return {"machine": machine, "started": started}
+
+
+def test_a_lost_connection_reconnects_and_the_run_goes_on(work, vast, away):
+    assert runner.run(work["config"]) == 0
+    assert _job_row(work) == ("completed", "Completed")
+    assert away["started"] == []
+    assert vast["destroyed"] == [7]
+
+
+def test_a_machine_its_watchdog_stopped_is_started_again_and_collected(
+    work, vast, away
+):
+    away["machine"].update(actual_status="exited", intended_status="stopped")
+    assert runner.run(work["config"]) == 0
+    assert away["started"] == [7]
+    # The final LoRA came back, so the run is completed, and then destroyed.
+    assert _job_row(work) == ("completed", "Completed")
+    assert vast["destroyed"] == [7]
+
+
+def test_a_new_runner_resumes_a_run_its_machine_kept_training(work, vast, away):
+    DroppingToolkit.dropped = True  # no drop: just the resume
+    runner._save_state(
+        str(work["dir"]),
+        {"instance_id": 5, "secret": "test0", "remote_job_id": "remote-1"},
+    )
+    assert runner.run(work["config"]) == 0
+    assert vast["created"] == []
+    assert vast["destroyed"] == [5]
+    assert _job_row(work) == ("completed", "Completed")
+
+
+def test_a_machine_gone_while_away_fails_the_run(work, vast, away, monkeypatch):
+    monkeypatch.setattr(vast_ai, "instance", lambda key, i: None)
+    assert runner.run(work["config"]) == 1
+    assert "gone from Vast.ai" in _job_row(work)[1]
+
+
+def test_the_plugin_resumes_only_a_run_whose_job_is_on_a_live_machine(
+    work, monkeypatch
+):
+    plugin = VastAiToolkitPlugin()
+    launched = []
+    monkeypatch.setattr(plugin, "submit", lambda handle, spec: launched.append(spec))
+    handle = VastAiToolkitPlugin.handle_for(str(work["dir"]), JOB, "aria")
+    runner._save_state(str(work["dir"]), {"instance_id": 5, "secret": "test0"})
+    assert plugin.resume(handle) is False
+    runner._save_state(
+        str(work["dir"]),
+        {"instance_id": 5, "secret": "test0", "remote_job_id": "r", "destroyed": True},
+    )
+    assert plugin.resume(handle) is False
+    runner._save_state(
+        str(work["dir"]), {"instance_id": 5, "secret": "test0", "remote_job_id": "r"}
+    )
+    assert plugin.resume(handle) is True
+    assert launched[0].job_id == JOB

@@ -6,12 +6,17 @@ secret (the Vast.ai key has its own file, :mod:`pixlstash.services.vast_ai`)::
 
     {"default": "this" | "vastai",
      "vast": {"countries": ["DE", "NL"] | null, "preference": "balanced",
-              "limit_usd": 5.0, "idle_timeout_minutes": 120 | null}}
+              "limit_usd": 5.0, "idle_timeout_minutes": 120 | null,
+              "limit_kind": "cost" | "time", "max_run_hours": 8}}
 
 ``countries`` null means anywhere, chosen on purpose; an empty list is the
 starting state, where nothing is rented until the owner picks.
-``idle_timeout_minutes`` is how long a rented machine waits without hearing
-from PixlStash before it destroys itself; null never.
+``idle_timeout_minutes`` is how long a rented machine whose run has ended
+waits for PixlStash before it stops itself, keeping the results on its disk;
+null never. Each run is limited by cost or by time (``limit_kind``): by
+``limit_usd`` the machine picked costs at most that and stops itself once it
+has used the GPU time the limit pays for; by ``max_run_hours`` it finishes
+in that time and stops itself then. Mid-training or not, either way.
 """
 
 import json
@@ -32,6 +37,9 @@ MAX_LIMIT_USD = 1000.0
 MAX_COUNTRIES = 250
 IDLE_TIMEOUTS = (30, 120, 240, 480, None)
 DEFAULT_IDLE_TIMEOUT = 120
+LIMIT_KINDS = ("cost", "time")
+MAX_RUN_HOURS = (1, 2, 4, 8, 12, 24)
+DEFAULT_MAX_RUN_HOURS = 8
 
 _COUNTRY_RE = re.compile(r"[A-Z]{2}")
 
@@ -54,6 +62,8 @@ def defaults() -> dict:
             "preference": "balanced",
             "limit_usd": DEFAULT_LIMIT_USD,
             "idle_timeout_minutes": DEFAULT_IDLE_TIMEOUT,
+            "limit_kind": "cost",
+            "max_run_hours": DEFAULT_MAX_RUN_HOURS,
         },
     }
 
@@ -135,6 +145,15 @@ def check_vast(patch: dict) -> dict:
                 "The timeout must be 30, 120, 240 or 480 minutes, or null for none."
             )
         out["idle_timeout_minutes"] = timeout
+    if "limit_kind" in patch:
+        if patch["limit_kind"] not in LIMIT_KINDS:
+            raise ValueError("A run is limited by cost or by time.")
+        out["limit_kind"] = patch["limit_kind"]
+    if "max_run_hours" in patch:
+        hours = patch["max_run_hours"]
+        if isinstance(hours, bool) or hours not in MAX_RUN_HOURS:
+            raise ValueError("The time limit must be 1, 2, 4, 8, 12 or 24 hours.")
+        out["max_run_hours"] = hours
     return out
 
 

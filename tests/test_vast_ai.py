@@ -246,6 +246,8 @@ def test_terms_start_with_no_places_chosen(tmp_path):
         "preference": "balanced",
         "limit_usd": 5.0,
         "idle_timeout_minutes": 120,
+        "limit_kind": "cost",
+        "max_run_hours": 8,
     }
 
 
@@ -442,3 +444,28 @@ def test_a_huggingface_token_is_kept_for_this_account_only_and_only_its_shape(
         assert huggingface.read_token() is None
     finally:
         huggingface.forget_token()
+
+
+def test_a_time_limit_picks_only_machines_that_finish_in_it():
+    slow = _est(1.00, 300, name="slow")
+    quick = _est(3.00, 60, name="quick")
+    assert vast_ai.choose([slow, quick], "cheapest", 10.0)["name"] == "slow"
+    picked = vast_ai.choose([slow, quick], "cheapest", float("inf"), 2 * 3600)
+    assert picked["name"] == "quick"
+    assert vast_ai.choose([slow, quick], "cheapest", float("inf"), 1800) is None
+
+
+def test_either_limit_is_also_a_firm_stop_on_the_machine():
+    # $5 at $0.50 an hour buys 10 hours; by time, the hours given.
+    by_cost = {"limit_kind": "cost", "limit_usd": 5.0, "max_run_hours": 8}
+    assert rented_quote.hard_stop_seconds(by_cost, 0.50) == 10 * 3600
+    by_time = {**by_cost, "limit_kind": "time"}
+    assert rented_quote.hard_stop_seconds(by_time, 0.50) == 8 * 3600
+
+
+@pytest.mark.parametrize(
+    "patch", [{"limit_kind": "money"}, {"max_run_hours": 3}, {"max_run_hours": True}]
+)
+def test_bad_limits_are_refused(patch):
+    with pytest.raises(ValueError):
+        training_computers.check_vast(patch)

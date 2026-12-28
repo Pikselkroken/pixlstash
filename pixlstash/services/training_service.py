@@ -907,6 +907,10 @@ class TrainingService:
             self._unreachable(info, exc)
             return
         handle = self._handle_for_job(backend, info)
+        if _rented(info) and not backend.is_alive(handle) and backend.resume(handle):
+            # Its machine trained on without PixlStash; a new runner picks
+            # it up and the run is watched as a live one from here (#4581).
+            self._update_job(info["uuid"], pid=handle.pid)
         if backend.is_alive(handle):
             logger.info(
                 "reconcile: job %s still alive (pid=%s); re-attaching.",

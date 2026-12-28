@@ -400,8 +400,16 @@ def _number(value) -> Optional[float]:
 # ── Choosing ─────────────────────────────────────────────────────────────────
 
 
-def choose(estimates: list[dict], preference: str, limit_usd: float) -> Optional[dict]:
+def choose(
+    estimates: list[dict],
+    preference: str,
+    limit_usd: float,
+    max_seconds: Optional[float] = None,
+) -> Optional[dict]:
     """The estimate to rent, or None when none fits the limit.
+
+    *max_seconds*, when given, is a time limit every pick must finish within,
+    as *limit_usd* is a cost limit.
 
     Each estimate has ``cost_usd``, ``seconds`` and ``reliability``.
 
@@ -415,7 +423,12 @@ def choose(estimates: list[dict], preference: str, limit_usd: float) -> Optional
     """
     if preference not in PREFERENCES:
         raise ValueError(f"preference must be one of {', '.join(PREFERENCES)}.")
-    within = [e for e in estimates if e["cost_usd"] <= limit_usd]
+    within = [
+        e
+        for e in estimates
+        if e["cost_usd"] <= limit_usd
+        and (max_seconds is None or e["seconds"] <= max_seconds)
+    ]
     if not within:
         return None
 
@@ -533,6 +546,15 @@ def attach_ssh_key(key: str, instance_id: int, public_key: str) -> None:
         key,
         {"ssh_key": public_key},
     )
+
+
+def start_instance(key: str, instance_id: int) -> None:
+    """Start a stopped instance again; its disk, and the run's results, kept.
+
+    Raises:
+        VastRefused: as :func:`_call`.
+    """
+    _call("PUT", f"/api/v0/instances/{int(instance_id)}/", key, {"state": "running"})
 
 
 def destroy_instance(key: str, instance_id: int) -> None:

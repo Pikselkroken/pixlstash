@@ -71,7 +71,10 @@ describe("RentedQuote", () => {
     expect(card.text()).toContain("RTX 4090 in Germany");
     expect(card.text()).toContain("~1 h 5 min");
     expect(wrapper.find("[data-testid='tld-rented-cost']").text()).toBe("~$0.74");
-    expect(card.text()).toContain("$5.00");
+    // The limit, and what it fixes on this machine at $0.60 an hour.
+    expect(wrapper.find("[data-testid='tld-rented-limit']").text()).toBe(
+      "$5.00 · stops after ~8 h 20 min",
+    );
     expect(wrapper.text()).toContain("up to 7 days");
     expect(wrapper.text()).toContain("rough");
     expect(card.text()).toContain("reliability 99.6%");
@@ -85,6 +88,21 @@ describe("RentedQuote", () => {
     expect(reliability).toBe(0.996);
     expect(card.text()).not.toContain("NaN");
     expect(card.text()).not.toContain("reliability");
+  });
+
+  it("with a time limit, shows the most it can cost on this machine", async () => {
+    setVast({ connected: true, countries: ["DE"], limit_usd: 5 });
+    quoteVast.mockResolvedValue({
+      recommendation: PICK,
+      reason: null,
+      limit_usd: 5,
+      limit_kind: "time",
+      max_run_hours: 8,
+    });
+    const wrapper = await mountQuote();
+    expect(wrapper.find("[data-testid='tld-rented-limit']").text()).toBe(
+      "8 h · at most ~$4.80",
+    );
   });
 
   it("says why nothing fits and offers Retry, never a wider search", async () => {
