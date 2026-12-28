@@ -686,7 +686,7 @@ class TagTask(BaseTask):
             return max(
                 0,
                 self._tagging_workflow.estimated_incremental_vram_mb(
-                    len(self._pictures)
+                    len(self._pictures), self._engine_override
                 ),
             )
         except Exception as exc:
@@ -698,9 +698,16 @@ class TagTask(BaseTask):
             return 0
 
     def loaded_vram_mb(self) -> int:
-        return plugin_loaded_vram_mb(
+        loaded_mb = plugin_loaded_vram_mb(
             self._tagging_workflow.active_plugin_name(self._engine_override)
         )
+        if not loaded_mb:
+            return 0
+        # The face crops run beside that model, so their memory must be free.
+        # Left out here, not added to the estimate: the sum can be over the
+        # VRAM limit, and the batch would then wait for ever.
+        crops_mb = self._tagging_workflow.quality_crop_vram_mb(len(self._pictures))
+        return max(0, loaded_mb - crops_mb)
 
     @property
     def priority(self) -> TaskPriority:

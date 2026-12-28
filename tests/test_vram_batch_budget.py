@@ -39,6 +39,7 @@ class _FakeEngine:
     def __init__(self, vram_budget, wd14_service, device="cuda"):
         self.vram_budget = vram_budget
         self.wd14_service = wd14_service
+        self.pixlstash_tagger_service = SimpleNamespace(is_loaded=lambda: False)
         self.device = device
         self.plugin_device = "cuda"
 
@@ -242,6 +243,25 @@ def test_a_tag_plugin_that_declares_nothing_keeps_the_default_charge(monkeypatch
 
     assert workflow.estimated_incremental_vram_mb(image_count=64) == 256
     assert workflow.estimated_vram_mb(image_count=64) == 1200
+
+    # The built-in tagger, still loaded, tags the face crops after the plugin.
+    workflow._engine.pixlstash_tagger_service.is_loaded = lambda: True
+    assert workflow.estimated_incremental_vram_mb(image_count=64) == 10 * 90
+
+
+def test_a_batch_tagged_by_hand_is_charged_for_the_tagger_it_names(monkeypatch):
+    """Not for the one in Settings, which may be a model of another size."""
+    in_settings = _workflow_running(monkeypatch, _StubTagPlugin(mb_per_image=1000))
+    assert in_settings.estimated_incremental_vram_mb(64, "wd14") == 10 * 220
+    assert in_settings.estimated_incremental_vram_mb(64, "pixlstash_tagger") == 10 * 90
+
+    # The built-in taggers are on the CPU here, the plugin is not.
+    in_settings._engine.pixlstash_tagger_service.is_loaded = lambda: True
+    assert in_settings.quality_crop_vram_mb(64) == 10 * 90
+    in_settings._engine.device = "cpu"
+    assert in_settings.quality_crop_vram_mb(64) == 0
+    in_settings._tagger_settings = {"active_tag_plugin": "wd14"}
+    assert in_settings.estimated_incremental_vram_mb(64, "stub_tagger") == 4000
 
 
 def test_a_tag_plugin_that_exits_while_sizing_a_batch_is_skipped(monkeypatch, caplog):

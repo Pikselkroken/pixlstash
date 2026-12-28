@@ -399,6 +399,7 @@ def _engine(active_plugin):
         device="cuda",
         plugin_device="cuda",
         florence_service=florence,
+        pixlstash_tagger_service=types.SimpleNamespace(is_loaded=lambda: False),
         florence_model_variant="base",
         tagger_settings={
             "active_description_plugin": active_plugin,
@@ -628,6 +629,7 @@ class _OnTheCard:
         )
         self.unloads = 0
         self.starts_on = "cuda"
+        self.built_in_tagger_loaded = False
 
     def _start(self, *_service):
         server = types.SimpleNamespace(running=True)
@@ -658,13 +660,19 @@ class _OnTheCard:
         }
         engine = _engine("joycaption")
         engine.tagger_settings = settings
+        built_in = engine.pixlstash_tagger_service
+        built_in.is_loaded = lambda: self.built_in_tagger_loaded
         pictures = [types.SimpleNamespace(id=n) for n in range(8)]
         if kind == "caption":
             workflow = DescriptionWorkflow(engine, image_root=None)
             task = DescriptionTask(None, workflow, pictures)
         else:
+            override = None
+            if kind == "tag by hand":
+                settings["active_tag_plugin"] = "pixlstash_tagger"
+                override = "joycaption"
             workflow = TaggingWorkflow(engine, False, False, tagger_settings=settings)
-            task = TagTask(None, workflow, pictures)
+            task = TagTask(None, workflow, pictures, engine_override=override)
         task._runner_generations = (0, 0)
         return task
 
@@ -700,7 +708,7 @@ def on_the_card(monkeypatch, install_plugins):
     )
 
 
-@pytest.mark.parametrize("kind", ["caption", "tag"])
+@pytest.mark.parametrize("kind", ["caption", "tag", "tag by hand"])
 @pytest.mark.parametrize(
     "total_mb, limit_gb, precision, model_mb",
     [
@@ -729,6 +737,23 @@ def test_the_second_batch_runs_with_the_model_already_on_the_card(
     assert second is not None, "the second batch waits for its own model's memory"
     assert second.need_mb == 0
     assert host.unloads == 0, "its own model was unloaded to make room for it"
+
+
+def test_face_crops_are_charged_beside_a_loaded_joycaption(on_the_card, monkeypatch):
+    """After a switch to JoyCaption the built-in tagger can still be loaded. It
+    then tags the face crops of each batch, which was charged nothing."""
+    monkeypatch.setattr(
+        TaggingWorkflow, "effective_pixlstash_tagger_batch_size", lambda _self: 6
+    )
+    host = on_the_card(12281, 8)
+    host.load("q4_k", used_mb=600 + 700 + 6900)
+    held = host.plugin.loaded_vram_mb()
+    host.built_in_tagger_loaded = True
+
+    batch = host.ask("tag by hand", "q4_k")
+
+    assert batch.need_mb == 6 * 90
+    assert batch.need_mb + batch.loaded_mb == held, "the limit sees one JoyCaption"
 
 
 def test_a_server_that_ended_is_charged_in_full_again(on_the_card):
