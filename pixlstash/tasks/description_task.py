@@ -12,7 +12,10 @@ from pixlstash.db_models import Picture
 from pixlstash.inference.workflows.description import DescriptionWorkflow
 from pixlstash.pixl_logging import get_logger
 from pixlstash.services.set_lock_service import locked_picture_ids
-from pixlstash.tagger_plugins.registry import plugin_allows_cpu_spillover
+from pixlstash.tagger_plugins.registry import (
+    plugin_allows_cpu_spillover,
+    plugin_loaded_vram_mb,
+)
 from pixlstash.tasks.base_task import BaseTask, QueueType, TaskPriority
 from pixlstash.utils.accelerator import is_accelerated
 from pixlstash.utils.image_processing.image_utils import ImageUtils
@@ -146,6 +149,9 @@ class DescriptionTask(BaseTask):
                 exc,
             )
             return 0
+
+    def loaded_vram_mb(self) -> int:
+        return plugin_loaded_vram_mb(self._plugin_name())
 
     def _run_task(self):
         if not self._pictures:

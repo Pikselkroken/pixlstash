@@ -19,6 +19,7 @@ everything these paths touch (CLAUDE.md, "reuse the environment"), so the file
 costs milliseconds.
 """
 
+import math
 import threading
 import time
 import types
@@ -27,13 +28,16 @@ import pytest
 
 from pixlstash.inference.workflows.description import DescriptionWorkflow
 from pixlstash.inference.workflows.tagging import TaggingWorkflow
-from pixlstash.tagger_plugins import registry
+from pixlstash.tagger_plugins import joycaption, registry
 from pixlstash.tagger_plugins.base import TaggerPlugin
+from pixlstash.task_runner import TaskRunner
+from pixlstash.tasks.base_task import BaseTask, QueueType, TaskPriority
 from pixlstash.tasks.description_task import DescriptionTask
 from pixlstash.tasks.detection_task import DetectionTask
 from pixlstash.tasks.ocr_task import OcrTask
 from pixlstash.tasks.tag_task import TagTask
 from pixlstash.vault import Vault
+from tests import arbiter_fakes
 
 
 class _StubPlugin(TaggerPlugin):
@@ -602,6 +606,220 @@ def test_joycaption_charges_for_a_cold_start():
     assert cold.estimated_vram_mb(1) == 0, (
         "a model already sitting on the CPU occupies no VRAM"
     )
+
+
+class _OnTheCard:
+    """The runner and the real arbiter on a card of *total_mb*, with JoyCaption
+    as the captioner and the tagger. Only its server is a stand-in."""
+
+    def __init__(self, monkeypatch, install_plugins, total_mb, limit_gb):
+        monkeypatch.setattr(arbiter_fakes, "TOTAL", total_mb)
+        monkeypatch.setattr(joycaption.JoyCaptionService, "_init", self._start)
+        self.plugin = joycaption.JoyCaptionPlugin()
+        self.plugin.setup("cuda")
+        install_plugins(self.plugin)
+        self.arbiter, self.card, _ = arbiter_fakes.make(used_mb=600)
+        self.arbiter.set_pixlstash_cap_gb(limit_gb)
+        self.runner = TaskRunner(
+            name="on-the-card",
+            resource_arbiter=self.arbiter,
+            unload_models=self._unload,
+        )
+        self.unloads = 0
+        self.starts_on = "cuda"
+
+    def _start(self, *_service):
+        server = types.SimpleNamespace(running=True)
+        server.is_running = lambda: server.running
+        server.stop = lambda: setattr(server, "running", False)
+        self.plugin.service._server = server
+        self.plugin.service._model_device = self.starts_on
+
+    def _unload(self):
+        self.unloads += 1
+        self.plugin.unload()
+        self.card.used_mb = 600
+        return True
+
+    def load(self, precision, used_mb):
+        """Run a batch at *precision*, which leaves *used_mb* used on the card."""
+        self.plugin.init({"precision": precision})
+        self.card.used_mb = used_mb
+
+    def task(self, kind, precision):
+        """A batch of *kind*, not asked for or queued yet."""
+        settings = {
+            "active_description_plugin": "joycaption",
+            "active_tag_plugin": "joycaption",
+            "plugins": {"joycaption": {"params": {"precision": precision}}},
+        }
+        engine = _engine("joycaption")
+        engine.tagger_settings = settings
+        pictures = [types.SimpleNamespace(id=n) for n in range(8)]
+        if kind == "caption":
+            workflow = DescriptionWorkflow(engine, image_root=None)
+            task = DescriptionTask(None, workflow, pictures)
+        else:
+            workflow = TaggingWorkflow(engine, False, False, tagger_settings=settings)
+            task = TagTask(None, workflow, pictures)
+        task._runner_generations = (0, 0)
+        return task
+
+    def ask(self, kind, precision):
+        """The lease a batch of *kind* gets, or None when it has to wait."""
+        task = self.task(kind, precision)
+        run_now, lease = self.runner._admit(task, self.runner._gpu_queue)
+        self.runner._cancel_requeued("the test has its answer")
+        assert run_now is (lease is not None)
+        return lease
+
+
+class _GpuBatch(BaseTask):
+    """A batch of another model, such as the text embeddings."""
+
+    queue_type = QueueType.GPU
+    priority = TaskPriority.MEDIUM
+
+    def __init__(self, need_mb, priority):
+        super().__init__(task_type="Example")
+        self.priority = priority
+        self._runner_generations = (0, 0)
+        self.estimated_vram_mb = lambda: need_mb
+
+    def _run_task(self):
+        return {}
+
+
+@pytest.fixture
+def on_the_card(monkeypatch, install_plugins):
+    return lambda total_mb, limit_gb: _OnTheCard(
+        monkeypatch, install_plugins, total_mb, limit_gb
+    )
+
+
+@pytest.mark.parametrize("kind", ["caption", "tag"])
+@pytest.mark.parametrize(
+    "total_mb, limit_gb, precision, model_mb",
+    [(12281, 10, "q4_k", 6900), (16375, 14, "q8_0", 10100)],
+)
+def test_the_second_batch_runs_with_the_model_already_on_the_card(
+    on_the_card, kind, total_mb, limit_gb, precision, model_mb
+):
+    """The model was charged again while it was on the card, so the second batch
+    asked for room that the first one had just filled and waited for ever."""
+    host = on_the_card(total_mb, limit_gb)
+    first = host.ask(kind, precision)
+    assert first is not None and first.need_mb > 5000
+    host.load(precision, used_mb=600 + model_mb)
+    first.release()
+
+    second = host.ask(kind, precision)
+
+    assert second is not None, "the second batch waits for its own model's memory"
+    assert second.need_mb == 0
+    assert host.unloads == 0, "its own model was unloaded to make room for it"
+
+
+def test_a_server_that_ended_is_charged_in_full_again(on_the_card):
+    """Crashed or stopped between two batches, it has to be loaded again."""
+    host = on_the_card(12281, 10)
+    host.load("q4_k", used_mb=600 + 6900)
+    host.plugin.service._server.running = False
+    host.runner._no_unload = (math.inf, 0)
+
+    assert host.ask("caption", "q4_k") is None, "another program took its room"
+    host.card.used_mb = 600
+    assert host.ask("caption", "q4_k").need_mb > 5000
+
+
+def test_another_size_is_charged_the_difference(on_the_card):
+    host = on_the_card(16375, 14)
+    whole = host.ask("caption", "q8_0")
+    whole.release()
+    host.load("q4_k", used_mb=600 + 6900)
+    held = host.plugin.loaded_vram_mb()
+
+    assert host.ask("caption", "q8_0").need_mb == whole.need_mb - held > 3000
+
+
+def test_another_size_that_does_not_fit_has_the_old_one_unloaded(on_the_card, caplog):
+    """Other models fill the rest of the card. The old size goes with them, so
+    the new one is charged in full."""
+    caplog.set_level("INFO", logger="pixlstash.task_runner")
+    host = on_the_card(16375, 14)
+    whole = host.ask("caption", "q8_0")
+    whole.release()
+    host.load("q4_k", used_mb=600 + 6900 + 5000)
+    added = whole.need_mb - host.plugin.loaded_vram_mb()
+
+    assert host.ask("caption", "q8_0").need_mb == whole.need_mb
+    assert host.unloads == 1
+    assert f"needs {added} MB, " in caplog.text
+
+
+@pytest.mark.parametrize("queued", ["caption", "tag"])
+def test_other_work_does_not_unload_joycaption_while_it_still_has_batches(
+    on_the_card, monkeypatch, queued
+):
+    """Its queued batch was counted as if the model had to be loaded again. That
+    never fits beside itself, so each batch of embeddings unloaded it."""
+    host = on_the_card(12281, 10)
+    host.load("q4_k", used_mb=600 + 6900 + 3000)
+    monkeypatch.setattr(host.runner, "_requeue", lambda *_: None)
+    batch = host.task(queued, "q4_k")
+    host.runner._gpu_queue.put((batch.priority, 0, batch))
+    embeddings = _GpuBatch(need_mb=1500, priority=batch.priority)
+
+    assert host.runner._admit(embeddings, host.runner._gpu_queue) == (False, None)
+    assert host.unloads == 0, "JoyCaption is loaded again for its next batch"
+
+    host.runner._gpu_queue.get_nowait()
+    run_now, _lease = host.runner._admit(embeddings, host.runner._gpu_queue)
+    assert run_now, "with nothing else queued it gets the room"
+    assert host.unloads == 1
+
+
+def test_the_vram_limit_counts_a_model_that_is_already_loaded(on_the_card):
+    """Only the check against free memory leaves the loaded part out."""
+    host = on_the_card(24564, 8)
+    host.load("q4_k", used_mb=600 + 6900)
+
+    assert host.ask("caption", "q8_0") is None, "10 GB is over a limit of 8 GB"
+    held = host.plugin.loaded_vram_mb()
+    assert host.arbiter.why_refused(10000, loaded_mb=held)[0] == "limit"
+    batch = host.ask("caption", "q4_k")
+    assert batch is not None, "the loaded model is within the limit"
+    assert host.arbiter.try_light("DetectionTask", need_mb=2200) is None, (
+        "a second model beside it is over the limit"
+    )
+    batch.release()
+    assert host.arbiter.try_light("DetectionTask", need_mb=2200) is not None
+
+
+def test_a_model_loaded_on_the_cpu_takes_nothing_off_the_charge(on_the_card):
+    """Its figure is 0 there, so Florence-2 is charged, and in full."""
+    host = on_the_card(12281, 10)
+    host.starts_on = "cpu"
+    host.load("q4_k", used_mb=600)
+
+    assert host.ask("caption", "q4_k").need_mb == _FLORENCE_COLD_MB
+
+
+def test_a_plugin_that_cannot_say_what_it_holds_is_charged_in_full(
+    install_plugins, monkeypatch, caplog
+):
+    plugin = _StubPlugin("example_captioner", vram=7000)
+    install_plugins(plugin)
+    assert registry.plugin_loaded_vram_mb("example_captioner") == 0
+    assert registry.plugin_loaded_vram_mb("missing_plugin") == 0
+    assert "WARNING" not in [r.levelname for r in caplog.records], "neither is a fault"
+
+    def _broken():
+        raise RuntimeError("example: the driver went away")
+
+    monkeypatch.setattr(plugin, "loaded_vram_mb", _broken)
+    assert registry.plugin_loaded_vram_mb("example_captioner") == 0
+    assert "example: the driver went away" in caplog.text
 
 
 # ----------------------------------------------------------------------

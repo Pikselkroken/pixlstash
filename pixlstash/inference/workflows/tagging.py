@@ -1003,7 +1003,7 @@ class TaggingWorkflow:
                 max(1, int(image_count or 1)),
             )
             candidates.append(90 * custom_batch)
-        # A plugin's figure is its whole cost, weights included, so while its
-        # model is resident this over-charges - the safe direction.
+        # A plugin's figure is its whole cost, weights included. The arbiter
+        # takes off what the plugin says is loaded (``loaded_vram_mb``).
         candidates.append(self._active_extra_plugin_vram_mb(image_count))
         return int(max(candidates))

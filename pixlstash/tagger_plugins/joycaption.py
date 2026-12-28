@@ -982,6 +982,13 @@ class JoyCaptionPlugin(TaggerPlugin):
         # pictures a batch then sends.
         return footprint_mb(precision, self.effective_batch_size(parameters))
 
+    def loaded_vram_mb(self) -> int:
+        """What the running server holds on the GPU; 0 once it has ended."""
+        service = self._service
+        if service is None or not service.is_loaded() or service._model_device == "cpu":
+            return 0
+        return footprint_mb(service._precision, service._slots)
+
     def effective_batch_size(self, parameters: dict[str, Any] | None = None) -> int:
         """Return the GPU inference batch size (``tag_batch_size`` parameter)."""
         return _tag_batch_size(parameters)

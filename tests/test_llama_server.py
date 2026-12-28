@@ -1002,6 +1002,26 @@ def test_a_new_device_stops_the_old_server():
     assert plugin.service._device == "cpu"
 
 
+@pytest.mark.parametrize(
+    "setting", [{"precision": "q8_0"}, {"precision": "q4_k", "slots": 4}]
+)
+def test_a_changed_setting_stops_the_old_server_before_the_new_one_starts(
+    monkeypatch, setting
+):
+    """Both on the card at once would take twice the memory the batch asked for."""
+    service = _loaded(lambda *a: "").service
+    old = service._server
+    running_at_start = []
+    monkeypatch.setattr(
+        service, "_init", lambda: running_at_start.append(old.is_running())
+    )
+
+    service.ensure_ready(**setting)
+
+    assert running_at_start == [False]
+    assert service._precision == setting["precision"]
+
+
 def test_a_folder_cut_off_before_its_marker_is_installed_again(tmp_path, monkeypatch):
     """The marker is written last, so a folder without it may be missing files."""
     build = _fake_build(tmp_path, monkeypatch, _good_tarball(tmp_path))

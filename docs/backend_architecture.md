@@ -2549,8 +2549,10 @@ declared":
   capped at its own batch, to both `estimated_vram_mb` and the
   `estimated_incremental_vram_mb` that `TagTask` leases against. A 0 there leaves the
   workflow's own floors (1200 and 256 MiB) to stand, so a plugin that declares nothing
-  is billed as before. The plugin's figure includes its weights, so while it is resident
-  the incremental charge is an over-charge, the safe direction.
+  is billed as before. The plugin's figure includes its weights. What it says it
+  holds on the card already (`TaggerPlugin.loaded_vram_mb`) comes off the free memory a
+  batch asks the arbiter for, on both surfaces, but still counts against the VRAM limit.
+  Without it, a second JoyCaption batch waited for memory that its own model held.
 - **`generate_descriptions` gets a `stop_event`** on both paths, so a plugin that honours
   it stops between images instead of running the batch out.
 

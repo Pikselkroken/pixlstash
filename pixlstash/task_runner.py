@@ -421,6 +421,7 @@ class TaskRunner:
             lease = self._arbiter.try_light(
                 task.type,
                 need_mb=need_mb,
+                loaded_mb=task.loaded_vram_mb(),
                 worker_type=task.type,
                 urgent=self._interactive(task),
             )
@@ -518,7 +519,8 @@ class TaskRunner:
             models, and *task* goes behind it.
         """
         urgent = self._interactive(task)
-        code, why = self._arbiter.why_refused(need_mb, urgent) or ("", "")
+        loaded_mb = task.loaded_vram_mb()
+        code, why = self._arbiter.why_refused(need_mb, urgent, loaded_mb) or ("", "")
         if (
             why
             and task.id not in self._requeue_counts
@@ -579,7 +581,10 @@ class TaskRunner:
                 if priority <= task.priority and isinstance(other, BaseTask)
             }
         return any(
-            self._arbiter.why_refused(self._need_mb(other)) is None
+            self._arbiter.why_refused(
+                self._need_mb(other), loaded_mb=other.loaded_vram_mb()
+            )
+            is None
             for other in others.values()
         )
 

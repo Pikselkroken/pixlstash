@@ -47,7 +47,10 @@ from pixlstash.tagger_plugins.pixlstash_tagger import (
 from pixlstash.pixl_logging import get_logger
 from pixlstash.resources import cuda_checkpoint
 from pixlstash.services.set_lock_service import locked_picture_ids
-from pixlstash.tagger_plugins.registry import plugin_allows_cpu_spillover
+from pixlstash.tagger_plugins.registry import (
+    plugin_allows_cpu_spillover,
+    plugin_loaded_vram_mb,
+)
 from pixlstash.tasks.base_task import BaseTask, QueueType, TaskPriority
 from pixlstash.utils.accelerator import is_accelerated
 from pixlstash.utils.unprocessable_image_registry import read_error_is_transient
@@ -693,6 +696,11 @@ class TagTask(BaseTask):
                 exc,
             )
             return 0
+
+    def loaded_vram_mb(self) -> int:
+        return plugin_loaded_vram_mb(
+            self._tagging_workflow.active_plugin_name(self._engine_override)
+        )
 
     @property
     def priority(self) -> TaskPriority:

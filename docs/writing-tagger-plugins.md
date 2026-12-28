@@ -190,6 +190,7 @@ truth between calls — the settings table polls it.
 | `is_loaded()` | yes | **Yes** — the settings table, and `plugin_schema()`. |
 | `unload()` | yes (abstract) | **Yes** — when PixlStash needs the memory, or goes idle with "Keep models in memory" off. See below. |
 | `estimated_vram_mb(image_count, parameters)` | no | **Yes**, before your batch is scheduled, as the active description or tag plugin. See below. |
+| `loaded_vram_mb()` | no | **Yes**, with the estimate. The part of it that is on the card already. Answer it if your model stays loaded, or its next batch can wait for memory that your own model holds. |
 | `effective_batch_size(parameters)` | no | **Yes** — it caps the `image_count` your VRAM estimate is asked about, and sizes a tag batch. |
 
 **Two of these arrive from outside your batch**, so they are worth reading before you

@@ -604,3 +604,23 @@ def plugin_allows_cpu_spillover(
         )
         return False
     return fits_in_ram(need_mb, f"plugin {plugin_name!r}")
+
+
+def plugin_loaded_vram_mb(plugin_name: str | None) -> int:
+    """What *plugin_name* holds on the GPU already, for ``loaded_vram_mb`` of a task.
+
+    Returns:
+        VRAM in MB. ``0`` for an unknown plugin and when the plugin fails, so
+        the batch is charged in full.
+    """
+    try:
+        plugin = get_tagger_plugin_manager().get_plugin(plugin_name or "")
+        return max(0, int(plugin.loaded_vram_mb())) if plugin is not None else 0
+    except Exception as exc:
+        logger.warning(
+            "Plugin %r could not say what it holds on the GPU; its batch is "
+            "charged in full: %s",
+            plugin_name,
+            exc,
+        )
+        return 0

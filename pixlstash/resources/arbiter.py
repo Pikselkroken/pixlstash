@@ -130,6 +130,9 @@ class Lease:
     kind: LeaseKind
     device: str | None
     need_mb: int = 0
+    #: What the task's model holds on the card already. Beside ``need_mb``, and
+    #: counted only against the VRAM limit.
+    loaded_mb: int = 0
     ram_mb: int = 0
     worker_type: str | None = None
     run_id: str | None = None
@@ -419,19 +422,23 @@ class ResourceArbiter:
         urgent: bool = False,
         ram_mb: int = 0,
         fresh: bool = False,
+        loaded_mb: int = 0,
     ) -> Lease | None:
         """A PixlStash task's lease, decided now: granted, or None if refused.
 
         Never queued. A refused task spills to the CPU or is tried again later.
         *fresh* reads the card again, right after models were unloaded.
+        *loaded_mb* is the part of *need_mb* that is on the card already.
         """
         need = max(0, int(need_mb))
+        loaded = min(need, max(0, int(loaded_mb)))
         lease = Lease(
             tenant=Tenant.PIXLSTASH,
             label=label,
             kind=LeaseKind.LIGHT,
             device=None,
-            need_mb=need,
+            need_mb=need - loaded,
+            loaded_mb=loaded,
             ram_mb=ram_mb,
             worker_type=worker_type,
             urgent=urgent,
@@ -463,11 +470,14 @@ class ResourceArbiter:
                 )
             return self._admit_light(lease, "fits")
 
-    def why_refused(self, need_mb: int, urgent: bool = False) -> tuple[str, str] | None:
+    def why_refused(
+        self, need_mb: int, urgent: bool = False, loaded_mb: int = 0
+    ) -> tuple[str, str] | None:
         """Why ``try_light`` refuses *need_mb* now, as ``(code, text)``, or None.
 
         ``vram`` is the one that unloading PixlStash's own models can end.
         """
+        loaded = min(need_mb, loaded_mb)
         with self._lock:
             if self._checkpoint.suspended():
                 return "suspended", "CUDA is suspended"
@@ -477,7 +487,8 @@ class ResourceArbiter:
                     label="",
                     kind=LeaseKind.LIGHT,
                     device=self._tenant_device(Tenant.PIXLSTASH),
-                    need_mb=need_mb,
+                    need_mb=need_mb - loaded,
+                    loaded_mb=loaded,
                     urgent=urgent,
                 )
             )
@@ -1142,10 +1153,10 @@ class ResourceArbiter:
                     return "heavy_waiting", f"{other.label} is waiting for memory"
         if self._pixlstash_cap_mb is not None:
             held = sum(
-                other.need_mb
+                other.need_mb + other.loaded_mb
                 for other in self._granted_locked(Tenant.PIXLSTASH, lease.device)
             )
-            if held + lease.need_mb > self._pixlstash_cap_mb:
+            if held + lease.need_mb + lease.loaded_mb > self._pixlstash_cap_mb:
                 return (
                     "limit",
                     f"PixlStash's VRAM limit is {_gb(self._pixlstash_cap_mb)} "

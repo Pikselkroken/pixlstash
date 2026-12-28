@@ -293,6 +293,19 @@ class TaggerPlugin(ABC):
         """
         return 0
 
+    def loaded_vram_mb(self) -> int:
+        """The part of :meth:`estimated_vram_mb` that is on the GPU already.
+
+        Asked with the estimate, before each batch, and taken off what the
+        batch needs free. A plugin whose estimate counts a model that stays
+        loaded should answer it, or its next batch waits for memory that its
+        own model holds.
+
+        Returns:
+            VRAM in MB. ``0`` charges the whole estimate.
+        """
+        return 0
+
     def estimated_cpu_ram_mb(self, parameters: dict[str, Any] | None = None) -> int:
         """Estimate system RAM (MB) the model takes when it runs on the CPU.
 
