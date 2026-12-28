@@ -3894,9 +3894,21 @@ def test_a_folder_replaced_after_it_was_checked_is_not_read_in_the_library(
     server, tmp_path, monkeypatch, reader, listing
 ):
     """The link appears right after a read listed the folders it may use, for the
-    last time. Positive control: a link to an ordinary place is followed."""
+    last time. That read and the next one stay out of the library. Positive
+    control: the next read follows a link to an ordinary place."""
     inside, ordinary = Path(server.vault.image_root) / "inside", tmp_path / "ordinary"
     listed = server.vault.reference_folder_roots
+
+    def read_picture(stored):
+        try:
+            if reader == "recipient":
+                with server.vault.open_contained_picture(stored) as fh:
+                    return fh.read()
+            path = server.vault.library_picture_path(stored)
+            return path and Path(path).read_bytes()
+        except OSError as exc:
+            return str(exc)
+
     read = {}
     try:
         for target in (inside, ordinary):
@@ -3917,22 +3929,16 @@ def test_a_folder_replaced_after_it_was_checked_is_not_read_in_the_library(
             monkeypatch.setattr(
                 server.vault, "reference_folder_roots", swap_after_the_listing
             )
-            try:
-                if reader == "recipient":
-                    with server.vault.open_contained_picture(stored) as fh:
-                        read[target] = fh.read()
-                else:
-                    path = server.vault.library_picture_path(stored)
-                    read[target] = path and Path(path).read_bytes()
-            except OSError as exc:
-                read[target] = str(exc)
+            swapped_during = read_picture(stored)
             assert os.path.islink(folder)
+            monkeypatch.setattr(server.vault, "reference_folder_roots", listed)
+            read[target] = (swapped_during, read_picture(stored))
         library_file = (inside / "private.png").read_bytes()
     finally:
         shutil.rmtree(inside)
 
-    assert read[inside] != library_file
-    assert read[ordinary] == (ordinary / "private.png").read_bytes()
+    assert library_file not in read[inside]
+    assert read[ordinary][1] == (ordinary / "private.png").read_bytes()
 
 
 def test_an_export_leaves_out_a_folder_replaced_by_a_link(server, swapped):
