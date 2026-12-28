@@ -2002,6 +2002,7 @@ const lastFetchedGridImages = ref([]);
 // loading and stack composable)
 const loadedRanges = ref([]);
 let pendingRanges = [];
+let thumbnailRequestsOut = 0;
 
 // ============================================================
 // PLUGIN / EXPORT STATE
@@ -2107,8 +2108,8 @@ async function handleGenerateDescription({ model } = {}) {
   const ids = selectedPictureIds();
   if (!ids.length || !props.backendUrl) return;
   try {
-    // One request marks the whole selection; each finished caption arrives
-    // over descriptions_changed and refreshes its own card. No grid reload:
+    // One request marks the whole selection; the rail and the lightbox read
+    // each finished caption when descriptions_changed names it. No grid reload:
     // that is what blanked the grid (#1162).
     await resetPicturesDescriptions(ids, model ? { model } : {});
   } catch (err) {
@@ -2975,11 +2976,17 @@ watch(
   },
 );
 
-// Above this many pictures a descriptions_changed event refreshes no cards.
-// Cards show no description, so a bulk reset or a folder's sidecar read-in
-// would only cost one metadata read per card. The rail and the lightbox
+// Above this many pictures a descriptions_changed event refreshes no cards: it
+// is a bulk reset or a folder's sidecar read-in. The rail and the lightbox
 // re-read their own picture from the same event.
 const MAX_DESCRIPTION_CARD_REFRESH = 50;
+
+// These sorts print a value on the card that is worked out after the import,
+// and only the card's own read brings it.
+const CARD_READ_SORTS = /SMART_SCORE|TEXT_CONTENT|TAG_UNCERTAINTY/;
+
+// Pictures a descriptions_changed event named and the grid has not read again.
+const captionedIds = new Set();
 
 watch(
   () => wsStore.wsDescriptionUpdate,
@@ -2993,11 +3000,34 @@ watch(
       : [];
     if (!pictureIds.length) return;
     if (pictureIds.length > MAX_DESCRIPTION_CARD_REFRESH) return;
-    for (const id of pictureIds) {
-      refreshGridImage(id);
-    }
+    for (const id of pictureIds) captionedIds.add(getPictureId(id));
+    refreshCaptionedCards();
   },
 );
+
+// Cards show no caption, but in an import it comes last, after the faces, the
+// crop and the problem mark that no event names. The thumbnail request brings
+// those: once, from the first to the last named card on screen, and later for
+// the others.
+function refreshCaptionedCards() {
+  // A thumbnail answer still on its way can be older than the event, and would
+  // mark its cards as loaded. Its end calls this again.
+  if (!captionedIds.size || thumbnailRequestsOut) return;
+  const readCards = CARD_READ_SORTS.test(sortStore.selectedSort);
+  const onScreen = [];
+  rawRows(allGridImages.value).forEach((row, idx) => {
+    if (!captionedIds.delete(getPictureId(row?.id))) return;
+    // A card that holds a caption is read too, so the old one does not stay.
+    if (readCards || row.description !== undefined) {
+      refreshGridImage(row.id);
+      return;
+    }
+    invalidateThumbnailIndex(idx);
+    if (idx >= renderStart.value && idx < renderEnd.value) onScreen.push(idx);
+  });
+  captionedIds.clear();
+  if (onScreen.length) fetchThumbnailsBatch(onScreen[0], onScreen.at(-1) + 1);
+}
 
 watch(
   () => wsStore.wsPluginProgress,
@@ -7863,7 +7893,9 @@ async function refreshGridImage(imageId, options = {}) {
   if (!imageId) return;
   const dId = getPictureId(imageId);
   const findCard = () =>
-    allGridImages.value.findIndex((img) => getPictureId(img?.id) === dId);
+    rawRows(allGridImages.value).findIndex(
+      (img) => getPictureId(img?.id) === dId,
+    );
   const startIdx = findCard();
   if (startIdx === -1) return;
   const seq = ++cardRefreshSeq;
@@ -7897,7 +7929,7 @@ async function refreshGridImage(imageId, options = {}) {
         }
       }
     }
-    const nextImages = allGridImages.value.slice();
+    const nextImages = rawRows(allGridImages.value);
     nextImages[idx] = {
       ...merged,
       idx: current.idx ?? idx,
@@ -7906,10 +7938,8 @@ async function refreshGridImage(imageId, options = {}) {
     // The fetched row too, as a rating or heart given here does: expanding or
     // collapsing stacks rebuilds the cards from it, and would put the value
     // from before an undo back on the card.
-    const rows = lastFetchedGridImages.value;
-    const rowIdx = Array.isArray(rows)
-      ? rows.findIndex((img) => getPictureId(img?.id) === dId)
-      : -1;
+    const rows = rawRows(lastFetchedGridImages.value);
+    const rowIdx = rows.findIndex((img) => getPictureId(img?.id) === dId);
     if (rowIdx !== -1) {
       const row = rows[rowIdx];
       const nextRow = { ...row };
@@ -9149,6 +9179,7 @@ async function fetchThumbnailsBatch(start, end, meta = {}) {
     return;
   }
   pendingRanges.push([start, end]);
+  thumbnailRequestsOut += 1;
   // Fetch batch metadata for visible range
   try {
     let images = [];
@@ -9380,6 +9411,8 @@ async function fetchThumbnailsBatch(start, end, meta = {}) {
     pendingRanges = pendingRanges.filter(
       ([rangeStart, rangeEnd]) => rangeStart !== start || rangeEnd !== end,
     );
+    thumbnailRequestsOut -= 1;
+    refreshCaptionedCards();
   }
 }
 
