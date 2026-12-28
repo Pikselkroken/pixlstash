@@ -30,7 +30,7 @@ import re
 import shutil
 import subprocess
 import tempfile
-from typing import BinaryIO, Callable, Optional
+from typing import BinaryIO, Callable, Iterator, Optional, Sequence
 
 import numpy as np
 
@@ -554,20 +554,22 @@ def _keep_opencv_colours(reason: str) -> None:
     )
 
 
-def tone_mapped_still(
+def tone_mapped_stills(
     source: str,
-    seconds: float,
+    moments: Sequence[float],
     width: int,
     height: int,
     handle: Optional[BinaryIO] = None,
-) -> Optional[np.ndarray]:
-    """The frame of an HDR *source* at *seconds*, tone-mapped to SDR, as BGR.
+    max_height: Optional[int] = None,
+) -> Optional[list[np.ndarray]]:
+    """The frames of an HDR *source* at *moments*, tone-mapped to SDR, as BGR.
 
     ``None`` when the clip is not HDR or the tone map cannot run: the caller
-    then keeps its own OpenCV frame, the reason logged (once per process for
-    a missing ffmpeg or ``zscale``, each time for a failed run).
+    then keeps its own OpenCV frames, the reason logged (once per process for
+    a missing ffmpeg or ``zscale``, each time for a failed run). One failed
+    frame gives ``None`` too, so the frames of a clip never mix two looks.
 
-    *seconds* is the time OpenCV reports for the frame it read
+    A moment is the time in seconds OpenCV reports for the frame it read
     (``CAP_PROP_POS_MSEC``), so the frame stays the one OpenCV chose: an input
     ``-ss`` gives the first frame at or after its time, which is that frame.
     It is passed a millisecond early so a rounded time cannot step past it.
@@ -575,7 +577,10 @@ def tone_mapped_still(
     they differ only when another stream starts first, which moves a later
     frame but never the first one.
 
-    With *handle*, the file the caller opened is read (:func:`_input`).
+    *width* and *height* are the size of the caller's frames. A clip taller
+    than *max_height* gives stills of that height, which cost less: the tone
+    map then runs on the smaller frame. With *handle*, the file the caller
+    opened is read (:func:`_input`).
     """
     if os.path.splitext(source)[1].lower() not in VIDEO_EXTENSIONS:
         return None
@@ -587,7 +592,7 @@ def tone_mapped_still(
         transfer = hdr_transfer(source, handle)
     except (OSError, subprocess.SubprocessError) as exc:
         logger.warning(
-            "Could not read the streams of %s, so its still keeps OpenCV's colours: %s",
+            "Could not read the streams of %s, so its stills keep OpenCV's colours: %s",
             source,
             exc,
         )
@@ -597,45 +602,97 @@ def tone_mapped_still(
     if not has_zscale():
         _keep_opencv_colours(f"{exe} has no zscale filter (built without libzimg)")
         return None
-    args = [
-        "-loglevel",
-        "error",
-        "-ss",
-        f"{max(0.0, seconds - 0.001):.6f}",
-        *_input(source, handle),
-        "-map",
-        "0:v:0",
-        "-frames:v",
-        "1",
-        "-vf",
-        _TONE_MAP,
-        "-f",
-        "rawvideo",
-        "-",
-    ]
-    try:
-        done = _run(args, timeout=_STILL_TIMEOUT_SECONDS, handle=handle)
-    except (OSError, subprocess.SubprocessError) as exc:
-        logger.warning(
-            "Could not run ffmpeg to tone-map the %s still of %s, so it keeps "
-            "OpenCV's washed-out colours: %s",
-            transfer,
-            source,
-            exc,
+    chain = _TONE_MAP
+    if max_height and height > max_height:
+        # Even, because the frame still has its half-width colour planes here.
+        width = max(2, round(width * max_height / height / 2) * 2)
+        height = max_height
+        chain = f"zscale=w={width}:h={height},{_TONE_MAP}"
+    stills = []
+    for seconds in moments:
+        args = [
+            "-loglevel",
+            "error",
+            "-ss",
+            f"{max(0.0, seconds - 0.001):.6f}",
+            *_input(source, handle),
+            "-map",
+            "0:v:0",
+            "-frames:v",
+            "1",
+            "-vf",
+            chain,
+            "-f",
+            "rawvideo",
+            "-",
+        ]
+        try:
+            done = _run(args, timeout=_STILL_TIMEOUT_SECONDS, handle=handle)
+        except (OSError, subprocess.SubprocessError) as exc:
+            logger.warning(
+                "Could not run ffmpeg to tone-map the %s still of %s, so it keeps "
+                "OpenCV's washed-out colours: %s",
+                transfer,
+                source,
+                exc,
+            )
+            return None
+        expected = width * height * 3
+        if done.returncode != 0 or len(done.stdout) != expected:
+            logger.warning(
+                "ffmpeg could not tone-map the %s still of %s at %.3f s (exit %s, "
+                "%d of %d bytes), so it keeps OpenCV's washed-out colours: %s",
+                transfer,
+                source,
+                seconds,
+                done.returncode,
+                len(done.stdout),
+                expected,
+                done.stderr[-2048:].decode("utf-8", "replace"),
+            )
+            return None
+        still = np.frombuffer(done.stdout, np.uint8)
+        stills.append(still.reshape(height, width, 3).copy())
+    return stills
+
+
+def tone_mapped_frames(source: str, width: int, height: int) -> Iterator[np.ndarray]:
+    """Every frame of an HDR *source*, in order, tone-mapped to SDR, as BGR.
+
+    For a clip whose first frame :func:`tone_mapped_stills` could tone-map.
+    Close the iterator to stop ffmpeg before the last frame.
+
+    Raises:
+        RuntimeError: ffmpeg failed before the end of the clip.
+    """
+    # One output frame per source frame, however long each is shown: counted in
+    # steps of 1000 seconds, every duration rounds to nothing.
+    one_for_one = ["-vf", f"{_TONE_MAP},settb=1000,setpts=N", "-r", "1/1000"]
+    size = width * height * 3
+    # A file, not a pipe: nothing reads the messages while the frames are read.
+    with tempfile.TemporaryFile() as messages:
+        proc = subprocess.Popen(
+            [ffmpeg_executable(), "-nostdin", "-hide_banner", "-loglevel", "error"]
+            + [*_input(source), "-map", "0:v:0", *one_for_one]
+            + ["-f", "rawvideo", "-"],
+            stdout=subprocess.PIPE,
+            stderr=messages,
+            creationflags=_NO_WINDOW,
+            env=child_process_env(),
         )
-        return None
-    expected = width * height * 3
-    if done.returncode != 0 or len(done.stdout) != expected:
-        logger.warning(
-            "ffmpeg could not tone-map the %s still of %s at %.3f s (exit %s, "
-            "%d of %d bytes), so it keeps OpenCV's washed-out colours: %s",
-            transfer,
-            source,
-            seconds,
-            done.returncode,
-            len(done.stdout),
-            expected,
-            done.stderr[-2048:].decode("utf-8", "replace"),
-        )
-        return None
-    return np.frombuffer(done.stdout, np.uint8).reshape(height, width, 3).copy()
+        try:
+            while len(frame := proc.stdout.read(size)) == size:
+                yield np.frombuffer(frame, np.uint8).reshape(height, width, 3)
+            if proc.wait() != 0 or frame:
+                messages.seek(0)
+                logger.warning(
+                    "ffmpeg could not tone-map every frame of %s (exit %s): %s",
+                    source,
+                    proc.returncode,
+                    messages.read()[-2048:].decode("utf-8", "replace"),
+                )
+                raise RuntimeError(f"ffmpeg exited with {proc.returncode}")
+        finally:
+            proc.kill()
+            proc.stdout.close()
+            proc.wait()

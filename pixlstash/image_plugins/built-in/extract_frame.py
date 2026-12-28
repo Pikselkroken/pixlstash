@@ -90,6 +90,7 @@ class ExtractFramePlugin(ImagePlugin):
                 sought = cap.set(cv2.CAP_PROP_POS_MSEC, seconds * 1000.0)
             # A refused seek would read frame 0: the wrong still, said nowhere.
             ok, frame = cap.read() if sought else (False, None)
+            moment = cap.get(cv2.CAP_PROP_POS_MSEC)
         finally:
             cap.release()
         if not ok or frame is None:
@@ -99,6 +100,7 @@ class ExtractFramePlugin(ImagePlugin):
                 source_path,
             )
             raise ValueError(f"Could not read the frame at {seconds:.2f}s.")
+        frame = VideoUtils.tone_mapped(source_path, {moment: frame})[moment]
         self.report_progress(
             progress_callback,
             current=1,

@@ -8,7 +8,7 @@ import os
 import struct
 import sys
 from datetime import datetime, timedelta, timezone
-from typing import BinaryIO, List, Optional
+from typing import BinaryIO, Dict, List, Optional
 
 import numpy as np
 from PIL import Image
@@ -583,18 +583,44 @@ class VideoUtils:
         Without ffmpeg or its ``zscale`` filter it keeps OpenCV's colours, and
         an SDR clip's frame is OpenCV's unchanged.
         """
-        # Imported here: ffmpeg_utils imports this module.
-        from pixlstash.utils.image_processing.ffmpeg_utils import tone_mapped_still
-
         cap = VideoUtils.open_capture(file_path, handle, [cv2.CAP_PROP_N_THREADS, 1])
         ret, frame = cap.read()
-        seconds = cap.get(cv2.CAP_PROP_POS_MSEC) / 1000
+        moment = cap.get(cv2.CAP_PROP_POS_MSEC)
         cap.release()
         if not ret or frame is None:
             return None
-        height, width = frame.shape[:2]
-        toned = tone_mapped_still(file_path, seconds, width, height, handle)
-        return frame if toned is None else toned
+        return VideoUtils.tone_mapped(file_path, {moment: frame}, handle)[moment]
+
+    @staticmethod
+    def tone_mapped(
+        file_path: str,
+        frames: Dict[float, np.ndarray],
+        handle: Optional[BinaryIO] = None,
+        max_height: Optional[int] = None,
+    ) -> Dict[float, np.ndarray]:
+        """*frames*, tone-mapped by ffmpeg when the clip is HDR.
+
+        Args:
+            file_path: The clip the frames come from.
+            frames: The BGR frames OpenCV read, each under the time it
+                reported for it, in ms.
+            handle: As for ``capture_source``.
+            max_height: The height the caller shows them at: a tone-mapped
+                frame is made no taller than this.
+
+        Returns:
+            Every frame under the same time. An SDR clip's frames, and an HDR
+            clip's when ffmpeg cannot tone-map one of them, are OpenCV's own.
+        """
+        # Imported here: ffmpeg_utils imports this module.
+        from pixlstash.utils.image_processing.ffmpeg_utils import tone_mapped_stills
+
+        height, width = next(iter(frames.values())).shape[:2]
+        seconds = [moment / 1000 for moment in frames]
+        toned = tone_mapped_stills(
+            file_path, seconds, width, height, handle, max_height
+        )
+        return frames if toned is None else dict(zip(frames, toned))
 
     @staticmethod
     def extract_video_frames(file_path: str, frame_indices=None) -> List[Image.Image]:
@@ -809,8 +835,9 @@ class VideoUtils:
         tile at the wrong time, so if any tile cannot be read the whole strip
         is refused, with a warning naming the file and the moment.
         A clip of up to ``STORYBOARD_READ_THROUGH_MAX_FRAMES`` is read straight
-        through (see there); a longer one is sought tile by tile. *handle* as
-        for ``capture_source``.
+        through (see there); a longer one is sought tile by tile. An HDR
+        clip's tiles are tone-mapped (``tone_mapped``), at the strip's height.
+        *handle* as for ``capture_source``.
         """
         cap = VideoUtils.open_capture(file_path, handle)
         try:
@@ -842,8 +869,8 @@ class VideoUtils:
                 )
                 return []
             first = cap.get(cv2.CAP_PROP_POS_MSEC)
-            by_time = {}
-            tiles = []
+            frames = {}
+            tile_times = []
             for moment in moments:
                 found = VideoUtils.frame_at(cap, first + moment)
                 if found is None:
@@ -855,14 +882,33 @@ class VideoUtils:
                     )
                     return []
                 frame, landed = found
-                if landed not in by_time:
-                    by_time[landed] = Image.fromarray(
-                        cv2.cvtColor(frame, cv2.COLOR_BGR2RGB)
-                    )
-                tiles.append(by_time[landed])
-            return tiles
+                frames.setdefault(landed, frame)
+                tile_times.append(landed)
         finally:
             cap.release()
+        return VideoUtils._storyboard_tiles(file_path, frames, tile_times, handle)
+
+    @staticmethod
+    def _storyboard_tiles(
+        file_path: str,
+        frames: Dict[float, np.ndarray],
+        tile_times: List[float],
+        handle: Optional[BinaryIO],
+    ) -> List[Image.Image]:
+        """The RGB image of each tile, *frames* holding the frame at each time."""
+        # Imported here: image_utils imports this module.
+        from pixlstash.utils.image_processing.image_utils import (
+            STORYBOARD_TILE_HEIGHT,
+        )
+
+        frames = VideoUtils.tone_mapped(
+            file_path, frames, handle, max_height=STORYBOARD_TILE_HEIGHT
+        )
+        images = {}
+        while frames:  # each full-size frame is let go once it is converted
+            moment, frame = frames.popitem()
+            images[moment] = Image.fromarray(cv2.cvtColor(frame, cv2.COLOR_BGR2RGB))
+        return [images[moment] for moment in tile_times]
 
     @staticmethod
     def _read_through_storyboard_frames(
@@ -916,12 +962,11 @@ class VideoUtils:
                     )
                     return []
                 if frame is not None:
-                    frames[idx] = Image.fromarray(
-                        cv2.cvtColor(frame, cv2.COLOR_BGR2RGB)
-                    )
+                    frames[times[idx]] = frame
         finally:
             cap.release()
-        return [frames[idx] for idx in tile_indices]
+        tile_times = [times[idx] for idx in tile_indices]
+        return VideoUtils._storyboard_tiles(file_path, frames, tile_times, handle)
 
     @staticmethod
     def extract_representative_video_frames(

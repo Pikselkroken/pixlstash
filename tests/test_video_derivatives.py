@@ -37,6 +37,7 @@ from sqlmodel import Session
 
 from pixlstash.db_models import Picture, ReferenceFolder, VideoCopy
 from pixlstash.image_loading_dataset_prepper import ImageLoadingDatasetPrepper
+from pixlstash.image_plugins.registry import get_image_plugin_manager
 from pixlstash.routes.pictures import _thumbnails
 from pixlstash import auth, maintenance
 from pixlstash.server import Server
@@ -1959,10 +1960,11 @@ def test_an_sdr_clips_still_is_opencvs_unchanged(tmp_path):
     assert np.array_equal(VideoUtils.read_first_video_frame_bgr(clip), plain)
 
 
-def test_the_tone_map_reads_the_frame_opencv_chose_on_a_clip_not_at_zero(tmp_path):
-    # Twenty frames, each its own colour, starting 10 s into the file.
+def _toned_ramp(path, *output) -> tuple[str, np.ndarray]:
+    """A 2 s HDR clip of twenty frames, each its own colour, and those frames
+    tone-mapped."""
     ramp = "nullsrc=s=64x32:r=10:d=2,geq=r='10+11*N':g='200-9*N':b='40+5*N'"
-    clip = _pq_clip(str(tmp_path / "late.mkv"), ramp, "-output_ts_offset", "10")
+    clip = _pq_clip(path, ramp, *output)
     decoded = subprocess.run(
         [ffmpeg_utils.ffmpeg_executable(), "-loglevel", "error", "-i", clip]
         + ["-vf", ffmpeg_utils._TONE_MAP, "-f", "rawvideo", "-"],
@@ -1970,12 +1972,89 @@ def test_the_tone_map_reads_the_frame_opencv_chose_on_a_clip_not_at_zero(tmp_pat
         check=True,
     ).stdout
     toned = np.frombuffer(decoded, np.uint8).reshape(-1, 32, 64, 3)
-    frames = _opencv_frames(clip)
-    assert len(frames) == len(toned) == 20
-    for n in (0, 1, 9, 19):
-        seconds, _ = frames[n]
-        still = ffmpeg_utils.tone_mapped_still(clip, seconds, 64, 32)
-        assert np.array_equal(still, toned[n]), (n, seconds)
+    assert len(toned) == 20
+    return clip, toned
+
+
+def test_the_tone_map_reads_the_frame_opencv_chose_on_a_clip_not_at_zero(tmp_path):
+    clip, toned = _toned_ramp(str(tmp_path / "late.mkv"), "-output_ts_offset", "10")
+    times = [seconds for seconds, _ in _opencv_frames(clip)]
+    assert len(times) == 20
+    chosen = (0, 1, 9, 19)
+    stills = ffmpeg_utils.tone_mapped_stills(clip, [times[n] for n in chosen], 64, 32)
+    for n, still in zip(chosen, stills, strict=True):
+        assert np.array_equal(still, toned[n]), (n, times[n])
+
+
+@pytest.mark.parametrize("read_through", [True, False], ids=["short", "long"])
+def test_an_hdr_storyboard_is_tone_mapped(tmp_path, monkeypatch, read_through):
+    clip, toned = _toned_ramp(str(tmp_path / "ramp.mkv"))
+    if not read_through:
+        monkeypatch.setattr(video_utils, "STORYBOARD_READ_THROUGH_MAX_FRAMES", 0)
+    tiles = VideoUtils.extract_storyboard_frames(clip, STORYBOARD_FRAMES)
+    assert len(tiles) == STORYBOARD_FRAMES
+    for i, tile in enumerate(tiles):
+        frame = cv2.cvtColor(toned[min(2 * i, 19)], cv2.COLOR_BGR2RGB)
+        assert np.array_equal(np.asarray(tile), frame), i
+
+
+def test_a_tall_hdr_clips_storyboard_is_tone_mapped_at_the_strips_height(tmp_path):
+    clip = _pq_clip(str(tmp_path / "pq.mkv"), "smptebars=s=448x320:r=10:d=1")
+    (_, plain), *_ = _opencv_frames(clip)
+    tiles = VideoUtils.extract_storyboard_frames(clip, STORYBOARD_FRAMES)
+    assert {tile.size for tile in tiles} == {(224, STORYBOARD_TILE_HEIGHT)}
+    for tile in tiles:
+        bars = cv2.cvtColor(np.asarray(tile)[:80], cv2.COLOR_RGB2BGR)
+        assert _saturation(bars) > _saturation(plain[:160]) + 5
+
+
+def test_one_failed_tone_map_keeps_opencvs_colours_in_the_whole_storyboard(
+    tmp_path, monkeypatch
+):
+    clip, _ = _toned_ramp(str(tmp_path / "ramp.mkv"))
+    plain = [frame for _, frame in _opencv_frames(clip)]
+    run = ffmpeg_utils._run
+
+    def fail_the_last(args, timeout, handle=None):
+        if "1.899000" in args:
+            raise subprocess.TimeoutExpired("ffmpeg", timeout)
+        return run(args, timeout, handle)
+
+    monkeypatch.setattr(ffmpeg_utils, "_run", fail_the_last)
+    tiles = VideoUtils.extract_storyboard_frames(clip, STORYBOARD_FRAMES)
+    assert len(tiles) == STORYBOARD_FRAMES
+    for i, tile in enumerate(tiles):
+        frame = cv2.cvtColor(plain[min(2 * i, 19)], cv2.COLOR_BGR2RGB)
+        assert np.array_equal(np.asarray(tile), frame), i
+
+
+def test_a_frame_extracted_from_an_hdr_clip_is_tone_mapped(tmp_path):
+    clip, toned = _toned_ramp(str(tmp_path / "ramp.mkv"))
+    plugin = get_image_plugin_manager().get_plugin("extract_frame")
+    still = plugin.run_video(clip, {"time": 0.95})
+    assert np.array_equal(np.asarray(still), cv2.cvtColor(toned[9], cv2.COLOR_BGR2RGB))
+
+
+def test_a_filtered_hdr_clip_is_tone_mapped_frame_for_frame(tmp_path):
+    # Ten colour-bar frames, each shown longer than the one before it.
+    bars = "smptebars=s=224x128:r=10:d=1,setpts='N*(N+1)/2/10/TB'"
+    clip = _pq_clip(str(tmp_path / "pq.mkv"), bars)
+    plain = [frame for _, frame in _opencv_frames(clip)]
+    assert len(plain) == 10
+    plugin = get_image_plugin_manager().get_plugin("brightness_contrast")
+    data, ext = plugin.run_video(clip, {"brightness": 1.0, "contrast": 1.0})
+    (tmp_path / f"out{ext}").write_bytes(data)
+    filtered = [frame for _, frame in _opencv_frames(str(tmp_path / f"out{ext}"))]
+    assert len(filtered) == len(plain)
+    top = slice(0, 64)
+    for frame in filtered:
+        assert _saturation(frame[top]) > _saturation(plain[0][top]) + 5
+
+
+def test_a_tone_map_that_breaks_off_is_an_error_not_a_short_clip(tmp_path):
+    frames = ffmpeg_utils.tone_mapped_frames(str(tmp_path / "gone.mkv"), 64, 32)
+    with pytest.raises(RuntimeError, match="ffmpeg exited"):
+        next(frames)
 
 
 def test_without_zscale_an_hdr_still_keeps_opencvs_colours_and_says_so_once(
