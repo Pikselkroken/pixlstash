@@ -4,4 +4,5 @@
   starts. JoyCaption still uses the GPU if the card has 10 GB or more and the
   VRAM limit is at least 8 GB. The desktop app no longer offers the GPU
   download for these cards. With a newer card beside it, Auto picks the newer
-  one.
+  one. On a card with less than 3 GB the models now run on the CPU too, because
+  they do not fit on it.

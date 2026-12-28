@@ -446,6 +446,38 @@ def test_a_card_is_too_old_only_for_cuda_13(
         assert "{}.{}, and 7.5 is needed".format(*capability) in problem
 
 
+@pytest.mark.parametrize(
+    ("total_mb", "provider", "too_small"),
+    [
+        (2_048, "CUDA", True),
+        (2_048, "CPU", True),
+        (4_096, "CUDA", False),
+        # The driver did not say.
+        (0, "CUDA", False),
+        # The models run on another GPU.
+        (2_048, "OpenVINO", False),
+    ],
+)
+def test_a_card_with_2_gb_is_too_small_for_the_models(
+    monkeypatch, total_mb, provider, too_small
+):
+    """The search model alone takes 1150 MB, and Florence-2 more than the card."""
+    fake = types.SimpleNamespace(cuda_version="12.8")
+    monkeypatch.setitem(sys.modules, "onnxruntime", fake)
+    available = [f"{provider}ExecutionProvider"]
+
+    host = Host(nvidia=(Gpu("GeForce MX450", total_mb, 0, "GPU-a", (7, 5)),))
+    problem = accelerator.onnx_card_problem(host, available)
+    assert problem == (
+        "GeForce MX450 has 2.0 GB of memory, and the models need 3 GB"
+        if too_small
+        else None
+    )
+    # An AMD card is not PixlStash's NVIDIA card, whatever its size.
+    amd = Host(amd=(Gpu("Radeon Graphics", 512),))
+    assert accelerator.onnx_card_problem(amd, available) is None
+
+
 def test_a_session_for_a_card_too_old_runs_on_the_cpu_and_says_so(monkeypatch, caplog):
     """Such a session starts, and then every run of it fails."""
     monkeypatch.setattr(accelerator, "onnx_card_problem", lambda: "GTX 1080 is too old")

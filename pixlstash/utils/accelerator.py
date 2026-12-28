@@ -55,6 +55,10 @@ CUDA = "cuda"
 #: Apple Silicon's Metal Performance Shaders backend.
 MPS = "mps"
 
+#: The least memory the models can work with. A card sold with 3 GB reports a
+#: little less than 3072 MB.
+MODELS_MIN_CARD_MB = 3000
+
 #: The pip commands, in order, that put ONNX Runtime's NVIDIA build and the CUDA
 #: libraries it links into a pip install. Every ONNX Runtime build owns the same
 #: ``onnxruntime`` folder and PixlStash requires the CPU one, so an update writes
@@ -764,6 +768,9 @@ def onnx_card_problem(
     needs cuDNN 9.10 or older with it: 9.11 dropped them. A card whose compute
     capability cannot be read is taken to work.
 
+    A card smaller than :data:`MODELS_MIN_CARD_MB` cannot hold the search model
+    beside anything else, whatever the build.
+
     Args:
         host: The host probed already, if any.
         available: ONNX Runtime's providers, if read already. The card does not
@@ -771,8 +778,11 @@ def onnx_card_problem(
             NVIDIA's.
     """
     gpu = device_memory(CUDA, host)
-    have = gpu.compute_capability if gpu is not None else None
-    if have is None or have >= CUDA13_MIN_CAPABILITY:
+    if gpu is None or not gpu.uuid:  # An AMD card.
+        return None
+    have = gpu.compute_capability
+    too_small = 0 < gpu.total_mb < MODELS_MIN_CARD_MB
+    if not too_small and (have is None or have >= CUDA13_MIN_CAPABILITY):
         return None
     import onnxruntime as ort
 
@@ -783,6 +793,11 @@ def onnx_card_problem(
         and {"ROCMExecutionProvider", "MIGraphXExecutionProvider"} & set(available)
     ):
         return None
+    if too_small:
+        return (
+            f"{gpu.name} has {gpu.total_mb / 1024:.1f} GB of memory, and the models "
+            f"need {MODELS_MIN_CARD_MB // 1000} GB"
+        )
     # The CUDA version the installed build is for; empty in one without CUDA.
     cuda = getattr(ort, "cuda_version", "")
     if cuda and int(cuda.partition(".")[0]) < 13:
