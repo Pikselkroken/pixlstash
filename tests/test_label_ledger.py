@@ -425,6 +425,32 @@ def test_retag_updates_live_confidence_on_rejected_human_row():
         gc.collect()
 
 
+def test_a_kept_tag_the_new_pass_scores_low_stays_confirmed():
+    """The picture has the tag, so its prediction must not read as refused."""
+    temp_dir, client, server = _setup()
+    try:
+        pic_id = _upload_picture(client)
+
+        def seed(session):
+            session.add(Tag(picture_id=pic_id, tag="malformed hand", source="human"))
+            session.commit()
+
+        server.vault.db.run_task(seed)
+        server.vault.db.run_task(
+            TagTask._write_predictions_from_tags,
+            {pic_id: {"malformed hand": 0.15, "extra limb": 0.1}},
+            {pic_id: set()},
+            "epoch-99",
+        )
+
+        assert _status(server, pic_id, "malformed hand") == "CONFIRMED"
+        assert _status(server, pic_id, "extra limb") == "REJECTED"
+    finally:
+        server.close()
+        temp_dir.cleanup()
+        gc.collect()
+
+
 def test_record_human_labels_never_binds_more_parameters_than_sqlite_takes():
     """Both lists go into one statement, so both have to be chunked.
 

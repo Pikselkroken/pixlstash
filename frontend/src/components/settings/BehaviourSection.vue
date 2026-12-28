@@ -7,6 +7,7 @@ import PluginSelect from "../widgets/PluginSelect.vue";
 import TaggerPluginSettingsPanel from "../widgets/TaggerPluginSettingsPanel.vue";
 import AppButton from "../widgets/AppButton.vue";
 import AppDialog from "../widgets/AppDialog.vue";
+import AppSelect from "../widgets/AppSelect.vue";
 import SettingsSection from "./SettingsSection.vue";
 import SettingsTwoCol from "./SettingsTwoCol.vue";
 import SettingsFieldBlock from "./SettingsFieldBlock.vue";
@@ -14,6 +15,11 @@ import SettingsChipGrid from "./SettingsChipGrid.vue";
 import SettingsChip from "./SettingsChip.vue";
 import SettingsAddTagRow from "./SettingsAddTagRow.vue";
 import { errorDetail } from "../../utils/apiError";
+import {
+  RETAG_MODES,
+  storeRetagMode,
+  storedRetagMode,
+} from "../../composables/confirmRetag";
 import { useUserPrefsStore } from "../../stores/useUserPrefsStore";
 
 const props = defineProps({
@@ -51,6 +57,18 @@ const pixlstashTagger = computed(() =>
     ? (taggerPlugins.value.find((p) => p.name === PIXLSTASH_TAGGER) ?? null)
     : null,
 );
+
+// ── How to retag: what "Don't show this again" keeps in the Retag dialog ─────
+const retagModeOptions = [
+  { label: "Ask every time", value: "" },
+  ...RETAG_MODES.map(({ id, label }) => ({ label, value: id })),
+];
+const retagMode = ref("");
+
+function setRetagMode(mode) {
+  retagMode.value = mode;
+  storeRetagMode(mode);
+}
 
 // ── Undesired tags: tags auto-tagging never adds (#4269) ─────────────────────
 // The same list as the Tag Filter in Smart score & filters. The server stores
@@ -226,6 +244,7 @@ watch(
   (isOpen) => {
     if (isOpen) {
       inUndesiredTurn(fetchBehaviourSettings);
+      retagMode.value = storedRetagMode() ?? "";
       fetchTaggerPlugins();
       startTaggerPoll();
     } else {
@@ -309,6 +328,13 @@ watch(
           How to install plugins
         </AppButton>
       </div>
+      <AppSelect
+        class="retag-mode"
+        label="When you retag pictures"
+        :options="retagModeOptions"
+        :model-value="retagMode"
+        @update:model-value="setRetagMode"
+      />
     </SettingsSection>
 
     <TaggerPluginSettingsPanel
@@ -433,6 +459,11 @@ watch(
 
 .settings-tagger-plugin-help {
   padding-top: var(--space-2);
+}
+
+.retag-mode {
+  max-width: 320px;
+  margin-top: var(--space-4);
 }
 
 /* The dialog body spaces the groups; a heading sits tighter to its own

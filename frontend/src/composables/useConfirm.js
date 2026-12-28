@@ -26,18 +26,25 @@ let nextId = 1;
  */
 function normalizeOptions(options) {
   const o = typeof options === "string" ? { message: options } : options || {};
+  // `[{ id, label, message, danger }]`: ways to go ahead, one of them picked.
+  // The picked one supplies the message and the danger colour.
+  const choices = o.choices ?? [];
+  const choice = o.choice ?? choices[0]?.id ?? null;
+  const picked = choices.find((c) => c.id === choice);
   return {
     title: o.title ?? "Are you sure?",
-    message: o.message ?? "",
+    message: o.message ?? picked?.message ?? "",
+    choices,
+    choice,
     warning: o.warning ?? "",
     // `{ count, label }`: the red block for what cannot be undone
     // (LossBlock). The number belongs there, not in the message as well.
     loss: o.loss ?? null,
     confirmLabel: o.confirmLabel ?? "Confirm",
     cancelLabel: o.cancelLabel ?? "Cancel",
-    danger: Boolean(o.danger),
+    danger: Boolean(o.danger ?? picked?.danger),
     // When set, the host shows a "Don't show this again" checkbox and calls
-    // this once if the user confirms with it ticked.
+    // this once, with the answer, if the user confirms with it ticked.
     onDontShowAgain:
       typeof o.onDontShowAgain === "function" ? o.onDontShowAgain : null,
     dontShowAgainLabel: o.dontShowAgainLabel ?? "Don't show this again",
@@ -46,15 +53,16 @@ function normalizeOptions(options) {
 
 /**
  * The composable entry point.
- * @returns {{ confirm: (options: string|Object) => Promise<boolean> }}
+ * @returns {{ confirm: (options: string|Object) => Promise<boolean|string> }}
  */
 export function useConfirm() {
   /**
-   * Ask the user to confirm. Resolves true (confirmed) / false (cancelled).
+   * Ask the user to confirm. Resolves true (confirmed) / false (cancelled);
+   * with `choices`, a confirm resolves to the id of the picked one.
    * @param {string|Object} options - message string, or { title, message,
-   *   warning, loss, confirmLabel, cancelLabel, danger, onDontShowAgain,
-   *   dontShowAgainLabel }.
-   * @returns {Promise<boolean>}
+   *   warning, loss, choices, choice, confirmLabel, cancelLabel, danger,
+   *   onDontShowAgain, dontShowAgainLabel }.
+   * @returns {Promise<boolean|string>}
    */
   function confirm(options) {
     const normalized = normalizeOptions(options);
@@ -66,7 +74,7 @@ export function useConfirm() {
         typeof window !== "undefined" && typeof window.confirm === "function"
           ? window.confirm(normalized.message || normalized.title)
           : false;
-      return Promise.resolve(ok);
+      return Promise.resolve(ok && (normalized.choice ?? true));
     }
 
     return new Promise((resolve) => {
@@ -100,11 +108,13 @@ export const activeConfirm = readonly(activeRequest);
 /**
  * The host calls this with the user's choice to settle the pending promise.
  * `dontShowAgain` is the checkbox state; it only counts on a confirm.
+ * `choice` is the picked id of a request with `choices`.
  */
-export function resolveConfirm(result, dontShowAgain = false) {
+export function resolveConfirm(result, dontShowAgain = false, choice = null) {
   if (!activeRequest.value) return;
   const { options, resolve } = activeRequest.value;
-  if (result && dontShowAgain) options.onDontShowAgain?.();
-  resolve(Boolean(result));
+  const answer = Boolean(result) && (choice ?? options.choice ?? true);
+  if (answer && dontShowAgain) options.onDontShowAgain?.(answer);
+  resolve(answer);
   activeRequest.value = null;
 }

@@ -8,9 +8,10 @@ from datetime import datetime, timezone
 
 import pytest
 from fastapi.testclient import TestClient
-from sqlmodel import select
+from sqlmodel import delete, select
 
 from pixlstash.db_models import Operation, Picture, Tag
+from pixlstash.db_models.tag import is_tag_sentinel, make_tag_sentinel
 from pixlstash.db_models.tag_prediction import TagPrediction
 from pixlstash.event_types import EventType
 from pixlstash.server import Server
@@ -486,6 +487,73 @@ def _tag_sources(server, pic_id):
         return {row.tag: row.source for row in rows}
 
     return server.vault.db.run_task(read)
+
+
+def test_reset_tags_add_mode_keeps_every_tag_and_prediction(ledger):
+    client, server, _live, _scrapped = ledger
+    pic_id = _upload_named(client, "TaggerTestMulti1.png")
+
+    def seed(session):
+        session.add(Tag(picture_id=pic_id, tag="rt-add-model", source="model"))
+        session.add(Tag(picture_id=pic_id, tag="rt-add-older", source=None))
+        session.commit()
+
+    server.vault.db.run_task(seed)
+    _seed_prediction(server, pic_id, "rt-add-open")
+    kept = {"rt-add-model": "model", "rt-add-older": None}
+
+    # Twice: the picture already waits for the tagger the second time.
+    for model in (None, "wd14"):
+        resp = client.post(
+            "/pictures/reset_tags",
+            json={"picture_ids": [pic_id], "model": model, "mode": "add"},
+        )
+        assert resp.status_code == 200, resp.text
+        assert resp.json()["count"] == 1
+
+        sources = _tag_sources(server, pic_id)
+        assert kept.items() <= sources.items()
+        assert [t for t in sources if is_tag_sentinel(t)] == [make_tag_sentinel(model)]
+    resp = client.get(f"/pictures/{pic_id}/tag_predictions")
+    assert "rt-add-open" in resp.text
+
+
+def test_reset_tags_untagged_mode_leaves_tagged_pictures_alone(ledger):
+    client, server, _live, _scrapped = ledger
+    tagged = _upload_named(client, "TaggerTestMulti2.png")
+    bare = _upload_named(client, "TaggerTestMulti3.png")
+
+    def seed(session):
+        session.exec(delete(Tag).where(Tag.picture_id.in_([tagged, bare])))
+        session.add(Tag(picture_id=tagged, tag="rt-has-one", source="model"))
+        # Marked as processed, with nothing found, and waiting again.
+        session.add(Tag(picture_id=bare, tag=make_tag_sentinel(None)))
+        session.commit()
+
+    server.vault.db.run_task(seed)
+    resp = client.post(
+        "/pictures/reset_tags",
+        json={"picture_ids": [tagged, bare], "mode": "untagged"},
+    )
+    assert resp.status_code == 200, resp.text
+    assert resp.json()["count"] == 1
+    assert _tag_sources(server, tagged) == {"rt-has-one": "model"}
+    assert list(_tag_sources(server, bare)) == [make_tag_sentinel(None)]
+
+    resp = client.post(f"/pictures/{tagged}/reset_tags", json={"mode": "untagged"})
+    assert resp.status_code == 200, resp.text
+    assert resp.json()["status"] == "skipped"
+    assert _tag_sources(server, tagged) == {"rt-has-one": "model"}
+
+
+def test_reset_tags_refuses_a_mode_it_does_not_know(ledger):
+    client, _server, live, _scrapped = ledger
+    for path, body in (
+        ("/pictures/reset_tags", {"picture_ids": [live]}),
+        (f"/pictures/{live}/reset_tags", {}),
+    ):
+        resp = client.post(path, json={**body, "mode": "everything"})
+        assert resp.status_code == 422, resp.text
 
 
 def test_a_saved_tag_list_keeps_the_source_of_the_tags_it_keeps(ledger):

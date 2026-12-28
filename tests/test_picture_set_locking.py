@@ -838,6 +838,11 @@ def test_reset_tags_and_description_blocked_on_locked_pic():
         bulk = {"picture_ids": [pic]}
         assert client.post("/pictures/reset_tags", json=bulk).status_code == 423
         assert client.post("/pictures/reset_description", json=bulk).status_code == 423
+        add = {**bulk, "mode": "add"}
+        assert client.post("/pictures/reset_tags", json=add).status_code == 423
+        # It has a tag, so this mode has nothing to do on it.
+        resp = client.post("/pictures/reset_tags", json={**bulk, "mode": "untagged"})
+        assert (resp.status_code, resp.json()["count"]) == (200, 0)
 
         # The confirmed tag survived the refused reset.
         tags = client.get(f"/pictures/{pic}/tags").json()["tags"]

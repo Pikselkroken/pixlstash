@@ -5,13 +5,15 @@ Provides vault-level functions so route handlers need not call vault.db directly
 """
 
 from datetime import datetime, timezone
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, Literal
 
 from sqlalchemy import delete, func
 from sqlmodel import Session, select
 
 from pixlstash.db_models import Face, Picture, Tag
 from pixlstash.db_models.tag import (
+    TAG_SENTINEL_ESCAPE_CHAR,
+    TAG_SENTINEL_LIKE_PATTERN,
     TAG_SOURCE_HUMAN,
     TAG_SOURCE_MODEL,
     is_tag_sentinel,
@@ -44,6 +46,11 @@ if TYPE_CHECKING:
     from pixlstash.vault import Vault
 
 logger = get_logger(__name__)
+
+# What a retag does with the tags a picture has: "replace" drops the ones the
+# tagger gave it, "add" keeps every tag, "untagged" passes over a picture that
+# has any tag.
+RetagMode = Literal["replace", "add", "untagged"]
 
 
 def get_predictions(
@@ -396,10 +403,21 @@ def reset_picture_tags(
     pic_id: int,
     engine_name: str | None = None,
     origin_client_id: str | None = None,
-) -> None:
-    """Single-picture form of :func:`reset_pictures_tags`."""
-    reset_pictures_tags(
-        vault, [pic_id], engine_name=engine_name, origin_client_id=origin_client_id
+    mode: RetagMode = "replace",
+) -> bool:
+    """Single-picture form of :func:`reset_pictures_tags`.
+
+    Returns:
+        Whether the picture now waits for the tagger.
+    """
+    return bool(
+        reset_pictures_tags(
+            vault,
+            [pic_id],
+            engine_name=engine_name,
+            origin_client_id=origin_client_id,
+            mode=mode,
+        )
     )
 
 
@@ -408,11 +426,15 @@ def reset_pictures_tags(
     pic_ids: list[int],
     engine_name: str | None = None,
     origin_client_id: str | None = None,
+    mode: RetagMode = "replace",
 ) -> list[int]:
     """Atomically delete all non-manual predictions and tags, then restore the sentinel.
 
     The tags that go are the tagger's and those of unknown origin (``Tag.source``
     NULL: older rows, sidecar tags). A tag a person added or confirmed stays.
+    ``mode`` can ask for less: ``"add"`` deletes no tag and no prediction, and
+    the tagger adds what it finds; ``"untagged"`` leaves a picture that has any
+    tag alone.
 
     One transaction for the whole list: a bulk retag used to be one request
     and one urgent single-picture task per picture (#1162). Ids that name no
@@ -430,17 +452,35 @@ def reset_pictures_tags(
             recorded in the vault's interactive rescore registry so the background
             recompute emits an immediate, origin-stamped ``smart_score`` grid refresh for
             that card instead of the deferred bulk-drain path.
+        mode: What happens to the tags the pictures have.
+
+    Returns:
+        The picture ids that now wait for the tagger.
     """
 
     ids = sorted({int(pid) for pid in pic_ids})
     if not ids:
         return []
     sentinel = make_tag_sentinel(engine_name)
+    is_sentinel = Tag.tag.like(
+        TAG_SENTINEL_LIKE_PATTERN, escape=TAG_SENTINEL_ESCAPE_CHAR
+    )
 
     def _reset(session: Session) -> list[int]:
         reset_ids: list[int] = []
         # Chunked: a whole-library selection can exceed SQLite's parameter cap.
         for chunk in chunked(ids):
+            if mode == "untagged":
+                tagged = set(
+                    session.exec(
+                        select(Tag.picture_id).where(
+                            Tag.picture_id.in_(chunk),
+                            Tag.tag.is_not(None),
+                            ~is_sentinel,
+                        )
+                    ).all()
+                )
+                chunk = [pic_id for pic_id in chunk if pic_id not in tagged]
             # Reset deletes the tagger's Tag rows and drops a retag sentinel -
             # a destructive rewrite of frozen label data. Refuse on a locked
             # picture.
@@ -451,6 +491,16 @@ def reset_pictures_tags(
                 session.exec(select(Picture.id).where(Picture.id.in_(chunk))).all()
             )
             if not present:
+                continue
+            if mode == "add":
+                # A picture already waiting has a sentinel, and a second one
+                # breaks the (picture_id, tag) unique constraint.
+                session.exec(
+                    delete(Tag).where(Tag.picture_id.in_(present), is_sentinel)
+                )
+                for pic_id in present:
+                    session.add(Tag(tag=sentinel, picture_id=pic_id))
+                reset_ids.extend(present)
                 continue
             # Dropping the model's prediction rows removes their anomaly
             # probabilities from the scorer's inputs, so the cached smart score

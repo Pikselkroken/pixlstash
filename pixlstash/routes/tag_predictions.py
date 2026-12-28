@@ -29,6 +29,18 @@ class BulkResetRequest(BaseModel):
     model: str | None = None
 
 
+class RetagRequest(ResetTagsRequest):
+    """Request body for the reset_tags endpoint."""
+
+    mode: tag_prediction_service.RetagMode = "replace"
+
+
+class BulkRetagRequest(BulkResetRequest):
+    """Request body for the multi-picture reset_tags endpoint."""
+
+    mode: tag_prediction_service.RetagMode = "replace"
+
+
 class BulkResetResponse(BaseModel):
     """How many pictures a bulk reset queued."""
 
@@ -346,12 +358,15 @@ def create_router(server) -> APIRouter:
             "single-round-trip equivalent of calling tag_predictions/delete followed "
             "by DELETE tags - it avoids the intermediate state where predictions are "
             "gone but tags still exist, which otherwise tricks the background "
-            "MissingTagFinder into running a wasted inference pass."
+            "MissingTagFinder into running a wasted inference pass.\n\n"
+            "``mode`` ``add`` deletes no tag and no prediction: the tagger only "
+            "adds what it finds. ``untagged`` does nothing to a picture that "
+            "has a tag, and answers with status ``skipped``."
         ),
         response_model=ResetStatusResponse,
     )
     def reset_picture_tags(
-        id: int, request: Request, payload: ResetTagsRequest | None = None
+        id: int, request: Request, payload: RetagRequest | None = None
     ):
         origin_client_id = getattr(request.state, "origin_client_id", None)
         try:
@@ -359,10 +374,17 @@ def create_router(server) -> APIRouter:
         except (TypeError, ValueError):
             raise HTTPException(status_code=400, detail="Invalid picture id")
 
-        model = payload.model if payload else None
-        tag_prediction_service.reset_picture_tags(
-            server.vault, pic_id, engine_name=model, origin_client_id=origin_client_id
+        payload = payload or RetagRequest()
+        model = payload.model
+        waiting = tag_prediction_service.reset_picture_tags(
+            server.vault,
+            pic_id,
+            engine_name=model,
+            origin_client_id=origin_client_id,
+            mode=payload.mode,
         )
+        if payload.mode == "untagged" and not waiting:
+            return {"status": "skipped"}
         server.vault.notify(
             EventType.CHANGED_TAGS,
             {
@@ -409,11 +431,14 @@ def create_router(server) -> APIRouter:
             "drops every listed picture's non-manual predictions and the tags no "
             "person added or confirmed, and restores the pending-retag sentinel. "
             "The background tagger then "
-            "processes them in batches; no per-picture task is queued."
+            "processes them in batches; no per-picture task is queued.\n\n"
+            "``mode`` ``add`` deletes no tag and no prediction: the tagger only "
+            "adds what it finds. ``untagged`` leaves out the pictures that have "
+            "a tag. ``count`` is the number of pictures queued."
         ),
         response_model=BulkResetResponse,
     )
-    def reset_pictures_tags(request: Request, payload: BulkResetRequest):
+    def reset_pictures_tags(request: Request, payload: BulkRetagRequest):
         origin_client_id = getattr(request.state, "origin_client_id", None)
         ids = sorted({int(pid) for pid in payload.picture_ids if int(pid) > 0})
         if not ids:
@@ -423,6 +448,7 @@ def create_router(server) -> APIRouter:
             ids,
             engine_name=payload.model,
             origin_client_id=origin_client_id,
+            mode=payload.mode,
         )
         if reset_ids:
             server.vault.notify(
