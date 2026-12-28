@@ -773,14 +773,13 @@ def create_router(server) -> APIRouter:
                 ) from exc
 
         hidden_tags = _get_hidden_tags_from_request(server, request)
-        hidden_tag_set = {str(t).strip().lower() for t in hidden_tags if t}
         hidden_tag_filter = None
-        if hidden_tag_set:
+        if hidden_tags:
             hidden_tag_filter = ~exists(
                 select(Tag.id).where(
                     Tag.picture_id == Picture.id,
                     Tag.tag.is_not(None),
-                    func.lower(Tag.tag).in_(hidden_tag_set),
+                    func.lower(Tag.tag).in_(hidden_tags),
                 )
             )
 
