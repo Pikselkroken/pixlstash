@@ -8,6 +8,7 @@ import stat
 import sys
 import uuid
 from collections.abc import Callable
+from datetime import datetime, timedelta, timezone
 from functools import partial
 from typing import Optional
 
@@ -22,7 +23,11 @@ from pixlstash.db_models.tag import (
     is_tag_sentinel,
 )
 from pixlstash.db_models.picture import Picture
-from pixlstash.db_models.picture_move import REASON_FOLDER, PictureMove
+from pixlstash.db_models.picture_move import (
+    REASON_FOLDER,
+    RETENTION_S,
+    PictureMove,
+)
 from pixlstash.db_models.reference_folder import ReferenceFolder, ReferenceFolderStatus
 from pixlstash.pixl_logging import get_logger
 from pixlstash.services.folder_structure_commit_service import (
@@ -43,7 +48,10 @@ from pixlstash.services.portable_identity import (
     _fsync_directory,
     _fsync_file_and_parent,
 )
-from pixlstash.services.scrapheap_service import is_vanished
+from pixlstash.services.scrapheap_service import (
+    file_is_the_row_picture,
+    is_vanished,
+)
 from pixlstash.services.set_lock_service import (
     enforce_pictures_not_locked,
     locked_picture_ids,
@@ -2132,20 +2140,39 @@ def create_router(server) -> APIRouter:
     )
     def delete_reference_folder(folder_id: int, request: Request):
 
-        def open_moves(session: Session) -> dict[int, tuple[int, str, str]]:
+        cutoff = datetime.now(timezone.utc) - timedelta(seconds=RETENTION_S)
+
+        def open_moves(
+            session: Session,
+        ) -> dict[int, tuple[int, str, str, str | None]]:
             """The last move of each picture here that has not ended:
-            ``(journal id, old path, new path)`` by picture id."""
+            ``(journal id, old path, new path, pixel_sha)`` by picture id."""
             rows = session.exec(
-                select(PictureMove)
+                select(
+                    PictureMove.picture_id,
+                    PictureMove.id,
+                    PictureMove.old_path,
+                    PictureMove.new_path,
+                    Picture.pixel_sha,
+                )
                 .join(Picture, Picture.id == PictureMove.picture_id)
                 .where(Picture.reference_folder_id == folder_id)
                 .where(Picture.file_path == PictureMove.old_path)
                 .where(PictureMove.reason == REASON_FOLDER)
+                .where(PictureMove.moved_at >= cutoff)
                 .order_by(PictureMove.id)
             ).all()
-            return {
-                row.picture_id: (row.id, row.old_path, row.new_path) for row in rows
-            }
+            return {picture_id: tuple(move) for picture_id, *move in rows}
+
+        def is_still_here(old_path: str, new_path: str, pixel_sha: str | None) -> bool:
+            if not os.path.isfile(old_path):
+                return False
+            # A move between two drives that was cut off leaves the picture here
+            # and a part of it at the new path.
+            return not os.path.isfile(new_path) or (
+                file_is_the_row_picture(old_path, pixel_sha)
+                and not file_is_the_row_picture(new_path, pixel_sha)
+            )
 
         def slashed(path: str) -> str:
             # Either separator: a library can come from another system.
@@ -2168,13 +2195,11 @@ def create_router(server) -> APIRouter:
         # outside it as it is spelled, so a folder on a dead share can go.
         folder, paths, moves = server.vault.db.run_immediate_read_task(read)
         root = server.path_mapper.resolve(folder)
-        paths = [*paths, *(new_path for _, _, new_path in moves.values())]
+        paths = [*paths, *(new_path for _, _, new_path, _ in moves.values())]
         if not all(slashed(path).startswith(prefix(root)) for path in paths if path):
             root = real_path(root)
         never_left = {
-            move_id
-            for move_id, old_path, new_path in moves.values()
-            if os.path.isfile(old_path) and not os.path.isfile(new_path)
+            move_id for move_id, *move in moves.values() if is_still_here(*move)
         }
         in_docker = server.running_in_docker()
 
@@ -2195,7 +2220,7 @@ def create_router(server) -> APIRouter:
             roots = (prefix(server.path_mapper.resolve(folder_path)), prefix(root))
             moving = {
                 picture_id: new_path
-                for picture_id, (move_id, _, new_path) in open_moves(session).items()
+                for picture_id, (move_id, _, new_path, _) in open_moves(session).items()
                 if move_id not in never_left
             }
             # In Docker nothing is relocated, and a folder whose mount was taken

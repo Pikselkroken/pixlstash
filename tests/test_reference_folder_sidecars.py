@@ -19,7 +19,7 @@ import struct
 import sys
 import tempfile
 import time
-from datetime import timedelta
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -3820,13 +3820,17 @@ def test_files_saved_at_the_old_names_do_not_get_a_relocated_pictures_data(
         assert _picture(server, pic_id).reference_folder_id == new_id
 
 
-@pytest.mark.parametrize("file_is", ["moved", "moved-name-taken", "away", "not-moved"])
+@pytest.mark.parametrize(
+    "file_is",
+    ["moved", "moved-name-taken", "away", "not-moved", "half-copied", "long-gone"],
+)
 def test_a_folder_removed_while_a_move_is_open_keeps_the_moved_picture(
     server, tmp_path, monkeypatch, file_is
 ):
     """A crash left the move open and no scan has looked at it yet, so the
     picture still has its old path. Only a file seen there and not at its new
-    path is the folder's."""
+    path, where a cut-off copy can be, is the folder's. An old journal row says
+    nothing any more."""
     monkeypatch.setattr(server, "running_in_docker", lambda: False)
     client = _login_client(server)
     old_root, new_root = str(tmp_path / "old"), str(tmp_path / "new")
@@ -3840,21 +3844,28 @@ def test_a_folder_removed_while_a_move_is_open_keeps_the_moved_picture(
     def _open(session: Session):
         session.add(
             PictureMove(
-                picture_id=pic_id, old_path=img, new_path=landed, reason="folder"
+                picture_id=pic_id,
+                old_path=img,
+                new_path=landed,
+                reason="folder",
+                moved_at=datetime.now(timezone.utc)
+                - timedelta(seconds=RETENTION_S * 2 if file_is == "long-gone" else 0),
             )
         )
         session.commit()
 
     server.vault.db.run_task(_open)
     away = str(tmp_path / "away.png")
-    if file_is != "not-moved":
-        os.rename(img, away if file_is == "away" else landed)
+    if file_is == "half-copied":
+        Path(landed).write_bytes(Path(img).read_bytes()[:20])
+    elif file_is != "not-moved":
+        os.rename(img, away if file_is in ("away", "long-gone") else landed)
     if file_is == "moved-name-taken":
         _make_image(old_root, "cat.png", color=(200, 0, 0))
 
     resp = client.delete(f"/reference-folders/{folder_id}")
 
-    if file_is == "not-moved":
+    if file_is in ("not-moved", "half-copied", "long-gone"):
         assert resp.status_code == 200, resp.text
         assert _picture(server, pic_id) is None
         return
