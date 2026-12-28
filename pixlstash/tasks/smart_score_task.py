@@ -23,7 +23,7 @@ from pixlstash.scoring.smart_score import (
 from pixlstash.utils.quality.smart_score_utils import SmartScoreUtils
 from pixlstash.utils.service.anomaly_thresholds import resolve_anomaly_apply_thresholds
 from pixlstash.utils.service.smart_score_invalidation import anomaly_state_signature
-from pixlstash.utils.service.scope_table import scope_id_subquery
+from pixlstash.utils.service.scope_table import without_ids
 from pixlstash.pixl_logging import get_logger
 from pixlstash.tasks.base_task import BaseTask
 
@@ -342,15 +342,20 @@ class SmartScoreTask(BaseTask):
         return to_write
 
     @classmethod
-    def count_remaining(cls, session: Session) -> int:
-        """Count pictures that have an embedding but no stored smart score."""
-        result = session.exec(
+    def count_remaining(
+        cls, session: Session, suppressed_ids: set[int] | None = None
+    ) -> int:
+        """Count pictures that have an embedding but no stored smart score,
+        leaving out *suppressed_ids* as the finder does."""
+        stmt = (
             select(func.count())
             .select_from(Picture)
             .where(Picture.image_embedding.is_not(None))
             .where(Picture.smart_score.is_(None))
             .where(Picture.deleted.is_(False))
-        ).one()
+        )
+        stmt = without_ids(stmt, session, suppressed_ids, Picture.id)
+        result = session.exec(stmt).one()
         if isinstance(result, (tuple, list)):
             return result[0]
         return result or 0
@@ -381,10 +386,7 @@ class SmartScoreTask(BaseTask):
             .where(Picture.smart_score.is_(None))
             .where(Picture.deleted.is_(False))
         )
-        if suppressed_ids:
-            stmt = stmt.where(
-                Picture.id.notin_(scope_id_subquery(session, suppressed_ids))
-            )
+        stmt = without_ids(stmt, session, suppressed_ids, Picture.id)
         return session.exec(
             stmt.options(load_only(Picture.id)).order_by(Picture.id).limit(limit)
         ).all()

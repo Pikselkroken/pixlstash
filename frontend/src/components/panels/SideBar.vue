@@ -16,6 +16,8 @@ import PictureSetEditor from "../editors/PictureSetEditor.vue";
 import ProjectEditor from "../editors/ProjectEditor.vue";
 import ProjectFiles from "./ProjectFiles.vue";
 import SidebarScopeSlot from "./SidebarScopeSlot.vue";
+import { useWsStore } from "../../stores/useWsStore";
+import SidebarOrderMenu from "./SidebarOrderMenu.vue";
 import SidebarResizeHandle from "./SidebarResizeHandle.vue";
 import UserSettingsDialog from "../settings/UserSettingsDialog.vue";
 import AppButton from "../widgets/AppButton.vue";
@@ -52,6 +54,8 @@ import {
 } from "../../api/pictureSets";
 import {
   inspectLibraryPath,
+  listLibraryFolderPictures,
+  listLibraryChanges,
   listLibraryFolders,
   openLibraryFolder,
 } from "../../api/libraries";
@@ -98,11 +102,13 @@ import {
   ancestorsOf,
   buildSetTree,
   flattenBranch,
+  treeChanges,
   treeGuideX,
   treeSpacerWidth,
 } from "../../utils/setTree.js";
 import {
   findMatch,
+  folderSubtreePrefix,
   folderTreeRows,
   inProjectBranch,
 } from "../../utils/libraryTree.js";
@@ -118,6 +124,7 @@ import { useEntityListsStore } from "../../stores/useEntityListsStore";
 import { useSidebarStore } from "../../stores/useSidebarStore";
 import { useLockedSetsStore } from "../../stores/useLockedSetsStore";
 import { useNoticeStore } from "../../stores/useNoticeStore";
+import { useConfirm } from "../../composables/useConfirm";
 import { useSetTreeExpansion } from "../../composables/useSetTreeExpansion";
 import { useSectionCollapse } from "../../composables/useSectionCollapse";
 import { useSidebarWidth } from "../../composables/useSidebarWidth";
@@ -136,6 +143,13 @@ import { useGridStore } from "../../stores/useGridStore";
 import { useFilterStore } from "../../stores/useFilterStore";
 import { useRunDialogStore } from "../../stores/useRunDialogStore";
 import { errorDetail } from "../../utils/apiError";
+import {
+  assignmentMessage,
+  faceAssignmentOutcome,
+  idsThatJoined,
+  noFaceNote,
+  waitingNote,
+} from "../../utils/faceAssignment.js";
 import { buildLine, liveBuildRuns } from "../../utils/trainingSetBuild";
 import { smartSetDescription } from "../../utils/smartSets";
 import { useTasksStore } from "../../stores/useTasksStore";
@@ -159,6 +173,8 @@ const lockedSetsStore = useLockedSetsStore();
 // Failures and outcomes report through the notice surface rather than a
 // blocking native alert() (docs/design/notice-surface.md §1).
 const noticeStore = useNoticeStore();
+const wsStore = useWsStore();
+const { confirm } = useConfirm();
 
 /**
  * Human-readable reason from an axios/HTTP error, for a one-sentence notice.
@@ -406,6 +422,11 @@ let sidebarCtxHeaderEl = null;
 // Right-click on empty/uncovered sidebar space: offers the view toggles
 // (auto-hide, dock mode).
 const sidebarCtxEmpty = ref(false);
+// Where the menu hands focus back when it closes, best first: the row it was
+// opened on, a header's toggle, then whatever had focus before. Its items leave
+// the page with it, and a dialog one of them opens (Share, New project) reads
+// the focused element as its opener, to return to when it closes.
+let sidebarCtxReturnTo = [];
 
 // The rendered menu's height. It depends on the target (a set's menu is
 // several rows taller than a folder's), so a fixed estimate flipped the taller
@@ -419,17 +440,22 @@ onUpdated(() => {
   }
 });
 
-// Computed style for the main context menu - opens upward when near the bottom.
+// Computed style for the main context menu - opens upward when near the bottom,
+// and is pushed on screen from the top when it fits neither way (a short
+// window: `.ctx-menu`'s cap keeps it shorter than the window, and it scrolls).
 const sidebarCtxMenuStyle = computed(() => {
   const MENU_W = 165;
   const x = Math.min(sidebarCtxX.value, window.innerWidth - MENU_W - 8);
-  if (sidebarCtxY.value + sidebarCtxMenuH.value > window.innerHeight - 8) {
-    return {
-      left: x + "px",
-      bottom: window.innerHeight - sidebarCtxY.value + "px",
-    };
+  const y = sidebarCtxY.value;
+  const h = sidebarCtxMenuH.value;
+  const floor = window.innerHeight - 8;
+  if (y + h > floor) {
+    if (y - h < 8) {
+      return { left: x + "px", top: Math.max(8, floor - h) + "px" };
+    }
+    return { left: x + "px", bottom: window.innerHeight - y + "px" };
   }
-  return { left: x + "px", top: sidebarCtxY.value + "px" };
+  return { left: x + "px", top: y + "px" };
 });
 
 // Computed style for the icon/color appearance sub-panels.
@@ -462,7 +488,8 @@ const MOVE_MENU_MAX_H = 420;
 // bottom) when there is room; otherwise flips upward and anchors the menu's
 // bottom just above the trigger so it stays attached, matching the flip
 // behaviour of sidebarCtxMenuStyle. An over-tall menu still scrolls inside
-// its max-height in either direction.
+// its max-height in either direction, capped to the room on its side so a
+// short window does not cut it off.
 function _moveMenuPos(rect) {
   const margin = 8;
   const left = rect.left + "px";
@@ -470,11 +497,17 @@ function _moveMenuPos(rect) {
   // bottom and there is more room above the trigger than below it.
   const spaceBelow = window.innerHeight - rect.bottom;
   const spaceAbove = rect.top;
+  const maxHeight = (space) =>
+    Math.max(0, Math.min(MOVE_MENU_MAX_H, space - 4 - margin)) + "px";
   if (spaceBelow < MOVE_MENU_MAX_H + margin && spaceAbove > spaceBelow) {
     // Anchor the menu's bottom just above the trigger's top edge.
-    return { bottom: window.innerHeight - rect.top + 4 + "px", left };
+    return {
+      bottom: window.innerHeight - rect.top + 4 + "px",
+      left,
+      maxHeight: maxHeight(spaceAbove),
+    };
   }
-  return { top: rect.bottom + 4 + "px", left };
+  return { top: rect.bottom + 4 + "px", left, maxHeight: maxHeight(spaceBelow) };
 }
 
 // These menus are teleported divs, not a `v-menu`, so nothing moves focus into
@@ -858,9 +891,10 @@ async function folderMappingWizardCommitted(result) {
 // Watched rather than checked once on mount: the library list that says
 // which root is active loads after this component does.
 let autoOpenedPendingMapping = false;
-// commit task id -> in-flight Promise<completed?>; see `pendingEntryIsLive`.
+// commit task id -> in-flight Promise<status?>; see `pendingEntryIsLive`.
 // Above the watch, which runs immediately.
 const commitChecks = new Map();
+let deferredCommitId = "";
 watch(
   () => pendingForThisLibrary.value,
   async (entry) => {
@@ -869,6 +903,9 @@ watch(
     // "Finish organising…" row renders from the same entry.
     if (!(await pendingEntryIsLive(entry))) return;
     if (autoOpenedPendingMapping || entry.mode !== "local_import") return;
+    // "Organise later" was the answer, and finishing the library reloaded the
+    // page onto it. The row still offers it.
+    if (entry.commitTaskId && entry.commitTaskId === deferredCommitId) return;
     autoOpenedPendingMapping = true;
     openFolderMappingWizard(entry);
   },
@@ -928,23 +965,23 @@ async function pendingEntryIsLive(entry) {
       id,
       getFolderStructureCommitStatus(id)
         .then((body) => {
-          if (body?.status !== "completed") return false;
-          warnLockedSetsSkipped(body.result);
-          return true;
+          if (body?.status === "completed") warnLockedSetsSkipped(body.result);
+          return body?.status;
         })
         .catch((error) => {
           console.warn("Could not check whether the saved import finished", {
             commitTaskId: id,
             error,
           });
-          return false;
+          return undefined;
         }),
     );
   }
-  const completed = await commitChecks.get(id);
+  const status = await commitChecks.get(id);
   // Only a finished commit is final. One still running (or unreachable) may
   // finish later in this session, so the next opener asks again.
-  if (!completed) {
+  if (status !== "completed") {
+    if (status === "deferred") deferredCommitId = id;
     commitChecks.delete(id);
     return true;
   }
@@ -1027,10 +1064,12 @@ async function _offerLoosePictures() {
   // On desktop the startup screen may have read this very folder already,
   // alongside the runtime download. Resuming that read is the whole point of
   // doing it there: the wizard opens on its questions instead of on a second
-  // progress bar over an empty grid.
+  // progress bar over an empty grid. A read that found no pictures (a new,
+  // empty folder, or a read stopped early) falls through to the inspect, which
+  // decides the same way it does when nothing was parked.
   const parked = await takeParkedFolderRead();
-  if (parked?.result && _samePath(parked.path, path)) {
-    mappingStore.setRootPictureCount(parked.result.picture_count ?? 0);
+  if (parked?.result?.picture_count > 0 && _samePath(parked.path, path)) {
+    mappingStore.setRootPictureCount(parked.result.picture_count);
     autoOpenedPendingMapping = true;
     openFolderMappingWizard({
       path,
@@ -1381,6 +1420,10 @@ async function projectSaved(newProjectId) {
 
 async function projectDeleted(deletedId) {
   closeProjectEditor();
+  // The server refreshed the smart sets the project scoped. The set list can
+  // already have been read again without the project by the time the delete
+  // returns, so it cannot say which sets those were: read the grid always.
+  reloadGridForSmartMembers();
   if (Number(selectedProjectId.value) === Number(deletedId)) chooseScope("any");
   await fetchProjects();
   await fetchCharacters();
@@ -1388,12 +1431,14 @@ async function projectDeleted(deletedId) {
 }
 
 async function deleteProjectById(project) {
-  if (
-    !window.confirm(
-      `Delete project "${project.name}"? Its people, sets and pictures stay in the library; its attachments are deleted.`,
-    )
-  )
-    return;
+  const ok = await confirm({
+    title: "Delete this project?",
+    message: `“${project.name}” goes, with its attachments. Its people, sets and pictures stay in the library.`,
+    loss: { count: 1, label: "project" },
+    confirmLabel: "Delete",
+    danger: true,
+  });
+  if (!ok) return;
   try {
     await deleteProject(project.id);
     await projectDeleted(project.id);
@@ -1788,12 +1833,17 @@ function openSetEditor(set = null) {
 function closeSetEditor() {
   setEditorOpen.value = false;
   setEditorSet.value = null;
+  setFromFolderRow = null;
 }
 
 // A new set opens, as a new project does. After the list has it: selectSet
 // reads the set's project off the list, and inside a project a set read as in
 // none filters the grid to UNASSIGNED.
 async function openCreatedSet(created) {
+  // Read before the first await: the editor's `close` follows `saved`.
+  const folderRow = setFromFolderRow;
+  setFromFolderRow = null;
+  if (folderRow) await fillFromFolder(folderRow, "set", created);
   await fetchPictureSets();
   selectSet(created.id, created.name);
 }
@@ -2025,10 +2075,16 @@ async function deleteCharactersByIds(ids) {
   const charName = single
     ? characters.value.find((c) => Number(c.id) === ids[0])?.name
     : null;
-  const msg = single
-    ? `Delete character "${charName}"?`
-    : `Delete ${ids.length} characters?`;
-  if (!window.confirm(msg)) return;
+  const ok = await confirm({
+    title: single ? "Delete this person?" : "Delete these people?",
+    message: single
+      ? `“${charName}” goes. Their pictures stay in the library, no longer theirs.`
+      : "Their pictures stay in the library, no longer theirs.",
+    loss: { count: ids.length, label: single ? "person" : "people" },
+    confirmLabel: "Delete",
+    danger: true,
+  });
+  if (!ok) return;
   const viewed = new Set(selectedCharacterIdSet.value);
   viewed.add(Number(selectionStore.selectedCharacter));
   const { deleted, failure } = await settleDeletes(ids, apiDeleteCharacter);
@@ -2109,10 +2165,17 @@ async function deleteSetsByIds(ids) {
   const stops = runs
     ? ` This stops ${runs} sheet ${runs === 1 ? "run" : "runs"}; the sheets drawn so far stay in the Scrapheap.`
     : "";
-  const msg = single
-    ? `Delete picture set "${setName}"? This will unassign all their images.${stops}`
-    : `Delete ${normalizedIds.length} picture sets? This will unassign all their images.${stops}`;
-  if (!window.confirm(msg)) return;
+  const ok = await confirm({
+    title: single ? "Delete this set?" : "Delete these sets?",
+    message:
+      (single
+        ? `“${setName}” goes. Its pictures stay in the library.`
+        : "Their pictures stay in the library.") + stops,
+    loss: { count: normalizedIds.length, label: single ? "set" : "sets" },
+    confirmLabel: "Delete",
+    danger: true,
+  });
+  if (!ok) return;
 
   const { deleted, failure } = await settleDeletes(
     normalizedIds,
@@ -2284,6 +2347,12 @@ function findDuplicatesIn(type, item) {
 }
 
 function openSidebarCtxMenu(type, item, event) {
+  const target = event?.currentTarget;
+  sidebarCtxReturnTo = [
+    target,
+    target?.querySelector?.(":scope > button"),
+    document.activeElement,
+  ].filter((el) => el instanceof HTMLElement && el !== document.body);
   // Warm the duplicate count for the object under the cursor, so the menu's
   // "Find duplicates in..." row can carry a number rather than open a queue
   // that turns out to be empty. A scoped count reuses cached hashes and is
@@ -2384,9 +2453,24 @@ function openSidebarCtxMenu(type, item, event) {
 }
 
 function closeSidebarCtxMenu() {
+  const returnTo = sidebarCtxReturnTo;
+  sidebarCtxReturnTo = [];
+  const active = document.activeElement;
+  // Focus an item moved elsewhere on purpose (an inline rename) stays there.
+  const focusInMenu =
+    !active ||
+    active === document.body ||
+    !!sidebarCtxMenuEl.value?.contains(active) ||
+    !!active.closest(".sidebar-ctx-appearance-panel");
   sidebarCtxVisible.value = false;
   setCtxIconMenuOpen.value = false;
   setCtxColorMenuOpen.value = false;
+  if (!focusInMenu) return;
+  for (const el of returnTo) {
+    if (!el.isConnected) continue;
+    el.focus({ preventScroll: true });
+    if (document.activeElement === el) return;
+  }
 }
 
 // The Menu key and Shift+F10 on a focused review row: its menu, anchored to
@@ -2556,11 +2640,21 @@ async function toggleSetLock(set) {
   if (!set?.id) return;
   try {
     await patchPictureSet(set.id, { locked: !set.locked });
+    // An unlocked smart set follows its filter again.
+    if (set.smart && set.locked) reloadGridForSmartMembers();
     refreshSidebar();
     lockedSetsStore.fetch();
   } catch (e) {
     console.error("Failed to toggle set lock", e);
   }
+}
+
+// A smart set's members change on the server when this tab resets it, unlocks
+// it or changes its projects (#2148). The change events name this tab, so the
+// grid takes them for the echo of an edit it already made and keeps its cards.
+// It made none, so it reads the view again.
+function reloadGridForSmartMembers() {
+  gridStore.refreshGridVersion();
 }
 
 // Reset to automatic (#2148): a smart set drops the owner's own additions and
@@ -2570,6 +2664,7 @@ async function resetSmartSet(set) {
   if (!set?.id) return;
   try {
     await patchPictureSet(set.id, { smart_reset: true });
+    reloadGridForSmartMembers();
     refreshSidebar();
   } catch (e) {
     console.error("Failed to reset smart set", set.id, e);
@@ -2943,43 +3038,93 @@ async function handleDropOnScope(event) {
 
 // How the tree below the switch is drawn: a user preference, remembered per
 // library and never in the URL, so flipping it never moves the grid.
-const TREE_MODE_KEY = "pixlstash:sidebar:treeMode";
-const treeMode = ref("library");
-const treeModeKey = computed(
-  () => `${TREE_MODE_KEY}:${librariesStore.activeLibrary?.path ?? ""}`,
-);
-watch(
-  treeModeKey,
-  (key) => {
-    let stored = null;
+const [treeMode, setTreeMode] = rememberedPerLibrary("treeMode", [
+  "library",
+  "folders",
+]);
+// Each drawing keeps its own order (SidebarOrderMenu); the first is the default.
+const [libraryOrder, setLibraryOrder] = rememberedPerLibrary("libraryOrder", [
+  "people",
+  "sets",
+]);
+const [librarySort, setLibrarySort] = rememberedPerLibrary("librarySort", [
+  "name",
+  "changed",
+]);
+const [folderOrder, setFolderOrder] = rememberedPerLibrary("folderOrder", [
+  "type",
+  "name",
+  "count",
+  "changed",
+]);
+
+/**
+ * A sidebar choice kept in localStorage per library.
+ *
+ * @param {string} name - the key's name under `pixlstash:sidebar:`.
+ * @param {Array<string>} values - what it can be, the default first.
+ * @returns {[import("vue").Ref<string>, (value: string) => void]}
+ */
+function rememberedPerLibrary(name, values) {
+  const value = ref(values[0]);
+  const key = computed(
+    () => `pixlstash:sidebar:${name}:${librariesStore.activeLibrary?.path ?? ""}`,
+  );
+  watch(
+    key,
+    (storageKey) => {
+      let stored = null;
+      try {
+        stored = window.localStorage?.getItem(storageKey);
+      } catch (e) {
+        console.warn(
+          `Sidebar choice could not be read from localStorage (${storageKey}); using ${values[0]}.`,
+          e,
+        );
+      }
+      value.value = values.includes(stored) ? stored : values[0];
+    },
+    { immediate: true },
+  );
+  function set(next) {
+    value.value = next;
     try {
-      stored = window.localStorage?.getItem(key);
+      window.localStorage?.setItem(key.value, next);
     } catch (e) {
       console.warn(
-        `Sidebar tree mode could not be read from localStorage (${key}); showing Library.`,
+        `Sidebar choice could not be saved (${key.value}); it won't survive a reload.`,
         e,
       );
     }
-    treeMode.value = stored === "folders" ? "folders" : "library";
-  },
-  { immediate: true },
-);
-
-function setTreeMode(mode) {
-  treeMode.value = mode;
-  try {
-    window.localStorage?.setItem(treeModeKey.value, mode);
-  } catch (e) {
-    console.warn(
-      `Sidebar tree mode could not be saved (${treeModeKey.value}); it won't survive a reload.`,
-      e,
-    );
   }
+  return [value, set];
 }
+
+// A session with no order button keeps the default.
+const sectionOrder = computed(() =>
+  showsFolders.value && libraryOrder.value === "sets" ? ["sets", "people"] : ["people", "sets"],
+);
 
 const TREE_MODE_OPTIONS = [
   { id: "library", label: "Library", icon: "bookshelf", testid: "tree-mode-library" },
   { id: "folders", label: "Folders", icon: "folder-outline", testid: "tree-mode-folders" },
+];
+
+// Narrower than this the two words do not fit beside the order button.
+const TREE_SWITCH_LABELS_FROM = 228;
+const SECTION_ORDER_OPTIONS = [
+  { id: "people", label: "People first" },
+  { id: "sets", label: "Sets first" },
+];
+const LIBRARY_SORT_OPTIONS = [
+  { id: "name", label: "Name", hint: "A–Z" },
+  { id: "changed", label: "Recently changed" },
+];
+const FOLDER_ORDER_OPTIONS = [
+  { id: "type", label: "Type", hint: "projects, people, sets" },
+  { id: "name", label: "Name", hint: "A–Z" },
+  { id: "count", label: "Most pictures" },
+  { id: "changed", label: "Recently changed" },
 ];
 
 // A token for a person, a set or a picture gets no switch and no tree, only
@@ -3094,8 +3239,15 @@ const libraryScope = computed(() =>
  */
 function makeLibraryList(scope) {
   const inScope = (e) => scope === undefined || inProjectBranch(e, scope);
-  const allChars = sortedCharacters.value.filter(inScope);
-  const allSets = nonReferenceSets.value.filter(inScope);
+  let allChars = sortedCharacters.value.filter(inScope);
+  let allSets = nonReferenceSets.value.filter(inScope);
+  if (libraryByChange.value) {
+    const changed = treeChanges(allSets, libraryChanges.value);
+    // Sorting is stable, so a tie or no time at all keeps the name order.
+    const newest = (times) => (a, b) => (times[b.id] ?? 0) - (times[a.id] ?? 0);
+    allChars = allChars.sort(newest(changed.characters));
+    allSets = allSets.sort(newest(changed.sets));
+  }
   const query = findQuery.value;
   const finding = isFinding.value;
   const chars = finding
@@ -3171,7 +3323,9 @@ async function fetchLibraryFolders() {
   if (!foldersMode.value) return;
   const epoch = (libraryFoldersEpoch += 1);
   try {
-    const { folders } = await listLibraryFolders();
+    const { folders } = await listLibraryFolders({
+      changed: folderOrder.value === "changed",
+    });
     if (epoch !== libraryFoldersEpoch) return;
     libraryFolders.value = folders ?? [];
     libraryFoldersRead.value = true;
@@ -3185,12 +3339,72 @@ async function fetchLibraryFolders() {
 
 watch(foldersMode, (on) => on && fetchLibraryFolders(), { immediate: true });
 
+// The menu's groups for the drawing on screen.
+const orderGroups = computed(() =>
+  foldersMode.value
+    ? [{ label: "Order", options: FOLDER_ORDER_OPTIONS, value: folderOrder.value, pick: setFolderOrder }]
+    : [
+        { label: "Order", options: SECTION_ORDER_OPTIONS, value: libraryOrder.value, pick: setLibraryOrder },
+        { label: "Within each", options: LIBRARY_SORT_OPTIONS, value: librarySort.value, pick: setLibrarySort },
+      ],
+);
+
+// Recently changed: the times are only read while an order needs them.
+const libraryByChange = computed(
+  () => showsFolders.value && !foldersMode.value && librarySort.value === "changed",
+);
+const libraryChanges = ref({ characters: {}, sets: {} });
+let libraryChangesEpoch = 0;
+
+async function fetchLibraryChanges() {
+  if (!libraryByChange.value) return;
+  const epoch = (libraryChangesEpoch += 1);
+  try {
+    const changes = await listLibraryChanges();
+    if (epoch === libraryChangesEpoch) libraryChanges.value = changes;
+  } catch (e) {
+    if (epoch !== libraryChangesEpoch) return;
+    console.warn("Failed to read when people and sets last changed", e);
+    noticeStore.error(`Couldn't sort by recently changed. ${noticeDetail(e)}`, {
+      key: "library-changes",
+    });
+  }
+}
+
+const foldersByChange = computed(
+  () => foldersMode.value && folderOrder.value === "changed",
+);
+watch(libraryByChange, (on) => on && fetchLibraryChanges(), { immediate: true });
+watch(foldersByChange, (on) => on && fetchLibraryFolders());
+
+// These edits do not refresh the sidebar, but they are changes. Only this
+// tab's own: background tagging would read again all the while it runs.
+let changesTimer = null;
+watch(
+  () => [
+    wsStore.wsTagUpdate,
+    wsStore.wsDescriptionUpdate,
+    wsStore.wsOrientationUpdate,
+  ],
+  (now, before) => {
+    if (!libraryByChange.value && !foldersByChange.value) return;
+    if (now.every((signal, i) => signal === before[i] || signal.external)) return;
+    clearTimeout(changesTimer);
+    changesTimer = setTimeout(() => {
+      fetchLibraryChanges();
+      if (foldersByChange.value) fetchLibraryFolders();
+    }, 800);
+  },
+);
+onBeforeUnmount(() => clearTimeout(changesTimer));
+
 const folderRows = computed(() =>
   folderTreeRows({
     folders: libraryFolders.value,
     projects: sortedProjects.value,
     characters: sortedCharacters.value,
     sets: nonReferenceSets.value,
+    order: folderOrder.value,
     isOpen: isTreeOpen,
     query: findQuery.value,
   }),
@@ -3201,7 +3415,12 @@ function folderRowCount(row) {
 }
 
 function folderRowActive(row) {
-  if (row.kind === "folder" || !selectionOwnsHighlight.value) return false;
+  if (row.kind === "folder")
+    return (
+      selectionStore.selectedFolderFilter?.pathPrefix ===
+      folderSubtreePrefix(row.path)
+    );
+  if (!selectionOwnsHighlight.value) return false;
   const placed = row.kind === "project" || row.kind === "global" ? null : row.entity;
   if (!branchIsScope(row.projectId, placed)) return false;
   if (row.kind === "project" || row.kind === "global")
@@ -3215,7 +3434,8 @@ function folderRowActive(row) {
 
 // A row opens what the folder names, not the folder: a project or Global its
 // branch, a person inside the nearest project, a set whole. The owner's own
-// folder names nothing, so it only opens and closes.
+// folder names nothing, so it opens its pictures, sub-folders included, the
+// way a set would (#3830); its chevron opens and closes it.
 function openFolderRow(row, event = null) {
   if (row.kind === "project" || row.kind === "global") {
     openProjectBranch(row.projectId);
@@ -3229,8 +3449,12 @@ function openFolderRow(row, event = null) {
     );
   } else if (row.kind === "set") {
     openSetRow(row.entity, event);
-  } else if (row.childCount) {
-    toggleTreeKey(row.key);
+  } else {
+    clearFolderSelection();
+    emit("select-folder", {
+      pathPrefix: folderSubtreePrefix(row.path),
+      label: row.name,
+    });
   }
 }
 
@@ -3271,6 +3495,67 @@ async function openFolderInFileManager(row) {
   }
 }
 
+// A plain folder's menu (#3831): a new set or person named after the folder,
+// filled with every picture filed in it and below it, the row's count.
+let setFromFolderRow = null;
+
+function createSetFromFolder(row) {
+  createSet(row.projectId ?? undefined);
+  setEditorSet.value = { ...setEditorSet.value, name: row.name };
+  setFromFolderRow = row;
+}
+
+function createCharacterFromFolder(row) {
+  createCharacter(row.projectId ?? undefined, async (saved) => {
+    await fillFromFolder(row, "character", saved);
+    selectCharacter(saved.id, saved.name);
+  });
+  characterEditorCharacter.value = {
+    ...characterEditorCharacter.value,
+    name: row.name,
+  };
+}
+
+async function fillFromFolder(row, kind, entity) {
+  try {
+    const { picture_ids: ids = [] } = await listLibraryFolderPictures(row.path);
+    let outcome = null;
+    if (ids.length && kind === "set") await bulkAddPicturesToSet(entity.id, ids);
+    else if (ids.length)
+      outcome = faceAssignmentOutcome(await addCharacterFaces(entity.id, ids));
+    const waiting = outcome?.pending ? `; ${waitingNote(outcome)}` : "";
+    if (outcome?.noFace && !outcome.joined) {
+      noticeStore.warning(
+        `Created ${entity.name}. ${noFaceNote(outcome)} from “${row.name}”.`,
+        { key: "sidebar-folder-fill" },
+      );
+    } else if (outcome?.noFace) {
+      noticeStore.success(
+        `Created ${entity.name} with ${outcome.joined} of ${outcome.total} pictures from “${row.name}”; ${noFaceNote(outcome)}${waiting}.`,
+        { key: "sidebar-folder-fill" },
+      );
+    } else {
+      noticeStore.success(
+        `Created ${entity.name} with ${ids.length} picture${ids.length === 1 ? "" : "s"} from “${row.name}”${waiting}.`,
+        { key: "sidebar-folder-fill" },
+      );
+    }
+    if (kind === "character") {
+      await fetchSidebarData();
+      await fetchCharacterThumbnail(entity.id);
+    }
+  } catch (err) {
+    console.error(
+      `Failed to fill ${kind} ${entity.id} from the folder ${row.path}`,
+      err,
+    );
+    noticeStore.error(
+      `Created ${entity.name}, but couldn't add the pictures from “${row.name}”. ${errorDetail(err)}`,
+      { key: "sidebar-folder-fill" },
+    );
+  }
+}
+
 /** A name split round Find's match, for an underline; all `before` when
  * nothing matches. */
 function findParts(name) {
@@ -3301,10 +3586,11 @@ const findMatches = computed(() => {
   }
   // Library: the people and sets of the dropdown's scope, opened in it.
   const [list] = libraryBranches.value;
-  return [
-    ...list.characters.map((c) => () => selectCharacter(c.id, c.name)),
-    ...list.sets.map((s) => () => selectSet(s.id, s.name)),
-  ];
+  const matches = {
+    people: list.characters.map((c) => () => selectCharacter(c.id, c.name)),
+    sets: list.sets.map((s) => () => selectSet(s.id, s.name)),
+  };
+  return sectionOrder.value.flatMap((section) => matches[section]);
 });
 
 function matchCountLabel(n) {
@@ -3313,7 +3599,9 @@ function matchCountLabel(n) {
 
 function onFindKeydown(event) {
   if (event.key === "Escape") {
-    if (!findQuery.value) return;
+    // An input method's Escape cancels its composition, which `findQuery`
+    // does not hold yet, so it stops here even when the field reads empty.
+    if (!findQuery.value && !isImeKey(event)) return;
     event.preventDefault();
     event.stopPropagation();
     if (isImeKey(event)) return;
@@ -3403,25 +3691,29 @@ function folderNodeItems(node) {
     projects: sortedProjects.value,
     characters: sortedCharacters.value,
     sets: nonReferenceSets.value,
+    order: folderOrder.value,
     isOpen: () => true,
   }).filter(
     (row) =>
       row.path.startsWith(below) && (row.kind === "character" || row.kind === "set"),
   );
   return [
-    node.row.kind !== "folder"
-      ? {
-          key: "all",
-          label: `All of ${node.label}`,
-          icon: "mdi-image-multiple-outline",
-          run: () => openFolderRow(node.row),
-        }
-      : {
-          key: "open",
-          label: "Open in file manager",
-          icon: "mdi-folder-open-outline",
-          run: () => openFolderInFileManager(node.row),
-        },
+    {
+      key: "all",
+      label: `All of ${node.label}`,
+      icon: "mdi-image-multiple-outline",
+      run: () => openFolderRow(node.row),
+    },
+    ...(node.row.kind === "folder"
+      ? [
+          {
+            key: "open",
+            label: "Open in file manager",
+            icon: "mdi-folder-open-outline",
+            run: () => openFolderInFileManager(node.row),
+          },
+        ]
+      : []),
     ...(kids.length ? [{ key: "sep", sep: true }] : []),
     ...kids.map((row) => ({
       key: row.key,
@@ -3452,6 +3744,10 @@ function libraryNodeItems() {
     run: () => selectSet(pset.id, pset.name),
   }));
   const project = scopedProjectObj.value;
+  const sections = {
+    people: people.length ? [{ key: "hp", section: "People" }, ...people] : [],
+    sets: sets.length ? [{ key: "hs", section: "Sets" }, ...sets] : [],
+  };
   return [
     // As the design opens it: all of the project in view comes first.
     ...(project
@@ -3465,8 +3761,7 @@ function libraryNodeItems() {
         ]
       : []),
     ...(scopedResourceType.value === "project" ? [] : scopeItems(scope)),
-    ...(people.length ? [{ key: "hp", section: "People" }, ...people] : []),
-    ...(sets.length ? [{ key: "hs", section: "Sets" }, ...sets] : []),
+    ...sectionOrder.value.flatMap((section) => sections[section]),
   ];
 }
 
@@ -3527,6 +3822,7 @@ const railNodes = computed(() => {
     projects: sortedProjects.value,
     characters: sortedCharacters.value,
     sets: nonReferenceSets.value,
+    order: folderOrder.value,
     isOpen: () => false,
   }).map((row) => {
     const node = {
@@ -3904,6 +4200,7 @@ function refreshSidebar(options = {}) {
   fetchSharedIds();
   fetchSidebarData();
   fetchLibraryFolders();
+  fetchLibraryChanges();
 }
 
 async function fetchCharacterThumbnail(characterId) {
@@ -4270,6 +4567,9 @@ const dropRejected = ref(false);
  * preventDefault() before the handler runs, which accepts every payload on the
  * page. preventDefault() therefore belongs here, only for the kinds listed.
  *
+ * No row takes a picture dragged out of the Scrapheap: the server files no
+ * deleted picture.
+ *
  * @param {DragEvent} event
  * @param {string[]} kinds - any of "pictures", "faces", "files".
  * @returns {"accept"|"reject"|"ignore"} - "ignore" means the drag is not ours
@@ -4278,6 +4578,13 @@ const dropRejected = ref(false);
  */
 function acceptDrop(event, kinds) {
   const dt = event?.dataTransfer;
+  // Before the kinds: on the desktop such a drag carries files as well.
+  if (
+    isPictureDrag(dt) &&
+    selectionStore.selectedCharacter === SCRAPHEAP_PICTURES_ID
+  ) {
+    return "reject";
+  }
   const accepted =
     (kinds.includes("pictures") && isPictureDrag(dt)) ||
     (kinds.includes("faces") && isFaceDrag(dt)) ||
@@ -4313,6 +4620,12 @@ async function onCharacterDrop(characterId, event) {
   ) {
     // Our own drag-out dropped back: the window-level handler says so.
     if (isOwnShareCopyDrop(event.dataTransfer)) return;
+    // Thread the drop target into the staging session so the backend associates
+    // every imported picture with this character on commit (no client results[]).
+    // Read before the walk, which another project can be opened during.
+    const options = { characterId };
+    if (selectedProjectId.value != null)
+      options.projectId = selectedProjectId.value;
     const files = await extractSupportedImportFilesFromDataTransfer(
       event.dataTransfer,
       {
@@ -4327,11 +4640,6 @@ async function onCharacterDrop(characterId, event) {
     // The window's handler puts the model files on the shelf.
     const pictures = files.filter((file) => !isModelFile(file));
     if (!pictures.length) return;
-    // Thread the drop target into the staging session so the backend associates
-    // every imported picture with this character on commit (no client results[]).
-    const options = { characterId };
-    if (selectedProjectId.value != null)
-      options.projectId = selectedProjectId.value;
     imageImporterRef.value?.startImport(pictures, options);
     return;
   }
@@ -4395,10 +4703,24 @@ async function onCharacterDrop(characterId, event) {
 
   try {
     // Fallback: assign images to character
-    await addCharacterFaces(characterId, imageIds);
+    const outcome = faceAssignmentOutcome(
+      await addCharacterFaces(characterId, imageIds),
+    );
+    if (outcome.noFace || outcome.pending) {
+      const name =
+        characters.value.find((c) => Number(c.id) === Number(characterId))
+          ?.name ?? "this person";
+      showNotice(assignmentMessage(outcome, name), characterId, "character");
+    }
+    // A picture with no face was not assigned: nothing to refresh for it, and
+    // the Unassigned view must keep its tile.
+    if (!outcome.joined) return;
     await fetchSidebarData();
     await fetchCharacterThumbnail(characterId);
-    emit("images-assigned-to-character", { characterId, imageIds });
+    emit("images-assigned-to-character", {
+      characterId,
+      imageIds: idsThatJoined(imageIds, outcome),
+    });
   } catch (e) {
     const detail = errorDetail(e) || e?.message || String(e);
     console.error("Error assignning character:", detail);
@@ -4784,6 +5106,8 @@ async function toggleSetProjectMembership(setId) {
   const membershipPatch = toggleEntityProjectPatch(set, menuProjectId.value);
   try {
     await patchPictureSet(setId, membershipPatch);
+    // A set's projects scope a smart set's filter.
+    if (set.smart) reloadGridForSmartMembers();
     const idx = pictureSets.value.findIndex((s) => s.id === setId);
     if (idx !== -1) {
       pictureSets.value[idx] = withEntityProjectIds(
@@ -5528,10 +5852,13 @@ defineExpose({
             <Segmented
               :options="TREE_MODE_OPTIONS"
               :model-value="treeMode"
-              variant="icon-label"
+              :variant="sidebarWidth < TREE_SWITCH_LABELS_FROM ? 'icon' : 'icon-label'"
               full
               aria-label="Show the library as"
               @update:model-value="setTreeMode"
+            />
+            <SidebarOrderMenu
+              :groups="orderGroups"
             />
           </div>
           <div
@@ -5635,8 +5962,11 @@ defineExpose({
                 }}</span>
               </button>
               <div>
+              <!-- In the DOM's order, not CSS's, so Tab follows what is drawn. -->
+              <template v-for="section in sectionOrder" :key="section">
               <div
                 v-if="
+                  section === 'people' &&
                   scopedResourceType !== 'picture_set' &&
                   (!isFinding || branch.characters.length)
                 "
@@ -5824,7 +6154,7 @@ defineExpose({
                                 )
                               "
                               class="sidebar-list-label-text"
-                              ><template v-for="part in [findParts(char.name.charAt(0).toUpperCase() + char.name.slice(1))]" :key="0"
+                              ><template v-for="(part, i) in [findParts(char.name.charAt(0).toUpperCase() + char.name.slice(1))]" :key="i"
                             >{{ part.before
                             }}<mark v-if="part.match" class="sidebar-find-mark">{{
                               part.match
@@ -5998,7 +6328,7 @@ defineExpose({
                                 )
                               "
                               class="sidebar-list-label-text"
-                              ><template v-for="part in [findParts(row.set.name)]" :key="0"
+                              ><template v-for="(part, i) in [findParts(row.set.name)]" :key="i"
                             >{{ part.before
                             }}<mark v-if="part.match" class="sidebar-find-mark">{{
                               part.match
@@ -6076,6 +6406,7 @@ defineExpose({
 
               <div
                 v-if="
+                  section === 'sets' &&
                   scopedResourceType !== 'character' &&
                   (!isFinding || branch.sets.length)
                 "
@@ -6287,7 +6618,7 @@ defineExpose({
                                 )
                               "
                               class="sidebar-list-label-text"
-                              ><template v-for="part in [findParts(row.set.name)]" :key="0"
+                              ><template v-for="(part, i) in [findParts(row.set.name)]" :key="i"
                             >{{ part.before
                             }}<mark v-if="part.match" class="sidebar-find-mark">{{
                               part.match
@@ -6362,6 +6693,7 @@ defineExpose({
                   </div>
                 </div>
               </div>
+              </template>
                 <!-- A project's attached files, in the branch of the project
                      the grid is in. -->
                 <div
@@ -6496,7 +6828,7 @@ defineExpose({
               </span>
               <span class="sidebar-list-label">
                 <span class="sidebar-list-label-text"
-                  ><template v-for="part in [findParts(row.name)]" :key="0"
+                  ><template v-for="(part, i) in [findParts(row.name)]" :key="i"
                             >{{ part.before
                             }}<mark v-if="part.match" class="sidebar-find-mark">{{
                               part.match
@@ -6792,7 +7124,31 @@ defineExpose({
           <v-icon class="ctx-icon">mdi-folder-open-outline</v-icon>
           Open in file manager
         </button>
-        <div v-if="sidebarCtxFolderRow.depth > 0 || sidebarCtxFolderRow.kind === 'project'" class="ctx-sep"></div>
+        <template v-if="sidebarCtxFolderRow.kind === 'folder'">
+          <button
+            class="ctx-item"
+            data-testid="ctx-folder-create-set"
+            @click="
+              createSetFromFolder(sidebarCtxFolderRow);
+              closeSidebarCtxMenu();
+            "
+          >
+            <v-icon class="ctx-icon">mdi-image-album</v-icon>
+            Create set from folder…
+          </button>
+          <button
+            class="ctx-item"
+            data-testid="ctx-folder-create-person"
+            @click="
+              createCharacterFromFolder(sidebarCtxFolderRow);
+              closeSidebarCtxMenu();
+            "
+          >
+            <v-icon class="ctx-icon">mdi-account-plus-outline</v-icon>
+            Create person from folder…
+          </button>
+        </template>
+        <div v-if="sidebarCtxFolderRow.kind !== 'folder' && (sidebarCtxFolderRow.depth > 0 || sidebarCtxFolderRow.kind === 'project')" class="ctx-sep"></div>
       </template>
       <div v-if="isReadOnly && !sidebarCtxEmpty" class="ctx-readonly-header">
         <span class="ctx-readonly-pill">
@@ -7613,7 +7969,7 @@ defineExpose({
           "
         >
           <v-icon class="ctx-icon">mdi-map-marker-outline</v-icon>
-          <span data-guide="studio.location-sheets">Draw location sheets…</span>
+          <span data-guide="studio.location-sheets">Create location…</span>
         </button>
         <button
           class="ctx-item"

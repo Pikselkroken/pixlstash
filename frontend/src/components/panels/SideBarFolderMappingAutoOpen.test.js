@@ -218,6 +218,31 @@ describe("a pending local_import entry", () => {
     wrapper.unmount();
   });
 
+  it("leaves an import the owner chose to organise later to the row", async () => {
+    // Finishing that library reloads the page; reopening the wizard then would
+    // ask again at once.
+    const saved = { ...entry, commitTaskId: "commit-1" };
+    window.localStorage.setItem(STORAGE_KEY, JSON.stringify(saved));
+    apiGet.mockImplementation((url) =>
+      Promise.resolve(
+        String(url).includes("commit/status")
+          ? { data: { status: "deferred" } }
+          : respond(),
+      ),
+    );
+    activeLibraryAt(entry.path);
+    const wrapper = await mountSidebar();
+
+    const wizard = wrapper.findComponent(FolderMappingWizard);
+    expect(wizard.props("open")).toBe(false);
+    await wrapper.find(".sidebar-mapping-resume-row").trigger("click");
+    await flushPromises();
+    expect(wizard.props("open")).toBe(true);
+    expect(wizard.props("resume")).toEqual(saved);
+
+    wrapper.unmount();
+  });
+
   it("does not auto-open against a different library", async () => {
     // A stale entry from a folder added and cancelled earlier met a
     // re-attached vault and offered to "set up" a library already set up.
@@ -533,7 +558,7 @@ describe("the loose-pictures offer for an empty library", () => {
     const libraries = useLibrariesStore();
     libraries.hasLoadedSuccessfully = true;
     libraries.canManage = true;
-    const readResult = { levels: [{ depth: 1, folders: [] }] };
+    const readResult = { picture_count: 12, levels: [{ depth: 1, folders: [] }] };
     const takePendingMapping = vi.fn(async () => ({ path, result: readResult }));
     window.pixlstashDesktop = { takePendingMapping };
     const wrapper = await mountSidebar();
@@ -669,7 +694,7 @@ describe("the loose-pictures offer for an empty library", () => {
     const libraries = useLibrariesStore();
     libraries.hasLoadedSuccessfully = true;
     libraries.canManage = true;
-    const readResult = { levels: [{ depth: 1, folders: [] }] };
+    const readResult = { picture_count: 12, levels: [{ depth: 1, folders: [] }] };
     window.pixlstashDesktop = {
       takePendingMapping: async () => ({ path: `${path}/`, result: readResult }),
     };
@@ -691,6 +716,40 @@ describe("the loose-pictures offer for an empty library", () => {
       mode: "local_import",
     });
     expect(inspect).not.toHaveBeenCalled();
+
+    delete window.pixlstashDesktop;
+    wrapper.unmount();
+  });
+
+  it("opens nothing when the parked read found no pictures", async () => {
+    // A GPU first run parks its read even for a new, empty folder. Opening
+    // the wizard on it asked to set up a library with nothing in it. The
+    // inspect still runs, and it decides, like it does without a parked read.
+    const path = "/home/me/Pictures";
+    activeLibraryAt(path);
+    const libraries = useLibrariesStore();
+    libraries.hasLoadedSuccessfully = true;
+    libraries.canManage = true;
+    window.pixlstashDesktop = {
+      takePendingMapping: async () => ({
+        path,
+        result: { picture_count: 0, folder_count: 0, levels: [] },
+      }),
+    };
+    const inspect = vi.fn();
+    apiGet.mockImplementation((url) => {
+      if (url.includes("inspect")) {
+        inspect();
+        return Promise.resolve({ data: { picture_count: 0 } });
+      }
+      return Promise.resolve(respond());
+    });
+    const wrapper = await mountSidebar();
+
+    await wrapper.vm.offerLoosePictures();
+
+    expect(inspect).toHaveBeenCalledTimes(1);
+    expect(useFolderMappingStore().wizardOpen).toBe(false);
 
     delete window.pixlstashDesktop;
     wrapper.unmount();

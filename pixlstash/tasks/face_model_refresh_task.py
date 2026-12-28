@@ -13,25 +13,23 @@ path, because that would wipe manual character assignments.
 
 Matching strategy (per picture):
 
-1. Match new detections to existing rows by ``(frame_index, face_index)`` - the
-   extractor assigns ``face_index`` deterministically by sorted bbox position, so
-   with an identical detector the indices line up.
-2. Any remaining unmatched pairs are matched by bbox IoU (handles a rare ordering
-   or count delta between runs).
+1. Match new detections to existing rows by ``(frame_index, face_index)`` where
+   the two boxes overlap. The index alone does not name a face: a video's faces
+   are numbered across the whole clip by the extractor and per frame here, a
+   deleted face renumbers the rest, and a rotate can change the order.
+2. Any remaining unmatched pairs are matched by bbox IoU.
 3. Genuinely new detections are inserted; existing rows with no match are removed
    (logged), respecting ``UniqueConstraint(picture_id, frame_index, face_index)``.
 
 The same task is the owner's "Detect faces again" (``redetect=True``, queued by
 ``POST /pictures/detect`` with ``target: "faces"``). A re-detection follows a
 change the pack refresh never sees - typically a rotate, which moves every box -
-so three things differ there: the index match of step 1 also needs the two
-boxes to overlap (a face found above another must not take over its row and
-its person), leftovers are also matched by embedding similarity (a turned face
-embeds alike, its box does not overlap), and an existing face that names a
-person and matches nothing is kept as it was - old box, old embedding - rather
-than removed, so a re-detection never takes a person off a picture. The cost
-of that last rule is a stale box beside the new unnamed one when the turned
-face did not match; the owner reassigns it.
+so two things differ there: leftovers are also matched by embedding similarity
+(a turned face embeds alike, its box does not overlap), and an existing face
+that names a person and matches nothing is kept as it was - old box, old
+embedding - rather than removed, so a re-detection never takes a person off a
+picture. The cost of that last rule is a stale box beside the new unnamed one
+when the turned face did not match; the owner reassigns it.
 """
 
 from __future__ import annotations
@@ -49,7 +47,6 @@ from pixlstash.db_models.face import Face
 from pixlstash.pixl_logging import get_logger
 from pixlstash.tasks.base_task import BaseTask, QueueType, TaskPriority
 from pixlstash.tasks.face_extraction_task import CROP_EXPAND_SCALE, FaceExtractionTask
-from pixlstash.tasks.pixel_sha_task import read_error_is_transient
 from pixlstash.utils.image_processing.image_utils import ImageUtils
 from pixlstash.utils.image_processing.video_utils import VideoUtils
 from pixlstash.utils.insightface_model_utils import DEFAULT_MODEL_PACK
@@ -215,14 +212,6 @@ class FaceModelRefreshTask(BaseTask):
         elif is_multiframe:
             cap = VideoUtils.open_capture(file_path)
             frame_count = int(cap.get(cv2.CAP_PROP_FRAME_COUNT))
-            if frame_count < 1:
-                logger.warning(
-                    "FaceModelRefreshTask: no frames in video %s (picture %s).",
-                    file_path,
-                    pic.id,
-                )
-                cap.release()
-                return []
             sampled = [0] + list(
                 range(max(1, frame_count // 3), frame_count, max(1, frame_count // 3))
             )
@@ -235,6 +224,14 @@ class FaceModelRefreshTask(BaseTask):
                 # bboxes are already in original-pixel space: inv_scale == 1.0.
                 units.append((frame_index, frame, 1.0))
             cap.release()
+            # Checked after reading frame 0: a clip saved without its length
+            # reports no frame count but still has that frame.
+            if frame_count < 1 and not units:
+                logger.warning(
+                    "FaceModelRefreshTask: no frames in video %s (picture %s).",
+                    file_path,
+                    pic.id,
+                )
         else:
             logger.warning(
                 "FaceModelRefreshTask: unsupported extension for %s (picture %s).",
@@ -317,14 +314,15 @@ class FaceModelRefreshTask(BaseTask):
         a file that reads but will not decode (``_load_detection_units`` returns
         ``[]`` and logs); the refresh writer turns that into a sentinel row
         stamped with the new pack, so it is not re-selected forever. A picture
-        is OMITTED from the dict when its file cannot be read at all, or on a
+        is OMITTED from the dict when its file cannot be read at all, on a
         transient failure (an exception while loading frames, or a
-        batched-detection error for its chunk), so the caller leaves its rows
+        batched-detection error for its chunk), or when a stop or GPU preemption
+        comes before all its frames are detected, so the caller leaves its rows
         stale for the finder to retry rather than wiping faces on a blip. A file
         that cannot be read is held out of the finders until its folder is back
-        or the file changes, unless the read can succeed later as it is (the
-        machine out of file handles); one missing from a folder that is there is
-        left to the missing-file purge.
+        or the file changes, after a few tries when the read can succeed later
+        as it is (a network drive failing for a moment); one missing from a
+        folder that is there is left to the missing-file purge.
         """
         # Flat work list: one entry per frame, tagged with its picture so results
         # can be regrouped after the batched detect.
@@ -351,8 +349,7 @@ class FaceModelRefreshTask(BaseTask):
                     ImageUtils.resolve_picture_path(self._db.image_root, pic.file_path)
                 )
                 try:
-                    with open(file_path, "rb") as handle:
-                        handle.read(1)
+                    ImageUtils.require_readable(file_path)
                 except OSError as exc:
                     logger.warning(
                         "FaceModelRefreshTask: cannot read %s (picture %s): %s; "
@@ -362,13 +359,15 @@ class FaceModelRefreshTask(BaseTask):
                         exc,
                     )
                     registry = self._db.unprocessable_images
-                    if not registry.mark_unreachable(
-                        pic.id, file_path
-                    ) and not read_error_is_transient(exc):
+                    if not registry.mark_unreachable(pic.id, file_path):
                         registry.mark_unprocessable(
-                            pic.id, file_path, reason="the file cannot be read"
+                            pic.id,
+                            file_path,
+                            reason="the file cannot be read",
+                            error=exc,
                         )
                     continue
+            self._db.unprocessable_images.read_succeeded(pic.id)
             loaded_picture_ids.add(pic.id)
             for frame_index, img, inv_scale in pic_units:
                 units.append((pic, frame_index, img, inv_scale))
@@ -382,6 +381,10 @@ class FaceModelRefreshTask(BaseTask):
 
         for start in range(0, len(units), self._DETECT_BATCH_IMAGES):
             if self._stop_event.is_set():
+                # A picture with a frame left undetected would read as "no
+                # faces" and lose its rows, so it stays stale like a failed chunk.
+                for pic, _fi, _img, _inv in units[start:]:
+                    faces_by_picture.pop(pic.id, None)
                 break
             chunk = units[start : start + self._DETECT_BATCH_IMAGES]
             images = [img for (_pic, _fi, img, _inv) in chunk]
@@ -500,10 +503,9 @@ class FaceModelRefreshTask(BaseTask):
 
         Returns ``(pairs, unmatched_new, unmatched_existing)`` where ``pairs`` is a
         list of ``(existing_face, new_face)``. Matching is by
-        ``(frame_index, face_index)`` first, then by bbox IoU for the leftovers.
-        With ``redetect`` the index match also needs the boxes to overlap, and
-        the last leftovers are matched by embedding similarity within the same
-        frame and pack.
+        ``(frame_index, face_index)`` with overlapping boxes first, then by bbox
+        IoU for the leftovers. With ``redetect`` the last leftovers are matched
+        by embedding similarity within the same frame and pack.
         """
         existing_by_key = {(f.frame_index, f.face_index): f for f in existing}
         pairs: list[tuple[Face, Face]] = []
@@ -516,9 +518,7 @@ class FaceModelRefreshTask(BaseTask):
             if (
                 ef is not None
                 and id(ef) not in matched_existing
-                and (
-                    not redetect or _bbox_iou(ef.bbox, nf.bbox) >= _IOU_MATCH_THRESHOLD
-                )
+                and _bbox_iou(ef.bbox, nf.bbox) >= _IOU_MATCH_THRESHOLD
             ):
                 pairs.append((ef, nf))
                 matched_existing.add(id(ef))

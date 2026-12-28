@@ -33,6 +33,8 @@ from typing import Any, Callable
 import requests
 
 from pixlstash.pixl_logging import get_logger
+from pixlstash.services import comfy_cloud
+from pixlstash.services.comfyui_ui_graph import control_by_name
 from pixlstash.services.workflow_hash import (
     MODEL_EXTENSIONS,
     SHELF_ID_FIELD,
@@ -284,10 +286,11 @@ def fetch_object_info(base_url: str) -> dict:
         if shared is None:
             mine = _object_info_inflight[base_url] = Future()
     if shared is not None:
-        text = shared.result()
+        text, own = shared.result()
     else:
         try:
             text = _get_object_info_text(base_url)
+            own = comfy_cloud.own_models() if comfy_cloud.is_cloud(base_url) else []
         except BaseException as exc:
             # Every waiter is released, but a shutdown signal is this thread's
             # own: the others are told the fetch failed, not interrupted.
@@ -296,7 +299,7 @@ def fetch_object_info(base_url: str) -> dict:
             )
             raise
         else:
-            mine.set_result(text)
+            mine.set_result((text, own))
         finally:
             with _object_info_inflight_lock:
                 _object_info_inflight.pop(base_url, None)
@@ -311,14 +314,53 @@ def fetch_object_info(base_url: str) -> dict:
             type(payload).__name__,
         )
         raise RuntimeError("ComfyUI returned an unexpected /object_info shape")
+    if own:
+        _list_own_models(payload, own)
     return payload
+
+
+def _list_own_models(object_info: dict, own: list[tuple[str, str]]) -> None:
+    """Add *own*, ``(folder, name)`` pairs, to each loader that reads the folder.
+
+    Comfy Cloud's map leaves out the models in the account's own library, and
+    everything that asks whether a model is there reads this map.
+    """
+    # Here, not at the top: workflow_run_service imports this module.
+    from pixlstash.services.workflow_run_service import model_folder
+
+    by_folder: dict[str, list[str]] = {}
+    for folder, name in own:
+        by_folder.setdefault(folder, []).append(name)
+    for class_type, spec in object_info.items():
+        declared = spec.get("input") if isinstance(spec, dict) else None
+        for group in ("required", "optional"):
+            fields = declared.get(group) if isinstance(declared, dict) else None
+            for field, entry in (fields if isinstance(fields, dict) else {}).items():
+                names = by_folder.get(model_folder(class_type, field))
+                if not names or not isinstance(entry, list) or not entry:
+                    continue
+                listed = entry[0]  # V1; V3 keeps the list in the options
+                if listed == "COMBO" and len(entry) > 1 and isinstance(entry[1], dict):
+                    listed = entry[1].get("options")
+                if isinstance(listed, list):
+                    listed += [name for name in names if name not in listed]
 
 
 def _get_object_info_text(base_url: str) -> str:
     """The body of one ``GET /object_info``, unparsed."""
+    # Here, not at the top: comfyui_service imports this module.
+    from pixlstash.services.comfyui_service import NO_PROXY
+
+    if comfy_cloud.is_cloud(base_url):
+        return comfy_cloud.object_info_text(OBJECT_INFO_TIMEOUT_S)
     url = f"{base_url}/object_info"
     try:
-        response = requests.get(url, timeout=OBJECT_INFO_TIMEOUT_S)
+        response = requests.get(
+            url,
+            timeout=OBJECT_INFO_TIMEOUT_S,
+            allow_redirects=False,
+            proxies=NO_PROXY,
+        )
     except requests.ReadTimeout as exc:
         # Connected but no answer: ComfyUI is running and stuck or swamped,
         # which "could not reach" would send the owner looking for a server
@@ -1198,7 +1240,9 @@ def detect_seed_targets(prompt_graph: dict, object_info: dict) -> list[dict]:
     covers core samplers and every custom node pack for free, with no list to
     maintain. Both serialisations count: legacy nodes emit ``true``, V3-schema
     nodes emit the string ``"fixed"`` / ``"randomize"``, so truthiness is the
-    test, not identity.
+    test, not identity. Most packs (Impact's ``FaceDetailer``, rgthree's
+    ``Seed``) declare no flag, and the frontend then goes by the input's name
+    (:func:`control_by_name`), so this does too.
 
     :data:`SEED_PASSTHROUGH_CLASSES` are the exception and are reached **only**
     by following a link from a real seed consumer. ``PrimitiveInt`` carries
@@ -1234,7 +1278,9 @@ def detect_seed_targets(prompt_graph: dict, object_info: dict) -> list[dict]:
             type_field, opts = found
             if type_field != "INT":
                 continue
-            if not opts.get("control_after_generate"):
+            if not opts.get("control_after_generate") and not control_by_name(
+                field, type_field, opts
+            ):
                 continue
             if isinstance(value, bool):
                 continue
@@ -1403,6 +1449,11 @@ def _lora_strengths(inputs: dict, field: str) -> dict:
         if math.isfinite(value):
             strengths[key] = float(value)
     return strengths
+
+
+class AdapterNotThere(LookupError):
+    """The LoRA is on the shelf, and the ComfyUI asked neither lists it nor has
+    the ComfyUI-PixlStash loader that would fetch it."""
 
 
 def _shelf_name_in(filenames: list[str], options: list[str]) -> str | None:
@@ -1974,7 +2025,7 @@ def _inserted_loader(
         LookupError: When neither can load it, saying why the first could not.
     """
     core = "LoraLoader" if with_clip else "LoraLoaderModelOnly"
-    reason = f"This ComfyUI has no {core} node"
+    refusal, reason = LookupError, f"This ComfyUI has no {core} node"
     if core in object_info:
         options = _combo_options(object_info[core], "lora_name")
         if options is None:
@@ -1986,12 +2037,13 @@ def _inserted_loader(
                 logger.info("A LoRA name is ambiguous on this ComfyUI: %s", exc)
                 name, reason = None, str(exc).rstrip(".")
             else:
+                refusal = AdapterNotThere
                 reason = "That LoRA is on your shelf but not in this ComfyUI"
             if name is not None:
                 return core, "lora_name", name
     if PIXLSTASH_ADAPTER_LOADER in object_info:
         return PIXLSTASH_ADAPTER_LOADER, "adapter_sha256", adapter["sha256"]
-    raise LookupError(
+    raise refusal(
         f"{reason}, and ComfyUI-PixlStash, which could fetch it by its hash, is "
         f"not installed there. {PIXLSTASH_PACK_INSTALL_HINT}"
     )
@@ -2635,8 +2687,8 @@ def bypass_stage(prompt_graph: dict, group: str, object_info: dict) -> list[dict
     The intermediate-save stage is the exception to the next paragraph: its
     nodes are :func:`~pixlstash.services.workflow_identity.intermediate_saves`'.
 
-    Every node :func:`~pixlstash.services.workflow_identity.node_groups` puts in
-    *group* goes through :func:`bypass_node`, consumers before what they read,
+    Every node :func:`~pixlstash.services.workflow_identity.stage_groups` puts
+    in *group* goes through :func:`bypass_node`, consumers before what they read,
     so a FaceDetailer reading another's pipe is taken out first. A node with no
     linked input (``UpscaleModelLoader``, ``SAMLoader``, a detector provider)
     is not bypassed: it has nothing to stand in for it, and once what read it
@@ -2673,8 +2725,10 @@ def bypass_stage(prompt_graph: dict, group: str, object_info: dict) -> list[dict
     from pixlstash.services.workflow_identity import (
         INTERMEDIATE_SAVE,
         SEED_VARIANCE,
+        UPSCALE,
+        seedvr2_upscalers,
         intermediate_saves,
-        node_groups,
+        stage_groups,
     )
 
     graph = deepcopy(prompt_graph)
@@ -2687,9 +2741,13 @@ def bypass_stage(prompt_graph: dict, group: str, object_info: dict) -> list[dict
         intermediate_saves(reduced)
         if group == INTERMEDIATE_SAVE
         else {
-            n for n, node_group in node_groups(reduced).items() if node_group == group
+            n for n, node_group in stage_groups(reduced).items() if node_group == group
         }
     )
+    # The SeedVR2 nodes `special_groups` shows the stage for. Their loaders are
+    # pruned once unread.
+    seedvr2 = seedvr2_upscalers(reduced) if group == UPSCALE else set()
+    staged |= seedvr2
     in_stage = {n for n in staged if live_before is None or n in live_before}
     reads = {
         str(node_id): {
@@ -2723,10 +2781,13 @@ def bypass_stage(prompt_graph: dict, group: str, object_info: dict) -> list[dict
         return seen
 
     def samplers(nodes: set[str]) -> set[str]:
+        # ComfyUI runs only what an output reads, so a dead sampler is no pass.
         return {
             n
             for n in nodes
-            if n not in in_stage and _samples(graph[n].get("class_type"))
+            if n not in in_stage
+            and (live_before is None or n in live_before)
+            and _samples(graph[n].get("class_type"))
         }
 
     # A stage runs after the picture is made. A node of the group that feeds a
@@ -2735,14 +2796,16 @@ def bypass_stage(prompt_graph: dict, group: str, object_info: dict) -> list[dict
     # space whose re-encode and second sampler `node_groups` does not claim,
     # so taking only the upscale out would leave a pass nobody asked for.
     # Seed variance works on the conditioning, so it feeds its sampler by
-    # definition and the rule does not apply.
+    # definition and the rule does not apply. SeedVR2 shows the stage wherever
+    # it runs, so one that feeds a sampler is refused rather than left in
+    # place, which would make the switch do nothing.
     for node_id in sorted(
         in_stage if group != SEED_VARIANCE else (), key=_node_order_key
     ):
         feeds = samplers(reach(node_id, read_by))
         if not feeds:
             continue
-        if not samplers(reach(node_id, reads)):
+        if not samplers(reach(node_id, reads)) and node_id not in seedvr2:
             in_stage.discard(node_id)
             continue
         raise LookupError(

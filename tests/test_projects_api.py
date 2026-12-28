@@ -274,6 +274,10 @@ def test_project_attachment_upload_list_delete():
         attachments = resp.json()
         assert any(a["id"] == att_id for a in attachments)
 
+        resp = client.get(f"/projects/{project_id}/attachments/{att_id}")
+        assert resp.status_code == 200
+        assert resp.headers["x-content-type-options"] == "nosniff"
+
         resp = client.delete(f"/projects/{project_id}/attachments/{att_id}")
         assert resp.status_code == 200
 

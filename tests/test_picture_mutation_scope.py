@@ -28,6 +28,7 @@ import json
 import os
 import tempfile
 from pathlib import Path
+from string import Template
 from types import SimpleNamespace
 
 import pytest
@@ -41,7 +42,8 @@ import pixlstash.routes.characters_faces as characters_faces_module
 import pixlstash.routes.comfyui as comfyui_module
 import pixlstash.routes.pictures._crud as crud_module
 import pixlstash.routes.pictures._misc as misc_module
-from pixlstash.db_models import Picture, UserToken
+import pixlstash.routes.pictures._thumbnails as thumbnails_module
+from pixlstash.db_models import Picture, Tag, UserToken
 from pixlstash.routes.pictures import _helpers as helpers_module
 from pixlstash.server import Server
 from pixlstash.utils.image_processing.orientation import ORIENTATION_TAG
@@ -443,6 +445,114 @@ def test_bulk_remove_tag_scoped_token_blocked_owner_succeeds(env, scoped):
     assert r.json()["picture_ids"] == [target]
 
 
+def test_bulk_add_tag_scoped_token_blocked_owner_succeeds(env, scoped):
+    server, client, picture_ids, _ = env
+    anon, tok = scoped
+    target = picture_ids[1]
+    # The READ-token write block runs before routing; prove the route is real.
+    assert_real_route(server.api, "POST", f"{API}/pictures/tags/bulk_add")
+    body = {"picture_ids": [target], "tag": "bulkx"}
+    r = anon.post(f"{API}/pictures/tags/bulk_add", json=body, headers=_bearer(tok))
+    assert r.status_code == 403, r.text
+    assert r.json()["detail"] == "Token is read-only"
+    r = client.post(f"{API}/pictures/tags/bulk_add", json=body)
+    assert r.status_code == 200, r.text
+    assert r.json()["picture_ids"] == [target]
+
+
+def _write_grant(server, client, resource_type: str, member: int) -> str:
+    """A write-enabled token for a new set or project that holds only *member*.
+
+    The API mints only READ for a scoped token, and the middleware refuses a
+    READ token's POST before the gate runs; rescoping the row to ``WRITE`` lets
+    the request reach the gate, which alone decides membership.
+    """
+    if resource_type == "picture_set":
+        created = client.post(f"{API}/picture_sets", json={"name": "bulk add"})
+        resource_id = created.json()["picture_set"]["id"]
+        joined = client.post(f"{API}/picture_sets/{resource_id}/members/{member}")
+    else:
+        created = client.post(f"{API}/projects", json={"name": "bulk add"})
+        resource_id = created.json()["id"]
+        joined = client.patch(
+            f"{API}/pictures/project",
+            json={"picture_ids": [member], "project_id": resource_id, "mode": "set"},
+        )
+    assert joined.status_code in (200, 201), joined.text
+    minted = client.post(
+        f"{API}/users/me/token",
+        json={
+            "description": "bulk add grant",
+            "scope": "READ",
+            "resource_type": resource_type,
+            "resource_id": resource_id,
+        },
+    )
+    assert minted.status_code == 200, minted.text
+    token = minted.json()["token"]
+
+    def rescope(session):
+        session.exec(
+            sa.update(UserToken)
+            .where(UserToken.token_prefix == token[:8])
+            .values(scope="WRITE")
+        )
+        session.commit()
+
+    server.hub_engine.run_task(rescope)
+    server.auth._flush_token_cache()
+    return token
+
+
+def _tag_values(server, picture_id: int) -> set[str]:
+    return server.vault.db.run_immediate_read_task(
+        lambda session: set(
+            session.exec(
+                sa.select(Tag.tag).where(Tag.picture_id == picture_id)
+            ).scalars()
+        )
+    )
+
+
+@pytest.mark.parametrize("resource_type", ["picture_set", "project"])
+def test_bulk_add_tag_write_grant_reaches_only_its_own_pictures(env, resource_type):
+    server, client, picture_ids, _ = env
+    inside, outside = picture_ids[0], picture_ids[1]
+    grant = TestClient(server.api)
+    grant.headers.update(_bearer(_write_grant(server, client, resource_type, inside)))
+    url = f"{API}/pictures/tags/bulk_add"
+
+    allowed = grant.post(url, json={"picture_ids": [inside], "tag": "granted"})
+    assert allowed.status_code == 200, allowed.text
+    assert allowed.json()["picture_ids"] == [inside]
+
+    # A batch with one picture outside the grant is refused whole.
+    for ids in ([outside], [inside, outside]):
+        refused = grant.post(url, json={"picture_ids": ids, "tag": "outside"})
+        assert refused.status_code == 403, refused.text
+    assert "outside" not in _tag_values(server, inside)
+    assert "outside" not in _tag_values(server, outside)
+
+
+def test_bulk_add_tag_refuses_a_grant_while_another_library_is_active(env, monkeypatch):
+    server, client, picture_ids, _ = env
+    inside = picture_ids[0]
+    grant = TestClient(server.api)
+    grant.headers.update(_bearer(_write_grant(server, client, "picture_set", inside)))
+    url = f"{API}/pictures/tags/bulk_add"
+    allowed = grant.post(url, json={"picture_ids": [inside], "tag": "here"})
+    assert allowed.status_code == 200, allowed.text
+
+    # The hub's foreign key refuses a token stamped for an unregistered
+    # library, so the active library moves instead and the stamp stays.
+    monkeypatch.setattr(
+        server.auth, "library_uuid_provider", lambda: "example-elsewhere"
+    )
+    refused = grant.post(url, json={"picture_ids": [inside], "tag": "elsewhere"})
+    assert refused.status_code == 404, refused.text
+    assert "elsewhere" not in _tag_values(server, inside)
+
+
 def test_tag_summary_counts_only_in_scope_pictures(env, monkeypatch):
     server, client, picture_ids, _ = env
     in_scope, out_of_scope = picture_ids[0], picture_ids[1]
@@ -608,6 +718,73 @@ def test_a_face_box_on_a_turned_tiff_is_bounded_by_its_long_side(env, tmp_path):
     server.vault.db.run_task(imported)
     r = client.post(f"{API}/pictures/{target}/face", json={"bbox": [10, 65, 50, 78]})
     assert r.status_code == 200, r.text
+
+
+# JSON reads 1e999 as infinity, which int() cannot convert, and 2**63 is one
+# past the largest value an SQLite INTEGER holds.
+_IDS_PAST_64_BITS = ("1e999", str(2**63))
+
+
+@pytest.mark.parametrize(
+    ("method", "path", "body"),
+    [
+        ("POST", "/picture_sets", '{"name": "s", "project_ids": [$id]}'),
+        ("POST", "/picture_sets", '{"name": "s", "project_id": $id}'),
+        ("POST", "/picture_sets/1/members", '{"picture_ids": [$id]}'),
+        ("PUT", "/picture_sets/1/members", '{"picture_ids": [$id]}'),
+        ("PATCH", "/characters/$character", '{"project_ids": [$id]}'),
+        ("PATCH", "/characters/$character", '{"project_id": $id}'),
+        ("PATCH", "/characters/$character", '{"thumbnail_picture_id": $id}'),
+        (
+            "POST",
+            "/characters/$character/faces",
+            '{"face_assignments": [{"picture_id": $picture, "face_id": $id}]}',
+        ),
+        ("POST", "/pictures/scrapheap/delete-preview", '{"ids": [$id]}'),
+        ("POST", "/pictures/detect", '{"picture_ids": [$id]}'),
+        ("POST", "/pictures/scrapheap/restore", '{"picture_ids": [$id]}'),
+        ("DELETE", "/pictures", '{"picture_ids": [$id]}'),
+        ("POST", "/pictures/rotate", '{"picture_ids": [$id], "direction": "cw"}'),
+        ("POST", "/pictures/plugins/blur_sharpen", '{"picture_ids": [$id]}'),
+        ("POST", "/stacks", '{"picture_ids": [$picture, $id]}'),
+        ("PATCH", "/pictures/project", '{"picture_ids": [$id], "project_id": null}'),
+        (
+            "PATCH",
+            "/pictures/project",
+            '{"picture_ids": [$picture], "project_id": $id}',
+        ),
+        ("POST", "/pictures/apply-scores", '{"scores": {"$id": 3}}'),
+        ("POST", "/pictures/favourite", '{"picture_ids": [$id], "favourite": true}'),
+    ],
+)
+def test_a_json_id_past_64_bits_is_refused(env, method, path, body):
+    """Such an id gets the route's 400 for an id that is not an integer."""
+    _, client, picture_ids, character_id = env
+    for value in _IDS_PAST_64_BITS:
+        fields = {"id": value, "picture": picture_ids[0], "character": character_id}
+        r = client.request(
+            method,
+            API + Template(path).substitute(fields),
+            content=Template(body).substitute(fields),
+            headers={"Content-Type": "application/json"},
+        )
+        assert r.status_code == 400, (value, r.text)
+
+
+@pytest.mark.parametrize("scope_filter", [False, True])
+def test_thumbnails_skip_an_id_past_64_bits(env, monkeypatch, scope_filter):
+    """The batch skips an id it cannot read and answers for the rest."""
+    _, client, picture_ids, _ = env
+    if scope_filter:
+        _scope_to(monkeypatch, [thumbnails_module], set(picture_ids))
+    for value in _IDS_PAST_64_BITS:
+        r = client.post(
+            f"{API}/pictures/thumbnails",
+            content=f'{{"ids": [{picture_ids[0]}, {value}]}}',
+            headers={"Content-Type": "application/json"},
+        )
+        assert r.status_code == 200, (value, r.text)
+        assert list(r.json()) == [str(picture_ids[0])]
 
 
 def test_delete_face_scoped_token_blocked(env, scoped):

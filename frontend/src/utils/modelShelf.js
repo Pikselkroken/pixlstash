@@ -1232,6 +1232,9 @@ export function importReceipt(report) {
  * has to net out the copies already sitting on it (#894). It is deliberately
  * kept off `items`, which is posted to `/model-moves` verbatim.
  *
+ * A collapsed stack moves whole: the row carries its cover's `locations`, so
+ * the copies are read off `members`, as {@link deletableModels} does.
+ *
  * In a folder view (#2204) only the copy in the open folder moves: a model
  * with a second copy elsewhere is selected there as "this file", and taking
  * the other copy along would move a file the reader cannot see.
@@ -1246,7 +1249,7 @@ export function importReceipt(report) {
  *   totalBytes: number, bytesByFolderId: Map<number, number>,
  *   kinds: Map<string, string>, stays: number}} `kinds` is each copy's Type
  *   by {@link copyKey}, for the drop tip's ComfyUI name; the items stay bare
- *   because the move route refuses any other field. `stays` counts the rows
+ *   because the move route refuses any other field. `stays` counts the models
  *   that have a copy in scope but none that can move (missing, offline,
  *   PixlStash's own or locked), so a drag can say what it leaves behind; a
  *   row with no copy in the open folder is not here, and is not counted.
@@ -1257,7 +1260,10 @@ export function movableCopies(rows, foldersById = null, scope = null) {
   const bytesByFolderId = new Map();
   let totalBytes = 0;
   let stays = 0;
-  for (const row of Array.isArray(rows) ? rows : []) {
+  const models = (Array.isArray(rows) ? rows : []).flatMap(
+    (row) => row?.members ?? [row],
+  );
+  for (const row of models) {
     const before = items.length;
     let here = false;
     for (const loc of row?.locations || []) {
@@ -1947,16 +1953,18 @@ export function stackReceipt(grouped, failed) {
  *
  * @param {number} released - stacks dissolved.
  * @param {number} failed - stacks the server refused.
+ * @param {string} [reason] - why, in the server's words, if it said.
  * @returns {string}
  */
-export function unstackReceipt(released, failed) {
+export function unstackReceipt(released, failed, reason = "") {
   const stacks = (n) => `${n.toLocaleString()} ${n === 1 ? "stack" : "stacks"}`;
+  const why = reason ? ` ${reason}` : "";
   if (!released) {
     return failed
-      ? `Nothing was ungrouped. ${stacks(failed)} could not be, and the files are unchanged.`
+      ? `Nothing was ungrouped. ${stacks(failed)} could not be, and the files are unchanged.${why}`
       : "Nothing to ungroup.";
   }
-  const note = failed ? ` ${stacks(failed)} could not be ungrouped.` : "";
+  const note = failed ? ` ${stacks(failed)} could not be ungrouped.${why}` : "";
   return `Ungrouped ${stacks(released)}; the files are still on the shelf.${note}`;
 }
 
@@ -1972,20 +1980,22 @@ export function unstackReceipt(released, failed) {
  * @param {number} released - members taken out.
  * @param {number} dissolved - runs that stopped existing as a result.
  * @param {number} failed - members the server refused.
+ * @param {string} [reason] - why, in the server's words, if it said.
  * @returns {string}
  */
-export function releaseReceipt(released, dissolved, failed) {
+export function releaseReceipt(released, dissolved, failed, reason = "") {
   const files = (n) => `${n.toLocaleString()} ${n === 1 ? "file" : "files"}`;
   const runs = (n) => `${n.toLocaleString()} ${n === 1 ? "run" : "runs"}`;
+  const why = reason ? ` ${reason}` : "";
   if (!released) {
     return failed
-      ? `Nothing was taken out. ${files(failed)} could not be, and the runs are unchanged.`
+      ? `Nothing was taken out. ${files(failed)} could not be, and the runs are unchanged.${why}`
       : "Nothing to take out.";
   }
   const gone = dissolved
     ? ` ${runs(dissolved)} had a single file left and stopped being a run.`
     : "";
-  const note = failed ? ` ${files(failed)} could not be taken out.` : "";
+  const note = failed ? ` ${files(failed)} could not be taken out.${why}` : "";
   return `Took ${files(released)} out; still on the shelf.${gone}${note}`;
 }
 

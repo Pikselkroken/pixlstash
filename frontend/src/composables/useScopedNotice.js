@@ -4,10 +4,9 @@
 // timeout is the only dismissal they need. A few report a *state* of the current
 // context instead - "3 of the selected pictures are in locked sets" - and those
 // have a second, harder deadline: the sentence stops being true the moment the
-// selection, the view, or the lock changes. A notice with an action is sticky by
-// spec (§6 rule 1, so the action stays reachable), which means nothing else will
-// ever take it down. It sits there describing a selection the user has already
-// moved on from.
+// selection, the view, or the lock changes. A timeout alone does not know that,
+// so the card can sit there describing a selection the user has already moved
+// on from.
 //
 // This composable is the missing half of that contract (notice-surface.md §9.6).
 // The owner supplies a `signature` getter over everything the message asserts;

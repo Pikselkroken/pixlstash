@@ -20,6 +20,7 @@ from pixlstash.resources.arbiter import LeaseState, Tenant, arbiter
 from pixlstash.resources.comfyui_tenant import probe as comfyui_probe
 from pixlstash.resources.ledger import ledger
 from pixlstash.server_config_io import persist_server_config
+from pixlstash.services import comfy_cloud
 from pixlstash.services.comfyui_service import (
     RUN_CLIENT_ID,
     cancel_held_runs,
@@ -98,10 +99,6 @@ def create_router(server) -> APIRouter:
             )
         return lease
 
-    def _row(lease_id: str) -> dict | None:
-        snapshot = arbiter().snapshot()
-        return next((row for row in snapshot["leases"] if row["id"] == lease_id), None)
-
     @router.post(
         "/resources/leases/{lease_id}/run-anyway",
         summary="Start waiting GPU work now",
@@ -116,7 +113,7 @@ def create_router(server) -> APIRouter:
         server.auth.ensure_secure_when_required(request)
         _waiting_lease(lease_id)
         arbiter().run_anyway(lease_id)
-        return LeaseAnswer(lease=_row(lease_id))
+        return LeaseAnswer(lease=arbiter().lease_row(lease_id))
 
     @router.post(
         "/resources/leases/{lease_id}/cancel",
@@ -161,6 +158,11 @@ def create_router(server) -> APIRouter:
         url = (getattr(server._user, "comfyui_url", None) or "").rstrip("/")
         if not url:
             raise HTTPException(status_code=409, detail="No ComfyUI is configured.")
+        if comfy_cloud.is_cloud(url):
+            raise HTTPException(
+                status_code=409,
+                detail="Workflows run on Comfy Cloud, which holds no memory here.",
+            )
         probe = comfyui_probe(RUN_CLIENT_ID, url)
         if probe.stats(max_age_s=0.0) is None:
             raise HTTPException(status_code=503, detail="ComfyUI is not reachable.")
@@ -215,6 +217,14 @@ def create_router(server) -> APIRouter:
             running_on = first if first.startswith("GPU-") else gpus[0]["uuid"]
         wanted = auto_uuid if selected == gpu_select.AUTO else selected
         cuda = _torch_cuda()
+        if gpus and not cuda and loaded_module("torch") is not None:
+            # A CPU-only (or ROCm) torch runs on none of NVML's cards, so a
+            # sentence about which card Auto picks would describe nothing.
+            # Before torch is imported the answer is unknown: keep Auto's.
+            auto_reason = (
+                "PixlStash's current runtime runs without NVIDIA GPUs, "
+                "so it uses none of these."
+            )
         rows = [
             GpuRow(
                 **gpu,

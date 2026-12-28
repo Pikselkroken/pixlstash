@@ -115,7 +115,7 @@
             class="section-meta-btn"
             type="button"
             aria-label="Regenerate description - deletes the current description and requeues it for captioning"
-            :disabled="isDescriptionRefreshing"
+            :disabled="!canRegenerate"
             @click.stop="refreshDescription()"
           >
             <Tooltip
@@ -137,7 +137,7 @@
                 class="section-meta-btn section-meta-btn--chevron"
                 type="button"
                 aria-label="Regenerate description with a specific model..."
-                :disabled="isDescriptionRefreshing"
+                :disabled="!canRegenerate"
                 v-bind="menuProps"
                 @click.stop="fetchDescPlugins"
               >
@@ -266,70 +266,147 @@
       </div>
       <div
         :id="showTabs ? descPanelId : undefined"
-        class="description-editor"
-        :class="{ 'description-editor--sentinel': isSentinelDescription }"
+        class="description-body"
         :role="showTabs ? 'tabpanel' : undefined"
         :aria-labelledby="showTabs ? descTabId : undefined"
       >
-        <div class="description-field">
-          <textarea
-            ref="descriptionEditorRef"
-            v-model="descriptionDraft"
-            :readonly="!isEditingDescription || readOnly"
-            @focus="onFieldFocus"
-            @click="!readOnly && startEditDescription()"
-            @keydown.enter.prevent="
-              !isImeKey($event) && isEditingDescription && !$event.shiftKey && saveDescription()
-            "
-            @keydown="handleDescriptionEditorKey"
-            @blur="onFieldBlur"
-            @scroll="syncMarkScroll"
-          ></textarea>
-          <!-- Pointing at the head's title marks its words here: a copy of
-               the text laid over the field, transparent but for the mark's
-               wash, since a textarea cannot paint part of its own text. -->
-          <div
-            v-if="markRange"
-            ref="markLayerRef"
-            class="description-mark"
-            aria-hidden="true"
-          >{{ descriptionDraft.slice(0, markRange[0])
-          }}<mark>{{ descriptionDraft.slice(markRange[0], markRange[1]) }}</mark
-          >{{ descriptionDraft.slice(markRange[1]) }}</div>
-        </div>
-        <div class="description-actions">
-          <template v-if="isEditingDescription">
+        <!-- Always in the page, so a screen reader hears the failure when its
+             text arrives: a live region added with its text says nothing. -->
+        <div role="status" aria-live="polite" class="description-read-status">
+          <template v-if="showReadError">
+            <!-- The box would be empty over a description the server still
+                 holds: no field to type over it. -->
+            <p v-if="retryingRead" class="description-read-note">
+              Reading the description again…
+            </p>
+            <p v-else class="description-read-error">
+              Couldn't read this picture's description.
+            </p>
+            <!-- Stays while it reads, as Read again does, so the focus on it
+                 is kept: aria-disabled, not disabled. -->
             <button
-              class="lightbox-icon-btn"
+              ref="retryButtonRef"
               type="button"
-              aria-label="Save description"
-              :disabled="isSavingDescription"
-              @click.stop="saveDescription"
+              class="description-retry"
+              :aria-disabled="retryingRead ? 'true' : undefined"
+              @click="retryRead"
             >
-              <Tooltip
-                text="Save description"
-                activator="parent"
-                :describe="false"
-              />
-              <v-icon size="24" :class="{ 'mdi-spin': isSavingDescription }">
-                {{ isSavingDescription ? "mdi-loading" : "mdi-content-save" }}
-              </v-icon>
-            </button>
-            <button
-              class="lightbox-icon-btn"
-              type="button"
-              aria-label="Cancel editing"
-              :disabled="isSavingDescription"
-              @click.stop="cancelEditDescription"
-            >
-              <Tooltip
-                text="Cancel editing"
-                activator="parent"
-                :describe="false"
-              />
-              <v-icon size="24">mdi-close</v-icon>
+              Try again
             </button>
           </template>
+        </div>
+        <div
+          v-if="!showReadError"
+          class="description-editor"
+          :class="{ 'description-editor--sentinel': isSentinelDescription }"
+          :aria-busy="image && descriptionState === 'loading' ? 'true' : undefined"
+          @focusout="onEditorFocusOut"
+        >
+          <div class="description-field">
+            <textarea
+              ref="descriptionEditorRef"
+              v-model="descriptionDraft"
+              :readonly="!isEditingDescription || readOnly"
+              :placeholder="
+                image && descriptionState === 'loading'
+                  ? 'Reading the description…'
+                  : undefined
+              "
+              @focus="onFieldFocus"
+              @click="!readOnly && startEditDescription()"
+              @keydown.enter.prevent="
+                !isImeKey($event) && isEditingDescription && !$event.shiftKey && saveDescription()
+              "
+              @keydown="handleDescriptionEditorKey"
+              @blur="onFieldBlur"
+              @scroll="syncMarkScroll"
+            ></textarea>
+            <!-- Pointing at the head's title marks its words here: a copy of
+                 the text laid over the field, transparent but for the mark's
+                 wash, since a textarea cannot paint part of its own text. -->
+            <div
+              v-if="markRange"
+              ref="markLayerRef"
+              class="description-mark"
+              aria-hidden="true"
+            >{{ descriptionDraft.slice(0, markRange[0])
+            }}<mark>{{ descriptionDraft.slice(markRange[0], markRange[1]) }}</mark
+            >{{ descriptionDraft.slice(markRange[1]) }}</div>
+          </div>
+          <div
+            v-if="descriptionConflict"
+            class="description-conflict"
+            role="alert"
+          >
+            <div class="description-conflict-text">
+              <v-icon size="12" class="description-conflict-icon"
+                >mdi-alert-outline</v-icon
+              >
+              <span :id="conflictTextId"
+                >This description changed after you started editing.</span
+              >
+            </div>
+            <div class="description-conflict-actions">
+              <button
+                class="picture-text-mini"
+                type="button"
+                :disabled="isSavingDescription"
+                @mousedown.prevent
+                @click.stop="saveMineAnyway"
+              >
+                Save mine anyway
+              </button>
+              <button
+                class="picture-text-mini"
+                type="button"
+                :disabled="isSavingDescription"
+                @mousedown.prevent
+                @click.stop="keepCurrentDescription"
+              >
+                Keep the current one
+              </button>
+            </div>
+          </div>
+          <div class="description-actions">
+            <template v-if="isEditingDescription">
+              <!-- Held back, not disabled, while the conflict shows: it keeps
+                   its focus, so the edit stays open, and says why. -->
+              <button
+                class="lightbox-icon-btn"
+                type="button"
+                aria-label="Save description"
+                :disabled="isSavingDescription"
+                :aria-disabled="descriptionConflict ? 'true' : undefined"
+                :aria-describedby="descriptionConflict ? conflictTextId : undefined"
+                @mousedown.prevent
+                @click.stop="saveDescription"
+              >
+                <Tooltip
+                  text="Save description"
+                  activator="parent"
+                  :describe="false"
+                />
+                <v-icon size="24" :class="{ 'mdi-spin': isSavingDescription }">
+                  {{ isSavingDescription ? "mdi-loading" : "mdi-content-save" }}
+                </v-icon>
+              </button>
+              <button
+                class="lightbox-icon-btn"
+                type="button"
+                aria-label="Cancel editing"
+                :disabled="isSavingDescription"
+                @mousedown.prevent
+                @click.stop="cancelEditDescription"
+              >
+                <Tooltip
+                  text="Cancel editing"
+                  activator="parent"
+                  :describe="false"
+                />
+                <v-icon size="24">mdi-close</v-icon>
+              </button>
+            </template>
+          </div>
         </div>
       </div>
     </template>
@@ -385,6 +462,9 @@ const props = defineProps({
   // Words to mark in the description, ignoring case: the head's title while
   // it is pointed at.
   highlight: { type: String, default: "" },
+  // The last read of the picture's description failed. Until a read lands the
+  // description is unknown, not empty: see `descriptionState`.
+  readFailed: { type: Boolean, default: false },
 });
 
 // Compose the app-wide read-only (token capability) with the data-state lock.
@@ -394,16 +474,21 @@ const readOnly = computed(() => isReadOnly.value || props.locked);
 
 const emit = defineEmits([
   "update-description",
+  // Read the picture's description again: the one shown may be out of date.
+  "reread-description",
   "editing-finished",
   "pick-tab",
   "select-word",
   "clear-word-selection",
   "read-text-again",
+  // Try again on a description that could not be read.
+  "retry-read",
 ]);
 
 const descTabId = useId();
 const textTabId = useId();
 const descPanelId = useId();
+const conflictTextId = useId();
 const textPanelId = useId();
 const descTabRef = ref(null);
 const textTabRef = ref(null);
@@ -551,8 +636,29 @@ function setDescriptionCollapsed(value) {
   if (value) cancelEditDescription();
 }
 
+// What the panel knows about the description, which the field, Save,
+// Regenerate and the read message all follow. A picture opened from the grid
+// has no `description` until its read lands (the grid rows do not carry it),
+// so a missing one is unknown, never empty: "loading" until the read lands,
+// "failed" if it did not. A known empty description is `null`.
+const descriptionState = computed(() => {
+  if (props.image?.description !== undefined) return "loaded";
+  return props.readFailed ? "failed" : "loading";
+});
+
 const isEditingDescription = ref(false);
 const isSavingDescription = ref(false);
+// The description the edit started from. The save sends it, and the server
+// refuses the save when the description has changed since (a captioner
+// finished, another tab saved), rather than writing over the newer text.
+const editBaseDescription = ref(null);
+// That refusal, holding the description now stored, until the person picks
+// their text or the current one.
+const descriptionConflict = ref(null);
+// Which edit is open: every start and cancel moves it on, so a save or reset
+// answered after the person left the edit (another picture) cannot act on
+// the edit open now.
+let editSerial = 0;
 const descriptionDraft = ref(
   formatDescriptionSentinel(props.image?.description) || "",
 );
@@ -562,12 +668,17 @@ const isSentinelDescription = computed(() =>
 // The header's quiet count: the length of what is on screen.
 const headerCount = computed(() => {
   if (isTextTab.value) return fullText.value.length;
+  if (descriptionState.value !== "loaded") return null;
   return isSentinelDescription.value ? null : descriptionDraft.value.length;
 });
 const descriptionEditorRef = ref(null);
 const descriptionCopy = copyMark("idle");
 const descriptionCopyState = descriptionCopy.state;
 const isDescriptionRefreshing = ref(false);
+// Regenerating deletes the description, which must be one the person can see.
+const canRegenerate = computed(
+  () => descriptionState.value === "loaded" && !isDescriptionRefreshing.value,
+);
 const descPluginMenuOpen = ref(false);
 const descPlugins = ref([]);
 const descPluginsLoading = ref(false);
@@ -581,6 +692,51 @@ watch(
   },
 );
 
+// A description that stops being known under an edit leaves nothing to save
+// the edit over.
+watch(descriptionState, (state) => {
+  if (state !== "loaded" && isEditingDescription.value) cancelEditDescription();
+});
+
+// Try again on a failed read: the message and the button stay until the read
+// it asked for lands, failed or read.
+const retryingRead = ref(false);
+const retryButtonRef = ref(null);
+const showReadError = computed(
+  () => descriptionState.value === "failed" || retryingRead.value,
+);
+
+function retryRead() {
+  if (retryingRead.value) return;
+  retryingRead.value = true;
+  emit("retry-read");
+}
+
+// Runs before the DOM updates, while Try again is still in the page. Once the
+// description is read the button goes, so a focus on it goes back to the
+// parent, as at the end of an edit.
+watch(descriptionState, (state) => {
+  if (state === "loading" || !retryingRead.value) return;
+  retryingRead.value = false;
+  const hadFocus =
+    retryButtonRef.value != null &&
+    document.activeElement === retryButtonRef.value;
+  if (state === "loaded" && hadFocus) emit("editing-finished");
+});
+
+// An edit belongs to the picture it began on. Stepping to another picture
+// (the wheel, the filmstrip) ends it, as the lightbox drops its other
+// per-picture state, so Save or Enter cannot write it onto the next one.
+// A refetch of the same picture keeps it.
+watch(
+  () => props.image?.id,
+  (id, previousId) => {
+    if (isEditingDescription.value && String(id) !== String(previousId)) {
+      cancelEditDescription();
+    }
+  },
+);
+
 const canCopyDescription = computed(() => {
   if (isSentinelDescription.value) return false;
   const source = isEditingDescription.value
@@ -590,8 +746,18 @@ const canCopyDescription = computed(() => {
 });
 
 function startEditDescription() {
-  if (!props.image || isSentinelDescription.value) return;
+  if (
+    !props.image ||
+    isSentinelDescription.value ||
+    descriptionState.value !== "loaded"
+  )
+    return;
+  // An edit already open keeps its draft when focus or a click comes back.
+  if (isEditingDescription.value) return;
   descriptionDraft.value = props.image?.description || "";
+  editBaseDescription.value = props.image?.description ?? null;
+  descriptionConflict.value = null;
+  editSerial += 1;
   isEditingDescription.value = true;
   nextTick(() => {
     if (descriptionEditorRef.value) {
@@ -623,6 +789,15 @@ function onFieldFocus() {
 
 function onFieldBlur() {
   fieldFocused.value = false;
+}
+
+// Leaving the editor cancels the edit. Focus that moves from the field to
+// its own Save or Cancel button stays inside, so the click still lands.
+// A save in flight disables Save, and the browser then moves focus off it;
+// that is not the person leaving, and a failed save must keep the text.
+function onEditorFocusOut(event) {
+  if (isSavingDescription.value) return;
+  if (event.currentTarget.contains(event.relatedTarget)) return;
   cancelEditDescription();
 }
 
@@ -631,7 +806,12 @@ function onFieldBlur() {
  * clicked). A read-only field still takes the focus and the selection.
  */
 function selectText(text) {
-  if (!props.image || isSentinelDescription.value) return;
+  if (
+    !props.image ||
+    isSentinelDescription.value ||
+    descriptionState.value !== "loaded"
+  )
+    return;
   descriptionCollapsed.value = false;
   if (isTextTab.value) pickTab(DESCRIPTION_TAB);
   nextTick(() => {
@@ -645,8 +825,10 @@ function selectText(text) {
 }
 
 function cancelEditDescription() {
+  editSerial += 1;
   isEditingDescription.value = false;
   isSavingDescription.value = false;
+  descriptionConflict.value = null;
   descriptionDraft.value =
     formatDescriptionSentinel(props.image?.description) || "";
   // Editing is over, so the keyboard must leave the field: a textarea that
@@ -656,28 +838,97 @@ function cancelEditDescription() {
   emit("editing-finished");
 }
 
-async function saveDescription() {
-  if (!props.image || isSavingDescription.value) return;
+function saveDescription() {
+  // The base was just refused: sending it again is refused again. The
+  // person picks one of the conflict's two choices instead.
+  if (descriptionConflict.value) return;
+  return submitDescription({
+    checkBase: true,
+    stored: editBaseDescription.value,
+  });
+}
+
+// The conflict's first choice: the person's text, over the newer one. The
+// refusal named what is stored now, so an empty draft clears it.
+function saveMineAnyway() {
+  return submitDescription({
+    checkBase: false,
+    stored: descriptionConflict.value?.description ?? null,
+  });
+}
+
+// The conflict's second choice: drop the edit and show the stored text. The
+// host reads it again rather than taking the refusal's copy: another save
+// may have landed while the choices were open, and the refusal's text would
+// then put an older description back on screen.
+function keepCurrentDescription() {
+  if (!props.image || !descriptionConflict.value) return;
+  const { pictureId } = descriptionConflict.value;
+  cancelEditDescription();
+  emit("reread-description", pictureId);
+}
+
+async function submitDescription({ checkBase, stored }) {
+  if (
+    !props.image ||
+    isSavingDescription.value ||
+    descriptionState.value !== "loaded"
+  )
+    return;
   isSavingDescription.value = true;
   const capturedImageId = props.image.id;
+  const capturedEdit = editSerial;
+  const isSameEdit = () =>
+    capturedEdit === editSerial &&
+    String(props.image?.id) === String(capturedImageId);
   const newDescription = descriptionDraft.value.trim();
-  const payload = { description: newDescription || null };
+  // A clear is "", which the captioner leaves alone: NULL is the refresh's
+  // "caption it again". An empty save over no description keeps its NULL.
+  const payload = {
+    description: newDescription || (stored === null ? null : ""),
+  };
+  if (checkBase) payload.base_description = editBaseDescription.value;
   try {
     await patchPicture(capturedImageId, payload);
     emit("update-description", capturedImageId, newDescription);
+    // The person left this edit while it saved: the edit open now is not
+    // the one that was saved.
+    if (!isSameEdit()) return;
+    descriptionConflict.value = null;
     isEditingDescription.value = false;
     // Same contract as cancel: a save ends the edit, so the keyboard goes
     // back to the lightbox (the parent refocuses its canvas on this signal).
     descriptionEditorRef.value?.blur?.();
     emit("editing-finished");
   } catch (err) {
+    const detail = err?.response?.data?.detail;
+    if (
+      err?.response?.status === 409 &&
+      detail?.code === "description_changed"
+    ) {
+      if (!isSameEdit()) {
+        // The edit is gone, so there is nothing to choose from: say the
+        // text was not saved.
+        noticeStore.error(`Couldn't save the description. ${detail.message}`, {
+          key: "description-save",
+        });
+        return;
+      }
+      // The edit stays open, with its text, for the person to choose.
+      descriptionConflict.value = {
+        pictureId: capturedImageId,
+        description: detail.description ?? null,
+      };
+      return;
+    }
     console.error("Failed to update description", err);
     noticeStore.error(
       `Couldn't save the description. ${errorDetail(err) || err?.message || "Please try again."}`,
       { key: "description-save" },
     );
   } finally {
-    isSavingDescription.value = false;
+    // A cancel already cleared it, and a save of the next edit may be busy.
+    if (isSameEdit()) isSavingDescription.value = false;
   }
 }
 
@@ -710,8 +961,7 @@ async function fetchDescPlugins() {
 }
 
 async function refreshDescription(model = null) {
-  if (!props.image?.id || !props.backendUrl || isDescriptionRefreshing.value)
-    return;
+  if (!props.image?.id || !props.backendUrl || !canRegenerate.value) return;
   isDescriptionRefreshing.value = true;
   const capturedImageId = props.image.id;
   try {
@@ -727,7 +977,11 @@ async function refreshDescription(model = null) {
       );
     }
     emit("update-description", capturedImageId, null);
-    cancelEditDescription();
+    // An edit of the picture being reset is over; one of another picture
+    // the person moved to meanwhile is not.
+    if (String(props.image?.id) === String(capturedImageId)) {
+      cancelEditDescription();
+    }
   } catch (err) {
     console.error("Failed to reset description", err);
     // The server's 409 asks for the request to be sent again "with your
@@ -813,6 +1067,49 @@ defineExpose({
   color: rgba(var(--v-theme-on-dark-surface), 0.6);
 }
 
+.description-body {
+  display: flex;
+  flex-direction: column;
+}
+
+.description-read-status {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: var(--space-2);
+}
+
+.description-read-note {
+  margin: 0;
+  font-size: var(--text-2xs);
+  color: rgba(var(--v-theme-on-dark-surface), var(--opacity-text-secondary));
+}
+
+.description-read-error {
+  margin: 0;
+  font-size: var(--text-2xs);
+  color: rgb(var(--v-theme-dark-surface-error));
+}
+
+/* An inline link on the dark rail, as the Edit tab's links are. */
+.description-retry {
+  padding: 0;
+  font-family: inherit;
+  font-size: var(--text-2xs);
+  color: rgba(var(--v-theme-on-dark-surface), var(--opacity-text-secondary));
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+
+.description-retry:hover:not([aria-disabled="true"]) {
+  color: rgb(var(--v-theme-on-dark-surface));
+}
+
+/* Busy, not disabled: it does not dim (design-tokens.css, state opacity). */
+.description-retry[aria-disabled="true"] {
+  cursor: progress;
+}
+
 .description-editor {
   display: flex;
   flex-direction: column;
@@ -869,8 +1166,40 @@ defineExpose({
   border-radius: var(--radius-sm);
 }
 
+/* "Reading the description…" while the read is out: the field's own text
+   colour, faded as secondary text. */
+.description-editor textarea::placeholder {
+  color: inherit;
+  opacity: var(--opacity-text-secondary);
+}
+
 .description-editor textarea:hover {
   scrollbar-color: rgba(var(--v-theme-on-dark-surface), 0.55) transparent;
+}
+
+.description-conflict {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+  margin-top: var(--space-2);
+  font-size: var(--text-2xs);
+  color: rgba(var(--v-theme-on-dark-surface), var(--opacity-text-secondary));
+}
+
+.description-conflict-text {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+}
+
+.description-conflict-icon {
+  color: rgb(var(--v-theme-dark-surface-warning));
+}
+
+.description-conflict-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-2);
 }
 
 .description-actions {
@@ -891,8 +1220,13 @@ defineExpose({
   font-size: 1em;
 }
 
-.lightbox-icon-btn:hover {
+.lightbox-icon-btn:not([aria-disabled="true"]):hover {
   background: rgba(var(--v-theme-on-dark-surface), 0.16);
+}
+
+.lightbox-icon-btn[aria-disabled="true"] {
+  opacity: var(--opacity-disabled);
+  cursor: not-allowed;
 }
 
 /* ── Description / Text tabs ─────────────────────────────────────────────

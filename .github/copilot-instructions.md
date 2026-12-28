@@ -180,6 +180,20 @@ the file is live while the server runs.
 If the MCP server is not connected, say so and stop. Do not read the file
 instead. Reading the schema or a migration as source code is fine.
 
+## PixlStash is the authority on models
+
+**PixlStash's model shelf says which models exist and where they are.** This
+holds for the app's own code and for you.
+
+- **In code:** look a model up on the shelf (`fetch_model_by_hash`,
+  `fetch_locations`). Do not guess a path, search folders, or keep a second
+  list.
+- **When you answer a question or debug:** ask PixlStash. Never search the disk
+  for model files, and never tell the owner a model is missing because a file
+  search did not find it.
+- **If a file the shelf records cannot be opened,** say where the shelf has it
+  and that it could not be opened there. Do not say the model does not exist.
+
 ## Imports
 
 - Put imports at the top of the file. A local import is only fine to break a
@@ -227,6 +241,13 @@ instead. Reading the schema or a migration as source code is fine.
   - **On `main`** never edit a migration. It may already have run somewhere. Add
     a new one.
 - Keep migrations in strictly increasing order.
+- **Keep older builds working.** An older build opens a newer library as long
+  as it knows the library's floor (`SCHEMA_FLOOR` in
+  `pixlstash/schema_compat.py`). So a migration stays additive: a new column is
+  nullable or has a server default, and a new foreign key cascades or sets
+  null. Nothing an older build reads is dropped, renamed or given a new
+  meaning. A migration that must break this raises `SCHEMA_FLOOR` to its own
+  revision. See `docs/backend_architecture.md` §12.4.
 - Add `__all__ = ["revision", "down_revision", "branch_labels", "depends_on"]`
   after the `depends_on` line. The template
   (`pixlstash/migrations/script.py.mako`) already has it.

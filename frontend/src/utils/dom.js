@@ -42,6 +42,69 @@ export function isTypingTarget(target) {
   return [target, active].some(isEditableElement);
 }
 
+/** The keys that press a focused button, link, checkbox or menu item. */
+const ACTIVATION_KEYS = new Set(["Enter", " ", "Spacebar"]);
+
+/** The keys a text field edits with, and that no button acts on. */
+const ERASE_KEYS = new Set(["Delete", "Backspace"]);
+
+/**
+ * Elements that take Enter or Space themselves: a native control, or an ARIA
+ * widget role that promises the key. `row` and `grid` are not here, so a grid
+ * tile and the grid itself stay with the grid's own handler.
+ */
+const CONTROL_SELECTOR = [
+  "button",
+  "a[href]",
+  "input",
+  "select",
+  "textarea",
+  "summary",
+  '[contenteditable]:not([contenteditable="false"])',
+  ...[
+    "button",
+    "link",
+    "checkbox",
+    "switch",
+    "radio",
+    "menuitem",
+    "menuitemcheckbox",
+    "menuitemradio",
+    "tab",
+    "option",
+    "treeitem",
+    "combobox",
+    "slider",
+    "spinbutton",
+  ].map((role) => `[role="${role}"]`),
+].join(", ");
+
+/**
+ * Whether a key belongs to the focused element rather than a page shortcut.
+ *
+ * A global handler on `window` sees every key pressed on any control. Enter
+ * and Space press a focused button, link, checkbox or menu item, and a handler
+ * that takes them stops the control working from the keyboard. Delete and
+ * Backspace do nothing on a button, so they stay the page's there; they
+ * belong only to a text field, or to a widget that already acted on them
+ * (`defaultPrevented`, as a folder row's own Delete does). A key delivered to
+ * `window` or `body` returns false, so the shortcut still works with focus on
+ * the page.
+ *
+ * @param {KeyboardEvent} event
+ * @returns {boolean}
+ */
+export function focusedControlOwnsKey(event) {
+  const target = event.target;
+  if (ACTIVATION_KEYS.has(event.key)) {
+    return target instanceof Element && target.closest(CONTROL_SELECTOR) != null;
+  }
+  if (ERASE_KEYS.has(event.key)) {
+    return event.defaultPrevented || isEditableElement(target);
+  }
+  return false;
+}
+
 /**
  * Does a copy keystroke here belong to the browser rather than the app?
  *

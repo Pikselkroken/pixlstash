@@ -28,6 +28,8 @@ every platform and inside Docker:
 
 from __future__ import annotations
 
+import math
+import re
 import threading
 import time
 from urllib.parse import urlparse
@@ -38,6 +40,7 @@ import requests
 from pixlstash.pixl_logging import get_logger
 from pixlstash.resources.arbiter import Tenant, arbiter
 from pixlstash.resources.ledger import UNMEASURED_DEVICE, ledger
+from pixlstash.services import comfy_cloud
 
 logger = get_logger(__name__)
 
@@ -100,8 +103,9 @@ class ComfyUIProbe:
     def base_url(self) -> str | None:
         return self._base_url
 
-    def watch(self, base_url: str) -> None:
-        """Point the probe at the ComfyUI PixlStash is about to submit to."""
+    def watch(self, base_url: str | None) -> None:
+        """Point the probe at the ComfyUI PixlStash is about to submit to; at
+        none for one with no memory here to read."""
         with self._lock:
             if base_url != self._base_url:
                 self._base_url = base_url
@@ -116,7 +120,12 @@ class ComfyUIProbe:
     # ── reads ────────────────────────────────────────────────────────────
 
     def _get(self, path: str):
-        response = requests.get(f"{self._base_url}{path}", timeout=5, proxies=_NO_PROXY)
+        response = requests.get(
+            f"{self._base_url}{path}",
+            timeout=5,
+            allow_redirects=False,
+            proxies=_NO_PROXY,
+        )
         response.raise_for_status()
         return response.json()
 
@@ -136,6 +145,9 @@ class ComfyUIProbe:
             logger.debug(
                 "ComfyUI's stats at %s cannot be read: %s", self._base_url, exc
             )
+            value = None
+        if not isinstance(value, dict):
+            # JSON that is not an object is not ComfyUI's stats: no answer.
             value = None
         with self._lock:
             if generation == self._generation:
@@ -174,8 +186,9 @@ class ComfyUIProbe:
 
     def _device_row(self, max_age_s: float = STATS_TTL_S) -> dict | None:
         stats = self.stats(max_age_s)
-        devices = (stats or {}).get("devices") or []
-        return devices[0] if devices and isinstance(devices[0], dict) else None
+        devices = (stats or {}).get("devices")
+        first = devices[0] if isinstance(devices, list) and devices else None
+        return first if isinstance(first, dict) else None
 
     # ── TenantProbe ──────────────────────────────────────────────────────
 
@@ -219,13 +232,15 @@ class ComfyUIProbe:
             # No NVML to compare with (Metal, ROCm). A ComfyUI on a loopback
             # address shares this machine's one unmeasurable device.
             return UNMEASURED_DEVICE if loopback else None
-        name = str(first.get("name") or "")
-        total = int(first.get("vram_total") or 0) // _MB
+        name, _ = comfyui_device([first])
+        total = _mb(first.get("vram_total")) or 0
+        # ComfyUI's name has its whitespace collapsed; NVML's, read from the
+        # same driver, is collapsed the same way to compare.
         candidates = [
             card
             for card in cards
             if card.name
-            and card.name in name
+            and " ".join(card.name.split()) == name
             and abs(card.total_mb - total) <= SAME_CARD_TOTAL_TOLERANCE_MB
         ]
         if not candidates:
@@ -251,7 +266,7 @@ class ComfyUIProbe:
             row = first if attempt == 0 else self._device_row(max_age_s=0.0)
             if row is None:
                 return _UNREAD
-            free = int(row.get("vram_free") or 0) // _MB
+            free = _mb(row.get("vram_free")) or 0
             readings = {card.uuid: card for card in ledger().devices(max_age_s=0.0)}
             candidates = [
                 card
@@ -279,10 +294,8 @@ class ComfyUIProbe:
         if row is None:
             return None
         held = self._process_mb()
-        if row.get("torch_vram_total") is None:
-            usage = held
-        else:
-            usage = max(int(row.get("torch_vram_total") or 0) // _MB, held or 0)
+        allocated = _mb(row.get("torch_vram_total"))
+        usage = held if allocated is None else max(allocated, held or 0)
         with self._lock:
             if usage is not None and generation == self._generation:
                 self._floor_mb = (
@@ -481,9 +494,15 @@ class ComfyUIProbe:
                 f"{self._base_url}/free",
                 json={"unload_models": True, "free_memory": True},
                 timeout=10,
+                allow_redirects=False,
                 proxies=_NO_PROXY,
             )
-            response.raise_for_status()
+            # Not raise_for_status(), which lets a 3xx through: a redirect is
+            # not followed, so it freed nothing.
+            if response.status_code >= 300:
+                raise requests.HTTPError(
+                    f"{response.status_code} {response.reason}", response=response
+                )
         except requests.RequestException as exc:
             logger.warning(
                 "ComfyUI at %s could not be asked to free memory: %s",
@@ -510,6 +529,47 @@ class ComfyUIProbe:
             last,
         )
         return max(0, before - last)
+
+
+def _mb(value) -> int | None:
+    """A ``/system_stats`` byte figure in MB, or None when it is not a finite
+    number: ComfyUI's JSON may carry NaN or Infinity, which ``int()`` refuses."""
+    if isinstance(value, (int, float)) and math.isfinite(value):
+        return int(value) // _MB
+    return None
+
+
+# ComfyUI names a device "cuda:0 NVIDIA GeForce RTX 4090 : cudaMallocAsync":
+# the torch device first, the allocator last.
+_SHARED_MEMORY_DEVICES = {"cpu": "CPU", "mps": "Apple silicon"}
+_DEVICE_NAME_RE = re.compile(r"^(?:\w+:\d+\s+)?(.*?)(?:\s+:\s+\S+)?$")
+_DEVICE_NAME_MAX = 200
+
+
+def comfyui_device(devices) -> tuple[str | None, int | None]:
+    """The card ComfyUI runs on, from ``/system_stats`` ``devices``.
+
+    ``(name, vram_mb)`` of the first device, the name without the torch device
+    and the allocator; no size for a ComfyUI on the CPU or Apple silicon, whose
+    ``vram_total`` is the machine's RAM; ``(None, None)`` when not listed.
+    """
+    first = devices[0] if isinstance(devices, list) and devices else None
+    if not isinstance(first, dict):
+        return None, None
+    # Both report the machine's RAM as vram_total.
+    if first.get("type") in _SHARED_MEMORY_DEVICES:
+        return _SHARED_MEMORY_DEVICES[first["type"]], None
+    # Capped first: the regex is quadratic on a long run of spaces (CodeQL #137).
+    # Whitespace is then collapsed, because the regex's ``.`` stops at a line
+    # break and a name with one inside it would not match at all.
+    raw_name = " ".join(str(first.get("name") or "")[:_DEVICE_NAME_MAX].split())
+    name = _DEVICE_NAME_RE.match(raw_name).group(1)
+    total = first.get("vram_total")
+    # JSON allows NaN and Infinity, which int() refuses; a size at or below
+    # zero is an error state, not a card.
+    known = isinstance(total, (int, float)) and math.isfinite(total) and total > 0
+    vram_mb = int(total) // (1024 * 1024) if known else None
+    return name or None, vram_mb or None
 
 
 def _ttl(value, max_age_s: float) -> float:
@@ -588,5 +648,7 @@ def probe(client_id: str, base_url: str | None = None) -> ComfyUIProbe:
             _probe = ComfyUIProbe(client_id)
             arbiter().register_probe(Tenant.COMFYUI, _probe)
     if base_url:
-        _probe.watch(base_url)
+        # Comfy Cloud runs on its own machines: nothing of it is on a card
+        # here, and its address answers none of these reads.
+        _probe.watch(None if comfy_cloud.is_cloud(base_url) else base_url)
     return _probe
