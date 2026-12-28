@@ -473,13 +473,16 @@ class ResourceArbiter:
             return None
         most_mb = reading.total_mb - safety_margin_mb(reading.total_mb)
         if need_mb > most_mb:
-            return f"PixlStash can use at most {most_mb} MB of this GPU"
+            return (
+                f"PixlStash can use at most {most_mb} MB of this GPU. Choose a "
+                "smaller model"
+            )
         cap_mb = self._pixlstash_cap_mb
         if cap_mb is not None and need_mb > cap_mb:
             return (
                 f"PixlStash's VRAM limit is {cap_mb} MB. Raise the limit to at least "
-                f"{math.ceil(need_mb / 1024)} GB in Settings, under GPU & compute, "
-                "or use a smaller model"
+                f"{math.ceil(need_mb / 1024)} GB in Settings, under GPU & compute. "
+                "If Settings does not offer that much, choose a smaller model"
             )
         return None
 

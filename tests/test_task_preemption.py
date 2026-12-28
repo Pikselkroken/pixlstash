@@ -252,9 +252,20 @@ def test_a_task_refused_gpu_memory_waits_off_the_queue_and_runs_later():
 @pytest.mark.parametrize(
     ("need_mb", "said"),
     [
-        (10048, ["limit is 4096 MB. Raise the limit to at least 10 GB in Settings"]),
+        # On a smaller card Settings stops below 10 GB; the text holds there too.
+        (
+            10048,
+            [
+                "limit is 4096 MB. Raise the limit to at least 10 GB in Settings, "
+                "under GPU & compute. If Settings does not offer that much, choose "
+                "a smaller model."
+            ],
+        ),
         # No limit helps here, so none is suggested.
-        (30000, ["PixlStash can use at most 23348 MB of this GPU."]),
+        (
+            30000,
+            ["PixlStash can use at most 23348 MB of this GPU. Choose a smaller model."],
+        ),
         # Waits for its turn: another task holds the room for now.
         (3000, []),
     ],
@@ -277,7 +288,8 @@ def test_a_task_that_no_wait_can_start_says_so_once(caplog, need_mb, said):
     warnings = [r.getMessage() for r in caplog.records if r.levelname == "WARNING"]
     assert len(warnings) == len(said)
     for warning, text in zip(warnings, said):
-        assert f"{task.id} (TagTask)" in warning
+        # Only the GPU is ruled out: short of RAM now, it may still move to the CPU.
+        assert f"{task.id} (TagTask) cannot start on the GPU" in warning
         assert f"needs {need_mb} MB" in warning
         assert text in warning
 

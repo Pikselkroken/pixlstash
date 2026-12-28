@@ -550,7 +550,8 @@ class StartupChecks:
             )
             outcome.warnings.append(
                 f"{card_problem}. The models will run on CPU{setting}. JoyCaption "
-                "has its own GPU build and can still use the GPU."
+                "has its own GPU build. It can still use a card with 10 GB or more "
+                "if PixlStash's VRAM limit is at least 8 GB."
             )
         elif "CUDAExecutionProvider" not in providers:
             provider_list = ", ".join(providers) if providers else "none"

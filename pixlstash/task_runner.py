@@ -442,8 +442,8 @@ class TaskRunner:
             # Once per task: it is asked again every few seconds.
             task._told_never_fits = True
             logger.warning(
-                "Task %s (%s) cannot start, however long it waits: it needs %s MB "
-                "of GPU memory, and %s.",
+                "Task %s (%s) cannot start on the GPU, however long it waits: it "
+                "needs %s MB of GPU memory, and %s.",
                 task.id,
                 task.type,
                 need_mb,
