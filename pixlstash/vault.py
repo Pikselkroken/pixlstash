@@ -115,12 +115,16 @@ from pixlstash.utils.path_utils import (
 )
 from pixlstash.utils.reference_folder_validator import (
     OwnFolders,
+    ReferenceLinkRefused,
     folder_holding,
+    folder_keys,
     leads_elsewhere,
     open_reference_picture,
+    own_folder_overlap,
     reference_link_refusal,
     replaced_root_refusal,
     stored_root_refusal,
+    validate_reference_root,
 )
 from pixlstash.tasks.missing_saved_recipe_workflow_finder import (
     MissingSavedRecipeWorkflowFinder,
@@ -131,6 +135,23 @@ from pixlstash.services.model_folder_scanner import SHELF_MODEL_SUFFIXES
 
 
 logger = get_logger(__name__)
+
+#: How long a reference folder that was not there is left unlooked-up by a
+#: cached thumbnail. Reading a path of another computer can take milliseconds
+#: (an automounter, a network share), and every thumbnail lists the reference
+#: folders. Nothing else uses the shortcut.
+MISSING_REFERENCE_FOLDER_RECHECK_S = 5
+
+
+class _OwnFoldersChanged(Exception):
+    """A folder of PixlStash's own is not the folder it was when looked up."""
+
+
+#: How long PixlStash's own folders are matched as they were looked up while
+#: their list stays the same, so a library moved and replaced by a link is
+#: seen without a restart.
+OWN_FOLDER_RECHECK_S = 300
+
 
 #: How long making room waits, on the arbiter's thread, for the GPU batch in
 #: flight to end and the models to unload; past it they unload when the batch
@@ -496,6 +517,12 @@ class Vault:
         # (§B4).
         self._hub = registered_hub
         self._library_uuid: Optional[str] = getattr(registered_library, "uuid", None)
+        # What the reference-folder checks compare with, kept until it changes:
+        # see _own_folder_checks and reference_folder_roots.
+        self._own_folder_cache: Optional[tuple] = None
+        self._root_checks: tuple = (None, {})
+        self._root_keys: dict[str, tuple] = {}
+        self._missing_roots: tuple[str, ...] = ()
         # Built after the hub and library are known: training runs live in the
         # hub, scoped to this library.
         self.training_service = self._build_training_service(disable_background_workers)
@@ -1069,9 +1096,9 @@ class Vault:
     ) -> Optional[str]:
         """Why the stored reference folder *folder* may not be used now, or ``None``.
 
-        The one answer for every use of a stored row: which roots a picture is
-        served, exported or deleted from (:meth:`reference_folder_roots`), the
-        scan, the filesystem watch, the caption files and the folder routes.
+        The one answer for the scan, the filesystem watch, the caption files,
+        the Scrapheap and the folder routes. :meth:`reference_folder_roots` gives
+        the same one, and keeps it while the folder leads to the same place.
         Asked each time, because the folder can be replaced by a link after it
         was added. Both forms of the path are checked: in Docker the stored host
         path does not exist, and its mapped form is where a link would lead.
@@ -1098,7 +1125,9 @@ class Vault:
                 return refusal
         return None
 
-    def reference_folder_roots(self, *, validated: bool = True) -> tuple[str, ...]:
+    def reference_folder_roots(
+        self, *, validated: bool = True, trust_missing_folders: bool = False
+    ) -> tuple[str, ...]:
         """Return the roots pictures may legitimately live under besides image_root.
 
         Each configured reference folder contributes its stored (host-side)
@@ -1121,6 +1150,12 @@ class Vault:
         that catches it.
 
         Args:
+            trust_missing_folders: Only for serving a thumbnail or another
+                bitmap already built from a picture, which never reads the
+                original. A folder that was missing at a look less than
+                :data:`MISSING_REFERENCE_FOLDER_RECHECK_S` ago is then not
+                looked up again. Every other caller (a delete, a read of the
+                original) leaves it False and has each folder looked up.
             validated: True (the default) drops any row that
                 :meth:`reference_root_refusal` refuses, for the allowlists: a
                 root that may not exist is not one a delete or a serve may
@@ -1162,26 +1197,199 @@ class Vault:
                 f"Could not read the reference folders of {self.image_root}: {exc}"
             ) from exc
 
-        own = OwnFolders(self.own_folders() if validated else ())
-        roots: list[str] = []
-        for folder in folders:
-            # Every consumer reads this as the set of places a file may be
-            # deleted from or served out of, so a stored row is checked here
-            # rather than trusted: a restored archive can carry any row it
-            # likes, the add-time check never ran on it, and a folder can be
-            # swapped for a link after it was added.
-            refusal = (
-                self.reference_root_refusal(folder, own=own) if validated else None
+        if not validated:
+            return self._judge_reference_folders(folders, None, {}, False, False)
+        try:
+            own = self._own_folder_checks()[1]
+            known = self._root_checks[1] if self._root_checks[0] is own else {}
+            return self._judge_reference_folders(
+                folders, own, known, trust_missing_folders, True
             )
-            if refusal:
-                logger.warning(
-                    "Not using reference folder %s as a library root: %s",
+        except _OwnFoldersChanged as changed:
+            logger.info(
+                "PixlStash's folder %s changed on disk since it was looked up; "
+                "looking PixlStash's folders up again",
+                changed,
+            )
+            self._own_folder_cache = None
+            # Believed as they are now looked up, so this cannot repeat.
+            return self._judge_reference_folders(
+                folders, self._own_folder_checks()[1], {}, trust_missing_folders, False
+            )
+
+    def _judge_reference_folders(
+        self,
+        folders: list[str],
+        own: Optional[OwnFolders],
+        known: dict,
+        trust_missing: bool,
+        verify: bool,
+    ) -> tuple[str, ...]:
+        """:meth:`reference_folder_roots` of these rows; *own* ``None`` keeps
+        every row, unchecked.
+
+        Raises:
+            _OwnFoldersChanged: With *verify*, a folder that refused a row was
+                no longer the folder it was when it was looked up.
+        """
+        checks: dict[tuple[str, str], tuple] = {}
+        roots: list[str] = []
+        root_keys: dict[str, tuple] = {}
+        missing: list[str] = []
+        for folder in folders:
+            forms = self._reference_folder_forms(folder)
+            mapped = forms[-1]
+            if own is not None:
+                check = self._reference_root_check(
                     folder,
-                    refusal,
+                    mapped,
+                    own,
+                    known.get((folder, mapped)),
+                    trust_missing,
+                    verify,
                 )
-                continue
-            roots.extend(self._reference_folder_forms(folder))
+                checks[(folder, mapped)] = check
+                keys, refusal, _, present, _ = check
+                if refusal:
+                    continue
+                root_keys.update(keys)
+                if not present:
+                    missing.extend(forms)
+            roots.extend(forms)
+        if own is not None:
+            self._root_checks = (own, checks)
+            self._root_keys = root_keys
+            self._missing_roots = tuple(missing)
         return tuple(roots)
+
+    def _own_folder_is_current(self, folder: str) -> bool:
+        """Whether *folder*, one of :meth:`data_folders`, is still matched on
+        what it was looked up with.
+
+        A deleted folder's file number is often given to the next folder made,
+        so a match with a kept number is believed only after this. Matches are
+        rare: one lookup of one folder each.
+        """
+        cached = self._own_folder_cache
+        return cached is None or folder_keys([folder])[folder] == cached[2].get(folder)
+
+    def _own_folders_changed(self) -> bool:
+        """Whether one of :meth:`data_folders` changed on disk since it was
+        looked up. If so they are looked up again at the next check."""
+        cached = self._own_folder_cache
+        if cached is None or folder_keys(cached[0]) == cached[2]:
+            return False
+        logger.info(
+            "PixlStash's folders changed on disk since they were looked up; "
+            "looking them up again"
+        )
+        self._own_folder_cache = None
+        return True
+
+    def in_missing_reference_folder(self, path: str) -> bool:
+        """Whether *path* lies in a reference folder that was not there when
+        :meth:`reference_folder_roots` last looked (an unplugged drive, a path
+        of another computer). Nothing is read from disk."""
+        target = os.path.normcase(os.path.normpath(path))
+        return any(
+            target == root or target.startswith(os.path.join(root, ""))
+            for root in map(os.path.normcase, self._missing_roots)
+        )
+
+    def _reference_root_check(
+        self,
+        folder: str,
+        mapped: str,
+        own: OwnFolders,
+        previous: Optional[tuple],
+        trust_missing: bool,
+        verify: bool,
+    ) -> tuple[dict[str, tuple], Optional[str], float, bool, Optional[str]]:
+        """Look up one reference folder, or reuse *previous*, its last lookup.
+
+        Every consumer reads the roots as the places a file may be deleted from
+        or served out of, so a stored row is checked rather than trusted: a
+        restored archive can carry any row it likes, the add-time check never
+        ran on it, and a folder can be swapped for a link after it was added.
+
+        Each folder is looked up on each call (one ``realpath`` and one
+        ``stat``), so one swapped for a link is judged again at once. Its
+        verdict is kept while it leads to the same folder, so the full check
+        runs, and a refusal or a missing folder is logged, once per change.
+        With *trust_missing*, a folder that was not there at a look less than
+        :data:`MISSING_REFERENCE_FOLDER_RECHECK_S` ago (an unplugged drive, a
+        path of another computer) is not looked up: a path the system must ask
+        a network or an automounter about made every cached thumbnail slow.
+
+        A refusal because the folder overlaps one of PixlStash's own is
+        believed, with *verify*, only once that folder is looked up again and
+        found unchanged (:meth:`_own_folder_is_current`).
+
+        Returns:
+            What :func:`folder_holding` matches the folder and its mapped form
+            on, why it is no root (or ``None``), when it was looked up, whether
+            the folder was there, and the folder of PixlStash's own it overlaps.
+
+        Raises:
+            _OwnFoldersChanged: That folder of PixlStash's own changed.
+        """
+        now = time.monotonic()
+        if (
+            trust_missing
+            and previous is not None
+            and not previous[3]
+            and now - previous[2] < MISSING_REFERENCE_FOLDER_RECHECK_S
+        ):
+            return previous
+        keys = folder_keys(dict.fromkeys((folder, mapped)))
+        # Without a file number the lookup failed, or the filesystem has none:
+        # only then is the folder asked about once more.
+        present = len(keys[mapped]) > 1 or os.path.exists(mapped)
+        if previous is not None and previous[0] == keys and previous[3] == present:
+            holder = previous[4]
+            if (
+                verify
+                and holder is not None
+                and not self._own_folder_is_current(holder)
+            ):
+                raise _OwnFoldersChanged(holder)
+            return keys, previous[1], now, present, holder
+        refusal = validate_reference_root(folder)
+        holder = None
+        if not refusal:
+            # In Docker the stored host path does not exist; its mapped form is
+            # where a link would lead.
+            holder = own.holder(folder) or (
+                own.holder(mapped) if mapped != folder else None
+            )
+            if holder is not None:
+                if verify and not self._own_folder_is_current(holder):
+                    raise _OwnFoldersChanged(holder)
+                refusal = own_folder_overlap(holder)
+            else:
+                # A link into the folder of server-config.json, which a
+                # reference folder may lie in but not lead into.
+                refusal = next(
+                    filter(
+                        None,
+                        (
+                            validate_reference_root(form, self.data_folders)
+                            for form in keys
+                        ),
+                    ),
+                    None,
+                )
+        if refusal:
+            logger.warning(
+                "Not using reference folder %s as a library root: %s", folder, refusal
+            )
+        elif not present:
+            logger.warning(
+                "Reference folder %s is not on this computer now. Its pictures "
+                "keep their cached thumbnails.",
+                mapped,
+            )
+        return keys, refusal, now, present, holder
 
     def own_folders(self) -> list[str]:
         """Every folder PixlStash keeps its own files in.
@@ -1290,10 +1498,42 @@ class Vault:
         Raises:
             LibraryRootsUnavailable: The hub's library list could not be read.
         """
-        folders = self.own_folders()
+        return list(self._own_folder_checks()[0])
+
+    def _own_folder_checks(self) -> tuple[tuple[str, ...], OwnFolders, dict]:
+        """:meth:`data_folders`, and how the reference-folder checks match them.
+
+        Every read of a reference picture compares it with these folders, and
+        looking each one up resolves and reads every folder above it. That cost
+        more than the read itself, and far more for a hub that names folders of
+        another computer. So the lookup is kept while the list stays the same:
+        the hub's list is read every time, and a changed list is looked up anew.
+        The folders are also looked up again every :data:`OWN_FOLDER_RECHECK_S`.
+
+        Returns:
+            The data folders, :class:`OwnFolders` of :meth:`own_folders`, and
+            :func:`folder_keys` of the data folders.
+
+        Raises:
+            LibraryRootsUnavailable: The hub's library list could not be read.
+        """
+        own = self.own_folders()
+        data = tuple(own)
         if self._server_config_path:
-            folders.append(os.path.dirname(os.path.abspath(self._server_config_path)))
-        return folders
+            data += (os.path.dirname(os.path.abspath(self._server_config_path)),)
+        cached = self._own_folder_cache
+        now = time.monotonic()
+        if cached is None or cached[0] != data:
+            cached = (data, OwnFolders(own), folder_keys(data), now)
+        elif now - cached[3] > OWN_FOLDER_RECHECK_S:
+            # A folder moved away and replaced by a link leads elsewhere now.
+            # Unchanged keys keep the same OwnFolders, and so the reference
+            # folders' verdicts.
+            keys = folder_keys(data)
+            own_folders = cached[1] if keys == cached[2] else OwnFolders(own)
+            cached = (data, own_folders, keys, now)
+        self._own_folder_cache = cached
+        return cached[:3]
 
     def picture_link_refusal(
         self, path: str, reference_folders: Optional[tuple[str, ...]] = None
@@ -1318,7 +1558,15 @@ class Vault:
             return None
         if reference_folders is None:
             reference_folders = self.reference_folder_roots()
-        return reference_link_refusal(path, self.data_folders(), reference_folders)
+        for _ in range(2):
+            data, _, known = self._own_folder_checks()
+            known = {**known, **self._root_keys}
+            refusal = reference_link_refusal(path, data, reference_folders, known)
+            # A refusal by a kept file number is believed once the folders are
+            # looked up again unchanged; a second refusal is by fresh ones.
+            if refusal is None or not self._own_folders_changed():
+                return refusal
+        return refusal
 
     def open_picture(self, path: str) -> BinaryIO:
         """Open the picture at *path* to read, refused as
@@ -1336,8 +1584,19 @@ class Vault:
                 not be read.
         """
         if not lexically_within(path, (self.image_root,)):
+            roots = self.reference_folder_roots()
+            data, _, known = self._own_folder_checks()
+            try:
+                return open_reference_picture(
+                    path, data, roots, {**known, **self._root_keys}
+                )
+            except ReferenceLinkRefused:
+                # Believed once the folders are looked up again unchanged.
+                if not self._own_folders_changed():
+                    raise
+            data, _, known = self._own_folder_checks()
             return open_reference_picture(
-                path, self.data_folders(), self.reference_folder_roots()
+                path, data, roots, {**known, **self._root_keys}
             )
         return open_resolved(path)
 
@@ -1362,6 +1621,24 @@ class Vault:
         Returns:
             The path to open, or ``None``.
         """
+        return self._picture_path(stored_path, cached_bitmap=False)
+
+    def cached_bitmap_source(self, stored_path: Optional[str]) -> Optional[str]:
+        """:meth:`library_picture_path` for serving a bitmap already built from
+        the picture (a thumbnail, a storyboard, a waveform, a video copy).
+
+        The one difference: a picture in a reference folder that was missing at
+        a look less than :data:`MISSING_REFERENCE_FOLDER_RECHECK_S` ago answers
+        its path with no folder looked up and no link walked. Such a route only
+        compares times with the path; it reads the original through
+        :meth:`open_picture`, which does both. Never read a file by this path.
+        """
+        return self._picture_path(stored_path, cached_bitmap=True)
+
+    def _picture_path(
+        self, stored_path: Optional[str], cached_bitmap: bool
+    ) -> Optional[str]:
+        """:meth:`library_picture_path`, or :meth:`cached_bitmap_source`."""
         joined = ImageUtils.resolve_picture_path(self.image_root, stored_path)
         if not joined:
             return None
@@ -1369,8 +1646,18 @@ class Vault:
         # checked is the value opened: a `..` through a symlinked component
         # would otherwise mean one path to the check and another to the read.
         resolved = os.path.normpath(joined)
+        if lexically_within(resolved, (self.image_root,)):
+            # The library's own file: no reference folder has a say in it.
+            return resolved
         try:
-            reference_folders = self.reference_folder_roots()
+            reference_folders = self.reference_folder_roots(
+                trust_missing_folders=cached_bitmap
+            )
+            within = lexically_within(resolved, (self.image_root, *reference_folders))
+            if cached_bitmap and within and self.in_missing_reference_folder(resolved):
+                # Nothing is read by this path, and asking a path of another
+                # computer about its links can take milliseconds per picture.
+                return resolved
             refusal = self.picture_link_refusal(resolved, reference_folders)
         except LibraryRootsUnavailable as exc:
             logger.warning(
@@ -1379,8 +1666,7 @@ class Vault:
                 exc,
             )
             return None
-        roots = (self.image_root, *reference_folders)
-        if lexically_within(resolved, roots) and refusal is None:
+        if within and refusal is None:
             return resolved
         logger.error(
             "Refusing picture %s: %s",
@@ -1453,16 +1739,22 @@ class Vault:
                 if folder_holding(self.image_root, [root]) is None
             ]
         target = real_path(path)
-        own = self.data_folders()
-        held = folder_holding(target, [*roots, *own])
-        if held is None or held[0] not in roots:
-            return None
-        if held[0] != self.image_root:
-            refusal = replaced_root_refusal(*held, own)
-            if refusal is not None:
+        for _ in range(2):
+            data, _, known = self._own_folder_checks()
+            held = folder_holding(target, [*roots, *data], {**known, **self._root_keys})
+            if held is not None and held[0] in roots:
+                if held[0] == self.image_root:
+                    return target
+                refusal = replaced_root_refusal(*held, data)
+                if refusal is None:
+                    return target
                 logger.error("Refusing picture %s: %s", path, refusal)
                 return None
-        return target
+            # Held by a folder of PixlStash's own: believed once the folders
+            # are looked up again unchanged.
+            if held is None or not self._own_folders_changed():
+                return None
+        return None
 
     def watch_reference_folder(self, folder_id: int, folder_path: str) -> None:
         """Start watching *folder_path* for reference folder *folder_id*.
