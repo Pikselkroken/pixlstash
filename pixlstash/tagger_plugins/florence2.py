@@ -42,11 +42,12 @@ logger = get_logger(__name__)
 
 FLORENCE_BATCH_SIZE_GPU = 32
 FLORENCE_BATCH_SIZE_CPU = 2
-# What a run needs on an NVIDIA card with the float32 exports: the loaded model
-# (`loaded_mb` below) plus the room the vision encoder works in, one picture at
-# a time. Measured with ONNX Runtime 1.32, for large-ft with one picture only.
-FLORENCE_BASE_VRAM_MB = 1800
-FLORENCE_LARGE_FT_VRAM_MB = 4600
+# What a run needs on an NVIDIA card, where the model computes in float16: this
+# for the loaded model and the room it works in, plus a figure below for each
+# answer. The sum is at least 50 MB more than the largest use measured on a 4 GB
+# card with ONNX Runtime 1.32, in a new process and after a short run.
+FLORENCE_BASE_VRAM_MB = 900
+FLORENCE_LARGE_FT_VRAM_MB = 1960
 # Beams detection, region captions and text reading decode with. Each beam is
 # an answer of its own in GPU memory; a caption is one answer.
 FLORENCE_NUM_BEAMS = 3
@@ -58,7 +59,12 @@ FLORENCE_MODEL_REVISION = "d59e079711c57174f29265539fb4cc9f0f335916"
 # pins a revision: an unpinned HuggingFace ref is a silent supply-chain change.
 # The `_mb` figures are what the VRAM gate charges before a batch runs; they
 # MUST follow the chosen variant or the gate under-counts and we spill.
-# `answer_mb` is the memory one answer of up to about 600 tokens takes.
+# `answer_mb` is charged for one answer of a caption or a detection. The longest
+# captions the settings allow, 512 tokens, took at most 99 MB each on Base (15 at
+# once) and 183 MB on large-ft (eight at once). Lower figures would put more
+# pages of text in a run than a small card has room for. `reading_answer_mb` is
+# charged for reading text. A full page reaches the 1024 tokens reading allows,
+# and each beam then took 155 MB on Base and 311 MB on large-ft.
 # `stage_depths` is the vision encoder's blocks per stage, which names the
 # constants florence2_runtime.channel_attention_scales corrects.
 FLORENCE_MODEL_VARIANTS: dict[str, dict] = {
@@ -66,8 +72,9 @@ FLORENCE_MODEL_VARIANTS: dict[str, dict] = {
         "model": "onnx-community/Florence-2-base",
         "revision": FLORENCE_MODEL_REVISION,
         "vram_mb": FLORENCE_BASE_VRAM_MB,
-        "loaded_mb": 1330,
-        "answer_mb": 100,
+        "loaded_mb": 715,
+        "answer_mb": 130,
+        "reading_answer_mb": 160,
         "stage_depths": (1, 1, 9, 1),
         "label": "Base (0.23B, ~0.5 GB)",
     },
@@ -75,8 +82,9 @@ FLORENCE_MODEL_VARIANTS: dict[str, dict] = {
         "model": "onnx-community/Florence-2-large-ft",
         "revision": "04ace74913c28d7ec94af32cee5c111a10126b6f",
         "vram_mb": FLORENCE_LARGE_FT_VRAM_MB,
-        "loaded_mb": 3270,
-        "answer_mb": 250,
+        "loaded_mb": 1650,
+        "answer_mb": 240,
+        "reading_answer_mb": 320,
         "stage_depths": (1, 1, 9, 1),
         "label": "Large fine-tuned (0.77B, ~1.6 GB)",
     },
@@ -345,20 +353,33 @@ class Florence2Service:
             )
         return max(1, base_batch)
 
-    def estimated_vram_mb(self, answers: int) -> int:
+    def _pictures_per_run(self, num_beams: int) -> int:
+        """Return how many pictures go through the model at once on the GPU.
+
+        The batch size counts answers, and a beam is one each. The beams of a
+        picture run together, so one picture runs however many it has.
+        """
+        return max(1, self.description_batch_size() // num_beams)
+
+    def estimated_vram_mb(
+        self, pictures: int, num_beams: int = 1, reading: bool = False
+    ) -> int:
         """Return the GPU memory a run needs beyond what the model holds now.
 
         A loaded model still needs its workspace: it is given back to the card
         after every run (see ``accelerator.shrink_after_run``).
 
         Args:
-            answers: Pictures times beams. Capped at the batch size, because
-                no more are in memory at once.
+            pictures: Capped at what one run takes, because no more are in
+                memory at once.
+            num_beams: Beams the task decodes with, each an answer of its own.
+            reading: The run reads text, whose answers are longer.
         """
         spec = FLORENCE_MODEL_VARIANTS[self._model_variant]
-        answers = min(max(1, int(answers or 1)), self.description_batch_size())
+        at_once = min(max(1, int(pictures or 1)), self._pictures_per_run(num_beams))
+        answer_mb = spec["reading_answer_mb" if reading else "answer_mb"]
         held_mb = spec["loaded_mb"] if self.is_loaded() else 0
-        return self._base_vram_mb - held_mb + spec["answer_mb"] * answers
+        return self._base_vram_mb - held_mb + answer_mb * num_beams * at_once
 
     def state_info(self) -> dict:
         """Return a dict of observable service state for diagnostics."""
@@ -694,8 +715,7 @@ class Florence2Service:
 
                 per_run = len(valid_items)
                 if is_accelerated(self._model_device):
-                    # The batch size counts answers, and a beam is one each.
-                    per_run = max(1, self.description_batch_size() // num_beams)
+                    per_run = self._pictures_per_run(num_beams)
                 generated_texts = []
                 for start in range(0, len(valid_items), per_run):
                     generated_texts += model.generate(

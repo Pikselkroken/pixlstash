@@ -28,7 +28,7 @@ from pixlstash.tagger_plugins.florence2 import (
     FLORENCE_MODEL_VARIANTS,
     _resize_to_max_dim,
 )
-from pixlstash.utils.accelerator import onnx_execution_providers
+from pixlstash.utils.accelerator import onnx_execution_providers, onnx_run_failures
 from pixlstash.utils.model_utils import hub_files_local_first
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
@@ -348,6 +348,7 @@ def test_the_published_decoder_opens_once_its_outputs_are_corrected(tmp_path):
             "encoder_hidden_states": picture,
             "encoder_attention_mask": np.ones((1, 2), np.int64),
             "use_cache_branch": np.array([False]),
+            "cache_order": np.arange(1),
         },
     )
     assert np.array_equal(logits, token)
@@ -369,12 +370,22 @@ def _make_another_output(choice: onnx.NodeProto) -> None:
     choice.attribute[0].g.node[1].output[0] = "other"
 
 
+def _read_the_cache_in_a_branch(choice: onnx.NodeProto) -> None:
+    choice.attribute[0].g.node[1].input[0] = PAST[0]
+
+
 @pytest.mark.parametrize(
-    "change", [_name_the_outputs, _swap_two_outputs, _make_another_output]
+    "change",
+    [
+        _name_the_outputs,
+        _swap_two_outputs,
+        _make_another_output,
+        _read_the_cache_in_a_branch,
+    ],
 )
 def test_a_decoder_that_is_wrong_in_another_way_is_refused(tmp_path, change):
-    """A new export must be looked at. Renamed blindly, it could open and hand
-    out keys as values."""
+    """A new export must be looked at. Changed blindly, it could open and hand
+    out keys as values, or mix the cache of two beams."""
     model = _float16_decoder()
     (choice,) = (node for node in model.graph.node if node.op_type == "If")
     change(choice)
@@ -382,6 +393,19 @@ def test_a_decoder_that_is_wrong_in_another_way_is_refused(tmp_path, change):
     onnx.save(model, path)
 
     with pytest.raises(ValueError, match="is not the Florence-2 decoder"):
+        runtime.corrected_decoder(str(path))
+
+
+def test_a_decoder_whose_cache_has_another_name_is_refused(tmp_path):
+    """Its rows would not be put in order, so a beam would go on from the words
+    of another one."""
+    model = _float16_decoder()
+    for value in model.graph.input:
+        value.name = value.name.replace(".decoder.", ".self.")
+    path = tmp_path / "decoder.onnx"
+    onnx.save(model, path)
+
+    with pytest.raises(ValueError, match="does not read its cache"):
         runtime.corrected_decoder(str(path))
 
 
@@ -434,6 +458,14 @@ def test_cpu_sessions_run_without_the_arena_and_the_memory_pattern(providers, le
 
     assert options.enable_cpu_mem_arena is not lean
     assert options.enable_mem_pattern is not lean
+
+
+def test_the_weights_stay_out_of_the_arena_on_a_card():
+    """The arena grows in doubling blocks: 180 MB more was taken, unused."""
+    options = runtime._session_options(ort, CUDA)
+
+    key = "session.use_device_allocator_for_initializers"
+    assert options.get_session_config_entry(key) == "1"
 
 
 def test_every_session_of_a_cpu_model_is_lean(base_model):
@@ -493,11 +525,45 @@ def test_no_session_repeats_a_failed_run_on_the_cpu_by_itself(base_model):
         assert getattr(base_model, name)._enable_fallback is False, name
 
 
+class _Binding:
+    """One run of the stand-in session: what it was given and has to make."""
+
+    def __init__(self):
+        self.inputs, self.outputs, self.options = {}, {}, None
+
+    def bind_cpu_input(self, name, value) -> None:
+        self.inputs[name] = value
+
+    bind_ortvalue_input = bind_cpu_input
+
+    def bind_output(self, name, device) -> None:
+        self.outputs[name] = device
+
+    def clear_binding_inputs(self) -> None:
+        """Keeps them: the tests read what each run was given."""
+
+    def get_outputs(self) -> list:
+        rows = len(self.inputs["inputs_embeds"])
+        made = np.zeros((rows, 1, 40), np.float32)
+        return [ort.OrtValue.ortvalue_from_numpy(made) for _ in self.outputs]
+
+
 class _Session:
     """Stands in for an ONNX Runtime session, on the providers asked for."""
 
     def __init__(self, _model, sess_options, providers):
         self.asked = providers
+        self.runs = []
+
+    def run(self, _names, feeds) -> list:
+        return [np.zeros((*feeds["input_ids"].shape, 2), np.float32)]
+
+    def io_binding(self) -> _Binding:
+        return _Binding()
+
+    def run_with_iobinding(self, binding, options) -> None:
+        binding.options = options
+        self.runs.append(binding)
 
     def get_providers(self) -> list[str]:
         return [p if isinstance(p, str) else p[0] for p in self.asked]
@@ -564,6 +630,74 @@ def test_only_the_encoders_grow_their_arena_by_exact_blocks(tmp_path, monkeypatc
     assert model._decoder.asked == [("CUDAExecutionProvider", given), *CPU]
 
 
+def _encoded(rows: int, length: int) -> runtime._Encoded:
+    """What the decoder of a small model reads: every number is different."""
+    hidden = np.arange(rows * length * 2, dtype=np.float32).reshape(rows, length, 2)
+    return runtime._Encoded(hidden=hidden, mask=np.ones((rows, length), np.int64))
+
+
+def test_the_cache_stays_on_the_card(tmp_path, monkeypatch):
+    """Copied to memory and back at every token, it was most of the time and
+    the memory of a long answer. The picture is read at the first token only.
+    Each run hands its workspace back. The last one is as small as can be: it
+    is there to hand back the cache."""
+    monkeypatch.setattr(ort, "InferenceSession", _Session)
+    model = _small_model(tmp_path, CUDA)
+    monkeypatch.setattr(model, "_encode", lambda images, prompt: _encoded(2, 4))
+
+    model.generate([Image.new("RGB", (8, 8))] * 2, "<OD>", max_new_tokens=3)
+
+    runs = model._decoder.runs
+    first, second, third, _last = runs
+    cache = dict.fromkeys(DECODER_OUTPUTS[1:], "cuda")
+    assert first.outputs == {"logits": "cpu", **cache}
+    assert second.outputs == {name: first.outputs[name] for name in DECODER_OUTPUTS[:3]}
+    assert third.outputs == second.outputs
+    pictures = [run.inputs["encoder_hidden_states"].shape for run in runs]
+    assert pictures == [(2, 4, 2), (2, 0, 2), (2, 0, 2), (1, 1, 2)]
+    key = "memory.enable_memory_arena_shrinkage"
+    assert [run.options.get_run_config_entry(key) for run in runs] == ["gpu:0"] * 4
+
+
+def test_a_step_goes_on_from_the_rows_it_is_given(tmp_path):
+    """Wrong if a beam goes on from the words of another one."""
+    model = _small_model(tmp_path, CPU)
+    encoded = _encoded(2, 3)
+
+    _, past = model._step(encoded, np.array([3, 4]), None, np.arange(2))
+    logits, past = model._step(encoded, np.array([5, 6]), past, np.array([1, 0]))
+
+    assert past[PAST[0]].numpy()[:, 0, :, 0].tolist() == [[4, 5], [3, 6]]
+    assert logits.tolist() == [[5, 50], [6, 60]]
+    assert np.array_equal(past[PAST[2]].numpy()[:, 0], encoded.hidden)
+
+
+def test_a_finished_step_lets_go_of_what_it_was_given(tmp_path, monkeypatch):
+    """The new cache keeps its run alive. A run that still has its inputs keeps
+    the cache of the step before as well: 300 MB more for a page of text."""
+    model = _small_model(tmp_path, CPU)
+    runs, new_run = [], model._decoder.io_binding
+    monkeypatch.setattr(
+        model._decoder, "io_binding", lambda: runs.append(new_run()) or runs[-1]
+    )
+
+    model._step(_encoded(1, 3), np.array([3]), None, np.arange(1))
+
+    with pytest.raises(RuntimeError, match="Missing Input"):
+        model._decoder.run_with_iobinding(runs[0])
+
+
+def test_a_failed_decoder_run_raises_an_error_the_service_knows(tmp_path):
+    """It moves the model to the CPU for ONNX Runtime's own errors. ONNX Runtime
+    raises a plain RuntimeError from a run with bound inputs."""
+    model = _small_model(tmp_path, CPU)
+    encoded = _encoded(1, 3)
+    _, past = model._step(encoded, np.array([3]), None, np.arange(1))
+
+    with pytest.raises(onnx_run_failures(), match="Gather"):
+        model._step(encoded, np.array([4]), past, np.array([7]))
+
+
 def test_the_vision_encoder_gets_one_picture_at_a_time(base_model, monkeypatch):
     """On an NVIDIA card each further picture in a run needs 950 MB more."""
     sizes = []
@@ -588,8 +722,8 @@ def test_the_fixed_keys_and_values_are_handed_over_once(base_model):
     encoded = base_model._encode(
         [Image.new("RGB", (64, 64))], runtime.construct_prompt("<OD>")
     )
-    _, first = base_model._step(encoded, np.array([2]), None)
-    _, second = base_model._step(encoded, np.array([0]), first)
+    _, first = base_model._step(encoded, np.array([2]), None, np.arange(1))
+    _, second = base_model._step(encoded, np.array([0]), first, np.arange(1))
 
     fixed = [name for name in first if ".encoder." in name]
     assert fixed and all(isinstance(first[name], ort.OrtValue) for name in fixed)
@@ -674,18 +808,21 @@ def test_detection_labels_keep_only_ascii():
 _FILLER_TOKENS = range(6, 40)
 
 
-def _markov_model(table: dict[int, dict[int, float]]):
-    """A Florence2Onnx whose decoder picks the next token from the last one
-    alone. *table* gives the probability of each next token. What a row
-    leaves over is spread over filler tokens that lead nowhere: from them
-    every one of the 40 tokens is equally likely."""
+def _markov_model(table: dict[int | tuple, dict[int, float]]):
+    """A Florence2Onnx whose decoder picks the next token from the last one, or
+    from all the tokens in its cache if *table* has them. *table* gives the
+    probability of each next token. What a row leaves over is spread over
+    filler tokens that lead nowhere: from them every one of the 40 tokens is
+    equally likely."""
     model = object.__new__(runtime.Florence2Onnx)
     vocab = 40
 
-    def step(_encoded, tokens, past):
+    def step(_encoded, tokens, past, order):
         logits = np.zeros((len(tokens), vocab), dtype=np.float32)
-        for row, token in enumerate(tokens):
-            probs = table.get(int(token))
+        past = past or [()] * len(tokens)
+        past = [(*past[row], int(token)) for row, token in zip(order, tokens)]
+        for row, history in enumerate(past):
+            probs = table.get(history, table.get(history[-1]))
             if probs is None:
                 continue
             rest = max(1.0 - sum(probs.values()), 1e-12) / len(_FILLER_TOKENS)
@@ -693,7 +830,7 @@ def _markov_model(table: dict[int, dict[int, float]]):
             logits[row, list(_FILLER_TOKENS)] = np.log(rest)
             for nxt, prob in probs.items():
                 logits[row, nxt] = np.log(prob)
-        return logits, past or {}
+        return logits, past
 
     model._step = step
     return model
@@ -722,3 +859,21 @@ def test_beam_search_divides_by_the_generated_length(p_short, p_long, winner):
         encoded, max_new_tokens=6, num_beams=2
     )
     assert sequences[0].tolist() == winner
+
+
+def test_a_beam_goes_on_from_the_cache_of_the_beam_it_came_from():
+    """The beam "0 3" leads at first and "0 4 5" after it, so they trade places.
+    Wrong if a beam is then continued from the cache of the other one."""
+    table = {
+        0: {3: 0.6, 4: 0.4},
+        3: {5: 0.3},
+        4: {5: 0.9},
+        (2, 0, 4, 5): {2: 1.0},
+        (2, 0, 3, 5): {3: 1.0},
+    }
+
+    sequences = _markov_model(table)._beam_search(
+        _encoded(1, 1), max_new_tokens=6, num_beams=2
+    )
+
+    assert sequences[0].tolist() == [2, 0, 4, 5, 2]

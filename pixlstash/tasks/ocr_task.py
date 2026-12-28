@@ -95,8 +95,10 @@ class OcrTask(Florence2CpuSpillover, BaseTask):
             return max(
                 0,
                 self._engine.description_workflow.estimate_vram_mb(
-                    len(self._pictures) * FLORENCE_NUM_BEAMS,
+                    len(self._pictures),
                     plugin_name="florence2",
+                    num_beams=FLORENCE_NUM_BEAMS,
+                    reading=True,
                 ),
             )
         except Exception as exc:

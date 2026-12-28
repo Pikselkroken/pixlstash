@@ -171,7 +171,11 @@ def test_a_detection_run_replaces_only_the_boxes_of_pictures_it_answered_for():
 @pytest.mark.parametrize("task_class", [DetectionTask, OcrTask])
 def test_a_picture_is_charged_for_each_beam(task_class):
     """Each of the three beams keeps an answer of its own on the card."""
-    workflow = SimpleNamespace(estimate_vram_mb=lambda count, plugin_name: count)
+    workflow = SimpleNamespace(
+        estimate_vram_mb=lambda count, plugin_name, num_beams, reading=False: (
+            count * num_beams
+        )
+    )
     task = task_class(
         None,
         SimpleNamespace(description_workflow=workflow),
@@ -201,7 +205,7 @@ def test_a_batch_over_the_vram_limit_runs_on_the_cpu(
         device="cuda",
         tagger_settings={},
         description_workflow=SimpleNamespace(
-            estimate_vram_mb=lambda count, plugin_name: 4850
+            estimate_vram_mb=lambda count, plugin_name, num_beams, reading=False: 4850
         ),
     )
     arbiter, _fake, _usage = make()

@@ -15,6 +15,7 @@ from PIL import Image
 
 from pixlstash.inference import vram_budget
 from pixlstash.inference.engine import InferenceEngine
+from pixlstash.inference.workflows.description import DescriptionWorkflow
 from pixlstash.tagger_plugins import florence2
 from pixlstash.tagger_plugins.florence2 import (
     DEFAULT_FLORENCE_VARIANT,
@@ -24,6 +25,8 @@ from pixlstash.tagger_plugins.florence2 import (
     Florence2Plugin,
     Florence2Service,
 )
+from pixlstash.tasks.detection_task import DetectionTask
+from pixlstash.tasks.ocr_task import OcrTask
 from tests import arbiter_fakes
 
 
@@ -161,7 +164,10 @@ class TestVramGateFollowsTheVariant:
         svc.description_batch_size()
         assert seen == [expected]
 
-    def test_the_largest_batch_for_a_small_card_is_admitted_on_it(self, monkeypatch):
+    @pytest.mark.parametrize("variant", ["base", "large-ft"])
+    def test_the_largest_batch_for_a_small_card_is_admitted_on_it(
+        self, monkeypatch, variant
+    ):
         """Wrong if a batch is sized to use memory the scheduler keeps free:
         it refuses that batch, and every caption is made on the CPU."""
         monkeypatch.setattr(vram_budget, "query_total_vram_mb", lambda: 4096)
@@ -169,6 +175,7 @@ class TestVramGateFollowsTheVariant:
         budget = vram_budget.VramBudget("cuda")
         budget.set_budget_gb(4.0)
         svc = Florence2Service(device="cuda", vram_cap_fn=budget.limited_batch_cap)
+        svc.set_model_variant(variant)
         arbiter, _fake, _usage = arbiter_fakes.make(used_mb=300)
 
         assert svc.description_batch_size() > 1
@@ -177,10 +184,45 @@ class TestVramGateFollowsTheVariant:
 
     def test_a_loaded_model_is_charged_the_room_it_works_in(self):
         """The memory a run works in is given back after it, so the next run
-        needs it again: 580 MB for five captions on Base, measured."""
+        needs it again: 240 MB for one short caption on Base, measured."""
         svc = Florence2Service(device="cuda")
         svc._model = object()
-        assert 580 <= svc.estimated_vram_mb(5) < FLORENCE_BASE_VRAM_MB
+        assert 240 <= svc.estimated_vram_mb(1) < FLORENCE_BASE_VRAM_MB
+
+    @pytest.mark.parametrize(
+        "task_class, variant, count, card_mb, measured_mb",
+        [
+            (OcrTask, "base", 1, 4096, 1187),
+            (OcrTask, "base", 3, 4096, 2155),
+            (OcrTask, "large-ft", 1, 4096, 2865),
+            (OcrTask, "large-ft", 2, 6144, 3825),
+            (DetectionTask, "large-ft", 1, 4096, 2393),
+            (DetectionTask, "large-ft", 1, 3900, 2393),
+        ],
+    )
+    def test_a_run_with_beams_is_charged_what_it_takes(
+        self, monkeypatch, task_class, variant, count, card_mb, measured_mb
+    ):
+        """Measured on a 4 GB card: pages with the longest answer reading allows,
+        and detections of 450 tokens. Wrong if a page is charged like captions,
+        because its answers are longer. Wrong if the batch size limits the beams:
+        all three of a picture run, also where the batch is one or two. A card
+        never gives more than its size less the 1 GB that stays free."""
+        monkeypatch.setattr(vram_budget, "query_total_vram_mb", lambda: card_mb)
+        budget = vram_budget.VramBudget("cuda")
+        budget.set_budget_gb(card_mb / 1024)
+        engine = SimpleNamespace(
+            device="cuda",
+            florence_model_variant=variant,
+            florence_service=Florence2Service(
+                device="cuda", vram_cap_fn=budget.limited_batch_cap
+            ),
+        )
+        engine.description_workflow = DescriptionWorkflow(engine, image_root=None)
+        pictures = [SimpleNamespace(id=n, file_path="a.png") for n in range(count)]
+
+        need_mb = task_class(None, engine, pictures).estimated_vram_mb()
+        assert measured_mb <= need_mb <= card_mb - 1024
 
 
 class TestDeviceFallback:

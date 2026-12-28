@@ -226,7 +226,7 @@ def corrected_vision_encoder(
 
 
 def corrected_decoder(path: str) -> onnx.ModelProto:
-    """The decoder at *path* with the outputs of its two branches named right.
+    """The decoder at *path*, made to open and to reorder its own cache.
 
     The graph is one ``If``: a branch for the first token and one that reads
     the cache. The tool that turned the export into float16 gave what both
@@ -235,6 +235,11 @@ def corrected_decoder(path: str) -> onnx.ModelProto:
     is an outer scope value being returned directly". The ``If`` node lists the
     new names in the same order, so they are copied from there.
 
+    Beam search needs the cache of the last step in another order of rows. A
+    new input, ``cache_order``, holds the row to take for each new row, and
+    the graph takes them before it does anything else. So the cache never has
+    to leave the card.
+
     Args:
         path: The export's merged decoder.
 
@@ -242,11 +247,13 @@ def corrected_decoder(path: str) -> onnx.ModelProto:
         The graph and its weights.
 
     Raises:
-        ValueError: The file is not wrong in exactly this way. A new export
-            needs a look before anything in it is renamed.
+        ValueError: The file is not wrong in exactly this way, or an input of
+            the cache is not read in exactly one place. A new export needs a
+            look before anything in it is changed.
     """
-    # Local import: see backend_architecture §3, "ML import discipline".
+    # Local imports: see backend_architecture §3, "ML import discipline".
     import onnx
+    from onnx import helper
 
     model = onnx.load(path)
     names = [output.name for output in model.graph.output]
@@ -254,6 +261,9 @@ def corrected_decoder(path: str) -> onnx.ModelProto:
     branches = [attribute.g for node in choices for attribute in node.attribute]
     made = [name for node in choices for name in node.output]
     casts = {n.input[0]: n.output[0] for n in model.graph.node if n.op_type == "Cast"}
+    cache = [value.name for value in model.graph.input if ".decoder." in value.name]
+    nodes = [*model.graph.node, *(node for branch in branches for node in branch.node)]
+    readers = [node for node in nodes if {*cache} & {*node.input}]
     if (
         len(branches) != 2
         or [casts.get(name) for name in made] != names
@@ -262,15 +272,26 @@ def corrected_decoder(path: str) -> onnx.ModelProto:
             or not {*made} <= {name for node in branch.node for name in node.output}
             for branch in branches
         )
+        or not cache
+        or sorted(node.input[0] for node in readers) != sorted(cache)
     ):
         raise ValueError(
             f"{path} is not the Florence-2 decoder this version knows: its two "
-            "branches do not declare their outputs the way the published file does"
+            "branches do not declare their outputs, or it does not read its cache, "
+            "the way the published file does"
         )
     for branch in branches:
         for output, name in zip(branch.output, made, strict=True):
             output.name = name
             output.type.tensor_type.elem_type = onnx.TensorProto.FLOAT16
+    for node in readers:
+        node.input[0] += ".picked"
+    for name in cache:
+        pick = helper.make_node("Gather", [name, "cache_order"], [f"{name}.picked"])
+        model.graph.node.insert(0, pick)
+    model.graph.input.append(
+        helper.make_tensor_value_info("cache_order", onnx.TensorProto.INT64, [None])
+    )
     return model
 
 
@@ -506,7 +527,6 @@ class Florence2Onnx:
             i for i in self._decoder.get_inputs() if i.name == self._past_names[0]
         )
         self._heads, self._head_dim = int(sample.shape[1]), int(sample.shape[3])
-        self._float = np.float32
         self._decoder_memory = "cuda" if on_cuda(self._decoder) else "cpu"
         self._vision_run = shrink_after_run(ort, self._vision)
         self._encoder_run = shrink_after_run(ort, self._encoder)
@@ -544,6 +564,12 @@ class Florence2Onnx:
             sequences = self._beam_search(encoded, max_new_tokens, num_beams)
         else:
             sequences = self._greedy(encoded, max_new_tokens)
+        if self._decoder_run is not None:
+            # A run gives back only what nothing holds any more, and at the end
+            # of the last one its results were still held. This short run has
+            # next to none, so the card gets that memory back.
+            tiny = _Encoded(hidden=encoded.hidden[:1, :1], mask=encoded.mask[:1, :1])
+            self._step(tiny, np.zeros(1, np.int64), None, np.arange(1))
         return [
             self._tokenizer.decode(row.tolist(), skip_special_tokens=False)
             for row in sequences
@@ -578,59 +604,65 @@ class Florence2Onnx:
         )[0]
         return _Encoded(hidden=hidden, mask=mask)
 
-    def _empty_past(self, rows: int) -> dict:
-        empty = np.zeros((rows, self._heads, 0, self._head_dim), dtype=self._float)
-        return {name: empty for name in self._past_names}
-
     def _step(
-        self, encoded: _Encoded, tokens: np.ndarray, past: dict | None
+        self,
+        encoded: _Encoded,
+        tokens: np.ndarray,
+        past: dict | None,
+        order: np.ndarray,
     ) -> tuple[np.ndarray, dict]:
         """Run the decoder over one new token per row.
 
+        Args:
+            encoded: The pictures and prompts the decoder reads.
+            tokens: The last token of each row.
+            past: The cache the last step returned, ``None`` at the first.
+            order: For each row, the row of *past* that it goes on from.
+
         Returns:
             ``(logits, past)``: the next-token logits ``(rows, vocab)`` and the
-            key/value cache to pass back in. The keys and values for the
-            picture and the prompt are the larger part and never change, so
-            they are ``OrtValue``s that stay in the decoder's own memory. The
-            ones for the generated tokens are arrays.
+            key/value cache to pass back in. The cache stays on the device the
+            decoder runs on, in the session's own memory, which is given back
+            when the last ``OrtValue`` of it is gone and the session runs again.
         """
-        # Local import: see backend_architecture §3, "ML import discipline".
+        # Local imports: see backend_architecture §3, "ML import discipline".
         from onnxruntime import OrtValue
+        from onnxruntime.capi.onnxruntime_pybind11_state import RuntimeException
 
-        rows = tokens.shape[0]
+        first = past is None
+        if first:
+            empty = np.zeros((len(tokens), self._heads, 0, self._head_dim), np.float32)
+            past = dict.fromkeys(self._past_names, OrtValue.ortvalue_from_numpy(empty))
+        # The first step makes the keys and values of the picture and the
+        # prompt. They never change, and nothing reads the picture after it.
+        made = [name for name in self._past_names if first or ".encoder." not in name]
+        hidden = encoded.hidden if first else encoded.hidden[:, :0]
         embeds = self._embed.run(None, {"input_ids": tokens[:, None]})[0]
-        feeds = {
-            "inputs_embeds": embeds,
-            "encoder_hidden_states": encoded.hidden,
-            "encoder_attention_mask": encoded.mask,
-            "use_cache_branch": np.array([past is not None]),
-        }
-        feeds.update(past if past is not None else self._empty_past(rows))
-        outputs = self._decoder.run_with_ort_values(
-            None,
-            {
-                name: value
-                if isinstance(value, OrtValue)
-                else OrtValue.ortvalue_from_numpy(value)
-                for name, value in feeds.items()
-            },
-            self._decoder_run,
-        )
-        names = [o.name for o in self._decoder.get_outputs()]
-        logits = outputs[0].numpy()[:, -1, :].astype(np.float32)
-        new_past = {}
-        for name, value in zip(names[1:], outputs[1:]):
-            past_name = name.replace("present.", "past_key_values.")
-            if ".encoder." not in name:
-                new_past[past_name] = value.numpy()
-            elif past is None:
-                new_past[past_name] = OrtValue.ortvalue_from_numpy(
-                    value.numpy(), self._decoder_memory
-                )
-            else:
-                # The cached branch does not recompute these.
-                new_past[past_name] = past[past_name]
-        return logits, new_past
+
+        run = self._decoder.io_binding()
+        run.bind_cpu_input("inputs_embeds", embeds)
+        run.bind_cpu_input("encoder_hidden_states", hidden)
+        run.bind_cpu_input("encoder_attention_mask", encoded.mask)
+        run.bind_cpu_input("use_cache_branch", np.array([not first]))
+        run.bind_cpu_input("cache_order", order)
+        for name, value in past.items():
+            run.bind_ortvalue_input(name, value)
+        run.bind_output("logits", "cpu")
+        for name in made:
+            output = name.replace("past_key_values.", "present.")
+            run.bind_output(output, self._decoder_memory)
+        try:
+            self._decoder.run_with_iobinding(run, self._decoder_run)
+        except RuntimeError as error:
+            # ONNX Runtime reports a failed run this way only here. The service
+            # knows its own type, and moves the model to the CPU for it.
+            raise RuntimeException(str(error)) from error
+        logits, *values = run.get_outputs()
+        # The new cache keeps this run alive, and the run keeps its inputs:
+        # without this, the cache of the step before stays on the card too.
+        run.clear_binding_inputs()
+        past = {**past, **dict(zip(made, values, strict=True))}
+        return logits.numpy()[:, -1, :].astype(np.float32), past
 
     def _greedy(self, encoded: _Encoded, max_new_tokens: int) -> np.ndarray:
         rows = encoded.hidden.shape[0]
@@ -639,7 +671,7 @@ class Florence2Onnx:
         finished = np.zeros(rows, dtype=bool)
         past = None
         while sequences.shape[1] < max_length:
-            logits, past = self._step(encoded, sequences[:, -1], past)
+            logits, past = self._step(encoded, sequences[:, -1], past, np.arange(rows))
             scores = _process_scores(sequences, logits, max_length)
             next_tokens = scores.argmax(axis=-1)
             next_tokens = np.where(finished, PAD_TOKEN_ID, next_tokens)
@@ -682,11 +714,12 @@ class Florence2Onnx:
         top_k_mask = np.arange(keep) < k
         batch_offset = (np.arange(batch) * k)[:, None]
         past = None
+        cache_order = np.arange(batch * k)
         cur_len = decoder_prompt_len
 
         while True:
             flat = running[:, :, :cur_len].reshape(batch * k, cur_len)
-            logits, past = self._step(beam_encoded, flat[:, -1], past)
+            logits, past = self._step(beam_encoded, flat[:, -1], past, cache_order)
             log_probs = _process_scores(flat, _log_softmax(logits), max_length)
             vocab = log_probs.shape[-1]
             log_probs = log_probs.reshape(batch, k, vocab) + running_scores[:, :, None]
@@ -711,6 +744,8 @@ class Florence2Onnx:
             running = np.take_along_axis(top_sequences, carry[:, :, None], axis=1)
             running_scores = np.take_along_axis(carry_scores, carry, axis=1)
             running_generated = np.take_along_axis(top_generated, carry, axis=1)
+            # Beams only trade places within their picture. Its fixed keys and
+            # values are the same for all of them, so they need no new order.
             cache_order = (
                 np.take_along_axis(source, carry, axis=1) + batch_offset
             ).reshape(-1)
@@ -732,12 +767,6 @@ class Florence2Onnx:
             finished = np.take_along_axis(merged_finished, best, axis=1)
             generated = np.take_along_axis(merged_generated, best, axis=1)
 
-            # Beams only trade places within their picture, and its fixed keys
-            # and values are the same for all of them.
-            past = {
-                name: value[cache_order] if isinstance(value, np.ndarray) else value
-                for name, value in past.items()
-            }
             cur_len += 1
 
             best_possible = running_scores[:, 0] / (

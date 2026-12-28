@@ -209,19 +209,19 @@ implement them (issue #967 wired both; older guides say they are never called):
 - **`estimated_vram_mb()` is asked before a batch runs**, when your plugin is the active
   description plugin or the active tag plugin. `image_count` is already capped at your
   `effective_batch_size(parameters)`. On the tag side a 0 is billed the host's default
-  of 256 MiB rather than the Florence-2 figure below, so the same advice holds: a GPU
+  of 256 MiB rather than the 1.9 GB below, so the same advice holds: a GPU
   model should return what it will occupy.
 
   **0 has two meanings and the host has to guess.** `TaggerPlugin.estimated_vram_mb`
   documents 0 as "CPU-only", and 0 is also what the default returns for a plugin that
   never overrode the method. On a CUDA engine the host cannot distinguish them, so it
-  reads any 0 as *no answer* and charges the Florence-2 figure instead — around 1.9 GB
-  for `base`, 4.9 GB for `large-ft`. Which way that hurts depends on which you meant:
+  reads any 0 as *no answer* and charges a guess of about 1.9 GB. Which way that hurts
+  depends on which you meant:
 
   | You return | You meant | What actually happens |
   |---|---|---|
-  | 0 (no override) | "I haven't thought about it" | Billed the Florence figure. Fine for a small model, badly wrong for a big one. |
-  | 0 (CPU-only model) | "I need no VRAM" | Billed the Florence figure anyway. Harmless over-charge: your batch may wait, it will not break. |
+  | 0 (no override) | "I haven't thought about it" | Billed the guess. Fine for a small model, badly wrong for a big one. |
+  | 0 (CPU-only model) | "I need no VRAM" | Billed the guess anyway. Harmless over-charge: your batch may wait, it will not break. |
   | 0 (GPU model, not loaded yet) | "nothing is resident *right now*" | **The dangerous one.** Billed ~2 GB for the several you may be about to allocate, and another model is scheduled alongside you. |
   | a real figure | "this is what I will occupy" | Budgeted correctly. |
 

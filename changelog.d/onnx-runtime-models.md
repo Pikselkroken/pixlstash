@@ -18,13 +18,11 @@
   for Base or 1.6 GB for Large fine-tuned. The old models,
   `florence-community/Florence-2-base` and
   `florence-community/Florence-2-large-ft`, are no longer used and can be
-  deleted in the Models tab. On a GPU it uses more memory than before: about
-  1.9 GB for Base and 4.9 GB for Large fine-tuned. If your VRAM limit is lower
-  than that, descriptions, Segment and text reading run on the CPU.
-  The default limit is 4 GB on cards with up to 8 GB. On such a card, Large
-  fine-tuned runs on the CPU, which is slower, unless you raise the limit to
-  6 GB. On cards with 6 GB the setting stops at 4 GB, so Large fine-tuned
-  always runs on the CPU there.
+  deleted in the Models tab. On an NVIDIA GPU it needs about 1 GB of memory
+  for Base and 2.2 GB for Large fine-tuned. Segment and text reading need
+  more: up to about 1.4 GB and 2.9 GB for one picture. If your VRAM limit is
+  lower than that, they run on the CPU. On a 4 GB GPU, text reading with Large
+  fine-tuned uses the GPU only while nothing else does.
 - Fixed: Segment and text reading waited forever when the model needed more
   memory than the VRAM limit allows. They now run on the CPU, as descriptions
   already did.

@@ -18,6 +18,10 @@ logger = get_logger(__name__)
 
 _VIDEO_EXTS = frozenset({".mp4", ".avi", ".mov", ".mkv", ".webm", ".flv", ".wmv"})
 
+# Charged for a batch whose plugin runs but gives no figure. A guess for a model
+# the host does not know, so it does not follow the size of Florence-2.
+UNKNOWN_PLUGIN_VRAM_MB = 1900
+
 
 class DescriptionWorkflow:
     """Generates textual captions for images and video thumbnails.
@@ -248,7 +252,13 @@ class DescriptionWorkflow:
         by_plugin = plugin_name and plugin_name != "florence2"
         return self._engine.plugin_device if by_plugin else self._engine.device
 
-    def estimate_vram_mb(self, image_count: int, plugin_name: str | None = None) -> int:
+    def estimate_vram_mb(
+        self,
+        image_count: int,
+        plugin_name: str | None = None,
+        num_beams: int = 1,
+        reading: bool = False,
+    ) -> int:
         """Estimate incremental VRAM (in MB) required to caption *image_count* images.
 
         The estimate follows the batch's dispatch: when a plugin other than
@@ -262,11 +272,12 @@ class DescriptionWorkflow:
         constant pinned to base would under-count and spill on large-ft.
 
         Args:
-            image_count: Number of images to be captioned. For a Florence-2
-                task that decodes with beams, images times beams.
+            image_count: Number of images to be captioned.
             plugin_name: Plugin the batch will be dispatched to, matching
                 ``generate_batch``'s ``engine_override``. ``None`` means the
                 configured ``active_description_plugin``.
+            num_beams: Beams the Florence-2 task decodes with.
+            reading: The Florence-2 task reads text, whose answers are longer.
 
         Returns:
             Estimated VRAM in MB, or ``0`` on non-CUDA devices.
@@ -288,35 +299,37 @@ class DescriptionWorkflow:
             return 0
         if active and active != "florence2":
             estimate = self._plugin_estimate_vram_mb(active, image_count)
-            if estimate > 0:
+            if estimate is not None:
                 return estimate
         service = self._engine.florence_service
         # The gate runs before the load, so charge the variant that is about to
         # be loaded, not whichever one happens to be resident.
         service.set_model_variant(self._engine.florence_model_variant)
-        return service.estimated_vram_mb(image_count)
+        return service.estimated_vram_mb(image_count, num_beams, reading)
 
-    def _plugin_estimate_vram_mb(self, plugin_name: str, image_count: int) -> int:
+    def _plugin_estimate_vram_mb(
+        self, plugin_name: str, image_count: int
+    ) -> int | None:
         """Ask *plugin_name* what a batch of *image_count* images will cost.
 
-        Returns ``0``, meaning "charge the Florence-2 estimate instead", in two
-        different situations. For a plugin that is missing or cannot caption
-        that is simply correct: ``generate_batch`` falls back to Florence-2, so
-        Florence is what loads. For a plugin that returns 0 or raises it is
-        a deliberate charge for the wrong model, because that plugin *does*
-        run. 0 is ambiguous at this seam - it is the base class default, and
-        also its documented "CPU-only" value, and the two cannot be told apart
-        - so the fallback is kept for both: the host cannot invent a figure for
-        a model it knows nothing about, and for the CPU-only reading the error
-        is a harmless over-charge. ``TaggerPlugin.estimated_vram_mb`` tells
-        authors to charge for a cold start rather than rely on this (#967).
+        Returns ``None``, meaning "charge the Florence-2 estimate instead", for
+        a plugin that is missing or cannot caption: ``generate_batch`` falls
+        back to Florence-2, so Florence is what loads.
+
+        A plugin that returns 0 or raises does run, so it is charged
+        ``UNKNOWN_PLUGIN_VRAM_MB``. 0 is ambiguous at this seam - it is the base
+        class default, and also its documented "CPU-only" value, and the two
+        cannot be told apart - so both are charged: the host knows nothing
+        about the model, and for the CPU-only reading the error is a harmless
+        over-charge. ``TaggerPlugin.estimated_vram_mb`` tells authors to charge
+        for a cold start rather than rely on this (#967).
         """
         from pixlstash.tagger_plugins.registry import get_tagger_plugin_manager
 
         try:
             plugin = get_tagger_plugin_manager().get_plugin(plugin_name)
             if plugin is None or not plugin.supports_descriptions:
-                return 0
+                return None
             cfg = self._engine.tagger_settings.get("plugins", {}).get(plugin_name, {})
             params = {**plugin.default_params(), **(cfg.get("params") or {})}
             # Capped at the plugin's own batch size for the same reason the
@@ -325,12 +338,13 @@ class DescriptionWorkflow:
                 max(1, int(image_count or 1)),
                 max(1, int(plugin.effective_batch_size(params))),
             )
-            return max(0, int(plugin.estimated_vram_mb(batch, params)))
+            estimate = int(plugin.estimated_vram_mb(batch, params))
+            return estimate if estimate > 0 else UNKNOWN_PLUGIN_VRAM_MB
         except Exception as exc:
             logger.warning(
-                "Description plugin %r could not estimate VRAM; falling back to "
-                "the Florence-2 estimate: %s",
+                "Description plugin %r could not estimate VRAM; charging %d MB: %s",
                 plugin_name,
+                UNKNOWN_PLUGIN_VRAM_MB,
                 exc,
             )
-            return 0
+            return UNKNOWN_PLUGIN_VRAM_MB

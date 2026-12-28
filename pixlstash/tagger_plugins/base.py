@@ -275,8 +275,8 @@ class TaggerPlugin(ABC):
         **0 is ambiguous, and the host resolves it against you.** It is both
         "this model needs no VRAM" and what this default returns for a plugin
         that never overrode the method, and the two cannot be told apart. On a
-        CUDA engine a 0 is therefore read as *no answer*: the host charges the
-        Florence-2 figure instead, which is not your model's. That is a
+        CUDA engine a 0 is therefore read as *no answer*: the host charges about
+        1.9 GB, a guess that knows nothing of your model. That is a
         deliberate over-charge for a CPU-only plugin (harmless - it may delay
         your batch, never break it) and a serious **under**-charge for a GPU
         model that returned 0 because it was not resident yet, which is the

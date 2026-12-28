@@ -26,7 +26,10 @@ import types
 
 import pytest
 
-from pixlstash.inference.workflows.description import DescriptionWorkflow
+from pixlstash.inference.workflows.description import (
+    UNKNOWN_PLUGIN_VRAM_MB,
+    DescriptionWorkflow,
+)
 from pixlstash.inference.workflows.tagging import TaggingWorkflow
 from pixlstash.resources import arbiter as arbiter_module
 from pixlstash.tagger_plugins import joycaption, registry
@@ -393,7 +396,7 @@ def _engine(active_plugin):
     """A stub with the attributes DescriptionWorkflow.estimate_vram_mb reads."""
     florence = types.SimpleNamespace(
         set_model_variant=lambda variant: None,
-        estimated_vram_mb=lambda answers: _FLORENCE_COLD_MB,
+        estimated_vram_mb=lambda pictures, num_beams, reading: _FLORENCE_COLD_MB,
     )
     return types.SimpleNamespace(
         device="cuda",
@@ -461,18 +464,15 @@ def test_a_plugin_that_cannot_caption_is_billed_for_florence(install_plugins):
 
 
 @pytest.mark.parametrize("declines", ["returns_zero", "raises"])
-def test_a_plugin_that_declines_to_answer_leaves_the_old_estimate(
-    install_plugins, declines
-):
-    """Unchanged behaviour, and deliberately so (#967): the plugin *does* run
-    here, so the Florence figure is wrong - but the host cannot invent a number
-    for a model it knows nothing about, and a plugin that overrides the method
-    gets a correct budget. ``plugin_template.py`` says as much to authors."""
+def test_a_plugin_that_declines_to_answer_is_charged_a_guess(install_plugins, declines):
+    """The plugin *does* run here, so the Florence figure is wrong, and a small
+    Florence would leave its model almost uncharged. A plugin that overrides the
+    method gets a correct budget. ``plugin_template.py`` says so to authors."""
     plugin = _StubPlugin("example_captioner", raises=(declines == "raises"), vram=0)
     install_plugins(plugin)
     workflow = DescriptionWorkflow(_engine("example_captioner"), image_root=None)
 
-    assert workflow.estimate_vram_mb(8) == _FLORENCE_COLD_MB
+    assert workflow.estimate_vram_mb(8) == UNKNOWN_PLUGIN_VRAM_MB
     assert plugin.vram_asked_for is not None, "the plugin must still be asked"
 
 
@@ -590,7 +590,7 @@ def test_the_vault_idle_sweep_is_the_caller(install_plugins):
 def test_joycaption_charges_for_a_cold_start():
     """The shipped VLM is the case the budget exists for: it used to return 0
     while its weights were merely not loaded yet, which - now that the host
-    reads 0 as "no answer" - would bill ~1 GB of Florence for the 8 GB it is
+    reads 0 as "no answer" - would bill a guess of ~2 GB for the 8 GB it is
     about to allocate."""
     from pixlstash.tagger_plugins.joycaption import _WEIGHTS, JoyCaptionPlugin
 
@@ -879,12 +879,12 @@ def test_the_vram_limit_counts_a_model_that_is_already_loaded(on_the_card):
 
 
 def test_a_model_loaded_on_the_cpu_takes_nothing_off_the_charge(on_the_card):
-    """Its figure is 0 there, so Florence-2 is charged, and in full."""
+    """Its figure is 0 there, so the host's guess is charged, and in full."""
     host = on_the_card(12281, 10)
     host.starts_on = "cpu"
     host.load("q4_k", used_mb=600)
 
-    assert host.ask("caption", "q4_k").need_mb == _FLORENCE_COLD_MB
+    assert host.ask("caption", "q4_k").need_mb == UNKNOWN_PLUGIN_VRAM_MB
 
 
 def test_a_plugin_that_cannot_say_what_it_holds_is_charged_in_full(
