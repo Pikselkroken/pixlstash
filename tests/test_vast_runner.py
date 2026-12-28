@@ -117,6 +117,7 @@ def test_the_startup_sets_the_password_starts_the_ui_and_arms_the_watchdog():
     script = runner.onstart_script("abc123", 30, 7200)
     assert "export AI_TOOLKIT_AUTH=abc123" in script
     assert "nohup /start.sh" in script
+    assert "export PYTORCH_CUDA_ALLOC_CONF=expandable_segments:True" in script
     # The limit stops it training or not; away too long, only once idle.
     assert "-gt 7200 ]; then reason=limit" in script
     assert '"$age" -gt 1800' in script

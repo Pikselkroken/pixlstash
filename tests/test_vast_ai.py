@@ -597,3 +597,10 @@ def test_machines_are_found_by_label_across_the_v1_pages(monkeypatch):
     assert vast_ai.instances_labelled("test-key", "PixlStash run") == [2]
     assert all(p.startswith("/api/v1/instances/?") for p in asked)
     assert "after_token=%22t1%22" in asked[1]
+
+
+def test_a_rented_card_is_sized_to_the_memory_a_run_can_use():
+    # An L4 is listed as 23034 MB; CUDA sees 22.06 GiB, less its own context.
+    usable = rented_quote.usable_vram_mb(23034)
+    assert usable < 22800  # Krea 2's whole-card profile no longer fits it
+    assert usable > 20400  # its low-VRAM one still does

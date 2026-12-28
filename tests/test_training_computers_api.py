@@ -15,7 +15,7 @@ from starlette.testclient import TestClient
 from pixlstash.routes import training_computers as routes
 from pixlstash.server import Server
 from pixlstash.services import huggingface, training_computers, vast_ai
-from pixlstash.training import presets
+from pixlstash.training import presets, rented_quote
 from tests.authz_guard import no_spa_fallback  # noqa: F401
 from tests.utils import (
     authz_enforcing,
@@ -428,7 +428,7 @@ def test_an_offer_the_recipe_cannot_resolve_is_skipped(env, fresh, monkeypatch):
     resolve = presets.resolve
 
     def odd(preset, **kw):
-        if kw["vram_mb"] == 48000:
+        if kw["vram_mb"] == rented_quote.usable_vram_mb(48000):
             raise ValueError("test-odd-offer")
         return resolve(preset, **kw)
 

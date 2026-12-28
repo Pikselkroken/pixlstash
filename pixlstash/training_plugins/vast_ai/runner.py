@@ -240,6 +240,9 @@ def onstart_script(
     lines = [
         "#!/bin/bash",
         f"export {AUTH_ENV}={secret}",
+        # As a local run gets it (the ai-toolkit plugin): without it a large
+        # allocation fails beside memory reserved but split.
+        "export PYTORCH_CUDA_ALLOC_CONF=expandable_segments:True",
         *([f"export HF_TOKEN={hf_token}"] if hf_token else []),
         f"touch {HEARTBEAT_FILE}",
         "nohup /start.sh > /var/log/aitoolkit.log 2>&1 &",

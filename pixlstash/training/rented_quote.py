@@ -84,6 +84,9 @@ RESULTS_GB = 1.5
 DISK_GB = 80
 #: The results wait this long on the stopped machine for PixlStash.
 RETRIEVAL_DAYS = 7
+#: What CUDA's context and the allocator take on a rented card, beside the
+#: nominal-to-real gap :func:`usable_vram_mb` takes off first.
+RENTED_VRAM_RESERVE_MB = 1024
 #: With no measurement, loading and caching once, and one preview picture,
 #: on an RTX 3090.
 ROUGH_SETUP_S = 300.0
@@ -226,6 +229,17 @@ def estimate(
     }
 
 
+def usable_vram_mb(advertised_mb) -> int:
+    """The GPU memory a run can be given on a rented card of *advertised_mb*.
+
+    Vast lists a card's nominal memory: an L4's 23034 MB is 22.06 GiB to CUDA,
+    and CUDA's own context takes some of that before the model loads. A local
+    run is sized to the memory measured free; a rented one to this, so a
+    profile that needs the whole card is never picked for it.
+    """
+    return int(int(advertised_mb) * 0.97) - RENTED_VRAM_RESERVE_MB
+
+
 def hard_stop_seconds(terms: dict, dph_total: float) -> int:
     """How long a rented machine may run before it stops itself.
 
@@ -364,7 +378,7 @@ def quote_run(
     resolutions: dict = {}
     estimates = []
     for offer in offers:
-        room = (int(offer["gpu_ram"]), int(offer["cpu_ram"] or 0) or None)
+        room = (usable_vram_mb(offer["gpu_ram"]), int(offer["cpu_ram"] or 0) or None)
         if room not in resolutions:
             try:
                 resolutions[room] = presets.resolve(
