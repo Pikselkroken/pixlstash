@@ -379,6 +379,24 @@ describe("Lightbox - Set and Project on a picture of a stack", () => {
     );
   });
 
+  it("are locked under the Random sort when a filter hides the rest of the stack", async () => {
+    const wrapper = await open({
+      allImages: [member(8), loose],
+      foldsStacks: false,
+      initialImageId: "8",
+    });
+    expect(filing(wrapper)).toEqual({ id: 8, ...LOCKED });
+    press("ArrowRight");
+    await flush();
+    expect(filing(wrapper)).toEqual({ id: 20, ...FREE });
+  });
+
+  it("are locked on a picture opened by its address with its stack outside the view", async () => {
+    const wrapper = await open({ allImages: [loose], initialImageId: "8" });
+    await flush();
+    expect(filing(wrapper)).toEqual({ id: 8, ...LOCKED });
+  });
+
   it("are free on a stack with one picture left", async () => {
     const wrapper = await open({
       allImages: [member(7, { stack_count: 1 }), loose],

@@ -1908,8 +1908,16 @@ const selectedWordSet = computed(
 // in the lightbox cannot have its membership changed individually - the user must
 // unstack first. Whole-stack edits happen from the collapsed grid tile.
 const stackGroupingLockReason = computed(() => {
-  if (!image.value) return null;
-  return getLightboxStackCount(image.value) > 1
+  const item = image.value;
+  if (!item) return null;
+  const stackId = getPictureStackId(item);
+  // A filter under the Random sort can hide the rest of a stack, and nothing
+  // then tells its size. The grid asks to unstack there too.
+  const sizeUnknown =
+    stackId &&
+    !(item.stackCount ?? item.stack_count) &&
+    !lightboxExpandedStackMembers.value.has(stackId);
+  return sizeUnknown || getLightboxStackCount(item) > 1
     ? "Unstack first to change the project or set of an individual stack picture."
     : null;
 });
