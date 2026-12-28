@@ -108,74 +108,19 @@ ROTATE_MAX_IDS = 200
 # listed - they stay editable per the lock semantics.
 _LOCK_SENSITIVE_PATCH_FIELDS = frozenset({"description", "score"})
 
-# Columns only the server writes: what it reads off the file or works out from
-# it, where the file and its caption files are, which folder holds it, whether
-# it is in the Scrapheap, and its own bookkeeping. A PATCH ignores them as it
-# does a key the picture lacks; the curation and organisation fields
-# (description, score, favourite, project, stack) stay editable.
-_SERVER_OWNED_PATCH_FIELDS = frozenset(
+# What a PATCH may write: the values a person edits. Everything else on a
+# picture is the server's own (where the file is, Scrapheap state, hashes,
+# analysis results) and is ignored, so a new column is out of reach until it is
+# listed here.
+_EDITABLE_PATCH_FIELDS = frozenset(
     {
-        "id",
-        "library_id",
-        # Where the picture and its caption files are, and which folder owns it.
-        "file_path",
-        "import_source_folder",
-        "reference_folder_id",
-        "tags_file",
-        "tags_file_mtime",
-        "description_file",
-        "description_file_mtime",
-        "original_file_name",
-        # Scrapheap state, which has its own routes.
-        "deleted",
-        "deleted_at",
-        # Read off the file.
-        "format",
-        "is_video",
-        "width",
-        "height",
-        "orientation",
-        "size_bytes",
-        "size_bin_index",
-        "created_at",
-        "imported_at",
-        "comfyui_positive_prompt",
-        "comfyui_models",
-        "comfyui_loras",
-        "workflow_topology_hash",
-        "workflow_structural_hash",
-        "workflow_instance_hash",
-        "workflow_hash_version",
-        "run_workflow_id",
-        "run_workflow_version",
-        # Hashes, embeddings and analysis results.
-        "pixel_sha",
-        "full_sha",
-        "full_sha_stat",
-        "perceptual_hash",
-        "metadata_hash",
-        "text_embedding",
-        "image_embedding",
-        "likeness_parameters",
-        "thumbnail_width",
-        "thumbnail_height",
-        "square_crop_x",
-        "square_crop_y",
-        "square_crop_side",
-        "aesthetic_score",
-        "smart_score",
-        "text_score",
-        "prompt_match",
-        "tag_uncertainty",
-        "anomaly_tag_uncertainty",
-        "ocr_text",
-        "ocr_words",
-        "colour_shares",
-        # Links the server records between objects, and task bookkeeping.
-        "source_picture_id",
-        "pending_character_id",
-        "drawn_faces_checked",
-        "layout_check_due_at",
+        "description",
+        "score",
+        "favourite",
+        "tags",
+        "project_id",
+        "stack_id",
+        "stack_position",
     }
 )
 
@@ -1446,20 +1391,10 @@ def register_routes(router, server):
         edited_tags: set[str] = set()
         updated_fields = {}
         for key, value in params.items():
-            if key in _SERVER_OWNED_PATCH_FIELDS:
+            if key not in _EDITABLE_PATCH_FIELDS:
                 logger.warning(
-                    "Picture field '%s' is set by the server, not by a PATCH "
-                    "request. Ignoring.",
+                    "Picture field '%s' cannot be edited in a PATCH request. Ignoring.",
                     key,
-                )
-                continue
-            # Validate the key against the mapped CLASS, not the instance:
-            # hasattr(pic, "tags") lazy-loads the tags relationship, which raises
-            # DetachedInstanceError (a 500) when pic is detached from its session.
-            # The class exposes the same mapped attributes without a DB access.
-            if not hasattr(type(pic), key):
-                logger.warning(
-                    f"Picture does not have key '{key}' in PATCH request. Ignoring."
                 )
                 continue
             if key == "tags":

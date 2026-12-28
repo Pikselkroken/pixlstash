@@ -37,7 +37,7 @@ from fastapi.testclient import TestClient
 from PIL import Image
 from sqlmodel import delete, select
 
-from pixlstash.db_models import Picture
+from pixlstash.db_models import Picture, Tag
 from pixlstash.db_models.reference_folder import ReferenceFolder, ReferenceFolderStatus
 from pixlstash.db_models.snapshot import Snapshot
 from pixlstash.server import Server
@@ -1240,8 +1240,8 @@ def test_a_library_picture_stored_relative_is_still_served(server):
 
 def test_a_picture_patch_leaves_the_columns_the_server_owns(server, tmp_path):
     """PATCH /pictures/{id} does not move a picture's stored path, folder,
-    caption file, Scrapheap state or hash; the description and the project it
-    sends in the same request are still saved."""
+    caption file, Scrapheap state, hash or faces; every field a person edits is
+    still saved from the same request."""
     rel = "patch-owned/kept.png"
     pic_id = _add_picture(server, rel)
     rf_id = _add_reference_folder(server, str(tmp_path / "refs"))
@@ -1250,6 +1250,10 @@ def test_a_picture_patch_leaves_the_columns_the_server_owns(server, tmp_path):
         project = owner.post("/projects", json={"name": "patch-owned-project"})
         assert project.status_code == 200, project.text
         project_id = project.json()["id"]
+        members = [_add_picture(server, f"patch-owned/{n}.png") for n in "ab"]
+        stack = owner.post("/stacks", json={"picture_ids": members})
+        assert stack.status_code == 200, stack.text
+        stack_id = stack.json()["id"]
 
         patched = owner.patch(
             f"/pictures/{pic_id}",
@@ -1259,8 +1263,14 @@ def test_a_picture_patch_leaves_the_columns_the_server_owns(server, tmp_path):
                 "tags_file": str(tmp_path / "elsewhere_tags.txt"),
                 "deleted": True,
                 "pixel_sha": "test-forged",
+                "faces": [{"id": 1}],
                 "description": "test-kept",
+                "score": 4,
+                "favourite": True,
+                "tags": ["test-kept-tag"],
                 "project_id": project_id,
+                "stack_id": stack_id,
+                "stack_position": 2,
             },
         )
     finally:
@@ -1275,7 +1285,18 @@ def test_a_picture_patch_leaves_the_columns_the_server_owns(server, tmp_path):
         stored.deleted,
         stored.pixel_sha,
     ) == (rel, None, None, False, None)
-    assert (stored.description, stored.project_id) == ("test-kept", project_id)
+    assert (
+        stored.description,
+        stored.score,
+        stored.favourite,
+        stored.project_id,
+        stored.stack_id,
+        stored.stack_position,
+    ) == ("test-kept", 4, True, project_id, stack_id, 2)
+    tags = server.vault.db.run_task(
+        lambda s: s.exec(select(Tag.tag).where(Tag.picture_id == pic_id)).all()
+    )
+    assert tags == ["test-kept-tag"]
 
 
 # ---------------------------------------------------------------------------
