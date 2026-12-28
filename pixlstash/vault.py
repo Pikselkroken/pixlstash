@@ -131,19 +131,16 @@ from pixlstash.services.model_folder_scanner import SHELF_MODEL_SUFFIXES
 
 logger = get_logger(__name__)
 
-#: How long a reference folder that was not there is left unlooked-up. Reading
-#: a path of another computer can take milliseconds (an automounter, a network
-#: share), and every thumbnail lists the reference folders.
+#: How long a reference folder that was not there is left unlooked-up by a
+#: cached thumbnail. Reading a path of another computer can take milliseconds
+#: (an automounter, a network share), and every thumbnail lists the reference
+#: folders. Nothing else uses the shortcut.
 MISSING_REFERENCE_FOLDER_RECHECK_S = 5
 
-
-def _present(keys: tuple) -> bool:
-    """Whether :func:`folder_keys` found the folder: it then has a file number.
-
-    A filesystem without file numbers reads as missing, so such a folder is
-    looked up every few seconds instead of on every read.
-    """
-    return len(keys) > 1
+#: How long PixlStash's own folders are matched as they were looked up while
+#: their list stays the same, so a library moved and replaced by a link is
+#: seen without a restart.
+OWN_FOLDER_RECHECK_S = 300
 
 
 #: How long making room waits, on the arbiter's thread, for the GPU batch in
@@ -1096,7 +1093,9 @@ class Vault:
                     exc,
                 )
 
-    def reference_folder_roots(self, *, validated: bool = True) -> tuple[str, ...]:
+    def reference_folder_roots(
+        self, *, validated: bool = True, trust_missing_folders: bool = False
+    ) -> tuple[str, ...]:
         """Return the roots pictures may legitimately live under besides image_root.
 
         Each configured reference folder contributes its stored (host-side)
@@ -1119,6 +1118,12 @@ class Vault:
         that catches it.
 
         Args:
+            trust_missing_folders: Only for serving a thumbnail or another
+                bitmap already built from a picture, which never reads the
+                original. A folder that was missing at a look less than
+                :data:`MISSING_REFERENCE_FOLDER_RECHECK_S` ago is then not
+                looked up again. Every other caller (a delete, a read of the
+                original) leaves it False and has each folder looked up.
             validated: True (the default) drops any row that fails
                 :func:`~pixlstash.utils.reference_folder_validator.validate_reference_root`
                 or that leads into or holds one of :meth:`own_folders`,
@@ -1175,14 +1180,18 @@ class Vault:
             )
             if validated:
                 check = self._reference_root_check(
-                    folder, mapped, own, known.get((folder, mapped))
+                    folder,
+                    mapped,
+                    own,
+                    known.get((folder, mapped)),
+                    trust_missing_folders,
                 )
                 checks[(folder, mapped)] = check
-                keys, refusal, _ = check
+                keys, refusal, _, present = check
                 if refusal:
                     continue
                 root_keys.update(keys)
-                if not _present(keys[mapped]):
+                if not present:
                     missing.extend(dict.fromkeys((folder, mapped)))
             roots.append(folder)
             if mapped != folder:
@@ -1204,8 +1213,13 @@ class Vault:
         )
 
     def _reference_root_check(
-        self, folder: str, mapped: str, own: OwnFolders, previous: Optional[tuple]
-    ) -> tuple[dict[str, tuple], Optional[str], float]:
+        self,
+        folder: str,
+        mapped: str,
+        own: OwnFolders,
+        previous: Optional[tuple],
+        trust_missing: bool,
+    ) -> tuple[dict[str, tuple], Optional[str], float, bool]:
         """Look up one reference folder, or reuse *previous*, its last lookup.
 
         Every consumer reads the roots as the places a file may be deleted from
@@ -1213,31 +1227,34 @@ class Vault:
         restored archive can carry any row it likes, the add-time check never
         ran on it, and a folder can be swapped for a link after it was added.
 
-        A folder that is there is looked up on each call (one ``realpath`` and
-        one ``stat``), so one swapped for a link is judged again at once. Its
+        Each folder is looked up on each call (one ``realpath`` and one
+        ``stat``), so one swapped for a link is judged again at once. Its
         verdict is kept while it leads to the same folder, so the full check
-        runs, and a refusal is logged, once per change. A folder that is not
-        there (an unplugged drive, a path of another computer) is not looked up
-        again for :data:`MISSING_REFERENCE_FOLDER_RECHECK_S`: a path the system
-        must ask a network or an automounter about made every picture slow. It
-        stays a root by its spelling, so its pictures keep their thumbnails, and
-        a link that later appears there is still refused per picture: its target
-        is not below the spelling.
+        runs, and a refusal or a missing folder is logged, once per change.
+        With *trust_missing*, a folder that was not there at a look less than
+        :data:`MISSING_REFERENCE_FOLDER_RECHECK_S` ago (an unplugged drive, a
+        path of another computer) is not looked up: a path the system must ask
+        a network or an automounter about made every cached thumbnail slow.
 
         Returns:
             What :func:`folder_holding` matches the folder and its mapped form
-            on, why it is no root (or ``None``), and when it was looked up.
+            on, why it is no root (or ``None``), when it was looked up, and
+            whether the folder was there.
         """
         now = time.monotonic()
         if (
-            previous is not None
-            and not _present(previous[0][mapped])
+            trust_missing
+            and previous is not None
+            and not previous[3]
             and now - previous[2] < MISSING_REFERENCE_FOLDER_RECHECK_S
         ):
             return previous
         keys = folder_keys(dict.fromkeys((folder, mapped)))
-        if previous is not None and previous[0] == keys:
-            return keys, previous[1], now
+        # Without a file number the lookup failed, or the filesystem has none:
+        # only then is the folder asked about once more.
+        present = len(keys[mapped]) > 1 or os.path.exists(mapped)
+        if previous is not None and previous[0] == keys and previous[3] == present:
+            return keys, previous[1], now, present
         refusal = (
             validate_reference_root(folder)
             or own.refusal(folder)
@@ -1249,15 +1266,13 @@ class Vault:
             logger.warning(
                 "Not using reference folder %s as a library root: %s", folder, refusal
             )
-        elif not _present(keys[mapped]):
+        elif not present:
             logger.warning(
                 "Reference folder %s is not on this computer now. Its pictures "
-                "keep their cached thumbnails; it is looked for again in %d s "
-                "or when the folder list changes.",
+                "keep their cached thumbnails.",
                 mapped,
-                MISSING_REFERENCE_FOLDER_RECHECK_S,
             )
-        return keys, refusal, now
+        return keys, refusal, now, present
 
     def own_folders(self) -> list[str]:
         """Every folder PixlStash keeps its own files in.
@@ -1365,6 +1380,7 @@ class Vault:
         more than the read itself, and far more for a hub that names folders of
         another computer. So the lookup is kept while the list stays the same:
         the hub's list is read every time, and a changed list is looked up anew.
+        The folders are also looked up again every :data:`OWN_FOLDER_RECHECK_S`.
 
         Returns:
             The data folders, :class:`OwnFolders` of :meth:`own_folders`, and
@@ -1378,12 +1394,18 @@ class Vault:
         if self._server_config_path:
             data += (os.path.dirname(os.path.abspath(self._server_config_path)),)
         cached = self._own_folder_cache
+        now = time.monotonic()
         if cached is None or cached[0] != data:
-            # shortcut: one of these folders swapped for a link, with the list
-            # unchanged, is matched as it was until the list changes.
-            cached = (data, OwnFolders(own), folder_keys(data))
-            self._own_folder_cache = cached
-        return cached
+            cached = (data, OwnFolders(own), folder_keys(data), now)
+        elif now - cached[3] > OWN_FOLDER_RECHECK_S:
+            # A folder moved away and replaced by a link leads elsewhere now.
+            # Unchanged keys keep the same OwnFolders, and so the reference
+            # folders' verdicts.
+            keys = folder_keys(data)
+            own_folders = cached[1] if keys == cached[2] else OwnFolders(own)
+            cached = (data, own_folders, keys, now)
+        self._own_folder_cache = cached
+        return cached[:3]
 
     def picture_link_refusal(
         self, path: str, reference_folders: Optional[tuple[str, ...]] = None
@@ -1456,6 +1478,24 @@ class Vault:
         Returns:
             The path to open, or ``None``.
         """
+        return self._picture_path(stored_path, cached_bitmap=False)
+
+    def cached_bitmap_source(self, stored_path: Optional[str]) -> Optional[str]:
+        """:meth:`library_picture_path` for serving a bitmap already built from
+        the picture (a thumbnail, a storyboard, a waveform, a video copy).
+
+        The one difference: a picture in a reference folder that was missing at
+        a look less than :data:`MISSING_REFERENCE_FOLDER_RECHECK_S` ago answers
+        its path with no folder looked up and no link walked. Such a route only
+        compares times with the path; it reads the original through
+        :meth:`open_picture`, which does both. Never read a file by this path.
+        """
+        return self._picture_path(stored_path, cached_bitmap=True)
+
+    def _picture_path(
+        self, stored_path: Optional[str], cached_bitmap: bool
+    ) -> Optional[str]:
+        """:meth:`library_picture_path`, or :meth:`cached_bitmap_source`."""
         joined = ImageUtils.resolve_picture_path(self.image_root, stored_path)
         if not joined:
             return None
@@ -1467,14 +1507,13 @@ class Vault:
             # The library's own file: no reference folder has a say in it.
             return resolved
         try:
-            reference_folders = self.reference_folder_roots()
+            reference_folders = self.reference_folder_roots(
+                trust_missing_folders=cached_bitmap
+            )
             within = lexically_within(resolved, (self.image_root, *reference_folders))
-            if within and self.in_missing_reference_folder(resolved):
-                # Its folder was not there at the last look, so a link in it is
-                # not followed for each picture (a path of another computer can
-                # take milliseconds to ask about). The folder is looked for again
-                # within MISSING_REFERENCE_FOLDER_RECHECK_S, and the checked
-                # open (open_picture, open_contained_picture) still refuses.
+            if cached_bitmap and within and self.in_missing_reference_folder(resolved):
+                # Nothing is read by this path, and asking a path of another
+                # computer about its links can take milliseconds per picture.
                 return resolved
             refusal = self.picture_link_refusal(resolved, reference_folders)
         except LibraryRootsUnavailable as exc:

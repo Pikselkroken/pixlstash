@@ -35,6 +35,7 @@ from pixlstash.db_models import (
 )
 from pixlstash.pixl_logging import get_logger
 from pixlstash.routes._helpers import open_picture_for, picture_path_for
+from pixlstash.utils.service.filter_helpers import is_resource_scoped_request
 from pixlstash.scoring import (
     get_smart_score_penalised_tags_from_request,
 )
@@ -180,8 +181,10 @@ def register_routes(router, server):
         (``picture_path_for``): every bitmap these routes serve is cached under
         the stored path, so a refused source must not reach its cache either.
         A missing file inside the library still answers its path, so an
-        offline drive keeps its thumbnails. The path to read is checked once
-        here, for the whole request.
+        offline drive keeps its thumbnails. The path is checked once here, for
+        the whole request. For the owner it is ``Vault.cached_bitmap_source``,
+        so these routes only compare times with it and read the original
+        through ``open_picture_for``, which checks it again.
         """
 
         def fetch(session: Session):
@@ -195,9 +198,12 @@ def register_routes(router, server):
             return pics[0].file_path if pics else None
 
         file_path = server.vault.db.run_immediate_read_task(fetch)
-        source_path = (
-            picture_path_for(server.vault, request, file_path) if file_path else None
-        )
+        if not file_path:
+            source_path = None
+        elif is_resource_scoped_request(request):
+            source_path = picture_path_for(server.vault, request, file_path)
+        else:
+            source_path = server.vault.cached_bitmap_source(file_path)
         if source_path is None:
             raise HTTPException(status_code=404, detail="Picture not found")
         return file_path, source_path

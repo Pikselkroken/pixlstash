@@ -2209,34 +2209,136 @@ def test_a_missing_folder_is_looked_up_at_most_once_across_many_thumbnails(
     assert lookups[first_lookups:] == []
 
 
-def test_a_link_that_appears_in_a_missing_reference_folder_is_refused_at_the_open(
+def _serve_a_cached_thumbnail_from(
+    server, folder, name="private.png"
+) -> tuple[str, int]:
+    """Register *folder* as a reference folder holding *name*, give the picture
+    a cached thumbnail and serve it once, as the grid does. Answers the stored
+    path and the picture id. The folder may be missing: the cached thumbnail is
+    served all the same."""
+    stored = str(folder / name)
+    pic_id = _add_picture(server, stored, _add_reference_folder(server, str(folder)))
+    buffer = BytesIO()
+    Image.new("RGB", (8, 8)).save(buffer, format="WEBP")
+    ImageUtils.write_thumbnail_bytes(server.vault.image_root, stored, buffer.getvalue())
+    owner = _log_in(server)
+    try:
+        assert owner.get(f"/pictures/thumbnails/{pic_id}.webp").status_code == 200
+    finally:
+        owner.close()
+    return stored, pic_id
+
+
+def test_a_link_that_appears_in_a_missing_reference_folder_is_followed_by_every_read(
     server, tmp_path, monkeypatch
 ):
-    """A missing reference folder is not looked up again for a moment. A link
-    into PixlStash's own folder put in its place meanwhile is refused at the
-    checked open, for the owner and for a share link, and the folder is
-    dropped once it is looked up again."""
+    """A cached thumbnail does not look up a missing reference folder again for
+    a moment. Everything that reads the original still does: a link into
+    PixlStash's own folder put in its place meanwhile is refused for the
+    owner's raw readers (export, plugins, a move all take this path), at the
+    checked open and for a share link. Positive control: the cached thumbnail
+    is still served."""
+    monkeypatch.setattr(vault_module, "MISSING_REFERENCE_FOLDER_RECHECK_S", 3600)
     own = tmp_path / "pixlstash-data"
     _write_distinct_png(own / "private.png")
     monkeypatch.setattr("pixlstash.vault.user_data_dir", lambda *a, **k: str(own))
     unplugged = tmp_path / "unplugged"
-    _add_reference_folder(server, str(unplugged))
-    stored = str(unplugged / "private.png")
-    assert str(unplugged) in server.vault.reference_folder_roots()
+    stored, pic_id = _serve_a_cached_thumbnail_from(server, unplugged)
 
     unplugged.symlink_to(own, target_is_directory=True)
 
-    assert str(unplugged) in server.vault.reference_folder_roots(), "not looked up"
-    assert server.vault.library_picture_path(stored) == stored, "not followed"
+    owner = _log_in(server)
+    try:
+        cached = owner.get(f"/pictures/thumbnails/{pic_id}.webp")
+    finally:
+        owner.close()
+    assert cached.status_code == 200, "the cached thumbnail is still served"
+    assert server.vault.library_picture_path(stored) is None
     with pytest.raises(OSError):
         server.vault.open_picture(stored)
     assert server.vault.contained_picture_path(stored) is None
     with pytest.raises(OSError):
         server.vault.open_contained_picture(stored)
-
-    monkeypatch.setattr(vault_module, "MISSING_REFERENCE_FOLDER_RECHECK_S", 0)
     assert str(unplugged) not in server.vault.reference_folder_roots()
-    assert server.vault.library_picture_path(stored) is None
+    assert server.vault.cached_bitmap_source(stored) is None, "looked up since"
+
+
+def test_a_purge_never_deletes_through_a_link_that_appears_in_a_missing_folder(
+    server, tmp_path, monkeypatch
+):
+    """Found in the security review of #5218. A cached thumbnail leaves a
+    missing reference folder unlooked-up for a moment. A purge in that moment
+    must still look it up: a link into PixlStash's own folder put in its place
+    would otherwise let it delete a file there. Positive control: a purge of a
+    file in a reference folder that is there deletes it."""
+    monkeypatch.setattr(vault_module, "MISSING_REFERENCE_FOLDER_RECHECK_S", 3600)
+    own = tmp_path / "pixlstash-data"
+    private = own / "private.png"
+    _write_distinct_png(private)
+    sha = ImageUtils.calculate_hash_from_file_path(str(private))
+    monkeypatch.setattr("pixlstash.vault.user_data_dir", lambda *a, **k: str(own))
+    unplugged = tmp_path / "unplugged"
+    stored, _ = _serve_a_cached_thumbnail_from(server, unplugged)
+    present = tmp_path / "present"
+    doomed = present / "doomed.png"
+    _write_distinct_png(doomed)
+    _add_reference_folder(server, str(present))
+
+    unplugged.symlink_to(own, target_is_directory=True)
+    remove_picture_files_and_reconcile_ledger(
+        server.vault, [(None, stored, True, sha), (None, str(doomed), True, sha)], set()
+    )
+
+    assert private.exists()
+    assert not doomed.exists()
+
+
+def test_a_present_folder_without_file_numbers_is_not_missing(
+    server, tmp_path, monkeypatch
+):
+    """Some filesystems give every file the number 0. A folder there is not
+    missing: its links are followed and a rotated picture's thumbnail is
+    dropped. Found in the security review of #5218."""
+    folder = tmp_path / "numberless"
+    _write_png(str(folder / "private.png"))
+    real_stat = os.stat
+
+    def numberless(path, *args, **kwargs):
+        found = real_stat(path, *args, **kwargs)
+        if not str(path).startswith(str(folder)):
+            return found
+        fields = list(found[:10])
+        fields[1] = 0
+        return os.stat_result(fields)
+
+    monkeypatch.setattr(os, "stat", numberless)
+    stored, _ = _serve_a_cached_thumbnail_from(server, folder)
+    assert reference_folder_validator._file_number(str(folder)) is None
+
+    assert not server.vault.in_missing_reference_folder(stored)
+
+
+def test_a_library_moved_and_replaced_by_a_link_is_seen_without_a_restart(
+    server, tmp_path, monkeypatch
+):
+    """PixlStash's own folders are kept as they were looked up while their list
+    stays the same. A library folder copied into a reference folder and
+    replaced by a link to the copy is seen at the next look, without a
+    restart. Positive control: before the move the reference folder is a root.
+    Found in the security review of #5218."""
+    own = tmp_path / "library-data"
+    own.mkdir()
+    monkeypatch.setattr("pixlstash.vault.user_data_dir", lambda *a, **k: str(own))
+    refs = tmp_path / "refs"
+    refs.mkdir()
+    _add_reference_folder(server, str(refs))
+    assert str(refs) in server.vault.reference_folder_roots()
+
+    shutil.move(str(own), str(refs / "library-data"))
+    own.symlink_to(refs / "library-data", target_is_directory=True)
+    monkeypatch.setattr(vault_module, "OWN_FOLDER_RECHECK_S", 0)
+
+    assert str(refs) not in server.vault.reference_folder_roots()
 
 
 def test_the_thumbnail_sweep_never_renders_an_outside_file(server, tmp_path):
