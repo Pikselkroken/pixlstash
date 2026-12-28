@@ -60,6 +60,7 @@ const emit = defineEmits([
   "cancel",
   "committed",
   "commit-started",
+  "deferred",
   "update:captions",
   "update:committing",
 ]);
@@ -219,10 +220,10 @@ async function poll(taskId) {
     }
     if (body.status === "abandoned" || body.status === "deferred") {
       // Neither is a failure and neither is a finished mapping, so this
-      // reports no result: the pictures indexed before the stop stay, and
-      // the wizard closes leaving the saved read for another day.
+      // reports no result. Deferred keeps the library and the saved read;
+      // `cancel` would give a first import's folder back.
       committing.value = false;
-      emit("cancel");
+      emit(body.status === "deferred" ? "deferred" : "cancel");
       return;
     }
     if (body.status === "completed") {

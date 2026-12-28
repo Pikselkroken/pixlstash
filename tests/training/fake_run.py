@@ -34,6 +34,8 @@ skips the sample, as ai-toolkit does. ``FAKE_RUN_LAUNCHES=<file>`` appends one
 line per launch to that file, naming the config's step count.
 ``FAKE_RUN_LOAD_SECONDS=<s>`` spends that long "Loading model" before step 1
 without reading ``stop``, as ai-toolkit does, so only a signal ends it there.
+``FAKE_RUN_HOLD=<file>`` waits after step 1 until that file exists (at most
+60s, still honouring ``stop``), so a test can see a run in progress.
 
 Like the real trainer (tqdm, prints) it writes to stdout and stderr every step,
 so a launch that hands it the backend's streams dies when they close.
@@ -353,12 +355,22 @@ def main(argv: list[str]) -> int:
             if step_delay > 0:
                 time.sleep(step_delay)
 
+            hold = os.environ.get("FAKE_RUN_HOLD")
+            if hold and step == 1:
+                deadline = time.monotonic() + 60
+                while not os.path.exists(hold) and time.monotonic() < deadline:
+                    if job_id and _stop_requested(job_db_path, job_id):
+                        break
+                    time.sleep(0.01)
+
         # Final checkpoint + one sample, then mark completed.
         _write_safetensors(os.path.join(save_root, f"{name}.safetensors"), total_steps)
         if not (process.get("train") or {}).get("disable_sampling"):
             samples_dir = os.path.join(save_root, "samples")
             os.makedirs(samples_dir, exist_ok=True)
-            sample_path = os.path.join(samples_dir, f"sample_{total_steps:09d}_0.jpg")
+            # ai-toolkit's own name: <milliseconds>__<step>_<prompt index>.
+            stamp = int(time.time() * 1000)
+            sample_path = os.path.join(samples_dir, f"{stamp}__{total_steps:09d}_0.jpg")
             with open(sample_path, "wb") as sample_handle:
                 sample_handle.write(b"FAKE_SAMPLE_JPEG")
 

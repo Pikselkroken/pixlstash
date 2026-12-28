@@ -40,7 +40,11 @@ const restoreWorkflowVersion = vi.fn();
 const duplicateWorkflow = vi.fn();
 const openWorkflowVersion = vi.fn();
 
+const openCloudCopy = vi.fn();
+const bringCloudCopyBack = vi.fn();
 vi.mock("../../api/workflows", () => ({
+  openCloudCopy: (...args) => openCloudCopy(...args),
+  bringCloudCopyBack: (...args) => bringCloudCopyBack(...args),
   getWorkflowVersions: (...args) => getWorkflowVersions(...args),
   restoreWorkflowVersion: (...args) => restoreWorkflowVersion(...args),
   duplicateWorkflow: (...args) => duplicateWorkflow(...args),
@@ -113,6 +117,7 @@ import { useSelectionStore } from "../../stores/useSelectionStore";
 import { useSidebarStore } from "../../stores/useSidebarStore";
 import { useTasksStore } from "../../stores/useTasksStore";
 import { useWorkflowsStore } from "../../stores/useWorkflowsStore";
+import { notifySessionReset } from "../../utils/apiClient";
 import {
   COMFYUI_RECHECK_MAX_MS,
   COMFYUI_RECHECK_MS,
@@ -3584,6 +3589,82 @@ describe("Open in ComfyUI", () => {
       "_blank",
       "noopener,noreferrer",
     );
+  });
+
+  it("opens a copy on Comfy Cloud, and brings back what is saved there", async () => {
+    configure("https://cloud.comfy.org/");
+    const tab = { opener: {}, location: { replace: vi.fn() }, close: vi.fn() };
+    open.mockReturnValue(tab);
+    openCloudCopy.mockResolvedValue({ folder: "PixlStash-0a1b2c3d", unread: null });
+    const { wrapper } = await mountWith([ID], [card({ id: ID })]);
+    expect(wrapper.find('[data-testid="wftab-open-comfyui"]').exists()).toBe(false);
+    window.dispatchEvent(new Event("focus"));
+    expect(bringCloudCopyBack).not.toHaveBeenCalled();
+
+    await wrapper.find('[data-testid="wftab-edit-on-cloud"]').trigger("click");
+    await flush(wrapper);
+    expect(openCloudCopy).toHaveBeenCalledWith(ID);
+    expect(tab.opener).toBe(null);
+    expect(tab.location.replace).toHaveBeenCalledWith(
+      "https://cloud.comfy.org/?workflows=PixlStash-0a1b2c3d",
+    );
+
+    const said = () => useNoticeStore().notices.at(-1).text;
+    bringCloudCopyBack.mockResolvedValue({ state: "unchanged", workflow_id: ID });
+    window.dispatchEvent(new Event("focus"));
+    await flush(wrapper);
+    expect(bringCloudCopyBack).toHaveBeenCalledWith(ID);
+    expect(said()).toContain("Opened on Comfy Cloud");
+
+    bringCloudCopyBack.mockResolvedValue({ state: "saved", workflow_id: ID });
+    window.dispatchEvent(new Event("focus"));
+    await flush(wrapper);
+    expect(said()).toBe("Your Comfy Cloud changes are saved in this workflow.");
+
+    bringCloudCopyBack.mockResolvedValue({
+      state: "unchanged",
+      workflow_id: ID,
+      not_saved: ["prompt"],
+      left_out: 1,
+    });
+    window.dispatchEvent(new Event("focus"));
+    await flush(wrapper);
+    expect(said()).toContain("The prompt and the LoRA of a person stayed on Comfy Cloud");
+
+    bringCloudCopyBack.mockResolvedValue({
+      state: "saved",
+      workflow_id: OTHER,
+      new_workflow: true,
+      kept_apart: true,
+    });
+    window.dispatchEvent(new Event("focus"));
+    await flush(wrapper);
+    expect(said()).toContain("saved as a new workflow. The one here is unchanged");
+
+    // Followed to the new one.
+    bringCloudCopyBack.mockResolvedValue({ state: "gone", workflow_id: OTHER });
+    window.dispatchEvent(new Event("focus"));
+    await flush(wrapper);
+    expect(said()).toContain("renamed or deleted");
+    bringCloudCopyBack.mockClear();
+    window.dispatchEvent(new Event("focus"));
+    expect(bringCloudCopyBack).not.toHaveBeenCalled();
+  });
+
+  it("asks for no copy of the account that was signed in before", async () => {
+    configure("https://cloud.comfy.org/");
+    open.mockReturnValue({ opener: {}, location: { replace: vi.fn() }, close: vi.fn() });
+    openCloudCopy.mockResolvedValue({ folder: "PixlStash-0a1b2c3d", unread: null });
+    const { wrapper } = await mountWith([ID], [card({ id: ID })]);
+    await wrapper.find('[data-testid="wftab-edit-on-cloud"]').trigger("click");
+    await flush(wrapper);
+    bringCloudCopyBack.mockClear();
+    bringCloudCopyBack.mockResolvedValue({ state: "unchanged", workflow_id: ID });
+    notifySessionReset("login");
+    configure("https://cloud.comfy.org/");
+    window.dispatchEvent(new Event("focus"));
+    await flush(wrapper);
+    expect(bringCloudCopyBack).not.toHaveBeenCalled();
   });
 
   it("offers the original only where Open in ComfyUI would open", async () => {

@@ -532,6 +532,7 @@ jobs:
           tests/test_cli_documentation.py
           tests/test_clip_text_embedding_similarity.py
           tests/test_colour_shares.py
+          tests/test_comfy_cloud.py
           tests/test_comfyui_api_prompt_extraction.py
           tests/test_comfyui_pack_model_mark.py
           tests/test_comfyui_pixlstash_saver.py
@@ -557,6 +558,7 @@ jobs:
           tests/test_detection_model.py
           tests/test_detections_scope.py
           tests/test_docker_demo_hub_rewrite.py
+          tests/test_docker_entrypoint.py
           tests/test_downloads_intake.py
           tests/test_drawn_faces.py
           tests/test_e2e_workflow_run_fakes.py
@@ -729,6 +731,7 @@ jobs:
           tests/test_thumbnail_cache_headers.py
           tests/test_thumbnail_location.py
           tests/test_token_identity.py
+          tests/test_torch_checkpoint.py
           tests/test_telemetry_install_id.py
           tests/test_telemetry_install_id_authz.py
           tests/test_telemetry_sender.py

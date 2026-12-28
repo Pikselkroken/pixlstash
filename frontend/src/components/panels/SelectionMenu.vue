@@ -511,20 +511,23 @@
       <div class="ctx-sep" />
     </template>
 
-    <!-- ── Remove / Delete (danger) ────────────────────────
+    <!-- ── Restore / Delete ────────────────────────
          Keep cover only lives under Edit stack ▸. There is deliberately NO
          top-level Keep cover only button on the pill itself: a floating pill
          over a photo grid is the wrong place for an error-filled control, and
-         this is periodic cleanup rather than a high-frequency verb. -->
+         this is periodic cleanup rather than a high-frequency verb. Restore
+         undoes a delete, so it is not drawn as one (mirrors the lightbox's
+         Scrapheap menu in ImageGridContextMenu.vue). -->
     <button
       v-if="showRemoveButton"
-      class="ctx-item ctx-item--danger"
+      class="ctx-item"
       :disabled="selectedCount === 0 || isReadOnly"
       @click="
         $emit('remove-from-group');
         $emit('close');
       "
     >
+      <v-icon class="ctx-icon">mdi-backup-restore</v-icon>
       {{ removeButtonLabel }}
     </button>
     <button
@@ -795,14 +798,10 @@ async function onSelectionMenuKeydown(event) {
     await openSubmenuAndFocus(groupWrap);
     return;
   }
-  // Enter: activate the focused button (Vuetify intercepts Enter in menu overlays)
-  if (key === "Enter") {
-    if (focused?.tagName === "BUTTON" && !focused.disabled) {
-      event.stopPropagation();
-      focused.click();
-    }
-    return;
-  }
+  // Any other Enter is the browser's: on a button it is that button's click,
+  // which `keepEnterOnMenuButton` keeps the v-menu from cancelling. Clicking
+  // here as well pressed the button twice.
+  if (key === "Enter") return;
   // For left/right in a text input, only intercept Left at cursor start
   if (focused?.tagName === "INPUT") {
     if (key === "ArrowRight") return;
