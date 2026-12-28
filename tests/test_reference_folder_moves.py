@@ -597,6 +597,55 @@ def test_a_file_saved_over_a_binned_picture_is_kept_by_delete_forever(server, tm
     assert os.path.exists(original), "the file saved over a binned one was deleted"
 
 
+def test_a_file_edited_while_binned_is_hashed_once_its_picture_is_restored(
+    server, monkeypatch, tmp_path
+):
+    """The edit waits while the picture is in the Scrapheap, whose row keeps its
+    hash. The scan after the restore stores the new one, so the file's next move
+    is followed."""
+    folder_dir = str(tmp_path / "refs")
+    folder_id = _make_folder(server, folder_dir)
+    original = _make_image(os.path.join(folder_dir, "edited.png"), (10, 20, 30))
+    _run_scan(server, folder_id, folder_dir)
+    [indexed] = _pictures(server, folder_dir)
+    _mark(server, indexed.id, "keepme")
+
+    def _set_deleted(session: Session, deleted: bool):
+        pic = session.get(Picture, indexed.id)
+        pic.deleted = deleted
+        session.add(pic)
+        session.commit()
+
+    finder = server.detached_finders[TaskType.REFERENCE_FOLDER_SCAN]
+    monkeypatch.setitem(
+        server.vault._planner_work_finders, TaskType.REFERENCE_FOLDER_SCAN, finder
+    )
+
+    def _scan_after_event(changed):
+        server.vault._on_reference_folder_fs_changed(folder_id, changed)
+        task = finder.find_task()
+        assert task.params["folder_id"] == folder_id
+        task._run_task()
+        finder.on_task_complete(task, None)
+        [picture] = _pictures(server, folder_dir)
+        return picture
+
+    server.vault.db.run_task(_set_deleted, True)
+    _make_image(original, (200, 40, 90), size=64)
+    assert _scan_after_event({original}).pixel_sha == indexed.pixel_sha
+    server.vault.db.run_task(_set_deleted, False)
+    assert _scan_after_event(()).pixel_sha == ImageUtils.calculate_hash_from_file_path(
+        original
+    ), "the edit made while the picture was binned was forgotten"
+
+    moved_to = os.path.join(folder_dir, "final", "edited.png")
+    os.makedirs(os.path.dirname(moved_to))
+    os.rename(original, moved_to)
+    _run_scan(server, folder_id, folder_dir)
+    [after] = _pictures(server, folder_dir)
+    assert (after.description, after.file_path) == ("keepme", moved_to)
+
+
 def test_deleted_file_is_still_removed(server, tmp_path):
     """The rescue must not turn a genuine deletion into a kept row.
 

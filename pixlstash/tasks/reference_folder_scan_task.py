@@ -1658,8 +1658,8 @@ class ReferenceFolderScanTask(BaseTask):
     ) -> frozenset[str]:
         """Store the current ``pixel_sha`` and ``size_bytes`` of the indexed
         files the watcher reported as changed, and return the ones it could not
-        read or that lie under a subtree this scan did not enter, for the
-        folder's next scan.
+        read, that lie under a subtree this scan did not enter or whose picture
+        is in the Scrapheap, for the folder's next scan.
 
         A rename is paired with its row by those two columns
         (:meth:`_match_moved_paths`), so a file saved over after it was indexed
@@ -1670,7 +1670,8 @@ class ReferenceFolderScanTask(BaseTask):
 
         A picture in the scrapheap keeps the hash it was binned with: Delete
         forever removes a reference-folder file only while its content still
-        matches that hash, so a file saved over a binned one is kept.
+        matches that hash, so a file saved over a binned one is kept. The first
+        scan after the picture is restored stores the new hash.
         """
         found: list[tuple[Picture, str, int]] = []
         unread: set[str] = set()
@@ -1682,6 +1683,9 @@ class ReferenceFolderScanTask(BaseTask):
                 # Not looked for, so its row is kept and its edit waits too.
                 if any(path_is_within(path, root) for root in unscanned_roots):
                     unread.add(path)
+                continue
+            if picture.deleted:
+                unread.add(path)
                 continue
             try:
                 size_bytes = os.path.getsize(path)
