@@ -30,6 +30,7 @@ from sqlalchemy.engine import URL
 from pixlstash import schema_compat
 from pixlstash.database import (
     _HASH_SKIP_COLS,
+    CAPTION_FILE_COLUMNS,
     CAPTION_MARK_COLUMNS,
     create_configured_engine,
 )
@@ -124,6 +125,30 @@ def _bring_folder(
         )
     folders[live["id"]] = live
     return True
+
+
+def _caption_suffix(row: dict, caption: str) -> str:
+    """What the caption file's name adds to the picture's ("" for no file).
+
+    A move keeps it.
+    """
+    stem = os.path.splitext(os.path.basename(row["file_path"] or ""))[0]
+    return os.path.basename(row[caption] or "").removeprefix(stem)
+
+
+def _with_known_captions(snap: dict, live: dict) -> dict:
+    """The live row, without the caption files the snapshot had not recorded.
+
+    A recorded file is one the restored text may replace. The snapshot has no
+    text for a file that was read in later, such as one written by hand. It
+    counts as unread again: no restore writes over it, and the next scan reads
+    it in.
+    """
+    known = dict(live)
+    for caption in CAPTION_FILE_COLUMNS:
+        if _caption_suffix(live, caption) != _caption_suffix(snap, caption):
+            known[caption] = known[f"{caption}_mtime"] = None
+    return known
 
 
 def _take_live(connection, snap: dict, live: dict, columns: tuple[str, ...]) -> None:
@@ -426,7 +451,7 @@ class SchemaUpgradeMixin:
             with engine.begin() as connection:
                 pictures, folders = _read_locations(connection)
                 same = {
-                    pid: live
+                    pid: _with_known_captions(pictures[pid], live)
                     for pid, live in live_pictures.items()
                     if pid in pictures and _is_same_picture(pictures[pid], live)
                 }

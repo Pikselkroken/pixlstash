@@ -19,7 +19,7 @@ from sqlalchemy import (
     select as sa_select,
 )
 
-from pixlstash.database import CAPTION_MARK_COLUMNS
+from pixlstash.database import CAPTION_FILE_COLUMNS
 from pixlstash.db_models import (
     Character,
     CharacterProjectMember,
@@ -1325,8 +1325,10 @@ class ResourceRestoreMixin:
         for pic in snap_rows.get("pictures", []):
             live = session.get(Picture, pic.id)
             if live is not None and live.file_path == pic.file_path:
-                for name in CAPTION_MARK_COLUMNS:
-                    setattr(pic, name, getattr(live, name))
+                for caption in CAPTION_FILE_COLUMNS:
+                    if getattr(live, caption) == getattr(pic, caption):
+                        time_name = f"{caption}_mtime"
+                        setattr(pic, time_name, getattr(live, time_name))
 
         # Scrapheap rows carry the snapshot's ORIGINAL ``deleted_at``. Merging
         # that verbatim hands the retention auto-purge an already-expired

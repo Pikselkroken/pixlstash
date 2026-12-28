@@ -67,11 +67,10 @@ from pixlstash.db_models.tag import description_caption_content
 
 # Which caption files PixlStash last read or wrote, and when. The folder scan
 # reads a file in again when this differs from the disk.
+CAPTION_FILE_COLUMNS = ("tags_file", "description_file")
 CAPTION_MARK_COLUMNS = (
-    "tags_file",
-    "tags_file_mtime",
-    "description_file",
-    "description_file_mtime",
+    *CAPTION_FILE_COLUMNS,
+    *(f"{caption}_mtime" for caption in CAPTION_FILE_COLUMNS),
 )
 
 # Columns excluded from the metadata hash. The restore preview's

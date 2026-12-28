@@ -574,3 +574,108 @@ def test_a_restore_writes_the_restored_captions_to_their_files(
         server.vault.db.run_task(drop_folder)
         if mode == "full":
             _log_in(owner)
+
+
+@pytest.mark.parametrize("mode", ["picture", "batch", "full"])
+def test_a_restore_keeps_caption_files_the_snapshot_did_not_know(env, mode):
+    """A caption file read in after the snapshot, such as one written by hand,
+    has no text there. A restore wrote the empty tags and description over it.
+    It now stays, and the next scan reads it in. One the snapshot had recorded
+    follows the restore, also after the picture or the library moved."""
+    server, owner = env["server"], env["owner"]
+    image_root = server.vault.image_root
+    folder = os.path.join(image_root, f"unknown-{mode}")
+    shade = {"picture": 100, "batch": 110, "full": 120}[mode]
+    captions = {"sync_tags": True, "sync_descriptions": True}
+    captions |= {"tags_suffix": ".txt", "description_suffix": ".caption"}
+    _set_sync(server, **captions)
+
+    def stem(name):
+        return os.path.join(folder, name)
+
+    def stored(name):
+        return os.path.relpath(stem(f"{name}.png"), image_root)
+
+    def change(name, **fields):
+        def write(session: Session):
+            pic = session.exec(
+                select(Picture).where(Picture.file_path == stored(name))
+            ).one()
+            for field, value in fields.items():
+                setattr(pic, field, value)
+            session.commit()
+
+        server.vault.db.run_task(write)
+
+    def text_of(name, suffix):
+        with open(stem(name) + suffix, encoding="utf-8") as fh:
+            return fh.read().strip()
+
+    names = ("late", "late-moved", "half-moved", "old-root")
+    for offset, name in enumerate(names):
+        _make_image(stem(f"{name}.png"), (shade + offset, 9, 9))
+    for name in ("half-moved", "old-root"):
+        _write(stem(name) + ".txt", "before")
+    _write(stem("old-root") + ".caption", "Before.")
+    _run_root_scan(server)
+    ids = {name: _picture(server, stored(name))[0] for name in names}
+    # The library's folder was moved after the snapshot: it has the old place.
+    change(
+        "old-root",
+        tags_file=os.path.join(os.sep, "old", "old-root.txt"),
+        description_file=os.path.join(os.sep, "old", "old-root.caption"),
+    )
+    snapshot = server.vault.snapshot_service.create_snapshot("MANUAL")
+
+    for name in names:
+        words = "by hand" if name.startswith("late") else "after"
+        _write(stem(name) + ".txt", words, when=time.time() - 300)
+        _write(stem(name) + ".caption", "By hand.", when=time.time() - 300)
+    _run_root_scan(server)
+    for name in names:
+        words = "by hand" if name.startswith("late") else "after"
+        _, description, _, tags = _picture(server, stored(name))
+        assert (tags, description) == ([words], "By hand."), name
+    for name in ("late-moved", "half-moved"):
+        for suffix in (".png", ".txt", ".caption"):
+            os.replace(stem(name) + suffix, stem(f"now-{name}") + suffix)
+        change(
+            name,
+            file_path=stored(f"now-{name}"),
+            tags_file=stem(f"now-{name}") + ".txt",
+            description_file=stem(f"now-{name}") + ".caption",
+        )
+
+    base = f"{API}/snapshots/{snapshot.id}/restore"
+    try:
+        if mode == "full":
+            answers = [owner.post(base, json={"dry_run": False})]
+        elif mode == "batch":
+            picked = [{"type": "picture", "id": pic_id} for pic_id in ids.values()]
+            answers = [owner.post(f"{base}/batch", json={"resources": picked})]
+        else:
+            answers = [
+                owner.post(f"{base}/picture/{pic_id}", json={})
+                for pic_id in ids.values()
+            ]
+    finally:
+        if mode == "full":
+            _log_in(owner)
+    assert [answer.status_code for answer in answers] == [200] * len(answers), [
+        answer.text for answer in answers
+    ]
+
+    expected = {
+        "late": ("by hand", "By hand."),
+        "now-late-moved": ("by hand", "By hand."),
+        "now-half-moved": ("before", "By hand."),
+        "old-root": ("before", "Before."),
+    }
+    files = {n: (text_of(n, ".txt"), text_of(n, ".caption")) for n in expected}
+    assert files == expected
+    _run_root_scan(server)
+    rows = {name: _picture(server, stored(name)) for name in expected}
+    assert {
+        name: (", ".join(tags), description)
+        for name, (_, description, _, tags) in rows.items()
+    } == expected
