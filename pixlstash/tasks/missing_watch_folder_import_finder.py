@@ -139,6 +139,8 @@ class MissingWatchFolderImportFinder(BaseTaskFinder):
     half-written. See ``_claim_if_settled``.
     """
 
+    uses_gpu = False
+
     # How long a file's stat signature must stay unchanged before the file is
     # handed to an import task.
     #

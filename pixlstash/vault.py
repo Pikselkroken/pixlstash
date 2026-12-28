@@ -4257,10 +4257,11 @@ class Vault:
     def _yield_gpu(self, lease) -> list[str]:
         """Make room on the GPU for *lease*: the first rung of the reclaim ladder.
 
-        Holds the planner so nothing new is queued, stops the GPU work in
-        flight at a task boundary (``TaskRunner.preempt_gpu``), waits for the
-        GPU worker to finish its batch, and unloads every model. The hold ends
-        once *lease* is granted or released (``_on_resource_lease``), and the
+        Holds the planner's GPU finders so no new GPU work is queued (imports,
+        hashing and the other CPU work go on), stops the GPU work in flight at
+        a task boundary (``TaskRunner.preempt_gpu``), waits for the GPU worker
+        to finish its batch, and unloads every model. The hold ends once
+        *lease* is granted or released (``_on_resource_lease``), and the
         finders find the pictures that were not processed again.
 
         Returns:
@@ -4270,7 +4271,7 @@ class Vault:
             return []
         if self._work_planner is not None:
             self._yield_holds.add(lease.id)
-            self._work_planner.hold(lease.id, None)
+            self._work_planner.hold(lease.id, None, gpu_only=True)
             if lease.state.value != "waiting":
                 # Granted or withdrawn while the hold was being taken: nothing
                 # needs the room any more, so no GPU work is stopped. Released
@@ -4281,7 +4282,7 @@ class Vault:
                 return []
         stopped = self._task_runner.preempt_gpu(f"preempted by {lease.label}")
         # The unload runs on the GPU worker once the batch in flight ends; the
-        # planner hold keeps new work off, so that batch is the last before
+        # planner hold keeps new GPU work off, so that batch is the last before
         # the room is made. A lease granted meanwhile has its room, and
         # unloading then would only cost the next batch a reload.
         task = self._unload_models_on_worker(

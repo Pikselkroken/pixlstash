@@ -361,7 +361,7 @@ def test_pixlstash_yields_only_for_a_lease_that_still_waits(meanwhile, stopped):
     lease = SimpleNamespace(id="lease-1", label="Portrait", state=LeaseState.WAITING)
 
     class _Planner:
-        def hold(self, owner, seconds):
+        def hold(self, owner, seconds, gpu_only=False):
             lease.state = meanwhile
 
         def release(self, owner):
@@ -390,7 +390,7 @@ def test_a_grant_landing_before_the_hold_does_not_leave_the_planner_held():
     holds = set()
 
     class _Planner:
-        def hold(self, owner, seconds):
+        def hold(self, owner, seconds, gpu_only=False):
             lease.state = LeaseState.GRANTED
             Vault._on_resource_lease(vault, {"change": "granted", "lease_id": owner})
             holds.add(owner)

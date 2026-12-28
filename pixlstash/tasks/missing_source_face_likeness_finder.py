@@ -16,6 +16,8 @@ class MissingSourceFaceLikenessCharacterFinder(SimpleMissingFinder):
       extraction has completed).
     """
 
+    uses_gpu = False
+
     def finder_name(self) -> str:
         return "MissingSourceFaceLikenessCharacterFinder"
 

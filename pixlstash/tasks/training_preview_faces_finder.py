@@ -37,6 +37,8 @@ class TrainingPreviewFacesFinder(BaseTaskFinder):
     Registered in ``vault.py`` with the hub finders: runs are hub rows.
     """
 
+    uses_gpu = False
+
     SETTLE_SECONDS = 2.0
     BATCH_SIZE = 12
 

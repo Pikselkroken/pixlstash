@@ -27,6 +27,8 @@ class MissingComfyUIExtractionFinder(SimpleMissingFinder):
     re-offering the same pictures forever (``stand_down``).
     """
 
+    uses_gpu = False
+
     def __init__(
         self, database, image_root: str, hub=None, library_uuid=None, vault=None
     ):

@@ -22,6 +22,8 @@ class MissingFilePurgeFinder(BaseTaskFinder):
     many planning cycles rather than doing a large burst at once.
     """
 
+    uses_gpu = False
+
     SCAN_COOLDOWN_S: float = 3600.0  # one full pass at most once per hour
 
     def __init__(

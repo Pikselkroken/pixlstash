@@ -57,6 +57,8 @@ class ScrapheapRetentionPurgeFinder(BaseTaskFinder):
         _vault: The owning Vault (retention config + DB access).
     """
 
+    uses_gpu = False
+
     def __init__(self, vault: "Vault") -> None:
         """Initialise the finder.
 

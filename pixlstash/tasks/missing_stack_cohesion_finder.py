@@ -19,6 +19,8 @@ logger = get_logger(__name__)
 class MissingStackCohesionFinder(BaseTaskFinder):
     """Queue cohesion recomputation for stacks whose membership has moved."""
 
+    uses_gpu = False
+
     def __init__(self, database):
         super().__init__()
         self._db = database

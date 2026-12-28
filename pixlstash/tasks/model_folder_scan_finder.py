@@ -104,6 +104,8 @@ class ModelFolderScanFinder(BaseTaskFinder):
     landing mid-walk gets a scan of its own after.
     """
 
+    uses_gpu = False
+
     def __init__(
         self,
         hub: HubDatabase,

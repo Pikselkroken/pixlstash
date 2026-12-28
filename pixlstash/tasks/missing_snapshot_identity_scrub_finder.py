@@ -30,6 +30,8 @@ class MissingSnapshotIdentityScrubFinder(BaseTaskFinder):
     interactive work.
     """
 
+    uses_gpu = False
+
     def __init__(self, database):
         """Initialise the finder.
 

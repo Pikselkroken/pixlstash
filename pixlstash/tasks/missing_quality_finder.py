@@ -24,6 +24,8 @@ class MissingQualityFinder(BaseTaskFinder):
     climbs → N grows towards MAX.  No fixed ramp schedule needed.
     """
 
+    uses_gpu = False
+
     _FETCH_LIMIT = QualityTask.BATCH_SIZE * 4
     _MAX_BATCH_SIZE = 256
     _MIN_BATCH_SIZE = 16

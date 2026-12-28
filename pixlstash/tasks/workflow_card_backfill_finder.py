@@ -45,6 +45,8 @@ class WorkflowCardBackfillFinder(BaseDeferringFinder):
     trade - unlike the checkpoint hasher, where a retry is 24 GB of reading.
     """
 
+    uses_gpu = False
+
     _IDS_PARAM = "structural_hashes"
     _TRANSIENT = (TaskCancelledError, sqlite3.OperationalError)
     _WHAT = "Workflow card backfill"

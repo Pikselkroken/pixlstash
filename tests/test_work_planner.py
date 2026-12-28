@@ -7,15 +7,17 @@ import numpy as np
 import pytest
 from PIL import Image
 
+from pixlstash.resources.arbiter import LeaseState, Tenant
 from pixlstash.task_runner import TaskRunner
 from pixlstash.tasks import TaskType, smart_score_task
-from pixlstash.tasks.base_task import BaseTask
+from pixlstash.tasks.base_task import BaseTask, QueueType
 from pixlstash.tasks.base_task_finder import BaseTaskFinder
 from pixlstash.tasks.image_embedding_task import ImageEmbeddingTask
 from pixlstash.tasks.smart_score_task import SmartScoreTask
 from pixlstash.tasks.tag_task import TagTask
 from pixlstash.vault import Vault
 from pixlstash.work_planner import WorkPlanner
+from tests.arbiter_fakes import CARD, make
 
 
 class _FakeTask:
@@ -24,6 +26,8 @@ class _FakeTask:
 
 
 class _OneShotFinder:
+    uses_gpu = True
+
     def __init__(self):
         self._returned = False
 
@@ -109,6 +113,8 @@ def test_runner_stop_race_is_quiet_during_planner_shutdown():
 
 class _IdleFinder:
     """A finder that never has work, so the loop just cycles over it."""
+
+    uses_gpu = True
 
     def __init__(self, name: str, find_delay_s: float = 0.0):
         self._name = name
@@ -1392,3 +1398,205 @@ def test_release_ends_the_hold_without_waiting_for_the_lease():
         assert [task.id for task in submitted] == ["task-1"]
     finally:
         planner.stop()
+
+
+class _CountedFinder(BaseTaskFinder):
+    """Hands out ``work`` tasks. Does not say whether they need the card."""
+
+    def __init__(self, name, work=0, waits_for=(), task=_FakeTask):
+        super().__init__()
+        self._name = name
+        self.work = work
+        self._waits_for = list(waits_for)
+        self._task = task
+
+    def finder_name(self) -> str:
+        return self._name
+
+    def depends_on(self) -> list:
+        return self._waits_for
+
+    def find_task(self):
+        if not self.work:
+            return None
+        self.work -= 1
+        return self._task(self._name)
+
+
+class _CountedCpuFinder(_CountedFinder):
+    uses_gpu = False
+
+
+@pytest.mark.parametrize(
+    ("holds", "goes_on"),
+    [
+        ([("lease", True)], ["cpu"]),
+        ([("import", False)], []),
+        ([("lease", True), ("import", False)], []),
+        ([("import", False), ("lease", True)], []),
+        # The same owner again: its last word counts.
+        ([("lease", False), ("lease", True)], ["cpu"]),
+    ],
+)
+def test_a_gpu_only_hold_stops_only_the_finders_that_need_the_card(holds, goes_on):
+    """A finder that does not say what it needs counts as one that does."""
+    runner = _FastCompleteRunner()
+    submitted = []
+    runner.on_submit = lambda task: submitted.append(task.id)
+    planner = WorkPlanner(
+        task_runner=runner,
+        task_finders=[_CountedFinder("unsaid", 1), _CountedCpuFinder("cpu", 1)],
+    )
+    for owner, gpu_only in holds:
+        planner.hold(owner, None, gpu_only=gpu_only)
+    planner._run_finders_once()
+    assert submitted == goes_on
+
+    for owner, _gpu_only in holds:
+        planner.release(owner)
+    planner._run_finders_once()
+    assert sorted(submitted) == ["cpu", "unsaid"]
+
+
+def test_a_gpu_only_hold_and_a_full_hold_end_apart():
+    planner = WorkPlanner(task_runner=_FastCompleteRunner(), task_finders=[])
+    planner.hold("lease", None, gpu_only=True)
+    assert planner._held_for() <= 0, "the loop would sleep while imports have work"
+    assert planner._held_for(uses_gpu=True) > 0
+    planner.hold("import", 30)
+    # The loop sleeps out the import's hold, not the lease's.
+    assert 29.0 < planner._held_for() <= 30.0 + 1e-6
+    planner.release("lease")
+    assert planner._held_for() > 0, "the lease's end let work into the import"
+    planner.release("import")
+    assert planner._held_for(uses_gpu=True) <= 0
+
+
+def test_a_cpu_finder_waits_with_the_held_finder_it_depends_on():
+    """Imports go on during the wait, so the "no more work" the embedding finder
+    gave before it says nothing about the pictures that arrived since. A
+    duplicate scan that took it at its word would leave them out."""
+    runner = _FastCompleteRunner()
+    submitted = []
+    embeddings = _CountedFinder("embeddings")
+    scan = _CountedCpuFinder("scan", waits_for=[TaskType.IMAGE_EMBEDDING])
+    planner = WorkPlanner(
+        task_runner=runner,
+        task_finders={TaskType.IMAGE_EMBEDDING: embeddings, TaskType.DEDUP_SCAN: scan},
+    )
+
+    def complete_at_once(task):
+        submitted.append(task.id)
+        planner.on_task_complete(task, None)
+
+    runner.on_submit = complete_at_once
+    planner._run_finders_once()
+    planner.hold("lease", None, gpu_only=True)
+    planner._run_finders_once()
+
+    embeddings.work = scan.work = 1
+    for _ in range(3):
+        planner._run_finders_once()
+    assert submitted == [], "the scan ran without the new picture's embedding"
+
+    planner.release("lease")
+    for _ in range(3):
+        planner._run_finders_once()
+    assert submitted == ["embeddings", "scan"]
+
+
+def test_a_held_finder_that_was_detached_does_not_block_the_one_that_waits_for_it():
+    """The cycle under way still gives it a turn, and nothing would ever say
+    again that it has no more work."""
+    runner = _FastCompleteRunner()
+    submitted = []
+    runner.on_submit = lambda task: submitted.append(task.id)
+    embeddings = _CountedFinder("embeddings")
+    planner = WorkPlanner(
+        task_runner=runner,
+        task_finders={
+            TaskType.IMAGE_EMBEDDING: embeddings,
+            TaskType.DEDUP_SCAN: _CountedCpuFinder(
+                "scan", 1, waits_for=[TaskType.IMAGE_EMBEDDING]
+            ),
+        },
+    )
+    planner.hold("lease", None, gpu_only=True)
+    planner.detach_finders([TaskType.IMAGE_EMBEDDING])
+    planner._sweep_finder(embeddings, 0, 2, False)
+    planner._run_finders_once()
+    assert submitted == ["scan"]
+
+
+class _QuickTask(BaseTask):
+    def _run_task(self):
+        return "done"
+
+
+class _QuickGpuTask(_QuickTask):
+    @property
+    def queue_type(self):
+        return QueueType.GPU
+
+
+def _within(seconds, condition):
+    deadline = time.monotonic() + seconds
+    while time.monotonic() < deadline:
+        if condition():
+            return True
+        time.sleep(0.02)
+    return condition()
+
+
+@pytest.mark.parametrize("ending", ["released", "granted"])
+def test_only_gpu_work_waits_while_a_run_waits_for_the_card(ending):
+    """The real arbiter, planner and runner, with the vault's own hooks: a
+    training run that waits for the card, maybe all night, does not stop watch
+    folder imports or thumbnails."""
+    arbiter, card, _usage = make(used_mb=20000, pixl_usage=0)
+    runner = TaskRunner(name="lease-wait-test", resource_arbiter=arbiter)
+    gpu = _CountedFinder("tags", task=_QuickGpuTask)
+    cpu = _CountedCpuFinder("imports", task=_QuickTask)
+    planner = WorkPlanner(task_runner=runner, task_finders=[gpu, cpu])
+    done, unloaded = [], []
+    runner.add_task_complete_callback(lambda task, error: done.append(task.type))
+    runner.add_task_complete_callback(planner.on_task_complete)
+
+    # A Vault without its Server: only what making room reads.
+    vault = Vault.__new__(Vault)
+    vault._task_runner, vault._work_planner = runner, planner
+    vault._closed, vault._yield_holds = False, set()
+    vault.unload_models = lambda: unloaded.append(True)
+    vault.notify = lambda *args: None
+    arbiter.add_yielder(vault._yield_gpu)
+    arbiter.add_listener(vault._on_resource_lease)
+
+    runner.start()
+    planner.start()
+    lease = arbiter.request(Tenant.AITOOLKIT, "train", 16000, device=CARD)
+    try:
+        assert _within(30, lambda: unloaded), "PixlStash made no room for the run"
+
+        gpu.work, cpu.work = 1, 3
+        planner.wake()
+        assert _within(10, lambda: done.count("imports") == 3), (
+            f"work that does not need the card stopped: {done}"
+        )
+        assert gpu.work == 1, "GPU work was handed out while a run waits for the card"
+        assert lease.state is LeaseState.WAITING
+
+        if ending == "released":
+            lease.release()
+        else:
+            card.used_mb = 0
+            arbiter.kick()
+            assert _within(10, lambda: lease.state is LeaseState.GRANTED)
+        cpu.work = 1
+        planner.wake()
+        assert _within(
+            10, lambda: done.count("imports") == 4 and done.count("tags") == 1
+        ), done
+    finally:
+        lease.release()
+        planner.stop()
+        runner.stop()

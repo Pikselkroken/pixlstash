@@ -14,6 +14,8 @@ class MissingOrientationFinder(SimpleMissingFinder):
     out of the way.
     """
 
+    uses_gpu = False
+
     def finder_name(self) -> str:
         return "MissingOrientationFinder"
 

@@ -13,6 +13,8 @@ class MissingPixelShaFinder(SimpleMissingFinder):
     the way.
     """
 
+    uses_gpu = False
+
     def __init__(self, database):
         super().__init__(database)
         self._suppressed_ids: set[int] = set()
