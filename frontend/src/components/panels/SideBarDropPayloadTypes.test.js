@@ -72,6 +72,7 @@ import {
 } from "../../utils/shareDrag.js";
 import { useWindowFileImport } from "../../composables/useWindowFileImport";
 import { useNoticeStore } from "../../stores/useNoticeStore";
+import { useSelectionStore } from "../../stores/useSelectionStore";
 import SideBar from "./SideBar.vue";
 
 /**
@@ -245,6 +246,70 @@ describe("sidebar rows judge the drag payload during dragover", () => {
   });
 });
 
+describe("a picture dragged out of the Scrapheap", () => {
+  afterEach(() => {
+    resetShareDragForTests();
+    delete window.pixlstashDesktop;
+  });
+
+  function desktopImageDrag() {
+    const dt = transfer(PICTURES);
+    // The desktop shell adds the dragged image as a file.
+    dt.types = [...dt.types, "Files"];
+    return dt;
+  }
+
+  function desktopDragOut() {
+    // A drag-out in flight: an OS file drag, its files hidden until the drop.
+    window.pixlstashDesktop = {
+      startShareDrag: () => new Promise(() => {}),
+      getDroppedFilePath: () => "",
+    };
+    void runShareDrag(PICTURES.imageIds, ["/tmp/share/scan.jpg"]);
+    return { types: ["Files"], files: [], getData: () => "" };
+  }
+
+  it.each([
+    ["in the browser", () => transfer(PICTURES)],
+    ["on the desktop, with a file", desktopImageDrag],
+    ["on the desktop, as a drag-out", desktopDragOut],
+  ])(
+    "is refused by a set and a person, and taken again in the library: %s",
+    async (_, makeDrag) => {
+      const wrapper = await mountSidebar();
+      const selection = useSelectionStore();
+      const drag = makeDrag();
+      for (const name of [SET.name, ADA.name]) {
+        const row = rowByTitle(wrapper, `${name} (`);
+        for (const [view, taken] of [
+          ["SCRAPHEAP", false],
+          ["ALL", true],
+        ]) {
+          selection.selectedCharacter = view;
+          const over = await fire(row, "dragover", drag);
+          expect(over.defaultPrevented, `${name} in ${view}`).toBe(taken);
+          expect(row.classes("droppable")).toBe(taken);
+          expect(row.classes("not-droppable")).toBe(!taken);
+        }
+      }
+      wrapper.unmount();
+    },
+  );
+
+  it("does not stop a file from outside being imported", async () => {
+    const wrapper = await mountSidebar();
+    useSelectionStore().selectedCharacter = "SCRAPHEAP";
+    const row = rowByTitle(wrapper, `${SET.name} (`);
+    const over = await fire(row, "dragover", {
+      types: ["Files"],
+      files: [],
+      getData: () => "",
+    });
+    expect(over.defaultPrevented).toBe(true);
+    wrapper.unmount();
+  });
+});
+
 describe("sidebar drops read the payload kind, not just imageIds", () => {
   it("adds pictures to a set when the payload is a picture drag", async () => {
     const wrapper = await mountSidebar();
@@ -310,6 +375,77 @@ describe("sidebar drops read the payload kind, not just imageIds", () => {
   });
 });
 
+/** The answer of POST /characters/{id}/faces for a picture assignment. */
+function assignAnswer({ assigned = [], pending = [], noFace = [] } = {}) {
+  return {
+    status: "success",
+    character_id: ADA.id,
+    face_ids: [],
+    assigned_picture_ids: assigned,
+    pending_picture_ids: pending,
+    no_face_picture_ids: noFace,
+    // The pictures here are not stacked, so every one with no face is left out.
+    left_out_picture_ids: noFace,
+  };
+}
+
+// A picture with no face cannot join a person (F1). The row says so, and the
+// app is not told it joined, or the Unassigned view would drop its tile.
+describe("a picture drag dropped on a person row", () => {
+  it("says no face was found and reports nothing assigned", async () => {
+    apiPost.mockResolvedValue({ data: assignAnswer({ noFace: [101, 102] }) });
+    const wrapper = await mountSidebar({ attachTo: document.body });
+    const row = rowByTitle(wrapper, `${ADA.name} (`);
+
+    await fire(row, "drop", transfer(PICTURES));
+
+    expect(apiPost).toHaveBeenCalledWith(`/characters/${ADA.id}/faces`, {
+      picture_ids: PICTURES.imageIds,
+    });
+    expect(wrapper.emitted("images-assigned-to-character")).toBeUndefined();
+    expect(document.body.querySelector(".sidebar-inline-notice")?.textContent.trim()).toBe(
+      "No face found in these 2 pictures",
+    );
+    wrapper.unmount();
+  });
+
+  it("counts the pictures that joined and reports only those", async () => {
+    apiPost.mockResolvedValue({
+      data: assignAnswer({ assigned: [101], noFace: [102] }),
+    });
+    const wrapper = await mountSidebar({ attachTo: document.body });
+    const row = rowByTitle(wrapper, `${ADA.name} (`);
+
+    await fire(row, "drop", transfer(PICTURES));
+
+    expect(wrapper.emitted("images-assigned-to-character")?.[0]?.[0]).toEqual({
+      characterId: ADA.id,
+      imageIds: [101],
+    });
+    expect(document.body.querySelector(".sidebar-inline-notice")?.textContent.trim()).toBe(
+      "Assigned 1 of 2 to Ada; 1 has no face",
+    );
+    wrapper.unmount();
+  });
+
+  it("counts pictures still waiting for face detection as assigned", async () => {
+    apiPost.mockResolvedValue({ data: assignAnswer({ pending: [101, 102] }) });
+    const wrapper = await mountSidebar({ attachTo: document.body });
+    const row = rowByTitle(wrapper, `${ADA.name} (`);
+
+    await fire(row, "drop", transfer(PICTURES));
+
+    expect(wrapper.emitted("images-assigned-to-character")?.[0]?.[0]).toEqual({
+      characterId: ADA.id,
+      imageIds: PICTURES.imageIds,
+    });
+    expect(document.body.querySelector(".sidebar-inline-notice")?.textContent.trim()).toBe(
+      "Assigned to Ada; 2 pictures wait for face detection",
+    );
+    wrapper.unmount();
+  });
+});
+
 // In the desktop app a picture drag is an OS file drag of share copies with no
 // JSON (#2420). The rows must still take it: dropping on sets must not break.
 describe("sidebar rows take a desktop drag-out", () => {
@@ -370,6 +506,7 @@ describe("sidebar rows take a desktop drag-out", () => {
   });
 
   it("assigns the pictures to a person on drop", async () => {
+    apiPost.mockResolvedValue({ data: assignAnswer({ assigned: [101, 102] }) });
     const wrapper = await mountSidebar();
     const row = rowByTitle(wrapper, `${ADA.name} (`);
 
@@ -521,6 +658,23 @@ describe("a picture file dropped on a set or person row", () => {
     expect(startImport.mock.calls[0][1]).toMatchObject(options);
     expect(startLocalImport).not.toHaveBeenCalled();
     wrapper.vm.setTreeMode("library");
+  });
+
+  it("on a person row keeps the project of the drop, though another is opened during the read", async () => {
+    const wrapper = await mountSidebar({
+      attachTo: document.body,
+      stubs: { ImageImporter: ImporterStub },
+    });
+    mounted.push(wrapper);
+    wrapper.vm.selectedProjectId = PROJECT.id;
+    const dropped = wrapper.vm.onCharacterDrop(ADA.id, fileDrop());
+    wrapper.vm.selectedProjectId = null;
+    await dropped;
+
+    expect(startImport.mock.calls[0][1]).toEqual({
+      characterId: ADA.id,
+      projectId: PROJECT.id,
+    });
   });
 
   it.each([

@@ -339,6 +339,7 @@ export function useWindowFileImport({ sidebarRef }) {
     const takenByView = event.target?.closest?.(".wfv")
       ? dropped.filter(isWorkflowFile).length
       : 0;
+    const projectId = sidebarRef.value?.currentProjectId ?? null;
 
     // One walk, and it takes the pictures AND the model files: the flat list
     // reports a dropped folder as one unreadable entry, so a trainer's output
@@ -352,7 +353,6 @@ export function useWindowFileImport({ sidebarRef }) {
     // it. On a target of its own there is nothing to start - its handler has
     // the files already (the grid's with the character context this one lacks).
     if (!onOwnTarget && pictureFiles.length) {
-      const projectId = sidebarRef.value?.currentProjectId ?? null;
       sidebarRef.value?.startLocalImport?.(pictureFiles, projectId);
     }
 

@@ -537,30 +537,17 @@ describe.each([
     return mount(WorkflowSelectionBar, globalOpts);
   };
 
-  it.each(["txt2img", "img2img"])(
+  it.each(["txt2img", "img2img", "inpaint", "outpaint", "video", "upscale", "detailer"])(
     "is offered for a %s workflow, and asks for it",
     async (type) => {
-      // An edit graph starting from an empty latent is typed txt2img, and a
-      // plain txt2img converts too: the server decides, not the badge.
+      // No workflow is refused for its kind: the server tries, and says why
+      // when the change itself cannot be made.
       const wrapper = one({ type });
       const row = rowOf(wrapper);
       expect(row.find(".ctx-label-text").text()).toBe(label);
       expect(row.attributes("aria-disabled")).toBeUndefined();
       await row.trigger("click");
       expect(wrapper.emitted(verbName)).toHaveLength(1);
-      wrapper.unmount();
-    },
-  );
-
-  it.each(["inpaint", "outpaint", "video", "upscale"])(
-    "is refused for the %s type, with why",
-    async (type) => {
-      const wrapper = one({ type });
-      const row = rowOf(wrapper);
-      expect(row.attributes("aria-disabled")).toBe("true");
-      expect(row.find(".tip").attributes("data-text")).not.toContain("Make a new");
-      await row.trigger("click");
-      expect(wrapper.emitted(verbName)).toBeUndefined();
       wrapper.unmount();
     },
   );
@@ -819,6 +806,41 @@ describe("Open in ComfyUI", () => {
     expect(document.activeElement).toBe(row.element);
     expect(wrapper.find(".ctx-submenu").exists()).toBe(false);
     wrapper.unmount();
+  });
+
+  // The real `v-menu` closes on an Escape that reaches the window; a listener
+  // there stands in for it. Escape in the submenu used to get there, so it
+  // closed the whole menu, not only the submenu.
+  it("Escape closes only the submenu, and the next Escape is the menu's", async () => {
+    const reachedWindow = vi.fn();
+    const onWindowKeydown = (event) =>
+      event.key === "Escape" && reachedWindow();
+    window.addEventListener("keydown", onWindowKeydown);
+    const wrapper = await withComfyui(["a"], { attachTo: document.body });
+    try {
+      const row = trigger(wrapper);
+      row.element.focus();
+      await row.trigger("keydown", { key: "ArrowRight" });
+      await flushPromises();
+      const first = verbMenus(wrapper)[0].find(".ctx-submenu .ctx-item");
+      expect(document.activeElement).toBe(first.element);
+
+      first.element.dispatchEvent(
+        new KeyboardEvent("keydown", { key: "Escape", bubbles: true }),
+      );
+      await flushPromises();
+      expect(wrapper.find(".ctx-submenu").exists()).toBe(false);
+      expect(document.activeElement).toBe(row.element);
+      expect(reachedWindow).not.toHaveBeenCalled();
+
+      row.element.dispatchEvent(
+        new KeyboardEvent("keydown", { key: "Escape", bubbles: true }),
+      );
+      expect(reachedWindow).toHaveBeenCalledTimes(1);
+    } finally {
+      window.removeEventListener("keydown", onWindowKeydown);
+      wrapper.unmount();
+    }
   });
 });
 

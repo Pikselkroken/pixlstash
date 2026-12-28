@@ -148,12 +148,12 @@ class DescriptionWorkflow:
             logger.exception(
                 "Failed to initialise description plugin %r; %s.",
                 plugin_name,
-                "description will be cleared (not falling back to Florence-2 because plugin was explicitly requested)"
+                "the request waits for a later try (not falling back to Florence-2 because plugin was explicitly requested)"
                 if explicit
                 else "falling back to Florence-2",
             )
             if explicit:
-                return {}
+                raise
             return self._generate_batch_florence(pictures, stop_event=stop_event)
 
         image_paths = []
@@ -201,6 +201,11 @@ class DescriptionWorkflow:
             return {}
 
         self._engine.ensure_captioning_ready()
+        if not self._engine.florence_service.is_loaded():
+            # A failed load is logged and leaves the service unloaded, and an
+            # unloaded service answers every picture with no caption, which
+            # the task would record as "cannot be captioned".
+            raise RuntimeError("Florence-2 could not be loaded; see the log above")
 
         results: dict[int, str | None] = {}
         batch_items: list[tuple[int, str]] = []

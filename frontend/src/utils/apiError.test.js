@@ -22,6 +22,11 @@ describe("errorDetail", () => {
       expect(typeof errorDetail(err(detail))).toBe("string");
   });
 
+  it("gives a structured refusal's own message", () => {
+    const detail = { code: "undo_not_latest", message: " Undo back to it. " };
+    expect(errorDetail(err(detail, 409))).toBe("Undo back to it.");
+  });
+
   it("is empty when there is no response at all", () => {
     expect(errorDetail(new Error("Network Error"))).toBe("");
     expect(errorDetail(undefined)).toBe("");

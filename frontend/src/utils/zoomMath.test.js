@@ -9,7 +9,10 @@ import {
   anchorZoomScroll,
   atFitFloor,
   formatZoomPercent,
+  lookedAt,
   normalizeWheelDelta,
+  shareInside,
+  visiblePart,
   zoomStepScale,
   ZOOM_EXIT_GESTURE_GAP_MS,
   ZOOM_EXIT_RESISTANCE,
@@ -336,5 +339,83 @@ describe("formatZoomPercent", () => {
     expect(formatZoomPercent(null)).toBe("");
     expect(formatZoomPercent(NaN)).toBe("");
     expect(formatZoomPercent(undefined)).toBe("");
+  });
+});
+
+describe("visiblePart and shareInside", () => {
+  // 800×600 as laid out, seen through a stage 48px larger each way.
+  const view = {
+    stageWidth: 848,
+    stageHeight: 648,
+    width: 800,
+    height: 600,
+    transformScale: 2,
+    offsetX: 0,
+    offsetY: 0,
+  };
+
+  it("is the whole picture at fit, margin and all", () => {
+    expect(visiblePart({ ...view, transformScale: 1 })).toEqual({
+      left: 0,
+      top: 0,
+      right: 1,
+      bottom: 1,
+    });
+  });
+
+  it("is the stage over the drawn size, moved against the pan", () => {
+    const middle = visiblePart(view);
+    expect(middle.right - middle.left).toBeCloseTo(848 / 1600);
+    expect(middle.left).toBeCloseTo(1 - middle.right);
+    // Dragged right by 160 of the 1600 drawn pixels: the part is further left.
+    const panned = visiblePart({ ...view, offsetX: 160 });
+    expect(panned.left).toBeCloseTo(middle.left - 0.1);
+    expect(panned.top).toBe(middle.top);
+  });
+
+  it("is all of a small picture the stage still holds when magnified", () => {
+    const small = visiblePart({ ...view, width: 400, height: 300 });
+    expect(small).toEqual({ left: 0, top: 0, right: 1, bottom: 1 });
+  });
+
+  it("shares by area, with nothing for a box outside", () => {
+    const box = { left: 0, top: 0, right: 0.2, bottom: 0.2 };
+    const half = { left: 0.1, top: 0, right: 1, bottom: 1 };
+    expect(shareInside(box, half)).toBeCloseTo(0.5);
+    // Outside on both axes: two negative overlaps must not make a share.
+    expect(shareInside(box, { left: 0.5, top: 0.5, right: 1, bottom: 1 })).toBe(0);
+    expect(shareInside({ ...box, right: 0 }, half)).toBe(1);
+  });
+});
+
+describe("lookedAt", () => {
+  const at = (name, left, top, size = 0.1) => ({
+    name,
+    box: { left, top, right: left + size, bottom: top + size },
+  });
+  const view = { left: 0.4, top: 0.4, right: 0.6, bottom: 0.6 };
+  const name = (items, part = view, aspect = 1) =>
+    lookedAt(items, part, aspect)?.name;
+
+  it("is the one nearest the middle, not the largest", () => {
+    expect(name([at("side", 0.4, 0.4, 0.12), at("middle", 0.46, 0.46)])).toBe(
+      "middle",
+    );
+  });
+
+  it("measures the distance in the picture's own shape", () => {
+    // 0.04 across and 0.05 down: across is further on a 2:1 picture.
+    const items = [at("across", 0.49, 0.45), at("down", 0.45, 0.5)];
+    expect(name(items, view, 1)).toBe("across");
+    expect(name(items, view, 2)).toBe("down");
+  });
+
+  it("passes over one mostly off screen, or small on it", () => {
+    expect(name([at("off", 0.34, 0.45)])).toBeUndefined();
+    expect(name([at("small", 0.48, 0.48, 0.04)])).toBeUndefined();
+  });
+
+  it("is still the one the view is inside of", () => {
+    expect(name([at("close", 0.2, 0.2, 0.6)])).toBe("close");
   });
 });
