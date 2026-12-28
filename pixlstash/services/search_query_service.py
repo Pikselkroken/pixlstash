@@ -212,7 +212,7 @@ def fetch_face_candidates(
     db,
     candidate_ids: set[int] | None,
     model_pack: str | None = None,
-) -> list[tuple[int, list[tuple[int, np.ndarray]]]]:
+) -> list[tuple[int, list[tuple[int, bytes]]]]:
     """Return ``(picture_id, [(face_id, embedding), ...])`` pairs for ArcFace search.
 
     Only non-deleted pictures with at least one non-null face embedding are
@@ -224,6 +224,9 @@ def fetch_face_candidates(
     assignment writes to the face row, and re-deriving the winner from the
     picture id would repeat the whole comparison.
 
+    Embeddings are handed over as stored, raw float32 bytes: an unscoped search
+    reads every face, and the scorer unpacks them all in one pass.
+
     Args:
         db: The ``vault.db`` Database instance.
         candidate_ids: Optional restriction set; ``None`` means unrestricted.
@@ -232,7 +235,7 @@ def fetch_face_candidates(
         List of ``(picture_id, [(face_id, embedding), ...])`` tuples.
     """
 
-    def _fetch(session) -> list[tuple[int, list[tuple[int, np.ndarray]]]]:
+    def _fetch(session) -> list[tuple[int, list[tuple[int, bytes]]]]:
         from sqlalchemy import select as sa_select
 
         query = (
@@ -263,12 +266,10 @@ def fetch_face_candidates(
             else:
                 rows = []
 
-        pic_embs: dict[int, list[tuple[int, np.ndarray]]] = {}
+        pic_embs: dict[int, list[tuple[int, bytes]]] = {}
         for pic_id, face_id, features, _row_pack in rows:
-            pic_id = int(pic_id)
-            emb = np.frombuffer(features, dtype=np.float32).copy()
-            if emb.size > 0:
-                pic_embs.setdefault(pic_id, []).append((int(face_id), emb))
+            if features:
+                pic_embs.setdefault(int(pic_id), []).append((int(face_id), features))
 
         return list(pic_embs.items())
 

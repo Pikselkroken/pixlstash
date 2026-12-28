@@ -56,6 +56,8 @@ logger = get_logger(__name__)
 _DEFAULT_TOP_N = 20
 _MAX_TOP_N = 500
 _MAX_POOL_M = 2000
+# Faces scaled to unit length at a time (2 MiB of 512-float embeddings).
+_NORM_ROWS = 1024
 
 
 class FaceLikenessMatchResponse(BaseModel):
@@ -72,7 +74,7 @@ class FaceLikenessMatchResponse(BaseModel):
 
 def _score_best_faces(
     query_embeddings: list[np.ndarray],
-    candidates: list[tuple[int, list[tuple[int, np.ndarray]]]],
+    candidates: list[tuple[int, list[tuple[int, bytes]]]],
     combine: str,
 ) -> tuple[list[int], np.ndarray, list[int], np.ndarray]:
     """Score every candidate picture by its best-matching face.
@@ -92,7 +94,8 @@ def _score_best_faces(
 
     Args:
         query_embeddings: Normalised query embeddings (each shape ``(D,)``).
-        candidates: ``(picture_id, [(face_id, embedding), ...])`` pairs.
+        candidates: ``(picture_id, [(face_id, embedding), ...])`` pairs, each
+            embedding the stored float32 bytes.
         combine: A member of ``VALID_COMBINE_MODES``.
 
     Returns:
@@ -129,19 +132,16 @@ def _score_best_faces(
         np.linalg.norm(query_matrix, axis=1, keepdims=True), 1e-8
     )
     query_dim = query_matrix.shape[1]
+    query_bytes = query_dim * query_matrix.itemsize
 
     face_ids: list[int] = []
     pic_index: list[int] = []
-    embeddings: list[np.ndarray] = []
+    embeddings: list[bytes] = []
     picture_ids: list[int] = []
     skipped_dim_mismatch = 0
 
     for pic_id, faces in candidates:
-        comparable = [
-            (fid, np.asarray(emb, dtype=np.float32))
-            for fid, emb in faces
-            if np.asarray(emb).ndim == 1 and np.asarray(emb).shape[0] == query_dim
-        ]
+        comparable = [face for face in faces if len(face[1]) == query_bytes]
         skipped_dim_mismatch += len(faces) - len(comparable)
         if not comparable:
             continue
@@ -154,7 +154,7 @@ def _score_best_faces(
     if skipped_dim_mismatch:
         logger.warning(
             "face-search: skipped %d face embedding(s) whose width differs from the "
-            "query's (%d); they were produced by a different face model and cannot be "
+            "query's (%d); they are damaged or from another face model and cannot be "
             "compared. Re-run face extraction to make those pictures searchable.",
             skipped_dim_mismatch,
             query_dim,
@@ -170,8 +170,13 @@ def _score_best_faces(
 
     # One matmul over every candidate face beats a per-picture Python loop: a
     # mature vault holds six figures of faces and this endpoint is interactive.
-    face_matrix = np.stack(embeddings).astype(np.float32)  # (F, D)
-    face_matrix /= np.maximum(np.linalg.norm(face_matrix, axis=1, keepdims=True), 1e-8)
+    # Joined into one writable buffer and scaled in place, a slice at a time: the
+    # search holds the faces as stored and this matrix, and no third copy.
+    face_matrix = np.frombuffer(bytearray().join(embeddings), dtype=np.float32)
+    face_matrix = face_matrix.reshape(-1, query_dim)  # (F, D)
+    for start in range(0, len(face_matrix), _NORM_ROWS):
+        rows = face_matrix[start : start + _NORM_ROWS]
+        rows /= np.maximum(np.linalg.norm(rows, axis=1, keepdims=True), 1e-8)
 
     sims = np.clip(face_matrix @ query_matrix.T, -1.0, 1.0)  # (F, Q)
     face_scores = combine_likeness_scores(sims.T, combine)  # (F,)
