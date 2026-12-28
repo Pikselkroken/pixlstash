@@ -743,7 +743,7 @@ class ReferenceFolderScanTask(BaseTask):
         )
         # Before move pairing: a file renamed onto a replaced path is a move of
         # its own picture, which pairing only sees once the path is new.
-        new_paths |= replaced_paths
+        new_paths.update(replaced_paths)
 
         # --- Follow moved files before anything is deleted ---
         # A file moved inside the folder is one path in ``removed_paths`` and
@@ -1294,6 +1294,8 @@ class ReferenceFolderScanTask(BaseTask):
             # Vanished pictures whose files are back, taken out of the Scrapheap
             # where they waited, at the same path or followed to a new one.
             "returned_picture_ids": returned_picture_ids + moved_back_picture_ids,
+            # Vanished pictures deleted because another file took their path.
+            "replaced_picture_ids": list(replaced_paths.values()),
             "caption_updated_count": len(caption_updated_picture_ids),
             "caption_updated_picture_ids": caption_updated_picture_ids,
             # The subset whose description was read in, for descriptions_changed.
@@ -1314,7 +1316,7 @@ class ReferenceFolderScanTask(BaseTask):
         existing_by_path: dict[str, Picture],
         disk_paths: set[str],
         settle_before: float,
-    ) -> tuple[list[int], set[str]]:
+    ) -> tuple[list[int], dict[str, int]]:
         """Restore vanished pictures whose files are back; free replaced paths.
 
         A vanished picture (``is_vanished``) whose path holds a file again is
@@ -1328,7 +1330,8 @@ class ReferenceFolderScanTask(BaseTask):
 
         Returns:
             ``(restored_ids, replaced_paths)``: the pictures taken out of the
-            Scrapheap, and the on-disk paths now free to import.
+            Scrapheap, and the on-disk paths now free to import, each with the
+            id of the picture deleted for it.
         """
         same: list[tuple[int, str]] = []
         different: list[tuple[int, str, str]] = []
@@ -1384,7 +1387,7 @@ class ReferenceFolderScanTask(BaseTask):
                 who,
                 priority=DBPriority.LOW,
             )
-        replaced: set[str] = set()
+        replaced: dict[str, int] = {}
         if different:
             decisions = [(pic_id, stored) for pic_id, stored, _ in different]
             # A file at a render's name may be a picture and stays, as for a
@@ -1421,7 +1424,7 @@ class ReferenceFolderScanTask(BaseTask):
                     lambda name: name.casefold() in pictures,
                     sibling=False,
                 )
-                replaced.add(path)
+                replaced[path] = pic_id
         return restored, replaced
 
     def _on_disk(self, stored: str) -> str:

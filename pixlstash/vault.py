@@ -2849,11 +2849,13 @@ class Vault:
 
         if task.type in ("ReferenceFolderScanTask", "MissingFilePurgeTask"):
             # A picture whose file vanished goes to the Scrapheap, and comes back
-            # out when its file returns. Announced as the grid's own Delete and
-            # Restore are, so open grids drop or re-insert the cards.
+            # out when its file returns, or is deleted when another file takes
+            # its path. Announced as the grid's own Delete and Restore are, so
+            # open grids drop or re-insert the cards.
             for key, change_kind in (
                 ("scrapheaped_picture_ids", "removed"),
                 ("returned_picture_ids", "restored"),
+                ("replaced_picture_ids", "removed"),
             ):
                 changed = result.get(key) or []
                 if changed:
