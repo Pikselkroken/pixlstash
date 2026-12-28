@@ -678,7 +678,7 @@ def _move_leftovers(source: str, destination: str) -> None:
                 )
 
 
-def _remove_if_empty(path: str) -> None:
+def _remove_if_empty(path: str, keep: str) -> None:
     """Tidy the vacated directory, and never let tidying fail a relocation.
 
     Bottom-up, because a relocation preserves subdirectories: the files have
@@ -686,16 +686,24 @@ def _remove_if_empty(path: str) -> None:
     ``os.rmdir`` on the root would refuse while they do. Only *empty*
     directories are removed, so anything the owner left behind keeps the store
     directory alive and is never deleted.
+
+    Args:
+        path: The folder that was moved out of.
+        keep: The new folder. It may be inside *path*, and is left as it is even
+            when nothing was moved into it.
     """
-    for root, dirs, _files in os.walk(path, topdown=False):
-        for name in dirs:
-            child = os.path.join(root, name)
-            try:
-                os.rmdir(child)
-            except OSError as exc:
-                logger.debug(
-                    "Left the vacated subdirectory %s in place: %s", child, exc
-                )
+    keep = os.path.realpath(keep)
+    vacated = []
+    for root, dirs, _files in os.walk(path):
+        dirs[:] = [
+            name for name in dirs if os.path.realpath(os.path.join(root, name)) != keep
+        ]
+        vacated.extend(os.path.join(root, name) for name in dirs)
+    for child in reversed(vacated):
+        try:
+            os.rmdir(child)
+        except OSError as exc:
+            logger.debug("Left the vacated subdirectory %s in place: %s", child, exc)
     try:
         os.rmdir(path)
     except OSError as exc:
@@ -1107,7 +1115,7 @@ def create_router(server) -> APIRouter:
                     destination_dir,
                 )
             _finish_relocation(server.hub, int(folder["id"]), destination_id, identity)
-            _remove_if_empty(source_dir)
+            _remove_if_empty(source_dir, destination_dir)
             logger.info(
                 "InsightFace packs relocated from %s to %s (%d pack(s)).",
                 source_dir,
@@ -1292,7 +1300,7 @@ def create_router(server) -> APIRouter:
                         destination_path,
                     )
             _finish_relocation(server.hub, folder_id, destination_id, identity)
-            _remove_if_empty(folder["path"])
+            _remove_if_empty(folder["path"], destination_path)
             logger.info(
                 "Model folder relocated from %s to %s (%d file(s)).",
                 folder["path"],

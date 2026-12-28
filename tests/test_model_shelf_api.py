@@ -7003,6 +7003,31 @@ def test_relocating_the_store_onto_a_folder_the_shelf_knows_finishes(
     }
 
 
+def test_an_empty_store_keeps_its_new_folder_when_that_is_inside_the_old_one(
+    shelf_env, relocatable_store
+):
+    """Nothing lands in the new folder, so it is as empty as the ones left over."""
+    store = relocatable_store.store
+    for file in store.iterdir():
+        file.unlink()
+    with shelf_env.server.hub.transaction() as conn:
+        conn.execute(
+            "UPDATE model_file SET state = 'missing' WHERE model_folder_id = ?",
+            (relocatable_store.managed_id,),
+        )
+    (store / "runA" / "old").mkdir(parents=True)
+    target = store / "models" / "shelf"
+
+    r = shelf_env.owner.post(
+        f"{API}/model-folders/{relocatable_store.managed_id}/relocate",
+        json={"path": str(target)},
+    )
+    assert r.status_code == 202, r.text
+    assert _await_move(shelf_env)["results"] == []
+    assert target.is_dir(), "the new store folder was tidied away"
+    assert [p.name for p in store.iterdir()] == ["models"]
+
+
 def test_relocating_the_store_keeps_downloads_going_to_it(
     shelf_env, relocatable_store, tmp_path
 ):

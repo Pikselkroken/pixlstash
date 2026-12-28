@@ -427,6 +427,20 @@ def test_relocating_the_packs_moves_them_and_repoints_every_caller(face_env):
     ), "the old row was retired rather than left beside the new one"
 
 
+def test_an_empty_pack_folder_keeps_its_new_folder_inside_the_old_one(face_env):
+    shutil.rmtree(face_env.models_dir / "buffalo_l")
+    root = face_env.models_dir / "faces"
+
+    r = face_env.owner.post(
+        f"{API}/model-folders/{face_env.folder_id}/relocate",
+        json={"path": str(root)},
+    )
+    assert r.status_code == 202, r.text
+    assert _await_move(face_env)["results"] == []
+    assert model_utils.insightface_root() == str(root)
+    assert (root / "models").is_dir(), "the new pack folder was tidied away"
+
+
 def test_a_record_that_cannot_be_written_still_tells_the_hub_the_truth(
     face_env, monkeypatch, caplog
 ):
