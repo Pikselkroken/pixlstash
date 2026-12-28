@@ -15,8 +15,10 @@ but a root of its own: share copies are swept after 12 h, which would delete a
 file still open in an editor. A session lives 24 h after the last change to its
 folder or any file in it (a launch, an import, a save), and
 :func:`sweep_edit_sessions` removes older ones at start-up, after the
-start-up import, and before each new session. One that still holds an edit not
-imported yet, such as one for a library that is not active, stays.
+start-up import, and before each new session. It removes only what PixlStash
+made or has imported: one other file in the session, such as an edit for a
+library that is not active or the project file an editor saved beside the copy,
+keeps the whole folder.
 
 **The edit is the person's work.** It is never imported half-written (a 2 s
 debounce, then a full decode), never imported twice (``seen`` holds the hash
@@ -30,6 +32,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import shutil
 import threading
 import time
@@ -55,13 +58,21 @@ from pixlstash.startup_permissions import makedirs_private
 from pixlstash.utils.atomic_write import write_json_atomic
 from pixlstash.utils.image_processing.image_utils import ImageUtils
 from pixlstash.utils.media_files import SUPPORTED_IMAGE_EXTS, is_hidden_entry
-from pixlstash.utils.service.share_copies import _is_batch_name, make_share_copies
+from pixlstash.utils.service.share_copies import (
+    BATCH_RECORD,
+    _is_batch_name,
+    files_in,
+    log_kept_once,
+    make_share_copies,
+)
 
 logger = get_logger(__name__)
 
 EDIT_COPIES_DIRNAME = "edit-copies"
 EDIT_COPY_MAX_AGE_SECONDS = 24 * 60 * 60
 SESSION_FILE = "session.json"
+# What write_json_atomic leaves when the server is stopped inside a write.
+_UNFINISHED_RECORD = re.compile(r"tmp[a-z0-9_]{8}\.tmp")
 # Seconds after the last event in a session folder before it is read, so an
 # editor's temp-file-and-rename save is read once, whole.
 DEBOUNCE_S = 2.0
@@ -112,46 +123,61 @@ def create_session(
         keep_generation_data=True,
         resolve_source=resolve_source,
     )
-    if not result["files"]:
-        raise FileNotFoundError(f"No copy could be made of picture {picture['id']}")
-    entry = result["files"][0]
-    with open(entry["path"], "rb") as handle:
-        seen = ImageUtils.calculate_full_hash_from_bytes(handle.read())
-    write_session(
-        result["directory"],
-        {
-            "picture_id": picture["id"],
-            "library_uuid": library_uuid,
-            "file": entry["name"],
-            "seen": {entry["name"]: seen},
-            "app": app_name,
-        },
-    )
+    try:
+        if not result["files"]:
+            raise FileNotFoundError(f"No copy could be made of picture {picture['id']}")
+        entry = result["files"][0]
+        with open(entry["path"], "rb") as handle:
+            seen = ImageUtils.calculate_full_hash_from_bytes(handle.read())
+        write_session(
+            result["directory"],
+            {
+                "picture_id": picture["id"],
+                "library_uuid": library_uuid,
+                "file": entry["name"],
+                "seen": {entry["name"]: seen},
+                "app": app_name,
+            },
+        )
+    except OSError:
+        # No app was given this folder, and with no record of the copy in it
+        # the sweep would take that copy for somebody's file and keep it.
+        try:
+            shutil.rmtree(result["directory"])
+        except OSError as exc:
+            logger.warning(
+                "Could not remove unfinished edit copy session %s: %s",
+                result["directory"],
+                exc,
+            )
+        raise
     return {"session": result["batch"], "path": entry["path"]}
 
 
 def read_session(session_dir: str) -> dict | None:
     """The session recorded in *session_dir*, or None (logged) when unreadable."""
-    path = os.path.join(session_dir, SESSION_FILE)
     try:
-        with open(path, encoding="utf-8") as handle:
-            session = json.load(handle)
-        if (
-            not isinstance(session, dict)
-            or not isinstance(session.get("picture_id"), int)
-            or not isinstance(session.get("seen"), dict)
-        ):
-            raise ValueError("missing picture_id or seen")
-        return session
+        return _load_session(session_dir)
     except (OSError, ValueError) as exc:
         logger.warning(
-            "Edit copy session %s has no readable %s and is left for the "
-            "sweep, never imported: %s",
+            "Edit copy session %s has no readable %s, so nothing in it is imported: %s",
             session_dir,
             SESSION_FILE,
             exc,
         )
         return None
+
+
+def _load_session(session_dir: str) -> dict:
+    with open(os.path.join(session_dir, SESSION_FILE), encoding="utf-8") as handle:
+        session = json.load(handle)
+    if (
+        not isinstance(session, dict)
+        or not isinstance(session.get("picture_id"), int)
+        or not isinstance(session.get("seen"), dict)
+    ):
+        raise ValueError("missing picture_id or seen")
+    return session
 
 
 def write_session(session_dir: str, session: dict) -> None:
@@ -240,20 +266,53 @@ def process_session(server, session_dir: str) -> list[int]:
             created += _import_edit(
                 PinnedVaultServer(server, vault), session, data, ext, name
             )
+            # The content this save replaces: an editor may keep it as a backup
+            # (``sunset.png~``), which the sweep then knows for imported.
+            if name in session["seen"]:
+                session.setdefault("replaced", []).append(session["seen"][name])
             session["seen"][name] = sha
             write_session(session_dir, session)
         return created
 
 
-def _holds_unimported_edit(session_dir: str) -> bool:
-    """Whether *session_dir* holds an edit :func:`process_session` would import."""
-    session = read_session(session_dir)
-    if session is None:
-        return False
-    return any(
-        changed_file(os.path.join(session_dir, name), session["seen"].get(name))
-        for name in os.listdir(session_dir)
-    )
+def _persons_file(session_dir: str) -> str | None:
+    """A file in *session_dir* PixlStash neither made nor imported, or None.
+
+    Its own are its records and every file whose content is the copy it
+    made or a save it imported, under the same name or as an editor's ``~``
+    backup. Without a readable record no content is known, so any other file
+    counts. Names are judged before a file is read: this runs on each new
+    session, and a folder kept for a project file should cost no read.
+    """
+    try:
+        session = _load_session(session_dir)
+    except (OSError, ValueError) as exc:
+        # Warned about by the start-up import, which reads every session.
+        logger.debug("No readable session record in %s: %s", session_dir, exc)
+        session = {"seen": {}}
+    known = {*session["seen"].values(), *session.get("replaced", ())}
+    to_read = []
+    for name in files_in(session_dir):
+        if name in (SESSION_FILE, BATCH_RECORD) or _UNFINISHED_RECORD.fullmatch(name):
+            continue
+        if name not in session["seen"] and not name.endswith("~"):
+            return name
+        to_read.append(name)
+    for name in to_read:
+        path = os.path.join(session_dir, name)
+        try:
+            with open(path, "rb") as handle:
+                data = handle.read()
+        except OSError as exc:
+            logger.debug("Could not read %s, so its folder stays: %s", path, exc)
+            return name
+        # The sampled hash is what a session from an older build holds.
+        if (
+            ImageUtils.calculate_full_hash_from_bytes(data) not in known
+            and ImageUtils.calculate_hash_from_bytes(data) not in known
+        ):
+            return name
+    return None
 
 
 def sweep_edit_sessions(
@@ -262,9 +321,10 @@ def sweep_edit_sessions(
     """Remove sessions untouched for *max_age_seconds*; how many were removed.
 
     Untouched means the folder and every file in it: a save over the copy
-    changes the file's time, not the folder's. An edit not imported yet
-    (another library was active, the import failed) is the only copy of the
-    person's work, so its session is kept however old it is.
+    changes the file's time, not the folder's. A file PixlStash neither made nor
+    imported (an edit whose import failed or whose library was not active, an
+    editor's project file, anything in a folder below) may be the only copy of
+    the person's work, so its session is kept however old it is.
 
     Never raises on a filesystem error: it runs at start-up and before each
     new session, and a cleanup that cannot finish is logged and retried then.
@@ -291,12 +351,9 @@ def sweep_edit_sessions(
             )
             if newest >= cutoff:
                 continue
-            if _holds_unimported_edit(entry.path):
-                logger.info(
-                    "Kept edit copy session %s past its age: it holds an edit "
-                    "that is not imported yet.",
-                    entry.path,
-                )
+            persons_file = _persons_file(entry.path)
+            if persons_file is not None:
+                log_kept_once(entry.path, persons_file)
                 continue
             shutil.rmtree(entry.path)
             removed += 1
