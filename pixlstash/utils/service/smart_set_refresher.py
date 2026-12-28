@@ -10,6 +10,7 @@ at most once per :data:`REFRESH_WINDOW_S`, and writes the members through
 
 import sys
 import threading
+from itertools import zip_longest
 from typing import Iterable
 
 from fastapi import HTTPException
@@ -26,6 +27,7 @@ from pixlstash.services.smart_sets import (
     reads_members,
     smart_sets_to_refresh_in_session,
 )
+from pixlstash.utils.sql_chunking import chunked
 
 logger = get_logger(__name__)
 
@@ -56,6 +58,11 @@ REFRESH_WINDOW_S = 2.0
 # How many times one refresh re-runs while a pass still changes something: a
 # smart set whose rule names another smart set sees that set's new members.
 MAX_PASSES = 3
+
+# How many pictures may join and how many may leave in one write. A write holds
+# up every other save until it commits, and a new filter can change most of the
+# library.
+WRITE_PORTION = 500
 
 # The rule the listing last refused and why, by library and set id, logged
 # once: a stored rule holding a value the listing has since refused fails every
@@ -101,7 +108,8 @@ def rule_picture_ids(server, query: str, project_ids: Iterable[int]) -> set[int]
                 descending=True,
                 offset=0,
                 limit=sys.maxsize,
-                metadata_fields=[],
+                # An empty list loads every column.
+                metadata_fields=["id"],
                 return_ids_only=True,
                 project_id=project_id,
             )
@@ -190,15 +198,23 @@ def _refresh_smart_sets_locked(
                 joining, leaving = vault.db.run_immediate_read_task(
                     member_changes_in_session, set_id, ids, project_ids
                 )
-                if joining or leaving:
-                    changed_this_pass += vault.db.run_task(
+                begun = False
+                for join, leave in zip_longest(
+                    chunked(joining, WRITE_PORTION),
+                    chunked(leaving, WRITE_PORTION),
+                    fillvalue=(),
+                ):
+                    written = vault.db.run_task(
                         apply_members_in_session,
                         set_id,
-                        joining,
-                        leaving,
+                        join,
+                        leave,
                         project_ids,
+                        begun,
                         priority=DBPriority.IMMEDIATE,
                     )
+                    changed_this_pass += written
+                    begun = begun or bool(written)
                 up_to_date.add(set_id)
                 _refused.pop(refusal_key, None)
             except HTTPException as exc:

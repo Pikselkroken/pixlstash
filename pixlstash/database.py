@@ -135,6 +135,10 @@ _HASH_SKIP_COLS: frozenset = frozenset(
 # still collapsing a realistic 64-picture task batch into a single round trip.
 _HASH_ID_CHUNK = 500
 
+# Most values of a row, and the hash takes them as they are. Exact types: a
+# subclass may need the checks below.
+_HASH_PLAIN_TYPES = frozenset({str, int, float, bool, type(None)})
+
 
 def _compute_picture_metadata_hashes(session: Session, picture_ids) -> dict[int, str]:
     """Return ``{picture_id: sha256_hex}`` for every requested picture that exists.
@@ -228,10 +232,11 @@ def _compute_picture_metadata_hashes(session: Session, picture_ids) -> dict[int,
             col_vals: dict = {}
             for col in columns:
                 val = getattr(pic, col, None)
-                if isinstance(val, np.ndarray):
-                    continue
-                if hasattr(val, "isoformat"):
-                    val = val.isoformat()
+                if type(val) not in _HASH_PLAIN_TYPES:
+                    if isinstance(val, np.ndarray):
+                        continue
+                    if hasattr(val, "isoformat"):
+                        val = val.isoformat()
                 col_vals[col] = val
             # Face-derived state: the before-flush hash tracker dirties on Face
             # mutations (a Face add / remove / character reassignment is a

@@ -20,9 +20,10 @@ import uuid
 import numpy as np
 import pytest
 from fastapi.testclient import TestClient
-from sqlalchemy import event
+from sqlalchemy import event, inspect
 from sqlmodel import select
 
+from pixlstash.database import DBPriority
 from pixlstash.db_models import (
     Face,
     Operation,
@@ -249,6 +250,28 @@ def test_an_empty_filter_is_refused(env):
         "/picture_sets", json={"name": "Nothing", "smart_filter": "sort=DATE"}
     )
     assert r.status_code == 400, r.text
+
+
+def test_a_rule_reads_no_column_but_the_id(env):
+    """A rule can match the whole library, and a refresh repeats it every time.
+    "No character" is listed by its own finder, so it is read too."""
+    server, _ = env
+    ids = set(_pictures(server, "smart-id-only", [3, 4]))
+    caller = threading.get_ident()
+    read = set()
+
+    def record(picture, _context):
+        # Background tasks load pictures of their own.
+        if threading.get_ident() == caller:
+            read.update(Picture.scalar_fields() - inspect(picture).unloaded)
+
+    event.listen(Picture, "load", record)
+    try:
+        for rule in ("tag=smart-id-only", "tag=smart-id-only&character_id=UNASSIGNED"):
+            assert smart_set_refresher.rule_picture_ids(server, rule, []) == ids
+    finally:
+        event.remove(Picture, "load", record)
+    assert read <= {"id"}
 
 
 def test_the_owners_edits_win_until_reset(env):
@@ -1167,6 +1190,68 @@ def test_a_set_locked_during_a_pass_keeps_its_members(env, monkeypatch, caplog):
     _refresh(server, caplog, set_id)
     assert len(changes_found) == 1
     assert _members(client, set_id) == {a}
+
+
+def test_a_large_change_lets_other_saves_in_between(
+    env, monkeypatch, no_timed_refresh, caplog
+):
+    """A new filter can change most of the library, and a write holds up every
+    other save until it commits. So the change is written in portions."""
+    server, client = env
+    pictures = _pictures(server, "smart-portions", [5] * 5 + [1] * 3)
+    set_id = _smart(client, "Portions", "tag=smart-portions&min_score=4")
+    monkeypatch.setattr(smart_set_refresher, "WRITE_PORTION", 2)
+    write = smart_set_refresher.apply_members_in_session
+    order = []
+
+    def recorded(session, written_id, join, leave, *args):
+        if written_id == set_id:
+            order.append((len(join), len(leave)))
+            if len(order) == 1:
+                server.vault.db.submit_task(
+                    lambda _session: order.append("a save"),
+                    priority=DBPriority.IMMEDIATE,
+                )
+        return write(session, written_id, join, leave, *args)
+
+    monkeypatch.setattr(smart_set_refresher, "apply_members_in_session", recorded)
+    for pid in pictures[:5]:
+        _set_score(server, pid, 1)
+    for pid in pictures[5:]:
+        _set_score(server, pid, 5)
+    _refresh(server, caplog, set_id)
+    assert order == [(2, 2), "a save", (1, 2), (0, 1)]
+    assert _members(client, set_id) == set(pictures[5:])
+
+
+def test_a_set_locked_between_two_portions_gets_the_whole_change(
+    env, monkeypatch, no_timed_refresh, caplog
+):
+    """A locked set is a snapshot. A lock that arrives when a part of a change
+    is written must not keep a set that is half old and half new."""
+    server, client = env
+    a, b, c, d = _pictures(server, "smart-lock-between", [5, 5, 1, 1])
+    set_id = _smart(client, "Lock between", "tag=smart-lock-between&min_score=4")
+    monkeypatch.setattr(smart_set_refresher, "WRITE_PORTION", 1)
+    write = smart_set_refresher.apply_members_in_session
+    writes = []
+
+    def write_then_lock(session, written_id, *args):
+        written = write(session, written_id, *args)
+        if written_id == set_id:
+            writes.append(written)
+            session.get(PictureSet, set_id).locked = True
+            session.commit()
+        return written
+
+    monkeypatch.setattr(
+        smart_set_refresher, "apply_members_in_session", write_then_lock
+    )
+    for pid, score in ((a, 1), (b, 1), (c, 5), (d, 5)):
+        _set_score(server, pid, score)
+    _refresh(server, caplog, set_id)
+    assert writes == [[c, a], [d, b]]
+    assert _members(client, set_id) == {c, d}
 
 
 def _take_out(session, set_id, leaves, joins):

@@ -362,15 +362,16 @@ def member_changes_in_session(
         ).all()
     wanted = set(expand_picture_ids_to_stacks(session, list(rule_ids)))
     wanted -= set(picture_set.smart.get("removed") or [])
-    # Columns, not rows: most refreshes change little or nothing, and a set can
-    # hold most of the library.
-    members = dict(
-        session.exec(
-            select(PictureSetMember.picture_id, PictureSetMember.smart_auto).where(
-                PictureSetMember.set_id == set_id
-            )
-        ).all()
-    )
+    # Columns, not rows, and a part at a time: most refreshes change little or
+    # nothing, and a set can hold most of the library.
+    members = {
+        pid: auto
+        for pid, auto in session.exec(
+            select(PictureSetMember.picture_id, PictureSetMember.smart_auto)
+            .where(PictureSetMember.set_id == set_id)
+            .execution_options(yield_per=1000)
+        )
+    }
     joining = sorted(wanted.difference(members))
     leaving = sorted(pid for pid, auto in members.items() if auto and pid not in wanted)
     return joining, leaving
@@ -382,9 +383,11 @@ def apply_members_in_session(
     joining: Iterable[int],
     leaving: Iterable[int],
     project_ids: Iterable[int],
+    begun: bool = False,
 ) -> list[int]:
-    """Write what :func:`member_changes_in_session` found; returns the ids that
-    joined or left, empty when nothing changed, and commits only then.
+    """Write what :func:`member_changes_in_session` found, or a portion of it;
+    returns the ids that joined or left, empty when nothing changed, and commits
+    only then.
 
     The read came before this write, so each change is checked again and the
     rest of the set is not: a picture added or taken out by hand since does not
@@ -392,9 +395,14 @@ def apply_members_in_session(
     has made their own stays. When the set is no longer in exactly
     ``project_ids``, nothing is written. A new member joins every project the
     set is in, as a hand add does.
+
+    ``begun`` says that a portion of the same change is already written. A set
+    locked since then still gets the rest, or the lock would keep half a change.
     """
     picture_set = session.get(PictureSet, set_id)
-    if picture_set is None or not picture_set.smart or picture_set.locked:
+    if picture_set is None or not picture_set.smart:
+        return []
+    if picture_set.locked and not begun:
         return []
     project_ids = sorted(int(pid) for pid in project_ids)
     # The rule matched within the old projects; joining its pictures would put
