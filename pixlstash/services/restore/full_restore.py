@@ -45,7 +45,10 @@ from pixlstash.db_models.picture_likeness import (
 from pixlstash.db_models.snapshot import Snapshot
 from pixlstash.event_types import EventType
 from pixlstash.pixl_logging import get_logger
-from pixlstash.services.scrapheap_service import picture_file_is_gone
+from pixlstash.services.scrapheap_service import (
+    picture_file_is_gone,
+    unstorable_rename_check,
+)
 from pixlstash.services.set_lock_service import locked_picture_ids
 from pixlstash.services.snapshot_service import restore_skin_detail_maps
 from pixlstash.services.workflow_ghost_service import requeue_library_ghosts
@@ -305,12 +308,12 @@ class FullRestoreMixin:
         # 2a. The copy becomes the library: its pictures are looked for where
         # their files are now, no directory may have two folders, and no folder
         # may lose a mount point or the protection of its originals.
-        self._follow_live_files(upgraded_snapshot, installs_folders=True)
+        taken_ids = self._follow_live_files(upgraded_snapshot, installs_folders=True)
 
         # 3. Find missing-file Picture IDs from the snapshot.
         # Raises if vault_root is unreachable (transient mount failure).
         missing_ids, total_pictures = self._find_missing_file_ids(
-            upgraded_snapshot, vault_root
+            upgraded_snapshot, vault_root, taken_ids
         )
         report.missing_files_count = len(missing_ids)
         if missing_ids:
@@ -1038,13 +1041,15 @@ class FullRestoreMixin:
         )
 
     def _find_missing_file_ids(
-        self, abs_snapshot: str, vault_root: str
+        self, abs_snapshot: str, vault_root: str, taken_ids: set[int]
     ) -> tuple[list[int], int]:
         """Return Picture IDs from the snapshot whose files are absent on disk.
 
         Args:
             abs_snapshot: Absolute path to the (possibly upgraded) snapshot.
             vault_root: Root directory of the vault image files.
+            taken_ids: Pictures whose file is another's now
+                (:meth:`_follow_live_files`); they count as missing.
 
         Returns:
             Tuple of (missing_ids, total_picture_count) so the caller can
@@ -1067,7 +1072,7 @@ class FullRestoreMixin:
 
         roots = (vault_root, *self._vault.reference_folder_roots())
         mounts = self._vault.reference_folder_mount_points()
-        missing: list[int] = []
+        missing: list[tuple[int, str]] = []
         total: int = 0
         try:
             engine = snapshot_engine(abs_snapshot)
@@ -1082,8 +1087,10 @@ class FullRestoreMixin:
                             resolved = ImageUtils.resolve_picture_path(
                                 vault_root, pic.file_path
                             )
-                            if picture_file_is_gone(resolved, roots, mounts):
-                                missing.append(pic.id)
+                            if pic.id in taken_ids or picture_file_is_gone(
+                                resolved, roots, mounts
+                            ):
+                                missing.append((pic.id, resolved))
                         except Exception as exc:
                             logger.debug(
                                 "RestoreService: could not resolve path for picture %s: %s",
@@ -1098,7 +1105,12 @@ class FullRestoreMixin:
                 exc,
                 exc_info=True,
             )
-        return missing, total
+        may_be_renamed = unstorable_rename_check(roots, mounts)
+        return [
+            picture_id
+            for picture_id, resolved in missing
+            if picture_id in taken_ids or not may_be_renamed(resolved)
+        ], total
 
     def _load_deleted_file_index(self, *conditions) -> tuple[set[str], set[str]]:
         """Read the live ``deleted_file_log`` into (path_shas, pixel_shas).

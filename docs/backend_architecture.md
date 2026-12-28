@@ -320,7 +320,19 @@ one. With none of them, copies report `unavailable` with a `detail` that says
 so, and the waveform still works: it encodes nothing. Audio is ffmpeg's native
 `aac`. Every input is opened behind `-protocol_whitelist file` and a
 `-format_whitelist` derived from `VIDEO_EXTENSIONS`, so a crafted file cannot
-make ffmpeg fetch a URL or follow a playlist to other files.
+make ffmpeg fetch a URL or follow a playlist to other files. OpenCV opens files
+through its own FFmpeg, so `video_utils` gives it a format list too
+(`_CAPTURE_FORMATS`, in `OPENCV_FFMPEG_CAPTURE_OPTIONS`, read by OpenCV at every
+open): video and picture formats only. The list holds for the whole process, a
+plugin's own `cv2.VideoCapture` included, and replaces a value the variable had
+before.
+
+A share link's visitor makes ffmpeg read a file that was opened and checked
+first, so `make_playable_copy` and `audio_peaks` take that handle and never open
+the path again. On Linux and macOS the handle is ffmpeg's standard input, read
+as `/dev/stdin`, where ffmpeg can seek. On Windows ffmpeg gets the final path
+of the open handle, and the handle stays open while ffmpeg runs: Windows then
+lets nobody rename or replace the file or a folder above it.
 
 An image plugin's video output loses no sound. `ImagePlugin.transform_video`
 writes the filtered frames with OpenCV, which writes no audio, then calls
@@ -564,7 +576,15 @@ List and import workflow files; read the workflow a picture carries. Running one
 
 **The owner can keep several ComfyUI connections** (`services/comfyui_connections.py`, #2167). `user.comfyui_connections` is a JSON list of `{id, name, url, status, gpu, vram_mb, nodes}`, and `user.comfyui_url` stays the address everything submits to: the current connection is the entry at that address, so every reader of `comfyui_url` (runs, templates, model availability, the link) follows a switch with no change of its own, and switching is a `comfyui_url` PATCH of `/users/me/config`. A NULL list reads as one entry (id `saved`, named "This PC" for loopback, else the host) for the saved address, which is the upgrade from a single `comfyui_url`: it holds for an identity copied from an older vault after the hub's migrations ran, which a seed written by a migration would miss, and nothing is rewritten until the list first changes or a probe notes its answer on it. Addresses match ignoring case and a trailing slash, since a `comfyui_url` PATCHed through the API is stored as typed. A `comfyui_url` PATCH keeps the list in step (`set_url`): an address already listed becomes current as it is; otherwise the current connection takes the new address (a name made from the old host follows it), or with none current it is added; clearing it removes the current connection and makes the first one left current, so the PATCH answers with that address; with no connection current, clearing just turns ComfyUI off. `read` keeps only entries with an `id` and a `url` and fills in the rest (a missing name, a field of the wrong type), so a hand-edited row cannot fail the response. `GET /comfyui/connections` lists them with `current`; `POST /comfyui/connections` adds an address, normalised as the probe does, without switching and without asking it anything. `POST /comfyui/probe` notes its answer (`status`, `gpu`, `vram_mb`, and `nodes` from `can_open_workflows`, the ComfyUI-PixlStash check it now makes once ComfyUI has answered) on a listed connection with the same address, writing only when it changed, which is the last status the Run on menu shows before its own probes answer and what Settings' Nodes column shows. All three are `OWNER_ONLY` and call `ensure_secure_when_required` first; the GET is on the READ-blocked GET belt, and since #2194 also carries each connection's own `link` (the `link_status` shape). `PATCH /comfyui/connections/{connection_id}` renames (`rename`) or moves (`set_address`, 409 when another connection has the address; a name made from the old host follows, and so does `comfyui_url` for the current row) and `DELETE` removes (`remove`, which hands over like clearing the address); both are `LOCAL_OWNER_ONLY` because they can revoke a link key, below. `POST /comfyui/pack/install` and `GET`/`POST /comfyui/node-packs/{pack_id}[/install]` take an optional `connection_id`, defaulting to the current connection.
 
-**Linking gives ComfyUI a key for its own nodes, for local owners only** (`services/comfyui_link_service.py`). The ComfyUI-PixlStash nodes read their PixlStash URL, token and certificate choice from ComfyUI's own persisted settings (`user/default/comfy.settings.json`, keys `PixlStash.*`), and ComfyUI's `POST /settings` merges into that file, so `POST /comfyui/link` needs nothing from the pack but its settings: it mints a `COMFYUI`-scope token labelled `ComfyUI (linked)`, writes it with the URL ComfyUI should call, then has ComfyUI call back through the pack's proxy (`GET /pixlstash/sort_mechanisms`, token in the header) to prove the link. Owner decisions: the token reaches only what the nodes call (the ComfyUI scope, #1811, §16.1 *Tokens*: no deletes, settings or tokens), said plainly in the UI; it covers the library open at link time until the owner sets it to cover every library (`set_token_libraries`, the *Use in every library* switch), and the owner's own session linking the same ComfyUI again keeps that (through `set_token_libraries`, so a token that links again, or a link to another address, gets a key for the open library only); a ComfyUI on this computer links over PixlStash's configured port, never the desktop window's loopback one while that port is served (the loopback port is the install's own, so another install or a test run on this computer moves ComfyUI off it), and over the loopback listener in plain HTTP only when it is not (remote access off, or no owner password) or when its HTTPS certificate cannot be read or does not name 127.0.0.1 (`_cert_for_loopback`); one on the local network (a private address, `is_local_ip`) only over the external listener **with HTTPS**, the pack verifying against PixlStash's own certificate (`PixlStash.CACertificate`, so the URL must be an address the certificate names); anything else is left to the person. The reply is four steps (`reach`, `nodes`, `link`, `check`) with a `reason` code where one needs the person, and no token is minted before the link step, nor kept when ComfyUI refuses the write, when the link cannot be recorded, or when the check fails (a failed check undoes the link like `DELETE /comfyui/link`, so the reply and `GET /comfyui/link` both say not linked). **The token only ever goes to a vetted local address** (`locate`): the URL must be scheme, host, port and path only (`normalize_comfyui_url` refuses a user part, backslash, query or fragment, where `urlsplit` and urllib3 disagree on the host); **every** address the host resolves to must be loopback or private, since the client tries each; and the requests that carry the token go to that vetted IP literal with redirects off, only a 200 counted and no environment proxy (`comfyui_service.NO_PROXY`, which names `all` as well as `http`/`https`, else `ALL_PROXY` still applies), so neither a second DNS answer, a 307 nor a proxy can steer it elsewhere. The probe and the `/internal/folder_paths` read (`comfyui_folder_paths`, shared by the model-folder and pack-install callers) are sent the same way, a 3xx being "not ComfyUI". Likewise ComfyUI's model folders are read only from a ComfyUI on this computer, and never a filesystem root or the home folder. **Each connection is linked with its own key and stays linked when the owner switches** (#2194): one key moving between ComfyUIs would leave the one switched away from without a working key. The live links are recorded in the server config under `comfyui_links`, `{connection_id: record}`, each by its token's `public_id` (row ids are reused), so `DELETE /comfyui/connections/{connection_id}/link` revokes exactly that connection's token, a relink revokes only the token that connection's own record names, and *Use in every library* carries over only from that record. `POST /comfyui/connections/{connection_id}/link` links any connection at its own address without making it current; `GET`/`POST`/`DELETE /comfyui/link` stay as wrappers acting on the current connection. Each key is named `ComfyUI (linked) · <host:port>` at link time, so the token list tells them apart; renaming a connection does not rename its key. **A key is never left without a connection**: `DELETE /comfyui/connections/{connection_id}` revokes the key first and fails (500, row kept) if that revoke fails, clearing ComfyUI's copy best effort since an offline machine cannot be written; moving a linked connection with the PATCH revokes its key first, since it is bound to the old address, and leaves it unlinked for the owner to link again; both revoke and change the list under one hold of `_LINK_LOCK` (`unlink(..., then=...)`), and a link re-reads its connection under the lock and stops (`connection_changed`) when it was removed or moved meanwhile; a link also stops (`already_linked`) when another linked connection pins to the same ComfyUI (say `localhost` and `127.0.0.1`), since ComfyUI holds one key; and the config PATCH answers 409 to a `comfyui_url` that clears or re-addresses a linked current connection (switching to another listed address passes). At start-up `adopt_single_record` moves the one `comfyui_link` record older builds kept onto the connection with its address, adding one for it when none matches, then deletes by `public_id` the key of any record whose connection id is no longer listed, unless the stored list cannot be read (`comfyui_connections.is_readable`), when it revokes nothing (no request exists then, so it deletes the row and ends what the key opened through `AuthService.end_tokens`); `narrow_recorded_key` and `reannounce` then run over every record. A relink of a connection revokes the token it replaces (if that revoke fails the link still stands: the failure is logged at ERROR with the old `public_id` and the `link` step's `detail` says the old key still works and where to delete it), and each desktop session tells every linked ComfyUI on this computer its URL once, on the first contact whatever the record says, retrying every 30 s until ComfyUI answers (`reannounce`, `reannounce_until_told`): another PixlStash on this computer linking the same ComfyUI leaves it calling that one's port, which no record here can see. **The token works only from ComfyUI's own address** (#1810). ComfyUI's `GET /settings` is unauthenticated, so the token is readable by anything that can open ComfyUI's page; what is limited is what it is worth elsewhere. It is minted with `UserToken.bound_address` set to the pending marker (`auth.TOKEN_BIND_PENDING`), and while pending it is good for exactly one request, `GET /api/v1/sort_mechanisms` (`auth.TOKEN_BIND_CHECK`, what the round-trip check makes through the pack), which binds it to the source address PixlStash sees (`real_client_ip`, so a trusted proxy is walked). The observed address rather than the pinned ComfyUI URL, so a multi-homed host is not guessed at. From then on `AuthService.source_refusal` refuses it from any other address on every path a bearer token authenticates by (a 403 from the middleware, a refused WebSocket handshake, no user from `_user_id_from_bearer`, a belt the middleware normally answers first), `/login` never exchanges a bound token for a cookie session, which would work from anywhere, and every credential-management method refuses it (`AuthService._refuse_bound_token`: `/users/me/token` create, list, update and delete, `/users/me/token/{token_id}/libraries`, the share listings `/users/me/shared-resource-ids` and `/users/me/shared-picture-ids/batch`, the bulk revoke `/users/me/tokens/by-resource`, and the password change `/users/me/auth`), so it cannot mint itself an unbound replacement or a password. Since #1811 it is not a full owner token even from ComfyUI's own address: its scope admits only the routes the nodes call (§16.1 *Tokens*), so those handler refusals are a second layer behind the scope. A copy read in the pending window buys a list of sort orders and binds the token to the wrong address, so ComfyUI's own check is refused and the link undone; a 200 from the check that left the token pending is treated as a failed check too. The link record keeps `bound_address`; the last address a bound token was refused from is held in memory (`AuthService.bound_token_refusals`) and `GET /comfyui/link` reports it as `refused_from`, so Settings' Check again can say the key is being used from elsewhere (ComfyUI's address changed, or someone else has it) and offer to link again. A link made before this has `bound_address` null and keeps working from anywhere until it is linked again. Anyone who can reach ComfyUI can still read the token from its settings and call the pack's proxy routes with it, which reach PixlStash from ComfyUI's address, so the link reply and record carry `exposure` (`"other_computer"` for a ComfyUI on the local network, `"listening"` for one on this computer started with a non-loopback `--listen`, read from `system_stats`' `argv` by `comfyui_listens_on_network`, else null) and the Link dialog and Settings warn about it with what to do. `POST` and `DELETE /comfyui/link` are `LOCAL_OWNER_ONLY` (§16.3): linking has this server push a token to whatever answers at the saved address on its own network, and saving that address is allowed remotely. `GET /comfyui/link` only reports, and stays `OWNER_ONLY`. `GET`/`POST`/`DELETE /comfyui/link` and `POST /comfyui/probe` call `ensure_secure_when_required` first, as the `/users/me/token` routes do, so a remote plain-HTTP request is refused before ComfyUI is asked anything; `POST /comfyui/pack/install` does not need it, being loopback-only at the gate.
+**Comfy Cloud is one more connection** (`services/comfy_cloud.py`): the entry whose address is `https://cloud.comfy.org/`. `POST /comfyui/connections/cloud` (`LOCAL_OWNER_ONLY`) checks an API key with Cloud, stores it, adds the entry and makes it current; posting again replaces the key. It is added no other way: `POST /comfyui/connections` and a `comfyui_url` PATCH to that address answer 400. It speaks another API, so `comfyui_service` asks `is_cloud(url)` at each of its calls and hands a Cloud address to this module, which answers in ComfyUI's own shapes. What follows a run (`_wait_for_comfyui_outputs`, the Studio's shoots) does not know the difference.
+
+Cloud loads none of the owner's files, and its `object_info` names only the models it ships. `fetch_object_info` therefore adds the account's own models (`comfy_cloud.own_models`) to the loaders of their folder, so every check that asks whether a model is there sees them. A LoRA on the shelf gets there with `POST /comfyui/connections/cloud/loras {sha256}` (`services/comfy_cloud_uploads.py`), only when the owner asks, with the upload button or by pressing Run, which sends what is missing, waits for it and then runs: Cloud names a signed storage address, the file is put there without the key, and Cloud takes it in. The file is looked for in every place the shelf records for it, whatever the last scan made of it, and a refusal names those places. No byte leaves until the open file has the shelf's digest; it is digested again as it goes, and one written to meanwhile is never completed. An upload belongs to the key it started with: replacing or deleting the key ends it. One thread per upload, followed in memory; `live_uploads()` is `uploads` on `GET /workers/progress`. The protocol is the one Comfy's own command-line tool uses (`POST /api/assets/uploads`, a `PUT`, `/complete`, then `GET /api/tasks/{id}`); it is not in Comfy's published API description. Only Cloud's Creator and Pro plans take the owner's own models: `comfy_cloud.own_models_allowed()` reads the plan from `GET /api/billing/status` (remembered five minutes per key), and on Free or Standard a pre-flight says `upload_refused` with `NO_OWN_MODELS` instead of `upload_sha256`, and an upload is refused before a byte is sent. A plan it cannot read never holds anything back; an upload Cloud refuses with `PRIVATE_MODELS_DISABLED` settles it as not allowed.
+
+- **A run.** A picture is uploaded as an asset, and its graph value becomes an asset reference when the graph is sent. A run is a job, polled every `POLL_S` seconds, with no socket. Files are listed only once the job has ended. Progress is the job's own fraction.
+- **The key** is one file, `comfy-cloud.key`, beside the hub and readable by this account only. It is outside the hub and every library, so no backup or library copy carries it. No route answers with it and no log line holds it. It goes only to Cloud's own origin, in a header, and redirects are never followed with it: a result comes from a signed address on a storage host, which is asked without the key. Removing the connection deletes the file first, and clearing `comfyui_url` while Cloud is current is a 409, because that would leave the key behind. Connect and remove each hold `comfy_cloud.changing` over key and row together, and start-up deletes a key no listed connection stands for (an older hub was restored, or an older build removed the row).
+- **What Cloud cannot do.** It has no PixlStash nodes, so savers and model loaders are swapped for stock ones, and a workflow with a Picture Loader or Adapter Loader node is refused as having missing nodes. It has only its own models and those the owner added there. It does not free memory on request (409), and does not improve prompts. It opens no link of ours, so *Open on Comfy Cloud* saves a copy among the account's own workflows (`POST …/cloud-copy`), opens that, and reads it back when the window is focused again (`workflow_cloud_copy`, below). Its templates are read without the key, less those marked for other distributions.
+
+**Linking gives ComfyUI a key for its own nodes, for local owners only** (`services/comfyui_link_service.py`). The ComfyUI-PixlStash nodes read their PixlStash URL, token and certificate choice from ComfyUI's own persisted settings (`user/default/comfy.settings.json`, keys `PixlStash.*`), and ComfyUI's `POST /settings` merges into that file, so `POST /comfyui/link` needs nothing from the pack but its settings: it mints a `COMFYUI`-scope token labelled `ComfyUI (linked)`, writes it with the URL ComfyUI should call, then has ComfyUI call back through the pack's proxy (`GET /pixlstash/sort_mechanisms`, token in the header) to prove the link. Owner decisions: the token reaches only what the nodes call (the ComfyUI scope, #1811, §16.1 *Tokens*: no deletes, settings or tokens), said plainly in the UI; it covers the library open at link time until the owner sets it to cover every library (`set_token_libraries`, the *Use in every library* switch), and the owner's own session linking the same ComfyUI again keeps that (through `set_token_libraries`, so a token that links again, or a link to another address, gets a key for the open library only); a ComfyUI on this computer links over PixlStash's configured port, never the desktop window's loopback one while that port is served (the loopback port is the install's own, so another install or a test run on this computer moves ComfyUI off it), and over the loopback listener in plain HTTP only when it is not (remote access off, no owner password, or another program on that port) or when its HTTPS certificate cannot be read or does not name 127.0.0.1 (`_cert_for_loopback`); one on the local network (a private address, `is_local_ip`) only over the external listener **with HTTPS**, the pack verifying against PixlStash's own certificate (`PixlStash.CACertificate`, so the URL must be an address the certificate names); anything else is left to the person. The reply is four steps (`reach`, `nodes`, `link`, `check`) with a `reason` code where one needs the person, and no token is minted before the link step, nor kept when ComfyUI refuses the write, when the link cannot be recorded, or when the check fails (a failed check undoes the link like `DELETE /comfyui/link`, so the reply and `GET /comfyui/link` both say not linked). **The token only ever goes to a vetted local address** (`locate`): the URL must be scheme, host, port and path only (`normalize_comfyui_url` refuses a user part, backslash, query or fragment, where `urlsplit` and urllib3 disagree on the host); **every** address the host resolves to must be loopback or private, since the client tries each; and the requests that carry the token go to that vetted IP literal with redirects off, only a 200 counted and no environment proxy (`comfyui_service.NO_PROXY`, which names `all` as well as `http`/`https`, else `ALL_PROXY` still applies), so neither a second DNS answer, a 307 nor a proxy can steer it elsewhere. The probe and the `/internal/folder_paths` read (`comfyui_folder_paths`, shared by the model-folder and pack-install callers) are sent the same way, a 3xx being "not ComfyUI". Likewise ComfyUI's model folders are read only from a ComfyUI on this computer, and never a filesystem root or the home folder. **Each connection is linked with its own key and stays linked when the owner switches** (#2194): one key moving between ComfyUIs would leave the one switched away from without a working key. The live links are recorded in the server config under `comfyui_links`, `{connection_id: record}`, each by its token's `public_id` (row ids are reused), so `DELETE /comfyui/connections/{connection_id}/link` revokes exactly that connection's token, a relink revokes only the token that connection's own record names, and *Use in every library* carries over only from that record. `POST /comfyui/connections/{connection_id}/link` links any connection at its own address without making it current; `GET`/`POST`/`DELETE /comfyui/link` stay as wrappers acting on the current connection. Each key is named `ComfyUI (linked) · <host:port>` at link time, so the token list tells them apart; renaming a connection does not rename its key. **A key is never left without a connection**: `DELETE /comfyui/connections/{connection_id}` revokes the key first and fails (500, row kept) if that revoke fails, clearing ComfyUI's copy best effort since an offline machine cannot be written; moving a linked connection with the PATCH revokes its key first, since it is bound to the old address, and leaves it unlinked for the owner to link again; both revoke and change the list under one hold of `_LINK_LOCK` (`unlink(..., then=...)`), and a link re-reads its connection under the lock and stops (`connection_changed`) when it was removed or moved meanwhile; a link also stops (`already_linked`) when another linked connection pins to the same ComfyUI (say `localhost` and `127.0.0.1`), since ComfyUI holds one key; and the config PATCH answers 409 to a `comfyui_url` that clears or re-addresses a linked current connection (switching to another listed address passes). At start-up `adopt_single_record` moves the one `comfyui_link` record older builds kept onto the connection with its address, adding one for it when none matches, then deletes by `public_id` the key of any record whose connection id is no longer listed, unless the stored list cannot be read (`comfyui_connections.is_readable`), when it revokes nothing (no request exists then, so it deletes the row and ends what the key opened through `AuthService.end_tokens`); `narrow_recorded_key` and `reannounce` then run over every record. A relink of a connection revokes the token it replaces (if that revoke fails the link still stands: the failure is logged at ERROR with the old `public_id` and the `link` step's `detail` says the old key still works and where to delete it), and each desktop session tells every linked ComfyUI on this computer its URL once, on the first contact whatever the record says, retrying every 30 s until ComfyUI answers (`reannounce`, `reannounce_until_told`): another PixlStash on this computer linking the same ComfyUI leaves it calling that one's port, which no record here can see. **The token works only from ComfyUI's own address** (#1810). ComfyUI's `GET /settings` is unauthenticated, so the token is readable by anything that can open ComfyUI's page; what is limited is what it is worth elsewhere. It is minted with `UserToken.bound_address` set to the pending marker (`auth.TOKEN_BIND_PENDING`), and while pending it is good for exactly one request, `GET /api/v1/sort_mechanisms` (`auth.TOKEN_BIND_CHECK`, what the round-trip check makes through the pack), which binds it to the source address PixlStash sees (`real_client_ip`, so a trusted proxy is walked). The observed address rather than the pinned ComfyUI URL, so a multi-homed host is not guessed at. From then on `AuthService.source_refusal` refuses it from any other address on every path a bearer token authenticates by (a 403 from the middleware, a refused WebSocket handshake, no user from `_user_id_from_bearer`, a belt the middleware normally answers first), `/login` never exchanges a bound token for a cookie session, which would work from anywhere, and every credential-management method refuses it (`AuthService._refuse_bound_token`: `/users/me/token` create, list, update and delete, `/users/me/token/{token_id}/libraries`, the share listings `/users/me/shared-resource-ids` and `/users/me/shared-picture-ids/batch`, the bulk revoke `/users/me/tokens/by-resource`, and the password change `/users/me/auth`), so it cannot mint itself an unbound replacement or a password. Since #1811 it is not a full owner token even from ComfyUI's own address: its scope admits only the routes the nodes call (§16.1 *Tokens*), so those handler refusals are a second layer behind the scope. A copy read in the pending window buys a list of sort orders and binds the token to the wrong address, so ComfyUI's own check is refused and the link undone; a 200 from the check that left the token pending is treated as a failed check too. The link record keeps `bound_address`; the last address a bound token was refused from is held in memory (`AuthService.bound_token_refusals`) and `GET /comfyui/link` reports it as `refused_from`, so Settings' Check again can say the key is being used from elsewhere (ComfyUI's address changed, or someone else has it) and offer to link again. A link made before this has `bound_address` null and keeps working from anywhere until it is linked again. Anyone who can reach ComfyUI can still read the token from its settings and call the pack's proxy routes with it, which reach PixlStash from ComfyUI's address, so the link reply and record carry `exposure` (`"other_computer"` for a ComfyUI on the local network, `"listening"` for one on this computer started with a non-loopback `--listen`, read from `system_stats`' `argv` by `comfyui_listens_on_network`, else null) and the Link dialog and Settings warn about it with what to do. `POST` and `DELETE /comfyui/link` are `LOCAL_OWNER_ONLY` (§16.3): linking has this server push a token to whatever answers at the saved address on its own network, and saving that address is allowed remotely. `GET /comfyui/link` only reports, and stays `OWNER_ONLY`. `GET`/`POST`/`DELETE /comfyui/link` and `POST /comfyui/probe` call `ensure_secure_when_required` first, as the `/users/me/token` routes do, so a remote plain-HTTP request is refused before ComfyUI is asked anything; `POST /comfyui/pack/install` does not need it, being loopback-only at the gate.
 
 **PixlStash ships the nodes and installs them** (`services/comfyui_pack_service.py`, `POST /comfyui/pack/install`, loopback only). The pinned submodule `integrations/ComfyUI-PixlStash` is the copy: a checkout reads it in place, and `setup.py`'s `build_py` stages it into the wheel as `pixlstash/data/comfyui-pack/` (the pack's tests and media left out). A shipping build sets `PIXLSTASH_REQUIRE_COMFYUI_PACK=1` (`scripts/build_desktop.sh`, the Electron, PyPI, Windows-installer and install-smoke workflows, which check the submodule out), so an empty submodule fails it. The Docker images copy the submodule to `/app/integrations/` for their editable install, and their build-time smoke step fails on an empty one (`bundled_pack()`; `.dockerignore` keeps out the pack's tests and media and any staged copy, and `docker-build.yml` / `docker-publish.yml` check it out). Any other build warns and goes on, and the install then reports the build has no nodes. Installing is a file copy into the `custom_nodes` folder ComfyUI reports (`/internal/folder_paths`, asked at the vetted address), for a ComfyUI on this computer only: the nodes need only `requests` and `Pillow`. An older copy under any name (`comfyui-pixlstash`, a zip's `-main`, or a folder whose `pyproject.toml` is the `pixlstash` package with its saver node) goes to the system trash only after the new copy is fully staged beside it (`.ComfyUI-PixlStash.installing`), so a failed copy leaves the old nodes in place; a failed move stops the install rather than deleting. An empty submodule falls back to an already staged copy only when building from an unpacked sdist (`PKG-INFO` at the root); in a checkout a staged copy is an earlier build's and is removed. Then ComfyUI-Manager is asked to restart ComfyUI (`comfyui_pack_service.restart_comfyui`: `POST /v2/manager/reboot` for Manager 4, `POST /manager/reboot` for Manager 3.40 and later, `GET /manager/reboot` for older ones), **but only when ComfyUI's own `GET /queue` shows nothing running or pending**, read right before the reboot; a busy queue, or one that cannot be read, leaves the restart to the person, so a running job is never killed (a prompt submitted in the instant between the read and the reboot is the remaining window). Without Manager, or when it is busy, the reply says `restart: manual`. The link reply's `can_install_pack` says whether to offer it.
 
@@ -1063,6 +1083,8 @@ Public guest scoring and shared-link endpoints.
 | PUT    | /api/v1/workflows/{workflow_id}/changes                                       | workflows       | Replace a workflow's unsaved changes                          |
 | DELETE | /api/v1/workflows/{workflow_id}/changes                                       | workflows       | Discard a workflow's unsaved changes                          |
 | POST   | /api/v1/workflows/{workflow_id}/clone-with-models                             | workflows       | Clone a workflow onto other models                            |
+| POST   | /api/v1/workflows/{workflow_id}/cloud-copy                                    | workflows       | Save a copy of a workflow on Comfy Cloud, to open there       |
+| POST   | /api/v1/workflows/{workflow_id}/cloud-copy/bring-back                         | workflows       | Store what was saved in a workflow's copy on Comfy Cloud      |
 | PUT    | /api/v1/workflows/{workflow_id}/default-lora                                  | workflows       | Put one LoRA in or out of a workflow's default recipe         |
 | PUT    | /api/v1/workflows/{workflow_id}/defaults                                      | workflows       | Set a workflow's parameter defaults                           |
 | POST   | /api/v1/workflows/{workflow_id}/duplicate                                     | workflows       | Duplicate a workflow                                          |
@@ -1523,7 +1545,7 @@ The write path has to tell the two apart. Blanking a description is how a pictur
 | `PROMPT_MATCH` | GPU | `MissingPromptMatchFinder` | Whether a picture with a prompt looks like it at all (§26); text side of CLIP only, the image embedding is the stored one |
 | `OCR` | GPU | `MissingOcrFinder` | Reads the text in pictures with `text_score >= OCR_MIN_TEXT_SCORE` (0.01 — the scorer's hard gates do the selecting, returning exactly 0.0 for 98% of a library, so the constant only has to clear zero) into `Picture.ocr_text` / `ocr_words` (#1197). Florence-2 `<OCR_WITH_REGION>` via `InferenceEngine.read_text`, sharing the captioning model; it boxes lines, and each word gets the share of its line's box its characters take. Run on the picture as displayed (EXIF applied), so boxes are fractions of the displayed picture. `""` marks read-with-nothing, and a picture whose file could not be opened; a picture on an unplugged drive is held instead (`hold_if_unreachable`), and the finder and the progress count leave it out until the drive is back; a batch the reader returns nothing for fails the task and writes nothing, so a model that is not loaded or ran out of memory leaves the pictures for a later sweep. Reading is not tied to the captioning switch: `read_text` loads Florence-2 itself, so a library with captioning off or still captioning is read all the same, and the GPU queue plus `TaskPriority.LOW` keep a background read behind captioning. A failed task defers its pictures for the session (the `MissingCheckpointHashFinder` pattern), so a reader that cannot load is not handed the same batch every cycle. The probe reads `ix_picture_ocr_unread` (`ocr_text, deleted, text_score WHERE ocr_text IS NULL`), most text first so a batch holds pages of similar length. The VRAM gate is charged captioning's estimate times the three beams reading decodes with, and an out-of-memory error is re-raised to the runner's retry instead of falling back to CPU. Pictures are read at 1024 px on the long side, so body text on a large screenshot or photographed page can be too small to survive: such a picture is stored as read with nothing found and is not retried. `depends_on=[TEXT_SCORE]` only: the planner holds a finder until every finder it depends on reports no work left, so depending on `DESCRIPTION` as well meant no picture was read until the whole library was captioned. `POST /pictures/{id}/text/read` submits an URGENT task directly and keeps the stored text until that read succeeds; a rotate (`apply_orientation`) clears them too. Completion emits `pictures_changed` with `fields: ["ocr_text"]`. |
 | `COLOUR_SHARES` | CPU | `MissingColourSharesFinder` | Computes `picture.colour_shares` (#2151): twelve swatch shares that add to 100, each pixel of the stored thumbnail counted toward its nearest swatch centre in CIELAB (`pixlstash/utils/image_processing/colour_shares.py`). Probe `ix_picture_colour_shares_missing`; an unreadable thumbnail leaves the row NULL and the picture in the unprocessable-image registry (#585), pinned to that file, so it is skipped until the file changes or the server restarts and a passing read failure is never stored. Writes only rows still NULL, announces nothing. |
-| `WATCH_FOLDERS` | CPU | `MissingWatchFolderImportFinder` | Ingest from watch folders. A saved folder can be a link re-pointed after it was added, so every pass checks each folder's resolved path against the path rules and the overlap rule the add applies (`library_roots.folder_overlap_detail`: no library, reference folder or other watch folder at, inside or around it), and walks that resolved path only if both pass and the server may list and enter it (it opens the folder for listing, since `os.access` misses a Windows access list and a macOS privacy denial, then checks `os.X_OK` for a folder it may list but not enter; the add does not check this, so permissions set later are fine). A refused folder is skipped and logged when its refusal changes; a folder inside it the walk cannot list is logged when the set of such folders changes, and the rest of the watch folder is still imported; while the libraries cannot be listed, every folder is skipped. The libraries and reference folders are read once per pass. A finder built without a vault applies the path rules alone and logs that once. The import (`WatchFolderImportTask`) checks each file again just before it reads it: a file whose watch folder leads somewhere else since the scan is skipped and offered again on a later pass, and a file or sidecar that resolves outside the folder is refused, and the picture is not offered again until its file's stat signature (size, mtime, ctime) changes or the server restarts; a change to the sidecar alone does not count. A file whose content cannot be imported (not a picture, past the pixel limit, or a video with no readable frame: a `ValueError` from `create_picture_from_bytes`) is logged and likewise not offered again until its stat signature changes or the server restarts; other import errors, such as a file locked for a moment, are offered again on a later pass. Each file is then opened once, by `path_utils.open_within`, and checked on that handle: on POSIX its resolved path is opened by walking from the root without following a link, so a link swapped in after the check fails the open; on Windows the path the open handle resolves to must lie in the watch folder. The hash, the copy into the library and the identity used for the delete all come from that one handle. Sidecars are read the same way (`caption_file_utils.read_caption_text` and `sniff_caption`, for every folder read, not only watch folders); the watch import bounds them by the folder the scan resolved (`attach_sidecars(..., resolved=True)`), so a watch folder swapped for a link before its sidecars are read does not move the bound. Delete after import removes a file only while its folder still resolves inside the watch folder, and removes it through the folders it checked, each opened without following a link (on Windows, through one handle on the file, whose resolved path is checked again), so a folder swapped for a link after the check fails the removal. It also removes only the file that was read: the entry's own `(st_dev, st_ino)` must match the opened file's, so a file put in its place since, or a link, is left and logged. A hard link is the file itself and passes these checks (an accepted risk on macOS). An import that raises, such as one whose save fails, removes the library files and thumbnails it wrote for pictures whose rows were not saved, and the finder offers its whole batch again (`on_task_complete`); a copy the library scan indexed before the save failed (a batch slower than the scan's 60 s settle window) is kept, as the scan's picture, which the retry finds by its hash; once the rows commit, a later failure leaves their files. |
+| `WATCH_FOLDERS` | CPU | `MissingWatchFolderImportFinder` | Ingest from watch folders. A saved folder can be a link re-pointed after it was added, so every pass checks each folder's resolved path against the path rules and the overlap rule the add applies (`library_roots.folder_overlap_detail`: no library, reference folder or other watch folder at, inside or around it), and walks that resolved path only if both pass and the server may list and enter it (it opens the folder for listing, since `os.access` misses a Windows access list and a macOS privacy denial, then checks `os.X_OK` for a folder it may list but not enter; the add does not check this, so permissions set later are fine). A refused folder is skipped and logged when its refusal changes; a folder inside it the walk cannot list is logged when the set of such folders changes, and the rest of the watch folder is still imported; while the libraries cannot be listed, every folder is skipped. The libraries and reference folders are read once per pass. A finder built without a vault applies the path rules alone and logs that once. The import (`WatchFolderImportTask`) checks each file again just before it reads it: a file whose watch folder leads somewhere else since the scan is skipped and offered again on a later pass, and a file or sidecar that resolves outside the folder is refused, and the picture is not offered again until its file's stat signature (size, mtime, ctime) changes or the server restarts; a change to the sidecar alone does not count. A file whose content cannot be imported (not a picture, past the pixel limit, or a video with no readable frame: a `ValueError` from `create_picture_from_bytes`) is logged and likewise not offered again until its stat signature changes or the server restarts; other import errors, such as a file locked for a moment, are offered again on a later pass. Each file is then opened once, by `path_utils.open_within`, and checked on that handle: on POSIX its resolved path is opened by walking from the root without following a link, so a link swapped in after the check fails the open; on Windows the path the open handle resolves to must lie in the watch folder. The hash, the copy into the library and the identity used for the delete all come from that one handle. Sidecars are read the same way (`caption_file_utils.read_caption_text` and `sniff_caption`, for every folder read, not only watch folders); the watch import bounds them by the folder the scan resolved (`attach_sidecars(..., resolved=True)`), so a watch folder swapped for a link before its sidecars are read does not move the bound. Delete after import removes a file only while its folder still resolves inside the watch folder, and removes it through the folders it checked, each opened without following a link (on Windows, through one handle on the file, whose resolved path is checked again), so a folder swapped for a link after the check fails the removal. It also removes only the file that was read: the entry's own device, inode, size and modification time must match what the opened file had before the read, so a file put in its place or changed since (a copy that paused and went on), or a link, is left and logged, and a changed one is offered again. A hard link is the file itself and passes these checks (an accepted risk on macOS). An import that raises, such as one whose save fails, removes the library files and thumbnails it wrote for pictures whose rows were not saved, and the finder offers its whole batch again (`on_task_complete`); a copy the library scan indexed before the save failed (a batch slower than the scan's 60 s settle window) is kept, as the scan's picture, which the retry finds by its hash; once the rows commit, a later failure leaves their files. |
 | `COMFYUI_EXTRACTION` | CPU | `MissingComfyUIExtractionFinder` | Parse ComfyUI metadata, and file the picture's workflow in the hub (see *The workflow scan rides the ComfyUI extraction* below) |
 | `SOURCE_FACE_LIKENESS` | GPU | `MissingSourceFaceLikenessCharacterFinder` | Face↔reference similarity |
 | `MISSING_FILE_PURGE` | CPU | `MissingFilePurgeFinder` | Move pictures whose files vanished to the Scrapheap |
@@ -2756,6 +2778,7 @@ Modules in [pixlstash/services/](../pixlstash/services/) contain business logic 
 | [services/tag_suggestion_service.py](../pixlstash/services/tag_suggestion_service.py) | Human half of the tag-suggestion review queue: list ranked suspects and apply (write through to `Tag`) or dismiss them |
 | [services/tag_scan_service.py](../pixlstash/services/tag_scan_service.py) | On-demand near-neighbour tag scan — finds one tag's suspects and appends them; reuses the shared `knn_disagreement_with_neighbors` kernel so CLI and UI can't drift. `scan_boundary` is the second candidate source (`source="model"`): the unreviewed pictures (`label_state` UNKNOWN) whose confidence is closest to the tag's effective threshold, nearest first, capped; both sources write through `_write_suspects`. A review scan tops its page up to `REVIEW_PAGE_SIZE` from the vote's uncut ranking (`_fill_review_page`), below every shipped card |
 | [services/review_service.py](../pixlstash/services/review_service.py) | Service layer for review sessions (one tag + a frozen scope + one scan's results): create, scan-once, append-only refresh, archive/abort, and per-item decisions. `Review.source` and `candidate_limit` freeze which candidate source fills the queue, so a refresh asks the same way |
+| [services/picture_changes_service.py](../pixlstash/services/picture_changes_service.py) | When each picture, person, set and Folders-tree folder last changed, derived on request from the operation log, the human label ledger and import times (§24.4) |
 | [services/operation_log_service.py](../pixlstash/services/operation_log_service.py) | The operation log (§21): snapshots the reversible metadata facets of the affected pictures before and after a mutation, records the diff as one append-only `Operation` row (with a batch id when it is part of a bulk action), and applies a recorded state back for undo/redo. `run_recorded_metadata_task` is the wrapper mutation sites call instead of `vault.db.run_task`, so capture, mutation and recording share one queued task |
 | [services/impossible_tag_clear_service.py](../pixlstash/services/impossible_tag_clear_service.py) | Bulk-clear the filter-implied wrong tags for the human-reviewed "Impossible tags" grid selection (recording a human NEG per removed tag), plus the symmetric undo; used by the impossible-tags routes |
 
@@ -3028,7 +3051,7 @@ and on the reads named in the list below:
   path lies inside, or holds, one of `Vault.own_folders()` (every library's
   folder, the per-user config and data folders, the desktop app's folder; not
   the folder of a custom `--server-config`, which is often the parent of the
-  owner's photos) via `own_folder_refusal` (#4495),
+  owner's photos) via `OwnFolders.refusal` (#4495),
   checked in both the stored and the path-mapped form: a reference folder swapped for a link into the
   hub or config folder after it was added is then no root to serve, share or
   delete from, and the reference scan marks it `mount_error` rather than
@@ -3045,30 +3068,91 @@ and on the reads named in the list below:
   and its file is kept and recorded as kept. Library originals are not hashed.
   The check is sampled, so it stops a row from naming a different file; it is
   not a proof against a crafted file that matches the sampled bytes.
-- **For the owner, containment judges the stored path, not where a link
-  points; for a share link's recipient, it judges where the links lead.** The
+- **For the owner, containment judges the stored path, and a reference
+  picture's link also by where it leads; for a share link's recipient, it
+  always judges where the links lead.** The
   original-file serve (`GET /pictures/{id}.{ext}`) refuses a stored path that,
   after `..` is collapsed, does not lie under `Vault.library_picture_roots()`
   (`image_root` plus the validated reference roots), with the same 404 as a
   missing file and a logged reason. The check is `utils/path_utils.lexically_within`:
   the stored path is normalised but no symlink in it is followed, and the roots
   are accepted in both their spelled and resolved forms. So a symlink the owner
-  made, inside or outside the library, is served to the owner through the link.
+  made, inside or outside the library, is served to the owner through the link, with
+  one exception. A reference picture (a stored path outside `image_root`) whose
+  link leads into a protected folder is refused with the same 404
+  (`Vault.picture_link_refusal`, through
+  `reference_folder_validator.reference_link_refusal`). Anyone who can write to
+  a reference folder could otherwise expose such a file. Protected are the
+  folders PixlStash keeps its own files in (`Vault.data_folders`: every
+  registered library, the folder of `server-config.json` and `hub.db`, and
+  the per-user configuration and data folders) and the reference-folder
+  blocklist (`validate_reference_folder_path`). The folder nearest to the file
+  decides, so a reference folder inside the folder of a custom
+  `--server-config` stays readable. One that overlaps any other of PixlStash's
+  folders is no reference root at all (`OwnFolders`, above). Every read of a
+  reference picture asks this of every reference folder, and every thumbnail
+  is such a read, so the lookups are kept between reads. `Vault._own_folder_checks`
+  keeps `OwnFolders` and the data folders' `folder_keys` while the list of
+  folders is the same: the hub's library list is read on every call, and a
+  changed list is looked up anew. They are also looked up again every
+  `OWN_FOLDER_RECHECK_S` (300 s), so a library moved away and replaced by a
+  link is seen without a restart. A match with one of these kept keys is
+  believed only after that folder is looked up again and found unchanged
+  (`Vault._own_folder_is_current`, `Vault._own_folders_changed`): a deleted
+  folder's file number is often given to the next folder made, and a new
+  reference folder was refused as a deleted library's. On a change the folders
+  are looked up again and the check runs once more. Matches are rare, so this
+  costs nothing on the usual read. A library switch opens a new `Vault`, with
+  nothing kept. `reference_folder_roots` (`Vault._reference_root_check`) looks
+  up each reference folder once per call (one `realpath`, one `stat`) and keeps
+  its verdict while it leads to the same folder, so a folder swapped for a link
+  is judged again at the next read, and a refusal or a missing folder is logged
+  once rather than on every read. A folder is missing when that lookup fails,
+  not when its filesystem has no file numbers.
+  One caller skips that lookup: serving a bitmap already built from a picture
+  (thumbnail, storyboard, waveform, video copy), through
+  `Vault.cached_bitmap_source` and `reference_folder_roots(trust_missing_folders=True)`.
+  There a folder that was missing at a look less than
+  `MISSING_REFERENCE_FOLDER_RECHECK_S` (5 s) ago (an unplugged drive, a path of
+  another computer, which on a Mac goes through the automounter) is not looked
+  up again, and the links of its pictures are not walked
+  (`Vault.in_missing_reference_folder`). Those routes only compare times with
+  that path; they read the original through `open_picture_for`, which looks
+  everything up. Every other caller looks each folder up: `library_picture_path`
+  always walks the links, because many readers open its path directly (the
+  exports, a library move, the image plugins, the mask and face routes), and a
+  delete such as the scrapheap purge reads the roots afresh, so a link put in a
+  missing folder's place is never deleted through. A picture under
+  `image_root` asks none of this: `library_picture_path` answers it before the
+  reference folders are read. `lexically_within` tries every root's spelling
+  before it resolves any. The thumbnail, storyboard, waveform and video-copy
+  routes check a picture once per request (`picture_file_path` answers the
+  path) and compare the cached bitmap's age with that path.
   A share link's recipient (`/share/{slug}`, or a READ token tied to a picture,
   set, character or project: `filter_helpers.is_resource_scoped_request`) is
   sent an original only through `Vault.open_contained_picture`: with every link
   in it resolved, the path must lie inside one of those roots (a reference
   picture inside a reference folder that does not hold `image_root`), each
-  resolved too, and
-  `path_utils.open_within` opens it, so a link swapped in after the
-  check fails the open. The bytes sent come from that handle: on
+  resolved too, and `path_utils.open_checked` opens it: a link swapped in after
+  the check fails the open, also one that leads deeper into the same folder.
+  The bytes sent come from that handle: on
   `/share/{slug}` and `GET /pictures/{id}.{ext}` (one byte range at most), and
   in the zip export and the project export, which copy each picture from it into
   a private folder and leave out one it refuses. A link that stays inside those
-  roots is served to the recipient as its target. The serve
+  roots is served to the recipient as its target.
+  One helper answers all of these, `reference_folder_validator.folder_holding`.
+  It compares each folder above the resolved file by device and file number as
+  well as by spelling, because `realpath` keeps the letter case it was given and
+  a Mac's drive ignores case. The serve
   route normalises the stored path once and checks and opens that same value: a
   `..` cannot be checked in one spelling and opened in another. The reference
-  and root scans index such links as they did before this change. What keeps the
+  scan opens each new file through `Vault.open_picture`, which refuses the
+  same links and reads the target it checked, so such a link is never indexed.
+  The thumbnail task opens its pictures the same way. The owner's original is
+  checked by name before it is opened. The root scan indexes links as they are,
+  but it opens each file through `path_utils.open_resolved`, as the hash
+  (`ImageUtils.calculate_hash_from_file_path`) does: the type is checked on the
+  open handle, so a named pipe is skipped and never holds the scan. What keeps the
   link trustworthy is that restore creates regular files only: it refuses every
   other archive member (`_safe_member_target`), except a hard link between two
   library files, which it copies (see "A backup stores every file in full"
@@ -3085,12 +3169,17 @@ and on the reads named in the list below:
   reach that build something from the file (thumbnail, storyboard, waveform,
   video copy, set card, character face crop, anomaly crop, picture metadata,
   ComfyUI workflow and recipe, and the LoRA list of `/pictures/workflows`)
-  take the path from `routes/_helpers.picture_path_for`. For the recipient it
-  answers `Vault.contained_picture_path`, which is also `None` when a link in
-  the path leads outside every resolved root (for a reference picture, every
-  reference folder that does not hold `image_root`). Those routes then read the file
-  by path, so the check and the read are two steps; what they send is built
-  from the file, never the file itself.
+  open it once with `routes/_helpers.open_picture_for`, which for the recipient
+  is `Vault.open_contained_picture` and for the owner `Vault.open_picture`.
+  Everything after that reads from the open handle: Pillow, OpenCV
+  (`VideoUtils.capture_source`), ffmpeg and the metadata readers all take a
+  `handle`. So the file that was checked is the file that is read, and a link or
+  a named pipe put in its place gives a refusal. **A reader that is given a
+  handle never opens the path**, which is only a name and a cache key to it. The
+  cached metadata readers are keyed by the handle's own size, times and file
+  number. `routes/_helpers.picture_path_for` still answers a path
+  (`Vault.contained_picture_path` for the recipient), only to decide whether
+  something already built from the picture may be sent.
 - **Blocklists and reachability verdicts read the raw rows.**
   `reference_folder_roots(validated=False)` keeps every row. The export
   destination check, the watch-folder overlap refusal, the missing-file purge's
@@ -3117,6 +3206,8 @@ and on the reads named in the list below:
   now as unreachable. The purge, the start-up cleanup, delete-forever and the
   restores (and their preview) pass it; the scan itself skips such a mount
   point as an unscanned subtree. A folder not yet scanned is judged as before.
+  Whoever found no file looks for it again once its location answered: a share
+  can come back between the two, and the picture would count as deleted.
 - **The in-place rotate** (`operation_log_service.apply_orientation`, §21.5)
   contains `Picture.file_path` with `resolve_path_within(image_root, …)` and
   then reads and writes **the resolved path**, so the value that was checked is
@@ -3146,8 +3237,9 @@ and on the reads named in the list below:
   `\\?\C:` as another drive than `C:`. So a watch folder typed as
   `\\?\C:\<library folder>` was "not within" the library, and the #1223
   guard let it through with delete-after-import. `path_is_within`, the hub's
-  `_is_within` (`overlapping`, `refuse_overlapping_watch_or_reference_folder`)
-  and `bootstrap._folders_overlap` now compare `path_utils.plain_path` of both
+  `_is_within` (`overlapping`, `refuse_overlapping_watch_or_reference_folder`),
+  `bootstrap._folders_overlap`, `reference_folder_validator.canonical_path` and
+  the handle checks in `open_within` now compare `path_utils.plain_path` of both
   sides, which strips the prefix before a drive or a UNC share and keeps a
   volume GUID or device path, which has no plain spelling. A no-op off Windows.
   The reference folder validator uses the same helper: its system-folder
@@ -3160,9 +3252,9 @@ and on the reads named in the list below:
   redirect a write.
 
 **The remaining reads are not contained.** `resolve_picture_path` does not
-police where a picture lives. The background tasks, the import's duplicate
-check, the seed a kept workflow ghost copies, the caption workflow and a
-picture's LoRA list still read through it, as do the uses of a stored path that
+police where a picture lives. The background tasks except the thumbnail task,
+the import's duplicate check, the seed a kept workflow ghost copies and the
+caption workflow still read through it, as do the uses of a stored path that
 read no bytes (existence checks, keys, paths shown to the owner). A false
 refusal (an orphaned reference-folder row, a moved mount, a path-mapper form)
 leaves a picture without its tags or scores. A new read of an original uses
@@ -3331,6 +3423,12 @@ a path. The restored names are separate files. `_library_files` leaves out
 `.pixlstash-share/`, the hard links made for a drag or a copy: they are the
 originals again, and a later share removes them.
 
+**Restore reads a member name by the rules of the system it runs on.**
+`_safe_member_target` asks `os.sep` and `os.path`. On Windows a backslash
+separates folders and a drive prefix is refused. On Linux and macOS both are
+ordinary characters, so a folder called `9:16` comes back under its own name.
+`_contained` then checks the finished path on every platform.
+
 New snapshots are scrubbed before compression and written mode `0600` on POSIX.
 All restore, preview, and resource-restore paths scrub their materialized scratch
 database after schema upgrade, so an old or externally supplied archive cannot
@@ -3392,8 +3490,9 @@ screen (`electron/src/backend/LibraryRecovery.ts`). The ways out:
   which first run never had to check on an empty hub. Every refusal, and a
   folder whose own `vault.db` will not open, comes back as
   `LibraryUnavailableError` with the reason, so the screen returns rather than
-  the app ending. A uuid rather than `1`, so a value left in a shell cannot act
-  on a library it was not meant for.
+  the app ending. A new library that registers and then fails to open is taken
+  back too (`roll_back_registration`, below). A uuid rather than `1`, so a value
+  left in a shell cannot act on a library it was not meant for.
 - **Try again**, for a drive that was only disconnected.
 
 None of them deletes a file, and none creates a vault where the missing
@@ -3426,6 +3525,21 @@ read is not a vault that holds nothing, and somebody who is shown a traceback
 instead of an offer deletes the file by hand to get the app started. A
 *fingerprint conflict* is not this case — that vault loads fine, and the answer
 is to put the right one back.
+
+*A no has to work as well.* Registration comes before the open, and an active
+row wins over `image_root`, so a first library that registered and then failed
+to migrate was opened again by every later start, whichever folder was chosen
+instead. When `Server._open_registered_vault` raises for a library that **this**
+start registered (`HubBootstrap.registered_now`), `roll_back_registration`
+detaches the row and puts back the library that was active before, if there was
+one. A row from an earlier start is kept, and so is one whose vault opened
+before a later step failed. Trying the same folder again revives the row, with
+its uuid and its tokens. That holds after `finalize_library_connection` stamped
+the vault and failed before the hub recorded the stamp: `_fingerprints_match`
+accepts a vault that carries the row's own uuid. An unfinished first import is
+left for `_sweep_unfinished_imports`. A process killed between the two steps cannot take
+anything back: starting over in that folder, or `libraries create` and
+`libraries activate`, is the way out then.
 
 **A failure about the machine is never turned into that offer**
 (release-review item 27). `_ENVIRONMENTAL_SQLITE_FAILURES` — `database is
@@ -4263,6 +4377,7 @@ the saved graph.
 |---|---|
 | `workflow_change` | Per `(workflow_id, kind)`, one `WorkflowChanges` document: `waiting` is what the Workflow tab holds unsaved, `run` is what the last run of the workflow changed. The `run` document also holds `waited` (`workflow_group_writes.WAITED`): the waiting set as it was when that run was made, or null; a key of the same row, so it lives exactly as long as the run's set and needed no migration. So does `run_id` (`workflow_group_writes.RAN_BY`, #2050): the batch of runs the set was made with, which is the Finished row that offers it (`services/run_log.py`). `base_version` is the workflow's version the set was made against (NULL for an automatic workflow never saved over); a `waiting` set that is replaced keeps it, so editing a stale set does not make it current. Deleted with a manual workflow. Hub rows, so the changes survive a restart |
 | `workflow_layout` | `workflow_id` PK, `document`, `structure`, `saved_at`: the editor document a workflow was last saved from ComfyUI with (#1852), scrubbed of people's picks and of the graph's credentials, and the wiring of the graph it arrived with. One row per workflow of either kind, replaced by the next save from ComfyUI, deleted with the workflow and with a retired `auto:` id. Never a version. `structure` reads a node *Open in ComfyUI* may swap as the stock one (`SWAPPED_CLASSES`). `GET …/graph` hands it out only while what opens is still wired as `structure` says, and the node uses it only when it converts to that graph ("Saving over a workflow", below). |
+| `workflow_cloud_copy` | `workflow_id` PK, `folder`, `name`, `seen`, `version`, `waiting`, `graph`, `removed`, `opening`: the copy the owner last opened on Comfy Cloud. A copy is never written over: it is opened again while `graph` is the hash of what the workflow opens as, and any other gets a new folder. `waiting` is the hash of the waiting changes in it, and only those are cleared by bringing it back. `seen` is the hash of the document as PixlStash last wrote or read it; any other is a change saved there, and is stored through `PUT …/graph`'s code. An API graph is laid out as an editor document by `services/comfyui_editor_graph.py`, which converts it back and refuses one that differs. A kept layout is sent with the graph's values in it and only the values something vouches for: those the graph holds, or that a node Comfy Cloud knows names as no credential. A node upstream of a credential's input vouches for nothing. Everything else, unknown keys included, stays here in `removed` and goes back into the copy when it returns. A text goes back only into the very field it came from: by the name its class gives the field, or for a class nothing describes, while nothing that decides where a value goes has changed in the whole document (`_skeleton`). Where one has no such field any more, what came back is stored as a workflow of its own and this one keeps everything. A document laid out anew holds less than the kept layout, so it never replaces that layout |
 | `workflow_thumbnail` | `workflow_id` PK, `icon_sha256`, `pinned`: the card's custom thumbnail, an image in the hub's content-addressed icon store (`services/model_icons.py`, the one model icons use), so it survives a library switch. Written by `POST /workflows/{id}/thumbnail` (pinned) and by adding a ComfyUI template (unpinned); `PATCH /workflows/{id}` `thumbnail_pinned` flips it. Unpinned, the card shows it only while the workflow has no pictures; pinned, in place of its cover strip (`WorkflowCard.thumbnail`, `hub/workflow_thumbnails.py`). Deleted with a manual workflow, carried to the heir of a retired `auto:` id (the heir's own wins). The image file is left in the store, which is shared. |
 | `workflow_group_default` rows `stage:<name>` | `on` or `off`: the owner's own answer to "does this workflow run its upscale", over the vote of its pictures. Not a parameter (`is_parameter_address`), so `PUT …/defaults` never clears one |
 
@@ -6553,7 +6668,9 @@ The HTTP auth middleware runs only for the `http` ASGI scope, so the WebSocket r
 - **JWT** carried as `Authorization: Bearer <token>`.
 - **First-owner claiming** (setting the empty owner account's initial username/password) happens by exactly one of two paths, both fail-closed:
   1. **Loopback-only interactive claim** — the first `/login` (or first `change_password` on a passwordless account) is gated by `_require_loopback_for_registration`, which pins the claim to loopback (not `is_local_ip` — the whole LAN must not be able to race for the account). The IP guard is deliberately never relaxed: under Docker's userland proxy every client appears as the bridge-gateway IP, so IP carries no operator-vs-attacker signal there. When rejected with `PIXLSTASH_IN_DOCKER=1` the 403 detail points the operator at path 2.
-  2. **Env-provisioned claim at startup** — `AuthService.claim_owner_from_env()`, called once from `Server.__init__` (the single startup chokepoint for every launch mode), claims a still-unclaimed account from `PIXLSTASH_INITIAL_USERNAME`/`PIXLSTASH_INITIAL_PASSWORD` before the server accepts requests. It **never modifies an already-claimed account** (stale env vars on restart are ignored with a log), requires both vars, and applies the same bcrypt 72-byte cap plus the login endpoint's 8-char floor. This is the supported Docker first-run path.
+  2. **Env-provisioned claim at startup** — `AuthService.claim_owner_from_env()`, called once from `Server.__init__` (the single startup chokepoint for every launch mode), claims an account that is not fully claimed from `PIXLSTASH_INITIAL_USERNAME`/`PIXLSTASH_INITIAL_PASSWORD` before the server accepts requests. It **never modifies an already-claimed account** (stale env vars on restart are ignored with a log), requires both vars, and applies the same bcrypt 72-byte cap plus the login endpoint's 8-char floor. This is the supported Docker first-run path.
+
+  An account is claimed when it has a username **and** a password hash. It can hold only one of them: `change_password` on the desktop sets a password with no username, and a `--bootstrap` run stopped between its two writes leaves a username with no password. Both paths finish such an account through `AuthService._claim_owner`, which asks for proof of the half that is set (the password must verify, or the username must match), never replaces it, and writes only if the row is still the one it checked. The hub has no writer queue, so that compare and the write run under `BEGIN IMMEDIATE`: of two claims at once exactly one wins, and the other is refused. A refused claim is a 401 on `/login`, counted like any failed login, and a warning at startup.
 
 Public paths (no auth) — defined as `AUTH_EXCLUDED_PATHS` / `AUTH_EXCLUDED_PREFIXES` in [auth.py](../pixlstash/auth.py) and matched both with and without the `/api/v1` prefix:
 
@@ -7062,9 +7179,19 @@ A snapshot is a full copy of the live SQLite database taken via `VACUUM INTO`, t
 
 Before compression, the **live pipeline-state tables** (`picturelikeness` / `picturelikenessqueue` / `picturelikenessfrontier`) are emptied and the portable-identity tables (`user`, `usertoken`, `guest_session`, `guest_score`) are securely scrubbed. The restore path reconstructs pipeline state, while identity always remains hub-only. The expensive GPU-regenerated blobs (CLIP image/text embeddings, InsightFace face features) and derived scores are **kept**, so a restore comes back fully populated without a re-embedding pass. zstd gives roughly a 3× reduction on embedding-heavy snapshots, which is what makes keeping the blobs affordable. SQLite cannot query a compressed file in place, so a snapshot is treated as an archive: it is decompressed to a private scratch `.sqlite` only when actually read (restore / preview), via `materialize_snapshot()`, then scrubbed again after schema upgrade before any restore consumer opens it.
 
-The manifest JSON contains: `picture_count`, `picture_ids`, `picture_set_count`, `project_count`, `character_count`, `schema_version`. A complete `{picture_id: metadata_hash}` map is written to a **separate** `<uuid>.hashes.json` sidecar (not the manifest, so the snapshot-list endpoint — which parses every manifest for its small counts — never reads the multi-MB hash blob). The hash sidecar lets the interactive restore preview / hash-compare read per-picture hashes from an uncompressed file, so it never has to decompress the archive.
+The manifest JSON contains: `library_uuid`, `picture_count`, `picture_ids`, `picture_set_count`, `project_count`, `character_count`, `schema_version`. A complete `{picture_id: metadata_hash}` map is written to a **separate** `<uuid>.hashes.json` sidecar (not the manifest, so the snapshot-list endpoint — which parses every manifest for its small counts — never reads the multi-MB hash blob). The hash sidecar lets the interactive restore preview / hash-compare read per-picture hashes from an uncompressed file, so it never has to decompress the archive.
 
-Delete and GFS prune find a snapshot's files through its row, so a file with no row is never removed. `create_snapshot` therefore removes the archive, both sidecars and the `<uuid>.skin_detail` map copy when any step before the row's commit fails (a disk that fills during compression, a sidecar write, the map copy, the insert), then re-raises.
+Delete and GFS prune find a snapshot's files through its row, so neither ever removes a file with no row. `create_snapshot` therefore removes the archive, both sidecars and the `<uuid>.skin_detail` map copy when any step before the row's commit fails (a disk that fills during compression, a sidecar write, the map copy, the insert), then re-raises.
+
+An app that is killed runs no clean-up, so `Vault.__init__` calls `SnapshotService.settle_unlisted_files` once, before a snapshot can start. It looks only at names `create_snapshot` gives, in the date folders, and never at a uuid a row names. If the rows cannot be read it does nothing. Two processes can open one library, so this pass and `create_snapshot` both look for a second row of the same archive inside their own write: one archive has one row.
+
+| Files with no row | What happens |
+|---|---|
+| Archive or readable manifest missing (stopped while it was made or deleted) | Removed once untouched for `SNAPSHOT_SCRATCH_MAX_AGE_SECONDS` |
+| Whole, and the manifest names this library | Listed again, without its label. A full restore that stops after the database swap leaves the newer snapshots and its own safety snapshot like this |
+| Whole, but from another library or from a version that did not write `library_uuid` | Left alone and logged, because restoring another library's snapshot would replace this one |
+
+"Whole" relies on the archive and the manifest being flushed to disk before the row is saved, and on delete removing the map copy last.
 
 **Retention policy:**
 
@@ -7116,7 +7243,7 @@ Whether such a legacy file needs upgrading is decided by **schema currency, not 
 
 Full restore takes an `OPPORTUNISTIC` safety snapshot first, pauses the `WorkPlanner`, **decompresses** the archive to a scratch file and alembic-upgrades it (`_upgrade_snapshot_schema` → `materialize_snapshot`), disposes the current SQLAlchemy engine, swaps the upgraded snapshot over the live DB path, re-creates the engine, clears API tokens, resets the in-memory auth state, drops `Picture` rows whose files are missing, and resumes the planner. `RESTORE_STARTED` / `RESTORE_COMPLETED` events are broadcast. `RESTORE_STARTED` goes out only after the safety snapshot, the schema upgrade and the missing-file check (`_restore_full_checks`), so a restore those refuse, or a dry run, tells no other tab. Until then other tabs stay live: an edit made in one after the safety snapshot is in neither that snapshot nor the restored database. The server stops admitting requests only at the swap. The swap can still refuse after `RESTORE_STARTED` when another handle holds the database open (see below), and that emits `RESTORE_FAILED`. Derived columns (`smart_score`, `text_score`, `text_embedding`, `image_embedding`) are **no longer** NULL-reset — snapshots now carry these blobs, so the swapped-in DB is already populated and the WorkPlanner has nothing to regenerate (only genuinely-NULL rows get picked up). The snapshot index itself is re-inserted after the swap so newer snapshots aren't hidden by restoring an older one. A non-blocking `_restore_lock` rejects concurrent restores with `RestoreInProgressError`.
 
-**A restore follows files that were moved since the snapshot.** The snapshot holds the old path, which would read as a deleted file. So every restore, preview and batch check first writes the live place (`file_path`, reference folder, caption file names) into its upgraded scratch copy (`_follow_live_files`), before anything else reads it. A row is followed only when it is known to be the same picture: `imported_at` decides, then `pixel_sha`, never the id alone. A live place that cannot be looked at now (an unplugged drive) gives way to the snapshot's when the file there has the content the live row recorded: it was moved back by hand. That needs a folder row that still names the old directory. If the folder stays on the drive, because another of its pictures is followed or because the restore writes into the live library, the picture keeps its live place too: one row names one directory. The hash backfill, which writes the copy back over an old snapshot, does not follow. A picture moved into a reference folder brings that folder's live row along. For a full restore, which installs the copy's folder rows, and for its preview (`installs_folders=True`), `_merge_readded_folders` then leaves one row where such a live row and a row of the snapshot name the same directory, or one inside the other: a scan knows only the pictures of its own row and would import the rest again. The outer row keeps the pictures of both; for the same directory that is the snapshot's row. Each row left also gets every mount point at or below it that a row of either library recorded (`mount_points`), so the next scan still knows which drives may be away. **A full restore does not make a protected original deletable.** `allow_delete_file` is asked only of the folder row a picture is filed under, so a row left in the copy is set to protected when a row of either library protects its directory, or one inside or around it, and when a picture filed under it is in a protected folder today. The folder a file lies in decides: a picture the owner moved from a protected folder into a deletable one stays deletable. A followed row whose digest changed has no stored hash, and the full preview computes it from the copy instead of using the snapshot's hash file.
+**A restore follows files that were moved since the snapshot.** The snapshot holds the old path, which would read as a deleted file. So every restore, preview and batch check first writes the live place (`file_path`, reference folder, caption file names) into its upgraded scratch copy (`_follow_live_files`), before anything else reads it. A row is followed only when it is known to be the same picture: `imported_at` decides, then `pixel_sha`, never the id alone. A live place that cannot be looked at now (an unplugged drive) gives way to the snapshot's when the file there has the content the live row recorded: it was moved back by hand. That needs a folder row that still names the old directory. If the folder stays on the drive, because another of its pictures is followed or because the restore writes into the live library, the picture keeps its live place too: one row names one directory. One file belongs to one picture: a row left at a path that is a followed picture's file now counts as missing. So does a row at the path of a live picture with other content, which may have come after the snapshot. The same content there is the old file, imported again. The hash backfill, which writes the copy back over an old snapshot, does not follow. A picture moved into a reference folder brings that folder's live row along. For a full restore, which installs the copy's folder rows, and for its preview (`installs_folders=True`), `_merge_readded_folders` then leaves one row where such a live row and a row of the snapshot name the same directory, or one inside the other: a scan knows only the pictures of its own row and would import the rest again. The outer row keeps the pictures of both; for the same directory that is the snapshot's row. Each row left also gets every mount point at or below it that a row of either library recorded (`mount_points`), so the next scan still knows which drives may be away. **A full restore does not make a protected original deletable.** `allow_delete_file` is asked only of the folder row a picture is filed under, so a row left in the copy is set to protected when a row of either library protects its directory, or one inside or around it, and when a picture filed under it is in a protected folder today. The folder a file lies in decides: a picture the owner moved from a protected folder into a deletable one stays deletable. A followed row whose digest changed has no stored hash, and the full preview computes it from the copy instead of using the snapshot's hash file.
 
 **A locked set's picture keeps its row though its file is missing.** A locked set's membership cannot change, so `_post_restore_cleanup` leaves out of that drop every picture `locked_picture_ids` reports, read in the restored database. A picture the permanent-deletion ledger drops is still dropped.
 
@@ -7322,7 +7449,10 @@ and updates `file_path` on the existing row instead.
   characters back from its unchanged recorded file on the next scan, the owner's
   other edits kept (`_restore_misread_captions`); and one
   suffix for both kinds is refused everywhere a suffix is stored
-  (`suffixes_collide`). **A kind that is off is not read on import either.**
+  (`suffixes_collide`). An edit writes no caption file while the picture's own
+  file is not there: an absent drive leaves its empty folder behind, and a file
+  written into it would make the older one on the drive read as an edit.
+  **A kind that is off is not read on import either.**
   Every path that brings pictures into the library asks
   `library_settings_service.caption_read_plan`: upload and zip import (one-shot
   and staged), watch folders, the local import when the commit carries no
@@ -7381,7 +7511,18 @@ and updates `file_path` on the existing row instead.
   Removals are only ever believed for a subtree the walk actually read: a
   directory it could not list, a directory symlink it would not follow, a pruned
   folder and another reference folder's root all go into `unscanned_roots`, and
-  rows beneath any of them are kept. A pass that finds no files at all while rows
+  rows beneath any of them are kept. The walk is `media_files.walk_storable`: an
+  entry whose name is not UTF-8 cannot be stored, so it is left out and logged,
+  and one such name never stops the scan. A picture renamed to such a name reads
+  as gone and goes to the Scrapheap like any other (§18.7); it comes back when
+  its file is at its path again. Only the steps that delete a row for good, the
+  start-up cleanup and the full restore with its preview, hold back while the
+  library folder holds such a name, a part that cannot be listed, or a recorded
+  mount point that is away (`scrapheap_service.unstorable_rename_check`; the
+  folders a file system or a NAS keeps for itself, `is_in_system_folder`, do not
+  count). The scan and `MissingFilePurgeTask` do not ask it. Scrapheap retention
+  does not either: the picture sat in the Scrapheap for the window the owner
+  chose. A pass that finds no files at all while rows
   exist deletes nothing — an unmounted drive is an empty directory, and
   `Vault.__init__` will have recreated the mount point. `scrapheap_removed` then
   consults the `PictureMove` journal through
@@ -10491,6 +10632,16 @@ left out.
 `GET /library/folders/pictures?path=` (owner only, #3831) answers the ids of
 the pictures one folder's count counts (`library_folder_picture_ids`, the same
 stored-path read), for the Folders row menu's Create set and Create person.
+`GET /library/folders?changed=true` adds `changed_at`, and `GET /library/changes`
+(owner only) gives the same time per person and set, for the sidebar's Recently
+changed order. `picture_changes_service` derives both on request, with nothing
+stored or cached: a picture's last change is the newest of its import, its
+operation-log rows (or their undo) and its human label-ledger rows, which tag
+reviews write without an operation. Background tagging and captioning write
+neither, so they do not count, and layout moves are left out. A person or set is
+dated by the pictures it holds now, so taking one out does not date it. For
+100k pictures and a million edits it takes about 1 s for people and sets and 2 s
+for folders, so it is only read while that order is selected.
 
 ### 24.5 Reconciling moves made outside PixlStash
 
@@ -10643,8 +10794,8 @@ chose.
 - **Tag is not reconciled.** The default layout never places by tag and Phase
   4c (custom layouts) has not shipped, so a tag-typed layout segment is
   unreachable through the product today; `reconcile_move` still classifies a
-  hypothetical one correctly, the applier skips it, logs it and reports it
-  as the move's reason in `skipped_moves`.
+  hypothetical one correctly, the applier skips the whole move, logs it and
+  reports the tag as the move's reason in `skipped_moves`.
   `ponytail:` marked in the service module for when 4c ships a layout builder
   that can select `Facet.TAG`.
 
@@ -10661,13 +10812,13 @@ already have been picked upstream. `read_named_components` closes that:
 building its key→name map, two different names landing on the same key mark
 that key **unreadable** rather than keeping whichever the vocabulary query
 happened to return last — the same safe direction as an unparseable
-component, not a coin flip between two real entities. A name refused at
-either layer is logged and the one change it belonged to is skipped; the rest
-of the review's changes (and every other review in the batch) still apply.
+component, not a coin flip between two real entities. An unreadable key
+reads as a folder the layout does not know, so it forms no change of its own.
 A review that changes a locked set is skipped whole (`_apply_one`, logged): a
 locked set's membership cannot change, and applying only the other half of a
 move from one set's folder to another's would leave the picture in both sets
-or in neither.
+or in neither. A name `_resolve_entity_id` refuses skips the whole review for
+the same reason. Every other review in the batch still applies.
 **Every review sent is cleared from the queue** (it was explicitly acted on
 by id), and each change it could not make is reported back with a reason.
 `_apply_one` returns whether the picture changed and one sentence per refused
@@ -13460,6 +13611,13 @@ the ComfyUI folder it belongs in. `POST /model-downloads {file}` fetches it;
 **the request names a file, never a URL**, so no client can point the server at
 an address of its choosing.
 
+On Comfy Cloud nothing is marked `downloadable` and no running download is
+waited for (`judge` and `bypass_missing_loras` with `downloads_help=False`):
+the file would land on the owner's computer, where Cloud cannot load it. Each
+missing model carries `on_cloud: false` instead, and a LoRA the shelf has one
+file of carries `upload_sha256`. One being uploaded is waited for as a download
+is: `models_downloading`, with `uploading: true`.
+
 - **A model named by digest alone.** ComfyUI-PixlStash's VAE, CLIP, adapter,
   ControlNet and upscale loaders hold a SHA-256 and no file name, so the
   pre-flight's name check never sees them. `judge` is handed the shelf's
@@ -15307,7 +15465,8 @@ translates.
   rows of the pictures it removes, as it clears a pinned thumbnail, so a
   reused picture id never joins. `reference_cluster_ids` drops an
   id whose picture is deleted or no longer carries the person's face; none left
-  means no reference cluster.
+  means no reference cluster. `is_centre` marks the face it was picked round
+  (at most one; `reference_centre_id`), so the view ranks it against that face.
 - **Steering.** `select_reference_faces_for_character` returns the person's
   faces on the reference cluster, most central first, capped at `max_refs`,
   before its star rules; so sheet ranking, the Sheets step's reference strip,
@@ -15324,8 +15483,11 @@ translates.
   reference), `similarity_to_reference` (centroid to the reference cluster's
   centroid, or the largest cluster's before one is picked) and `from_sheets`
   (most members share a source picture with three others: cut from a sheet);
-  the reference cluster first, then largest first. `PUT
-  /characters/{id}/reference-cluster` stores `picture_ids`, 422 naming any id
+  largest first, never reordered by the reference. `reference` is the saved
+  cluster on its own (`reference_cluster`, pure): its faces ranked against
+  `reference_centre`'s face, else their centroid. `PUT
+  /characters/{id}/reference-cluster` stores `picture_ids` and an optional
+  `centre` (one of them, else 422), 422 naming any id
   without the person's face, `[]` clears. Both are `OWNER_ONLY`; the GET is
   untemplated so it can also sit on `READ_BLOCKED_GET_PATHS`. The route only
   translates: `read_person` and `save_reference_cluster` are thin vault
@@ -15356,8 +15518,8 @@ translates.
   `/pictures/search`, `/pictures/likeness-groups` and `/pictures/stats` take
   `face_cluster=N` (+ `face_cluster_threshold`, default `SAME_PERSON`) beside
   one `character_id`: only that person's "Cluster N" as the view numbers it
-  (`person_cluster_ids`, which shares `reference_first` with the route, so the
-  two cannot order differently). One helper resolves it for all six
+  (`person_cluster_ids`; both keep `cluster_faces`' order, so the two cannot
+  order differently). One helper resolves it for all six
   (`routes/pictures/_helpers._face_cluster_ids`). The listing narrows through
   `query_params["id"]` like a scope; search and the likeness groups intersect
   their candidate sets; the stats narrow their picture subquery
@@ -15368,7 +15530,7 @@ translates.
   pictures in its scope. The routes' gate policies are unchanged; this is a
   parameter the gate cannot express. Each read re-reads the faces; the
   clustering itself is cached for the last four keys of (person, threshold,
-  reference, a digest of every face's picture id and embedding), because the
+  a digest of every face's picture id and embedding), because the
   grid asks once per stream batch and the linkage is about 3 s at 5k faces.
 - Not to be confused with the grid's likeness groups
   (`GET /pictures/likeness-groups`), which join near-duplicate pictures.

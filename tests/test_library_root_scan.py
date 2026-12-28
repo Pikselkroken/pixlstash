@@ -9,6 +9,7 @@ drops what they deleted - the same code path a reference folder gets, with
 """
 
 import builtins
+import contextlib
 import errno
 import ntpath
 import os
@@ -50,6 +51,7 @@ from pixlstash.tasks import TaskType, reference_folder_scan_task
 from pixlstash.tasks.missing_file_purge_finder import MissingFilePurgeFinder
 from pixlstash.tasks.reference_folder_scan_finder import ReferenceFolderScanFinder
 from pixlstash.tasks.reference_folder_scan_task import ReferenceFolderScanTask
+from pixlstash.utils import path_utils
 from pixlstash.utils.image_processing.image_utils import (
     ORIENTED_CACHE_SUFFIX,
     RENDER_CACHE_SUFFIXES,
@@ -59,6 +61,7 @@ from pixlstash.utils.image_processing.image_utils import (
 from pixlstash.utils.library_layout import DEFAULT_LAYOUT, format_layout
 from pixlstash.utils.media_files import in_library_data_folder
 from pixlstash.utils.path_mapper import PathMapper
+from tests.utils import named_pipe
 
 # Same reasoning as tests/test_reference_folder_moves.py: the planner is live
 # for the module server, and each of these would race a scan run by hand.
@@ -209,6 +212,43 @@ def test_a_file_dropped_into_the_root_is_indexed_as_a_managed_picture(server):
     thumb = ImageUtils.get_thumbnail_path(root, pic.file_path)
     assert os.path.isfile(thumb), thumb
     assert not os.path.exists(os.path.join(root, "drop", "Mira", "one_thumb.webp"))
+
+
+@pytest.mark.skipif(not hasattr(os, "mkfifo"), reason="no named pipes on Windows")
+@pytest.mark.parametrize("nth", [1, 2], ids=["to hash it", "to index it"])
+def test_a_named_pipe_swapped_in_before_an_open_does_not_hold_up_the_root_scan(
+    server, monkeypatch, nth
+):
+    """A new file is opened to hash it and again to index it. A named pipe put in
+    its place just before either open is not waited on, and the file beside it
+    is indexed."""
+    folder = os.path.join(server.vault.image_root, f"swap{nth}")
+    _make_image(os.path.join(folder, "kept.png"), (40, 20, nth))
+    swapped = _make_image(os.path.join(folder, "swapped.png"), (50, 20, nth))
+    opens = []
+    reads = []
+
+    with contextlib.ExitStack() as pipes:
+
+        def swapping(real):
+            def opened(path, *args, **kwargs):
+                if path == os.path.realpath(swapped):
+                    opens.append(path)
+                    if len(opens) == nth:
+                        os.remove(path)
+                        reads.append(pipes.enter_context(named_pipe(path)))
+                return real(path, *args, **kwargs)
+
+            return opened
+
+        monkeypatch.setattr(builtins, "open", swapping(open))
+        monkeypatch.setattr(path_utils, "open_within", swapping(path_utils.open_within))
+        _run_root_scan(server)
+
+    assert reads == [[]], "the pipe was never put in place, or the scan waited on it"
+    assert [p.file_path for p in _managed(server, f"swap{nth}/")] == [
+        f"swap{nth}/kept.png"
+    ]
 
 
 def test_a_rename_in_the_root_keeps_the_row_and_carries_the_thumbnail(server):
@@ -1106,14 +1146,14 @@ def test_a_gif_in_the_root_is_indexed_and_kept(server):
 def test_unsupported_file_row_is_kept_until_file_is_deleted(server):
     root = server.vault.image_root
     keeper = _make_image(os.path.join(root, "odd", "keep.png"), (31, 32, 33))
-    legacy_path = _make_image(os.path.join(root, "odd", "photo.mpo"), (34, 35, 36))
+    legacy_path = _make_image(os.path.join(root, "odd", "photo.tga"), (34, 35, 36))
     picture_id = _insert_managed(
-        server, "odd/photo.mpo", pixel_sha="odd-mpo", size_bytes=1
+        server, "odd/photo.tga", pixel_sha="odd-tga", size_bytes=1
     )
 
     _run_root_scan(server)
 
-    assert [p.id for p in _managed(server, "odd/photo.mpo")] == [picture_id]
+    assert [p.id for p in _managed(server, "odd/photo.tga")] == [picture_id]
 
     # Unsupported files are not discovered by the walk, but their row is only
     # protected while the file is actually still present. Keep another supported
@@ -1122,7 +1162,7 @@ def test_unsupported_file_row_is_kept_until_file_is_deleted(server):
     _settle_root(root)
     _run_root_scan(server)
 
-    assert _live_managed(server, "odd/photo.mpo") == []
+    assert _live_managed(server, "odd/photo.tga") == []
     assert os.path.isfile(keeper)
 
 
