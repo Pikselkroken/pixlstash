@@ -562,7 +562,8 @@ def test_a_face_export_counts_only_the_crops_it_writes(tmp_path):
     tasks = {"t": {"processed": 0}}
     server = SimpleNamespace(
         vault=SimpleNamespace(
-            library_picture_path=lambda stored: str(tmp_path / stored)
+            reference_folder_roots=lambda: (),
+            library_picture_path=lambda stored, *_: str(tmp_path / stored),
         )
     )
     ExportUtils._write_export_pictures(
