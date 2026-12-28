@@ -102,6 +102,7 @@ from pixlstash.services.set_lock_service import (
 from pixlstash.services.smart_sets import record_hand_edit
 from pixlstash.services.stack_membership import expand_picture_ids_to_stacks
 from pixlstash.stacking import normalize_stack_positions
+from pixlstash.utils.caption_file_utils import read_caption_text, recorded_sidecar
 from pixlstash.utils.image_processing.image_utils import ImageUtils
 from pixlstash.utils.image_processing.orientation import (
     ROTATE_CW,
@@ -2898,6 +2899,7 @@ def _keep_later_memberships(
     *,
     to_before: bool,
     skipped: dict,
+    image_root: Optional[str] = None,
 ) -> dict[str, dict]:
     """Return *state* with what was added, removed or written since.
 
@@ -2917,6 +2919,7 @@ def _keep_later_memberships(
         replaced: The same operations' other side, which the restore takes away.
         to_before: ``True`` for an undo, ``False`` for a redo.
         skipped: Collector of the descriptions left as they are.
+        image_root: The library's folder, where a managed picture's files are.
 
     Returns:
         A copy of *state*. A facet recorded on one side only is left as it is.
@@ -2957,7 +2960,14 @@ def _keep_later_memberships(
             result = (current - (left - wanted)) | added
             facets[facet] = sorted(result)
     _keep_later_tag_sources(session, kept, replaced)
-    _keep_later_values(session, kept, replaced, to_before=to_before, skipped=skipped)
+    _keep_later_values(
+        session,
+        kept,
+        replaced,
+        to_before=to_before,
+        skipped=skipped,
+        image_root=image_root,
+    )
     _settle_main_projects(session, state, kept)
     return kept
 
@@ -3007,6 +3017,30 @@ def _keep_later_tag_sources(
         kept[picture_id][FACET_TAG_SOURCES] = sources
 
 
+def _caption_file_holds(
+    image_root: Optional[str],
+    file_path: Optional[str],
+    description_file: Optional[str],
+    text: str,
+) -> bool:
+    """Whether the picture's recorded description file holds *text*.
+
+    ``True`` as well for a file that cannot be read, because *text* may have
+    come from it.
+    """
+    image_path = ImageUtils.resolve_picture_path(image_root, file_path)
+    if image_path is None:
+        return False
+    if not os.path.isabs(file_path):
+        # The form the root scan and the write-back record a sidecar under.
+        image_path = os.path.normpath(image_path)
+    recorded = recorded_sidecar(image_path, description_file)
+    if recorded is None:
+        return False
+    raw = read_caption_text(recorded, os.path.dirname(recorded))
+    return raw is None or raw.strip() == text
+
+
 def _keep_later_values(
     session: Session,
     kept: dict[str, dict],
@@ -3014,6 +3048,7 @@ def _keep_later_values(
     *,
     to_before: bool,
     skipped: dict,
+    image_root: Optional[str] = None,
 ) -> None:
     """Take out of *kept* each description and main project written since.
 
@@ -3022,8 +3057,9 @@ def _keep_later_values(
 
     Clearing a description to NULL, or marking it as pending, asks the captioner
     for a text. What it wrote is then the result of the operation, so an undo
-    puts the old description back over it. The captioner leaves an empty one
-    alone.
+    puts the old description back over it, unless the picture's caption file
+    holds that text: it may be the owner's own, and the undo would replace it in
+    the file too. The captioner leaves an empty description alone.
 
     A main project the picture got because it left the operation's own is only
     the fallback, so the recorded one is still written.
@@ -3034,6 +3070,7 @@ def _keep_later_values(
         replaced: The same operations' other side, which the restore takes away.
         to_before: ``True`` for an undo, ``False`` for a redo.
         skipped: Collector of the descriptions left as they are.
+        image_root: The library's folder, where a managed picture's files are.
     """
     recorded_on_both = [
         int(picture_id)
@@ -3048,10 +3085,14 @@ def _keep_later_values(
         session, recorded_on_both, name="_pixlstash_restored_value_ids"
     )
     main_since: dict[int, int] = {}
-    for picture_id, description, main in session.exec(
-        select(Picture.id, Picture.description, Picture.project_id).where(
-            Picture.id.in_(scope)
-        )
+    for picture_id, description, main, file_path, description_file in session.exec(
+        select(
+            Picture.id,
+            Picture.description,
+            Picture.project_id,
+            Picture.file_path,
+            Picture.description_file,
+        ).where(Picture.id.in_(scope))
     ).all():
         facets, left = kept[str(picture_id)], replaced[str(picture_id)]
         if FACET_DESCRIPTION in facets and FACET_DESCRIPTION in left:
@@ -3064,7 +3105,13 @@ def _keep_later_values(
             if (
                 text
                 and text not in (wanted, description_caption_content(old))
-                and not (wanted and asked_the_captioner)
+                and not (
+                    wanted
+                    and asked_the_captioner
+                    and not _caption_file_holds(
+                        image_root, file_path, description_file, text
+                    )
+                )
             ):
                 logger.info(
                     "operation_log: the description of picture %d was written "
@@ -3228,6 +3275,7 @@ def _restore(
             _loads(operation.after_state if to_before else operation.before_state, {}),
             to_before=to_before,
             skipped=skipped,
+            image_root=image_root,
         )
         touched.update(
             apply_state_in_session(
