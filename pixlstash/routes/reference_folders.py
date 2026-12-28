@@ -18,7 +18,6 @@ from pixlstash.db_models.tag import (
     TAG_PENDING_SENTINEL,
     Tag,
     description_caption_content,
-    is_description_sentinel,
     is_tag_sentinel,
 )
 from pixlstash.db_models.picture import Picture
@@ -1812,9 +1811,10 @@ def create_router(server) -> APIRouter:
                 elif tag:
                     tags_by_picture.setdefault(picture_id, []).append(tag)
 
-            # An empty caption in the database empties a file only when the
-            # owner cleared it. One that is still being made again leaves the
-            # file alone: nothing would write it once it is made.
+            # A caption that is still being made again leaves its file alone:
+            # what the database holds is not the whole text, and nothing would
+            # write the file once it is made. A description the owner cleared
+            # is "". NULL asks for a new one, as a sentinel does.
             tags_count = 0
             descriptions_count = 0
             skipped_count = 0
@@ -1825,7 +1825,7 @@ def create_router(server) -> APIRouter:
                 dirty = False
                 if SIDECAR_TYPE_TAGS in requested_types:
                     tags = tags_by_picture.get(pic.id, [])
-                    if tags or (pic.tags_file and pic.id not in awaiting_tags):
+                    if (pic.id not in awaiting_tags) if pic.tags_file else tags:
                         target = writeback_path(
                             pic.file_path,
                             SIDECAR_TYPE_TAGS,
@@ -1844,10 +1844,7 @@ def create_router(server) -> APIRouter:
                             dirty = True
                 if SIDECAR_TYPE_DESCRIPTION in requested_types:
                     description = description_caption_content(pic.description)
-                    if description or (
-                        pic.description_file
-                        and not is_description_sentinel(pic.description)
-                    ):
+                    if description or (pic.description_file and pic.description == ""):
                         target = writeback_path(
                             pic.file_path,
                             SIDECAR_TYPE_DESCRIPTION,

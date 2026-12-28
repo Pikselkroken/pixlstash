@@ -1545,10 +1545,11 @@ def test_metadata_export_writes_the_captions_of_a_mapped_folder(
 def test_metadata_export_keeps_the_captions_of_a_picture_that_waits_for_new_ones(
     server, tmp_path
 ):
-    """A retag removes the tags at once and the tagger writes the new ones later;
-    a new description is made the same way. An export in between has no text to
-    write, so both files keep what they say. Tags the owner removed are still
-    exported as an empty file, and so are the tags beside a waiting mark."""
+    """A retag removes the tagger's tags at once and writes the new ones later; a
+    new description is made the same way. An export in between lacks that text,
+    so both files keep what they say, also when some tags stayed ("partly") and
+    when the lightbox asked for the description with NULL ("described again").
+    What the owner cleared is still exported as an empty file."""
     client = _login_client(server)
     folder_dir = str(tmp_path / "refs")
     folder_id = _make_folder(server, folder_dir)
@@ -1557,10 +1558,15 @@ def test_metadata_export_keeps_the_captions_of_a_picture_that_waits_for_new_ones
             server,
             folder_id,
             _make_image(folder_dir, f"{name}.png"),
-            tags=["cat", "dog"],
+            tags=["cat", "dog", *marks],
             description="A cat.",
         )
-        for name in ("waiting", "cleared", "partly")
+        for name, marks in (
+            ("waiting", ()),
+            ("cleared", ()),
+            ("partly", (TAG_PENDING_SENTINEL,)),
+            ("described again", ()),
+        )
     }
 
     def export():
@@ -1578,7 +1584,8 @@ def test_metadata_export_keeps_the_captions_of_a_picture_that_waits_for_new_ones
         )
 
     export()
-    assert files("waiting") == ("cat, dog", "A cat.")
+    for name in pic_ids:
+        assert files(name) == ("cat, dog", "A cat."), name
 
     for kind in ("tags", "description"):
         resp = client.post(
@@ -1586,21 +1593,27 @@ def test_metadata_export_keeps_the_captions_of_a_picture_that_waits_for_new_ones
         )
         assert resp.json()["count"] == 1, resp.text
 
-    def _edit(session: Session):
-        session.exec(delete(Tag).where(Tag.picture_id == pic_ids["cleared"]))
-        session.get(Picture, pic_ids["cleared"]).description = None
+    cleared = pic_ids["cleared"]
+    assert client.delete(f"/pictures/{cleared}/tags").status_code == 200
+    for name, description in (("cleared", ""), ("described again", None)):
+        resp = client.patch(
+            f"/pictures/{pic_ids[name]}", json={"description": description}
+        )
+        assert resp.status_code == 200, resp.text
+
+    def _drop_a_tag(session: Session):
         session.exec(
             delete(Tag).where(Tag.picture_id == pic_ids["partly"], Tag.tag == "dog")
         )
-        session.add(Tag(picture_id=pic_ids["partly"], tag=TAG_PENDING_SENTINEL))
         session.commit()
 
-    server.vault.db.run_task(_edit)
+    server.vault.db.run_task(_drop_a_tag)
     counts = export()
 
     assert files("waiting") == ("cat, dog", "A cat.")
     assert files("cleared") == ("", "")
-    assert files("partly") == ("cat", "A cat.")
+    assert files("partly") == ("cat, dog", "A cat.")
+    assert files("described again") == ("cat, dog", "A cat.")
     assert (counts["tags_count"], counts["descriptions_count"]) == (2, 2)
 
 
