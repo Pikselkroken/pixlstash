@@ -31,6 +31,7 @@ import json
 import re
 import tempfile
 import threading
+import weakref
 from datetime import datetime, timezone
 
 import numpy as np
@@ -347,6 +348,39 @@ def test_batch_hash_equals_legacy_algorithm(server):
         "distinct pictures produced identical digests; the branches are not "
         "actually contributing to the hash"
     )
+
+
+def test_a_long_batch_keeps_one_chunk_of_pictures_in_memory(server, monkeypatch):
+    """A smart set can put most of the library into one flush. Each chunk's
+    pictures, which are full rows, are gone before the next chunk is loaded."""
+    ids = _seed_every_branch(server)
+    monkeypatch.setattr("pixlstash.database._HASH_ID_CHUNK", 2)
+    loaded: list[weakref.ref] = []
+    most = 0
+
+    def _on_load(picture, _context):
+        nonlocal most
+        loaded.append(weakref.ref(picture))
+        most = max(most, sum(ref() is not None for ref in loaded))
+
+    def _compare(session):
+        legacy = {
+            pid: _legacy_compute_picture_metadata_hash(session, pid)
+            for pid in ids.values()
+        }
+        session.expunge_all()
+        event.listen(Picture, "load", _on_load)
+        try:
+            return legacy, _compute_picture_metadata_hashes(session, ids.values())
+        finally:
+            event.remove(Picture, "load", _on_load)
+
+    legacy, batched = server.vault.db.run_immediate_read_task(_compare)
+
+    assert batched == {pid: h for pid, h in legacy.items() if h is not None}
+    assert len(loaded) == len(batched) == 6
+    # The chunk, and the last picture of the chunk before it.
+    assert most <= 3
 
 
 def test_batch_matches_legacy_for_the_stored_hashes(server):
