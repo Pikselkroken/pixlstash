@@ -587,10 +587,10 @@ export class ServerProcess {
 
   /**
    * Launch the server. In production we always run the bundled interpreter;
-   * `overlayDir` (a GPU wheel overlay from BackendManager) is prepended to
-   * PYTHONPATH so its torch/onnxruntime shadow the bundled CPU build, and on
-   * Windows its CUDA DLL folders to PATH (see {@link overlayDllDirs}). `null`
-   * runs the bundled CPU/Metal env as-is.
+   * `overlayDir` (a GPU wheel overlay from BackendManager) is its PYTHONPATH, so
+   * its torch/onnxruntime shadow the bundled CPU build, and on Windows its CUDA
+   * DLL folders are prepended to PATH (see {@link overlayDllDirs}). `null` runs
+   * the bundled CPU/Metal env as-is.
    */
   async start(
     overlayDir: string | null,
@@ -613,9 +613,7 @@ export class ServerProcess {
 
     const pythonPath = isDevBackend()
       ? devPythonPath(devRepoRoot(), process.env.PYTHONPATH)
-      : overlayDir
-        ? [overlayDir, process.env.PYTHONPATH].filter(Boolean).join(delimiter)
-        : process.env.PYTHONPATH;
+      : (overlayDir ?? undefined);
     const dllDirs =
       process.platform === 'win32' && overlayDir && !isDevBackend() ? overlayDllDirs(overlayDir) : [];
 

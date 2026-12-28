@@ -11,3 +11,14 @@
  * its checkout, which it puts on `PYTHONPATH` explicitly (see `devPythonPath`).
  */
 export const SAFE_PATH = '-P';
+
+/**
+ * Take the user's own Python setup out of `env`. A packaged app does this to its
+ * environment at start, because every Python run inherits it. The folders of
+ * `PYTHONPATH` come before the bundled packages, and `PYTHONHOME` replaces the
+ * bundled standard library, so either can keep the runtime from starting.
+ */
+export function dropUserPythonSetup(env: NodeJS.ProcessEnv): void {
+  delete env.PYTHONPATH;
+  delete env.PYTHONHOME;
+}

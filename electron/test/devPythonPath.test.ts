@@ -1,5 +1,8 @@
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import { join } from 'node:path';
 import { describe, it } from 'node:test';
+import { dropUserPythonSetup } from '../src/backend/pythonFlags';
 import { devPythonPath } from '../src/backend/ServerProcess';
 
 describe('devPythonPath — a dev launch imports its own checkout', () => {
@@ -31,4 +34,18 @@ describe('devPythonPath — a dev launch imports its own checkout', () => {
     );
   });
 
+});
+
+describe("dropUserPythonSetup — the installed app runs on its own Python only", () => {
+  it("takes out the user's folders and standard library, and nothing else", () => {
+    const env = { PYTHONPATH: '/opt/lib', PYTHONHOME: '/opt/python', PYTHONUTF8: '1', PATH: '/bin' };
+    dropUserPythonSetup(env);
+    assert.deepEqual(env, { PYTHONUTF8: '1', PATH: '/bin' });
+  });
+
+  // Source text: importing main.ts would start the app.
+  it('runs in the installed app, and not in a dev run, which needs PYTHONPATH', () => {
+    const main = readFileSync(join(__dirname, '..', '..', 'src', 'main.ts'), 'utf8');
+    assert.match(main, /^if \(!isDevBackend\(\)\) dropUserPythonSetup\(process\.env\);$/m);
+  });
 });

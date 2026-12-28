@@ -55,7 +55,7 @@ import {
   devRepoRoot,
   overlayMayBeAtFault,
 } from './backend/ServerProcess';
-import { SAFE_PATH } from './backend/pythonFlags';
+import { SAFE_PATH, dropUserPythonSetup } from './backend/pythonFlags';
 import {
   isPermissionRepairRequired,
   mkdirPrivateIfMissing,
@@ -176,6 +176,9 @@ app.setPath(
   'userData',
   process.env.PIXLSTASH_DESKTOP_USER_DATA || join(app.getPath('appData'), 'pixlstash-desktop'),
 );
+
+// Before anything starts Python. A dev run keeps them: see devPythonPath.
+if (!isDevBackend()) dropUserPythonSetup(process.env);
 
 const manager = new BackendManager();
 let serverProcess: ServerProcess | null = null;

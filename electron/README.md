@@ -21,7 +21,9 @@ artifact we host. Instead:
    `PIXLSTASH_DESKTOP_SESSION` token, polling `/version` until healthy. `-P`
    keeps the folder the app was started from off `sys.path`, so a `pixlstash`
    package there cannot replace the bundled one. Every Python run the shell
-   starts passes it, the CLI and `pixlstash-mcp` included. On macOS
+   starts passes it, the CLI and `pixlstash-mcp` included. The installed app
+   also takes `PYTHONPATH` and `PYTHONHOME` out of its own environment at start,
+   so a Python setup of the user's does not reach any of these runs. On macOS
    and Linux it also passes a pipe as file descriptor 3 and sets
    `PIXLSTASH_DESKTOP_SHELL_FD=3` (empty on Windows). Nothing is sent over the
    pipe. However the shell ends, a crash included, the kernel closes it, and the
@@ -35,7 +37,7 @@ artifact we host. Instead:
    accelerator the bundled env doesn't already cover. Installing one runs
    `pip install --target userData/backends/<accel> torch… onnxruntime-gpu…`
    (pinned to the bundled versions via a constraints file), then relaunches the
-   server with that overlay prepended to `PYTHONPATH` so the GPU torch shadows the
+   server with that overlay as its `PYTHONPATH` so the GPU torch shadows the
    bundled CPU build. The bundled env stays immutable; everything mutable lives in
    `userData/`.
 
