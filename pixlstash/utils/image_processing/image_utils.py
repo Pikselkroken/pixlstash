@@ -273,7 +273,7 @@ class ImageUtils:
             except OSError:
                 return {}
         try:
-            return ImageUtils._extract_embedded_metadata_cached(
+            metadata = ImageUtils._extract_embedded_metadata_cached(
                 file_path, mtime, opened
             )
         except (OSError, MemoryError) as exc:
@@ -287,6 +287,11 @@ class ImageUtils:
                 exc,
             )
             return {}
+        if not metadata and handle is None and not os.path.exists(file_path):
+            # The file went away during the read, with its drive perhaps. The
+            # empty answer must not be given again once the file is back.
+            ImageUtils._extract_embedded_metadata_cached.cache_clear()
+        return metadata
 
     @staticmethod
     @functools.lru_cache(maxsize=512)

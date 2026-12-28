@@ -23,6 +23,7 @@ touches CLIP) and the real suppression path (``_filter_and_claim`` /
 """
 
 import errno
+import json
 import logging
 import os
 import shutil
@@ -32,6 +33,7 @@ from types import SimpleNamespace
 
 import pytest
 from PIL import Image
+from PIL.PngImagePlugin import PngInfo
 from sqlalchemy import event
 from sqlmodel import Session, select
 
@@ -652,6 +654,48 @@ def test_a_picture_on_an_unmounted_drive_is_held_and_not_searched_for_faces(
         )
         is None
     )
+
+
+def test_a_drive_that_goes_during_the_comfyui_read_does_not_cost_the_details(
+    unmounted_vault, tmp_path, monkeypatch
+):
+    """The file is there when the step starts and gone once it opens it. The
+    empty answer is not kept, so the details are read when the drive is back."""
+    vault, _ = unmounted_vault
+    drive = tmp_path / "drive"
+    drive.mkdir()
+    path = str(drive / "made.png")
+    loader = {
+        "class_type": "CheckpointLoaderSimple",
+        "inputs": {"ckpt_name": "made-with.safetensors"},
+    }
+    text = PngInfo()
+    text.add_text("prompt", json.dumps({"1": loader}))
+    Image.new("RGB", (8, 8)).save(path, pnginfo=text)
+    pic_id = _seed_picture(vault, path)
+    task = ComfyUIExtractionTask(
+        vault.db, vault.db.image_root, [SimpleNamespace(id=pic_id, file_path=path)]
+    )
+    unplugged = tmp_path / "unplugged"
+    open_image = Image.open
+
+    def unplug_then_open(*args, **kwargs):
+        drive.rename(unplugged)
+        return open_image(*args, **kwargs)
+
+    def stored():
+        return vault.db.run_task(
+            lambda session: session.get(Picture, pic_id).comfyui_models
+        )
+
+    with monkeypatch.context() as patched:
+        patched.setattr(Image, "open", unplug_then_open)
+        task._run_task()
+    assert stored() is None
+
+    unplugged.rename(drive)
+    task._run_task()
+    assert json.loads(stored()) == ["made-with.safetensors"]
 
 
 @pytest.mark.parametrize("size_recorded", [True, False], ids=["size", "no-size"])
