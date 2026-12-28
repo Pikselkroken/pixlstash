@@ -151,6 +151,7 @@ def test_every_cuda_ort_session_site_is_built_from_the_budget():
         "inference/anime_face_detector.py",
         "inference/depth.py",
         "inference/graphs/builder.py",
+        "inference/graphs/quantize.py",
         "studio_figures/figures.py",
         "studio_figures/swap.py",
         "tagger_plugins/clip_service.py",
@@ -204,6 +205,8 @@ def test_every_cuda_ort_session_site_is_built_from_the_budget():
     # or for the ladder with the budget's options.
     assert kinds["inference/depth.py"] == ["ladder", "ladder"], kinds
     assert kinds["inference/graphs/builder.py"] == ["ladder"], kinds
+    # One small multiplication that says how this processor adds int8 products.
+    assert kinds["inference/graphs/quantize.py"] == ["cpu"], kinds
     callers = re.compile(
         r"(DepthAnything\.from_hub|DepthPro\.from_hub|Segformer\.from_hub"
         r"|= session)\("
