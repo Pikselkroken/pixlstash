@@ -356,6 +356,18 @@ describe("one picture's tags", () => {
     expect(chip(wrapper, "desk").exists()).toBe(false);
   });
 
+  it("are read again once the live stream reopens", async () => {
+    const wrapper = await mountTags([5]);
+    expect(chip(wrapper, "desk").exists()).toBe(true);
+    // Another window took "desk" off while the stream was down.
+    bulkFetchTags.mockResolvedValue([
+      { id: 5, tags: [{ id: 52, tag: "photo" }, { id: 53, tag: "mine" }] },
+    ]);
+    useWsStore().wsResync = { key: 1 };
+    await flush();
+    expect(chip(wrapper, "desk").exists()).toBe(false);
+  });
+
   it("take T on a locked picture, so the next T still works", async () => {
     const sidebar = useSidebarStore();
     sidebar.tagFieldPending = true;
