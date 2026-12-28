@@ -1207,24 +1207,22 @@ class FullRestoreMixin:
         return matched
 
     def _permanently_deleted_among(
-        self, snap_session: Session, picture_ids: Sequence[int]
+        self, pictures: Sequence[tuple[int, str | None, str | None]]
     ) -> set[int]:
         """Return which of these snapshot pictures are permanently deleted.
 
-        The match of ``_match_deleted_picture_ids``, but only these pictures and
-        their own ledger rows are read. The ledger is read on every call, so an
-        item of a batch sees what was deleted since the batch began.
+        The match of ``_match_deleted_picture_ids``, but only these pictures' own
+        ledger rows are read. They are read on every call, so an item of a batch
+        sees what was deleted since the batch began.
+
+        Args:
+            pictures: Each one's ``(id, file_path, pixel_sha)`` in the snapshot.
         """
         deleted: set[int] = set()
         # Half a chunk: each picture puts two hashes into the ledger query.
-        for chunk in chunked(picture_ids, SQLITE_ID_CHUNK // 2):
-            rows = snap_session.execute(
-                sa_select(Picture.id, Picture.file_path, Picture.pixel_sha).where(
-                    Picture.id.in_(chunk)
-                )
-            ).all()
-            paths = {pid: DeletedFileLog.hash_path(fp) for pid, fp, _ in rows if fp}
-            pixels = {pid: sha for pid, _, sha in rows if sha}
+        for chunk in chunked(pictures, SQLITE_ID_CHUNK // 2):
+            paths = {pid: DeletedFileLog.hash_path(fp) for pid, fp, _ in chunk if fp}
+            pixels = {pid: sha for pid, _, sha in chunk if sha}
             path_shas, pixel_shas = self._load_deleted_file_index(
                 sa_or(
                     DeletedFileLog.path_sha.in_(list(paths.values())),

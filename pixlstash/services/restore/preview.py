@@ -13,6 +13,7 @@ import sqlite3
 from sqlmodel import Session, select
 from sqlalchemy import (
     bindparam as sa_bindparam,
+    select as sa_select,
     update as sa_update,
 )
 
@@ -889,8 +890,17 @@ class PreviewMixin:
         items = [(item.get("type", ""), int(item.get("id", 0))) for item in resources]
         roots = self._vault.library_picture_roots()
         mounts = self._vault.reference_folder_mount_points()
+        picture_ids = [rid for rtype, rid in items if rtype == "picture"]
         deleted_ids = self._permanently_deleted_among(
-            snap_session, [rid for rtype, rid in items if rtype == "picture"]
+            [
+                row
+                for chunk in chunked(picture_ids)
+                for row in snap_session.execute(
+                    sa_select(Picture.id, Picture.file_path, Picture.pixel_sha).where(
+                        Picture.id.in_(chunk)
+                    )
+                )
+            ]
         )
         for rtype, rid in items:
             self._compute_resource_preview(
