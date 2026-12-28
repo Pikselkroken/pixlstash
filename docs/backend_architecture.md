@@ -3079,8 +3079,44 @@ and on the reads named in the list below:
   decides, so a reference folder inside the folder of a custom
   `--server-config` stays readable. One that overlaps any other of PixlStash's
   folders is no reference root at all (`OwnFolders`, above). Every read of a
-  reference picture asks this of every reference folder, so `OwnFolders` looks
-  PixlStash's own folders up once for all of them.
+  reference picture asks this of every reference folder, and every thumbnail
+  is such a read, so the lookups are kept between reads. `Vault._own_folder_checks`
+  keeps `OwnFolders` and the data folders' `folder_keys` while the list of
+  folders is the same: the hub's library list is read on every call, and a
+  changed list is looked up anew. They are also looked up again every
+  `OWN_FOLDER_RECHECK_S` (300 s), so a library moved away and replaced by a
+  link is seen without a restart. A match with one of these kept keys is
+  believed only after that folder is looked up again and found unchanged
+  (`Vault._own_folder_is_current`, `Vault._own_folders_changed`): a deleted
+  folder's file number is often given to the next folder made, and a new
+  reference folder was refused as a deleted library's. On a change the folders
+  are looked up again and the check runs once more. Matches are rare, so this
+  costs nothing on the usual read. A library switch opens a new `Vault`, with
+  nothing kept. `reference_folder_roots` (`Vault._reference_root_check`) looks
+  up each reference folder once per call (one `realpath`, one `stat`) and keeps
+  its verdict while it leads to the same folder, so a folder swapped for a link
+  is judged again at the next read, and a refusal or a missing folder is logged
+  once rather than on every read. A folder is missing when that lookup fails,
+  not when its filesystem has no file numbers.
+  One caller skips that lookup: serving a bitmap already built from a picture
+  (thumbnail, storyboard, waveform, video copy), through
+  `Vault.cached_bitmap_source` and `reference_folder_roots(trust_missing_folders=True)`.
+  There a folder that was missing at a look less than
+  `MISSING_REFERENCE_FOLDER_RECHECK_S` (5 s) ago (an unplugged drive, a path of
+  another computer, which on a Mac goes through the automounter) is not looked
+  up again, and the links of its pictures are not walked
+  (`Vault.in_missing_reference_folder`). Those routes only compare times with
+  that path; they read the original through `open_picture_for`, which looks
+  everything up. Every other caller looks each folder up: `library_picture_path`
+  always walks the links, because many readers open its path directly (the
+  exports, a library move, the image plugins, the mask and face routes), and a
+  delete such as the scrapheap purge reads the roots afresh, so a link put in a
+  missing folder's place is never deleted through. A picture under
+  `image_root` asks none of this: `library_picture_path` answers it before the
+  reference folders are read. `lexically_within` tries every root's spelling
+  before it resolves any. The thumbnail, storyboard, waveform and video-copy
+  routes check a picture once per request (`picture_file_path` answers the
+  path) and compare the cached bitmap's age with that path.
   A share link's recipient (`/share/{slug}`, or a READ token tied to a picture,
   set, character or project: `filter_helpers.is_resource_scoped_request`) is
   sent an original only through `Vault.open_contained_picture`: with every link
