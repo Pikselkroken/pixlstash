@@ -241,7 +241,11 @@ class CaptionReadPlan:
         return list(caption_tags)
 
     def tag_rows(self, picture_id: int, caption_tags: Optional[list[str]]) -> list[Tag]:
-        """:meth:`tags_to_write` as rows. A caption file's tag is a person's."""
+        """:meth:`tags_to_write` as rows. A caption file's tag is a person's.
+
+        Only for a picture added in the same step: no locked set can hold it
+        yet, so the caller adds the rows without a lock check.
+        """
         return [
             Tag(
                 picture_id=picture_id,
