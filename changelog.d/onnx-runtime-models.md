@@ -20,7 +20,15 @@
   `florence-community/Florence-2-large-ft`, are no longer used and can be
   deleted in the Models tab. On a GPU it uses more memory than before: about
   1.9 GB for Base and 4.9 GB for Large fine-tuned. If your VRAM limit is lower
-  than that, descriptions are made on the CPU.
+  than that, descriptions, Segment and text reading run on the CPU.
+  The default limit is 4 GB on cards with up to 8 GB. On such a card, Large
+  fine-tuned runs on the CPU, which is slower, unless you raise the limit to
+  6 GB. On cards with less than 8 GB the setting stops at 4 GB, so Large
+  fine-tuned always runs on the CPU there. Some cards sold as 8 GB report
+  slightly less and are treated the same way.
+- Fixed: Segment and text reading waited forever when the model needed more
+  memory than the VRAM limit allows. They now run on the CPU, as descriptions
+  already did.
 - The Studio's room reading, the Saturation match plugin and the freckle
   hair finder now run on ONNX Runtime. The Studio downloads new
   depth models the first time it reads a room: about 1.9 GB for Depth Pro

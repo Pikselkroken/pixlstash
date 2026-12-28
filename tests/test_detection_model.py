@@ -2,29 +2,36 @@
 
 No inference engine or server is needed here - these exercise the bbox-as-JSON
 round-trip, the FK cascade from Picture, which pictures a detection run
-replaces, and the export sidecar writer.
+replaces, what Segment and text reading ask of the GPU and where they run when
+it is full, and the export sidecar writer.
 """
 
 import io
 import json
 import os
+import time
 import zipfile
 from types import SimpleNamespace
 
+import pytest
 import sqlalchemy as sa
 from PIL import Image, ImageOps
 from sqlalchemy import event
 from sqlmodel import Session, SQLModel, create_engine
 
 from pixlstash.db_models import Detection, Picture
+from pixlstash.task_runner import TaskRunner
+from pixlstash.tasks.description_task import DescriptionTask
 from pixlstash.tasks.detection_task import DetectionTask
+from pixlstash.tasks.ocr_task import OcrTask
 from pixlstash.tasks.orientation_task import OrientationTask
 from pixlstash.utils.service.export_utils import ExportUtils
+from tests.arbiter_fakes import make
 
 
-def _make_engine():
-    """In-memory SQLite engine with FK enforcement on (as in production)."""
-    engine = create_engine("sqlite://")
+def _make_engine(url="sqlite://"):
+    """SQLite engine with FK enforcement on (as in production), in memory by default."""
+    engine = create_engine(url)
 
     @event.listens_for(engine, "connect")
     def _fk_on(dbapi_con, _record):  # noqa: ANN001
@@ -161,15 +168,69 @@ def test_a_detection_run_replaces_only_the_boxes_of_pictures_it_answered_for():
     assert kept == ids[1:]
 
 
-def test_detection_is_charged_for_each_beam():
-    """Each of its three beams keeps an answer of its own on the card."""
+@pytest.mark.parametrize("task_class", [DetectionTask, OcrTask])
+def test_a_picture_is_charged_for_each_beam(task_class):
+    """Each of the three beams keeps an answer of its own on the card."""
     workflow = SimpleNamespace(estimate_vram_mb=lambda count, plugin_name: count)
-    task = DetectionTask(
+    task = task_class(
         None,
         SimpleNamespace(description_workflow=workflow),
         [SimpleNamespace(id=1), SimpleNamespace(id=2)],
     )
     assert task.estimated_vram_mb() == 6
+
+
+@pytest.mark.parametrize("task_class", [DetectionTask, OcrTask])
+def test_a_batch_over_the_vram_limit_runs_on_the_cpu(
+    monkeypatch, tmp_path, caplog, task_class
+):
+    """Segment and text reading waited for ever when one picture needed more
+    than the limit: Florence-2 Large on a card of up to 8 GB."""
+    # A file: the GPU worker's thread would see an empty in-memory database.
+    engine = _make_engine(f"sqlite:///{tmp_path / 'test.db'}")
+    photo = _seed_photo(engine, tmp_path, 1)
+    cpu_copy = SimpleNamespace(
+        set_tagger_settings=lambda settings: None,
+        florence_service=SimpleNamespace(description_batch_size=lambda: 1),
+        detect_objects=lambda paths, prompt: {paths[0]: [("dog", [1, 2, 3, 4], None)]},
+        read_text=lambda paths: {paths[0]: [[{"text": "OPEN", "box": [0, 0, 1, 1]}]]},
+    )
+    monkeypatch.setattr(DescriptionTask, "_cpu_spillover_engine", cpu_copy)
+    # No detect_objects or read_text: the task's own engine is not to be used.
+    own_engine = SimpleNamespace(
+        tagger_settings={},
+        description_workflow=SimpleNamespace(
+            estimate_vram_mb=lambda count, plugin_name: 4850
+        ),
+    )
+    arbiter, _fake, _usage = make()
+    arbiter.set_pixlstash_cap_gb(4)
+    runner = TaskRunner(name="spill-test", resource_arbiter=arbiter)
+    runner.start()
+    try:
+        with caplog.at_level("INFO"):
+            db = SimpleNamespace(image_root=str(tmp_path), run_task=_runner(engine))
+            runner.submit_and_wait(task_class(db, own_engine, [photo]), timeout_s=10)
+    finally:
+        runner.stop()
+
+    assert "moved to the CPU" in caplog.text
+    with Session(engine) as session:
+        if task_class is DetectionTask:
+            assert [d.label for d in Detection.find(session)] == ["dog"]
+        else:
+            assert session.get(Picture, photo.id).ocr_text == "OPEN"
+
+
+def test_a_segment_run_on_the_gpu_closes_an_idle_cpu_copy(monkeypatch):
+    closed = []
+    cpu_copy = SimpleNamespace(close=lambda: closed.append(True))
+    monkeypatch.setattr(DescriptionTask, "_cpu_spillover_engine", cpu_copy)
+    monkeypatch.setattr(
+        DescriptionTask, "_cpu_spillover_last_used_at", time.perf_counter() - 3600
+    )
+    DetectionTask(None, SimpleNamespace(), []).run()
+    assert closed == [True]
 
 
 def _seed_photo(engine, folder, orientation, box=None, image_format="JPEG", width=40):

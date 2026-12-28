@@ -20,6 +20,7 @@ costs milliseconds.
 """
 
 import threading
+import time
 import types
 
 import pytest
@@ -27,6 +28,9 @@ import pytest
 from pixlstash.inference.workflows.description import DescriptionWorkflow
 from pixlstash.tagger_plugins import registry
 from pixlstash.tagger_plugins.base import TaggerPlugin
+from pixlstash.tasks.description_task import DescriptionTask
+from pixlstash.tasks.tag_task import TagTask
+from pixlstash.vault import Vault
 
 
 class _StubPlugin(TaggerPlugin):
@@ -235,8 +239,6 @@ def test_a_spillover_engine_runs_the_configured_plugins(monkeypatch, task_name):
     tagger tags (#2748). It runs the settings of the workflow that spilled,
     on a reused engine too."""
     from pixlstash.inference.engine import InferenceEngine
-    from pixlstash.tasks.description_task import DescriptionTask
-    from pixlstash.tasks.tag_task import TagTask
 
     task_cls = {"TagTask": TagTask, "DescriptionTask": DescriptionTask}[task_name]
 
@@ -273,6 +275,22 @@ def test_a_spillover_engine_runs_the_configured_plugins(monkeypatch, task_name):
     assert reused.description_workflow.tagger_settings["active_description_plugin"] == (
         "florence2"
     )
+
+
+@pytest.mark.parametrize("task_class", [TagTask, DescriptionTask])
+def test_unloading_every_model_closes_the_cpu_copies_too(
+    monkeypatch, install_plugins, task_class
+):
+    """Only the next task of the same kind closed one, so the copy of the last
+    task stayed in RAM with *Keep models in memory* off."""
+    install_plugins()
+    closed = []
+    cpu_copy = types.SimpleNamespace(close=lambda: closed.append(True))
+    monkeypatch.setattr(task_class, "_cpu_spillover_engine", cpu_copy)
+    monkeypatch.setattr(task_class, "_cpu_spillover_last_used_at", time.perf_counter())
+    engine = types.SimpleNamespace(aggressive_unload=lambda: None)
+    Vault._release_models(types.SimpleNamespace(_engine=engine))
+    assert closed == [True]
 
 
 # ----------------------------------------------------------------------
@@ -383,8 +401,6 @@ def test_the_vault_idle_sweep_is_the_caller(install_plugins):
     """Wiring check: the walk is reached from the *Keep models in memory = off*
     sweep, and only once every worker is idle - which is what keeps a plugin's
     unload from landing on top of its own in-flight load."""
-    from pixlstash.vault import Vault
-
     captioner = _StubPlugin("example_captioner")
     install_plugins(captioner)
 
@@ -514,8 +530,6 @@ def test_joycaption_does_not_spill_to_the_cpu():
 def test_description_task_asks_the_plugin_it_will_run(
     install_plugins, active, override, allowed
 ):
-    from pixlstash.tasks.description_task import DescriptionTask
-
     install_plugins(_ram_heavy("example_captioner"), _StubPlugin("florence2"))
     workflow = DescriptionWorkflow(_engine(active), image_root=None)
     task = DescriptionTask(None, workflow, [], engine_override=override)
@@ -536,7 +550,6 @@ def test_tag_task_asks_the_plugin_it_will_run(
     install_plugins, active, override, allowed
 ):
     from pixlstash.inference.workflows.tagging import TaggingWorkflow
-    from pixlstash.tasks.tag_task import TagTask
 
     install_plugins(_ram_heavy("example_tagger"), _StubPlugin("wd14"))
     workflow = TaggingWorkflow(

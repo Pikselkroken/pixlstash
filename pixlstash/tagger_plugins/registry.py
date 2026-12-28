@@ -568,8 +568,8 @@ def plugin_allows_cpu_spillover(
 ) -> bool:
     """Whether a batch for *plugin_name* may move to the CPU when the GPU is full.
 
-    The single check behind ``TagTask`` and ``DescriptionTask``'s
-    ``allow_cpu_spillover``. The plugin must allow it (``cpu_spillover``) and
+    The single check behind the tagging, captioning, Segment and text reading
+    tasks' ``allow_cpu_spillover``. The plugin must allow it (``cpu_spillover``) and
     its :meth:`~TaggerPlugin.estimated_cpu_ram_mb` must fit in free RAM. An
     empty name or an unknown plugin answers ``True``: the batch then runs a
     built-in model, which fits on the CPU.

@@ -212,14 +212,14 @@ implement them (issue #967 wired both; older guides say they are never called):
   **0 has two meanings and the host has to guess.** `TaggerPlugin.estimated_vram_mb`
   documents 0 as "CPU-only", and 0 is also what the default returns for a plugin that
   never overrode the method. On a CUDA engine the host cannot distinguish them, so it
-  reads any 0 as *no answer* and charges the Florence-2 figure instead — around 900 MB
-  for `base`, 2.6 GB for `large-ft`. Which way that hurts depends on which you meant:
+  reads any 0 as *no answer* and charges the Florence-2 figure instead — around 1.9 GB
+  for `base`, 4.9 GB for `large-ft`. Which way that hurts depends on which you meant:
 
   | You return | You meant | What actually happens |
   |---|---|---|
   | 0 (no override) | "I haven't thought about it" | Billed the Florence figure. Fine for a small model, badly wrong for a big one. |
   | 0 (CPU-only model) | "I need no VRAM" | Billed the Florence figure anyway. Harmless over-charge: your batch may wait, it will not break. |
-  | 0 (GPU model, not loaded yet) | "nothing is resident *right now*" | **The dangerous one.** Billed ~1 GB for the several you are about to allocate, and another model is scheduled alongside you. |
+  | 0 (GPU model, not loaded yet) | "nothing is resident *right now*" | **The dangerous one.** Billed ~2 GB for the several you may be about to allocate, and another model is scheduled alongside you. |
   | a real figure | "this is what I will occupy" | Budgeted correctly. |
 
   So charge for the **cold start** as well as the warm one — `JoyCaptionPlugin` bills its

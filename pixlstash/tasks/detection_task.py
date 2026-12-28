@@ -13,6 +13,7 @@ from pixlstash.db_models import Detection, Picture
 from pixlstash.pixl_logging import get_logger
 from pixlstash.tagger_plugins.florence2 import FLORENCE_NUM_BEAMS
 from pixlstash.tasks.base_task import BaseTask, QueueType, TaskPriority
+from pixlstash.tasks.description_task import Florence2CpuSpillover
 from pixlstash.utils.image_processing.image_utils import ImageUtils
 from pixlstash.utils.image_processing.orientation import read_orientation
 from pixlstash.utils.media_files import SUPPORTED_IMAGE_EXTS
@@ -28,7 +29,7 @@ logger = get_logger(__name__)
 _IMAGE_EXTS = SUPPORTED_IMAGE_EXTS
 
 
-class DetectionTask(BaseTask):
+class DetectionTask(Florence2CpuSpillover, BaseTask):
     """User-triggered object detection over a batch of pictures.
 
     Mirrors :class:`~pixlstash.tasks.face_extraction_task.FaceExtractionTask`'s
@@ -109,6 +110,10 @@ class DetectionTask(BaseTask):
             return 0
 
     def _run_task(self):
+        with self._florence_engine() as engine:
+            return self._detect(engine)
+
+    def _detect(self, engine: "InferenceEngine") -> dict:
         if not self._pictures:
             return {"changed_count": 0, "picture_ids": []}
 
@@ -143,7 +148,7 @@ class DetectionTask(BaseTask):
         # progress instead of one all-or-nothing jump.
         try:
             chunk_size = max(
-                1, min(16, int(self._engine.florence_service.description_batch_size()))
+                1, min(16, int(engine.florence_service.description_batch_size()))
             )
         except Exception:
             chunk_size = 8
@@ -155,7 +160,7 @@ class DetectionTask(BaseTask):
                 break
             chunk = image_paths[i : i + chunk_size]
             try:
-                chunk_results = self._engine.detect_objects(chunk, prompt=self._prompt)
+                chunk_results = engine.detect_objects(chunk, prompt=self._prompt)
                 detections_by_path.update(chunk_results or {})
             except Exception as exc:
                 logger.error(

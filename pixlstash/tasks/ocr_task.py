@@ -16,6 +16,7 @@ from pixlstash.db_models import Picture
 from pixlstash.pixl_logging import get_logger
 from pixlstash.tagger_plugins.florence2 import FLORENCE_NUM_BEAMS
 from pixlstash.tasks.base_task import BaseTask, QueueType, TaskPriority
+from pixlstash.tasks.description_task import Florence2CpuSpillover
 from pixlstash.utils.image_processing.image_utils import ImageUtils
 from pixlstash.utils.media_files import SUPPORTED_IMAGE_EXTS
 from pixlstash.utils.service.scope_table import without_ids
@@ -39,7 +40,7 @@ logger = get_logger(__name__)
 OCR_MIN_TEXT_SCORE = 0.01
 
 
-class OcrTask(BaseTask):
+class OcrTask(Florence2CpuSpillover, BaseTask):
     """Reads the text in a batch of pictures and stores it with word boxes.
 
     Every picture handed in gets ``ocr_text`` written, ``""`` when nothing was
@@ -132,7 +133,8 @@ class OcrTask(BaseTask):
 
         lines_by_path: dict = {}
         if path_to_id and not self._stop_event.is_set():
-            lines_by_path = self._engine.read_text(list(path_to_id)) or {}
+            with self._florence_engine() as engine:
+                lines_by_path = engine.read_text(list(path_to_id)) or {}
             if not lines_by_path:
                 # Nothing read at all is the model failing (not loaded, out of
                 # memory), not every picture being unreadable. Store nothing, so

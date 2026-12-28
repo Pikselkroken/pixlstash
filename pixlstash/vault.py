@@ -126,6 +126,8 @@ from pixlstash.tasks.missing_saved_recipe_workflow_finder import (
 )
 from pixlstash.tasks.downloads_intake_finder import DownloadsIntakeFinder
 from pixlstash.tasks.model_folder_scan_finder import ModelFolderScanFinder
+from pixlstash.tasks.description_task import DescriptionTask
+from pixlstash.tasks.tag_task import TagTask
 from pixlstash.services.model_folder_scanner import SHELF_MODEL_SUFFIXES
 
 
@@ -2345,7 +2347,6 @@ class Vault:
     ) -> None:
         if self._engine is None:
             return
-        from pixlstash.tasks.tag_task import TagTask
 
         def _fetch_pic(session: Session):
             return session.get(Picture, picture_id)
@@ -2375,7 +2376,6 @@ class Vault:
         """
         if self._engine is None:
             return
-        from pixlstash.tasks.description_task import DescriptionTask
 
         def _fetch_pic(session: Session):
             return session.get(Picture, picture_id)
@@ -4091,6 +4091,10 @@ class Vault:
             logger.warning(
                 "Aggressive unload failed for image embedding models: %s", exc
             )
+        # The CPU copies of tasks the GPU had no room for. Those tasks run on
+        # the GPU worker, as this does, so none is in use.
+        for task_class in (TagTask, DescriptionTask):
+            task_class.release_idle_cpu_spillover_engine(force=True)
         if platform.system().lower().startswith("linux"):
             try:
                 ctypes.CDLL("libc.so.6").malloc_trim(0)

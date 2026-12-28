@@ -2,7 +2,8 @@ from __future__ import annotations
 
 import threading
 import time
-from typing import TYPE_CHECKING
+from contextlib import contextmanager
+from typing import TYPE_CHECKING, Iterator
 
 from sqlmodel import Session
 
@@ -103,7 +104,7 @@ class DescriptionTask(BaseTask):
             return cls._cpu_spillover_engine
 
     @classmethod
-    def _release_idle_cpu_spillover_engine(cls, force: bool = False) -> None:
+    def release_idle_cpu_spillover_engine(cls, force: bool = False) -> None:
         with cls._cpu_spillover_lock:
             engine = cls._cpu_spillover_engine
             if engine is None:
@@ -212,7 +213,7 @@ class DescriptionTask(BaseTask):
             picture_ids,
         )
 
-        self._release_idle_cpu_spillover_engine(force=False)
+        self.release_idle_cpu_spillover_engine(force=False)
         active_workflow = self._workflow
         cpu_spillover_engine = None
         if self._cpu_spillover_enabled:
@@ -271,7 +272,7 @@ class DescriptionTask(BaseTask):
             if cpu_spillover_engine is not None:
                 with self._cpu_spillover_lock:
                     self._cpu_spillover_last_used_at = time.perf_counter()
-                self._release_idle_cpu_spillover_engine(force=False)
+                self.release_idle_cpu_spillover_engine(force=False)
 
         # Blanking is how a picture the model genuinely cannot caption stops
         # being retried for ever - MissingDescriptionFinder selects only NULL
@@ -322,3 +323,34 @@ class DescriptionTask(BaseTask):
         if file_path is None:
             return False
         return self._db.unprocessable_images.hold_if_unreachable(pic.id, file_path)
+
+
+class Florence2CpuSpillover:
+    """Lets a task that runs Florence-2 on ``self._engine`` move to the CPU.
+
+    Segment and text reading run captioning's model, so a batch the GPU has no
+    room for uses captioning's CPU engine: one copy in RAM serves all three.
+    """
+
+    _cpu_spillover_enabled = False
+
+    def allow_cpu_spillover(self) -> bool:
+        return plugin_allows_cpu_spillover("florence2", self._engine.tagger_settings)
+
+    def enable_cpu_spillover(self) -> None:
+        self._cpu_spillover_enabled = True
+
+    @contextmanager
+    def _florence_engine(self) -> "Iterator[InferenceEngine]":
+        """The engine this batch runs on: the task's own, or the CPU copy."""
+        if not self._cpu_spillover_enabled:
+            DescriptionTask.release_idle_cpu_spillover_engine()
+            yield self._engine
+            return
+        try:
+            yield DescriptionTask._acquire_cpu_spillover_engine(
+                self._db.image_root, self._engine.tagger_settings
+            )
+        finally:
+            with DescriptionTask._cpu_spillover_lock:
+                DescriptionTask._cpu_spillover_last_used_at = time.perf_counter()
