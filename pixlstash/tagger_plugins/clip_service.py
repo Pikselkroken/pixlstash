@@ -186,6 +186,13 @@ def _load_sessions(device: str):
     return visual, textual, tokenizer
 
 
+# Measured on an NVIDIA card: loading both halves and running one picture took
+# 1147 MB. 128 pictures took no more, because the graphs run them one at a time.
+# A loaded model is still charged a little. Unverified on Metal.
+CLIP_BASE_VRAM_MB = 1150
+CLIP_LOADED_VRAM_MB = 64
+
+
 class ClipService:
     """Manages the CLIP model for text and image embeddings.
 
@@ -218,6 +225,12 @@ class ClipService:
             and self._textual is not None
             and self._tokenizer is not None
         )
+
+    def next_run_vram_mb(self) -> int:
+        """Device memory the next run adds, whatever its size; 0 on the CPU."""
+        if not is_accelerated(self._device):
+            return 0
+        return CLIP_LOADED_VRAM_MB if self.is_loaded() else CLIP_BASE_VRAM_MB
 
     def ensure_ready(self) -> None:
         """Load the model if not already loaded."""

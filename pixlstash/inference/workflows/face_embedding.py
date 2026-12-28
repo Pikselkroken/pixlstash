@@ -16,7 +16,9 @@ if TYPE_CHECKING:
 
 logger = get_logger(__name__)
 
-_INSIGHTFACE_VRAM_MB = 400  # RetinaFace + ArcFace models via CUDA provider
+# InsightFace's models on an NVIDIA card: loading them and running 8 pictures took
+# 1031 MB, and 100 pictures took no more.
+_INSIGHTFACE_VRAM_MB = 1050
 
 
 class FaceEmbeddingWorkflow:

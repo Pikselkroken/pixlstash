@@ -15,7 +15,10 @@ from pixlstash.inference.engine import (
     _MAX_CONCURRENT_BY_DEVICE,
     _MAX_CONCURRENT_CPU,
 )
+from pixlstash.inference.workflows.clip_embedding import ClipEmbeddingWorkflow
+from pixlstash.inference.workflows.face_embedding import FaceEmbeddingWorkflow
 from pixlstash.inference.workflows.tagging import TaggingWorkflow
+from pixlstash.tagger_plugins.clip_service import ClipService
 from pixlstash.tasks.face_extraction_task import FaceExtractionTask
 from pixlstash.tasks.missing_tag_finder import MissingTagFinder
 from pixlstash.tasks.prompt_match_task import PromptMatchTask
@@ -194,11 +197,36 @@ def test_models_on_the_cpu_are_not_charged_gpu_memory(monkeypatch, device):
             4
         ),
         TextEmbeddingTask(None, on_device, []).estimated_vram_mb(),
-        PromptMatchTask(None, on_device, []).estimated_vram_mb(),
+        PromptMatchTask(None, ClipService(device), []).estimated_vram_mb(),
         FaceExtractionTask(None, engine, []).estimated_vram_mb(),
     ]
 
     assert [charge > 0 for charge in charges] == [device == "cuda"] * 4
+
+
+def test_clip_and_face_tasks_are_charged_the_model_they_still_have_to_load(
+    monkeypatch,
+):
+    """Measured on an NVIDIA card: CLIP takes 1147 MB and the face models 1031 MB.
+    They were charged 64 and 400, so a task started on a card without the room."""
+    clip = ClipService("cuda")
+    engine = SimpleNamespace(
+        device="cuda", force_cpu=False, keep_models_in_memory=True, clip_service=clip
+    )
+    engine.face_embedding_workflow = FaceEmbeddingWorkflow(engine)
+    pictures = ClipEmbeddingWorkflow(engine)
+    prompts = PromptMatchTask(None, clip, [])
+    faces = FaceExtractionTask(None, engine, [])
+    monkeypatch.setattr(FaceExtractionTask, "_global_insightface_app", None)
+
+    assert pictures.estimated_vram_mb(1) == prompts.estimated_vram_mb() == 1150
+    assert faces.estimated_vram_mb() == 1050
+
+    # Loaded, only a run is left to pay for, and 128 pictures run one by one.
+    clip._visual = clip._textual = clip._tokenizer = object()
+    monkeypatch.setattr(FaceExtractionTask, "_global_insightface_app", object())
+    assert pictures.estimated_vram_mb(128) == prompts.estimated_vram_mb() == 64
+    assert faces.estimated_vram_mb() == 300
 
 
 def test_a_tag_plugin_is_charged_though_the_models_run_on_the_cpu(monkeypatch):

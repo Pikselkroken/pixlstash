@@ -152,7 +152,7 @@ class MissingFaceExtractionFinder(BaseTaskFinder):
         ORT's CUDAExecutionProvider arena grows with each batch and never shrinks
         on its own.  Destroying the session here frees that memory (often 20+ GB)
         so the next pipeline stage (tagging, embeddings) has a clean VRAM budget.
-        The model is small (~400 MB) and reloads quickly if more faces arrive later.
+        The model is small (~700 MB) and reloads quickly if more faces arrive later.
 
         **Unless the owner asked us to keep models in memory.** "Reloads
         quickly" is a claim about a model that is 400 MB on disk; what actually

@@ -58,8 +58,8 @@ CROP_EXPAND_SCALE = 1.25
 
 # Inference-only VRAM scratch when InsightFace models are already resident.
 # The cold-load cost is covered by estimate_face_extraction_vram_mb the first
-# time; subsequent tasks only pay for activation memory during a forward pass.
-INSIGHTFACE_INFERENCE_SCRATCH_MB = 150
+# time; a later batch adds at most what one picture did not need: 300 MB.
+INSIGHTFACE_INFERENCE_SCRATCH_MB = 300
 
 
 class FaceExtractionTask(BaseTask):

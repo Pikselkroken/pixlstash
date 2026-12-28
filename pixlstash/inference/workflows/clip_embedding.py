@@ -7,6 +7,7 @@ from typing import TYPE_CHECKING, Optional
 import numpy as np
 
 from pixlstash.pixl_logging import get_logger
+from pixlstash.tagger_plugins.clip_service import CLIP_BASE_VRAM_MB
 from pixlstash.utils.accelerator import is_accelerated
 
 if TYPE_CHECKING:
@@ -24,16 +25,10 @@ class ClipEmbeddingWorkflow:
             and :class:`~pixlstash.inference.vram_budget.VramBudget`.
     """
 
-    # CLIP ViT-B-32: ~350 MB model (fp16), ~8 MB per image activation.
-    #
-    # These are **CUDA** measurements and are reused unchanged on Metal, where
-    # they are unverified - the same caveat WD14's figures carry in
-    # ``inference/vram_budget.py``. They are applied there anyway because an
-    # unverified conservative cap is strictly better than the flat 128 with no
-    # cap at all that a unified-memory machine got while these gates read
-    # ``== "cuda"``: on Apple Silicon the budget is the only thing between a
-    # batch estimate and the machine's own RAM. Measure before tightening.
-    _CLIP_BASE_VRAM_MB = 350
+    # Only keeps batches small under a low VRAM limit: a bigger batch takes no
+    # more device memory (see ``CLIP_BASE_VRAM_MB``). Applied on Metal too, where
+    # it is unverified, because the budget is the only thing there between a
+    # batch and the machine's own RAM.
     _CLIP_PER_IMAGE_VRAM_MB = 8
 
     def __init__(self, engine: "InferenceEngine") -> None:
@@ -94,21 +89,16 @@ class ClipEmbeddingWorkflow:
             max_batch = min(
                 max_batch,
                 self._engine.vram_budget.limited_batch_cap(
-                    base_mb=self._CLIP_BASE_VRAM_MB,
+                    base_mb=CLIP_BASE_VRAM_MB,
                     per_item_mb=self._CLIP_PER_IMAGE_VRAM_MB,
                 ),
             )
         return max(1, max_batch)
 
     def estimated_vram_mb(self, image_count: int) -> int:
-        """Return the incremental VRAM estimate for a batch of *image_count* images.
+        """Return what a batch adds to device memory, whatever *image_count* is.
 
-        Returns 0 on CPU; on any accelerator returns at least 64 MB. The task
-        runner reserves against this figure, so answering 0 on a device that is
-        really running CLIP books the work as free and lets the scheduler
-        overcommit the one pool a unified-memory machine has.
+        Returns 0 on CPU, and never on an accelerator: the task runner reserves
+        against this figure, so 0 would book the work as free.
         """
-        if not is_accelerated(self._engine.device):
-            return 0
-        batch = min(max(1, int(image_count or 1)), 512)
-        return int(max(64, self._CLIP_PER_IMAGE_VRAM_MB * batch))
+        return self._engine.clip_service.next_run_vram_mb()

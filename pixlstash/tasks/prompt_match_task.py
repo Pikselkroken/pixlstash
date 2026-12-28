@@ -16,7 +16,6 @@ from pixlstash.scoring.prompt_match import (
     prompt_match_score,
 )
 from pixlstash.tasks.base_task import BaseTask, QueueType, TaskPriority
-from pixlstash.utils.accelerator import is_accelerated
 
 logger = get_logger(__name__)
 
@@ -55,9 +54,7 @@ class PromptMatchTask(BaseTask):
         return QueueType.GPU
 
     def estimated_vram_mb(self) -> int:
-        # The CLIP ViT-B-32 the image embeddings already loaded (~350 MB);
-        # 77-token text activations for one batch are small beside it.
-        return 400 if is_accelerated(self._clip.device) else 0
+        return self._clip.next_run_vram_mb()
 
     def _run_task(self):
         start = time.time()
