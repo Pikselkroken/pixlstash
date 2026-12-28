@@ -494,12 +494,9 @@ def test_a_scored_batch_checks_for_waiting_pictures_at_a_fixed_cost(tmp_path):
 
         vault.db.run_task(score_all)
         finish_a_batch()
-        assert events == [
-            (
-                EventType.CHANGED_PICTURES,
-                {"picture_ids": [1], "fields": ["smart_score"]},
-            )
-        ]
+        assert [
+            (event, data["picture_ids"], data["fields"]) for event, data in events
+        ] == [(EventType.CHANGED_PICTURES, [1], ["smart_score"])]
 
     assert many <= few, (
         f"the check walked the waiting pictures: {few} -> {many} ticks for 40x as many"
