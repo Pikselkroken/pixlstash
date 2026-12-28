@@ -22,6 +22,7 @@ import time
 import zipfile
 from datetime import datetime, timedelta, timezone
 from io import BytesIO
+from types import SimpleNamespace
 
 import pytest
 from PIL import Image
@@ -38,10 +39,12 @@ from pixlstash.db_models import (
     PictureStack,
     ReferenceFolder,
     User,
+    make_description_sentinel,
 )
 from pixlstash.server import Server
 from pixlstash.services import scrapheap_service, workflow_ghost_service
 from pixlstash.tasks import base_task_finder as base_task_finder_module
+from pixlstash.tasks.missing_description_finder import MissingDescriptionFinder
 from pixlstash.tasks.scrapheap_retention_purge_finder import (
     ScrapheapRetentionPurgeFinder,
 )
@@ -330,6 +333,124 @@ def test_restore_brings_back_more_pictures_than_sqlite_binds(server):
         ).all()
     )
     assert still_deleted == []
+
+
+@pytest.fixture
+def caption_finder(server, monkeypatch):
+    """Switch a captioner on and return the finder that hands out its work."""
+    settings = {"active_description_plugin": "florence2"}
+    engine = SimpleNamespace(
+        tagger_settings=settings,
+        description_batch_size=lambda: 4,
+        description_workflow=None,
+    )
+    monkeypatch.setattr(server.vault, "_tagger_settings", settings)
+    monkeypatch.setattr(server.vault, "_engine", engine)
+    monkeypatch.setattr(server.vault, "submit_task", lambda task: None)
+    return MissingDescriptionFinder(server.vault.db, lambda: engine)
+
+
+def _add_described_pictures(server, *rows):
+    """Insert one picture per ``(description, deleted)`` and return the ids."""
+
+    def _insert(session: Session):
+        pictures = [
+            Picture(
+                file_path=f"described-{index}.png",
+                format="PNG",
+                description=description,
+                deleted=deleted,
+            )
+            for index, (description, deleted) in enumerate(rows)
+        ]
+        session.add_all(pictures)
+        session.commit()
+        return [picture.id for picture in pictures]
+
+    return server.vault.db.run_task(_insert)
+
+
+def _clear_description(client, picture_id):
+    resp = client.patch(f"/pictures/{picture_id}", json={"description": None})
+    assert resp.status_code == 200, resp.text
+
+
+def _reset_description_with_a_model(client, picture_id):
+    resp = client.post(
+        f"/pictures/{picture_id}/reset_description", json={"model": "florence2"}
+    )
+    assert resp.status_code == 200, resp.text
+
+
+@pytest.mark.parametrize("ask", [_clear_description, _reset_description_with_a_model])
+def test_a_caption_asked_for_in_the_scrapheap_is_made(server, caption_finder, ask):
+    """The request is handed out until it succeeds, so also after a failed try.
+    The picture beside it, which never had a caption, is not."""
+    asked, _never_captioned = _add_described_pictures(
+        server, ("a fox", True), (None, True)
+    )
+    ask(_client(server), asked)
+
+    task = caption_finder.find_task()
+    assert task.params["picture_ids"] == [asked]
+    caption_finder.on_task_complete(task, RuntimeError("the captioner did not load"))
+    caption_finder.resume()
+
+    assert caption_finder.find_task().params["picture_ids"] == [asked]
+    remaining = server.vault.db.run_immediate_read_task(
+        server.vault._count_missing_descriptions, set()
+    )
+    assert remaining == 1
+
+
+def test_clearing_a_scrapheap_description_stores_one_request(
+    server, caption_finder, monkeypatch
+):
+    """Repeating it changes and announces nothing. A live picture needs no stored
+    request, and with captions off nothing could answer one."""
+    described, never_described, live = pictures = _add_described_pictures(
+        server, ("a fox", True), (None, True), ("a fox", False)
+    )
+    client = _client(server)
+    request = make_description_sentinel(None)
+
+    for picture_id in pictures:
+        _clear_description(client, picture_id)
+    assert _get_picture(server, described).description == request
+    assert _get_picture(server, never_described).description == request
+    assert _get_picture(server, live).description is None
+
+    announced = []
+    monkeypatch.setattr(server.vault, "notify", lambda *event: announced.append(event))
+    _clear_description(client, described)
+    assert announced == []
+
+    monkeypatch.setitem(
+        server.vault._tagger_settings, "active_description_plugin", None
+    )
+    _clear_description(client, described)
+    assert _get_picture(server, described).description is None
+
+    # The captioner that runs before any settings are stored counts as on.
+    monkeypatch.setattr(server.vault, "_tagger_settings", None)
+    _clear_description(client, described)
+    assert _get_picture(server, described).description == request
+
+
+def test_a_cleared_scrapheap_description_is_undone_and_redone(server, caption_finder):
+    """Undo gives the old caption back. Redo asks for a new one again."""
+    [picture_id] = _add_described_pictures(server, ("a fox", True))
+    client = _client(server)
+    _clear_description(client, picture_id)
+
+    resp = client.post("/operations/undo")
+    assert resp.status_code == 200, resp.text
+    assert _get_picture(server, picture_id).description == "a fox"
+    assert caption_finder.find_task() is None
+
+    resp = client.post("/operations/redo")
+    assert resp.status_code == 200, resp.text
+    assert caption_finder.find_task().params["picture_ids"] == [picture_id]
 
 
 def test_restore_rejects_a_non_integer_picture_id(server):

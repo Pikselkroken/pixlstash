@@ -762,9 +762,8 @@ class Picture(LibraryScoped, table=True):
             "id",
             sqlite_where=text("workflow_hash_version IS NULL"),
         ),
-        # MissingTextEmbeddingFinder: text_embedding IS NULL. No ``deleted``
-        # term because that probe does not filter on it; trailing ``id`` keeps
-        # its ORDER BY free.
+        # MissingTextEmbeddingFinder: text_embedding IS NULL. That probe filters
+        # ``deleted`` on the row; trailing ``id`` keeps its ORDER BY free.
         Index(
             "ix_picture_text_embedding_missing",
             "text_embedding",
