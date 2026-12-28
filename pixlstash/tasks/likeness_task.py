@@ -88,10 +88,16 @@ class LikenessTask(BaseTask):
         result = session.exec(
             select(func.count())
             .select_from(PictureLikenessQueue)
-            .join(Picture, Picture.id == PictureLikenessQueue.picture_id)
-            .where(Picture.image_embedding.is_not(None))
-            .where(Picture.likeness_parameters.is_not(None))
-            .where(Picture.perceptual_hash.is_not(None))
+            # EXISTS and not a join: SQLite walks a join from the picture side,
+            # so an empty queue would still read the whole picture table.
+            .where(
+                select(Picture.id)
+                .where(Picture.id == PictureLikenessQueue.picture_id)
+                .where(Picture.image_embedding.is_not(None))
+                .where(Picture.likeness_parameters.is_not(None))
+                .where(Picture.perceptual_hash.is_not(None))
+                .exists()
+            )
         ).one()
         if isinstance(result, (tuple, list)):
             return result[0]
