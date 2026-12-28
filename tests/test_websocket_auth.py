@@ -668,7 +668,10 @@ def test_every_broadcast_carries_envelope(server, event_type):
 
 
 def test_moved_faces_name_their_pictures(server, owner_client):
-    """Another window on a person's page offers a refresh from these ids."""
+    """Another window on a person's page offers a refresh from these ids.
+
+    Deleting the person frees their faces, so it names the pictures too.
+    """
 
     def seed(session):
         person = Character(name="Moved")
@@ -684,7 +687,7 @@ def test_moved_faces_name_their_pictures(server, owner_client):
     faces_url = f"{API}/characters/{person_id}/faces"
     with owner_client.websocket_connect(WS_UPDATES) as websocket:
         assert websocket.receive_json()["type"] == "connected"
-        for method in ("POST", "DELETE"):
+        for method in ("POST", "DELETE", "POST"):
             response = owner_client.request(
                 method,
                 faces_url,
@@ -697,6 +700,14 @@ def test_moved_faces_name_their_pictures(server, owner_client):
             assert {frame["origin_client_id"] for frame in frames} == {"tab-faces"}
             # Two frames, and the ids once.
             assert [frame["picture_ids"] for frame in frames] == [[], [picture_id]]
+        response = owner_client.delete(
+            f"{API}/characters/{person_id}", headers={"X-Client-Id": "tab-faces"}
+        )
+        assert response.status_code == 200, response.text
+        frame = websocket.receive_json()
+        assert frame["type"] == "characters_changed"
+        assert frame["origin_client_id"] == "tab-faces"
+        assert frame["picture_ids"] == [picture_id]
 
 
 def test_import_envelope_ui_source_and_origin(server):
