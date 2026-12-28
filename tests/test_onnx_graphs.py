@@ -552,8 +552,9 @@ class _SessionWithAnArena:
     """A session on the provider it is asked for first, on any machine. It keeps
     what it is told about that provider's memory."""
 
-    def __init__(self, _model, providers, **_kwargs):
+    def __init__(self, _model, providers, sess_options=None, **_kwargs):
         self.provider = providers[0]
+        self.session_options = sess_options
         self.repeats_a_failed_run_on_the_cpu = True
 
     def get_providers(self):
@@ -610,6 +611,19 @@ def test_a_tagger_gives_its_gpu_memory_back_after_each_run(
         assert shrink == "gpu:0"
         # The CPU refuses that option, so the repeat would fail as well.
         assert not used.repeats_a_failed_run_on_the_cpu
+
+
+def test_face_crops_do_not_take_the_memory_of_full_pictures_on_a_card(
+    reference, monkeypatch
+):
+    """ONNX Runtime gives every square size the memory pattern of the first one."""
+    monkeypatch.setattr(ort, "InferenceSession", _SessionWithAnArena)
+    case, tensors = _dinov3(reference)
+    providers = [("CUDAExecutionProvider", {}), "CPUExecutionProvider"]
+
+    tagger = dinov3.Dinov3Tagger(case["config"], tensors, providers)
+
+    assert not tagger._session.session_options.enable_mem_pattern
 
 
 def test_a_dinov3_checkpoint_with_a_weight_left_over_is_refused(reference):

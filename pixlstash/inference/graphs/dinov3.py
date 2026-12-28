@@ -623,13 +623,24 @@ def _provider_name(provider) -> str:
 
 
 def _options(providers: list):
-    """``SessionOptions`` for the CPU's memory, or ``None`` on a device."""
-    if not runs_on_cpu(providers):
+    """``SessionOptions`` for the memory of the CPU or a CUDA card, else ``None``.
+
+    On CUDA the memory pattern is off. ONNX Runtime looks a pattern up by the
+    XOR of all input sizes, where a square picture's two sides cancel out. So
+    the face crops got the full pictures' pattern and took its memory beside
+    their own: 1488 MB for seven crops of 320 px, against 242 MB without it.
+    The full pictures need the same memory and time either way.
+    """
+    cuda = _provider_name(providers[0]) == "CUDAExecutionProvider"
+    if not (cuda or runs_on_cpu(providers)):
         return None
     # Local import: see backend_architecture §3, "ML import discipline".
     import onnxruntime as ort
 
     options = ort.SessionOptions()
+    if cuda:
+        options.enable_mem_pattern = False
+        return options
     options.enable_cpu_mem_arena = False
     options.add_session_config_entry("session.disable_prepacking", "1")
     return options
