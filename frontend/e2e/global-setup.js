@@ -9,6 +9,7 @@ const __dirname = dirname(fileURLToPath(import.meta.url))
 const AUTH_DIR = resolve(__dirname, '.auth')
 const STATE_PATH = resolve(AUTH_DIR, 'state.json')
 const TOKEN_PATH = resolve(AUTH_DIR, 'token.json')
+const SETTINGS_PATH = resolve(AUTH_DIR, 'settings.json')
 
 // Credentials are generated fresh every run and never committed. The backend
 // boots in first-run state (the launcher strips user/token rows from its
@@ -96,5 +97,8 @@ export default async function globalSetup(config) {
     TOKEN_PATH,
     JSON.stringify({ token, username: USERNAME, password: PASSWORD }, null, 2),
   )
+  // What every worker puts the settings back to (fixtures/test.js).
+  const { config: settings } = await cfg.json()
+  writeFileSync(SETTINGS_PATH, JSON.stringify(settings, null, 2))
   await ctx.dispose()
 }

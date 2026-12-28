@@ -1,4 +1,4 @@
-import { test, expect } from '../fixtures/test.js'
+import { test, expect, putSettingsBack } from '../fixtures/test.js'
 
 // Preferences take a long road: a control writes a store, a watcher notices and
 // PATCHes /users/me/config, and the next session reads it back. The Phase 3
@@ -18,8 +18,7 @@ import { test, expect } from '../fixtures/test.js'
  * reload produced OFF - which the store's pre-fetch default already satisfies,
  * before the config GET has even landed. That assertion passes without the
  * server having stored anything. Nothing guarantees the starting state: the
- * suite shares one mutable backend, and CI runs with `retries: 1`, so a failed
- * attempt would otherwise hand the next one exactly that vacuous pass.
+ * suite shares one mutable backend, so an earlier spec may have changed it.
  */
 async function compactModeOff(apiContext) {
   const res = await apiContext.patch('/api/v1/users/me/config', {
@@ -105,5 +104,33 @@ test.describe('preferences round-trip', () => {
     // early-returns while a config fetch is still in flight, so a UI restore
     // can legitimately send nothing at all to wait for.
     await compactModeOff(apiContext)
+  })
+
+  // Every worker does this before its first test, so a spec that failed before
+  // its own restore cannot change what the retry and the later specs see.
+  test('settings that a failed test left behind are put back', async ({
+    apiContext,
+  }) => {
+    const url = '/api/v1/users/me/config'
+    const settings = async () => (await apiContext.get(url)).json()
+    await putSettingsBack(apiContext)
+    const start = await settings()
+    // One is stored with the user, the others have tables of their own. The
+    // seed starts as null, which has to be sent like any other value.
+    const left = {
+      thumbnail_size_level: 5,
+      reduced_motion: true,
+      random_sort_seed: 7,
+    }
+    for (const key of Object.keys(left)) {
+      expect(start[key], key).not.toEqual(left[key])
+    }
+
+    const res = await apiContext.patch(url, { data: left })
+    expect(res.ok()).toBe(true)
+    expect(await settings()).toMatchObject(left)
+
+    await putSettingsBack(apiContext)
+    expect(await settings()).toEqual(start)
   })
 })

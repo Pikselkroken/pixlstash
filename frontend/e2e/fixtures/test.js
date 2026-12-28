@@ -2,6 +2,7 @@ import { test as base, expect } from '@playwright/test'
 import { readFileSync } from 'node:fs'
 import { dirname, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
+import { isDeepStrictEqual } from 'node:util'
 import { GridPage } from '../pages/GridPage.js'
 import { Lightbox } from '../pages/Lightbox.js'
 import { SettingsDialog } from '../pages/SettingsDialog.js'
@@ -14,12 +15,54 @@ import { WorkflowsPage } from '../pages/WorkflowsPage.js'
 
 const __dirname = dirname(fileURLToPath(import.meta.url))
 const TOKEN_PATH = resolve(__dirname, '../.auth/token.json')
+const SETTINGS_PATH = resolve(__dirname, '../.auth/settings.json')
+const SETTINGS_URL = '/api/v1/users/me/config'
+// Part of the settings the server sends, but refused when sent back.
+const READ_ONLY_SETTINGS = new Set([
+  'sort_order',
+  'ai_toolkit_configured',
+  'ai_toolkit_repo_path',
+  'ai_toolkit_python',
+  'ai_toolkit_commit',
+])
 
 // Per-run credentials minted by global-setup (token + username + password).
 // The ALL-scope token authenticates the apiContext; the password lets the
 // logout spec mint an isolated session (see loginToFreshSession).
 function readCredentials() {
   return JSON.parse(readFileSync(TOKEN_PATH, 'utf8'))
+}
+
+/**
+ * A request context signed in with the run's ALL-scope token.
+ *
+ * Each request opens its own connection. The backend closes a connection that
+ * was idle for 5 s, and a request sent on it at that moment fails with
+ * ECONNRESET.
+ */
+function ownerApi(playwright, baseURL) {
+  const { token } = readCredentials()
+  return playwright.request.newContext({
+    baseURL,
+    extraHTTPHeaders: { Authorization: `Bearer ${token}`, Connection: 'close' },
+  })
+}
+
+/** Set every user setting to the value it had when global-setup finished. */
+export async function putSettingsBack(api) {
+  const start = JSON.parse(readFileSync(SETTINGS_PATH, 'utf8'))
+  const read = await api.get(SETTINGS_URL)
+  expect(read.ok(), await read.text()).toBe(true)
+  const now = await read.json()
+  const changed = Object.entries(start).filter(
+    ([key, value]) =>
+      !READ_ONLY_SETTINGS.has(key) && !isDeepStrictEqual(now[key], value),
+  )
+  if (!changed.length) return
+  const saved = await api.patch(SETTINGS_URL, {
+    data: Object.fromEntries(changed),
+  })
+  expect(saved.ok(), await saved.text()).toBe(true)
 }
 
 // The e2e suite must never depend on pixlstash.dev being reachable, and a
@@ -148,6 +191,20 @@ export async function loginToFreshSession(browser, baseURL) {
 }
 
 export const test = base.extend({
+  // The specs share one user, and a spec that changes a setting puts it back
+  // in a hook. If that hook fails, the value stays, and the retry reads it as
+  // the one to put back. Playwright starts a new worker after every failure,
+  // so this runs before the retry and before any later spec.
+  startSettings: [
+    async ({ playwright }, use, workerInfo) => {
+      const api = await ownerApi(playwright, workerInfo.project.use.baseURL)
+      await putSettingsBack(api)
+      await api.dispose()
+      await use()
+    },
+    { scope: 'worker', auto: true },
+  ],
+
   // Wrap the worker's single Browser so every context minted through
   // `newContext` - including the ones specs mint by hand - aborts production.
   browser: async ({ browser }, use) => {
@@ -189,11 +246,7 @@ export const test = base.extend({
   // and asserting backend truth after a UI mutation. Honours the project
   // baseURL so it hits the same e2e backend the browser does.
   apiContext: async ({ playwright, baseURL }, use) => {
-    const { token } = readCredentials()
-    const ctx = await playwright.request.newContext({
-      baseURL,
-      extraHTTPHeaders: { Authorization: `Bearer ${token}` },
-    })
+    const ctx = await ownerApi(playwright, baseURL)
     await use(ctx)
     await ctx.dispose()
   },
