@@ -35,7 +35,14 @@ from PIL import Image
 from sqlalchemy import event
 from sqlmodel import Session, select
 
-from pixlstash.db_models import Face, Picture, Quality, Tag
+from pixlstash.db_models import (
+    Face,
+    Picture,
+    PictureSet,
+    PictureSetMember,
+    Quality,
+    Tag,
+)
 from pixlstash.db_models.tag import TAG_PENDING_SENTINEL
 from pixlstash.event_types import EventType
 from pixlstash.inference.anime_face_detector import AnimeFaceDetector
@@ -59,6 +66,7 @@ from pixlstash.tasks.missing_image_embedding_finder import MissingImageEmbedding
 from pixlstash.tasks.missing_ocr_finder import MissingOcrFinder
 from pixlstash.tasks.missing_pixel_sha_finder import MissingPixelShaFinder
 from pixlstash.tasks.missing_tag_finder import MissingTagFinder
+from pixlstash.tasks.missing_text_embedding_finder import MissingTextEmbeddingFinder
 from pixlstash.tasks.missing_thumbnail_finder import MissingThumbnailFinder
 from pixlstash.tasks.ocr_task import OcrTask
 from pixlstash.tasks.pixel_sha_task import PixelShaTask
@@ -1181,7 +1189,7 @@ def _worker_count(worker_type):
     """The query behind *worker_type*'s "remaining" number in the Tasks tab."""
 
     def _count(vault, session, held):
-        missing, _totals = vault._count_picture_work(session, held, "buffalo_l")
+        missing, _totals = vault._count_picture_work(session, held, "buffalo_l", None)
         return missing[worker_type]
 
     return _count
@@ -1409,6 +1417,59 @@ def test_the_tag_and_text_embedding_rows_leave_out_a_held_picture(tmp_path):
         assert progress[TaskType.TAGGER.value]["remaining"] == 1
         assert progress[TaskType.TAG_PREDICTION_BACKFILL.value]["remaining"] == 1
         assert progress[TaskType.TEXT_EMBEDDING.value]["remaining"] == 1
+
+
+@pytest.mark.parametrize(
+    "captioner, embeddable",
+    [("florence2", ["described"]), (None, ["described", "plain"])],
+    ids=["captions-on", "captions-off"],
+)
+def test_the_tag_and_text_embedding_rows_count_what_their_finders_take(
+    tmp_path, captioner, embeddable
+):
+    """Nothing tags a picture in the Scrapheap or in a locked set, and none is
+    embedded before its tags, so a row that counts one never reads finished."""
+    settings = {"active_tag_plugin": "wd14", "active_description_plugin": captioner}
+    engine = SimpleNamespace(tagger_settings=settings)
+    with Vault(image_root=str(tmp_path / "library")) as vault:
+        vault.set_tagger_settings(settings)
+        ids = {
+            name: _seed_picture(vault, str(tmp_path / f"{name}.jpg"))
+            for name in ("trashed", "locked", "untagged", "described", "plain")
+        }
+
+        def _make_work(session):
+            for name in ("trashed", "locked", "untagged"):
+                _await_tagging(session, ids[name])
+            for name in ("trashed", "locked", "untagged", "described"):
+                session.get(Picture, ids[name]).description = "A dog."
+            session.get(Picture, ids["trashed"]).deleted = True
+            picture_set = PictureSet(name="Locked", locked=True)
+            session.add(picture_set)
+            session.flush()
+            session.add(
+                PictureSetMember(set_id=picture_set.id, picture_id=ids["locked"])
+            )
+            session.commit()
+
+        vault.db.run_task(_make_work)
+
+        progress = vault._build_worker_progress_snapshot()
+        tag_row = progress[TaskType.TAGGER.value]
+        text_row = progress[TaskType.TEXT_EMBEDDING.value]
+        tag_finder = MissingTagFinder(vault.db, lambda: engine)
+        text_finder = MissingTextEmbeddingFinder(vault.db, lambda: engine)
+        to_tag, to_embed = vault.db.run_task(
+            lambda session: (
+                {pic.id for pic in tag_finder.fetch_missing_tags(session, 10)},
+                {pic.id for pic in text_finder._fetch_candidates(session, 10)},
+            )
+        )
+
+        assert to_tag == {ids["untagged"]}
+        assert tag_row["remaining"] == 1
+        assert to_embed == {ids[name] for name in embeddable}
+        assert (text_row["remaining"], text_row["total"]) == (len(embeddable),) * 2
 
 
 def test_the_progress_rows_read_the_whole_picture_table_once(tmp_path):

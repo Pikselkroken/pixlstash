@@ -72,7 +72,7 @@ def _add_picture(session, file_path, tags=(), predictions=(), deleted=False):
 
 
 def _remaining(session):
-    missing, _totals = Vault._count_picture_work(session, set(), "buffalo_l")
+    missing, _totals = Vault._count_picture_work(session, set(), "buffalo_l", None)
     return missing[TaskType.TAG_PREDICTION_BACKFILL]
 
 

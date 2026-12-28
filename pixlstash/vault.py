@@ -28,9 +28,6 @@ from .db_models import (
     PictureSet,
     ReferenceFolder,
     Snapshot,
-    Tag,
-    TAG_SENTINEL_LIKE_PATTERN,
-    TAG_SENTINEL_ESCAPE_CHAR,
     DESCRIPTION_SENTINEL_LIKE_PATTERN,
     DESCRIPTION_SENTINEL_ESCAPE_CHAR,
     make_description_sentinel,
@@ -51,11 +48,14 @@ from .tasks.missing_prompt_match_finder import MissingPromptMatchFinder
 from .tasks.missing_source_face_likeness_finder import (
     MissingSourceFaceLikenessCharacterFinder,
 )
+from .tasks.missing_tag_finder import pending_tag_picture_ids
 from .tasks.missing_tag_prediction_finder import MissingTagPredictionFinder
+from .tasks.missing_text_embedding_finder import MissingTextEmbeddingFinder
 from .tasks.ocr_task import OcrTask
 from .tasks.pixel_sha_task import PixelShaTask
 from .tasks.quality_task import QualityTask
 from .tasks.smart_score_task import SmartScoreTask
+from .tasks.tag_task import taggable_picture_clauses
 from .utils.likeness.likeness_parameter_utils import LikenessParameterUtils
 from .tasks.base_task import TaskStatus
 from .tasks.device_release_task import DeviceReleaseTask
@@ -3144,7 +3144,10 @@ class Vault:
             self.db.run_immediate_read_task(self._count_total_pictures) or 0
         )
         counts, totals = self.db.run_immediate_read_task(
-            self._count_picture_work, suppressed_ids, self._insightface_model_pack
+            self._count_picture_work,
+            suppressed_ids,
+            self._insightface_model_pack,
+            getattr(self._engine, "tagger_settings", self._tagger_settings),
         )
         for worker_type in TaskType.all():
             # When set by a branch below, this overrides the finder-based
@@ -3432,7 +3435,10 @@ class Vault:
 
     @staticmethod
     def _count_picture_work(
-        session: Session, suppressed_ids: set[int], insightface_model_pack: str
+        session: Session,
+        suppressed_ids: set[int],
+        insightface_model_pack: str,
+        tagger_settings: dict | None,
     ) -> tuple[dict[TaskType, int], dict[TaskType, int]]:
         """What the per-picture workers still owe, and the totals of the rows
         that do not count the whole library.
@@ -3444,25 +3450,27 @@ class Vault:
         pictures left out, so the row can reach 0.
         """
         live = (Picture.deleted.is_(False), Picture.file_path.is_not(None))
-        has_sentinel = Tag.tag.like(
-            TAG_SENTINEL_LIKE_PATTERN, escape=TAG_SENTINEL_ESCAPE_CHAR
-        )
-        described = Picture.description.is_not(None)
+        not_locked = Picture.id.not_in(locked_picture_id_subquery())
+        text_ready = MissingTextEmbeddingFinder.ready_filter(tagger_settings)
         missing = {
             # NULL or a ``__description::`` sentinel, never a picture frozen by
             # a locked set. A reset writes the sentinel, not NULL, so counting
             # NULL alone read "N / N" through an entire regeneration (#1162).
             TaskType.DESCRIPTION: (
                 or_(
-                    ~described,
+                    Picture.description.is_(None),
                     Picture.description.like(
                         DESCRIPTION_SENTINEL_LIKE_PATTERN,
                         escape=DESCRIPTION_SENTINEL_ESCAPE_CHAR,
                     ),
                 ),
-                Picture.id.not_in(locked_picture_id_subquery()),
+                not_locked,
             ),
-            TaskType.TAGGER: (Picture.tags.any(has_sentinel),),
+            TaskType.TAGGER: (
+                Picture.id.in_(pending_tag_picture_ids()),
+                not_locked,
+                *taggable_picture_clauses(),
+            ),
             TaskType.TAG_PREDICTION_BACKFILL: (
                 MissingTagPredictionFinder.candidate_filter()
             ),
@@ -3476,7 +3484,7 @@ class Vault:
                 *live,
                 Picture.faces.any(),
             ),
-            TaskType.TEXT_EMBEDDING: (described, Picture.text_embedding.is_(None)),
+            TaskType.TEXT_EMBEDDING: (Picture.text_embedding.is_(None), *text_ready),
             TaskType.SOURCE_FACE_LIKENESS: (
                 MissingSourceFaceLikenessCharacterFinder.candidate_filter()
             ),
@@ -3506,7 +3514,7 @@ class Vault:
             LikenessParameterUtils.pending_parameters_filter(session, suppressed_ids)
         )
         totals = {
-            TaskType.TEXT_EMBEDDING: (described,),
+            TaskType.TEXT_EMBEDDING: text_ready,
             TaskType.LIKENESS: LikenessTask.candidate_filter(),
             # Most pictures are never read at all, so not the library.
             TaskType.OCR: (*OcrTask.candidate_filter(), *held),
