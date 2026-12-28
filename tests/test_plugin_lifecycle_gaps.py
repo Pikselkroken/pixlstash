@@ -276,11 +276,12 @@ def test_a_spillover_engine_runs_the_configured_plugins(monkeypatch, task_name):
     )
 
 
-def test_a_spilled_caption_reads_the_open_librarys_picture(
+def test_a_spilled_caption_reads_its_own_librarys_picture(
     monkeypatch, install_plugins, tmp_path
 ):
-    """Libraries are switched in-process and both can hold the same file name,
-    so a spillover engine kept from the first must not read its folder."""
+    """Libraries are switched in-process and both can hold the same file name.
+    A batch must not read the folder of another library that uses the shared
+    spillover engine, before it or at the same moment."""
     from pixlstash.inference.engine import InferenceEngine
     from pixlstash.tasks.description_task import DescriptionTask
 
@@ -296,14 +297,35 @@ def test_a_spilled_caption_reads_the_open_librarys_picture(
     install_plugins(_PathCaptioner("example_captioner"))
     monkeypatch.setattr(InferenceEngine, "create", staticmethod(_bare_engine))
     monkeypatch.setattr(DescriptionTask, "_cpu_spillover_engine", None)
-    settings = {"active_description_plugin": "example_captioner"}
-    picture = types.SimpleNamespace(id=1, file_path="a.png")
+    acquire = DescriptionTask._acquire_cpu_spillover_engine
+
+    def _acquire_with_another_library_right_after(image_root, settings):
+        engine = acquire(image_root, settings)
+        acquire(str(tmp_path / "other"), settings)
+        return engine
+
+    monkeypatch.setattr(
+        DescriptionTask,
+        "_acquire_cpu_spillover_engine",
+        staticmethod(_acquire_with_another_library_right_after),
+    )
 
     for library in ("first", "second"):
         root = tmp_path / library
-        engine = DescriptionTask._acquire_cpu_spillover_engine(str(root), settings)
-        captions = engine.description_workflow.generate_batch([picture])
-        assert captions == {1: f"caption of {root / 'a.png'}"}
+        database = types.SimpleNamespace(
+            image_root=str(root), run_immediate_read_task=lambda *_args: set()
+        )
+        picture = types.SimpleNamespace(id=1, file_path="a.png", description=None)
+        task = DescriptionTask(
+            database,
+            DescriptionWorkflow(_engine("example_captioner"), str(root)),
+            [picture],
+        )
+        task.enable_cpu_spillover()
+
+        task._generate_descriptions_batch([picture])
+
+        assert picture.description == f"caption of {root / 'a.png'}"
 
 
 # ----------------------------------------------------------------------
