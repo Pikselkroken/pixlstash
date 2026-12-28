@@ -500,11 +500,11 @@ class ImagePlugin(ABC):
             if processed == 0:
                 raise ValueError("No frames processed from video")
 
-            # The last frame lasts one frame, or to the end of a clip that rests
-            # on it. A clip cut short is not held to the length it reports.
+            # The last frame lasts to the end of the clip. A clip cut short is
+            # not held to the length it reports: there it lasts one frame.
             end = written + round(out_fps / fps)
             if processed == frame_total:
-                end = max(end, round(processed / fps * out_fps))
+                end = max(written + 1, round(processed / fps * out_fps))
             while written < end:
                 writer.write(held)
                 written += 1

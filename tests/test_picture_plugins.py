@@ -512,6 +512,20 @@ def test_a_filtered_video_keeps_the_timing_of_a_source_whose_rate_varies(ext, tm
     assert abs(length - 3.0) < 0.1, f"audio runs {length:.3f} s"
 
 
+def test_a_filtered_video_that_ends_on_close_frames_is_not_longer(tmp_path):
+    source = str(tmp_path / "close_end.mp4")
+    # One frame for 2 s, then two at 12 fps: 0.7 s apart on average.
+    _ffmpeg(
+        *("-f", "lavfi", "-i", "testsrc=s=64x48:r=12,trim=end_frame=26"),
+        *("-vf", r"select=not(between(n\,1\,23))"),
+        *("-fps_mode", "passthrough", "-c:v", "mpeg4", source),
+    )
+    cap = cv2.VideoCapture(_filtered("rotate", {}, source))
+    frames, fps = cap.get(cv2.CAP_PROP_FRAME_COUNT), cap.get(cv2.CAP_PROP_FPS)
+    cap.release()
+    assert abs(frames / fps - 2 - 2 / 12) < 0.05
+
+
 @pytest.mark.parametrize("sound", [30.0, 0.4])
 def test_sound_of_another_length_leaves_the_filtered_video_as_long_as_its_picture(
     sound, tmp_path
