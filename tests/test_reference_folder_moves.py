@@ -1893,7 +1893,8 @@ def test_applying_a_move_to_a_non_unique_set_name_is_skipped_not_guessed(
         {
             "review_id": review.id,
             "reasons": [
-                'Set "Summer (skip)" was not added: more than one set has that name.'
+                'Nothing was changed: set "Summer (skip)" could not be added, as '
+                "more than one set has that name."
             ],
         }
     ]

@@ -10792,8 +10792,8 @@ chose.
 - **Tag is not reconciled.** The default layout never places by tag and Phase
   4c (custom layouts) has not shipped, so a tag-typed layout segment is
   unreachable through the product today; `reconcile_move` still classifies a
-  hypothetical one correctly, the applier skips it, logs it and reports it
-  as the move's reason in `skipped_moves`.
+  hypothetical one correctly, the applier skips the whole move, logs it and
+  reports the tag as the move's reason in `skipped_moves`.
   `ponytail:` marked in the service module for when 4c ships a layout builder
   that can select `Facet.TAG`.
 
@@ -10810,13 +10810,13 @@ already have been picked upstream. `read_named_components` closes that:
 building its key→name map, two different names landing on the same key mark
 that key **unreadable** rather than keeping whichever the vocabulary query
 happened to return last — the same safe direction as an unparseable
-component, not a coin flip between two real entities. A name refused at
-either layer is logged and the one change it belonged to is skipped; the rest
-of the review's changes (and every other review in the batch) still apply.
+component, not a coin flip between two real entities. An unreadable key
+reads as a folder the layout does not know, so it forms no change of its own.
 A review that changes a locked set is skipped whole (`_apply_one`, logged): a
 locked set's membership cannot change, and applying only the other half of a
 move from one set's folder to another's would leave the picture in both sets
-or in neither.
+or in neither. A name `_resolve_entity_id` refuses skips the whole review for
+the same reason. Every other review in the batch still applies.
 **Every review sent is cleared from the queue** (it was explicitly acted on
 by id), and each change it could not make is reported back with a reason.
 `_apply_one` returns whether the picture changed and one sentence per refused

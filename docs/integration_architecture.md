@@ -4538,10 +4538,11 @@ unreconciled; `docs/backend_architecture.md` §24.5).
    A change is refused when the name it needs matches no entity or more than
    one, the picture has no face left for the person it adds or is already
    waiting for another person, the folder names a tag, or the picture is in
-   the Scrapheap. A row that changes a locked set (backend §24.5) changes
-   nothing at all and says so. `skipped_review_ids` lists the same ids, for
-   clients that read only the ids. **The two lists can overlap:** a row whose
-   other changes were made also has its picture in `applied_picture_ids`. The
+   the Scrapheap. A row with a refused name or tag, or one that changes a
+   locked set (backend §24.5), changes nothing at all and says so.
+   `skipped_review_ids` lists the same ids, for clients that read only the
+   ids. **The two lists can overlap:** a row whose other changes were made
+   also has its picture in `applied_picture_ids`. The
    client must not read an empty `applied_picture_ids` as "nothing was asked
    for", nor a non-empty one as "everything worked", without also reading
    `skipped_moves`.
