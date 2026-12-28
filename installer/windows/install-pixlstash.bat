@@ -81,6 +81,10 @@ if errorlevel 1 (
     exit /b 1
 )
 
+:: Installed, so the wheel is no longer needed. An older release run over this
+:: one installs the newest-dated wheel here, which must then be its own.
+del /q "%WHEEL_DIR%\pixlstash-*.whl"
+
 echo.
 echo PixlStash installation completed successfully.
 exit /b 0

@@ -112,3 +112,11 @@ def test_the_windows_installer_clears_out_the_previous_wheel():
     script = (REPO_ROOT / "installer/windows/PixlStash.iss").read_text("utf-8")
     cleared = script.split("[InstallDelete]", 1)[-1].split("[Files]", 1)[0]
     assert r'Name: "{app}\dist\pixlstash-*.whl"' in cleared
+
+
+def test_the_windows_install_script_keeps_no_wheel_once_installed():
+    """Releases before 2.1.2 do not clear ``dist``, so a wheel kept there is
+    installed again when one of them is run to go back a version."""
+    script = (REPO_ROOT / "installer/windows/install-pixlstash.bat").read_text("utf-8")
+    after_pip = script.split("echo Error: pip install failed.", 1)[-1]
+    assert r'del /q "%WHEEL_DIR%\pixlstash-*.whl"' in after_pip
