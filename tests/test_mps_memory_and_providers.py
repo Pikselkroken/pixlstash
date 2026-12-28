@@ -404,10 +404,13 @@ def test_a_cuda_session_gets_its_cuda_libraries_loaded_first(
 ):
     """Torch does not load ``libcurand`` on Linux, and ORT cannot start without it."""
     calls = []
-    fake = types.SimpleNamespace(preload_dlls=lambda: calls.append("loaded"))
+    fake = types.SimpleNamespace(
+        preload_dlls=lambda directory=None: calls.append(directory)
+    )
     monkeypatch.setitem(sys.modules, "onnxruntime", fake)
     onnx_execution_providers(device, available)
-    assert len(calls) == loads
+    # "" is the nvidia wheels; the default can be an installed PyTorch's folder.
+    assert calls == [""] * loads
 
 
 def test_an_onnx_runtime_without_preload_still_gets_cuda(monkeypatch, caplog):
@@ -421,7 +424,7 @@ def test_an_onnx_runtime_without_preload_still_gets_cuda(monkeypatch, caplog):
 
 
 def test_a_failed_preload_still_gets_cuda(monkeypatch, caplog):
-    def fail():
+    def fail(directory=None):
         raise OSError("libcurand.so.10: cannot open shared object file")
 
     monkeypatch.setitem(
@@ -1220,7 +1223,10 @@ def test_a_provider_that_cannot_load_says_why(tmp_path, caplog):
     """What ``preload_dlls`` printed goes to the log; the loader's own error,
     which names the missing library, is the answer."""
 
-    def preload():
+    asked = []
+
+    def preload(directory=None):
+        asked.append(directory)
         print("Failed to load libcublasLt.so.13: not found")
 
     ort = _ort_package(tmp_path, provider_bytes=b"not a library", preload=preload)
@@ -1228,6 +1234,7 @@ def test_a_provider_that_cannot_load_says_why(tmp_path, caplog):
     with caplog.at_level("INFO"):
         reason = accelerator.load_cuda_libraries(ort)
 
+    assert asked == [""]
     assert reason and "libonnxruntime_providers_cuda.so" in reason
     assert "preload_dlls: Failed to load libcublasLt.so.13" in caplog.text
 
@@ -1242,7 +1249,7 @@ def test_a_provider_that_loads_is_ready_even_when_preloading_fails(tmp_path, cap
     with open(libm, "rb") as fh:
         library = fh.read()
 
-    def preload():
+    def preload(directory=None):
         raise RuntimeError("Invalid parameter of directory")
 
     ort = _ort_package(tmp_path, provider_bytes=library, preload=preload)

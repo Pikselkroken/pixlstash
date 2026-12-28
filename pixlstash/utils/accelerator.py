@@ -775,7 +775,7 @@ def _load_onnx_cuda_libraries() -> None:
         )
         return
     try:
-        preload()
+        preload(directory="")  # see load_cuda_libraries
     except Exception as exc:  # noqa: BLE001 - a failed preload must not stop the session
         logger.warning(
             "Could not preload the CUDA libraries for ONNX Runtime %s; the "
@@ -958,7 +958,9 @@ def load_cuda_libraries(ort) -> str | None:
     the onnxruntime package, which the README's pip command and the desktop's
     GPU download install, and otherwise from the system's library path, which
     is where the GPU Docker image has them. It prints what it could not load,
-    so its output is sent to the log.
+    so its output is sent to the log. ``directory=""`` names those wheels: the
+    default on Windows is the ``torch/lib`` of an installed PyTorch for the
+    same CUDA, which has no cuBLAS or cuDNN from PyTorch 2.16 on.
 
     Then the provider library itself is opened, which fails naming any library
     still missing. Opening it starts no CUDA context, so this costs no GPU
@@ -975,7 +977,7 @@ def load_cuda_libraries(ort) -> str | None:
         printed = io.StringIO()
         try:
             with contextlib.redirect_stdout(printed):
-                preload()
+                preload(directory="")
         except Exception as exc:
             logger.warning("onnxruntime.preload_dlls() failed: %s", exc)
         for line in printed.getvalue().splitlines():
