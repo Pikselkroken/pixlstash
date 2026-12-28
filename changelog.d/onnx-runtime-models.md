@@ -23,9 +23,8 @@
   than that, descriptions, Segment and text reading run on the CPU.
   The default limit is 4 GB on cards with up to 8 GB. On such a card, Large
   fine-tuned runs on the CPU, which is slower, unless you raise the limit to
-  6 GB. On cards with less than 8 GB the setting stops at 4 GB, so Large
-  fine-tuned always runs on the CPU there. Some cards sold as 8 GB report
-  slightly less and are treated the same way.
+  6 GB. On cards with 6 GB the setting stops at 4 GB, so Large fine-tuned
+  always runs on the CPU there.
 - Fixed: Segment and text reading waited forever when the model needed more
   memory than the VRAM limit allows. They now run on the CPU, as descriptions
   already did.
