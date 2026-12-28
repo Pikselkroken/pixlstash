@@ -145,9 +145,10 @@ class PixlStashTaggerService:
             checkpoint, meta.json, and revision sidecar are constructed
             internally from ``model_dir`` and this class's filename constants.
         batch_size_fn: Callable that returns the current batch size cap.
-        cpu_int8: On the CPU, run the int8 graph: 1.3 times faster and a
-            quarter of the weights' memory, at the cost of a few tags near
-            their thresholds changing. See ``build_int8_tagger``.
+        cpu_int8: On the CPU, run the int8 graph: a quarter of the weights'
+            memory, and 1.3 times faster on a CPU with VNNI instructions, at
+            the cost of a few tags near their thresholds changing. See
+            ``build_int8_tagger``.
     """
 
     def __init__(
