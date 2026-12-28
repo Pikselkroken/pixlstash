@@ -34,11 +34,13 @@ def _service(**kwargs) -> Florence2Service:
 class _FakeOnnx:
     """Stands in for :class:`Florence2Onnx`; records the providers it got.
 
-    ``fail_on`` names a provider whose sessions refuse to build.
+    ``fail_on`` names a provider whose sessions refuse to build. ``only_cpu``
+    has every session open on the CPU, whatever was asked for.
     """
 
     built: list = []
     fail_on: str | None = None
+    only_cpu = False
 
     def __init__(self, paths, providers, stage_depths, text_providers=None):
         names = [p if isinstance(p, str) else p[0] for p in providers]
@@ -53,7 +55,7 @@ class _FakeOnnx:
 
     @property
     def providers(self):
-        return self.vision
+        return ["CPUExecutionProvider"] if _FakeOnnx.only_cpu else self.vision
 
 
 @pytest.fixture
@@ -61,6 +63,7 @@ def fake_onnx(monkeypatch):
     """Load the service without model files, under a chosen provider list."""
     _FakeOnnx.built = []
     _FakeOnnx.fail_on = None
+    _FakeOnnx.only_cpu = False
     monkeypatch.setattr(florence2, "Florence2Onnx", _FakeOnnx)
     monkeypatch.setattr(
         florence2, "hub_files_local_first", lambda repo, files, rev: list(files)
@@ -199,8 +202,26 @@ class TestDeviceFallback:
         svc.ensure_ready()
 
         assert svc.is_loaded()
+        assert len(_FakeOnnx.built) == 1
         assert svc._model_device == "cpu"
         assert svc._last_fallback_reason.startswith("cuda_unavailable:")
+
+    def test_a_card_that_opens_no_session_gets_the_cpu_model(self, fake_onnx, caplog):
+        """ONNX Runtime can open a session on the CPU where CUDA was asked
+        for. That session holds the graph for the card, in float16."""
+        fake_onnx(["CUDAExecutionProvider", "CPUExecutionProvider"])
+        _FakeOnnx.only_cpu = True
+        svc = Florence2Service(device="cuda")
+        with caplog.at_level("WARNING"):
+            svc.ensure_ready()
+
+        card, cpu = _FakeOnnx.built
+        assert card.vision[0] == "CUDAExecutionProvider"
+        assert cpu.vision == cpu.text == ["CPUExecutionProvider"]
+        assert svc._model is cpu
+        assert svc._model_device == "cpu"
+        assert svc._last_fallback_reason.startswith("cuda_unavailable:")
+        assert "[FLORENCE_FALLBACK] cuda_unavailable" in caplog.text
 
     def test_a_gpu_that_cannot_build_the_sessions_falls_back_to_cpu(self, fake_onnx):
         fake_onnx(["CUDAExecutionProvider", "CPUExecutionProvider"])

@@ -30,6 +30,7 @@ from pixlstash.utils.accelerator import (
     normalise_device,
     onnx_execution_providers,
     onnx_run_failures,
+    runs_on_cpu,
     without_shape_compiling,
 )
 from pixlstash.utils.model_utils import hub_files_local_first
@@ -68,7 +69,7 @@ FLORENCE_MODEL_VARIANTS: dict[str, dict] = {
         "loaded_mb": 1330,
         "answer_mb": 100,
         "stage_depths": (1, 1, 9, 1),
-        "label": "Base (0.23B, ~1.1 GB)",
+        "label": "Base (0.23B, ~0.5 GB)",
     },
     "large-ft": {
         "model": "onnx-community/Florence-2-large-ft",
@@ -77,7 +78,7 @@ FLORENCE_MODEL_VARIANTS: dict[str, dict] = {
         "loaded_mb": 3270,
         "answer_mb": 250,
         "stage_depths": (1, 1, 9, 1),
-        "label": "Large fine-tuned (0.77B, ~3.3 GB)",
+        "label": "Large fine-tuned (0.77B, ~1.6 GB)",
     },
 }
 DEFAULT_FLORENCE_VARIANT = "base"
@@ -809,6 +810,12 @@ class Florence2Service:
                     f"(asked for {providers})"
                 ),
             )
+            if not runs_on_cpu(providers):
+                # What was opened is meant for the card: weights in float16,
+                # and options that keep far more memory on the CPU.
+                del model
+                self._load("cpu")
+                return
             loaded_on = "cpu"
         self._model = model
         self._model_device = loaded_on

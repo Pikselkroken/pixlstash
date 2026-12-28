@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import json
 from pathlib import Path
+from types import SimpleNamespace
 
 import numpy as np
 import onnx
@@ -17,7 +18,10 @@ import onnxruntime as ort
 import pytest
 from onnx import TensorProto, helper, numpy_helper
 from PIL import Image
+from tokenizers import Tokenizer
+from tokenizers.models import WordLevel
 
+from pixlstash.inference.graphs.float16 import run_in_float32
 from pixlstash.tagger_plugins import florence2_runtime as runtime
 from pixlstash.tagger_plugins.florence2 import (
     DEFAULT_FLORENCE_VARIANT,
@@ -30,6 +34,8 @@ from pixlstash.utils.model_utils import hub_files_local_first
 REPO_ROOT = Path(__file__).resolve().parent.parent
 REFERENCE = Path(__file__).parent / "regression" / "florence2_reference.json"
 CASES = json.loads(REFERENCE.read_text(encoding="utf-8"))["cases"]
+CPU = ["CPUExecutionProvider"]
+CUDA = [("CUDAExecutionProvider", {}), "CPUExecutionProvider"]
 
 # One of each task on the base model. Picked to stay near 20 s on a CPU.
 GENERATED = [
@@ -136,16 +142,19 @@ class _Opened(Exception):
     """Raised by the fake session, with what it was asked to open."""
 
 
-def _open_vision_graph(path: Path, monkeypatch, names) -> onnx.ModelProto:
-    """The graph the vision session opens, from an export at *path* that holds
-    the constants *names*, each with the wrong value of the first stage."""
+def _open_vision_graph(
+    path: Path, monkeypatch, names, providers: list = CUDA
+) -> onnx.ModelProto:
+    """The graph the vision session opens on *providers*, from an export at
+    *path* that holds the constants *names*, each with the wrong value of the
+    first stage."""
     names = list(names)
-    wrong = np.array(1 / 56, dtype=np.float32)
+    wrong = np.array(1 / 56, dtype=np.float16)
     graph = helper.make_graph(
         [helper.make_node("Sum", names, ["out"])],
         "vision",
         [],
-        [helper.make_tensor_value_info("out", TensorProto.FLOAT, [])],
+        [helper.make_tensor_value_info("out", TensorProto.FLOAT16, [])],
         [numpy_helper.from_array(wrong, name) for name in names],
     )
     onnx.save(helper.make_model(graph), path)
@@ -155,13 +164,9 @@ def _open_vision_graph(path: Path, monkeypatch, names) -> onnx.ModelProto:
 
     monkeypatch.setattr(ort, "InferenceSession", opened)
     with pytest.raises(_Opened) as caught:
-        runtime.Florence2Onnx(
-            [str(path), "", "", "", ""], ["CPUExecutionProvider"], (1, 1, 9, 1)
-        )
+        runtime.Florence2Onnx([str(path), "", "", "", ""], providers, (1, 1, 9, 1))
     (source,) = caught.value.args
-    if isinstance(source, bytes):
-        return onnx.load_model_from_string(source)
-    return onnx.load(source)
+    return onnx.load_model_from_string(source)
 
 
 def test_the_vision_session_opens_a_graph_that_holds_the_scales(tmp_path, monkeypatch):
@@ -174,8 +179,35 @@ def test_the_vision_session_opens_a_graph_that_holds_the_scales(tmp_path, monkey
     graph = _open_vision_graph(path, monkeypatch, want).graph
 
     got = {t.name: numpy_helper.to_array(t) for t in graph.initializer}
-    assert got == {name: np.float32(scale) for name, scale in want.items()}
-    assert {value.dtype for value in got.values()} == {np.dtype(np.float32)}
+    assert got == {name: np.float16(scale) for name, scale in want.items()}
+    assert {value.dtype for value in got.values()} == {np.dtype(np.float16)}
+
+
+@pytest.mark.parametrize(
+    "providers, element, casts",
+    [
+        (CUDA, TensorProto.FLOAT16, 0),
+        (CPU, TensorProto.FLOAT, 12),
+        (
+            [("CoreMLExecutionProvider", {}), "CPUExecutionProvider"],
+            TensorProto.FLOAT,
+            12,
+        ),
+    ],
+    ids=["cuda", "cpu", "coreml"],
+)
+def test_only_cuda_computes_in_float16(
+    tmp_path, monkeypatch, providers, element, casts
+):
+    """ONNX Runtime's CPU provider can compute few operators in float16, and
+    CoreML gives it the ones it does not take."""
+    names = runtime.channel_attention_scales((1, 1, 9, 1))
+    path = tmp_path / "vision_encoder.onnx"
+
+    graph = _open_vision_graph(path, monkeypatch, names, providers).graph
+
+    assert graph.output[0].type.tensor_type.elem_type == element
+    assert [node.op_type for node in graph.node].count("Cast") == casts
 
 
 def test_coreml_compiles_each_vision_encoder_under_its_own_key(tmp_path, monkeypatch):
@@ -202,6 +234,155 @@ def test_a_vision_graph_without_one_of_the_scales_is_refused(tmp_path, monkeypat
 
     with pytest.raises(ValueError, match=first):
         _open_vision_graph(tmp_path / "vision_encoder.onnx", monkeypatch, rest)
+
+
+PAST = [
+    f"past_key_values.0.{side}.{part}"
+    for side in ("decoder", "encoder")
+    for part in ("key", "value")
+]
+DECODER_OUTPUTS = [
+    "logits",
+    *(name.replace("past_key_values.", "present.") for name in PAST),
+]
+
+
+def _float16_decoder() -> onnx.ModelProto:
+    """A decoder of one layer with no weights, wrong in the way the published
+    float16 file is: both branches make ``graph_output_cast_N`` and still
+    declare ``logits`` and the others as their outputs.
+
+    A row's cache is the list of the embeddings it was fed, and its logits are
+    the last of them. Its fixed keys and values are the picture's."""
+    made = [f"graph_output_cast_{i}" for i in range(len(DECODER_OUTPUTS))]
+
+    def branch(name: str, fixed: list) -> onnx.GraphProto:
+        nodes = [
+            helper.make_node("Unsqueeze", ["inputs_embeds.16", "one"], ["token"]),
+            helper.make_node("Concat", [f"{PAST[0]}.16", "token"], [made[1]], axis=2),
+            helper.make_node("Concat", [f"{PAST[1]}.16", "token"], [made[2]], axis=2),
+            helper.make_node("Squeeze", [made[1], "one"], [made[0]]),
+            *fixed,
+        ]
+        outputs = [
+            helper.make_tensor_value_info(output, TensorProto.FLOAT, None)
+            for output in DECODER_OUTPUTS
+        ]
+        return helper.make_graph(nodes, name, [], outputs)
+
+    first = [
+        helper.make_node("Unsqueeze", ["encoder_hidden_states.16", "one"], [output])
+        for output in made[3:]
+    ]
+    cached = [
+        helper.make_node("Identity", [f"{name}.16"], [output])
+        for name, output in zip(PAST[2:], made[3:])
+    ]
+    floats = {
+        "inputs_embeds": ["rows", "new", 2],
+        "encoder_hidden_states": ["rows", "picture", 2],
+        **{name: ["rows", 1, f"{name}.length", 2] for name in PAST},
+    }
+    graph = helper.make_graph(
+        [
+            *(
+                helper.make_node("Cast", [n], [f"{n}.16"], to=TensorProto.FLOAT16)
+                for n in floats
+            ),
+            helper.make_node(
+                "If",
+                ["use_cache_branch"],
+                made,
+                then_branch=branch("cached", cached),
+                else_branch=branch("first", first),
+            ),
+            *(
+                helper.make_node("Cast", [name], [output], to=TensorProto.FLOAT)
+                for name, output in zip(made, DECODER_OUTPUTS)
+            ),
+        ],
+        "decoder",
+        [
+            *(
+                helper.make_tensor_value_info(name, TensorProto.FLOAT, shape)
+                for name, shape in floats.items()
+            ),
+            helper.make_tensor_value_info(
+                "encoder_attention_mask", TensorProto.INT64, ["rows", "picture"]
+            ),
+            helper.make_tensor_value_info("use_cache_branch", TensorProto.BOOL, [1]),
+        ],
+        [
+            helper.make_tensor_value_info(output, TensorProto.FLOAT, None)
+            for output in DECODER_OUTPUTS
+        ],
+        [numpy_helper.from_array(np.array([1]), "one")],
+    )
+    return helper.make_model(
+        graph, ir_version=8, opset_imports=[helper.make_opsetid("", 14)]
+    )
+
+
+def test_the_published_decoder_opens_once_its_outputs_are_corrected(tmp_path):
+    """Wrong if ONNX Runtime still refuses the file, or if a branch hands out
+    its results in another order than the graph lists them."""
+    path = tmp_path / "decoder.onnx"
+    onnx.save(_float16_decoder(), path)
+    with pytest.raises(Exception, match="outer scope value"):
+        ort.InferenceSession(str(path), providers=CPU)
+
+    model = runtime.corrected_decoder(str(path))
+    # In float16, as CUDA gets it, then in float32, as it runs elsewhere.
+    ort.InferenceSession(model.SerializeToString(), providers=CPU)
+    model = run_in_float32(model)
+    session = ort.InferenceSession(model.SerializeToString(), providers=CPU)
+
+    empty = np.zeros((1, 1, 0, 2), np.float32)
+    token = np.array([[[3, 4]]], np.float32)
+    picture = np.array([[[5, 6], [7, 8]]], np.float32)
+    logits, key, _, fixed, _ = session.run(
+        None,
+        {
+            **dict.fromkeys(PAST, empty),
+            "inputs_embeds": token,
+            "encoder_hidden_states": picture,
+            "encoder_attention_mask": np.ones((1, 2), np.int64),
+            "use_cache_branch": np.array([False]),
+        },
+    )
+    assert np.array_equal(logits, token)
+    assert np.array_equal(key, token[None])
+    assert np.array_equal(fixed, picture[None])
+
+
+def _name_the_outputs(choice: onnx.NodeProto) -> None:
+    for attribute in choice.attribute:
+        for output, name in zip(attribute.g.output, choice.output):
+            output.name = name
+
+
+def _swap_two_outputs(choice: onnx.NodeProto) -> None:
+    choice.output[1], choice.output[2] = choice.output[2], choice.output[1]
+
+
+def _make_another_output(choice: onnx.NodeProto) -> None:
+    choice.attribute[0].g.node[1].output[0] = "other"
+
+
+@pytest.mark.parametrize(
+    "change", [_name_the_outputs, _swap_two_outputs, _make_another_output]
+)
+def test_a_decoder_that_is_wrong_in_another_way_is_refused(tmp_path, change):
+    """A new export must be looked at. Renamed blindly, it could open and hand
+    out keys as values."""
+    model = _float16_decoder()
+    (choice,) = (node for node in model.graph.node if node.op_type == "If")
+    change(choice)
+    path = tmp_path / "decoder.onnx"
+    onnx.save(model, path)
+
+    with pytest.raises(ValueError, match="is not the Florence-2 decoder"):
+        runtime.corrected_decoder(str(path))
 
 
 def test_preprocessing_is_a_square_bicubic_resize_then_imagenet_normalising():
@@ -297,11 +478,12 @@ def test_generation_matches_torch(base_model, variant, image, task):
     _check_generation(base_model, variant, image, task)
 
 
-def test_the_vision_session_lets_go_of_the_graph_it_opened(base_model):
+@pytest.mark.parametrize("name", ["_vision", "_encoder", "_decoder"])
+def test_a_session_lets_go_of_the_graph_it_opened(base_model, name):
     """Wrong if the graph handed to ONNX Runtime stays in RAM next to ONNX
-    Runtime's own copy, 0.4 GB for Base and 1.4 GB for Large."""
-    held = [v for v in vars(base_model._vision).values() if isinstance(v, bytes)]
-    assert held == []
+    Runtime's own copy, 0.5 GB for Base and 1.5 GB for Large in all."""
+    session = getattr(base_model, name)
+    assert [v for v in vars(session).values() if isinstance(v, bytes)] == []
 
 
 def test_no_session_repeats_a_failed_run_on_the_cpu_by_itself(base_model):
@@ -311,23 +493,75 @@ def test_no_session_repeats_a_failed_run_on_the_cpu_by_itself(base_model):
         assert getattr(base_model, name)._enable_fallback is False, name
 
 
-def test_only_the_encoders_grow_their_arena_by_exact_blocks(monkeypatch):
+class _Session:
+    """Stands in for an ONNX Runtime session, on the providers asked for."""
+
+    def __init__(self, _model, sess_options, providers):
+        self.asked = providers
+
+    def get_providers(self) -> list[str]:
+        return [p if isinstance(p, str) else p[0] for p in self.asked]
+
+    def get_inputs(self) -> list:
+        return [SimpleNamespace(name=name, shape=["rows", 1, 0, 2]) for name in PAST]
+
+    def disable_fallback(self) -> None:
+        pass
+
+
+def _small_model(folder: Path, providers: list) -> runtime.Florence2Onnx:
+    """The runtime around graphs of a few nodes, in place of the real files."""
+    scales = runtime.channel_attention_scales((1, 1, 9, 1))
+    vision = helper.make_graph(
+        [helper.make_node("Sum", list(scales), ["out"])],
+        "vision",
+        [],
+        [helper.make_tensor_value_info("out", TensorProto.FLOAT16, [])],
+        [numpy_helper.from_array(np.array(0, np.float16), name) for name in scales],
+    )
+    # Token t is embedded as [t, 10 t].
+    table = np.arange(40, dtype=np.float32)[:, None] * np.float32([1, 10])
+    embed = helper.make_graph(
+        [helper.make_node("Gather", ["table", "input_ids"], ["inputs_embeds"])],
+        "embed",
+        [helper.make_tensor_value_info("input_ids", TensorProto.INT64, ["r", "n"])],
+        [helper.make_tensor_value_info("inputs_embeds", TensorProto.FLOAT, None)],
+        [numpy_helper.from_array(table, "table")],
+    )
+    encoder = helper.make_graph(
+        [helper.make_node("Identity", ["inputs_embeds"], ["last_hidden_state"])],
+        "encoder",
+        [helper.make_tensor_value_info("inputs_embeds", TensorProto.FLOAT, None)],
+        [helper.make_tensor_value_info("last_hidden_state", TensorProto.FLOAT, None)],
+    )
+    paths = []
+    for graph in (vision, embed, encoder):
+        paths.append(str(folder / f"{graph.name}.onnx"))
+        model = helper.make_model(
+            graph, ir_version=8, opset_imports=[helper.make_opsetid("", 14)]
+        )
+        onnx.save(model, paths[-1])
+    paths.append(str(folder / "decoder.onnx"))
+    onnx.save(_float16_decoder(), paths[-1])
+    paths.append(str(folder / "tokenizer.json"))
+    Tokenizer(WordLevel({"<unk>": 0}, unk_token="<unk>")).save(paths[-1])
+    return runtime.Florence2Onnx(paths, providers, (1, 1, 9, 1))
+
+
+def test_only_the_encoders_grow_their_arena_by_exact_blocks(tmp_path, monkeypatch):
     """The decoder's cache is a little larger at every step, so exact blocks
-    never fit again and one long answer fills a 4 GB card."""
-    options = []
-    open_session = ort.InferenceSession
-
-    def opened(model, sess_options, providers):
-        options.append(providers[0][1])
-        return open_session(model, providers=["CPUExecutionProvider"])
-
-    monkeypatch.setattr(ort, "InferenceSession", opened)
+    never fit again and one long answer fills a 4 GB card. The token table is
+    one lookup and stays off the card."""
+    monkeypatch.setattr(ort, "InferenceSession", _Session)
     given = {"gpu_mem_limit": 7}
-    _base_model([("CUDAExecutionProvider", given), "CPUExecutionProvider"])
+
+    model = _small_model(tmp_path, [("CUDAExecutionProvider", given), *CPU])
 
     exact = {**given, "arena_extend_strategy": "kSameAsRequested"}
-    # Vision encoder, token table, text encoder, decoder.
-    assert options == [exact, given, exact, given]
+    assert model._vision.asked == [("CUDAExecutionProvider", exact), *CPU]
+    assert model._embed.asked == CPU
+    assert model._encoder.asked == [("CUDAExecutionProvider", exact), *CPU]
+    assert model._decoder.asked == [("CUDAExecutionProvider", given), *CPU]
 
 
 def test_the_vision_encoder_gets_one_picture_at_a_time(base_model, monkeypatch):

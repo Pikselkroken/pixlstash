@@ -3,11 +3,14 @@
 The weights are the ``onnx-community`` exports of Microsoft's Florence-2
 checkpoints, split into four graphs: the vision encoder, the token embedding,
 the text encoder and the decoder (with and without a key/value cache, merged
-into one file). Everything ``transformers`` did around them is here, step for
-step: the prompt each task token stands for, the 768 x 768 bicubic resize,
-greedy and beam search with the checkpoint's own generation settings, and the
-parsing of ``<loc_N>`` tokens into boxes. ``tests/regression/`` holds the
-token ids the torch version generated, and the tests check against them.
+into one file). They hold the weights in float16, as Microsoft published them.
+CUDA runs them so; every other provider gets a graph that computes in float32.
+
+Everything ``transformers`` did around them is here, step for step: the prompt
+each task token stands for, the 768 x 768 bicubic resize, greedy and beam
+search with the checkpoint's own generation settings, and the parsing of
+``<loc_N>`` tokens into boxes. ``tests/regression/`` holds the token ids the
+torch version generated, and the tests check against them.
 
 Nothing here imports torch. onnxruntime and tokenizers are imported when a
 model is loaded, not when the module is.
@@ -19,6 +22,7 @@ import hashlib
 import logging
 import re
 from dataclasses import dataclass
+from typing import TYPE_CHECKING
 
 import numpy as np
 from PIL import Image
@@ -31,6 +35,9 @@ from pixlstash.utils.accelerator import (
     shrink_after_run,
 )
 
+if TYPE_CHECKING:
+    import onnx
+
 logger = logging.getLogger(__name__)
 
 #: The files one variant needs, in the order :class:`Florence2Onnx` takes them.
@@ -38,10 +45,10 @@ logger = logging.getLogger(__name__)
 #: on this file: a change here must come with a revision bump or a new key in
 #: ``.github/actions/model-cache/action.yml``.
 ONNX_FILES = (
-    "onnx/vision_encoder.onnx",
-    "onnx/embed_tokens.onnx",
-    "onnx/encoder_model.onnx",
-    "onnx/decoder_model_merged.onnx",
+    "onnx/vision_encoder_fp16.onnx",
+    "onnx/embed_tokens_fp16.onnx",
+    "onnx/encoder_model_fp16.onnx",
+    "onnx/decoder_model_merged_fp16.onnx",
     "tokenizer.json",
 )
 
@@ -164,7 +171,9 @@ def construct_prompt(text: str) -> str:
     return text
 
 
-def corrected_vision_encoder(path: str, stage_depths: tuple[int, ...]) -> bytes:
+def corrected_vision_encoder(
+    path: str, stage_depths: tuple[int, ...]
+) -> onnx.ModelProto:
     """The vision encoder at *path* with the right channel-attention scales.
 
     The constants are changed in the graph, before ONNX Runtime sees it. Its
@@ -180,11 +189,11 @@ def corrected_vision_encoder(path: str, stage_depths: tuple[int, ...]) -> bytes:
     bytes HuggingFace published.
 
     Args:
-        path: The export's ``vision_encoder.onnx``.
+        path: The export's vision encoder.
         stage_depths: As for :func:`channel_attention_scales`.
 
     Returns:
-        The graph and its weights, for ``InferenceSession``.
+        The graph and its weights.
 
     Raises:
         ValueError: The graph lacks one of the constants. Without it every
@@ -192,7 +201,7 @@ def corrected_vision_encoder(path: str, stage_depths: tuple[int, ...]) -> bytes:
     """
     # Local imports: see backend_architecture §3, "ML import discipline".
     import onnx
-    from onnx import numpy_helper
+    from onnx import helper, numpy_helper
 
     from pixlstash.inference.graphs.builder import FixedShapeSessions, set_metadata
 
@@ -204,7 +213,8 @@ def corrected_vision_encoder(path: str, stage_depths: tuple[int, ...]) -> bytes:
     for tensor in model.graph.initializer:
         scale = scales.pop(tensor.name, None)
         if scale is not None:
-            value = np.array(scale, dtype=np.float32)
+            dtype = helper.tensor_dtype_to_np_dtype(tensor.data_type)
+            value = np.array(scale, dtype=dtype)
             tensor.CopyFrom(numpy_helper.from_array(value, tensor.name))
     if scales:
         raise ValueError(
@@ -212,7 +222,56 @@ def corrected_vision_encoder(path: str, stage_depths: tuple[int, ...]) -> bytes:
             f"it has no constant {', '.join(scales)}"
         )
     set_metadata(model, FixedShapeSessions.CACHE_KEY, key)
-    return model.SerializeToString()
+    return model
+
+
+def corrected_decoder(path: str) -> onnx.ModelProto:
+    """The decoder at *path* with the outputs of its two branches named right.
+
+    The graph is one ``If``: a branch for the first token and one that reads
+    the cache. The tool that turned the export into float16 gave what both
+    branches make a new name, and left the old names in their lists of
+    outputs. ONNX Runtime does not open such a file: "Subgraph output (logits)
+    is an outer scope value being returned directly". The ``If`` node lists the
+    new names in the same order, so they are copied from there.
+
+    Args:
+        path: The export's merged decoder.
+
+    Returns:
+        The graph and its weights.
+
+    Raises:
+        ValueError: The file is not wrong in exactly this way. A new export
+            needs a look before anything in it is renamed.
+    """
+    # Local import: see backend_architecture §3, "ML import discipline".
+    import onnx
+
+    model = onnx.load(path)
+    names = [output.name for output in model.graph.output]
+    choices = [node for node in model.graph.node if node.op_type == "If"]
+    branches = [attribute.g for node in choices for attribute in node.attribute]
+    made = [name for node in choices for name in node.output]
+    casts = {n.input[0]: n.output[0] for n in model.graph.node if n.op_type == "Cast"}
+    if (
+        len(branches) != 2
+        or [casts.get(name) for name in made] != names
+        or any(
+            [output.name for output in branch.output] != names
+            or not {*made} <= {name for node in branch.node for name in node.output}
+            for branch in branches
+        )
+    ):
+        raise ValueError(
+            f"{path} is not the Florence-2 decoder this version knows: its two "
+            "branches do not declare their outputs the way the published file does"
+        )
+    for branch in branches:
+        for output, name in zip(branch.output, made, strict=True):
+            output.name = name
+            output.type.tensor_type.elem_type = onnx.TensorProto.FLOAT16
+    return model
 
 
 def preprocess_image(image: Image.Image) -> np.ndarray:
@@ -387,8 +446,9 @@ class Florence2Onnx:
         providers: The ONNX Runtime provider list for the vision encoder.
         stage_depths: Blocks per DaViT stage, for
             :func:`channel_attention_scales`.
-        text_providers: The provider list for the embedding, the text encoder
-            and the decoder; *providers* when not given.
+        text_providers: The provider list for the text encoder and the
+            decoder; *providers* when not given. The token embedding is one
+            table lookup, so it always stays on the CPU.
     """
 
     def __init__(
@@ -399,10 +459,18 @@ class Florence2Onnx:
         text_providers: list | None = None,
     ) -> None:
         # Local imports: see backend_architecture §3, "ML import discipline".
+        import onnx
         import onnxruntime as ort
         from tokenizers import Tokenizer
 
-        def open_session(model: str | bytes, providers: list):
+        from pixlstash.inference.graphs.float16 import run_in_float32
+
+        def open_session(model: str | onnx.ModelProto, providers: list):
+            if not isinstance(model, str):
+                # Only CUDA can compute all of it in float16.
+                if providers[0][0] != "CUDAExecutionProvider":
+                    run_in_float32(model)
+                model = model.SerializeToString()
             session = ort.InferenceSession(
                 model,
                 sess_options=_session_options(ort, providers),
@@ -413,7 +481,7 @@ class Florence2Onnx:
             # that. The service moves to the CPU itself, and logs it.
             session.disable_fallback()
             # Its Python class keeps a model opened from memory only for that
-            # fallback: 0.4 to 1.4 GB, next to ONNX Runtime's own copy.
+            # fallback: up to 0.7 GB, next to ONNX Runtime's own copy.
             session._model_bytes = None
             return session
 
@@ -423,11 +491,13 @@ class Florence2Onnx:
             corrected_vision_encoder(vision, stage_depths),
             exact_arena_growth(providers),
         )
-        self._embed = open_session(embed, text_providers)
+        self._embed = open_session(embed, ["CPUExecutionProvider"])
+        self._encoder = open_session(
+            onnx.load(encoder), exact_arena_growth(text_providers)
+        )
         # Not the decoder: its cache is a little larger at every step, so an
         # exact block never fits the next one, and a long answer fills the card.
-        self._encoder = open_session(encoder, exact_arena_growth(text_providers))
-        self._decoder = open_session(decoder, text_providers)
+        self._decoder = open_session(corrected_decoder(decoder), text_providers)
         self._tokenizer = Tokenizer.from_file(tokenizer)
         names = [i.name for i in self._decoder.get_inputs()]
         self._past_names = [n for n in names if n.startswith("past_key_values.")]

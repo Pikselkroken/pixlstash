@@ -49,7 +49,7 @@ from PIL import Image
 REPO = Path(__file__).resolve().parent.parent
 
 #: Run by default. ``depth_pro`` takes about a minute per picture on a CPU and
-#: up to 7 GB, and ``florence_large`` downloads 3.3 GB, so they are opt-in.
+#: up to 7 GB, and ``florence_large`` downloads 1.6 GB, so they are opt-in.
 DEFAULT_MODELS = (
     "clip_image",
     "clip_text",
