@@ -59,7 +59,11 @@ from pixlstash.database import DBPriority
 from pixlstash.pixl_logging import get_logger
 from pixlstash.services.model_mover import publish_no_clobber
 from pixlstash.utils.image_processing.image_utils import THUMBNAIL_EXTENSION, ImageUtils
-from pixlstash.utils.path_utils import path_is_within, resolve_path_within
+from pixlstash.utils.path_utils import (
+    may_be_file,
+    path_is_within,
+    resolve_path_within,
+)
 from pixlstash.utils.sql_chunking import SQLITE_ID_CHUNK, chunked
 from pixlstash.utils.library_layout import (
     DEFAULT_LAYOUT,
@@ -867,7 +871,7 @@ def pictures_at_renders(
             cached += [
                 (f"{stem}_thumb{THUMBNAIL_EXTENSION}", path)
                 for path in ImageUtils.legacy_thumbnail_paths(image_root, old_path)
-                if os.path.isfile(path)
+                if may_be_file(path)
             ]
         for stored, path in cached:
             if stored.casefold() in landing_names:
@@ -1530,6 +1534,9 @@ def rename_entity_folders(
                             source,
                         )
                         continue
+                    # Read before the rename: afterwards the disk can no longer
+                    # say which spellings were this folder.
+                    under = _pictures_under(session, root, source)
                     try:
                         os.rename(source, destination)
                     except OSError as exc:
@@ -1542,7 +1549,7 @@ def rename_entity_folders(
                         )
                         continue
                     renamed.append((source, destination))
-                    _repoint_under(session, root, source, destination, image_root)
+                    _repoint_under(session, root, under, destination, image_root)
         if renamed:
             session.commit()
     except BaseException:
@@ -1622,10 +1629,10 @@ def _entry_matching(
     difference destroys pictures. On a case-insensitive filesystem it answers
     yes for a directory really spelled ``summer`` when the layout spells it
     ``Summer`` - ``is_true`` attributes it, so the rename is right to claim it -
-    and ``os.rename`` then renames that real directory. But the rows underneath
-    carry the real spelling, so :func:`_repoint_under` matches none of them and
-    every one of those pictures is left naming a path with no file at it, which
-    ``MissingFilePurgeFinder`` purges within the hour along with its metadata.
+    and ``os.rename`` then renames that real directory. A rename that went on
+    under the layout's spelling would match none of the rows that carry the real
+    one, and leave those pictures naming a path with no file at it, which
+    ``MissingFilePurgeFinder`` purges within the hour along with their metadata.
 
     So resolve the entry the way the truth check compares, and hand back the
     name as it is actually written.
@@ -1696,66 +1703,128 @@ def _directories_at_depth(root: str, depth: int) -> list:
     return level
 
 
+def _tail_under(path: str, directory: str, same: dict) -> Optional[str]:
+    """Return *path* relative to *directory*, or ``None`` if it is not inside.
+
+    Compared the way the disk compares. A row written by a move carries the
+    entity's spelling, and on a case-insensitive filesystem that move may have
+    landed in a folder already there under another one: the row says ``Summer``
+    and the folder is ``summer``. Both paths must be absolute and normalised.
+
+    Args:
+        same: Cache of the spellings already looked up on disk.
+    """
+    if path.startswith(directory + os.sep):
+        return path[len(directory) + 1 :]
+    parts = path.split(os.sep)
+    depth = len(directory.split(os.sep))
+    if len(parts) <= depth:
+        return None
+    spelled = os.sep.join(parts[:depth])
+    if spelled not in same:
+        same[spelled] = _match_key(spelled) == _match_key(
+            directory
+        ) and _is_same_directory(spelled, directory)
+    return os.sep.join(parts[depth:]) if same[spelled] else None
+
+
+def _is_same_directory(left: str, right: str) -> bool:
+    """Whether two spellings reach one directory on this filesystem."""
+    try:
+        return os.path.samefile(left, right)
+    except FileNotFoundError:
+        # The ordinary answer on a case-sensitive filesystem.
+        return False
+    except OSError as exc:
+        logger.warning(
+            "Layout rename: cannot tell whether %s and %s are one folder (%s); "
+            "pictures stored under the first are not repointed.",
+            left,
+            right,
+            exc,
+        )
+        return False
+
+
+def _pictures_under(session: Session, root: LayoutRoot, directory: str) -> list:
+    """Return ``(picture, tail, sidecar_tails)`` for every picture in *directory*.
+
+    Each tail is relative to *directory*. Asked before the directory is
+    renamed, because :func:`_tail_under` needs it on disk under its old name.
+    """
+    # Narrowed on the paths alone: for the library's own root "every picture in
+    # this root" is the whole table, and loading all of it would touch 28,000
+    # rows for the handful under one folder. Compared here and not with LIKE,
+    # because SQLite folds case for ASCII only and knows nothing of composed
+    # accents, so a pattern leaves out rows the disk would find. Both
+    # separators count as one, since an older row may carry the other.
+    # ``_tail_under`` decides.
+    key = _match_key(stored_form(directory, root).replace("\\", "/")) + "/"
+    picture_ids = [
+        picture_id
+        for picture_id, stored in session.exec(
+            select(Picture.id, Picture.file_path).where(
+                Picture.reference_folder_id == root.reference_folder_id
+            )
+        )
+        if stored and _match_key(stored.replace("\\", "/")).startswith(key)
+    ]
+    pictures = [
+        picture
+        for chunk in chunked(picture_ids)
+        for picture in session.exec(
+            select(Picture).where(Picture.id.in_(list(chunk)))
+        ).all()
+    ]
+    same: dict = {}
+    under = []
+    for picture in pictures:
+        source = absolute_path(picture, root)
+        tail = _tail_under(source, directory, same) if source else None
+        if tail is None:
+            continue
+        sidecars = {}
+        for attribute in ("tags_file", "description_file"):
+            sidecar = getattr(picture, attribute, None)
+            if not sidecar:
+                continue
+            sidecar_tail = _tail_under(os.path.abspath(sidecar), directory, same)
+            if sidecar_tail is not None:
+                sidecars[attribute] = sidecar_tail
+        under.append((picture, tail, sidecars))
+    return under
+
+
 def _repoint_under(
     session: Session,
     root: LayoutRoot,
-    old_dir: str,
+    under: list,
     new_dir: str,
     image_root: Optional[str],
 ) -> None:
-    """Rewrite every ``file_path`` under a renamed directory, and journal it.
+    """Rewrite the ``file_path`` of every picture in a renamed directory.
 
     The rows are journalled for the same reason a move is: the scan sees every
     one of these files at a new path and would otherwise read a rename as the
     owner reorganising their library by hand.
+
+    Args:
+        under: What :func:`_pictures_under` returned before the rename.
+        new_dir: Where the directory is now.
     """
-    # Narrowed in SQL rather than walked in Python: for the library's own root
-    # "every picture in this root" is the whole table, and a project rename
-    # would load 28,000 rows to touch the handful under one folder. The LIKE is
-    # a PRE-filter and is allowed to be loose - ``_`` and ``%`` inside a folder
-    # name only widen it - because the containment check below is what actually
-    # decides. Both separators are matched: this module normalises what it
-    # writes, but a row written by something older may carry the other one.
-    stored_prefix = stored_form(old_dir, root)
-    pictures = session.exec(
-        select(Picture)
-        .where(Picture.reference_folder_id == root.reference_folder_id)
-        .where(
-            or_(
-                Picture.file_path.like(f"{stored_prefix}/%"),
-                Picture.file_path.like(f"{stored_prefix}\\%"),
-            )
-        )
-    ).all()
-    # A plain prefix test, not ``path_is_within``: what is being asked here is
-    # "was this file under the directory that was just renamed", and the answer
-    # has to be the same string comparison ``os.path.relpath`` below relies on.
-    prefix = old_dir + os.sep
-    for picture in pictures:
-        source = absolute_path(picture, root)
-        if source is None or not source.startswith(prefix):
-            continue
-        destination = os.path.join(new_dir, os.path.relpath(source, old_dir))
+    for picture, tail, sidecars in under:
         old_stored = picture.file_path
-        picture.file_path = stored_form(destination, root)
-        if not _carry_thumbnail(image_root, old_stored or source, picture.file_path):
+        picture.file_path = stored_form(os.path.join(new_dir, tail), root)
+        if not _carry_thumbnail(image_root, old_stored, picture.file_path):
             picture.thumbnail_width = None
             picture.thumbnail_height = None
-        for attribute in ("tags_file", "description_file"):
-            sidecar = getattr(picture, attribute, None)
-            if sidecar and os.path.abspath(sidecar).startswith(prefix):
-                setattr(
-                    picture,
-                    attribute,
-                    os.path.join(
-                        new_dir, os.path.relpath(os.path.abspath(sidecar), old_dir)
-                    ),
-                )
+        for attribute, sidecar_tail in sidecars.items():
+            setattr(picture, attribute, os.path.join(new_dir, sidecar_tail))
         session.add(picture)
         session.add(
             PictureMove(
                 picture_id=picture.id,
-                old_path=old_stored or source,
+                old_path=old_stored,
                 new_path=picture.file_path,
                 reason=REASON_RENAME,
             )

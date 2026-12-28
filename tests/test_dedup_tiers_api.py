@@ -1408,6 +1408,56 @@ def test_batch_undo_after_auto_stack_returns_every_group():
         _teardown(temp_dir, server)
 
 
+@pytest.mark.parametrize("second_url", [STACK_URL, KEEP_SEPARATE_URL])
+def test_undoing_past_a_cleared_decision_returns_the_group(second_url):
+    """Stack, clear, decide again, then undo all three steps.
+
+    The second decision reuses the verdict row, so undoing the clear has to put
+    the first decision back on it. Otherwise the last undo finds no verdict to
+    reopen: the pictures unstack and the group never returns to the queue.
+    """
+    temp_dir, client, server, ids, _token, _set_id = _env()
+    try:
+        signature = _signature(client)
+        first = client.post(STACK_URL, json={"signature": signature}).json()
+        cleared = client.post(REOPEN_URL, json={"signature": signature})
+        assert cleared.status_code == 200, cleared.text
+        second = client.post(second_url, json={"signature": signature})
+        assert second.status_code == 200, second.text
+
+        def step(action="undo"):
+            response = client.post(f"{API}/operations/{action}", json={})
+            assert response.status_code == 200, response.text
+
+        step()
+        assert _signatures(client) == {signature}
+
+        step()
+        verdict = _verdict_row(server, signature)
+        assert verdict.reopened_at is None
+        assert (verdict.verdict, verdict.batch_id) == ("stacked", first["batch_id"])
+
+        step()
+        assert _run(
+            server, lambda session: [session.get(Picture, pid).stack_id for pid in ids]
+        ) == [None, None, None]
+        assert _signatures(client) == {signature}
+
+        # Redo walks the same three steps forward.
+        step("redo")
+        assert _verdict_row(server, signature).batch_id == first["batch_id"]
+        assert _signatures(client) == set()
+        step("redo")
+        assert _signatures(client) == {signature}
+        step("redo")
+        assert _signatures(client) == set()
+        verdict = _verdict_row(server, signature)
+        assert verdict.reopened_at is None
+        assert verdict.batch_id == second.json()["batch_id"]
+    finally:
+        _teardown(temp_dir, server)
+
+
 def test_an_undo_does_not_reopen_a_group_it_never_touched():
     """The hook is scoped to the undone batch, not to every decided group.
 

@@ -45,7 +45,11 @@ from pixlstash.hub.workflows import (
     input_modes_by_workflow,
     replace_parameter_pins,
 )
-from pixlstash.routes._helpers import require_hub
+from pixlstash.routes._helpers import (
+    open_picture_for,
+    picture_path_for,
+    require_hub,
+)
 from pixlstash.utils.adapter_header import FILE_ADAPTER, FILE_UNKNOWN
 from pixlstash.utils.comfyui_utilities import (
     collect_seed_inputs,
@@ -182,7 +186,6 @@ BUILTIN_RENAMES: dict[str, str] = {
     "Sheet-Qwen-Image-2.1-Reference.json": "Qwen-Image 2.1 Sheet from Reference.json",
     "MiniMax-H3-Image-t2i.json": "MiniMax H3 Image T2I (PixlStash).json",
     "Inpaint-MiniMax-H3-Image.json": "MiniMax H3 Image Inpaint (PixlStash).json",
-    "Sheet-MiniMax-H3-Image.json": "MiniMax H3 Image Sheet (PixlStash).json",
     "Sheet-MiniMax-H3-Image-Reference.json": (
         "MiniMax H3 Image Sheet from Reference (PixlStash).json"
     ),
@@ -207,6 +210,11 @@ BUILTIN_RETIRED: frozenset[str] = frozenset(
         # shipped with.
         "Upscale-2x-RealESRGAN.json",
         "RealESRGAN Upscale 2x.json",
+        # The T2I with a sheet's size and prompt: the sheet step sets both on
+        # every run, and lists the T2I for MiniMax H3 Image. Under both names
+        # it shipped with.
+        "Sheet-MiniMax-H3-Image.json",
+        "MiniMax H3 Image Sheet (PixlStash).json",
     }
 )
 # Prefix on a retired built-in's origin row once it has been handled, so the
@@ -1638,19 +1646,28 @@ def _offered_on_selection(picture_inputs: dict, stored, missing: list) -> bool:
     )
 
 
-def _resolve_picture_file(server, pic_id: int) -> str:
-    """Return the on-disk path for *pic_id*, or raise the matching HTTP error."""
+def _resolve_picture_file(server, pic_id: int, request: Request | None) -> str:
+    """Return the stored path of *pic_id*, or raise the matching HTTP error.
+
+    *request* is the route's, read by ``picture_path_for``; ``None`` for the
+    owner's own reads (the workflow card run), which follow links.
+    """
     pics = server.vault.db.run_immediate_read_task(
         Picture.find, id=pic_id, select_fields=["id", "file_path"]
     )
     if not pics:
         raise HTTPException(status_code=404, detail="Picture not found")
-    file_path = server.vault.library_picture_path(pics[0].file_path)
-    if not file_path:
+    stored = pics[0].file_path
+    allowed = (
+        server.vault.library_picture_path(stored)
+        if request is None
+        else picture_path_for(server.vault, request, stored)
+    )
+    if not allowed:
         raise HTTPException(
             status_code=404, detail="Picture file path could not be resolved"
         )
-    return file_path
+    return stored
 
 
 def _picture_source_origin(server, pic_id: int) -> tuple[bool, str | None]:
@@ -1721,16 +1738,25 @@ def _picture_source_origin(server, pic_id: int) -> tuple[bool, str | None]:
     return False, None
 
 
-def _read_embedded_metadata(server, pic_id: int) -> dict:
-    """The picture file's embedded metadata.
+def _read_embedded_metadata(
+    server, pic_id: int, request: Request | None = None
+) -> dict:
+    """The picture file's embedded metadata, read as :func:`_resolve_picture_file`.
 
     Raises:
         HTTPException: 404 when the picture or its file cannot be resolved,
             500 when the file exists but its metadata cannot be read.
     """
-    file_path = _resolve_picture_file(server, pic_id)
+    file_path = _resolve_picture_file(server, pic_id, request)
     try:
-        return ImageUtils.extract_embedded_metadata(file_path)
+        with open_picture_for(server.vault, request, file_path) as picture_file:
+            return ImageUtils.extract_embedded_metadata(file_path, picture_file)
+    except OSError as exc:
+        # Gone (an offline drive) or refused: read as a file that carries nothing.
+        logger.warning(
+            "[comfyui] Could not open picture id=%s (%s): %s", pic_id, file_path, exc
+        )
+        return {}
     except Exception as exc:
         logger.warning(
             "[comfyui] Failed to read embedded metadata for picture id=%s (%s): %s",
@@ -3916,31 +3942,7 @@ def create_router(server) -> APIRouter:
         except (TypeError, ValueError):
             raise HTTPException(status_code=400, detail="Invalid picture id")
 
-        pics = server.vault.db.run_immediate_read_task(
-            Picture.find, id=pic_id, select_fields=["id", "file_path"]
-        )
-        if not pics:
-            raise HTTPException(status_code=404, detail="Picture not found")
-        pic = pics[0]
-
-        file_path = server.vault.library_picture_path(pic.file_path)
-        if not file_path:
-            raise HTTPException(
-                status_code=404, detail="Picture file path could not be resolved"
-            )
-
-        try:
-            embedded_metadata = ImageUtils.extract_embedded_metadata(file_path)
-        except Exception as exc:
-            logger.warning(
-                "[comfyui] Failed to read embedded metadata for picture id=%s: %s",
-                pic.id,
-                exc,
-            )
-            raise HTTPException(
-                status_code=500, detail="Failed to read embedded metadata"
-            ) from exc
-
+        embedded_metadata = _read_embedded_metadata(server, pic_id, request)
         workflow_info = extract_comfy_workflow_info(embedded_metadata)
         if not workflow_info:
             raise HTTPException(
@@ -4001,7 +4003,7 @@ def create_router(server) -> APIRouter:
         except (TypeError, ValueError):
             raise HTTPException(status_code=400, detail="Invalid picture id")
 
-        embedded_metadata = _read_embedded_metadata(server, pic_id)
+        embedded_metadata = _read_embedded_metadata(server, pic_id, request)
         prompt_graph = find_comfy_api_prompt(embedded_metadata)
         user = server.auth.get_user_for_request(request)
         comfyui_url = _comfyui_url(user)
