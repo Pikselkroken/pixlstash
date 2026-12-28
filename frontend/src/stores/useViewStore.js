@@ -137,7 +137,10 @@ function parseFolderPath(raw) {
   // The label is the last component, which is what the owner calls the folder.
   // Split on both separators: the path comes from the server and may be a
   // Windows path while the browser showing it is not.
+  // A Folders-tree folder ends in `/**` (sub-folders included, #3830); the
+  // folder is the component before it.
   const leaf = text
+    .replace(/[/\\]+\*\*$/, "")
     .replace(/[/\\]+$/, "")
     .split(/[/\\]/)
     .pop();

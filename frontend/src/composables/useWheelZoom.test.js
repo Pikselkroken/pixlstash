@@ -218,3 +218,47 @@ describe("useWheelZoom - snap toggle", () => {
     expect(zoom.offset.value).toEqual({ x: 400, y: 300 });
   });
 });
+
+describe("useWheelZoom - zoomToBox", () => {
+  it("fills half the shorter side with the box and centres it", () => {
+    const zoom = measured(useWheelZoom());
+    zoom.zoomToBox({ left: 700, top: 400, right: 900, bottom: 600 });
+    expect(zoom.scale.value).toBe(1.5);
+    // The box's centre (800, 500) is 100 natural px above the picture's.
+    expect(zoom.offset.value).toEqual({ x: 0, y: 150 });
+    expect(zoom.announcement.value).toBe("Zoom 150%");
+  });
+
+  it("stops at 200% for a small box, and at fit for a huge one", () => {
+    const zoom = measured(useWheelZoom());
+    zoom.zoomToBox({ left: 0, top: 0, right: 20, bottom: 20 });
+    expect(zoom.scale.value).toBe(2);
+    // Clamped: the picture's corner, never past its edge.
+    expect(zoom.offset.value).toEqual({ x: 1200, y: 900 });
+    zoom.zoomToBox({ left: 0, top: 0, right: 1600, bottom: 1200 });
+    expect(zoom.atFit.value).toBe(true);
+  });
+});
+
+describe("useWheelZoom - framing", () => {
+  const box = { left: 700, top: 400, right: 900, bottom: 600 };
+
+  it("zoomToBox gives back what framingOf read", () => {
+    const zoom = measured(useWheelZoom());
+    zoom.zoomToBox(box, { fill: 0.4, x: 0.1, y: -0.2 });
+    const framing = zoom.framingOf(box);
+    expect(framing.fill).toBeCloseTo(0.4);
+    expect(framing.x).toBeCloseTo(0.1);
+    expect(framing.y).toBeCloseTo(-0.2);
+  });
+
+  it("counts a picture laid out at half the size its scale says", () => {
+    const zoom = measured(useWheelZoom());
+    // 200px of face, drawn at half of 300%, fills 300 of the 600.
+    zoom.zoomToBox(box, { limit: 8, drawn: 0.5 });
+    expect(zoom.scale.value).toBe(3);
+    expect(zoom.framingOf(box, { drawn: 0.5 }).fill).toBeCloseTo(0.5);
+    // Its middle is 100 above the picture's, so 150 drawn pixels.
+    expect(zoom.offset.value).toEqual({ x: 0, y: 150 });
+  });
+});

@@ -51,11 +51,6 @@ class LikenessUtils:
 
     PARAM_GAP_PERCENTILE = 80
     PARAM_THRESHOLD_SAMPLE_LIMIT = 5000
-    MIN_PARAM_OVERLAP = 1
-    DATE_WINDOW_FRACTION = 0.004
-    DATE_MAX_NEIGHBORS = 30
-    BULK_MAX_WINDOW_SIZE = 60
-    BULK_GAP_PERCENTILE = 60
 
     MAX_DIM_RATIO_DIFF = 0.2
     MAX_ASPECT_RATIO_DIFF = 0.1
@@ -64,23 +59,20 @@ class LikenessUtils:
     TOP_K = 200
     PHASH_BITS = 64
 
-    GATING_PARAMS = tuple(
-        param
-        for param in LikenessParameter
-        if param
-        not in {
-            LikenessParameter.SIZE_BIN,
-            LikenessParameter.PHASH_PREFIX,
-            LikenessParameter.DATE,
-        }
-    )
+    # Queued pictures compared with every candidate at once. A block holds a
+    # float32 cosine matrix of this many rows by the number of candidates.
+    CANDIDATE_BLOCK_ROWS = 256
 
     def __init__(self, database):
         self._db = database
 
     @staticmethod
     def get_next_work_batch(session: Session, max_a: int) -> List[Tuple]:
-        """Fetch the next batch of pictures from the likeness queue."""
+        """Fetch the next batch of pictures from the likeness queue.
+
+        Binned pictures leave the queue without being returned: they are not
+        likeness candidates.
+        """
         rows = session.exec(
             select(
                 PictureLikenessQueue.picture_id,
@@ -91,6 +83,7 @@ class LikenessUtils:
                 Picture.likeness_parameters,
                 Picture.created_at,
                 Picture.image_embedding,
+                Picture.deleted,
             )
             .join(Picture, Picture.id == PictureLikenessQueue.picture_id)
             .where(Picture.image_embedding.is_not(None))
@@ -122,7 +115,10 @@ class LikenessUtils:
                 params_blob,
                 created_at,
                 emb_blob,
+                deleted,
             ) = row
+            if deleted:
+                continue
             batch.append(
                 (
                     int(pic_id),
@@ -223,153 +219,64 @@ class LikenessUtils:
         """Compute bulk likeness relationships using vectorised numpy operations.
 
         Takes pre-decoded ``BulkCandidateArrays`` (built once per sweep by the
-        finder) so blobs are never re-decoded per task.  The sliding-window
-        pair-finding uses numpy offset subtraction rather than Python loops.
+        finder) so blobs are never re-decoded per task.  Every queued picture
+        is compared with every candidate by embedding cosine, a block of
+        ``CANDIDATE_BLOCK_ROWS`` queued pictures at a time; of the pairs that
+        reach the likeness threshold and pass the hash filter, each queued
+        picture keeps its ``TOP_K`` closest.
         """
         if bulk is None or not queued_ids:
             return []
 
         ids_arr = bulk.ids
-        param_matrix = bulk.param_matrix
         emb_norm = bulk.emb_norm
         phash_vec = bulk.phash_vec
-        id_to_idx = bulk.id_to_idx
 
         queued_ids_arr = np.array(list(queued_ids), dtype=np.int64)
-        queued_mask = np.isin(ids_arr, queued_ids_arr)  # (N,) bool - no Python loop
-        n = len(ids_arr)
+        queued_rows = np.nonzero(np.isin(ids_arr, queued_ids_arr))[0]
+        # The likeness threshold as a cosine: likeness is
+        # (0.5 * (cosine + 1)) ** LIKENESS_GAMMA.
+        min_cosine = 2.0 * self.EMBEDDING_MIN_SIM ** (1.0 / self.LIKENESS_GAMMA) - 1.0
 
-        # ------------------------------------------------------------------ #
-        # Sliding-window pair accumulation - fully numpy, no Python dict.     #
-        #                                                                      #
-        # Each (param, k) combination yields a small numpy array of valid     #
-        # pair int64-encodings: (canon_a << 32) | canon_b.  All arrays are    #
-        # concatenated into one, then np.unique counts occurrences in C ─     #
-        # replacing the Python dict O(M) update loop with a single numpy sort.
-        # ------------------------------------------------------------------ #
-        pair_chunks: List[np.ndarray] = []  # each chunk: 1-D int64 encoded pairs
-
-        params_to_scan = [
-            param
-            for param in self.GATING_PARAMS
-            if param not in {LikenessParameter.PHASH_PREFIX, LikenessParameter.DATE}
-        ]
-
-        for param in params_to_scan:
-            values = param_matrix[:, int(param)]  # (N,) view
-            finite_mask = np.isfinite(values)
-            finite_vals = values[finite_mask]
-            if len(finite_vals) < 2:
-                continue
-
-            sorted_fv = np.sort(finite_vals)
-            pos_diffs = np.diff(sorted_fv)
-            pos_diffs = pos_diffs[pos_diffs >= 0]
-            gap_threshold = (
-                float(np.percentile(pos_diffs, self.BULK_GAP_PERCENTILE))
-                if len(pos_diffs)
-                else 0.0
-            )
-
-            sort_key = np.where(finite_mask, values, np.inf)
-            order = np.argsort(sort_key, kind="stable")
-            sv = values[order]
-            si = ids_arr[order]
-            sq = queued_mask[order]
-            sf = np.isfinite(sv)
-
-            for k in range(1, min(self.BULK_MAX_WINDOW_SIZE + 1, n)):
-                diffs_k = sv[k:] - sv[:-k]
-                valid = (
-                    sf[:-k]
-                    & sf[k:]
-                    & (diffs_k >= 0)
-                    & (diffs_k <= gap_threshold)
-                    & (sq[:-k] | sq[k:])
+        # Each pair is one int64: high 32 bits = max(a, b), low 32 bits = min(a, b).
+        pair_chunks: List[np.ndarray] = []
+        cosine_chunks: List[np.ndarray] = []
+        for start in range(0, len(queued_rows), self.CANDIDATE_BLOCK_ROWS):
+            rows = queued_rows[start : start + self.CANDIDATE_BLOCK_ROWS]
+            block = emb_norm[rows] @ emb_norm.T
+            for row, cosines in zip(rows.tolist(), block):
+                cols = np.nonzero(cosines >= min_cosine)[0]
+                hamming = np.bitwise_count(phash_vec[cols] ^ phash_vec[row])
+                phash_sim = 1.0 - hamming / float(self.PHASH_BITS)
+                cols = cols[(cols != row) & (phash_sim >= self.PHASH_MIN_SIM)]
+                sims = cosines[cols]
+                # Only the TOP_K closest per queued picture, so a batch holds at
+                # most MAX_A_PER_CYCLE * TOP_K pairs however many pictures look
+                # alike.
+                if cols.size > self.TOP_K:
+                    closest = np.argpartition(sims, -self.TOP_K)[-self.TOP_K :]
+                    cols, sims = cols[closest], sims[closest]
+                a_id = ids_arr[row]
+                b_ids = ids_arr[cols]
+                pair_chunks.append(
+                    (np.maximum(a_id, b_ids) << 32) | np.minimum(a_id, b_ids)
                 )
-                pos_i = np.nonzero(valid)[0]
-                if pos_i.size == 0:
-                    continue
-                a_ids = si[pos_i]
-                b_ids = si[pos_i + k]
-                # Encode as single int64: low 32 bits = min(a,b), high 32 bits = max(a,b)
-                lo = np.minimum(a_ids, b_ids).astype(np.int64)
-                hi = np.maximum(a_ids, b_ids).astype(np.int64)
-                pair_chunks.append((hi << 32) | lo)
-
-        # Date window.
-        date_vals = param_matrix[:, int(LikenessParameter.DATE)]
-        finite_date = np.isfinite(date_vals)
-        finite_date_vals = date_vals[finite_date]
-        if len(finite_date_vals) >= 2:
-            date_span = float(np.max(finite_date_vals) - np.min(finite_date_vals))
-            max_gap = date_span * self.DATE_WINDOW_FRACTION
-            if max_gap > 0:
-                sort_key_d = np.where(finite_date, date_vals, np.inf)
-                order_d = np.argsort(sort_key_d, kind="stable")
-                sd = date_vals[order_d]
-                si_d = ids_arr[order_d]
-                sq_d = queued_mask[order_d]
-                sf_d = np.isfinite(sd)
-
-                for k in range(1, min(self.DATE_MAX_NEIGHBORS + 1, n)):
-                    diffs_k = sd[k:] - sd[:-k]
-                    in_window = sf_d[:-k] & sf_d[k:] & (diffs_k <= max_gap)
-                    if not np.any(in_window):
-                        break
-                    valid = in_window & (sq_d[:-k] | sq_d[k:])
-                    pos_i = np.nonzero(valid)[0]
-                    if pos_i.size == 0:
-                        continue
-                    a_ids = si_d[pos_i]
-                    b_ids = si_d[pos_i + k]
-                    lo = np.minimum(a_ids, b_ids).astype(np.int64)
-                    hi = np.maximum(a_ids, b_ids).astype(np.int64)
-                    pair_chunks.append((hi << 32) | lo)
+                cosine_chunks.append(sims)
+            # Free this block before the next one is computed.
+            del block, cosines
 
         if not pair_chunks:
             return []
 
-        # Count occurrences entirely in numpy - no Python dict.
-        all_encoded = np.concatenate(pair_chunks)  # 1-D int64
-        unique_encoded, counts = np.unique(all_encoded, return_counts=True)
-        keep = unique_encoded[counts >= self.MIN_PARAM_OVERLAP]
+        # Two queued pictures find each other twice.
+        keep, first = np.unique(np.concatenate(pair_chunks), return_index=True)
         if keep.size == 0:
             return []
+        sims = np.concatenate(cosine_chunks)[first]
 
-        # Decode back to (a, b) pairs - both are in id_to_idx by construction.
-        cand_a = keep & np.int64(0xFFFFFFFF)  # low 32 bits
-        cand_b = (keep >> 32) & np.int64(0xFFFFFFFF)  # high 32 bits
+        cand_a_f = keep & np.int64(0xFFFFFFFF)  # low 32 bits
+        cand_b_f = (keep >> 32) & np.int64(0xFFFFFFFF)  # high 32 bits
 
-        # ------------------------------------------------------------------ #
-        # Vectorised phash filter: XOR int64s, popcount, threshold.          #
-        # ------------------------------------------------------------------ #
-        a_idx = np.array([id_to_idx[int(a)] for a in cand_a.tolist()], dtype=np.int64)
-        b_idx = np.array([id_to_idx[int(b)] for b in cand_b.tolist()], dtype=np.int64)
-
-        xor = phash_vec[a_idx] ^ phash_vec[b_idx]  # (K,) uint64
-        # Vectorised Hamming weight (SWAR popcount).
-        v = xor.copy()
-        v = v - ((v >> np.uint64(1)) & np.uint64(0x5555555555555555))
-        v = (v & np.uint64(0x3333333333333333)) + (
-            (v >> np.uint64(2)) & np.uint64(0x3333333333333333)
-        )
-        v = (v + (v >> np.uint64(4))) & np.uint64(0x0F0F0F0F0F0F0F0F)
-        hamming = ((v * np.uint64(0x0101010101010101)) >> np.uint64(56)).astype(
-            np.float32
-        )
-        phash_sim = 1.0 - hamming / float(self.PHASH_BITS)
-        phash_keep = phash_sim >= self.PHASH_MIN_SIM
-
-        if not np.any(phash_keep):
-            return []
-
-        # ------------------------------------------------------------------ #
-        # Batch embedding similarity.                                         #
-        # ------------------------------------------------------------------ #
-        a_idx_f = a_idx[phash_keep]
-        b_idx_f = b_idx[phash_keep]
-        sims = np.sum(emb_norm[a_idx_f] * emb_norm[b_idx_f], axis=1)
         sims = np.clip(sims, -1.0, 1.0)
         likeness_vals = 0.5 * (sims + 1.0)
         if self.LIKENESS_GAMMA != 1.0:
@@ -378,8 +285,6 @@ class LikenessUtils:
             )
         likeness_vals = np.clip(likeness_vals, 0.0, 1.0)
 
-        cand_a_f = cand_a[phash_keep]
-        cand_b_f = cand_b[phash_keep]
         likeness_filter = likeness_vals >= self.EMBEDDING_MIN_SIM
 
         results: List[PictureLikeness] = [

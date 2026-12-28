@@ -64,6 +64,7 @@ WRITABLE_FIELDS = (
     "negative",
     "loras",
     "overrides",
+    "models",
     "seed",
     "keep_seed",
     "source_picture_id",
@@ -437,6 +438,8 @@ def update_in_session(
             recipe.loras = json.dumps(value or [])
         elif field == "overrides":
             recipe.overrides = json.dumps(value or {})
+        elif field == "models":
+            recipe.models = None if value is None else json.dumps(value)
         elif field == "keep_seed":
             recipe.keep_seed = bool(value)
         else:

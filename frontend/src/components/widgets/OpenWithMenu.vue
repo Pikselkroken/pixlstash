@@ -23,12 +23,22 @@
       Open with
       <v-icon class="ctx-arrow">mdi-chevron-right</v-icon>
     </button>
-    <div v-if="open" v-submenu-fit class="ctx-submenu ctx-open-with" role="menu">
+    <div
+      v-if="open"
+      ref="submenuRef"
+      v-submenu-fit
+      class="ctx-submenu ctx-open-with"
+      role="menu"
+    >
+      <!-- Focusable, so ArrowRight lands here while the list loads; `load`
+           moves focus on to the list when it arrives. -->
       <div
         v-if="loading"
+        ref="loadingRow"
         class="ctx-item ctx-item--muted"
         role="menuitem"
         aria-disabled="true"
+        tabindex="-1"
       >
         <v-progress-circular
           class="ctx-icon"
@@ -57,11 +67,13 @@
             <span v-if="app.default" class="ctx-default-pill">default</span>
           </button>
         </template>
+        <!-- aria-disabled, not disabled: a keyboard user who opens the
+             submenu needs a row to land on that says why it is empty. -->
         <button
           v-if="!apps.length"
-          class="ctx-item"
+          class="ctx-item ctx-item--disabled"
           role="menuitem"
-          disabled
+          aria-disabled="true"
         >
           <span class="ctx-icon" aria-hidden="true" />
           {{ failed ? "Couldn't ask the system for apps" : "No apps found for this file type" }}
@@ -95,7 +107,7 @@ export function clearOpenWithCache() {
 </script>
 
 <script setup>
-import { computed, ref, watch } from "vue";
+import { computed, nextTick, ref, watch } from "vue";
 import { listOpenWithApps } from "../../api/pictures";
 import { MediaFormat } from "../../utils/media";
 import { vSubmenuFit } from "../../utils/submenuFit";
@@ -112,6 +124,8 @@ const loading = ref(false);
 const failed = ref(false);
 const apps = ref([]);
 const other = ref(false);
+const submenuRef = ref(null);
+const loadingRow = ref(null);
 
 const formatKey = computed(() =>
   String(MediaFormat(props.image) || "").toLowerCase(),
@@ -163,6 +177,17 @@ async function load() {
     loading.value = false;
   }
 }
+
+// When the answer replaces the loading row, a keyboard on that row moves to
+// the answer's first row instead of falling back to the page. A pre-flush
+// watcher sees the row before it leaves the DOM, which also covers an answer
+// that arrives before the host menu has moved focus onto the row.
+watch(loading, async (isLoading, wasLoading) => {
+  if (isLoading || !wasLoading) return;
+  if (!loadingRow.value?.contains(document.activeElement)) return;
+  await nextTick();
+  submenuRef.value?.querySelector(".ctx-item:not([disabled])")?.focus();
+});
 
 // On the first hover of the submenu, not when the menu opens.
 watch(

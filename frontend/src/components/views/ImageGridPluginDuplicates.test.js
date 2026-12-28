@@ -22,6 +22,7 @@ import { useNoticeStore } from "../../stores/useNoticeStore.js";
 
 const apiGet = vi.fn();
 const apiPost = vi.fn();
+const apiDelete = vi.fn(async () => ({ data: {} }));
 
 vi.mock("../../utils/apiClient", async () => {
   const { ref: makeRef, computed: makeComputed } = await import("vue");
@@ -32,7 +33,7 @@ vi.mock("../../utils/apiClient", async () => {
       post: (...args) => apiPost(...args),
       patch: vi.fn(),
       put: vi.fn(),
-      delete: vi.fn(),
+      delete: (...args) => apiDelete(...args),
     },
     activateShareToken: vi.fn(),
     appendShareToken: (url) => url,
@@ -45,6 +46,8 @@ vi.mock("../../utils/apiClient", async () => {
     sessionContext: makeRef({ scope: "ALL" }),
     setRequestClientId: vi.fn(),
     API_BASE_URL: "/api/v1",
+    newOperationBatchId: () => "batch-1",
+    operationBatchHeaders: () => ({}),
   };
 });
 
@@ -76,7 +79,10 @@ function mountGrid() {
     global: {
       // The lightbox, as far as a finished filter run reaches into it.
       stubs: {
-        Lightbox: { template: "<div />", methods: { showRunResult, showPicture } },
+        Lightbox: {
+          template: "<div />",
+          methods: { showRunResult, showPicture, removePictures: () => true },
+        },
       },
       config: {
         compilerOptions: { isCustomElement: (tag) => tag.startsWith("v-") },
@@ -189,6 +195,25 @@ describe("ImageGrid - plugin run whose output already exists", () => {
     wrapper.unmount();
   });
 
+  it("shows what a successful run left out, as information, once", async () => {
+    const sentence = "No ffmpeg on this install, so the filtered video has no sound.";
+    pluginResponses.blur = {
+      status: "success",
+      created_picture_ids: [9],
+      duplicate_picture_ids: [],
+      output_picture_ids: [9],
+      notices: [{ plugin: "blur", message: sentence }],
+    };
+    const wrapper = mountGrid();
+    await runPlugin(wrapper, "blur");
+    await runPlugin(wrapper, "blur");
+
+    const shown = notices().filter((n) => n.text === sentence);
+    expect(shown).toHaveLength(1);
+    expect(shown[0].level).toBe("info");
+    wrapper.unmount();
+  });
+
   it("says nothing when every output was new", async () => {
     pluginResponses.auto_crop = {
       status: "success",
@@ -257,6 +282,58 @@ describe("ImageGrid - plugin run whose output already exists", () => {
   });
 });
 
+// A filter leaves an animated picture it cannot keep whole out of the run and
+// filters the rest, so the pictures it left out are named only in the answer.
+describe("ImageGrid - animated pictures a plugin run left out", () => {
+  const cannotKeep = "Auto Crop cannot keep the frames of an animated picture";
+  const tooLarge = "the frames are too many or too large";
+
+  it("says how many and why, beside the pictures it made", async () => {
+    pluginResponses.auto_crop = {
+      status: "success",
+      created_picture_ids: [9],
+      duplicate_picture_ids: [],
+      output_picture_ids: [9, 43, 44],
+      skipped: [
+        { picture_id: 43, reason: cannotKeep },
+        { picture_id: 44, reason: cannotKeep },
+      ],
+    };
+    const wrapper = mountGrid();
+    await runPlugin(wrapper, "auto_crop", [42, 43, 44]);
+
+    expect(notices().map((n) => [n.level, n.text])).toEqual([
+      ["warning", `Skipped 2 animated pictures: ${cannotKeep}`],
+    ]);
+    // The notice rule: one sentence of at most 120 characters.
+    expect(notices()[0].text.length).toBeLessThanOrEqual(120);
+    wrapper.unmount();
+  });
+
+  it("gives each reason its own count", async () => {
+    pluginResponses.blur = {
+      status: "success",
+      created_picture_ids: [9],
+      duplicate_picture_ids: [],
+      output_picture_ids: [9, 43, 44, 45],
+      skipped: [
+        { picture_id: 43, reason: tooLarge },
+        { picture_id: 44, reason: "the frames could not be read" },
+        { picture_id: 45, reason: tooLarge },
+      ],
+    };
+    const wrapper = mountGrid();
+    await runPlugin(wrapper, "blur", [42, 43, 44, 45]);
+
+    expect(notices().map((n) => n.text)).toEqual([
+      `Skipped 2 animated pictures: ${tooLarge}`,
+      "Skipped 1 animated picture: the frames could not be read",
+    ]);
+    expect(notices().map((n) => n.count)).toEqual([1, 1]);
+    wrapper.unmount();
+  });
+});
+
 // A plugin reads each picture's stored description as its caption. Grid rows
 // carry none, so a caption sent from the grid could only be blank.
 describe("ImageGrid - a plugin run's captions", () => {
@@ -312,6 +389,24 @@ describe("ImageGrid - a filter run from the lightbox", () => {
     // Through the lightbox, which reads the new picture in: it is in none of
     // its lists yet, so a bare `lightboxImageId` move would show nothing new.
     expect(showPicture).toHaveBeenCalledWith("9");
+    wrapper.unmount();
+  });
+});
+
+// The comparison's trays name every picture that goes. The grid folds a stack
+// under its cover, and deleting a folded cover takes every member with it.
+describe("ImageGrid - tidying the versions in a comparison", () => {
+  it("moves only the named pictures, also when one is the folded stack's cover", async () => {
+    apiGet.mockImplementation(async (url) => ({
+      data: String(url).includes("/stacks/") ? { id: "s1", picture_ids: [42, 43, 44] } : {},
+    }));
+    const wrapper = mountGrid();
+    wrapper.vm.lightboxOpen = true;
+    wrapper.vm.allGridImages = [{ id: 42, stack_id: "s1", stackCount: 3, stack_position: 0 }];
+    await wrapper.vm.handleLightboxDelete(null, { ids: ["42"], exact: true });
+    const [url, options] = apiDelete.mock.calls.at(-1);
+    expect(url).toBe("/pictures");
+    expect(options.data.picture_ids).toEqual(["42"]);
     wrapper.unmount();
   });
 });

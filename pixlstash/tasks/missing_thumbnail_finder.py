@@ -10,7 +10,7 @@ from sqlmodel import Session, select
 from sqlalchemy.orm import load_only, selectinload
 
 from pixlstash.db_models import Face, Picture
-from pixlstash.utils.service.scope_table import scope_id_subquery
+from pixlstash.utils.service.scope_table import without_ids
 
 from .base_task_finder import BaseTaskFinder
 from .thumbnail_generation_task import ThumbnailGenerationTask
@@ -19,11 +19,12 @@ from .thumbnail_generation_task import ThumbnailGenerationTask
 class MissingThumbnailFinder(BaseTaskFinder):
     """Find pictures missing a generated thumbnail and create a generation task."""
 
-    def __init__(self, database, resolve_source, notifier=None):
+    def __init__(self, database, resolve_source, notifier=None, open_picture=None):
         super().__init__()
         self._db = database
         self._resolve_source = resolve_source
         self._notifier = notifier
+        self._open_picture = open_picture
 
     def finder_name(self) -> str:
         return "MissingThumbnailFinder"
@@ -53,10 +54,13 @@ class MissingThumbnailFinder(BaseTaskFinder):
             pictures=selected,
             resolve_source=self._resolve_source,
             notifier=self._notifier,
+            open_picture=self._open_picture,
         )
 
     @staticmethod
-    def fetch_missing(session: Session, limit: int, suppressed_ids=None):
+    def fetch_missing(
+        session: Session, limit: int, suppressed_ids: set[int] | None = None
+    ):
         """Up to *limit* pictures with a file and no thumbnail, by id, none of *suppressed_ids*."""
         stmt = (
             select(Picture)
@@ -64,10 +68,7 @@ class MissingThumbnailFinder(BaseTaskFinder):
             .where(Picture.deleted.is_(False))
             .where(Picture.file_path.is_not(None))
         )
-        if suppressed_ids:
-            stmt = stmt.where(
-                Picture.id.notin_(scope_id_subquery(session, suppressed_ids))
-            )
+        stmt = without_ids(stmt, session, suppressed_ids, Picture.id)
         return session.exec(
             stmt.options(
                 # This probe runs on every planning sweep, so it must never drag

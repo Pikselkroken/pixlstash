@@ -6,7 +6,12 @@
         <v-icon size="18" class="tbm-header-icon">mdi-filter</v-icon>
         <span class="tbm-title">Filters</span>
         <span class="tbm-spacer"></span>
-        <span class="fm-of">{{ ofLabel }}</span>
+        <span class="fm-of"
+          ><template v-if="countUnknown"
+            ><span aria-hidden="true">{{ UNKNOWN_FIGURE }}</span
+            ><span class="visually-hidden">unknown</span></template
+          >{{ ofLabel }}</span
+        >
         <button
           class="tbm-ghost"
           type="button"
@@ -17,97 +22,107 @@
         </button>
       </div>
 
-      <!-- Favourites only leads (the Workflows menu's box, #1578): one
-           yes-or-no, so a box rather than a kind with its own menu. Hidden for
-           a share token, which cannot see the owner's hearts as its own. -->
-      <div v-if="!isReadOnly" class="tbm-section">
-        <span class="tbm-label">Show</span>
-        <label class="tbm-check fm-check">
-          <input
-            type="checkbox"
-            :checked="store.favouriteOnlyFilter"
-            @change="store.favouriteOnlyFilter = $event.target.checked"
-          />
-          <v-icon size="14" class="fm-fav-heart" aria-hidden="true"
-            >mdi-heart</v-icon
-          >
-          <span class="fm-check-label">Favourites only</span>
-          <span class="fm-n">{{ formatCount(count("favourite=1")) }}</span>
-        </label>
-        <span class="fm-hint"
-          >Narrows whatever you are looking at: a person, a set, a project, a
-          search.</span
-        >
-      </div>
-      <div class="tbm-section">
-        <span class="tbm-label">Picture</span>
-        <template v-for="k in PICTURE_KINDS" :key="k.id">
-          <button
-            v-if="pictureKindShown(k.id)"
-            :ref="(el) => (rowRefs[k.id] = el)"
-            class="fm-row"
-            type="button"
-            :aria-expanded="sub === k.id ? 'true' : 'false'"
-            :aria-controls="sub === k.id ? submenuId : undefined"
-            @click="toggle(k.id)"
-            @keydown.right.prevent="openKind(k.id)"
-          >
-            <v-icon size="16" class="fm-row-lead">{{ k.icon }}</v-icon>
-            <span class="fm-row-label">{{ k.label }}</span>
-            <span class="fm-n">{{ rowValue(k.id) }}</span>
-            <v-icon size="16" class="fm-row-trail">mdi-chevron-right</v-icon>
-          </button>
-        </template>
-      </div>
-      <div class="tbm-section">
-        <span class="tbm-label">Content</span>
-        <template v-for="k in CONTENT_KINDS" :key="k.id">
-          <!-- The Workflows grid is the owner's: a share token cannot read it. -->
-          <button
-            v-if="k.id !== 'workflow' || !isReadOnly"
-            :ref="(el) => (rowRefs[k.id] = el)"
-            class="fm-row"
-            type="button"
-            :aria-expanded="sub === k.id ? 'true' : 'false'"
-            :aria-controls="sub === k.id ? submenuId : undefined"
-            @click="toggle(k.id)"
-            @keydown.right.prevent="openKind(k.id)"
-          >
-            <v-icon size="16" class="fm-row-lead">{{ k.icon }}</v-icon>
-            <span class="fm-row-label">{{ k.label }}</span>
-            <!-- Colour's value is its picked swatches and their one amount. -->
-            <span
-              v-if="k.id === 'colour' && store.colourFilter.length"
-              class="fm-n fm-colour-value"
+      <!-- On a short window the rows scroll under the header, so Workflow
+           and Problems stay in reach. Without it the menu ran off the bottom
+           of the window and nothing scrolled. -->
+      <div class="fm-root-body">
+        <!-- Favourites only leads (the Workflows menu's box, #1578): one
+             yes-or-no, so a box rather than a kind with its own menu. Hidden for
+             a share token, which cannot see the owner's hearts as its own. -->
+        <div v-if="!isReadOnly" class="tbm-section">
+          <span class="tbm-label">Show</span>
+          <label class="tbm-check fm-check">
+            <input
+              type="checkbox"
+              :checked="store.favouriteOnlyFilter"
+              @change="store.favouriteOnlyFilter = $event.target.checked"
+            />
+            <v-icon size="14" class="fm-fav-heart" aria-hidden="true"
+              >mdi-heart</v-icon
             >
+            <span class="fm-check-label">Favourites only</span>
+            <span class="fm-n">{{ formatCount(count("favourite=1")) }}</span>
+          </label>
+          <span class="fm-hint"
+            >Narrows whatever you are looking at: a person, a set, a project, a
+            search.</span
+          >
+        </div>
+        <div class="tbm-section">
+          <span class="tbm-label">Picture</span>
+          <template v-for="k in PICTURE_KINDS" :key="k.id">
+            <button
+              v-if="pictureKindShown(k.id)"
+              :ref="(el) => (rowRefs[k.id] = el)"
+              class="fm-row"
+              :data-kind="k.id"
+              type="button"
+              :aria-expanded="sub === k.id ? 'true' : 'false'"
+              :aria-controls="sub === k.id ? submenuId : undefined"
+              @click="toggle(k.id)"
+              @keydown.right.prevent="openKind(k.id)"
+              @keydown.enter.prevent.stop="openKind(k.id)"
+            >
+              <v-icon size="16" class="fm-row-lead">{{ k.icon }}</v-icon>
+              <span class="fm-row-label">{{ k.label }}</span>
+              <span class="fm-n">{{ rowValue(k.id) }}</span>
+              <v-icon size="16" class="fm-row-trail">mdi-chevron-right</v-icon>
+            </button>
+          </template>
+        </div>
+        <div class="tbm-section">
+          <span class="tbm-label">Content</span>
+          <template v-for="k in CONTENT_KINDS" :key="k.id">
+            <!-- The Workflows grid is the owner's: a share token cannot read it. -->
+            <button
+              v-if="k.id !== 'workflow' || !isReadOnly"
+              :ref="(el) => (rowRefs[k.id] = el)"
+              class="fm-row"
+              :data-kind="k.id"
+              type="button"
+              :aria-expanded="sub === k.id ? 'true' : 'false'"
+              :aria-controls="sub === k.id ? submenuId : undefined"
+              @click="toggle(k.id)"
+              @keydown.right.prevent="openKind(k.id)"
+              @keydown.enter.prevent.stop="openKind(k.id)"
+            >
+              <v-icon size="16" class="fm-row-lead">{{ k.icon }}</v-icon>
+              <span class="fm-row-label">{{ k.label }}</span>
+              <!-- Colour's value is its picked swatches and their one amount. -->
               <span
-                v-for="id in store.colourFilter"
-                :key="id"
-                class="colour-mark"
-                :style="{ '--swatch': colourSwatch(id)?.fill }"
-              ></span>
-              ≥{{ store.colourAmountFilter }}%
-            </span>
-            <span v-else class="fm-n">{{ rowValue(k.id) }}</span>
+                v-if="k.id === 'colour' && store.colourFilter.length"
+                class="fm-n fm-colour-value"
+              >
+                <span
+                  v-for="id in store.colourFilter"
+                  :key="id"
+                  class="colour-mark"
+                  :style="{ '--swatch': colourSwatch(id)?.fill }"
+                ></span>
+                ≥{{ store.colourAmountFilter }}%
+              </span>
+              <span v-else class="fm-n">{{ rowValue(k.id) }}</span>
+              <v-icon size="16" class="fm-row-trail">mdi-chevron-right</v-icon>
+            </button>
+          </template>
+        </div>
+        <div class="tbm-section">
+          <button
+            :ref="(el) => (rowRefs.problems = el)"
+            class="fm-row"
+            type="button"
+            :aria-expanded="sub === 'problems' ? 'true' : 'false'"
+            :aria-controls="sub === 'problems' ? submenuId : undefined"
+            @click="toggle('problems')"
+            @keydown.right.prevent="openKind('problems')"
+            @keydown.enter.prevent.stop="openKind('problems')"
+          >
+            <v-icon size="16" class="fm-row-lead">mdi-alert-outline</v-icon>
+            <span class="fm-row-label">Problems</span>
+            <span class="fm-n">{{ rowValue("problems") }}</span>
             <v-icon size="16" class="fm-row-trail">mdi-chevron-right</v-icon>
           </button>
-        </template>
-      </div>
-      <div class="tbm-section">
-        <button
-          :ref="(el) => (rowRefs.problems = el)"
-          class="fm-row"
-          type="button"
-          :aria-expanded="sub === 'problems' ? 'true' : 'false'"
-          :aria-controls="sub === 'problems' ? submenuId : undefined"
-          @click="toggle('problems')"
-          @keydown.right.prevent="openKind('problems')"
-        >
-          <v-icon size="16" class="fm-row-lead">mdi-alert-outline</v-icon>
-          <span class="fm-row-label">Problems</span>
-          <span class="fm-n">{{ rowValue("problems") }}</span>
-          <v-icon size="16" class="fm-row-trail">mdi-chevron-right</v-icon>
-        </button>
+        </div>
       </div>
     </div>
 
@@ -549,6 +564,7 @@ import {
   scoreChipValue,
   tagTermLabel,
 } from "../../utils/filterChips";
+import { UNKNOWN_FIGURE } from "../../utils/keepCoverOnly";
 import { shortTypeLabel } from "../../utils/workflowCard";
 
 const props = defineProps({
@@ -709,8 +725,9 @@ const chips = computed(() =>
 );
 
 const total = computed(() => count(""));
+const countUnknown = computed(() => gridStore.matchCount == null);
 const ofLabel = computed(() => {
-  const n = Number(gridStore.matchCount || 0).toLocaleString();
+  const n = countUnknown.value ? "" : gridStore.matchCount.toLocaleString();
   return total.value == null ? n : `${n} of ${total.value.toLocaleString()}`;
 });
 
@@ -921,9 +938,10 @@ function setStar(field, n) {
     max = n;
   }
   store.minScoreFilter = min || null;
-  store.maxScoreFilter = max === 5 ? null : max;
-  store.unscoredOnlyFilter =
-    store.minScoreFilter == null && store.maxScoreFilter != null;
+  // Send At most 0 like the stats sidebar. A redundant score <= 0
+  // range prevents SQLite from matching the unscored partial index.
+  store.maxScoreFilter = max === 0 || max === 5 ? null : max;
+  store.unscoredOnlyFilter = min === 0 && max < 5;
 }
 
 // ── Problems ─────────────────────────────────────────────────────────────────
@@ -1185,6 +1203,15 @@ function clearConfidence() {
 .fm-root {
   width: var(--filter-menu-w);
   max-width: 94vw;
+  /* The submenu slot's cap: the header stays and the rows below it scroll. */
+  display: flex;
+  flex-direction: column;
+  max-height: min(80vh, 760px);
+}
+.fm-root-body {
+  min-height: 0;
+  overflow-y: auto;
+  overscroll-behavior: contain;
 }
 .fm-of {
   font-family: var(--font-mono);

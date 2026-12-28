@@ -497,6 +497,35 @@ test.describe("sort, filters and search", () => {
     await expect(filter).toHaveAccessibleName("Filter");
   });
 
+  // A real key press (see filters.spec.js): Vuetify's menu reads Enter as
+  // "next tab stop" after the row has moved focus into its submenu, and closed
+  // the whole menu when the submenu had no later stop.
+  test("Enter on every Filters menu row opens its submenu and keeps the menu open", async ({ page }) => {
+    await page.setViewportSize(WIDE);
+    await openGrid(page);
+    const filter = page.getByRole("button", { name: /^(\d+ )?Filter$/ });
+    await filter.click();
+    const kinds = await page.locator(".wff-root .fm-row").evaluateAll((rows) => rows.map((r) => r.dataset.kind));
+    expect(kinds.length, "the menu lists its kinds").toBeGreaterThan(2);
+    await page.keyboard.press("Escape");
+
+    for (const kind of kinds) {
+      await filter.click();
+      const row = page.locator(`.wff-root .fm-row[data-kind="${kind}"]`);
+      // The menu stays mounted while closed, so focus() on a row that has not
+      // shown yet does nothing and Enter would land on the Filter button.
+      await expect(row).toBeVisible();
+      await row.focus();
+      await expect(row).toBeFocused();
+      await page.keyboard.press("Enter");
+      await expect(filter, `Enter on ${kind} keeps the menu`).toHaveAttribute("aria-expanded", "true");
+      await expect(row, `Enter on ${kind} opens it`).toHaveAttribute("aria-expanded", "true");
+      await expect(page.getByTestId(`wff-sub-${kind}`).locator(":focus")).toHaveCount(1);
+      await page.keyboard.press("Escape");
+      await expect(filter).toHaveAttribute("aria-expanded", "false");
+    }
+  });
+
   test("the name search narrows to a chip, and an empty result offers Clear all", async ({ page }) => {
     await page.setViewportSize(WIDE);
     await openGrid(page);
