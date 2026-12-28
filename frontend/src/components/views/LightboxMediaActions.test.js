@@ -288,7 +288,8 @@ describe("Lightbox local media commands", () => {
     expect(anchorClick).not.toHaveBeenCalled();
   });
 
-  it("Save As uses the native writable picker when available and writes original bytes", async () => {
+  // A TIFF too: a long fetch before the picker would outlast the click.
+  it.each(["jpg", "tif"])("Save As of a %s opens the native picker first and writes original bytes", async (format) => {
     const { useNoticeStore } = await import("../../stores/useNoticeStore");
     const noticeStore = useNoticeStore();
     const calls = [];
@@ -299,14 +300,14 @@ describe("Lightbox local media commands", () => {
     window.showSaveFilePicker = vi.fn(async () => {
       calls.push(["picker"]);
       return {
-        name: "renamed-in-chrome.jpg",
+        name: `renamed-in-chrome.${format}`,
         createWritable: vi.fn(async () => writable),
       };
     });
     apiGet.mockImplementationOnce(async () => ({ data: [] }));
     const wrapper = await openLightbox();
     apiGet.mockImplementation(async (url) => {
-      if (/\/pictures\/7\.jpg/.test(url)) {
+      if (/\/pictures\/7\.(jpg|tif)/.test(url)) {
         calls.push(["fetch"]);
         return { data: new Blob(["original-jpeg"], { type: "image/jpeg" }) };
       }
@@ -314,8 +315,8 @@ describe("Lightbox local media commands", () => {
     });
     await wrapper.vm.saveMediaAs({
       id: 7,
-      format: "jpg",
-      original_file_name: "holiday.jpg",
+      format,
+      original_file_name: `holiday.${format}`,
     });
 
     expect(calls).toEqual([
@@ -325,11 +326,16 @@ describe("Lightbox local media commands", () => {
       ["close"],
     ]);
     expect(noticeStore.notices.at(-1)?.text).toBe(
-      "Saved renamed-in-chrome.jpg.",
+      `Saved renamed-in-chrome.${format}.`,
     );
   });
 
-  describe("Save As of a picture that can come in another format", () => {
+  describe("Save As through a link, which can send another format", () => {
+    beforeEach(async () => {
+      const { isReadOnly } = await import("../../utils/apiClient");
+      isReadOnly.value = true;
+    });
+
     const scan = { id: 7, format: "tif", original_file_name: "scan.tif" };
     const serve = (type) =>
       apiGet.mockResolvedValueOnce({ data: new Blob(["pixels"], { type }) });

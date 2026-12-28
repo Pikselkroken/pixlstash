@@ -9012,9 +9012,9 @@ async function saveMediaAs(target = null) {
   let pickerOpened = false;
   let blob = null;
   try {
-    // Fetched before the dialog opens, which then offers the name and type of
-    // what came.
-    if (RE_ENCODED_FORMATS.has(info.format)) {
+    // Through a link, fetched before the dialog opens, which then offers the
+    // name and type of what came. The owner always gets the stored file.
+    if (isReadOnly.value && RE_ENCODED_FORMATS.has(info.format)) {
       blob = await fetchOriginalMedia(info);
       info = savedMediaInfo(info, blob);
     }
