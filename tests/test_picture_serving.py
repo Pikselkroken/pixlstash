@@ -566,6 +566,45 @@ def test_a_converted_original_is_answered_304_until_its_rendering_changes(
     assert updated_app.status_code == 200
 
 
+def test_a_watermarked_render_is_answered_304_until_the_watermark_changes(
+    server, tmp_path
+):
+    """A reference-folder picture is watermarked on every request, so a
+    matching If-None-Match is answered 304, and a new watermark gets a new
+    picture although the file is the same."""
+    folder = tmp_path / "refs"
+    folder.mkdir()
+    picture = folder / "plain.png"
+    Image.new("RGB", (64, 64), (200, 30, 30)).save(picture, format="PNG")
+    pic_id = _add_picture(
+        server, str(picture), _add_reference_folder(server, str(folder))
+    )
+    mark = BytesIO()
+    Image.new("RGBA", (32, 32), (0, 0, 255, 255)).save(mark, format="PNG")
+    url = f"/pictures/{pic_id}.png"
+    owner = _log_in(server)
+    try:
+        guest = bearer_client(server, mint_read_token(owner, "wm", watermark=True))
+        first = guest.get(url)
+        assert first.status_code == 200, first.text
+        known = {"If-None-Match": first.headers.get("etag", "none")}
+        again = guest.get(url, headers=known)
+
+        uploaded = owner.post(
+            "/users/me/watermark",
+            files={"file": ("mark.png", mark.getvalue(), "image/png")},
+        )
+        assert uploaded.status_code == 200, uploaded.text
+        remarked = guest.get(url, headers=known)
+    finally:
+        assert owner.delete("/users/me/watermark").status_code == 200
+        owner.close()
+
+    assert (again.status_code, again.content) == (304, b"")
+    assert remarked.status_code == 200
+    assert remarked.content != first.content
+
+
 def test_an_original_named_outside_latin_1_is_served_with_its_name(server, tmp_path):
     """Header values are Latin-1, so the suggested name is sent percent-encoded
     as ``filename*`` instead of failing the response."""

@@ -11,6 +11,7 @@ runs ``enforce_picture_scope`` before the handler body, so no inline scope check
 lives here.
 """
 
+import hashlib
 import os
 import re
 from contextlib import ExitStack
@@ -573,21 +574,23 @@ def register_routes(router, server):
             wm_cache_path = None
 
         if transcoded or apply_wm or needs_transpose:
-            # The render follows from the file, its recorded turn and the way
-            # this version renders, so its validator holds all three. The
-            # watermark can change without any of them: no validator then.
+            # The render follows from the file, its recorded turn, the way this
+            # version renders and the watermark, so its validator holds them all.
             headers = {"Cache-Control": "no-cache, must-revalidate"}
             opened = _open_shared() if shared else None
             try:
                 with opened or server.vault.open_picture(file_path) as picture_file:
-                    if not apply_wm:
-                        st = os.fstat(picture_file.fileno())
-                        etag = f'W/"{st.st_size}-{st.st_mtime_ns}-{orientation}'
+                    st = os.fstat(picture_file.fileno())
+                    etag = f'W/"{st.st_size}-{st.st_mtime_ns}-{orientation}'
+                    if wm_bytes:
+                        etag += WATERMARK_CACHE_SUFFIX
+                        etag += f"-{hashlib.sha256(wm_bytes).hexdigest()[:16]}"
+                    else:
                         etag += ORIENTED_CACHE_SUFFIX
-                        etag += f'{STRIPPED_ETAG_SUFFIX}"' if strip else '"'
-                        headers["ETag"] = etag
-                        if request.headers.get("if-none-match") == etag:
-                            return Response(status_code=304, headers=headers)
+                    etag += f'{STRIPPED_ETAG_SUFFIX}"' if strip else '"'
+                    headers["ETag"] = etag
+                    if request.headers.get("if-none-match") == etag:
+                        return Response(status_code=304, headers=headers)
                     encoded_bytes, out_mime = derived_render(
                         picture_file,
                         fmt_lower,
