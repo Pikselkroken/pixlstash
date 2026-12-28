@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { gunzipSync } from "node:zlib";
 import { afterEach, beforeEach, expect, it } from "vitest";
-import { build } from "vite";
+import { build, resolveConfig } from "vite";
 import compressBuild from "../../compressBuild.js";
 
 let root;
@@ -45,4 +45,9 @@ it("writes a gzip copy of each script and style sheet, and of nothing else", asy
       readFileSync(join(dist, name)),
     );
   }
+});
+
+it("is part of the app's own build", async () => {
+  const { plugins } = await resolveConfig({ logLevel: "silent" }, "build");
+  expect(plugins.map((plugin) => plugin.name)).toContain(compressBuild().name);
 });

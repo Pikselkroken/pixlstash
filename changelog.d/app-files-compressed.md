@@ -1,3 +1,3 @@
-- Changed: opening PixlStash from another device now downloads about a quarter
-  of the data, because the app's own files are sent compressed. The first visit
-  and the first one after an update are quicker on a slow connection.
+- Changed: the app's own scripts and styles are now sent compressed, at about a
+  quarter of their size. Opening PixlStash from another device is quicker on a
+  slow connection, on the first visit and after an update.
