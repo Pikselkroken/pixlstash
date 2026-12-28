@@ -571,3 +571,12 @@ def test_a_gated_recipe_is_quoted_only_with_the_token_allowed_and_accepted(
         pins={},
     )
     assert "Accept the licence for a/b" in answer["reason"]
+
+
+def test_a_string_that_is_not_a_repo_id_is_never_asked_with_the_token(monkeypatch):
+    def head(*args, **kwargs):
+        raise AssertionError("the token went out")
+
+    monkeypatch.setattr(huggingface.requests, "head", head)
+    for repo in ("evil.example/x?y", "a/../../b", "../x"):
+        assert huggingface.access(repo, "hf_" + "fake0" * 5) == "unknown"

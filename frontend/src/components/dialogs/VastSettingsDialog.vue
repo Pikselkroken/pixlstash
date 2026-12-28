@@ -133,7 +133,9 @@
         />
         <span class="vsd-hint"
           >Only for a model whose licence you accepted. The machine is someone
-          else's computer for the run, so use a read-only token.</span
+          else's computer for the run, so use a read-only token. It keeps the
+          token until PixlStash destroys it, up to 7 days if it stopped to keep
+          your results; you can revoke the token on HuggingFace any time.</span
         >
       </div>
 

@@ -17,6 +17,7 @@ import re
 import threading
 import time
 from typing import Optional
+from urllib.parse import quote
 
 import requests
 
@@ -188,6 +189,10 @@ def access(repo: str, token: Optional[str]) -> str:
         not accepted, or the token was refused), ``"no_token"`` (gated, no
         token stored) or ``"unknown"`` (HuggingFace could not be asked).
     """
+    if not _REPO_RE.fullmatch(repo or ""):
+        # Never send the token on a path built from something not a repo id.
+        logger.warning("%r is not a HuggingFace repo id; not asked about.", repo)
+        return "unknown"
     if not gated(repo):
         return "open"
     if not token:
@@ -215,7 +220,7 @@ def access(repo: str, token: Optional[str]) -> str:
         return "unknown"
     try:
         response = requests.head(
-            f"{API_ORIGIN}/{repo}/resolve/main/{guarded}",
+            f"{API_ORIGIN}/{repo}/resolve/main/{quote(guarded)}",
             headers={"Authorization": f"Bearer {token}"},
             timeout=TIMEOUT_S,
             allow_redirects=False,
