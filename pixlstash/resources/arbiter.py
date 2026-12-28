@@ -23,6 +23,7 @@ arithmetic, the reclaim ladder and the reasons a lease waits.
 from __future__ import annotations
 
 import itertools
+import math
 import threading
 import time
 import uuid
@@ -459,6 +460,28 @@ class ResourceArbiter:
                     refusal,
                 )
             return self._admit_light(lease, "fits")
+
+    def never_fits(self, need_mb: int) -> str | None:
+        """Why no wait gets a PixlStash task *need_mb*, or None if one can.
+
+        Asked of the card and the VRAM limit, not of what is free now.
+        """
+        with self._lock:
+            device = self._tenant_device(Tenant.PIXLSTASH)
+            reading = next((d for d in self._devices if d.uuid == device), None)
+        if not self.enforcing or reading is None or not reading.measurable:
+            return None
+        most_mb = reading.total_mb - safety_margin_mb(reading.total_mb)
+        if need_mb > most_mb:
+            return f"PixlStash can use at most {most_mb} MB of this GPU"
+        cap_mb = self._pixlstash_cap_mb
+        if cap_mb is not None and need_mb > cap_mb:
+            return (
+                f"PixlStash's VRAM limit is {cap_mb} MB. Raise the limit to at least "
+                f"{math.ceil(need_mb / 1024)} GB in Settings, under GPU & compute, "
+                "or use a smaller model"
+            )
+        return None
 
     def note_on_cpu(self, label: str, worker_type: str | None = None) -> Lease:
         """Record a PixlStash task that spilled to the CPU, for the snapshot."""

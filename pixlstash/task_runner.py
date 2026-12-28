@@ -394,6 +394,7 @@ class TaskRunner:
             need_mb = 0
         if task.queue_type != QueueType.GPU and need_mb <= 0:
             return True, None
+        never_fits = None
         try:
             lease = self._arbiter.try_light(
                 task.type,
@@ -401,6 +402,8 @@ class TaskRunner:
                 worker_type=task.type,
                 urgent=self._interactive(task),
             )
+            if lease is None:
+                never_fits = self._arbiter.never_fits(need_mb)
         except Exception as exc:
             # Raised here, it would end the worker thread and every task
             # queued behind this one. Taken as a refusal instead: it spills
@@ -435,6 +438,17 @@ class TaskRunner:
                     task.type,
                     exc,
                 )
+        if never_fits and not getattr(task, "_told_never_fits", False):
+            # Once per task: it is asked again every few seconds.
+            task._told_never_fits = True
+            logger.warning(
+                "Task %s (%s) cannot start, however long it waits: it needs %s MB "
+                "of GPU memory, and %s.",
+                task.id,
+                task.type,
+                need_mb,
+                never_fits,
+            )
         attempts = self._requeue_counts.get(task.id, 0)
         self._requeue_counts[task.id] = attempts + 1
         # The exponent is capped: a task that waits out a long GPU run is requeued

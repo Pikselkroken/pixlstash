@@ -249,6 +249,39 @@ def test_a_task_refused_gpu_memory_waits_off_the_queue_and_runs_later():
         runner.stop()
 
 
+@pytest.mark.parametrize(
+    ("need_mb", "said"),
+    [
+        (10048, ["limit is 4096 MB. Raise the limit to at least 10 GB in Settings"]),
+        # No limit helps here, so none is suggested.
+        (30000, ["PixlStash can use at most 23348 MB of this GPU."]),
+        # Waits for its turn: another task holds the room for now.
+        (3000, []),
+    ],
+)
+def test_a_task_that_no_wait_can_start_says_so_once(caplog, need_mb, said):
+    arbiter = ResourceArbiter(_OneCard(), usage=lambda: None)
+    arbiter.set_pixlstash_cap_gb(4)
+    arbiter.try_light("other", need_mb=3000)
+    runner = TaskRunner(name="never-fits", resource_arbiter=arbiter)
+    runner.VRAM_REQUEUE_BASE_S = runner.VRAM_REQUEUE_MAX_S = 0.01
+    task = _QuickGpuTask()
+    task.estimated_vram_mb = lambda: need_mb
+    runner.start()
+    try:
+        runner.submit(task)
+        assert _until(lambda: runner._requeue_counts.get(task.id, 0) >= 3)
+    finally:
+        runner.stop()
+
+    warnings = [r.getMessage() for r in caplog.records if r.levelname == "WARNING"]
+    assert len(warnings) == len(said)
+    for warning, text in zip(warnings, said):
+        assert f"{task.id} (TagTask)" in warning
+        assert f"needs {need_mb} MB" in warning
+        assert text in warning
+
+
 def test_only_the_batch_refused_gpu_memory_runs_on_the_cpu():
     """CPU fallback is per batch: one refusal, say during an image generation,
     must not keep the rest of a long tagging run on the CPU."""
