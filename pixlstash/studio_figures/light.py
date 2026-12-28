@@ -9,7 +9,9 @@ idea 136's ``reader136`` (the window rule and the fixed template) and idea
   people's span. The class with the most pixels wins.
 - Shadow softness (idea 18): the darkness of the floor on the side the shadows
   fall. A small ``contrast_log`` means soft light. If the floor cannot be read,
-  the stated default is 'soft'.
+  the stated default is 'soft'. Floor the camera does not see (no sample
+  reached it) is unknown, not dark, and a direction counts only where the
+  floor was seen on both sides of the feet.
 - Template: a fixed sentence built from those readings. There is no skin reading
   here, because the sentence comes before any render.
 
@@ -166,15 +168,43 @@ def profile(s: np.ndarray, pts: np.ndarray, geo: Floor):
             good = ~np.isnan(val)
             acc[i, j[good]] += val[good]
             cnt[i, j[good]] += 1
-    return acc / np.maximum(cnt, 1), cnt
+    # A cell no sample reached is unknown (NaN), never 0: a 0 there reads as darkness.
+    prof = np.full_like(acc, np.nan)
+    np.divide(acc, cnt, out=prof, where=cnt > 0)
+    return prof, cnt
 
 
 def lobe(prof: np.ndarray) -> dict:
-    """Direction, contrast, ambient level, angular width and length of the dark lobe of a profile."""
-    near = prof[:4].mean(0)  # radii 0.04-0.10 m
-    sm = np.convolve(np.r_[near[-2:], near, near[:2]], np.ones(5) / 5, "valid")
-    k = int(np.argmin(sm))
-    opp = (k + len(ANG) // 2) % len(ANG)
+    """Direction, contrast, ambient level, angular width and length of the dark lobe of a profile.
+
+    A NaN cell of *prof* is floor no sample reached. It is left out of every
+    mean, and a direction counts only when the floor was seen both on its side
+    and on the opposite side (``paired_bins``). With no such pair there is no
+    contrast to read: ``contrast_log`` is 0 and the direction is None.
+    """
+    seen = ~np.isnan(prof[:4])  # radii 0.04-0.10 m
+    n = seen.sum(0)
+    near = np.where(n > 0, np.nansum(prof[:4], 0) / np.maximum(n, 1), np.nan)
+    have = ~np.isnan(near)
+    support = np.convolve(np.pad(have.astype(float), 2, "wrap"), np.ones(5), "valid")
+    total = np.convolve(
+        np.pad(np.where(have, near, 0.0), 2, "wrap"), np.ones(5), "valid"
+    )
+    sm = np.where(support > 0, total / np.maximum(support, 1), np.nan)
+    half_turn = len(ANG) // 2
+    paired = have & np.roll(have, -half_turn)
+    if not paired.any():
+        return {
+            "azimuth_deg": None,
+            "argmin_deg": None,
+            "contrast_log": 0.0,
+            "ambient_log": float(-np.nanmean(near)) if have.any() else None,
+            "width_deg": 0,
+            "length_m": None,
+            "paired_bins": 0,
+        }
+    k = int(np.argmin(np.where(paired, sm, np.inf)))
+    opp = (k + half_turn) % len(ANG)
     contrast = float(sm[opp] - sm[k])  # log units, >0 = darker on side k
     half = sm[opp] - contrast / 2
     width = 10 * (1 + sum(1 for d in range(1, 18) if sm[(k + d) % 36] < half) + sum(1 for d in range(1, 18) if sm[(k - d) % 36] < half))  # fmt: skip
@@ -184,13 +214,14 @@ def lobe(prof: np.ndarray) -> dict:
         if a > along[0] / 2:
             ln = float(r)
     # a weighted circular mean of darkness on the near ring (refines the 10-degree argmin)
-    wgt = np.clip(sm.max() - sm, 0, None)
+    wgt = np.nan_to_num(np.clip(np.nanmax(sm) - sm, 0, None))
     az = float(
         np.rad2deg(np.arctan2((wgt * np.sin(ANG)).sum(), (wgt * np.cos(ANG)).sum()))
         % 360
     )
     return dict(azimuth_deg=az, argmin_deg=float(np.rad2deg(ANG[k])), contrast_log=contrast,
-                ambient_log=float(-np.mean(sm)), width_deg=width, length_m=ln)  # fmt: skip
+                ambient_log=float(-np.nanmean(sm)), width_deg=width, length_m=ln,
+                paired_bins=int(paired.sum()))  # fmt: skip
 
 
 def gradient(logy: np.ndarray, floor: np.ndarray, geo: Floor) -> dict:
@@ -368,7 +399,20 @@ def light_sentence(
         )
         sh = dict(contrast_log=0.0, source="default 'soft' (the idea 18 reader failed)")
     else:
-        if m["bases"] > 0:
+        if m["bases"] > 0 and m["paired_bins"] == 0:
+            logger.info(
+                "Idea 18 floor reader found %d floor bases on a %dx%d frame but no floor "
+                "on opposite sides of them; using the default 'soft'",
+                m["bases"],
+                W,
+                H,
+            )
+            sh = {
+                "contrast_log": 0.0,
+                "bases": m["bases"],
+                "source": "default 'soft' (idea 18 reader saw no floor on opposite sides)",
+            }
+        elif m["bases"] > 0:
             sh = dict(
                 contrast_log=round(m["contrast_log"], 3),
                 bases=m["bases"],
