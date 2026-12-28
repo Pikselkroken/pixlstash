@@ -297,7 +297,7 @@ class SchemaUpgradeMixin:
             Path to the upgraded temp file, or None if the upgrade failed.
 
         Raises:
-            SnapshotIncompleteError: If the file is empty or cut short, so the
+            SnapshotIncompleteError: If the file is damaged or cut short, so the
                 person is told why this snapshot cannot be used.
         """
         tmp_dir = tempfile.mkdtemp(
@@ -310,7 +310,9 @@ class SchemaUpgradeMixin:
                 materialize_snapshot(abs_snapshot, tmp_snapshot)
         except SnapshotIncompleteError:
             logger.error(
-                "RestoreService: snapshot file %s is empty or cut short", abs_snapshot
+                "RestoreService: snapshot file %s is damaged or cut short",
+                abs_snapshot,
+                exc_info=True,
             )
             shutil.rmtree(tmp_dir, ignore_errors=True)
             raise

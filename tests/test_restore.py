@@ -14,6 +14,7 @@ import tempfile
 from contextlib import closing
 
 import pytest
+import zstandard
 from sqlalchemy import event, text, update as sa_update
 from sqlalchemy.engine import Engine
 from sqlalchemy.exc import IntegrityError, SQLAlchemyError
@@ -6178,7 +6179,7 @@ def test_a_restore_the_database_refuses_fails_without_its_sql(server):
 def test_a_restore_that_fails_otherwise_keeps_its_text(server):
     cp = server.vault.snapshot_service.create_snapshot("MANUAL")
     with open(os.path.join(server.vault.image_root, cp.relative_path), "wb") as fh:
-        fh.write(b"not a snapshot")
+        fh.write(zstandard.compress(b"not a database" * 10))
 
     failures = _restore_failure_texts(server)
     with pytest.raises(RuntimeError):
@@ -6187,15 +6188,16 @@ def test_a_restore_that_fails_otherwise_keeps_its_text(server):
     assert failures == ["Schema upgrade failed; aborting restore."]
 
 
-def test_an_empty_snapshot_file_is_refused_and_says_so(server):
-    """It unpacked without an error, and the empty database that came out was
-    upgraded and restored as a library with no pictures."""
+@pytest.mark.parametrize("content", [b"", b"not a snapshot"], ids=["empty", "damaged"])
+def test_a_damaged_snapshot_file_is_refused_and_says_so(server, content):
+    """An empty one unpacked without an error, and the empty database that came
+    out was upgraded and restored as a library with no pictures."""
     _create_file(server, "still_here.jpg")
     pic = _add_picture(server, filename="still_here.jpg")
     owner = _owner(server)
     cp = server.vault.snapshot_service.create_snapshot("MANUAL")
-    with open(os.path.join(server.vault.image_root, cp.relative_path), "wb"):
-        pass
+    with open(os.path.join(server.vault.image_root, cp.relative_path), "wb") as fh:
+        fh.write(content)
     base = f"/api/v1/snapshots/{cp.id}/restore"
 
     answers = [
@@ -6207,7 +6209,9 @@ def test_an_empty_snapshot_file_is_refused_and_says_so(server):
     assert [(r.status_code, r.json()) for r in answers] == [
         (
             500,
-            {"detail": "This snapshot cannot be used: its file is empty or cut short."},
+            {
+                "detail": "This snapshot cannot be used: its file is damaged or cut short."
+            },
         )
     ] * 3
     assert _get_picture(server, pic.id) is not None

@@ -72,11 +72,11 @@ SNAPSHOT_SCRATCH_MAX_AGE_SECONDS = 7 * 24 * 60 * 60
 
 
 class SnapshotIncompleteError(RuntimeError):
-    """A snapshot file that ends before the snapshot does."""
+    """A snapshot file that is damaged or ends before the snapshot does."""
 
     def __init__(self) -> None:
         super().__init__(
-            "This snapshot cannot be used: its file is empty or cut short."
+            "This snapshot cannot be used: its file is damaged or cut short."
         )
 
 
@@ -252,11 +252,14 @@ def materialize_snapshot(src_path: str, dst_sqlite_path: str) -> None:
         dst_sqlite_path: Destination for the plain ``.sqlite`` copy.
 
     Raises:
-        SnapshotIncompleteError: If the file is empty or cut short.
-        OSError / zstandard.ZstdError: On read/write/decompression failure.
+        SnapshotIncompleteError: If the file is empty, damaged or cut short.
+        OSError: On read/write failure.
     """
     if is_compressed(src_path):
-        decompress_snapshot(src_path, dst_sqlite_path)
+        try:
+            decompress_snapshot(src_path, dst_sqlite_path)
+        except zstandard.ZstdError as exc:
+            raise SnapshotIncompleteError() from exc
     else:
         shutil.copy2(src_path, dst_sqlite_path)
     _check_is_whole(dst_sqlite_path)
