@@ -18,6 +18,8 @@ from pixlstash.inference.engine import (
 from pixlstash.inference.workflows.clip_embedding import ClipEmbeddingWorkflow
 from pixlstash.inference.workflows.face_embedding import FaceEmbeddingWorkflow
 from pixlstash.inference.workflows.tagging import TaggingWorkflow
+from pixlstash.resources import arbiter as arbiter_module
+from pixlstash.tagger_plugins import joycaption
 from pixlstash.tagger_plugins.clip_service import ClipService
 from pixlstash.tasks.face_extraction_task import FaceExtractionTask
 from pixlstash.tasks.missing_tag_finder import MissingTagFinder
@@ -25,6 +27,7 @@ from pixlstash.tasks.prompt_match_task import PromptMatchTask
 from pixlstash.tasks.text_embedding_task import TextEmbeddingTask
 from pixlstash.utils.accelerator import normalise_device
 from pixlstash.utils.tag_reset_registry import TagResetRegistry
+from tests import arbiter_fakes
 
 
 class _FakeWD14Service:
@@ -286,6 +289,32 @@ def test_a_tag_plugin_that_exits_while_sizing_a_batch_is_skipped(monkeypatch, ca
     with caplog.at_level(logging.ERROR):
         assert workflow.suggested_task_size() == 10
     assert "'stub_tagger'" in caplog.text
+
+
+def test_a_tag_task_stays_small_where_joycaption_tags_one_picture_at_a_time(
+    monkeypatch,
+):
+    """It held 64 pictures at a limit of 6 GB. A running tag task cannot be
+    stopped, so quitting waited for all of them."""
+    monkeypatch.setattr(arbiter_fakes, "TOTAL", 8188)
+    arb, _, _ = arbiter_fakes.make(thread=False)
+    arb.set_pixlstash_cap_gb(6)
+    monkeypatch.setattr(arbiter_module, "_arbiter", arb)
+    plugin = joycaption.JoyCaptionPlugin()
+    monkeypatch.setattr(
+        "pixlstash.tagger_plugins.registry.get_tagger_plugin_manager",
+        lambda: SimpleNamespace(get_all_plugins=lambda: [plugin]),
+    )
+    params = {"precision": "q4_k", "tag_batch_size": 4}
+    workflow = _build_workflow_for_budget_tests(
+        use_wd14=False,
+        tagger_settings={
+            "plugins": {"joycaption": {"enabled": True, "params": params}}
+        },
+    )
+
+    assert joycaption._tag_batch_size(params) == 1
+    assert workflow.suggested_task_size() == 4
 
 
 def test_missing_tags_finder_uses_suggested_task_size():

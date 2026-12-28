@@ -27,6 +27,7 @@ import pytest
 import requests
 from PIL import Image
 
+from pixlstash.resources import arbiter as arbiter_module
 from pixlstash.tagger_plugins import joycaption, llama_server
 from pixlstash.tagger_plugins.llama_server import (
     Archive,
@@ -34,7 +35,7 @@ from pixlstash.tagger_plugins.llama_server import (
     LlamaServer,
     LlamaServerError,
 )
-from pixlstash.utils.accelerator import Gpu
+from tests import arbiter_fakes
 
 posix_only = pytest.mark.skipif(
     os.name == "nt", reason="the stand-in server is a script run by its shebang"
@@ -639,8 +640,7 @@ def test_the_cpu_runs_one_picture_at_a_time_and_a_card_runs_a_batch():
     assert joycaption.JoyCaptionService("cuda")._slots_for(8) == 8
 
 
-def test_the_larger_file_and_more_slots_cost_more(monkeypatch):
-    monkeypatch.setattr(joycaption, "device_memory", lambda _device: None)
+def test_the_larger_file_and_more_slots_cost_more():
     plugin = joycaption.JoyCaptionPlugin()
     q4 = plugin.estimated_vram_mb(1, {"precision": "q4_k", "tag_batch_size": 1})
     q8 = plugin.estimated_vram_mb(1, {"precision": "q8_0", "tag_batch_size": 1})
@@ -664,18 +664,32 @@ def test_the_token_embeddings_count_only_where_the_gpu_works_in_ram(
 
 
 @pytest.mark.parametrize(
-    "card_mb, slots", [(4096, 1), (8188, 1), (10240, 4), (0, 4), (None, 4)]
+    "card_mb, limit_gb, precision, asked, slots",
+    [
+        (8188, 6, "q4_k", 4, 1),
+        # The default limit of a 12 GB card, then more.
+        (12281, 6, "q4_k", 4, 1),
+        (12281, 8, "q4_k", 4, 4),
+        (12281, 10, "q8_0", 4, 4),
+        (12281, 10, "q8_0", 5, 1),
+        # A card that is not measured, such as an AMD one, has no enforced limit.
+        (None, 6, "q4_k", 4, 4),
+    ],
 )
-def test_a_card_of_8_gb_or_less_works_on_one_picture_at_a_time(
-    monkeypatch, card_mb, slots
+def test_the_vram_limit_decides_how_many_pictures_are_tagged_at_once(
+    monkeypatch, card_mb, limit_gb, precision, asked, slots
 ):
-    """Also when the settings file already holds the default of 4."""
-    card = Gpu("card", card_mb, 0) if card_mb is not None else None
-    monkeypatch.setattr(joycaption, "device_memory", lambda _device: card)
+    """Four at once are over the default limit of a 12 GB card, one is not. The
+    arbiter has read no card yet, as when the first batch loads its model."""
+    monkeypatch.setattr(arbiter_fakes, "TOTAL", card_mb or 0)
+    arb, _, _ = arbiter_fakes.make(measurable=card_mb is not None, thread=False)
+    arb.set_pixlstash_cap_gb(limit_gb)
+    monkeypatch.setattr(arbiter_module, "_arbiter", arb)
 
-    plugin = joycaption.JoyCaptionPlugin()
-    assert plugin.effective_batch_size({"tag_batch_size": 4}) == slots
-    assert plugin.effective_batch_size({}) == slots
+    parameters = {"precision": precision, "tag_batch_size": asked}
+    assert joycaption._tag_batch_size(parameters) == slots
+    if asked == 4:
+        assert joycaption._tag_batch_size({"precision": precision}) == slots
 
 
 def test_needs_download_asks_about_the_chosen_file(monkeypatch):
@@ -985,9 +999,8 @@ def test_a_server_that_died_fails_the_batch_instead_of_clearing_captions(tmp_pat
 
 
 def test_tags_come_back_for_the_right_pictures_in_a_parallel_batch(
-    tmp_path, monkeypatch
+    tmp_path,
 ):
-    monkeypatch.setattr(joycaption, "device_memory", lambda _device: None)
     colors = {"red": (255, 0, 0), "green": (0, 128, 0), "blue": (0, 0, 255)}
     sizes = set()
 

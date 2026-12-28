@@ -718,16 +718,13 @@ def test_joycaption_precision_help_is_plain_on_a_card(monkeypatch):
     assert "Q4_K needs about 6 GB" in help_text
 
 
-@pytest.mark.parametrize("card_mb, q4_gb", [(8188, 6), (12281, 7)])
-def test_joycaption_precision_help_names_the_vram_limit(monkeypatch, card_mb, q4_gb):
-    """The limit that lets a batch start, so it counts every slot of this card."""
+def test_joycaption_precision_help_names_the_vram_limit(monkeypatch):
+    """The limit that lets one picture at a time start, in the slider's steps."""
     monkeypatch.setattr(jc, "is_apple_silicon", lambda: False)
-    monkeypatch.setattr(
-        jc, "device_memory", lambda _device: accelerator.Gpu("card", card_mb, 0)
-    )
 
-    limits = f"VRAM limit to at least {q4_gb} GB for Q4_K and 10 GB for Q8_0"
-    assert limits in jc._precision_help()
+    help_text = jc._precision_help()
+    assert "VRAM limit to at least 6 GB for Q4_K." in help_text
+    assert "a limit of 10 GB, which only a card of 12 GB or more allows" in help_text
     # On a Mac the limit does not hold the model back.
     monkeypatch.setattr(jc, "is_apple_silicon", lambda: True)
     assert "VRAM limit" not in jc._precision_help()
@@ -772,7 +769,6 @@ def test_joycaption_starts_only_on_a_mac_whose_gpu_can_hold_it(
 def test_joycaption_takes_one_picture_at_a_time_on_a_mac_by_default(monkeypatch):
     """Each picture more is 256 MiB more of the machine's only RAM."""
     monkeypatch.setattr(jc, "is_apple_silicon", lambda: True)
-    monkeypatch.setattr(jc, "device_memory", lambda _device: None)
     plugin = jc.JoyCaptionPlugin()
     started = []
     plugin._service = types.SimpleNamespace(

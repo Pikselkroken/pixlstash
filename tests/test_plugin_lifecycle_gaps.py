@@ -28,6 +28,7 @@ import pytest
 
 from pixlstash.inference.workflows.description import DescriptionWorkflow
 from pixlstash.inference.workflows.tagging import TaggingWorkflow
+from pixlstash.resources import arbiter as arbiter_module
 from pixlstash.tagger_plugins import joycaption, registry
 from pixlstash.tagger_plugins.base import TaggerPlugin
 from pixlstash.task_runner import TaskRunner
@@ -36,7 +37,6 @@ from pixlstash.tasks.description_task import DescriptionTask
 from pixlstash.tasks.detection_task import DetectionTask
 from pixlstash.tasks.ocr_task import OcrTask
 from pixlstash.tasks.tag_task import TagTask
-from pixlstash.utils.accelerator import Gpu
 from pixlstash.vault import Vault
 from tests import arbiter_fakes
 
@@ -613,15 +613,13 @@ class _OnTheCard:
 
     def __init__(self, monkeypatch, install_plugins, total_mb, limit_gb):
         monkeypatch.setattr(arbiter_fakes, "TOTAL", total_mb)
-        monkeypatch.setattr(
-            joycaption, "device_memory", lambda _device: Gpu("card", total_mb, 0)
-        )
         monkeypatch.setattr(joycaption.JoyCaptionService, "_init", self._start)
         self.plugin = joycaption.JoyCaptionPlugin()
         self.plugin.setup("cuda")
         install_plugins(self.plugin)
         self.arbiter, self.card, _ = arbiter_fakes.make(used_mb=600)
         self.arbiter.set_pixlstash_cap_gb(limit_gb)
+        monkeypatch.setattr(arbiter_module, "_arbiter", self.arbiter)
         self.runner = TaskRunner(
             name="on-the-card",
             resource_arbiter=self.arbiter,
@@ -713,6 +711,7 @@ def on_the_card(monkeypatch, install_plugins):
     "total_mb, limit_gb, precision, model_mb",
     [
         (8188, 6, "q4_k", 6100),
+        (12281, 6, "q4_k", 6100),
         (12281, 10, "q4_k", 6900),
         (12281, 10, "q8_0", 10100),
         (16375, 14, "q8_0", 10100),
@@ -724,7 +723,8 @@ def test_the_second_batch_runs_with_the_model_already_on_the_card(
     """The model was charged again while it was on the card, so the second batch
     asked for room that the first one had just filled and waited for ever.
 
-    Each limit is the highest one that Settings offers for the card.
+    The limits are the highest that Settings offers for each card, and 6 GB, the
+    default of a 12 GB card.
     """
     host = on_the_card(total_mb, limit_gb)
     first = host.ask(kind, precision)

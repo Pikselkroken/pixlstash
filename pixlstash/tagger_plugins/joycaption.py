@@ -29,15 +29,14 @@ from typing import Any, Optional
 from PIL import Image
 
 from pixlstash.pixl_logging import get_logger
+from pixlstash.resources.arbiter import arbiter
 from pixlstash.resources.ledger import fits_in_ram
 from pixlstash.tagger_plugins import llama_server
 from pixlstash.tagger_plugins.base import TagResult, TaggerPlugin
 from pixlstash.tagger_plugins.llama_server import LlamaServer, LlamaServerError
 from pixlstash.utils.accelerator import (
-    CUDA,
     MPS,
     accelerator_total_memory_mb,
-    device_memory,
     is_apple_silicon,
     physical_memory_mb,
 )
@@ -125,8 +124,6 @@ _COMPUTE_MB = 600
 # The size of ``token_embd.weight``. llama.cpp keeps it in RAM, also when every
 # layer runs on a card.
 _EMBEDDINGS_MB = {"q4_k": 281, "q8_0": 532}
-# Below this a card was sold as 8 GB or less.
-_ONE_SLOT_CARD_MB = 9 * 1024
 # On the CPU every layer runs there, so the most a description waits is longer.
 _CPU_ANSWER_TIMEOUT_S = 1800.0
 _GPU_ANSWER_TIMEOUT_S = 300.0
@@ -183,17 +180,21 @@ def _default_tag_batch_size() -> int:
     return 1 if is_apple_silicon() else 4
 
 
-def _tag_batch_size(parameters: dict[str, Any] | None) -> int:
-    """The ``tag_batch_size`` setting, or this machine's default.
-
-    Always 1 on a card of 8 GB or less: Q4_K with one slot is all that fits
-    the highest VRAM limit there. Descriptions use one slot anyway.
-    """
-    card = device_memory(CUDA)
-    if card is not None and 0 < card.total_mb < _ONE_SLOT_CARD_MB:
-        return 1
+def _asked_tag_batch_size(parameters: dict[str, Any] | None) -> int:
+    """The ``tag_batch_size`` setting, or this machine's default."""
     default = _default_tag_batch_size()
     return max(1, int((parameters or {}).get("tag_batch_size", default)))
+
+
+def _tag_batch_size(parameters: dict[str, Any] | None) -> int:
+    """How many pictures the server works on at once.
+
+    The setting, or 1 where the server never fits with that many slots, by the
+    VRAM limit or the card: fewer pictures at a time are better than none.
+    """
+    slots = _asked_tag_batch_size(parameters)
+    precision = resolve_precision((parameters or {}).get("precision"))
+    return 1 if arbiter().never_fits(_gpu_footprint_mb(precision, slots)) else slots
 
 
 def _squash(image: Image.Image) -> Image.Image:
@@ -632,12 +633,12 @@ def _precision_help() -> str:
         "accurate and a larger download."
     )
     if not is_apple_silicon():
-        slots = _tag_batch_size(None)
-        q4_limit = math.ceil(_gpu_footprint_mb("q4_k", slots) / 1024)
-        q8_limit = math.ceil(_gpu_footprint_mb("q8_0", slots) / 1024)
+        # Settings offers steps of 2 GB, up to 2 GB less than the card has.
+        q4_limit, q8_limit = (2 * math.ceil(need_gb / 2) for need_gb in (q4, q8))
         return (
-            f"{base} With the default tag batch size, set PixlStash's VRAM limit "
-            f"to at least {q4_limit} GB for Q4_K and {q8_limit} GB for Q8_0."
+            f"{base} Set PixlStash's VRAM limit to at least {q4_limit} GB for "
+            f"Q4_K. Q8_0 needs a limit of {q8_limit} GB, which only a card of "
+            f"{q8_limit + 2} GB or more allows."
         )
     ram_gb = physical_memory_mb() / 1024.0
     machine = f"this {ram_gb:.0f} GB machine" if ram_gb > 0 else "this machine"
@@ -813,7 +814,7 @@ class JoyCaptionPlugin(TaggerPlugin):
                 "min": 1,
                 "max": 16,
                 "step": 1,
-                "description": "Number of pictures the GPU works on at once. Higher = faster but more VRAM. On the CPU and on a card of 8 GB or less it is always 1.",
+                "description": "Number of pictures the GPU works on at once. Higher = faster but more VRAM. On the CPU, and where PixlStash's VRAM limit has no room for this many, it is 1.",
             },
             {
                 "name": "suppress_tokens",
@@ -1008,7 +1009,7 @@ class JoyCaptionPlugin(TaggerPlugin):
         precision = resolve_precision((parameters or {}).get("precision"))
         # The server sets aside every slot's cache when it starts, however many
         # pictures a batch then sends.
-        return _gpu_footprint_mb(precision, self.effective_batch_size(parameters))
+        return _gpu_footprint_mb(precision, _tag_batch_size(parameters))
 
     def loaded_vram_mb(self) -> int:
         """What the running server holds on the GPU; 0 once it has ended."""
@@ -1018,8 +1019,12 @@ class JoyCaptionPlugin(TaggerPlugin):
         return _gpu_footprint_mb(service._precision, service._slots)
 
     def effective_batch_size(self, parameters: dict[str, Any] | None = None) -> int:
-        """Return the GPU inference batch size (``tag_batch_size`` parameter)."""
-        return _tag_batch_size(parameters)
+        """Return the ``tag_batch_size`` parameter, which sizes a tag task.
+
+        Not the 1 that a low VRAM limit makes of it: the host takes a 1 for no
+        answer, and then gives a task as many as 64 pictures.
+        """
+        return _asked_tag_batch_size(parameters)
 
     def tag_images(
         self,

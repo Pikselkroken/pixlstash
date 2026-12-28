@@ -1330,7 +1330,8 @@ This ONNX Runtime needs driver 580 or newer and a GTX 16, RTX 20 or newer card
 (compute capability 7.5) with at least 3 GB. On an older card, such as a GTX
 1080, or a smaller one, the models run on the CPU. JoyCaption still uses the GPU
 if the card has 8 GB or more and PixlStash's VRAM limit, in Settings → GPU &
-compute, is high enough: 6 GB on an 8 GB card, 7 GB on a larger one.
+compute, is at least 6 GB. On an 8 GB card that leaves about 1 GB for the desktop
+and other programs. If they use more, JoyCaption waits.
 
 If you prefer CPU mode, set `"default_device": "cpu"` in `server-config.json`.
 

@@ -472,12 +472,9 @@ def test_a_joycaption_tag_batch_that_runs_out_of_gpu_memory_is_raised(tmp_path):
 
 
 def test_a_joycaption_tag_batch_that_runs_out_of_gpu_memory_mid_pass_ends_it(
-    tmp_path, monkeypatch
+    tmp_path,
 ):
     """A full batch's failure ends the pass, not a bigger batch with more pictures."""
-    monkeypatch.setattr(
-        "pixlstash.tagger_plugins.joycaption.device_memory", lambda _device: None
-    )
     plugin, picture = _joycaption_on_a_full_card(tmp_path)
     batch_sizes = []
     generate_captions_batch = plugin.service.generate_captions_batch

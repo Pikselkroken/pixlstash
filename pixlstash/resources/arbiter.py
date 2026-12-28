@@ -499,8 +499,8 @@ class ResourceArbiter:
         Asked of the card and the VRAM limit, not of what is free now.
         """
         with self._lock:
-            device = self._tenant_device(Tenant.PIXLSTASH)
-            reading = next((d for d in self._devices if d.uuid == device), None)
+            # From the ledger: a model can load before the first admission pass.
+            reading = self._ledger.device(self._tenant_device(Tenant.PIXLSTASH))
         if not self.enforcing or reading is None or not reading.measurable:
             return None
         most_mb = reading.total_mb - safety_margin_mb(reading.total_mb)

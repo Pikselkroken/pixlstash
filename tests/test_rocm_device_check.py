@@ -221,8 +221,8 @@ def test_a_card_too_old_for_cuda_13_is_named_and_kept_for_joycaption(
     assert "GTX 1080 is too old for ONNX Runtime with CUDA 13" in warning
     assert "The models will run on CPU" in warning
     assert (
-        "a card with 8 GB or more if PixlStash's VRAM limit is at least 6 GB on an "
-        "8 GB card, or 7 GB on a larger one." in warning
+        "a card with 8 GB or more if PixlStash's VRAM limit is at least 6 GB."
+        in warning
     )
     assert ("default_device is set to cuda" in warning) is (device == "cuda")
     assert "using CUDA inference for JoyCaption only." in " ".join(outcome.notes)
