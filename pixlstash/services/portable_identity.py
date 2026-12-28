@@ -11,6 +11,7 @@ import time
 from datetime import datetime, timezone
 
 from pixlstash.pixl_logging import get_logger
+from pixlstash.utils.atomic_write import replace_file
 from pixlstash.utils.sqlite_uri import sqlite_file_uri
 from pixlstash.utils.snapshot_compression import (
     compress_snapshot,
@@ -381,7 +382,7 @@ def sanitize_snapshot_archive(path: str) -> int:
             raise PortableIdentityScrubError(
                 f"Registered snapshot changed during identity scrub: {path}"
             )
-        os.replace(replacement, path)
+        replace_file(replacement, path)
         _fsync_directory(parent or ".")
         return replacement_info.st_size
     except Exception as exc:

@@ -1,5 +1,5 @@
 <template>
-  <div ref="wrapEl" class="tbo-wrap" @keydown.esc.stop.prevent="close()">
+  <div ref="wrapEl" class="tbo-wrap" @keydown.esc="onEscape">
     <AppBarButton
       ref="triggerEl"
       class="tbo-trigger"
@@ -114,6 +114,17 @@ function close({ focusTrigger = true } = {}) {
   if (!open.value) return;
   open.value = false;
   if (focusTrigger) triggerEl.value?.focus?.();
+}
+
+/**
+ * Escape is the menu's only while it is open. On the closed trigger, where
+ * closing leaves the focus, it belongs to the host (the lightbox closes on it).
+ */
+function onEscape(event) {
+  if (!open.value) return;
+  event.stopPropagation();
+  event.preventDefault();
+  close();
 }
 
 /** A pointer press anywhere outside the wrap dismisses the panel. */

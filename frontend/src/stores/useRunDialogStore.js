@@ -48,9 +48,14 @@ export const useRunDialogStore = defineStore("runDialog", () => {
    *   selection     - the Edit tab's Paint selection on its one picture
    *                   (`{version, steps, refine}`), sent as the run's
    *                   `selection`: where on the picture the edit goes.
-   *   faceDetail    - `{name, pictureUrl}`: opened by Detail face, on the
-   *                   face of that person (the selection is the face's box,
-   *                   drawn over `pictureUrl`, the whole picture).
+   *   faceDetail    - `{name, pictureUrl, width, height, faces}`: opened by
+   *                   Detail faces, on the face of that person (the selection
+   *                   is the face's box, drawn over `pictureUrl`, the whole
+   *                   picture). `faces` is every face picked, in the order
+   *                   they are redrawn, `{faceId, personId, name, selection}`,
+   *                   the first being the one above.
+   *   skinDetail    - a people spec: Then, on a Detail face run. Sent as `skin_detail`, so each
+   *                   output gets that skin detail drawn on it.
    */
   const source = ref(null);
   /**
@@ -119,8 +124,8 @@ export const useRunDialogStore = defineStore("runDialog", () => {
   const startedRun = ref(null);
 
   /**
-   * Bumped by the Detail face popup's *Pick another face*: the lightbox goes back
-   * to picking a face on the picture.
+   * Bumped by the Detail faces popup's *Pick faces again*: the lightbox goes
+   * back to picking on the picture, with the same faces picked.
    */
   const facePickAgain = ref(0);
 

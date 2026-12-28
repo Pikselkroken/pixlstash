@@ -66,6 +66,7 @@ import { libraryDocumentTitle } from "./utils/libraryChrome";
 import { markEnd, markStart } from "./utils/perfMarks";
 import { LIGHTBOX_HOST_ID } from "./utils/dom";
 import { takeFullRestoreFailure } from "./utils/fullRestoreTransition";
+import { isLightboxStep } from "./utils/lightboxRoute";
 
 import SideBar from "./components/panels/SideBar.vue";
 import WorkflowsSidebar from "./components/panels/WorkflowsSidebar.vue";
@@ -318,6 +319,9 @@ const {
   refreshSidebarDebounced: () => refreshSidebarDebounced(),
   refreshSidebarPicturesDebounced: (flash) =>
     refreshSidebarPicturesDebounced(flash),
+  onCharactersChanged: () => {
+    if (isStudioView.value) studioStore.refreshSoon();
+  },
   // `?model=` scrolls the shelf to that row and selects it.
   openModel: (modelId) =>
     router.push({ name: "models", query: { model: String(modelId) } }),
@@ -626,6 +630,7 @@ const sheetsCharacter = ref(null);
 const sheetsKind = ref("character");
 
 const sheetsOpen = ref(false);
+const sheetsLocationDraft = ref(null);
 const sheetsReturnFocus = ref(null);
 // The Studio's "Generate new person": the dialog makes the person first.
 const sheetsNewPerson = ref(false);
@@ -672,11 +677,11 @@ function closeNewLocation() {
   });
 }
 
-function newLocationToSheet() {
+function newLocationToSheet(locationDraft) {
   const trigger = newLocationTrigger;
   newLocationTrigger = null;
   locationDraw.closeDialog();
-  openSheets({ kind: "location", sheet: true, returnFocusTo: trigger });
+  openSheets({ kind: "location", sheet: true, locationDraft, returnFocusTo: trigger });
 }
 
 function onLocationDrawn(n, set, ids) {
@@ -689,6 +694,7 @@ function openSheets({
   character = null,
   returnFocusTo = null,
   sheet = false,
+  locationDraft = null,
   newPerson = false,
   projectId = null,
 }) {
@@ -698,6 +704,7 @@ function openSheets({
     return;
   }
   sheetsKind.value = kind;
+  sheetsLocationDraft.value = locationDraft;
   sheetsCharacter.value = character;
   sheetsNewPerson.value = newPerson;
   sheetsProjectId.value = projectId;
@@ -713,6 +720,7 @@ function onSheetsPeopleChanged() {
 
 function closeSheets() {
   sheetsOpen.value = false;
+  sheetsLocationDraft.value = null;
   sheetsCharacter.value = null;
 }
 
@@ -838,18 +846,21 @@ function offerLoosePictures() {
 // ── The Guide's welcome (#2825) ─────────────────────────────────────────────
 // Decided once the owner's config and the library's first count are in, and
 // only once nothing else is asking for the screen: the library mapping
-// wizard and the telemetry question come first.
+// wizard and the telemetry question come first. The question waits on its
+// answer, not only on its dialog, which opens a request after the config.
 const libraryEmpty = ref(null);
 watch(
   [
     () => guide.configLoaded,
     libraryEmpty,
     librarySettled,
+    () => userPrefsStore.telemetryConsentPrompted,
     telemetryConsentOpen,
     () => mappingStore.wizardOpen,
   ],
-  ([loaded, empty, settled, consentOpen, mapping]) => {
-    if (!loaded || empty === null || !settled || consentOpen || mapping) return;
+  ([loaded, empty, settled, answered, consentOpen, mapping]) => {
+    if (!loaded || empty === null || !settled) return;
+    if (!answered || consentOpen || mapping) return;
     guide.evaluateWelcome({ libraryEmpty: empty });
   },
 );
@@ -985,11 +996,17 @@ useViewStore().startRouteSync(route, { watch });
 // A navigation retires the live undo receipt (owner decision, 2026-07-29): the
 // pill narrates something that happened on the view being left, and a receipt
 // carried into the next view reads as a fresh event there. Ctrl+Z keeps working
-// regardless - the receipt is narration, not the undo affordance itself.
+// regardless - the receipt is narration, not the undo affordance itself. A red
+// one stays (#3858): it waits for an answer, wherever the reader goes.
+// Stepping through the open lightbox is not a navigation: it only moves
+// `?overlay=` to the picture on screen, and the lightbox's receipt narrates an
+// operation, not a picture, so it stays for its dwell.
 watch(
   () => route.fullPath,
   (next, prev) => {
-    if (prev !== undefined && next !== prev) operationStore.dismissReceipt();
+    if (prev === undefined || next === prev) return;
+    if (isLightboxStep(prev, next)) return;
+    operationStore.leaveView();
   },
 );
 
@@ -1367,7 +1384,6 @@ defineExpose({
                 v-else
                 ref="gridContainer"
                 :activeCategoryLabel="activeCategoryLabel"
-                @clear-search="handleClearSearch"
                 @search-all="handleSearchAllPictures"
                 @refresh-sidebar="refreshSidebar"
                 @reset-to-all="handleResetToAll"
@@ -1537,6 +1553,7 @@ defineExpose({
     <CharacterSheetsDialog
       :open="sheetsOpen"
       :kind="sheetsKind"
+      :location-draft="sheetsLocationDraft"
       :character="sheetsCharacter"
       :new-person="sheetsNewPerson"
       :project-id="sheetsProjectId"

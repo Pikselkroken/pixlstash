@@ -160,6 +160,13 @@ describe("parseRouteView", () => {
       },
     });
 
+    // A Folders-tree folder (#3830) keeps its `/**` for the server and is
+    // titled by the folder before it.
+    expect(
+      parseRouteView(routeOf("all-pictures", {}, { path: "Book/2024/**" }))
+        .folderFilter,
+    ).toEqual({ pathPrefix: "Book/2024/**", label: "2024" });
+
     const onCharacter = parseRouteView(
       routeOf(
         "character",

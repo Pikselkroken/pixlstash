@@ -203,6 +203,7 @@ def test_the_route_answers_the_mask_a_run_would_get(client, pictures):
     response = client.post(f"/pictures/{pictures[0]}/mask", json=LEFT_HALF)
     assert response.status_code == 200, response.text
     assert response.headers["content-type"] == "image/png"
+    assert response.headers["x-content-type-options"] == "nosniff"
     with Image.open(io.BytesIO(response.content)) as image:
         mask = np.array(image)
     assert mask.shape == (20, 40)

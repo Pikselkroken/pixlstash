@@ -48,20 +48,37 @@ def _redact_query_token(match: re.Match) -> str:
     return f"{match[1]}{match[2]}=<redacted>"
 
 
+def redact_queries(text: str) -> str:
+    """*text* without the value of any query parameter."""
+    return _QUERY_PAIR.sub(r"\1\2=<redacted>", text)
+
+
 def _redact(text: str) -> str:
     return _QUERY_PAIR.sub(_redact_query_token, _SHARE_PATH.sub(r"\1<redacted>", text))
 
 
 def _redact_value(value):
-    """*value*, or its text with tokens blanked if that text carries one."""
-    try:
-        text = str(value)
-    except Exception:
-        # A value that cannot be printed may be why its record did not
-        # format; the handler meets that error again and reports it.
-        text = ""
-    redacted = _redact(text)
-    return value if redacted == text else redacted
+    """*value*, or its text with tokens blanked if its str or repr carries one.
+
+    The handler's report writes the arguments' repr, which can differ from
+    their str. A str is checked as it is, because each handler runs the
+    filter and its repr's closing quote would be taken into a token already
+    blanked, changing the value again.
+    """
+    if isinstance(value, str):
+        forms = (value,)
+    else:
+        try:
+            forms = (str(value), repr(value))
+        except Exception:
+            # A value that cannot be printed may be why its record did not
+            # format; the handler meets that error again and reports it.
+            forms = ()
+    for text in forms:
+        redacted = _redact(text)
+        if redacted != text:
+            return redacted
+    return value
 
 
 class RedactTokenFilter(logging_.Filter):
@@ -93,6 +110,10 @@ class RedactTokenFilter(logging_.Filter):
                 record.args = tuple(_redact_value(arg) for arg in record.args)
         else:
             redacted = _redact(msg)
+            if record.name.startswith("urllib3"):
+                # It quotes the address it was given, and one a storage host
+                # signed opens the file under any parameter's name.
+                redacted = redact_queries(redacted)
             if redacted != msg:
                 record.msg = redacted
                 record.args = ()

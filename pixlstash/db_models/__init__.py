@@ -54,6 +54,8 @@ from .tag import (  # noqa: F401
     TAG_ENGINE_SENTINEL_PREFIX,
     TAG_SENTINEL_LIKE_PATTERN,
     TAG_SENTINEL_ESCAPE_CHAR,
+    TAG_SOURCE_HUMAN,
+    TAG_SOURCE_MODEL,
     make_tag_sentinel,
     is_tag_sentinel,
     parse_tag_engine_from_sentinel,
@@ -81,6 +83,7 @@ from .studio import Scene, SceneTake, StudioFavourite, StudioItem  # noqa: F401
 from .skin_detail import (  # noqa: F401
     SkinDetailApplied,
     SkinDetailLayer,
+    SkinDetailPaint,
     SkinDetailSet,
     SkinDetailSetLayer,
 )

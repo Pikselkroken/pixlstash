@@ -702,10 +702,10 @@ def test_pinned_thumbnail_picture_overrides_the_automatic_choice():
 def test_pinning_a_thumbnail_does_not_invalidate_derived_picture_fields():
     """The pin is not identity data.
 
-    Renaming a person nulls the description and text embedding of every picture
-    they appear in, because their name is baked into both. Choosing which
-    existing crop to show is not that, and letting it share the flag deleted
-    hand-written descriptions and queued a library-wide re-derive on one click.
+    Renaming a person nulls the text embedding of every picture they appear in,
+    because their name is baked into it. Choosing which existing crop to show is
+    not that, and letting it share the flag queued a library-wide re-derive on
+    one click.
     """
     temp_dir, client, server = _setup()
     try:
@@ -718,8 +718,10 @@ def test_pinning_a_thumbnail_does_not_invalidate_derived_picture_fields():
         def _seed(session):
             picture = session.get(Picture, pic_id)
             picture.description = "a description somebody typed"
-            picture.text_embedding = b"embedding-bytes"
             session.add(picture)
+            session.commit()
+            # A new description empties the embedding, so seed it afterwards.
+            picture.text_embedding = b"embedding-bytes"
             session.commit()
 
         server.vault.db.run_task(_seed)
@@ -739,15 +741,72 @@ def test_pinning_a_thumbnail_does_not_invalidate_derived_picture_fields():
         assert description == "a description somebody typed"
         assert has_embedding is True
 
-        # The control: a RENAME still throws both away, so the assertion above
-        # is about the pin and not about a wipe that stopped working.
+        # The control: a RENAME still throws the embedding away, so the assertion
+        # above is about the pin and not about a wipe that stopped working. The
+        # description somebody typed stays.
         assert (
             client.patch(f"/characters/{char_id}", json={"name": "Renamed"}).status_code
             == 200
         )
         description, has_embedding = server.vault.db.run_immediate_read_task(_read)
-        assert description is None
+        assert description == "a description somebody typed"
         assert has_embedding is False
+    finally:
+        server.close()
+        temp_dir.cleanup()
+        gc.collect()
+
+
+def test_editing_a_person_keeps_the_captions_of_their_pictures():
+    """No edit of a person deletes a caption, which may be typed text. The text
+    embedding holds the person's name and description, and not their projects."""
+    temp_dir, client, server = _setup(workers=False)
+    try:
+        char_id = client.post("/characters", json={"name": "Anna"}).json()["character"][
+            "id"
+        ]
+        project_id = client.post("/projects", json={"name": "Trip"}).json()["id"]
+
+        def _add(session):
+            picture = Picture(
+                file_path="anna.png",
+                format="png",
+                width=80,
+                height=80,
+                description="a caption somebody typed",
+            )
+            session.add(picture)
+            session.flush()
+            session.add(Face(picture_id=picture.id, face_index=0, character_id=char_id))
+            session.commit()
+            return picture.id
+
+        picture_id = server.vault.db.run_task(_add)
+
+        def _embed(session):
+            session.get(Picture, picture_id).text_embedding = b"embedding-bytes"
+            session.commit()
+
+        def _read(session):
+            picture = session.get(Picture, picture_id)
+            return picture.description, picture.text_embedding is not None
+
+        outcome = {}
+        for edit in (
+            {"name": "Anne"},
+            {"description": "a woman with red hair"},
+            {"project_ids": [project_id]},
+        ):
+            server.vault.db.run_task(_embed)
+            resp = client.patch(f"/characters/{char_id}", json=edit)
+            assert resp.status_code == 200, resp.text
+            outcome[next(iter(edit))] = server.vault.db.run_immediate_read_task(_read)
+
+        assert outcome == {
+            "name": ("a caption somebody typed", False),
+            "description": ("a caption somebody typed", False),
+            "project_ids": ("a caption somebody typed", True),
+        }
     finally:
         server.close()
         temp_dir.cleanup()

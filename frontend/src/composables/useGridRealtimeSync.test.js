@@ -11,13 +11,16 @@ function makeHarness(overrides = {}) {
     refreshStackFacets: vi.fn(),
     refreshSetIds: vi.fn(),
     applyRotatedCards: vi.fn(),
+    refetchInPlace: vi.fn(),
     refreshSmartScoreForImage: vi.fn(),
     removeImagesById: vi.fn(),
     isImagesLoading: vi.fn(() => false),
     isSearchResultsActive: vi.fn(() => false),
     isLightboxOpen: vi.fn(() => overrides.lightboxOpen === true),
     markLightboxDeferredRefresh: vi.fn(),
+    leaveDeletedLightboxPictures: vi.fn(),
     hasPendingGridImages: vi.fn(() => overrides.pendingGridImages === true),
+    isScrapheapView: vi.fn(() => overrides.scrapheapView === true),
   };
   const wsStore = {
     isUploadInProgress: false,
@@ -645,8 +648,37 @@ describe("useGridRealtimeSync: stack membership changes (stack_id)", () => {
     );
     expect(res.action).toBe("reload");
     expect(res.reason).toBe("foreign-ui-stack-membership");
-    expect(h.reload).toHaveBeenCalledTimes(1);
+    expect(h.grid.refetchInPlace).toHaveBeenCalledTimes(1);
+    expect(h.reload).not.toHaveBeenCalled();
     expect(h.grid.refreshStackFacets).not.toHaveBeenCalled();
+  });
+
+  // An undo or redo names no tab (#4015): the tab that pressed it has not
+  // applied the change either, so it must not take this for its own echo.
+  it("the tab that pressed Undo re-reads its grid too", () => {
+    const h = makeHarness();
+    h.sync.handleMessage(membership({ source: "ui", origin_client_id: null }));
+    expect(h.grid.refetchInPlace).toHaveBeenCalledTimes(1);
+  });
+
+  it("a reorder re-reads the grid in another tab, and nothing in its own", () => {
+    const reorder = (origin) => {
+      const h = makeHarness();
+      const res = h.sync.handleMessage(
+        membership({
+          source: "ui",
+          origin_client_id: origin,
+          fields: ["stack_position"],
+        }),
+      );
+      return { h, res };
+    };
+    expect(reorder(OTHER_ID).h.grid.refetchInPlace).toHaveBeenCalledTimes(1);
+
+    const own = reorder(MY_ID);
+    expect(own.res.action).toBe("suppressed");
+    expect(own.h.grid.refetchInPlace).not.toHaveBeenCalled();
+    expect(own.h.grid.refreshStackFacets).not.toHaveBeenCalled();
   });
 
   it("the acting tab does not reload: it patches badges only", () => {
@@ -674,7 +706,7 @@ describe("useGridRealtimeSync: stack membership changes (stack_id)", () => {
       membership({ source: "ui", origin_client_id: OTHER_ID }),
     );
     expect(res.action).toBe("reload");
-    expect(h.reload).toHaveBeenCalledTimes(1);
+    expect(h.grid.refetchInPlace).toHaveBeenCalledTimes(1);
   });
 
   it("a change from outside the UI raises the pill, never a reload", () => {
@@ -694,7 +726,7 @@ describe("useGridRealtimeSync: stack membership changes (stack_id)", () => {
       membership({ source: "ui", origin_client_id: OTHER_ID }),
     );
     expect(res.action).toBe("deferred");
-    expect(h.reload).not.toHaveBeenCalled();
+    expect(h.grid.refetchInPlace).not.toHaveBeenCalled();
     expect(h.grid.markLightboxDeferredRefresh).toHaveBeenCalledTimes(1);
   });
 });
@@ -772,6 +804,44 @@ describe("useGridRealtimeSync - pills deferred while the lightbox is open", () =
     expect(res.action).toBe("targeted");
     expect(res.reason).toBe("external-removed");
     expect(h.grid.removeImagesById).toHaveBeenCalledWith([40]);
+  });
+
+  // A picture moved to the Scrapheap by another window or a script stayed on
+  // screen in the lightbox, and took ratings, tags and descriptions.
+  it.each([
+    ["external", null],
+    ["ui", OTHER_ID],
+  ])("a %s removal also takes the pictures out of the open lightbox", (source, origin) => {
+    const h = makeHarness({ lightboxOpen: true });
+    h.sync.handleMessage({
+      type: "pictures_changed",
+      source,
+      origin_client_id: origin,
+      picture_ids: [40, 41],
+      change_kind: "removed",
+    });
+    expect(h.grid.leaveDeletedLightboxPictures).toHaveBeenCalledWith([40, 41]);
+  });
+
+  it("a removal leaves a closed lightbox and an empty removal alone", () => {
+    const closed = makeHarness();
+    closed.sync.handleMessage({
+      type: "pictures_changed",
+      source: "external",
+      origin_client_id: null,
+      picture_ids: [40],
+      change_kind: "removed",
+    });
+    expect(closed.grid.leaveDeletedLightboxPictures).not.toHaveBeenCalled();
+    const open = makeHarness({ lightboxOpen: true });
+    open.sync.handleMessage({
+      type: "pictures_changed",
+      source: "external",
+      origin_client_id: null,
+      picture_ids: [],
+      change_kind: "removed",
+    });
+    expect(open.grid.leaveDeletedLightboxPictures).not.toHaveBeenCalled();
   });
 });
 
@@ -909,7 +979,10 @@ function makeCoalescingHarness(overrides = {}) {
     isLightboxOpen: vi.fn(() => overrides.lightboxOpen === true),
     markLightboxDeferredRefresh: vi.fn(),
     hasPendingGridImages: vi.fn(() => overrides.pendingGridImages === true),
+    isScrapheapView: vi.fn(() => view.scrapheap),
   };
+  // Mutable so a test can switch views between an event and its flush.
+  const view = { scrapheap: overrides.scrapheapView === true };
   const wsStore = {
     isUploadInProgress: false,
     addPendingExternalImportIds: vi.fn(),
@@ -949,7 +1022,16 @@ function makeCoalescingHarness(overrides = {}) {
     scheduler,
   });
 
-  return { sync, grid, wsStore, reload, refreshSidebar, selectedSort, tick };
+  return {
+    sync,
+    grid,
+    wsStore,
+    reload,
+    refreshSidebar,
+    selectedSort,
+    tick,
+    view,
+  };
 }
 
 describe("useGridRealtimeSync - coalescing window", () => {
@@ -1184,6 +1266,133 @@ describe("useGridRealtimeSync - restored (scrapheap comeback)", () => {
     });
     expect(res.action).toBe("targeted");
     expect(h.grid.removeImagesById).toHaveBeenCalledWith([3, 4]);
+  });
+
+  // The Scrapheap view lists what the rest of the app has lost, so the two
+  // lifecycle kinds point the other way there. Reported bug: in the Scrapheap
+  // view, Ctrl+Z on "Moved 2 pictures to the Scrapheap" left both tiles on
+  // screen although they were back in the library, and Ctrl+Z on a restore
+  // never brought the tile back.
+  it("takes a restored picture out of the Scrapheap view", () => {
+    const h = makeHarness({ scrapheapView: true });
+    const res = h.sync.handleMessage(restored({ origin_client_id: MY_ID }));
+    expect(res.action).toBe("targeted");
+    expect(h.grid.removeImagesById).toHaveBeenCalledWith([3, 4]);
+    expect(h.grid.insertGridImagesById).not.toHaveBeenCalled();
+  });
+
+  it("brings a picture back into the Scrapheap view on this tab's own undo of a restore", () => {
+    const h = makeHarness({ scrapheapView: true });
+    const res = h.sync.handleMessage({
+      type: "pictures_changed",
+      source: "ui",
+      origin_client_id: MY_ID,
+      change_kind: "removed",
+      picture_ids: [3, 4],
+    });
+    expect(res.action).toBe("targeted");
+    // `removed` also announces a permanent delete, so the card goes first and
+    // the view's own listing decides whether it comes back: it lists a picture
+    // in the Scrapheap and not one that was purged.
+    expect(h.grid.removeImagesById).toHaveBeenCalledWith([3, 4]);
+    expect(h.grid.insertGridImagesById).toHaveBeenCalledWith([3, 4], {
+      highlight: false,
+    });
+  });
+
+  it("leaves an arriving picture to the reload after the lightbox closes in the Scrapheap view", () => {
+    const h = makeHarness({ scrapheapView: true, lightboxOpen: true });
+    const res = h.sync.handleMessage({
+      type: "pictures_changed",
+      source: "ui",
+      origin_client_id: OTHER_ID,
+      change_kind: "removed",
+      picture_ids: [3, 4],
+    });
+    expect(res.reason).toBe("scrapheap-view-arrived-lightbox-deferred");
+    // A card purged for good still goes at once. A card that arrived waits,
+    // because the open lightbox walks the grid's rows.
+    expect(h.grid.removeImagesById).toHaveBeenCalledWith([3, 4]);
+    expect(h.grid.insertGridImagesById).not.toHaveBeenCalled();
+    expect(h.grid.markLightboxDeferredRefresh).toHaveBeenCalledTimes(1);
+  });
+
+  it("raises the pill for a restore that lands while the Scrapheap view loads", () => {
+    // The streaming fetch can hand back the card the removal takes out.
+    const h = makeHarness({ scrapheapView: true });
+    h.grid.isImagesLoading.mockReturnValue(true);
+    const res = h.sync.handleMessage(restored({ origin_client_id: MY_ID }));
+    expect(res.action).toBe("pill");
+    expect(h.grid.removeImagesById).toHaveBeenCalledWith([3, 4]);
+    expect(h.wsStore.addSortChangedExternalIds).toHaveBeenCalledWith([3, 4]);
+  });
+
+  it("drops a Scrapheap-view restore when the user leaves that view before the flush", () => {
+    const h = makeCoalescingHarness({ scrapheapView: true });
+    h.sync.handleMessage(restored({ origin_client_id: MY_ID }));
+    h.sync.handleMessage({
+      type: "pictures_changed",
+      source: "ui",
+      origin_client_id: MY_ID,
+      change_kind: "removed",
+      picture_ids: [5],
+    });
+    h.view.scrapheap = false;
+    h.tick();
+    // In the library the restored pictures belong on screen, and a picture
+    // that went into the Scrapheap is not read back in there.
+    expect(h.grid.removeImagesById).toHaveBeenCalledWith([5]);
+    expect(h.grid.insertGridImagesById).not.toHaveBeenCalled();
+  });
+
+  it("keeps a library pill for a picture whose Scrapheap removal is dropped", () => {
+    const h = makeCoalescingHarness({ scrapheapView: true });
+    h.selectedSort.value = "SMART_SCORE";
+    h.sync.handleMessage(restored({ origin_client_id: MY_ID }));
+    h.view.scrapheap = false;
+    h.sync.handleMessage({
+      type: "pictures_changed",
+      source: "external",
+      origin_client_id: null,
+      change_kind: "updated",
+      fields: ["smart_score"],
+      picture_ids: [3],
+    });
+    h.tick();
+    expect(h.grid.removeImagesById).toHaveBeenCalledWith([]);
+    expect(h.wsStore.addSortChangedExternalIds).toHaveBeenCalledWith([3]);
+  });
+
+  it("keeps the removal of a picture sent back to the Scrapheap after its restore", () => {
+    const h = makeCoalescingHarness({ scrapheapView: true });
+    h.sync.handleMessage(restored({ origin_client_id: MY_ID }));
+    h.sync.handleMessage({
+      type: "pictures_changed",
+      source: "ui",
+      origin_client_id: MY_ID,
+      change_kind: "removed",
+      picture_ids: [3],
+    });
+    h.view.scrapheap = false;
+    h.tick();
+    // Picture 3 is back in the Scrapheap, so its library card goes.
+    expect(h.grid.removeImagesById).toHaveBeenCalledWith([3]);
+    expect(h.grid.insertGridImagesById).not.toHaveBeenCalled();
+  });
+
+  it("keeps the plain removal for an external removal in the Scrapheap view", () => {
+    const h = makeHarness({ scrapheapView: true });
+    h.sync.handleMessage({
+      type: "pictures_changed",
+      source: "external",
+      origin_client_id: null,
+      change_kind: "removed",
+      picture_ids: [3, 4],
+    });
+    // The retention purge is the common case, and the external contract never
+    // inserts under the user.
+    expect(h.grid.removeImagesById).toHaveBeenCalledWith([3, 4]);
+    expect(h.grid.insertGridImagesById).not.toHaveBeenCalled();
   });
 
   it("degrades an unknown kind to updated, exactly as before", () => {

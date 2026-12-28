@@ -45,6 +45,8 @@ class SkinDetailPlugin(ImagePlugin):
     license = "GPL-3.0-only"
     models = []
     needs_picture_context = True
+    keeps_faces = True
+    transparency = "restore"
 
     def parameter_schema(self) -> list[dict[str, Any]]:
         return [
