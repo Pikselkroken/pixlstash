@@ -2922,6 +2922,21 @@ def test_the_scan_records_a_mount_point_and_keeps_its_rows_while_away(
     assert _get_picture(server, away_id).deleted is True
 
 
+def test_a_missing_file_is_judged_by_the_deepest_library_folder(tmp_path):
+    """Old overlapping reference folders: the drive of the inner one is
+    unplugged, and the outer one still lists files."""
+    outer, inner = str(tmp_path), str(tmp_path / "drive")
+    os.makedirs(inner)
+    (tmp_path / "other.png").write_bytes(b"x")
+
+    assert scrapheap_service.file_location_is_unreachable(
+        os.path.join(inner, "a.png"), (outer, inner)
+    )
+    assert not scrapheap_service.file_location_is_unreachable(
+        os.path.join(outer, "a.png"), (outer, inner)
+    )
+
+
 def test_an_unlistable_library_folder_logs_its_error(tmp_path, monkeypatch, caplog):
     """A library folder that cannot be listed for another reason than being
     gone still counts as unreachable, and the log names the error, so a

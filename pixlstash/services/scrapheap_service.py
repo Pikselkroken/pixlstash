@@ -1798,6 +1798,12 @@ def _log_unreadable_folder(folder: str, message: str, exc: OSError) -> None:
     logger.warning(message, exc)
 
 
+def _library_folder(path: str, roots: tuple[str, ...]) -> str:
+    """The deepest library folder holding *path*, or its own folder if none does."""
+    within = [root for root in roots if path_is_within(path, root)]
+    return max(within, key=len, default=os.path.dirname(path))
+
+
 def file_location_is_unreachable(
     file_path: str, roots: tuple[str, ...], mount_points: tuple[str, ...] = ()
 ) -> bool:
@@ -1862,10 +1868,7 @@ def file_location_is_unreachable(
                 exc,
             )
             return True
-    location = next(
-        (root for root in roots if path_is_within(target, root)),
-        os.path.dirname(target),
-    )
+    location = _library_folder(target, roots)
     try:
         with os.scandir(location) as entries:
             empty = next(entries, None) is None
@@ -1921,10 +1924,6 @@ def unstorable_rename_check(
         mount_points: Likewise.
     """
 
-    def library_folder(path: str) -> str:
-        within = [root for root in roots if path_is_within(path, root)]
-        return max(within, key=len, default=os.path.dirname(path))
-
     @cache
     def may_hold_unstorable(top: str) -> bool:
         def stop(exc: OSError) -> None:
@@ -1932,7 +1931,7 @@ def unstorable_rename_check(
                 raise exc
 
         for mount in mount_points:
-            if library_folder(mount) == top and not os.path.ismount(
+            if _library_folder(mount, roots) == top and not os.path.ismount(
                 os.path.realpath(mount)
             ):
                 warn_search_incomplete(top, f"{mount} is not mounted now")
@@ -1959,7 +1958,7 @@ def unstorable_rename_check(
 
     def may_be_renamed(file_path: str) -> bool:
         folder = os.path.dirname(file_path)
-        root = library_folder(file_path)
+        root = _library_folder(file_path, roots)
         if may_hold_unstorable(root):
             return True
         # Folders on the way to the file that the walk above did not enter.
