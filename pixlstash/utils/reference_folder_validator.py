@@ -408,6 +408,10 @@ def reference_link_refusal(
     return validate_reference_folder_path(path)
 
 
+class ReferenceLinkRefused(OSError):
+    """A reference picture that :func:`reference_link_refusal` refuses."""
+
+
 def open_reference_picture(
     path: str,
     data_folders: Iterable[str],
@@ -425,7 +429,7 @@ def open_reference_picture(
     target = real_path(path)
     refusal = reference_link_refusal(target, data_folders, reference_folders, known)
     if refusal is not None:
-        raise OSError(f"{path} is refused: {refusal}")
+        raise ReferenceLinkRefused(f"{path} is refused: {refusal}")
     return open_checked(target)
 
 
@@ -506,13 +510,29 @@ class OwnFolders:
         Returns:
             An error message, or ``None`` when *path* overlaps none of them.
         """
+        own = self.holder(path)
+        if own is None:
+            return None
+        return own_folder_overlap(own)
+
+    def holder(self, path: str) -> str | None:
+        """The one of the folders that *path* is, lies in or holds, or ``None``.
+
+        For :meth:`refusal`, and for a caller that keeps this object: a folder
+        it names may have been deleted since, and its file number given to
+        another folder, so the caller looks it up again before it believes
+        the answer.
+        """
         above = [keys for _, keys in _folders_above(path)]
         found = [self._above[key] for key in above[0] if key in self._above]
         found += [self._own[key] for keys in above for key in keys if key in self._own]
-        if not found:
-            return None
-        own = self._folders[min(found)]
-        return f"It overlaps a folder PixlStash keeps its own files in ({own})."
+        return self._folders[min(found)] if found else None
+
+
+def own_folder_overlap(own: str) -> str:
+    """The refusal of a reference folder that overlaps *own*, one of
+    PixlStash's own folders."""
+    return f"It overlaps a folder PixlStash keeps its own files in ({own})."
 
 
 def own_folder_refusal(path: str, own_folders: Iterable[str]) -> str | None:

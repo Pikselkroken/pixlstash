@@ -2318,6 +2318,82 @@ def test_a_present_folder_without_file_numbers_is_not_missing(
     assert not server.vault.in_missing_reference_folder(stored)
 
 
+def _reporting_the_number_of(monkeypatch, path: Path, number) -> None:
+    """Make ``os.stat`` of *path* report the device and file number *number*,
+    as a filesystem does that gives a deleted folder's number to a new one."""
+    real_stat = os.stat
+
+    def reused(target, *args, **kwargs):
+        found = real_stat(target, *args, **kwargs)
+        if os.path.normpath(str(target)) != str(path):
+            return found
+        fields = list(found[:10])
+        fields[1], fields[2] = number[1], number[0]
+        return os.stat_result(fields)
+
+    monkeypatch.setattr(os, "stat", reused)
+
+
+def test_a_new_folder_with_a_deleted_library_folders_number_is_a_root(
+    server, tmp_path, monkeypatch
+):
+    """A filesystem gives a deleted folder's file number to the next folder
+    made. PixlStash's own folders are kept as they were looked up, so a new
+    reference folder with the number of a library folder deleted since was
+    refused as that library's (the e2e run of #5218). Positive control:
+    before the library folder is deleted, a folder inside it is refused."""
+    own = tmp_path / "archive-library"
+    own.mkdir()
+    monkeypatch.setattr("pixlstash.vault.user_data_dir", lambda *a, **k: str(own))
+    inside = own / "refs"
+    inside.mkdir()
+    _add_reference_folder(server, str(inside))
+    assert str(inside) not in server.vault.reference_folder_roots()
+    found = os.stat(own)
+    number = (found.st_dev, found.st_ino)
+
+    shutil.rmtree(own)
+    new = tmp_path / "new-refs"
+    new.mkdir()
+    _reporting_the_number_of(monkeypatch, new, number)
+    _add_reference_folder(server, str(new))
+
+    assert str(new) in server.vault.reference_folder_roots()
+
+
+@pytest.mark.parametrize("reader", ["path", "open"])
+def test_a_link_into_a_folder_with_a_deleted_library_folders_number_is_read(
+    server, tmp_path, monkeypatch, reader
+):
+    """The same file number reuse, for one picture: a reference picture that is
+    a link into a new folder with a deleted library folder's number is not
+    refused as that library's. Positive control: while the library folder is
+    there, a link into it is refused."""
+    own = tmp_path / "archive-library"
+    _write_distinct_png(own / "private.png")
+    monkeypatch.setattr("pixlstash.vault.user_data_dir", lambda *a, **k: str(own))
+    refs = tmp_path / "refs"
+    refs.mkdir()
+    _add_reference_folder(server, str(refs))
+    (refs / "linked.png").symlink_to(own / "private.png")
+    stored = str(refs / "linked.png")
+    assert server.vault.library_picture_path(stored) is None
+    found = os.stat(own)
+    number = (found.st_dev, found.st_ino)
+
+    shutil.rmtree(own)
+    elsewhere = tmp_path / "elsewhere"
+    _write_distinct_png(elsewhere / "private.png")
+    _reporting_the_number_of(monkeypatch, elsewhere, number)
+    (refs / "linked.png").unlink()
+    (refs / "linked.png").symlink_to(elsewhere / "private.png")
+
+    if reader == "path":
+        assert server.vault.library_picture_path(stored) == stored
+    else:
+        server.vault.open_picture(stored).close()
+
+
 def test_a_library_moved_and_replaced_by_a_link_is_seen_without_a_restart(
     server, tmp_path, monkeypatch
 ):

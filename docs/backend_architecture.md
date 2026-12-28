@@ -3085,7 +3085,13 @@ and on the reads named in the list below:
   folders is the same: the hub's library list is read on every call, and a
   changed list is looked up anew. They are also looked up again every
   `OWN_FOLDER_RECHECK_S` (300 s), so a library moved away and replaced by a
-  link is seen without a restart. A library switch opens a new `Vault`, with
+  link is seen without a restart. A match with one of these kept keys is
+  believed only after that folder is looked up again and found unchanged
+  (`Vault._own_folder_is_current`, `Vault._own_folders_changed`): a deleted
+  folder's file number is often given to the next folder made, and a new
+  reference folder was refused as a deleted library's. On a change the folders
+  are looked up again and the check runs once more. Matches are rare, so this
+  costs nothing on the usual read. A library switch opens a new `Vault`, with
   nothing kept. `reference_folder_roots` (`Vault._reference_root_check`) looks
   up each reference folder once per call (one `realpath`, one `stat`) and keeps
   its verdict while it leads to the same folder, so a folder swapped for a link
