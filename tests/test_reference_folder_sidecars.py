@@ -4522,7 +4522,7 @@ def test_detect_suffixes_takes_the_longest_full_file_name(
     (tmp_path / "a.tiff_tags.txt").write_text("dog", encoding="utf-8")
     names = sorted(os.listdir(tmp_path), reverse=backwards)
     monkeypatch.setattr(
-        caption_file_utils.os, "walk", lambda top: iter([(top, [], names)])
+        caption_file_utils.os, "walk", lambda top, **_: iter([(top, [], names)])
     )
     assert detect_folder_suffixes(str(tmp_path))["tags_suffix"] == "_tags.txt"
 
