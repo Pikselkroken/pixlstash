@@ -14,6 +14,7 @@ from pixlstash.pixl_logging import get_logger
 from pixlstash.services.set_lock_service import locked_picture_ids
 from pixlstash.tagger_plugins.registry import (
     plugin_allows_cpu_spillover,
+    plugin_display_name,
     plugin_loaded_vram_mb,
 )
 from pixlstash.tasks.base_task import BaseTask, QueueType, TaskPriority
@@ -84,6 +85,9 @@ class DescriptionTask(BaseTask):
         return self._workflow.tagger_settings.get(
             "active_description_plugin", "florence2"
         )
+
+    def model_name(self) -> str:
+        return plugin_display_name(self._plugin_name())
 
     def allow_cpu_spillover(self) -> bool:
         return plugin_allows_cpu_spillover(

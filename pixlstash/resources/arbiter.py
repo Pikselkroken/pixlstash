@@ -496,7 +496,8 @@ class ResourceArbiter:
     def never_fits(self, need_mb: int) -> str | None:
         """Why no wait gets a PixlStash task *need_mb*, or None if one can.
 
-        Asked of the card and the VRAM limit, not of what is free now.
+        Asked of the card and the VRAM limit, not of what is free now. The text
+        goes on from the name of the model, and says what helps.
         """
         with self._lock:
             # From the ledger: a model can load before the first admission pass.
@@ -506,15 +507,16 @@ class ResourceArbiter:
         most_mb = reading.total_mb - safety_margin_mb(reading.total_mb)
         if need_mb > most_mb:
             return (
-                f"PixlStash can use at most {most_mb} MB of this GPU. Choose a "
-                "smaller model"
+                f"needs {_gb(need_mb)} of GPU memory. PixlStash can use at most "
+                f"{_gb(most_mb)} of this GPU, whatever the VRAM limit is. Choose a "
+                "smaller model."
             )
         cap_mb = self._pixlstash_cap_mb
         if cap_mb is not None and need_mb > cap_mb:
             return (
-                f"PixlStash's VRAM limit is {cap_mb} MB. Raise the limit to at least "
-                f"{math.ceil(need_mb / 1024)} GB in Settings, under GPU & compute. "
-                "If Settings does not offer that much, choose a smaller model"
+                f"needs a VRAM limit of at least {math.ceil(need_mb / 1024)} GB. The "
+                f"limit is {cap_mb / 1024:.3g} GB. Raise it in Settings, under GPU & "
+                "compute. If Settings does not offer that much, choose a smaller model."
             )
         return None
 

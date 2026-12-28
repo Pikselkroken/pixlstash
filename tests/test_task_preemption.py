@@ -266,15 +266,18 @@ def test_a_task_refused_gpu_memory_waits_off_the_queue_and_runs_later():
         (
             10048,
             [
-                "limit is 4096 MB. Raise the limit to at least 10 GB in Settings, "
-                "under GPU & compute. If Settings does not offer that much, choose "
-                "a smaller model."
+                "needs a VRAM limit of at least 10 GB. The limit is 4 GB. Raise it in "
+                "Settings, under GPU & compute. If Settings does not offer that "
+                "much, choose a smaller model."
             ],
         ),
         # No limit helps here, so none is suggested.
         (
             30000,
-            ["PixlStash can use at most 23348 MB of this GPU. Choose a smaller model."],
+            [
+                "needs 29.3 GB of GPU memory. PixlStash can use at most 22.8 GB of "
+                "this GPU, whatever the VRAM limit is. Choose a smaller model."
+            ],
         ),
         # Waits for its turn: another task holds the room for now.
         (3000, []),
@@ -284,6 +287,8 @@ def test_a_task_that_no_wait_can_start_says_so_once(caplog, need_mb, said):
     arbiter = ResourceArbiter(_OneCard(), usage=lambda: None)
     arbiter.set_pixlstash_cap_gb(4)
     arbiter.try_light("other", need_mb=3000)
+    events = []
+    arbiter.add_listener(events.append)
     runner = TaskRunner(name="never-fits", resource_arbiter=arbiter)
     runner.VRAM_REQUEUE_BASE_S = runner.VRAM_REQUEUE_MAX_S = 0.01
     task = _QuickGpuTask()
@@ -300,8 +305,10 @@ def test_a_task_that_no_wait_can_start_says_so_once(caplog, need_mb, said):
     for warning, text in zip(warnings, said):
         # Only the GPU is ruled out: short of RAM now, it may still move to the CPU.
         assert f"{task.id} (TagTask) cannot start on the GPU" in warning
-        assert f"needs {need_mb} MB" in warning
+        assert f"({need_mb} MB)" in warning
         assert text in warning
+    # The app hears it as often as the log: each task is asked for again and again.
+    assert [e["text"] for e in events] == [f"A background task {t}" for t in said]
 
 
 def test_only_the_batch_refused_gpu_memory_runs_on_the_cpu():

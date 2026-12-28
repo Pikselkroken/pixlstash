@@ -466,13 +466,21 @@ class TaskRunner:
         if never_fits and not getattr(task, "_told_never_fits", False):
             # Once per task: it is asked again every few seconds.
             task._told_never_fits = True
+            text = f"{task.model_name()} {never_fits}"
             logger.warning(
-                "Task %s (%s) cannot start on the GPU, however long it waits: it "
-                "needs %s MB of GPU memory, and %s.",
+                "Task %s (%s) cannot start on the GPU, however long it waits "
+                "(%s MB). %s",
                 task.id,
                 task.type,
                 need_mb,
-                never_fits,
+                text,
+            )
+            self._arbiter.warn(
+                None,
+                "vram_never_fits",
+                text,
+                tenant="pixlstash",
+                worker_type=task.type,
             )
         attempts = self._requeue_counts.get(task.id, 0)
         self._requeue_counts[task.id] = attempts + 1

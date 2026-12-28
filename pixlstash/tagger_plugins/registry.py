@@ -606,6 +606,12 @@ def plugin_allows_cpu_spillover(
     return fits_in_ram(need_mb, f"plugin {plugin_name!r}")
 
 
+def plugin_display_name(plugin_name: str) -> str:
+    """*plugin_name* as the app shows it."""
+    plugin = get_tagger_plugin_manager().get_plugin(plugin_name)
+    return getattr(plugin, "display_name", "") or plugin_name
+
+
 def plugin_loaded_vram_mb(plugin_name: str | None) -> int:
     """What *plugin_name* holds on the GPU already, for ``loaded_vram_mb`` of a task.
 

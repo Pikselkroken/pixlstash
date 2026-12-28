@@ -739,6 +739,40 @@ def test_the_second_batch_runs_with_the_model_already_on_the_card(
     assert host.unloads == 0, "its own model was unloaded to make room for it"
 
 
+@pytest.mark.parametrize("kind", ["caption", "tag", "tag by hand"])
+@pytest.mark.parametrize(
+    "total_mb, said",
+    [
+        (
+            8188,
+            "JoyCaption needs a VRAM limit of at least 6 GB. The limit is 4 GB. "
+            "Raise it in Settings, under GPU & compute. If Settings does not offer "
+            "that much, choose a smaller model.",
+        ),
+        # A higher limit does not help here, so none is suggested.
+        (
+            6144,
+            "JoyCaption needs 6.0 GB of GPU memory. PixlStash can use at most "
+            "5.0 GB of this GPU, whatever the VRAM limit is. Choose a smaller model.",
+        ),
+    ],
+)
+def test_a_joycaption_batch_that_never_fits_tells_the_app_what_helps(
+    on_the_card, kind, total_mb, said
+):
+    """With the default limit of an 8 GB card it waited for ever, and only the log
+    said so."""
+    host = on_the_card(total_mb, 4)
+    events = []
+    host.arbiter.add_listener(events.append)
+
+    assert host.ask(kind, "q4_k") is None
+
+    assert [(e["change"], e["code"], e["text"]) for e in events] == [
+        ("warning", "vram_never_fits", said)
+    ]
+
+
 @pytest.mark.parametrize("limit_gb, loads", [(4, False), (6, True)])
 def test_a_tag_batch_that_never_fits_does_not_load_joycaption_early(
     on_the_card, limit_gb, loads

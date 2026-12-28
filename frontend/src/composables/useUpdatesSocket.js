@@ -641,6 +641,14 @@ export function useUpdatesSocket({
             text: payload.text || "AI-toolkit exited but its GPU memory was not released.",
             key: `resource-lease-not-released-${payload.lease_id}`,
           });
+        } else if (payload.change === "warning" && payload.code === "vram_never_fits") {
+          // A batch needs more GPU memory than the VRAM limit or the card can
+          // give. One card for all of them: the next batch says the same.
+          noticeStore.push({
+            level: "warning",
+            text: payload.text || "A model needs more GPU memory than PixlStash can use.",
+            key: "resource-lease-never-fits",
+          });
         } else if (
           payload.change === "warning" &&
           payload.code === "vram_oom_exclusive" &&

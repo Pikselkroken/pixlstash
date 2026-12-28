@@ -50,6 +50,7 @@ from pixlstash.resources.arbiter import arbiter
 from pixlstash.services.set_lock_service import locked_picture_ids
 from pixlstash.tagger_plugins.registry import (
     plugin_allows_cpu_spillover,
+    plugin_display_name,
     plugin_loaded_vram_mb,
 )
 from pixlstash.tasks.base_task import BaseTask, QueueType, TaskPriority
@@ -723,6 +724,11 @@ class TagTask(BaseTask):
     @property
     def queue_type(self) -> QueueType:
         return QueueType.GPU
+
+    def model_name(self) -> str:
+        return plugin_display_name(
+            self._tagging_workflow.active_plugin_name(self._engine_override)
+        )
 
     def allow_cpu_spillover(self) -> bool:
         return plugin_allows_cpu_spillover(

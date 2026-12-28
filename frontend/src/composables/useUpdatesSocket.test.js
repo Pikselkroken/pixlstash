@@ -1573,6 +1573,18 @@ describe("useUpdatesSocket: the GPU queue's resource_lease event", () => {
     expect(notice.text).toContain("was not released");
   });
 
+  it("shows one notice for all the batches that can never fit on the GPU", () => {
+    connect();
+    const text = "JoyCaption needs a VRAM limit of at least 6 GB. The limit is 4 GB.";
+    const event = { type: "resource_lease", tenant: "pixlstash", change: "warning", code: "vram_never_fits" };
+    receive({ ...event, worker_type: "TagTask", text: "An older text." });
+    receive({ ...event, worker_type: "DescriptionTask", text });
+    const { notices } = useNoticeStore();
+    expect(notices).toHaveLength(1);
+    expect(notices[0].level).toBe("warning");
+    expect(notices[0].text).toBe(text);
+  });
+
   it("does not warn for a warning with another code", () => {
     connect();
     receive({ type: "resource_lease", change: "warning", code: "something_else", workflow_id: "w", text: "x" });
