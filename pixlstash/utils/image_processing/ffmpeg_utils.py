@@ -32,6 +32,7 @@ import subprocess
 import tempfile
 from typing import BinaryIO, Callable, Iterator, Optional, Sequence
 
+import cv2
 import numpy as np
 
 from pixlstash.pixl_logging import get_logger
@@ -358,6 +359,22 @@ def make_playable_copy(
             os.remove(tmp)
 
 
+def _first_frame(
+    source: str, handle: Optional[BinaryIO] = None
+) -> tuple[subprocess.CompletedProcess, Optional[float]]:
+    """ffmpeg's run over *source*'s first video frame, and that frame's time.
+
+    The run's messages hold the stream list. The time is in seconds from the
+    start of the file, as an input ``-ss`` counts it, and ``None`` when the
+    frame could not be read. *handle* as for :func:`_input`.
+    """
+    args = [*_input(source, handle), "-map", "0:v:0", "-frames:v", "1"]
+    args += ["-vf", "showinfo", "-f", "null", "-"]
+    probe = _run(args, timeout=60, handle=handle)
+    found = _FIRST_FRAME_TIME.search(probe.stderr.decode("utf-8", "replace"))
+    return probe, float(found.group(1)) if found else None
+
+
 def add_source_audio(video: str, source: str, seconds: float) -> Optional[str]:
     """Write *video* with *source*'s first audio track to a new file beside it.
 
@@ -380,12 +397,8 @@ def add_source_audio(video: str, source: str, seconds: float) -> Optional[str]:
     """
     if not ffmpeg_executable():
         raise RuntimeError("no ffmpeg")
-    # The stream list, and the time of the first frame (from the start of the
-    # file, as ffmpeg counts it when it reads the file below).
-    first_frame = [*_input(source), "-map", "0:v:0", "-frames:v", "1"]
-    first_frame += ["-vf", "showinfo", "-f", "null", "-"]
     try:
-        probe = _run(first_frame, timeout=60)
+        probe, start = _first_frame(source)
     except (OSError, subprocess.SubprocessError) as exc:
         logger.warning("ffmpeg could not read the streams of %s: %s", source, exc)
         raise RuntimeError(f"ffmpeg could not run: {exc}") from exc
@@ -402,8 +415,7 @@ def add_source_audio(video: str, source: str, seconds: float) -> Optional[str]:
     found = _AUDIO_STREAM.search(listing)
     if not found:
         return None
-    frame_time = _FIRST_FRAME_TIME.search(listing)
-    if not frame_time:
+    if start is None:
         logger.warning(
             "ffmpeg could not read the first frame of %s (exit %s): %s",
             source,
@@ -414,7 +426,6 @@ def add_source_audio(video: str, source: str, seconds: float) -> Optional[str]:
     # The audio input is read from the first frame on (-ss), so it starts
     # with the frames, which start at 0 s in *video*, and for their length
     # (-t). Not -shortest: that cuts the frames too when the sound ends first.
-    start = float(frame_time.group(1))
     span = ["-ss", f"{start:.6f}"] if start > 0 else []
     span += ["-t", f"{seconds:.6f}"]
     ext = os.path.splitext(video)[1].lower()
@@ -554,6 +565,32 @@ def _keep_opencv_colours(reason: str) -> None:
     )
 
 
+def _seek_offset(source: str, handle: Optional[BinaryIO] = None) -> float:
+    """Seconds to add to a frame time of OpenCV's for ffmpeg's input ``-ss``.
+
+    OpenCV counts from the start of the video stream and ffmpeg from the start
+    of the file, which is earlier when the sound starts first. The difference
+    is read off the first frame, whose time is not always 0 in OpenCV either: a
+    clip cut between two keyframes can start with a frame that is not shown.
+
+    Raises:
+        RuntimeError: one of the two could not read the first frame.
+    """
+    probe, start = _first_frame(source, handle)
+    if start is None:
+        tail = probe.stderr[-2048:].decode("utf-8", "replace")
+        raise RuntimeError(
+            f"ffmpeg could not read the first frame (exit {probe.returncode}): {tail}"
+        )
+    cap = VideoUtils.open_capture(source, handle, [cv2.CAP_PROP_N_THREADS, 1])
+    grabbed = cap.grab()
+    first = cap.get(cv2.CAP_PROP_POS_MSEC) / 1000
+    cap.release()
+    if not grabbed:
+        raise RuntimeError("OpenCV could not read the first frame")
+    return start - first
+
+
 def tone_mapped_stills(
     source: str,
     moments: Sequence[float],
@@ -572,10 +609,10 @@ def tone_mapped_stills(
     A moment is the time in seconds OpenCV reports for the frame it read
     (``CAP_PROP_POS_MSEC``), so the frame stays the one OpenCV chose: an input
     ``-ss`` gives the first frame at or after its time, which is that frame.
-    It is passed a millisecond early so a rounded time cannot step past it.
-    OpenCV counts from the video stream's start and ffmpeg from the file's;
-    they differ only when another stream starts first, which moves a later
-    frame but never the first one.
+    It is passed a millisecond early so a rounded time cannot step past it, and
+    moved by :func:`_seek_offset` when the clip's sound starts before its
+    video. That is read once, and only when a moment is not 0: 0 is always the
+    first frame.
 
     *width* and *height* are the size of the caller's frames. A clip taller
     than *max_height* gives stills of that height, which cost less: the tone
@@ -602,6 +639,18 @@ def tone_mapped_stills(
     if not has_zscale():
         _keep_opencv_colours(f"{exe} has no zscale filter (built without libzimg)")
         return None
+    offset = 0.0
+    if any(moments):
+        try:
+            offset = _seek_offset(source, handle)
+        except (OSError, subprocess.SubprocessError, RuntimeError) as exc:
+            logger.warning(
+                "Could not read when the first frame of %s shows, so its stills "
+                "keep OpenCV's washed-out colours: %s",
+                source,
+                exc,
+            )
+            return None
     chain = _TONE_MAP
     if max_height and height > max_height:
         # Even, because the frame still has its half-width colour planes here.
@@ -614,7 +663,7 @@ def tone_mapped_stills(
             "-loglevel",
             "error",
             "-ss",
-            f"{max(0.0, seconds - 0.001):.6f}",
+            f"{max(0.0, seconds + offset - 0.001):.6f}",
             *_input(source, handle),
             "-map",
             "0:v:0",

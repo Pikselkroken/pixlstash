@@ -1960,27 +1960,64 @@ def test_an_sdr_clips_still_is_opencvs_unchanged(tmp_path):
     assert np.array_equal(VideoUtils.read_first_video_frame_bgr(clip), plain)
 
 
+def _toned_frames(clip) -> np.ndarray:
+    """Every frame of a 64x32 HDR *clip*, tone-mapped."""
+    decoded = subprocess.run(
+        [ffmpeg_utils.ffmpeg_executable(), "-loglevel", "error", "-i", clip]
+        + ["-map", "0:v", "-vf", ffmpeg_utils._TONE_MAP]
+        + ["-fps_mode", "passthrough", "-f", "rawvideo", "-"],
+        capture_output=True,
+        check=True,
+    ).stdout
+    return np.frombuffer(decoded, np.uint8).reshape(-1, 32, 64, 3)
+
+
 def _toned_ramp(path, *output) -> tuple[str, np.ndarray]:
     """A 2 s HDR clip of twenty frames, each its own colour, and those frames
     tone-mapped."""
     ramp = "nullsrc=s=64x32:r=10:d=2,geq=r='10+11*N':g='200-9*N':b='40+5*N'"
     clip = _pq_clip(path, ramp, *output)
-    decoded = subprocess.run(
-        [ffmpeg_utils.ffmpeg_executable(), "-loglevel", "error", "-i", clip]
-        + ["-vf", ffmpeg_utils._TONE_MAP, "-f", "rawvideo", "-"],
-        capture_output=True,
-        check=True,
-    ).stdout
-    toned = np.frombuffer(decoded, np.uint8).reshape(-1, 32, 64, 3)
+    toned = _toned_frames(clip)
     assert len(toned) == 20
     return clip, toned
 
 
-def test_the_tone_map_reads_the_frame_opencv_chose_on_a_clip_not_at_zero(tmp_path):
-    clip, toned = _toned_ramp(str(tmp_path / "late.mkv"), "-output_ts_offset", "10")
+@pytest.mark.parametrize(
+    "name, codec, before, after",
+    [
+        # The whole file starts at 10 s.
+        ("late.mkv", [], [], ["-output_ts_offset", "10"]),
+        # The sound starts 1 s before the picture.
+        (
+            "sound-first.mkv",
+            [],
+            ["-itsoffset", "1"],
+            ["-f", "lavfi", "-i", "sine=r=8000:d=3"],
+        ),
+        # Cut between two keyframes: the first frame left cannot be decoded, so
+        # OpenCV's first time is not 0.
+        (
+            "cut.mkv",
+            ["-c:v", "mpeg4", "-q:v", "2", "-bf", "1", "-g", "4"],
+            [],
+            ["-bsf:v", "noise=drop='lt(n,4)'"],
+        ),
+    ],
+    ids=["late", "sound-first", "cut"],
+)
+def test_the_tone_map_reads_the_frame_opencv_chose_on_a_clip_not_at_zero(
+    tmp_path, name, codec, before, after
+):
+    ramp, _ = _toned_ramp(str(tmp_path / f"ramp-{name}"), *codec)
+    clip = str(tmp_path / name)
+    cmd = [ffmpeg_utils.ffmpeg_executable(), "-y", "-loglevel", "error"]
+    cmd += [*before, "-i", ramp, *after, "-c:v", "copy", clip]
+    subprocess.run(cmd, check=True)
+    toned = _toned_frames(clip)
     times = [seconds for seconds, _ in _opencv_frames(clip)]
-    assert len(times) == 20
-    chosen = (0, 1, 9, 19)
+    assert len(times) == len(toned) >= 10
+    assert (times[0] > 0) == (name == "cut.mkv"), times
+    chosen = (0, 1, 9, len(times) - 1)
     stills = ffmpeg_utils.tone_mapped_stills(clip, [times[n] for n in chosen], 64, 32)
     for n, still in zip(chosen, stills, strict=True):
         assert np.array_equal(still, toned[n]), (n, times[n])
@@ -2008,19 +2045,21 @@ def test_a_tall_hdr_clips_storyboard_is_tone_mapped_at_the_strips_height(tmp_pat
         assert _saturation(bars) > _saturation(plain[:160]) + 5
 
 
+# The last frame's run, or the one that reads when the first frame shows.
+@pytest.mark.parametrize("failing", ["1.899000", "showinfo"])
 def test_one_failed_tone_map_keeps_opencvs_colours_in_the_whole_storyboard(
-    tmp_path, monkeypatch
+    tmp_path, monkeypatch, failing
 ):
     clip, _ = _toned_ramp(str(tmp_path / "ramp.mkv"))
     plain = [frame for _, frame in _opencv_frames(clip)]
     run = ffmpeg_utils._run
 
-    def fail_the_last(args, timeout, handle=None):
-        if "1.899000" in args:
+    def fail_one(args, timeout, handle=None):
+        if failing in args:
             raise subprocess.TimeoutExpired("ffmpeg", timeout)
         return run(args, timeout, handle)
 
-    monkeypatch.setattr(ffmpeg_utils, "_run", fail_the_last)
+    monkeypatch.setattr(ffmpeg_utils, "_run", fail_one)
     tiles = VideoUtils.extract_storyboard_frames(clip, STORYBOARD_FRAMES)
     assert len(tiles) == STORYBOARD_FRAMES
     for i, tile in enumerate(tiles):

@@ -354,14 +354,17 @@ clip costs one probe and keeps OpenCV's frame unchanged. `has_zscale()`
 `--enable-libzimg`, which the macOS build lacks) the still keeps OpenCV's
 colours and the reason is logged once per process at INFO. A failed run is
 warned about each time and keeps OpenCV's frame too. OpenCV counts time from
-the video stream's start and ffmpeg's `-ss` from the file's; they differ only
-when another stream starts first, which can move a later frame, never the
-first. The storyboard's frames are made at the strip's height (`max_height`),
-so the tone map does not run on full-size frames, and when one of them fails
-the whole strip keeps OpenCV's colours. `ImagePlugin.transform_video` tests the first
-frame with `tone_mapped_stills()` and then reads all of them from one ffmpeg
-process (`tone_mapped_frames()`), one for each frame of the source. An ffmpeg
-that stops before the end fails the run, so no shortened clip is imported.
+the video stream's start and ffmpeg's `-ss` from the file's, which is earlier
+when the sound starts first. So `_seek_offset()` reads the first frame's time
+from both, once per clip and only for a moment that is not 0, and the seek is
+moved by the difference. When one of them cannot be read, the stills keep
+OpenCV's colours. The storyboard's frames are made at the strip's height
+(`max_height`), so the tone map does not run on full-size frames, and when one
+of them fails the whole strip keeps OpenCV's colours.
+`ImagePlugin.transform_video` tests the first frame with `tone_mapped_stills()`
+and then reads all of them from one ffmpeg process (`tone_mapped_frames()`),
+one for each frame of the source. An ffmpeg that stops before the end fails the
+run, so no shortened clip is imported.
 
 An image plugin's video output loses no sound. `ImagePlugin.transform_video`
 writes the filtered frames with OpenCV, which writes no audio, then calls
