@@ -527,7 +527,7 @@ export function setBackendsRoot(dir: string | null): void {
     return;
   }
   mkdirSync(dirname(path), { recursive: true });
-  writeFileSync(path, JSON.stringify({ dir }, null, 2));
+  writePrivateFileAtomically(path, JSON.stringify({ dir }, null, 2));
 }
 
 /**

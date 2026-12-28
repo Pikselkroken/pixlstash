@@ -29,6 +29,7 @@ import {
   overlayDir,
   overlayMarkerPath,
   pipIndexUrl,
+  writePrivateFileAtomically,
 } from '../config';
 
 /** Drop a PEP 440 local version label: "2.12.0+cpu" → "2.12.0". */
@@ -549,7 +550,7 @@ export class BackendManager {
       await rm(activeAccelPath(), { force: true });
       return;
     }
-    await writeFile(activeAccelPath(), JSON.stringify({ accel }, null, 2));
+    writePrivateFileAtomically(activeAccelPath(), JSON.stringify({ accel }, null, 2));
   }
 
   async remove(accel: Accel): Promise<void> {
