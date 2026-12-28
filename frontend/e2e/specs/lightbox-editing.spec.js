@@ -334,6 +334,30 @@ test.describe('lightbox editing', () => {
         expect(after[key], `the original's ${key}`).toEqual(before[key])
       }
     })
+
+    test('the save button stays in the bar, beside the side panel, in the smallest app window', async ({
+      page,
+      grid,
+      lightbox,
+      apiContext,
+    }) => {
+      await page.setViewportSize({ width: 1024, height: 720 })
+      await grid.goto()
+      // A picture with a face has the most framings.
+      const pictureId = (await editablePictures(page, apiContext))[2]
+      await openPicture(page, lightbox, pictureId)
+      await lightbox.openEditTab()
+      await lightbox.cropButton.click()
+      await lightbox.cropFraming('Square on face').click()
+
+      const right = async (locator) => {
+        const box = await locator.boundingBox()
+        return box.x + box.width
+      }
+      const barEnd = await right(lightbox.cropOptions)
+      expect(await right(lightbox.applyCropButton)).toBeLessThanOrEqual(barEnd)
+      expect(barEnd).toBeLessThanOrEqual(await right(page.locator('.lightbox-canvas')))
+    })
   })
 
   test.describe('description', () => {
