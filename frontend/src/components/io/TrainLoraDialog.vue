@@ -8,9 +8,10 @@
     @close="store.closeDialog()"
     @accept="onStartAsked"
   >
-    <!-- ai-toolkit not configured: Start is blocked, the way out is Settings. -->
+    <!-- ai-toolkit not configured: Start is blocked, the way out is Settings.
+         A rented machine brings its own (#4581). -->
     <div
-      v-if="store.configLoaded && !store.aiToolkitConfigured"
+      v-if="!computer.onVast && store.configLoaded && !store.aiToolkitConfigured"
       class="tld-notice tld-notice--warn"
       role="status"
     >

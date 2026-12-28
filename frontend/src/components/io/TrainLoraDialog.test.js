@@ -292,6 +292,22 @@ describe("TrainLoraDialog", () => {
     );
   });
 
+  it("on Vast.ai, needs no ai-toolkit on this computer (#4581)", async () => {
+    config.getUserConfig.mockResolvedValueOnce({ ai_toolkit_configured: false });
+    useTrainingComputerStore().listing = {
+      default: "vastai",
+      this: {},
+      vast: { connected: true, countries: ["DE"], limit_usd: 5 },
+    };
+    const { wrapper } = await openDialog(
+      { type: "character", id: 4, name: "Grandad" },
+      dataset(),
+    );
+    await flushPromises();
+    expect(wrapper.text()).not.toContain("AI-toolkit isn't set up yet");
+    expect(startButton(wrapper).attributes("disabled")).toBeUndefined();
+  });
+
   it("on Vast.ai, still refuses Start while every sample prompt is blank (#4581)", async () => {
     useTrainingComputerStore().listing = {
       default: "vastai",
