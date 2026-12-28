@@ -12,10 +12,11 @@ import tempfile
 from contextlib import ExitStack
 
 from fastapi.testclient import TestClient
-from sqlmodel import select
+from sqlmodel import Session, SQLModel, create_engine, select
 
-from pixlstash.db_models import Face, PictureSetMember
+from pixlstash.db_models import Face, Picture, PictureSetMember, PictureStack
 from pixlstash.server import Server
+from pixlstash.services.stack_membership import expand_picture_ids_to_stacks
 from tests.utils import upload_pictures_and_wait
 
 
@@ -285,3 +286,47 @@ def test_stacking_unions_project_membership():
         server.close()
         temp_dir.cleanup()
         gc.collect()
+
+
+def _expand_one(unrelated):
+    """Expand one picture of a stack of three, one of them in the Scrapheap.
+
+    Returns the pictures found, by default and with ``include_deleted``, and
+    the SQLite steps the default took.
+    """
+    engine = create_engine("sqlite://")
+    SQLModel.metadata.create_all(engine)
+    with Session(engine) as session:
+        session.add_all(Picture(file_path=f"other{i}.png") for i in range(unrelated))
+        stack = PictureStack()
+        session.add(stack)
+        session.flush()
+        seed, live, deleted = (
+            Picture(file_path=f"{name}.png", stack_id=stack.id, deleted=name == "gone")
+            for name in ("seed", "live", "gone")
+        )
+        session.add_all([seed, live, deleted])
+        session.commit()
+        ids = {seed.id: "seed", live.id: "live", deleted.id: "gone"}
+        steps = []
+        connection = session.connection().connection.driver_connection
+        connection.set_progress_handler(lambda: steps.append(1), 1)
+        found = expand_picture_ids_to_stacks(session, [seed.id])
+        connection.set_progress_handler(None, 1)
+        everyone = expand_picture_ids_to_stacks(
+            session, [seed.id], include_deleted=True
+        )
+        return (
+            [ids.get(i, i) for i in found],
+            [ids.get(i, i) for i in everyone],
+            len(steps),
+        )
+
+
+def test_finding_a_pictures_stack_does_not_read_the_whole_library():
+    found, everyone, steps = _expand_one(unrelated=20)
+    larger_found, _, larger_steps = _expand_one(unrelated=200)
+
+    assert found == larger_found == ["seed", "live"]
+    assert everyone == ["seed", "live", "gone"]
+    assert larger_steps == steps

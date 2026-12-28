@@ -21,6 +21,7 @@ one face for every other live stack member.
 """
 
 from sqlalchemy import func
+from sqlalchemy.orm import aliased
 from sqlmodel import Session, select
 
 from pixlstash.db_models import (
@@ -111,7 +112,13 @@ def expand_picture_ids_to_stacks(
         )
         member_query = select(Picture.id).where(Picture.stack_id.in_(stack_scope))
         if not include_deleted:
-            member_query = member_query.where(Picture.deleted.is_(False))
+            # The stacks give the ids first. In one WHERE with ``deleted``,
+            # SQLite takes the index on ``deleted`` and reads every picture
+            # outside the Scrapheap.
+            live = aliased(Picture)
+            member_query = select(live.id).where(
+                live.id.in_(member_query), live.deleted.is_(False)
+            )
         member_ids = session.exec(member_query).all()
         ids.update(int(mid) for mid in member_ids if mid is not None)
 
