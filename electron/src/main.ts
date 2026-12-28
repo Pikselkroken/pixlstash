@@ -14,18 +14,26 @@ import {
   Tray,
 } from 'electron';
 import { execFile, spawn } from 'node:child_process';
-import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
-import { cp, mkdir, rename, rm, writeFile } from 'node:fs/promises';
+import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { rm, writeFile } from 'node:fs/promises';
 import { createServer } from 'node:net';
 import { homedir, networkInterfaces } from 'node:os';
 import { dirname, join, resolve, sep } from 'node:path';
 import { promisify } from 'node:util';
 import { randomUUID } from 'node:crypto';
 import { detectHardware, gpuUpgrades, Hardware } from './backend/HardwareDetector';
-import { BackendManager, OVERLAY_ACCELS, launchWithOverlayFallback } from './backend/BackendManager';
+import {
+  BackendManager,
+  OVERLAY_ACCELS,
+  launchWithOverlayFallback,
+  moveDir,
+  requireSafeBackendsRoot,
+} from './backend/BackendManager';
 import { uniqueDownloadPath } from './downloads';
 import { lightboxWindowBounds, restoredWindowSize } from './windowState';
+import { linuxTrayAvailable } from './linuxTray';
 import { ipcBytes, pngClipboardPayload, safeMediaFilename } from './mediaIpc';
+import { loadBackendPage } from './pageLoad';
 import {
   WINDOWS_COPY_FILES_SCRIPT,
   fileClipboardPayload,
@@ -90,8 +98,10 @@ import {
   serverLogPath,
   setBackendsRoot,
   shareCopiesRoot,
+  writePrivateFileAtomically,
 } from './config';
 import { inspectFolder } from './setup/InspectFolder';
+import { activeLibraryFolder } from './backend/ActiveLibraryFolder';
 import { readLibraryFolder } from './setup/ReadLibraryFolder';
 import { overlayStateFor, runFirstRunSetup } from './setup/RunSetup';
 import { prepareLegacyIdentity } from './setup/LegacyIdentityPreparation';
@@ -500,6 +510,10 @@ function showWindow(): void {
  */
 function createTray(): boolean {
   if (process.platform === 'darwin') return false; // macOS keeps the dock icon
+  if (process.platform === 'linux' && !linuxTrayAvailable()) {
+    console.warn('[tray] this desktop has no system tray; keeping quit-on-close');
+    return false;
+  }
   try {
     tray = new Tray(APP_ICON.isEmpty() ? nativeImage.createEmpty() : APP_ICON);
   } catch (e) {
@@ -557,10 +571,31 @@ async function toggleServerEnabled(enabled: boolean): Promise<void> {
   }
 }
 
-/** Reveal the active library (image_root) in the OS file manager. */
-function openLibraryFolder(): void {
-  const cfg = existsSync(serverConfigPath()) ? readJsonFile(serverConfigPath()) : null;
-  const imageRoot = typeof cfg?.image_root === 'string' ? cfg.image_root : null;
+/**
+ * Reveal the active library in the OS file manager.
+ *
+ * The running server names it. `image_root` in `server-config.json` is only the
+ * library the first run chose, and a library switch does not change it.
+ */
+async function openLibraryFolder(): Promise<void> {
+  let imageRoot: string | null = null;
+  if (runningServer) {
+    try {
+      imageRoot = await activeLibraryFolder(
+        (url, init) => net.fetch(url, init),
+        runningServer.url,
+        session.defaultSession.cookies,
+      );
+    } catch (e) {
+      console.warn(`[library] could not ask ${runningServer.url} for the active library:`, e);
+      void dialog.showMessageBox({
+        type: 'warning',
+        message: 'Could not open the library folder',
+        detail: 'The PixlStash server could not be reached.',
+      });
+      return;
+    }
+  }
   if (!imageRoot || !existsSync(imageRoot)) {
     void dialog.showMessageBox({
       type: 'info',
@@ -842,8 +877,13 @@ function lanAddresses(): string[] {
   return out;
 }
 
-/** Read the backend's external-listener settings (defaults when absent). */
-function readServerSettings(): ServerSettings & { urls: string[] } {
+/**
+ * Read the backend's external-listener settings (defaults when absent).
+ *
+ * `portError` is the OS error code when the running backend could not open the
+ * port and serves the window only. No URL reaches it then, so `urls` is empty.
+ */
+function readServerSettings(): ServerSettings & { urls: string[]; portError: string | null } {
   const configPath = serverConfigPath();
   const cfg = existsSync(configPath) ? readJsonFile(configPath) : null;
   const enabled = Boolean(cfg?.external_server_enabled);
@@ -851,8 +891,10 @@ function readServerSettings(): ServerSettings & { urls: string[] } {
     typeof cfg?.port === 'number' && cfg.port > 0 ? (cfg.port as number) : DEFAULT_EXTERNAL_PORT;
   const ssl = Boolean(cfg?.require_ssl);
   const scheme = ssl ? 'https' : 'http';
-  const urls = enabled ? lanAddresses().map((ip) => `${scheme}://${ip}:${port}`) : [];
-  return { enabled, port, ssl, urls };
+  const portError = (enabled && serverProcess?.remoteAccessError) || null;
+  const urls =
+    enabled && !portError ? lanAddresses().map((ip) => `${scheme}://${ip}:${port}`) : [];
+  return { enabled, port, ssl, urls, portError };
 }
 
 /** Result of probing whether the external listener could bind a given port. */
@@ -914,7 +956,7 @@ async function writeServerSettings(settings: ServerSettings): Promise<void> {
   // into a fresh server config, not a new one invented here.
   cfg.host = settings.enabled ? '0.0.0.0' : LOOPBACK_HOST;
   mkdirSync(dirname(configPath), { recursive: true });
-  writeFileSync(configPath, JSON.stringify(cfg, null, 2));
+  writeServerConfigAtomically(JSON.stringify(cfg, null, 2));
   // Keep the tray's "Enable server" checkbox in sync with the new config.
   refreshTrayMenu();
   await startWithOverlayFallback(await activeOverlayAccel());
@@ -948,34 +990,6 @@ function overlayFor(accel: Accel | null): string | null {
 }
 
 /**
- * Move a directory tree, falling back to copy-then-delete when `rename` can't
- * cross filesystems (EXDEV) - the common case here, since the whole point is
- * letting a user move the multi-GB overlay onto a *different* drive. A missing
- * source is a no-op; a stale destination is cleared first so the move is clean.
- */
-async function moveDir(from: string, to: string): Promise<void> {
-  if (!existsSync(from)) return;
-  await mkdir(dirname(to), { recursive: true });
-  await rm(to, { recursive: true, force: true });
-  try {
-    await rename(from, to);
-  } catch (e) {
-    if ((e as NodeJS.ErrnoException).code !== 'EXDEV') throw e;
-    // Cross-filesystem move: copy then delete the source. If the copy fails
-    // partway (e.g. the target drive fills up), clear the partial copy so we
-    // don't leave multiple GB of orphaned junk behind, then rethrow - the
-    // source is still intact for a retry.
-    try {
-      await cp(from, to, { recursive: true });
-    } catch (copyErr) {
-      await rm(to, { recursive: true, force: true });
-      throw copyErr;
-    }
-    await rm(from, { recursive: true, force: true });
-  }
-}
-
-/**
  * Change where GPU overlays are stored, moving any already-installed overlay to
  * the new location so the multi-GB torch download isn't re-fetched (the `--target`
  * install has no hard-coded base path, so it survives the move). When an overlay
@@ -991,6 +1005,7 @@ async function changeBackendsLocation(rawDir: string): Promise<void> {
   const oldRoot = backendsRoot();
   const targetRoot = resolve(newDir);
   if (targetRoot === resolve(oldRoot)) return; // unchanged
+  requireSafeBackendsRoot(targetRoot, oldRoot, defaultBackendsRoot(), await manager.listInstalled());
 
   const active = await activeOverlayAccel();
   if (active) {
@@ -1098,7 +1113,7 @@ async function startAndLoad(
 async function navigateToRunningServer(): Promise<void> {
   if (!runningServer) return;
   sendPhase({ phase: 'ready', url: runningServer.url });
-  await mainWindow?.loadURL(runningServer.url);
+  if (mainWindow) await loadBackendPage(mainWindow, runningServer.url);
 }
 
 /** Which accelerator overlay (if any) should we launch with right now? */
@@ -1111,13 +1126,15 @@ async function activeOverlayAccel(): Promise<Accel | null> {
 
 /**
  * Launch (or relaunch) the backend with `accel`, falling back to the bundled
- * CPU/Metal env when startup fails while a GPU overlay is active: deactivate the
- * overlay (dir kept on disk for reinstall/inspection), show the fallback dialog,
- * retry once on CPU (see {@link launchWithOverlayFallback}). EVERY launch site
- * that can start with a non-null overlay must go through this wrapper - a broken
- * overlay must never leave the app dead, and because the fallback ends with the
+ * CPU/Metal env when startup fails while a GPU overlay is active: retry once on
+ * CPU, and when that works deactivate the overlay (dir kept on disk for
+ * reinstall/inspection) and show the fallback dialog (see
+ * {@link launchWithOverlayFallback}). EVERY launch site that can start with a
+ * non-null overlay must go through this wrapper - a broken overlay must never
+ * leave the app dead, and because a fallback that worked ends with the
  * active-accel state cleared, a state read AFTER the launch can never report a
- * phantom-active GPU with no backend running (the accel:use zombie, 2026-07-20).
+ * phantom-active GPU over a CPU backend (the accel:use zombie, 2026-07-20).
+ * When the CPU start fails too, the launch throws and the overlay stays chosen.
  * With `accel === null` a failure rethrows unchanged (nothing to fall back from).
  */
 async function startWithOverlayFallback(
@@ -1301,12 +1318,9 @@ type LibraryRecoveryChoice =
       previousConfig?: string;
     };
 
-/** Replace the server config in one rename, so a crash cannot leave half a file. */
+/** Replace the server config in one rename; see {@link writePrivateFileAtomically}. */
 function writeServerConfigAtomically(text: string): void {
-  const target = serverConfigPath();
-  const staging = `${target}.recovery-${process.pid}.tmp`;
-  writeFileSync(staging, text);
-  renameSync(staging, target);
+  writePrivateFileAtomically(serverConfigPath(), text);
 }
 
 const LIBRARY_RECOVERY_CHANNELS = [
@@ -1983,8 +1997,11 @@ function registerIpc(): void {
         gpu: gpuUpgrade() ?? null,
         legacyIdentitySource: detectedLegacyIdentitySource,
         resolvePath: (path) => resolve(path),
-        setBackendsRoot: (location) =>
-          setBackendsRoot(normalizeBackendsRoot(location, defaultBackendsRoot())),
+        setBackendsRoot: (location) => {
+          // Setup moves no pack, but the install that follows empties `<location>/<pack>`.
+          requireSafeBackendsRoot(location, backendsRoot(), defaultBackendsRoot(), []);
+          setBackendsRoot(normalizeBackendsRoot(location, defaultBackendsRoot()));
+        },
         prepareLegacyIdentity: (source) =>
           prepareLegacyIdentity(backendInterpreter(), hubPath(), source, (file, args, options) =>
             // pixlstash is not installed into the dev env; import it from the checkout.
@@ -1998,8 +2015,7 @@ function registerIpc(): void {
         // Loopback HTTP; the active runtime drives the device (default_device
         // left as auto).
         writeConfig: (imageRoot) =>
-          writeFileSync(
-            serverConfigPath(),
+          writeServerConfigAtomically(
             JSON.stringify(
               {
                 host: '127.0.0.1',
@@ -2430,9 +2446,10 @@ function registerIpc(): void {
     const accel = raw === null || raw === undefined ? null : requireAccel(raw);
     // setActiveAccel BEFORE the start is fine only because the fallback wrapper
     // guarantees a failed overlay start ends with the active state cleared
-    // (deactivateOverlay) and a CPU backend running - and acceleratorState() is
-    // computed AFTER, so the UI can never show a phantom-active GPU over a dead
-    // backend (the 2026-07-20 zombie: active-accel.json said cu128, no server).
+    // (deactivateOverlay) and a CPU backend running, or throws because neither
+    // started - and acceleratorState() is computed AFTER, so the UI can never
+    // show a phantom-active GPU over a dead backend (the 2026-07-20 zombie:
+    // active-accel.json said cu128, no server).
     await manager.setActiveAccel(accel);
     await startWithOverlayFallback(accel);
     return acceleratorState();

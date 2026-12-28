@@ -156,10 +156,13 @@ class ClipService:
             import open_clip
 
             tag = open_clip.get_pretrained_cfg(CLIP_MODEL_NAME, CLIP_MODEL_WEIGHTS)
+        # Fetched outside the lock: a first download can take minutes, and
+        # every other model load, a search's among them, waits on the lock.
+        pretrained = _pinned_weights(tag["hf_hub"])
+        with MODEL_CONSTRUCTION_LOCK:
             # Given a path, open_clip takes nothing from the tag; this tag's
             # preprocessing is open_clip's default, so both loads match
             # (tests/test_image_embedding_worker.py holds them equal).
-            pretrained = _pinned_weights(tag["hf_hub"])
             model, _, preprocess = open_clip.create_model_and_transforms(
                 CLIP_MODEL_NAME, pretrained=pretrained
             )
@@ -279,7 +282,9 @@ class ClipService:
                     self._device,
                     exc,
                 )
-                self._model = self._model.float().to("cpu")
+                # Off the device first: widening the fp16 weights there would
+                # allocate their fp32 copy on the device that just ran out.
+                self._model = self._model.to("cpu").float()
                 previous_device = self._device
                 self._device = "cpu"
                 empty_device_cache(previous_device)
@@ -397,7 +402,8 @@ class ClipService:
                         exc,
                     )
                     previous_device = self._device
-                    self._model = self._model.float().to("cpu")
+                    # As in encode_image_batch: off the device before fp32.
+                    self._model = self._model.to("cpu").float()
                     self._device = "cpu"
                     empty_device_cache(previous_device)
                     try:

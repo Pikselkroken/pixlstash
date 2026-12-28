@@ -43,12 +43,21 @@ import zstandard
 from tqdm import tqdm
 
 from pixlstash.hub.registry import VAULT_FILENAME, Library
-from pixlstash.utils.media_files import is_cached_render, is_supported_media_file
+from pixlstash.utils.media_files import (
+    in_library_data_folder,
+    is_cached_render,
+    is_supported_media_file,
+)
 from pixlstash.pixl_logging import get_logger
 from pixlstash.utils.system_utils import space_shortfall
 from pixlstash.utils.sqlite_uri import sqlite_file_uri
 from pixlstash import schema_compat
 from pixlstash.hub.bootstrap import known_vault_revisions, newer_library_message
+from pixlstash.services.model_mover import (
+    file_signature,
+    publish_no_clobber,
+    same_file,
+)
 from pixlstash.services.portable_identity import (
     PortableIdentityScrubError,
     sanitize_historical_snapshots,
@@ -56,6 +65,7 @@ from pixlstash.services.portable_identity import (
 from pixlstash.trusted_sqlite import (
     TrustedSQLiteLocation,
     TrustedSQLiteLocationError,
+    create_private_temp_file,
 )
 
 logger = get_logger(__name__)
@@ -73,9 +83,6 @@ def progress_disabled() -> bool:
     """
     return not (hasattr(sys.stderr, "isatty") and sys.stderr.isatty())
 
-
-# Only the owner may read a backup: it carries the hub.
-BACKUP_FILE_MODE = 0o600
 
 # What a backup is called. zstd rather than gzip: it decompresses several times
 # faster at a better ratio, which is what a restore of a large library feels.
@@ -102,6 +109,12 @@ _DATABASE_FILES = frozenset(
 # (which pulls in OpenCV, and this module is on the CLI's path); a test asserts
 # it equals ``image_utils.VIDEO_COPY_DIR``.
 _VIDEO_COPY_DIR = os.path.join(".pixlstash-thumbnails", "video-copies")
+
+# Second names of the originals, made for a drag or a copy and removed by a later
+# share. Archived, a drag of a whole view would be a second copy of it. Spelled
+# out for the same reason; a test asserts it equals
+# ``share_copies.SHARE_LINKS_DIRNAME``.
+_SHARE_LINKS_DIR = ".pixlstash-share"
 
 
 @dataclass
@@ -278,7 +291,7 @@ def _library_files(library_root: str) -> list[tuple[str, str]]:
         ):
             subdirs[:] = []
             continue
-        if relative_directory == _VIDEO_COPY_DIR:
+        if relative_directory in (_VIDEO_COPY_DIR, _SHARE_LINKS_DIR):
             subdirs[:] = []
             continue
         for dirname in subdirs:
@@ -368,6 +381,8 @@ def _orphaned_media(
         relative = os.path.relpath(absolute, library_root)
         top = relative.split(os.sep, 1)[0]
         if top.startswith(".") or top in ("snapshots", "tmp"):
+            continue
+        if in_library_data_folder(absolute, library_root):
             continue
         if not is_supported_media_file(absolute):
             continue
@@ -708,18 +723,28 @@ def _publish_private_temp(
     destination: str,
     expected: os.stat_result,
 ) -> None:
-    """Atomically publish a completed adjacent temp without overwriting."""
-    linked = False
+    """Atomically publish a completed adjacent temp without overwriting.
+
+    The temp's name is gone afterwards, whichever way the name was claimed.
+    """
+    claimed = False
     try:
         current = os.lstat(temp_path)
         if (current.st_dev, current.st_ino) != (expected.st_dev, expected.st_ino):
             raise BackupError(
                 "The private backup temporary file changed before publication."
             )
-        os.link(temp_path, destination, follow_symlinks=False)
-        linked = True
-        published = os.lstat(destination)
-        if (published.st_dev, published.st_ino) != (expected.st_dev, expected.st_ino):
+        # From the check above, not read again: a file swapped in since must fail
+        # the comparison below.
+        written = (
+            current.st_dev,
+            current.st_ino,
+            current.st_size,
+            current.st_mtime_ns,
+        )
+        publish_no_clobber(temp_path, destination)
+        claimed = True
+        if not same_file(file_signature(destination), written):
             try:
                 os.unlink(destination)
             except OSError as unlink_exc:
@@ -733,17 +758,17 @@ def _publish_private_temp(
     except FileExistsError as exc:
         raise _destination_exists_error(destination) from exc
     except BackupError:
-        if linked:
+        if claimed:
             _remove_uncommitted_publication(destination, expected)
         raise
     except OSError as exc:
-        if linked:
+        if claimed:
             _remove_uncommitted_publication(destination, expected)
         raise BackupError(f"Could not publish {destination}: {exc}") from exc
 
 
 def _remove_uncommitted_publication(destination: str, expected: os.stat_result) -> None:
-    """Remove only the final hardlink this writer created before commit."""
+    """Remove only the final name this writer created before commit."""
     try:
         observed = os.lstat(destination)
         if (observed.st_dev, observed.st_ino) == (expected.st_dev, expected.st_ino):
@@ -757,7 +782,7 @@ def _remove_uncommitted_publication(destination: str, expected: os.stat_result) 
                     exc,
                 )
     except FileNotFoundError:
-        # Benign: the final hardlink is already gone, so there is nothing left
+        # Benign: the final name is already gone, so there is nothing left
         # to clean up.
         logger.debug(
             "Failed backup publication %s was already absent; nothing to remove",
@@ -896,43 +921,47 @@ def _write_archive(
     destination_dir = os.path.dirname(destination) or "."
     if os.path.lexists(destination):
         raise _destination_exists_error(destination)
+    # ``dereference`` stores a hard-linked file in full under each of its names (a
+    # snapshot links the freckle maps). Without it tar stores the later names as
+    # links, which PixlStash 2.1.1 and older refuse to restore. Symlinks are
+    # refused by ``_add_payload`` before tar sees them.
     temp_fd = -1
     temp_path: Optional[str] = None
     try:
-        temp_fd, temp_path = tempfile.mkstemp(
-            prefix=".pixlstash-backup-", suffix=".tmp", dir=destination_dir
+        # Only the owner may read a backup: it carries the hub. On Windows
+        # mkstemp would give it the folder's permissions, and os.fchmod does not
+        # exist there before Python 3.13. Strict: a backup that cannot be made
+        # private is refused before a byte of it is written.
+        temp_fd, temp_path = create_private_temp_file(
+            destination_dir, prefix=".pixlstash-backup-", suffix=".tmp", strict=True
         )
-        os.fchmod(temp_fd, BACKUP_FILE_MODE)
-        expected = os.fstat(temp_fd)
         if not compress:
             with os.fdopen(temp_fd, "wb") as raw:
                 temp_fd = -1
-                with tarfile.open(fileobj=raw, mode="w") as tar:
+                with tarfile.open(fileobj=raw, mode="w", dereference=True) as tar:
                     _add_payload(tar, payload, payload_bytes)
                 raw.flush()
                 os.fsync(raw.fileno())
+                expected = os.fstat(raw.fileno())
         else:
             compressor = zstandard.ZstdCompressor(level=3, write_checksum=True)
             with os.fdopen(temp_fd, "wb") as raw:
                 temp_fd = -1
                 with compressor.stream_writer(raw, closefd=False) as stream:
-                    with tarfile.open(mode="w|", fileobj=stream) as tar:
+                    with tarfile.open(
+                        mode="w|", fileobj=stream, dereference=True
+                    ) as tar:
                         _add_payload(tar, payload, payload_bytes)
                 raw.flush()
                 os.fsync(raw.fileno())
+                expected = os.fstat(raw.fileno())
+        # Compared with the finished file, not the empty one: macOS numbers a FAT
+        # file by its first cluster, so writing to it changes the inode.
         completed = os.lstat(temp_path)
         if (completed.st_dev, completed.st_ino) != (expected.st_dev, expected.st_ino):
             raise BackupError("The private backup temp changed while it was written.")
         _publish_private_temp(temp_path, destination, completed)
-        os.unlink(temp_path)
         temp_path = None
-        try:
-            _fsync_directory(destination_dir)
-        except BackupError as exc:
-            # The final hardlink was already fsynced and is committed. Failure
-            # to durably record removal of its private sibling must not turn a
-            # valid backup into a reported failure that cannot be retried.
-            logger.warning("Could not fsync private backup temp cleanup: %s", exc)
         return completed.st_size
     except BackupError:
         raise

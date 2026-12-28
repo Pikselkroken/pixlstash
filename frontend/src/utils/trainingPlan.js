@@ -95,7 +95,7 @@ const KEY_LABELS = {
   "sample.width": "Sample width",
   "sample.height": "Sample height",
   "sample.seed": "Sample seed",
-  "save.max_step_saves_to_keep": "Saves to keep",
+  "save.max_step_saves_to_keep": "Saves to keep (at most)",
   "datasets[*].num_repeats": "Repeats per picture",
   "datasets[*].flip_x": "Mirror pictures",
   "network.conv": "Conv rank",

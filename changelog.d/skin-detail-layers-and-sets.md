@@ -8,9 +8,8 @@
   again leaves those layers out, so marks are not doubled by accident. Tick
   "Draw them again" in the Edit tab to draw them a second time.
 - Applying skin detail again, to the original picture or to the picture skin
-  detail made, starts from the original and replaces the earlier result. The
-  earlier result goes to the Scrapheap. So a layer you hide or change is gone
-  from, or changed on, the new picture.
+  detail made, starts from the original. So a layer you hide or change is gone
+  from, or changed on, the new picture. The earlier result stays.
 - Blemishes now follow the light in the picture. Their highlight sits on the
   lit side, a little above each mark, and marks in shadow show only a soft
   brown shadow. A Light angle slider in the blemish layer's editor sets how far
