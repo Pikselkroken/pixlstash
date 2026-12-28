@@ -12,6 +12,7 @@ import { useProjectStore } from "../../stores/useProjectStore.js";
 import { useSortStore } from "../../stores/useSortStore.js";
 import { useFilterStore } from "../../stores/useFilterStore.js";
 import { useGridStore } from "../../stores/useGridStore.js";
+import { useSearchStore } from "../../stores/useSearchStore.js";
 import { resetFilterCounts } from "../../composables/useFilterCounts";
 import { ref, nextTick } from "vue";
 
@@ -205,6 +206,48 @@ describe("when the grid's fetch failed", () => {
     const wrapper = await settle();
 
     expect(wrapper.findComponent(LibraryEmptyState).exists()).toBe(true);
+  });
+});
+
+describe("the search pill when the search itself failed", () => {
+  // A text search that times out or errors leaves the grid empty. The card
+  // says it could not load; the pill beside it must not claim "No matches".
+  function answerSearch(search) {
+    apiGet.mockImplementation((url) => {
+      const u = String(url);
+      if (u.includes("/summary")) {
+        return Promise.resolve({ data: { image_count: 5 } });
+      }
+      if (u.includes("/pictures/search")) return search();
+      return Promise.resolve({ data: [] });
+    });
+  }
+
+  async function settleSearch() {
+    useSearchStore().searchQuery = "lion";
+    return settle();
+  }
+
+  it("says the search failed, not that nothing matched", async () => {
+    answerSearch(() => Promise.reject(new Error("timeout of 60000ms exceeded")));
+    const wrapper = await settleSearch();
+
+    expect(wrapper.vm.imagesError).toBeTruthy();
+    expect(wrapper.vm.searchStatus).toEqual({
+      count: null,
+      label: "Couldn't search for \"lion\"",
+    });
+  });
+
+  it("still says no matches once the search has answered with nothing", async () => {
+    answerSearch(() => Promise.resolve({ data: [] }));
+    const wrapper = await settleSearch();
+
+    expect(wrapper.vm.imagesError).toBeFalsy();
+    expect(wrapper.vm.searchStatus).toEqual({
+      count: null,
+      label: 'No matches for "lion"',
+    });
   });
 });
 

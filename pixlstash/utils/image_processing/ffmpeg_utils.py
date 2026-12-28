@@ -1,4 +1,5 @@
-"""ffmpeg, run as a separate program: playable copies and audio peaks (#2807).
+"""ffmpeg, run as a separate program: playable copies and audio peaks (#2807),
+and the source's audio on a video an image plugin filtered.
 
 **ffmpeg only ever runs as a subprocess.** Never ``import`` or link it: no
 PyAV, no ``ctypes`` into ``libav*``, in the core or in any plugin. PixlStash's
@@ -28,13 +29,18 @@ import re
 import shutil
 import subprocess
 import tempfile
-from typing import Callable, Optional
+from typing import BinaryIO, Callable, Optional
 
 import numpy as np
 
 from pixlstash.pixl_logging import get_logger
+from pixlstash.utils.atomic_write import replace_file
 from pixlstash.utils.image_processing.video_utils import VIDEO_EXTENSIONS, VideoUtils
+from pixlstash.utils.path_utils import final_path_of_handle
 from pixlstash.utils.system_utils import child_process_env
+
+if os.name == "nt":
+    import msvcrt
 
 logger = get_logger(__name__)
 
@@ -59,7 +65,22 @@ _PEAK_SAMPLE_RATE = 8000
 # samples); a longer clip's lane covers its start. Bucket in two streamed
 # passes if hour-long recordings matter.
 _PEAK_MAX_SECONDS = 30 * 60
-_AUDIO_STREAM = re.compile(r"Stream #\d+:\d+.*: Audio:")
+_AUDIO_STREAM = re.compile(r"Stream #\d+:\d+.*: Audio: (\w+)")
+# The first frame's time in seconds, as the ``showinfo`` filter prints it.
+_FIRST_FRAME_TIME = re.compile(r"\] n: *0 .*?pts_time:(-?\d+(?:\.\d+)?(?:e-?\d+)?) ")
+# The audio codecs each container a filtered video is written in takes as
+# they are, and the encoder for any other track: AAC in an MP4, and ffmpeg's
+# own Opus encoder in a WebM (``-strict -2``: it is in every build, libopus
+# is not). MP3 is encoded again for an MP4: ffmpeg refuses to write one below
+# 16 kHz there, the rate many old camera clips have.
+_COPYABLE_AUDIO = {
+    ".mp4": {"aac", "ac3", "eac3", "alac", "opus"},
+    ".webm": {"opus", "vorbis"},
+}
+_AUDIO_ENCODER = {
+    ".mp4": ["-c:a", "aac", "-b:a", "192k"],
+    ".webm": ["-c:a", "opus", "-strict", "-2", "-b:a", "128k"],
+}
 # The demuxers that read each video extension PixlStash accepts
 # (``VIDEO_EXTENSIONS``). ffmpeg may open only these, and only local files, so
 # a crafted file cannot make it fetch a URL or follow a playlist (HLS, concat)
@@ -157,9 +178,24 @@ def h264_encoder() -> Optional[str]:
     return encoder
 
 
-def _input(source: str) -> list[str]:
+def _input(source: str, handle: Optional[BinaryIO] = None) -> list[str]:
     """``-i source`` behind the protocol and demuxer whitelists and the frame
-    pixel limit."""
+    pixel limit.
+
+    With *handle*, ffmpeg reads the file the caller opened, whatever is at
+    *source* by now:
+
+    - POSIX: that file is ffmpeg's standard input (:func:`_stdin`), which it
+      opens by name because it must seek.
+    - Windows: ffmpeg opens the path the handle resolves to. That is still the
+      same file: while the caller holds the handle, neither the file nor a
+      folder above it can be renamed, removed or replaced.
+    """
+    if handle is not None:
+        if os.name == "nt":
+            source = final_path_of_handle(msvcrt.get_osfhandle(handle.fileno()))
+        else:
+            source = "/dev/stdin"
     # ffmpeg takes a max_pixels of at most INT_MAX, which is its default.
     max_pixels = min(VideoUtils.frame_pixel_limit(), 2**31 - 1)
     return [
@@ -174,6 +210,16 @@ def _input(source: str) -> list[str]:
     ]
 
 
+def _stdin(handle: Optional[BinaryIO]) -> Optional[BinaryIO]:
+    """The standard input for one ffmpeg run that reads *handle*'s file."""
+    if handle is None or os.name == "nt":
+        return None
+    # On macOS opening ``/dev/stdin`` shares the handle's position, which the
+    # run before this one moved.
+    os.lseek(handle.fileno(), 0, os.SEEK_SET)
+    return handle
+
+
 def stop_running_copy() -> None:
     """Terminate the copy being made, if any. Its job then fails and cleans up."""
     proc = _running
@@ -183,12 +229,16 @@ def stop_running_copy() -> None:
 
 
 def make_playable_copy(
-    source: str, dest: str, on_start: Optional[Callable[[], None]] = None
+    source: str,
+    dest: str,
+    on_start: Optional[Callable[[], None]] = None,
+    handle: Optional[BinaryIO] = None,
 ) -> None:
     """Write an H.264/AAC MP4 of *source* to *dest*, or raise.
 
     Written to a temp file beside *dest* and renamed onto it, so *dest* is
-    either absent or whole. *on_start* is called once ffmpeg is running.
+    either absent or whole. *on_start* is called once ffmpeg is running. With
+    *handle*, the file the caller opened is read (:func:`_input`).
 
     Raises:
         RuntimeError: ffmpeg is missing, failed, or ran past the timeout. The
@@ -211,7 +261,7 @@ def make_playable_copy(
         "-hide_banner",
         "-loglevel",
         "error",
-        *_input(source),
+        *_input(source, handle),
         "-map",
         "0:v:0",
         "-map",
@@ -235,6 +285,7 @@ def make_playable_copy(
     try:
         proc = subprocess.Popen(
             cmd,
+            stdin=_stdin(handle),
             stdout=subprocess.DEVNULL,
             stderr=subprocess.PIPE,
             creationflags=_NO_WINDOW,
@@ -259,16 +310,121 @@ def make_playable_copy(
                 tail,
             )
             raise RuntimeError(f"ffmpeg exited with {proc.returncode}")
-        os.replace(tmp, dest)
+        replace_file(tmp, dest)
     finally:
         _running = None
         if os.path.exists(tmp):
             os.remove(tmp)
 
 
-def _run(args: list, timeout: float) -> subprocess.CompletedProcess:
+def add_source_audio(video: str, source: str, seconds: float) -> Optional[str]:
+    """Write *video* with *source*'s first audio track to a new file beside it.
+
+    *video* is a re-encode of *source*'s frames, one for one at the same frame
+    rate, but its first frame is at 0 s. So the track is read from *source*'s
+    first frame on: each frame keeps the sound it had in *source*, and sound
+    from before that frame is dropped. Sound from after the last frame is
+    dropped too: the track is read for *seconds*, the length of *video*. The
+    frames are copied, not encoded again; the track is copied too when
+    *video*'s container takes its codec, and encoded again otherwise
+    (``_AUDIO_ENCODER``).
+
+    Returns:
+        The new file's path, which the caller removes, or ``None`` when
+        *source* has no audio track.
+
+    Raises:
+        RuntimeError: ffmpeg is missing, cannot open *source*, failed, or ran
+            past the timeout. No new file is left and the reason is logged.
+    """
+    if not ffmpeg_executable():
+        raise RuntimeError("no ffmpeg")
+    # The stream list, and the time of the first frame (from the start of the
+    # file, as ffmpeg counts it when it reads the file below).
+    first_frame = [*_input(source), "-map", "0:v:0", "-frames:v", "1"]
+    first_frame += ["-vf", "showinfo", "-f", "null", "-"]
+    try:
+        probe = _run(first_frame, timeout=60)
+    except (OSError, subprocess.SubprocessError) as exc:
+        logger.warning("ffmpeg could not read the streams of %s: %s", source, exc)
+        raise RuntimeError(f"ffmpeg could not run: {exc}") from exc
+    listing = probe.stderr.decode("utf-8", "replace")
+    if "Stream #" not in listing:
+        # Not the same as a source without sound, which has a stream list.
+        logger.warning(
+            "ffmpeg could not open %s, so its audio is unknown (exit %s): %s",
+            source,
+            probe.returncode,
+            listing[-2048:],
+        )
+        raise RuntimeError("ffmpeg could not open the source video")
+    found = _AUDIO_STREAM.search(listing)
+    if not found:
+        return None
+    frame_time = _FIRST_FRAME_TIME.search(listing)
+    if not frame_time:
+        logger.warning(
+            "ffmpeg could not read the first frame of %s (exit %s): %s",
+            source,
+            probe.returncode,
+            listing[-2048:],
+        )
+        raise RuntimeError("ffmpeg could not read the first frame")
+    # The audio input is read from the first frame on (-ss), so it starts
+    # with the frames, which start at 0 s in *video*, and for their length
+    # (-t). Not -shortest: that cuts the frames too when the sound ends first.
+    start = float(frame_time.group(1))
+    span = ["-ss", f"{start:.6f}"] if start > 0 else []
+    span += ["-t", f"{seconds:.6f}"]
+    ext = os.path.splitext(video)[1].lower()
+    if found.group(1) in _COPYABLE_AUDIO[ext]:
+        audio_codec = ["-c:a", "copy"]
+    else:
+        audio_codec = _AUDIO_ENCODER[ext]
+    fd, tmp = tempfile.mkstemp(dir=os.path.dirname(video), suffix=ext)
+    os.close(fd)
+    args = [
+        "-y",
+        "-loglevel",
+        "error",
+        *_input(video),
+        *span,
+        *_input(source),
+        "-map",
+        "0:v:0",
+        "-map",
+        "1:a:0",
+        "-c:v",
+        "copy",
+        *audio_codec,
+        tmp,
+    ]
+    try:
+        done = _run(args, timeout=COPY_TIMEOUT_SECONDS)
+    except (OSError, subprocess.SubprocessError) as exc:
+        os.remove(tmp)
+        logger.warning("ffmpeg could not add the audio of %s: %s", source, exc)
+        raise RuntimeError(f"ffmpeg could not run: {exc}") from exc
+    if done.returncode != 0:
+        os.remove(tmp)
+        tail = done.stderr[-2048:].decode("utf-8", "replace")
+        logger.warning(
+            "ffmpeg could not add the audio of %s to %s (exit %s): %s",
+            source,
+            video,
+            done.returncode,
+            tail,
+        )
+        raise RuntimeError(f"ffmpeg exited with {done.returncode}")
+    return tmp
+
+
+def _run(
+    args: list, timeout: float, handle: Optional[BinaryIO] = None
+) -> subprocess.CompletedProcess:
     return subprocess.run(
         [ffmpeg_executable(), "-nostdin", "-hide_banner", *args],
+        stdin=_stdin(handle),
         capture_output=True,
         timeout=timeout,
         creationflags=_NO_WINDOW,
@@ -277,25 +433,28 @@ def _run(args: list, timeout: float) -> subprocess.CompletedProcess:
 
 
 def audio_peaks(
-    source: str, buckets: int = WAVEFORM_BUCKETS
+    source: str,
+    buckets: int = WAVEFORM_BUCKETS,
+    handle: Optional[BinaryIO] = None,
 ) -> Optional[tuple[float, list[float]]]:
     """``(audio seconds, peaks in [0, 1])`` of *source*'s first audio track.
 
     ``None`` when the file has no audio track. Only ffmpeg is shipped, not
     ffprobe, so the probe reads the stream list ffmpeg prints for a bare
-    ``-i`` (which exits non-zero by design).
+    ``-i`` (which exits non-zero by design). With *handle*, the file the caller
+    opened is read (:func:`_input`).
 
     Raises:
         RuntimeError: the audio track exists but could not be decoded.
     """
-    probe = _run(_input(source), timeout=60)
+    probe = _run(_input(source, handle), timeout=60, handle=handle)
     if not _AUDIO_STREAM.search(probe.stderr.decode("utf-8", "replace")):
         return None
     decoded = _run(
         [
             "-loglevel",
             "error",
-            *_input(source),
+            *_input(source, handle),
             "-t",
             str(_PEAK_MAX_SECONDS),
             "-map",
@@ -309,6 +468,7 @@ def audio_peaks(
             "-",
         ],
         timeout=600,
+        handle=handle,
     )
     if decoded.returncode != 0:
         tail = decoded.stderr[-2048:].decode("utf-8", "replace")

@@ -230,3 +230,70 @@ describe("sidebar review row menu", () => {
     wrapper.unmount();
   });
 });
+
+// The row menu is built by hand and Teleported to the body, so its items leave
+// the page when it closes. Focus goes back to the row it was opened on; the
+// dialog an item opens (Share, New project) then reads the row as its opener
+// and returns there on close, instead of leaving focus on <body>.
+describe("sidebar row menu focus", () => {
+  function allMediaRow(wrapper) {
+    return wrapper
+      .findAll("button.sidebar-list-item")
+      .find((b) => b.text().includes("All media"));
+  }
+
+  it("leaves focus on the row when Share opens its dialog", async () => {
+    const { wrapper } = await mountWithReviews();
+    const row = allMediaRow(wrapper);
+    row.element.focus();
+    await row.trigger("contextmenu");
+    await flushPromises();
+    const share = [...document.querySelectorAll(".sidebar-ctx-menu .ctx-item")].find(
+      (b) => /(^|\s)Share$/.test(b.textContent.trim()),
+    );
+    share.focus();
+    share.click();
+    await flushPromises();
+
+    expect(document.querySelector(".sidebar-ctx-menu")).toBeNull();
+    expect(document.activeElement).toBe(row.element);
+    wrapper.unmount();
+  });
+
+  it("gives focus back to the row on Escape", async () => {
+    const { wrapper } = await mountWithReviews();
+    const row = rowOf(wrapper, "hair");
+    row.element.focus();
+    await row.trigger("contextmenu");
+    await flushPromises();
+    menuItem("End review").focus();
+    document.activeElement.dispatchEvent(
+      new KeyboardEvent("keydown", { key: "Escape", bubbles: true }),
+    );
+    await flushPromises();
+
+    expect(document.querySelector(".sidebar-ctx-menu")).toBeNull();
+    expect(document.activeElement).toBe(row.element);
+    wrapper.unmount();
+  });
+
+  // The empty-space menu opens on the list itself, which holds every row. Its
+  // focus return must not pick the list's first button ("All media").
+  it("gives focus back to the focused row after Escape in the empty-space menu", async () => {
+    const { wrapper } = await mountWithReviews();
+    const row = rowOf(wrapper, "hair");
+    row.element.focus();
+    await wrapper.find(".sidebar-scroll").trigger("contextmenu");
+    await flushPromises();
+    document.querySelector(".sidebar-ctx-menu .ctx-item").focus();
+    document.activeElement.dispatchEvent(
+      new KeyboardEvent("keydown", { key: "Escape", bubbles: true }),
+    );
+    await flushPromises();
+
+    expect(document.querySelector(".sidebar-ctx-menu")).toBeNull();
+    expect(document.activeElement).not.toBe(allMediaRow(wrapper).element);
+    expect(document.activeElement).toBe(row.element);
+    wrapper.unmount();
+  });
+});

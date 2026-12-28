@@ -316,9 +316,10 @@ class FaceModelRefreshTask(BaseTask):
         a file that reads but will not decode (``_load_detection_units`` returns
         ``[]`` and logs); the refresh writer turns that into a sentinel row
         stamped with the new pack, so it is not re-selected forever. A picture
-        is OMITTED from the dict when its file cannot be read at all, or on a
+        is OMITTED from the dict when its file cannot be read at all, on a
         transient failure (an exception while loading frames, or a
-        batched-detection error for its chunk), so the caller leaves its rows
+        batched-detection error for its chunk), or when a stop or GPU preemption
+        comes before all its frames are detected, so the caller leaves its rows
         stale for the finder to retry rather than wiping faces on a blip. A file
         that cannot be read is held out of the finders until its folder is back
         or the file changes, after a few tries when the read can succeed later
@@ -382,6 +383,10 @@ class FaceModelRefreshTask(BaseTask):
 
         for start in range(0, len(units), self._DETECT_BATCH_IMAGES):
             if self._stop_event.is_set():
+                # A picture with a frame left undetected would read as "no
+                # faces" and lose its rows, so it stays stale like a failed chunk.
+                for pic, _fi, _img, _inv in units[start:]:
+                    faces_by_picture.pop(pic.id, None)
                 break
             chunk = units[start : start + self._DETECT_BATCH_IMAGES]
             images = [img for (_pic, _fi, img, _inv) in chunk]

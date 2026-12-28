@@ -25,6 +25,7 @@ the warm ``tests/test_model_shelf_api.py``.
 
 from __future__ import annotations
 
+import errno
 import hashlib
 import json
 import os
@@ -47,7 +48,7 @@ from pixlstash.services.run_importer import (
     STATUS_IMPORTED,
     RunImporter,
 )
-from pixlstash.services.stack_detector import set_cover
+from pixlstash.services.stack_detector import repair_stacks, set_cover
 from pixlstash.utils import reference_folder_validator
 from pixlstash.utils.training_run_folder import read_output_root
 from pixlstash.vault import Vault
@@ -213,6 +214,30 @@ def test_a_copy_that_does_not_verify_registers_nothing(shelf, monkeypatch):
     assert sorted(os.listdir(shelf["destination_dir"])) == []
 
 
+def test_a_copy_whose_folder_cannot_be_flushed_keeps_the_runs_file(shelf, monkeypatch):
+    """The run's file goes only once the copy's name is on disk, and a failed
+    attempt leaves that name free for the next."""
+    flush = importer_module._fsync_directory
+
+    def refused(path):
+        raise OSError(errno.EINVAL, os.strerror(errno.EINVAL), path)
+
+    monkeypatch.setattr(importer_module, "_fsync_directory", refused)
+    report = RunImporter(shelf["hub"]).import_run(
+        str(shelf["run_dir"]), shelf["destination_id"], steps=[None], delete_source=True
+    )
+
+    assert [outcome.status for outcome in report.outcomes] == [STATUS_FAILED]
+    assert os.path.exists(shelf["run_dir"] / "Clementine.safetensors")
+    assert sorted(os.listdir(shelf["destination_dir"])) == []
+
+    monkeypatch.setattr(importer_module, "_fsync_directory", flush)
+    report = RunImporter(shelf["hub"]).import_run(
+        str(shelf["run_dir"]), shelf["destination_id"], steps=[None], delete_source=True
+    )
+    assert [outcome.status for outcome in report.outcomes] == [STATUS_IMPORTED]
+
+
 # ===========================================================================
 # What an import produces
 # ===========================================================================
@@ -280,6 +305,65 @@ def test_re_importing_a_run_keeps_the_cover_its_owner_chose(shelf):
     assert after["Clementine_000000250.safetensors"]["stack_position"] == 2
 
 
+def test_a_run_whose_files_are_all_in_another_stack_leaves_no_empty_stack(shelf):
+    first = RunImporter(shelf["hub"]).import_run(
+        str(shelf["run_dir"]), shelf["destination_id"], delete_source=False
+    )
+    # A second folder: the same bytes there are the upsert path, and every
+    # row keeps the stack it is in.
+    second = shelf["destination_dir"].parent / "loras-2"
+    second.mkdir()
+    with shelf["hub"].transaction() as conn:
+        second_id = int(
+            conn.execute(
+                "INSERT INTO model_folder (path, kind, movable, created_at) "
+                "VALUES (?, 'user', 'per_item', '2026-08-16T00:00:00+00:00')",
+                (str(second),),
+            ).lastrowid
+        )
+
+    again = RunImporter(shelf["hub"]).import_run(
+        str(shelf["run_dir"]), second_id, delete_source=False
+    )
+
+    assert again.stack_id is None
+    assert [
+        row["id"] for row in shelf["hub"].fetchall("SELECT id FROM adapter_stack")
+    ] == [first.stack_id]
+
+
+def test_a_stack_emptied_mid_import_still_takes_the_runs_next_file(shelf, monkeypatch):
+    """The stack row is written before its first member, and the background
+    duplicate merge can take that member out again before the next file."""
+    import_one = RunImporter._import_one
+    merged = []
+
+    def merged_away_after_the_first(self, *args, **kwargs):
+        outcome = import_one(self, *args, **kwargs)
+        if not merged:
+            merged.append(outcome.model_id)
+            # What `CheckpointHashTask._merge` does to the stack of the row
+            # it merges away.
+            with shelf["hub"].transaction() as conn:
+                conn.execute(
+                    "UPDATE model SET stack_id = NULL, stack_position = NULL "
+                    "WHERE id = ?",
+                    (outcome.model_id,),
+                )
+                repair_stacks(conn, [kwargs["stack_id"]])
+        return outcome
+
+    monkeypatch.setattr(RunImporter, "_import_one", merged_away_after_the_first)
+    report = RunImporter(shelf["hub"]).import_run(
+        str(shelf["run_dir"]), shelf["destination_id"], steps=[None, 500]
+    )
+
+    assert [o.status for o in report.outcomes] == [STATUS_IMPORTED] * 2
+    assert report.stack_id is not None
+    second = models(shelf["hub"])["Clementine_000000500.safetensors"]
+    assert second["stack_id"] == report.stack_id
+
+
 def test_an_import_records_trained_provenance_and_the_config_base_model(shelf):
     """``trained`` is the one provenance the scanner never writes, and the run's
     config names a base model the header does not carry - 37 % of real adapters
@@ -303,6 +387,22 @@ def test_a_subfolder_that_does_not_exist_yet_is_created_for_the_import(shelf):
     assert {outcome.status for outcome in report.outcomes} == {STATUS_IMPORTED}
     assert (subfolder / "Clementine.safetensors").is_file()
     assert_no_dangling_rows(shelf["hub"])
+
+
+def test_a_subfolder_made_for_an_import_from_another_drive_is_flushed(
+    shelf, monkeypatch
+):
+    """The import may delete the run's files next, and the new subfolder's name
+    is all that leads to their copies."""
+    flushed = []
+    monkeypatch.setattr(mover_module, "same_device", lambda *_: False)
+    monkeypatch.setattr(mover_module, "_fsync_directory", flushed.append)
+
+    RunImporter(shelf["hub"]).import_run(
+        str(shelf["run_dir"]), shelf["destination_id"], subfolder="loras"
+    )
+
+    assert flushed == [str(shelf["destination_dir"])]
 
 
 def test_a_refused_subfolder_import_creates_no_folder(shelf, monkeypatch):
@@ -1124,19 +1224,14 @@ def test_choosing_a_step_after_the_import_moves_the_cover_and_the_sets_lora(
     _download_target(shelf)
     held: dict[str, list] = {}
 
-    def fetch(vault, *, sha256=None):
-        return {
-            sha256: [
-                {"entity_type": t, "entity_id": i} for t, i in held.get(sha256, [])
-            ]
-        }
+    def move(vault, entity, old_shas, new_sha):
+        for sha in old_shas:
+            if entity in held.get(sha, []):
+                held[sha] = [e for e in held[sha] if e != entity]
+        if entity not in held.get(new_sha, []):
+            held[new_sha] = held.get(new_sha, []) + [entity]
 
-    def replace(vault, sha256, wanted):
-        held[sha256] = list(wanted)
-        return []
-
-    monkeypatch.setattr(vault_module, "fetch_attachments", fetch)
-    monkeypatch.setattr(vault_module, "replace_attachments", replace)
+    monkeypatch.setattr(vault_module, "move_attachment", move)
     stand_in = SimpleNamespace(_hub=shelf["hub"])
     run = {"id": run_id, "uuid": "run-clementine", "name": "Clementine", "set_id": 7}
     Vault._import_training_run(stand_in, str(shelf["run_dir"]), run)
@@ -1195,19 +1290,14 @@ def test_a_final_already_in_another_stack_is_still_the_sets_lora(
     final_sha = _final_in_another_stack(shelf, final_position)
     held: dict[str, list] = {}
 
-    def fetch(vault, *, sha256=None):
-        return {
-            sha256: [
-                {"entity_type": t, "entity_id": i} for t, i in held.get(sha256, [])
-            ]
-        }
+    def move(vault, entity, old_shas, new_sha):
+        for sha in old_shas:
+            if entity in held.get(sha, []):
+                held[sha] = [e for e in held[sha] if e != entity]
+        if entity not in held.get(new_sha, []):
+            held[new_sha] = held.get(new_sha, []) + [entity]
 
-    def replace(vault, sha256, wanted):
-        held[sha256] = list(wanted)
-        return []
-
-    monkeypatch.setattr(vault_module, "fetch_attachments", fetch)
-    monkeypatch.setattr(vault_module, "replace_attachments", replace)
+    monkeypatch.setattr(vault_module, "move_attachment", move)
     stand_in = SimpleNamespace(_hub=shelf["hub"])
     run = {"id": run_id, "uuid": "run-clementine", "name": "Clementine", "set_id": 7}
 
@@ -1319,6 +1409,41 @@ def test_a_run_trained_longer_joins_its_stack_and_takes_the_finals_name(shelf):
     assert file_digest(
         str(shelf["destination_dir"] / "Clementine.safetensors")
     ) == file_digest(str(run_dir / "Clementine.safetensors"))
+
+
+def test_a_run_trained_longer_over_two_tied_stacks_joins_the_newest(shelf):
+    """The owner moved one step into a stack made later and unstacked another,
+    so each stack holds one of the run's models."""
+    stand_in, info, run_id = _imported_then_trained_on(shelf)
+    hub = shelf["hub"]
+    with hub.transaction() as conn:
+        newer = conn.execute(
+            "INSERT INTO adapter_stack (name, created_at, updated_at) "
+            "VALUES ('picked steps', '2026-08-10T00:00:00+00:00', "
+            "'2026-08-10T00:00:00+00:00')"
+        ).lastrowid
+        conn.execute(
+            "UPDATE model SET stack_id = ?, stack_position = 0 "
+            "WHERE training_run_id = ? AND training_step = 500",
+            (newer, run_id),
+        )
+        conn.execute(
+            "UPDATE model SET stack_id = NULL, stack_position = NULL "
+            "WHERE training_run_id = ? AND training_step = 250",
+            (run_id,),
+        )
+    run_dir = shelf["run_dir"]
+    os.rename(
+        run_dir / "Clementine.safetensors", run_dir / "Clementine_000000750.safetensors"
+    )
+    write_adapter(run_dir / "Clementine.safetensors", seed=b"final-1000")
+
+    result = Vault._import_training_run(
+        stand_in, str(run_dir), {**info, "continued_from_step": 750}
+    )
+
+    assert result["stack_id"] == newer
+    assert _shelf_files(hub, run_id)["Clementine.safetensors"] == (None, 1, newer)
 
 
 def test_a_shelf_rename_its_rows_refuse_is_put_back(shelf):

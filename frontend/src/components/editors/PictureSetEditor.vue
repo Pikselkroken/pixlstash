@@ -236,6 +236,7 @@ import {
   patchPictureSet,
 } from "../../api/pictureSets";
 import { useSubmitGuard } from "../../composables/useSubmitGuard";
+import { useGridStore } from "../../stores/useGridStore";
 import { useNoticeStore } from "../../stores/useNoticeStore";
 import { getEntityProjectIds } from "../../utils/projectMembership";
 import {
@@ -258,6 +259,7 @@ import { API_BASE_URL } from "../../utils/apiClient";
 // Failures report through the notice surface instead of a blocking native
 // alert() (docs/design/notice-surface.md §1).
 const noticeStore = useNoticeStore();
+const gridStore = useGridStore();
 
 const props = defineProps({
   open: { type: Boolean, default: false },
@@ -458,6 +460,10 @@ async function saveSetFromEditor(setData) {
       }
     }
 
+    // Saving a smart set, new or not, runs every unlocked smart set's filter
+    // again (#2148). Their change events name this tab, so the grid would
+    // keep them back as its own echo.
+    if (smartLine.value) gridStore.refreshGridVersion();
     if (saved) emit("saved", saved);
     emit("close");
     emit("refresh-sidebar");
@@ -764,6 +770,10 @@ onUnmounted(() => document.removeEventListener("keydown", handleKeydown));
   align-items: start;
   max-height: 168px;
   overflow-y: auto;
+  /* Only the colours scroll, top to bottom. Left visible, overflow-x would
+     compute to auto, and at a fractional display scale the scaled swatch's
+     overhang rounds past the padding and shows an empty horizontal bar. */
+  overflow-x: hidden;
   /* The scroll container clips at its padding box, so give the selected/hovered
      swatch's scale(1.1) overhang (~1.5px per side) room instead of clipping
      its border on the edge rows and columns. */

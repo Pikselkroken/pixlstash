@@ -63,6 +63,7 @@ from pixlstash.services.model_features import (
     features_for_repo,
 )
 from pixlstash.services.model_folder_scanner import STATE_PRESENT
+from pixlstash.services.model_mover import PARTIAL_SUFFIX
 from pixlstash.utils.adapter_header import (
     FILE_CHECKPOINT,
     FILE_ENGINE,
@@ -72,6 +73,7 @@ from pixlstash.utils.insightface_model_utils import (
     DEFAULT_INSIGHTFACE_ROOT,
     KNOWN_MODEL_PACKS,
     insightface_root,
+    pack_is_complete,
     recorded_insightface_root,
 )
 
@@ -227,10 +229,12 @@ def declare_insightface_packs(hub, folder_path: str) -> Optional[int]:
         The ``model_folder.id``, or None if nothing could be declared.
     """
     try:
+        # A `PARTIAL_SUFFIX` folder is a pack still being copied in, by a
+        # download or a relocation, so it is not a pack yet.
         on_disk = {
             name
             for name in os.listdir(folder_path)
-            if not name.endswith(_PACK_ARCHIVE_SUFFIX)
+            if not name.endswith((_PACK_ARCHIVE_SUFFIX, PARTIAL_SUFFIX))
             and os.path.isdir(os.path.join(folder_path, name))
         }
     except OSError as exc:
@@ -283,7 +287,9 @@ def declare_insightface_packs(hub, folder_path: str) -> Optional[int]:
     entries = []
     for pack in sorted(on_disk | set(KNOWN_MODEL_PACKS)):
         absolute = os.path.join(folder_path, pack)
-        present = pack in on_disk
+        # A pack PixlStash downloads that lacks one of its files is completed
+        # the next time face detection asks for it, so it is not one yet.
+        present = pack in on_disk and pack_is_complete(absolute, pack)
         entries.append(
             DeclaredEntry(
                 relpath=pack,

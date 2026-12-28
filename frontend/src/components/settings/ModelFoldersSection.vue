@@ -40,8 +40,14 @@
                 aria-haspopup="menu"
                 :aria-label="`Downloads folder, ${downloadsState} ${store.downloadsFolder.path}`"
               >
+                <!-- The tip also describes the pill, so a refused folder's
+                     reason is read out without repeating it in the label. -->
                 <Tooltip
-                  :text="store.downloadsFolder.path"
+                  :text="
+                    store.downloadsFolder.refused
+                      ? `${store.downloadsFolder.path}\n${store.downloadsFolder.refused}`
+                      : store.downloadsFolder.path
+                  "
                   activator="parent"
                 />
                 <v-icon size="16">mdi-tray-arrow-down</v-icon>

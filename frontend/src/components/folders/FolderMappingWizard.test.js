@@ -865,6 +865,30 @@ describe("a folder still waiting on the question", () => {
     expect(discardLibrary).toHaveBeenCalledTimes(1);
   });
 
+  it("keeps the folder when the import was stopped with Organise later", async () => {
+    // The button promises every picture indexed so far stays; giving the folder
+    // back would delete them all.
+    pending();
+    startFolderStructureCommit.mockResolvedValue({ task_id: "commit-1" });
+    getFolderStructureCommitStatus.mockResolvedValue({
+      status: "deferred",
+      stage: "done",
+    });
+    const wrapper = mountWizard({
+      resume: {
+        taskId: "task-1",
+        path: PATH,
+        mode: "local_import",
+        autoCommit: true,
+        assignments: ASSIGNMENTS,
+      },
+    });
+    await settle();
+
+    expect(discardLibrary).not.toHaveBeenCalled();
+    expect(wrapper.emitted("close")).toHaveLength(1);
+  });
+
   it("leaves a real library alone when the dialog is closed", async () => {
     const libraries = useLibrariesStore();
     libraries.importingUuid = "";

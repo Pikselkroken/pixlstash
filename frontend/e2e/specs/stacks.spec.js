@@ -1,4 +1,5 @@
 import { test, expect } from '../fixtures/test.js'
+import { GridPage } from '../pages/GridPage.js'
 
 // Release plan §3.4 / §11 — Stacks. The fixture has 10 stacks. Driving the
 // per-thumbnail badge is occluded by the stats sidebar at the right edge, so
@@ -29,24 +30,23 @@ test.describe('stacks', () => {
     let stackId = null
     let members = []
 
-    test.afterAll(async ({ apiContext }) => {
+    test.afterEach(async ({ apiContext }) => {
       if (!stackId) return
       // Whatever the test got to: take apart what is left of its stack, which
       // deletes the stack and leaves every picture loose again.
-      const left = await apiContext.get(`/api/v1/stacks/${stackId}/pictures`)
+      const id = stackId
+      stackId = null
+      const left = await apiContext.get(`/api/v1/stacks/${id}/pictures`)
       if (left.status() === 404) return
       expect(left.ok(), await left.text()).toBe(true)
-      const res = await apiContext.delete(`/api/v1/stacks/${stackId}/members`, {
+      const res = await apiContext.delete(`/api/v1/stacks/${id}/members`, {
         data: { picture_ids: (await left.json()).map((p) => p.id) },
       })
       expect(res.ok(), await res.text()).toBe(true)
     })
 
-    /**
-     * Stack four loose pictures from the top of the grid, so every card is on
-     * screen without scrolling.
-     */
-    async function makeStack(page, grid, apiContext) {
+    /** Find four loose pictures at the top of the grid: no scrolling needed. */
+    async function pickLoose(page, grid, apiContext) {
       await grid.goto()
       await expect(page.locator('.thumbnail-img').nth(20)).toBeVisible({ timeout: 15_000 })
       const onScreen = (
@@ -71,7 +71,11 @@ test.describe('stacks', () => {
       const setMembers = new Set(Object.values(await inSets.json()).flat())
       members = onScreen.filter((id) => loose.has(id) && !setMembers.has(id)).slice(0, 4)
       expect(members, 'four loose pictures at the top of the grid').toHaveLength(4)
+    }
 
+    /** Stack those four, through the API. */
+    async function makeStack(page, grid, apiContext) {
+      await pickLoose(page, grid, apiContext)
       const created = await apiContext.post('/api/v1/stacks', {
         data: { picture_ids: members },
       })
@@ -159,6 +163,88 @@ test.describe('stacks', () => {
       await grid.goto()
       await openStack(grid, m0)
       await expectChips(grid, [m0, m2, m1])
+    })
+
+    // #4015: the open stack kept the order from before the heart, and the next
+    // move wrote that old order back.
+    test('a heart shows the new cover at once, and a later move keeps it', async ({
+      page,
+      grid,
+      apiContext,
+    }) => {
+      await makeStack(page, grid, apiContext)
+      const [m0, m1, m2, m3] = await serverOrder(apiContext)
+      await grid.goto()
+      await openStack(grid, m0)
+
+      await grid.card(m2).hover()
+      await grid.card(m2).locator('.star-overlay__heart').click()
+      try {
+        await expectChips(grid, [m2, m0, m1, m3])
+        await editStack(grid, m0, /^Move later/)
+        await expectChips(grid, [m2, m1, m0, m3])
+        await expect.poll(() => serverOrder(apiContext)).toEqual([m2, m1, m0, m3])
+      } finally {
+        await apiContext.post('/api/v1/pictures/favourite', {
+          data: { picture_ids: [m2], favourite: false },
+        })
+      }
+    })
+
+    // #4015: the tab that pressed Undo took the change for its own echo.
+    test('undo and redo of Stack show in the grid without a reload', async ({
+      page,
+      grid,
+      apiContext,
+    }) => {
+      await pickLoose(page, grid, apiContext)
+      for (const id of members) {
+        await grid.card(id).locator('.thumbnail-card').click({ modifiers: ['ControlOrMeta'] })
+      }
+      await grid.openContextMenu(grid.card(members[0]))
+      await grid.contextMenuItem(/^\s*Stack\b/).click()
+      const shown = () =>
+        Promise.all(members.map((id) => grid.card(id).count())).then((counts) =>
+          counts.reduce((sum, n) => sum + n, 0),
+        )
+      await expect.poll(shown).toBe(1)
+      const row = await apiContext.get('/api/v1/pictures', {
+        params: { fields: 'grid', id: members[0] },
+      })
+      expect(row.ok(), await row.text()).toBe(true)
+      stackId = (await row.json())[0].stack_id
+      expect(stackId).toBeTruthy()
+
+      await page.keyboard.press('Control+z')
+      await expect.poll(shown).toBe(4)
+      await page.keyboard.press('Control+Shift+z')
+      await expect.poll(shown).toBe(1)
+    })
+
+    // #4015: the reorder routes told no other tab, and the next move in that
+    // tab wrote its old order back.
+    test('a reorder shows in a second tab, and a move there keeps it', async ({
+      page,
+      grid,
+      context,
+      apiContext,
+    }) => {
+      await makeStack(page, grid, apiContext)
+      const [m0, m1, m2, m3] = await serverOrder(apiContext)
+      const second = new GridPage(await context.newPage())
+      await second.goto()
+      await openStack(second, m0)
+      await grid.goto()
+      await openStack(grid, m0)
+
+      await editStack(grid, m2, /^Make cover/)
+      await expectChips(grid, [m2, m0, m1, m3])
+      await expectChips(second, [m2, m0, m1, m3])
+
+      await editStack(second, m1, /^Move later/)
+      await expect.poll(() => serverOrder(apiContext)).toEqual([m2, m0, m3, m1])
+      await expectChips(grid, [m2, m0, m3, m1])
+      await second.page.close()
     })
   })
 })

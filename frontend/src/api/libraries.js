@@ -178,6 +178,17 @@ export async function listLibraryFolders() {
 }
 
 /**
+ * The pictures filed in one Folders-tree folder and below it (#3831): the
+ * pictures its count counts. Owner only.
+ *
+ * @param {string} path - a `path` from `listLibraryFolders`.
+ * @returns {Promise<{picture_ids: number[]}>}
+ */
+export async function listLibraryFolderPictures(path) {
+  return unwrap(apiClient.get("/library/folders/pictures", { params: { path } }));
+}
+
+/**
  * Show a folder of the Folders tree in the file manager of the machine
  * PixlStash runs on. Loopback-only: 403 from another machine, 404 when the
  * path is not one `listLibraryFolders` lists (or is gone from disk), 500 on a
