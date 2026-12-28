@@ -222,8 +222,10 @@ class FullRestoreMixin:
             # Steps 1-3 run before STARTED, and a dry run returns before it:
             # on STARTED every other open tab drops its session, and on
             # FAILED it reloads.
-            upgraded_snapshot, missing_ids, deleted_ids = self._restore_full_checks(
-                vault_root, report, allow_without_safety, abs_snapshot, scratch
+            upgraded_snapshot, missing_ids, taken_ids, deleted_ids = (
+                self._restore_full_checks(
+                    vault_root, report, allow_without_safety, abs_snapshot, scratch
+                )
             )
             if dry_run:
                 logger.info("RestoreService: dry_run=True - skipping DB swap.")
@@ -239,6 +241,7 @@ class FullRestoreMixin:
                     report,
                     upgraded_snapshot,
                     missing_ids,
+                    taken_ids,
                     deleted_ids,
                     restore_request_lease,
                 )
@@ -256,7 +259,7 @@ class FullRestoreMixin:
         allow_without_safety: bool,
         abs_snapshot: str,
         scratch: ExitStack,
-    ) -> tuple[str, list[int], set[int]]:
+    ) -> tuple[str, list[int], set[int], set[int]]:
         """Full restore steps 1-3: everything before the first change that
         can refuse the restore.
 
@@ -265,7 +268,8 @@ class FullRestoreMixin:
 
         Returns:
             The upgraded snapshot copy's path, the snapshot picture ids whose
-            files are missing, and those the permanent-deletion ledger holds.
+            files are missing, those among them whose file is another picture's
+            now, and those the permanent-deletion ledger holds.
         """
         # 1. Safety snapshot of current state.
         # The safety snapshot is the user's ONLY rollback if the restore
@@ -366,7 +370,7 @@ class FullRestoreMixin:
                 "really did delete that many files, pass "
                 "allow_without_safety=True."
             )
-        return upgraded_snapshot, missing_ids, deleted_ids
+        return upgraded_snapshot, missing_ids, taken_ids, deleted_ids
 
     def _restore_full_steps(
         self,
@@ -375,6 +379,7 @@ class FullRestoreMixin:
         report: "RestoreReport",
         upgraded_snapshot: str,
         missing_ids: list[int],
+        taken_ids: set[int],
         deleted_ids: set[int],
         restore_request_lease: int | None,
     ) -> "RestoreReport":
@@ -675,7 +680,9 @@ class FullRestoreMixin:
                     )
 
                 # Read here, after the swap, so the lock state is the restored one.
-                kept_locked = self._kept_missing_ids(session, missing_ids, deleted_ids)
+                kept_locked = self._kept_missing_ids(
+                    session, missing_ids, taken_ids | deleted_ids
+                )
                 if kept_locked:
                     logger.info(
                         "RestoreService: keeping %d missing-file picture(s) a locked "
@@ -1149,22 +1156,23 @@ class FullRestoreMixin:
         return self._vault.db.run_immediate_read_task(_load)
 
     @staticmethod
-    def _kept_missing_ids(session: Session, missing_ids, deleted_ids) -> set[int]:
+    def _kept_missing_ids(session: Session, missing_ids, dropped_ids) -> set[int]:
         """Return the missing-file pictures a full restore keeps.
 
         A locked set's membership cannot change, so a picture it holds keeps its
-        row though its file is missing. A ledger match is dropped for being
-        permanently deleted, not for its file, so it is not kept.
+        row though its file is missing. Two kinds are dropped all the same. A
+        ledger match was permanently deleted. A picture whose file is another's
+        now would show that other picture in the set.
 
         Args:
             session: Session on the database being restored (the snapshot).
             missing_ids: Snapshot picture ids whose file is missing.
-            deleted_ids: Snapshot picture ids the permanent-deletion ledger drops.
+            dropped_ids: Snapshot picture ids of those two kinds.
 
         Returns:
             The subset of *missing_ids* the restore keeps.
         """
-        return locked_picture_ids(session, set(missing_ids) - set(deleted_ids))
+        return locked_picture_ids(session, set(missing_ids) - dropped_ids)
 
     @staticmethod
     def _match_deleted_picture_ids(
