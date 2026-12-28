@@ -21,7 +21,7 @@ from pixlstash.utils.caption_file_utils import (
     SIDECAR_TYPE_TAGS,
     attach_sidecars,
     has_same_name_media,
-    known_sidecar_paths,
+    known_sidecar_suffixes,
 )
 from pixlstash.utils.image_processing.image_utils import ImageUtils
 from pixlstash.pixl_logging import get_logger
@@ -204,7 +204,9 @@ class WatchFolderImportTask(BaseTask):
         return [candidate["file_path"] for candidate in self._candidate_files]
 
     @staticmethod
-    def _input_outside_folder(file_path: str, folder: str) -> Optional[str]:
+    def _input_outside_folder(
+        file_path: str, folder: str, plan: CaptionReadPlan
+    ) -> Optional[str]:
         """The first file importing *file_path* could read that resolves
         outside *folder*, or ``None``.
 
@@ -216,14 +218,19 @@ class WatchFolderImportTask(BaseTask):
         """
         if not _resolves_within(file_path, folder):
             return file_path
-        extensions = [""]
-        if has_same_name_media(file_path):
-            extensions.append(os.path.splitext(file_path)[1])
-        for own_ext in extensions:
-            for sidecar_type in (SIDECAR_TYPE_TAGS, SIDECAR_TYPE_DESCRIPTION):
-                for sidecar in known_sidecar_paths(file_path, sidecar_type, own_ext):
-                    if not _resolves_within(sidecar, folder):
-                        return sidecar
+        stem, ext = os.path.splitext(file_path)
+        own_exts = ["", ext, f"{ext}_"] if has_same_name_media(file_path) else [""]
+        suffixes = {
+            *known_sidecar_suffixes(SIDECAR_TYPE_TAGS),
+            *known_sidecar_suffixes(SIDECAR_TYPE_DESCRIPTION),
+            *(plan.tags_suffixes or ()),
+            *(plan.description_suffixes or ()),
+        }
+        for own_ext in own_exts:
+            for suffix in sorted(suffixes):
+                sidecar = stem + own_ext + suffix
+                if not _resolves_within(sidecar, folder):
+                    return sidecar
         return None
 
     def _run_task(self):
@@ -314,8 +321,7 @@ class WatchFolderImportTask(BaseTask):
         # the loop so the next scan of a kept file need not read them again.
         learned: import_dedup_service.LearnedShas = {}
         # The library's caption switches decide whether a sidecar beside a
-        # watched file is read at all (`CaptionReadPlan`). Read once a pass,
-        # at the first picture that gets that far.
+        # watched file is read at all (`CaptionReadPlan`). Read once a pass.
         plans: list[CaptionReadPlan] = []
 
         def caption_plan() -> CaptionReadPlan:
@@ -362,7 +368,7 @@ class WatchFolderImportTask(BaseTask):
                 failed_paths.append(file_path)
                 self._processed_count += 1
                 continue
-            outside = self._input_outside_folder(file_path, folder)
+            outside = self._input_outside_folder(file_path, folder, caption_plan())
             if outside is not None:
                 logger.warning(
                     "Not importing watched file %s: %s leads outside the watch "
