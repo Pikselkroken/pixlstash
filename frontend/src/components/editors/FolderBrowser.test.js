@@ -224,6 +224,29 @@ describe("FolderBrowser New folder", () => {
     expect(row.find("input").element.value).toBe("sub");
   });
 
+  it("picks nothing when the folder is made after another one was opened", async () => {
+    let finish;
+    createFilesystemFolder.mockReturnValue(
+      new Promise((resolve) => (finish = resolve)),
+    );
+    const wrapper = await open();
+    await newFolderButton(wrapper).trigger("click");
+    const input = wrapper.find(".browse-entry--naming input");
+    await input.setValue("late");
+    await input.trigger("keydown", { key: "Enter" });
+
+    browseFilesystem.mockResolvedValue({ ...LISTING, path: "/home/u/Downloads/sub" });
+    await wrapper.find('[data-path="/home/u/Downloads/sub"]').trigger("click");
+    await settle(wrapper);
+    finish({ path: "/home/u/Downloads/late" });
+    await settle(wrapper);
+
+    expect(wrapper.find(".browse-entry--picked").exists()).toBe(false);
+    expect(wrapper.find('[data-path="/home/u/Downloads/late"]').exists()).toBe(false);
+    await selectButton(wrapper).trigger("click");
+    expect(wrapper.emitted("select")[0]).toEqual(["/home/u/Downloads/sub"]);
+  });
+
   it("drops the pick when another row is opened", async () => {
     createFilesystemFolder.mockResolvedValue({ path: "/home/u/Downloads/new" });
     const wrapper = await open();

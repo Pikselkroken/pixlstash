@@ -51,6 +51,7 @@
                file, so it has nothing to make. -->
           <template v-if="!pickModelFile">
             <AppBarButton
+              ref="newFolderButtonRef"
               icon="folder-plus-outline"
               :disabled="!browsePath || creatingFolder"
               @click="startCreateFolder"
@@ -101,10 +102,9 @@
                 aria-label="New folder name"
                 mono
                 class="browse-create-input"
-                :disabled="createFolderLoading"
                 :error="createFolderError || false"
                 @enter="createFolder"
-                @keydown.esc.stop="!isImeKey($event) && cancelCreateFolder()"
+                @keydown.esc.stop="!isImeKey($event) && escapeCreateFolder()"
               />
               <span class="browse-create-hint" aria-hidden="true">
                 <KeyCap k="Enter" class="fm-kbd" />create
@@ -212,18 +212,20 @@ const creatingFolder = ref(false);
 const newFolderName = ref("");
 const createFolderError = ref("");
 const createFolderInputRef = ref(null);
+const newFolderButtonRef = ref(null);
 const entriesRef = ref(null);
 
 const chosenPath = computed(
   () => pickedPath.value || (props.pickModelFile ? "" : browsePath.value),
 );
 
-const selectedName = computed(() => {
-  const path = chosenPath.value;
+function lastSegment(path) {
   if (!path) return "";
   const parts = path.replace(/[\\/]+$/, "").split(/[\\/]/);
   return parts[parts.length - 1] || "/";
-});
+}
+
+const selectedName = computed(() => lastSegment(chosenPath.value));
 
 const RAIL_ICONS = {
   drive: "mdi-harddisk",
@@ -441,6 +443,13 @@ function cancelCreateFolder() {
   createFolderError.value = "";
 }
 
+// The row that had focus goes with Esc; give it back to the button that made it.
+async function escapeCreateFolder() {
+  cancelCreateFolder();
+  await nextTick();
+  newFolderButtonRef.value?.focus();
+}
+
 async function submitNewFolder() {
   const name = newFolderName.value.trim();
   if (!name) return;
@@ -449,30 +458,37 @@ async function submitNewFolder() {
     return;
   }
   createFolderError.value = "";
+  const here = browsePath.value;
   try {
-    const target = joinChildPath(browsePath.value, name);
+    const target = joinChildPath(here, name);
     const created = await createFilesystemFolder(target);
+    // The user opened another folder meanwhile: the folder is made, but picking
+    // it would offer a path that list does not show.
+    if (browsePath.value !== here || browseLoading.value) return;
     const path = created?.path || target;
     cancelCreateFolder();
     // Stay here with the new folder picked at the top, where it was named, so
-    // the footer selects it without opening it.
+    // the footer selects it without opening it. The name is the server's, in
+    // case it resolved the path to another spelling.
     browseEntries.value = [
-      { name, path, is_dir: true, is_file: false },
+      { name: lastSegment(path), path, is_dir: true, is_file: false },
       ...browseEntries.value,
     ];
     pickedPath.value = path;
+    // Focus on the list, not the row: plain Enter then selects the new folder,
+    // where on the row it would open it.
     await nextTick();
-    focusListingRow(path);
+    entriesRef.value?.focus();
   } catch (error) {
+    if (browsePath.value !== here) return;
     createFolderError.value = errorDetail(error) || "Could not create folder.";
   }
 }
 
-// The Create button already wore `createFolderLoading`, but the name field
-// submits on Enter and stays enabled mid-flight, so a held Enter could ask the
-// filesystem for the same directory twice (#647).
-const { pending: createFolderLoading, run: createFolder } =
-  useSubmitGuard(submitNewFolder);
+// The name field submits on Enter and stays enabled mid-flight (disabling it
+// would drop its focus), so a held Enter could ask the filesystem for the same
+// directory twice (#647).
+const { run: createFolder } = useSubmitGuard(submitNewFolder);
 </script>
 
 <style scoped>
