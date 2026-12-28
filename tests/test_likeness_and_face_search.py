@@ -16,8 +16,10 @@ from pixlstash.db_models.character import Character
 from pixlstash.db_models.face import Face
 from pixlstash.db_models.picture import Picture
 from pixlstash.db_models.picture_likeness import PictureLikeness
+from pixlstash.db_models.picture_set import PictureSet, PictureSetMember
 from pixlstash.db_models.tag import Tag
 from pixlstash.routes.pictures import _likeness_search as _likeness_search_module
+from pixlstash.routes.pictures import _search as _search_module
 from pixlstash.routes import _helpers as search_helpers
 from pixlstash.routes._helpers import (
     SEARCH_UPLOAD_MAX_BYTES,
@@ -1645,6 +1647,95 @@ def test_likeness_groups_in_the_scrapheap_group_only_the_heap():
             assert grouped(only_deleted="true") == sorted((ids["gone"], ids["gone_b"]))
             assert grouped(only_deleted="1") == sorted((ids["gone"], ids["gone_b"]))
             assert grouped() == sorted((ids["live"], ids["live_b"]))
+
+
+def test_every_picture_read_takes_the_chosen_base_of_a_set_difference(monkeypatch):
+    """The grid, the statistics, the likeness groups and a text search all take
+    the other sets away from ``base_set_id``, not from the first set named.
+    """
+    with tempfile.TemporaryDirectory() as temp_dir:
+        server_config_path = os.path.join(temp_dir, "server_config.json")
+        with open(server_config_path, "w") as f:
+            json.dump({"port": 8000, "disable_background_workers": True}, f)
+        with Server(server_config_path=server_config_path) as server:
+            client = TestClient(server.api)
+            resp = client.post(
+                "/login", json={"username": "testuser", "password": "testpassword"}
+            )
+            assert resp.status_code == 200
+
+            members = {"one": ["a", "b", "both"], "two": ["c", "d", "e", "both"]}
+
+            def seed(session):
+                pictures = {
+                    key: Picture(file_path=f"{key}.png", width=64, height=64)
+                    for key in ("a", "b", "both", "c", "d", "e")
+                }
+                sets = {name: PictureSet(name=name) for name in members}
+                session.add_all([*pictures.values(), *sets.values()])
+                session.flush()
+                for name, keys in members.items():
+                    for key in keys:
+                        session.add(
+                            PictureSetMember(
+                                set_id=sets[name].id, picture_id=pictures[key].id
+                            )
+                        )
+                for x, y in (("a", "b"), ("c", "d"), ("d", "e")):
+                    first, second = sorted((pictures[x].id, pictures[y].id))
+                    session.add(
+                        PictureLikeness(
+                            picture_id_a=first,
+                            picture_id_b=second,
+                            likeness=0.95,
+                            metric="test",
+                        )
+                    )
+                session.commit()
+                return (
+                    {picture.id: key for key, picture in pictures.items()},
+                    {name: row.id for name, row in sets.items()},
+                )
+
+            keys, sets = server.vault.db.run_task(seed)
+            searched = []
+
+            def spy_candidates(_session, *, set_ids, **_kwargs):
+                searched.append(set_ids)
+                return set()
+
+            monkeypatch.setattr(
+                _search_module, "fetch_set_candidate_ids", spy_candidates
+            )
+
+            def read(path, base, **params):
+                resp = client.get(
+                    f"{API_PREFIX}/pictures{path}",
+                    params={
+                        "set_ids": [sets["one"], sets["two"]],
+                        "set_mode": "difference",
+                        "base_set_id": base,
+                        **params,
+                    },
+                )
+                assert resp.status_code == 200, (path, base, resp.text)
+                return resp.json()
+
+            # A base that is not one of the sets, or no number, changes nothing.
+            for base, expected in (
+                (sets["two"], "cde"),
+                (sets["one"], "ab"),
+                (sets["two"] + 100, "ab"),
+                ("x", "ab"),
+            ):
+                shown = {keys[row["id"]] for row in read("", base, fields="id")}
+                assert shown == set(expected), base
+                assert read("/stats", base)["total"] == len(expected), base
+                groups = read("/likeness-groups", base, threshold=0.9)
+                assert {keys[row["id"]] for row in groups} == set(expected), base
+                assert read("/search", base, query="cat") == []
+                first = sets["two"] if expected == "cde" else sets["one"]
+                assert searched[-1][0] == first, base
 
 
 def _on_event_loop() -> bool:
