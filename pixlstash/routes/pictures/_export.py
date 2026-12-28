@@ -20,6 +20,7 @@ from pixlstash.pixl_logging import get_logger
 from pixlstash.services.edit_copies import PinnedVaultServer
 from pixlstash.utils.library_roots import refuse_path_inside_a_library
 from pixlstash.utils.query.predicate_filter import PredicateFilter, is_truthy_flag
+from pixlstash.utils.service.export_utils import EXPORT_OPTION_PARAMS
 from pixlstash.utils.service.filter_helpers import normalize_set_mode
 from pixlstash.utils.service.share_copies import (
     make_share_copies,
@@ -34,6 +35,7 @@ from pixlstash.utils.reference_folder_validator import (
 from pixlstash.utils.sql_chunking import chunked
 
 from ._helpers import _face_cluster_ids
+from ._listing import select_pictures_for_listing
 
 
 logger = get_logger(__name__)
@@ -197,7 +199,9 @@ def register_routes(router, server):
         are the listing's, read when the export names no ``id``. A ``query``
         export reads the PredicateFilter, set_mode, sort, descending and
         face_cluster through the search; the rest are checked as for the
-        listing, all but reference_character_id.
+        listing, all but reference_character_id. The keys that may reach
+        ``Picture.find`` are the listing's, and the task lists only when the
+        export names no ``query`` either.
         """
         params = request.query_params
         is_truthy_flag(params.get("only_deleted"))
@@ -230,6 +234,20 @@ def register_routes(router, server):
                     status_code=400,
                     detail="reference_character_id is required for CHARACTER_LIKENESS sort",
                 )
+        if params.get("query"):
+            return
+        # The listing's own key check, on the request as the task lists it.
+        select_pictures_for_listing(
+            server=server,
+            request=request,
+            sort=None,
+            descending=True,
+            offset=0,
+            limit=0,
+            metadata_fields=[],
+            exclude_query_params=EXPORT_OPTION_PARAMS,
+            check_only=True,
+        )
 
     def discard_unclaimed_exports() -> None:
         cutoff_ms = int((time.time() - _UNCLAIMED_EXPORT_TTL_S) * 1000)

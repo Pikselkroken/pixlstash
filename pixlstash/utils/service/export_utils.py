@@ -82,6 +82,24 @@ TRAINER_IMAGE_EXTS = frozenset({".jpg", ".jpeg", ".png", ".webp"})
 # A training dataset flattens alpha onto this neutral grey instead.
 TRAINER_ALPHA_BACKGROUND = (128, 128, 128)
 
+# The export's own query parameters, which the listing must not read as
+# filters. The export routes' pre-check excludes the same ones.
+EXPORT_OPTION_PARAMS = frozenset(
+    {
+        "query",
+        "threshold",
+        "caption_mode",
+        "include_character_name",
+        "export_type",
+        "resolution",
+        "use_original_file_names",
+        "destination",
+        "tag_format",
+        "bbox_mode",
+        "include_stack_members",
+    }
+)
+
 
 def safe_archive_stem(name: str, fallback: str, *, is_extension: bool = False) -> str:
     """Reduce *name* to a single, safe zip member name component.
@@ -878,19 +896,7 @@ class ExportUtils:
                 only_deleted=only_deleted,
                 metadata_fields=select_fields,
                 return_ids_only=True,
-                exclude_query_params={
-                    "query",
-                    "threshold",
-                    "caption_mode",
-                    "include_character_name",
-                    "export_type",
-                    "resolution",
-                    "use_original_file_names",
-                    "destination",
-                    "tag_format",
-                    "bbox_mode",
-                    "include_stack_members",
-                },
+                exclude_query_params=EXPORT_OPTION_PARAMS,
             )
             if ordered_ids:
                 pics = server.vault.db.run_task(

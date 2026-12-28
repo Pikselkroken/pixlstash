@@ -157,6 +157,18 @@ describe("a move spanning multiple requests", () => {
 });
 
 describe("a delete spanning multiple requests", () => {
+  // Undo reverts one batch, so every chunk of one selection must share it.
+  it("uses one gesture id for every chunk", async () => {
+    await prepareGrid();
+    await wrapper.vm.deleteSelected();
+    const batchIds = apiDelete.mock.calls.map(
+      ([, config]) => config.headers?.["X-Operation-Batch-Id"],
+    );
+    expect(batchIds).toHaveLength(2);
+    expect(batchIds[0]).toMatch(/^cli-/);
+    expect(batchIds[1]).toBe(batchIds[0]);
+  });
+
   // This tab ignores its own `removed` echo, so only a re-read on failure
   // drops the chunks that already committed.
   it("re-reads the grid and the sidebar after a later chunk fails", async () => {

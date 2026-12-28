@@ -163,6 +163,9 @@ def server():
                     TaskType.COLOUR_SHARES,
                     TaskType.DRAWN_FACES,
                     TaskType.PIXEL_SHA,
+                    TaskType.FACE_EXTRACTION,
+                    TaskType.COMFYUI_EXTRACTION,
+                    TaskType.ORIENTATION,
                 ]
             )
             yield srv

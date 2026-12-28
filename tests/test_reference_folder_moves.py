@@ -1407,6 +1407,73 @@ def test_the_missing_file_purge_reaps_the_last_file_deleted_from_a_subfolder(
     assert server.vault.db.run_task(lambda s: s.get(Picture, pic.id)) is None
 
 
+# ---------------------------------------------------------------------------
+# A deleted picture's hold goes with it: the next picture can take its id
+# ---------------------------------------------------------------------------
+
+
+def test_removing_a_folder_drops_the_holds_on_its_pictures(server, tmp_path):
+    """The files stay on disk, so a hold on one of them would never lift."""
+    folder_dir = str(tmp_path / "refs")
+    folder_id = _make_folder(server, folder_dir)
+    path = _make_image(os.path.join(folder_dir, "pic.png"), (10, 20, 30))
+    _run_scan(server, folder_id, folder_dir)
+    [pic] = _pictures(server, folder_dir)
+    holds = server.vault.db.unprocessable_images
+    holds.mark_unprocessable(pic.id, path)
+    assert holds.is_suppressed(pic.id)
+
+    removed = _owner(server).delete(f"/api/v1/reference-folders/{folder_id}")
+    assert removed.status_code == 200, removed.text
+    assert not holds.is_suppressed(pic.id)
+
+
+def _held_in_an_emptied_subfolder(server, folder_dir):
+    """A picture whose file was the last in its subfolder, held as unreachable.
+
+    The hold reads the empty subfolder as an unplugged drive and lasts until a
+    file is back in it, while the scan, the purge and the start-up cleanup
+    judge the file deleted.
+    """
+    folder_id = _make_folder(server, folder_dir)
+    _make_image(os.path.join(folder_dir, "kept.png"), (10, 20, 30))
+    gone = _make_image(os.path.join(folder_dir, "sub", "gone.png"), (70, 80, 90))
+    _run_scan(server, folder_id, folder_dir)
+    [pic] = [p for p in _pictures(server, folder_dir) if p.file_path == gone]
+    os.remove(gone)
+    holds = server.vault.db.unprocessable_images
+    holds.mark_unreachable(pic.id, gone)
+    assert holds.is_suppressed(pic.id)
+    return folder_id, pic
+
+
+def test_a_scan_drops_the_hold_on_a_picture_it_deletes(server, tmp_path):
+    folder_dir = str(tmp_path / "refs")
+    folder_id, pic = _held_in_an_emptied_subfolder(server, folder_dir)
+
+    _run_scan(server, folder_id, folder_dir)
+    assert server.vault.db.run_task(lambda s: s.get(Picture, pic.id)) is None
+    assert not server.vault.db.unprocessable_images.is_suppressed(pic.id)
+
+
+def test_the_missing_file_purge_drops_the_hold_on_a_picture_it_deletes(
+    server, tmp_path
+):
+    _, pic = _held_in_an_emptied_subfolder(server, str(tmp_path / "refs"))
+
+    assert _purge_with(server, server.vault.db, [pic])["purged"] == 1
+    assert not server.vault.db.unprocessable_images.is_suppressed(pic.id)
+
+
+def test_the_startup_cleanup_drops_the_hold_on_a_picture_it_deletes(server, tmp_path):
+    """The background jobs start before ``--cleanup-missing-pictures`` runs."""
+    _, pic = _held_in_an_emptied_subfolder(server, str(tmp_path / "refs"))
+
+    server._cleanup_missing_pictures()
+    assert server.vault.db.run_task(lambda s: s.get(Picture, pic.id)) is None
+    assert not server.vault.db.unprocessable_images.is_suppressed(pic.id)
+
+
 def _purge_with(server, database, snapshot):
     """A purge task wired as the vault's finder wires it, on ``database``."""
     return MissingFilePurgeTask(

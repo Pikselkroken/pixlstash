@@ -87,8 +87,17 @@ class LikenessTask(BaseTask):
 
     @staticmethod
     def count_queue(session: Session) -> int:
+        """Queued pictures ``LikenessUtils.get_next_work_batch`` can take: a
+        queued picture still missing an embedding, parameters or a perceptual
+        hash is not work yet, and may never be (one the embedding task could
+        not decode is queued with neither an embedding nor a hash)."""
         result = session.exec(
-            select(func.count()).select_from(PictureLikenessQueue)
+            select(func.count())
+            .select_from(PictureLikenessQueue)
+            .join(Picture, Picture.id == PictureLikenessQueue.picture_id)
+            .where(Picture.image_embedding.is_not(None))
+            .where(Picture.likeness_parameters.is_not(None))
+            .where(Picture.perceptual_hash.is_not(None))
         ).one()
         if isinstance(result, (tuple, list)):
             return result[0]

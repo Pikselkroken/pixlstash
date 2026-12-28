@@ -4436,12 +4436,12 @@ async function deleteSelected(
     const copiedButNotMoved = new Set();
     const copiedSourceUnknown = new Set();
     // One selection remains one undo batch across request chunks.
-    const moveBatchId = moveTo ? newOperationBatchId() : undefined;
+    const batchId = newOperationBatchId();
     for (let i = 0; i < idsToRemove.length; i += BULK_DELETE_CHUNK) {
       const chunk = idsToRemove.slice(i, i + BULK_DELETE_CHUNK);
       const resp = moveTo
-        ? await movePicturesToLibrary(chunk, moveTo.uuid, moveBatchId)
-        : await deletePictures(chunk);
+        ? await movePicturesToLibrary(chunk, moveTo.uuid, batchId)
+        : await deletePictures(chunk, batchId);
       const skipped = resp?.skipped_locked;
       if (Array.isArray(skipped)) {
         for (const id of skipped) skippedLocked.add(String(id));
@@ -7493,7 +7493,8 @@ function handleLightboxChange(payload) {
       return;
     }
     preserveScrollOnNextFetch.value = true;
-    void fetchAllGridImages();
+    // Forced like the grid's own stack writes (#3417).
+    void fetchAllGridImages({ force: true });
     return;
   }
   if (!imageId) return;

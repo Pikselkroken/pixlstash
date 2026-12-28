@@ -1120,7 +1120,9 @@ class ResourceRestoreMixin:
                     face_index=face.face_index,
                     character_id=face.character_id,
                     bbox=face.bbox,
+                    detail_bbox=face.detail_bbox,
                     features=face.features,
+                    model_pack=face.model_pack,
                 )
             )
             count += 1

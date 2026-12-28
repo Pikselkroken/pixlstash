@@ -1508,7 +1508,13 @@ def register_routes(router, server):
                         status_code=400,
                         detail="picture_ids must be a non-empty list",
                     )
-                picture_ids = ids
+                try:
+                    picture_ids = [int(pid) for pid in ids]
+                except (TypeError, ValueError):
+                    raise HTTPException(
+                        status_code=400,
+                        detail="picture_ids must contain valid integers",
+                    )
 
         restored_count = len(
             scrapheap_service.restore_pictures(

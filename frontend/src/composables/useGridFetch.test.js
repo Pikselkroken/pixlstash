@@ -744,3 +744,32 @@ describe("useGridFetch: the fetched rows stay in step with a streaming grid", ()
     },
   );
 });
+
+describe("useGridFetch debounced refetch (#3417)", () => {
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  it("keeps a force when a later unforced call lands in the same window", async () => {
+    vi.useFakeTimers();
+    const { grid, callbacks } = makeHarness({ lightboxOpen: true });
+    grid.debouncedFetchAllGridImages({ force: true });
+    grid.debouncedFetchAllGridImages();
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(callbacks.onGridFetchStart).toHaveBeenCalledTimes(1);
+    expect(callbacks.onGridFetchStart.mock.calls[0][0].force).toBe(true);
+  });
+
+  it("does not carry a force into the next window", async () => {
+    vi.useFakeTimers();
+    const { grid, callbacks } = makeHarness({ lightboxOpen: true });
+    grid.debouncedFetchAllGridImages({ force: true });
+    await vi.advanceTimersByTimeAsync(1000);
+    grid.debouncedFetchAllGridImages();
+    await vi.advanceTimersByTimeAsync(3000);
+    const forces = callbacks.onGridFetchStart.mock.calls.map((c) => c[0].force);
+    expect(forces[0]).toBe(true);
+    // The second, unforced call may be deduped; it must never run forced.
+    expect(forces.slice(1)).not.toContain(true);
+  });
+});

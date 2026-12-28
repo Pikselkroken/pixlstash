@@ -555,10 +555,51 @@ export function useStackOrdering(
     }
   }
 
-  function rebuildGridImagesFromLastFetch() {
-    const source = Array.isArray(lastFetchedGridImages.value)
+  /**
+   * The list a rebuild starts from: the fetched rows, plus the placeholders a
+   * stream has not filled yet, each kept after the row it followed (#3417).
+   *
+   * While a large grid streams in, `lastFetchedGridImages` holds only the rows
+   * loaded so far. Rebuilding from that alone dropped every placeholder, and
+   * the stream writes each batch at its server offset and ignores offsets past
+   * the end, so the grid stopped at that point with rows in the wrong places.
+   *
+   * @returns {Array<Object>}
+   */
+  function rebuildSource() {
+    const fetched = Array.isArray(lastFetchedGridImages.value)
       ? lastFetchedGridImages.value
       : [];
+    const grid = Array.isArray(allGridImages.value) ? allGridImages.value : [];
+    if (!grid.some((img) => img?.id == null)) return fetched;
+    const fetchedIds = new Set(fetched.map((img) => getPictureId(img?.id)));
+    // Placeholders by the last still-fetched picture before them (null: none).
+    const placeholdersAfter = new Map();
+    let anchor = null;
+    for (const img of grid) {
+      const id = getPictureId(img?.id);
+      if (id === null) {
+        if (!placeholdersAfter.has(anchor)) placeholdersAfter.set(anchor, []);
+        placeholdersAfter.get(anchor).push(img);
+      } else if (fetchedIds.has(id)) {
+        anchor = id;
+      }
+    }
+    const source = [...(placeholdersAfter.get(null) || [])];
+    for (const img of fetched) {
+      source.push(img);
+      const id = getPictureId(img?.id);
+      const after = id === null ? null : placeholdersAfter.get(id);
+      if (after) {
+        source.push(...after);
+        placeholdersAfter.delete(id);
+      }
+    }
+    return source;
+  }
+
+  function rebuildGridImagesFromLastFetch() {
+    const source = rebuildSource();
     syncExpandAllStacksFromFetchedImages();
     const collapsed = collapseStackImages(source);
     const newImages = mapGridImages(collapsed);
@@ -1119,6 +1160,18 @@ export function useStackOrdering(
   }
 
   // ── Stack CRUD actions ────────────────────────────────────────────────────
+  /**
+   * Re-read the grid after a stack write, keeping the person's place.
+   *
+   * Forced (#3417): the server changed, so a read already under way is stale.
+   * Unforced, the fetch is dropped while that read runs or just after it, and
+   * the grid keeps showing the pictures as they were before this stack.
+   */
+  function refetchAfterStackWrite() {
+    preserveScrollOnNextFetch.value = true;
+    debouncedFetchAllGridImages({ force: true });
+  }
+
   function getLikenessGroupId(img) {
     if (!img) return null;
     const raw = img.stackIndex ?? img.stack_index ?? null;
@@ -1195,8 +1248,7 @@ export function useStackOrdering(
       const stack = await createStack(sortedIds);
       clearSelection();
       await foldNewStacksLocally([stack]);
-      preserveScrollOnNextFetch.value = true;
-      debouncedFetchAllGridImages();
+      refetchAfterStackWrite();
     } catch (e) {
       console.error("Failed to create stack from selection:", e);
     }
@@ -1245,8 +1297,7 @@ export function useStackOrdering(
         }),
       );
       clearSelection();
-      preserveScrollOnNextFetch.value = true;
-      debouncedFetchAllGridImages();
+      refetchAfterStackWrite();
     } catch (e) {
       console.error("Failed to dissolve selected stacks:", e);
       reportStackDetachRefusal(e, "unstack");
@@ -1278,8 +1329,7 @@ export function useStackOrdering(
     }
     // The optimistic writes above landed for whichever stacks succeeded, and
     // the refetch that would have corrected them was skipped by the throw.
-    preserveScrollOnNextFetch.value = true;
-    debouncedFetchAllGridImages();
+    refetchAfterStackWrite();
   }
 
   async function removeSelectedFromStack() {
@@ -1345,8 +1395,7 @@ export function useStackOrdering(
         expandedStackMembers.value = nextMembers;
       }
       clearSelection();
-      preserveScrollOnNextFetch.value = true;
-      debouncedFetchAllGridImages();
+      refetchAfterStackWrite();
     } catch (e) {
       console.error("Failed to remove selected images from stack:", e);
       reportStackDetachRefusal(e, "remove these from the stack");
@@ -1438,8 +1487,7 @@ export function useStackOrdering(
       }
       clearSelection();
       await foldNewStacksLocally(stacks);
-      preserveScrollOnNextFetch.value = true;
-      debouncedFetchAllGridImages();
+      refetchAfterStackWrite();
     } catch (e) {
       console.error("Failed to create stacks from groups:", e);
     }

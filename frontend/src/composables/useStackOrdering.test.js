@@ -308,3 +308,77 @@ describe("useStackOrdering: a selection change does not walk the grid", () => {
     expect(stack.selectedStackId.value).toBe("8");
   });
 });
+
+describe("useStackOrdering: making a stack while the grid streams in (#3417)", () => {
+  async function stackOf(grid) {
+    const { createStack } = await import("../api/stacks");
+    createStack.mockResolvedValue({ id: 9, picture_ids: [1, 2] });
+    const fetched = grid.filter((img) => img.id != null);
+    const deps = {
+      allGridImages: ref(grid),
+      lastFetchedGridImages: ref(fetched),
+      loadedRanges: ref([]),
+      visibleStart: ref(0),
+      visibleEnd: ref(grid.length),
+      renderBuffer: ref(0),
+      divisibleViewWindow: ref(4),
+      stackReorderDrag: ref(null),
+      stackReorderHoverId: ref(null),
+      stackReorderHoverSide: ref(null),
+      setStackReorderHoverId: vi.fn(),
+      setStackReorderHoverSide: vi.fn(),
+      selectedImageIds: ref([1, 2]),
+      preserveScrollOnNextFetch: ref(false),
+      loadFoldsStacks: ref(true),
+    };
+    const refetch = vi.fn();
+    const stack = useStackOrdering(deps, {}, vi.fn(), {
+      invalidateVisibleThumbnailRanges: vi.fn(),
+      updateVisibleThumbnails: vi.fn(),
+      debouncedFetchAllGridImages: refetch,
+      clearSelection: vi.fn(),
+    });
+    await stack.createStackFromSelection();
+    return { grid: deps.allGridImages, refetch, deps, stack };
+  }
+
+  it("folds the stack and keeps the unloaded placeholders in place", async () => {
+    // A stream that has loaded the first rows and the tail: the fetched list
+    // holds only those, the tail pulled up behind the first batch.
+    const { grid, refetch, deps } = await stackOf([
+      { id: 1 },
+      { id: 2 },
+      { id: null },
+      { id: null },
+      { id: 5 },
+      { id: 6 },
+    ]);
+    expect(grid.value.map((img) => img.id)).toEqual([1, null, null, 5, 6]);
+    expect(grid.value[0].stack_id).toBe(9);
+    expect(grid.value.map((img) => img.idx)).toEqual([0, 1, 2, 3, 4]);
+    expect(deps.preserveScrollOnNextFetch.value).toBe(true);
+    expect(refetch).toHaveBeenCalledWith({ force: true });
+  });
+
+  it("keeps the placeholders when a picture is removed mid-stream", async () => {
+    const { grid, deps, stack } = await stackOf([
+      { id: 1 },
+      { id: 2 },
+      { id: 3 },
+      { id: null },
+      { id: 5 },
+    ]);
+    deps.lastFetchedGridImages.value = deps.lastFetchedGridImages.value.filter(
+      (img) => img.id !== 3,
+    );
+    stack.rebuildGridImagesFromLastFetch();
+    expect(grid.value.map((img) => img.id)).toEqual([1, null, 5]);
+  });
+
+  it("still folds the stack at once on a fully loaded grid", async () => {
+    const { grid, refetch } = await stackOf([{ id: 1 }, { id: 2 }, { id: 3 }]);
+    expect(grid.value.map((img) => img.id)).toEqual([1, 3]);
+    expect(grid.value[0].stack_id).toBe(9);
+    expect(refetch).toHaveBeenCalledWith({ force: true });
+  });
+});

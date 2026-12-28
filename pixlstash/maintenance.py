@@ -21,6 +21,7 @@ from pixlstash.utils.image_processing.image_utils import (
     VIDEO_COPY_NAME,
     ImageUtils,
 )
+from pixlstash.utils.service.scope_table import scope_id_subquery
 
 logger = get_logger(__name__)
 
@@ -69,7 +70,10 @@ class MaintenanceMixin:
                     len(ids) - len(locked),
                 )
             deleted = []
-            pictures = session.exec(select(Picture).where(Picture.id.in_(ids))).all()
+            stale_ids = scope_id_subquery(session, ids, name="_pixlstash_cleanup_ids")
+            pictures = session.exec(
+                select(Picture).where(Picture.id.in_(stale_ids))
+            ).all()
             for pic in pictures:
                 if pic.id in locked:
                     continue
@@ -80,6 +84,8 @@ class MaintenanceMixin:
 
         deleted = self.vault.db.run_task(delete_rows, missing_ids)
         self.vault.revoke_share_links("picture", [pic_id for pic_id, _ in deleted])
+        for pic_id, _ in deleted:
+            self.vault.db.unprocessable_images.discard(pic_id)
 
         # Only the deleted rows' thumbnails: a kept row's file is gone, so its
         # thumbnail could not be rendered again.

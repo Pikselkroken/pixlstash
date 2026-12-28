@@ -15,9 +15,15 @@ from io import BytesIO
 from fastapi import APIRouter
 from fastapi.responses import FileResponse, HTMLResponse, Response
 from PIL import Image
+from PIL.PngImagePlugin import PngInfo
 
 from pixlstash.routes.pictures import MEDIA_TYPE_BY_FORMAT
+from pixlstash.routes.pictures._serving import BROWSER_ORIENTED_FORMATS
 from pixlstash.services import share_service
+from pixlstash.utils.image_processing.orientation import (
+    exif_transposed,
+    png_text_after_turn,
+)
 from pixlstash.utils.watermark import apply_watermark
 
 logger = logging.getLogger(__name__)
@@ -90,18 +96,43 @@ def create_router(server) -> APIRouter:
         if apply_wm and not wm_bytes:
             return HTMLResponse(content="503 Service Unavailable", status_code=503)
 
+        # The browser applies the EXIF orientation of a JPEG and of no other
+        # format, and a re-encode drops the tag, so a picture stored on its side
+        # is turned here unless its bytes go out as stored and are a JPEG.
+        is_heic = fmt_lower in ("heic", "heif")
+        orientation = int(getattr(pic, "orientation", None) or 1)
+        needs_transpose = orientation != 1 and (
+            is_heic or apply_wm or fmt_lower not in BROWSER_ORIENTED_FORMATS
+        )
+
         # Transcode HEIC/HEIF to JPEG - browsers cannot display these natively.
         # For watermarked images, re-encode in the original format so the URL
         # extension and Content-Type remain consistent.
-        if fmt_lower in ("heic", "heif") or apply_wm:
+        if is_heic or apply_wm or needs_transpose:
             try:
                 with Image.open(file_path) as pil_img:
+                    pil_img.load()
+                    source_info = pil_img.info
+                    source_text = getattr(pil_img, "text", None) or {}
+                    # Turned first, so the watermark lands the right way up.
+                    if needs_transpose:
+                        pil_img = exif_transposed(pil_img)
+                    # A re-save drops a PNG's text chunks (ComfyUI's workflow
+                    # among them), so they are carried across.
+                    png_text = png_text_after_turn(source_info, pil_img.info)
+                    # Pillow hands a tEXt chunk keyed ``exif`` over as bytes,
+                    # which png_text_after_turn leaves out. An ``eXIf`` chunk
+                    # fills the same ``info`` key but has no ``text`` entry.
+                    if "exif" in source_text and isinstance(
+                        pil_img.info.get("exif"), bytes
+                    ):
+                        png_text["exif"] = pil_img.info["exif"]
                     if apply_wm:
                         pil_img = apply_watermark(pil_img, wm_bytes)
 
                     # Determine output format: HEIC/HEIF → JPEG (browser compat);
                     # other formats → preserve original so content-type matches URL.
-                    if fmt_lower in ("heic", "heif"):
+                    if is_heic:
                         out_fmt = "JPEG"
                         out_mime = "image/jpeg"
                         save_kwargs = {"quality": 92}
@@ -114,6 +145,11 @@ def create_router(server) -> APIRouter:
                             save_kwargs = {"quality": 92}
                         else:
                             save_kwargs = {}
+                            if out_fmt.upper() == "PNG" and png_text:
+                                png_info = PngInfo()
+                                for text_key, text_value in png_text.items():
+                                    png_info.add_text(text_key, text_value)
+                                save_kwargs["pnginfo"] = png_info
                         out_mime = MEDIA_TYPE_BY_FORMAT.get(
                             fmt_lower, "application/octet-stream"
                         )
