@@ -306,6 +306,8 @@ describe("a descriptions_changed event", () => {
   it.each([
     ["one card", [5]],
     ["two cards", [5, 6]],
+    ["two cards far apart", [3, 38]],
+    ["ten scattered cards", [1, 4, 9, 13, 14, 20, 25, 29, 33, 40]],
     ["a batch of cards", range(1, 33)],
   ])("asks once for %s on screen, and for no other", async (_, named) => {
     const wrapper = await openGrid(cards(200));
@@ -322,7 +324,7 @@ describe("a descriptions_changed event", () => {
       apiPost.mockImplementationOnce(
         () => new Promise((resolve) => (answer = resolve)),
       );
-      await describeEvent([8, 10])();
+      await describeEvent([8, 9, 10])();
       await vi.advanceTimersByTimeAsync(10);
       await describeEvent([9])();
       await vi.advanceTimersByTimeAsync(10);
@@ -341,6 +343,17 @@ describe("a descriptions_changed event", () => {
     await requestsDuring(describeEvent([3]));
 
     expect(wrapper.vm.allGridImages[2].faces).toEqual([{ id: "face-3" }]);
+    wrapper.unmount();
+  });
+
+  it("changes the named cards only, and none between them", async () => {
+    const wrapper = await openGrid(cards(200));
+    const facesAt = () =>
+      [2, 19, 37].map((idx) => wrapper.vm.allGridImages[idx].faces);
+    for (const idx of [2, 19, 37]) wrapper.vm.allGridImages[idx].faces = [];
+    await requestsDuring(describeEvent([3, 38]));
+
+    expect(facesAt()).toEqual([[{ id: "face-3" }], [], [{ id: "face-38" }]]);
     wrapper.unmount();
   });
 

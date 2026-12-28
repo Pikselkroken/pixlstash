@@ -3007,8 +3007,7 @@ watch(
 
 // Cards show no caption, but in an import it comes last, after the faces, the
 // crop and the problem mark that no event names. The thumbnail request brings
-// those: once, from the first to the last named card on screen, and later for
-// the others.
+// those: once for the named cards on screen, and later for the others.
 function refreshCaptionedCards() {
   // A thumbnail answer still on its way can be older than the event, and would
   // mark its cards as loaded. Its end calls this again.
@@ -3026,7 +3025,9 @@ function refreshCaptionedCards() {
     if (idx >= renderStart.value && idx < renderEnd.value) onScreen.push(idx);
   });
   captionedIds.clear();
-  if (onScreen.length) fetchThumbnailsBatch(onScreen[0], onScreen.at(-1) + 1);
+  if (onScreen.length) {
+    fetchThumbnailsBatch(onScreen[0], onScreen.at(-1) + 1, { slots: onScreen });
+  }
 }
 
 watch(
@@ -9216,6 +9217,10 @@ const THUMBNAIL_BATCH_FIELDS = [
   "penalised_tags",
 ];
 
+/**
+ * Ask for the thumbnails of the slots from `start` up to `end`, or only for
+ * `meta.slots` between them.
+ */
 async function fetchThumbnailsBatch(start, end, meta = {}) {
   if (start === undefined || start === null) {
     start = renderStart.value;
@@ -9232,7 +9237,8 @@ async function fetchThumbnailsBatch(start, end, meta = {}) {
   if (!meta?.force && rangeCovers(loadedRanges.value, start, end)) {
     return;
   }
-  pendingRanges.push([start, end]);
+  const ranges = meta.slots?.map((slot) => [slot, slot + 1]) ?? [[start, end]];
+  pendingRanges.push(...ranges);
   thumbnailRequestsOut += 1;
   // Fetch batch metadata for visible range
   try {
@@ -9243,12 +9249,14 @@ async function fetchThumbnailsBatch(start, end, meta = {}) {
     // doesn't know about expanded stack members; slicing it with absolute
     // indices would overwrite expanded members with wrong images and leave
     // placeholder thumbnails permanently broken.
-    images = allGridImages.value.slice(start, end);
+    images =
+      meta.slots?.map((slot) => allGridImages.value[slot]) ??
+      allGridImages.value.slice(start, end);
     // Prepare grid image objects
     const gridImages = images.map((img, idx) => ({
       ...img,
       score: img.score ?? 0,
-      idx: start + idx, // Ensure idx is global index
+      idx: meta.slots?.[idx] ?? start + idx, // Ensure idx is global index
       thumbnail: img?.thumbnail ?? null,
       faces: Array.isArray(img?.faces) ? img.faces : [],
       detections: Array.isArray(img?.detections) ? img.detections : [],
@@ -9275,8 +9283,8 @@ async function fetchThumbnailsBatch(start, end, meta = {}) {
         gridImg.thumbnail = appendShareToken(
           rawUrl.startsWith("http") ? rawUrl : `${props.backendUrl}${rawUrl}`,
         );
-        allGridImages.value[start + i] = {
-          ...allGridImages.value[start + i],
+        allGridImages.value[gridImg.idx] = {
+          ...allGridImages.value[gridImg.idx],
           thumbnail: gridImg.thumbnail,
         };
       }
@@ -9414,7 +9422,7 @@ async function fetchThumbnailsBatch(start, end, meta = {}) {
       if (img.id == null) {
         continue;
       }
-      // Resolve the picture's CURRENT slot rather than trusting start + i.
+      // Resolve the picture's CURRENT slot rather than trusting its old one.
       // gridImages was sliced out of allGridImages before the await above, and a
       // smart-score reposition (repositionImageBySmartScore → _spliceAndReinsert)
       // re-orders allGridImages *without* bumping thumbnailRequestEpoch, so the
@@ -9424,7 +9432,7 @@ async function fetchThumbnailsBatch(start, end, meta = {}) {
       // leaving the just-tagged card with stale data (no problem indicator) and
       // corrupting an unrelated card. The original index is still preferred when it
       // holds the right picture, so the common no-movement case is unchanged.
-      let targetIndex = start + i;
+      let targetIndex = img.idx;
       if (String(allGridImages.value[targetIndex]?.id) !== String(img.id)) {
         const moved = movedIndexOf(img.id);
         if (moved === undefined) {
@@ -9455,7 +9463,7 @@ async function fetchThumbnailsBatch(start, end, meta = {}) {
     }
     // Placeholders in the snapshot are filled by a later stream batch, which
     // then asks for this range again; marking it loaded now would refuse that.
-    if (everySlotHasPicture(gridImages)) loadedRanges.value.push([start, end]);
+    if (everySlotHasPicture(gridImages)) loadedRanges.value.push(...ranges);
     if (overlayNeedsRedraw) {
       triggerFaceOverlayRedraw();
     }
@@ -9463,7 +9471,8 @@ async function fetchThumbnailsBatch(start, end, meta = {}) {
     console.error("[BATCH ERROR]", err);
   } finally {
     pendingRanges = pendingRanges.filter(
-      ([rangeStart, rangeEnd]) => rangeStart !== start || rangeEnd !== end,
+      ([rangeStart, rangeEnd]) =>
+        !ranges.some(([from, to]) => rangeStart === from && rangeEnd === to),
     );
     thumbnailRequestsOut -= 1;
     refreshCaptionedCards();
