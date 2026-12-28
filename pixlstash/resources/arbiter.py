@@ -130,8 +130,8 @@ class Lease:
     kind: LeaseKind
     device: str | None
     need_mb: int = 0
-    #: What the task's model holds on the card already. Beside ``need_mb``, and
-    #: counted only against the VRAM limit.
+    #: What the task's model holds on the card already. Beside ``need_mb``:
+    #: shown as held and counted against the VRAM limit, never asked for again.
     loaded_mb: int = 0
     ram_mb: int = 0
     worker_type: str | None = None
@@ -892,7 +892,9 @@ class ResourceArbiter:
             "device": lease.device,
             "need_mb": lease.need_mb,
             "ram_mb": lease.ram_mb,
-            "reserved_mb": lease.need_mb if lease.state is LeaseState.GRANTED else 0,
+            "reserved_mb": lease.need_mb + lease.loaded_mb
+            if lease.state is LeaseState.GRANTED
+            else 0,
             "held_mb": self._held_mb_locked(lease),
             "peak_mb": lease.peak_mb,
             "since": lease.since.isoformat(),
@@ -917,7 +919,7 @@ class ResourceArbiter:
             # Its reading counts only for the card this lease was granted on.
             if state.get("device") == lease.device and state.get("usage") is not None:
                 return int(state["usage"])
-        return lease.need_mb
+        return lease.need_mb + lease.loaded_mb
 
     def _holders_locked(self, reading: DeviceReading) -> list[dict]:
         rows = []
@@ -927,7 +929,7 @@ class ResourceArbiter:
             measured = usage is not None
             if usage is None:
                 usage = sum(
-                    lease.need_mb
+                    lease.need_mb + lease.loaded_mb
                     for lease in self._granted_locked(Tenant.PIXLSTASH, reading.uuid)
                 )
             if usage:

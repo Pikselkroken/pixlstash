@@ -1910,6 +1910,24 @@ def test_a_probe_can_name_the_memory_it_reports():
     assert "AI Toolkit · memory not released" in labels
 
 
+def test_a_model_loaded_before_its_batch_is_shown_as_pixlstashs():
+    """From the second batch on it was shown as 0 MB, and as another program's
+    where NVML gives no figure for PixlStash (Docker, Windows, WSL)."""
+    arb, _fake, _ = make(used_mb=600 + 6866, thread=False)
+    assert arb.try_light("Tagging", need_mb=6866, loaded_mb=6866) is not None
+    assert arb.try_light("Faces", need_mb=300) is not None
+
+    shown = arb.snapshot()
+
+    rows = {row["label"]: row for row in shown["leases"]}
+    assert rows["Tagging"]["held_mb"] == rows["Tagging"]["reserved_mb"] == 6866
+    assert rows["Tagging"]["need_mb"] == 0, "nothing more is asked of the card"
+    held = {holder["tenant"]: holder["used_mb"] for holder in shown["holders"]}
+    assert held == {"pixlstash": 6866 + 300, "unattributed": 300}
+    # The card's reading has the loaded part, so admission counts it once.
+    assert shown["devices"][0]["reserved_mb"] == 300
+
+
 # ── suspending PixlStash's CUDA context (#2557) ─────────────────────────────
 
 CONTEXT_MB = 700
