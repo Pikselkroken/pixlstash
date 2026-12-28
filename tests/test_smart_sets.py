@@ -7,6 +7,7 @@ tagger rewrites the seeded tags; the refresh is called directly, except in the
 tests of when a library event schedules it.
 """
 
+import contextlib
 import json
 import logging
 import os
@@ -35,7 +36,11 @@ from pixlstash.db_models import (
 from pixlstash.event_types import EventType
 from pixlstash.server import Server
 from pixlstash.services.project_membership_service import set_picture_set_projects
-from pixlstash.services.smart_sets import SmartFilterError, normalise_filter
+from pixlstash.services.smart_sets import (
+    SmartFilterError,
+    apply_members_in_session,
+    normalise_filter,
+)
 from pixlstash.utils.service import smart_set_refresher
 from pixlstash.utils.service.filter_helpers import narrow_project_fields
 from pixlstash.utils.service.smart_set_refresher import refresh_smart_sets
@@ -241,6 +246,101 @@ def test_adding_a_picture_the_filter_holds_makes_it_the_owners(env):
     _set_score(server, b, 1)
     refresh_smart_sets(server)
     assert _members(client, set_id) == {a}
+
+
+@contextlib.contextmanager
+def _member_rows_loaded(set_id):
+    """The pictures whose member row of this set is loaded as an object."""
+    loaded = []
+
+    def record(member, _context):
+        if member.set_id == set_id:
+            loaded.append(int(member.picture_id))
+
+    event.listen(PictureSetMember, "load", record)
+    try:
+        yield loaded
+    finally:
+        event.remove(PictureSetMember, "load", record)
+
+
+@pytest.mark.parametrize("size", [20, 200])
+def test_a_refresh_loads_only_the_member_rows_that_leave(env, caplog, size):
+    """Its cost follows what changed, not the size of the set."""
+    server, client = env
+    tag = f"smart-rows-{size}"
+    leaves, owned, joins, *_ = pictures = _pictures(
+        server, tag, [5, 5, 1] + [5] * (size - 2)
+    )
+    set_id = _smart(client, tag, f"tag={tag}&min_score=4")
+    r = client.post(f"/picture_sets/{set_id}/members", json={"picture_ids": [owned]})
+    assert r.status_code == 200, r.text
+    held = set(pictures) - {joins}
+    assert _members(client, set_id) == held
+
+    with _member_rows_loaded(set_id) as loaded:
+        _refresh(server, caplog, set_id)
+    assert loaded == []
+    assert _members(client, set_id) == held
+
+    with _member_rows_loaded(set_id) as loaded:
+        _set_score(server, leaves, 1)
+        _set_score(server, owned, 1)
+        _set_score(server, joins, 5)
+        _refresh(server, caplog, set_id)
+    assert loaded == [leaves]
+    # The owner's own row stays, though the rule no longer matches it.
+    assert _members(client, set_id) == held - {leaves} | {joins}
+
+
+def test_a_refresh_writes_only_when_a_picture_joins_or_leaves(env, monkeypatch, caplog):
+    """A write holds up every other save, and most refreshes change nothing."""
+    server, client = env
+    a, b = _pictures(server, "smart-no-write", [5, 1])
+    set_id = _smart(client, "No write", "tag=smart-no-write&min_score=4")
+    run_task = server.vault.db.run_task
+    writes = []
+
+    def recorded(func, *args, **kwargs):
+        if func is apply_members_in_session and args[0] == set_id:
+            writes.append(set_id)
+        return run_task(func, *args, **kwargs)
+
+    monkeypatch.setattr(server.vault.db, "run_task", recorded)
+    _refresh(server, caplog, set_id)
+    assert writes == []
+    assert _members(client, set_id) == {a}
+
+    _set_score(server, b, 5)
+    _refresh(server, caplog, set_id)
+    assert writes == [set_id]
+    assert _members(client, set_id) == {a, b}
+
+
+def test_adding_by_hand_loads_only_the_rows_it_claims(env):
+    server, client = env
+    claimed, *others = _pictures(server, "smart-claim-rows", [5] * 20)
+    set_id = _smart(client, "Claim rows", "tag=smart-claim-rows&min_score=4")
+
+    with _member_rows_loaded(set_id) as loaded:
+        r = client.post(
+            f"/picture_sets/{set_id}/members", json={"picture_ids": [claimed]}
+        )
+    assert r.status_code == 200, r.text
+    assert set(loaded) == {claimed}
+
+    def owners(session):
+        return set(
+            session.exec(
+                select(PictureSetMember.picture_id).where(
+                    PictureSetMember.set_id == set_id,
+                    PictureSetMember.smart_auto.is_(False),
+                )
+            ).all()
+        )
+
+    assert server.vault.db.run_task(owners) == {claimed}
+    assert _members(client, set_id) == {claimed, *others}
 
 
 def test_replacing_members_keeps_the_filters_rows_the_filters(env):
@@ -903,6 +1003,40 @@ def test_a_picture_taken_out_of_the_sets_project_during_a_pass_stays_out(
 
     assert _members(client, set_id) == set()
     assert server.vault.db.run_task(projects_of_taken) == set()
+
+
+def test_a_set_locked_during_a_pass_keeps_its_members(env, monkeypatch, caplog):
+    """A pass compares in a read before it writes. A set locked in between is
+    a snapshot, so the write must leave it as it is."""
+    server, client = env
+    a, b = _pictures(server, "smart-locked-late", [5, 1])
+    set_id = _smart(client, "Locked late", "tag=smart-locked-late&min_score=4")
+    assert _members(client, set_id) == {a}
+
+    compare = smart_set_refresher.member_changes_in_session
+    changes_found = []
+
+    def compare_then_lock(session, compared_id, *args):
+        changes = compare(session, compared_id, *args)
+        if compared_id == set_id and any(changes):
+            changes_found.append(changes)
+
+            # Not the route: its refresh waits for this pass.
+            def lock(session):
+                session.get(PictureSet, set_id).locked = True
+                session.commit()
+
+            server.vault.db.run_task(lock)
+        return changes
+
+    monkeypatch.setattr(
+        smart_set_refresher, "member_changes_in_session", compare_then_lock
+    )
+    _set_score(server, a, 1)
+    _set_score(server, b, 5)
+    _refresh(server, caplog, set_id)
+    assert len(changes_found) == 1
+    assert _members(client, set_id) == {a}
 
 
 def test_a_library_event_refreshes_smart_sets(env, monkeypatch):

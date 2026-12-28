@@ -21,6 +21,7 @@ from pixlstash.pixl_logging import get_logger
 from pixlstash.services.smart_sets import (
     SmartFilterError,
     apply_members_in_session,
+    member_changes_in_session,
     normalise_filter,
     smart_sets_to_refresh_in_session,
 )
@@ -177,13 +178,21 @@ def _refresh_smart_sets_locked(
             refusal_key = (vault.library_uuid, set_id)
             try:
                 ids = rule_picture_ids(server, query, project_ids)
-                changed_this_pass += vault.db.run_task(
-                    apply_members_in_session,
-                    set_id,
-                    ids,
-                    project_ids,
-                    priority=DBPriority.IMMEDIATE,
-                )
+                # Compared in a read first: a write holds up every other save,
+                # and most refreshes change nothing. The write compares again,
+                # as the set may have changed since.
+                if any(
+                    vault.db.run_immediate_read_task(
+                        member_changes_in_session, set_id, ids, project_ids
+                    )
+                ):
+                    changed_this_pass += vault.db.run_task(
+                        apply_members_in_session,
+                        set_id,
+                        ids,
+                        project_ids,
+                        priority=DBPriority.IMMEDIATE,
+                    )
                 _refused.pop(refusal_key, None)
             except HTTPException as exc:
                 # Logged once for this rule: the save check's reason alone
