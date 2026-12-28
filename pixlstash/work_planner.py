@@ -437,6 +437,9 @@ class WorkPlanner:
         until = math.inf if seconds is None else time.monotonic() + seconds
         with self._lock:
             self._holds[owner] = (until, gpu_only)
+            if gpu_only:
+                # The sweep under way may still have a finder that depends on one.
+                self._forget_gpu_exhaustion()
         self._wake.set()
 
     def release(self, owner: str) -> None:
@@ -464,6 +467,16 @@ class WorkPlanner:
                 if uses_gpu or not gpu_only
             ]
             return min(60.0, max(ends, default=now) - now)
+
+    def _forget_gpu_exhaustion(self) -> None:
+        """Drop the last "no more work" of every GPU finder. Needs the lock.
+
+        Imports go on while these finders are held, so it no longer counts: a
+        finder that depends on one waits for that one's next turn.
+        """
+        for finder in self._task_finders:
+            if finder.uses_gpu:
+                self._finder_exhausted[finder.finder_name()] = False
 
     def wake(self):
         self._wake.set()
@@ -564,12 +577,8 @@ class WorkPlanner:
             finders = list(self._task_finders)
             order_idx = self._finder_order_idx
             if gpu_held:
-                # Imports go on while these are held, so their last "no more
-                # work" no longer counts: a finder that depends on one waits for
-                # its next turn. Done before the cycle, whose order changes.
-                for finder in finders:
-                    if finder.uses_gpu:
-                        self._finder_exhausted[finder.finder_name()] = False
+                # Again: one that was searching when the hold began has answered.
+                self._forget_gpu_exhaustion()
         if not finders:
             return False
 

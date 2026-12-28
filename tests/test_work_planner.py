@@ -1472,28 +1472,47 @@ def test_a_gpu_only_hold_and_a_full_hold_end_apart():
     assert planner._held_for(uses_gpu=True) <= 0
 
 
-def test_a_cpu_finder_waits_with_the_held_finder_it_depends_on():
+@pytest.mark.parametrize(
+    "hold_begins", ["as_it_searches", "between_cycles", "during_a_cycle"]
+)
+def test_a_cpu_finder_waits_with_the_held_finder_it_depends_on(hold_begins):
     """Imports go on during the wait, so the "no more work" the embedding finder
     gave before it says nothing about the pictures that arrived since. A
     duplicate scan that took it at its word would leave them out."""
     runner = _FastCompleteRunner()
     submitted = []
     embeddings = _CountedFinder("embeddings")
+    other = _CountedCpuFinder("other")
     scan = _CountedCpuFinder("scan", waits_for=[TaskType.IMAGE_EMBEDDING])
     planner = WorkPlanner(
         task_runner=runner,
-        task_finders={TaskType.IMAGE_EMBEDDING: embeddings, TaskType.DEDUP_SCAN: scan},
+        task_finders={
+            TaskType.IMAGE_EMBEDDING: embeddings,
+            TaskType.QUALITY: other,
+            TaskType.DEDUP_SCAN: scan,
+        },
     )
+
+    def hold():
+        planner.hold("lease", None, gpu_only=True)
 
     def complete_at_once(task):
         submitted.append(task.id)
         planner.on_task_complete(task, None)
 
     runner.on_submit = complete_at_once
-    planner._run_finders_once()
-    planner.hold("lease", None, gpu_only=True)
+    if hold_begins == "as_it_searches":
+        with pytest.MonkeyPatch.context() as patch:
+            patch.setattr(embeddings, "find_task", hold)
+            planner._run_finders_once()
+    else:
+        planner._run_finders_once()
+    if hold_begins == "between_cycles":
+        hold()
+    elif hold_begins == "during_a_cycle":
+        other.find_task = hold
 
-    # The next cycle starts with the scan, before the embeddings' turn.
+    # The next cycle has the other finder first, then the scan.
     embeddings.work = scan.work = 1
     for _ in range(3):
         planner._run_finders_once()
