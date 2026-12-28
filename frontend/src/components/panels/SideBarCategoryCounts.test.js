@@ -239,6 +239,74 @@ describe("the count passes", () => {
     wrapper.unmount();
   });
 
+  it("write the counts of an owed pass while the changes go on", async () => {
+    const held = [];
+    apiGet.mockImplementation((url) => {
+      const u = String(url);
+      if (u.includes(`/characters/${ALL_ID}/summary`)) {
+        return new Promise((resolve) => held.push(resolve));
+      }
+      if (u.includes(`/characters/${SCRAPHEAP_ID}/summary`)) {
+        return Promise.resolve({ data: { image_count: 4 } });
+      }
+      return Promise.resolve(respond(url));
+    });
+    const wrapper = mountSidebar();
+    await flushPromises();
+
+    // One change during each pass: the first is cut short, the next is not.
+    wrapper.vm.refreshSidebar();
+    await flushPromises();
+    wrapper.vm.refreshSidebar();
+    held[0]({ data: { image_count: 10 } });
+    await flushPromises();
+    wrapper.vm.refreshSidebar();
+    held[1]({ data: { image_count: 12 } });
+    await flushPromises();
+
+    expect(countTextFor(wrapper, "All media")).toBe("12");
+    expect(countTextFor(wrapper, "Scrapheap")).toBe("4");
+    // The pass owed by the last change still follows.
+    expect(held).toHaveLength(3);
+
+    wrapper.unmount();
+  });
+
+  it("keep a flash asked for during an owed pass for the one after it", async () => {
+    let ada = { id: 7, name: "Ada", image_count: 3, project_image_count: 3 };
+    const held = [];
+    let holdAll = false;
+    apiGet.mockImplementation((url) => {
+      const u = String(url);
+      if (u.includes(`/characters/${ALL_ID}/summary`) && holdAll) {
+        return new Promise((resolve) => held.push(resolve));
+      }
+      if (u.includes("/summary")) return Promise.resolve(respond(url));
+      if (u.includes("/characters")) return Promise.resolve({ data: [ada] });
+      return Promise.resolve(respond(url));
+    });
+    const wrapper = mountSidebar();
+    wrapper.vm.refreshSidebar();
+    await flushPromises();
+
+    holdAll = true;
+    wrapper.vm.refreshSidebar();
+    await flushPromises();
+    wrapper.vm.refreshSidebar();
+    held[0]({ data: { image_count: 0 } });
+    await flushPromises();
+    // The owed pass has written Ada's count and waits for All media.
+    ada = { ...ada, image_count: 5, project_image_count: 5 };
+    wrapper.vm.refreshSidebar({ flashCounts: true });
+    await flushPromises();
+    held[1]({ data: { image_count: 0 } });
+    await flushPromises();
+
+    expect(wrapper.findAll(".sidebar-new-tag")).toHaveLength(1);
+
+    wrapper.unmount();
+  });
+
   it("do not start the owed pass once the sidebar has unmounted", async () => {
     const held = [];
     apiGet.mockImplementation((url) => {

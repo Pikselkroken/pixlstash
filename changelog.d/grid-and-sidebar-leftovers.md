@@ -1,2 +1,4 @@
 - Fixed: a click on the folder or the Inbox that is already open now ends a
   search by picture or by face, as a click on a person or a set does.
+- Fixed: the sidebar's counts now stay current while many changes come in one
+  after another, such as during a long tagging run.
