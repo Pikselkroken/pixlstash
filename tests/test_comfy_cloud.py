@@ -311,6 +311,20 @@ def test_a_run_in_a_state_not_known_here_is_still_waited_for(cloud):
     assert [image["subfolder"] for image in images] == ["asset-1"]
 
 
+def test_a_cloud_run_neither_sends_nor_uses_the_shared_queue_read(cloud, monkeypatch):
+    """Cloud's queue is the whole account's, so each job is asked about itself."""
+    monkeypatch.setattr(comfyui_service, "_queue_reads", {})
+    cloud.answers[("GET", "/api/v2/jobs/job-1")] = [
+        *[_job("running")] * 4,
+        _job("succeeded", outputs=[_output("asset-1")]),
+    ]
+    comfyui_service._wait_for_comfyui_outputs(
+        cloud.origin, "job-1", ["9"], timeout_s=0.0, poll_s=0.01
+    )
+    assert {a.path for a in cloud.asked} == {"/api/v2/jobs/job-1"}
+    assert comfyui_service._queue_reads == {}
+
+
 @pytest.mark.parametrize("status", ["timed_out", "", None, [], {"a": 1}])
 def test_an_ending_not_known_here_is_not_waited_for_for_ever(
     cloud, monkeypatch, caplog, status
