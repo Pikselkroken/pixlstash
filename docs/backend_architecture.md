@@ -7443,6 +7443,8 @@ and updates `file_path` on the existing row instead.
   deleted one when it was never that picture's. So an edit made for the picture
   still there just before the deletion, and not scanned yet, stays on disk
   unread until it is written again.
+  **A picture that comes with a scan** has no row when the scan reads the
+  others' caption files, so the ones with its name wait for the next scan.
   First indexing (`attach_sidecars`) prefers the file under the full name when
   another picture has the stem, else both read the short one, as before, also
   one that a deleted picture left. It looks for that file first and for another

@@ -47,6 +47,7 @@ from pixlstash.utils.caption_file_utils import (
     SIDECAR_TYPE_TAGS,
     CaptionOwners,
     attach_sidecars,
+    caption_names,
     detect_folder_suffixes,
     get_sidecar_mtime,
     is_safe_sidecar_suffix,
@@ -1069,6 +1070,10 @@ class ReferenceFolderScanTask(BaseTask):
             # listed above so that a picture renamed to one is followed as a
             # move, and are never imported as pictures of their own.
             new_paths = {p for p in new_paths if not is_cached_render(p)}
+        # The caption names of pictures `existing_by_path` does not have yet.
+        arrived_names: set[str] = set()
+        for path in settling - existing_by_path.keys():
+            arrived_names |= caption_names(path)
         imported_picture_ids: list[int] = []
         if new_paths:
             pending_paths = sorted(new_paths)
@@ -1077,6 +1082,8 @@ class ReferenceFolderScanTask(BaseTask):
                 chunk_pictures = self._build_picture_chunk(chunk_paths, folder_id)
                 if not chunk_pictures:
                     continue
+                for picture in chunk_pictures:
+                    arrived_names |= caption_names(self._on_disk(picture.file_path))
                 imported_picture_ids.extend(self._insert_pictures(chunk_pictures))
 
         if imported_picture_ids:
@@ -1119,6 +1126,10 @@ class ReferenceFolderScanTask(BaseTask):
         for file_path, pic in sidecar_candidates:
             if file_path in removed_paths or pic.deleted:
                 # Don't touch sidecar data for removed/scrapheap pictures.
+                continue
+            if not arrived_names.isdisjoint(caption_names(file_path)):
+                # A file that came with the new picture is not this one's. The
+                # next scan has both rows and can tell.
                 continue
             update: dict = {"pic_id": pic.id}
             self._reconcile_sidecar(

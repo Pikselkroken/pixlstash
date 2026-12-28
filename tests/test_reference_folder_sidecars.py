@@ -4497,6 +4497,31 @@ def test_the_last_deletion_at_a_path_says_whose_the_caption_file_is(server, tmp_
     assert _picture_tags(server, pair.png) == ["dog"]
 
 
+@pytest.mark.parametrize("settling", [False, True])
+def test_a_caption_file_that_comes_with_a_new_picture_is_only_that_ones(
+    server, tmp_path, settling
+):
+    """The picture that was there first has no caption file. A new picture that
+    was just written is left for the next scan; its caption file is as well."""
+    folder_dir = str(tmp_path / "refs")
+    folder_id = _make_folder(server, folder_dir)
+    cat = _index_picture(
+        server, folder_id, _make_image(folder_dir, "photo.jpg"), tags=["cat"]
+    )
+    dog = _make_image(folder_dir, "photo.png")
+    _write(os.path.join(folder_dir, "photo_tags.txt"), "dog")
+    if settling:
+        os.utime(dog)
+        assert _run_scan(server, folder_id, folder_dir)["new_count"] == 0
+        assert _picture_tags(server, cat) == ["cat"]
+        os.utime(dog, (time.time() - 600,) * 2)
+
+    result = _run_scan(server, folder_id, folder_dir)
+    _run_scan(server, folder_id, folder_dir)
+    assert _picture_tags(server, *result["imported_picture_ids"]) == ["dog"]
+    assert _picture_tags(server, cat) == ["cat"]
+
+
 def test_a_metadata_import_reads_the_recorded_file_of_each_picture(server, tmp_path):
     """Both short names are taken here, one by each picture."""
     client = _login_client(server)

@@ -505,6 +505,13 @@ def has_same_name_media(image_path: str) -> bool:
     )
 
 
+def caption_names(image_path: str) -> set[str]:
+    """What the caption files of *image_path* can be called before the suffix.
+    Two pictures that share one of these can take each other's file."""
+    key = _path_key(image_path)
+    return {os.path.splitext(key)[0], key}
+
+
 def paths_with_caption_name(prefix: str) -> list[str]:
     """The paths of the pictures that can call a caption file *prefix* and a
     suffix: *prefix* with a media extension, and *prefix* itself when it is the
