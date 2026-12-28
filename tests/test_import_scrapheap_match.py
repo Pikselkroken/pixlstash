@@ -1031,7 +1031,12 @@ def test_adopted_row_takes_the_staged_sidecar_captions(
     srv, client = owner_server
     srv.vault._planner_work_finders.pop(TaskType.TAGGER, None)
     srv.vault._work_planner.detach_finders((TaskType.TAGGER,))
-    set_caption_sync(srv.vault.db, sync_tags=True, tagger_adds_to_captions=tagger_adds)
+    set_caption_sync(
+        srv.vault.db,
+        sync_tags=True,
+        tags_suffix=".txt",
+        tagger_adds_to_captions=tagger_adds,
+    )
     real = ImageUtils.create_picture_from_file
     scanned: list[int] = []
 
@@ -1102,7 +1107,7 @@ def test_an_import_leaves_the_tags_of_a_locked_adopted_row_alone(
     so a caption does not reach a scan's row that is in one; the other adopted
     row still takes its caption."""
     srv, client = owner_server
-    set_caption_sync(srv.vault.db, sync_tags=True)
+    set_caption_sync(srv.vault.db, sync_tags=True, tags_suffix=".txt")
     builder = (
         "create_picture_from_file" if path == "staging" else "create_picture_from_bytes"
     )
@@ -1156,7 +1161,7 @@ def test_a_duplicate_upload_leaves_the_tags_of_a_locked_picture_alone(owner_serv
     """A duplicate's caption replaces the picture's tags, unless a locked set
     freezes them."""
     srv, client = owner_server
-    set_caption_sync(srv.vault.db, sync_tags=True)
+    set_caption_sync(srv.vault.db, sync_tags=True, tags_suffix=".txt")
     frozen_png = _png_bytes(color=(10, 200, 30))
     unlocked_png = _png_bytes(color=(200, 10, 30))
     frozen = _one_shot_import(client, [("frozen.png", frozen_png)])["results"][0][

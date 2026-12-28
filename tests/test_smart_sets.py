@@ -57,6 +57,27 @@ def env():
             yield server, client
 
 
+def _hold_background_refreshes(monkeypatch, server):
+    """Keep the module's refresher out of the rest of the test.
+
+    No new events reach it, a pending pass is dropped, a running one ends. The
+    next event after the test schedules a pass as usual.
+    """
+    refresher = server.smart_set_refresher
+    monkeypatch.setattr(server, "smart_set_refresher", None)
+    deadline = time.monotonic() + 10
+    while True:
+        with refresher._lock:
+            if refresher._timer is not None:
+                refresher._timer.cancel()
+                refresher._timer = None
+            refresher._rerun = False
+            if not refresher._running:
+                break
+        assert time.monotonic() < deadline, "the module's refresh pass never ended"
+        time.sleep(0.01)
+
+
 def _pictures(server, tag, scores):
     """One picture per score, each tagged ``tag``; their ids in order."""
 
@@ -529,23 +550,8 @@ def test_a_refused_rule_is_logged_once_in_each_library(
     in another library is another set: its refusal is logged there too, and
     each line names its library."""
     server, _ = env
-    # The module's refresher runs passes of its own, in whichever library is
-    # open when its timer fires. Keep it out while this test switches library:
-    # no new events reach it, a pending pass is dropped, a running one ends.
-    # The next event after the test schedules a pass as usual.
-    refresher = server.smart_set_refresher
-    monkeypatch.setattr(server, "smart_set_refresher", None)
-    deadline = time.monotonic() + 10
-    while True:
-        with refresher._lock:
-            if refresher._timer is not None:
-                refresher._timer.cancel()
-                refresher._timer = None
-            refresher._rerun = False
-            if not refresher._running:
-                break
-        assert time.monotonic() < deadline, "the module's refresh pass never ended"
-        time.sleep(0.01)
+    # Its passes run in whichever library is open when its timer fires.
+    _hold_background_refreshes(monkeypatch, server)
     refused = "tag=smart-refused-library&tag_confidence_below=hat%3A1.5"
 
     def add_refused_set(session, set_id=None):
@@ -1057,6 +1063,8 @@ def test_deleting_a_project_does_not_load_its_sets_again(env, monkeypatch):
     monkeypatch.setattr(
         "pixlstash.routes.projects.refresh_smart_sets", lambda *_args: []
     )
+    # A pass of its own loads the sets by their ids too.
+    _hold_background_refreshes(monkeypatch, server)
     reloads = []
 
     def record(_conn, _cursor, statement, *_args):
@@ -1128,6 +1136,8 @@ def test_a_refresh_a_route_runs_names_the_tab_that_asked(env, monkeypatch):
         "/pictures/project", json={"picture_ids": [a], "project_id": project_id}
     )
     assert r.status_code == 200, r.text
+    # A pass of its own names no tab, and leaves the route nothing to change.
+    _hold_background_refreshes(monkeypatch, server)
     events = _refresh_events(monkeypatch, server)
 
     r = client.post(

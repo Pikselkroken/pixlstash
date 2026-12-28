@@ -55,6 +55,7 @@ from pixlstash.server import Server
 from pixlstash.services.model_shelf_service import shelf_uuid
 from pixlstash.services.workflow_identity import WORKFLOW_KEY_VERSION
 from tests.authz_guard import no_spa_fallback  # noqa: F401
+from tests.conftest import _is_model_host
 from tests.utils import bearer_client, mint_read_token, upload_pictures_and_wait
 
 API = "/api/v1"
@@ -917,9 +918,14 @@ class TestTheReadOnlyWorkflowListing:
         # Nothing here may reach ComfyUI or any other host. Every HTTP client
         # the app uses resolves through getaddrinfo first; patching connect
         # instead hangs Windows, whose event-loop socketpair is a real connect.
+        # A model host is let by: the server's own background work may be
+        # fetching a model at this moment.
         dialled = []
+        real = socket.getaddrinfo
 
         def refuse(host, *args, **kwargs):
+            if isinstance(host, str) and _is_model_host(host):
+                return real(host, *args, **kwargs)
             dialled.append(host)
             raise OSError(f"test refuses to resolve {host}")
 
