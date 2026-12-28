@@ -3,6 +3,7 @@
   faces. The models now run on the CPU there, and PixlStash says so when it
   starts. JoyCaption still uses the GPU if the card has 8 GB or more and the
   VRAM limit is at least 6 GB. The desktop app no longer offers the GPU download
-  for these cards. With a newer card beside it, Auto picks the newer one. On a
-  card with less than 3 GB the models now run on the CPU too, because they do
-  not fit on it.
+  for these cards. With a newer card of 4 GB or more beside the old one, Auto
+  picks the newer one. JoyCaption moves to the newer card too, so that card then
+  needs the 8 GB. On a card with less than 3 GB the models now run on the CPU
+  too, because they do not fit on it.

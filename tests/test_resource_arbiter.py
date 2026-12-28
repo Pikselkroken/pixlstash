@@ -1025,24 +1025,35 @@ def test_auto_assumes_comfyui_on_the_first_card_when_never_seen():
 def test_auto_shares_the_biggest_card_when_no_spare_is_big_enough():
     chosen, reason = gpu_select.choose([BIG, TINY], "auto", "GPU-big")
     assert chosen == "GPU-big"
-    assert "Shares" in reason
+    assert "no other GPU has 4 GB" in reason
 
 
 @pytest.mark.parametrize(
-    ("ages", "expected"),
+    ("first_mb", "ages", "expected"),
     [
-        (((8, 9), (6, 1)), "GPU-0"),
-        (((8, 9), None), "GPU-1"),
-        (((6, 1), (6, 1)), "GPU-1"),
+        (8188, ((8, 9), (6, 1)), "GPU-0"),
+        (8188, ((8, 9), None), "GPU-1"),
+        (8188, ((6, 1), (6, 1)), "GPU-1"),
+        # A T400: new enough, but nothing fits on it.
+        (2048, ((7, 5), (6, 1)), "GPU-1"),
+        (4040, ((8, 6), (6, 1)), "GPU-0"),
     ],
-    ids=["too-old", "age-unknown", "all-too-old"],
+    ids=[
+        "too-old",
+        "age-unknown",
+        "all-too-old",
+        "newer-but-too-small",
+        "4-gb-card-that-reports-less",
+    ],
 )
-def test_auto_passes_over_a_bigger_card_too_old_for_the_models(ages, expected):
+def test_auto_passes_over_a_bigger_card_too_old_for_the_models(
+    first_mb, ages, expected
+):
     """An RTX 4060 with ComfyUI on it, beside a GTX 1080 Ti: on the bigger card
     every model but JoyCaption would run on the CPU."""
     nvml = _two_card_nvml(
         nvmlDeviceGetMemoryInfo=lambda handle: SimpleNamespace(
-            total=(8188, 11264)[handle] * 1024 * 1024, free=0
+            total=(first_mb, 11264)[handle] * 1024 * 1024, free=0
         ),
         nvmlDeviceGetCudaComputeCapability=lambda handle: ages[handle],
     )
@@ -1076,6 +1087,9 @@ def test_apply_sets_the_visible_device_and_an_own_setting_wins(monkeypatch, tmp_
     assert os.environ["CUDA_VISIBLE_DEVICES"] == "1"
     # CUDA's card 1 is then the one NVML, which measures it, calls 1.
     assert os.environ["CUDA_DEVICE_ORDER"] == "PCI_BUS_ID"
+    monkeypatch.setenv("CUDA_DEVICE_ORDER", "FASTEST_FIRST")
+    assert gpu_select.apply(str(config)) is None
+    assert os.environ["CUDA_DEVICE_ORDER"] == "FASTEST_FIRST", "the owner's own wins"
     monkeypatch.delenv("CUDA_VISIBLE_DEVICES")
     monkeypatch.setattr(gpu_select, "cuda_driver_loaded", lambda: True)
     assert gpu_select.apply(str(config)) is None, "too late once CUDA started"

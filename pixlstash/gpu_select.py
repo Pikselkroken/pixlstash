@@ -3,7 +3,8 @@
 PixlStash runs on exactly one GPU (G1). The owner picks it in Settings ›
 Compute, or leaves it on Auto, which takes a spare: a discrete GPU of at least
 ``MIN_SPARE_MB`` that ComfyUI is not on, so the two never share a card (G2).
-Auto passes over a card too old for the models while a newer one is there.
+Auto passes over a card too old for the models while a newer one of that size
+is there.
 
 It is applied by visible devices and a restart (G3): before CUDA starts,
 ``CUDA_VISIBLE_DEVICES`` is set to the chosen GPU's UUID, so ONNX Runtime and
@@ -50,8 +51,9 @@ SETTING = "compute_gpu"
 COMFYUI_GPU = "comfyui_gpu_uuid"
 AUTO = "auto"
 
-#: The smallest card Auto takes as a spare.
-MIN_SPARE_MB = 4096
+#: The smallest card Auto takes as a spare, or in place of an older one.
+#: A little under 4 GB: some cards sold with 4 GB report less than 4096 MB.
+MIN_SPARE_MB = 4000
 
 #: Set by ``apply`` to the UUID it chose, so the running server can say which
 #: GPU it is on without asking CUDA.
@@ -123,8 +125,9 @@ def choose(
     A GPU named by *selected* that is still here wins. Auto takes the spare
     with the most memory, else the GPU with the most memory, which is then
     shared with ComfyUI and arbitrated. It takes a card older than
-    :data:`CUDA13_MIN_CAPABILITY`, where only JoyCaption uses the GPU, when
-    there is no other. A card that does not say how old it is counts as usable.
+    :data:`CUDA13_MIN_CAPABILITY`, where only JoyCaption uses the GPU, when no
+    newer one has ``MIN_SPARE_MB``. A card that does not say how old it is
+    counts as new enough.
     """
     if not gpus:
         return None, "No NVIDIA GPU was found."
@@ -143,7 +146,8 @@ def choose(
     usable = [
         gpu
         for gpu in gpus
-        if (gpu.get("compute_capability") or CUDA13_MIN_CAPABILITY)
+        if gpu["total_mb"] >= MIN_SPARE_MB
+        and (gpu.get("compute_capability") or CUDA13_MIN_CAPABILITY)
         >= CUDA13_MIN_CAPABILITY
     ] or gpus
     spares = [
@@ -167,7 +171,7 @@ def choose(
         )
     return biggest["uuid"], (
         f"Shares the {_short(biggest['name'])} with ComfyUI: no other GPU has "
-        f"{MIN_SPARE_MB // 1024} GB and can run the models."
+        f"{MIN_SPARE_MB // 1000} GB and can run the models."
     )
 
 
@@ -199,8 +203,9 @@ def apply(path: str | None = None, nvml=pynvml) -> str | None:
 
     A ``CUDA_VISIBLE_DEVICES`` the owner set themselves always wins, and is
     logged. A number in it then means the card ``nvidia-smi`` shows under that
-    number, unless the owner set ``CUDA_DEVICE_ORDER`` too. With fewer than two GPUs there is nothing to choose and nothing is
-    set. Returns the UUID chosen, or None.
+    number, unless the owner set ``CUDA_DEVICE_ORDER`` too. With fewer than two
+    GPUs there is nothing to choose and nothing is set. Returns the UUID chosen,
+    or None.
     """
     gpus = inventory(nvml)
     if len(gpus) < 2:
