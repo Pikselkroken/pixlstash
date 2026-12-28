@@ -1132,10 +1132,9 @@ class ExportUtils:
             total_items = len(pics)
         else:
             total_items = 0
-            reference_folders = server.vault.reference_folder_roots()
             for pic in pics:
                 full_path = server.vault.library_picture_path(
-                    getattr(pic, "file_path", None), reference_folders
+                    getattr(pic, "file_path", None)
                 )
                 if not full_path or not os.path.exists(full_path):
                     continue
@@ -1242,13 +1241,12 @@ class ExportUtils:
         used_names: dict = dict(params.get("taken_names") or {})
         # Numbers names after the highest one an earlier export used.
         first_number = params.get("first_number", 0)
-        reference_folders = server.vault.reference_folder_roots()
 
         for idx, pic in enumerate(pics, start=1):
             ExportUtils._stop_if_cancelled(export_tasks, task_id, idx - 1, len(pics))
             number = first_number + idx
             full_path = server.vault.library_picture_path(
-                getattr(pic, "file_path", None), reference_folders
+                getattr(pic, "file_path", None)
             )
             if full_path and copy_dir is not None:
                 full_path = ExportUtils._contained_copy(server, pic, copy_dir)
@@ -1472,11 +1470,10 @@ class ExportUtils:
             params,
         )
         kept = []
-        reference_folders = server.vault.reference_folder_roots()
         for pic in pics:
             if not getattr(pic, "file_path", None):
                 continue
-            path = server.vault.library_picture_path(pic.file_path, reference_folders)
+            path = server.vault.library_picture_path(pic.file_path)
             if (
                 path
                 and os.path.exists(path)

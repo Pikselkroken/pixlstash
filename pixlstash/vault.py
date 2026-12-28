@@ -1319,11 +1319,7 @@ class Vault:
             )
         return open_resolved(path)
 
-    def library_picture_path(
-        self,
-        stored_path: Optional[str],
-        reference_folders: Optional[tuple[str, ...]] = None,
-    ) -> Optional[str]:
+    def library_picture_path(self, stored_path: Optional[str]) -> Optional[str]:
         """The on-disk path of a stored picture path, when this library holds it.
 
         The one resolution for a sink that reads a picture's original or builds
@@ -1340,8 +1336,6 @@ class Vault:
 
         Args:
             stored_path: ``Picture.file_path`` as stored.
-            reference_folders: :meth:`reference_folder_roots`, from a caller
-                that has already read them for many pictures.
 
         Returns:
             The path to open, or ``None``.
@@ -1354,8 +1348,7 @@ class Vault:
         # would otherwise mean one path to the check and another to the read.
         resolved = os.path.normpath(joined)
         try:
-            if reference_folders is None:
-                reference_folders = self.reference_folder_roots()
+            reference_folders = self.reference_folder_roots()
             refusal = self.picture_link_refusal(resolved, reference_folders)
         except LibraryRootsUnavailable as exc:
             logger.warning(

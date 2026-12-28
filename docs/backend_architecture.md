@@ -3133,9 +3133,6 @@ and on the reads named in the list below:
   number. `routes/_helpers.picture_path_for` still answers a path
   (`Vault.contained_picture_path` for the recipient), only to decide whether
   something already built from the picture may be sent.
-  The zip and folder exports and the training picture counts read the reference
-  folders once and pass them to `library_picture_path`. For them an unreadable
-  list is an error, not a library without pictures.
 - **Blocklists and reachability verdicts read the raw rows.**
   `reference_folder_roots(validated=False)` keeps every row. The export
   destination check, the watch-folder overlap refusal, the missing-file purge's

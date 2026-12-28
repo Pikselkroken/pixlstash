@@ -1120,10 +1120,9 @@ def _export(library, scale_factor, **extra):
     server = SimpleNamespace(
         vault=SimpleNamespace(
             image_root=image_root,
-            reference_folder_roots=lambda: (),
             # A stand-in for Vault.library_picture_path: lexical, under the library.
-            library_picture_path=lambda stored, _folders: (
-                ImageUtils.resolve_picture_path(image_root, stored)
+            library_picture_path=lambda stored: ImageUtils.resolve_picture_path(
+                image_root, stored
             ),
         )
     )
