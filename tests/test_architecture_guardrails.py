@@ -14,6 +14,7 @@ import re
 import shlex
 import tempfile
 import warnings
+from collections import defaultdict
 from pathlib import Path
 
 import pytest
@@ -2320,7 +2321,9 @@ _MACOS_14 = {
 
 
 def _parse_requirements_pins(environment: dict | None = None) -> dict:
-    """``{canonical name: pinned version}`` for every ``==`` line.
+    """``{canonical name: pinned versions}`` for every ``==`` line.
+
+    A name can have several lines, such as one with extras and one without.
 
     Args:
         environment: Marker values that differ from this machine's. A line whose
@@ -2329,7 +2332,7 @@ def _parse_requirements_pins(environment: dict | None = None) -> dict:
     from packaging.requirements import Requirement
     from packaging.utils import canonicalize_name
 
-    pins = {}
+    pins = defaultdict(set)
     text = (REPO_ROOT / "requirements.txt").read_text(encoding="utf-8")
     for raw in text.splitlines():
         line = raw.split("#", 1)[0].strip()
@@ -2338,7 +2341,7 @@ def _parse_requirements_pins(environment: dict | None = None) -> dict:
         req = Requirement(line)
         if req.marker is None or req.marker.evaluate(environment):
             (pin,) = req.specifier
-            pins[canonicalize_name(req.name)] = pin.version
+            pins[canonicalize_name(req.name)].add(pin.version)
     return pins
 
 
@@ -2346,6 +2349,7 @@ def _parse_pyproject_specifiers(environment: dict | None = None) -> dict:
     """``{canonical name: SpecifierSet}`` for every runtime dependency."""
     import tomli
     from packaging.requirements import Requirement
+    from packaging.specifiers import SpecifierSet
     from packaging.utils import canonicalize_name
 
     data = tomli.loads((REPO_ROOT / "pyproject.toml").read_text(encoding="utf-8"))
@@ -2353,7 +2357,8 @@ def _parse_pyproject_specifiers(environment: dict | None = None) -> dict:
     for entry in data["project"]["dependencies"]:
         req = Requirement(entry)
         if req.marker is None or req.marker.evaluate(environment):
-            specs[canonicalize_name(req.name)] = req.specifier
+            name = canonicalize_name(req.name)
+            specs[name] = specs.get(name, SpecifierSet()) & req.specifier
     return specs
 
 
@@ -2369,14 +2374,15 @@ def test_requirements_pins_satisfy_pyproject_specifiers(environment):
     specs = _parse_pyproject_specifiers(environment)
 
     violations = []
-    for name, pinned in sorted(pins.items()):
+    for name, versions in sorted(pins.items()):
         specifier = specs.get(name)
         if specifier is None:
             continue  # test-only or transitive pin; pyproject makes no claim.
-        if not specifier.contains(pinned, prereleases=True):
-            violations.append(
-                f"{name}: requirements.txt pins {pinned}, pyproject requires {specifier}"
-            )
+        violations += [
+            f"{name}: requirements.txt pins {pinned}, pyproject requires {specifier}"
+            for pinned in sorted(versions)
+            if not specifier.contains(pinned, prereleases=True)
+        ]
 
     assert not violations, (
         "requirements.txt pins conflict with pyproject.toml:\n  "
