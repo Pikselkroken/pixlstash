@@ -10,6 +10,20 @@ describe("errorDetail", () => {
     );
   });
 
+  // `PATCH /recipes/{id}` with a name of 201 characters.
+  it("names the limit of a text that is too long", () => {
+    const detail = [
+      {
+        type: "string_too_long",
+        loc: ["body", "name"],
+        msg: "String should have at most 200 characters",
+      },
+    ];
+    expect(errorDetail(err(detail, 422))).toBe(
+      "Too long: the name can have at most 200 characters.",
+    );
+  });
+
   it("names the sets on a structured locked-set refusal", () => {
     const detail = { code: "locked_set", sets: [{ name: "Keepers" }] };
     expect(errorDetail(err(detail, 423))).toContain("Keepers");
