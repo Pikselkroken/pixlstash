@@ -53,22 +53,50 @@ export function driverRunsCuda13(driverVersion: string | undefined): boolean {
 export const MIN_CUDA13_CAPABILITY = 7.5;
 
 /**
- * True unless every card in `computeCaps`, nvidia-smi's one line per GPU ("6.1"),
- * is older than {@link MIN_CUDA13_CAPABILITY}. As with the driver, a value that
- * cannot be read must not hide the GPU.
+ * The least total memory a card needs, the backend's own limit. A card sold with
+ * 3 GB can report a little less than 3072. Below the limit the backend runs the
+ * models on the CPU.
  */
-export function anyCardRunsCuda13(computeCaps: string): boolean {
-  const caps = computeCaps.split('\n').filter((l) => l.trim().length > 0);
-  return caps.length === 0 || caps.some((cap) => !(Number.parseFloat(cap) < MIN_CUDA13_CAPABILITY));
+export const MIN_CUDA13_MEMORY_MIB = 3000;
+
+/**
+ * The least total memory JoyCaption needs, for a card sold with 8 GB. Its small
+ * size takes about 6 GB, the most Settings allows PixlStash there. On a smaller
+ * card its task would wait for ever.
+ */
+const MIN_JOYCAPTION_MEMORY_MIB = 7500;
+
+/** nvidia-smi's one line per GPU ("6.1, 8192 MiB"). A value it cannot read is NaN. */
+function parseCards(cards: string): { capability: number; memory: number }[] {
+  return cards
+    .split('\n')
+    .filter((l) => l.trim().length > 0)
+    .map((line) => {
+      const [capability, memory] = line.split(',').map((field) => Number.parseFloat(field));
+      return { capability, memory };
+    });
+}
+
+/**
+ * True unless every card in `cards` (see {@link parseCards}) is older than {@link MIN_CUDA13_CAPABILITY} or smaller than
+ * {@link MIN_CUDA13_MEMORY_MIB}. As with the driver, a value that cannot be read
+ * must not hide the GPU.
+ */
+export function anyCardRunsCuda13(cards: string): boolean {
+  const parsed = parseCards(cards);
+  return (
+    parsed.length === 0 ||
+    parsed.some((c) => !(c.capability < MIN_CUDA13_CAPABILITY) && !(c.memory < MIN_CUDA13_MEMORY_MIB))
+  );
 }
 
 /** Its own query: an nvidia-smi that does not know the field fails the whole call. */
-async function nvidiaComputeCaps(): Promise<string> {
+async function nvidiaCards(): Promise<string> {
   try {
-    const args = ['--query-gpu=compute_cap', '--format=csv,noheader'];
+    const args = ['--query-gpu=compute_cap,memory.total', '--format=csv,noheader'];
     return (await execFileP('nvidia-smi', args, { timeout: 4000 })).stdout;
   } catch (e) {
-    console.warn('[hardware] could not read the GPU compute capability:', e);
+    console.warn('[hardware] could not read the GPU compute capability and memory:', e);
     return '';
   }
 }
@@ -176,14 +204,16 @@ export async function detectHardware(
 
   const nvidia = await nvidiaGpu();
   if (nvidia && os !== 'mac') {
-    if (driverRunsCuda13(nvidia.driver) && !anyCardRunsCuda13(await nvidiaComputeCaps())) {
+    const cards = driverRunsCuda13(nvidia.driver) ? await nvidiaCards() : '';
+    if (!anyCardRunsCuda13(cards)) {
       // Listed as the retired cu128, which is never offered, so that JoyCaption
-      // still gets the GPU (see backendDevice).
-      accelerators.push('cu128');
+      // still gets the GPU (see backendDevice). Without it JoyCaption runs on the CPU.
+      if (parseCards(cards).some((c) => !(c.memory < MIN_JOYCAPTION_MEMORY_MIB))) accelerators.push('cu128');
       gpuName = nvidia.name;
       console.warn(
-        `[hardware] ${nvidia.name} is older than compute capability ${MIN_CUDA13_CAPABILITY}, which ` +
-          'GPU acceleration needs, so it is not offered',
+        `[hardware] ${nvidia.name}: GPU acceleration needs one card with at least compute ` +
+          `capability ${MIN_CUDA13_CAPABILITY} and ${MIN_CUDA13_MEMORY_MIB} MiB of memory, so it is not offered. ` +
+          `nvidia-smi reports: ${cards.trim().split(/\s*\n/).join('; ')}`,
       );
     } else if (driverRunsCuda13(nvidia.driver)) {
       accelerators.push('cu132');

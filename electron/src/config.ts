@@ -66,11 +66,11 @@ export function isRetiredWithoutReplacement(accel: Accel): boolean {
  * An NVIDIA overlay is `cuda`, and so is the AMD one: the backend names an AMD
  * GPU `cuda` too, and reaches it through MIGraphX. Apple's Metal is `auto`. The
  * CPU runtime is `cpu`, except on a host with an AMD GPU, or with an NVIDIA card
- * too old for cu132 (listed as cu128): there it is `auto`, so the backend reads
- * the host itself, as a pip install does, and finds the GPU. The ONNX models
- * then run on the CPU (the CPU runtime has no GPU provider) and JoyCaption on
- * the GPU through llama.cpp's own build. With `cpu`, JoyCaption would run on the
- * CPU too.
+ * too old for cu132 but big enough for JoyCaption (listed as cu128): there it is
+ * `auto`, so the backend reads the host itself, as a pip install does, and finds
+ * the GPU. The ONNX models then run on the CPU (the CPU runtime has no GPU
+ * provider) and JoyCaption on the GPU through llama.cpp's own build. With `cpu`,
+ * JoyCaption runs on the CPU too.
  */
 export function backendDevice(accel: Accel, hostAccelerators: readonly Accel[]): string {
   if (accel === 'cu132' || accel === 'cu128' || accel === 'migraphx') return 'cuda';
