@@ -38,6 +38,11 @@ class CaptionSyncResponse(BaseModel):
     description_suffix: Optional[str] = Field(
         description="The same for the description file, e.g. `_caption.txt`."
     )
+    tagger_adds_to_captions: bool = Field(
+        description="Also run the tagger on a picture that got its tags from a "
+        "caption file on import. Off keeps the caption the picture's only tags. "
+        "With `sync_tags` on, the tags the tagger adds are written to the file."
+    )
     default_tags_suffix: str = Field(description="Used when `tags_suffix` is null.")
     default_description_suffix: str = Field(
         description="Used when `description_suffix` is null."
@@ -49,6 +54,7 @@ class CaptionSyncPatch(BaseModel):
     sync_descriptions: Optional[bool] = None
     tags_suffix: Optional[str] = None
     description_suffix: Optional[str] = None
+    tagger_adds_to_captions: Optional[bool] = None
 
 
 def _response(stored: dict) -> CaptionSyncResponse:
@@ -86,7 +92,11 @@ def create_router(server) -> APIRouter:
             "Whether tag and description edits are kept in sync with caption "
             "files beside the pictures in the library's own root, and the "
             "filename suffix each kind uses. Both are off until the owner turns "
-            "them on. A reference folder carries its own copy of these fields, "
+            "them on. A kind that is off is also not read when pictures come "
+            "into the library (upload, zip, watch folders, local import, the "
+            "root scan), so a stray `.txt` beside a picture is not taken for "
+            "its tags. `tagger_adds_to_captions` says whether the tagger still "
+            "runs on a picture whose tags came from a caption file. A reference folder carries its own copy of these fields, "
             "on `PATCH /reference-folders/{folder_id}`."
         ),
         response_model=CaptionSyncResponse,
@@ -125,6 +135,8 @@ def create_router(server) -> APIRouter:
             fields["sync_tags"] = body.sync_tags
         if body.sync_descriptions is not None:
             fields["sync_descriptions"] = body.sync_descriptions
+        if body.tagger_adds_to_captions is not None:
+            fields["tagger_adds_to_captions"] = body.tagger_adds_to_captions
         if "tags_suffix" in body.model_fields_set:
             fields["tags_suffix"] = _suffix(body.tags_suffix)
         if "description_suffix" in body.model_fields_set:

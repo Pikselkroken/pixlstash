@@ -5,7 +5,9 @@ login still works, share links survive, the library they already had becomes
 library 1, and a lost hub costs preferences rather than pictures.
 """
 
+from contextlib import closing
 import json
+import logging
 import os
 from pathlib import Path
 import shutil
@@ -17,12 +19,17 @@ from types import SimpleNamespace
 
 import pytest
 
+from fastapi.testclient import TestClient
+from passlib.hash import bcrypt
 from sqlalchemy.exc import NoSuchTableError, OperationalError
 
 from pixlstash import app as app_module
+from pixlstash import startup_checks as startup_checks_module
 from pixlstash.hub import bootstrap as bootstrap_module
+from pixlstash.hub import registry as registry_module
 from pixlstash.hub.bootstrap import (
     LIBRARY_REPLACE_ENV,
+    VAULT_RECREATE_ENV,
     HubBootstrapError,
     LibraryUnavailableError,
     UnusableVaultError,
@@ -36,8 +43,12 @@ from pixlstash.hub.bootstrap import (
 from pixlstash.hub.db import HubDatabase
 from pixlstash.server import Server
 from pixlstash.hub.registry import LibraryError, LibraryRegistry, read_vault_uuid
+from pixlstash.startup_checks import StartupCheckError
 from pixlstash.trusted_sqlite import TrustedSQLiteLocation
 from pixlstash.vault import Vault
+from pixlstash.database import VaultDatabase
+from pixlstash.db_models import User, UserToken
+from pixlstash.services.portable_identity import PortableIdentityScrubError
 from pixlstash import trusted_sqlite as trusted_sqlite_module
 from tests.windows_acl_vectors import (
     AUTHENTICATED_USERS,
@@ -1454,6 +1465,142 @@ class TestAVanishedVault:
 GONE_UUID = "00000000-0000-4000-8000-0000000000bb"
 
 
+class TestStartupChecksTheLibraryThatOpens:
+    """``image_root`` keeps naming the first library after a switch to another."""
+
+    @pytest.fixture
+    def two_libraries(self, tmp_path):
+        """A config whose first library is on a drive, and a second at home."""
+        drive = tmp_path / "drive"
+        drive.mkdir()
+        config_path = tmp_path / "server-config.json"
+        config_path.write_text(
+            json.dumps(
+                {
+                    "image_root": str(drive / "first"),
+                    "disable_background_workers": True,
+                    "default_device": "cpu",
+                }
+            )
+        )
+        with Server(str(config_path)) as server:
+            server.library_registry.create(str(tmp_path / "second"), "Second")
+        yield config_path, drive
+        drive.chmod(0o700)
+
+    @staticmethod
+    def _activate(config_path, name):
+        hub = HubDatabase(str(config_path.parent / "hub.db"))
+        try:
+            LibraryRegistry(hub).set_active(name)
+        finally:
+            hub.close()
+
+    def test_an_unplugged_first_library_does_not_stop_the_second(self, two_libraries):
+        config_path, drive = two_libraries
+        self._activate(config_path, "Second")
+        shutil.rmtree(drive / "first")
+
+        with Server(str(config_path)) as server:
+            assert server.library_registry.active_library().name == "Second"
+        assert not (drive / "first").exists()
+
+    @pytest.mark.parametrize("unreadable", ["locked", "refused"])
+    def test_a_hub_that_cannot_be_read_is_not_a_first_start(
+        self, two_libraries, monkeypatch, unreadable
+    ):
+        """The mount folder of an unplugged drive is still there, so the first
+        library's folder would be made on the system disk."""
+        config_path, drive = two_libraries
+        self._activate(config_path, "Second")
+        shutil.rmtree(drive / "first")
+        hub_path = config_path.parent / "hub.db"
+        connect = sqlite3.connect
+        monkeypatch.setattr(
+            sqlite3, "connect", lambda *a, **kw: connect(*a, **{**kw, "timeout": 0})
+        )
+        with closing(connect(hub_path)) as other:
+            if unreadable == "locked":
+                other.execute("PRAGMA locking_mode=EXCLUSIVE")
+                other.execute("BEGIN EXCLUSIVE")
+            else:
+                hub_path.rename(hub_path.with_name("moved.db"))
+                hub_path.symlink_to("moved.db")
+            report = startup_checks_module.StartupChecks(
+                json.loads(config_path.read_text()),
+                str(config_path),
+                logging.getLogger("test"),
+            ).run()
+
+        assert not (drive / "first").exists()
+        assert any("hub.db" in warning for warning in report["warnings"])
+
+    def test_the_database_check_leaves_no_trace_in_a_folder_without_one(
+        self, two_libraries, monkeypatch
+    ):
+        config_path, drive = two_libraries
+        (drive / "first" / "vault.db").unlink()
+        (drive / "first" / "kept.txt").write_text("a picture")
+        removed = []
+        remove = os.remove
+        monkeypatch.setattr(
+            os, "remove", lambda path: (removed.append(str(path)), remove(path))
+        )
+
+        startup_checks_module.StartupChecks(
+            json.loads(config_path.read_text()),
+            str(config_path),
+            logging.getLogger("test"),
+        ).run()
+
+        assert not [path for path in removed if path.endswith("vault.db")]
+
+    @pytest.mark.skipif(os.name == "nt", reason="chmod does not lock a folder there")
+    def test_an_unplugged_active_library_reaches_the_recovery_report(
+        self, two_libraries
+    ):
+        config_path, drive = two_libraries
+        shutil.rmtree(drive / "first")
+        drive.chmod(0o500)
+
+        with pytest.raises(LibraryUnavailableError) as raised:
+            Server(str(config_path))
+
+        assert raised.value.kind == LibraryUnavailableError.FOLDER_MISSING
+        assert [lib.name for lib in raised.value.alternatives] == ["Second"]
+
+    @pytest.mark.skipif(os.name == "nt", reason="chmod does not lock a file there")
+    @pytest.mark.parametrize("locked", ["first/vault.db", "first"])
+    def test_an_unreadable_active_library_reaches_the_recovery_report(
+        self, two_libraries, locked
+    ):
+        config_path, drive = two_libraries
+        (drive / locked).chmod(0o000)
+        try:
+            with pytest.raises(LibraryUnavailableError) as raised:
+                Server(str(config_path))
+        finally:
+            (drive / locked).chmod(0o700)
+
+        assert [lib.name for lib in raised.value.alternatives] == ["Second"]
+
+    def test_the_open_library_is_the_one_checked_for_space(
+        self, two_libraries, monkeypatch
+    ):
+        config_path, drive = two_libraries
+        self._activate(config_path, "Second")
+        full = shutil.disk_usage(drive)._replace(free=0)
+        usage = shutil.disk_usage
+        monkeypatch.setattr(
+            startup_checks_module.shutil,
+            "disk_usage",
+            lambda path: full if Path(path).name == "second" else usage(path),
+        )
+
+        with pytest.raises(StartupCheckError, match="Insufficient disk space"):
+            Server(str(config_path))
+
+
 class TestTheRecoveryReport:
     """Every way the active library can fail to open reaches the recovery path.
 
@@ -2563,6 +2710,251 @@ class TestOpeningTheRegisteredVault:
         assert not os.path.exists(vault_path), "the replacement is made by the open"
         # Without this the new vault would be refused for carrying no fingerprint.
         assert double._hub_bootstrap.library.vault_uuid is None
+
+
+class TestALibraryThisStartRegisteredThatWillNotOpen:
+    """The failed start takes its own registration back.
+
+    Left active, it won over the folder chosen next: every later start opened
+    the same broken library again, whatever the config said.
+    """
+
+    @staticmethod
+    def _config(tmp_path, folder):
+        """Point the one config beside the hub at *folder*, as setup does."""
+        config_path = tmp_path / "server-config.json"
+        config_path.write_text(
+            json.dumps({"image_root": str(folder), "disable_background_workers": True})
+        )
+        return str(config_path)
+
+    @staticmethod
+    def _rows(tmp_path):
+        hub = HubDatabase(str(tmp_path / "hub.db"))
+        try:
+            return {
+                library.path: (library.attached, library.is_active)
+                for library in LibraryRegistry(hub).list_libraries(
+                    include_detached=True
+                )
+            }
+        finally:
+            hub.close()
+
+    def test_the_next_start_opens_the_folder_chosen_instead(self, tmp_path):
+        broken = str(tmp_path / "broken")
+        chosen = str(tmp_path / "chosen")
+        vault = make_pre_alembic_vault(broken)
+        with pytest.raises(UnusableVaultError):
+            Server(self._config(tmp_path, broken))
+
+        with Server(self._config(tmp_path, chosen)) as server:
+            assert server.vault.image_root == chosen
+            assert server.library_registry.active_library().path == chosen
+
+        assert os.path.exists(vault), "the folder keeps its database"
+
+    def test_a_first_start_that_ran_out_of_disk_can_be_repeated(
+        self, tmp_path, monkeypatch
+    ):
+        """It leaves a database without a table, and that holds nothing to keep."""
+        folder = str(tmp_path / "library")
+        config_path = self._config(tmp_path, folder)
+
+        def disk_full(*_args, **_kwargs):
+            raise OperationalError(
+                "CREATE TABLE", {}, sqlite3.OperationalError("disk is full")
+            )
+
+        with monkeypatch.context() as patched:
+            patched.setattr("alembic.command.upgrade", disk_full)
+            with pytest.raises(Exception, match="disk is full"):
+                Server(config_path)
+        with closing(sqlite3.connect(os.path.join(folder, "vault.db"))) as left:
+            assert left.execute("SELECT 1 FROM sqlite_master").fetchone() is None
+
+        with Server(config_path) as server:
+            assert server.library_registry.active_library().path == folder
+
+        assert not any(n.startswith("vault.db.unusable-") for n in os.listdir(folder))
+
+    def test_an_empty_database_beside_pictures_is_not_in_the_way_of_their_import(
+        self, tmp_path
+    ):
+        """The import builds its own database and then gives it this name."""
+        folder = tmp_path / "library"
+        folder.mkdir()
+        (folder / "holiday.jpg").write_bytes(b"not really a jpeg")
+        (folder / "vault.db").touch()
+
+        with Server(self._config(tmp_path, folder)) as server:
+            library = server.library_registry.active_library()
+            assert library.pending_import_at is not None
+
+        assert not (folder / "vault.db").exists()
+        assert any(n.startswith("vault.db.unusable-") for n in os.listdir(folder))
+
+    def test_starting_over_in_the_same_folder_still_works(self, tmp_path, monkeypatch):
+        """The other answer to the same question: a new database there."""
+        folder = str(tmp_path / "broken")
+        make_pre_alembic_vault(folder)
+        config_path = self._config(tmp_path, folder)
+        with pytest.raises(UnusableVaultError):
+            Server(config_path)
+        monkeypatch.setenv(VAULT_RECREATE_ENV, "1")
+
+        with Server(config_path) as server:
+            assert server.vault.image_root == folder
+            # Revived by this start, so it has to be made active again.
+            assert server.library_registry.active_library().path == folder
+
+        assert self._rows(tmp_path) == {folder: (True, True)}
+        assert any(n.startswith("vault.db.unusable-") for n in os.listdir(folder))
+
+    def test_the_same_folder_again_finishes_an_approved_identity_import(
+        self, tmp_path, monkeypatch
+    ):
+        """The first start copied the tokens and stamped the vault, then failed.
+
+        A new registration for the folder would leave them bound to the old one.
+        """
+        folder = str(tmp_path / "library")
+        os.makedirs(folder, mode=0o700)
+        vault = VaultDatabase(os.path.join(folder, "vault.db"))
+        vault.run_task(
+            lambda session: (
+                session.add(User(id=1, username="owner", password_hash="a-hash")),
+                session.flush(),
+                session.add(
+                    UserToken(
+                        user_id=1,
+                        token_hash=bcrypt.hash("test-old-token"),
+                        token_prefix="test-old",
+                        scope="ALL",
+                    )
+                ),
+                session.commit(),
+            )
+        )
+        vault.close()
+        config_path = self._config(tmp_path, folder)
+
+        def fail(connection, path, **kwargs):
+            """As a full disk does: the rows are gone, the VACUUM fails."""
+            connection.exec_driver_sql("DELETE FROM usertoken")
+            connection.exec_driver_sql("DELETE FROM user")
+            connection.commit()
+            raise PortableIdentityScrubError("simulated: disk is full")
+
+        with monkeypatch.context() as patched:
+            patched.setattr(bootstrap_module, "sanitize_vault_connection", fail)
+            with pytest.raises(PortableIdentityScrubError):
+                Server(config_path, legacy_identity_prompt=lambda library: True)
+        assert self._rows(tmp_path) == {folder: (False, False)}
+        stamped = read_vault_uuid(folder)
+        assert stamped
+
+        with Server(config_path, legacy_identity_prompt=lambda library: True) as server:
+            library = server.library_registry.active_library()
+            assert (library.path, library.uuid) == (folder, stamped)
+            assert library.identity_migration_state == "complete"
+            client = TestClient(server.api)
+            login = client.post("/login", json={"token": "test-old-token"})
+            assert login.status_code == 200
+            assert client.get("/api/v1/pictures").status_code == 200
+
+    def test_a_library_registered_before_this_start_is_kept(self, tmp_path):
+        folder = str(tmp_path / "library")
+        make_pre_alembic_vault(folder)
+        hub = HubDatabase(str(tmp_path / "hub.db"))
+        LibraryRegistry(hub).attach(folder, "Mine")
+        hub.close()
+
+        with pytest.raises(UnusableVaultError):
+            Server(self._config(tmp_path, tmp_path / "elsewhere"))
+
+        assert self._rows(tmp_path) == {folder: (True, True)}
+
+    def test_a_library_that_opened_is_kept_when_start_up_fails_later(
+        self, tmp_path, monkeypatch
+    ):
+        opened = []
+        open_vault = Server._open_registered_vault
+
+        def remember(self):
+            opened.append(open_vault(self))
+            return opened[-1]
+
+        def fail(self, *args, **kwargs):
+            raise RuntimeError("simulated: a later step failed")
+
+        monkeypatch.setattr(Server, "_open_registered_vault", remember)
+        monkeypatch.setattr("pixlstash.server.AuthService.__init__", fail)
+        folder = str(tmp_path / "library")
+
+        with pytest.raises(RuntimeError, match="a later step failed"):
+            Server(self._config(tmp_path, folder))
+
+        # The constructor raised, so nobody else can close it.
+        [vault] = opened
+        vault.close()
+        assert self._rows(tmp_path) == {folder: (True, True)}
+
+    def test_an_unfinished_first_import_is_left_for_the_next_start_to_clear(
+        self, tmp_path, monkeypatch
+    ):
+        """That start removes its temporary database, which needs the row."""
+        pictures = tmp_path / "pictures"
+        pictures.mkdir()
+        (pictures / "holiday.jpg").write_bytes(b"not really a jpeg")
+
+        def fail(self, *args, **kwargs):
+            raise sqlalchemy_operational_error("database or disk is full")
+
+        with monkeypatch.context() as patched:
+            patched.setattr(Server, "build_vault", fail)
+            with pytest.raises(OperationalError):
+                Server(self._config(tmp_path, pictures))
+        (pictures / registry_module.TEMP_VAULT_FILENAME).write_bytes(b"half written")
+        chosen = str(tmp_path / "chosen")
+
+        result = bootstrap_hub(chosen, str(tmp_path / "hub.db"))
+        try:
+            assert result.library.path == chosen
+        finally:
+            result.engine.close()
+            result.hub.close()
+
+        assert os.listdir(pictures) == ["holiday.jpg"]
+        assert self._rows(tmp_path) == {chosen: (True, True)}
+
+    def test_a_replacement_gives_way_to_the_missing_library_again(
+        self, tmp_path, monkeypatch
+    ):
+        """The recovery screen says nothing was changed, and offers it again."""
+        missing = make_vault(str(tmp_path / "missing"))
+        conn = sqlite3.connect(os.path.join(missing, "vault.db"))
+        conn.execute("UPDATE library_settings SET library_uuid = ?", (GONE_UUID,))
+        conn.commit()
+        conn.close()
+        hub = HubDatabase(str(tmp_path / "hub.db"))
+        missing_uuid = LibraryRegistry(hub).attach(missing, "Missing").uuid
+        hub.close()
+        shutil.rmtree(missing)
+        broken = str(tmp_path / "broken")
+        make_pre_alembic_vault(broken)
+        monkeypatch.setenv(LIBRARY_REPLACE_ENV, missing_uuid)
+
+        with pytest.raises(UnusableVaultError):
+            Server(self._config(tmp_path, broken))
+
+        assert self._rows(tmp_path) == {
+            missing: (True, True),
+            broken: (False, False),
+        }
+        chosen = str(tmp_path / "chosen")
+        with Server(self._config(tmp_path, chosen)) as server:
+            assert server.vault.image_root == chosen
 
 
 class TestLegacyAndRegistryReadsAreChecked:

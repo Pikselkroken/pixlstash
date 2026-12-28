@@ -9,15 +9,19 @@ See docs/backend_architecture.md §13.
 """
 
 import os
+import shutil
 import sqlite3
+import sys
 import threading
 import time
 from concurrent.futures import wait
 from contextlib import closing
+from pathlib import Path
 
 import pytest
 from alembic import command
 
+from pixlstash import database
 from pixlstash.database import (
     SQLITE_BUSY_TIMEOUT_S,
     SQLITE_CACHE_SIZE_KIB,
@@ -27,6 +31,7 @@ from pixlstash.database import (
     VaultDatabase,
     create_configured_engine,
 )
+from pixlstash.services.restore import schema_upgrade
 from pixlstash.services.restore.schema_upgrade import _alembic_config
 from pixlstash.utils.sqlite_uri import sqlite_url
 from tests.utils import URI_HOSTILE_FOLDER
@@ -267,6 +272,40 @@ def test_snapshot_upgrade_url_survives_uri_characters(tmp_path):
     command.upgrade(_alembic_config(sqlite_url(snapshot)), "head")
 
     assert os.listdir(tmp_path) == [URI_HOSTILE_FOLDER]
+    with closing(sqlite3.connect(snapshot)) as probe:
+        assert probe.execute("SELECT version_num FROM alembic_version").fetchone()
+
+
+@pytest.fixture
+def installed_in_a_percent_folder(tmp_path, monkeypatch):
+    """Run the migrations from an install folder with a ``%`` in its name."""
+    source = Path(database.__file__).parent
+    package = tmp_path / "100% app" / "pixlstash"
+    ini, migrations = package / "alembic.ini", package / "migrations"
+    shutil.copytree(source / "migrations", migrations)
+    shutil.copy(source / "alembic.ini", ini)
+    monkeypatch.setattr(database, "__file__", str(package / "database.py"))
+    # Not through __file__: this function caches its answer for the process.
+    monkeypatch.setattr(schema_upgrade, "_alembic_paths", lambda: (ini, migrations))
+    # env.py puts the folder it runs from on sys.path.
+    monkeypatch.setattr(sys, "path", [*sys.path])
+
+
+@pytest.mark.usefixtures("installed_in_a_percent_folder")
+def test_vault_opens_when_the_install_folder_has_a_percent_sign(tmp_path):
+    db = VaultDatabase(str(tmp_path / "vault.db"))
+    try:
+        assert _pragma(db._engine, "journal_mode") == "wal"
+    finally:
+        db.close()
+
+
+@pytest.mark.usefixtures("installed_in_a_percent_folder")
+def test_snapshot_upgrades_when_the_install_folder_has_a_percent_sign(tmp_path):
+    snapshot = tmp_path / "snapshot.sqlite"
+
+    command.upgrade(_alembic_config(sqlite_url(snapshot)), "head")
+
     with closing(sqlite3.connect(snapshot)) as probe:
         assert probe.execute("SELECT version_num FROM alembic_version").fetchone()
 
