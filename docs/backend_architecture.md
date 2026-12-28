@@ -15467,6 +15467,14 @@ translates.
   id whose picture is deleted or no longer carries the person's face; none left
   means no reference cluster. `is_centre` marks the face it was picked round
   (at most one; `reference_centre_id`), so the view ranks it against that face.
+- **It is the person's reference set too.** Picking one (`PUT
+  /characters/{id}/reference-cluster`) adds its pictures to the person's
+  reference set, made when they have none, through
+  `services/picture_set_members.add_members`, the same add as `POST
+  /picture_sets/{id}/members`: stacks come in whole, a smart set keeps them,
+  projects follow, and the add is undoable. Nothing is taken out of the set,
+  and a locked set is left as it is (logged). So Edit person and Train a LoRA,
+  which read the reference set, show and train on the cluster.
 - **Steering.** `select_reference_faces_for_character` returns the person's
   faces on the reference cluster, most central first, capped at `max_refs`,
   before its star rules; so sheet ranking, the Sheets step's reference strip,

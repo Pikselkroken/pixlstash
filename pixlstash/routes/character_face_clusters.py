@@ -17,7 +17,12 @@ from fastapi import APIRouter, HTTPException, Query, Request
 from pydantic import BaseModel, Field
 
 from pixlstash.event_types import EventType
-from pixlstash.services import face_clusters
+from pixlstash.pixl_logging import get_logger
+from pixlstash.services import face_clusters, operation_log_service
+from pixlstash.services.picture_set_members import add_members
+
+logger = get_logger(__name__)
+
 
 MAX_REFERENCE_CLUSTER = 5000
 MAX_SEEDS = 500
@@ -375,10 +380,61 @@ def create_router(server) -> APIRouter:
             ) from exc
         if stored is None:
             raise HTTPException(status_code=404, detail=f"No character {id}.")
+        origin_client_id = getattr(request.state, "origin_client_id", None)
+        if stored:
+            _fill_reference_set(request, id, stored, origin_client_id)
         server.vault.notify(
             EventType.CHANGED_CHARACTERS,
-            {"origin_client_id": getattr(request.state, "origin_client_id", None)},
+            {"origin_client_id": origin_client_id},
         )
         return ReferenceCluster(picture_ids=stored)
+
+    def _fill_reference_set(request, character_id, picture_ids, origin_client_id):
+        """The reference cluster is the person's reference set too: its pictures
+        are added to that set (nothing is taken out), undoable like any add.
+
+        A locked reference set is left as it is; the cluster is still kept.
+        """
+        set_id = face_clusters.reference_set_id(server.vault, character_id)
+        if set_id is None:
+            return
+        set_name: list[str] = []
+        try:
+            added, _operation = operation_log_service.run_recorded_metadata_task(
+                server.vault,
+                add_members,
+                set_id,
+                picture_ids,
+                set_name,
+                op_type="picture_sets.members.add",
+                picture_ids=picture_ids,
+                expand_stacks=True,
+                summary=lambda _before, after: (
+                    f"Added {len(after)} picture{'' if len(after) == 1 else 's'} "
+                    "to the reference set"
+                    if after
+                    else None
+                ),
+                **operation_log_service.request_context(request),
+            )
+        except HTTPException as exc:
+            logger.warning(
+                "Reference set %s of character %s was not filled from its "
+                "reference cluster: %s",
+                set_id,
+                character_id,
+                exc.detail,
+            )
+            return
+        if added:
+            server.vault.notify(
+                EventType.CHANGED_PICTURES,
+                {
+                    "picture_ids": picture_ids,
+                    "source": "ui",
+                    "origin_client_id": origin_client_id,
+                    "change_kind": "updated",
+                },
+            )
 
     return router

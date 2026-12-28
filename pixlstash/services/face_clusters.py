@@ -46,7 +46,13 @@ import numpy as np
 from scipy.cluster.hierarchy import fcluster, linkage
 from sqlmodel import Session, delete, select
 
-from pixlstash.db_models import Character, CharacterReferenceMember, Face, Picture
+from pixlstash.db_models import (
+    Character,
+    CharacterReferenceMember,
+    Face,
+    Picture,
+    PictureSet,
+)
 from pixlstash.pixl_logging import get_logger
 
 logger = get_logger(__name__)
@@ -653,6 +659,26 @@ def save_reference_cluster(
     if isinstance(stored, NotThePersonsFace):
         raise stored
     return stored
+
+
+def _reference_set_in_session(session: Session, character_id: int) -> int | None:
+    character = session.get(Character, character_id)
+    if character is None:
+        return None
+    if character.reference_picture_set_id is None:
+        reference = PictureSet(name="reference_pictures", description=character.name)
+        session.add(reference)
+        session.flush()
+        character.reference_picture_set_id = reference.id
+        session.add(character)
+        session.commit()
+    return int(character.reference_picture_set_id)
+
+
+def reference_set_id(vault, character_id: int) -> int | None:
+    """The person's reference set, made as a new person's is when they have
+    none; None when there is no such person. On the vault's writer."""
+    return vault.db.run_task(_reference_set_in_session, character_id)
 
 
 def most_central(rows: list, vector_of) -> list:

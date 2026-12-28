@@ -2578,6 +2578,12 @@ def test_a_reference_cluster_chooses_the_reference_faces(client):
     put = client.put(cluster_url, json={"picture_ids": b_ids})
     assert put.status_code == 200, put.text
     assert put.json()["picture_ids"] == sorted(b_ids)
+    # The reference cluster is the person's reference set too: what Edit
+    # person and Train a LoRA read.
+    character = client.get(f"{API_PREFIX}/characters/{character_id}").json()
+    set_id = character["reference_picture_set_id"]
+    members = client.get(f"{API_PREFIX}/picture_sets/{set_id}/members").json()
+    assert set(b_ids) <= set(members["picture_ids"])
     refs = client.get(refs_url).json()["reference_picture_ids"]
     assert set(refs) == set(b_ids) and refs[0] == b_centre
 

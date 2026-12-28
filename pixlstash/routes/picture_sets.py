@@ -33,6 +33,7 @@ from pixlstash.services import operation_log_service
 from pixlstash.services.comfyui_service import cancel_runs
 from pixlstash.services.layout_move_service import rename_entity_folders
 from pixlstash.services.picture_set_tree import lift_children, validate_parent
+from pixlstash.services.picture_set_members import add_members
 from pixlstash.services.project_membership_service import (
     picture_set_project_ids,
     reconcile_entity_projects_change,
@@ -2281,48 +2282,7 @@ def create_router(server) -> APIRouter:
         set_name: list[str] = []
 
         def bulk_add(session, set_id, picture_ids):
-            picture_set = session.get(PictureSet, set_id)
-            if not picture_set:
-                return None
-            set_name.append(picture_set.name)
-            # Membership of a locked set is frozen - no additions until unlocked.
-            enforce_set_not_locked(session, picture_set, "add pictures to a locked set")
-            # Sets are atomic for stacks: pull in every member of any stack.
-            picture_ids = expand_picture_ids_to_stacks(session, picture_ids)
-            existing = set(
-                session.exec(
-                    select(PictureSetMember.picture_id).where(
-                        PictureSetMember.set_id == set_id
-                    )
-                ).all()
-            )
-            added = 0
-            added_ids: list[int] = []
-            for pic_id in picture_ids:
-                if pic_id in existing:
-                    continue
-                pic = session.get(Picture, pic_id)
-                if not pic or pic.deleted:
-                    continue
-                session.add(PictureSetMember(set_id=set_id, picture_id=pic_id))
-                added_ids.append(pic_id)
-                existing.add(pic_id)
-                added += 1
-            # A smart set keeps the owner's adds over its filter (#2148),
-            # also of pictures its filter had already put in.
-            record_hand_edit(picture_set, added=added_ids)
-            claim_rows_in_session(session, picture_set, picture_ids)
-            session.add(picture_set)
-            # Issue #125: propagate to every project the set belongs to, not just
-            # the primary FK.
-            reconcile_entity_projects_change(
-                session,
-                picture_ids=added_ids,
-                ensure_project_ids=picture_set_project_ids(session, set_id),
-                remove_project_ids=[],
-            )
-            session.flush()
-            return added
+            return add_members(session, set_id, picture_ids, set_name)
 
         added, operation = operation_log_service.run_recorded_metadata_task(
             server.vault,
