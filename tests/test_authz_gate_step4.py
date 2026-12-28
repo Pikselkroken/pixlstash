@@ -32,6 +32,7 @@ import json
 import os
 import tempfile
 import types
+from concurrent.futures import Future
 
 import pytest
 from fastapi import APIRouter, Depends, FastAPI, Query, Request
@@ -1007,8 +1008,12 @@ def test_integration_cross_object_ids_follow_the_named_objects_scope(env, monkey
     # The pipeline consumes both columns written by hand below, which would
     # empty one between two reads: face extraction finishing on pic A takes its
     # pending character, and the source-likeness task its source picture.
+    nothing_pending = Future()
+    nothing_pending.set_result(False)
     monkeypatch.setattr(
-        server.vault, "_process_pending_character_assignments", lambda ids: None
+        server.vault,
+        "_process_pending_character_assignments",
+        lambda ids: nothing_pending,
     )
     server.vault._planner_work_finders.pop(TaskType.SOURCE_FACE_LIKENESS)
     server.vault._work_planner.detach_finders([TaskType.SOURCE_FACE_LIKENESS])
