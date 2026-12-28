@@ -187,9 +187,9 @@ def _reap_staging_sessions(server, now_ms: Optional[int] = None) -> None:
     """Evict stale/finished staging sessions and remove their staging dirs.
 
     * A session whose background import is still running is never touched.
-    * A finished (completed/failed/cancelled) session is popped once it has been
-      idle past ``_STAGING_TERMINAL_GRACE_S`` (leaving a window for a final
-      status poll).
+    * A finished (completed/failed/cancelled) session is popped once
+      ``_STAGING_TERMINAL_GRACE_S`` has passed since its import ended and since
+      its last poll (leaving a window for a final status poll).
     * Any other session (e.g. opened but never committed) is popped once idle
       past ``_STAGING_SESSION_TTL_S``.
 
@@ -207,8 +207,16 @@ def _reap_staging_sessions(server, now_ms: Optional[int] = None) -> None:
         if status_value in ("pending", "running"):
             # Active import - never reap it out from under the running task.
             continue
-        idle_ms = now_ms - int(session.get("last_update_epoch_ms") or 0)
+        last_ms = int(session.get("last_update_epoch_ms") or 0)
         terminal = status_value in ("completed", "failed", "cancelled")
+        if terminal:
+            if task.completed_at is None:
+                # Its end is being recorded right now.
+                continue
+            # A poll of a running import does not touch the session, so after a
+            # long import the last update is as old as the commit.
+            last_ms = max(last_ms, int(task.completed_at.timestamp() * 1000))
+        idle_ms = now_ms - last_ms
         if terminal and idle_ms > _STAGING_TERMINAL_GRACE_S * 1000:
             reason = f"finished import (status={status_value})"
         elif idle_ms > _STAGING_SESSION_TTL_S * 1000:

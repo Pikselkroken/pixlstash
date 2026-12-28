@@ -22,6 +22,7 @@ import tempfile
 import threading
 import time
 import zipfile
+from datetime import timedelta
 
 import pytest
 from fastapi import HTTPException
@@ -1933,6 +1934,39 @@ def test_reaper_keeps_fresh_session(owner_server):
     # A just-opened session is within TTL and must survive the reaper.
     import_mod._reap_staging_sessions(srv)
     assert staging_id in srv.staging_sessions, "Fresh session must not be evicted"
+
+
+def test_a_long_import_that_just_ended_answers_its_next_poll(owner_server):
+    """The grace of a finished import starts when it ends. A poll of a running
+    import does not touch the session, so its last update can be much older."""
+    srv, client = owner_server
+
+    def open_session():
+        r = client.post(f"{API}/pictures/import/staging", json={"total_files": 1})
+        assert r.status_code == 200, r.text
+        return r.json()["staging_id"]
+
+    staging_id = open_session()
+    r = client.post(
+        f"{API}/pictures/import/staging/{staging_id}/files",
+        files=[("file", ("long.png", _png_bytes((9, 81, 27)), "image/png"))],
+    )
+    assert r.status_code == 200, r.text
+    r = client.post(f"{API}/pictures/import/staging/{staging_id}/commit", json={})
+    assert r.status_code == 200, r.text
+    session = srv.staging_sessions[staging_id]
+    assert session["task"]._done_event.wait(30)
+
+    past_grace_s = import_routes._STAGING_TERMINAL_GRACE_S + 60
+    session["last_update_epoch_ms"] = int((time.time() - past_grace_s) * 1000)
+    open_session()
+    assert _wait_for_stage(client, staging_id)["stage"] == "completed"
+
+    # Past the grace since both its end and its last poll, it goes.
+    session["last_update_epoch_ms"] = int((time.time() - past_grace_s) * 1000)
+    session["task"].completed_at -= timedelta(seconds=past_grace_s)
+    open_session()
+    assert staging_id not in srv.staging_sessions
 
 
 def test_a_finished_one_shot_import_is_dropped_after_its_last_poll(owner_server):
