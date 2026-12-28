@@ -23,6 +23,7 @@ from pixlstash.services.smart_sets import (
     apply_members_in_session,
     member_changes_in_session,
     normalise_filter,
+    reads_members,
     smart_sets_to_refresh_in_session,
 )
 
@@ -169,30 +170,36 @@ def _refresh_smart_sets_locked(
     # ponytail: a fixed pass count, so sets naming each other cannot loop; a
     # chain deeper than this catches up on the next library event.
     targets = list(set_ids) if set_ids is not None else None
+    up_to_date: set[int] = set()
     for _ in range(MAX_PASSES):
         rows = vault.db.run_immediate_read_task(
             smart_sets_to_refresh_in_session, targets
         )
         changed_this_pass: list[int] = []
         for set_id, query, project_ids in rows:
+            # Only members change during a refresh, and with them which pictures
+            # are in a set's projects. Any other rule matches what it matched.
+            if set_id in up_to_date and not project_ids and not reads_members(query):
+                continue
             refusal_key = (vault.library_uuid, set_id)
             try:
                 ids = rule_picture_ids(server, query, project_ids)
-                # Compared in a read first: a write holds up every other save,
-                # and most refreshes change nothing. The write compares again,
-                # as the set may have changed since.
-                if any(
-                    vault.db.run_immediate_read_task(
-                        member_changes_in_session, set_id, ids, project_ids
-                    )
-                ):
+                # Compared in a read: a write holds up every other save, and
+                # most refreshes change nothing. The write gets only the
+                # difference, and checks that much again.
+                joining, leaving = vault.db.run_immediate_read_task(
+                    member_changes_in_session, set_id, ids, project_ids
+                )
+                if joining or leaving:
                     changed_this_pass += vault.db.run_task(
                         apply_members_in_session,
                         set_id,
-                        ids,
+                        joining,
                         project_ids,
+                        leaving,
                         priority=DBPriority.IMMEDIATE,
                     )
+                up_to_date.add(set_id)
                 _refused.pop(refusal_key, None)
             except HTTPException as exc:
                 # Logged once for this rule: the save check's reason alone

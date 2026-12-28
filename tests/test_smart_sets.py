@@ -30,6 +30,7 @@ from pixlstash.db_models import (
     PictureProjectMember,
     PictureSet,
     PictureSetMember,
+    PictureStack,
     Project,
     Tag,
 )
@@ -62,6 +63,31 @@ def env():
             yield server, client
 
 
+@pytest.fixture
+def no_timed_refresh(env, monkeypatch):
+    """Only the test itself refreshes.
+
+    The module's refresher runs passes of its own, in whichever library is open
+    when its timer fires, and that can be the event of an earlier test. Keep it
+    out: no new events reach it, a pending pass is dropped, a running one ends.
+    The next event after the test schedules a pass as usual.
+    """
+    server, _ = env
+    refresher = server.smart_set_refresher
+    monkeypatch.setattr(server, "smart_set_refresher", None)
+    deadline = time.monotonic() + 10
+    while True:
+        with refresher._lock:
+            if refresher._timer is not None:
+                refresher._timer.cancel()
+                refresher._timer = None
+            refresher._rerun = False
+            if not refresher._running:
+                break
+        assert time.monotonic() < deadline, "the module's refresh pass never ended"
+        time.sleep(0.01)
+
+
 def _pictures(server, tag, scores):
     """One picture per score, each tagged ``tag``; their ids in order."""
 
@@ -90,6 +116,21 @@ def _pictures(server, tag, scores):
 def _set_score(server, picture_id, score):
     def write(session):
         session.get(Picture, picture_id).score = score
+        session.commit()
+
+    server.vault.db.run_task(write)
+
+
+def _stack(server, *picture_ids):
+    """Stack the pictures in the database: the route also evens out their
+    projects and sets."""
+
+    def write(session):
+        stack = PictureStack()
+        session.add(stack)
+        session.flush()
+        for picture_id in picture_ids:
+            session.get(Picture, picture_id).stack_id = stack.id
         session.commit()
 
     server.vault.db.run_task(write)
@@ -317,6 +358,39 @@ def test_a_refresh_writes_only_when_a_picture_joins_or_leaves(env, monkeypatch, 
     assert _members(client, set_id) == {a, b}
 
 
+@pytest.mark.parametrize("size", [20, 200])
+def test_the_write_of_a_refresh_looks_up_only_what_changed(
+    env, monkeypatch, no_timed_refresh, caplog, size
+):
+    """Its cost follows what changed, not the size of the set."""
+    server, client = env
+    tag = f"smart-write-{size}"
+    leaves, joins, *others = _pictures(server, tag, [5, 1] + [5] * (size - 2))
+    set_id = _smart(client, tag, f"tag={tag}&min_score=4")
+    looked_up = set()
+
+    def record(_conn, _cursor, statement, parameters, *_args):
+        if statement.startswith("INSERT INTO _pixlstash_"):
+            looked_up.update(pid for (pid,) in parameters)
+
+    write = smart_set_refresher.apply_members_in_session
+
+    def recorded(session, *args):
+        connection = session.connection()
+        event.listen(connection, "before_cursor_execute", record)
+        try:
+            return write(session, *args)
+        finally:
+            event.remove(connection, "before_cursor_execute", record)
+
+    monkeypatch.setattr(smart_set_refresher, "apply_members_in_session", recorded)
+    _set_score(server, leaves, 1)
+    _set_score(server, joins, 5)
+    _refresh(server, caplog, set_id)
+    assert looked_up == {leaves, joins}
+    assert _members(client, set_id) == {joins, *others}
+
+
 def test_adding_by_hand_loads_only_the_rows_it_claims(env):
     server, client = env
     claimed, *others = _pictures(server, "smart-claim-rows", [5] * 20)
@@ -378,6 +452,74 @@ def test_a_smart_set_follows_a_smart_set_its_filter_names(env):
     refresh_smart_sets(server, [inner])
     assert _members(client, inner) == {a, b}
     assert _members(client, outer) == {a, b}
+
+
+def test_a_refresh_runs_a_rule_once_when_no_member_can_change_it(
+    env, monkeypatch, no_timed_refresh
+):
+    """Every rule run is a listing, and a pass that changed a set is followed
+    by another."""
+    server, client = env
+    (a,) = _pictures(server, "smart-once", [1])
+    rule = "tag=smart-once&min_score=4"
+    set_id = _smart(client, "Once", rule)
+    evaluate = smart_set_refresher.rule_picture_ids
+    runs = []
+
+    def recorded(server_, query, project_ids):
+        runs.append(query)
+        return evaluate(server_, query, project_ids)
+
+    monkeypatch.setattr(smart_set_refresher, "rule_picture_ids", recorded)
+    _set_score(server, a, 5)
+    refresh_smart_sets(server)
+    assert _members(client, set_id) == {a}
+    assert runs.count(rule) == 1
+
+
+@pytest.mark.parametrize(
+    ("rule", "names"),
+    [("character_id=UNASSIGNED", "set_id"), ("inbox=all", "set_ids")],
+)
+def test_a_rule_that_reads_members_follows_a_set_refreshed_after_it(env, rule, names):
+    """A picture that joins a later set is in a set now, so it leaves the set of
+    unassigned pictures, and with that the set whose rule names that one."""
+    server, client = env
+    tag = f"smart-later-{uuid.uuid4().hex}"
+    (a,) = _pictures(server, tag, [1])
+    matches = f"tag={tag}&min_score=4"
+    unassigned = _smart(client, "Unassigned", f"{matches}&{rule}")
+    named = _smart(client, "Its pictures", f"{matches}&{names}={unassigned}")
+    later = _smart(client, "Later", matches)
+
+    _set_score(server, a, 5)
+    refresh_smart_sets(server)
+    assert _members(client, later) == {a}
+    assert _members(client, unassigned) == set()
+    assert _members(client, named) == set()
+
+
+def test_a_set_follows_a_picture_that_a_later_set_brings_into_its_project(env):
+    """A picture joins a set with its whole stack, and the set's projects with
+    it: a rule matched in one of those projects can match more after that."""
+    server, client = env
+    (scored,) = _pictures(server, "smart-brings", [1])
+    (mate,) = _pictures(server, "smart-brought", [1])
+    project = client.post("/projects", json={"name": "Brought"}).json()["id"]
+    r = client.patch(
+        "/pictures/project", json={"picture_ids": [scored], "project_id": project}
+    )
+    assert r.status_code == 200, r.text
+    follows = _smart(client, "Follows", "tag=smart-brought", project_ids=[project])
+    brings = _smart(
+        client, "Brings", "tag=smart-brings&min_score=4", project_ids=[project]
+    )
+
+    _stack(server, scored, mate)
+    _set_score(server, scored, 5)
+    refresh_smart_sets(server)
+    assert _members(client, brings) == {scored, mate}
+    assert _members(client, follows) == {scored, mate}
 
 
 def test_putting_back_a_removed_picture_lets_the_filter_keep_it(env):
@@ -623,29 +765,12 @@ def test_the_set_list_says_why_the_refresh_refused_a_stored_rule(env):
 
 
 def test_a_refused_rule_is_logged_once_in_each_library(
-    env, caplog, tmp_path, monkeypatch
+    env, caplog, tmp_path, no_timed_refresh
 ):
     """Set ids start again in each library, so a set with the same id and rule
     in another library is another set: its refusal is logged there too, and
     each line names its library."""
     server, _ = env
-    # The module's refresher runs passes of its own, in whichever library is
-    # open when its timer fires. Keep it out while this test switches library:
-    # no new events reach it, a pending pass is dropped, a running one ends.
-    # The next event after the test schedules a pass as usual.
-    refresher = server.smart_set_refresher
-    monkeypatch.setattr(server, "smart_set_refresher", None)
-    deadline = time.monotonic() + 10
-    while True:
-        with refresher._lock:
-            if refresher._timer is not None:
-                refresher._timer.cancel()
-                refresher._timer = None
-            refresher._rerun = False
-            if not refresher._running:
-                break
-        assert time.monotonic() < deadline, "the module's refresh pass never ended"
-        time.sleep(0.01)
     refused = "tag=smart-refused-library&tag_confidence_below=hat%3A1.5"
 
     def add_refused_set(session, set_id=None):
@@ -957,30 +1082,35 @@ def test_a_pass_writes_nothing_once_the_sets_projects_changed(env, monkeypatch, 
     assert server.vault.db.run_task(projects_of_late) == {old}
 
 
+@pytest.mark.parametrize("step", ["rule_picture_ids", "member_changes_in_session"])
 def test_a_picture_taken_out_of_the_sets_project_during_a_pass_stays_out(
-    env, monkeypatch, caplog
+    env, monkeypatch, no_timed_refresh, caplog, step
 ):
-    """A pass matches the rule in the set's projects before it writes. A
-    picture taken out of them in between must not join the set, or go back
-    into the project with it."""
+    """A pass matches the rule in the set's projects and compares the members
+    before it writes. A picture taken out of the projects after either step
+    must not join the set, or go back into the project with it. A picture of
+    its stack that is in the Scrapheap stays in the project, and does not count."""
     server, client = env
-    (taken,) = _pictures(server, "smart-taken-out", [1])
-    project = client.post("/projects", json={"name": "Taken out"}).json()["id"]
+    tag = f"smart-taken-out-{step}"
+    taken, scrapped = _pictures(server, tag, [1, 1])
+    project = client.post("/projects", json={"name": tag}).json()["id"]
     r = client.patch(
-        "/pictures/project", json={"picture_ids": [taken], "project_id": project}
+        "/pictures/project",
+        json={"picture_ids": [taken, scrapped], "project_id": project},
     )
     assert r.status_code == 200, r.text
-    set_id = _smart(
-        client, "Taken out", "tag=smart-taken-out&min_score=4", project_ids=[project]
-    )
+    _stack(server, taken, scrapped)
+    r = client.delete(f"/pictures/{scrapped}")
+    assert r.status_code == 200, r.text
+    set_id = _smart(client, tag, f"tag={tag}&min_score=4", project_ids=[project])
     assert _members(client, set_id) == set()
     _set_score(server, taken, 5)
 
-    evaluate = smart_set_refresher.rule_picture_ids
+    run_step = getattr(smart_set_refresher, step)
     taken_out = []
 
-    def evaluate_then_take_out(server_, query, project_ids):
-        found = evaluate(server_, query, project_ids)
+    def take_out_after(*args):
+        found = run_step(*args)
         if not taken_out:
             taken_out.append(True)
             r = client.patch(
@@ -990,7 +1120,7 @@ def test_a_picture_taken_out_of_the_sets_project_during_a_pass_stays_out(
             assert r.status_code == 200, r.text
         return found
 
-    monkeypatch.setattr(smart_set_refresher, "rule_picture_ids", evaluate_then_take_out)
+    monkeypatch.setattr(smart_set_refresher, step, take_out_after)
     _refresh(server, caplog, set_id)
 
     def projects_of_taken(session):
@@ -1037,6 +1167,71 @@ def test_a_set_locked_during_a_pass_keeps_its_members(env, monkeypatch, caplog):
     _refresh(server, caplog, set_id)
     assert len(changes_found) == 1
     assert _members(client, set_id) == {a}
+
+
+def _take_out(session, set_id, _leaves, joins):
+    picture_set = session.get(PictureSet, set_id)
+    picture_set.smart = {**picture_set.smart, "removed": [joins]}
+
+
+def _add_by_hand(session, set_id, _leaves, joins):
+    session.add(PictureSetMember(set_id=set_id, picture_id=joins, smart_auto=False))
+
+
+def _claim(session, set_id, leaves, _joins):
+    session.get(PictureSetMember, (set_id, leaves)).smart_auto = False
+
+
+@pytest.mark.parametrize(
+    ("by_hand", "expected"),
+    [
+        # smart_auto of the leaving and of the joining picture's row; None is no row.
+        (_take_out, (None, None)),
+        (_add_by_hand, (None, False)),
+        (_claim, (False, True)),
+    ],
+)
+def test_a_change_by_hand_during_a_pass_is_kept(
+    env, monkeypatch, no_timed_refresh, caplog, by_hand, expected
+):
+    """A pass compares in a read before it writes. What the owner did to those
+    pictures in between wins over what the read found."""
+    server, client = env
+    tag = f"smart-by-hand{by_hand.__name__}"
+    leaves, joins = _pictures(server, tag, [5, 1])
+    set_id = _smart(client, tag, f"tag={tag}&min_score=4")
+    assert _members(client, set_id) == {leaves}
+
+    compare = smart_set_refresher.member_changes_in_session
+    changed = []
+
+    def compare_then_change(session, *args):
+        changes = compare(session, *args)
+        if not changed:
+            changed.append(True)
+
+            # Not the route: its refresh waits for this pass.
+            def change(session):
+                by_hand(session, set_id, leaves, joins)
+                session.commit()
+
+            server.vault.db.run_task(change)
+        return changes
+
+    monkeypatch.setattr(
+        smart_set_refresher, "member_changes_in_session", compare_then_change
+    )
+    _set_score(server, leaves, 1)
+    _set_score(server, joins, 5)
+    _refresh(server, caplog, set_id)
+
+    def smart_auto(session):
+        return tuple(
+            getattr(session.get(PictureSetMember, (set_id, pid)), "smart_auto", None)
+            for pid in (leaves, joins)
+        )
+
+    assert server.vault.db.run_task(smart_auto) == expected
 
 
 def test_a_library_event_refreshes_smart_sets(env, monkeypatch):
@@ -1250,7 +1445,9 @@ def _refresh_events(monkeypatch, server):
     return events
 
 
-def test_a_refresh_a_route_runs_names_the_tab_that_asked(env, monkeypatch):
+def test_a_refresh_a_route_runs_names_the_tab_that_asked(
+    env, monkeypatch, no_timed_refresh
+):
     """Creating, resetting and the project delete each refresh smart sets, and
     the tab that asked sees its own change: the events carry its client id, so
     it does not take its own change for one from outside the app."""
