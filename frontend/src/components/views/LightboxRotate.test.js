@@ -395,9 +395,47 @@ describe("Lightbox - the [ and ] shortcuts", () => {
     // With the chrome hidden too, where a chord leaves it hidden.
     wrapper.vm.chromeHidden = true;
     await flush();
+    // AltGr by itself is no key yet: only the bracket brings the chrome back.
+    press("AltGraph", altGr);
+    await flush();
+    expect(wrapper.vm.chromeHidden).toBe(true);
     press("]", altGr);
     await flush();
     expect(rotateCalls()[1]).toEqual({ picture_ids: [7], direction: "cw" });
+  });
+
+  it("rotates on a bracket typed with Option on a Mac", async () => {
+    // Option+5 is [ on a German Mac keyboard, and arrives as Alt alone.
+    const agent = vi.spyOn(navigator, "userAgent", "get").mockReturnValue("Macintosh");
+    try {
+      const wrapper = await openLightbox();
+      wrapper.vm.chromeHidden = true;
+      await flush();
+      // Option by itself is no key yet, and may start a shortcut of the system.
+      press("Alt", { altKey: true });
+      await flush();
+      expect(wrapper.vm.chromeHidden).toBe(true);
+
+      const event = press("[", { altKey: true });
+      await flush();
+      expect(event.defaultPrevented).toBe(true);
+      expect(rotateCalls()).toEqual([{ picture_ids: [7], direction: "ccw" }]);
+
+      // Ctrl held with it is a chord there too.
+      press("[", { ctrlKey: true, altKey: true });
+      await flush();
+      expect(rotateCalls()).toHaveLength(1);
+    } finally {
+      agent.mockRestore();
+    }
+  });
+
+  it("leaves Alt+[ alone elsewhere", async () => {
+    await openLightbox();
+    const event = press("[", { altKey: true });
+    await flush();
+    expect(rotateCalls()).toEqual([]);
+    expect(event.defaultPrevented).toBe(false);
   });
 
   it("leaves a real Ctrl+Alt+[ chord alone", async () => {
