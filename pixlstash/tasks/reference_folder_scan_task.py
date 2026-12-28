@@ -739,7 +739,7 @@ class ReferenceFolderScanTask(BaseTask):
         # nothing. Without this the picture would stay binned until retention
         # empties it and removes the file the owner put back.
         returned_picture_ids, replaced_paths = self._settle_returned_paths(
-            existing_by_path, disk_paths
+            existing_by_path, disk_paths, settle_before
         )
         # Before move pairing: a file renamed onto a replaced path is a move of
         # its own picture, which pairing only sees once the path is new.
@@ -1310,7 +1310,10 @@ class ReferenceFolderScanTask(BaseTask):
         }
 
     def _settle_returned_paths(
-        self, existing_by_path: dict[str, Picture], disk_paths: set[str]
+        self,
+        existing_by_path: dict[str, Picture],
+        disk_paths: set[str],
+        settle_before: float,
     ) -> tuple[list[int], set[str]]:
         """Restore vanished pictures whose files are back; free replaced paths.
 
@@ -1320,7 +1323,8 @@ class ReferenceFolderScanTask(BaseTask):
         compare. A different file there is not the picture's: the row is
         deleted, its share links ended and its cached renders removed, so the
         new file is imported in this pass instead of hiding behind the binned
-        row.
+        row. A file written after *settle_before* may be the picture's own,
+        still being copied back, so its bytes decide nothing until a later scan.
 
         Returns:
             ``(restored_ids, replaced_paths)``: the pictures taken out of the
@@ -1334,6 +1338,9 @@ class ReferenceFolderScanTask(BaseTask):
             if not is_vanished(picture):
                 continue
             try:
+                # Before the bytes: a copy tool can set the old date as it
+                # finishes, and a half-read file would then look settled.
+                last_write = _last_write(path)
                 key = (
                     ImageUtils.calculate_hash_from_file_path(path),
                     os.path.getsize(path),
@@ -1356,6 +1363,15 @@ class ReferenceFolderScanTask(BaseTask):
                 key[0] == picture.pixel_sha and picture.size_bytes in (None, key[1])
             ):
                 same.append((picture.id, picture.file_path))
+            elif last_write > settle_before:
+                logger.debug(
+                    "Reference folder %s: %s, back at the path of picture %d in "
+                    "the Scrapheap, may still be being written; leaving it there "
+                    "until the next scan.",
+                    self._folder_path,
+                    path,
+                    picture.id,
+                )
             else:
                 different.append((picture.id, picture.file_path, path))
 

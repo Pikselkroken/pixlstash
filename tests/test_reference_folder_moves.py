@@ -708,6 +708,37 @@ def test_a_vanished_picture_comes_back_when_its_file_returns(server, tmp_path):
     ], "the file is the picture's again, not a second import"
 
 
+def test_a_file_still_being_copied_back_keeps_its_picture(server, tmp_path):
+    """Half a file does not match its picture yet. Read as a different file, it
+    would delete the picture with its tags, score and sets."""
+    folder_id, folder_dir, pic_id, _set_id, home, away = _vanish_curated(
+        server, tmp_path
+    )
+    _run_scan(server, folder_id, folder_dir)
+    curation = _curation(server, pic_id)
+    with open(away, "rb") as fh:
+        whole = fh.read()
+
+    with open(home, "wb") as fh:
+        fh.write(whole[: len(whole) // 2])
+    result = _run_scan(server, folder_id, folder_dir)
+
+    assert result["returned_picture_ids"] == [], result
+    assert _curation(server, pic_id) == curation
+    assert _scrapheap_state(server, pic_id)[0] is True
+    assert [p.id for p in _pictures(server, folder_dir) if p.file_path == home] == [
+        pic_id
+    ], "nor is half a file imported"
+
+    with open(home, "ab") as fh:
+        fh.write(whole[len(whole) // 2 :])
+    result = _run_scan(server, folder_id, folder_dir)
+
+    assert result["returned_picture_ids"] == [pic_id], result
+    assert _scrapheap_state(server, pic_id) == (False, None, None)
+    assert _curation(server, pic_id) == curation
+
+
 def test_a_vanished_picture_follows_its_file_back_under_a_new_name(server, tmp_path):
     folder_id, folder_dir, pic_id, set_id, _home, away = _vanish_curated(
         server, tmp_path
