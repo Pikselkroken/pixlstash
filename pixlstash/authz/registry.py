@@ -348,6 +348,8 @@ ROUTE_POLICIES: dict[tuple[str, str], RoutePolicy] = {
     # #2458: the Folders tree, read from where pictures are filed. Names
     # folders relative to the library root, never a host path.
     ("GET", "/api/v1/library/folders"): RoutePolicy(_OWNER),
+    # The sidebar's Recently changed order: a time per person and set id.
+    ("GET", "/api/v1/library/changes"): RoutePolicy(_OWNER),
     # #3831: the pictures one Folders-tree folder holds, for its Create set
     # and Create person. Picture ids only, never a host path.
     ("GET", "/api/v1/library/folders/pictures"): RoutePolicy(_OWNER),
