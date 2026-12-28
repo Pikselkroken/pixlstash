@@ -249,6 +249,9 @@ export function useAppNavigation({ onClearSearch, onNavigated } = {}) {
   }
 
   function handleSelectFolder(payload) {
+    // Also the folder already open, as in `clearSearchForCategoryChange`. A
+    // text search stays: it is narrowed to the folder.
+    searchStore.clearPictureSearches();
     if (!payload) {
       selectionStore.selectedFolderFilter = null;
       pushAppRoute({ name: "all-pictures" });
@@ -556,6 +559,9 @@ export function useAppNavigation({ onClearSearch, onNavigated } = {}) {
 
   /** Open the Inbox. */
   function handleSelectInbox() {
+    // Only on the Inbox already open. From elsewhere the change of place ends
+    // the search once the route has changed; here it would load the old place.
+    if (isInboxView.value) searchStore.clearPictureSearches();
     pushAppRoute({ name: "inbox" });
   }
 
