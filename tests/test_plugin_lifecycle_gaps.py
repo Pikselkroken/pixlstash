@@ -739,6 +739,20 @@ def test_the_second_batch_runs_with_the_model_already_on_the_card(
     assert host.unloads == 0, "its own model was unloaded to make room for it"
 
 
+@pytest.mark.parametrize("limit_gb, loads", [(4, False), (6, True)])
+def test_a_tag_batch_that_never_fits_does_not_load_joycaption_early(
+    on_the_card, limit_gb, loads
+):
+    """It took 6 GB of the card over a limit of 4 GB, for a batch that never ran."""
+    host = on_the_card(8188, limit_gb)
+    task = host.task("tag", "q4_k")
+
+    task._preload_model()
+
+    assert host.plugin.is_loaded() is loads
+    assert task._model_preload_done.is_set(), "the queue waits for ever"
+
+
 def test_face_crops_are_charged_beside_a_loaded_joycaption(on_the_card, monkeypatch):
     """After a switch to JoyCaption the built-in tagger can still be loaded. It
     then tags the face crops of each batch, which was charged nothing."""

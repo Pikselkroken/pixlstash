@@ -46,6 +46,7 @@ from pixlstash.tagger_plugins.pixlstash_tagger import (
 )
 from pixlstash.pixl_logging import get_logger
 from pixlstash.resources import cuda_checkpoint
+from pixlstash.resources.arbiter import arbiter
 from pixlstash.services.set_lock_service import locked_picture_ids
 from pixlstash.tagger_plugins.registry import (
     plugin_allows_cpu_spillover,
@@ -251,6 +252,10 @@ class TagTask(BaseTask):
     def _preload_model(self) -> None:
         t_start = time.perf_counter()
         try:
+            if arbiter().never_fits(self.estimated_vram_mb()):
+                # The batch is refused the GPU, so its model must not take it.
+                # After a change of the limit the batch loads it itself.
+                return
             if not cuda_checkpoint.enter_device_call():
                 # Loading onto the device would block until the training run
                 # ends, and the submitter waits on this. The task is refused
