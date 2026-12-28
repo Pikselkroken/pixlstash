@@ -189,6 +189,7 @@ frontend/src/
 Bootstraps the app:
 1. Imports global CSS (`vuetify/styles`, MDI icons, `style.css`, `context-menu.css`).
 2. Creates a Vuetify instance with two custom themes: `pixlStashLight` and `pixlStashDark` (full custom colour tokens — sidebar, toolbar, accent, primary, input-background, etc.).
+   It registers only the components listed in `src/vuetifyComponents.js`, because everything registered here is part of the files the browser loads at start. A template that uses another Vuetify tag either imports it or adds it to that list. `vuetifyComponents.test.js` compares the list with the templates. No Vuetify directive is registered: Vuetify's own components bring theirs.
 3. Creates the Vue Router instance (imported from `src/router/index.js`).
 4. Mounts `Root` as the top-level component.
 
