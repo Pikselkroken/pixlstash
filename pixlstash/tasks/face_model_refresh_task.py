@@ -13,25 +13,23 @@ path, because that would wipe manual character assignments.
 
 Matching strategy (per picture):
 
-1. Match new detections to existing rows by ``(frame_index, face_index)`` - the
-   extractor assigns ``face_index`` deterministically by sorted bbox position, so
-   with an identical detector the indices line up.
-2. Any remaining unmatched pairs are matched by bbox IoU (handles a rare ordering
-   or count delta between runs).
+1. Match new detections to existing rows by ``(frame_index, face_index)`` where
+   the two boxes overlap. The index alone does not name a face: a video's faces
+   are numbered across the whole clip by the extractor and per frame here, a
+   deleted face renumbers the rest, and a rotate can change the order.
+2. Any remaining unmatched pairs are matched by bbox IoU.
 3. Genuinely new detections are inserted; existing rows with no match are removed
    (logged), respecting ``UniqueConstraint(picture_id, frame_index, face_index)``.
 
 The same task is the owner's "Detect faces again" (``redetect=True``, queued by
 ``POST /pictures/detect`` with ``target: "faces"``). A re-detection follows a
 change the pack refresh never sees - typically a rotate, which moves every box -
-so three things differ there: the index match of step 1 also needs the two
-boxes to overlap (a face found above another must not take over its row and
-its person), leftovers are also matched by embedding similarity (a turned face
-embeds alike, its box does not overlap), and an existing face that names a
-person and matches nothing is kept as it was - old box, old embedding - rather
-than removed, so a re-detection never takes a person off a picture. The cost
-of that last rule is a stale box beside the new unnamed one when the turned
-face did not match; the owner reassigns it.
+so two things differ there: leftovers are also matched by embedding similarity
+(a turned face embeds alike, its box does not overlap), and an existing face
+that names a person and matches nothing is kept as it was - old box, old
+embedding - rather than removed, so a re-detection never takes a person off a
+picture. The cost of that last rule is a stale box beside the new unnamed one
+when the turned face did not match; the owner reassigns it.
 """
 
 from __future__ import annotations
@@ -505,10 +503,9 @@ class FaceModelRefreshTask(BaseTask):
 
         Returns ``(pairs, unmatched_new, unmatched_existing)`` where ``pairs`` is a
         list of ``(existing_face, new_face)``. Matching is by
-        ``(frame_index, face_index)`` first, then by bbox IoU for the leftovers.
-        With ``redetect`` the index match also needs the boxes to overlap, and
-        the last leftovers are matched by embedding similarity within the same
-        frame and pack.
+        ``(frame_index, face_index)`` with overlapping boxes first, then by bbox
+        IoU for the leftovers. With ``redetect`` the last leftovers are matched
+        by embedding similarity within the same frame and pack.
         """
         existing_by_key = {(f.frame_index, f.face_index): f for f in existing}
         pairs: list[tuple[Face, Face]] = []
@@ -521,9 +518,7 @@ class FaceModelRefreshTask(BaseTask):
             if (
                 ef is not None
                 and id(ef) not in matched_existing
-                and (
-                    not redetect or _bbox_iou(ef.bbox, nf.bbox) >= _IOU_MATCH_THRESHOLD
-                )
+                and _bbox_iou(ef.bbox, nf.bbox) >= _IOU_MATCH_THRESHOLD
             ):
                 pairs.append((ef, nf))
                 matched_existing.add(id(ef))

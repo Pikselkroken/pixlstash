@@ -1024,7 +1024,12 @@ class ReferenceFolderScanTask(BaseTask):
                 if file_location_is_unreachable(on_disk, (resolved,), mounts):
                     unplugged += len(vanished)
                     continue
-                removals.extend((pic.id, pic.file_path) for pic, _ in vanished)
+                # A share that came back after the looks above has its files.
+                removals.extend(
+                    (pic.id, pic.file_path)
+                    for pic, on_disk in vanished
+                    if not os.path.lexists(on_disk)
+                )
             if unplugged:
                 logger.warning(
                     "Reference folder %s: %d vanished picture(s) became "
