@@ -38,6 +38,7 @@ vi.mock("../../api/snapshots", () => ({
 
 import SelectionMenu from "./SelectionMenu.vue";
 import { useLibrariesStore } from "../../stores/useLibrariesStore";
+import { useSnapshotsStore } from "../../stores/useSnapshotsStore";
 
 const TooltipStub = {
   name: "Tooltip",
@@ -74,7 +75,7 @@ afterEach(() => {
   mounted = null;
 });
 
-async function mountEverySubmenu() {
+async function mountEverySubmenu(props = {}) {
   // Move to library needs a second library and the tier that may move.
   const libraries = useLibrariesStore();
   libraries.canManage = true;
@@ -92,6 +93,7 @@ async function mountEverySubmenu() {
       comfyuiConfigured: true,
       stackEdit: { kind: "stacks", stacks: 3 },
       keepCoverOnlyStackCount: 3,
+      ...props,
     },
     attachTo: document.body,
     global: {
@@ -195,6 +197,57 @@ describe("the selection menu's submenus and the keyboard", () => {
     tag.focus();
     await press(tag, "Escape");
     expect(escapesThatReachedWindow()).toBe(1);
+  });
+});
+
+// The menu's activator says it opens a menu, so a screen reader looks for menu
+// items in it. A row that is a bare button is read out with no place in it.
+describe("the selection menu's roles", () => {
+  /** What breaks the menu pattern in `root` as drawn now. */
+  function offenders(root) {
+    const found = [];
+    const expectRole = (el, role) => {
+      if (el.getAttribute("role") !== role) {
+        found.push(`${el.className} "${el.textContent.trim().slice(0, 30)}" is no ${role}`);
+      }
+    };
+    expectRole(root, "menu");
+    root.querySelectorAll("button").forEach((el) => expectRole(el, "menuitem"));
+    root.querySelectorAll(".ctx-submenu").forEach((el) => expectRole(el, "menu"));
+    root.querySelectorAll(".ctx-sep").forEach((el) => expectRole(el, "separator"));
+    return found;
+  }
+
+  it("makes every row a menu item, every submenu a menu, every rule a separator", async () => {
+    useSnapshotsStore().snapshots = [
+      { id: 1, label: "Before", is_compatible: true, created_at: "2026-01-01T00:00:00" },
+    ];
+    // With these the menu draws every row it has outside the Scrapheap.
+    const plugin = { name: "p", display_name: "P", default_enabled: true };
+    const wrapper = await mountEverySubmenu({
+      taggerPlugins: [plugin],
+      captionerPlugins: [plugin],
+      hasPluginOptions: true,
+      selectedSort: "LIKENESS_GROUPS",
+    });
+    const root = wrapper.element;
+    const seen = offenders(root);
+    for (const label of SUBMENUS) {
+      const { wrap } = submenuRow(wrapper, label);
+      wrap.dispatchEvent(new MouseEvent("mouseenter"));
+      await flushPromises();
+      expect(wrap.querySelectorAll(".ctx-submenu button").length).toBeGreaterThan(0);
+      seen.push(...offenders(root));
+      wrap.dispatchEvent(new MouseEvent("mouseleave"));
+      await nextTick();
+    }
+    expect(seen).toEqual([]);
+  });
+
+  it("does so in the Scrapheap too", async () => {
+    const wrapper = await mountEverySubmenu({ isScrapheapView: true, stackEdit: null });
+    expect(wrapper.text()).toContain("Restore Selected");
+    expect(offenders(wrapper.element)).toEqual([]);
   });
 });
 

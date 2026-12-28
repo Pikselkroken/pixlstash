@@ -77,6 +77,25 @@ describe("the flyout near the bottom of the window", () => {
   });
 });
 
+// As a flyout the control is a row of its host's menu; on its own it is a
+// button in a toolbar, where a menu item would have no menu to belong to.
+describe("the trigger's role", () => {
+  beforeEach(() => {
+    setActivePinia(createPinia());
+  });
+
+  it.each([
+    ["right", "menuitem"],
+    [undefined, undefined],
+  ])("placement %s: role %s", (placement, role) => {
+    const wrapper = mount(AddToEntityControl, {
+      props: { type: "project", subjectIds: ["10"], placement },
+      global: { stubs: { "v-icon": true, Tooltip: true, teleport: true } },
+    });
+    expect(wrapper.find(".ate-btn").attributes("role")).toBe(role);
+  });
+});
+
 // Sideways: the flyout opens right when the whole 320px menu fits, otherwise on
 // the roomier side, and is capped to the room there when neither side fits.
 describe("the flyout's side in a narrow window", () => {
