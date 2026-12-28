@@ -43,6 +43,7 @@ import tempfile
 import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import contextmanager
 from datetime import datetime, timezone
 from types import SimpleNamespace
 from urllib.parse import quote
@@ -50,6 +51,7 @@ from urllib.parse import quote
 import pytest
 from fastapi.testclient import TestClient
 from send2trash import TrashPermissionError
+from sqlalchemy import event
 from sqlmodel import Session, delete
 
 from pixlstash import auth
@@ -1149,6 +1151,7 @@ def _unseed_workflows(server) -> None:
         conn.execute("DELETE FROM workflow_group_member")
         conn.execute("DELETE FROM workflow_variant")
         conn.execute("DELETE FROM workflow_group")
+        conn.execute("DELETE FROM workflow_attr")
 
 
 def test_workflow_sets_name_each_combinations_workflows_and_newest_pictures(
@@ -1165,7 +1168,8 @@ def test_workflow_sets_name_each_combinations_workflows_and_newest_pictures(
     So picture_count is 14, workflows sum to 13 (the workflow-less picture
     counts toward none), and `latest` is the ten newest of the 14 - including
     the workflow-less one - so the four oldest of workflow A's are not in it.
-    A workflow with no card on this hub is named by its id.
+    Workflow B is named after its card. A's card has no name, so A is named by
+    its id.
     """
     try:
         assets = [
@@ -1176,6 +1180,11 @@ def test_workflow_sets_name_each_combinations_workflows_and_newest_pictures(
             _seed_recipe(shelf_env.server, name, assets)
         _seed_workflow_of(shelf_env.server, "manual:wf-a", "sh-wf-a")
         _seed_workflow_of(shelf_env.server, "manual:wf-b", "sh-wf-c")
+        with shelf_env.server.hub.transaction() as conn:
+            conn.execute(
+                "INSERT INTO workflow_attr (workflow_key, name) "
+                "VALUES ('key-sh-wf-c', 'Portraits')"
+            )
 
         a_ids = [
             _seed_picture(
@@ -1206,7 +1215,7 @@ def test_workflow_sets_name_each_combinations_workflows_and_newest_pictures(
         assert card["picture_count"] == 14
         assert card["workflows"] == [
             {"id": "manual:wf-a", "name": "manual:wf-a", "picture_count": 11},
-            {"id": "manual:wf-b", "name": "manual:wf-b", "picture_count": 2},
+            {"id": "manual:wf-b", "name": "Portraits", "picture_count": 2},
         ]
         assert (
             sum(w["picture_count"] for w in card["workflows"]) <= card["picture_count"]
@@ -1664,6 +1673,101 @@ def test_workflow_templates_answer_the_owner_and_a_made_set_covers_its_template(
         assert TestClient(shelf_env.server.api).get(path).status_code == 401
     finally:
         _wipe_sets(shelf_env.server)
+
+
+@contextmanager
+def _picture_reads(server):
+    """The vault statements on the picture table while the block runs. The
+    module's server runs no finder, so they are all the request's own."""
+    engine = server.vault.db._engine
+    statements: list[str] = []
+
+    def record(_conn, _cursor, statement, _parameters, _context, _executemany):
+        if "picture." in statement:
+            statements.append(statement)
+
+    event.listen(engine, "before_cursor_execute", record)
+    try:
+        yield statements
+    finally:
+        event.remove(engine, "before_cursor_execute", record)
+
+
+def test_the_template_list_reads_no_picture(shelf_env, monkeypatch):
+    """Which models a set holds is known from the recipes alone."""
+    server = shelf_env.server
+    template = {
+        "name": "image_alice",
+        "title": "Alice",
+        "kind": "image",
+        "tags": [],
+        "models": [],
+        "files": [
+            {"name": "base_xl.safetensors", "url": "", "directory": "checkpoints"},
+            {"name": "alice.safetensors", "url": "", "directory": "loras"},
+        ],
+    }
+    monkeypatch.setattr(
+        workflow_templates,
+        "load_templates",
+        lambda: {"version": "test", "templates": [template]},
+    )
+    try:
+        _seed_recipe(
+            server,
+            "tp-alice",
+            [("ckpt_name", "base_xl.safetensors"), ("lora_name", "alice.safetensors")],
+        )
+        _seed_picture(server, "tp-alice")
+        made = _new_set(
+            shelf_env,
+            name="Mine",
+            members=[{"model_id": shelf_env.model_ids["base_xl.safetensors"]}],
+        )
+
+        with _picture_reads(server) as reads:
+            r = shelf_env.owner.get(f"{API}/models/workflow-templates")
+
+        assert r.status_code == 200, r.text
+        assert reads == []
+        # Alice is in the set only because its checkpoint ran with her.
+        (variant,) = r.json()["rows"][0]["variants"]
+        assert variant["covered_by"] == {"id": made["id"], "name": "Mine"}
+    finally:
+        _wipe_sets(server)
+        _wipe_recipes(server)
+
+
+def test_removing_a_set_member_reads_the_pictures_once(shelf_env):
+    """As often as a rename, whose answer is the same set."""
+    server = shelf_env.server
+    try:
+        _seed_recipe(
+            server,
+            "rm-once",
+            [("ckpt_name", "base_xl.safetensors"), ("lora_name", "alice.safetensors")],
+        )
+        _seed_picture(server, "rm-once")
+        set_id = _new_set(
+            shelf_env,
+            members=[{"model_id": shelf_env.model_ids["base_xl.safetensors"]}],
+        )["id"]
+        url = f"{API}/models/workflow-sets/{set_id}"
+
+        with _picture_reads(server) as renaming:
+            assert shelf_env.owner.patch(url, json={"name": "Mine"}).status_code == 200
+        with _picture_reads(server) as removing:
+            r = shelf_env.owner.post(
+                f"{url}/members/remove", json={"sha256": [ADAPTER_WITH_BASE]}
+            )
+
+        assert r.status_code == 200, r.text
+        entry = r.json()["set"]
+        assert (entry["declined"], entry["picture_count"]) == ([ADAPTER_WITH_BASE], 1)
+        assert len(removing) == len(renaming) > 0
+    finally:
+        _wipe_sets(server)
+        _wipe_recipes(server)
 
 
 def test_hiding_a_workflow_set_is_the_librarys_own_answer(shelf_env, monkeypatch):

@@ -3093,7 +3093,7 @@ def create_router(server) -> APIRouter:
     )
     def list_workflow_templates(request: Request):
         server.auth.ensure_secure_when_required(request)
-        found = template_rows(server.hub, _workflow_sets()["hand_made"])
+        found = template_rows(server.hub, _set_contents())
         user = server.auth.get_user_for_request(request)
         comfyui_version = _comfyui_version(getattr(user, "comfyui_url", None))
         if comfyui_version:
@@ -3110,6 +3110,12 @@ def create_router(server) -> APIRouter:
         )
         attach_template_offers(server.hub, found["hand_made"])
         return found
+
+    def _set_contents() -> list[dict]:
+        """The hand-made sets and the models each holds, read without pictures:
+        their picture counts and covers are empty."""
+        found = attach_hand_made(server.hub, fetch_workflow_sets(server.hub, None))
+        return found["hand_made"]
 
     def _one_set(set_id: int, seen: bool = False) -> HandMadeSet:
         # ponytail: the whole evidence read for one set's counts; a mutation is
@@ -3265,10 +3271,7 @@ def create_router(server) -> APIRouter:
             # A model the pictures on the set's checkpoint ran with would come
             # straight back from the base: removing it is keeping it out
             # (#1972). An undo's re-add takes it off the list again.
-            entry = next(
-                (e for e in _workflow_sets()["hand_made"] if e["id"] == set_id),
-                None,
-            )
+            entry = next((e for e in _set_contents() if e["id"] == set_id), None)
             if entry is None:
                 # Deleted between the member write and this read.
                 raise HTTPException(
