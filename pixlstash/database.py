@@ -895,15 +895,16 @@ def _folded(text) -> str:
     return unicodedata.normalize("NFC", str(text or "")).casefold().replace("_", " ")
 
 
-def _holds_query_words(text, query) -> bool:
+def _holds_query_words(text, query, ignored=frozenset()) -> bool:
     """Whether every significant word of *query* is a whole word of *text*.
 
     "the" is in nearly every text, so a query without a significant word is
-    held by none. Each word is looked up in place: an ordinary prompt word is
-    in most prompts, so splitting every text that holds it is slow.
+    held by none. The words in *ignored* are not significant either. Each word
+    is looked up in place: an ordinary prompt word is in most prompts, so
+    splitting every text that holds it is slow.
     """
     text = _folded(text)
-    terms = _query_words(_folded(query))[1]
+    terms = [term for term in _query_words(_folded(query))[1] if term not in ignored]
     return bool(terms) and all(_has_word(text, term) for term in terms)
 
 
@@ -917,6 +918,13 @@ def _has_word(text: str, word: str) -> bool:
     return False
 
 
+# The words a captioner opens a description with: "The image shows ...". They
+# are in most descriptions and say nothing about the picture.
+_DESCRIPTION_STOPWORDS = frozenset(
+    {"depicts", "image", "photo", "photograph", "picture", "showing", "shows"}
+)
+
+
 def description_text_match(description, query) -> float:
     """SQLite scalar: 1.0 when every query term is a word of the description.
 
@@ -924,6 +932,7 @@ def description_text_match(description, query) -> float:
     single word that does not carry it ("savanna" in a caption about a lion).
     Words must match exactly here: a captioner writes a description, so there
     are no misread letters to forgive, and "bench" must not answer "beach".
+    ``_DESCRIPTION_STOPWORDS`` are left out of the query.
 
     Args:
         description: ``Picture.description``; NULL, empty or a pending-caption
@@ -933,7 +942,11 @@ def description_text_match(description, query) -> float:
     Returns:
         1.0 on a match, else 0.0.
     """
-    return float(_holds_query_words(description_caption_content(description), query))
+    return float(
+        _holds_query_words(
+            description_caption_content(description), query, _DESCRIPTION_STOPWORDS
+        )
+    )
 
 
 # The parts of a prompt that name a file: an extra network, "<lora:name:0.8>",

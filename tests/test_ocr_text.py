@@ -128,6 +128,18 @@ def test_a_query_of_common_words_matches_no_description(query):
     assert description_text_match(caption, query) == 0.0
 
 
+def test_the_words_captions_open_with_are_not_matched_in_a_description():
+    caption = "The image shows a photo of a male lion, a picture of calm."
+    for query in ("image", "Photo", "picture", "shows", "image shows"):
+        assert description_text_match(caption, query) == 0.0, query
+    assert description_text_match(caption, "photo lion") == 1.0
+    assert description_text_match("A male lion.", "photo of a lion") == 1.0
+    assert description_text_match(caption, "photo whale") == 0.0
+    # Such a word is still found where it was written on purpose.
+    assert ocr_text_match("PHOTO BOOTH", "photo") == 1.0
+    assert prompt_text_match("studio photo, 1girl", "photo") == 1.0
+
+
 def test_a_description_word_matches_in_either_unicode_form():
     composed, decomposed = "caf\u00e9", "cafe\u0301"
     assert description_text_match(f"A small {decomposed}.", composed) == 1.0
