@@ -147,7 +147,7 @@ class MissingDescriptionFinder(BaseTaskFinder):
             with self._claim_lock:
                 self._failed_tries.pop(captioner, None)
         # A cancel (the GPU taken for ComfyUI) or a full GPU says nothing
-        # about the captioner, so the next sweep may try again at once.
+        # about the captioner. The planner itself waits after a full GPU.
         elif not isinstance(error, TaskCancelledError) and not is_vram_oom(error):
             with self._claim_lock:
                 tries = self._failed_tries.get(captioner, 0) + 1

@@ -7,7 +7,7 @@ import numpy as np
 import pytest
 from PIL import Image
 
-from pixlstash.task_runner import TaskRunner
+from pixlstash.task_runner import TaskCancelledError, TaskRunner
 from pixlstash.tasks import TaskType, smart_score_task
 from pixlstash.tasks.base_task import BaseTask
 from pixlstash.tasks.base_task_finder import BaseTaskFinder
@@ -833,6 +833,42 @@ def test_a_completed_task_releases_its_claims_exactly_once():
         runner.stop()
 
     assert releases == [(task.id, None)], "stop() released the task a second time"
+
+
+@pytest.mark.parametrize(
+    "error, tried_again_at_once",
+    [
+        (RuntimeError("CUDA out of memory. Tried to allocate 2.00 GiB"), False),
+        (RuntimeError("the model is broken"), True),
+        (TaskCancelledError("the GPU was taken for ComfyUI"), True),
+        (None, True),
+    ],
+)
+def test_a_finder_rests_after_its_task_ran_out_of_gpu_memory(
+    monkeypatch, error, tried_again_at_once
+):
+    """The pictures of a failed task are free again at once, so without a rest
+    the same batch goes back to a full card on every sweep."""
+    finder = _ClaimingFinder([1, 2])
+    other = _OneShotFinder()
+    planner = WorkPlanner(
+        task_runner=_FastCompleteRunner(), task_finders=[finder, other]
+    )
+    clock = SimpleNamespace(now=1000.0)
+    monkeypatch.setattr(time, "monotonic", lambda: clock.now)
+    assert planner._run_finders_once() is True
+    first = finder.last_task
+    other._returned = False
+    planner.on_task_complete(SimpleNamespace(id="task-1"), None)
+
+    planner.on_task_complete(first, error)
+    planner._run_finders_once()
+
+    assert (finder.last_task is not first) is tried_again_at_once
+    assert planner.inflight_count("TestFinder") == 1, "the other finder waited too"
+    clock.now += planner.VRAM_OOM_REST_S
+    planner._run_finders_once()
+    assert finder.last_task is not first
 
 
 class _VaultWorkerProbe:
