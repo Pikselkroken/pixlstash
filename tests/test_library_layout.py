@@ -2410,6 +2410,33 @@ def test_a_move_applied_in_part_reports_the_change_it_left_out(library, caplog):
     ]
 
 
+def test_a_move_with_a_refused_name_changes_nothing(library):
+    """The set's name is not unique, so the project swap beside it is not made
+    either: the picture stays where it was, as for a locked set."""
+    session = library["session"]
+    session.add_all([PictureSet(name="Summer"), PictureSet(name="Summer")])
+    session.commit()
+    picture_id, review_id = _moved_reference_picture(
+        library, "refused.png", "Client · Nordvik/Summer"
+    )
+
+    changed, skipped = reconciliation._apply_or_dismiss(
+        session, [review_id], apply_changes=True
+    )
+
+    assert changed == []
+    assert session.get(Picture, picture_id).project_id == library["project_id"]
+    assert skipped == [
+        {
+            "review_id": review_id,
+            "reasons": [
+                'Nothing was changed: set "Summer" could not be added, as more '
+                "than one set has that name."
+            ],
+        }
+    ]
+
+
 def test_a_move_to_the_person_a_picture_already_waits_for_is_not_a_skip(library):
     """Pending for Mira and moved into Mira's folder: nothing is left to do."""
     session = library["session"]
@@ -2473,7 +2500,10 @@ def test_a_move_into_a_tag_folder_says_tags_are_not_changed(library):
     assert skipped == [
         {
             "review_id": review_id,
-            "reasons": ['Tag "sunset" was not added: a move does not change tags.'],
+            "reasons": [
+                'Nothing was changed: tag "sunset" could not be added, as a move '
+                "does not change tags."
+            ],
         }
     ]
 
