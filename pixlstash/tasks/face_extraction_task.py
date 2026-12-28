@@ -383,8 +383,8 @@ class FaceExtractionTask(BaseTask):
         import torch
         from insightface.app import FaceAnalysis
 
-        # Validate the configured pack and provision it on disk (no-op for
-        # auto-downloaded packs like buffalo_l) before constructing FaceAnalysis.
+        # Validate the configured pack and make sure all of it is on disk before
+        # constructing FaceAnalysis, which loads whatever files it finds.
         # Fails closed for unknown names instead of letting FaceAnalysis try to
         # fetch an arbitrary zoo entry.
         model_pack = getattr(engine, "insightface_model_pack", DEFAULT_MODEL_PACK)

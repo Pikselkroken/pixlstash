@@ -9,6 +9,7 @@ import os
 import threading
 import time
 import types
+import zipfile
 from concurrent.futures import ThreadPoolExecutor
 from unittest import mock
 
@@ -401,15 +402,58 @@ def test_auraface_not_downloaded_when_present(tmp_path, monkeypatch):
     fake_snapshot.assert_not_called()
 
 
-def test_buffalo_l_never_downloads(tmp_path, monkeypatch):
+def _write_zoo_zip(path, files):
+    with zipfile.ZipFile(path, "w") as archive:
+        for name, data in files.items():
+            archive.writestr(name, data)
+
+
+@pytest.mark.parametrize(
+    "left_behind", ["nothing", "a missing file", "a short last file", "a short zip"]
+)
+def test_a_buffalo_l_pack_that_is_not_whole_is_downloaded_again(
+    left_behind, tmp_path, monkeypatch
+):
+    """InsightFace unpacks its zip straight into the pack's folder and skips a
+    folder that exists. A stop part-way left face detection without a whole pack
+    until someone deleted the folder."""
+    from insightface.utils import storage
+
     monkeypatch.setattr(model_utils, "_configured_root", lambda: str(tmp_path))
-    fake_snapshot = mock.MagicMock()
-    with mock.patch.dict(
-        "sys.modules",
-        {"huggingface_hub": types.SimpleNamespace(snapshot_download=fake_snapshot)},
-    ):
-        model_utils.ensure_model_pack_available("buffalo_l")
-    fake_snapshot.assert_not_called()
+    files = {name: name.encode() * 64 for name in model_utils._PACK_FILES["buffalo_l"]}
+    pack = tmp_path / "models" / "buffalo_l"
+    zip_path = tmp_path / "models" / "buffalo_l.zip"
+    last = pack / "w600k_r50.onnx"
+    zip_path.parent.mkdir()
+    if left_behind != "nothing":
+        pack.mkdir()
+        for name, data in files.items():
+            (pack / name).write_bytes(data)
+        _write_zoo_zip(zip_path, files)
+    if left_behind == "a missing file":
+        last.unlink()
+    elif left_behind == "a short last file":
+        last.write_bytes(b"onnx")
+    elif left_behind == "a short zip":
+        last.write_bytes(b"onnx")
+        zip_path.write_bytes(zip_path.read_bytes()[:100])
+
+    fetched = []
+
+    def _download_file(url, path=None, **_kwargs):
+        fetched.append(url)
+        _write_zoo_zip(path, files)
+
+    # Only the network is replaced: the unpacking is InsightFace's own.
+    monkeypatch.setattr(storage, "download_file", _download_file)
+
+    model_utils.ensure_model_pack_available("buffalo_l")
+    assert {path.name: path.read_bytes() for path in pack.iterdir()} == files
+    assert len(fetched) == 1
+
+    # Whole now, so the next face task does not download it once more.
+    model_utils.ensure_model_pack_available("buffalo_l")
+    assert len(fetched) == 1
 
 
 def test_auraface_download_failure_raises_with_manual_hint(tmp_path, monkeypatch):
