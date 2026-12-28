@@ -561,6 +561,15 @@ describe("sidebar context menu placement", () => {
     wrapper.unmount();
   });
 
+  it("is pushed on screen from the top when it fits neither way", async () => {
+    // A short window: 550 + 600 runs off the bottom and 550 - 600 off the top,
+    // so it ends 8px above the window's bottom, at 800 - 8 - 600.
+    const { wrapper, menu } = await openMenuAt550(600);
+    expect(menu.style.top).toBe("192px");
+    expect(menu.style.bottom).toBe("");
+    wrapper.unmount();
+  });
+
   it("opens downward when its measured height fits below", async () => {
     const { wrapper, menu } = await openMenuAt550(100);
     expect(menu.style.top).toBe("550px");
