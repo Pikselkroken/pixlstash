@@ -1,6 +1,6 @@
 [project]
 name = "pixlstash"
-version = "2.1.0"
+version = "2.1.1"
 description = "Image library for photographers and creators, with local AI tagging, search, ComfyUI workflows, editing and LoRA training"
 readme = "README.md"
 license = "GPL-3.0-only AND MIT"
@@ -54,7 +54,14 @@ dependencies = [
     "websockets>=11.0",
     "numpy>=2.4.3",
     "pillow>=13.0.0",
-    "opencv-python>=4.13.0.92",
+    # 5.1.0.95 is the first release whose FFmpeg has the fix for CVE-2026-8461
+    # (a video can write outside memory) on Linux, Windows and macOS alike. Its
+    # Mac wheels need macOS 15. macOS 14 (Darwin 23) has no fixed wheel, so it
+    # keeps the old floor: without that line pip would build OpenCV from source
+    # there. The marker matches text because pip 25.0.1, which Python 3.12
+    # ships, stops with InvalidVersion on `platform_release >= "24"` on Linux.
+    "opencv-python>=5.1.0.95; 'Darwin Kernel Version 23.' not in platform_version",
+    "opencv-python>=4.13.0.92; 'Darwin Kernel Version 23.' in platform_version",
     "scipy>=1.17.1",
     "platformdirs>=4.9.4",
     # The OS trash, for the shelf's delete verb. Pure Python, no dependencies of
@@ -79,6 +86,11 @@ dependencies = [
     "urllib3>=2.8.0,<3",
     "accelerate~=1.15",
     "transformers~=5.12",
+    # Ceiling: 1.16.3 needs click 8.4, and click is held at 8.1 below. Without
+    # this line pip has to find that out by trying releases one by one, and the
+    # pip that Python 3.11 and 3.12 ship (24.0, 25.0.1) gives up with
+    # ResolutionImpossible. Lift it together with the click limit.
+    "huggingface_hub>=1.5.0,<1.16.3",
     "bitsandbytes>=0.44.0",
     "torch~=2.12",
     "torchvision~=0.27",

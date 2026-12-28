@@ -240,6 +240,92 @@ def test_jpeg_without_any_exif_still_rotates(tmp_path):
     assert read_orientation(path) == 6
 
 
+def test_jpeg_rotate_keeps_the_exif_pillow_reads_when_piexif_cannot(tmp_path):
+    """The block's ImageDescription has type 129 and its Exif IFD pointer type
+    13: Pillow reads it, piexif refuses it. Wrong if the rotate writes the
+    orientation alone and the camera, date and GPS tags are lost."""
+    exif = piexif.dump(
+        {
+            "0th": {
+                piexif.ImageIFD.Model: b"PixlCam 9000",
+                piexif.ImageIFD.ImageDescription: b"a cat",
+            },
+            "Exif": {piexif.ExifIFD.DateTimeOriginal: b"2026:03:15 14:32:04"},
+            "GPS": {piexif.GPSIFD.GPSLatitudeRef: b"N"},
+        }
+    )
+    for tag, stored, damaged in (
+        (piexif.ImageIFD.ImageDescription, 2, 129),
+        (piexif.ImageIFD.ExifTag, 4, 13),
+    ):
+        exif = exif.replace(
+            struct.pack(">HH", tag, stored), struct.pack(">HH", tag, damaged)
+        )
+    path = tmp_path / "photo.jpg"
+    _tile().save(path, "JPEG", quality=95, exif=exif)
+    with pytest.raises(ValueError):
+        piexif.load(str(path))
+
+    write_orientation(path, 6)
+
+    assert read_orientation(path) == 6
+    with Image.open(path) as handle:
+        kept = handle.getexif()
+    assert kept[piexif.ImageIFD.Model] == "PixlCam 9000"
+    exif_ifd = kept.get_ifd(piexif.ImageIFD.ExifTag)
+    assert exif_ifd[piexif.ExifIFD.DateTimeOriginal] == "2026:03:15 14:32:04"
+    assert kept.get_ifd(piexif.ImageIFD.GPSTag)[piexif.GPSIFD.GPSLatitudeRef] == "N"
+
+
+def _exif_neither_parser_carries(damage: str) -> bytes:
+    """A big-endian EXIF block piexif refuses and Pillow cannot carry through a
+    rotate: it cannot read the first, cannot write the second back, and writes
+    the third larger than an APP1 segment holds."""
+    if damage == "header":
+        return b"Exif\x00\x00XX*\x00\x08\x00\x00\x00"
+    if damage == "pointer-out-of-range":
+        # An Exif IFD pointer of type 16 (LONG8) holding 2**64 - 1.
+        entries = [struct.pack(">HHII", piexif.ImageIFD.ExifTag, 16, 1, 26)]
+        tail = struct.pack(">Q", 2**64 - 1)
+    else:
+        # A Model of type 129, then Exif and GPS pointers to one sub-IFD with a
+        # 40000-byte UserComment, which Pillow writes out once per pointer.
+        entries = [
+            struct.pack(">HHI4s", piexif.ImageIFD.Model, 129, 1, b"\x00" * 4),
+            struct.pack(">HHII", piexif.ImageIFD.ExifTag, 4, 1, 50),
+            struct.pack(">HHII", piexif.ImageIFD.GPSTag, 4, 1, 50),
+        ]
+        tail = (
+            struct.pack(">H", 1)
+            + struct.pack(">HHII", piexif.ExifIFD.UserComment, 7, 40000, 68)
+            + struct.pack(">I", 0)
+            + b"A" * 40000
+        )
+    return (
+        b"Exif\x00\x00MM\x00*\x00\x00\x00\x08"
+        + struct.pack(">H", len(entries))
+        + b"".join(entries)
+        + struct.pack(">I", 0)
+        + tail
+    )
+
+
+@pytest.mark.parametrize("damage", ["header", "pointer-out-of-range", "outgrows-app1"])
+def test_jpeg_whose_exif_neither_parser_carries_rotates_with_a_warning(
+    tmp_path, caplog, damage
+):
+    """Wrong if the rotate fails, or replaces the block's tags with the
+    orientation alone without a warning."""
+    path = tmp_path / "photo.jpg"
+    _tile().save(path, "JPEG", quality=95, exif=_exif_neither_parser_carries(damage))
+
+    with caplog.at_level(logging.WARNING, logger=write_orientation.__module__):
+        write_orientation(path, 6)
+
+    assert read_orientation(path) == 6
+    assert "orientation alone" in caplog.text
+
+
 def test_jpeg_embedded_thumbnail_is_dropped(tmp_path):
     """An EXIF thumbnail is a stale unrotated copy some viewers prefer."""
     path = tmp_path / "thumbed.jpg"

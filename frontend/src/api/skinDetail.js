@@ -229,13 +229,11 @@ export async function deleteSkinPaint(pictureId, characterId) {
 }
 
 /**
- * Redraw a skin-detail result in place from its original. `people: {}` gives back the original's pixels.
- * @param {number|string} resultId
- * @param {Object} people - the people spec, as for preview.
- * @returns {Promise<{picture_id: number, drawn: number, skipped: number}>}
+ * The pictures in a picture's stack made from the same original: the original first, then the results in the order
+ * they were made.
+ * @param {number|string} pictureId
+ * @returns {Promise<{original_id: number|null, stack_id: number|null, versions: Array<{picture_id: number}>}>}
  */
-export async function redrawSkinDetail(resultId, people) {
-  return unwrap(
-    apiClient.post(`/pictures/${encodeURIComponent(resultId)}/skin-detail/redraw`, { people }),
-  );
+export async function getSkinDetailVersions(pictureId) {
+  return unwrap(apiClient.get(`/pictures/${encodeURIComponent(pictureId)}/skin-detail/versions`));
 }
