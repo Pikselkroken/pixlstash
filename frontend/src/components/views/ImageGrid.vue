@@ -9148,7 +9148,10 @@ function imageCardAt(index) {
   const place = gridImagesToRender.value.findIndex(
     (img) => img.idx === Number(index),
   );
-  return gridContainer.value?.querySelectorAll(":scope > .image-card")[place];
+  // The children, not a selector: that would walk every element in the cards.
+  return [...(gridContainer.value?.children ?? [])].filter((element) =>
+    element.classList.contains("image-card"),
+  )[place];
 }
 
 function imageCardTabIndex(image) {
