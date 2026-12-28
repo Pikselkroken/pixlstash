@@ -33,7 +33,7 @@ from sqlalchemy.orm.util import identity_key
 from sqlmodel import create_engine, select, Session
 from fastapi import HTTPException
 from rapidfuzz import process
-from rapidfuzz.distance import Levenshtein
+from rapidfuzz.distance import Levenshtein, OSA
 
 import numpy as np
 
@@ -682,6 +682,10 @@ LEVENSHTEIN_STOPWORDS = {
     "with",
 }
 
+# How far a tag word may be from a search word and still be that word with a
+# typing mistake: one edit in three letters, a swap of two letters being one.
+TAG_WORD_MAX_DISTANCE = 1 / 3
+
 
 def softmin(distances, beta=1.0):
     if not distances:
@@ -715,15 +719,26 @@ def _levenshtein_internal(concatenated_tags, query, picture_id=None):
     # One tags x words matrix in a single C call; both minima below read it.
     # Per-pair Python calls, twice over, were most of a search's cost (#3033).
     matrix = process.cdist(
-        d_tags, d_query_words, scorer=Levenshtein.normalized_distance, dtype=np.float64
+        d_tags, d_query_words, scorer=OSA.normalized_distance, dtype=np.float64
     ).tolist()
-    tag_dists = [min([1.0, *row]) for row in matrix]
     # One entry per query word, repeats included: a repeated word counts twice.
     query_dists = [
         min([1.0, *(row[j] for row in matrix)]) for j in range(len(d_query_words))
     ]
 
-    tag_dists = sorted(tag_dists)
+    # A tag word answers a search word when it is that word, misspelled or not,
+    # or when one starts the other ("run", "running"). The letters "car" shares
+    # with "scarf" are no match. Most pictures of a library end here.
+    if min([1.0, *query_dists]) > TAG_WORD_MAX_DISTANCE:
+        tag_text = " " + " ".join(d_tags)
+        tag_starts = tuple(d_tags)
+        if not any(
+            f" {word}" in tag_text or word.startswith(tag_starts)
+            for word in d_query_words
+        ):
+            return 1.0
+
+    tag_dists = sorted(min([1.0, *row]) for row in matrix)
     best_k = min(5, len(tag_dists))
     best_dists = tag_dists[:best_k]
     softmin_value = softmin(best_dists, 2.5) if best_dists else 1.0

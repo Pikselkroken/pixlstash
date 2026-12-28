@@ -12,7 +12,7 @@ import pytest
 from pixlstash import database
 from pixlstash.database import levenshtein_with_id
 
-# Scores recorded from the code before #3033; the rewrite must not move them.
+# Recorded scores. A change that is not meant to move the ranking keeps them.
 GOLDEN = [
     (
         "woman beach sunset ocean blonde smiling",
@@ -25,11 +25,17 @@ GOLDEN = [
         "a portrait of the sea",
         0.41718252631679004,
     ),
-    ("dog park grass running tree sky clouds", "dgo", 0.8251976853057585),
-    ("Red CAR street night rain city", "of", 1.15),
+    # Two swapped letters are one typing mistake.
+    ("dog park grass running tree sky clouds", "dgo", 0.4893313037136219),
+    # One word starts the other: still a match for the search.
+    ("standing tree window light outdoors", "stand", 0.5227192787667395),
+    ("stand tree window light outdoors", "standing", 0.5255352777553064),
+    # Shared letters alone are no match.
+    ("scarf hat street night rain city", "car", 1.0),
+    ("Red CAR street night rain city", "of", 1.0),
     ("Café naïve résumé tag five", "cafe resume", 0.3510821731137636),
-    ("", "cat", 1.15),
-    ("cat dog bird fish frog", "", 1.15),
+    ("", "cat", 1.0),
+    ("cat dog bird fish frog", "", 1.0),
 ]
 
 
