@@ -44,7 +44,10 @@ from pixlstash.server import Server
 from pixlstash.services import layout_move_service, library_backup_service
 from pixlstash.services.folder_structure_commit_service import _build_managed_picture
 from pixlstash.services.library_settings_service import CaptionReadPlan
-from pixlstash.tasks.face_extraction_task import FaceExtractionTask
+from pixlstash.tasks.face_extraction_task import (
+    CROP_EXPAND_SCALE,
+    FaceExtractionTask,
+)
 from pixlstash.tasks.face_model_refresh_task import FaceModelRefreshTask
 from pixlstash.tasks.reference_folder_scan_task import ReferenceFolderScanTask
 from pixlstash.utils.image_processing import ffmpeg_utils, video_utils
@@ -1114,6 +1117,8 @@ def test_a_refresh_keeps_the_person_on_a_face_release_2_1_1_stored(
     assert number != 10
     old_frame, old_ms = _read_by_number(clip, 10)
     box = [4, 4, 12, 12]
+    height, width = old_frame.shape[:2]
+    stored_box = Face.expand_face_bbox(box, width, height, CROP_EXPAND_SCALE - 1)
 
     def found_everywhere(app, images, det_thresh=None):
         # Which frame a face was found on is in its embedding.
@@ -1144,7 +1149,7 @@ def test_a_refresh_keeps_the_person_on_a_face_release_2_1_1_stored(
                         frame_index=frame_index,
                         frame_ms=frame_ms,
                         face_index=0,
-                        bbox=box,
+                        bbox=stored_box,
                         features=np.ones(512, dtype="float32").tobytes(),
                         model_pack="buffalo_l",
                         character_id=person.id,
