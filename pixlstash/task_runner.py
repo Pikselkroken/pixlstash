@@ -50,12 +50,20 @@ class TaskRunner:
     VRAM_REQUEUE_BASE_S = 1.0
     VRAM_REQUEUE_MAX_S = 15.0
 
+    # Refusals before PixlStash's own models are unloaded for such a task: with
+    # the backoff above, that is its sixth attempt, 30 s after the first. Then
+    # the least time until the next unload, ten times as long when it did not
+    # make the room: each one costs the running work a reload.
+    VRAM_UNLOAD_AFTER_REFUSALS = 5
+    VRAM_UNLOAD_PAUSE_S = 60.0
+
     def __init__(
         self,
         name: str = "TaskRunner",
         num_workers: int = 1,
         notifier: Optional[Callable[[EventType, Any], None]] = None,
         resource_arbiter: Optional[ResourceArbiter] = None,
+        unload_models: Optional[Callable[[], bool]] = None,
     ):
         self._name = name
         # Bound ``Vault.notify``, so a GPU out-of-memory retry can reach the
@@ -65,6 +73,9 @@ class TaskRunner:
         self._notifier = notifier
         # Every task that may touch the GPU asks it for a LIGHT lease first.
         self._arbiter = resource_arbiter or arbiter()
+        # Unloads every model, on the GPU worker; False when it could not.
+        self._unload_models = unload_models or (lambda: False)
+        self._next_unload_at = 0.0
         self._num_workers = max(1, int(num_workers))
         # CPU queue: serviced by num_workers threads.
         self._queue: queue.PriorityQueue[tuple[int, int, BaseTask]] = (
@@ -404,6 +415,8 @@ class TaskRunner:
             )
             if lease is None:
                 never_fits = self._arbiter.never_fits(need_mb)
+                if not never_fits and not task.allow_cpu_spillover():
+                    lease = self._make_room(task, need_mb, work_queue)
         except Exception as exc:
             # Raised here, it would end the worker thread and every task
             # queued behind this one. Taken as a refusal instead: it spills
@@ -478,6 +491,56 @@ class TaskRunner:
             return False, None
         timer.start()
         return False, None
+
+    def _make_room(
+        self, task: BaseTask, need_mb: int, work_queue: queue.PriorityQueue
+    ) -> Optional[Lease]:
+        """Unload PixlStash's own models for *task* once it has waited long enough.
+
+        They can hold the memory it waits for, and nothing else unloads them
+        while other tasks keep using them. The GPU worker calls this between
+        two tasks, so only a CPU-queue task or a search can be using one now.
+
+        Returns:
+            The lease *task* got after an unload, or None: it goes on waiting.
+        """
+        urgent = self._interactive(task)
+        code, why = self._arbiter.why_refused(need_mb, urgent) or ("", "")
+        attempts = self._requeue_counts.get(task.id, 0)
+        if why and attempts == 0:
+            logger.info(
+                "Task %s (%s) waits for GPU memory (%s MB): %s",
+                task.id,
+                task.type,
+                need_mb,
+                why,
+            )
+        with self._active_task_lock:
+            in_use = bool(self._leased_on_gpu)
+        if (
+            code != "vram"
+            or attempts < self.VRAM_UNLOAD_AFTER_REFUSALS
+            or time.monotonic() < self._next_unload_at
+            or work_queue is not self._gpu_queue
+            or in_use
+            or not self._unload_models()
+        ):
+            return None
+        # Asked again: a model that was loaded now has to be loaded first.
+        need_mb = max(0, int(task.estimated_vram_mb()))
+        lease = self._arbiter.try_light(
+            task.type, need_mb, worker_type=task.type, urgent=urgent, fresh=True
+        )
+        self._next_unload_at = time.monotonic() + self.VRAM_UNLOAD_PAUSE_S * (
+            1 if lease else 10
+        )
+        logger.info(
+            "Unloaded PixlStash's models to make room for task %s (%s): %s",
+            task.id,
+            task.type,
+            "it starts now" if lease else "there is still too little free",
+        )
+        return lease
 
     def _refusal_locked(
         self, task: BaseTask, leased_in: Optional[int] = None

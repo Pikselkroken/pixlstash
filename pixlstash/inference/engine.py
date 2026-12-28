@@ -413,6 +413,16 @@ class InferenceEngine:
             florence_service=self.florence_service,
         )
 
+    @contextmanager
+    def searches_paused(self) -> Iterator[bool]:
+        """Keep searches from encoding meanwhile; yields False if one is encoding."""
+        paused = self._query_lock.acquire(blocking=False)
+        try:
+            yield paused
+        finally:
+            if paused:
+                self._query_lock.release()
+
     def aggressive_unload(self) -> None:
         """Alias for :meth:`close`."""
         self.close()

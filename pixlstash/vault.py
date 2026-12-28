@@ -554,6 +554,7 @@ class Vault:
             # log line. Bound method, like the finders' notifier below.
             notifier=self.notify,
             resource_arbiter=self._arbiter,
+            unload_models=self._unload_for_waiting_task,
         )
         self._planner_work_finders = WorkPlanner.work_finders(
             database=self.db,
@@ -3981,6 +3982,20 @@ class Vault:
             # would block until the training run ends.
             return
         self._release_models()
+
+    def _unload_for_waiting_task(self) -> bool:
+        """Unload every model for a task that waits for GPU memory; False if not.
+
+        Not while a search is encoding. ``keep_models_in_memory`` does not stop
+        it: the models it keeps are what the task would wait for, for ever.
+        """
+        engine = self._engine
+        if engine is None or self._closed:
+            return False
+        with engine.searches_paused() as paused:
+            if paused:
+                self.unload_models()
+            return paused
 
     def _yield_gpu(self, lease) -> list[str]:
         """Make room on the GPU for *lease*: the first rung of the reclaim ladder.
