@@ -7299,7 +7299,7 @@ All snapshot routes require `auth.require_unscoped_owner` — scoped tokens are 
 - **`file_removed=True`** means a genuine hard delete: the on-disk file is gone. `restore/full_restore.py::_load_deleted_file_index` returns only these rows, so restore drops/never resurrects them. Pre-migration rows default to `True`.
 - **`file_removed=False`** — the picture was removed from the library but its file was deliberately **kept** on disk (a protected reference-folder picture, `allow_delete_file=False`, or a file that a picture row the purge leaves in place still names, in the same capitals or in others that are the same name to the disk; a hard link is a name of its own and goes, and a file the disk cannot say this about stays). Its content is *not* gone, so restore must **not** treat it as a permanent deletion. The row exists only so the routine scanner does not auto re-import that path.
 
-The scrapheap purge (`scrapheap_service.purge_rows_in_session`, manual and retention) writes the rows. It **dedups by `path_sha`**, and on a genuine hard delete it **upgrades** an existing `file_removed=False` row to `True` (never `True`→`False`), so a kept path that is later truly purged is recorded truthfully rather than relying solely on restore's ledger-independent missing-file pass.
+The scrapheap purge (`scrapheap_service.purge_rows_in_session`, manual and retention) writes the rows. It **dedups by `path_sha`**, and on a genuine hard delete it **upgrades** an existing `file_removed=False` row to `True` (never `True`→`False`), so a kept path that is later truly purged is recorded truthfully rather than relying solely on restore's ledger-independent missing-file pass. `deleted_at` is the last purge at that path: `CaptionOwners` (below) compares caption files with it.
 
 **A vanished file sends its picture to the Scrapheap; it never writes the ledger.** A file the owner moves out of the library in a file manager reads exactly like a deleted one. The two background sweeps (`MissingFilePurgeTask` and `ReferenceFolderScanTask`) used to delete the row and, in the purge's case, write `file_removed=True`, so the picture's tags, scores, faces and sets were lost and a snapshot restore refused to bring them back. Both now call `scrapheap_service.scrapheap_vanished_pictures_in_session`, which soft-deletes the row and stamps `Picture.vanished_at` (migration `0175`) with the same time as `deleted_at`. The ledger row is written when the Scrapheap empties, as for any binned picture. Neither sweep looks at a row already in the Scrapheap, so retention owns it. The move is not in the operation log: undoing it would bring back a card whose file is still missing.
 
@@ -7433,17 +7433,29 @@ and updates `file_path` on the existing row instead.
   text is on disk as well and is not replaced by a file its partner leaves
   behind. No existing file is renamed, and a record of another picture's file is
   kept but not used. With sync off the other picture gets no file: its text
-  stays in the library only. First indexing (`attach_sidecars`) prefers the file
-  under the full name when another picture has the stem, else both read the
-  short one, as before. It looks for that file first and for another picture only
-  when the file is there, which it almost never is. `detect_folder_suffixes`,
-  `_collect_captions` and the watch folder's link check know the longer name too:
-  detection reads `photo.mov_tags.txt` as the suffix `_tags.txt`, unless a
-  picture that is the only one with its name has the longer suffix. A picture
-  that shares its stem with no other file is answered as before, at the cost of
-  `has_same_name_media`, because the caption columns and `file_path` have no
-  index: one `isfile` call per media extension (32 on Linux) for each edited
-  picture and each moved one that has a caption file.
+  stays in the library only.
+  **A picture deleted for good leaves its caption files behind** and no row that
+  tells whose they are, so `_left_behind` asks the deletion ledger above. A
+  file last written before a picture that could have that name was deleted is
+  that picture's, unless the one still there recorded it as it is now. The
+  picture still there does not read, write or move it. A file written after the
+  deletion is an outside edit for that picture, except beside a kept file of the
+  deleted one when it was never that picture's. So an edit made for the picture
+  still there just before the deletion, and not scanned yet, stays on disk
+  unread until it is written again.
+  First indexing (`attach_sidecars`) prefers the file under the full name when
+  another picture has the stem, else both read the short one, as before, also
+  one that a deleted picture left. It looks for that file first and for another
+  picture only when the file is there, which it almost never is.
+  `detect_folder_suffixes`, `_collect_captions` and the watch folder's link check
+  know the longer names too: detection reads `photo.mov_tags.txt` as the suffix
+  `_tags.txt`, unless a picture that is the only one with its name has the
+  longer suffix. An edit, and a move of a picture that has a caption file, first
+  asks the disk for another file with the stem (`has_same_name_media`), because
+  the caption columns and `file_path` have no index: one `isfile` call per media
+  extension and, where the disk tells them apart, letter case. Without such a
+  file only the Scrapheap and the ledger are asked, both by index. The scan asks
+  the ledger only for a file it is about to read in.
 - **The root scan
   waits for the first import offer to be answered** (`root_import_answered`,
   `folder_structure_commit_service`): an empty library over a folder that

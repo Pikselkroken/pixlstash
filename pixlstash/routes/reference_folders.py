@@ -77,6 +77,7 @@ from pixlstash.utils.image_processing.image_utils import ImageUtils
 from pixlstash.utils.path_utils import path_is_within, resolve_path_within
 from pixlstash.utils.service.caption_utils import (
     caption_owners,
+    deletion_times,
     replace_tags_from_caption_file,
 )
 from pixlstash.utils.service.smart_score_invalidation import (
@@ -868,7 +869,10 @@ def create_router(server) -> APIRouter:
             if _is_within_path(pic.file_path, scope_path):
                 scoped.append(pic)
         # Of the whole folder: a picture outside the scope can have the name.
-        owners = CaptionOwners({p.file_path: p for p in pictures if p.file_path})
+        owners = CaptionOwners(
+            {p.file_path: p for p in pictures if p.file_path},
+            deletion_times(session),
+        )
         return scoped, owners
 
     def _import_sidecar(

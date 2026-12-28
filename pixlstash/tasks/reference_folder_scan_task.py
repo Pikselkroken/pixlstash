@@ -86,7 +86,10 @@ from pixlstash.utils.reference_folder_validator import (
     folder_unreadable,
     open_reference_picture,
 )
-from pixlstash.utils.service.caption_utils import replace_tags_from_caption_file
+from pixlstash.utils.service.caption_utils import (
+    deletion_times,
+    replace_tags_from_caption_file,
+)
 from pixlstash.utils.service.smart_score_invalidation import (
     invalidate_on_anomaly_change,
 )
@@ -581,13 +584,7 @@ class ReferenceFolderScanTask(BaseTask):
         # stays on disk; a DeletedFileLog row records the path hash so the file
         # is never re-imported.  Match disk paths against the ledger by the same
         # path_sha used by the writer so a still-present file is skipped.
-        def fetch_deleted_path_shas(session: Session) -> set[str]:
-            rows = session.exec(select(DeletedFileLog.path_sha)).all()
-            return {sha for sha in rows if sha}
-
-        deleted_path_shas: set[str] = self._db.run_task(
-            fetch_deleted_path_shas, priority=DBPriority.LOW
-        )
+        deleted_at = self._db.run_task(deletion_times, priority=DBPriority.LOW)
 
         # A folder's first scan takes every file: a folder mapping is applied to
         # what that scan indexed, so a file left for later would miss it.
@@ -630,12 +627,12 @@ class ReferenceFolderScanTask(BaseTask):
             override_path_shas = {
                 DeletedFileLog.hash_path(self._stored(p))
                 for p in candidate_new | settling
-            } & deleted_path_shas
+            } & deleted_at.keys()
         else:
             new_paths = {
                 p
                 for p in candidate_new
-                if DeletedFileLog.hash_path(self._stored(p)) not in deleted_path_shas
+                if DeletedFileLog.hash_path(self._stored(p)) not in deleted_at
             }
             override_path_shas = set()
         removed_paths = set(existing_by_path.keys()) - disk_paths
@@ -916,14 +913,10 @@ class ReferenceFolderScanTask(BaseTask):
             # it by path and would otherwise reconcile at the old location.
             for old_path, new_path in moved_paths.items():
                 picture = existing_by_path.pop(old_path)
-                picture.file_path = new_path
+                picture.file_path = self._stored(new_path)
                 existing_by_path[new_path] = picture
             removed_paths -= moved_paths.keys()
             new_paths -= set(moved_paths.values())
-
-        # Before the removals: a removed picture's caption file can still be
-        # there, and is not one of the picture it shared a name with.
-        owners = CaptionOwners(existing_by_path)
 
         # --- Handle removed files ---
         removed_ids: list[int] = []
@@ -1108,6 +1101,9 @@ class ReferenceFolderScanTask(BaseTask):
         if sync_tags or not self._is_root:
             tags_by_pic = self._fetch_folder_tags(folder_id, misread_only=not sync_tags)
 
+        # A removed picture's caption file can still be there, and is not one of
+        # the picture it shared a name with.
+        owners = CaptionOwners(existing_by_path, deleted_at)
         caption_updates: list[dict] = []
         # The root reconciles an already-indexed picture only once the owner
         # turned sync on: with it off, a stray .txt that appears beside a
@@ -1125,21 +1121,13 @@ class ReferenceFolderScanTask(BaseTask):
                 # Don't touch sidecar data for removed/scrapheap pictures.
                 continue
             update: dict = {"pic_id": pic.id}
-            own = {
-                sidecar_type: owners.own_sidecar(pic, file_path, sidecar_type, suffix)
-                for sidecar_type, suffix in (
-                    (SIDECAR_TYPE_TAGS, self._tags_suffix),
-                    (SIDECAR_TYPE_DESCRIPTION, self._description_suffix),
-                )
-            }
             self._reconcile_sidecar(
                 update,
                 file_path,
                 SIDECAR_TYPE_TAGS,
                 self._tags_suffix,
-                own=own[SIDECAR_TYPE_TAGS],
-                stored_path=pic.tags_file,
-                stored_mtime=pic.tags_file_mtime,
+                owners=owners,
+                pic=pic,
                 sync=sync_tags,
                 export_content=", ".join(tags_by_pic.get(pic.id, [])),
             )
@@ -1148,9 +1136,8 @@ class ReferenceFolderScanTask(BaseTask):
                 file_path,
                 SIDECAR_TYPE_DESCRIPTION,
                 self._description_suffix,
-                own=own[SIDECAR_TYPE_DESCRIPTION],
-                stored_path=pic.description_file,
-                stored_mtime=pic.description_file_mtime,
+                owners=owners,
+                pic=pic,
                 sync=sync_descriptions,
                 export_content=description_caption_content(pic.description),
             )
@@ -1159,7 +1146,7 @@ class ReferenceFolderScanTask(BaseTask):
                 file_path,
                 pic,
                 tags_by_pic.get(pic.id, []),
-                own=own,
+                owners=owners,
                 sync_tags=sync_tags,
                 sync_descriptions=sync_descriptions,
             )
@@ -1482,9 +1469,8 @@ class ReferenceFolderScanTask(BaseTask):
         sidecar_type: str,
         suffix: str | None,
         *,
-        own: tuple[str | None, str],
-        stored_path: str | None,
-        stored_mtime: float | None,
+        owners: CaptionOwners,
+        pic: Picture,
         sync: bool,
         export_content: str,
     ) -> None:
@@ -1504,8 +1490,8 @@ class ReferenceFolderScanTask(BaseTask):
         next pass rather than imported as empty, and an empty file other than
         the one the picture tracks is nothing to import, not a cleared caption.
 
-        *own* is what `CaptionOwners.own_sidecar` says of the picture. A
-        recorded file that is another picture's is neither read nor written.
+        A file that is another picture's, as *owners* says, is neither read nor
+        written.
         """
         if self._is_root and not sync:
             return
@@ -1513,20 +1499,29 @@ class ReferenceFolderScanTask(BaseTask):
         path_key = "tags_file" if is_tags else "description_file"
         mtime_key = "tags_file_mtime" if is_tags else "description_file_mtime"
 
-        own_path, own_ext = own
-        if own_path != stored_path:
-            # The record stays: with it, a file its owner leaves behind is not
-            # read in here as a new one.
-            stored_path = stored_mtime = None
-
-        current_path = recorded_sidecar(
-            file_path, stored_path
-        ) or resolve_typed_sidecar(
-            file_path, sidecar_type, suffix, self._resolved_path, own_ext=own_ext
-        )
+        # The pictures deleted for good are asked about only for a file to read
+        # in: nearly every file is the recorded one, unchanged.
+        for left_behind in (False, True):
+            stored_path, own_ext = owners.own_sidecar(
+                pic, file_path, sidecar_type, suffix, left_behind=left_behind
+            )
+            # The record of a file that is another picture's stays: with it, a
+            # file its owner leaves behind is not read in here as a new one.
+            stored_mtime = getattr(pic, mtime_key) if stored_path else None
+            current_path = recorded_sidecar(
+                file_path, stored_path
+            ) or resolve_typed_sidecar(
+                file_path, sidecar_type, suffix, self._resolved_path, own_ext=own_ext
+            )
+            current_mtime = current_path and get_sidecar_mtime(current_path)
+            changed = current_path and (current_path, current_mtime) != (
+                stored_path,
+                stored_mtime,
+            )
+            if not changed:
+                break
         if current_path is not None:
-            current_mtime = get_sidecar_mtime(current_path)
-            if current_path != stored_path or current_mtime != stored_mtime:
+            if changed:
                 raw = read_caption_text(current_path, self._resolved_path)
                 if raw is None:
                     return
@@ -1576,7 +1571,7 @@ class ReferenceFolderScanTask(BaseTask):
         pic: Picture,
         tags: list[str],
         *,
-        own: dict[str, tuple[str | None, str]],
+        owners: CaptionOwners,
         sync_tags: bool,
         sync_descriptions: bool,
     ) -> None:
@@ -1586,20 +1581,12 @@ class ReferenceFolderScanTask(BaseTask):
         one that changed is read in whole instead. A caption the owner edited
         while it was damaged was kept out of its file (`write_sidecar`), so a
         synced one is queued to be written once it is applied, unless the file
-        is another picture's (*own*, `CaptionOwners.own_sidecar` by kind).
+        is another picture's, as *owners* says.
         """
-        for sidecar_type, stored_path, content, sync, restore, new_key in (
-            (
-                SIDECAR_TYPE_TAGS,
-                pic.tags_file,
-                tags,
-                sync_tags,
-                restore_misread_tags,
-                "new_tags",
-            ),
+        for sidecar_type, content, sync, restore, new_key in (
+            (SIDECAR_TYPE_TAGS, tags, sync_tags, restore_misread_tags, "new_tags"),
             (
                 SIDECAR_TYPE_DESCRIPTION,
-                pic.description_file,
                 pic.description or "",
                 sync_descriptions,
                 restore_misread_description,
@@ -1608,16 +1595,20 @@ class ReferenceFolderScanTask(BaseTask):
         ):
             if f"{sidecar_type}_file" in update or (self._is_root and not sync):
                 continue
+            if REPLACEMENT_CHARACTER not in "".join(content):
+                continue
+            stored_path = getattr(pic, f"{sidecar_type}_file")
             recorded = recorded_sidecar(file_path, stored_path)
             if recorded is None:
                 continue
+            own, _ = owners.own_sidecar(pic, file_path, sidecar_type, None)
             restored = restore(content, recorded, self._resolved_path)
             if restored is None:
                 continue
             update[new_key], edited = restored
             update["file_path"] = file_path
             update.setdefault("restored", {})[sidecar_type] = (
-                edited and sync and own[sidecar_type][0] == stored_path
+                edited and sync and own is not None
             )
 
     def _write_restored_captions(self, pic_db: Picture, update: dict) -> None:

@@ -40,6 +40,7 @@ from pixlstash.routes.reference_folders import _validate_sidecar_suffix
 from pixlstash.routes.pictures import _crud as crud_routes
 from pixlstash.server import Server
 from pixlstash.services.model_mover import publish_no_clobber, unlink_source
+from pixlstash.services.scrapheap_service import purge_scrapheap_pictures
 from pixlstash.tasks import TaskType, reference_folder_scan_task
 from pixlstash.tasks.base_task import TaskStatus
 from pixlstash.tasks.missing_description_finder import MissingDescriptionFinder
@@ -4351,6 +4352,149 @@ def test_a_caption_file_left_behind_is_not_read_into_the_other_picture(
         assert _texts(server, pair.png) == (["dog"], "A dog.")
         assert _files(server, pair.png) == pair.own
         assert _contents_of(pair.shared) == ["cat", "A cat."]
+
+
+def _delete_for_good(server, pic_id, *, keep_file=False):
+    """Empty the Scrapheap of *pic_id*. Its caption files stay on disk, and with
+    *keep_file* its own file does too, as one saved over it meanwhile does."""
+    path = _picture(server, pic_id).file_path
+    if keep_file:
+        Image.new("RGB", (8, 8), color=(1, 2, 3)).save(path, format="PNG")
+        os.utime(path, (time.time() - 600,) * 2)
+
+    def _scrapheap(session: Session):
+        session.get(Picture, pic_id).deleted = True
+        session.commit()
+
+    server.vault.db.run_task(_scrapheap)
+    purge_scrapheap_pictures(server.vault, [pic_id], include_protected=True)
+    assert _picture(server, pic_id) is None
+    assert os.path.exists(path) == keep_file
+
+
+def _edited_outside(server, pair):
+    """``photo.jpg``'s files are edited outside PixlStash and read in, so that
+    a record ``photo.png`` has of them is of an older version."""
+    for path, text in zip(pair.shared.values(), ("kitten", "A kitten.")):
+        _write(path, text)
+        os.utime(path, (1_750_000_000, 1_750_000_000))
+    _set_picture_sidecars(
+        server,
+        pair.jpg,
+        tags_file=pair.shared["tags"],
+        description_file=pair.shared["description"],
+    )
+
+
+@pytest.mark.parametrize("sync", [False, True])
+@pytest.mark.parametrize("recorded", [("jpg",), ("jpg", "png")])
+def test_the_scan_leaves_the_caption_file_of_a_picture_deleted_for_good_alone(
+    server, tmp_path, recorded, sync
+):
+    pair = _pair(server, tmp_path, recorded=recorded, sync=sync)
+    _edited_outside(server, pair)
+    _delete_for_good(server, pair.jpg)
+
+    for _ in range(2):
+        pair.scan()
+        assert _texts(server, pair.png) == (["dog"], "A dog.")
+        assert _contents_of(pair.shared) == ["kitten", "A kitten."]
+        if sync:
+            assert _files(server, pair.png) == pair.own
+            assert _contents_of(pair.own) == ["dog", "A dog."]
+
+
+@pytest.mark.parametrize("gone", ["for good", "scrapheap"])
+def test_an_edit_leaves_the_caption_file_of_a_picture_that_is_gone_alone(
+    server, tmp_path, gone
+):
+    """Also of a picture in the Scrapheap whose own file is gone, which no file
+    beside the edited picture tells about."""
+    pair = _pair(server, tmp_path, recorded=("jpg", "png"))
+    _edited_outside(server, pair)
+    if gone == "for good":
+        _delete_for_good(server, pair.jpg)
+    else:
+        os.remove(os.path.join(pair.folder_dir, "photo.jpg"))
+
+        def _scrapheap(session: Session):
+            session.get(Picture, pair.jpg).deleted = True
+            session.commit()
+
+        server.vault.db.run_task(_scrapheap)
+
+    assert not read_in_outside_description(server, pair.png)
+    sync_picture_sidecar(server, pair.png, edited_tags=["dog"])
+    assert _texts(server, pair.png) == (["dog"], "A dog.")
+    assert _contents_of(pair.shared) == ["kitten", "A kitten."]
+    assert _files(server, pair.png) == pair.own
+    assert _contents_of(pair.own) == ["dog", "A dog."]
+
+
+def test_metadata_export_and_import_leave_the_file_of_a_deleted_picture_alone(
+    server, tmp_path
+):
+    client = _login_client(server)
+    pair = _pair(server, tmp_path, recorded=("jpg", "png"), sync=False)
+    _edited_outside(server, pair)
+    _delete_for_good(server, pair.jpg)
+    for action in ("import", "export"):
+        resp = client.post(
+            f"/reference-folders/{pair.folder_id}/metadata/{action}",
+            json={"scope_path": pair.folder_dir, "types": ["tags", "descriptions"]},
+        )
+        assert resp.status_code == 200, resp.text
+        assert _texts(server, pair.png) == (["dog"], "A dog.")
+        assert _contents_of(pair.shared) == ["kitten", "A kitten."]
+    assert _contents_of(pair.own) == ["dog", "A dog."]
+
+
+@pytest.mark.parametrize("keep_file", [False, True])
+@pytest.mark.parametrize("recorded", [("jpg",), ("jpg", "png")])
+def test_a_caption_file_written_after_the_deletion_is_read_in(
+    server, tmp_path, recorded, keep_file
+):
+    """It is for the picture that is still there, except beside the kept file
+    of the deleted one when it was never that picture's."""
+    pair = _pair(server, tmp_path, recorded=recorded, sync=False)
+    _delete_for_good(server, pair.jpg, keep_file=keep_file)
+    for path, text in zip(pair.shared.values(), ("puppy", "A puppy.")):
+        _write(path, text)
+        os.utime(path, (time.time() + 1,) * 2)
+
+    pair.scan()
+    unknown = keep_file and "png" not in recorded
+    assert _texts(server, pair.png) == (
+        (["dog"], "A dog.") if unknown else (["puppy"], "A puppy.")
+    )
+
+
+def test_a_picture_keeps_its_caption_file_when_the_other_one_is_deleted_for_good(
+    server, tmp_path
+):
+    pair = _pair(server, tmp_path, recorded=("png",))
+    _delete_for_good(server, pair.jpg)
+
+    sync_picture_sidecar(server, pair.png)
+    assert _files(server, pair.png) == pair.shared
+    assert _contents_of(pair.shared) == ["dog", "A dog."]
+
+
+def test_the_last_deletion_at_a_path_says_whose_the_caption_file_is(server, tmp_path):
+    """A picture moved to the place of a deleted one writes its captions after
+    that deletion, and is then deleted itself."""
+    pair = _pair(server, tmp_path, files=False, sync=False)
+    path = _picture(server, pair.jpg).file_path
+    _delete_for_good(server, pair.jpg)
+    _make_image(pair.folder_dir, "photo.jpg")
+    again = _index_picture(server, pair.folder_id, path)
+    _write(pair.shared["tags"], "cat")
+    os.utime(pair.shared["tags"], (time.time(),) * 2)
+    _set_picture_sidecars(server, again, tags_file=pair.shared["tags"])
+    _delete_for_good(server, again)
+
+    pair.scan()
+    assert _picture_tags(server, pair.png) == ["dog"]
 
 
 def test_a_metadata_import_reads_the_recorded_file_of_each_picture(server, tmp_path):

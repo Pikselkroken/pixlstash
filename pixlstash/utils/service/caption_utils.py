@@ -4,11 +4,13 @@ import json
 import os
 import re
 from collections.abc import Collection
+from datetime import datetime
 
 from sqlalchemy import delete
 from sqlmodel import Session, or_, select
 
 from pixlstash.database import DBPriority
+from pixlstash.db_models.deleted_file_log import DeletedFileLog
 from pixlstash.db_models.tag import (
     TAG_PENDING_SENTINEL,
     TAG_SOURCE_HUMAN,
@@ -28,6 +30,7 @@ from pixlstash.utils.caption_file_utils import (
     get_sidecar_mtime,
     has_same_name_media,
     parse_caption_tags,
+    paths_with_caption_name,
     read_caption_text,
     recorded_sidecar,
     write_sidecar,
@@ -308,6 +311,18 @@ def _sidecar_owner(server, session: Session, pic_db) -> tuple | None:
     return rf, image_path, folder, tags_suffix, description_suffix
 
 
+def deletion_times(session: Session, *where) -> dict[str, datetime]:
+    """When pictures were deleted for good, by ``path_sha``: every one, or those
+    *where* is true for. The last time of a path deleted more than once."""
+    return dict(
+        session.exec(
+            select(DeletedFileLog.path_sha, DeletedFileLog.deleted_at)
+            .where(*where)
+            .order_by(DeletedFileLog.deleted_at)
+        ).all()
+    )
+
+
 def caption_owners(
     session: Session, image_root: str, picture, image_path: str
 ) -> CaptionOwners:
@@ -323,32 +338,39 @@ def caption_owners(
     from pixlstash.db_models import Picture
     from pixlstash.utils.image_processing.image_utils import ImageUtils
 
-    pictures = {}
-    if has_same_name_media(image_path):
-        stem = os.path.splitext(picture.file_path)[0]
-        rows = session.exec(
-            select(
-                Picture.id,
-                Picture.file_path,
-                Picture.deleted,
-                Picture.tags_file,
-                Picture.tags_file_mtime,
-                Picture.description_file,
-                Picture.description_file_mtime,
-            ).where(
-                Picture.id != picture.id,
-                or_(
-                    Picture.file_path.startswith(f"{stem}.", autoescape=True),
-                    Picture.file_path == stem,
-                ),
-            )
-        ).all()
-        pictures = {
-            ImageUtils.resolve_picture_path(image_root, row.file_path): row
-            for row in rows
-        }
+    stem = os.path.splitext(picture.file_path)[0]
+    query = select(
+        Picture.id,
+        Picture.file_path,
+        Picture.deleted,
+        Picture.tags_file,
+        Picture.tags_file_mtime,
+        Picture.description_file,
+        Picture.description_file_mtime,
+    ).where(
+        Picture.id != picture.id,
+        or_(
+            Picture.file_path.startswith(f"{stem}.", autoescape=True),
+            Picture.file_path == stem,
+        ),
+    )
+    if not has_same_name_media(image_path):
+        # Only a picture in the Scrapheap can have lost its file and still have
+        # a caption file. Without this the query reads the whole table.
+        query = query.where(Picture.deleted.is_(True))
+    pictures = {
+        ImageUtils.resolve_picture_path(image_root, row.file_path): row
+        for row in session.exec(query).all()
+    }
     pictures[image_path] = picture
-    return CaptionOwners(pictures)
+    same_name = {
+        DeletedFileLog.hash_path(path)
+        for prefix in (stem, picture.file_path)
+        for path in paths_with_caption_name(prefix)
+    }
+    return CaptionOwners(
+        pictures, deletion_times(session, DeletedFileLog.path_sha.in_(same_name))
+    )
 
 
 def read_in_outside_description(server, pic_id: int) -> bool:

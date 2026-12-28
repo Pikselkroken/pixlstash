@@ -31,7 +31,9 @@ import threading
 import uuid
 from collections import Counter
 from collections.abc import Collection, Mapping
+from datetime import datetime
 
+from pixlstash.db_models.deleted_file_log import DeletedFileLog
 from pixlstash.pixl_logging import get_logger
 from pixlstash.services.tag_group_defaults import normalise_tag
 from pixlstash.utils.atomic_write import replace_file
@@ -503,6 +505,14 @@ def has_same_name_media(image_path: str) -> bool:
     )
 
 
+def paths_with_caption_name(prefix: str) -> list[str]:
+    """The paths of the pictures that can call a caption file *prefix* and a
+    suffix: *prefix* with a media extension, and *prefix* itself when it is the
+    full name of a picture."""
+    paths = [prefix + name for ext in _MEDIA_EXTS for name in (ext, ext.upper())]
+    return [*paths, prefix] if prefix.lower().endswith(_MEDIA_EXTS) else paths
+
+
 class CaptionOwners:
     """Whose caption file is whose among pictures with the same name.
 
@@ -512,17 +522,28 @@ class CaptionOwners:
     did. The other one's captions go in ``photo.mov_tags.txt``. Without a
     recorded file, the picture that was added first has the short name.
 
+    A picture deleted for good can leave its caption file behind. No row says
+    then whose it was, so the record of deleted files does (`_left_behind`).
+
     Every read, write and move of a caption file asks here first, so that the
     folder scan, an edit and an export cannot disagree.
     """
 
-    def __init__(self, pictures: Mapping[str, object]):
+    def __init__(
+        self,
+        pictures: Mapping[str, object],
+        deleted_at: Mapping[str, datetime] | None = None,
+    ):
         """Take *pictures*, the rows of a folder by the path of their file.
 
-        A row has ``id``, ``deleted`` and the ``tags_file`` and
+        A row has ``id``, ``file_path``, ``deleted`` and the ``tags_file`` and
         ``description_file`` columns with their mtimes. Rows whose file has
         the name of no other one's cost nothing more.
+
+        *deleted_at* is when pictures were deleted for good, by the
+        ``path_sha`` of their `DeletedFileLog`.
         """
+        self._deleted_at = deleted_at or {}
         self._named: dict[str, object] = {}
         self._by_stem: dict[str, list] = {}
         for path, picture in pictures.items():
@@ -536,8 +557,14 @@ class CaptionOwners:
         image_path: str,
         sidecar_type: str,
         configured_suffix: str | None,
+        *,
+        left_behind: bool = True,
     ) -> tuple[str | None, str]:
         """The *sidecar_type* sidecar of *picture*, whose file is *image_path*.
+
+        *left_behind* set to false does not ask about pictures deleted for
+        good. That takes a hash per media extension, and matters only when
+        there is a file *picture* has not recorded as it is now.
 
         Returns:
             ``(recorded, own_ext)``: the picture's recorded path, or ``None``
@@ -545,6 +572,41 @@ class CaptionOwners:
             before the suffix of any other file it reads or creates: ``""``, or
             its extension while the short name is another picture's.
         """
+        stored, own_ext = self._own_among_rows(
+            picture, image_path, sidecar_type, configured_suffix
+        )
+        if not left_behind or not self._deleted_at:
+            return stored, own_ext
+        stem, ext = os.path.splitext(image_path)
+        if stored:
+            name, full_name = (
+                ntpath.basename(_path_key(path)) for path in (stored, image_path)
+            )
+            prefix_ext = ext if name.startswith(full_name) else ""
+            if self._left_behind(picture, image_path, prefix_ext, [stored]):
+                stored = None
+        suffixes = (
+            (configured_suffix,)
+            if configured_suffix
+            else known_sidecar_suffixes(sidecar_type)
+        )
+        while own_ext != f"{ext}_" and self._left_behind(
+            picture,
+            image_path,
+            own_ext,
+            [stem + own_ext + suffix for suffix in suffixes],
+        ):
+            own_ext = f"{ext}_" if own_ext else ext
+        return stored, own_ext
+
+    def _own_among_rows(
+        self,
+        picture,
+        image_path: str,
+        sidecar_type: str,
+        configured_suffix: str | None,
+    ) -> tuple[str | None, str]:
+        """`own_sidecar` as the rows tell it."""
         stored = getattr(picture, f"{sidecar_type}_file")
         key = _path_key(image_path)
         stem, _ = os.path.splitext(key)
@@ -577,6 +639,49 @@ class CaptionOwners:
             return stored, ""
         ext = os.path.splitext(image_path)[1]
         return stored, f"{ext}_" if longer else ext
+
+    def _left_behind(
+        self, picture, image_path: str, own_ext: str, files: list[str]
+    ) -> bool:
+        """Whether the first of *files* that exists, caption files *picture* can
+        have under *own_ext*, belongs to a picture deleted for good.
+
+        It does when it was last written before that picture was deleted, unless
+        *picture* recorded it as it is now. One written later is an outside
+        edit for *picture*, except while the deleted picture's own file is
+        still there and *picture* never had this caption file.
+        """
+        prefixes = (
+            path if own_ext else os.path.splitext(path)[0]
+            for path in (image_path, picture.file_path)
+        )
+        deleted = {}
+        for media, stored_path in zip(*map(paths_with_caption_name, prefixes)):
+            when = self._deleted_at.get(DeletedFileLog.hash_path(stored_path))
+            if when is not None and stored_path != picture.file_path:
+                deleted[media] = when.timestamp()
+        if not deleted:
+            return False
+        for path in files:
+            written = get_sidecar_mtime(path)
+            if written is not None:
+                break
+        else:
+            return False
+        recorded = [
+            mtime
+            for file, mtime in (
+                (picture.tags_file, picture.tags_file_mtime),
+                (picture.description_file, picture.description_file_mtime),
+            )
+            if file
+            and ntpath.basename(_path_key(file)) == ntpath.basename(_path_key(path))
+        ]
+        if written in recorded:
+            return False
+        return written <= max(deleted.values()) or (
+            not recorded and any(map(os.path.isfile, deleted))
+        )
 
     @staticmethod
     def _recorded_owners(rows: list, folder: str) -> dict[str, int]:
