@@ -8783,10 +8783,15 @@ from offering a Stack the verdict would refuse:
   run plans exactly the population the list shows and the badge counts. It used
   `stackable_groups_filter`, whose silence about stack units let already
   collapsed groups through: 62 planned against a badge of 3, of which 59 created
-  nothing and 21 would have had their cover replaced, since the run passes no
-  cover to a group no earlier group in the run touched, and the group's
-  preselection is forced to `stack_position` 0. When that picture was deleted
-  since the scan, the best-ranked member left takes its place, as in the queue.
+  nothing and 21 would have had their cover replaced.
+  **The run names no cover, so `_default_cover` picks it**, as for any verdict
+  without `cover_picture_id`, by the rule the page's own preselection follows
+  (`pickCoverForUnits` in `useDedupStore.js`): the leader of the folded stack
+  with the most live members (the first in member order when equal; a stack with
+  one live member left counts as a loose picture), else the group's preselection,
+  else the best-ranked member left when that picture is gone or left out. The dry
+  run replays the same rule over the stacks as the earlier groups of the run will
+  have left them.
   Its **dry run counts only the pictures the run will actually move**: not
   `member_count` (which promised pictures that stay put), and since **B4** the
   **stack-expanded** set rather than the group's members alone, because a fold

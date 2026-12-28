@@ -3557,6 +3557,11 @@ chose. The accepted set is the group's members **plus the full membership of
 every stack the verdict folds in**: anything else, including the leader of a
 stack this group does not touch, is still a 400.
 
+**Without `cover_picture_id` the server picks the cover the page would**, and
+`POST /dedup/auto-stack` does so for every group: the cover of the largest stack
+the verdict folds in, else the group's preselection, else the best-ranked member
+left. The verdict's `cover_picture_id` reports it.
+
 **A locked-set member is a partial success, not a refusal (2026-07-30).** A frozen
 picture can join neither the stack (its set's membership cannot change) nor the
 metadata union (its labels cannot change), so a group straddling a locked-set
