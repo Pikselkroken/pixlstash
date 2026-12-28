@@ -23,6 +23,7 @@ from PIL import Image
 from pydantic import BaseModel, ConfigDict, Field as PydanticField
 from sqlalchemy import exists, func
 from sqlmodel import Session, delete, select, update
+from starlette.concurrency import run_in_threadpool
 
 from pixlstash.authz.membership import (
     enforce_character_scope,
@@ -1176,7 +1177,9 @@ def create_router(server) -> APIRouter:
                 payload["project_ids"] = character_project_ids(session, id)
                 return payload, local_project_membership_updated
 
-            char, project_membership_updated = server.vault.db.run_task(
+            # Off the event loop: the write waits for the ones queued before it.
+            char, project_membership_updated = await run_in_threadpool(
+                server.vault.db.run_task,
                 alter_char,
                 id,
                 name,

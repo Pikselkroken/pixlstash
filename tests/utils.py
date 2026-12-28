@@ -1,3 +1,4 @@
+import asyncio
 import contextlib
 import functools
 import json
@@ -40,6 +41,15 @@ API_PREFIX = "/api/v1"
 URI_HOSTILE_FOLDER = "odd #1%" if sys.platform == "win32" else "odd #1?%"
 
 _DEFAULT_TIMEOUT_S = 180
+
+
+def loop_running() -> bool:
+    """Whether the calling code runs on an event loop, where it holds up the server."""
+    try:
+        asyncio.get_running_loop()
+    except RuntimeError:
+        return False
+    return True
 
 
 def wipe_tables(session, models):

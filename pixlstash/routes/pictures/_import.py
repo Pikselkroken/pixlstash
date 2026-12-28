@@ -497,7 +497,7 @@ def register_routes(router, server):
         description="Starts an asynchronous import of uploaded image/video files (or zip contents) and returns a task id.",
         response_model=ImportStartResponse,
     )
-    async def import_pictures(
+    def import_pictures(
         request: Request,
         file: list[UploadFile] = File(None),
         project_id: int | None = Form(None),
@@ -627,7 +627,7 @@ def register_routes(router, server):
                         ) from exc
                 else:
                     # Non-zip files are typically small; buffer normally.
-                    contents = await upload.read()
+                    contents = upload.file.read()
                     if not contents:
                         continue
                     if len(contents) > _MAX_UPLOAD_BYTES:
@@ -719,7 +719,7 @@ def register_routes(router, server):
                 and now_ms - old_task["last_update_epoch_ms"]
                 > _STAGING_TERMINAL_GRACE_S * 1000
             ):
-                del server.import_tasks[old_id]
+                server.import_tasks.pop(old_id, None)
         server.import_tasks[task_id] = {
             "status": "in_progress",
             "stage": "queued",
