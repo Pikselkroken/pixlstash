@@ -639,6 +639,41 @@ def test_tag_add_records_one_undoable_operation_with_provenance(client, server):
     }
 
 
+def test_a_tag_edit_dates_the_pictures_set_for_the_owner_only(
+    client, server, monkeypatch
+):
+    """The sidebar's Recently changed order: any edit counts, tags included."""
+    picture_id = _upload(client)
+    set_id = client.post(f"{API}/picture_sets", json={"name": "Dated"}).json()[
+        "picture_set"
+    ]["id"]
+    added = client.post(f"{API}/picture_sets/{set_id}/members/{picture_id}")
+    assert added.status_code == 200, added.text
+
+    def changed():
+        resp = client.get(f"{API}/library/changes")
+        assert resp.status_code == 200, resp.text
+        return resp.json()["sets"][str(set_id)]
+
+    before = changed()
+    tagged = client.post(f"{API}/pictures/{picture_id}/tags", json={"tag": "dusk"})
+    assert tagged.status_code == 200, tagged.text
+    assert changed() > before
+
+    folders = client.get(f"{API}/library/folders", params={"changed": True})
+    assert folders.status_code == 200, folders.text
+
+    # The READ belt answers first, so it is emptied for the gate to refuse alone.
+    token = mint_read_token(
+        client, "changes token", resource_type="picture_set", resource_id=set_id
+    )
+    share = bearer_client(server, token)
+    assert share.get(f"{API}/pictures").status_code == 200
+    assert share.get(f"{API}/library/changes").status_code == 403
+    monkeypatch.setattr(auth, "READ_BLOCKED_GET_PATHS", frozenset())
+    assert share.get(f"{API}/library/changes").status_code == 403
+
+
 def test_no_op_mutation_records_nothing(client, server):
     picture_id = _upload(client)
     client.post(f"{API}/pictures/{picture_id}/tags", json={"tag": "sunset"})

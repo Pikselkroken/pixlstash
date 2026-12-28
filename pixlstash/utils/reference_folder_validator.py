@@ -6,7 +6,7 @@ import os
 import socket
 import sys
 from functools import cache
-from typing import TYPE_CHECKING, BinaryIO, Iterable, Iterator
+from typing import TYPE_CHECKING, BinaryIO, Iterable, Iterator, Mapping
 
 from sqlmodel import select
 
@@ -138,7 +138,11 @@ def canonical_path(path: str) -> str:
     return os.path.normcase(plain_path(os.path.realpath(os.path.normpath(path))))
 
 
-def folder_holding(path: str, folders: Iterable[str]) -> tuple[str, str] | None:
+def folder_holding(
+    path: str,
+    folders: Iterable[str],
+    known: Mapping[str, tuple[object, ...]] | None = None,
+) -> tuple[str, str] | None:
     """The one of *folders* that *path* leads into, or ``None``.
 
     The nearest one wins, and of two names for one folder the one listed first.
@@ -152,14 +156,26 @@ def folder_holding(path: str, folders: Iterable[str]) -> tuple[str, str] | None:
     names a folder that no comparison with ``/private`` finds. A folder that
     does not exist has only its spelling.
 
+    Args:
+        path: The file to place.
+        folders: The folders to look for, in order of preference.
+        known: :func:`folder_keys` of some of *folders*, looked up earlier by a
+            caller that asks about them for every picture.
+
     Returns:
         The folder as given, and its path as spelled in the resolved *path*.
     """
     folders = list(folders)
+    known = known or {}
     order: dict[object, int] = {}
     for index, folder in enumerate(folders):
-        keys = _system_folder_keys if folder in _SYSTEM_FOLDERS else _folder_keys
-        for key in keys(folder):
+        if folder in known:
+            keys = known[folder]
+        elif folder in _SYSTEM_FOLDERS:
+            keys = _system_folder_keys(folder)
+        else:
+            keys = _folder_keys(folder)
+        for key in keys:
             order.setdefault(key, index)
     for step, keys in _folders_above(path):
         found = [order[key] for key in keys if key in order]
@@ -185,6 +201,11 @@ def _folder_keys(folder: str) -> tuple[object, ...]:
     spelling = canonical_path(folder)
     number = _file_number(spelling)
     return (spelling,) if number is None else (spelling, number)
+
+
+def folder_keys(folders: Iterable[str]) -> dict[str, tuple[object, ...]]:
+    """What :func:`folder_holding` matches each of *folders* on, looked up now."""
+    return {folder: _folder_keys(folder) for folder in folders}
 
 
 # Every picture that is read asks about these folders, several times over, and
@@ -356,7 +377,10 @@ def resolve_and_validate_folder_path(path: str) -> tuple[str, str | None]:
 
 
 def reference_link_refusal(
-    path: str, data_folders: Iterable[str], reference_folders: Iterable[str] = ()
+    path: str,
+    data_folders: Iterable[str],
+    reference_folders: Iterable[str] = (),
+    known: Mapping[str, tuple[object, ...]] | None = None,
 ) -> str | None:
     """Why a reference picture at *path* may not be read, or ``None``.
 
@@ -371,19 +395,28 @@ def reference_link_refusal(
         data_folders: PixlStash's own folders (``Vault.data_folders``).
         reference_folders: The reference folders. One that lies inside a data
             folder is not refused for that.
+        known: :func:`folder_keys` of the data folders, from a caller that
+            looked them up earlier.
 
     Returns:
         The reason, or ``None`` when the file may be read.
     """
     allowed = list(reference_folders)
-    held = folder_holding(path, [*allowed, *data_folders])
+    held = folder_holding(path, [*allowed, *data_folders], known)
     if held is not None and held[0] not in allowed:
         return f"it leads into a folder of PixlStash's own ({held[0]})"
     return validate_reference_folder_path(path)
 
 
+class ReferenceLinkRefused(OSError):
+    """A reference picture that :func:`reference_link_refusal` refuses."""
+
+
 def open_reference_picture(
-    path: str, data_folders: Iterable[str], reference_folders: Iterable[str] = ()
+    path: str,
+    data_folders: Iterable[str],
+    reference_folders: Iterable[str] = (),
+    known: Mapping[str, tuple[object, ...]] | None = None,
 ) -> BinaryIO:
     """Open a reference picture to read, refused as :func:`reference_link_refusal` says.
 
@@ -394,9 +427,9 @@ def open_reference_picture(
             opened.
     """
     target = real_path(path)
-    refusal = reference_link_refusal(target, data_folders, reference_folders)
+    refusal = reference_link_refusal(target, data_folders, reference_folders, known)
     if refusal is not None:
-        raise OSError(f"{path} is refused: {refusal}")
+        raise ReferenceLinkRefused(f"{path} is refused: {refusal}")
     return open_checked(target)
 
 
@@ -477,13 +510,29 @@ class OwnFolders:
         Returns:
             An error message, or ``None`` when *path* overlaps none of them.
         """
+        own = self.holder(path)
+        if own is None:
+            return None
+        return own_folder_overlap(own)
+
+    def holder(self, path: str) -> str | None:
+        """The one of the folders that *path* is, lies in or holds, or ``None``.
+
+        For :meth:`refusal`, and for a caller that keeps this object: a folder
+        it names may have been deleted since, and its file number given to
+        another folder, so the caller looks it up again before it believes
+        the answer.
+        """
         above = [keys for _, keys in _folders_above(path)]
         found = [self._above[key] for key in above[0] if key in self._above]
         found += [self._own[key] for keys in above for key in keys if key in self._own]
-        if not found:
-            return None
-        own = self._folders[min(found)]
-        return f"It overlaps a folder PixlStash keeps its own files in ({own})."
+        return self._folders[min(found)] if found else None
+
+
+def own_folder_overlap(own: str) -> str:
+    """The refusal of a reference folder that overlaps *own*, one of
+    PixlStash's own folders."""
+    return f"It overlaps a folder PixlStash keeps its own files in ({own})."
 
 
 def own_folder_refusal(path: str, own_folders: Iterable[str]) -> str | None:

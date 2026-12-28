@@ -71,6 +71,12 @@ describe("the remove-metadata box", () => {
     expect(wrapper.text()).toMatch(note);
   });
 
+  it("is offered for a JPEG that holds a second image", async () => {
+    const wrapper = await dialog({ resourceFormat: "MPO" });
+    expect(stripBox(wrapper).attributes("aria-checked")).toBe("true");
+    expect((await create(wrapper)).strip_metadata).toBe(true);
+  });
+
   it("remembers an untick for the next link", async () => {
     const wrapper = await dialog({ resourceFormat: "png" });
     await stripBox(wrapper).trigger("click");
