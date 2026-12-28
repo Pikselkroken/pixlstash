@@ -18,7 +18,7 @@ from pixlstash.utils.service.filter_helpers import (
     project_membership_exists_clause,
     project_unassigned_clause,
 )
-from pixlstash.utils.query.predicate_filter import PredicateFilter
+from pixlstash.utils.query.predicate_filter import PredicateFilter, numeric_id
 from pixlstash.utils.service.scope_table import scope_id_subquery
 
 logger = get_logger(__name__)
@@ -72,6 +72,8 @@ class PictureStatsParams:
     penalised_tag_set: set[str] | None
     penalised_cooc_both: bool
     scoped_picture_ids: list[int] | None = None
+    # The Likeness filter's face cluster of the one person; None without one.
+    face_cluster_ids: set[int] | None = None
     # What the unassigned rule may count for a scoped token; None for the owner.
     assignment_scope: AssignmentScope | None = None
     favourite_only: bool = False
@@ -149,11 +151,24 @@ def _build_filtered_picture_subquery(
     if params.scoped_picture_ids is not None:
         if not params.scoped_picture_ids:
             return None
-        pic_q = pic_q.where(Picture.id.in_(params.scoped_picture_ids))
+        in_token_scope = Picture.id.in_(
+            scope_id_subquery(session, params.scoped_picture_ids)
+        )
+        pic_q = pic_q.where(in_token_scope)
         if params.stack_state in ("stacked", "unstacked", "unresolved"):
-            stack_scope = Picture.id.in_(
-                scope_id_subquery(session, params.scoped_picture_ids)
+            stack_scope = in_token_scope
+
+    # Like the grid, the cluster narrows the pictures but not the stack scope.
+    if params.face_cluster_ids is not None:
+        pic_q = pic_q.where(
+            Picture.id.in_(
+                scope_id_subquery(
+                    session,
+                    params.face_cluster_ids,
+                    name="_pixlstash_stats_cluster_ids",
+                )
             )
+        )
 
     if params.set_filter_ids:
         candidate_ids = fetch_set_candidate_ids(
@@ -164,7 +179,13 @@ def _build_filtered_picture_subquery(
         )
         if not candidate_ids:
             return None
-        pic_q = pic_q.where(Picture.id.in_(candidate_ids))
+        pic_q = pic_q.where(
+            Picture.id.in_(
+                scope_id_subquery(
+                    session, candidate_ids, name="_pixlstash_stats_candidate_ids"
+                )
+            )
+        )
     elif params.character_id_list:
         rows = session.exec(
             select(Face.character_id, Face.picture_id).where(
@@ -212,17 +233,22 @@ def _build_filtered_picture_subquery(
 
         if not candidate_ids:
             return None
-        pic_q = pic_q.where(Picture.id.in_(candidate_ids))
+        pic_q = pic_q.where(
+            Picture.id.in_(
+                scope_id_subquery(
+                    session, candidate_ids, name="_pixlstash_stats_candidate_ids"
+                )
+            )
+        )
     elif params.character_id_raw == "UNASSIGNED":
         pic_q = pic_q.where(*unassigned_conditions)
     elif params.character_id_raw is not None and params.character_id_raw not in (
         "",
         "ALL",
     ):
-        try:
-            char_id_int = int(params.character_id_raw)
-        except (TypeError, ValueError) as exc:
-            raise HTTPException(status_code=400, detail="Invalid character_id") from exc
+        char_id_int = numeric_id(params.character_id_raw)
+        if char_id_int is None:
+            raise HTTPException(status_code=400, detail="Invalid character_id")
         pic_q = pic_q.where(
             exists(
                 select(Face.id).where(

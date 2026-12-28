@@ -227,6 +227,13 @@ instead. Reading the schema or a migration as source code is fine.
   - **On `main`** never edit a migration. It may already have run somewhere. Add
     a new one.
 - Keep migrations in strictly increasing order.
+- **Keep older builds working.** An older build opens a newer library as long
+  as it knows the library's floor (`SCHEMA_FLOOR` in
+  `pixlstash/schema_compat.py`). So a migration stays additive: a new column is
+  nullable or has a server default, and a new foreign key cascades or sets
+  null. Nothing an older build reads is dropped, renamed or given a new
+  meaning. A migration that must break this raises `SCHEMA_FLOOR` to its own
+  revision. See `docs/backend_architecture.md` §12.4.
 - Add `__all__ = ["revision", "down_revision", "branch_labels", "depends_on"]`
   after the `depends_on` line. The template
   (`pixlstash/migrations/script.py.mako`) already has it.

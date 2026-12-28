@@ -49,7 +49,7 @@ class _LockedObserver:
             self.dispatching.set()
             self.release.wait(timeout=5)
             handler = _handler_for(self, folder_id)
-            handler._callback(folder_id)
+            handler._callback(folder_id, "changed.png")
 
     def start(self):
         return None
@@ -66,7 +66,7 @@ def _handler_for(observer: _LockedObserver, folder_id: int):
 
 
 def _watcher_with(observer: _LockedObserver) -> ReferenceFolderWatcher:
-    watcher = ReferenceFolderWatcher(on_folder_changed=lambda folder_id: None)
+    watcher = ReferenceFolderWatcher(on_folder_changed=lambda folder_id, paths: None)
     # The real observer thread was never started; it is simply replaced.
     watcher._observer = observer
     return watcher
@@ -145,13 +145,18 @@ def test_the_root_watch_ignores_what_pixlstash_writes_itself(tmp_path):
     from types import SimpleNamespace
 
     seen: list = []
-    root_handler = module._ChangeHandler(None, seen.append, root=str(tmp_path))
+    root_handler = module._ChangeHandler(
+        None, lambda folder_id, path: seen.append(folder_id), root=str(tmp_path)
+    )
     for relative in (
         ".pixlstash-thumbnails/a_0123_thumb.webp",
         ".staging/b.png",
         "snapshots/2026/c.png",
         "tmp/set_thumbnails/d.webp",
+        "projects/3/attachments/0a1b.png",
+        "training/0123456789abcdef0123456789abcdef/probe/samples/s.png",
         "Mira/e_watermarked-v3.png",
+        "Mira/.thumb-0a1b2c.png",  # an atomic write's temp file, before its rename
     ):
         root_handler.dispatch(
             SimpleNamespace(is_directory=False, src_path=str(tmp_path / relative))
@@ -163,13 +168,34 @@ def test_the_root_watch_ignores_what_pixlstash_writes_itself(tmp_path):
     )
     assert seen == [None], "the owner's folders still do"
 
-    ref_handler = module._ChangeHandler(7, seen.append)
+    ref_handler = module._ChangeHandler(
+        7, lambda folder_id, path: seen.append(folder_id)
+    )
     ref_handler.dispatch(
         SimpleNamespace(
             is_directory=False, src_path=str(tmp_path / ".hidden" / "f.png")
         )
     )
     assert seen == [None, 7], "a reference folder has no internal folders to skip"
+
+    seen.clear()
+    mira = tmp_path / "Mira"
+    root_handler.dispatch(
+        SimpleNamespace(
+            is_directory=False,
+            src_path=str(mira / ".thumb-0a1b2c.png"),
+            dest_path=str(mira / "e_oriented-v2.png"),
+        )
+    )
+    assert seen == [], "an atomic write's rename is PixlStash's own"
+    root_handler.dispatch(
+        SimpleNamespace(
+            is_directory=False,
+            src_path=str(mira / "e.png"),
+            dest_path=str(mira / ".e.png"),
+        )
+    )
+    assert seen == [None], "a picture moved to a hidden name has left the library"
 
 
 def test_reading_a_file_is_not_a_change_and_the_suffixes_are_the_callers(tmp_path):
@@ -188,7 +214,9 @@ def test_reading_a_file_is_not_a_change_and_the_suffixes_are_the_callers(tmp_pat
 
     seen: list = []
     handler = module._ChangeHandler(
-        3, seen.append, extensions=frozenset({".safetensors"})
+        3,
+        lambda folder_id, path: seen.append(folder_id),
+        extensions=frozenset({".safetensors"}),
     )
     model = str(tmp_path / "a.safetensors")
 
@@ -212,16 +240,16 @@ def test_a_change_that_cannot_be_handled_leaves_the_folder_watched(tmp_path, cap
     that cannot start a thread does; the next one must still arrive."""
     changed = threading.Event()
     watcher = ReferenceFolderWatcher(
-        on_folder_changed=lambda folder_id: changed.set(), debounce_s=0.05
+        on_folder_changed=lambda folder_id, paths: changed.set(), debounce_s=0.05
     )
     schedule = watcher._schedule_rescan
     calls: list = []
 
-    def fail_once(folder_id):
+    def fail_once(folder_id, path):
         calls.append(folder_id)
         if len(calls) == 1:
             raise RuntimeError("can't start new thread")
-        schedule(folder_id)
+        schedule(folder_id, path)
 
     watcher._schedule_rescan = fail_once
     watcher.start()
@@ -251,11 +279,30 @@ class _TimerThatCannotStart(threading.Timer):
 def test_a_timer_that_cannot_start_leaves_the_pending_rescan():
     changed = threading.Event()
     watcher = ReferenceFolderWatcher(
-        on_folder_changed=lambda folder_id: changed.set(), debounce_s=0.2
+        on_folder_changed=lambda folder_id, paths: changed.set(), debounce_s=0.2
     )
-    watcher._schedule_rescan(5)
+    watcher._schedule_rescan(5, "a.png")
     with pytest.MonkeyPatch.context() as patch:
         patch.setattr(threading, "Timer", _TimerThatCannotStart)
         with pytest.raises(RuntimeError):
-            watcher._schedule_rescan(5)
+            watcher._schedule_rescan(5, "b.png")
     assert changed.wait(timeout=5), "the pending rescan was cancelled"
+
+
+def test_the_rescan_is_told_every_file_that_changed():
+    """The scan hashes the indexed files that changed again, so the one call
+    after a burst names every file reported in it."""
+    calls: list = []
+    called = threading.Event()
+
+    def on_folder_changed(folder_id, paths):
+        calls.append((folder_id, paths))
+        called.set()
+
+    watcher = ReferenceFolderWatcher(
+        on_folder_changed=on_folder_changed, debounce_s=0.5
+    )
+    watcher._schedule_rescan(5, "/refs/a.png")
+    watcher._schedule_rescan(5, "/refs/b.png")
+    assert called.wait(timeout=5)
+    assert calls == [(5, {"/refs/a.png", "/refs/b.png"})]

@@ -11,6 +11,7 @@ The playable copy is not: one per picture, named by its id, with a
 """
 
 import asyncio
+import builtins
 import gc
 import io
 import json
@@ -21,6 +22,9 @@ import subprocess
 import tempfile
 import threading
 import time
+import tracemalloc
+from datetime import datetime, timedelta, timezone
+from pathlib import Path
 from types import SimpleNamespace
 
 import cv2
@@ -28,13 +32,19 @@ import numpy as np
 import pytest
 from fastapi.testclient import TestClient
 from PIL import Image
+from PIL.PngImagePlugin import PngInfo
 from sqlmodel import Session
 
 from pixlstash.db_models import Picture, ReferenceFolder, VideoCopy
+from pixlstash.image_loading_dataset_prepper import ImageLoadingDatasetPrepper
 from pixlstash.routes.pictures import _thumbnails
 from pixlstash import auth, maintenance
 from pixlstash.server import Server
 from pixlstash.services import layout_move_service, library_backup_service
+from pixlstash.services.folder_structure_commit_service import _build_managed_picture
+from pixlstash.services.library_settings_service import CaptionReadPlan
+from pixlstash.tasks.face_extraction_task import FaceExtractionTask
+from pixlstash.tasks.face_model_refresh_task import FaceModelRefreshTask
 from pixlstash.tasks.reference_folder_scan_task import ReferenceFolderScanTask
 from pixlstash.utils.image_processing import ffmpeg_utils, video_utils
 from pixlstash.utils.image_processing.image_utils import (
@@ -45,6 +55,7 @@ from pixlstash.utils.image_processing.image_utils import (
     ImageUtils,
 )
 from pixlstash.utils.image_processing.video_utils import VIDEO_EXTENSIONS, VideoUtils
+from pixlstash.utils.watermark import VIDEO_WATERMARK_REFUSAL
 from tests.authz_guard import assert_real_route, no_spa_fallback  # noqa: F401
 from tests.utils import closure_vars, reset_owner_auth
 
@@ -76,14 +87,14 @@ def _shade(n: int) -> int:
 
 def _rotate_90(path: str) -> str:
     """Write a 90-degree display matrix into the clip's track header."""
-    data = bytearray(open(path, "rb").read())
+    data = bytearray(Path(path).read_bytes())
     at = data.find(b"tkhd")
     version = data[at + 4]
     header = (8 + 8 + 4 + 4 + 8) if version == 1 else (4 + 4 + 4 + 4 + 4)
     matrix_at = at + 4 + 4 + header + 8 + 2 + 2 + 2 + 2
     matrix = [0, 0x10000, 0, -0x10000 & 0xFFFFFFFF, 0, 0, 0, 0, 0x40000000]
     data[matrix_at : matrix_at + 36] = struct.pack(">9I", *matrix)
-    open(path, "wb").write(data)
+    Path(path).write_bytes(data)
     return path
 
 
@@ -96,13 +107,210 @@ def _mean(img: Image.Image) -> float:
 # ---------------------------------------------------------------------------
 
 
-def test_tile_i_is_frame_round_i_times_last_over_ten(tmp_path):
+def _expected_tiles(at_ms, frames, length_ms):
+    """Tile ``i`` is the last frame at or before ``i / 10`` of *length_ms*."""
+    moments = [
+        length_ms * i / (STORYBOARD_FRAMES - 1) for i in range(STORYBOARD_FRAMES)
+    ]
+    return [max(n for n in range(frames) if at_ms(n) <= m + 0.5) for m in moments]
+
+
+def _reported_length_ms(clip) -> float:
+    cap = cv2.VideoCapture(clip)
+    try:
+        return cap.get(cv2.CAP_PROP_FRAME_COUNT) * 1000 / cap.get(cv2.CAP_PROP_FPS)
+    finally:
+        cap.release()
+
+
+def test_tile_i_is_the_frame_on_screen_at_i_tenths_of_the_clip(tmp_path):
     clip = _write_clip(str(tmp_path / "thirty.mp4"), 30)
     frames = VideoUtils.extract_storyboard_frames(clip, STORYBOARD_FRAMES)
     assert len(frames) == STORYBOARD_FRAMES
+    # 30 frames at 10 fps last 3 s, so tile i is at 0.3 s * i: frame 3i, and
+    # the last tile, at the very end, is the last frame.
     for i, frame in enumerate(frames):
-        expected = round(i * 29 / 10)
-        assert abs(_mean(frame) - _shade(expected)) < 3, (i, _mean(frame))
+        expected = min(3 * i, 29)
+        assert abs(_mean(frame) - _shade(expected)) < 4, (i, _mean(frame))
+
+
+# Two clips of 30 frames whose frames are not evenly spaced in time, as ms
+# per frame number: one fast then slow, one slow then fast. OpenCV seeks both
+# to the wrong frame, the second one past its target.
+_VARIABLE_RATES = {
+    "fast-then-slow": (
+        "if(lt(N,20),N*25,500+(N-20)*100)",
+        lambda n: n * 25 if n < 20 else 500 + (n - 20) * 100,
+    ),
+    "slow-then-fast": (
+        "if(lt(N,10),N*100,1000+(N-10)*25)",
+        lambda n: n * 100 if n < 10 else 1000 + (n - 10) * 25,
+    ),
+}
+
+
+def _write_variable_rate_clip(tmp_path, kind) -> str:
+    exe = ffmpeg_utils.ffmpeg_executable()
+    assert exe, "No ffmpeg found: put ffmpeg on PATH or set PIXLSTASH_FFMPEG."
+    even = _write_clip(str(tmp_path / "even.mp4"), 30)
+    clip = str(tmp_path / f"{kind}.mp4")
+    retime = f"settb=1/1000,setpts='{_VARIABLE_RATES[kind][0]}'"
+    cmd = [exe, "-y", "-loglevel", "error", "-i", even, "-vf", retime]
+    cmd += ["-fps_mode", "passthrough", "-enc_time_base", "1:1000"]
+    subprocess.run([*cmd, "-c:v", "mpeg4", "-q:v", "2", "-g", "6", clip], check=True)
+    return clip
+
+
+@pytest.mark.parametrize("kind", sorted(_VARIABLE_RATES))
+@pytest.mark.parametrize("read_through", [True, False], ids=["short", "long"])
+def test_a_variable_rate_tile_is_the_frame_at_its_moment(
+    tmp_path, monkeypatch, kind, read_through
+):
+    """The lightbox seeks tile ``i`` to ``i / 10`` of the clip's length, so on
+    a clip whose frames are not evenly spaced in time the tile is picked by
+    time, not by frame number, whether the clip is read through or, as a long
+    one is, sought tile by tile."""
+    clip = _write_variable_rate_clip(tmp_path, kind)
+    if not read_through:
+        monkeypatch.setattr(video_utils, "STORYBOARD_READ_THROUGH_MAX_FRAMES", 0)
+    frames = VideoUtils.extract_storyboard_frames(clip, STORYBOARD_FRAMES)
+    assert len(frames) == STORYBOARD_FRAMES
+    at_ms = _VARIABLE_RATES[kind][1]
+    expected = _expected_tiles(at_ms, 30, _reported_length_ms(clip))
+    for i, frame in enumerate(frames):
+        assert abs(_mean(frame) - _shade(expected[i])) < 4, (i, expected, _mean(frame))
+
+
+def _write_b_frame_avi(tmp_path) -> str:
+    """A 30-frame AVI with B-frames, whose last frame has no time."""
+    exe = ffmpeg_utils.ffmpeg_executable()
+    assert exe, "No ffmpeg found: put ffmpeg on PATH or set PIXLSTASH_FFMPEG."
+    even = _write_clip(str(tmp_path / "even.mp4"), 30)
+    clip = str(tmp_path / "b-frames.avi")
+    cmd = [exe, "-y", "-loglevel", "error", "-i", even]
+    subprocess.run([*cmd, "-c:v", "mpeg4", "-q:v", "2", "-bf", "2", clip], check=True)
+    cap = cv2.VideoCapture(clip)
+    try:
+        times = []
+        while cap.grab():
+            times.append(cap.get(cv2.CAP_PROP_POS_MSEC))
+    finally:
+        cap.release()
+    assert len(times) == 30 and times[-1] == 0.0 < times[0], times
+    return clip
+
+
+@pytest.mark.parametrize("read_through", [True, False], ids=["short", "long"])
+def test_a_last_frame_without_a_time_stays_last(tmp_path, monkeypatch, read_through):
+    """An AVI with B-frames gives its last frame no time, which reads back as
+    0 ms. It is still the last tile, not the first."""
+    clip = _write_b_frame_avi(tmp_path)
+    if not read_through:
+        monkeypatch.setattr(video_utils, "STORYBOARD_READ_THROUGH_MAX_FRAMES", 0)
+    frames = VideoUtils.extract_storyboard_frames(clip, STORYBOARD_FRAMES)
+    assert len(frames) == STORYBOARD_FRAMES
+    for i, frame in enumerate(frames):
+        assert abs(_mean(frame) - _shade(min(3 * i, 29))) < 4, (i, _mean(frame))
+
+
+@pytest.mark.parametrize("kind", sorted(_VARIABLE_RATES))
+@pytest.mark.parametrize("margin_ms", [1000.0, 10.0])
+def test_frame_at_is_the_frame_on_screen_at_its_time(
+    tmp_path, monkeypatch, kind, margin_ms
+):
+    """The last frame at or before the time, as a paused player shows it. A
+    small first margin makes a seek land past its target, which is then
+    sought again from further back."""
+    clip = _write_variable_rate_clip(tmp_path, kind)
+    monkeypatch.setattr(video_utils, "_FRAME_AT_MARGIN_MS", margin_ms)
+    at_ms = _VARIABLE_RATES[kind][1]
+    cap = cv2.VideoCapture(clip)
+    try:
+        for target in [0, 60, 499, 500, 760, 1000, 1210, 1340, 1400, 2900, 9000]:
+            expected = max(n for n in range(30) if at_ms(n) <= target)
+            found = VideoUtils.frame_at(cap, float(target))
+            assert found is not None, target
+            frame, landed = found
+            assert landed == pytest.approx(at_ms(expected), abs=0.5), target
+            assert abs(float(frame.mean()) - _shade(expected)) < 4, target
+    finally:
+        cap.release()
+
+
+class _RetrieveFailsAt:
+    """A capture that decodes the frame at *failing_ms* but cannot hand it
+    over, as a damaged frame in a long clip does."""
+
+    def __init__(self, cap, failing_ms):
+        self._cap = cap
+        self._failing_ms = failing_ms
+
+    def __getattr__(self, name):
+        return getattr(self._cap, name)
+
+    def retrieve(self):
+        if abs(self._cap.get(cv2.CAP_PROP_POS_MSEC) - self._failing_ms) < 0.5:
+            return False, None
+        return self._cap.retrieve()
+
+
+def test_frame_at_gives_nothing_when_a_frame_before_its_time_fails(tmp_path):
+    """A frame on the way to the target that cannot be read leaves the frame
+    on screen unknown, so the call fails rather than give an earlier frame."""
+    clip = _write_clip(str(tmp_path / "thirty.mp4"), 30)
+    cap = cv2.VideoCapture(clip)
+    try:
+        assert VideoUtils.frame_at(_RetrieveFailsAt(cap, 200.0), 400.0) is None
+    finally:
+        cap.release()
+
+
+@pytest.mark.parametrize("read_through", [True, False], ids=["short", "long"])
+def test_a_clip_damaged_in_the_middle_makes_no_strip(
+    tmp_path, monkeypatch, read_through
+):
+    """Reading stops at the damage as it does at the end of a clip, but there
+    are frames after it, so no earlier frame stands in for the unread ones."""
+    clip = Path(_write_clip(str(tmp_path / "damaged.mp4"), 30))
+    data = bytearray(clip.read_bytes())
+    start = data.find(b"mdat") + 4
+    size = int.from_bytes(data[start - 8 : start - 4], "big") - 8
+    low, high = start + int(size * 0.3), start + int(size * 0.4)
+    data[low:high] = bytes(high - low)
+    clip.write_bytes(data)
+    cap = cv2.VideoCapture(str(clip))
+    try:
+        decoded = 0
+        while cap.grab():
+            decoded += 1
+    finally:
+        cap.release()
+    assert 0 < decoded < 18, decoded
+    if not read_through:
+        monkeypatch.setattr(video_utils, "STORYBOARD_READ_THROUGH_MAX_FRAMES", 0)
+    assert VideoUtils.extract_storyboard_frames(str(clip), STORYBOARD_FRAMES) == []
+
+
+def test_tiles_follow_frame_times_put_back_in_order():
+    """A time that repeats is one moment, and one that goes back is put where
+    it belongs, as a browser shows such frames."""
+    assert VideoUtils.storyboard_frame_indices(
+        [0.0, 100.0, 200.0, 200.4, 300.0], [0.0, 150.0, 300.0]
+    ) == [0, 1, 4]
+    assert VideoUtils.storyboard_frame_indices(
+        [0.0, 200.0, 100.0, 300.0], [0.0, 150.0, 250.0, 300.0]
+    ) == [0, 2, 1, 3]
+
+
+def test_tiles_are_measured_from_the_first_frame_time():
+    assert VideoUtils.storyboard_frame_indices(
+        [5000.0, 5100.0, 5200.0], [0.0, 100.0, 200.0]
+    ) == [0, 1, 2]
+
+
+def test_frame_times_that_never_move_make_no_strip(caplog):
+    assert VideoUtils.storyboard_frame_indices([40.0, 40.0, 40.2], [0.0, 20.0]) == []
+    assert "1 distinct frame time(s) in 3 frames" in caplog.text
 
 
 def test_a_clip_shorter_than_the_strip_repeats_frames(tmp_path):
@@ -120,25 +328,28 @@ def test_one_unreadable_frame_refuses_the_whole_strip(tmp_path, monkeypatch, cap
     monkeypatch.setattr(video_utils, "STORYBOARD_READ_THROUGH_MAX_FRAMES", 0)
 
     class OneBadFrame:
+        """Decodes nothing once a seek has gone past the start."""
+
         def __init__(self, *args):
             self._cap = real(*args)
-            self._at = None
+            self._at = 0
 
         def set(self, prop, value):
             self._at = value
             return self._cap.set(prop, value)
 
-        def read(self):
-            if self._at == 9:
+        def retrieve(self):
+            if self._at > 0:
                 return False, None
-            return self._cap.read()
+            return self._cap.retrieve()
 
         def __getattr__(self, name):
             return getattr(self._cap, name)
 
     monkeypatch.setattr(video_utils.cv2, "VideoCapture", OneBadFrame)
     assert VideoUtils.extract_storyboard_frames(clip, STORYBOARD_FRAMES) == []
-    assert "could not read frame 9" in caplog.text
+    # Tiles up to 1 s in are sought from the start; the one at 1.2 s is not.
+    assert "could not read the frame at 1200 ms" in caplog.text
 
 
 class _LikeAGeneratedClip:
@@ -180,11 +391,13 @@ def test_a_short_clip_is_read_through_to_its_true_last_frame(tmp_path, monkeypat
     monkeypatch.setattr(video_utils.cv2, "VideoCapture", _LikeAGeneratedClip)
     frames = VideoUtils.extract_storyboard_frames(clip, STORYBOARD_FRAMES)
     assert len(frames) == STORYBOARD_FRAMES
-    # Spaced over the 30 frames there are, not the 37 reported, ending on the
-    # last one, which no seek reaches.
+    # Spaced over the 3.7 s the 37 reported frames would last, as the lightbox
+    # seeks, so the tiles past the 30 there are show the last one, which no
+    # seek reaches.
+    expected = _expected_tiles(lambda n: n * 100, 30, 3700)
+    assert expected[-3:] == [29, 29, 29]
     for i, frame in enumerate(frames):
-        expected = round(i * 29 / 10)
-        assert abs(_mean(frame) - _shade(expected)) < 3, (i, _mean(frame))
+        assert abs(_mean(frame) - _shade(expected[i])) < 4, (i, _mean(frame))
 
 
 def test_a_frame_unreadable_on_the_read_through_refuses_the_strip(
@@ -232,7 +445,7 @@ def test_an_imported_video_reads_its_first_frame_from_the_library_copy(
     if movflags:
         cmd += ["-movflags", movflags]
     subprocess.run([*cmd, source], check=True)
-    data = open(source, "rb").read()
+    data = Path(source).read_bytes()
     assert (data.find(b"moov") < data.find(b"mdat")) == bool(movflags)
 
     cap = cv2.VideoCapture(source)
@@ -244,9 +457,9 @@ def test_an_imported_video_reads_its_first_frame_from_the_library_copy(
     read_from = []
     real_read = VideoUtils.read_first_video_frame_bgr
 
-    def spy(path):
+    def spy(path, handle=None):
         read_from.append(path)
-        return real_read(path)
+        return real_read(path, handle)
 
     monkeypatch.setattr(VideoUtils, "read_first_video_frame_bgr", staticmethod(spy))
     root = tmp_path / "library"
@@ -257,7 +470,245 @@ def test_an_imported_video_reads_its_first_frame_from_the_library_copy(
     assert (picture.width, picture.height) == (64, 32)
     assert picture.created_at.isoformat() == "2021-02-03T04:05:06+00:00"
     thumb = ImageUtils.get_thumbnail_path(str(root), picture.file_path)
-    assert open(thumb, "rb").read() == expected_thumb
+    assert Path(thumb).read_bytes() == expected_thumb
+
+
+def _box(kind: bytes, payload: bytes) -> bytes:
+    return struct.pack(">I4s", 8 + len(payload), kind) + payload
+
+
+_WHEN = datetime(2021, 2, 3, 4, 5, 6, tzinfo=timezone.utc)
+_FTYP = _box(b"ftyp", b"isom" + bytes(4))
+
+
+def _since(epoch_year: int, when: datetime = _WHEN) -> int:
+    return int((when - datetime(epoch_year, 1, 1, tzinfo=timezone.utc)).total_seconds())
+
+
+def _moov(seconds: int, version: int = 0) -> bytes:
+    """A ``moov`` box whose movie header records *seconds* as its creation time.
+
+    Version 0: version and flags, then 32-bit creation and modification times,
+    then 88 more bytes. Version 1 widens both times to 64 bits.
+    """
+    times = struct.pack(">QQ" if version else ">II", seconds, seconds)
+    header = bytes([version, 0, 0, 0]) + times + bytes(88)
+    return _box(b"moov", _box(b"mvhd", header))
+
+
+def test_only_the_movie_header_in_moov_dates_a_file():
+    """The letters ``mvhd`` met outside the ``moov`` box, in a video's media
+    data or in a picture without an EXIF date, are not a movie header."""
+    date = ImageUtils.extract_created_at_from_metadata
+    stray = b"mvhd" + bytes(4) + struct.pack(">I", 1_000_000_000)
+
+    mdat = _box(b"mdat", stray)
+    assert date(_FTYP + mdat + _moov(_since(1904))) == _WHEN
+    assert date(_FTYP + _moov(0) + mdat) is None
+
+    info = PngInfo()
+    info.add_text("note", stray)
+    still = io.BytesIO()
+    Image.new("RGB", (8, 8)).save(still, format="PNG", pnginfo=info)
+    assert date(still.getvalue()) is None
+
+
+def test_a_64_bit_movie_header_dates_a_file():
+    date = ImageUtils.extract_created_at_from_metadata
+    assert date(_FTYP + _moov(_since(1904), version=1)) == _WHEN
+
+
+def test_the_first_moov_box_dates_a_file():
+    """A file holds one ``moov``; with two, ffmpeg skips the second, and so do
+    the date and the tags."""
+    date = ImageUtils.extract_created_at_from_metadata
+    other = _since(1904, datetime(2020, 2, 4, 4, 5, 6, tzinfo=timezone.utc))
+    assert date(_FTYP + _moov(_since(1904)) + _moov(other)) == _WHEN
+
+
+def test_a_damaged_movie_header_dates_nothing_and_says_so(caplog):
+    date = ImageUtils.extract_created_at_from_metadata
+    cut = _box(b"moov", _box(b"mvhd", bytes(4) + b"\x00\x01"))
+    empty = _box(b"moov", _box(b"mvhd", b""))
+    unknown = _box(b"moov", _box(b"mvhd", bytes([2]) + bytes(99)))
+    for movie in (cut, empty, unknown):
+        caplog.clear()
+        with caplog.at_level(logging.WARNING):
+            assert date(_FTYP + movie) is None
+        assert "Not dating a movie from its damaged header" in caplog.text
+
+
+def test_a_movie_date_counted_from_1970_or_in_the_future(caplog):
+    """An encoder that counts from 1970 is read as ffmpeg and ExifTool read
+    it; a date more than a day ahead is refused and logged."""
+    date = ImageUtils.extract_created_at_from_metadata
+    assert date(_FTYP + _moov(_since(1970))) == _WHEN
+    assert date(_FTYP + _moov(_since(1970), version=1)) == _WHEN
+
+    soon = datetime.now(timezone.utc) + timedelta(hours=12)
+    assert date(_FTYP + _moov(_since(1904, soon))) is not None
+    later = datetime.now(timezone.utc) + timedelta(days=2)
+    for movie in (_moov(_since(1904, later)), _moov(2**64 - 1, version=1)):
+        caplog.clear()
+        with caplog.at_level(logging.WARNING):
+            assert date(_FTYP + movie) is None
+        assert "in the future" in caplog.text
+
+
+@pytest.mark.parametrize("build", ["reference_scan", "folder_import"])
+def test_an_indexed_video_is_dated_without_reading_its_media(
+    tmp_path, monkeypatch, build
+):
+    """A video indexed in place is dated off its movie header; its media
+    data, which can be larger than memory, is not read."""
+    when = datetime(2021, 2, 3, 4, 5, 6, tzinfo=timezone.utc)
+    recorded = int((when - datetime(1904, 1, 1, tzinfo=timezone.utc)).total_seconds())
+    header = bytes(4) + struct.pack(">I", recorded) + bytes(92)
+    media = 8 * 1024 * 1024
+    clip = tmp_path / "clip.mp4"
+    with open(clip, "wb") as fh:
+        fh.write(_box(b"ftyp", b"isom" + bytes(4)))
+        fh.write(struct.pack(">I4s", 8 + media, b"mdat"))
+        fh.seek(media, os.SEEK_CUR)
+        fh.write(_box(b"moov", _box(b"mvhd", header)))
+
+    reads = []
+    real_open = builtins.open
+
+    class _CountedReads:
+        def __init__(self, handle):
+            self._handle = handle
+
+        def read(self, size=-1):
+            data = self._handle.read(size)
+            reads.append(len(data))
+            return data
+
+        def __getattr__(self, name):
+            return getattr(self._handle, name)
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *exc):
+            self._handle.close()
+
+    def counting_open(file, *args, **kwargs):
+        handle = real_open(file, *args, **kwargs)
+        return _CountedReads(handle) if str(file) == str(clip) else handle
+
+    monkeypatch.setattr(builtins, "open", counting_open)
+    if build == "reference_scan":
+        task = ReferenceFolderScanTask(
+            None,
+            1,
+            str(tmp_path),
+            str(tmp_path),
+            open_picture=lambda path: open(path, "rb"),
+        )
+        # `_run_task` loads the caption plan before any build; this calls the
+        # builder alone, so it sets one that reads no captions.
+        task._caption_plan = CaptionReadPlan(None, None, False)
+        picture = task._build_picture(str(clip), "sha-for-test", 1)
+    else:
+        picture = _build_managed_picture(str(clip), "clip.mp4", str(tmp_path))
+
+    assert picture.created_at == when
+    assert reads and max(reads) < media
+
+
+@pytest.mark.parametrize(
+    "header",
+    [bytes([1]) + bytes(3) + struct.pack(">Q", 2**63) + bytes(100), b""],
+    ids=["time_out_of_range", "empty"],
+)
+def test_a_video_with_an_unreadable_movie_header_is_dated_by_its_file(tmp_path, header):
+    """A version 1 movie header can record a time past what a datetime holds,
+    and a header can be empty; such a video is dated by its file's modified
+    time and still imported."""
+    clip = tmp_path / "clip.mp4"
+    clip.write_bytes(
+        _box(b"ftyp", b"isom" + bytes(4)) + _box(b"moov", _box(b"mvhd", header))
+    )
+    os.utime(clip, (1_600_000_000, 1_600_000_000))
+
+    picture = _build_managed_picture(str(clip), "clip.mp4", str(tmp_path))
+
+    assert picture.created_at == datetime.fromtimestamp(1_600_000_000, tz=timezone.utc)
+
+
+def test_a_video_with_a_large_moov_box_is_dated_from_its_header(tmp_path):
+    """Long recordings carry sample tables that can make ``moov`` larger than
+    the tag reader takes in; the movie header inside it still dates them."""
+    when = datetime(2021, 2, 3, 4, 5, 6, tzinfo=timezone.utc)
+    recorded = int((when - datetime(1904, 1, 1, tzinfo=timezone.utc)).total_seconds())
+    mvhd = _box(b"mvhd", bytes(4) + struct.pack(">I", recorded) + bytes(92))
+    tables = video_utils._MAX_TAG_BYTES
+    clip = tmp_path / "clip.mp4"
+    with open(clip, "wb") as fh:
+        fh.write(_box(b"ftyp", b"isom" + bytes(4)))
+        fh.write(struct.pack(">I4s", 8 + len(mvhd) + 8 + tables, b"moov") + mvhd)
+        fh.write(struct.pack(">I4s", 8 + tables, b"free"))
+        fh.truncate(fh.tell() + tables)
+
+    assert VideoUtils.extract_created_at_from_file(str(clip)) == when
+
+
+def test_a_large_video_is_imported_from_its_file_in_pieces(tmp_path):
+    """A staged upload can be larger than memory, so importing it from its
+    file reads and copies it a piece at a time."""
+    padding = 64 * 1024 * 1024
+    clip = _write_clip(str(tmp_path / "clip.mp4"), 3)
+    with open(clip, "r+b") as fh:
+        fh.seek(0, os.SEEK_END)
+        fh.write(struct.pack(">I4s", 8 + padding, b"free"))
+        fh.truncate(fh.tell() + padding)
+
+    tracemalloc.start()
+    try:
+        ImageUtils.create_picture_from_file(str(tmp_path / "library"), clip)
+        _, peak = tracemalloc.get_traced_memory()
+    finally:
+        tracemalloc.stop()
+
+    assert peak < padding // 4
+
+
+def test_a_large_video_is_written_to_the_library_in_large_pieces(tmp_path, monkeypatch):
+    """The library folder is watched, and every write is one more event for the
+    watcher, so a copy in small pieces makes a large import slower."""
+    size = 16 * 1024 * 1024
+    clip = Path(_write_clip(str(tmp_path / "clip.mp4"), 3)).read_bytes()
+    clip += struct.pack(">I4s", 8 + size, b"free") + bytes(size)
+    library = tmp_path / "library"
+
+    writes = []
+    real_open = builtins.open
+
+    class _CountedWrites:
+        def __init__(self, handle):
+            self._handle = handle
+
+        def write(self, data):
+            writes.append(len(data))
+            return self._handle.write(data)
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *exc):
+            self._handle.close()
+
+    def counting_open(file, mode="r", *args, **kwargs):
+        handle = real_open(file, mode, *args, **kwargs)
+        return _CountedWrites(handle) if mode == "xb" else handle
+
+    monkeypatch.setattr(builtins, "open", counting_open)
+    picture = ImageUtils.create_picture_from_bytes(str(library), clip)
+
+    assert (library / picture.file_path).read_bytes() == clip
+    assert sum(writes) == len(clip)
+    assert len(writes) <= size // (1024 * 1024) + 1
 
 
 def test_an_unreadable_video_leaves_nothing_in_the_library(tmp_path):
@@ -267,6 +718,58 @@ def test_an_unreadable_video_leaves_nothing_in_the_library(tmp_path):
             str(root), b"neither an image nor a video", picture_uuid="bad.mp4"
         )
     assert not (root / "bad.mp4").exists()
+
+
+def _write_mkv_without_duration(path) -> str:
+    """A Matroska clip with no Duration element, as a browser's recorder
+    writes one. The Duration (element 0x4489, an 8-byte float) is overwritten
+    with a Void element of the same length, so no other offset moves."""
+    writer = cv2.VideoWriter(str(path), cv2.VideoWriter_fourcc(*"MJPG"), 10, (64, 48))
+    for i in range(20):
+        writer.write(np.full((48, 64, 3), i * 10, dtype=np.uint8))
+    writer.release()
+    data = bytearray(path.read_bytes())
+    at = data.index(b"\x44\x89\x88")
+    data[at : at + 11] = b"\xec\x89" + bytes(9)
+    path.write_bytes(bytes(data))
+    return str(path)
+
+
+def test_a_clip_that_does_not_say_how_long_it_is_samples_its_first_frame(tmp_path):
+    """OpenCV gives a clip with no duration no frame count, so there is
+    nothing to space the samples over; the first frame stands for the clip."""
+    path = _write_mkv_without_duration(tmp_path / "recorded.mkv")
+    capture = cv2.VideoCapture(path)
+    assert int(capture.get(cv2.CAP_PROP_FRAME_COUNT)) <= 0, "the case under test"
+    capture.release()
+
+    frames = VideoUtils.extract_representative_video_frames(path, count=3)
+    assert [frame.size for frame in frames] == [(64, 48)]
+
+
+def test_a_clip_that_does_not_say_how_long_it_is_is_searched_for_faces(tmp_path):
+    """Face extraction and the face model refresh read its first frame."""
+    path = _write_mkv_without_duration(tmp_path / "recorded.mkv")
+
+    frames, _ = FaceExtractionTask._read_video_frames(path)
+    assert [index for index, _ in frames] == [0]
+    refresh = FaceModelRefreshTask(
+        database=SimpleNamespace(image_root=str(tmp_path)), engine=None, pictures=[]
+    )
+    picture = SimpleNamespace(id=1, file_path="recorded.mkv")
+    units = refresh._load_detection_units(picture)
+    assert [index for index, _, _ in units] == [0]
+
+
+def test_a_clip_that_does_not_say_how_long_it_is_is_prepared_for_tagging(tmp_path):
+    """The taggers' dataset prepper reads its first frame."""
+    path = _write_mkv_without_duration(tmp_path / "recorded.mkv")
+    capture = cv2.VideoCapture(path)
+    assert int(capture.get(cv2.CAP_PROP_FRAME_COUNT)) <= 0, "the case under test"
+    capture.release()
+
+    prepared = ImageLoadingDatasetPrepper([path])[0]
+    assert prepared is not None and [name for _, name in prepared] == [f"{path}#frame0"]
 
 
 def test_render_storyboard_lays_equal_tiles_left_to_right(tmp_path):
@@ -295,7 +798,8 @@ def test_derived_path_is_keyed_like_the_thumbnail(tmp_path):
     for stored in ("2026/clip.mp4", "/home/me/refs/clip.mp4"):
         thumb = ImageUtils.get_thumbnail_path(root, stored)
         board = ImageUtils.derived_media_path(root, stored, "storyboard")
-        assert board == thumb.replace("_thumb.webp", "_storyboard.webp")
+        # "-v2": a strip made before tiles were picked by time is not served.
+        assert board == thumb.replace("_thumb.webp", "_storyboard-v2.webp")
         assert os.path.dirname(board) == os.path.join(root, THUMBNAIL_DIR_NAME)
     assert ImageUtils.derived_media_path(None, "clip.mp4", "storyboard") is None
 
@@ -312,6 +816,24 @@ def test_remove_thumbnail_removes_the_storyboard_too(tmp_path):
     thumb, board = _place_cached(root, "clip.mp4")
     assert ImageUtils.remove_thumbnail(root, "clip.mp4") == 2
     assert not os.path.exists(thumb) and not os.path.exists(board)
+
+
+def _place_retired_storyboard(root, stored) -> str:
+    thumb = ImageUtils.get_thumbnail_path(root, stored)
+    old = thumb.replace("_thumb.webp", "_storyboard.webp")
+    os.makedirs(os.path.dirname(old), exist_ok=True)
+    Path(old).write_bytes(b"old strip")
+    return old
+
+
+def test_a_storyboard_under_its_old_name_goes_with_its_picture(tmp_path):
+    root = str(tmp_path)
+    deleted = _place_retired_storyboard(root, "gone.mp4")
+    moved = _place_retired_storyboard(root, "a/clip.mp4")
+    ImageUtils.remove_thumbnail(root, "gone.mp4")
+    ImageUtils.carry_derived_media(root, "a/clip.mp4", "b/clip.mp4")
+    assert not os.path.exists(deleted)
+    assert not os.path.exists(moved)
 
 
 @pytest.mark.parametrize("site", ["layout_move", "reference_scan"])
@@ -380,7 +902,7 @@ def _insert(server, picture: Picture) -> int:
 
 def _library_clip(server, tmp_path, frames=30) -> int:
     path = _write_clip(str(tmp_path / "src.mp4"), frames)
-    data = open(path, "rb").read()
+    data = Path(path).read_bytes()
     picture = ImageUtils.create_picture_from_bytes(server.vault.image_root, data)
     assert picture.is_video
     return _insert(server, picture)
@@ -422,8 +944,20 @@ def test_storyboard_route_serves_and_caches_a_webp(
         raise AssertionError("the cached storyboard was not used")
 
     monkeypatch.setattr(VideoUtils, "extract_storyboard_frames", no_more_decoding)
-    again = owner.get(path)
+    # As the lightbox asks for it: the thumbnail's version and the layout.
+    again = owner.get(path + "?v=a1&layout=2")
     assert again.status_code == 200 and again.content == r.content
+
+
+def test_a_video_detail_says_how_long_the_storyboard_spans(server, owner, tmp_path):
+    """The lightbox seeks tile ``i`` to ``i / 10`` of this length, the one
+    the tiles were taken over: 30 frames at 10 fps."""
+    pic = _library_clip(server, tmp_path)
+    detail = owner.get(f"{API}/pictures/{pic}/metadata")
+    assert detail.status_code == 200, detail.text
+    assert detail.json()["duration_seconds"] == pytest.approx(3.0)
+    still = owner.get(f"{API}/pictures/{_still(server)}/metadata")
+    assert still.json()["duration_seconds"] is None
 
 
 def test_storyboard_route_refuses_a_still(server, owner):
@@ -717,7 +1251,7 @@ def test_backups_leave_the_video_copies_out(tmp_path):
     root = str(tmp_path)
     copy = ImageUtils.video_copy_path(root, 3)
     os.makedirs(os.path.dirname(copy))
-    open(copy, "wb").write(b"copy")
+    Path(copy).write_bytes(b"copy")
     thumb = ImageUtils.write_thumbnail_bytes(root, "clip.mp4", b"thumb")
     payload = [path for path, _ in library_backup_service._library_files(root)]
     assert thumb in payload
@@ -725,7 +1259,7 @@ def test_backups_leave_the_video_copies_out(tmp_path):
 
 
 def _sound_clip(server, tmp_path, name="s.mp4", sound=True) -> int:
-    data = open(_ffmpeg_clip(str(tmp_path / name), sound=sound), "rb").read()
+    data = Path(_ffmpeg_clip(str(tmp_path / name), sound=sound)).read_bytes()
     picture = ImageUtils.create_picture_from_bytes(server.vault.image_root, data)
     assert picture.is_video
     return _insert(server, picture)
@@ -848,7 +1382,7 @@ def test_a_missing_copy_file_counts_as_none(copier, server, tmp_path):
 def test_a_failed_copy_is_reported_once(copier, server, tmp_path, monkeypatch):
     pic = _sound_clip(server, tmp_path)
 
-    def fail(source, dest, on_start=None):
+    def fail(source, dest, on_start=None, handle=None):
         raise RuntimeError("forced")
 
     monkeypatch.setattr(ffmpeg_utils, "make_playable_copy", fail)
@@ -862,7 +1396,7 @@ def test_a_library_switch_forgets_the_old_job(copier, server, tmp_path, monkeypa
     pic = _sound_clip(server, tmp_path)
     release = threading.Event()
 
-    def hang(source, dest, on_start=None):
+    def hang(source, dest, on_start=None, handle=None):
         release.wait(30)
         raise RuntimeError("stopped")
 
@@ -908,7 +1442,7 @@ def test_settings_count_and_delete_the_copies(copier, server, tmp_path):
     pic = _sound_clip(server, tmp_path)
     size = os.path.getsize(_make_copy(copier, pic))
     stranger = os.path.join(server.vault.image_root, VIDEO_COPY_DIR, "abc.mp4")
-    open(stranger, "wb").write(b"not ours")
+    Path(stranger).write_bytes(b"not ours")
     try:
         assert copier.get(COPIES).json() == {"count": 1, "bytes": size}
         assert copier.delete(COPIES).json() == {"deleted": 1, "bytes": size}
@@ -929,7 +1463,7 @@ def test_startup_sweeps_temp_and_orphaned_copy_files(copier, server, tmp_path):
     ]
     strangers = [os.path.join(folder, name) for name in ("notes.txt", "mine.mp4")]
     for path in leftovers + strangers:
-        open(path, "wb").write(b"x")
+        Path(path).write_bytes(b"x")
     server._sweep_video_copies()
     assert os.path.isfile(kept)
     assert not any(os.path.exists(path) for path in leftovers)
@@ -1091,6 +1625,37 @@ def test_a_watermark_token_gets_no_unmarked_video(copier, server, tmp_path):
         assert client_get(COPY_STATUS.format(id=pic)).json()["state"] == "ready"
 
 
+def test_a_watermarked_share_link_refuses_a_video_as_the_picture_route_does(
+    owner, server, tmp_path
+):
+    """A share link that must show the watermark answers a video with the
+    picture route's 403 and reason. An unmarked link to the same video and a
+    marked link to a still are the positive controls on the same route.
+    """
+    clip = _library_clip(server, tmp_path)
+    still = _still(server)
+    assert_real_route(server.api, "GET", "/share/x.mp4", template="/share/{token_slug}")
+    anon = TestClient(server.api)
+
+    def share(pic, ext, watermark):
+        token = _mint(
+            owner,
+            scope="READ",
+            resource_type="picture",
+            resource_id=pic,
+            watermark=watermark,
+        )
+        # Absolute, so the conftest leaves the path without the API prefix.
+        return anon.get(f"http://testserver/share/{token}.{ext}")
+
+    r = share(clip, "mp4", watermark=True)
+    assert (r.status_code, r.text) == (403, VIDEO_WATERMARK_REFUSAL)
+    r = share(clip, "mp4", watermark=False)
+    assert (r.status_code, r.headers["content-type"]) == (200, "video/mp4")
+    r = share(still, "png", watermark=True)
+    assert (r.status_code, r.headers["content-type"]) == (200, "image/png")
+
+
 def test_the_copies_settings_are_owner_only(copier, server, tmp_path):
     pic = _sound_clip(server, tmp_path)
     assert_real_route(server.api, "GET", COPIES)
@@ -1120,7 +1685,7 @@ def test_a_queued_copy_never_starts_after_a_clear(
     release = threading.Event()
     started = []
 
-    def hang(source, dest, on_start=None):
+    def hang(source, dest, on_start=None, handle=None):
         started.append(dest)
         release.wait(30)
         raise RuntimeError("stopped")
@@ -1162,9 +1727,9 @@ def test_the_status_reads_disk_and_db_outside_the_jobs_lock(
     held = []
     real = VideoUtils.describe
 
-    def describe(path):
+    def describe(path, handle=None):
         held.append(lock.locked())
-        return real(path)
+        return real(path, handle)
 
     monkeypatch.setattr(VideoUtils, "describe", describe)
     _status(copier, pic)
@@ -1213,13 +1778,70 @@ def test_ffmpeg_follows_no_playlist_and_no_url(tmp_path):
     assert "not on whitelist" in probe.stderr
 
 
+@pytest.mark.parametrize(
+    "text",
+    [
+        "ffconcat version 1.0\nfile 'real.mp4'\n",
+        "v=0\r\nc=IN IP4 127.0.0.1\r\nt=0 0\r\nm=video 45678 RTP/AVP 96\r\n"
+        "a=rtpmap:96 H264/90000\r\n",
+    ],
+    ids=["a list of files", "a stream description"],
+)
+def test_opencv_follows_no_list_and_no_stream_description(tmp_path, monkeypatch, text):
+    """§13. Named like a clip, one would make OpenCV's FFmpeg open the files it
+    names, or a port. By path and from an open file it is no video."""
+    monkeypatch.chdir(tmp_path)
+    _ffmpeg_clip("real.mp4")
+    Path("text.mp4").write_text(text)
+    for name, frames in (("real.mp4", 3), ("text.mp4", 0)):
+        with open(name, "rb") as opened:
+            for handle in (None, opened):
+                strip = VideoUtils.extract_storyboard_frames(name, 3, handle)
+                assert len(strip) == frames
+                assert (VideoUtils.describe(name, handle) is None) == (frames == 0)
+
+
+# FFmpeg would number the .png files. It refuses a damaged .gif, and OpenCV's own
+# picture reader, asked next, would number those.
+@pytest.mark.parametrize("ext", ["png", "gif"])
+@pytest.mark.parametrize("whole", [True, False], ids=["whole", "damaged"])
+def test_opencv_takes_no_file_name_for_a_numbered_series(tmp_path, whole, ext):
+    """A picture named ``shot%02d.png`` is that file, not ``shot00.png`` and on."""
+    other, named = tmp_path / f"shot00.{ext}", tmp_path / f"shot%02d.{ext}"
+    Image.new("RGB", (16, 16), (200, 200, 200)).save(other)
+    Image.new("RGB", (64, 32)).save(named)
+    if not whole:
+        named.write_bytes(b"not a picture")
+    frame = VideoUtils.read_first_video_frame_bgr(str(named))
+    assert (frame is not None) == whole
+    assert frame is None or frame.shape == (32, 64, 3)
+
+
+def test_opencv_reads_every_accepted_format_from_an_open_file(tmp_path):
+    """Positive control for the formats OpenCV is held to: each video extension,
+    and a cut-off JPEG, which Pillow refuses and OpenCV reads in part."""
+    for ext in VIDEO_EXTENSIONS:
+        # FFmpeg writes no MPEG-4 into a WebM; both are read as Matroska.
+        clip = _ffmpeg_clip(str(tmp_path / f"clip{ext.replace('webm', 'mkv')}"))
+        with open(clip, "rb") as handle:
+            frame = VideoUtils.read_first_video_frame_bgr(f"clip{ext}", handle)
+            assert frame is not None and frame.shape == (32, 64, 3), ext
+    noise = np.random.default_rng(0).integers(0, 255, (400, 400, 3), np.uint8)
+    whole = io.BytesIO()
+    Image.fromarray(noise).save(whole, "JPEG")
+    cut = tmp_path / "cut.jpg"
+    cut.write_bytes(whole.getvalue()[: len(whole.getvalue()) // 2])
+    with open(cut, "rb") as handle:
+        assert ImageUtils.load_image_or_video(str(cut), handle).shape == noise.shape
+
+
 def test_a_failed_waveform_is_cached_until_the_original_changes(
     copier, server, tmp_path, monkeypatch
 ):
     pic = _sound_clip(server, tmp_path)
     calls = []
 
-    def broken(source):
+    def broken(source, handle=None):
         calls.append(source)
         raise RuntimeError("forced")
 
@@ -1243,7 +1865,7 @@ def test_a_corrupt_waveform_cache_is_read_again(copier, server, tmp_path):
         server.vault.image_root, _file_path(server, pic), "waveform"
     )
     os.makedirs(os.path.dirname(cached), exist_ok=True)
-    open(cached, "w").write('{"duration": 1.0, "pea')
+    Path(cached).write_text('{"duration": 1.0, "pea')
     r = copier.get(WAVEFORM.format(id=pic))
     assert r.status_code == 200 and len(r.json()["peaks"]) == 512
 

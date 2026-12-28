@@ -236,6 +236,7 @@ fixing while the pill is rebuilt. Truncate to ~24 chars, full string in `title`.
 | Text, all pictures | `42 matches for "sunset"` |
 | Text, category scope | `42 matches for "sunset" in Landscapes` |
 | Zero | `No matches for "sunset" in Landscapes` |
+| Search failed (nothing shown) | `Couldn't search for "sunset"`; the empty-state card carries the reason and Try again |
 
 Type: numeral `--text-md` / `--weight-semibold` / `tabular-nums`; the rest
 `--text-sm` / `--weight-regular` / `rgba(var(--v-theme-on-surface), .65)`.
@@ -518,7 +519,7 @@ sits first in its own group behind a rule.
 | Faces only | `3 faces selected` |
 | Both | `12 selected · 3 faces` |
 | Clear selection | `Clear selection (Esc)` when Esc owns it, else `Clear selection` |
-| Delete | `Move 12 to Scrapheap (Del)`; in Scrapheap: `Delete 12 forever (Del)` |
+| Delete | `Move 47 to Scrapheap (Del)`, counting the pictures it takes (a collapsed stack counts whole); in Scrapheap: `Delete 12 forever (Del)` |
 | Assign, no explicit selection | `Assign 14 to Anna` |
 | Assign, explicit selection | `Assign 12 selected to Anna` |
 

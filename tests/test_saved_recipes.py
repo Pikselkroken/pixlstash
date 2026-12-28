@@ -503,6 +503,17 @@ def test_a_recipe_pins_its_models_and_a_malformed_pin_is_refused(recipe_env):
     listed = recipe_env.owner.get(f"{API}/recipes", params={"workflow_id": WF_AB})
     assert listed.json()[0]["models"] == models
 
+    # A PATCH writes them too: unnamed leaves them, null pins nothing.
+    url = f"{API}/recipes/{saved['id']}"
+    for sent, kept in (
+        ({"name": "x"}, models),
+        ({"models": models[:1]}, models[:1]),
+        ({"models": None}, None),
+    ):
+        r = recipe_env.owner.patch(url, json=sent)
+        assert r.status_code == 200, r.text
+        assert r.json()["models"] == kept
+
     for bad in (
         [{"address": "core:ckpt/ckpt_name"}],
         [
