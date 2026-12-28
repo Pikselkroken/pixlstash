@@ -370,6 +370,35 @@ def test_a_figure_shoot_gives_up_on_a_run_cloud_has_lost(cloud, monkeypatch, ans
         shoot._run_graph(cloud.origin, GRAPH, "render")
 
 
+@pytest.mark.parametrize(
+    "status, said", [(401, "did not accept the API key"), (403, "does not allow")]
+)
+def test_a_figure_shoot_ends_when_cloud_refuses_the_key(
+    cloud, monkeypatch, status, said
+):
+    monkeypatch.setattr(shoot, "POLL_SECONDS", 0.01)
+    monkeypatch.setattr(shoot, "WAIT_SECONDS", 1)
+    cloud.answers[("POST", "/api/v2/jobs")] = _job("queued")
+    cloud.answers[("GET", "/api/v2/jobs/job-1")] = (status, {})
+    with pytest.raises(HTTPException) as refused:
+        shoot._run_graph(cloud.origin, GRAPH, "render")
+    assert said in refused.value.detail
+
+
+def test_a_figure_shoot_goes_on_after_checks_cloud_did_not_answer(cloud, monkeypatch):
+    monkeypatch.setattr(shoot, "POLL_SECONDS", 0.01)
+    cloud.answers[("POST", "/api/v2/jobs")] = _job("queued")
+    cloud.answers[("GET", "/api/v2/jobs/job-1")] = [
+        (503, {}),
+        (429, {}),
+        _job("succeeded", outputs=[_output("asset-1")]),
+    ]
+    png = io.BytesIO()
+    Image.new("RGB", (4, 3)).save(png, format="PNG")
+    cloud.answers[("GET", "/api/v2/assets/asset-1/content")] = (200, png.getvalue())
+    assert shoot._run_graph(cloud.origin, GRAPH, "render").size == (4, 3)
+
+
 def test_a_figure_shoot_reads_a_run_that_ends_as_it_is_checked(cloud, monkeypatch):
     monkeypatch.setattr(shoot, "POLL_SECONDS", 0.01)
     monkeypatch.setattr(shoot, "CHECK_SECONDS", 0.0)

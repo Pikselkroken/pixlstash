@@ -355,6 +355,9 @@ def _run_graph(comfyui_url: str, graph: dict, what: str) -> Image.Image:
         try:
             history = _fetch_comfyui_history(comfyui_url, prompt_id)
         except HTTPException as exc:
+            if getattr(exc.__cause__, "status", None) in {401, 403}:
+                # Comfy Cloud does not take the key: asking again changes nothing.
+                raise
             # A busy ComfyUI can drop or be slow on one answer while the run
             # goes on, so only the deadline ends the wait.
             logger.warning(
