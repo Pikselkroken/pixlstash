@@ -1108,6 +1108,67 @@ def test_refresh_handles_new_detection_and_removal(tmp_path):
     assert all(f.model_pack == "auraface" for f in faces)
 
 
+@pytest.mark.parametrize(
+    "stored, detected",
+    [
+        pytest.param(
+            [("Anna", 0, 0, [10, 200, 30, 220])],
+            [(None, 0, 0, [10, 10, 30, 30]), ("Anna", 0, 1, [10, 200, 30, 220])],
+            id="after another face was deleted",
+        ),
+        pytest.param(
+            [("Anna", 0, 0, [10, 200, 30, 220]), ("Ben", 0, 1, [10, 10, 30, 30])],
+            [("Ben", 0, 0, [10, 10, 30, 30]), ("Anna", 0, 1, [10, 200, 30, 220])],
+            id="after a turn changed their order",
+        ),
+        pytest.param(
+            # The extractor numbers a clip's faces across all its frames.
+            [
+                ("Anna", 0, 0, [10, 10, 30, 30]),
+                ("Anna", 4, 1, [10, 10, 30, 30]),
+                ("Ben", 4, 2, [10, 200, 30, 220]),
+            ],
+            [
+                ("Anna", 0, 0, [10, 10, 30, 30]),
+                ("Anna", 4, 0, [10, 10, 30, 30]),
+                ("Ben", 4, 1, [10, 200, 30, 220]),
+            ],
+            id="on a later frame of a clip",
+        ),
+    ],
+)
+def test_a_new_pack_leaves_each_person_on_their_own_face(tmp_path, stored, detected):
+    engine = _make_sqlite(tmp_path)
+    with Session(engine) as session:
+        pic = Picture(file_path="p.jpg")
+        people = {name: Character(name=name) for name in ("Anna", "Ben")}
+        session.add_all([pic, *people.values()])
+        session.commit()
+        pic_id = pic.id
+        for name, frame, index, bbox in stored:
+            face = _detected(pic_id, bbox, _unit(0), face_index=index)
+            face.frame_index = frame
+            face.character_id = people[name].id
+            session.add(face)
+        session.commit()
+
+        new_faces = []
+        for _name, frame, index, bbox in detected:
+            face = _detected(pic_id, bbox, _unit(1), face_index=index)
+            face.frame_index = frame
+            new_faces.append(face)
+        FaceModelRefreshTask._refresh_picture_faces(
+            session, pic_id, new_faces, "auraface"
+        )
+
+        names = {person.id: name for name, person in people.items()}
+        after = [
+            (names.get(f.character_id), f.frame_index, f.face_index, f.bbox)
+            for f in _faces(engine, pic_id)
+        ]
+    assert sorted(after, key=lambda f: f[1:3]) == detected
+
+
 # --------------------------------------------------------------------------- #
 # §5b - manually-drawn faces (no embedding) survive the refresh sweep
 # --------------------------------------------------------------------------- #

@@ -306,12 +306,12 @@ class FullRestoreMixin:
         # 2a. The copy becomes the library: its pictures are looked for where
         # their files are now, no directory may have two folders, and no folder
         # may lose a mount point or the protection of its originals.
-        self._follow_live_files(upgraded_snapshot, installs_folders=True)
+        taken_ids = self._follow_live_files(upgraded_snapshot, installs_folders=True)
 
         # 3. Find missing-file Picture IDs from the snapshot.
         # Raises if vault_root is unreachable (transient mount failure).
         missing_ids, total_pictures = self._find_missing_file_ids(
-            upgraded_snapshot, vault_root
+            upgraded_snapshot, vault_root, taken_ids
         )
         report.missing_files_count = len(missing_ids)
         if missing_ids:
@@ -571,7 +571,7 @@ class FullRestoreMixin:
                 # exclusive_engine_access internally to fence out readers.
                 # Caption files may have been written since the copy was made.
                 # Nothing else can write from here on.
-                self._follow_live_files(upgraded_snapshot, installs_folders=True)
+                self._take_caption_times(upgraded_snapshot)
                 self._swap_database(live_db_path, upgraded_snapshot)
                 # Holds are keyed by picture id, and in the restored library an id
                 # names another picture, or none until an import takes it back.
@@ -1042,13 +1042,15 @@ class FullRestoreMixin:
         )
 
     def _find_missing_file_ids(
-        self, abs_snapshot: str, vault_root: str
+        self, abs_snapshot: str, vault_root: str, taken_ids: set[int]
     ) -> tuple[list[int], int]:
         """Return Picture IDs from the snapshot whose files are absent on disk.
 
         Args:
             abs_snapshot: Absolute path to the (possibly upgraded) snapshot.
             vault_root: Root directory of the vault image files.
+            taken_ids: Pictures whose file is another's now
+                (:meth:`_follow_live_files`); they count as missing.
 
         Returns:
             Tuple of (missing_ids, total_picture_count) so the caller can
@@ -1086,7 +1088,9 @@ class FullRestoreMixin:
                             resolved = ImageUtils.resolve_picture_path(
                                 vault_root, pic.file_path
                             )
-                            if picture_file_is_gone(resolved, roots, mounts):
+                            if pic.id in taken_ids or picture_file_is_gone(
+                                resolved, roots, mounts
+                            ):
                                 missing.append((pic.id, resolved))
                         except Exception as exc:
                             logger.debug(
@@ -1103,7 +1107,11 @@ class FullRestoreMixin:
                 exc_info=True,
             )
         may_be_renamed = unstorable_rename_check(roots, mounts)
-        return [i for i, resolved in missing if not may_be_renamed(resolved)], total
+        return [
+            picture_id
+            for picture_id, resolved in missing
+            if picture_id in taken_ids or not may_be_renamed(resolved)
+        ], total
 
     def _load_deleted_file_index(self) -> tuple[set[str], set[str]]:
         """Read the live ``deleted_file_log`` into (path_shas, pixel_shas).
