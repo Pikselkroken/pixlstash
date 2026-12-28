@@ -1,14 +1,12 @@
 import { onMounted, onUnmounted } from "vue";
 import {
-  extractSupportedImportFilesFromDataTransfer,
   isFileDrag,
   isInternalImageDrag,
-  isImportOrModelFile,
   isModelFile,
   isSupportedImportFile,
   isWorkflowFile,
-  UNSUPPORTED_FILES_NOTICE,
-  unreadableDropReporter,
+  readImportDrop,
+  warnUnsupportedFiles,
 } from "../utils/media.js";
 import { addModelFile } from "../api/modelFiles";
 import { errorDetail } from "../utils/apiError";
@@ -119,16 +117,11 @@ export function useWindowFileImport({ sidebarRef }) {
    * silently while importing the samples.
    */
   async function partitionDrop(dataTransfer) {
-    const all = await extractSupportedImportFilesFromDataTransfer(
-      dataTransfer,
-      {
-        accept: isImportOrModelFile,
-        onUnreadable: unreadableDropReporter(dataTransfer),
-      },
-    );
+    const { files, skipped } = await readImportDrop(dataTransfer);
     return {
-      modelFiles: all.filter(isModelFile),
-      pictureFiles: all.filter((file) => !isModelFile(file)),
+      modelFiles: files.filter(isModelFile),
+      pictureFiles: files.filter((file) => !isModelFile(file)),
+      skipped,
     };
   }
 
@@ -342,11 +335,15 @@ export function useWindowFileImport({ sidebarRef }) {
     const onOwnTarget = isOnOwnDropTarget(event);
     // Read now: the walk below awaits, and the target is the drop's to name.
     const modelDropTarget = modelDropTargetOf(event.target);
+    // The Workflows view adds the workflow files of a drop on it.
+    const takenByView = event.target?.closest?.(".wfv")
+      ? dropped.filter(isWorkflowFile).length
+      : 0;
 
     // One walk, and it takes the pictures AND the model files: the flat list
     // reports a dropped folder as one unreadable entry, so a trainer's output
     // directory used to import its samples and drop the adapter in silence.
-    const { modelFiles, pictureFiles } = await partitionDrop(
+    const { modelFiles, pictureFiles, skipped } = await partitionDrop(
       event.dataTransfer,
     );
 
@@ -359,14 +356,15 @@ export function useWindowFileImport({ sidebarRef }) {
       sidebarRef.value?.startLocalImport?.(pictureFiles, projectId);
     }
 
+    if (!onOwnTarget) {
+      warnUnsupportedFiles(
+        skipped - takenByView,
+        pictureFiles.length + modelFiles.length + takenByView,
+      );
+    }
     if (modelFiles.length) {
       await addDroppedModelFiles(modelFiles, modelDropTarget);
-      return;
     }
-    if (onOwnTarget || pictureFiles.length) return;
-    noticeStore.warning(UNSUPPORTED_FILES_NOTICE, {
-      key: "import-unsupported-files",
-    });
   }
 
   function handleWindowPaste(event) {

@@ -548,6 +548,31 @@ describe("a picture file dropped on a set or person row", () => {
   it.each([
     ["a set row", `${SET.name} (`],
     ["a person row", `${ADA.name} (`],
+  ])("beside an unsupported file on %s counts that file", async (_, title) => {
+    mounted.push(mount(WindowImport));
+    const wrapper = await mountSidebar({
+      attachTo: document.body,
+      stubs: { ImageImporter: ImporterStub },
+    });
+    mounted.push(wrapper);
+    const { file, dataTransfer } = fileDrop();
+    const other = fileDrop("notes.docx", "application/octet-stream");
+    dataTransfer.files.push(other.file);
+    dataTransfer.items.push(...other.dataTransfer.items);
+
+    await fire(rowByTitle(wrapper, title), "drop", dataTransfer);
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    await flushPromises();
+
+    expect(startImport.mock.calls.map(([files]) => files)).toEqual([[file]]);
+    expect(useNoticeStore().notices.map((n) => n.text)).toEqual([
+      "1 of those files is not a supported image, video or archive, and was skipped.",
+    ]);
+  });
+
+  it.each([
+    ["a set row", `${SET.name} (`],
+    ["a person row", `${ADA.name} (`],
   ])("of a model file on %s leaves it to the model shelf", async (_, title) => {
     mounted.push(mount(WindowImport));
     const wrapper = await mountSidebar({

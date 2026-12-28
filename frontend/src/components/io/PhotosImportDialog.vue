@@ -1,21 +1,17 @@
 <script setup>
 import { computed, nextTick, ref, watch } from "vue";
 import {
-  extractSupportedImportFilesFromDataTransfer,
-  importRelativePath,
-  isImportOrModelFile,
   isModelFile,
   isSupportedImportFile,
   IMPORT_FILE_ACCEPT,
-  UNSUPPORTED_FILES_NOTICE,
-  unreadableDropReporter,
+  readImportDrop,
+  warnUnsupportedFiles,
 } from "../../utils/media.js";
 import { isOwnShareCopyDrop } from "../../utils/shareDrag.js";
 import { listProjects } from "../../api/projects.js";
 import ProjectEditor from "../editors/ProjectEditor.vue";
 import AppButton from "../widgets/AppButton.vue";
 import AppDialog from "../widgets/AppDialog.vue";
-import { useNoticeStore } from "../../stores/useNoticeStore";
 
 import { API_BASE_URL } from "../../utils/apiClient";
 const props = defineProps({
@@ -25,7 +21,6 @@ const props = defineProps({
 });
 
 const emit = defineEmits(["update:open", "local-import", "project-created"]);
-const noticeStore = useNoticeStore();
 
 const dialogOpen = computed({
   get: () => props.open,
@@ -102,26 +97,6 @@ function getSupportedFiles(fileList) {
   return Array.from(fileList || []).filter(isSupportedImportFile);
 }
 
-/**
- * Say how many files of a pick or a drop were left out as unsupported.
- *
- * @param {number} skipped - files that are not a supported image, video or
- *   archive.
- * @param {number} kept - files going on to an import or to the model shelf.
- */
-function warnUnsupported(skipped, kept) {
-  let text = "";
-  if (!kept) {
-    text = UNSUPPORTED_FILES_NOTICE;
-  } else if (skipped === 1) {
-    text =
-      "1 of those files is not a supported image, video or archive, and was skipped.";
-  } else if (skipped > 1) {
-    text = `${skipped} of those files are not a supported image, video or archive, and were skipped.`;
-  }
-  if (text) noticeStore.warning(text, { key: "import-unsupported-files" });
-}
-
 function openLocalPicker() {
   if (localInputRef.value) {
     localInputRef.value.click();
@@ -134,7 +109,7 @@ function handleLocalChange(event) {
   localFiles.value = files;
   // The picker's `accept` is advisory: its "All files" lets anything through.
   if (picked?.length) {
-    warnUnsupported(picked.length - files.length, files.length);
+    warnUnsupportedFiles(picked.length - files.length, files.length);
   }
   if (files.length) {
     triggerLocalImport(files);
@@ -185,20 +160,9 @@ async function handleLocalDrop(event) {
   dragActive.value = false;
   // Our own drag-out dropped back: the window-level handler says so.
   if (isOwnShareCopyDrop(event?.dataTransfer)) return;
-  const found = await extractSupportedImportFilesFromDataTransfer(
-    event?.dataTransfer,
-    {
-      // Every file the walk finds, so the unsupported ones can be counted.
-      // A file read without the walk has no place in the drop and is not
-      // counted: without the entries API a dropped folder is listed as a file.
-      accept: (file) =>
-        isImportOrModelFile(file) || Boolean(importRelativePath(file)),
-      onUnreadable: unreadableDropReporter(event?.dataTransfer),
-    },
-  );
-  const files = found.filter(isImportOrModelFile);
+  const { files, skipped } = await readImportDrop(event?.dataTransfer);
   // Said here: the window's importer leaves this drop to the dropzone.
-  warnUnsupported(found.length - files.length, files.length);
+  warnUnsupportedFiles(skipped, files.length);
   if (!files.length) return;
   // The window's handler puts the model files on the shelf.
   const pictures = files.filter((file) => !isModelFile(file));

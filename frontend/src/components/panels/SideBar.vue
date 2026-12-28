@@ -69,16 +69,14 @@ import { listSortMechanisms } from "../../api/session";
 import { listAdapters } from "../../api/modelShelf";
 import {
   dropEffectFor,
-  extractSupportedImportFilesFromDataTransfer,
   isFaceDrag,
   isFileDrag,
-  isImportOrModelFile,
   isInternalImageDrag,
   isModelFile,
   isPictureDrag,
   readInternalDragPayload,
-  UNSUPPORTED_FILES_NOTICE,
-  unreadableDropReporter,
+  readImportDrop,
+  warnUnsupportedFiles,
 } from "../../utils/media.js";
 import { isOwnShareCopyDrop } from "../../utils/shareDrag.js";
 import { endSetDrag, startSetDrag } from "../../utils/setDrag.js";
@@ -4161,15 +4159,6 @@ function handleSetThumbnailError(setId) {
 }
 
 
-/** A file drop on a set or character row with nothing importable in it. The
- * row says so itself: the window's importer leaves a drop on an element
- * marked `data-owns-file-drop` to that element. */
-function warnNothingImportable() {
-  noticeStore.warning(UNSUPPORTED_FILES_NOTICE, {
-    key: "import-unsupported-files",
-  });
-}
-
 async function handleDropOnSet(setId, event) {
   dragOverSet.value = null;
   // An internal grid drag skips the file-import path: browsers also populate
@@ -4182,17 +4171,9 @@ async function handleDropOnSet(setId, event) {
   ) {
     // Our own drag-out dropped back: the window-level handler says so.
     if (isOwnShareCopyDrop(event.dataTransfer)) return;
-    const files = await extractSupportedImportFilesFromDataTransfer(
-      event.dataTransfer,
-      {
-        accept: isImportOrModelFile,
-        onUnreadable: unreadableDropReporter(event.dataTransfer),
-      },
-    );
-    if (!files.length) {
-      warnNothingImportable();
-      return;
-    }
+    const { files, skipped } = await readImportDrop(event.dataTransfer);
+    // Said here: the window's importer leaves this drop to the row.
+    warnUnsupportedFiles(skipped, files.length);
     // The window's handler puts the model files on the shelf.
     const pictures = files.filter((file) => !isModelFile(file));
     if (!pictures.length) return;
@@ -4315,17 +4296,9 @@ async function onCharacterDrop(characterId, event) {
   ) {
     // Our own drag-out dropped back: the window-level handler says so.
     if (isOwnShareCopyDrop(event.dataTransfer)) return;
-    const files = await extractSupportedImportFilesFromDataTransfer(
-      event.dataTransfer,
-      {
-        accept: isImportOrModelFile,
-        onUnreadable: unreadableDropReporter(event.dataTransfer),
-      },
-    );
-    if (!files.length) {
-      warnNothingImportable();
-      return;
-    }
+    const { files, skipped } = await readImportDrop(event.dataTransfer);
+    // Said here: the window's importer leaves this drop to the row.
+    warnUnsupportedFiles(skipped, files.length);
     // The window's handler puts the model files on the shelf.
     const pictures = files.filter((file) => !isModelFile(file));
     if (!pictures.length) return;

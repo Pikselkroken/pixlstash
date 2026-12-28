@@ -430,6 +430,55 @@ export async function extractSupportedImportFilesFromDataTransfer(
   return Array.from(unique.values());
 }
 
+// Files the system puts into folders by itself. Nobody chose to drop them.
+const _SYSTEM_FILE = /^(\..*|thumbs\.db|desktop\.ini)$/i;
+
+/**
+ * What a drop holds for the picture importer and the model shelf, and how many
+ * other files were in it.
+ *
+ * A file read without the folder walk is not counted: a browser without the
+ * entries API lists a dropped folder as a file.
+ *
+ * @param {DataTransfer} dataTransfer - the drop's payload.
+ * @returns {Promise<{files: File[], skipped: number}>}
+ */
+export async function readImportDrop(dataTransfer) {
+  const found = await extractSupportedImportFilesFromDataTransfer(
+    dataTransfer,
+    {
+      accept: (file) =>
+        isImportOrModelFile(file) ||
+        (Boolean(importRelativePath(file)) && !_SYSTEM_FILE.test(file.name)),
+      onUnreadable: unreadableDropReporter(dataTransfer),
+    },
+  );
+  const files = found.filter(isImportOrModelFile);
+  return { files, skipped: found.length - files.length };
+}
+
+/**
+ * Say how many files of a pick or a drop were left out as unsupported.
+ *
+ * @param {number} skipped - files that are not a supported image, video or
+ *   archive.
+ * @param {number} kept - files going on to an import or to the model shelf.
+ */
+export function warnUnsupportedFiles(skipped, kept) {
+  let text = "";
+  if (!kept) {
+    text = UNSUPPORTED_FILES_NOTICE;
+  } else if (skipped === 1) {
+    text =
+      "1 of those files is not a supported image, video or archive, and was skipped.";
+  } else if (skipped > 1) {
+    text = `${skipped} of those files are not a supported image, video or archive, and were skipped.`;
+  }
+  if (text) {
+    useNoticeStore().warning(text, { key: "import-unsupported-files" });
+  }
+}
+
 export function MediaFormat(source) {
   if (!source) return "";
   if (typeof source === "string") {
