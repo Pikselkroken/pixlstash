@@ -4258,12 +4258,13 @@ def test_a_new_scoped_row_leaves_library_id_to_the_database():
 # ``clear_links_to_source_pictures`` first.
 #
 # Shapes followed: ``delete(Picture)`` under any import name, ``.delete()`` on
-# ``query(Picture)`` or ``Picture.__table__``, a string that starts with
+# ``query(Picture)`` or ``Picture.__table__``, with or without an argument such
+# as ``"fetch"``, a string that starts with
 # ``DELETE FROM picture``, and ``session.delete(x)`` where ``x`` was read with
 # ``select``, ``query`` or ``get`` of ``Picture``, is annotated as ``Picture``,
 # came from such a name through an assignment, a loop or ``append``, or is
-# itself called ``pic`` or ``picture``. Shapes it does not follow, and so lets
-# through:
+# itself called ``pic``, ``picture`` or the plural. Shapes it does not follow,
+# and so lets through:
 #
 # - a table name put into the SQL at run time;
 # - a row unpacked from a tuple, or handed over by another function without an
@@ -4273,7 +4274,7 @@ def test_a_new_scoped_row_leaves_library_id_to_the_database():
 # must not change.
 
 _PICTURE_READS = ("select", "query", "get")
-_PICTURE_NAME_RE = re.compile(r"(?:\w+_)?pic(?:ture)?")
+_PICTURE_NAME_RE = re.compile(r"(?:\w+_)?pic(?:ture)?s?")
 _PICTURE_DELETE_SQL_RE = re.compile(
     r"\s*delete\s+from\s+[\"'`\[]?picture\b", re.IGNORECASE
 )
@@ -4352,11 +4353,11 @@ def _picture_delete_sites(source: str) -> list[tuple[int, str, bool]]:
                 continue
             chain = _innermost_enclosing_functions(tree, node.lineno)
         elif isinstance(node, ast.Call) and name_of(node.func) == "delete":
-            operand = node.args[0] if node.args else getattr(node.func, "value", node)
-            if isinstance(operand, ast.Constant):
-                continue  # A route decorator.
+            # What is deleted is the argument, or what ``.delete`` is called on.
+            operands = [getattr(node.func, "value", node), *node.args[:1]]
             chain = _innermost_enclosing_functions(tree, node.lineno)
-            if not holds_pictures(operand, names_holding_pictures([tree, *chain])):
+            held = names_holding_pictures([tree, *chain])
+            if not any(holds_pictures(operand, held) for operand in operands):
                 continue
         else:
             continue
@@ -4373,13 +4374,27 @@ def _picture_delete_sites(source: str) -> list[tuple[int, str, bool]]:
 
 def test_every_hard_delete_of_pictures_clears_the_links_to_them():
     """A picture made from a deleted one would otherwise fail the whole delete."""
-    sites = [
-        (path.relative_to(REPO_ROOT).as_posix(), *site)
-        for path in sorted(PIXLSTASH_DIR.rglob("*.py"))
-        if PIXLSTASH_DIR / "migrations" not in path.parents
-        for site in _picture_delete_sites(path.read_text("utf-8"))
-    ]
+    sites = []
+    clearing = set()
+    for path in sorted(PIXLSTASH_DIR.rglob("*.py")):
+        if PIXLSTASH_DIR / "migrations" in path.parents:
+            continue
+        rel = path.relative_to(REPO_ROOT).as_posix()
+        source = path.read_text("utf-8")
+        sites += [(rel, *site) for site in _picture_delete_sites(source)]
+        if "clear_links_to_source_pictures(" in source:
+            tree = ast.parse(source)
+            clearing |= {
+                (rel, _innermost_enclosing_functions(tree, node.lineno)[-1].name)
+                for node in ast.walk(tree)
+                if isinstance(node, ast.Call)
+                and getattr(node.func, "id", None) == "clear_links_to_source_pictures"
+            }
     assert sites, "the scan no longer finds any delete of pictures"
+    # A function clears the links because it deletes pictures. So these are the
+    # known sites, and a scan that misses one of them is broken.
+    missed = clearing - {(rel, function) for rel, _line, function, _cleared in sites}
+    assert not missed, f"the scan no longer finds the delete in {sorted(missed)}"
     offenders = [
         f"  {rel}:{lineno} in {function}"
         for rel, lineno, function, cleared in sites
@@ -4398,12 +4413,14 @@ def test_every_hard_delete_of_pictures_clears_the_links_to_them():
     [
         "session.execute(sa_delete(Picture).where(Picture.id.in_(ids)))",
         "session.query(Picture).filter(Picture.id.in_(ids)).delete()",
+        "session.query(Picture).filter(Picture.id.in_(ids)).delete('fetch')",
         "session.execute(Picture.__table__.delete())",
         "session.execute(text('DELETE FROM picture WHERE id = 1'))",
         "session.delete(session.get(Picture, 1))",
         "row = session.get(Picture, 1); session.delete(row)",
         "for row in session.exec(select(Picture)).all(): session.delete(row)",
         "[session.delete(row) for row in rows]",
+        "for row in old_pictures: session.delete(row)",
         "gone = []; gone.append(rows[0]); gone.append(old_pic); session.delete(gone)",
         "session.delete(picture)",
     ],
@@ -4428,7 +4445,9 @@ def test_the_picture_delete_guardrail_has_teeth(delete):
 
 def test_the_picture_delete_guardrail_leaves_other_rows_alone():
     source = (
+        "@router.delete('/pictures')\n"
         "def drop(session, ids, pictures: list[Picture]):\n"
+        "    session.query(Tag).filter(Tag.picture_id.in_(ids)).delete('fetch')\n"
         "    session.exec(delete(Tag).where(Tag.picture_id.in_(ids)))\n"
         "    session.execute(text('DELETE FROM picture_set'))\n"
         "    kept = [picture.id for picture in pictures]\n"
