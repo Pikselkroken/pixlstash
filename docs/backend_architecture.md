@@ -4504,10 +4504,11 @@ save read the row, stays waiting. `GET …/graph?waiting=true` remembers what it
 handed out by workflow and version (`_remember_opening`, in memory only). A
 save does not say which opening it comes from, so of two openings of one
 version only what both had counts: a stage that only the later one had stays
-waiting. What the saved graph itself shows is cleared
-too, and after a restart, with nothing remembered, only that: a parameter at
-the value that waits, a loader it no longer has, a model or a LoRA it loads. A
-stage is in no graph, so one is cleared only by what is remembered. This holds
+waiting. A save without `read_version` has nothing remembered for it. What the
+saved graph itself shows is cleared too, and with nothing remembered, as after
+a restart, only that: a parameter at the value that waits, a loader it no
+longer has, a model or a LoRA it loads. A stage is in no graph, so one is
+cleared only by what is remembered. This holds
 as well where the graph is stored as a new workflow and where it is
 `unchanged`; what is left then waits on as it did, since this workflow has the
 version it had. A save over the workflow puts what is left onto the version it
@@ -4517,9 +4518,8 @@ removed or a pass added too. So does a later save of the same opening
 (`opening`, without `waiting_applied`), so an edit made between two saves does
 not go stale. An edit the saved graph has no place for is never applied to
 another node: its node is gone, or its input is wired since. (Not a size: a run
-cuts that wire, `size_inputs`.) It goes, said in the log, when others wait
-beside it, since what waits has one version; where it is all that waits it
-stays on its old version, stale: shown, with the reason.
+cuts that wire, `size_inputs`.) What waits has one version, so then all of it
+stays on the old one, stale: shown, with the reason, and nothing is dropped.
 
 **The canvas is the workflow, less what belongs to a run.** The graph that
 comes back holds whatever the canvas held, so the write decides what of it is

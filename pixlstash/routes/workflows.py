@@ -2645,7 +2645,9 @@ class WorkflowGraphSave(BaseModel):
         description=(
             "The graph was read with the waiting changes applied "
             "(`GET …/graph?waiting=true`), so the ones it was opened with "
-            "are cleared. A change made since then stays waiting."
+            "are cleared. A change made since then stays waiting. Without "
+            "`read_version`, only the changes the graph itself shows are "
+            "cleared."
         ),
     )
     source: Literal["comfyui", "mcp"] = Field(
@@ -14896,10 +14898,9 @@ def create_router(server) -> APIRouter:
         unless the *graph* the save wrote where *before* was has it already
         (``_after_graph``, which *shown* is for). A save that made version
         *made* of the workflow carries what waits onto it. What waits has one
-        version, so a change that graph has no place for goes then, said in
-        the log, and only where it is all that waits does it stay, whole and
-        stale: shown, and never put on another node. A set stale before is
-        left on its own version.
+        version, so where that graph has no place for one change, all of it
+        stays on its old version, stale: shown, and never put on another node.
+        A set stale before is left on its own version.
         """
         raw, base = read_changes(_hub(), workflow_id).get(WAITING, (None, None))
         later = _changes_of(raw, workflow_id, WAITING) or WorkflowChanges()
@@ -14917,20 +14918,21 @@ def create_router(server) -> APIRouter:
                     exc.detail,
                 )
             else:
-                if made is None or not kept.count():
+                if made is None or lost.count():
                     later = later.less(done)
                 else:
                     later, base = kept, made
-                    if lost.count():
-                        logger.warning(
-                            "[workflows] Workflow %s: version %s has no place "
-                            "for %d change(s) that waited, so they are not "
-                            "kept: %s",
-                            workflow_id,
-                            made,
-                            lost.count(),
-                            lost.model_dump(exclude_defaults=True),
-                        )
+                if made is not None and lost.count():
+                    logger.warning(
+                        "[workflows] Workflow %s: version %s has no place for "
+                        "%d change(s) that waited, so what waits stays on "
+                        "version %s: %s",
+                        workflow_id,
+                        made,
+                        lost.count(),
+                        base,
+                        lost.model_dump(exclude_defaults=True),
+                    )
         clear_changes(conn, workflow_id, WAITING)
         if later.count():
             write_waiting(conn, workflow_id, later.model_dump(), base)
@@ -15808,16 +15810,14 @@ def create_router(server) -> APIRouter:
         recipe = _defaults(hub, workflow_id)
         # What waits, and the part of it the graph was opened with: its stages
         # are no part of a graph, so they are written beside it as Save does.
+        # A save that does not say which version it read may be of an opening
+        # older than the remembered one, so nothing is remembered for it.
         waits = opened_waiting = WorkflowChanges()
-        if payload.waiting_applied:
+        if payload.waiting_applied and "read_version" in payload.model_fields_set:
             waits = _stored_changes(hub, workflow_id)[0] or waits
-            read_at = (
-                payload.read_version
-                if "read_version" in payload.model_fields_set
-                else before.workflow_version
-            )
+            opening = (workflow_id, payload.read_version)
             with run_openings_lock:
-                opened_waiting = opened_with.get((workflow_id, read_at), opened_waiting)
+                opened_waiting = opened_with.get(opening, opened_waiting)
         held = waits.less(waits.less(opened_waiting))
         stages = dict(recipe.stages) if recipe else {}
         unknown = sorted(set(held.stages) - set(stages))

@@ -29331,7 +29331,13 @@ def test_a_stage_that_waited_switched_off_stays_off_through_comfyui(
     opened = _opened(runnable, RUN_WF, waiting="true", all_stages="true")
     assert opened["waiting_applied"] is True and "5" in opened["workflow"]
 
-    r = _put_graph(runnable, RUN_WF, opened["workflow"], waiting_applied=True)
+    r = _put_graph(
+        runnable,
+        RUN_WF,
+        opened["workflow"],
+        waiting_applied=True,
+        read_version=opened["version"],
+    )
     assert r.status_code == 200 and r.json()["new_workflow"] is False, r.text
     recipe = runnable.owner.get(f"{API}/workflows/{RUN_WF}").json()["card"][
         "default_recipe"
@@ -29511,6 +29517,23 @@ def test_a_save_from_an_opening_nobody_remembers_drops_no_edit(sampled):
     graph["3"]["inputs"].update({"steps": 30, "cfg": 7.0})
     answer = _save_from_comfyui(sampled, manual, {"version": 1}, graph)
     assert answer["version"] == 2
+    assert _typed_waiting(sampled, manual) == {"cfg": 3.5}
+
+
+def test_a_save_that_names_no_version_clears_only_what_it_shows(sampled):
+    """An older canvas is saved without its version, after CFG was typed on
+    version 2 and opened there. That opening is not this one, so CFG stays."""
+    at, manual = sampled.at, sampled.manual
+    older = _opened(sampled, manual, waiting="true", all_stages="true")["workflow"]
+    newer = json.loads(json.dumps(older))
+    newer["3"]["inputs"]["steps"] = 25
+    assert _put_graph(sampled, manual, newer).json()["version"] == 2
+    _put_changes(sampled, manual, values=[at("cfg", 3.5)])
+    _open_in_comfyui(sampled, manual)
+
+    older["3"]["inputs"]["steps"] = 31
+    r = _put_graph(sampled, manual, older, waiting_applied=True)
+    assert r.status_code == 200 and r.json()["version"] == 3, r.text
     assert _typed_waiting(sampled, manual) == {"cfg": 3.5}
 
 
@@ -29949,12 +29972,10 @@ def test_saving_a_run_as_a_new_workflow_clears_the_same_edit_made_after_it(sampl
     "gone", ["loader", "stage", "vae loader", "wire", "wired strength", "wired LoRA"]
 )
 @pytest.mark.parametrize("alone", [False, True], ids=["beside another", "alone"])
-def test_an_edit_whose_node_is_gone_does_not_hold_up_the_others(
-    every_kind, gone, alone
-):
+def test_an_edit_whose_node_is_gone_is_never_dropped(every_kind, gone, alone):
     """The canvas took away what one edit is for. What waits has one version,
-    so that edit alone stays on the old one, shown and never applied. Beside
-    an edit whose node is there it goes: wrong if the other cannot be saved."""
+    so all of it stays on the old one, shown and never applied: wrong if the
+    edit goes and nobody says so."""
     env, manual = every_kind, every_kind.manual
     lora = {**env.edits["loras"]["loras"][0], "node_id": "5"}
     held = {
@@ -29991,17 +30012,9 @@ def test_an_edit_whose_node_is_gone_does_not_hold_up_the_others(
     assert _save_from_comfyui(env, manual, opened, graph)["version"] == 2
 
     state = _changes(env, manual)
-    if alone:
-        assert (state["count"], state["stale"]) == (1, True)
-        assert state["waiting"] == workflows_routes.WorkflowChanges(**held).model_dump()
-        assert state["save"]["open"] is False
-        return
-    waits = _waits(env, manual)
-    assert set(waits) == {"values"}, waits
-    assert [(v["input_name"], v["value"]) for v in waits["values"]] == [("steps", 40)]
-    r = _save(env, manual, version=2)
-    assert r.status_code == 200, r.text
-    assert _run(env, workflow_id=manual)["3"]["inputs"]["steps"] == 40
+    assert (state["count"], state["stale"]) == (1 if alone else 2, True)
+    assert state["waiting"] == workflows_routes.WorkflowChanges(**held).model_dump()
+    assert state["save"]["open"] is False and state["save"]["reason"]
 
 
 @pytest.mark.parametrize("wired", ["width", "one strength"])
