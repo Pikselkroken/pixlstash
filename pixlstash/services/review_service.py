@@ -1024,7 +1024,9 @@ def list_review_suggestions(
         if status:
             q = q.where(TagSuggestion.status == status.upper())
         if picture_ids is not None:
-            q = q.where(TagSuggestion.picture_id.in_(picture_ids))
+            q = q.where(
+                TagSuggestion.picture_id.in_(scope_id_subquery(session, picture_ids))
+            )
         q = (
             q.order_by(TagSuggestion.score.desc(), TagSuggestion.twin_sim.desc())
             .offset(offset)

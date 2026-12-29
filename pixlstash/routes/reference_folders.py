@@ -78,6 +78,7 @@ from pixlstash.utils.service.smart_score_invalidation import (
     invalidate_on_anomaly_change,
 )
 from pixlstash.utils.service.source_links import clear_links_to_source_pictures
+from pixlstash.utils.sql_chunking import chunked
 from sqlmodel import Session, select
 
 logger = get_logger(__name__)
@@ -1540,8 +1541,13 @@ def create_router(server) -> APIRouter:
 
         def fetch_picture_records(session: Session):
             ids = [int(pid) for pid in payload.picture_ids]
-            pictures = session.exec(select(Picture).where(Picture.id.in_(ids))).all()
-            by_id = {pic.id: pic for pic in pictures}
+            by_id = {
+                pic.id: pic
+                for chunk in chunked(ids)
+                for pic in session.exec(
+                    select(Picture).where(Picture.id.in_(chunk))
+                ).all()
+            }
             folders = {
                 rf.id: rf
                 for rf in session.exec(select(ReferenceFolder)).all()
@@ -1794,15 +1800,13 @@ def create_router(server) -> APIRouter:
             root = server.path_mapper.resolve(rf.folder)
             scope = _resolve_scope_path(root, payload.scope_path)
             pictures = _pictures_for_metadata_scope(session, folder_id, root, scope)
-            tag_rows = session.exec(
-                select(Tag.picture_id, Tag.tag).where(
-                    Tag.picture_id.in_([p.id for p in pictures if p.id is not None])
-                )
-            ).all()
             tags_by_picture: dict[int, list[str]] = {}
-            for picture_id, tag in tag_rows:
-                if tag and not is_tag_sentinel(tag):
-                    tags_by_picture.setdefault(picture_id, []).append(tag)
+            for chunk in chunked([p.id for p in pictures if p.id is not None]):
+                for picture_id, tag in session.exec(
+                    select(Tag.picture_id, Tag.tag).where(Tag.picture_id.in_(chunk))
+                ).all():
+                    if tag and not is_tag_sentinel(tag):
+                        tags_by_picture.setdefault(picture_id, []).append(tag)
 
             tags_count = 0
             descriptions_count = 0

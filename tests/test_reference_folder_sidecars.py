@@ -26,6 +26,7 @@ import pytest
 from fastapi import HTTPException
 from fastapi.testclient import TestClient
 from PIL import Image
+from sqlalchemy import insert
 from sqlmodel import Session, delete, select
 
 from pixlstash.db_models import (
@@ -61,7 +62,7 @@ from pixlstash.utils.caption_file_utils import (
 from pixlstash.utils.image_processing.image_utils import ImageUtils
 from pixlstash.utils.path_mapper import PathMapper
 from pixlstash.utils.service.caption_utils import sync_picture_sidecar
-from tests.utils import named_pipe
+from tests.utils import named_pipe, sqlite_variable_limit
 
 
 # ---------------------------------------------------------------------------
@@ -2208,6 +2209,28 @@ def test_move_reference_picture_moves_a_picture_of_a_mapped_folder(
     assert not os.path.exists(tags_path)
 
 
+def test_move_reference_pictures_past_the_sqlite_variable_limit(server, tmp_path):
+    """A selection has no size limit, so it can hold more pictures than SQLite
+    binds values in one statement. Each one that is gone is still named."""
+    client = _login_client(server)
+    folder_dir = str(tmp_path / "refs")
+    os.makedirs(folder_dir)
+    folder_id = _make_folder(server, folder_dir)
+    pic_id = _index_picture(server, folder_id, _make_image(folder_dir, "cat.png"))
+    gone = list(range(pic_id + 1, pic_id + 1001))
+
+    with sqlite_variable_limit(server):
+        resp = client.post(
+            f"/reference-folders/{folder_id}/move-pictures",
+            json={"picture_ids": [*gone, pic_id]},
+        )
+
+    assert resp.status_code == 400, resp.text
+    assert resp.json()["detail"]["failures"] == [
+        {"picture_id": pid, "reason": "picture_not_found"} for pid in gone
+    ]
+
+
 def test_move_reference_picture_refuses_a_picture_outside_its_mapped_folder(
     server, tmp_path, monkeypatch
 ):
@@ -3936,6 +3959,48 @@ def test_relocate_reference_folder_preserves_relative_paths_and_hash(server, tmp
     pic = _picture(server, pic_id)
     assert pic.file_path == str(new_root / "sub" / "bird.png")
     assert pic.tags_file == str(new_root / "sub" / "bird_tags.txt")
+
+
+def test_metadata_export_of_a_folder_past_the_sqlite_variable_limit(server, tmp_path):
+    """The export takes the whole folder, which can hold more pictures than
+    SQLite binds values in one statement."""
+    client = _login_client(server)
+    folder_dir = str(tmp_path / "refs")
+    os.makedirs(folder_dir)
+    folder_id = _make_folder(server, folder_dir)
+    _index_picture(
+        server, folder_id, _make_image(folder_dir, "first.png"), tags=["one"]
+    )
+    server.vault.db.run_task(
+        lambda session: (
+            session.execute(
+                insert(Picture),
+                [
+                    {
+                        "file_path": os.path.join(folder_dir, f"gone{i}.png"),
+                        "reference_folder_id": folder_id,
+                    }
+                    for i in range(1000)
+                ],
+            ),
+            session.commit(),
+        )
+    )
+    _index_picture(
+        server, folder_id, _make_image(folder_dir, "last.png"), tags=["two", "three"]
+    )
+
+    with sqlite_variable_limit(server):
+        resp = client.post(
+            f"/reference-folders/{folder_id}/metadata/export",
+            json={"scope_path": folder_dir, "types": ["tags"]},
+        )
+
+    assert resp.status_code == 200, resp.text
+    assert resp.json()["tags_count"] == 2
+    assert _read(os.path.join(folder_dir, "first_tags.txt")) == "one"
+    last = _read(os.path.join(folder_dir, "last_tags.txt"))
+    assert sorted(last.split(", ")) == ["three", "two"]
 
 
 def test_metadata_export_and_import_tags_and_descriptions_by_subfolder(

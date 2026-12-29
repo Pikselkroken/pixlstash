@@ -17,7 +17,7 @@ from contextlib import closing
 from types import SimpleNamespace
 
 import pytest
-from sqlalchemy import event, text, update as sa_update
+from sqlalchemy import event, insert, text, update as sa_update
 from sqlalchemy.engine import Engine
 from sqlalchemy.exc import IntegrityError, SQLAlchemyError
 from sqlmodel import Session, create_engine, delete, select
@@ -64,6 +64,7 @@ from tests.utils import (
     delete_characters,
     delete_projects,
     let_next_insert_reuse_id,
+    sqlite_variable_limit,
     wipe_tables,
 )
 
@@ -4661,6 +4662,40 @@ def test_reference_folder_explicit_reimport_covers_a_file_still_settling(server)
         os.utime(abs_path, (old, old))
         result = _run_ref_scan(server, folder_id, ref_dir)
         assert (result["new_count"], _ref_ledger_flags(server, abs_path)) == (1, [])
+
+
+def test_reference_folder_reimport_past_the_sqlite_variable_limit(server):
+    """Every file of the folder can be in the ledger, which is more than SQLite
+    binds values in one statement. The files are still settling, so the scan
+    clears their entries without reading them as pictures."""
+    with tempfile.TemporaryDirectory() as ref_dir:
+        paths = [os.path.join(ref_dir, f"kept{i}.png") for i in range(1000)]
+        for path in paths:
+            Path(path).touch()
+        server.vault.db.run_task(
+            lambda session: (
+                session.execute(
+                    insert(DeletedFileLog),
+                    [
+                        {
+                            "path_sha": DeletedFileLog.hash_path(path),
+                            "deleted_at": datetime.now(timezone.utc),
+                            "file_removed": False,
+                        }
+                        for path in paths
+                    ],
+                ),
+                session.commit(),
+            )
+        )
+        folder_id = _add_ref_folder(
+            server, ref_dir, pending_reimport=True, last_scanned=1.0
+        )
+
+        with sqlite_variable_limit(server):
+            _run_ref_scan(server, folder_id, ref_dir)
+
+        assert [p for p in paths if _ref_ledger_flags(server, p)] == []
 
 
 def test_reference_folder_reimport_flag_is_one_shot(server):

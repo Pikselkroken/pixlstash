@@ -31,11 +31,11 @@ from pixlstash.db_models import (
 from pixlstash.db_models.tag_prediction import TagPrediction
 from pixlstash.db_models.tag_suggestion import TagSuggestion
 from pixlstash.server import Server
-from pixlstash.services.review_service import derive_kind
+from pixlstash.services.review_service import derive_kind, list_review_suggestions
 from pixlstash.services.tag_scan_service import effective_threshold
 from pixlstash.tasks import TaskType
 from pixlstash.utils.service.label_ledger import NEG, POS, record_human_label
-from tests.utils import upload_pictures_and_wait
+from tests.utils import sqlite_variable_limit, upload_pictures_and_wait
 
 API = "/api/v1"
 TAG = "malformed hand"
@@ -2143,3 +2143,81 @@ def test_list_review_rejudges_a_picture_from_an_earlier_list(client, server):
     assert rows[0]["direction"] == "remove" and rows[0]["status"] == "PENDING"
     # The first review's frozen receipt still shows its decision.
     assert client.get(f"{API}/reviews/{first['id']}").json()["receipt"]["added"] == 1
+
+
+def test_lists_of_a_set_past_the_sqlite_variable_limit(client, server):
+    """The queue, the bulk accept and a review's cards narrow to a set with more
+    pictures than SQLite binds values in one statement."""
+    set_id = _new_set(client, "Large")
+    # High ids, so background work on these rows cannot meet a later test's.
+    ids = range(1_000_000, 1_001_500)
+    outside = 1_001_500
+    predicted_at = datetime.now(timezone.utc)
+
+    def seed(session):
+        review = Review(tag=TAG, scope_type="all")
+        session.add(review)
+        session.flush()
+        every = [*ids, outside]
+        session.execute(
+            sa.insert(Picture),
+            [{"id": i, "deleted": False, "file_path": f"/x/{i}.png"} for i in every],
+        )
+        session.execute(
+            sa.insert(PictureSetMember),
+            [{"set_id": set_id, "picture_id": i} for i in ids],
+        )
+        # The tagger and the twin agree on every pair.
+        session.execute(
+            sa.insert(TagPrediction),
+            [
+                {
+                    "picture_id": i,
+                    "tag": TAG,
+                    "confidence": 0.99,
+                    "model_version": "v1",
+                    "status": "PENDING",
+                    "predicted_at": predicted_at,
+                }
+                for i in every
+            ],
+        )
+        session.execute(
+            sa.insert(TagSuggestion),
+            [
+                {
+                    "picture_id": i,
+                    "twin_picture_id": ids[0] if i != ids[0] else ids[1],
+                    "tag": TAG,
+                    "direction": "add",
+                    "source": "near_neighbor",
+                    "status": "PENDING",
+                    "score": 1.0,
+                    "review_id": review.id,
+                }
+                for i in every
+            ],
+        )
+        session.commit()
+        return review.id
+
+    review_id = server.vault.db.run_task(seed)
+    with sqlite_variable_limit(server):
+        listed = client.get(
+            f"{API}/tag_suggestions", params={"set_id": set_id, "limit": 500}
+        )
+        assert listed.status_code == 200, listed.text
+        assert len(listed.json()) == 500
+        assert {row["picture_id"] for row in listed.json()} <= set(ids)
+
+        cards = list_review_suggestions(
+            server.vault, review_id, limit=len(ids) + 1, picture_ids=set(ids)
+        )
+        assert {card["picture_id"] for card in cards} == set(ids)
+
+        counted = client.post(
+            f"{API}/tag_suggestions/bulk-accept",
+            json={"tag": TAG, "min_combined": 0.9, "dry_run": True, "set_id": set_id},
+        )
+        assert counted.status_code == 200, counted.text
+        assert counted.json()["count"] == len(ids)
