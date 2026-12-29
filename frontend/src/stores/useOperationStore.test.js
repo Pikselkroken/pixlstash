@@ -321,6 +321,22 @@ describe("useOperationStore - refresh and the history split", () => {
     expect(store.past[49].id).toBe(31);
   });
 
+  it("offers no step that is past the server's undo limit", async () => {
+    const store = await primed([
+      op({ id: 5, status: "undone", undoable: true }),
+      op({ id: 4 }),
+      op({ id: 3, undoable: false }),
+    ]);
+    expect(store.past.map((o) => o.id)).toEqual([4]);
+    expect(store.historyCount).toBe(1);
+    expect(store.future.map((o) => o.id)).toEqual([5]);
+
+    // Nothing but expired steps is an empty history.
+    serve([op({ id: 3, undoable: false })]);
+    await store.refresh();
+    expect(store.hasHistory).toBe(false);
+  });
+
   it("skips the server entirely in a read-only session", async () => {
     readOnly.value = true;
     const store = useOperationStore();

@@ -163,7 +163,7 @@ logger = get_logger(__name__)
 # (keep-separate, or a stack the user already dissolved by hand) still records
 # nothing - see :func:`reopen_verdict_in_session` for why that line is where
 # the old "no second confusing way to re-decide" concern now lives.
-OP_TYPE_STACK = "dedup.stack"
+OP_TYPE_STACK = operation_log_service.OP_DEDUP_STACK
 OP_TYPE_KEEP_SEPARATE = "dedup.keep_separate"
 OP_TYPE_REOPEN = "dedup.reopen"
 
