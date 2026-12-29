@@ -174,6 +174,7 @@ CREATE TABLE IF NOT EXISTS user (
     whats_changed               TEXT,
     stack_cover_order           TEXT,
     guide_welcome_seen          TEXT,
+    undesired_tags              TEXT,
 
     -- Library-scoped by §5; present only so the shared ``User`` model maps.
     -- Never read from the hub; the vault's library_settings row owns them.
@@ -1780,6 +1781,26 @@ CREATE TABLE IF NOT EXISTS workflow_layout (
 )
 """
 
+# The copy of a workflow the owner last opened on Comfy Cloud. ``seen`` is the
+# hash of its document as last written or read, ``graph`` that of the graph
+# here which says the same (NULL: not known), ``version`` the one it was made
+# of, ``waiting`` the hash of the waiting changes in it, ``removed`` (JSON)
+# what was not sent and goes back into it, and ``opening`` ties the saves of
+# one opening together.
+_V2_WORKFLOW_CLOUD_COPY = """
+CREATE TABLE IF NOT EXISTS workflow_cloud_copy (
+    workflow_id      TEXT PRIMARY KEY,
+    folder           TEXT NOT NULL,
+    name             TEXT NOT NULL,
+    seen             TEXT NOT NULL,
+    version          INTEGER,
+    waiting          TEXT,
+    graph            TEXT,
+    removed          TEXT,
+    opening          TEXT NOT NULL
+)
+"""
+
 # A workflow's own picture (the custom thumbnail): the hash of an image in the
 # hub's icon store (``services/model_icons.py``), so it survives a library
 # switch as the workflow does. ``pinned`` 0 shows it only while the workflow
@@ -2005,6 +2026,7 @@ _V2_WORKFLOW_TABLES = (
     _V2_WORKFLOW_CHANGE,
     _V2_WORKFLOW_KEPT_VARIANT,
     _V2_WORKFLOW_LAYOUT,
+    _V2_WORKFLOW_CLOUD_COPY,
     _V2_WORKFLOW_THUMBNAIL,
     _V2_SHELF_IDENTITY,
     # Each operation's workflow menu.
@@ -2202,6 +2224,14 @@ def _apply_v2(conn: sqlite3.Connection) -> None:
     # An export keeps the workflow (#2417): NULL reads as strip.
     if "keep_workflow_on_export" not in user_columns:
         conn.execute("ALTER TABLE user ADD COLUMN keep_workflow_on_export INTEGER")
+    # Copies on Comfy Cloud, for a hub that got the table while it was made:
+    # NULL reads as not known, so the workflow opens there as a new copy.
+    copy_columns = {
+        row[1] for row in conn.execute("PRAGMA table_info(workflow_cloud_copy)")
+    }
+    for column in ("waiting", "graph", "removed"):
+        if copy_columns and column not in copy_columns:
+            conn.execute(f"ALTER TABLE workflow_cloud_copy ADD COLUMN {column} TEXT")
     # "What's changed" panel (#2145): NULL reads as never seen / nothing done.
     for column in ("last_seen_version", "whats_changed"):
         if column not in user_columns:
@@ -2212,6 +2242,9 @@ def _apply_v2(conn: sqlite3.Connection) -> None:
     # The Guide's welcome (#2825): NULL reads as never shown.
     if "guide_welcome_seen" not in user_columns:
         conn.execute("ALTER TABLE user ADD COLUMN guide_welcome_seen TEXT")
+    # Tags auto-tagging never adds (#4269): NULL reads as none.
+    if "undesired_tags" not in user_columns:
+        conn.execute("ALTER TABLE user ADD COLUMN undesired_tags TEXT")
     # A hub an earlier build opened also has ``user.pull_comfyui_workflows``
     # (NOT NULL DEFAULT 1), the switch of the removed pull of ComfyUI's saved
     # workflows (#1854). Nothing reads or adds it; it is not worth a migration
