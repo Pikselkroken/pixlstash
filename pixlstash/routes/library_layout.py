@@ -32,11 +32,16 @@ from pixlstash.services.layout_migration_service import (
 from pixlstash.services.layout_move_service import (
     move_to_match,
     picture_exists,
+    library_folder_pictures,
     library_folders,
     picture_layout,
 )
 from pixlstash.services.library_settings_service import get_layout, set_layout
 from pixlstash.services.operation_log_service import request_context
+from pixlstash.services.picture_changes_service import (
+    library_changes,
+    library_folder_changes,
+)
 from pixlstash.pixl_logging import get_logger
 from pixlstash.utils.host_open import open_in_file_manager
 from pixlstash.utils.library_layout import (
@@ -352,10 +357,30 @@ class LibraryFolder(BaseModel):
         default=None, description="The nearest project level at or above it."
     )
     count: int = Field(description="Pictures filed in this folder and below it.")
+    changed_at: Optional[float] = Field(
+        default=None,
+        description=(
+            "Unix seconds of the last change to a picture here or below. Only "
+            "with `changed`."
+        ),
+    )
 
 
 class LibraryFoldersResponse(BaseModel):
     folders: list[LibraryFolder]
+
+
+class LibraryChangesResponse(BaseModel):
+    characters: dict[int, float] = Field(
+        description="Unix seconds by person id; no entry for one with no picture."
+    )
+    sets: dict[int, float] = Field(description="The same, by set id.")
+
+
+class LibraryFolderPicturesResponse(BaseModel):
+    picture_ids: list[int] = Field(
+        description="The pictures filed in the folder and below it."
+    )
 
 
 class OpenTreeFolderRequest(BaseModel):
@@ -588,9 +613,52 @@ def create_router(server) -> APIRouter:
         ),
         response_model=LibraryFoldersResponse,
     )
-    def list_library_folders():
+    def list_library_folders(
+        changed: bool = Query(
+            default=False,
+            description="Also say when a picture in each folder last changed.",
+        ),
+    ):
         folders = library_folders(server.vault)
+        if changed and folders:
+            changes = library_folder_changes(server.vault)
+            for folder in folders:
+                folder["changed_at"] = changes.get(folder["path"])
         return LibraryFoldersResponse(folders=folders)
+
+    @router.get(
+        "/library/changes",
+        include_in_schema=False,
+        summary="When each person's and set's pictures last changed",
+        description=(
+            "The last time a picture of each person and set was imported or "
+            "edited: tags, caption, rating, assignments and so on, not what "
+            "PixlStash tags or captions by itself. Backs the Media sidebar's "
+            "Recently changed order."
+        ),
+        response_model=LibraryChangesResponse,
+    )
+    def list_library_changes():
+        return library_changes(server.vault)
+
+    @router.get(
+        "/library/folders/pictures",
+        include_in_schema=False,
+        summary="The pictures filed in one Folders-tree folder",
+        description=(
+            "The ids of the pictures filed in a folder of GET /library/folders "
+            "and below it: the pictures its count counts. Backs the Folders "
+            "tree's Create set and Create person. A path nothing is filed in "
+            "answers an empty list."
+        ),
+        response_model=LibraryFolderPicturesResponse,
+    )
+    def list_library_folder_pictures(
+        path: str = Query(description="A `path` from GET /library/folders."),
+    ):
+        return LibraryFolderPicturesResponse(
+            picture_ids=library_folder_pictures(server.vault, path)
+        )
 
     @router.post(
         "/library/folders/open",

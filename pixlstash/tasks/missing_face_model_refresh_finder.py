@@ -11,6 +11,7 @@ initial face extraction: brand-new pictures (which have no faces yet) are always
 processed first and never starved by a refresh.
 """
 
+import time
 from typing import Callable
 
 from sqlalchemy import or_
@@ -19,12 +20,21 @@ from sqlalchemy.orm import selectinload
 
 from pixlstash.db_models import Picture
 from pixlstash.db_models.face import Face
+from pixlstash.pixl_logging import get_logger
 from pixlstash.utils.service.scope_table import without_ids
+from pixlstash.utils.vram_utils import is_vram_oom
 
+from .base_task import TaskCancelledError
 from .base_task_finder import BaseTaskFinder
 from .face_model_refresh_task import FaceModelRefreshTask
 from .task_type import TaskType
-from .missing_face_extraction_finder import FACE_EXTRACTION_BATCH_LIMIT
+from .missing_face_extraction_finder import (
+    FACE_EXTRACTION_BATCH_LIMIT,
+    RETRY_AFTER_FAILURE_S,
+    face_model_watch,
+)
+
+logger = get_logger(__name__)
 
 
 class MissingFaceModelRefreshFinder(BaseTaskFinder):
@@ -34,6 +44,8 @@ class MissingFaceModelRefreshFinder(BaseTaskFinder):
         super().__init__()
         self._db = database
         self._engine_getter = engine_getter
+        self._paused_until = 0.0
+        self._model_files = face_model_watch(engine_getter)
 
     def finder_name(self) -> str:
         return "MissingFaceModelRefreshFinder"
@@ -49,6 +61,8 @@ class MissingFaceModelRefreshFinder(BaseTaskFinder):
     def find_task(self):
         engine = self._engine_getter()
         if engine is None:
+            return None
+        if time.monotonic() < self._paused_until and not self._model_files.changed():
             return None
 
         current_pack = getattr(engine, "insightface_model_pack", None)
@@ -74,10 +88,27 @@ class MissingFaceModelRefreshFinder(BaseTaskFinder):
             pictures=selected,
         )
 
+    def on_task_complete(self, task, error) -> None:
+        # The same rule as face extraction: a failure means the face model did
+        # not load, so pause rather than hand the batch out again each sweep.
+        if (
+            error is not None
+            and not isinstance(error, TaskCancelledError)
+            and not is_vram_oom(error)
+        ):
+            self._model_files.note_failure()
+            self._paused_until = time.monotonic() + RETRY_AFTER_FAILURE_S
+            logger.warning(
+                "Face model refresh failed (%s); pausing it for %d s.",
+                error,
+                RETRY_AFTER_FAILURE_S,
+            )
+        super().on_task_complete(task, error)
+
     @staticmethod
-    def _fetch_stale_pack_pictures(
-        session: Session, current_pack: str, suppressed_ids: set[int] | None = None
-    ):
+    def stale_pack_filter(current_pack: str) -> tuple:
+        """The pictures owing a refresh to *current_pack*, as WHERE terms; the
+        Tasks row counts the same ones."""
         # A picture is stale if any of its faces *carries an embedding* produced by
         # a different pack (or has no recorded pack - defensive; the 0053 migration
         # backfills pre-existing rows to buffalo_l so NULL should not normally
@@ -98,7 +129,15 @@ class MissingFaceModelRefreshFinder(BaseTaskFinder):
             )
             .distinct()
         )
-        stmt = select(Picture).where(Picture.id.in_(stale_face_subq))
+        return (Picture.id.in_(stale_face_subq),)
+
+    @staticmethod
+    def _fetch_stale_pack_pictures(
+        session: Session, current_pack: str, suppressed_ids: set[int] | None = None
+    ):
+        stmt = select(Picture).where(
+            *MissingFaceModelRefreshFinder.stale_pack_filter(current_pack)
+        )
         stmt = without_ids(stmt, session, suppressed_ids, Picture.id)
         return session.exec(
             stmt.options(selectinload(Picture.faces))

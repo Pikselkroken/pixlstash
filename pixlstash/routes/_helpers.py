@@ -1,7 +1,9 @@
 """Shared route helpers. Import these instead of duplicating an inline guard."""
 
+from collections.abc import Iterator
+from contextlib import contextmanager
 from io import BytesIO
-from typing import Callable, Sequence
+from typing import BinaryIO, Callable, Sequence
 from urllib.parse import quote
 
 from fastapi import HTTPException, Request
@@ -14,6 +16,9 @@ from starlette.routing import compile_path
 from starlette.types import ASGIApp, Receive, Scope, Send
 
 from pixlstash.pixl_logging import get_logger
+from pixlstash.utils.image_processing.orientation import exif_transposed
+from pixlstash.utils.image_processing.pixel_depth import eight_bit
+from pixlstash.utils.service.filter_helpers import is_resource_scoped_request
 from pixlstash.db_models import (
     Character,
     CharacterProjectMember,
@@ -22,6 +27,34 @@ from pixlstash.db_models import (
     PictureSetMember,
     PictureSetProjectMember,
 )
+from pixlstash.services.model_mover import SHELF_IO_LOCK
+from pixlstash.utils.path_utils import LibraryRootsUnavailable
+
+
+@contextmanager
+def shelf_slot() -> Iterator[None]:
+    """Hold the model shelf's one I/O slot while a stack may be deleted.
+
+    A run import makes its stack first, or fills one that exists, and adds its
+    files one by one. A stack deleted between two of them leaves the rest
+    nothing to join.
+
+    Raises:
+        HTTPException: 409 when a move, an import or a delete holds the slot.
+    """
+    if not SHELF_IO_LOCK.acquire(blocking=False):
+        raise HTTPException(
+            status_code=409,
+            detail=(
+                "A move, an import or a delete is already running. Changing a "
+                "stack or forgetting a model now could leave a running import "
+                "without the stack it is filling. Try again when it has finished."
+            ),
+        )
+    try:
+        yield
+    finally:
+        SHELF_IO_LOCK.release()
 
 
 def picture_referenced_by_project(
@@ -127,11 +160,14 @@ def check_search_upload_count(files: Sequence) -> None:
 def open_search_image(
     raw_bytes: bytes, idx: int, pixels_used: int
 ) -> tuple[Image.Image, int]:
-    """Decode one uploaded search image to RGB, after its pixel count is checked.
+    """Decode one uploaded search image to upright RGB, after its pixel count is
+    checked.
 
     The size is read from the header before any pixel is decoded, so an image
-    over budget is refused without being inflated. Returns the RGB image and the
-    request's running pixel total including this image.
+    over budget is refused without being inflated. The image is turned by its
+    EXIF orientation, as the library's pictures are when they are embedded.
+    Returns the RGB image and the request's running pixel total including this
+    image.
     """
     try:
         probe = Image.open(BytesIO(raw_bytes))
@@ -169,7 +205,7 @@ def open_search_image(
             ),
         )
     try:
-        rgb = probe.convert("RGB")
+        rgb = eight_bit(probe).convert("RGB")
     except Exception as exc:
         _search_logger.warning(
             "similarity search: could not decode uploaded image %d (%s bytes): %s",
@@ -181,7 +217,8 @@ def open_search_image(
             status_code=400,
             detail=f"File {idx + 1}: could not decode uploaded image.",
         ) from exc
-    return rgb, pixels_used + pixels
+    # convert keeps the EXIF block, and Pillow turns a TIFF as it loads it.
+    return exif_transposed(rgb), pixels_used + pixels
 
 
 # The three search routes, by their path under the API prefix.
@@ -361,6 +398,43 @@ async def read_json_object(request: Request) -> dict:
             status_code=422, detail="The request body must be a JSON object."
         )
     return body
+
+
+def picture_path_for(vault, request: Request, stored_path: str | None) -> str | None:
+    """The path of a stored picture that *request* may read, or ``None``.
+
+    The owner reads through links (:meth:`Vault.library_picture_path`); a share
+    link's recipient only when every link in the path stays inside the library
+    (:meth:`Vault.contained_picture_path`). To read the file, use
+    :func:`open_picture_for`: a file can be replaced after its path was checked.
+    """
+    if is_resource_scoped_request(request):
+        return vault.contained_picture_path(stored_path)
+    return vault.library_picture_path(stored_path)
+
+
+def open_picture_for(
+    vault, request: Request | None, stored_path: str | None
+) -> BinaryIO:
+    """Open a stored picture for *request*, under the same rule as
+    :func:`picture_path_for`; ``None`` is one of the owner's own reads.
+
+    The file is checked as it is opened. Everything the route reads from the
+    picture comes from this handle: a path opened again may lead to another file.
+
+    Raises:
+        OSError: The picture is refused, is not a regular file or cannot be
+            opened.
+    """
+    try:
+        if request is not None and is_resource_scoped_request(request):
+            return vault.open_contained_picture(stored_path)
+        path = vault.library_picture_path(stored_path)
+        if path is None:
+            raise FileNotFoundError(f"{stored_path} is not a picture of this library")
+        return vault.open_picture(path)
+    except LibraryRootsUnavailable as exc:
+        raise OSError(f"the library's folders could not be listed: {exc}") from exc
 
 
 def content_disposition(disposition: str, filename: str) -> str:

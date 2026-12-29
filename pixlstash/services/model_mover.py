@@ -116,7 +116,13 @@ from typing import Callable, Optional
 from pixlstash.hub.db import HubDatabase
 from pixlstash.pixl_logging import get_logger
 from pixlstash.services.model_folder_scanner import STATE_PRESENT, TAKEN_FROM_KINDS
-from pixlstash.utils.path_utils import real_path, resolve_path_within
+from pixlstash.services.portable_identity import _fsync_directory
+from pixlstash.utils.path_utils import (
+    is_junction,
+    real_path,
+    require_regular_file,
+    resolve_path_within,
+)
 
 logger = get_logger(__name__)
 
@@ -387,6 +393,10 @@ def copy_and_digest(
     the opened handle is the file ``os.lstat`` found at that name: a link put
     there after the caller's check would otherwise be read through, bringing a
     file from anywhere onto the shelf.
+
+    The bytes are on disk before this returns. A caller that then removes a
+    source on another drive also fsyncs the destination folder once the copy
+    has its final name: no journal orders writes across two drives.
     """
     checked = os.lstat(source_path)
     digest = hashlib.sha256()
@@ -402,6 +412,8 @@ def copy_and_digest(
                 destination.write(chunk)
                 if on_bytes is not None:
                     on_bytes(len(chunk))
+            destination.flush()
+            os.fsync(destination.fileno())
     # From the handle that was read: by now the name may hold another file.
     os.utime(destination_path, ns=(opened.st_atime_ns, opened.st_mtime_ns))
     os.chmod(destination_path, stat.S_IMODE(opened.st_mode))
@@ -428,16 +440,22 @@ def file_signature(path: str) -> Optional[tuple[int, int, int, int]]:
     return stat.st_dev, stat.st_ino, stat.st_size, stat.st_mtime_ns
 
 
-# Not on Windows, where ``os.link`` cannot take the argument at all.
-_NO_FOLLOW_LINK = (
-    {"follow_symlinks": False} if os.link in os.supports_follow_symlinks else {}
-)
+def _no_follow_link() -> dict:
+    """The ``os.link`` arguments that keep it from following a link.
+
+    Windows cannot take ``follow_symlinks`` at all: passing it raises
+    ``NotImplementedError``. It does not follow a link there anyway. Checked at
+    call time, so a test can stand in for Windows.
+    """
+    if os.link in os.supports_follow_symlinks:
+        return {"follow_symlinks": False}
+    return {}
 
 
-def _same_file(
+def same_file(
     found: Optional[tuple[int, int, int, int]], copied: tuple[int, int, int, int]
 ) -> bool:
-    """Whether the file taken aside is the one that was copied.
+    """Whether a file that was renamed, *found*, is the one signed as *copied*.
 
     On Windows a FAT or exFAT volume numbers a file by its directory entry, so
     the rename itself changes ``st_ino``; there the device, size and mtime
@@ -473,7 +491,7 @@ def unlink_source(
     file that does not match goes back under its own name if that is still
     free, and otherwise stays at the private name with an error naming it. The
     identity is checked by name first as well, so on Windows, where the check
-    after the rename cannot use the inode (:func:`_same_file`), a replacement
+    after the rename cannot use the inode (:func:`same_file`), a replacement
     made before the rename is still caught.
     What this cannot see is a writer that already holds the file open and
     writes after the check: the name is the only handle we have on it.
@@ -499,7 +517,7 @@ def unlink_source(
             exc_info=True,
         )
         return False
-    if _same_file(file_signature(aside), copied):
+    if same_file(file_signature(aside), copied):
         try:
             os.unlink(aside)
             return True
@@ -512,7 +530,7 @@ def unlink_source(
     try:
         # ``os.link`` never replaces a name, so a file written to the source
         # name since the rename keeps it.
-        os.link(aside, source_path, **_NO_FOLLOW_LINK)
+        os.link(aside, source_path, **_no_follow_link())
     except OSError:
         logger.debug(
             "Could not link %s back to %s; renaming it back instead.",
@@ -565,6 +583,32 @@ def discard_partial(partial: str) -> None:
             "Could not remove the partial copy %s: %s. It is inert - no row "
             "names it and the scanner ignores it - but it is occupying disk.",
             partial,
+            exc,
+        )
+
+
+def discard_publication(destination_path: str, published: os.stat_result) -> None:
+    """Remove the copy this attempt published at *destination_path*, so a retry
+    finds the name free. Never raises, for the reason :func:`discard_partial`
+    gives.
+
+    *published* is the ``os.lstat`` of the partial copy taken before
+    :func:`publish_no_clobber` gave it the final name. A file at that name with
+    another device or inode is left alone. The compare and the unlink are two
+    steps, and a freed inode number can be reused, so a writer outside the shelf
+    lock that replaces the name meanwhile is not detected.
+    """
+    try:
+        found = os.lstat(destination_path)
+        if (found.st_dev, found.st_ino) == (published.st_dev, published.st_ino):
+            os.unlink(destination_path)
+    except FileNotFoundError:
+        logger.debug("No published copy at %s to discard.", destination_path)
+    except OSError as exc:
+        logger.warning(
+            "Could not remove the copy published at %s: %s. No row names it, and "
+            "the next attempt at that name is refused until it is removed.",
+            destination_path,
             exc,
         )
 
@@ -754,7 +798,7 @@ def _claim_destination(temporary_path: str, destination_path: str) -> bool:
             raise _destination_taken(destination_path) from exc
         return False
     try:
-        os.link(temporary_path, destination_path, **_NO_FOLLOW_LINK)
+        os.link(temporary_path, destination_path, **_no_follow_link())
         return True
     except FileExistsError as exc:
         raise _destination_taken(destination_path) from exc
@@ -794,6 +838,94 @@ def require_as_planned(path: str) -> None:
         raise OSError(f"{path} leads elsewhere than when the move was planned.")
 
 
+def refuse_junctions(path: str) -> None:
+    """Raise if the tree at *path* holds a Windows junction, naming the first.
+
+    For a copy to another drive: ``copytree`` copies a junction as a folder
+    holding what it points at, even with ``symlinks=True``. A rename keeps a
+    junction as it is, so a same-drive move needs no check.
+
+    Raises:
+        OSError: Naming the junction. A folder the walk cannot list is passed
+            over; the copy that follows fails on it.
+    """
+    for root, dirs, _names in os.walk(path):
+        for here in [root, *(os.path.join(root, name) for name in dirs)]:
+            if is_junction(here):
+                raise OSError(
+                    f"{here} is a Windows junction, which a copy to another "
+                    "drive would turn into a folder holding what it points at. "
+                    "Remove or replace it, then move again."
+                )
+
+
+def copy_flushed(source: str, destination: str) -> str:
+    """``shutil.copy2``, with the bytes on disk before it returns.
+
+    For a copy whose original is removed next: nothing orders writes across two
+    drives, so a power cut could otherwise leave neither. Flushed through the
+    handle that wrote it, which a read-only file's mode does not refuse. The
+    name is the caller's to flush, with the folder it is in.
+    """
+    require_regular_file(source)  # opening a named pipe would wait for a writer
+    with open(source, "rb") as reader, open(destination, "wb") as writer:
+        shutil.copyfileobj(reader, writer, _COPY_CHUNK_BYTES)
+        writer.flush()
+        os.fsync(writer.fileno())
+    shutil.copystat(source, destination)
+    return destination
+
+
+def make_folders(path: str, source: str) -> None:
+    """``os.makedirs`` for a folder that *source* is about to be moved into.
+
+    From another drive, the names of the folders made here are on disk before
+    this returns. The move flushes the folder a file lands in before it removes
+    the original, and that does not cover the folders above it.
+
+    Raises:
+        OSError: A folder could not be made, or its name could not be flushed.
+    """
+    made_in = []
+    folder = path
+    while not os.path.isdir(folder) and folder != os.path.dirname(folder):
+        folder = os.path.dirname(folder)
+        made_in.append(folder)
+    os.makedirs(path, exist_ok=True)
+    if made_in and os.path.exists(source) and not same_device(source, path):
+        for folder in made_in:
+            _fsync_directory(folder)
+
+
+def publish_copied_tree(partial: str, destination_path: str) -> None:
+    """Rename the finished copy at *partial* to *destination_path*, on disk.
+
+    The step before the source of a folder move is removed. The copy function
+    flushed what is in each file; the names of the files and folders are in the
+    folders, so each of those is flushed here, and the one *destination_path* is
+    in after the rename. *destination_path* is resolved, as a plan stores it.
+
+    Raises:
+        OSError: The rename or a flush failed. The copy is at *partial* again,
+            for the caller to discard, and *destination_path* is free.
+    """
+
+    def unreadable(exc: OSError) -> None:
+        raise exc
+
+    for folder, _dirs, _names in os.walk(partial, onerror=unreadable):
+        _fsync_directory(folder)
+    os.rename(partial, destination_path)
+    try:
+        _fsync_directory(os.path.dirname(destination_path))
+    except OSError:
+        # By name: a folder on the way swapped for a link to the source since
+        # the rename would hand the caller the source to discard.
+        require_as_planned(destination_path)
+        os.rename(destination_path, partial)
+        raise
+
+
 def move_directory(source_path: str, destination_path: str) -> None:
     """Move a whole directory so that a *complete* copy survives any interruption.
 
@@ -801,7 +933,8 @@ def move_directory(source_path: str, destination_path: str) -> None:
     root whose registered rows are directories rather than files: an InsightFace
     pack is ``scrfd_10g_bnkps.onnx`` plus ``glintr100.onnx`` and the shelf
     catalogues the pack, not the files. The ordering is the same shape and has
-    the same property - **copy → rename into place → then remove the source** -
+    the same property - **copy → rename into place → then remove the source**,
+    with the copy and every folder naming it flushed to disk before the last -
     so every interruption leaves the pack loadable at the source, at the
     destination, or (harmlessly) at both. The intermediate copy carries
     :data:`PARTIAL_SUFFIX`, so a crash mid-copy can never leave a
@@ -819,9 +952,10 @@ def move_directory(source_path: str, destination_path: str) -> None:
         destination_path: Where it goes. Must not exist; its parent must.
 
     Raises:
-        OSError: The copy or the removal failed, or *source_path* led elsewhere
-            once copied. Nothing is left under *destination_path* itself when
-            it does.
+        OSError: The copy or the removal failed, *source_path* led elsewhere
+            once copied, or a copy would meet a junction in it
+            (:func:`refuse_junctions`). Nothing is left under
+            *destination_path* itself when it does.
     """
     if same_device(source_path, os.path.dirname(destination_path)):
         # A rename, exactly as the file path does it: atomic, nothing copied,
@@ -829,16 +963,17 @@ def move_directory(source_path: str, destination_path: str) -> None:
         os.rename(source_path, destination_path)
         return
 
+    refuse_junctions(source_path)
     partial = destination_path + PARTIAL_SUFFIX
     resolved = real_path(source_path)
     try:
-        shutil.copytree(source_path, partial)
+        shutil.copytree(source_path, partial, copy_function=copy_flushed)
         # The copy reads by name and can take minutes: a folder on the way
         # swapped for a link meanwhile fed it files from behind that link, and
         # the removal below would follow the same link.
         if real_path(source_path) != resolved:
             raise OSError(f"{source_path} leads elsewhere than when its copy began.")
-        os.rename(partial, destination_path)
+        publish_copied_tree(partial, destination_path)
     except BaseException:
         discard_partial_tree(partial)
         raise
@@ -1501,7 +1636,7 @@ class ModelMover:
             # removed since the plan fails the file (the write finds no
             # directory) rather than being quietly recreated.
             if not plan.flatten:
-                os.makedirs(os.path.dirname(move.destination_path), exist_ok=True)
+                make_folders(os.path.dirname(move.destination_path), move.source_path)
             if move.same_device and delete_source:
                 return self._rename(move, plan)
             return self._copy_verify_repoint_unlink(
@@ -1617,7 +1752,13 @@ class ModelMover:
                     f"registered as {move.sha256}; try again once its folder's "
                     "next scan has re-read it."
                 )
+            published = os.lstat(partial)
             publish_no_clobber(partial, move.destination_path)
+            try:
+                _fsync_directory(os.path.dirname(move.destination_path))
+            except OSError:
+                discard_publication(move.destination_path, published)
+                raise
         except OSError:
             discard_partial(partial)
             raise
@@ -1721,12 +1862,11 @@ class ModelMover:
         **The predicate is the source key and nothing else**, deliberately.
         ``model_file`` is ``PRIMARY KEY (model_folder_id, relpath)``, so the key
         already matches at most one row and adding ``model_id`` cannot narrow a
-        real ambiguity - it can only *miss*. It would, too:
-        :class:`~pixlstash.tasks.checkpoint_hash_task.CheckpointHashTask` folds
-        duplicate checkpoints by rewriting ``model_file.model_id`` to the
-        survivor, it runs on the task runner outside ``SHELF_IO_LOCK``, and
-        hashing a large checkpoint overlaps a multi-minute copy easily. The row
-        is still there and still names this file; only its model was
+        real ambiguity - it can only *miss*. Duplicate checkpoints are folded by
+        rewriting ``model_file.model_id`` to the survivor.
+        :class:`~pixlstash.tasks.checkpoint_hash_task.CheckpointHashTask` waits
+        for ``SHELF_IO_LOCK`` to do that, but this key does not rely on it. The
+        row is still there and still names this file; only its model was
         consolidated. Failing on that would discard a finished copy and report a
         legitimate move failed.
 

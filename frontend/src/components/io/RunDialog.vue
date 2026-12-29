@@ -1,12 +1,14 @@
 <template>
   <AppDialog
     open
-    :size="faceDetail ? 'md' : 'lg'"
+    :size="faceDetail && !severalFaces ? 'md' : 'lg'"
     :title="title"
     :subtitle="subtitle"
-    :persistent="submitting || dirty"
+    :persistent="busy || dirty"
     @close="close"
+    @accept="severalFaces && submit()"
     @keydown.esc="!isImeKey($event) && onEscape($event)"
+    @keydown.enter="!isImeKey($event) && onEnter($event)"
   >
     <!-- Focusable, for the one failure that takes the control holding focus
          with it: a save that landed and could not be read again (`keep`). -->
@@ -75,7 +77,7 @@
               hide-label
               compact
               :options="targetOptions"
-              :disabled="submitting"
+              :disabled="busy"
             />
           </dd>
           <dd v-else-if="!picksDestination">{{ destinationLine }}</dd>
@@ -135,7 +137,7 @@
                     variant="ghost"
                     data-focus="undo"
                     :aria-label="`Link the pictures to ${row.name} again`"
-                    :disabled="submitting"
+                    :disabled="busy"
                     @click="restorePerson(row)"
                   >
                     Undo
@@ -149,7 +151,7 @@
                         ? `Do not link the pictures to ${row.name}; their LoRA still runs`
                         : `Do not link the pictures to ${row.name}`
                     "
-                    :disabled="submitting"
+                    :disabled="busy"
                     @click="removePerson(row)"
                   />
                 </li>
@@ -162,7 +164,7 @@
                 hide-label
                 compact
                 :options="addOptions"
-                :disabled="submitting"
+                :disabled="busy"
                 @update:model-value="addPerson"
               />
               <p v-if="ofPeopleIds.length > 1" class="rund-note">
@@ -183,7 +185,15 @@
              face, whose face it becomes, how hard to redraw it, and how many.
              Everything the workflow itself sets is folded away below. -->
         <template v-if="faceDetail">
-          <div class="rund-f--4 rund-task" data-testid="rund-face-task">
+          <p v-if="severalFaces" class="rund-f--4 rund-note">
+            Each face is redrawn with its person's LoRA, one after another, into
+            one new picture.
+          </p>
+          <div
+            class="rund-f--4 rund-task"
+            :class="{ 'rund-task--several': severalFaces }"
+            data-testid="rund-face-task"
+          >
             <div class="rund-task-side">
               <span class="rund-task-pic">
                 <img
@@ -192,153 +202,328 @@
                   :src="faceDetail.pictureUrl || coverUrl"
                   :alt="
                     faceBox && faceDetail.pictureUrl
-                      ? 'The picture, with the face to redraw in a box'
+                      ? severalFaces
+                        ? 'The picture, with each face to redraw in a box'
+                        : 'The picture, with the face to redraw in a box'
                       : 'The picture'
                   "
                 />
+                <template v-if="faceDetail.pictureUrl">
+                  <span
+                    v-for="{ index, style } in faceBoxes"
+                    :key="index"
+                    class="rund-task-box"
+                    :class="{
+                      'rund-task-box--other': index !== openFace,
+                      'rund-task-box--pointed': index === pointedFace,
+                    }"
+                    :style="style"
+                    aria-hidden="true"
+                    @mouseenter="pointedFace = index"
+                    @mouseleave="pointedFace = null"
+                  />
+                </template>
+                <!-- With several, the close-up beside the sliders draws it. -->
                 <span
-                  v-if="faceBox && faceDetail.pictureUrl"
-                  class="rund-task-box"
-                  :style="faceBox"
+                  v-if="faceFadeBox && faceDetail.pictureUrl && !severalFaces"
+                  class="rund-task-box rund-task-box--fade"
+                  :style="faceFadeBox"
                   aria-hidden="true"
                 />
               </span>
+              <!-- One row per face, in the order they run; beside it, the form
+                   of the open one. -->
+              <div
+                v-if="severalFaces"
+                class="rund-faces"
+                role="tablist"
+                aria-orientation="vertical"
+                aria-label="Faces, in the order they are redrawn"
+                @keydown="onFaceTabKey"
+              >
+                <button
+                  v-for="(face, index) in faces"
+                  :id="`${facePanelId}-tab-${index}`"
+                  :key="face.faceId"
+                  class="rund-face-row"
+                  :class="{ 'rund-face-row--pointed': index === pointedFace }"
+                  type="button"
+                  role="tab"
+                  :aria-selected="index === openFace ? 'true' : 'false'"
+                  :aria-controls="facePanelId"
+                  :tabindex="index === openFace ? 0 : -1"
+                  @click="showFace(index)"
+                  @mouseenter="pointedFace = index"
+                  @mouseleave="pointedFace = null"
+                >
+                  <span class="rund-face-n">{{ index + 1 }}</span>
+                  <span class="rund-face-pic" aria-hidden="true">
+                    <img
+                      v-if="faceThumbs[index]"
+                      class="rund-crop"
+                      :src="faceDetail.pictureUrl"
+                      :style="faceThumbs[index]"
+                      alt=""
+                    />
+                  </span>
+                  <span class="rund-face-text">
+                    <span class="rund-face-name">{{ face.name || "This person" }}</span>
+                    <span
+                      v-if="graphPrompt?.expression_settable"
+                      class="rund-face-sub"
+                      :class="{ 'rund-face-sub--set': expressionOf(index) }"
+                      >{{ expressionOf(index) || "expression kept" }}</span
+                    >
+                  </span>
+                  <span v-if="faceChanges[index].length" class="rund-face-changes">
+                    <span v-for="change in faceChanges[index]" :key="change">{{ change }}</span>
+                  </span>
+                </button>
+              </div>
               <AppButton
                 size="sm"
-                icon-left="crop-free"
+                :icon-left="severalFaces ? 'face-recognition' : 'crop-free'"
                 data-testid="run-face-pick-again"
                 @click="pickFaceAgain"
               >
-                Pick another face
+                {{ severalFaces ? "Pick faces again" : "Pick another face" }}
               </AppButton>
             </div>
-            <div class="rund-task-fields">
-              <div class="rund-f">
+            <div
+              :id="facePanelId"
+              class="rund-task-fields"
+              :role="severalFaces ? 'tabpanel' : undefined"
+              :aria-labelledby="severalFaces ? `${facePanelId}-tab-${openFace}` : undefined"
+            >
+              <div class="rund-f rund-f--half">
                 <span class="rund-l">Person</span>
                 <span class="rund-task-value" data-testid="rund-face-person">
                   <img
-                    v-if="fixedPerson && !brokenFaces.has(fixedPerson.id)"
+                    v-if="openPerson && !brokenFaces.has(openPerson.id)"
                     class="rund-of-face"
-                    :src="characterThumbnailUrl(fixedPerson.id)"
+                    :src="characterThumbnailUrl(openPerson.id)"
                     alt=""
-                    @error="brokenFaces.add(fixedPerson.id)"
+                    @error="brokenFaces.add(openPerson.id)"
                   />
                   <span class="rund-task-text">{{
-                    fixedPerson?.name || faceDetail.name || "This person"
+                    openName || "This person"
                   }}</span>
+                  <span v-if="severalFaces" class="rund-quiet rund-face-of">
+                    face {{ openFace + 1 }} of {{ faces.length }}
+                  </span>
                 </span>
               </div>
-              <div v-if="faceLoraRow" class="rund-f">
+              <div v-if="openLoraRow" class="rund-f rund-f--half">
                 <span class="rund-l">
                   LoRA<span class="rund-sp" /><span class="rund-l2">Strength</span>
                 </span>
-                <div class="rund-task-lora" :data-lora="faceLoraRow.key">
+                <div class="rund-task-lora" :data-lora="openLoraRow.key">
                   <AppSelect
-                    v-model="faceLoraRow.sha256"
+                    v-model="openLoraRow.sha256"
                     :label="`${faceLoraName}'s LoRA`"
                     hide-label
                     compact
-                    :options="personLoraOptions(faceLoraRow)"
-                    :disabled="submitting"
+                    :options="faceLoraOptions(openLoraRow)"
+                    :disabled="busy"
                   />
                   <AppInput
-                    v-model.number="faceLoraRow.strength"
+                    v-model.number="openLoraRow.strength"
                     :aria-label="`Strength of ${faceLoraName}'s LoRA`"
                     type="number"
                     min="-10"
                     max="10"
-                    :disabled="submitting"
+                    :disabled="busy"
                     @keydown.stop
                   />
                 </div>
               </div>
               <p v-if="loraFitNote" class="rund-note">{{ loraFitNote }}</p>
-              <div v-if="redrawField" class="rund-f" data-testid="rund-redraw">
+              <p v-if="sameFaceNote" class="rund-note" data-testid="rund-same-person">
+                {{ sameFaceNote }}
+              </p>
+              <div
+                v-if="graphPrompt?.expression_settable"
+                class="rund-f"
+                data-testid="rund-expression"
+              >
                 <span class="rund-l">
-                  <label :for="redrawId">{{ parameterTitle(redrawField) }}</label>
-                  <RunResetChip
-                    v-if="isEdited(redrawField)"
-                    :value="baseOf(redrawField)"
-                    :label="parameterTitle(redrawField)"
-                    @reset="resetValue(redrawField)"
-                  />
-                  <span class="rund-sp" />
-                  <span class="rund-task-num">{{
-                    Number(runValue(redrawField)).toFixed(2)
-                  }}</span>
+                  Expression<span class="rund-sp" />
+                  <span class="rund-quiet">Leave empty to keep the one in the picture</span>
                 </span>
-                <input
-                  :id="redrawId"
-                  class="rund-range"
-                  type="range"
-                  min="0"
-                  max="1"
-                  step="0.05"
-                  :value="runValue(redrawField)"
-                  :aria-valuetext="Number(runValue(redrawField)).toFixed(2)"
-                  :disabled="submitting"
-                  @input="typeValue(redrawField, $event.target.value)"
+                <AppTextarea
+                  v-model="faceOwn[openFace].expression"
+                  :label="
+                    severalFaces ? `Expression of face ${openFace + 1}` : 'Expression'
+                  "
+                  hide-label
+                  :rows="2"
+                  :maxlength="MAX_EXPRESSION"
+                  :disabled="busy"
+                  @keydown.stop
                 />
-                <span class="rund-range-ends" aria-hidden="true">
-                  <span>Keeps the face</span><span>Draws it again</span>
-                </span>
+              </div>
+              <!-- With several faces the two sliders share a box with what they
+                   change and the button that copies both to every face. -->
+              <div
+                v-if="redrawField || faceBlendShown"
+                :class="severalFaces ? 'rund-both' : 'rund-pass'"
+              >
+                <div :class="severalFaces ? 'rund-both-body' : 'rund-pass'">
+                  <span
+                    v-if="severalFaces && faceClose"
+                    class="rund-close"
+                    data-testid="rund-face-close"
+                  >
+                    <img class="rund-crop" :src="faceDetail.pictureUrl" :style="faceClose.img" alt="" />
+                    <span class="rund-task-box" :style="faceClose.box" aria-hidden="true" />
+                    <span
+                      v-if="faceClose.fade"
+                      class="rund-task-box rund-task-box--fade"
+                      :style="faceClose.fade"
+                      aria-hidden="true"
+                    />
+                  </span>
+                  <div :class="severalFaces ? 'rund-both-sliders' : 'rund-pass'">
+                    <div v-if="redrawField" class="rund-f" data-testid="rund-redraw">
+                      <span class="rund-l">
+                        <label :for="redrawId">{{ parameterTitle(redrawField) }}</label>
+                        <RunResetChip
+                          v-if="redrawEdited"
+                          :value="baseOf(redrawField)"
+                          :label="parameterTitle(redrawField)"
+                          @reset="setRedraw(null)"
+                        />
+                        <span class="rund-sp" />
+                        <span class="rund-task-num">{{
+                          redrawOf(openFace).toFixed(2)
+                        }}</span>
+                      </span>
+                      <input
+                        :id="redrawId"
+                        class="rund-range"
+                        type="range"
+                        min="0"
+                        max="1"
+                        step="0.05"
+                        :value="redrawOf(openFace)"
+                        :aria-valuetext="redrawOf(openFace).toFixed(2)"
+                        :disabled="busy"
+                        @input="setRedraw($event.target.value)"
+                      />
+                      <span class="rund-range-ends" aria-hidden="true">
+                        <span>Keeps the face</span><span>Draws it again</span>
+                      </span>
+                    </div>
+                    <div v-if="faceBlendShown" class="rund-f" data-testid="rund-blend">
+                      <span class="rund-l">
+                        <label :for="blendId">Edge blend</label>
+                        <span class="rund-sp" />
+                        <span class="rund-task-num">{{ faceBlendText }}</span>
+                      </span>
+                      <input
+                        :id="blendId"
+                        v-model.number="faceBlend"
+                        class="rund-range"
+                        type="range"
+                        min="0"
+                        :max="FACE_BLEND_MAX"
+                        step="0.01"
+                        :aria-valuetext="faceBlendText"
+                        :disabled="busy"
+                      />
+                      <span class="rund-range-ends" aria-hidden="true">
+                        <span>Hard edge</span><span>Fades out wider</span>
+                      </span>
+                    </div>
+                  </div>
+                </div>
+                <div v-if="severalFaces" class="rund-both-foot">
+                  <span v-if="faceClose" class="rund-both-key">Dashed: the redraw's reach</span>
+                  <span class="rund-sp" />
+                  <AppButton
+                    v-if="slidersBefore"
+                    ref="undoBothButton"
+                    size="sm"
+                    variant="ghost"
+                    :disabled="busy"
+                    data-testid="rund-both-undo"
+                    @click="undoBoth"
+                  >
+                    Undo
+                  </AppButton>
+                  <AppButton
+                    ref="applyBothButton"
+                    size="sm"
+                    :icon-left="slidersSame ? 'check' : ''"
+                    :aria-disabled="slidersSame ? 'true' : undefined"
+                    :disabled="busy"
+                    data-testid="rund-both-apply"
+                    @click="applyBoth"
+                  >
+                    {{ applyBothLabel }}
+                  </AppButton>
+                </div>
               </div>
             </div>
-          </div>
-          <div
-            v-if="faceChecks.length || stackOffered"
-            class="rund-f--4 rund-task-checks"
-          >
-            <div
-              v-for="field in faceChecks"
-              :key="address(field)"
-              class="rund-f rund-check"
-            >
-              <input
-                :id="`${checkId}-${address(field)}`"
-                class="rund-box"
-                type="checkbox"
-                :checked="runValue(field) === true"
-                :disabled="submitting"
-                @change="setValue(field, $event.target.checked)"
-              />
-              <label :for="`${checkId}-${address(field)}`">{{
-                parameterTitle(field)
-              }}</label>
+            <!-- The run's own settings: under the form beside a long list of
+                 faces, else the full width under the picture. -->
+            <div class="rund-task-run">
+              <div
+                v-if="faceChecks.length || stackOffered"
+                class="rund-f--4 rund-task-checks"
+              >
+                <div
+                  v-for="field in faceChecks"
+                  :key="address(field)"
+                  class="rund-f rund-check"
+                >
+                  <input
+                    :id="`${checkId}-${address(field)}`"
+                    class="rund-box"
+                    type="checkbox"
+                    :checked="runValue(field) === true"
+                    :disabled="busy"
+                    @change="setValue(field, $event.target.checked)"
+                  />
+                  <label :for="`${checkId}-${address(field)}`">{{
+                    parameterTitle(field)
+                  }}</label>
+                </div>
+                <div v-if="stackOffered" class="rund-f rund-check">
+                  <input
+                    :id="stackId"
+                    v-model="stack"
+                    class="rund-box"
+                    type="checkbox"
+                    :disabled="busy"
+                  />
+                  <label :for="stackId">Stack with the original</label>
+                </div>
+              </div>
+              <div class="rund-f">
+                <span class="rund-l">Count</span>
+                <AppInput
+                  v-model.number="count"
+                  aria-label="How many to make"
+                  type="number"
+                  min="1"
+                  :max="String(MAX_COUNT)"
+                  :disabled="busy"
+                  @keydown.stop
+                />
+              </div>
+              <div class="rund-f rund-f--3">
+                <span class="rund-l">New pictures go to</span>
+                <AppSelect
+                  v-model="targetKey"
+                  label="New pictures go to"
+                  hide-label
+                  :options="targetOptions"
+                  :disabled="busy"
+                  data-testid="rund-face-destination"
+                />
+              </div>
             </div>
-            <div v-if="stackOffered" class="rund-f rund-check">
-              <input
-                :id="stackId"
-                v-model="stack"
-                class="rund-box"
-                type="checkbox"
-                :disabled="submitting"
-              />
-              <label :for="stackId">Stack with the original</label>
-            </div>
-          </div>
-          <div class="rund-f">
-            <span class="rund-l">Count</span>
-            <AppInput
-              v-model.number="count"
-              aria-label="How many to make"
-              type="number"
-              min="1"
-              :max="String(MAX_COUNT)"
-              :disabled="submitting"
-              @keydown.stop
-            />
-          </div>
-          <div class="rund-f rund-f--3">
-            <span class="rund-l">New pictures go to</span>
-            <AppSelect
-              v-model="targetKey"
-              label="New pictures go to"
-              hide-label
-              :options="targetOptions"
-              :disabled="submitting"
-              data-testid="rund-face-destination"
-            />
           </div>
         </template>
 
@@ -382,7 +567,7 @@
               variant="ghost"
               icon-left="sitemap-outline"
               tooltip="Close this and show the workflow in the Workflows view"
-              :disabled="submitting || Boolean(saving)"
+              :disabled="busy || Boolean(saving)"
               @click="openInWorkflows"
             >
               Open in Workflows
@@ -394,7 +579,7 @@
             hide-label
             compact
             :options="workflowOptions"
-            :disabled="submitting"
+            :disabled="busy"
           />
         </div>
 
@@ -539,7 +724,7 @@
             label="Prompt"
             :placeholder="isEdit ? 'Describe the change, e.g. make it night time' : ''"
             :rows="3"
-            :disabled="submitting"
+            :disabled="busy"
             :highlight="personTriggers.map((trigger) => trigger.word)"
             @update:model-value="typePrompt"
             @keydown.stop
@@ -575,7 +760,7 @@
                   class="rund-trigger-add"
                   size="sm"
                   :aria-label="add.hint"
-                  :disabled="submitting"
+                  :disabled="busy"
                   @click="addTriggers(add.words)"
                 >
                   {{ add.label }}
@@ -591,7 +776,7 @@
             :assist="graphPrompt?.assist || null"
             :model="photoLook"
             :words="prompt"
-            :disabled="submitting"
+            :disabled="busy"
             @change="runPreflight()"
           />
           <!-- A language model rewrites this prompt before the encoder reads
@@ -607,7 +792,7 @@
                 type="checkbox"
                 data-testid="rund-enhance"
                 :checked="enhancePrompt"
-                :disabled="submitting"
+                :disabled="busy"
                 :aria-describedby="`${enhanceId}-hint`"
                 @change="setEnhancePrompt($event.target.checked)"
               />
@@ -631,7 +816,7 @@
                 type="checkbox"
                 data-testid="rund-blank"
                 :checked="blankPicture"
-                :disabled="submitting"
+                :disabled="busy"
                 :aria-describedby="`${blankId}-hint`"
                 @change="setBlankPicture($event.target.checked)"
               />
@@ -652,7 +837,7 @@
                 type="checkbox"
                 data-testid="rund-lightning"
                 :checked="lightning"
-                :disabled="submitting"
+                :disabled="busy"
                 :aria-describedby="`${lightningId}-hint`"
                 @change="setLightning($event.target.checked)"
               />
@@ -699,7 +884,7 @@
             :people="personTiles"
             :model-value="chosenPersonIds"
             :fixed-id="fixedPerson?.id ?? null"
-            :disabled="submitting"
+            :disabled="busy"
             aria-label="Person"
             @toggle="pickPerson"
           />
@@ -732,7 +917,7 @@
               size="sm"
               data-focus="back"
               :aria-label="`Put ${rowName(row)} back`"
-              :disabled="submitting"
+              :disabled="busy"
               @click="useGraphLora(row)"
             >
               Put back
@@ -745,7 +930,7 @@
               hide-label
               compact
               :options="optionsFor(row)"
-              :disabled="submitting"
+              :disabled="busy"
             />
             <AppInput
               v-model.number="row.strength"
@@ -753,7 +938,7 @@
               type="number"
               min="-10"
               max="10"
-              :disabled="submitting"
+              :disabled="busy"
               @keydown.stop
             />
             <!-- One gesture, ×, on either kind of row. A row the owner ADDED
@@ -766,7 +951,7 @@
               icon="close"
               data-focus="remove"
               :tooltip="row.added ? `Remove LoRA ${index + 1}` : `Remove ${rowName(row)}`"
-              :disabled="submitting"
+              :disabled="busy"
               @click="row.added ? removeLora(index) : skipGraphLora(row)"
             />
           </div>
@@ -810,7 +995,7 @@
               hide-label
               compact
               :options="row.person == null ? adapterOptions : personLoraOptions(row)"
-              :disabled="submitting"
+              :disabled="busy"
             />
             <AppInput
               v-model.number="row.strength"
@@ -818,7 +1003,7 @@
               type="number"
               min="-10"
               max="10"
-              :disabled="submitting"
+              :disabled="busy"
               @keydown.stop
             />
             <!-- Not on a fixed person's row: the popup was opened to make
@@ -828,7 +1013,7 @@
               class="rund-lora-act"
               icon="close"
               :tooltip="`Remove ${addedRowName(row, index)}`"
-              :disabled="submitting"
+              :disabled="busy"
               @click="removeAddedLora(index)"
             />
           </div>
@@ -840,7 +1025,7 @@
             size="sm"
             icon-left="plus"
             data-focus="add-lora"
-            :disabled="submitting"
+            :disabled="busy"
             @click="addLora"
           >
             Add LoRA
@@ -864,7 +1049,7 @@
               :model-value="currentValue(field)"
               :aria-label="field.label"
               type="number"
-              :disabled="submitting"
+              :disabled="busy"
               @update:model-value="(v) => typeValue(field, v)"
               @blur="settleDraft(field)"
               @keydown.stop
@@ -886,7 +1071,7 @@
             :model-value="currentValue(field)"
             :aria-label="field.label"
             type="number"
-            :disabled="submitting"
+            :disabled="busy"
             @update:model-value="(v) => typeValue(field, v)"
             @blur="settleDraft(field)"
             @keydown.stop
@@ -928,7 +1113,7 @@
             hide-label
             compact
             :options="choicesFor(formOptions, field, currentValue(field))"
-            :disabled="submitting"
+            :disabled="busy"
             data-testid="rund-param-choice"
             @update:model-value="(v) => typeValue(field, v)"
           />
@@ -936,7 +1121,7 @@
             v-else
             :model-value="String(currentValue(field))"
             :aria-label="field.label"
-            :disabled="submitting"
+            :disabled="busy"
             @update:model-value="(v) => typeValue(field, v)"
             @blur="settleDraft(field)"
             @keydown.stop
@@ -959,7 +1144,7 @@
             hide-label
             compact
             :options="fix.options"
-            :disabled="submitting"
+            :disabled="busy"
           />
           <p class="rund-note">
             {{ fix.value }} is not in this ComfyUI, so this run uses the one
@@ -975,7 +1160,7 @@
             type="number"
             min="1"
             :max="String(MAX_COUNT)"
-            :disabled="submitting"
+            :disabled="busy"
             @keydown.stop
           />
         </div>
@@ -988,7 +1173,7 @@
             hide-label
             compact
             :options="seedOptions"
-            :disabled="submitting"
+            :disabled="busy"
           />
           <!-- Deliberately a TEXT field: `type="number"` hands back a
                `Number`, which is exactly the rounding this avoids. -->
@@ -998,7 +1183,7 @@
             aria-label="Seed"
             mono
             :error="seedError"
-            :disabled="submitting"
+            :disabled="busy"
             @keydown.stop
           />
         </div>
@@ -1027,7 +1212,7 @@
             v-model="stack"
             class="rund-box"
             type="checkbox"
-            :disabled="submitting"
+            :disabled="busy"
           />
           <label :for="stackId">Stack new pictures with the ones they came from</label>
         </div>
@@ -1051,7 +1236,7 @@
               class="rund-box"
               type="checkbox"
               :checked="stageOn(stage.name)"
-              :disabled="submitting"
+              :disabled="busy"
               @change="setStage(stage.name, $event.target.checked)"
             />
             <label :for="`${stageId}-${stage.name}`"
@@ -1077,7 +1262,7 @@
               type="checkbox"
               data-testid="rund-added-upscale"
               :checked="addedUpscale"
-              :disabled="submitting"
+              :disabled="busy"
               @change="setAddedUpscale($event.target.checked)"
             />
             <label :for="`${stageId}-added-upscale`"
@@ -1093,7 +1278,7 @@
               v-if="addedUpscale"
               class="rund-upscale-choice"
               :size="outputSize"
-              :disabled="submitting"
+              :disabled="busy"
             />
           </div>
         </fieldset>
@@ -1127,7 +1312,7 @@
             hide-label
             compact
             :options="checkpointOptions"
-            :disabled="submitting"
+            :disabled="busy"
             @update:model-value="pickCheckpoint"
           />
           <AppInput
@@ -1135,7 +1320,7 @@
             :model-value="checkpointValue"
             aria-label="Checkpoint"
             mono
-            :disabled="submitting"
+            :disabled="busy"
             @update:model-value="setCheckpoint"
             @keydown.stop
           />
@@ -1170,7 +1355,7 @@
             hide-label
             compact
             :options="modelOptions(row)"
-            :disabled="submitting"
+            :disabled="busy"
             @update:model-value="(file) => pickModel(row, file)"
           />
           <span v-else class="rund-fixed-value" :title="modelValue(row)">{{
@@ -1197,7 +1382,7 @@
               v-model="negative"
               label="Negative prompt"
               :rows="2"
-              :disabled="submitting"
+              :disabled="busy"
               @keydown.stop
             />
           </details>
@@ -1240,7 +1425,7 @@
                 size="sm"
                 variant="ghost"
                 :loading="freeing === address(field)"
-                :disabled="submitting || Boolean(freeing)"
+                :disabled="busy || Boolean(freeing)"
                 :aria-label="`Set ${field.label} each run`"
                 @click="freeField(field)"
               >
@@ -1274,7 +1459,7 @@
         <div
           v-if="runNotes.length"
           class="rund-f rund-f--4 rund-reasons"
-          :role="shownRefusals.length ? 'alert' : 'status'"
+          :role="reasonsBlock(reasons) && runBlocker ? 'alert' : 'status'"
         >
         <RunReasonNotice
           v-for="(reason, index) in runNotes"
@@ -1287,6 +1472,14 @@
           @edit-loras="editLoras"
         />
         </div>
+        <p
+          v-if="uploadNote"
+          class="rund-f rund-f--4 rund-note"
+          role="status"
+          data-testid="rund-upload-note"
+        >
+          {{ uploadNote }}
+        </p>
         <p v-if="submitError" class="rund-f rund-f--4 rund-note rund-note--bad" role="alert">
           {{ submitError }}
         </p>
@@ -1364,7 +1557,7 @@
           <AppButton
             ref="asNewButton"
             size="sm"
-            :disabled="submitting || Boolean(saving)"
+            :disabled="busy || Boolean(saving)"
             @click="askName"
           >
             Save as new…
@@ -1377,7 +1570,7 @@
             size="sm"
             icon-left="content-save-outline"
             :loading="saving === 'save'"
-            :disabled="submitting"
+            :disabled="busy"
             :class="{ 'run-refused': Boolean(saveClosed) }"
             :aria-disabled="saveClosed ? 'true' : undefined"
             :aria-describedby="saveClosed ? saveReasonId : undefined"
@@ -1469,6 +1662,11 @@
             :aria-disabled="canSaveRecipe ? undefined : 'true'"
             @click="canSaveRecipe && onSave()"
           >
+            <Tooltip
+              v-if="severalFaces"
+              text="A recipe keeps the settings of one face. Pick one to save it."
+              activator="parent"
+            />
             <v-icon class="ctx-icon">{{
               keptAs ? "mdi-check" : "mdi-bookmark-plus-outline"
             }}</v-icon>
@@ -1493,7 +1691,7 @@
       <AppButton
         v-if="!faceDetail"
         :icon-left="keptAs ? 'check' : 'bookmark-plus-outline'"
-        :disabled="!activeKey || !formRead || submitting || Boolean(saving)"
+        :disabled="!activeKey || !formRead || busy || Boolean(saving)"
         :aria-disabled="keptAs ? 'true' : undefined"
         :aria-describedby="keptAs ? savedReasonId : undefined"
         @click="onSave"
@@ -1513,7 +1711,7 @@
         data-testid="rund-open-comfyui"
         :tooltip="openTip"
         :loading="opening"
-        :disabled="!activeKey || !formRead || submitting || Boolean(saving)"
+        :disabled="!activeKey || !formRead || busy || Boolean(saving)"
         :class="{ 'run-refused': Boolean(openRefusal) }"
         :aria-disabled="openRefusal ? 'true' : undefined"
         @click="openInComfyui"
@@ -1521,8 +1719,24 @@
         <template #icon="{ size }"><ComfyuiIcon :size="size" /></template>
         Open in ComfyUI
       </AppButton>
+      <!-- Comfy Cloud reads no run of ours: the workflow opens as it is. -->
+      <AppButton
+        v-else-if="onComfyCloud && !faceDetail"
+        data-testid="rund-open-cloud"
+        tooltip="Opens the workflow on Comfy Cloud, without these settings. What you save there comes back here"
+        :disabled="!activeKey || !formRead || busy || Boolean(saving)"
+        @click="openWorkflowInComfyui(activeKey)"
+      >
+        <template #icon="{ size }"><ComfyuiIcon :size="size" /></template>
+        Open on Comfy Cloud
+      </AppButton>
       <span class="rund-sp" />
-      <AppButton :disabled="submitting || Boolean(saving)" @click="close">Cancel</AppButton>
+      <AppButton
+        :disabled="submitting || Boolean(saving)"
+        :key-hint="severalFaces ? 'esc' : ''"
+        @click="close"
+        >Cancel</AppButton
+      >
       <!-- `aria-disabled`, not `disabled`: a natively-disabled button is out of
            the tab order, so a keyboard reader could never reach the reason
            `aria-describedby` points at. `submit()` does the actual refusing.
@@ -1530,7 +1744,8 @@
       <AppButton
         variant="primary"
         icon-left="play"
-        :loading="submitting"
+        :key-hint="severalFaces ? 'enter' : ''"
+        :loading="busy"
         :class="{ 'run-refused': !canRun }"
         :aria-disabled="canRun ? undefined : 'true'"
         :aria-describedby="runWhyId"
@@ -1547,10 +1762,10 @@
   <SaveRecipeDialog
     v-if="saveOpen"
     :workflow-id="activeKey"
-    :models="formChanges.models.length ? runModels : null"
+    :models="recipeModels"
     :suggested-name="card?.name || ''"
     :prompt="prompt"
-    :negative="negative"
+    :negative="recipeNegative"
     :loras="recipeLoras"
     :overrides="recipeOverrides"
     :seed="seedMode === 'fixed' ? String(seed).trim() : ''"
@@ -1601,6 +1816,7 @@ import {
   onBeforeUnmount,
   reactive,
   ref,
+  shallowRef,
   useId,
   watch,
 } from "vue";
@@ -1610,7 +1826,7 @@ import FieldLabel from "../widgets/FieldLabel.vue";
 import Segmented from "../widgets/Segmented.vue";
 
 import { characterThumbnailUrl } from "../../api/characters";
-import { getPictureRecipe } from "../../api/comfyui";
+import { getPictureRecipe, uploadCloudLora } from "../../api/comfyui";
 import { fetchWorkflowSets, listAdapters } from "../../api/modelShelf";
 import { pictureThumbnailUrl } from "../../api/pictures";
 import { stackMemberIds } from "../../utils/stackMembers";
@@ -1631,7 +1847,7 @@ import {
   setWorkflowPins,
   workflowCoverUrl,
 } from "../../api/workflows";
-import { useComfyuiOpen } from "../../composables/useComfyuiOpen";
+import { openWorkflowInComfyui, useComfyuiOpen } from "../../composables/useComfyuiOpen";
 import { useModelPickUp } from "../../composables/useModelPickUp";
 import { usePromptAssist } from "../../composables/usePromptAssist";
 import { useEntityListsStore } from "../../stores/useEntityListsStore";
@@ -1642,13 +1858,24 @@ import { useUpscaleStore } from "../../stores/useUpscaleStore";
 import { useTasksStore } from "../../stores/useTasksStore";
 import { useWorkflowsStore } from "../../stores/useWorkflowsStore";
 import { useWorkflowOperationsStore } from "../../stores/useWorkflowOperationsStore";
+import { onSessionReset } from "../../utils/apiClient";
 import { errorMessage } from "../../utils/apiError";
+import { isComfyCloud } from "../../utils/comfyCloud";
 import { comfyuiLink } from "../../utils/comfyuiLink";
 import { normalizeRunId } from "../../utils/gpuMemory";
 import { focusLater } from "../../utils/dom";
 import { editLorasRoute, loraBase, loraStem } from "../../utils/loraChain";
 import { fitPeople, fitWorkflows } from "../../utils/loraWorkflows";
-import { DETAILER_TYPES } from "../../utils/faceDetail";
+import {
+  DETAILER_TYPES,
+  FACE_BLEND_DEFAULT,
+  FACE_BLEND_MAX,
+  FACE_BLEND_MAX_PX,
+  blendedSelection,
+  closeUp,
+  faceBlendPx,
+  withinFrame,
+} from "../../utils/faceDetail";
 import { deriveModelName } from "../../utils/modelShelf";
 import { insertWords, namesWord, triggerWord, wordSpans } from "../../utils/triggerWords";
 import { wouldDuplicate } from "../../utils/recipeKey";
@@ -1676,12 +1903,15 @@ import {
 } from "../../utils/workflowPins";
 import {
   MISSING_CHOICES,
+  MISSING_MODELS,
+  MODELS_DOWNLOADING,
   PICTURE_INPUT_UNFILLED,
   LORAS_BYPASSED,
   reasonsBlock,
   STAGE_LABELS,
   repairNotices,
   unplacedNotice,
+  withCloudLoras,
 } from "../../utils/runReasons";
 import PersonPicker from "./PersonPicker.vue";
 import SaveRecipeDialog from "./SaveRecipeDialog.vue";
@@ -1773,6 +2003,11 @@ const loading = ref(false);
 const loadFailed = ref("");
 const loadFailedLine = ref(null);
 const submitting = ref(false);
+/** The LoRAs (digest to file) this run waits for on their way there, or null. */
+// Shallow: a wait that ended is told from a new one by which map this is.
+const sending = shallowRef(null);
+/** Queuing, or uploading first: what was pressed is what runs, so no edits. */
+const busy = computed(() => submitting.value || Boolean(sending.value));
 const submitError = ref("");
 const preflighting = ref(false);
 const preflightError = ref("");
@@ -1835,7 +2070,8 @@ const photoLook = usePromptAssist(
   "photo",
 );
 const negative = ref("");
-const count = ref(1);
+// Results: the Face pane's inline choice for a Detail face run, else 1 (the Count box).
+const count = ref(props.source?.count ?? 1);
 const seedMode = ref("new");
 /**
  * The chosen seed, as TEXT and never as a number.
@@ -1999,17 +2235,24 @@ const dirty = computed(
     negative.value !== baseNegative.value ||
     Object.keys(picks).length > 0 ||
     loras.value.length !== initialLoraCount.value ||
-    addedSignature.value !== addedAtOpen.value,
+    addedSignature.value !== addedAtOpen.value ||
+    (facesAtOpen.value !== null && faceSignature.value !== facesAtOpen.value),
 );
 
-/** The added rows as `add_loras` takes them; a row with no LoRA picked is left out. */
-const addLorasBody = computed(() =>
-  addedLoras.value
-    .filter((row) => row.sha256)
+/** *rows* as `add_loras` takes them; a row with no LoRA picked is left out. */
+function asAddLoras(rows) {
+  return rows
+    .filter((row) => row?.sha256)
     .map((row) => ({
       sha256: row.sha256,
       strength_model: Number.isFinite(row.strength) ? row.strength : null,
-    })),
+    }));
+}
+/** The added rows every face runs with: with several, each brings its own. */
+const addLorasBody = computed(() =>
+  asAddLoras(
+    addedLoras.value.filter((row) => !severalFaces.value || row !== faceLoraRow.value),
+  ),
 );
 const addedSignature = computed(() =>
   JSON.stringify(addedLoras.value.map((row) => [row.sha256, row.strength])),
@@ -2058,6 +2301,10 @@ async function switchCard(key, keepEdits) {
   clearPicks();
   pictureInputs.value = [];
   inputsKey.value = "";
+  // Refusals, and the LoRAs to upload, of the card being left.
+  reasons.value = [];
+  bypassed.value = [];
+  submitError.value = "";
   try {
     if (await readWorkflow(key, keepEdits)) await runPreflight();
   } catch (err) {
@@ -2234,6 +2481,7 @@ const isEdit = computed(() => kind.value === "edit");
 /** Detail face (the Edit tab): `{name}` of the person whose face it is. */
 const faceDetail = computed(() => props.source?.faceDetail || null);
 const title = computed(() => {
+  if (severalFaces.value) return `Detail ${faces.value.length} faces`;
   if (faceDetail.value) return "Detail face";
   if (isEdit.value) return "Edit";
   if (loraSource.value) return "Create with LoRA";
@@ -2251,6 +2499,8 @@ const subtitle = computed(() => card.value?.name || "");
  * this picture too. So that one is left to it.
  */
 function taskLabel() {
+  // The Tasks tab counts on from here: "Detail faces · face 2 of 3".
+  if (severalFaces.value) return "Detail faces";
   // `runsOwnWorkflow` is only ever true of ONE picture: no recipe is read
   // for several.
   const untouched = runsOwnWorkflow.value && !dirty.value;
@@ -2390,11 +2640,34 @@ function inPlaceOf(file) {
   return savedReplacement(file)?.now || file;
 }
 
-/** The checkpoint the recipe names: the picture's own, else the default's. */
+/**
+ * The models the saved recipe pins over the workflow's default recipe, while
+ * the form is still on the workflow it was saved from: a pin names a loader by
+ * address, which says nothing about another workflow's.
+ */
+const recipePins = computed(() =>
+  savedRecipe.value && activeKey.value === props.source?.workflowId
+    ? savedRecipe.value.models || []
+    : [],
+);
+
+/** A pin's file, or its digest where it names the model by that. */
+const pinName = (pin) => pin?.filename ?? pin?.sha256;
+
+/**
+ * The checkpoint the recipe names: the saved recipe's pin, else the picture's
+ * own, else the default's. The row stands for every loader of its file, so a
+ * pin on only some of them is not the row's: it is sent for its own loader.
+ */
 const checkpointNamed = computed(() => {
-  const own = runsOwnWorkflow.value
-    ? recipe.value?.settings?.[CHECKPOINT_INPUT]
-    : null;
+  const pinned = new Set(
+    checkpointModels.value.map((model) =>
+      pinName(recipePins.value.find((pin) => pin.address === model.address)),
+    ),
+  );
+  const own =
+    (pinned.size === 1 && [...pinned][0]) ||
+    (runsOwnWorkflow.value ? recipe.value?.settings?.[CHECKPOINT_INPUT] : null);
   return String(own || checkpointModel.value?.filename || "");
 });
 /** The owner's saved replacement for that checkpoint, or null. */
@@ -2422,20 +2695,39 @@ function setCheckpoint(raw, typed = true) {
 const checkpointRunModels = computed(() =>
   checkpointModel.value && checkpointValue.value && !checkpointFiles.value
     ? // Every loader of the one file: two loaders of it read as one row.
-      checkpointModels.value.map((model) => ({
-        address: model.address,
-        filename: checkpointValue.value,
-      }))
+      checkpointModels.value.map((model) =>
+        // A recipe's pin by digest goes back as a digest, not as a file name.
+        recipePins.value.some(
+          (pin) => pin.sha256 && pin.sha256 === checkpointValue.value,
+        )
+          ? { address: model.address, sha256: checkpointValue.value }
+          : { address: model.address, filename: checkpointValue.value },
+      )
     : [],
 );
 /**
- * Every model this run names: the checkpoint row, with the other rows the
- * owner changed and the picks still waiting in the Workflow tab on top.
+ * Every model this run names: the checkpoint row, the saved recipe's pins that
+ * row does not show, and on top the other rows the owner changed and the picks
+ * still waiting in the Workflow tab. The pins are sent because a request that
+ * names any model replaces the recipe's whole list.
  */
-const runModels = computed(
-  () =>
-    over({ models: checkpointRunModels.value }, { models: runChanges.value.models })
-      .models,
+const runModels = computed(() => {
+  const row = checkpointRunModels.value;
+  const shown = (pin) =>
+    pinName(pin) === checkpointNamed.value &&
+    row.some((model) => model.address === pin.address);
+  const models = recipePins.value.filter((pin) => !shown(pin));
+  return over(over({ models: row }, { models }), { models: runChanges.value.models })
+    .models;
+});
+/**
+ * The models a saved recipe would pin: all of the run's when the owner changed
+ * one here or the recipe this opened on pins one, else none.
+ */
+const recipeModels = computed(() =>
+  formChanges.value.models.length || recipePins.value.length
+    ? runModels.value
+    : [],
 );
 
 /** ComfyUI's folders for a base model, as `missing_models` names them. */
@@ -2683,7 +2975,7 @@ const samplerOptions = computed(() =>
   SAMPLER_CHOICES.map((o) => ({
     ...o,
     testid: `rund-sampler-${o.id}`,
-    disabled: submitting.value,
+    disabled: busy.value,
   })),
 );
 
@@ -2879,8 +3171,268 @@ const faceLoraRow = computed(() =>
     : null,
 );
 const faceLoraName = computed(
-  () => fixedPerson.value?.name || faceDetail.value?.name || "this person",
+  () => openName.value || "this person",
 );
+
+// ── Detail faces: one tab per face, as rows of a list ────────────────────
+// The first face is the form's own: its LoRA is the person's added row and its
+// redraw the form's value, as when it is the only one. The others hold just
+// what their tab sets, and start from the workflow's values.
+/** The server's cap on a typed expression (`MAX_EXPRESSION_LENGTH`). */
+const MAX_EXPRESSION = 500;
+const facePanelId = useId();
+/** Every face picked, in the order they are redrawn. */
+const faces = computed(() => faceDetail.value?.faces || []);
+const severalFaces = computed(() => faces.value.length > 1);
+const openFace = ref(0);
+/**
+ * What each face sets for itself, by its place. `lora` is null on the first
+ * face, and on a later face of somebody already listed until its tab is
+ * opened: it then starts with what that person's first face has.
+ */
+const faceOwn = reactive(
+  (props.source?.faceDetail?.faces?.length ? props.source.faceDetail.faces : [null]).map(
+    () => ({ lora: null, redraw: null, blend: FACE_BLEND_DEFAULT, expression: "" }),
+  ),
+);
+/** The shelf LoRAs of each person but the first face's, by their id. */
+const faceLoras = reactive({});
+
+function lorasOfFace(index) {
+  const id = faces.value[index]?.personId;
+  return id == null || id === fixedPerson.value?.id
+    ? attachedLoras.value
+    : faceLoras[id] || [];
+}
+/** The LoRA row face *index* runs with, or null. */
+function loraOfFace(index) {
+  if (index === 0) return faceLoraRow.value;
+  if (faceOwn[index].lora) return faceOwn[index].lora;
+  const id = faces.value[index].personId;
+  const first = faces.value.findIndex((face) => face.personId === id);
+  return first < index ? loraOfFace(first) : null;
+}
+const openLoraRow = computed(() => loraOfFace(openFace.value));
+const openPerson = computed(() => {
+  const face = faces.value[openFace.value];
+  return openFace.value === 0 || face?.personId == null
+    ? fixedPerson.value
+    : { id: Number(face.personId), name: face.name };
+});
+/** `faceDetail.name` is the first face's person, so nobody else's fallback. */
+const openName = computed(
+  () =>
+    openPerson.value?.name || (openFace.value === 0 ? faceDetail.value?.name : "") || "",
+);
+
+/** The face the pointer is on, in the list or on the picture; null for none. */
+const pointedFace = ref(null);
+
+function showFace(index) {
+  const from = loraOfFace(index);
+  if (index > 0 && !faceOwn[index].lora && from) {
+    faceOwn[index].lora = addedRow(from.sha256, from.strength, from.person);
+  }
+  openFace.value = index;
+}
+
+function onFaceTabKey(event) {
+  const last = faces.value.length - 1;
+  const after = openFace.value === last ? 0 : openFace.value + 1;
+  const before = openFace.value === 0 ? last : openFace.value - 1;
+  const next = {
+    ArrowDown: after,
+    ArrowRight: after,
+    ArrowUp: before,
+    ArrowLeft: before,
+    Home: 0,
+    End: last,
+  }[event.key];
+  if (next === undefined) return;
+  event.preventDefault();
+  event.stopPropagation();
+  showFace(next);
+  event.currentTarget.querySelectorAll('[role="tab"]')[next]?.focus();
+}
+
+/** The LoRAs a face's row offers: its person's own. */
+function faceLoraOptions(row) {
+  return row === faceLoraRow.value
+    ? personLoraOptions(row)
+    : favouriteModelsFirst(lorasOfFace(openFace.value).map(adapterOption));
+}
+
+/** Later faces of the open face's person that still start with its LoRA. */
+const sameFaceNote = computed(() => {
+  const id = faces.value[openFace.value]?.personId;
+  const same = faces.value
+    .map((face, index) => ({ face, index }))
+    .filter(
+      ({ face, index }) =>
+        index > openFace.value &&
+        face.personId === id &&
+        !faceOwn[index].lora &&
+        loraOfFace(index) === openLoraRow.value,
+    )
+    .map(({ index }) => index + 1);
+  if (!severalFaces.value || !same.length) return "";
+  const who = openPerson.value?.name || "this person";
+  return same.length === 1
+    ? `Face ${same[0]} is ${who} too, so it starts with this LoRA and strength.`
+    : `Faces ${same.slice(0, -1).join(", ")} and ${same.at(-1)} are ${who} too, so they start with this LoRA and strength.`;
+});
+
+function redrawOf(index) {
+  if (!redrawField.value) return 0;
+  return Number(
+    index === 0
+      ? runValue(redrawField.value)
+      : faceOwn[index].redraw ?? baseOf(redrawField.value),
+  );
+}
+const redrawEdited = computed(() =>
+  openFace.value === 0
+    ? isEdited(redrawField.value)
+    : faceOwn[openFace.value].redraw !== null,
+);
+/** Set face *index*'s redraw; null is back to the workflow's. */
+function setRedrawOf(index, value) {
+  if (!redrawField.value) return;
+  if (index === 0) {
+    if (value === null) resetValue(redrawField.value);
+    else typeValue(redrawField.value, value);
+    return;
+  }
+  faceOwn[index].redraw =
+    value === null || Number(value) === baseOf(redrawField.value) ? null : Number(value);
+}
+/** The slider's and its reset chip's: the open face. */
+function setRedraw(value) {
+  slidersBefore.value = null;
+  setRedrawOf(openFace.value, value);
+}
+
+/**
+ * Every face's two sliders as they were before "Apply both", for its Undo;
+ * null once a slider moves, so Undo never takes back a later change.
+ */
+const slidersBefore = ref(null);
+// Another workflow has its own redraw strength to go back to.
+watch(activeKey, () => {
+  slidersBefore.value = null;
+});
+const applyBothButton = ref(null);
+const undoBothButton = ref(null);
+const slidersSame = computed(() => {
+  const open = openFace.value;
+  return faceOwn.every(
+    (own, index) =>
+      own.blend === faceOwn[open].blend && redrawOf(index) === redrawOf(open),
+  );
+});
+const applyBothLabel = computed(() => {
+  // "Both" only where both sliders are drawn.
+  const two = Boolean(redrawField.value) && faceBlendShown.value;
+  const all = `all ${faces.value.length} faces`;
+  if (slidersSame.value) return two ? `Both set on ${all}` : `Set on ${all}`;
+  return two ? `Apply both to ${all}` : `Apply to ${all}`;
+});
+/** Copy the open face's redraw strength and Edge blend to every face. */
+async function applyBoth() {
+  if (slidersSame.value) return;
+  const redraw = redrawOf(openFace.value);
+  const { blend } = faceOwn[openFace.value];
+  slidersBefore.value = faceOwn.map((own, index) => ({
+    redraw: index > 0 ? own.redraw : redrawField.value && isEdited(redrawField.value) ? redrawOf(0) : null,
+    blend: own.blend,
+  }));
+  faceOwn.forEach((own, index) => {
+    setRedrawOf(index, redraw);
+    own.blend = blend;
+  });
+  await nextTick();
+  undoBothButton.value?.focus?.();
+}
+async function undoBoth() {
+  slidersBefore.value.forEach(({ redraw, blend }, index) => {
+    setRedrawOf(index, redraw);
+    faceOwn[index].blend = blend;
+  });
+  slidersBefore.value = null;
+  await nextTick();
+  applyBothButton.value?.focus?.();
+}
+
+function expressionOf(index) {
+  return graphPrompt.value?.expression_settable
+    ? faceOwn[index].expression.trim().slice(0, MAX_EXPRESSION)
+    : "";
+}
+/** The sliders each face changed, as its row ends with them. */
+const faceChanges = computed(() =>
+  faceOwn.map((own, index) => [
+    ...(redrawField.value && redrawOf(index) !== baseOf(redrawField.value)
+      ? [redrawOf(index).toFixed(2)]
+      : []),
+    ...(faceBlendShown.value && own.blend !== FACE_BLEND_DEFAULT
+      ? [`${blendPxOf(index)} px`]
+      : []),
+  ]),
+);
+
+/** What the faces are set to, for `dirty`: as they run, not as they are kept. */
+const faceSignature = computed(() =>
+  JSON.stringify(
+    faceOwn.map((own, index) => {
+      const row = faces.value.length ? loraOfFace(index) : null;
+      return [row?.sha256, row?.strength, own.redraw, own.blend, own.expression.trim()];
+    }),
+  ),
+);
+/** {@link faceSignature} as the form opened, null until it has. */
+const facesAtOpen = ref(null);
+
+/** Whether *card* is a detailer for some LoRA of *loras*. */
+function cardFits(card, loras) {
+  const fits = fitWorkflows([card], loras, [], DETAILER_TYPES);
+  return Boolean(
+    fits.match.length ||
+      // A LoRA with no base model recorded may fit any.
+      (fits.unknown.length && !loras.every((lora) => lora.base_model_family)),
+  );
+}
+
+/**
+ * The trigger word is each face's own person's, so with several it is put
+ * into that face's prompt here and never in the one box they share. Null
+ * leaves the shared prompt as it is.
+ */
+function promptOfFace(index) {
+  if (!graphPrompt.value?.positive_settable) return null;
+  const row = loraOfFace(index);
+  const word = triggerWord(
+    lorasOfFace(index).find((lora) => row?.sha256 && lora.sha256 === row.sha256),
+  );
+  const text = promptOverride.value ?? graphPrompt.value.positive_text ?? "";
+  return word && !namesWord(text, word) ? withTriggers([word], text) : null;
+}
+
+/** One face as `RunRequest.faces` takes it. */
+function faceBody(index) {
+  const body = {
+    selection: blendedSelection(faces.value[index].selection, blendPxOf(index)),
+    add_loras: asAddLoras([loraOfFace(index)]),
+  };
+  if (redrawField.value) {
+    const { slot_label, input_name } = redrawField.value;
+    body.values = [{ slot_label, input_name, value: redrawOf(index) }];
+  }
+  const text = promptOfFace(index);
+  if (text !== null) body.prompt = text;
+  const expression = expressionOf(index);
+  if (expression) body.expression = expression;
+  return body;
+}
 /**
  * The detailer's "Redraw strength" (its sampler's denoise, asked each run),
  * drawn as a slider in the task block; null when the workflow does not ask
@@ -2928,19 +3480,107 @@ const foldChanged = computed(() => {
     addedLoras.value.filter((row) => row.person == null).length
   );
 });
-/** The face as a box over the picture, from the run's selection, or null. */
-const faceBox = computed(() => {
-  const box = props.source?.selection?.steps?.[0]?.box;
-  if (!faceDetail.value || !Array.isArray(box) || box.length !== 4) return null;
-  const [left, top, width, height] = box.map((part) => `${part * 100}%`);
-  return { left, top, width, height };
+/** Face *index*'s box on the picture (fractions), from its selection. */
+function rectOf(index) {
+  const selection = faces.value[index]?.selection || props.source?.selection;
+  const box = selection?.steps?.[0]?.box;
+  return faceDetail.value && Array.isArray(box) && box.length === 4 ? box : null;
+}
+const faceRect = computed(() => rectOf(openFace.value));
+const blendId = useId();
+/** Blend, a fraction of the face's shorter side: see `faceBlendPx`. */
+const faceBlend = computed({
+  get: () => faceOwn[openFace.value].blend,
+  set: (value) => {
+    slidersBefore.value = null;
+    faceOwn[openFace.value].blend = value;
+  },
 });
+function blendPxOf(index) {
+  return faceBlendPx(
+    rectOf(index),
+    faceDetail.value?.width,
+    faceDetail.value?.height,
+    faceOwn[index].blend,
+  );
+}
+const faceBlendPxValue = computed(() => blendPxOf(openFace.value));
+/** The readout, which says when the server's cap stops it growing. */
+const faceBlendText = computed(() =>
+  faceBlendPxValue.value >= FACE_BLEND_MAX_PX
+    ? `${faceBlendPxValue.value} px (most)`
+    : `${faceBlendPxValue.value} px`,
+);
+/** Blend needs the picture's size, which an older caller does not send. */
+const faceBlendShown = computed(
+  () => Boolean(faceRect.value) && faceDetail.value?.width > 0,
+);
+/** *box* (fractions) as a CSS box over the picture. */
+function boxStyle([x, y, w, h]) {
+  const [left, top, width, height] = [x, y, w, h].map((part) => `${part * 100}%`);
+  return { left, top, width, height };
+}
+/** The face as a box over the picture, or null. */
+const faceBox = computed(() => (faceRect.value ? boxStyle(faceRect.value) : null));
+/** Every face's box over the picture, with its place in the run. */
+const faceBoxes = computed(() =>
+  faceOwn
+    .map((_own, index) => ({ index, rect: rectOf(index) }))
+    .filter(({ rect }) => rect)
+    .map(({ index, rect }) => ({ index, style: boxStyle(rect) })),
+);
+/** The picture placed so that *frame* (fractions of it) fills its holder. */
+function cropStyle([x, y, w, h]) {
+  return boxStyle([-x / w, -y / h, 1 / w, 1 / h]);
+}
+/** The rows' small pictures: each face with its hair and chin around it. */
+const faceThumbs = computed(() => {
+  const { width, height, pictureUrl } = faceDetail.value || {};
+  return faces.value.map((_face, index) => {
+    const box = rectOf(index);
+    if (!box || !pictureUrl || !(width > 0)) return null;
+    const side = Math.max(box[2] * width, box[3] * height);
+    return cropStyle(closeUp(box, width, height, 1, side * 0.275));
+  });
+});
+/** The open face up close, with room for the widest Edge blend. */
+const faceClose = computed(() => {
+  const { width, height, pictureUrl } = faceDetail.value || {};
+  const box = faceRect.value;
+  if (!box || !pictureUrl || !(width > 0)) return null;
+  const side = Math.min(box[2] * width, box[3] * height);
+  const reach = faceBlendPx(box, width, height, FACE_BLEND_MAX);
+  const frame = closeUp(box, width, height, 4 / 3, reach + side * 0.05);
+  return {
+    img: cropStyle(frame),
+    box: boxStyle(withinFrame(box, frame)),
+    fade: faceFadeRect.value && boxStyle(withinFrame(faceFadeRect.value, frame)),
+  };
+});
+/**
+ * The face's box grown by Edge blend, drawn dashed: the line where the redraw
+ * is half faded out. Null at 0 px, where it is the face's box.
+ */
+const faceFadeRect = computed(() => {
+  const box = faceRect.value;
+  const px = faceBlendPxValue.value;
+  if (!box || !px) return null;
+  const dx = px / (faceDetail.value?.width || 1);
+  const dy = px / (faceDetail.value?.height || 1);
+  const x0 = Math.max(box[0] - dx, 0);
+  const y0 = Math.max(box[1] - dy, 0);
+  const x1 = Math.min(box[0] + box[2] + dx, 1);
+  const y1 = Math.min(box[1] + box[3] + dy, 1);
+  return [x0, y0, x1 - x0, y1 - y0];
+});
+const faceFadeBox = computed(() => faceFadeRect.value && boxStyle(faceFadeRect.value));
 /** The More menu's two rows, refused as the footer buttons they replace are. */
 const canSaveRecipe = computed(
   () =>
+    !severalFaces.value &&
     Boolean(activeKey.value) &&
     formRead.value &&
-    !submitting.value &&
+    !busy.value &&
     !saving.value &&
     !keptAs.value,
 );
@@ -2948,7 +3588,7 @@ const canOpenNow = computed(
   () =>
     Boolean(activeKey.value) &&
     formRead.value &&
-    !submitting.value &&
+    !busy.value &&
     !saving.value &&
     !openRefusal.value &&
     !opening.value,
@@ -3012,7 +3652,8 @@ function resetSize() {
  * or "" when it needs none.
  */
 const fixedTrigger = computed(() => {
-  if (loraSource.value?.entityType !== "character") return "";
+  // Several faces: each person's own word goes in their face's prompt.
+  if (loraSource.value?.entityType !== "character" || severalFaces.value) return "";
   const id = Number(loraSource.value.entityId);
   const row = addedLoras.value.find((entry) => entry.person === id);
   return triggerWord(
@@ -3068,6 +3709,16 @@ const promptOverride = computed(() => {
 const baseNegative = computed(
   () => recipe.value?.negative_prompt || savedRecipe.value?.negative || "",
 );
+
+/**
+ * The negative prompt as a recipe keeps it: `""` is one the owner emptied, so
+ * the recipe runs without it; `null` leaves the workflow's own alone.
+ */
+const recipeNegative = computed(() => {
+  if (negative.value.trim()) return negative.value;
+  const emptied = baseNegative.value && !negativeUnset.value;
+  return emptied || savedRecipe.value?.negative === "" ? "" : null;
+});
 
 /**
  * The LoRAs as a recipe keeps them: by name and strength, not by slot.
@@ -3148,11 +3799,12 @@ const savedReasonId = useId();
  */
 const thisSave = computed(() => ({
   prompt: prompt.value,
-  negative: negative.value,
+  negative: recipeNegative.value,
   loras: recipeLoras.value,
   overrides: Object.fromEntries(
     recipeOverrides.value.map((row) => [row.address, row.value]),
   ),
+  models: recipeModels.value,
 }));
 
 /**
@@ -3194,7 +3846,7 @@ watch(
 
 /** The gesture, refused here rather than by a `disabled` nobody can reach. */
 function onSave() {
-  if (keptAs.value || !activeKey.value || submitting.value) return;
+  if (keptAs.value || !activeKey.value || busy.value) return;
   saveOpen.value = true;
 }
 
@@ -3252,18 +3904,29 @@ const loraFits = computed(() => {
   // (A LoRA with no base model recorded narrows nothing, so it stays.)
   const known = loras.some((lora) => lora.base_model_family);
   const unread = (entry) => known && !entry.checkpoint?.base_model_family;
+  // One workflow redraws every face, so it has to fit every person's LoRA.
+  const shared = (entry) =>
+    Object.values(faceLoras).every((theirs) => cardFits(entry.card, theirs));
+  const offered = [...fits.match, ...fits.unknown.filter((entry) => !unread(entry))];
   return {
     loras,
     ...fits,
-    unknown: fits.unknown.filter((entry) => !unread(entry)),
+    match: fits.match.filter(shared),
+    unknown: fits.unknown.filter((entry) => !unread(entry) && shared(entry)),
     unread: fits.unknown.filter(unread),
+    unshared: offered.filter((entry) => !shared(entry)),
   };
 });
 
+const NO_SHARED_DETAILER =
+  "No face detailer fits every picked person's LoRA. Pick faces whose people have LoRAs for the same base model.";
 /** What the narrowing left out, said rather than hidden without a word. */
 const loraFitNote = computed(() => {
   const fits = loraFits.value;
   if (!fits) return "";
+  if (fits.unshared.length && !fits.match.length && !fits.unknown.length) {
+    return NO_SHARED_DETAILER;
+  }
   if (!attachedLoras.value.length) {
     return `No LoRA is attached to ${loraSource.value.name}. Assign one from the Models shelf, or add one below.`;
   }
@@ -3279,6 +3942,9 @@ const loraFitNote = computed(() => {
   const parts = [];
   if (fits.clash.length) {
     parts.push(`${fits.clash.length} for another base model`);
+  }
+  if (fits.unshared.length) {
+    parts.push(`${fits.unshared.length} that do not fit every face's LoRA`);
   }
   if (fits.unread.length) {
     parts.push(`${fits.unread.length} whose base model is not known`);
@@ -3302,6 +3968,14 @@ const loraFitNote = computed(() => {
  * nothing free matches, is left be.
  */
 function followLora(key) {
+  const own = cards.value.find((entry) => entry.id === key);
+  faceOwn.forEach(({ lora }, index) => {
+    if (!lora || !own) return;
+    const [fit] = fitWorkflows([own], lorasOfFace(index), [], DETAILER_TYPES).match;
+    if (fit && !fit.loras.some((entry) => entry.sha256 === lora.sha256)) {
+      lora.sha256 = fit.loras[0].sha256;
+    }
+  });
   const row = addedLoras.value[0];
   const entry = loraFits.value?.match.find((fit) => fit.card.id === key);
   if (!row || !entry || entry.loras.some((lora) => lora.sha256 === row.sha256)) return;
@@ -3532,7 +4206,7 @@ const MAX_TRIGGER_BUTTONS = 3;
  * word the prompt (which can be set here) lacks. Empty is no line at all.
  */
 const triggerAdds = computed(() => {
-  if (promptUnset.value) return [];
+  if (promptUnset.value || severalFaces.value) return [];
   const missing = personTriggers.value.filter(
     (trigger) => !namesWord(prompt.value, trigger.word),
   );
@@ -3737,7 +4411,11 @@ const setOptions = computed(() => [
  * nothing (the server skips it), so neither is offered.
  */
 const fromPerson = computed(() => loraSource.value?.entityType === "character");
-const targetKey = ref(fromPerson.value ? `character:${loraSource.value.entityId}` : "");
+const targetKey = ref(
+  fromPerson.value && !severalFaces.value
+    ? `character:${loraSource.value.entityId}`
+    : "",
+);
 const targetOptions = computed(() => {
   const people = entityLists.characters.map((row) => ({ id: row.id, name: row.name }));
   const own = Number(loraSource.value?.entityId);
@@ -3746,6 +4424,15 @@ const targetOptions = computed(() => {
     people.unshift({ id: own, name: loraSource.value.name });
   }
   return [
+    // Several people in one picture: it is filed where the original is.
+    ...(severalFaces.value
+      ? [
+          {
+            value: "",
+            label: stack.value ? "Stacked with the original" : "Beside the original",
+          },
+        ]
+      : []),
     ...entityLists.pictureSets
       .filter((row) => !row.reference_character && !row.locked)
       .map((row) => ({ value: `set:${row.id}`, label: row.name, group: "Sets" })),
@@ -3777,7 +4464,8 @@ const loraPeople = computed(() => {
     }
   }
   const ids = new Set();
-  for (const row of [...loras.value, ...addedLoras.value]) {
+  const faceRows = faces.value.map((_face, index) => loraOfFace(index)).filter(Boolean);
+  for (const row of [...loras.value, ...addedLoras.value, ...faceRows]) {
     if (row.skipped || !row.sha256 || row.strength === 0) continue;
     // A picked person's row is theirs whatever the shelf read answered.
     if (row.person != null) ids.add(row.person);
@@ -3883,8 +4571,43 @@ const seedError = computed(() => {
   return BigInt(text) > MAX_SEED ? "That is larger than ComfyUI's biggest seed." : "";
 });
 
+/** A refusal that Run ends by itself: each file it names can be uploaded. */
+function onlyNeedsUpload(reason) {
+  return (
+    reason?.code === MISSING_MODELS &&
+    Boolean(reason.models?.length) &&
+    reason.models.every((model) => model.upload_sha256)
+  );
+}
+/**
+ * The LoRAs Run sends to Comfy Cloud before it runs, once each: the missing
+ * ones, and the ones the run would otherwise go ahead without.
+ */
+const toUpload = computed(() => {
+  const files = new Map();
+  for (const note of [...shownRefusals.value, ...bypassed.value]) {
+    for (const model of note.models || []) {
+      if (model.upload_sha256) files.set(model.upload_sha256, model.file);
+    }
+  }
+  return files;
+});
+/** Whether every upload in `sending` was asked for, so the wait can end. */
+let allAsked = false;
+
+const uploadNote = computed(() => {
+  const names = [...(sending.value || new Map()).values()].map(loraStem).join(", ");
+  return names
+    ? `Uploading ${names} to Comfy Cloud. The run starts when it is there. Closing this window stops the run, not the upload.`
+    : "";
+});
+
 const runBlocker = computed(() => {
-  if (!activeKey.value) return "Choose a workflow first.";
+  if (!activeKey.value) {
+    return loraFitNote.value === NO_SHARED_DETAILER
+      ? NO_SHARED_DETAILER
+      : "Choose a workflow first.";
+  }
   if (seedError.value) return seedError.value;
   if (!Number.isInteger(count.value) || count.value < 1 || count.value > MAX_COUNT)
     return `Between 1 and ${MAX_COUNT} runs at a time.`;
@@ -3892,13 +4615,18 @@ const runBlocker = computed(() => {
   if (addedLoras.value.some((row) => !row.sha256)) {
     return "Choose a LoRA for each added row, or remove it.";
   }
+  const bare = severalFaces.value
+    ? faces.value.findIndex((_face, index) => !loraOfFace(index)?.sha256)
+    : -1;
+  if (bare >= 0) return `Face ${bare + 1} has no LoRA to draw it with.`;
   // Before the generic refusal: an empty slot is "no picture yet", said in
   // the words of the slot, and its fix is right there in the Pictures rows.
   if (unfilledInputs.value.length) {
     const titles = unfilledInputs.value.map(inputTitle).join(", ");
     return `Choose a picture for ${titles} first.`;
   }
-  if (reasonsBlock(reasons.value)) return "This run cannot start; see below.";
+  if (reasonsBlock(reasons.value.filter((reason) => !onlyNeedsUpload(reason))))
+    return "This run cannot start; see below.";
   return "";
 });
 /**
@@ -3914,7 +4642,11 @@ const runWait = computed(() => {
   return saving.value ? "Run waits for the save to finish." : "";
 });
 const canRun = computed(
-  () => formRead.value && !saving.value && !runBlocker.value && !submitting.value,
+  () =>
+    formRead.value &&
+    !saving.value &&
+    !runBlocker.value &&
+    !busy.value,
 );
 /** The sentence that says why Run does nothing, wherever it is printed. */
 const runWhyId = computed(() => {
@@ -3931,7 +4663,9 @@ const shownRefusals = computed(() =>
   reasons.value.filter((reason) => reason?.code !== PICTURE_INPUT_UNFILLED),
 );
 /** One list on screen: the refusals first, then what the run will do anyway. */
-const runNotes = computed(() => [...shownRefusals.value, ...bypassed.value]);
+const runNotes = computed(() =>
+  withCloudLoras([...shownRefusals.value, ...bypassed.value]),
+);
 
 // ── The other models (#1850) ──────────────────────────────────────────────
 
@@ -4333,7 +5067,7 @@ function tellSaved(key, savedAs = "") {
  * again and the chips go; prompt, seed, count, people and pictures stay.
  */
 async function saveOver() {
-  if (saving.value || submitting.value || !band.value.count || saveClosed.value) return;
+  if (saving.value || busy.value || !band.value.count || saveClosed.value) return;
   await keep("save", async (key) => {
     await saveWorkflow(key, {
       changes: saveChanges.value,
@@ -4429,7 +5163,7 @@ async function keep(verb, write) {
 
 /** Save as new…: the band becomes its one question, the name. */
 async function askName() {
-  if (saving.value || submitting.value) return;
+  if (saving.value || busy.value) return;
   // The picked checkpoint by the name its picker shows it under.
   const picked = checkpointEdited.value
     ? checkpointOptions.value.find((option) => option.value === checkpointValue.value)
@@ -4457,7 +5191,7 @@ async function backFromName() {
  */
 async function saveAsNew() {
   const name = newName.value.trim();
-  if (saving.value || submitting.value || !name || !band.value.count) return;
+  if (saving.value || busy.value || !name || !band.value.count) return;
   await keep("new", async (key) => {
     const saved = await saveWorkflowAsNew(key, { name, changes: saveChanges.value });
     return {
@@ -4487,7 +5221,7 @@ const stackOffered = computed(
  */
 const setupReady = computed(
   () =>
-    !submitting.value &&
+    !busy.value &&
     !inputsBusy.value &&
     !preflighting.value &&
     Boolean(activeKey.value) &&
@@ -4712,7 +5446,10 @@ async function useSelectionHere(input) {
 const runLabel = computed(() => {
   if (!Number.isInteger(count.value) || count.value < 1) return "Run";
   const planned = plannedRuns.value || count.value;
-  return `Run ${planned}`;
+  if (severalFaces.value) {
+    return `Detail ${faces.value.length} faces${planned > 1 ? `, ${planned} times` : ""}`;
+  }
+  return toUpload.value.size ? `Upload and run ${planned}` : `Run ${planned}`;
 });
 
 /** The body both the pre-flight and the run take, so the two never disagree. */
@@ -4815,8 +5552,18 @@ function runBody() {
     body.target = activeKey.value;
     // The Edit tab's selection rides along, on its one picture: the server
     // puts it in that picture's alpha, the MASK its loader hands on.
-    if (props.source?.selection && pictureIds.value.length === 1) {
-      body.selection = props.source.selection;
+    if (severalFaces.value) {
+      body.faces = faces.value.map((_face, index) => faceBody(index));
+    } else if (props.source?.selection && pictureIds.value.length === 1) {
+      body.selection = faceDetail.value
+        ? blendedSelection(props.source.selection, faceBlendPxValue.value)
+        : props.source.selection;
+      const expression = faceDetail.value ? expressionOf(0) : "";
+      if (expression) body.expression = expression;
+    }
+    // Then (Detail face on a skin-detail result): the result's skin detail is drawn on each output.
+    if (props.source?.skinDetail) {
+      body.skin_detail = JSON.stringify(props.source.skinDetail);
     }
     // A picture's own recipe again ("Run recipe", "Make more like these…" on
     // one): the picture is the run's output, so its picture input is what the
@@ -4942,6 +5689,8 @@ function loraRow(slot, { added = false } = {}) {
     slot.sha256 ||
     (slot.by === "digest" ? graphValue : shelfDigestFor(graphValue));
   const strength = Number(slot.strengths?.model ?? 1);
+  const baseClip =
+    slot.strengths && "clip" in slot.strengths ? slot.strengths.clip : undefined;
   return {
     key: `${slot.field}@${slot.node_id}`,
     node_id: String(slot.node_id),
@@ -4952,10 +5701,10 @@ function loraRow(slot, { added = false } = {}) {
     skipped: false,
     baseSha: sha256,
     baseStrength: strength,
-    // Only a loader read off the workflow's chain says its CLIP strength,
-    // and whether the graph had it as one number with the model's.
-    baseClip: slot.strengths && "clip" in slot.strengths ? slot.strengths.clip : undefined,
-    clipTied: Boolean(slot.strengths?.tied),
+    // Only a loader read off the workflow's chain says whether the graph had
+    // CLIP as one number with the model's; a picture's slots give just the two.
+    baseClip,
+    clipTied: slot.strengths?.tied ?? baseClip === slot.strengths?.model,
     sha256,
     strength,
   };
@@ -5001,6 +5750,7 @@ const bypassedFiles = computed(
       bypassed.value
         .filter((note) => note.code === LORAS_BYPASSED)
         .flatMap((note) => note.models || [])
+        .filter((model) => !model?.upload_sha256)
         .map((model) => loraBase(model?.file)),
     ),
 );
@@ -5026,7 +5776,9 @@ function loraFlag(row) {
   if (row.added || row.skipped) return "";
   const file = loraBase(row.graphValue);
   if (file && bypassedFiles.value.has(file)) {
-    return "Not in this ComfyUI. The run leaves this loader out.";
+    return onComfyCloud.value
+      ? "Not on Comfy Cloud. The run leaves this loader out."
+      : "Not in this ComfyUI. The run leaves this loader out.";
   }
   if (!row.baseSha && row.graphValue && row.sha256 === row.baseSha) {
     return "Not on your model shelf: PixlStash cannot identify this file.";
@@ -5051,7 +5803,7 @@ function focusLoraRow(key, which) {
  * as left out instead.
  */
 async function skipGraphLora(row) {
-  if (row.added || submitting.value) return;
+  if (row.added || busy.value) return;
   row.skipped = true;
   loraLive.value = `${rowName(row)} is removed. Put back is on the same row.`;
   await focusLoraRow(row.key, "back");
@@ -5377,6 +6129,27 @@ async function loadLoraSource() {
         ),
       ]
     : [];
+  await loadFaceLoras();
+}
+
+/** Detail faces: the LoRAs of the other faces' people, the first one picked. */
+async function loadFaceLoras() {
+  const others = [...new Set(faces.value.map((face) => face.personId))].filter(
+    (id) => id != null && id !== fixedPerson.value?.id,
+  );
+  await Promise.all(
+    others.map(async (id) => {
+      const kinds = await Promise.all(
+        ["adapter", "unknown"].map((fileKind) =>
+          listAdapters({ fileKind, characterId: Number(id) }),
+        ),
+      );
+      const own = kinds.flat().filter((row) => row?.sha256 && !row.hidden);
+      faceLoras[id] = own;
+      const first = faces.value.findIndex((face) => face.personId === id);
+      if (own.length) faceOwn[first].lora = addedRow(own[0].sha256, 1, Number(id));
+    }),
+  );
 }
 
 /**
@@ -5590,9 +6363,110 @@ async function runPreflight() {
 watch(
   () => tasksStore.downloadsLanded,
   () => {
-    if (!submitting.value) void runPreflight();
+    if (!busy.value) void runPreflight();
   },
 );
+
+/** Ask about the form as it is now; false when the answer is not known. */
+async function checkNow(files) {
+  do await runPreflight();
+  // Overtaken by an edit's own ask, whose answer is not awaited here.
+  while (preflighting.value && sending.value === files);
+  return inputsKey.value === activeKey.value && !preflightError.value;
+}
+const NOT_CHECKED = "PixlStash could not check this run. Press Run to retry.";
+
+/** Start the uploads this run needs; `runWhenSent` runs it once they land. */
+async function sendLoras() {
+  const files = new Map(toUpload.value);
+  sending.value = files;
+  allAsked = false;
+  submitError.value = "";
+  // The list on screen may be from before the last edit. What is sent is what
+  // the run needs now, and never a file the window did not name.
+  const checked = await checkNow(files);
+  if (sending.value !== files) return;
+  const needed = toUpload.value;
+  const unnamed = [...needed.keys()].some((sha256) => !files.has(sha256));
+  if (!checked || runBlocker.value || unnamed) {
+    sending.value = null;
+    if (!checked) submitError.value = NOT_CHECKED;
+    else if (unnamed) {
+      submitError.value =
+        "The files to upload have changed. Check the names above, then press Run again.";
+    }
+    return;
+  }
+  for (const sha256 of files.keys()) if (!needed.has(sha256)) files.delete(sha256);
+  try {
+    for (const sha256 of files.keys()) {
+      if (tasksStore.runningUpload(sha256)) continue;
+      const upload = await uploadCloudLora(sha256);
+      if (sending.value !== files) return;
+      tasksStore.uploadStarted(upload);
+    }
+  } catch (err) {
+    if (sending.value !== files) return;
+    sending.value = null;
+    submitError.value = errorMessage(err, "Could not upload to Comfy Cloud.");
+    return;
+  }
+  allAsked = true;
+  await runWhenSent();
+}
+
+/**
+ * Run once every LoRA sent is there, as each poll lists the uploads. The
+ * pre-flight has the last word: a poll asked before the upload began does not
+ * list it, and the server still says it is on its way.
+ */
+async function runWhenSent() {
+  const files = sending.value;
+  if (!files || !allAsked) return;
+  const uploads = tasksStore.cloudUploads.filter((u) => files.has(u.sha256));
+  if (uploads.some((u) => u.status === "running")) return;
+  const failed = uploads.find(
+    (u) =>
+      u.status !== "done" &&
+      !uploads.some((o) => o.sha256 === u.sha256 && o.status === "done"),
+  );
+  if (failed) {
+    sending.value = null;
+    submitError.value =
+      failed.status === "cancelled"
+        ? "The upload was cancelled, so nothing was run."
+        : `Nothing was run: ${failed.error || "the upload failed."}`;
+    void runPreflight();
+    return;
+  }
+  if (preflighting.value) return;
+  const checked = await checkNow(files);
+  if (sending.value !== files) return;
+  if (checked && reasons.value.some((r) => r.code === MODELS_DOWNLOADING)) return;
+  sending.value = null;
+  // Not asked, so not known to be there: the owner presses Run again.
+  if (!checked) {
+    submitError.value = NOT_CHECKED;
+  } else if (toUpload.value.size) {
+    submitError.value = "Comfy Cloud has the file but does not list it yet. Try again in a moment.";
+  } else {
+    await submit();
+  }
+}
+watch(() => tasksStore.cloudUploads, runWhenSent);
+// Another workflow in the picker: this run is no longer the one pressed.
+watch(activeKey, () => {
+  sending.value = null;
+});
+/** Closed, or another account signed in: nobody here pressed Run. */
+function dropSending() {
+  sending.value = null;
+}
+const unsubscribeSessionReset = onSessionReset(dropSending);
+onBeforeUnmount(() => {
+  dropSending();
+  unsubscribeSessionReset();
+});
 
 async function load() {
   const ask = ++readAsk;
@@ -5656,15 +6530,20 @@ async function load() {
     layOwn();
     formKey.value = key;
     addedAtOpen.value = addedSignature.value;
+    facesAtOpen.value = faceSignature.value;
     applySavedRecipe();
     destinationSetId.value =
       loraSource.value?.entityType === "set"
         ? String(loraSource.value.entityId)
-        : readLastSet() ||
-          (props.context?.set_id ? String(props.context.set_id) : "");
+        : readLastSet() || viewedSet();
     // Both branches need the names: one to pick a set, the other to say which
     // one the output is going into.
-    void entityLists.refresh("sets");
+    const known = entityLists.pictureSets;
+    void entityLists.refresh("sets").then(() => {
+      // A read that failed leaves the old list, which says nothing about what
+      // is gone.
+      if (entityLists.pictureSets !== known) dropDeletedSet();
+    });
     await runPreflight();
   } catch (err) {
     if (mine()) {
@@ -5717,12 +6596,28 @@ function applySavedRecipe() {
   }
 }
 
+/** The set the popup was opened from, or "" for none. */
+function viewedSet() {
+  return props.context?.set_id ? String(props.context.set_id) : "";
+}
+
 function readLastSet() {
   try {
     return window.localStorage?.getItem(LAST_SET_KEY) || "";
   } catch {
     return "";
   }
+}
+
+/**
+ * The last set may have been deleted since. The menu would show nothing while
+ * the run still asked for it, so it falls back as if none was remembered.
+ */
+function dropDeletedSet() {
+  const last = readLastSet();
+  if (!last || destinationSetId.value !== last) return;
+  if (entityLists.pictureSets.some((row) => String(row.id) === last)) return;
+  destinationSetId.value = viewedSet();
 }
 
 function rememberSet(value) {
@@ -5734,7 +6629,8 @@ function rememberSet(value) {
 }
 
 /**
- * Close, unless a run or a band save is out: either is this popup's work, and
+ * Close, unless a run or a band save is out (an upload is not: closing ends
+ * the wait for it, and with it the run): either is this popup's work, and
  * closing over it would leave its answer nowhere to land. Every close is made
  * here but the run's own, which is that answer. True when it closed.
  */
@@ -5784,6 +6680,22 @@ function onEscape(event) {
 }
 
 /**
+ * Enter runs the faces, as their button says, also once something is set: the
+ * popup is persistent then, which suppresses `AppDialog`'s own accept. Where
+ * the key already means something, it keeps that: in a field being typed in it
+ * commits the value. A slider or a checkbox has no use for it, so it runs.
+ */
+function onEnter(event) {
+  if (!severalFaces.value || !dirty.value || event.defaultPrevented) return;
+  if (event.ctrlKey || event.metaKey || event.altKey || event.shiftKey) return;
+  const taken =
+    "input:not([type='range']):not([type='checkbox']), textarea, select, button, a[href], summary, [role='textbox'], [role='combobox'], [role='listbox'], [role='menu']";
+  if (event.target instanceof Element && event.target.closest(taken)) return;
+  event.preventDefault();
+  void submit();
+}
+
+/**
  * The desktop shell's bridge, when there is one: its window opens ComfyUI's
  * plain `http:` only through `desktop:openComfyui`, as on the Workflow tab.
  */
@@ -5796,10 +6708,12 @@ const filterStore = useFilterStore();
 // (`open_run.js`), so the link would open whatever ComfyUI had last.
 const { canOpenComfyui, comfyuiOpensNoRuns, comfyuiDown, comfyuiDownReason } =
   useComfyuiOpen();
+const onComfyCloud = computed(() => isComfyCloud(filterStore.comfyuiUrl));
 const opening = ref(false);
 const openError = ref("");
 /** Why Open in ComfyUI does nothing, or "". */
 const openRefusal = computed(() => {
+  if (severalFaces.value) return "Opens one face at a time. Pick one to open it there.";
   if (comfyuiDown.value) return `${comfyuiDownReason.value}.`;
   if (comfyuiOpensNoRuns.value) {
     return "Update the ComfyUI-PixlStash nodes in ComfyUI, then restart it, to open a run there.";
@@ -5867,6 +6781,10 @@ async function openInComfyui() {
 
 async function submit() {
   if (!canRun.value) return;
+  if (toUpload.value.size) {
+    await sendLoras();
+    return;
+  }
   submitting.value = true;
   submitError.value = "";
   try {
@@ -6042,6 +6960,253 @@ void load();
   align-items: start;
 }
 
+/* Several faces, at the lg width: the list of faces under the picture, and the
+   run's own settings under the form, beside whatever is left of the list. */
+.rund-task--several {
+  grid-template-columns: 232px minmax(0, 1fr);
+  grid-template-rows: auto 1fr;
+}
+
+.rund-task--several .rund-task-side {
+  grid-row: 1 / span 2;
+}
+
+.rund-task--several .rund-task-img {
+  max-width: 198px;
+}
+
+.rund-task--several .rund-task-fields {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+}
+
+/* The person and their LoRA share a row; everything else takes its own. */
+.rund-task--several .rund-task-fields > :not(.rund-f--half) {
+  grid-column: 1 / -1;
+}
+
+.rund-task-run {
+  grid-column: 1 / -1;
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: var(--space-5) var(--space-4);
+}
+
+/* Count as narrow as the LoRA's strength, the destination all the rest. */
+.rund-task--several .rund-task-run {
+  grid-column: 2;
+  grid-template-columns: var(--rund-strength-w) minmax(0, 1fr);
+}
+
+.rund-task--several .rund-task-run > .rund-f--3 {
+  grid-column: auto;
+}
+
+.rund-task--several .rund-task-run > .rund-f--4 {
+  grid-column: 1 / -1;
+}
+
+/* Redraw strength and Edge blend, what they change, and the one button that
+   copies both: a box, so it is plain what "both" is. */
+.rund-both {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-4);
+  padding: var(--space-4);
+  border: 1px solid rgb(var(--v-theme-border));
+  border-radius: var(--radius-md);
+}
+
+.rund-both-body {
+  display: flex;
+  align-items: center;
+  gap: var(--space-5);
+}
+
+.rund-both-sliders {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  gap: var(--space-4);
+  min-width: 0;
+}
+
+.rund-both-foot {
+  display: flex;
+  align-items: center;
+  gap: var(--space-3);
+  padding-top: var(--space-4);
+  border-top: 1px solid rgb(var(--v-theme-divider));
+}
+
+.rund-both-key {
+  font-size: var(--text-2xs);
+  color: rgba(var(--v-theme-on-surface), var(--opacity-text-secondary));
+  white-space: nowrap;
+}
+
+.rund-close {
+  position: relative;
+  display: block;
+  flex: none;
+  width: 128px;
+  aspect-ratio: 4 / 3;
+  border: 1px solid rgb(var(--v-theme-border));
+  border-radius: var(--radius-md);
+  overflow: hidden;
+}
+
+/* The whole picture behind a window: placed by `cropStyle`. */
+.rund-crop {
+  position: absolute;
+  max-width: none;
+}
+
+/* Seven rows and half of the eighth, cut off on purpose: the list goes on.
+   Its bar is the bounded list's grey one (visual-language.md, Scrollbars),
+   set here because the desktop app's own is amber. */
+.rund-faces {
+  --rund-face-row-h: 44px;
+  display: flex;
+  flex-direction: column;
+  max-height: calc(7.5 * var(--rund-face-row-h) + 2px);
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  border: 1px solid rgb(var(--v-theme-border));
+  border-radius: var(--radius-md);
+  scrollbar-width: thin;
+  scrollbar-color: rgba(var(--v-theme-on-surface), 0.4) transparent;
+}
+
+.rund-faces:hover {
+  scrollbar-color: rgba(var(--v-theme-on-surface), 0.55) transparent;
+}
+
+.rund-face-row {
+  position: relative;
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: var(--space-3);
+  box-sizing: border-box;
+  height: var(--rund-face-row-h);
+  padding: 0 var(--space-3);
+  border: 1px solid transparent;
+  border-bottom-color: rgb(var(--v-theme-divider));
+  background: transparent;
+  color: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+
+.rund-face-row:last-child {
+  border-bottom-color: transparent;
+}
+
+/* Pointed at here or on the picture: the two light up together. */
+.rund-face-row--pointed {
+  background: var(--hover-wash);
+}
+
+.rund-face-row[aria-selected="true"] {
+  background: var(--active-wash);
+}
+
+/* Not a box-shadow: App.css takes that off a button focused by the mouse. */
+.rund-face-row[aria-selected="true"]::after {
+  content: "";
+  position: absolute;
+  inset: -1px auto -1px -1px;
+  width: 2px;
+  background: var(--active-bar);
+}
+
+.rund-face-row--pointed[aria-selected="true"] {
+  background:
+    linear-gradient(var(--hover-wash), var(--hover-wash)),
+    linear-gradient(var(--active-wash), var(--active-wash));
+}
+
+/* A face's place in the run: a plain digit, the open one's an olive pill. */
+.rund-face-n {
+  flex: none;
+  min-width: var(--space-5);
+  padding: 0 var(--space-2);
+  box-sizing: border-box;
+  border-radius: var(--radius-pill);
+  color: rgba(var(--v-theme-on-surface), var(--opacity-text-secondary));
+  font-size: var(--text-2xs);
+  font-weight: var(--weight-semibold);
+  line-height: var(--space-5);
+  text-align: center;
+}
+
+.rund-face-row[aria-selected="true"] .rund-face-n {
+  background: rgb(var(--v-theme-dark-surface-primary));
+  color: rgb(var(--v-theme-dark-surface));
+}
+
+/* From ten faces on, every digit takes two digits' room, so the pictures stay
+   in one line down the list. */
+.rund-faces:has(.rund-face-row:nth-child(10)) .rund-face-n {
+  min-width: calc(2ch + 2 * var(--space-2));
+}
+
+.rund-face-pic {
+  position: relative;
+  flex: none;
+  width: var(--control-h-bar);
+  height: var(--control-h-bar);
+  border-radius: var(--radius-sm);
+  background: rgb(var(--v-theme-input-background));
+  overflow: hidden;
+}
+
+.rund-face-text {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  min-width: 0;
+  line-height: var(--leading-tight);
+}
+
+.rund-face-name {
+  font-size: var(--text-sm);
+  font-weight: var(--weight-medium);
+}
+
+.rund-face-sub {
+  font-size: var(--text-2xs);
+  color: rgba(var(--v-theme-on-surface), var(--opacity-text-secondary));
+}
+
+.rund-face-name,
+.rund-face-sub {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* A typed expression reads brighter than "expression kept". */
+.rund-face-sub--set {
+  color: rgb(var(--v-theme-on-surface));
+}
+
+.rund-face-changes {
+  display: flex;
+  flex: none;
+  flex-direction: column;
+  align-items: flex-end;
+  font-family: var(--font-mono);
+  font-size: var(--text-xs);
+  line-height: var(--leading-tight);
+}
+
+.rund-face-of {
+  flex: none;
+  font-size: var(--text-xs);
+}
+
 .rund-task-side {
   display: flex;
   flex-direction: column;
@@ -6069,6 +7234,22 @@ void load();
   position: absolute;
   border: 2px solid var(--active-bar);
   border-radius: var(--radius-sm);
+}
+
+/* The faces not open, as the lightbox draws a face not picked: a light line
+   with a dark one round it shows on any picture. */
+.rund-task-box--other {
+  border: 1px solid rgba(var(--v-theme-on-dark-surface), 0.8);
+  box-shadow: 0 0 0 1px rgb(var(--v-theme-dark-surface));
+}
+
+.rund-task--several .rund-task-box--pointed {
+  background: rgba(var(--v-theme-on-dark-surface), 0.28);
+}
+
+/* Edge blend's reach: where the redraw is half faded out. */
+.rund-task-box--fade {
+  border-style: dashed;
 }
 
 .rund-task-fields {

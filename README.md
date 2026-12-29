@@ -512,7 +512,7 @@ Edit the file and restart the server to apply changes.
 | `require_local_for_write` | `true` | When `true`, full login (username/password and ALL-scope tokens) is only permitted from local network addresses (RFC 1918 / loopback). READ-only share tokens are always accepted from any IP. Set to `false` to allow full login from any IP. |
 | `trusted_proxies` | `[]` | List of proxy IP addresses whose `X-Forwarded-For` header should be trusted for real-client-IP detection. See [Sharing and remote access](#sharing-and-remote-access) below. |
 
-At startup the server detects its own LAN IP and automatically allows it on any port. This means the Vite dev server works over LAN (`http://<lan-ip>:5173` → `http://<lan-ip>:9537`) without any extra configuration, as long as network access is enabled via `host`.
+At startup the server detects its own LAN IP and automatically allows it on any port. This means the Vite dev server works over LAN (`http://<lan-ip>:5173` → `http://<lan-ip>:9537`) without any extra configuration, as long as network access is enabled via `host` and the dev server is started with `npm run dev -- --host` (it listens on localhost only by default).
 
 Use `cors_origins` only if you need to allow origins on a different machine entirely.
 
@@ -557,6 +557,12 @@ Example:
 > **Warning:** Only add addresses you control to `trusted_proxies`. Trusting an
 > untrusted address allows that host to spoof any client IP, bypassing the local
 > network restriction entirely.
+
+Emptying or restoring the Scrapheap and restoring a snapshot answer only when
+the work is done, which can take minutes. Set the proxy's read timeout to allow
+for that (nginx's `proxy_read_timeout` defaults to 60 seconds). If the proxy
+gives up first, the browser shows an error but the server still finishes the
+work; refresh the page to see the result.
 
 ### SSL / HTTPS
 
@@ -996,10 +1002,14 @@ certificate out of your `server-config.json`, the same file the server reads,
 so it keeps working if you change any of them. If you have **Require SSL** on,
 it connects over https and trusts PixlStash's own self-signed certificate.
 The desktop app keeps a separate `server-config.json`, and its shim passes that
-path with `--server-config`; point a hand-written config at it the same way. Pass `--url` (or set `PIXLSTASH_URL`) only to point it at
-a different machine. **Do not copy the address out of the desktop app's
-window** - that is an ephemeral port the desktop shell picks afresh on every
-launch, so it stops resolving the next time PixlStash starts.
+path with `--server-config`; point a hand-written config at it the same way.
+Beside that file PixlStash records its address each time it starts, and
+`pixlstash-mcp` uses that address first. So the agent reaches the desktop app
+without remote access turned on, and a server started with `PIXLSTASH_HOST` or
+`PIXLSTASH_PORT`. Pass `--url` (or set
+`PIXLSTASH_URL`) only to point it at a different machine. **Do not copy the
+address out of the desktop app's window** - its port can change between
+launches, so a copied address can stop working the next time PixlStash starts.
 
 **Desktop app:** you do not need to install anything. Turn on **Shell command**
 in Settings and the app puts both `pixlstash` and `pixlstash-mcp` on your PATH,
@@ -1100,10 +1110,12 @@ them: a ComfyUI workflow draws **character sheets**, one picture with four
 passport photos and two body photos of the same person, and the sheets you keep
 are cut into six pictures each. The Sheets step has two modes, **Text** and
 **Reference and text**, and each lists only the workflows that can draw a sheet
-in it. PixlStash ships six that can: `Qwen-Image 2.1 Sheet`,
-`FLUX.2 Klein 9B Sheet` and `MiniMax H3 Image Sheet (PixlStash)`, each with a
-`from Reference` twin. Your own workflow is listed too once it meets the
-rules below. Add it from Workflows (drop the `.json` on the screen) first.
+in it. PixlStash ships six that can: `Qwen-Image 2.1 Sheet` and
+`FLUX.2 Klein 9B Sheet`, each with a `from Reference` twin, and
+`MiniMax H3 Image T2I (PixlStash)` with
+`MiniMax H3 Image Sheet from Reference (PixlStash)`. Your own workflow is
+listed too once it meets the rules below. Add it from Workflows (drop the
+`.json` on the screen) first.
 Only MOSS-Image's text sheets have been probed for how well they hold the
 layout; the other models' sheets, and every sheet drawn from a reference, have
 not.

@@ -69,6 +69,7 @@ def test_helper_sends_a_revalidate_always_cache_control(tmp_path):
     assert "no-cache" in resp.headers["cache-control"]
     assert resp.headers.get("etag")
     assert resp.headers.get("last-modified")
+    assert resp.headers["x-content-type-options"] == "nosniff"
 
 
 def test_helper_answers_a_matching_if_none_match_with_304(tmp_path):
@@ -220,6 +221,21 @@ def _link_face(server, pic_id, char_id):
     server.vault.db.run_task(_add)
 
 
+def test_a_picture_thumbnail_is_sent_with_nosniff():
+    """GET /pictures/thumbnails/{id}.webp, the grid's thumbnail."""
+    temp_dir, client, server = _setup()
+    try:
+        pic_id = _import_one_picture(client)
+
+        resp = client.get(f"/pictures/thumbnails/{pic_id}.webp")
+        assert resp.status_code == 200, resp.text
+        assert resp.headers["x-content-type-options"] == "nosniff"
+    finally:
+        server.close()
+        temp_dir.cleanup()
+        gc.collect()
+
+
 def test_character_thumbnail_revalidates_instead_of_going_stale():
     """GET /characters/{id}/thumbnail - the route the sidebar polls."""
     temp_dir, client, server = _setup()
@@ -300,6 +316,13 @@ def test_picture_set_thumbnail_revalidates_instead_of_going_stale():
         regenerated = client.get(f"/picture_sets/{set_id}/thumbnail")
         assert regenerated.status_code == 200
         assert Image.open(io.BytesIO(regenerated.content)).size == (256, 256)
+
+        # A collage cached before version 23 can hold a picture read in the
+        # wrong colours, so it is drawn again too.
+        _age_the_cached_thumbnail(server, "set_thumbnails", f"picture_set_{set_id}", 22)
+        redrawn = client.get(f"/picture_sets/{set_id}/thumbnail")
+        assert redrawn.status_code == 200
+        assert Image.open(io.BytesIO(redrawn.content)).size == (256, 256)
     finally:
         server.close()
         temp_dir.cleanup()

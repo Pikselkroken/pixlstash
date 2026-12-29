@@ -33,7 +33,6 @@ command undoes.
 from __future__ import annotations
 
 import json
-import ntpath
 import os
 import shutil
 import sqlite3
@@ -55,6 +54,7 @@ from pixlstash.trusted_sqlite import create_private_temp_file
 from pixlstash.services.library_backup_service import (
     human_bytes,
 )
+from pixlstash.utils.atomic_write import replace_file, write_json_atomic
 from pixlstash.utils.system_utils import space_shortfall
 from pixlstash.utils.sqlite_uri import sqlite_file_uri
 
@@ -138,6 +138,9 @@ class RestorePlan:
     preserved_dir: str
     other_libraries: int
     space_warning: Optional[str] = None
+    #: How many files the manifest says the archive holds; None for a backup
+    #: whose manifest does not record it.
+    file_count: Optional[int] = None
 
     @property
     def preserved_config(self) -> str:
@@ -200,13 +203,18 @@ def _safe_member_target(member: tarfile.TarInfo, root: str) -> Optional[str]:
     the one exception: the extraction creates parents itself, so they carry no
     information and are simply not written.
 
+    A hard link among the library files passes; what it links to is judged by
+    :func:`_extract`, which knows what is already unpacked.
+
     Raises:
-        RestoreError: The member is unsafe (absolute, traversing, or not a
-            regular file) or is not something a backup archive contains.
+        RestoreError: The member is unsafe (absolute, traversing, or neither a
+            regular file nor such a hard link) or is not something a backup
+            archive contains.
     """
-    # Windows-authored archives can carry backslashes. Normalise before any
-    # check, so traversal is evaluated against the name that will be used.
-    name = member.name.replace("\\", "/")
+    # What steers a path here: on Windows a backslash separates folders, elsewhere
+    # it is a character of the name. Normalise before any check, so traversal is
+    # evaluated against the name that will be used.
+    name = member.name.replace(os.sep, "/")
     while name.startswith("./"):
         name = name[2:]
     if not name or name != os.path.normpath(name).replace(os.sep, "/"):
@@ -217,22 +225,22 @@ def _safe_member_target(member: tarfile.TarInfo, root: str) -> Optional[str]:
         raise RestoreError(
             f"Refusing archive member outside the archive: {member.name}"
         )
-    # Checked on every platform, not just Windows, and deliberately so. A
-    # component like `C:evil` makes `os.path.join` discard everything to its
-    # left *on Windows only*, so a POSIX-only gate would never see the escape
-    # it causes. Refusing it everywhere makes the Linux suite proof about the
-    # Windows behaviour, and no backup this writes ever contains one.
-    if any(ntpath.splitdrive(part)[0] for part in name.split("/")):
+    # A component like `C:evil` makes `os.path.join` discard everything to its
+    # left on Windows. Elsewhere it is an ordinary name (a folder called "9:16")
+    # and `splitdrive` finds no drive. The suite runs this with Windows' own path
+    # module, so the refusal is proved on Linux too.
+    if any(os.path.splitdrive(part)[0] for part in name.split("/")):
         raise RestoreError(
             f"Refusing archive member with a drive-qualified name: {member.name}"
         )
 
     if member.isdir():
         return None
-    if not member.isreg():
-        # Symlinks, hardlinks, devices and fifos. A backup writes none of them
+    if not member.isreg() and not (member.islnk() and name.startswith(_IMAGES_PREFIX)):
+        # Symlinks, devices and fifos. A backup writes none of them
         # (library_backup_service refuses them on the way in), so one here means
-        # the archive was built or edited by something else.
+        # the archive was built or edited by something else. The same goes for
+        # a manifest or a database that is a hard link.
         raise RestoreError(f"Refusing non-regular archive member: {member.name}")
 
     if name in (_MANIFEST_NAME, VAULT_FILENAME, _HUB_NAME):
@@ -283,6 +291,8 @@ def _extract(archive: str, scratch: str) -> int:
     staged = os.path.join(scratch, "library")
     os.makedirs(staged, exist_ok=True)
     count = 0
+    # The library files unpacked so far, by member name: all a hard link may name.
+    unpacked: dict[str, str] = {}
     try:
         archive_size = os.path.getsize(archive)
         with open(archive, "rb") as handle:
@@ -314,13 +324,28 @@ def _extract(archive: str, scratch: str) -> int:
                     if target is None:
                         continue
                     os.makedirs(os.path.dirname(target), exist_ok=True)
-                    source = tar.extractfile(member)
-                    if source is None:
-                        raise RestoreError(
-                            f"Could not read {member.name} from {archive}"
-                        )
-                    with source, open(target, "wb") as out:
-                        shutil.copyfileobj(source, out)
+                    if member.islnk():
+                        # PixlStash 2.1.1 and older stored a file's second name
+                        # this way. The linked name is only looked up, never
+                        # used as a path, and the file is copied, not linked.
+                        linked = unpacked.get(member.linkname)
+                        if linked is None:
+                            raise RestoreError(
+                                f"Refusing hard link {member.name} to "
+                                f"{member.linkname}, which is not a library file "
+                                "already unpacked from this archive"
+                            )
+                        shutil.copyfile(linked, target)
+                    else:
+                        source = tar.extractfile(member)
+                        if source is None:
+                            raise RestoreError(
+                                f"Could not read {member.name} from {archive}"
+                            )
+                        with source, open(target, "wb") as out:
+                            shutil.copyfileobj(source, out)
+                        if member.name.startswith(_IMAGES_PREFIX):
+                            unpacked[member.name] = target
                     os.chmod(target, RESTORED_FILE_MODE)
                     count += 1
     except RestoreError:
@@ -356,6 +381,7 @@ def _read_manifest(scratch: str, archive: str) -> dict:
         "picture_count": 0,
         "reference_folders": [],
         "metadata_only": False,
+        "file_count": None,
         **loaded,
     }
     picture_count = manifest["picture_count"]
@@ -381,6 +407,16 @@ def _read_manifest(scratch: str, archive: str) -> dict:
         raise RestoreError(
             f"{archive} has a malformed {_MANIFEST_NAME}: metadata_only is not "
             "true or false."
+        )
+    file_count = manifest["file_count"]
+    if file_count is not None and (
+        isinstance(file_count, bool)
+        or not isinstance(file_count, int)
+        or file_count < 0
+    ):
+        raise RestoreError(
+            f"{archive} has a malformed {_MANIFEST_NAME}: file_count is not a "
+            "whole number of zero or more."
         )
     return manifest
 
@@ -422,8 +458,10 @@ def _assert_server_not_running(hub_path: str) -> None:
 
     The restore moves ``hub.db`` and its WAL sidecar. Doing that under a live
     server hands it a database that is no longer there, and loses whatever the
-    WAL had not yet checkpointed. ``BEGIN IMMEDIATE`` is the cheap, definite
-    test: it takes the write lock the server holds.
+    WAL had not yet checkpointed. An exclusive lock is the test: every open
+    connection to a WAL database keeps a shared lock on the file, so the lock
+    is refused while the server has the hub open, even when it is idle and
+    holds no write lock.
     """
     if not os.path.isfile(hub_path):
         return
@@ -434,7 +472,8 @@ def _assert_server_not_running(hub_path: str) -> None:
             f"Could not check whether {hub_path} is in use: {exc}"
         ) from exc
     try:
-        conn.execute("BEGIN IMMEDIATE")
+        conn.execute("PRAGMA locking_mode=EXCLUSIVE")
+        conn.execute("BEGIN EXCLUSIVE")
         conn.rollback()
     except sqlite3.OperationalError as exc:
         raise RestoreError(
@@ -595,6 +634,7 @@ def plan_restore(
         preserved_dir=os.path.join(config_dir, f"pre-restore-{stamp}"),
         other_libraries=other_libraries,
         space_warning=_space_warning(archive, folder),
+        file_count=manifest["file_count"],
     )
 
 
@@ -860,8 +900,7 @@ def _write_server_config(plan: RestorePlan, preserved: bool) -> None:
     config.pop(RETIRED_RENDER_SWEEP_KEY, None)
     destination = os.path.join(plan.config_dir, SERVER_CONFIG_FILENAME)
     try:
-        with open(destination, "w", encoding="utf-8") as handle:
-            json.dump(config, handle, indent=2)
+        write_json_atomic(destination, config)
     except OSError as exc:
         raise RestoreError(
             f"Could not write {destination}: {exc}. The previous configuration "
@@ -887,6 +926,14 @@ def perform_restore(plan: RestorePlan, scratch: str) -> RestoreResult:
     """
     _announce_start(plan)
     file_count = _extract(plan.archive, scratch)
+    # A plain tar whose tail was overwritten with zeros, no more than the
+    # end-of-archive padding, reads as a complete archive with fewer files.
+    if plan.file_count is not None and file_count < plan.file_count:
+        raise RestoreError(
+            f"Could not read the archive {plan.archive}: it is damaged or cut "
+            f"short ({file_count} of the {plan.file_count} file(s) its manifest "
+            "lists were read)."
+        )
     _require_extracted_members(scratch, plan.archive)
 
     staged_library = os.path.join(scratch, "library")
@@ -895,6 +942,9 @@ def perform_restore(plan: RestorePlan, scratch: str) -> RestoreResult:
         os.path.join(staged_library, VAULT_FILENAME),
     )
 
+    # Checked again: PixlStash may have started while the prompt waited or the
+    # archive unpacked.
+    _assert_server_not_running(os.path.join(plan.config_dir, _HUB_NAME))
     _require_empty_destination(plan.library_folder)
     created_folder = not os.path.isdir(plan.library_folder)
     parent = os.path.dirname(plan.library_folder) or "."
@@ -936,7 +986,7 @@ def perform_restore(plan: RestorePlan, scratch: str) -> RestoreResult:
     staged_hub = _stage_hub_beside_config(scratch, plan)
     preserved = _preserve_current_config(plan)
     try:
-        os.replace(staged_hub, os.path.join(plan.config_dir, _HUB_NAME))
+        replace_file(staged_hub, os.path.join(plan.config_dir, _HUB_NAME))
     except OSError as exc:
         raise RestoreError(
             f"Could not install the restored hub: {exc}. The previous "
@@ -972,9 +1022,15 @@ def _stage_hub_beside_config(scratch: str, plan: RestorePlan) -> str:
     source = os.path.join(scratch, _HUB_NAME)
     # The temp becomes the live hub: created 0600, and owner-only on Windows
     # where the mode means nothing. copyfile rewrites its content in place.
-    handle, temp_path = create_private_temp_file(
-        plan.config_dir, prefix=".pixlstash-hub-", suffix=".tmp"
-    )
+    try:
+        handle, temp_path = create_private_temp_file(
+            plan.config_dir, prefix=".pixlstash-hub-", suffix=".tmp", strict=True
+        )
+    except OSError as exc:
+        raise RestoreError(
+            f"Could not create a private file for the restored hub in "
+            f"{plan.config_dir}: {exc}. Your installation is unchanged."
+        ) from exc
     os.close(handle)
     try:
         shutil.copyfile(source, temp_path)

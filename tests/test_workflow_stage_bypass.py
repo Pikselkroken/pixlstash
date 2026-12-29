@@ -26,6 +26,7 @@ from pixlstash.services.workflow_run_service import (
     skip_requested_stages,
     upscale_model_scale,
 )
+from tests.workflow_graphs import seedvr2_upscale
 
 OBJECT_INFO = json.loads(
     (Path(__file__).parent / "comfyui_object_info_stages.json").read_text()
@@ -329,6 +330,8 @@ def _img2img(graph: dict) -> dict:
 
 
 def test_an_input_resize_is_not_the_upscale_stage():
+    # Nor does the graph upscale already, so a run's added upscale is kept.
+    assert not has_upscale(_img2img(_base()))
     graph = _img2img(_base())
     graph["21"] = {
         "class_type": "ImageScaleBy",
@@ -340,6 +343,111 @@ def test_an_input_resize_is_not_the_upscale_stage():
 
     assert _actions(changes) == {"21": "bypassed"}
     assert graph == _img2img(_base())
+
+
+def test_a_resize_to_another_pictures_size_is_not_the_upscale_stage():
+    """The result fitted back to the input picture's size to be pasted onto it:
+    without the resize the paste is wrong, not smaller."""
+    graph = _img2img(_base())
+    graph["70"] = {"class_type": "GetImageSize", "inputs": {"image": ["60", 0]}}
+    graph["71"] = {
+        "class_type": "ImageScale",
+        "inputs": {"image": ["8", 0], "width": ["70", 0], "height": ["70", 1]},
+    }
+    graph["72"] = {
+        "class_type": "ImageCompositeMasked",
+        "inputs": {"destination": ["60", 0], "source": ["71", 0], "x": 0, "y": 0},
+    }
+    graph["9"]["inputs"]["images"] = ["72", 0]
+    before = copy.deepcopy(graph)
+
+    assert not has_upscale(graph)
+    assert bypass_stage(graph, UPSCALE, OBJECT_INFO) == []
+    assert graph == before
+
+
+def test_a_latent_upscale_of_the_input_is_not_the_upscale_stage():
+    """The sampler reading it joins the group by its latent, and is the only pass."""
+    graph = _img2img(_base())
+    graph["63"] = {
+        "class_type": "LatentUpscaleBy",
+        "inputs": {"samples": ["62", 0], "scale_by": 1.5},
+    }
+    graph["3"]["inputs"]["latent_image"] = ["63", 0]
+    before = copy.deepcopy(graph)
+
+    assert not has_upscale(graph)
+    assert bypass_stage(graph, UPSCALE, OBJECT_INFO) == []
+    assert graph == before
+
+
+def test_a_latent_upscale_before_a_custom_sampler_is_not_the_upscale_stage():
+    """SamplerCustomAdvanced reads its algorithm off KSamplerSelect, which
+    samples nothing: the one pass after the upscale is still the first."""
+    graph = _img2img(_base())
+    graph["63"] = {
+        "class_type": "LatentUpscaleBy",
+        "inputs": {"samples": ["62", 0], "scale_by": 1.5},
+    }
+    graph["64"] = {"class_type": "KSamplerSelect", "inputs": {"sampler_name": "euler"}}
+    graph["3"] = {
+        "class_type": "SamplerCustomAdvanced",
+        "inputs": {"sampler": ["64", 0], "latent_image": ["63", 0]},
+    }
+    before = copy.deepcopy(graph)
+
+    assert not has_upscale(graph)
+    assert bypass_stage(graph, UPSCALE, OBJECT_INFO) == []
+    assert graph == before
+
+
+def test_an_upscale_branch_beside_the_sampled_one_is_the_stage():
+    """A loaded picture upscaled and saved on its own, beside a sampled one."""
+    graph = _base()
+    graph["60"] = {"class_type": "LoadImage", "inputs": {"image": "in.png"}}
+    graph["20"] = {"class_type": "UpscaleModelLoader", "inputs": {"model_name": "x"}}
+    graph["21"] = {
+        "class_type": "ImageUpscaleWithModel",
+        "inputs": {"upscale_model": ["20", 0], "image": ["60", 0]},
+    }
+    graph["25"] = {
+        "class_type": "SaveImage",
+        "inputs": {"filename_prefix": "up", "images": ["21", 0]},
+    }
+
+    assert has_upscale(graph)
+    changes = bypass_stage(graph, UPSCALE, OBJECT_INFO)
+
+    assert _actions(changes)["21"] == "bypassed"
+    assert graph["25"]["inputs"]["images"] == ["60", 0]
+
+
+def test_a_resize_to_the_input_size_sampled_again_is_a_hires_fix():
+    """Sized off a picture, but sampled again: the second pass refines it."""
+    graph = _base()
+    graph["60"] = {"class_type": "LoadImage", "inputs": {"image": "in.png"}}
+    graph["70"] = {"class_type": "GetImageSize", "inputs": {"image": ["60", 0]}}
+    graph["71"] = {
+        "class_type": "ImageScale",
+        "inputs": {"image": ["8", 0], "width": ["70", 0], "height": ["70", 1]},
+    }
+    graph["22"] = {
+        "class_type": "VAEEncode",
+        "inputs": {"pixels": ["71", 0], "vae": ["4", 2]},
+    }
+    graph["23"] = copy.deepcopy(graph["3"])
+    graph["23"]["inputs"]["latent_image"] = ["22", 0]
+    graph["24"] = {
+        "class_type": "VAEDecode",
+        "inputs": {"samples": ["23", 0], "vae": ["4", 2]},
+    }
+    graph["9"]["inputs"]["images"] = ["24", 0]
+    before = copy.deepcopy(graph)
+
+    assert has_upscale(graph)
+    with pytest.raises(LookupError, match=r"node 71 .*node 23"):
+        bypass_stage(graph, UPSCALE, OBJECT_INFO)
+    assert graph == before
 
 
 def test_a_hires_fix_in_pixel_space_refuses():
@@ -373,6 +481,132 @@ def test_a_hires_fix_in_pixel_space_refuses():
     with pytest.raises(LookupError, match=r"node 21 .*node 23"):
         bypass_stage(graph, UPSCALE, OBJECT_INFO)
     assert graph == before
+
+
+def _entry(required: dict, output: str) -> dict:
+    return {
+        "input": {"required": required, "optional": {}},
+        "output": [output],
+        "output_node": False,
+    }
+
+
+# The SeedVR2 pack's upscaler and loaders, which the map above does not have.
+SEEDVR2_PACK_INFO = {
+    **OBJECT_INFO,
+    "SeedVR2LoadDiTModel": _entry({"model": ["COMBO"]}, "SEEDVR2_DIT"),
+    "SeedVR2LoadVAEModel": _entry({"model": ["COMBO"]}, "SEEDVR2_VAE"),
+    "SeedVR2VideoUpscaler": _entry(
+        {
+            "image": ["IMAGE"],
+            "dit": ["SEEDVR2_DIT"],
+            "vae": ["SEEDVR2_VAE"],
+            "seed": ["INT"],
+        },
+        "IMAGE",
+    ),
+}
+
+
+def _seedvr2_pack(graph: dict, image: list) -> dict:
+    """The SeedVR2 pack's upscaler (node 42) reading *image*, with its loaders."""
+    graph["40"] = {"class_type": "SeedVR2LoadDiTModel", "inputs": {"model": "d"}}
+    graph["41"] = {"class_type": "SeedVR2LoadVAEModel", "inputs": {"model": "v"}}
+    graph["42"] = {
+        "class_type": "SeedVR2VideoUpscaler",
+        "inputs": {"image": image, "dit": ["40", 0], "vae": ["41", 0], "seed": 1},
+    }
+    return graph
+
+
+def test_the_seedvr2_packs_upscaler_goes_with_the_stage():
+    graph = _seedvr2_pack(_base(), ["8", 0])
+    graph["9"]["inputs"]["images"] = ["42", 0]
+
+    changes = bypass_stage(graph, UPSCALE, SEEDVR2_PACK_INFO)
+
+    assert _actions(changes) == {"42": "bypassed", "40": "pruned", "41": "pruned"}
+    assert graph == _base()
+
+
+def test_comfyuis_own_seedvr2_pass_refuses():
+    """Its sampler is the upscale, so the stage cannot go without it."""
+    reasons = skip_requested_stages(seedvr2_upscale(), [UPSCALE], OBJECT_INFO)
+
+    assert [r.code for r in reasons] == [STAGE_NOT_SKIPPABLE]
+
+
+def test_a_seedvr2_upscale_of_the_input_refuses_naming_the_upscaler():
+    graph = _seedvr2_pack(_img2img(_base()), ["60", 0])
+    graph["62"]["inputs"]["pixels"] = ["42", 0]
+
+    with pytest.raises(LookupError, match=r"node 42 \(SeedVR2VideoUpscaler\)"):
+        bypass_stage(graph, UPSCALE, SEEDVR2_PACK_INFO)
+
+
+def _dead_second_pass(graph: dict, image: list) -> dict:
+    """A re-encode of *image* and a sampler whose result no output reads."""
+    graph["22"] = {
+        "class_type": "VAEEncode",
+        "inputs": {"pixels": image, "vae": ["4", 2]},
+    }
+    graph["23"] = {
+        "class_type": "KSampler",
+        "inputs": {
+            "model": ["4", 0],
+            "positive": ["6", 0],
+            "negative": ["7", 0],
+            "latent_image": ["22", 0],
+        },
+    }
+    return graph
+
+
+def test_a_sampler_no_output_reads_does_not_refuse_the_upscale():
+    """ComfyUI runs only what an output reads, so a dead branch is no second pass."""
+    graph = _base()
+    graph["20"] = {"class_type": "UpscaleModelLoader", "inputs": {"model_name": "x"}}
+    graph["21"] = {
+        "class_type": "ImageUpscaleWithModel",
+        "inputs": {"upscale_model": ["20", 0], "image": ["8", 0]},
+    }
+    graph["9"]["inputs"]["images"] = ["21", 0]
+    _dead_second_pass(graph, ["21", 0])
+
+    changes = bypass_stage(graph, UPSCALE, OBJECT_INFO)
+
+    assert _actions(changes) == {"21": "bypassed", "20": "pruned"}
+    assert graph["9"]["inputs"]["images"] == ["8", 0]
+
+
+def test_a_sampler_no_output_reads_does_not_hide_the_upscale():
+    """A loaded picture upscaled and saved; the sampler it also feeds is dead."""
+    graph = _base()
+    graph["60"] = {"class_type": "LoadImage", "inputs": {"image": "in.png"}}
+    graph["20"] = {"class_type": "UpscaleModelLoader", "inputs": {"model_name": "x"}}
+    graph["21"] = {
+        "class_type": "ImageUpscaleWithModel",
+        "inputs": {"upscale_model": ["20", 0], "image": ["60", 0]},
+    }
+    graph["9"]["inputs"]["images"] = ["21", 0]
+    _dead_second_pass(graph, ["21", 0])
+
+    assert has_upscale(graph)
+    changes = bypass_stage(graph, UPSCALE, OBJECT_INFO)
+
+    assert _actions(changes) == {"21": "bypassed", "20": "pruned"}
+    assert graph["9"]["inputs"]["images"] == ["60", 0]
+
+
+def test_a_sampler_no_output_reads_does_not_refuse_seedvr2():
+    graph = _seedvr2_pack(_base(), ["8", 0])
+    graph["9"]["inputs"]["images"] = ["42", 0]
+    _dead_second_pass(graph, ["42", 0])
+
+    changes = bypass_stage(graph, UPSCALE, SEEDVR2_PACK_INFO)
+
+    assert _actions(changes) == {"42": "bypassed", "40": "pruned", "41": "pruned"}
+    assert graph["9"]["inputs"]["images"] == ["8", 0]
 
 
 def test_a_graph_that_loops_is_refused_not_crashed():
