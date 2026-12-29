@@ -2580,9 +2580,43 @@ def test_a_reference_cluster_chooses_the_reference_faces(client):
     assert put.json()["picture_ids"] == sorted(b_ids)
     refs = client.get(refs_url).json()["reference_picture_ids"]
     assert set(refs) == set(b_ids) and refs[0] == b_centre
+    # The cluster is the person's reference: a set under them holds exactly it.
+    cluster_set = put.json()["set_id"]
+    members_url = f"{API_PREFIX}/picture_sets/{cluster_set}/members"
+    assert set(client.get(members_url).json()["picture_ids"]) == set(b_ids)
 
     body = client.get(clusters_url).json()
     assert body["reference_cluster"] == sorted(b_ids)
+    assert body["reference_set_id"] == cluster_set
+    assert body["reference_is_cluster"] is True
+    dataset_url = f"{API_PREFIX}/training/dataset?character_id={character_id}"
+    trained = client.get(dataset_url).json()["character"]
+    assert trained["reference_set_id"] == cluster_set
+    assert trained["reference_count"] == len(b_ids)
+    # Renamed, the person's next pick reuses the same set, found by id.
+    char_url = f"{API_PREFIX}/characters/{character_id}"
+    client.patch(char_url, json={"name": "Cluster Ida B"})
+    again = client.put(cluster_url, json={"picture_ids": b_ids})
+    assert again.json()["set_id"] == cluster_set
+    assert body["reference_cluster_set_id"] == cluster_set
+    # A locked cluster set refuses the pick, and nothing changes: an automatic
+    # reference stays automatic.
+    reference_set_url = f"{char_url}/reference-set"
+    assert client.put(reference_set_url, json={"set_id": None}).status_code == 200
+    set_url_ = f"{API_PREFIX}/picture_sets/{cluster_set}"
+    assert client.patch(set_url_, json={"locked": True}).status_code == 200
+    try:
+        refused = client.put(cluster_url, json={"picture_ids": a_ids})
+        assert refused.status_code == 423, refused.text
+        assert client.get(clusters_url).json()["reference_cluster"] is None
+    finally:
+        client.patch(set_url_, json={"locked": False})
+    assert client.put(cluster_url, json={"picture_ids": b_ids}).status_code == 200
+    # The person's own hidden set is never their reference.
+    hidden = client.get(char_url).json()["reference_picture_set_id"]
+    assert hidden is not None
+    refused = client.put(f"{char_url}/reference-set", json={"set_id": hidden})
+    assert refused.status_code == 422, refused.text
     # The automatic clusters keep their order and numbers; the reference has
     # its own entry, ranked round its own centre when none was chosen.
     assert [[m["picture_id"] for m in c["members"]] for c in body["clusters"]] == before
@@ -2633,8 +2667,57 @@ def test_a_reference_cluster_chooses_the_reference_faces(client):
     finally:
         set_deleted(False)
 
+    # Any set can be the reference, linked: it follows the set, and every
+    # reader agrees: Edit person, the cluster view and training.
+    made = client.post(f"{API_PREFIX}/picture_sets", json={"name": "Ida picks"})
+    picks = made.json()["picture_set"]["id"]
+    picks_url = f"{API_PREFIX}/picture_sets/{picks}/members"
+    client.post(picks_url, json={"picture_ids": a_ids[:3]})
+    set_url = f"{API_PREFIX}/characters/{character_id}/reference-set"
+    linked = client.put(set_url, json={"set_id": picks})
+    assert linked.status_code == 200, linked.text
+    assert set(client.get(refs_url).json()["reference_picture_ids"]) == set(a_ids[:3])
+    body = client.get(clusters_url).json()
+    assert body["reference_cluster"] == sorted(a_ids[:3])
+    assert body["reference_set_id"] == picks
+    assert body["reference_is_cluster"] is False
+    assert body["reference_centre"] is None
+    client.post(picks_url, json={"picture_ids": [a_ids[3]]})
+    assert client.get(clusters_url).json()["reference_cluster"] == sorted(a_ids)
+    trained = client.get(dataset_url).json()["character"]
+    assert trained["reference_set_id"] == picks and trained["reference_count"] == 4
+    started = client.get(
+        f"{API_PREFIX}/training/dataset?set_id={picks}&character_id={character_id}"
+    )
+    assert started.status_code == 200, started.text
+    assert started.json()["character_id"] == character_id
+    assert client.put(set_url, json={"set_id": 999999}).status_code == 404
+    automatic = client.put(set_url, json={"set_id": None})
+    assert automatic.status_code == 200, automatic.text
+    body = client.get(clusters_url).json()
+    assert body["reference_cluster"] is None and body["reference_set_id"] is None
+    assert client.get(dataset_url).json()["character"]["reference_set_id"] is None
+
+    # A cluster picked before picks were kept as sets (rows, no link) is the
+    # reference all the same: training's first ask gives it its set.
+    def legacy_pick(session):
+        for pid in b_ids:
+            session.add(
+                CharacterReferenceMember(character_id=character_id, picture_id=pid)
+            )
+        session.commit()
+
+    client.server.vault.db.run_task(legacy_pick)
+    trained = client.get(dataset_url).json()["character"]
+    assert trained["reference_set_id"] == cluster_set
+    assert trained["reference_count"] == len(b_ids)
+    assert set(client.get(members_url).json()["picture_ids"]) == set(b_ids)
+    assert client.get(clusters_url).json()["reference_set_id"] == cluster_set
+    client.put(cluster_url, json={"picture_ids": b_ids})
+
     cleared = client.put(cluster_url, json={"picture_ids": []})
     assert cleared.json()["picture_ids"] == []
+    assert client.get(clusters_url).json()["reference_set_id"] is None
     assert set(client.get(refs_url).json()["reference_picture_ids"][:4]) == set(a_ids)
     assert (
         client.get(f"{API_PREFIX}/face-clusters?character_id=999999").status_code == 404
@@ -2650,6 +2733,8 @@ def test_a_reference_cluster_chooses_the_reference_faces(client):
         guest = bearer_client(client.server, token)
         assert guest.get(clusters_url).status_code == 403, restriction
         refused = guest.put(cluster_url, json={"picture_ids": b_ids})
+        assert refused.status_code == 403, restriction
+        refused = guest.put(set_url, json={"set_id": None})
         assert refused.status_code == 403, restriction
     assert client.get(clusters_url).json()["reference_cluster"] is None
 

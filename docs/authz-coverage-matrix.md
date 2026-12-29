@@ -419,6 +419,7 @@ listing to suppress.
 | DELETE | `/api/v1/characters/{id}` | owner_only |  | Delete character; DELETE blocked for READ tokens; owner only |
 | GET | `/api/v1/face-clusters` | owner_only |  | A person's faces grouped by identity (`?character_id=`), across every picture of theirs in the vault and with the owner's ratings; with `seed`, also unassigned look-alikes from the whole library; owner only. Untemplated so it is on READ_BLOCKED_GET_PATHS too |
 | PUT | `/api/v1/characters/{id}/reference-cluster` | owner_only |  | Sets which pictures define a person; PUT blocked for READ tokens; owner only |
+| PUT | `/api/v1/characters/{id}/reference-set` | owner_only |  | Sets which picture set defines a person; PUT blocked for READ tokens; owner only |
 | GET | `/api/v1/characters/{id}/faces` | character_scoped | id=id | Projected face list; replaced serving the `faces` relationship through `/{id}/{field}` (#721) |
 | GET | `/api/v1/characters/{id}/reference_pictures` | character_scoped | id=id |  |
 | GET | `/api/v1/characters/{id}/summary` | character_scoped | id=id |  |
