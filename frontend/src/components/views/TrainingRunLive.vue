@@ -1263,6 +1263,39 @@ const notice = computed(() => {
   return null;
 });
 
+// A rented run bringing back what it made while this computer was away, or its
+// checkpoints at the end: a toast says why the page waits. Pushed again only
+// when the count moves (a push on every poll would count up its ×N badge), and
+// dropped when the files are in, the run changes or the page goes.
+const fetchingKey = () => `training-fetching-${props.jobId}`;
+watch(
+  () => {
+    const f = live.value?.fetching;
+    return f ? `${f.done}/${f.total}` : null;
+  },
+  (count, _was, onCleanup) => {
+    const key = fetchingKey();
+    onCleanup(() => {
+      if (key !== fetchingKey()) useNoticeStore().dismissByKey(key);
+    });
+    if (!count) {
+      useNoticeStore().dismissByKey(key);
+      return;
+    }
+    const [done, total] = count.split("/");
+    // A fresh card, not a repeat: a repeat counts up the card's ×N badge.
+    useNoticeStore().dismissByKey(key);
+    useNoticeStore().push({
+      level: "info",
+      key,
+      // Long enough for one large checkpoint on a slow link.
+      timeout: 600000,
+      text: `Bringing back files from the rented machine: ${done} of ${total}.`,
+    });
+  },
+);
+onBeforeUnmount(() => useNoticeStore().dismissByKey(fetchingKey()));
+
 // #2558: the run page's answer to "only quitting ComfyUI makes this fit".
 const quittingComfy = ref(false);
 // Per view: the notice is a reminder, not a record, so it is not stored.
