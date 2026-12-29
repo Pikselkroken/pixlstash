@@ -90,7 +90,7 @@ from pixlstash.utils.service.export_utils import ExportUtils
 from pixlstash.services.training_service import ADOPT_QUIET_S, TrainingService
 from pixlstash.services.comfyui_service import RUN_CLIENT_ID
 from pixlstash.services.stack_detector import set_cover
-from pixlstash.services import mixed_stack_service
+from pixlstash.services import face_clusters, mixed_stack_service
 from pixlstash.hub import training_runs
 from pixlstash.services.run_importer import STATUS_IMPORTED, RunImporter
 from pixlstash.services.model_mover import SHELF_IO_LOCK, publish_no_clobber
@@ -852,6 +852,8 @@ class Vault:
         # A trainer that outlived the restart gets its card before PixlStash's
         # own GPU workers start, so none of them loads a model under it.
         self.training_service.adopt_live_runs()
+        # Before any reader or background task asks for a person's reference.
+        face_clusters.link_picked_clusters(self)
         self._task_runner.start()
         self._work_planner.start()
         self._arbiter.add_yielder(self._yield_gpu)

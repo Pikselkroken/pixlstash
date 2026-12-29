@@ -1926,13 +1926,17 @@ def create_router(server) -> APIRouter:
             ),
         }
 
+    def _reference_of(character_id: int) -> Optional[int]:
+        """The set linked as the person's reference; None while automatic."""
+        return face_clusters.reference_set_for_training(server.vault, character_id)
+
     def _scope(set_id, character_id) -> tuple[Optional[int], Optional[int]]:
         """The set the pictures come from and the character the run is filed under.
 
-        A set, a character, or a character with one of its own sets. A
-        reference set, or a set under a person (directly or through other
-        sets), given alone is filed under that person, so the LoRA shows up
-        there.
+        A set, a character, or a character with one of its own sets or the
+        set linked as its reference. A reference set, or a set under a person
+        (directly or through other sets), given alone is filed under that
+        person, so the LoRA shows up there.
         """
         if set_id is None and character_id is None:
             raise HTTPException(
@@ -1943,12 +1947,15 @@ def create_router(server) -> APIRouter:
             return None, character_id
 
         owner = server.vault.db.run_immediate_read_task(owning_character_id, set_id)
+        if character_id is not None and set_id == _reference_of(character_id):
+            return set_id, character_id
         if character_id is not None and owner != character_id:
             raise HTTPException(
                 status_code=400,
                 detail=(
                     "A set_id and a character_id together must name that "
-                    "character's reference set or a set under that character."
+                    "character's reference set, its linked reference or a set "
+                    "under that character."
                 ),
             )
         return set_id, owner
@@ -3224,16 +3231,21 @@ def create_router(server) -> APIRouter:
                 raise HTTPException(
                     status_code=404, detail=f"No character {character_id}."
                 )
-            ref = row.reference_picture_set_id
+            # The person's reference: what likeness and Edit person use too.
+            ref = _reference_of(character_id)
 
             def counts(**scope):
                 return ExportUtils.training_counts(server, **scope)
 
-            is_child = set_id is not None and set_id != ref
+            # The person's hidden set (their own pictures) is no child set.
+            is_child = set_id is not None and set_id not in (
+                ref,
+                row.reference_picture_set_id,
+            )
             asked = (facts["count"], facts["clips"])
             reference = (
                 asked
-                if set_id is not None and not is_child
+                if set_id is not None and set_id == ref
                 else (counts(set_id=ref) if ref is not None else (0, 0))
             )
             every = asked if set_id is None else counts(character_id=character_id)
