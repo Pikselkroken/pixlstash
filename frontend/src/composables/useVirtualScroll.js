@@ -187,13 +187,30 @@ export function useVirtualScroll(
     return pitch > 0 ? pitch : 0;
   }
 
+  // True while rowHeight is a guess, because no rows were there to measure.
+  let rowHeightGuessed = true;
+
   // Replaces rowHeight with the measured pitch. Returns true when it changed.
   function syncRowHeightFromDom() {
     if (isJustifiedMode.value) return false;
     const pitch = measureSquareRowPitch();
-    if (!(pitch > 0) || pitch === rowHeight.value) return false;
+    if (!(pitch > 0)) return false;
+    rowHeightGuessed = false;
+    if (pitch === rowHeight.value) return false;
     rowHeight.value = pitch;
     return true;
+  }
+
+  // For a jump, before it works out where a row is. A guess that is one pixel
+  // off per row puts row 6,000 a whole 6,000px away, and the jump replaces every
+  // card, so the browser's scroll anchoring cannot put it right afterwards. The
+  // cards of the first fetch arrive without a resize, so a jump can come before
+  // anything else has measured them.
+  //
+  // Returns true when rowHeight changed. The spacers follow in the next render:
+  // until then the list can be too short for the jump.
+  function measureRowsBeforeJump() {
+    return rowHeightGuessed && syncRowHeightFromDom();
   }
 
   // ── Square-mode anchor across a geometry change (#3688) ───────────────────
@@ -253,6 +270,7 @@ export function useVirtualScroll(
     // watchers call this before the grid re-renders, and the cards still have
     // their old size.
     nextTick(() => {
+      rowHeightGuessed = true;
       if (syncRowHeightFromDom()) recalculateVisibleRange();
     });
   }
@@ -508,6 +526,12 @@ export function useVirtualScroll(
       itemTop = layout.rowOffsets[row];
       itemBottom = itemTop + layout.rowHeights[row] + 2 * JUSTIFIED_ROW_GAP;
     } else {
+      if (measureRowsBeforeJump()) {
+        nextTick(() => {
+          scrollCursorIntoView(idx, { center });
+          recalculateVisibleRange();
+        });
+      }
       const cols = Math.max(1, gridStore.columns || 1);
       const row = Math.floor(idx / cols);
       itemTop = row * rowHeight.value;
@@ -543,6 +567,7 @@ export function useVirtualScroll(
     bottomSpacerHeight,
     getGridColumnWidth,
     updateRowHeightFromGrid,
+    measureRowsBeforeJump,
     recalculateVisibleRange,
     releaseSquareAnchor,
     onGridScroll,

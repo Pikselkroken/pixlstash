@@ -6687,6 +6687,7 @@ const {
   topSpacerHeight,
   bottomSpacerHeight,
   updateRowHeightFromGrid,
+  measureRowsBeforeJump,
   recalculateVisibleRange,
   releaseSquareAnchor,
   onGridScroll,
@@ -7808,6 +7809,7 @@ const gridKeyboard = useGridKeyboardNav(
     clearSearchQuery,
     clearFilters,
     scrollCursorIntoView,
+    measureRowsBeforeJump,
     focusCursor: focusGridCursor,
     openLightbox,
     deleteSelected,
@@ -8389,6 +8391,8 @@ async function swapInNewSort(apply) {
   }
   const before = sortMotion.cardsOnScreen();
   const oldCards = gridCardById.value;
+  // While the old cards are still in their places.
+  measureRowsBeforeJump();
   apply();
   const idx = keepShownSelectionAfterSort();
   const id = idx < 0 ? null : String(allGridImages.value[idx].id);
