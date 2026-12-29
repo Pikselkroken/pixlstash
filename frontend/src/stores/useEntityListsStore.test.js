@@ -285,6 +285,76 @@ describe("useEntityListsStore", () => {
     );
   });
 
+  // ── What this window just saved ───────────────────────────────────────────
+
+  it("lays saved fields over a row until a read that started after the save", async () => {
+    const store = useEntityListsStore();
+    await store.refresh("sets");
+    store.noteSaved("sets", 7, { name: "Faces" });
+    store.noteSaved("sets", 7, { locked: true });
+
+    const row = store.pictureSets[0];
+    expect(store.currentRow("sets", row)).toEqual({
+      ...SETS[0],
+      name: "Faces",
+      locked: true,
+    });
+    // The list itself is still what the server sent.
+    expect(row).toEqual(SETS[0]);
+    // Ids are per kind, and a draft or no row passes through.
+    expect(store.currentRow("projects", { id: 7 })).toEqual({ id: 7 });
+    expect(store.currentRow("sets", null)).toBe(null);
+    expect(store.currentRow("sets", { name: "New" })).toEqual({ name: "New" });
+
+    await store.refresh("sets");
+    expect(store.currentRow("sets", row)).toBe(row);
+  });
+
+  it("keeps saved fields through a read that started before the save", async () => {
+    const store = useEntityListsStore();
+    const older = deferred();
+    listPictureSets.mockReturnValueOnce(older.promise);
+    store.noteSaved("sets", 7, { name: "First" });
+    const read = store.refresh("sets");
+    store.noteSaved("sets", 7, { name: "Second" });
+    older.resolve(SETS);
+    await read;
+    expect(store.currentRow("sets", store.pictureSets[0]).name).toBe("Second");
+  });
+
+  it("lets a read replace an older save while a newer one is noted", async () => {
+    const store = useEntityListsStore();
+    store.noteSaved("sets", 7, { name: "Mine" });
+    const read = deferred();
+    listPictureSets.mockReturnValueOnce(read.promise);
+    const reading = store.refresh("sets");
+    store.noteSaved("sets", 7, { locked: true });
+    // Another tab renamed the set after "Mine" and before this read.
+    read.resolve([{ ...SETS[0], name: "Theirs" }]);
+    await reading;
+    expect(store.currentRow("sets", store.pictureSets[0])).toEqual({
+      ...SETS[0],
+      name: "Theirs",
+      locked: true,
+    });
+  });
+
+  it("keeps saved fields when the read after the save fails", async () => {
+    const store = useEntityListsStore();
+    await store.refresh("sets");
+    store.noteSaved("sets", 7, { name: "Faces" });
+    listPictureSets.mockRejectedValueOnce(new Error("network down"));
+    await store.refresh("sets");
+    expect(store.currentRow("sets", store.pictureSets[0]).name).toBe("Faces");
+  });
+
+  it("forgets saved fields when the auth context changes", () => {
+    const store = useEntityListsStore();
+    store.noteSaved("sets", 7, { name: "Faces" });
+    transitionAuthContext();
+    expect(store.currentRow("sets", SETS[0])).toEqual(SETS[0]);
+  });
+
   // ── Auth-context reset (C1) ───────────────────────────────────────────────
 
   it("is empty the instant the auth context changes, before any refetch", async () => {

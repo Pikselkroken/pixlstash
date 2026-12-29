@@ -40,7 +40,7 @@ from pixlstash.hub.workflow_group_convert import (
     rewritten_address,
     translate,
 )
-from pixlstash.pixl_logging import get_logger
+from pixlstash.pixl_logging import get_logger, setting_for_log
 from pixlstash.services.workflow_library_service import read_variant_picture_counts
 from pixlstash.tasks.base_task import BaseTask, TaskPriority
 
@@ -223,12 +223,12 @@ class SavedRecipeConvertTask(BaseTask):
                 )
                 if new is None:
                     logger.warning(
-                        "Saved recipe %s: override %s = %r names no node of "
+                        "Saved recipe %s: override %s = %s names no node of "
                         "workflow %s; it is kept as it was and a run applies "
                         "nothing for it.",
                         recipe_id,
                         address,
-                        value,
+                        setting_for_log(value),
                         workflow_id,
                     )
                 converted[new or address] = value
@@ -325,21 +325,21 @@ def _onto_core_v2(
     to hold it, is kept as it was and logged, as a card override is.
     """
 
-    def moved(address: str, what: str, value) -> str:
+    def moved(address: str, what: str, shown: str) -> str:
         new = rewritten_address(address, labels, stage_slots)
         if new is None:
             logger.warning(
-                "Saved recipe %s: %s %s = %r names a node the new core rule removed; "
+                "Saved recipe %s: %s %s = %s names a node the new core rule removed; "
                 "it is kept as it was and a run applies nothing for it.",
                 recipe_id,
                 what,
                 address,
-                value,
+                shown,
             )
         return new or address
 
     converted = {
-        moved(str(address), "override", value): value
+        moved(str(address), "override", setting_for_log(value)): value
         for address, value in (overrides or {}).items()
     }
     models = raw_models
@@ -355,7 +355,10 @@ def _onto_core_v2(
     if isinstance(pins, list):
         models = json.dumps(
             [
-                dict(pin, address=moved(pin["address"], "model", pin.get("filename")))
+                dict(
+                    pin,
+                    address=moved(pin["address"], "model", repr(pin.get("filename"))),
+                )
                 if isinstance(pin, dict) and isinstance(pin.get("address"), str)
                 else pin
                 for pin in pins

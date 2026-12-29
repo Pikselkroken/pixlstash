@@ -63,6 +63,7 @@ from pixlstash.services.comfyui_service import (
 )
 from pixlstash.services.workflow_composition import aspect_crop
 from pixlstash.studio_figures import extra, grain, graphs, prompt, swap
+from pixlstash.utils.image_processing.colour_profile import convert_for_display
 from pixlstash.utils.image_processing.orientation import exif_transposed
 
 logger = get_logger(__name__)
@@ -301,7 +302,7 @@ def frame_of(path: Path, aspect: str | None) -> Image.Image:
     """The location picture as the shot frames it: upright, cut to the
     camera's aspect, its long side at most ROOM_SIDE."""
     with Image.open(path) as opened:
-        im = exif_transposed(opened).convert("RGB")
+        im = convert_for_display(exif_transposed(opened), source=str(path))
     if aspect:
         w, h, x, y = aspect_crop(im.size, aspect)
         im = im.crop((x, y, x + w, y + h))
