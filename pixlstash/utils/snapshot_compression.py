@@ -167,6 +167,8 @@ def compress_snapshot(src_sqlite_path: str, dst_zst_path: str) -> int:
     cctx = zstandard.ZstdCompressor(level=_COMPRESSION_LEVEL, write_checksum=True)
     with open(src_sqlite_path, "rb") as src, open(dst_zst_path, "wb") as dst:
         cctx.copy_stream(src, dst, read_size=_CHUNK_SIZE, write_size=_CHUNK_SIZE)
+        dst.flush()
+        os.fsync(dst.fileno())
     size = os.path.getsize(dst_zst_path)
     logger.info(
         "snapshot_compression: compressed %s (%d bytes) → %s (%d bytes)",
