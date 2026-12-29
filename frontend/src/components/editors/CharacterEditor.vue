@@ -216,6 +216,7 @@ import {
 import { listPictureSets } from "../../api/pictureSets";
 import { getThumbnails, listPicturesByIds } from "../../api/pictures";
 import { useSubmitGuard } from "../../composables/useSubmitGuard";
+import { useEntityListsStore } from "../../stores/useEntityListsStore";
 import { useNoticeStore } from "../../stores/useNoticeStore";
 import { getEntityProjectIds } from "../../utils/projectMembership";
 import AppDialog from "../widgets/AppDialog.vue";
@@ -232,6 +233,7 @@ import { errorDetail } from "../../utils/apiError";
 // Failures report through the notice surface instead of a blocking native
 // alert() (docs/design/notice-surface.md §1).
 const noticeStore = useNoticeStore();
+const entityLists = useEntityListsStore();
 
 const props = defineProps({
   open: { type: Boolean, default: false },
@@ -688,6 +690,7 @@ async function saveCharacter(charData) {
       );
       return;
     }
+    if (charData.id) entityLists.noteSaved("characters", saved.id, saved);
     // Carries the saved RECORD (with the server-assigned id on create) so hosts
     // can chain follow-up work, e.g. the create-and-assign flows. Existing
     // listeners that ignore the payload are unaffected.
