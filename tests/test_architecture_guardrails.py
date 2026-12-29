@@ -3048,6 +3048,33 @@ def test_ml_import_probe_has_teeth():
     )
 
 
+@pytest.mark.parametrize("owners_value, expected", [(None, "1"), ("0", "0")])
+def test_onnxruntime_reports_are_off_before_it_can_load(owners_value, expected):
+    """ONNX Runtime reads the switch once, when it is first imported, and
+    reports its use to Microsoft when it is not set. A fresh interpreter,
+    because this session has imported ``pixlstash`` already."""
+    import subprocess
+    import sys
+
+    env = {k: v for k, v in os.environ.items() if k != "ORT_DISABLE_TELEMETRY"}
+    if owners_value is not None:
+        env["ORT_DISABLE_TELEMETRY"] = owners_value
+    proc = subprocess.run(
+        [
+            sys.executable,
+            "-c",
+            "import os, sys, pixlstash\n"
+            "print(os.environ['ORT_DISABLE_TELEMETRY'], 'onnxruntime' in sys.modules)",
+        ],
+        capture_output=True,
+        text=True,
+        cwd=str(REPO_ROOT),
+        env=env,
+        timeout=60,
+    )
+    assert proc.stdout.split() == [expected, "False"], proc.stderr
+
+
 # ---------------------------------------------------------------------------
 # Guardrail: no unsanctioned private-network address literal
 # ---------------------------------------------------------------------------
