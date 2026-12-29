@@ -2668,6 +2668,13 @@ def test_a_reference_cluster_chooses_the_reference_faces(client):
     outside = client.put(cluster_url, json={"picture_ids": b_ids, "centre": a_ids[0]})
     assert outside.status_code == 422, outside.text
     assert client.get(clusters_url).json()["reference_centre"] == edge
+    # The set is the reference: with the centre taken out of it (an undo of
+    # the pick does the same), the entry has no centre.
+    out = client.delete(f"{members_url}/{edge}")
+    assert out.status_code == 200, out.text
+    assert client.get(clusters_url).json()["reference_centre"] is None
+    client.post(members_url, json={"picture_ids": [edge]})
+    assert client.get(clusters_url).json()["reference_centre"] == edge
 
     # A picture without the person's face is refused, and nothing is stored.
     bad = client.put(cluster_url, json={"picture_ids": [b_ids[0], 999999]})
@@ -2716,7 +2723,20 @@ def test_a_reference_cluster_chooses_the_reference_faces(client):
 
         client.server.vault.db.run_task(run)
 
+    # It stops reading once the cap is reached: one face read, not three.
+    decoded = []
+
+    def counted(features):
+        decoded.append(features)
+        return face_clusters_vector(features)
+
+    face_clusters_vector = face_clusters.vector
     with patch.object(face_clusters, "MAX_LINKED_REFERENCES", 1):
+        with patch.object(face_clusters, "vector", counted):
+            capped = client.server.vault.db.run_immediate_read_task(
+                face_clusters.reference_cluster_ids, character_id
+            )
+        assert capped == [first] and len(decoded) == 1
         scrap(True)
         try:
             assert client.get(clusters_url).json()["reference_cluster"] == [second]

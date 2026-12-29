@@ -444,10 +444,13 @@ def sheet_panels(faces: list[PersonFace]) -> set[int]:
     }
 
 
-def _carrying_face(session: Session, character_id: int, picture_ids) -> set[int]:
+def _carrying_face(
+    session: Session, character_id: int, picture_ids, limit: int | None = None
+) -> set[int]:
     """The live pictures among *picture_ids* (ids, or a select of them) with a
     face of the person that has an embedding: one without has nothing to steer
-    with."""
+    with. With *limit*, the lowest ids up to it, read in pages so a large set
+    costs only what the limit takes."""
     if not isinstance(picture_ids, sa.Select):
         picture_ids = list(picture_ids)
         if not picture_ids:
@@ -461,9 +464,20 @@ def _carrying_face(session: Session, character_id: int, picture_ids) -> set[int]
             Face.features.is_not(None),
             Picture.deleted.is_(False),
         )
-    ).all()
-    # A zero or non-finite embedding has no direction to steer with either.
-    return {pid for pid, features in rows if vector(features) is not None}
+        .order_by(Face.picture_id)
+        .execution_options(yield_per=500)
+    )
+    live: set[int] = set()
+    try:
+        for pid, features in rows:
+            # A zero or non-finite embedding has no direction to steer with either.
+            if pid not in live and vector(features) is not None:
+                live.add(pid)
+                if limit is not None and len(live) >= limit:
+                    break
+    finally:
+        rows.close()
+    return live
 
 
 # The most pictures of a linked set read as references: every reader puts them
@@ -494,8 +508,9 @@ def reference_cluster_ids(session: Session, character_id: int) -> list[int]:
         members = select(PictureSetMember.picture_id).where(
             PictureSetMember.set_id == set_id
         )
-        live = _carrying_face(session, character_id, members)
-        return sorted(live)[:MAX_LINKED_REFERENCES]
+        return sorted(
+            _carrying_face(session, character_id, members, MAX_LINKED_REFERENCES)
+        )
     stored = session.exec(
         select(CharacterReferenceMember.picture_id).where(
             CharacterReferenceMember.character_id == character_id
@@ -584,10 +599,14 @@ def read_person_in_session(
     character = session.get(Character, character_id)
     if character is None:
         return None
+    reference = reference_cluster_ids(session, character_id)
+    # The set is the reference: a centre an undo or a set edit took out of it
+    # is no centre.
+    centre = reference_centre_id(session, character_id)
     return (
         person_faces(session, character_id, model_pack),
-        reference_cluster_ids(session, character_id),
-        reference_centre_id(session, character_id),
+        reference,
+        centre if centre in reference else None,
         linked_reference_set_id(session, character_id),
         character.reference_cluster_set_id,
         session.exec(

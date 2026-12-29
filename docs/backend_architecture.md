@@ -15438,7 +15438,7 @@ translates.
   reused picture id never joins. `reference_cluster_ids` drops an
   id whose picture is deleted or no longer carries the person's face; none left
   means no reference cluster. `is_centre` marks the face it was picked round
-  (at most one; `reference_centre_id`), so the view ranks it against that face.
+  (at most one, and only while the set still holds it; `reference_centre_id`), so the view ranks it against that face.
 - **The person's reference is one thing.** It is automatic (the star rules
   below) until the owner picks one, and then it is a picture set linked by
   `Character.reference_set_link_id` (a plain id, like `thumbnail_picture_id`;
