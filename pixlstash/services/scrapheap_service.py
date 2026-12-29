@@ -917,7 +917,7 @@ def _ledger_rows_by_path(
     for path_sha, row_id, file_removed in session.exec(
         select(DeletedFileLog.path_sha, DeletedFileLog.id, DeletedFileLog.file_removed)
         .where(DeletedFileLog.path_sha.in_(path_shas))
-        .order_by(DeletedFileLog.id)
+        .order_by(DeletedFileLog.path_sha, DeletedFileLog.id)
     ):
         rows.setdefault(path_sha, (row_id, file_removed))
     return rows
@@ -1082,7 +1082,7 @@ def purge_rows_in_session(
             # One batch. With session.add the ORM reads every new key back, and on
             # SQLite it then sends one INSERT per row.
             session.execute(DeletedFileLog.__table__.insert(), list(new_rows.values()))
-    # All of them are in the ledger, so free them before the DELETE needs memory.
+    # All of them are handled, so free them before the DELETE needs memory.
     log_records.clear()
     # ``deleted`` is repeated in the DELETE itself, not just in the SELECT
     # above: belt-and-braces against anything that could commit between the
@@ -1473,7 +1473,7 @@ def other_spellings_in_session(
     a candidate: whether the two are one file is the disk's answer, asked by
     :func:`remove_picture_files` off the writer thread.
     """
-    # A dict, because a set takes several times the memory for as many strings.
+    # A dict, because the table of a set can be up to five times as large.
     targets = dict.fromkeys(
         _match_key(path.replace("\\", "/")) for _, path, _, _ in plan.removal_targets
     )
@@ -1481,7 +1481,7 @@ def other_spellings_in_session(
         return {}
     respelled: dict[str, list[str]] = {}
     # This reads the whole library, so only a part of it is in memory at a time.
-    # It reads on the connection, because the ORM adds a third to its time.
+    # It reads on the connection, because the ORM would take half as long again.
     stored_paths = session.connection().execute(
         select(Picture.file_path).where(Picture.file_path.is_not(None))
     )

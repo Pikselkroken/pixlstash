@@ -2666,7 +2666,8 @@ def test_a_purge_reads_pictures_in_parts(server, monkeypatch):
     of all pictures that it deletes. Neither is in memory as a whole. The rows
     that the plan is made from are freed before anything is deleted, and the
     records for the ledger as soon as they are written. The ids and the paths of
-    the deleted pictures are held once, and so is a hash that many share."""
+    the deleted pictures are held fewer times, and a hash that many share is held
+    once."""
     count = 20000
     paths = [f"{'folder/' * 20}{n}.png" for n in range(count)]
 
