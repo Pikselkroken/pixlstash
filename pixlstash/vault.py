@@ -750,6 +750,9 @@ class Vault:
         self._ref_folder_watcher = ReferenceFolderWatcher(
             on_folder_changed=self._on_reference_folder_fs_changed,
         )
+        # Folders whose watch could not be set up. Each scan asks again, but
+        # the log says so once.
+        self._unwatchable_folders: set[int] = set()
         self._closed = False
         self._started = False
 
@@ -1377,9 +1380,8 @@ class Vault:
         Args:
             folder_id: Primary key of the reference folder.
             folder_path: Stored (host) path of the folder.
-            renew: Drop the folder's present watch first. The system ends the
-                watch of a folder whose drive goes, but the watcher still
-                counts it.
+            renew: Drop the folder's present watch first, also one that still
+                runs: the folder was away, so it may be another one by now.
         """
         from pixlstash.utils.path_mapper import PathMapper
 
@@ -1393,8 +1395,15 @@ class Vault:
             if renew:
                 self._ref_folder_watcher.unwatch_folder(folder_id, keep_pending=True)
             self._ref_folder_watcher.watch_folder(folder_id, resolved)
+            self._unwatchable_folders.discard(folder_id)
         except Exception as exc:
-            logger.warning(
+            log = (
+                logger.debug
+                if folder_id in self._unwatchable_folders
+                else logger.warning
+            )
+            self._unwatchable_folders.add(folder_id)
+            log(
                 "Could not start FS watch for reference folder %d (%s): %s",
                 folder_id,
                 folder_path,

@@ -2168,12 +2168,12 @@ class _RecordingWatcher:
 def test_a_reference_folder_is_watched_again_once_its_drive_is_back(
     server, tmp_path, monkeypatch
 ):
-    """The system drops the watch of a folder whose drive goes, and the watcher
-    is not told: it still holds one that reports nothing.
+    """The watch is asked for before every scan, which does nothing while one
+    runs. A folder that was unreachable gets a new one.
 
     Wrong if a folder missing at start-up, or gone and back since, has no new
-    watch when it is scanned; or if one that stayed reachable is watched anew at
-    every scan.
+    watch when it is scanned; or if a watch that could not be renewed once is
+    never asked for again.
     """
     folder_dir = str(tmp_path / "drive" / "photos")
     folder_id = _make_folder(server, folder_dir)
@@ -2196,8 +2196,6 @@ def test_a_reference_folder_is_watched_again_once_its_drive_is_back(
     try:
         # Back before any scan saw it missing: start-up left it without a watch.
         assert scan_offered(ReferenceFolderStatus.ACTIVE)
-        assert watcher.watched == [watch]
-        assert scan_offered(ReferenceFolderStatus.ACTIVE)
         assert (watcher.watched, watcher.unwatched) == ([watch], [])
 
         os.rmdir(folder_dir)
@@ -2208,6 +2206,17 @@ def test_a_reference_folder_is_watched_again_once_its_drive_is_back(
             "the old watch goes first, and the changes it saw are still reported"
         )
         assert watcher.watched == [watch, watch]
+
+        with monkeypatch.context() as broken:
+
+            def unwatch_fails(folder_id, keep_pending=False):
+                raise OSError("the old watch could not be closed")
+
+            broken.setattr(watcher, "unwatch_folder", unwatch_fails)
+            assert scan_offered(ReferenceFolderStatus.MOUNT_ERROR)
+        assert watcher.watched == [watch, watch]
+        assert scan_offered(ReferenceFolderStatus.ACTIVE)
+        assert watcher.watched == [watch, watch, watch], "asked again"
     finally:
         # Not left due, or a later test's finder would take this folder first.
         def settle(session: Session):

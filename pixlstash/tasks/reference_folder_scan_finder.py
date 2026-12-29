@@ -80,9 +80,9 @@ class ReferenceFolderScanFinder(BaseTaskFinder):
             own_folders: Returns PixlStash's own folders (``Vault.own_folders``);
                 a reference folder that leads into or holds one is not scanned.
                 ``None`` protects only *image_root*.
-            watch_folder: ``Vault.watch_reference_folder``, so a folder that
-                could not be reached earlier is watched once it can be.
-                ``None`` leaves the watches alone.
+            watch_folder: ``Vault.watch_reference_folder``, asked before each
+                scan, so a folder that had no watch, or whose watch ended with
+                its drive, gets one. ``None`` leaves the watches alone.
         """
         super().__init__()
         self._db = database
@@ -104,8 +104,6 @@ class ReferenceFolderScanFinder(BaseTaskFinder):
         self._changed_files: dict[int | None, set[str]] = {}
         self._changed_files_lock = threading.Lock()
         self._watch_folder = watch_folder
-        # Folders this finder has asked a watch for since boot.
-        self._watch_asked: set[int] = set()
 
     def mark_root_due(self) -> None:
         """Ask for the library root to be rescanned on the next planning cycle."""
@@ -228,7 +226,10 @@ class ReferenceFolderScanFinder(BaseTaskFinder):
             recovered = rf.status == ReferenceFolderStatus.MOUNT_ERROR
             if recovered:
                 self._mark_pending_mount(rf.id)
-            self._keep_watched(rf, renew=recovered)
+            # Watched before the scan reads it, so no change falls between. This
+            # does nothing for a folder whose watch is still running.
+            if self._watch_folder is not None:
+                self._watch_folder(rf.id, rf.folder, recovered)
 
             return ReferenceFolderScanTask(
                 database=self._db,
@@ -245,18 +246,6 @@ class ReferenceFolderScanFinder(BaseTaskFinder):
             )
 
         return self._root_task(folders, now)
-
-    def _keep_watched(self, rf: ReferenceFolder, renew: bool) -> None:
-        """Watch *rf* before its scan reads it, so no change falls between.
-
-        The system drops the watch of a folder whose drive goes, hence *renew*
-        for one that was unreachable. Any other folder is asked for once: it
-        was missing at start-up, or its watch is running and this does nothing.
-        """
-        if self._watch_folder is None or (rf.id in self._watch_asked and not renew):
-            return
-        self._watch_asked.add(rf.id)
-        self._watch_folder(rf.id, rf.folder, renew)
 
     def _root_task(self, folders: list[ReferenceFolder], now: float):
         """The library-root scan, when it is due. Folders go first: a root scan

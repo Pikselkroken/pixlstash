@@ -1973,6 +1973,13 @@ class TestModelFolderScanFinder:
         assert watcher.watched == {own: str(drive)}
         assert task is not None and task.folder_id == own
 
+        # Gone and back between two checks: only the watcher knows.
+        self._finish(task)
+        watcher.watched.clear()
+        task = finder.find_task()
+        assert watcher.watched == {own: str(drive)}
+        assert task is not None and task.folder_id == own
+
     def test_watches_follow_the_registry(self, hub, tmp_path):
         a = tmp_path / "a"
         a.mkdir()
