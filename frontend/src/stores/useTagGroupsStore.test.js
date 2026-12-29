@@ -1,4 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
+import { flushPromises } from "@vue/test-utils";
 import { createPinia, setActivePinia } from "pinia";
 import { ref } from "vue";
 
@@ -404,6 +405,38 @@ describe("hiding a group from the statistics", () => {
     expect(useNoticeStore().notices.at(-1).text).toBe(
       "Couldn't hide General from the statistics: offline",
     );
+  });
+
+  it("a second click waits for the first save, so the last click wins", async () => {
+    getTagGroups.mockResolvedValue(withHidden());
+    const store = useTagGroupsStore();
+    await store.fetch();
+    let answerFirst;
+    setTagGroupHidden.mockReturnValueOnce(
+      new Promise((resolve) => {
+        answerFirst = () => resolve(withHidden(1));
+      }),
+    );
+    setTagGroupHidden.mockResolvedValueOnce(withHidden());
+    const hide = store.setHiddenFromStats(1, true);
+    const show = store.setHiddenFromStats(1, false);
+    await flushPromises();
+    expect(setTagGroupHidden.mock.calls).toEqual([[1, true]]);
+    answerFirst();
+    expect(await Promise.all([hide, show])).toEqual([true, true]);
+    expect(setTagGroupHidden.mock.calls.at(-1)).toEqual([1, false]);
+    expect(store.hiddenGroups).toEqual([]);
+  });
+
+  it("a save that fails does not stop the next one", async () => {
+    getTagGroups.mockResolvedValue(withHidden());
+    const store = useTagGroupsStore();
+    await store.fetch();
+    setTagGroupHidden.mockRejectedValueOnce(new Error("offline"));
+    setTagGroupHidden.mockResolvedValueOnce(withHidden(2));
+    const saves = [store.setHiddenFromStats(1, true), store.setHiddenFromStats(2, true)];
+    expect(await Promise.all(saves)).toEqual([false, true]);
+    expect(store.hiddenGroups.map((g) => g.id)).toEqual([2]);
   });
 
   it("is not sent from a read-only session", async () => {

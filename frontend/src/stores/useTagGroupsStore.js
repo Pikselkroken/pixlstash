@@ -347,14 +347,26 @@ export const useTagGroupsStore = defineStore("tagGroups", () => {
     }
   }
 
+  /** The last save of a group's place in the statistics; it never rejects. */
+  let lastHide = Promise.resolve();
+
   /**
    * Leave a group's tags out of the statistics' tag lists, or show them there
    * again. Not an undoable step: the same control turns it back.
+   *
+   * One save is sent at a time, in the order of the clicks. Every answer is the
+   * whole map, so a late one would show an older choice than the server holds.
    * @returns {Promise<boolean>} whether it was saved.
    */
-  async function setHiddenFromStats(groupId, hidden) {
-    if (isReadOnly.value) return false;
+  function setHiddenFromStats(groupId, hidden) {
+    if (isReadOnly.value) return Promise.resolve(false);
     const started = generation;
+    lastHide = lastHide.then(() => saveHidden(groupId, hidden, started));
+    return lastHide;
+  }
+
+  async function saveHidden(groupId, hidden, started) {
+    if (started !== generation) return false;
     try {
       const body = await setTagGroupHidden(Number(groupId), !!hidden);
       if (started !== generation) return false;
