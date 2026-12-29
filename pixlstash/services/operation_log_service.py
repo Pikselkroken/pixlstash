@@ -2671,9 +2671,9 @@ def _loads(payload: Optional[str], default):
     except (TypeError, ValueError) as exc:
         logger.error(
             "operation_log: could not parse stored JSON payload (%s); treating it "
-            "as empty. Payload head: %r",
+            "as empty. Payload length: %d",
             exc,
-            (payload or "")[:200],
+            len(payload),
         )
         return default
 
