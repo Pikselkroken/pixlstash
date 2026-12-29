@@ -20,7 +20,7 @@ fixed for its reviewed picture while the established face-selection rules choose
 one face for every other live stack member.
 """
 
-from sqlalchemy import func
+from sqlalchemy import Integer, case, column, func, insert, literal_column, table
 from sqlmodel import Session, select
 
 from pixlstash.db_models import (
@@ -28,7 +28,37 @@ from pixlstash.db_models import (
     PictureProjectMember,
     PictureSetMember,
 )
-from pixlstash.utils.service.scope_table import scope_id_subquery
+from pixlstash.utils.service.scope_table import scope_id_subquery, scope_ids
+
+# The statements of :func:`expand_picture_ids_to_stacks`, built once. Building
+# them takes longer than SQLite needs to answer them for a few pictures.
+_SEEDS = "_pixlstash_expand_picture_ids"
+_STACKS = "_pixlstash_expand_stack_ids"
+_KEEP_STACKS_OF_SEEDS = (
+    insert(table(_STACKS, column("id", Integer)))
+    .from_select(
+        ["id"],
+        select(Picture.stack_id)
+        .where(Picture.id.in_(scope_ids(_SEEDS)), Picture.stack_id.is_not(None))
+        .distinct(),
+    )
+    .execution_options(preserve_rowcount=True)
+)
+_MEMBERS = select(Picture.id).where(Picture.stack_id.in_(scope_ids(_STACKS)))
+# SQLite answers this one from the index on ``deleted`` and reads every picture
+# outside the Scrapheap. The "+" in the next one keeps it off that index, so it
+# reads every member of the stacks, those in the Scrapheap too.
+_LIVE_MEMBERS_BY_PICTURE = _MEMBERS.where(Picture.deleted.is_(False))
+_LIVE_MEMBERS_BY_STACK = _MEMBERS.where(literal_column("+picture.deleted").is_(False))
+# Whether the stacks have more members than there are pictures outside the
+# Scrapheap. SQLite answers it from the two indexes, without reading a picture.
+# Counting as many of those pictures as there are members is enough. That is done
+# for up to 1,000 members, so a small stack does not cost a walk of the library.
+_COUNT_MEMBERS = _MEMBERS.with_only_columns(func.count()).scalar_subquery()
+_ENOUGH = case((_MEMBERS.limit(1).offset(1000).exists(), -1), else_=_COUNT_MEMBERS)
+_LIVE = select(Picture.id).where(Picture.deleted.is_(False)).limit(_ENOUGH).subquery()
+_COUNT_LIVE = select(func.count()).select_from(_LIVE).scalar_subquery()
+_MORE_MEMBERS_THAN_LIVE = select(_MEMBERS.limit(1).offset(_COUNT_LIVE).exists())
 
 
 def in_a_live_stack(in_scope=None):
@@ -94,31 +124,21 @@ def expand_picture_ids_to_stacks(
     if not ids:
         return []
 
-    input_scope = scope_id_subquery(session, ids, name="_pixlstash_expand_picture_ids")
-    stack_ids = {
-        int(stack_id)
-        for stack_id in session.exec(
-            select(Picture.stack_id).where(
-                Picture.id.in_(input_scope),
-                Picture.stack_id.is_not(None),
-            )
-        ).all()
-        if stack_id is not None
-    }
-    if stack_ids:
-        stack_scope = scope_id_subquery(
-            session, stack_ids, name="_pixlstash_expand_stack_ids"
-        )
-        # ``deleted`` is checked here, not in the query: with both in one WHERE,
-        # SQLite takes the index on ``deleted`` and reads every picture outside
-        # the Scrapheap.
-        members = session.exec(
-            select(Picture.id, Picture.deleted).where(Picture.stack_id.in_(stack_scope))
-        ).all()
-        ids.update(
-            int(pid) for pid, deleted in members if include_deleted or deleted is False
-        )
+    # The insert below is no ORM query, so it does not flush pending changes.
+    if session.autoflush:
+        session.flush()
+    scope_id_subquery(session, ids, name=_SEEDS)
+    scope_id_subquery(session, (), name=_STACKS)
+    if not session.connection().execute(_KEEP_STACKS_OF_SEEDS).rowcount:
+        return sorted(ids)
 
+    if include_deleted:
+        members = _MEMBERS
+    elif session.exec(_MORE_MEMBERS_THAN_LIVE).one():
+        members = _LIVE_MEMBERS_BY_PICTURE
+    else:
+        members = _LIVE_MEMBERS_BY_STACK
+    ids.update(session.exec(members).all())
     return sorted(ids)
 
 

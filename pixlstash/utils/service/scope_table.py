@@ -73,8 +73,16 @@ def scope_id_subquery(
     rows = [(int(i),) for i in set(ids)]
     if rows:
         conn.exec_driver_sql(f"INSERT INTO {name} (id) VALUES (?)", rows)
-    scope = table(name, column("id", Integer))
-    return sa_select(scope.c.id)
+    return scope_ids(name)
+
+
+def scope_ids(name: str = DEFAULT_SCOPE_TABLE):
+    """``SELECT id`` over the temp table *name*, for a statement built once.
+
+    :func:`scope_id_subquery` must fill the table under that name, on the same
+    connection, before the statement runs.
+    """
+    return sa_select(table(name, column("id", Integer)).c.id)
 
 
 def without_ids(stmt, session: Session, ids: Iterable[int], id_column):

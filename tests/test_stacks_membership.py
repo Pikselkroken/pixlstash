@@ -288,16 +288,18 @@ def test_stacking_unions_project_membership():
         gc.collect()
 
 
-def _expand_one(unrelated):
+def _expand_one(unrelated, chosen=0):
     """Expand one picture of a stack of three, one of them in the Scrapheap.
 
-    Returns the pictures found, by default and with ``include_deleted``, and
-    the SQLite steps the default took.
+    The first *chosen* of the *unrelated* pictures are expanded with it. Returns
+    the pictures found, by default and with ``include_deleted``, and the SQLite
+    steps the default took.
     """
     engine = create_engine("sqlite://")
     SQLModel.metadata.create_all(engine)
     with Session(engine) as session:
-        session.add_all(Picture(file_path=f"other{i}.png") for i in range(unrelated))
+        others = [Picture(file_path=f"other{i}.png") for i in range(unrelated)]
+        session.add_all(others)
         stack = PictureStack()
         session.add(stack)
         session.flush()
@@ -308,14 +310,13 @@ def _expand_one(unrelated):
         session.add_all([seed, live, deleted])
         session.commit()
         ids = {seed.id: "seed", live.id: "live", deleted.id: "gone"}
+        seeds = [seed.id, *(other.id for other in others[:chosen])]
         steps = []
         connection = session.connection().connection.driver_connection
         connection.set_progress_handler(lambda: steps.append(1), 1)
-        found = expand_picture_ids_to_stacks(session, [seed.id])
+        found = expand_picture_ids_to_stacks(session, seeds)
         connection.set_progress_handler(None, 1)
-        everyone = expand_picture_ids_to_stacks(
-            session, [seed.id], include_deleted=True
-        )
+        everyone = expand_picture_ids_to_stacks(session, seeds, include_deleted=True)
         return (
             [ids.get(i, i) for i in found],
             [ids.get(i, i) for i in everyone],
@@ -330,3 +331,77 @@ def test_finding_a_pictures_stack_does_not_read_the_whole_library():
     assert found == larger_found == ["seed", "live"]
     assert everyone == ["seed", "live", "gone"]
     assert larger_steps == steps
+
+
+def test_a_large_choice_with_one_stack_does_not_read_the_whole_library():
+    found, _, steps = _expand_one(unrelated=100, chosen=100)
+    larger_found, _, larger_steps = _expand_one(unrelated=300, chosen=100)
+
+    assert found == larger_found
+    assert len(found) == 102
+    assert larger_steps == steps
+
+
+def test_a_stack_just_made_is_found_before_it_is_saved():
+    engine = create_engine("sqlite://")
+    SQLModel.metadata.create_all(engine)
+    with Session(engine) as session:
+        stack = PictureStack()
+        seed, mate = Picture(file_path="seed.png"), Picture(file_path="mate.png")
+        session.add_all([stack, seed, mate])
+        session.commit()
+        ids = [seed.id, mate.id]
+        seed.stack_id = mate.stack_id = stack.id
+        session.add_all([seed, mate])
+
+        assert expand_picture_ids_to_stacks(session, ids[:1]) == ids
+
+
+def _expand_covers(live_mates=0, deleted_mates=0, unrelated=0):
+    """Expand 30 pictures, each of a stack of its own with these other members.
+
+    Returns how many pictures were found and the SQLite steps that took.
+    """
+    engine = create_engine("sqlite://")
+    SQLModel.metadata.create_all(engine)
+    with Session(engine) as session:
+        session.add_all(Picture(file_path=f"other{i}.png") for i in range(unrelated))
+        stacks = [PictureStack() for _ in range(30)]
+        session.add_all(stacks)
+        session.flush()
+        covers = []
+        for stack in stacks:
+            cover, *mates = (
+                Picture(
+                    file_path=f"{stack.id}-{i}.png",
+                    stack_id=stack.id,
+                    deleted=i > live_mates,
+                )
+                for i in range(1 + live_mates + deleted_mates)
+            )
+            covers.append(cover)
+            session.add_all([cover, *mates])
+        session.commit()
+        ids = [cover.id for cover in covers]
+        steps = []
+        connection = session.connection().connection.driver_connection
+        connection.set_progress_handler(lambda: steps.append(1), 1)
+        found = expand_picture_ids_to_stacks(session, ids)
+        connection.set_progress_handler(None, 1)
+        return len(found), len(steps)
+
+
+def test_expanding_a_few_stacks_does_not_read_the_whole_library():
+    found, steps = _expand_covers(live_mates=1, unrelated=200)
+    larger_found, larger_steps = _expand_covers(live_mates=1, unrelated=2000)
+
+    assert found == larger_found == 60
+    assert larger_steps == steps
+
+
+def test_expanding_most_of_a_library_does_not_read_its_deleted_pictures():
+    found, steps = _expand_covers(deleted_mates=40)
+    larger_found, larger_steps = _expand_covers(deleted_mates=80)
+
+    assert found == larger_found == 30
+    assert larger_steps <= steps
