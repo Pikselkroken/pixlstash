@@ -28,7 +28,11 @@ from pixlstash.pixl_logging import get_logger
 from pixlstash.services.tag_group_defaults import normalise_tag
 from pixlstash.utils.atomic_write import replace_file
 from pixlstash.utils.image_processing.video_utils import VIDEO_EXTENSIONS
-from pixlstash.utils.media_files import SUPPORTED_IMAGE_EXTS, is_hidden_entry
+from pixlstash.utils.media_files import (
+    SUPPORTED_IMAGE_EXTS,
+    is_hidden_entry,
+    walk_storable,
+)
 from pixlstash.utils.path_utils import (
     is_within,
     open_within,
@@ -903,7 +907,9 @@ def write_sidecar(path: str, content: str, folder: str) -> float | None:
                         shutil.copystat(path, tmp_path)
                     else:
                         # To the group it is in now, the old file gave only what
-                        # it gave everyone.
+                        # it gave everyone. Its access list is not copied
+                        # either, so users it named lose their extra access;
+                        # that errs on the safe side.
                         mode = stat.S_IMODE(os.stat(path).st_mode)
                         os.chmod(tmp_path, mode & ~0o070 | (mode & 0o007) << 3)
                 except OSError as exc:
@@ -955,7 +961,7 @@ def detect_folder_suffixes(
     image_stems: set[str] = set()
     sidecar_files: list[str] = []
     seen_images = 0
-    for root, dirs, files in os.walk(folder):
+    for root, dirs, files in walk_storable(folder):
         dirs[:] = [
             name
             for name in dirs
