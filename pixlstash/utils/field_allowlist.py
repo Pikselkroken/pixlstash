@@ -97,6 +97,7 @@ PICTURE_CROSS_OBJECT_FIELDS: dict[str, str | None] = {
 }
 CHARACTER_CROSS_OBJECT_FIELDS: dict[str, str | None] = {
     "reference_picture_set_id": "set",
+    "reference_set_link_id": "set",
     "thumbnail_picture_id": "picture",
 }
 #: A face of an in-scope picture can name a character outside the scope.

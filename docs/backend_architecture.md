@@ -742,6 +742,7 @@ Public guest scoring and shared-link endpoints.
 | GET    | /api/v1/characters/{id}                                                       | characters      | Get character by id                                           |
 | GET    | /api/v1/characters/{id}/faces                                                 | characters      | List character faces                                          |
 | PUT    | /api/v1/characters/{id}/reference-cluster                                     | characters      | Set a person's reference cluster                              |
+| PUT    | /api/v1/characters/{id}/reference-set                                         | characters      | Set a person's reference set                                  |
 | GET    | /api/v1/characters/{id}/reference_pictures                                    | characters      | List reference pictures                                       |
 | GET    | /api/v1/characters/{id}/summary                                               | characters      | Get character category summary                                |
 | GET    | /api/v1/characters/{id}/{field}                                               | characters      | Get character field                                           |
@@ -15467,6 +15468,30 @@ translates.
   id whose picture is deleted or no longer carries the person's face; none left
   means no reference cluster. `is_centre` marks the face it was picked round
   (at most one; `reference_centre_id`), so the view ranks it against that face.
+- **The person's reference is one thing.** It is automatic (the star rules
+  below) until the owner picks one, and then it is a picture set linked by
+  `Character.reference_set_link_id` (a plain id, like `thumbnail_picture_id`;
+  a deleted set reads as no link, `linked_reference_set_id`). `PUT
+  /characters/{id}/reference-set {set_id}` links any set, clears the
+  reference cluster, and `null` makes it automatic; the reference then
+  follows the set as it changes. A cluster pick is a set too: `PUT
+  /characters/{id}/reference-cluster` keeps the rows above (for the centre),
+  makes the set `<name> reference` under the person hold exactly those
+  pictures (`cluster_reference_set_id`, then `replace_members` from
+  `services/picture_set_members.py`, recorded and undoable like the set
+  screen's replace; 423 when it is locked) and links it; `[]` unlinks.
+  `reference_cluster_ids` reads the link first, the person's live faces on the
+  set's pictures, else the rows, so every reader below agrees: likeness and
+  face assignment, Edit person (`GET /characters/{id}/reference_pictures`
+  answers all of a picked reference, 10 automatic ones), sheets, Studio, the
+  cluster view (`reference_set_id` beside `reference_cluster`) and training,
+  whose Train dialog's "Reference set" is the linked set (`GET
+  /training/dataset`; `_scope` accepts it with the person's id though it may
+  sit anywhere). Automatic references are no set, so that option waits for a
+  pick. The hidden `reference_picture_set` is not the reference: it holds the
+  person's own pictures (generated in their view, copied from a source).
+  The link is a cross-object field (`CHARACTER_CROSS_OBJECT_FIELDS`), withheld
+  from a token that cannot see the set.
 - **Steering.** `select_reference_faces_for_character` returns the person's
   faces on the reference cluster, most central first, capped at `max_refs`,
   before its star rules; so sheet ranking, the Sheets step's reference strip,

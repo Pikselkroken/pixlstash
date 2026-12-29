@@ -1599,6 +1599,13 @@ ROUTE_POLICIES: dict[tuple[str, str], RoutePolicy] = {
             "owner only"
         ),
     ),
+    ("PUT", "/api/v1/characters/{id}/reference-set"): RoutePolicy(
+        _OWNER,
+        justification=(
+            "Sets which picture set defines a person; PUT blocked for READ "
+            "tokens; owner only"
+        ),
+    ),
     # ── character_sheets.py ─────────────────────────────────────────────────
     ("POST", "/api/v1/character-sheets/prompt"): RoutePolicy(
         _OWNER,
