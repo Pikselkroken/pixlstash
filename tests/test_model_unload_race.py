@@ -13,6 +13,8 @@ fast: a stubbed ``_init`` holds the lock the way a real load does.
 """
 
 import importlib
+import os
+import subprocess
 import sys
 import threading
 import time
@@ -362,6 +364,35 @@ def test_a_first_huggingface_download_does_not_hold_the_construction_lock(
 
     assert seen == [("list", False), ("download", False), ("build", True)]
     assert cached == ["example/model"]
+
+
+@pytest.mark.parametrize("owner_value, expected", [(None, "NO"), ("YES", "YES")])
+def test_a_cached_model_load_does_not_ask_the_hub_for_kernels(owner_value, expected):
+    """Wrong if it does: with no network, a downloaded model fails to load.
+
+    transformers replaces layers with compiled ones from the Hub unless this
+    variable says no. A value the owner set is kept. In a new process, because
+    the variable is set when the module is first imported.
+    """
+    env = {k: v for k, v in os.environ.items() if k != "USE_HUB_KERNELS"}
+    if owner_value is not None:
+        env["USE_HUB_KERNELS"] = owner_value
+
+    proc = subprocess.run(
+        [
+            sys.executable,
+            "-c",
+            "import os, pixlstash.utils.model_utils; "
+            "print(os.environ.get('USE_HUB_KERNELS'))",
+        ],
+        env=env,
+        capture_output=True,
+        text=True,
+        timeout=60,
+        check=True,
+    )
+
+    assert proc.stdout.split() == [expected]
 
 
 def test_a_first_sentence_transformer_download_does_not_hold_the_construction_lock(
