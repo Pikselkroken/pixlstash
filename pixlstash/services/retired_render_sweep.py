@@ -26,6 +26,8 @@ logger = get_logger(__name__)
 #: reads, newest first. A suffix retired from ``image_utils`` belongs here.
 RETIRED_RENDER_SUFFIXES = (
     "_oriented-v2",
+    "_watermarked-v4",
+    "_watermarked-v3",
     "_watermarked-v2",
     "_watermarked",
     "_oriented",
@@ -100,22 +102,28 @@ def sweep_retired_renders_once(
 
     Recorded under :data:`RETIRED_RENDER_SWEEP_KEY` in ``server-config.json``
     after the sweep, so a failure retries on the next open. Runs before the
-    library's workers start, so no scan indexes a render while it runs.
+    library's workers start, so no scan indexes a render while it runs. The
+    record names the newest retired suffix with the library, so a suffix
+    retired later sweeps every library once more; the record it replaces,
+    including the plain library id an older build writes, is dropped.
 
     Returns:
         How many renders were removed.
     """
     if library_uuid is None or not image_root:
         return 0
+    mark = f"{library_uuid}:{RETIRED_RENDER_SUFFIXES[0]}"
     done = list(server_config.get(RETIRED_RENDER_SWEEP_KEY) or [])
-    if library_uuid in done:
+    if mark in done:
         return 0
 
     def read(session: Session) -> list[Optional[str]]:
         return list(session.exec(select(Picture.file_path)).all())
 
     removed = remove_retired_renders(image_root, db.run_immediate_read_task(read))
-    server_config[RETIRED_RENDER_SWEEP_KEY] = [*done, library_uuid]
+    prefix = f"{library_uuid}:"
+    kept = [d for d in done if d != library_uuid and not str(d).startswith(prefix)]
+    server_config[RETIRED_RENDER_SWEEP_KEY] = [*kept, mark]
     if server_config_path:
         persist_server_config(server_config_path, server_config)
     logger.info(

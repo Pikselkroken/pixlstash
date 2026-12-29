@@ -189,6 +189,7 @@ def test_services_no_direct_db_calls():
         # record run in ONE queued task; the wrapper owning that submission is
         # the atomicity guarantee, not transitional debt.
         "pixlstash/services/operation_log_service.py",  # vault-injection pattern; atomic record-with-mutation task
+        "pixlstash/services/picture_changes_service.py",  # vault-injection pattern; thin read-only wrappers around entity_changes and folder_changes
         # v1.11 Phase 4b. The two vault-taking entry points (picture_layout,
         # move_to_match) exist so the routes do not, and move_to_match owes the
         # same atomicity the op-log wrapper above does: plan, move the files,
@@ -1998,6 +1999,9 @@ _PICTURE_METADATA_FIELDS = {
     "text_score",
     "thumbnail_height",
     "thumbnail_width",
+    # A copy of ``deleted_at``, set while a picture whose file vanished waits in
+    # the Scrapheap: a time, naming no membership, owner, host or path.
+    "vanished_at",
     "width",
     # (B3) The workflow-library keys. Opaque content-addressed digests plus the
     # literal rule version ("v1"): no membership, no ownership, no host or path
@@ -4095,7 +4099,7 @@ def test_sqlite_connection_string_guardrail_has_teeth():
 _DIRECT_CAPTURE_SITES = {
     ("pixlstash/utils/image_processing/video_utils.py", "open_capture"),
     ("pixlstash/utils/image_processing/video_utils.py", "describe"),
-    ("pixlstash/utils/image_processing/image_utils.py", "_frame_count_cached"),
+    ("pixlstash/utils/image_processing/image_utils.py", "_frame_info_cached"),
 }
 
 
