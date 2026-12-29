@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import os
 import threading
 import time
@@ -20,8 +21,10 @@ from pixlstash.utils.accelerator import (
     physical_memory_mb,
 )
 from pixlstash.utils.image_processing.orientation import exif_transposed
+from pixlstash.utils.image_processing.pixel_depth import eight_bit
 from pixlstash.utils.model_utils import from_pretrained_local_first, locked_ml_import
 from pixlstash.utils.service.caption_utils import sanitise_tag
+from pixlstash.utils.vram_utils import is_vram_oom
 
 logger = get_logger(__name__)
 
@@ -124,6 +127,9 @@ class JoyCaptionService:
 
         Returns:
             Generated text string, or None on failure.
+
+        Raises:
+            Exception: An out-of-GPU-memory error, rather than returning None.
         """
         if self._model is None or self._processor is None:
             logger.error("JoyCaption model not loaded - call ensure_ready() first")
@@ -201,6 +207,10 @@ class JoyCaptionService:
             text = self._processor.decode(new_ids, skip_special_tokens=True)
             return text.strip() or None
         except Exception as exc:
+            if is_vram_oom(exc):
+                # A full card says nothing about the picture; None would be
+                # saved as its result.
+                raise
             logger.error("JoyCaption inference error: %s", exc)
             logger.error(traceback.format_exc())
             return None
@@ -226,6 +236,9 @@ class JoyCaptionService:
         Returns:
             List of generated strings (same length as *images*); ``None`` for
             any image that failed.
+
+        Raises:
+            Exception: An out-of-GPU-memory error, rather than returning None.
         """
         if not images:
             return []
@@ -310,6 +323,8 @@ class JoyCaptionService:
                 results.append(decoded.strip() or None)
             return results
         except Exception as exc:
+            if is_vram_oom(exc):
+                raise
             logger.error("JoyCaption batch inference error: %s", exc)
             logger.error(traceback.format_exc())
             return [None] * len(images)
@@ -737,14 +752,27 @@ class JoyCaptionPlugin(TaggerPlugin):
         ]
 
     def needs_download(self, parameters: dict[str, Any] | None = None) -> bool:
-        """Return ``True`` if the base model is not yet in the HF cache."""
+        """Return ``True`` unless the config and every weight shard are in the HF cache.
+
+        An interrupted download can leave ``config.json`` without all the shards
+        that ``model.safetensors.index.json`` lists.
+        """
         try:
             from huggingface_hub import try_to_load_from_cache  # type: ignore[import]
 
-            result = try_to_load_from_cache(
-                _MODEL_NAME, "config.json", revision=_MODEL_REVISION
-            )
-            return result is None
+            def cached(filename: str) -> str | None:
+                path = try_to_load_from_cache(
+                    _MODEL_NAME, filename, revision=_MODEL_REVISION
+                )
+                # A file recorded as missing from the repo answers a marker, not None.
+                return path if isinstance(path, str) else None
+
+            index_path = cached("model.safetensors.index.json")
+            if cached("config.json") is None or index_path is None:
+                return True
+            with open(index_path, encoding="utf-8") as handle:
+                shards = set(json.load(handle)["weight_map"].values())
+            return any(cached(shard) is None for shard in shards)
         except Exception:
             # Best-effort cache probe: if we cannot tell, assume the model needs
             # downloading. True IS the safe default; download() surfaces real errors.
@@ -816,9 +844,12 @@ class JoyCaptionPlugin(TaggerPlugin):
 
     def list_downloaded_artifacts(self) -> list[dict[str, Any]]:
         """Return one entry per downloaded artifact in the HF cache."""
-        try:
-            from huggingface_hub import scan_cache_dir  # type: ignore[import]
+        from huggingface_hub import (  # type: ignore[import]
+            CacheNotFound,
+            scan_cache_dir,
+        )
 
+        try:
             cache_info = scan_cache_dir()
             for repo in cache_info.repos:
                 if repo.repo_id == _MODEL_NAME:
@@ -829,8 +860,14 @@ class JoyCaptionPlugin(TaggerPlugin):
                             "size_bytes": repo.size_on_disk,
                         }
                     ]
+        except CacheNotFound as exc:
+            # The usual case before the first download.
+            logger.debug("No HuggingFace cache yet, so no JoyCaption: %s", exc)
         except Exception:
-            logger.error("Failed to list JoyCaption artifacts from cache")
+            logger.exception(
+                "Could not read the HuggingFace cache; JoyCaption is shown as "
+                "not downloaded"
+            )
         return []
 
     def delete_artifact(self, artifact_id: str) -> None:
@@ -909,6 +946,9 @@ class JoyCaptionPlugin(TaggerPlugin):
 
         Returns:
             ``{path: list[TagResult]}`` - empty list on per-image failure.
+
+        Raises:
+            Exception: An out-of-GPU-memory error, rather than empty lists.
         """
         tag_prompt = str(parameters.get("tag_prompt", _DEFAULT_TAG_PROMPT))
         tag_batch_size = max(1, int(parameters.get("tag_batch_size", 4)))
@@ -955,13 +995,15 @@ class JoyCaptionPlugin(TaggerPlugin):
                 results[path_str] = []
                 continue
             try:
-                image = exif_transposed(Image.open(path_str)).convert("RGB")
+                image = eight_bit(exif_transposed(Image.open(path_str))).convert("RGB")
                 image = _resize_to_max_dim(image, max_dim=512)
                 batch_paths.append(path_str)
                 batch_images.append(image)
                 if len(batch_paths) >= tag_batch_size:
                     _flush_batch()
             except Exception as exc:
+                if is_vram_oom(exc):
+                    raise
                 logger.warning(
                     "[JoyCaption] Failed to load image %s: %s", path_str, exc
                 )
@@ -987,6 +1029,9 @@ class JoyCaptionPlugin(TaggerPlugin):
 
         Returns:
             ``{path: caption_str}`` - value is ``None`` on failure.
+
+        Raises:
+            Exception: An out-of-GPU-memory error, which the task retries.
         """
         desc_prompt = str(
             parameters.get("description_prompt", _DEFAULT_DESCRIPTION_PROMPT)
@@ -1008,7 +1053,7 @@ class JoyCaptionPlugin(TaggerPlugin):
                 results[path_str] = None
                 continue
             try:
-                image = exif_transposed(Image.open(path_str)).convert("RGB")
+                image = eight_bit(exif_transposed(Image.open(path_str))).convert("RGB")
                 image = _resize_to_max_dim(image, max_dim=640)
                 caption = self.service.generate_caption(image, desc_prompt, parameters)
                 logger.debug(
@@ -1018,6 +1063,8 @@ class JoyCaptionPlugin(TaggerPlugin):
                 )
                 results[path_str] = caption
             except Exception as exc:
+                if is_vram_oom(exc):
+                    raise
                 logger.warning(
                     "[JoyCaption] Description failed for %s: %s", path_str, exc
                 )

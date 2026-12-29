@@ -8,7 +8,13 @@ import numpy as np
 import pytest
 from PIL import Image
 
+from pixlstash.services import location_angles
 from pixlstash.studio_figures import extra, graphs, light, prompt, shoot, swap
+from tests.cmyk_vectors import (
+    assert_shows_through_profile,
+    cmyk_picture,
+    cmyk_profile,
+)
 
 
 def test_the_words_are_the_three_parts_and_the_fixed_glue():
@@ -277,7 +283,7 @@ def test_a_graph_is_waited_on_and_its_first_picture_read(monkeypatch):
 def test_the_face_comes_from_the_first_reference_that_has_one(monkeypatch, tmp_path):
     a, b = tmp_path / "a.png", tmp_path / "b.png"
 
-    def head(path, side=swap.HEAD_SIDE):
+    def head(path, side=swap.HEAD_SIDE, *, near):
         if path == a:
             raise ValueError("No face found")
         return Image.new("RGB", (side, side))
@@ -286,6 +292,33 @@ def test_the_face_comes_from_the_first_reference_that_has_one(monkeypatch, tmp_p
     assert shoot._face_reference(shoot.CastPlan("Ann", [a, b], [0, 0, 1, 1])) == b
     with pytest.raises(RuntimeError, match="No face was found in any of Ann"):
         shoot._face_reference(shoot.CastPlan("Ann", [a], [0, 0, 1, 1]))
+
+
+def test_the_head_is_the_person_s_own_face_in_a_group_picture(monkeypatch, tmp_path):
+    """Someone else's bigger face is on the left; the person's stored face box
+    says theirs is the small one on the right."""
+    path = tmp_path / "group.png"
+    im = Image.new("RGB", (1000, 600), (255, 0, 0))
+    im.paste((0, 0, 255), (500, 0, 1000, 600))
+    im.save(path)
+    faces = [
+        SimpleNamespace(bbox=np.array([100.0, 100.0, 300.0, 300.0])),
+        SimpleNamespace(bbox=np.array([800.0, 200.0, 860.0, 260.0])),
+    ]
+    monkeypatch.setattr(swap, "face_app", lambda: SimpleNamespace(get=lambda a: faces))
+    head = swap.head_picture(path, near=[[768.0, 128.0, 896.0, 320.0]])
+    assert head.getpixel((head.width // 2, head.height // 2)) == (0, 0, 255)
+    # Shown twice (a character sheet), their first box missed: the next one.
+    head = swap.head_picture(
+        path, near=[[384.0, 384.0, 512.0, 512.0], [768.0, 128.0, 896.0, 320.0]]
+    )
+    assert head.getpixel((head.width // 2, head.height // 2)) == (0, 0, 255)
+    # With no stored box (a thumbnail standing in), the biggest face.
+    head = swap.head_picture(path, near=None)
+    assert head.getpixel((head.width // 2, head.height // 2)) == (255, 0, 0)
+    # Their face was not detected (a box drawn by hand): no face, not a neighbour's.
+    with pytest.raises(ValueError):
+        swap.head_picture(path, near=[[384.0, 384.0, 512.0, 512.0]])
 
 
 def test_a_picture_whose_exif_does_not_parse_is_framed_and_its_head_cut(
@@ -299,7 +332,58 @@ def test_a_picture_whose_exif_does_not_parse_is_framed_and_its_head_cut(
     monkeypatch.setattr(swap, "face_app", lambda: app)
 
     assert shoot.frame_of(path, None).size == (400, 300)
-    assert swap.head_picture(path).size == (swap.HEAD_SIDE, swap.HEAD_SIDE)
+    assert swap.head_picture(path, near=None).size == (swap.HEAD_SIDE, swap.HEAD_SIDE)
+
+
+def test_a_cmyk_location_is_framed_and_turned_in_the_colours_its_profile_gives(
+    monkeypatch, tmp_path
+):
+    """The figure shoot's canvas and the turned windows are pictures a person
+    gets, so a scan comes out as the lightbox shows it."""
+    profile = cmyk_profile()
+    data = cmyk_picture(profile)
+    path = tmp_path / "scan.jpg"
+    path.write_bytes(data)
+
+    assert_shows_through_profile(shoot.frame_of(path, None), data, profile)
+
+    turned = []
+
+    def turn_window(photo, focal, horizon, turn):
+        turned.append(photo)
+        return np.dstack([photo, np.full(photo.shape[:2], 255, np.uint8)])
+
+    vault = SimpleNamespace(
+        db=SimpleNamespace(
+            run_immediate_read_task=lambda *_: [SimpleNamespace(file_path="scan.jpg")]
+        ),
+        library_picture_path=lambda _: str(path),
+    )
+    monkeypatch.setattr(location_angles, "_room_camera", lambda _: (1000.0, 400.0))
+    monkeypatch.setattr(location_angles, "turn_window", turn_window)
+    monkeypatch.setattr(
+        location_angles, "_import_output_images", lambda *_: ([], [], [7])
+    )
+
+    assert location_angles.turn_windows(SimpleNamespace(vault=vault), 1, ["left"]) == [
+        7
+    ]
+    assert_shows_through_profile(turned[0], data, profile)
+
+
+def test_a_cmyk_reference_gives_a_head_in_the_colours_its_profile_gives(
+    monkeypatch, tmp_path
+):
+    """The head goes to the face swap, so it has the reference's own colours."""
+    profile = cmyk_profile()
+    data = cmyk_picture(profile)
+    path = tmp_path / "scan.jpg"
+    path.write_bytes(data)
+    found = SimpleNamespace(bbox=[400, 200, 800, 600])
+    monkeypatch.setattr(swap, "face_app", lambda: SimpleNamespace(get=lambda _: []))
+    monkeypatch.setattr(swap, "own_face", lambda *_: found)
+
+    assert_shows_through_profile(swap.head_picture(path, near=None), data, profile)
 
 
 def test_an_acronym_keeps_its_capitals_in_the_words():
