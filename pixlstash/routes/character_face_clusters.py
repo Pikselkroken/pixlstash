@@ -103,6 +103,11 @@ class FaceClusters(BaseModel):
         description="The set linked as the person's reference (a picked "
         "cluster's set under the person, or any set); null while automatic.",
     )
+    reference_cluster_set_id: int | None = Field(
+        None,
+        description="The set under the person a picked cluster is kept in, "
+        "made at the first pick; null before.",
+    )
     clusters: list[FaceCluster] = Field(
         description="Largest first; picking a reference never reorders them."
     )
@@ -215,7 +220,7 @@ def create_router(server) -> APIRouter:
         )
         if found is None:
             raise HTTPException(status_code=404, detail=f"No character {character_id}.")
-        faces, reference, reference_centre, reference_set_id = found
+        faces, reference, reference_centre, reference_set_id, cluster_set_id = found
         by_id = {face.picture_id: face for face in faces}
         # One answer whether the picture is missing, scrapheaped, someone
         # else's or of another pack: it reveals no more than the face list.
@@ -336,6 +341,7 @@ def create_router(server) -> APIRouter:
             faces=len(faces),
             reference_cluster=reference or None,
             reference_set_id=reference_set_id,
+            reference_cluster_set_id=cluster_set_id,
             reference=saved_row,
             # Only a centre the row was ranked round: one of another pack was not.
             reference_centre=reference_centre
@@ -393,6 +399,12 @@ def create_router(server) -> APIRouter:
                 status_code=422,
                 detail=f"Centre {payload.centre} is not one of the picked pictures.",
             )
+        set_id = None
+        if payload.picture_ids:
+            # First: a locked set refuses (423) before anything is stored.
+            set_id = face_clusters.cluster_reference_set_id(server.vault, id)
+            if set_id is None:
+                raise HTTPException(status_code=404, detail=f"No character {id}.")
         try:
             stored = face_clusters.save_reference_cluster(
                 server.vault, id, payload.picture_ids, payload.centre
@@ -408,9 +420,7 @@ def create_router(server) -> APIRouter:
         if stored is None:
             raise HTTPException(status_code=404, detail=f"No character {id}.")
         origin_client_id = getattr(request.state, "origin_client_id", None)
-        set_id = None
         if stored:
-            set_id = face_clusters.cluster_reference_set_id(server.vault, id)
             _replace_cluster_set(request, set_id, stored, origin_client_id)
         face_clusters.link_reference_set(server.vault, id, set_id, keep_cluster=True)
         server.vault.notify(
@@ -463,7 +473,13 @@ def create_router(server) -> APIRouter:
         response_model=ReferenceSet,
     )
     def put_reference_set(request: Request, id: int, payload: ReferenceSetRequest):
-        linked = face_clusters.link_reference_set(server.vault, id, payload.set_id)
+        try:
+            linked = face_clusters.link_reference_set(server.vault, id, payload.set_id)
+        except ValueError as exc:
+            raise HTTPException(
+                status_code=422,
+                detail="A person's own hidden set cannot be their reference.",
+            ) from exc
         if linked is None:
             raise HTTPException(status_code=404, detail=f"No character {id}.")
         if linked is False:

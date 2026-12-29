@@ -68,7 +68,12 @@ describe("CharacterEditor reference cluster", () => {
     await flushPromises();
     expect(api.getFaceClusters).toHaveBeenCalledWith(7, 0.45);
     const select = wrapper.find('[data-testid="editor-reference-cluster"] select');
-    expect(select.element.value).toBe("c0");
+    // The picked cluster is listed as itself, not as the automatic cluster
+    // that holds most of it.
+    expect(select.element.value).toBe("picked");
+    expect(select.find('option[value="picked"]').text()).toBe(
+      "Picked cluster · 3 pictures",
+    );
     await select.setValue("c1");
     await flushPromises();
     expect(api.setReferenceCluster).toHaveBeenLastCalledWith(7, [4, 5, 6]);
@@ -83,6 +88,7 @@ describe("CharacterEditor reference cluster", () => {
       faces: 7,
       reference_cluster: null,
       reference_set_id: null,
+      reference_cluster_set_id: 42,
       clusters: [cluster([1, 2, 3])],
       unclustered: [],
     });
@@ -101,6 +107,7 @@ describe("CharacterEditor reference cluster", () => {
       faces: 7,
       reference_cluster: [1, 2],
       reference_set_id: 40,
+      reference_cluster_set_id: 42,
       clusters: [cluster([1, 2, 3], { is_reference: true })],
       unclustered: [],
     });

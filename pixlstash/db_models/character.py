@@ -38,6 +38,9 @@ class Character(LibraryScoped, table=True):
     # (services/face_clusters.py). Never the reference_picture_set above, which
     # holds the person's own pictures and is hidden.
     reference_set_link_id: Optional[int] = Field(default=None)
+    # The set under this person a picked face cluster is kept in, by id so a
+    # rename finds it again. A plain column for the same reason.
+    reference_cluster_set_id: Optional[int] = Field(default=None)
     project_id: Optional[int] = Field(
         default=None, foreign_key="project.id", index=True
     )

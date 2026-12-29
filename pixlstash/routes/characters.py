@@ -363,6 +363,13 @@ class CharacterResponse(BaseModel):
             "references are picked automatically."
         ),
     )
+    reference_cluster_set_id: Optional[int] = PydanticField(
+        default=None,
+        description=(
+            "The set under this person a picked face cluster is kept in; "
+            "``null`` before the first pick."
+        ),
+    )
     thumbnail_picture_id: Optional[int] = PydanticField(
         default=None,
         description=(
@@ -404,6 +411,13 @@ class CharacterListItemResponse(BaseModel):
             "The picture set that is this person's reference "
             "(``PUT /characters/{id}/reference-set``); ``null`` while the "
             "references are picked automatically."
+        ),
+    )
+    reference_cluster_set_id: Optional[int] = PydanticField(
+        default=None,
+        description=(
+            "The set under this person a picked face cluster is kept in; "
+            "``null`` before the first pick."
         ),
     )
     thumbnail_picture_id: Optional[int] = PydanticField(

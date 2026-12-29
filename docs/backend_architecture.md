@@ -15474,12 +15474,19 @@ translates.
   a deleted set reads as no link, `linked_reference_set_id`). `PUT
   /characters/{id}/reference-set {set_id}` links any set, clears the
   reference cluster, and `null` makes it automatic; the reference then
-  follows the set as it changes. A cluster pick is a set too: `PUT
+  follows the set as it changes (its first `MAX_LINKED_REFERENCES`, 5000,
+  pictures: every reader puts them in one `IN`). A person's own hidden set
+  is refused (422). A cluster pick is a set too: `PUT
   /characters/{id}/reference-cluster` keeps the rows above (for the centre),
-  makes the set `<name> reference` under the person hold exactly those
-  pictures (`cluster_reference_set_id`, then `replace_members` from
-  `services/picture_set_members.py`, recorded and undoable like the set
-  screen's replace; 423 when it is locked) and links it; `[]` unlinks.
+  makes the set under the person named `<name> reference` at the first pick
+  and found by `Character.reference_cluster_set_id` after, so a rename makes
+  no second one, hold exactly those pictures (`cluster_reference_set_id`,
+  which refuses a locked set with 423 before anything is stored, then
+  `replace_members` from `services/picture_set_members.py`, recorded and
+  undoable like the set screen's replace) and links it; `[]` unlinks.
+  A cluster picked before picks were kept as sets (rows, no link) gets its
+  set the first time training asks (`reference_set_for_training`, on the
+  writer, logged), so it is the reference without a new pick.
   `reference_cluster_ids` reads the link first, the person's live faces on the
   set's pictures, else the rows, so every reader below agrees: likeness and
   face assignment, Edit person (`GET /characters/{id}/reference_pictures`

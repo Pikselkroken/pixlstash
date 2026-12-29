@@ -400,10 +400,7 @@ async function fetchFaceClusters(characterId, requestId) {
 // The set a picked cluster is kept in (services/face_clusters.py): chosen
 // through its cluster, so it is not offered again as a set.
 function isClusterSet(set) {
-  const person = props.character;
-  return (
-    set.parent_character_id === person?.id && set.name === `${person?.name} reference`
-  );
+  return set.id === faceClusters.value?.reference_cluster_set_id;
 }
 
 // Any set but the hidden reference sets can be the reference, linked.
@@ -431,6 +428,14 @@ const clusterOptions = computed(() => {
   const body = faceClusters.value;
   if (!body) return [];
   const options = [{ value: "auto", label: "Automatic: the highest-scoring pictures" }];
+  // The picked cluster itself, as the faces dialog saved it: often trimmed
+  // or picked round a face, so no automatic cluster below is the same.
+  if (clusterChoice.value === "picked") {
+    options.push({
+      value: "picked",
+      label: `Picked cluster · ${body.reference_cluster.length} pictures`,
+    });
+  }
   (body.clusters ?? []).forEach((c, i) => {
     options.push({
       value: `c${i}`,
@@ -438,13 +443,6 @@ const clusterOptions = computed(() => {
     });
   });
   options.push(...setOptions.value);
-  if (clusterChoice.value === "custom") {
-    options.push({
-      value: "custom",
-      label: `As picked (${body.reference_cluster.length} pictures)`,
-      disabled: true,
-    });
-  }
   return options;
 });
 
@@ -454,9 +452,7 @@ const clusterChoice = computed(() => {
   if (linked != null && setOptions.value.some((o) => o.value === `s${linked}`)) {
     return `s${linked}`;
   }
-  if (!body?.reference_cluster) return "auto";
-  const at = (body.clusters ?? []).findIndex((c) => c.is_reference);
-  return at < 0 ? "custom" : `c${at}`;
+  return body?.reference_cluster ? "picked" : "auto";
 });
 
 async function refreshFaces() {
@@ -475,7 +471,7 @@ async function refreshFaces() {
 async function pickCluster(value) {
   const body = faceClusters.value;
   const id = props.character?.id;
-  if (!body || id == null || value === clusterChoice.value || value === "custom") {
+  if (!body || id == null || value === clusterChoice.value || value === "picked") {
     return;
   }
   clusterSaving.value = true;

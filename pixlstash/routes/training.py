@@ -1920,9 +1920,7 @@ def create_router(server) -> APIRouter:
 
     def _reference_of(character_id: int) -> Optional[int]:
         """The set linked as the person's reference; None while automatic."""
-        return server.vault.db.run_immediate_read_task(
-            face_clusters.linked_reference_set_id, character_id
-        )
+        return face_clusters.reference_set_for_training(server.vault, character_id)
 
     def _scope(set_id, character_id) -> tuple[Optional[int], Optional[int]]:
         """The set the pictures come from and the character the run is filed under.
@@ -3073,11 +3071,15 @@ def create_router(server) -> APIRouter:
             def counts(**scope):
                 return ExportUtils.training_counts(server, **scope)
 
-            is_child = set_id is not None and set_id != ref
+            # The person's hidden set (their own pictures) is no child set.
+            is_child = set_id is not None and set_id not in (
+                ref,
+                row.reference_picture_set_id,
+            )
             asked = (facts["count"], facts["clips"])
             reference = (
                 asked
-                if set_id is not None and not is_child
+                if set_id is not None and set_id == ref
                 else (counts(set_id=ref) if ref is not None else (0, 0))
             )
             every = asked if set_id is None else counts(character_id=character_id)

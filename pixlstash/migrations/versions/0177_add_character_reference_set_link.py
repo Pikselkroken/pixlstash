@@ -1,10 +1,14 @@
-"""Add character.reference_set_link_id: the picture set that is the person's reference.
+"""Add character.reference_set_link_id and reference_cluster_set_id.
+
+``reference_set_link_id`` is the picture set that is the person's reference;
+``reference_cluster_set_id`` the set under the person a picked face cluster is
+kept in, found by id so a rename does not make another.
 
 A person's reference is automatic until the owner picks one: a picture set
 (linked, so the reference follows the set) or a face cluster, which is kept
 as a set under the person. See ``services/face_clusters.py``.
 
-Schema-only and additive: a nullable column an older build ignores.
+Schema-only and additive: nullable columns an older build ignores.
 
 Revision ID: 0177_add_character_reference_set_link
 Revises: 0176_add_character_reference_centre
@@ -24,6 +28,8 @@ depends_on: Union[str, Sequence[str], None] = None
 
 __all__ = ["revision", "down_revision", "branch_labels", "depends_on"]
 
+_COLUMNS = ("reference_set_link_id", "reference_cluster_set_id")
+
 
 def upgrade() -> None:
     bind = op.get_bind()
@@ -32,11 +38,9 @@ def upgrade() -> None:
         # Partial databases used by migration tests carry no such table.
         return
     existing_cols = {col["name"] for col in inspector.get_columns("character")}
-    if "reference_set_link_id" not in existing_cols:
-        op.add_column(
-            "character",
-            sa.Column("reference_set_link_id", sa.Integer(), nullable=True),
-        )
+    for column in _COLUMNS:
+        if column not in existing_cols:
+            op.add_column("character", sa.Column(column, sa.Integer(), nullable=True))
 
 
 def downgrade() -> None:
@@ -45,6 +49,7 @@ def downgrade() -> None:
     if "character" not in set(inspector.get_table_names()):
         return
     existing_cols = {col["name"] for col in inspector.get_columns("character")}
-    if "reference_set_link_id" in existing_cols:
-        # Not batch mode: copying the table would break its library triggers.
-        op.drop_column("character", "reference_set_link_id")
+    for column in _COLUMNS:
+        if column in existing_cols:
+            # Not batch mode: copying the table would break its library triggers.
+            op.drop_column("character", column)
