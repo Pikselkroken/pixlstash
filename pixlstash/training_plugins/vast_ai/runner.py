@@ -106,6 +106,10 @@ BEAT_EVERY_S = 30.0
 RECONNECT_GIVE_UP_S = 7 * 86400
 RECONNECT_WAIT_S = 60.0
 DESTROY_TRIES = 20
+# Final collection passes, and the wait between them, for a result listed
+# before it can be downloaded.
+COLLECT_TRIES = 3
+COLLECT_WAIT_S = 10.0
 # One preview round's worth of files: more than this in one pass is a catch-up
 # (after this computer slept, or at the end) worth telling the owner about.
 QUIET_FETCHES = 4
@@ -755,6 +759,13 @@ class Link:
             try:
                 self.connect()
                 return
+            except vast_ai.VastRefused as exc:
+                # Attaching the key again goes through Vast.ai too: a blip
+                # there is waited out like any other.
+                if exc.status in (401, 403):
+                    raise RunFailed(str(exc)) from exc
+                logger.info("Vast.ai is out of reach (%s); waiting.", exc)
+                time.sleep(RECONNECT_WAIT_S)
             except RunFailed as exc:
                 logger.info("Machine %s not reachable yet: %s", instance_id, exc)
                 time.sleep(RECONNECT_WAIT_S)
@@ -848,7 +859,9 @@ class Mirror:
                 path = entry["path"]
                 size = int(entry.get("size") or 0)
                 if path.endswith(".safetensors") and self.fetched.get(path) != size:
-                    todo.append((path, True, size))
+                    # Not required: one not downloadable yet is tried again
+                    # (_collect), never the end of the collection.
+                    todo.append((path, False, size))
         samples = self.toolkit.get(f"/api/jobs/{self.job_id}/samples")
         # A sample can be listed a moment before it can be downloaded: not
         # required, so it is tried again on the next poll.
@@ -904,23 +917,32 @@ def _train(order: dict, state: dict, work_dir: str, link: Link, set_job) -> str:
     config = _read_json(handle["config_path"])
     name = config["config"]["name"]
     if not state.get("remote_job_id"):
-        link.tunnel.put(TRAINER_HOOK, REMOTE_HOOK_DIR)
-        dataset = _upload(
-            link.toolkit,
-            order["dataset_dir"],
-            f"pixlstash_{handle['job_id'][:8]}",
-            lambda text: set_job(info=text),
-        )
-        job = link.toolkit.post(
-            "/api/jobs",
-            {
-                "name": name,
-                "gpu_ids": "0",
-                "job_config": remote_config(
-                    config, dataset, handle, order["dataset_dir"]
-                ),
-            },
-        )
+        # A dropped connection during the long upload is reconnected and the
+        # upload made again (the same names overwrite), as in the loop below.
+        # A job whose answer was lost is never started, so it costs nothing.
+        while True:
+            try:
+                link.tunnel.put(TRAINER_HOOK, REMOTE_HOOK_DIR)
+                dataset = _upload(
+                    link.toolkit,
+                    order["dataset_dir"],
+                    f"pixlstash_{handle['job_id'][:8]}",
+                    lambda text: set_job(info=text),
+                )
+                job = link.toolkit.post(
+                    "/api/jobs",
+                    {
+                        "name": name,
+                        "gpu_ids": "0",
+                        "job_config": remote_config(
+                            config, dataset, handle, order["dataset_dir"]
+                        ),
+                    },
+                )
+                break
+            except (requests.RequestException, ConnectionError) as exc:
+                logger.warning("The connection dropped while setting up: %s", exc)
+                link.reconnect()
         state["remote_job_id"] = job["id"]
         state["train_started_at"] = time.time()
         _save_state(work_dir, state)
@@ -962,10 +984,14 @@ def _train(order: dict, state: dict, work_dir: str, link: Link, set_job) -> str:
             status = row.get("status") or "queued"
             if status in ("completed", "error", "stopped"):
                 set_job(info="Collecting the results from the rented machine…")
-                mirror.files(final=True, progress=_telling(set_job))
-                mirror.log()
+                got_lora = _collect(mirror, name, handle, set_job)
                 if status == "error":
-                    return f"error:{row.get('info') or ''}"
+                    return f"error:{row.get('info') or _last_line(handle['log_path'])}"
+                if status == "completed" and not got_lora:
+                    return (
+                        "error:The run finished, but its LoRA could not be "
+                        "brought back from the rented machine."
+                    )
                 return status
             if time.monotonic() - files_at >= FILES_EVERY_S:
                 mirror.files(progress=told)
@@ -980,8 +1006,7 @@ def _train(order: dict, state: dict, work_dir: str, link: Link, set_job) -> str:
                 link.toolkit.get(f"/api/jobs/{job_id}/stop")
                 _wait_stopped(link.toolkit, job_id, link.tunnel)
                 set_job(info="Collecting the results from the rented machine…")
-                mirror.files(final=True, progress=_telling(set_job))
-                mirror.log()
+                _collect(mirror, name, handle, set_job)
                 if overdue:
                     return (
                         "error:The run reached its limit, so PixlStash stopped it. "
@@ -999,15 +1024,44 @@ def _train(order: dict, state: dict, work_dir: str, link: Link, set_job) -> str:
 def _collect_after_restart(link: Link, mirror, name: str, handle: dict, set_job) -> str:
     """Collect from a machine its watchdog stopped; answer the outcome."""
     set_job(info="Collecting the results from the rented machine…")
-    mirror.files(final=True, progress=_telling(set_job))
-    mirror.log()
-    if os.path.exists(os.path.join(handle["save_root"], f"{name}.safetensors")):
+    if _collect(mirror, name, handle, set_job):
         return "completed"
     return (
         "error:The rented machine stopped before the run finished: it reached "
         "the run's limit, or waited too long without PixlStash. What it had "
         "saved is collected."
     )
+
+
+def _collect(mirror, name: str, handle: dict, set_job) -> bool:
+    """Bring every result back; answer whether the final LoRA came.
+
+    A file listed a moment before it can be downloaded is tried again a few
+    times, so the run's LoRA is not lost to one early answer.
+    """
+    final = os.path.join(handle["save_root"], f"{name}.safetensors")
+    for attempt in range(COLLECT_TRIES):
+        mirror.files(final=True, progress=_telling(set_job))
+        if os.path.exists(final):
+            break
+        if attempt + 1 < COLLECT_TRIES:
+            time.sleep(COLLECT_WAIT_S)
+    mirror.log()
+    return os.path.exists(final)
+
+
+def _last_line(log_path: str) -> str:
+    """The trainer log's last line, for a failure that left no info line."""
+    try:
+        with open(log_path, "rb") as log:
+            log.seek(0, os.SEEK_END)
+            log.seek(max(log.tell() - 4000, 0))
+            tail = log.read().decode("utf-8", "replace")
+    except OSError as exc:
+        logger.warning("The trainer log %s could not be read: %s", log_path, exc)
+        return ""
+    lines = [line.strip() for line in re.split(r"[\r\n]", tail) if line.strip()]
+    return lines[-1][:300] if lines else ""
 
 
 def _telling(set_job):

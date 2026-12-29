@@ -703,3 +703,78 @@ def test_a_stop_ends_when_the_job_says_stopped_though_its_pid_stays(monkeypatch)
     monkeypatch.setattr(runner.time, "sleep", lambda s: None)
     runner._wait_stopped(Toolkit(), "remote-1", FakeTunnel())
     assert len(polls) == 1
+
+
+def test_a_vast_blip_while_reconnecting_is_waited_out(work, vast, away, monkeypatch):
+    connects = []
+
+    def connect(*args):
+        connects.append(True)
+        if len(connects) == 2:
+            # Attaching the key again goes through Vast.ai, which can blip.
+            raise vast_ai.VastRefused("test-vast-down", status=502)
+        return FakeTunnel()
+
+    monkeypatch.setattr(runner, "_connect", connect)
+    monkeypatch.setattr(runner, "RECONNECT_WAIT_S", 0)
+    assert runner.run(work["config"]) == 0
+    assert _job_row(work) == ("completed", "Completed")
+    assert len(connects) == 3
+
+
+def test_a_dropped_connection_during_the_upload_is_reconnected(
+    work, vast, away, monkeypatch
+):
+    class Dropping(FakeToolkit):
+        drops = 1
+
+        def upload(self, dataset, paths):
+            if Dropping.drops:
+                Dropping.drops -= 1
+                raise runner.requests.ConnectionError("test-upload-dropped")
+            super().upload(dataset, paths)
+
+    monkeypatch.setattr(runner, "Toolkit", Dropping)
+    monkeypatch.setattr(runner, "RECONNECT_WAIT_S", 0)
+    assert runner.run(work["config"]) == 0
+    assert _job_row(work) == ("completed", "Completed")
+
+
+def test_a_lora_not_downloadable_yet_is_fetched_again(work, vast, monkeypatch):
+    class Late(FakeToolkit):
+        refused = 1
+
+        def download(self, remote_path, local_path):
+            if remote_path.endswith(f"{NAME}.safetensors") and Late.refused:
+                Late.refused -= 1
+                raise runner.requests.HTTPError("test-not-there-yet")
+            super().download(remote_path, local_path)
+
+    monkeypatch.setattr(runner, "Toolkit", Late)
+    monkeypatch.setattr(runner, "_connect", lambda *a: FakeTunnel())
+    monkeypatch.setattr(runner, "COLLECT_WAIT_S", 0)
+    assert runner.run(work["config"]) == 0
+    assert _job_row(work) == ("completed", "Completed")
+    assert os.path.exists(
+        os.path.join(work["handle"]["save_root"], f"{NAME}.safetensors")
+    )
+
+
+def test_a_failure_with_no_info_line_says_the_logs_last_line(work, vast, monkeypatch):
+    def toolkit(port, secret):
+        made = FakeToolkit(port, secret, status="error")
+        real = made.get
+
+        def get(path, **params):
+            if path == "/api/jobs":
+                return {"status": "error", "step": 10, "info": "", "pid": None}
+            return real(path, **params)
+
+        made.get = get
+        return made
+
+    monkeypatch.setattr(runner, "Toolkit", toolkit)
+    monkeypatch.setattr(runner, "_connect", lambda *a: FakeTunnel())
+    runner.run(work["config"])
+    status, info = _job_row(work)
+    assert status == "error" and "step 10" in info

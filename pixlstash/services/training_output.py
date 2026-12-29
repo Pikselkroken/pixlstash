@@ -66,6 +66,8 @@ def unusable_because(path: str) -> str | None:
         if not os.access(path, os.W_OK):
             return "PixlStash cannot write to this folder."
         return None
+    if os.path.exists(path):
+        return "This is a file, not a folder."
     parent = os.path.dirname(os.path.abspath(path))
     if os.path.isdir(parent) and os.access(parent, os.W_OK):
         return None  # made when the first run lands

@@ -14,7 +14,12 @@ from starlette.testclient import TestClient
 
 from pixlstash.routes import training_computers as routes
 from pixlstash.server import Server
-from pixlstash.services import huggingface, training_computers, vast_ai
+from pixlstash.services import (
+    huggingface,
+    training_computers,
+    training_output,
+    vast_ai,
+)
 from pixlstash.training import presets, rented_quote
 from tests.authz_guard import no_spa_fallback  # noqa: F401
 from tests.utils import (
@@ -558,3 +563,21 @@ def test_a_read_token_cannot_read_the_listing_even_with_the_gate_rolled_back(env
         assert client.get(OUT).status_code == 403
     finally:
         server.authz._enforcing = prev
+
+
+def test_one_bad_stored_term_drops_only_itself(tmp_path, monkeypatch):
+    stored = tmp_path / training_computers.FILENAME
+    stored.write_text(json.dumps({"vast": {"countries": ["DE"], "limit_usd": 0}}))
+    monkeypatch.setattr(training_computers, "_path", str(stored))
+    vast = training_computers.read()["vast"]
+    assert vast["countries"] == ["DE"]
+    assert vast["limit_usd"] == training_computers.DEFAULT_LIMIT_USD
+
+
+def test_an_output_path_that_is_a_file_is_refused(tmp_path):
+    taken = tmp_path / "test-file"
+    taken.write_text("x")
+    assert training_output.unusable_because(str(taken)) == (
+        "This is a file, not a folder."
+    )
+    assert training_output.unusable_because(str(tmp_path / "test-new")) is None

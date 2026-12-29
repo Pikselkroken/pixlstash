@@ -53,6 +53,22 @@ describe("ModelLicences", () => {
     expect(useTrainingComputerStore().licenceBlock).toBe("");
   });
 
+  it("holds nothing from the last recipe while it asks about the next", async () => {
+    getModelLicences.mockResolvedValueOnce({
+      models: [
+        { repo: "black-forest-labs/FLUX.2-klein-base-9B", access: "needs_licence", url: URL },
+      ],
+    });
+    const wrapper = mountLicences();
+    await flushPromises();
+    expect(useTrainingComputerStore().licenceBlock).not.toBe("");
+    getModelLicences.mockReturnValueOnce(new Promise(() => {}));
+    await wrapper.setProps({ preset: "zimage-turbo" });
+    await flushPromises();
+    expect(useTrainingComputerStore().licenceBlock).toBe("");
+    expect(wrapper.find('[data-testid="tld-licence-open"]').exists()).toBe(false);
+  });
+
   it("asks for the owner's token when none is stored", async () => {
     getModelLicences.mockResolvedValue({
       models: [{ repo: "krea/Krea-2-Raw", access: "no_token", url: URL }],

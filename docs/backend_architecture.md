@@ -15711,7 +15711,11 @@ The runner (`training_plugins/vast_ai/runner.py`):
    into the run's files. Checkpoints come back only at the end, with the
    config: each is hundreds of MB, and fetched mid-run they held the step
    count and the previews still. So a rented run's board offers "Use this
-   step" only for the last column until it ends. Between downloads the
+   step" only for the last column until it ends. At the end each file is
+   fetched on its own, and the pass is made up to `COLLECT_TRIES` times while
+   the final LoRA is missing, so one file not downloadable yet loses nothing;
+   a finished run whose LoRA never came is an error. A connection dropped
+   during the upload is reconnected and the upload made again. Between downloads the
    runner reads the job row and log again, so the step count moves through a
    catch-up; a pass of more than `QUIET_FETCHES` samples and checkpoints (the
    loss log is not counted, so one round of four previews stays quiet; after

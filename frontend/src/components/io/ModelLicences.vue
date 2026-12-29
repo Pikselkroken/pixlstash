@@ -76,6 +76,8 @@ const allAccepted = computed(() => models.value.every((m) => m.access === "accep
 async function load() {
   const mine = ++seq;
   error.value = "";
+  // The last recipe's licences must not block (or free) this one meanwhile.
+  models.value = [];
   if (!props.preset) {
     models.value = [];
     return;
