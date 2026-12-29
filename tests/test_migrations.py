@@ -2994,6 +2994,7 @@ _COLUMNS_ADDED_AFTER_0156 |= {
     ("tag_suggestion", "removed_tag_source"),
 }
 _COLUMNS_ADDED_AFTER_0156 |= {("character_reference_member", "is_centre")}
+_COLUMNS_ADDED_AFTER_0156 |= {("tag_group", "hidden_from_stats")}
 
 # Indexes and triggers a later migration puts on a table 0156 rebuilt, by name.
 _DEPENDENTS_ADDED_AFTER_0156 = {"trg_picturestack_drop_when_empty"}

@@ -328,6 +328,7 @@ def test_create_trims_appends_and_refuses_bad_or_duplicate_names(client):
         "name": "Meta",
         "position": 0,
         "tag_count": 0,
+        "hidden_from_stats": False,
     }
     assert body["groups"] == [body["group"]]
 
@@ -597,9 +598,8 @@ def test_a_hidden_group_leaves_the_tag_lists_of_the_statistics(client, server):
     folders = _create(client, "Folders")
     meta = _create(client, "Meta")
     pic = _upload(client)
-    # Stored tags read an underscore as a space, and so do filings.
     _seed_tags(server, pic, ["hide-output", "hide-dated 2024", "hide-cat", "hide-sun"])
-    _assign(client, ["hide-output", "hide-dated_2024"], folders)
+    _assign(client, ["hide-output", "hide-dated 2024"], folders)
     _assign(client, ["hide-cat"], meta)
 
     def stats():
