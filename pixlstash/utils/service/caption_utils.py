@@ -289,7 +289,12 @@ def _sidecar_owner(server, session: Session, pic_db) -> tuple | None:
         description_suffix = (
             rf.description_suffix if rf else None
         ) or DEFAULT_DESCRIPTION_SUFFIX
-    if rf is None or not (rf.sync_tags or rf.sync_descriptions) or not image_path:
+    if rf is None or not (rf.sync_tags or rf.sync_descriptions):
+        return None
+    # An absent drive leaves its empty folder behind. A caption file written
+    # there would take over the recorded time, and the next scan would read the
+    # older file on the drive as an edit.
+    if not os.path.isfile(image_path):
         return None
     # Under a path map the folder is saved by its host path, its pictures by
     # their container paths.
