@@ -1254,6 +1254,10 @@ picture rows collects their `stack_id`s and calls `stacking.repair_stack_order`
 before it commits. Delete-forever and the folder scan's
 `forget_replaced_vanished_pictures_in_session` do not: they only take scrapheaped
 rows, and a scrapheaped picture is never the cover of a stack with live members.
+Opening a library (`Vault.__init__`) and a full restore call
+`stacking.bring_back_hidden_stacks`, which looks for hidden stacks in the whole
+library: an older version, or a snapshot it made, can hold some. It writes only
+to stacks with live members and none at position 0.
 
 **Multi-project characters and picture sets (issue #125, v1.9).** A character or
 picture set may belong to **several** projects. The join tables above are the read

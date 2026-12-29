@@ -4,7 +4,7 @@ import re
 from datetime import datetime, timezone
 from typing import Optional, Tuple
 
-from sqlalchemy import case
+from sqlalchemy import case, func
 from sqlmodel import Session, select
 
 from pixlstash.db_models import Picture, PictureStack
@@ -192,6 +192,31 @@ def repair_stack_order(session: Session, stack_ids: set[int]) -> list[int]:
         if not has_cover or len(taken) != len(set(taken)):
             normalize_stack_positions(session, stack_id)
     return live
+
+
+def bring_back_hidden_stacks(session: Session) -> int:
+    """Give every stack that vanished from the grid a cover again.
+
+    Versions before the writes called :func:`repair_stack_order` left stacks
+    with live members and none of them at position 0. Every opened library is
+    checked, not once: such a version can still open it, and a full restore can
+    bring a hidden stack back. Every other stack keeps its positions, gaps
+    included. Does not commit.
+
+    Returns:
+        How many stacks were hidden.
+    """
+    hidden = session.exec(
+        select(Picture.stack_id)
+        .where(Picture.stack_id.is_not(None), Picture.deleted.is_(False))
+        .group_by(Picture.stack_id)
+        .having(func.count(case((Picture.stack_position == 0, 1))) == 0)
+    ).all()
+    for stack_id in hidden:
+        normalize_stack_positions(session, stack_id)
+    if hidden:
+        logger.info("Gave %d hidden stack(s) a cover again.", len(hidden))
+    return len(hidden)
 
 
 def delete_emptied_stacks(session: Session, stack_ids: set[int]) -> None:
