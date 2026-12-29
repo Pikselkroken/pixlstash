@@ -29,6 +29,7 @@ from pixlstash.utils.path_utils import (
     is_within,
     open_folder_nofollow,
     open_within,
+    plain_path,
     real_path,
 )
 from pixlstash.utils.sql_chunking import chunked
@@ -145,7 +146,7 @@ def _remove_by_handle(
         raise
     try:
         resolved = final_path_of_handle(handle)
-        if not is_within(resolved, folder):
+        if not is_within(resolved, plain_path(folder)):
             raise ValueError(f"it now leads to {resolved}, outside {folder}")
         if _file_state(os.fstat(fd)) != imported:
             raise OSError(_CHANGED_SINCE_IMPORT)
