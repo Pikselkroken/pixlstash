@@ -1646,6 +1646,49 @@ def test_redo_after_two_undos_replays_the_older_operation_first(client, server):
     assert sorted(_tags(server, picture_id)) == ["one", "two"]
 
 
+def test_named_undo_and_redo_refuse_a_step_another_window_already_moved(client, server):
+    """Two windows on one history: each names the step it shows."""
+    picture_id = _upload(client)
+    client.post(f"{API}/pictures/{picture_id}/tags", json={"tag": "one"})
+    client.post(f"{API}/pictures/{picture_id}/tags", json={"tag": "two"})
+    second, first = _operations(server, op_type="pictures.tags.add")[:2]
+    undo, redo = f"{API}/operations/undo", f"{API}/operations/redo"
+
+    assert client.post(undo, json={"operation_id": second["id"]}).status_code == 200
+    # This window still shows the second step as the next one to redo while the
+    # other one takes back the first step too.
+    assert client.post(undo).status_code == 200
+    refused = client.post(redo, json={"operation_id": second["id"]})
+    assert refused.status_code == 409, refused.text
+    assert refused.json()["detail"] == "That step is not the next one to redo any more."
+    assert _tags(server, picture_id) == []
+    refused = client.post(undo, json={"operation_id": second["id"]})
+    assert refused.status_code == 409, refused.text
+    assert refused.json()["detail"] == "That step is already undone."
+
+    done = client.post(redo, json={"operation_id": first["id"]})
+    assert done.status_code == 200, done.text
+    assert _tags(server, picture_id) == ["one"]
+
+
+def test_named_redo_takes_any_member_of_the_next_batch(client, server):
+    """A window names a bulk action by one of its rows, whichever it shows."""
+    pictures = [_upload(client) for _ in range(2)]
+    headers = {"X-Operation-Batch-Id": "cli-redo-any-member"}
+    for picture_id in pictures:
+        client.post(
+            f"{API}/pictures/{picture_id}/tags", json={"tag": "one"}, headers=headers
+        )
+    newest = _operations(server, op_type="pictures.tags.add")[0]
+    assert client.post(f"{API}/operations/undo").status_code == 200
+
+    done = client.post(f"{API}/operations/redo", json={"operation_id": newest["id"]})
+
+    assert done.status_code == 200, done.text
+    assert len(done.json()["operations"]) == 2
+    assert [_tags(server, picture_id) for picture_id in pictures] == [["one"], ["one"]]
+
+
 def test_undo_of_bulk_rating_reverts_every_target(client, server):
     ids = [_upload(client) for _ in range(3)]
     client.post(

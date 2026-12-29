@@ -3265,9 +3265,7 @@ def _select_undo_target(session: Session, operation_id: Optional[int]) -> Operat
         if operation is None:
             raise OperationLogError(f"Operation {operation_id} not found")
         if operation.status != STATUS_APPLIED:
-            raise OperationLogError(
-                f"Operation {operation_id} is {operation.status}, not applied"
-            )
+            raise OperationLogError("That step is already undone.")
         if not operation.undoable:
             raise OperationLogError(
                 f"Operation {operation_id} ({operation.op_type}) is recorded for "
@@ -3535,12 +3533,20 @@ def redo_in_session(
     registry: Optional[InteractiveRescoreRegistry] = None,
     origin_client_id: Optional[str] = None,
     image_root: Optional[str] = None,
+    operation_id: Optional[int] = None,
 ) -> tuple[list[dict], list[int], list[str], dict[str, list[int]]]:
-    """Re-apply the most recently undone operation (and its whole batch)."""
+    """Re-apply the most recently undone operation (and its whole batch).
+
+    A given *operation_id* is the step the caller expects. Another window can
+    undo one more step in the meantime, so the redo is refused when the id is
+    not part of the next step.
+    """
     operation = _next_redo_in_session(session)
     if operation is None:
         raise OperationLogError("Nothing to redo")
     members = _batch_members_in_session(session, operation, STATUS_UNDONE)
+    if operation_id is not None and operation_id not in {m.id for m in members}:
+        raise OperationLogError("That step is not the next one to redo any more.")
     # Redo replays in application order, the mirror of undo's reverse order.
     members = sorted(members, key=lambda op: op.id or 0)
     applied: list = []
@@ -3753,12 +3759,17 @@ def undo_batch(
     return _finish(vault, members, touched, facets, lifecycle, origin_client_id)
 
 
-def redo(vault: "Vault", origin_client_id: Optional[str] = None) -> dict:
+def redo(
+    vault: "Vault",
+    origin_client_id: Optional[str] = None,
+    operation_id: Optional[int] = None,
+) -> dict:
     """Re-apply the most recently undone operation (and its batch)."""
     members, touched, facets, lifecycle = vault.db.run_task(
         redo_in_session,
         vault.interactive_rescore_registry,
         origin_client_id,
         vault.image_root,
+        operation_id,
     )
     return _finish(vault, members, touched, facets, lifecycle, origin_client_id)
