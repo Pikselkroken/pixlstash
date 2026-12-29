@@ -138,6 +138,9 @@ class RestorePlan:
     preserved_dir: str
     other_libraries: int
     space_warning: Optional[str] = None
+    #: How many files the manifest says the archive holds; None for a backup
+    #: whose manifest does not record it.
+    file_count: Optional[int] = None
 
     @property
     def preserved_config(self) -> str:
@@ -378,6 +381,7 @@ def _read_manifest(scratch: str, archive: str) -> dict:
         "picture_count": 0,
         "reference_folders": [],
         "metadata_only": False,
+        "file_count": None,
         **loaded,
     }
     picture_count = manifest["picture_count"]
@@ -403,6 +407,16 @@ def _read_manifest(scratch: str, archive: str) -> dict:
         raise RestoreError(
             f"{archive} has a malformed {_MANIFEST_NAME}: metadata_only is not "
             "true or false."
+        )
+    file_count = manifest["file_count"]
+    if file_count is not None and (
+        isinstance(file_count, bool)
+        or not isinstance(file_count, int)
+        or file_count < 0
+    ):
+        raise RestoreError(
+            f"{archive} has a malformed {_MANIFEST_NAME}: file_count is not a "
+            "whole number of zero or more."
         )
     return manifest
 
@@ -620,6 +634,7 @@ def plan_restore(
         preserved_dir=os.path.join(config_dir, f"pre-restore-{stamp}"),
         other_libraries=other_libraries,
         space_warning=_space_warning(archive, folder),
+        file_count=manifest["file_count"],
     )
 
 
@@ -911,6 +926,14 @@ def perform_restore(plan: RestorePlan, scratch: str) -> RestoreResult:
     """
     _announce_start(plan)
     file_count = _extract(plan.archive, scratch)
+    # A plain tar whose tail was overwritten with zeros, no more than the
+    # end-of-archive padding, reads as a complete archive with fewer files.
+    if plan.file_count is not None and file_count < plan.file_count:
+        raise RestoreError(
+            f"Could not read the archive {plan.archive}: it is damaged or cut "
+            f"short ({file_count} of the {plan.file_count} file(s) its manifest "
+            "lists were read)."
+        )
     _require_extracted_members(scratch, plan.archive)
 
     staged_library = os.path.join(scratch, "library")
