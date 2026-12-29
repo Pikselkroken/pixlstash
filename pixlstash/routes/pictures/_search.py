@@ -557,6 +557,11 @@ def find_pictures_by_text(
                 threshold=threshold,
                 guard=settings.guard,
                 counts=settings.counts,
+                vector_cache=server.vault.vector_cache
+                if settings.cache in ("vectors", "both")
+                else None,
+                cache_mb=settings.cache_mb,
+                keep_words=settings.cache in ("words", "both"),
             ),
             sort_mech=sort_mech,
             offset=offset,

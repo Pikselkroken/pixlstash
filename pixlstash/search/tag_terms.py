@@ -173,3 +173,10 @@ class Vocabulary:
                 found.update(self.by_bare_word.get(form, ()))
         found.discard(word)
         return found
+
+
+@lru_cache(maxsize=1)
+def kept_vocabulary(tags: tuple[str, ...]) -> Vocabulary:
+    """Return the vocabulary of ``tags``, the one of the last call if they are the
+    same tags."""
+    return Vocabulary(tags)

@@ -17,6 +17,7 @@ import tempfile
 import pytest
 from sqlmodel import text
 
+from pixlstash.search.changes import TRIGGERS
 from tests.utils import MIGRATIONS_DIR, insert_minimal_row, run_alembic
 
 
@@ -35,6 +36,12 @@ def test_alembic_upgrade_head_fresh_db():
         assert os.path.isfile(db_path), "Database file was not created"
         with contextlib.closing(sqlite3.connect(db_path)) as conn:
             assert _rowid_tables_without_autoincrement(conn) == []
+            triggers = conn.execute(
+                "SELECT name FROM sqlite_master WHERE type = 'trigger'"
+            )
+            # The copies the text search keeps rest on these. A migration that
+            # rebuilds ``picture`` drops them, and has to make them again.
+            assert set(TRIGGERS) <= {name for (name,) in triggers}
 
 
 def test_alembic_downgrade_and_reupgrade_multi_library_lane():

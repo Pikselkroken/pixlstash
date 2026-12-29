@@ -1181,7 +1181,9 @@ def pytest_unconfigure(config):
     exit_if_enabled(config)
 
 
-@pytest.fixture(params=["off", "on"], ids=["old-search", "new-search"])
+@pytest.fixture(params=["old-search", "new-search", "new-search-in-memory"])
 def both_searches(request, monkeypatch):
-    """Run the test once with each text search."""
-    monkeypatch.setenv("PIXLSTASH_SEARCH_V2", request.param)
+    """Run the test with each text search, the new one also with its caches."""
+    monkeypatch.setenv("PIXLSTASH_SEARCH_V2", str(request.param != "old-search"))
+    if request.param == "new-search-in-memory":
+        monkeypatch.setenv("PIXLSTASH_SEARCH_V2_CACHE", "both")

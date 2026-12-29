@@ -37,18 +37,26 @@ def lengths(matrix: np.ndarray) -> np.ndarray:
         return np.sqrt(np.vecdot(matrix, matrix))
 
 
+def line_cosines(
+    matrix: np.ndarray, norms: np.ndarray, query: np.ndarray
+) -> np.ndarray:
+    """Return the cosine of ``query`` with each vector of ``matrix``, 0 for none.
+
+    The values are those of ``ImageUtils.cosine_similarity`` bit for bit and do
+    not depend on which other vectors are in ``matrix``. A matrix product
+    would be neither, and then two copies of a picture could change places
+    between two searches.
+    """
+    with np.errstate(over="ignore", invalid="ignore", divide="ignore"):
+        values = np.vecdot(matrix, query) / (norms * np.linalg.norm(query))
+    return np.where(np.isfinite(values), values, np.float32(0))
+
+
 def cosines(vectors: Vectors, query: np.ndarray, size: int) -> np.ndarray:
     """Return the cosine of ``query`` with the vector of each of ``size`` pictures.
 
-    The values are those of ``ImageUtils.cosine_similarity`` bit for bit and do
-    not depend on which other vectors are in ``vectors``. A matrix product
-    would be neither, and then two copies of a picture could change places
-    between two searches. A picture without a usable vector gets 0.
+    A picture without a usable vector gets 0.
     """
     found = np.zeros(size, dtype=np.float32)
-    with np.errstate(over="ignore", invalid="ignore", divide="ignore"):
-        values = np.vecdot(vectors.matrix, query) / (
-            vectors.norms * np.linalg.norm(query)
-        )
-    found[vectors.rows] = np.where(np.isfinite(values), values, 0.0)
+    found[vectors.rows] = line_cosines(vectors.matrix, vectors.norms, query)
     return found

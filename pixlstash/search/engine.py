@@ -5,9 +5,9 @@ the pictures the person may see: scope, filters and hidden tags come first, so
 no other picture changes a score.
 """
 
-from collections.abc import Collection
-from dataclasses import dataclass, field
-from typing import Optional
+from collections.abc import Collection, Sequence
+from dataclasses import dataclass, field, replace
+from typing import NamedTuple, Optional
 
 import numpy as np
 from sqlalchemy import ColumnElement, case, func, literal, select
@@ -17,11 +17,13 @@ from sqlmodel import Session
 from pixlstash.database import OCR_TEXT_MATCH_WEIGHT, SEARCH_MATCH_FLOORS
 from pixlstash.db_models import Picture, SortMechanism
 from pixlstash.pixl_logging import get_logger
+from pixlstash.search.changes import hold_snapshot
 from pixlstash.search.counts import counted_thing, description_counts, noun_of
 from pixlstash.search.dense import Vectors, cosines
 from pixlstash.search.query import ParsedQuery
 from pixlstash.search.tag_rows import json_values, tag_rows
 from pixlstash.search.tag_scorer import REPEAT_DAMPING, TagScorer
+from pixlstash.search.vector_cache import BLOCK_ROWS, EMBEDDINGS, VectorCache
 from pixlstash.utils.query.predicate_filter import PredicateFilter
 
 logger = get_logger(__name__)
@@ -33,8 +35,6 @@ CLIP_FACTOR = 1.25
 # The tag score of a picture that holds the count a query asks for, however it
 # is written: that of one label answering the whole query.
 COUNT_SCORE = 0.5 + 0.5 / (1 + REPEAT_DAMPING)
-# Rows read at a time, about 7 MB of vectors.
-BLOCK_ROWS = 2048
 
 
 @dataclass(frozen=True)
@@ -53,6 +53,9 @@ class SearchRequest:
         threshold: The least score of a result.
         guard: Which tag checks run, see :mod:`pixlstash.search.settings`.
         counts: Where another spelling of a count is looked for, see there.
+        vector_cache: The embeddings in memory, or None to read them.
+        cache_mb: What the cache may take.
+        keep_words: Keep the words of the tags for the next search.
     """
 
     query: ParsedQuery
@@ -65,6 +68,9 @@ class SearchRequest:
     threshold: float = 0.0
     guard: str = "guarded"
     counts: str = "off"
+    vector_cache: Optional[VectorCache] = None
+    cache_mb: int = 256
+    keep_words: bool = False
 
 
 def search_page(
@@ -109,13 +115,13 @@ def rank(session: Session, request: SearchRequest) -> tuple[np.ndarray, np.ndarr
         request.candidate_ids is not None and not request.candidate_ids
     ):
         return nothing
-    _hold_snapshot(session)
+    hold_snapshot(session)
     thing = None if request.counts == "off" else counted_thing(query)
     described = thing if request.counts in ("descriptions", "both") else None
-    ids, sbert, clip, texts, counted = _scan(session, request, described)
+    ids, (sbert, clip), texts, counted = _scan(session, request, described)
     if not len(ids):
         return nothing
-    scorer = TagScorer(tag_rows(session, ids), request.guard)
+    scorer = TagScorer(tag_rows(session, ids, request.keep_words), request.guard)
     tags = scorer.evidence(query)
     if thing:
         if request.counts in ("tags", "both"):
@@ -153,28 +159,59 @@ def rank(session: Session, request: SearchRequest) -> tuple[np.ndarray, np.ndarr
     return ids[hits], score[hits]
 
 
-def _hold_snapshot(session: Session) -> None:
-    """Let all statements of this session read the same state.
+class _Scan(NamedTuple):
+    """What the pictures of a search say about its query, in the order of ``ids``.
 
-    The driver opens no transaction for a SELECT, so an import between two of
-    them would otherwise show up in half a search. Closing the session ends it.
+    Attributes:
+        ids: Their ids, sorted.
+        cosines: One line for ``Picture.text_embedding``, one for
+            ``Picture.image_embedding``.
+        texts: Whether one of the texts holds the query.
+        counts: Whether the description counts what the query counts.
     """
-    connection = session.connection()
-    if not connection.connection.dbapi_connection.in_transaction:
-        connection.exec_driver_sql("BEGIN")
+
+    ids: np.ndarray
+    cosines: np.ndarray
+    texts: np.ndarray
+    counts: np.ndarray
 
 
-def _scan(
-    session: Session, request: SearchRequest, counted: Optional[str]
-) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
-    """Return the sorted ids of the pictures of the search and, for each, both
-    cosines, whether its texts hold the query and whether its description
-    counts ``counted``."""
-    text = request.query.text
+def _scan(session: Session, request: SearchRequest, counted: Optional[str]) -> _Scan:
+    """Return what the texts and the embeddings say, read or from the cache."""
     queries = [
-        None if vector is None else np.asarray(vector, dtype=np.float32).ravel()
+        None if vector is None or not np.size(vector) else np.float32(vector).ravel()
         for vector in (request.sbert, request.clip)
     ]
+    text = request.query.text
+    kept = request.vector_cache and request.vector_cache.look_up(
+        session, tuple(None if q is None else q.size for q in queries), request.cache_mb
+    )
+    if not kept:
+        return _read(session, request, queries, text, counted)
+    scan = _read(session, request, [None, None], text, counted)
+    entry, changed = kept
+    for query, column, line in zip(queries, entry.columns, scan.cosines):
+        if query is not None:
+            line[:] = column.cosines(scan.ids, query)
+    if len(changed := np.intersect1d(scan.ids, changed, assume_unique=True)):
+        some = replace(request, candidate_ids=changed.tolist())
+        rows = np.searchsorted(scan.ids, changed)
+        scan.cosines[:, rows] = _read(session, some, queries, "", None).cosines
+    return scan
+
+
+def _read(
+    session: Session,
+    request: SearchRequest,
+    queries: Sequence[Optional[np.ndarray]],
+    text: str,
+    counted: Optional[str],
+) -> _Scan:
+    """Read the pictures of the search in one go.
+
+    What is not asked for is not read: the vectors of a query that is None, the
+    texts for an empty ``text``, the descriptions if ``counted`` is None.
+    """
     matches = [
         func.ocr_text_match(Picture.ocr_text, text),
         func.description_text_match(Picture.description, text),
@@ -188,10 +225,8 @@ def _scan(
         if counted
         else literal(None),
         *(
-            literal(None) if vector is None else column
-            for vector, column in zip(
-                queries, (Picture.text_embedding, Picture.image_embedding)
-            )
+            literal(None) if query is None else column
+            for query, column in zip(queries, EMBEDDINGS)
         ),
     ]
     statement = request.filters.apply(select(*columns), request.stack_scope)
@@ -199,26 +234,27 @@ def _scan(
         statement = statement.where(
             Picture.id.in_(json_values(map(int, request.candidate_ids)))
         )
-    ids, texts, counts, found = [], [], [], ([], [])
+    ids, texts, counts = [], [], []
+    cosine_blocks = [np.empty((len(queries), 0))]
     for block in session.execute(statement).partitions(BLOCK_ROWS):
         block_ids, block_texts, described, *blobs = zip(*block)
         ids += block_ids
         texts += block_texts
         counts += (bool(d) and description_counts(d, counted) for d in described)
-        for vector, column, parts in zip(queries, blobs, found):
-            if vector is None or not vector.size:
-                parts.append(np.zeros(len(block), dtype=np.float32))
-            else:
-                stored = Vectors.from_blobs(column, vector.size)
-                parts.append(cosines(stored, vector, len(block)))
+        found = np.zeros((len(queries), len(block)))
+        for query, column, line in zip(queries, blobs, found):
+            if query is not None:
+                stored = Vectors.from_blobs(column, query.size)
+                line[:] = cosines(stored, query, len(block))
+        cosine_blocks.append(found)
     ids = np.array(ids, dtype=np.int64)
     order = np.argsort(ids)
-    sbert, clip = (
-        np.concatenate(parts).astype(np.float64)[order] if parts else np.empty(0)
-        for parts in found
+    return _Scan(
+        ids[order],
+        np.concatenate(cosine_blocks, axis=1)[:, order],
+        np.array(texts, dtype=bool)[order],
+        np.array(counts, dtype=bool)[order],
     )
-    texts, counts = (np.array(held, dtype=bool)[order] for held in (texts, counts))
-    return ids[order], sbert, clip, texts, counts
 
 
 def _load_pictures(

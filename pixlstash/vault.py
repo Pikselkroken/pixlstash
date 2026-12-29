@@ -129,6 +129,7 @@ from pixlstash.tasks.missing_saved_recipe_workflow_finder import (
 from pixlstash.tasks.downloads_intake_finder import DownloadsIntakeFinder
 from pixlstash.tasks.model_folder_scan_finder import ModelFolderScanFinder
 from pixlstash.services.model_folder_scanner import SHELF_MODEL_SUFFIXES
+from pixlstash.search.vector_cache import VectorCache
 
 
 logger = get_logger(__name__)
@@ -455,6 +456,7 @@ class Vault:
             )
         else:
             self.db = VaultDatabase(self._db_path)
+        self.vector_cache = VectorCache(self.db.run_immediate_read_task)
         self.set_description(description or "")
 
         self.snapshot_service = SnapshotService(self)
@@ -1911,6 +1913,7 @@ class Vault:
                     self._engine.close()
                 del self._engine
                 self._engine = None
+        self.vector_cache.close()
         if self.db:
             self.db.close()
             del self.db

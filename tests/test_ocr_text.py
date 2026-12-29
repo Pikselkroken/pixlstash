@@ -24,6 +24,7 @@ from pixlstash.db_models import Picture, Tag
 from pixlstash.db_models.quality import Quality
 from pixlstash.db_models.tag import make_description_sentinel
 from pixlstash.inference.engine import InferenceEngine
+from pixlstash.search.dense import Vectors
 from pixlstash.server import Server
 from pixlstash.tagger_plugins.clip_service import CLIP_MODEL_NAME, CLIP_MODEL_WEIGHTS
 from pixlstash.tagger_plugins.sbert import SBERT_MODEL_NAME
@@ -636,6 +637,16 @@ def test_search_returns_the_pictures_that_answer_the_query(
     names = {id_: name for name, id_ in {**pictures, **described}.items()}
     found = {names[row["id"]] for row in response.json() if row["id"] in names}
     assert found == expected
+
+
+def test_the_next_search_reads_no_embeddings(server, client, described, monkeypatch):
+    monkeypatch.setenv("PIXLSTASH_SEARCH_V2", "1")
+    monkeypatch.setenv("PIXLSTASH_SEARCH_V2_CACHE", "vectors")
+    first = client.get("/pictures/search", params={"query": "lion"}).json()
+    server.vault.vector_cache.renew((384, 512), 256)
+    monkeypatch.setattr(Vectors, "from_blobs", None)
+    assert client.get("/pictures/search", params={"query": "lion"}).json() == first
+    assert described["lion"] in [row["id"] for row in first]
 
 
 @pytest.mark.parametrize(

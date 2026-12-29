@@ -13,10 +13,12 @@ from sqlalchemy import Select, func, select, text
 from sqlmodel import Session
 
 from pixlstash.db_models.tag import Tag
-from pixlstash.search.tag_terms import Vocabulary
+from pixlstash.search.tag_terms import Vocabulary, kept_vocabulary
 
 # Up to this many pictures, all their tags are read.
 SMALL_SCOPE = 1024
+# The same when the words of all tags are at hand from the last search.
+SMALL_SCOPE_WITH_WORDS = 512
 _NO_ROWS = np.empty(0, dtype=np.intp)
 
 # Steps from one name to the next in the index, where DISTINCT would read an
@@ -88,9 +90,10 @@ class AllTagsOfPictures(_Rows):
 class PicturesOfTags(_Rows):
     """Reads the names of all tags, and the rows of a tag when asked."""
 
-    def __init__(self, session: Session, ids: np.ndarray) -> None:
+    def __init__(self, session: Session, ids: np.ndarray, keep_words: bool) -> None:
         super().__init__(session, ids)
-        self.vocabulary = Vocabulary(session.execute(_TAG_NAMES).scalars())
+        names = tuple(session.execute(_TAG_NAMES).scalars())
+        self.vocabulary = kept_vocabulary(names) if keep_words else Vocabulary(names)
 
     def load(self, tags: Collection[str]) -> None:
         """Fetch the rows of ``tags``, in one go."""
@@ -100,7 +103,11 @@ class PicturesOfTags(_Rows):
                 self._read(Tag.tag.in_(json_values(missing)))
 
 
-def tag_rows(session: Session, ids: np.ndarray) -> _Rows:
-    """Return the tags of the pictures ``ids`` (sorted, without repeats)."""
-    way = AllTagsOfPictures if len(ids) <= SMALL_SCOPE else PicturesOfTags
-    return way(session, ids)
+def tag_rows(session: Session, ids: np.ndarray, keep_words: bool = False) -> _Rows:
+    """Return the tags of the pictures ``ids`` (sorted, without repeats).
+
+    With ``keep_words`` the next search need not take the names apart again.
+    """
+    if len(ids) <= (SMALL_SCOPE_WITH_WORDS if keep_words else SMALL_SCOPE):
+        return AllTagsOfPictures(session, ids)
+    return PicturesOfTags(session, ids, keep_words)
