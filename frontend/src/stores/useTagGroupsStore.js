@@ -426,6 +426,7 @@ export const useTagGroupsStore = defineStore("tagGroups", () => {
     fetchedAt = 0;
     generation += 1;
     inflight = null;
+    lastHide = Promise.resolve();
     revision.value += 1;
   });
 

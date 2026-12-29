@@ -439,6 +439,21 @@ describe("hiding a group from the statistics", () => {
     expect(store.hiddenGroups.map((g) => g.id)).toEqual([2]);
   });
 
+  it("a save left over from the last session does not hold up the next", async () => {
+    getTagGroups.mockResolvedValue(withHidden());
+    const store = useTagGroupsStore();
+    await store.fetch();
+    setTagGroupHidden.mockReturnValueOnce(new Promise(() => {}));
+    store.setHiddenFromStats(1, true);
+    await flushPromises();
+    resetHandlers.at(-1)();
+    await store.fetch();
+    setTagGroupHidden.mockResolvedValueOnce(withHidden(2));
+    store.setHiddenFromStats(2, true);
+    await flushPromises();
+    expect(store.hiddenGroups.map((g) => g.id)).toEqual([2]);
+  });
+
   it("is not sent from a read-only session", async () => {
     isReadOnly.value = true;
     expect(await useTagGroupsStore().setHiddenFromStats(1, true)).toBe(false);
