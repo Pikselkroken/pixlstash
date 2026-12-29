@@ -230,8 +230,9 @@ def _compute_picture_metadata_hashes(session: Session, picture_ids) -> dict[int,
             if pic is None:
                 continue
             col_vals: dict = {}
+            loaded = pic.__dict__  # the same values, without the call of the attribute
             for col in columns:
-                val = getattr(pic, col, None)
+                val = loaded[col] if col in loaded else getattr(pic, col, None)
                 if type(val) not in _HASH_PLAIN_TYPES:
                     if isinstance(val, np.ndarray):
                         continue
