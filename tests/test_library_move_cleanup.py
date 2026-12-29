@@ -23,6 +23,7 @@ def test_thumbnail_cleanup_preserves_original_persistence_error(tmp_path, monkey
         original_file_name="original.png",
         created_at=None,
         score=3,
+        favourite=False,
         description="A picture",
         tags=[],
     )
