@@ -29,6 +29,7 @@ Covers the three things the design rests on:
 import gc
 import io
 import json
+import logging
 import os
 import sqlite3
 import tempfile
@@ -1643,6 +1644,49 @@ def test_redo_after_two_undos_replays_the_older_operation_first(client, server):
     assert state["next_redo"]["id"] == second["id"]
     assert client.post(f"{API}/operations/redo").status_code == 200
     assert sorted(_tags(server, picture_id)) == ["one", "two"]
+
+
+def test_named_undo_and_redo_refuse_a_step_another_window_already_moved(client, server):
+    """Two windows on one history: each names the step it shows."""
+    picture_id = _upload(client)
+    client.post(f"{API}/pictures/{picture_id}/tags", json={"tag": "one"})
+    client.post(f"{API}/pictures/{picture_id}/tags", json={"tag": "two"})
+    second, first = _operations(server, op_type="pictures.tags.add")[:2]
+    undo, redo = f"{API}/operations/undo", f"{API}/operations/redo"
+
+    assert client.post(undo, json={"operation_id": second["id"]}).status_code == 200
+    # This window still shows the second step as the next one to redo while the
+    # other one takes back the first step too.
+    assert client.post(undo).status_code == 200
+    refused = client.post(redo, json={"operation_id": second["id"]})
+    assert refused.status_code == 409, refused.text
+    assert refused.json()["detail"] == "That step is not the next one to redo any more."
+    assert _tags(server, picture_id) == []
+    refused = client.post(undo, json={"operation_id": second["id"]})
+    assert refused.status_code == 409, refused.text
+    assert refused.json()["detail"] == "That step is already undone."
+
+    done = client.post(redo, json={"operation_id": first["id"]})
+    assert done.status_code == 200, done.text
+    assert _tags(server, picture_id) == ["one"]
+
+
+def test_named_redo_takes_any_member_of_the_next_batch(client, server):
+    """A window names a bulk action by one of its rows, whichever it shows."""
+    pictures = [_upload(client) for _ in range(2)]
+    headers = {"X-Operation-Batch-Id": "cli-redo-any-member"}
+    for picture_id in pictures:
+        client.post(
+            f"{API}/pictures/{picture_id}/tags", json={"tag": "one"}, headers=headers
+        )
+    newest = _operations(server, op_type="pictures.tags.add")[0]
+    assert client.post(f"{API}/operations/undo").status_code == 200
+
+    done = client.post(f"{API}/operations/redo", json={"operation_id": newest["id"]})
+
+    assert done.status_code == 200, done.text
+    assert len(done.json()["operations"]) == 2
+    assert [_tags(server, picture_id) for picture_id in pictures] == [["one"], ["one"]]
 
 
 def test_undo_of_bulk_rating_reverts_every_target(client, server):
@@ -4106,6 +4150,21 @@ def test_tag_summary_counts_past_the_bulk_fetch_cap(client, server):
     assert body["total"] == 252
     counts = {t["tag"]: t["count"] for t in body["tags"]}
     assert counts == {"output": 2, "night": 1}
+
+
+def test_a_damaged_operation_is_not_written_to_the_log(caplog):
+    """An undo row holds descriptions, so only the size of a damaged one is logged."""
+    damaged = '{"1": {"description": "a very private note'
+    operation = Operation(op_type="test.damaged", before_state=damaged)
+
+    with caplog.at_level(
+        logging.DEBUG, logger="pixlstash.services.operation_log_service"
+    ):
+        data = operation_log_service.serialize(operation, include_state=True)
+
+    assert data["before"] == {}
+    assert f"Payload length: {len(damaged)}" in caplog.text
+    assert "a very private note" not in caplog.text
 
 
 def test_undo_reaches_past_the_bound_variable_limit():

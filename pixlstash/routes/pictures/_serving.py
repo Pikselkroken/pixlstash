@@ -27,6 +27,7 @@ from pixlstash.db_models import Picture
 from pixlstash.db_models.user import User
 from pixlstash.pixl_logging import get_logger
 from pixlstash.routes._helpers import content_disposition
+from pixlstash.utils.image_processing.colour_profile import convert_for_display
 from pixlstash.utils.image_processing.generation_data import strip_or_convert
 from pixlstash.utils.image_processing.image_utils import (
     ImageUtils,
@@ -114,6 +115,7 @@ def derived_render(
     watermark: bytes | None,
     cache_path: str | None,
     transcode: bool = True,
+    source: str | None = None,
 ) -> tuple[bytes, str]:
     """The picture read from *picture_file* encoded again, turned upright if
     *turn* and with *watermark* drawn on it if given: the render both the
@@ -129,6 +131,9 @@ def derived_render(
     matches the URL. Returns the bytes and their media
     type. Raises whatever Pillow raises for a file it
     cannot read or write; the caller answers 500.
+
+    *source* is the stored picture's path, for the log: the open file does not
+    always know it.
 
     With *cache_path* the bytes are also written there, for the next request
     to send as they are; a write that fails is logged and the render still
@@ -177,12 +182,12 @@ def derived_render(
         out_fmt = transcode_to or source_format or fmt_lower.upper()
         if out_fmt.upper() in ("JPG", "JPEG"):
             out_fmt = "JPEG"
-            pil_img = pil_img.convert("RGB")
+            pil_img = convert_for_display(pil_img, source=source)
             save_kwargs = {"quality": 92}
         else:
             save_kwargs = {}
             if out_fmt.upper() == "PNG":
-                pil_img = ImageUtils.png_writable(pil_img)
+                pil_img = ImageUtils.png_writable(pil_img, source=source)
             if out_fmt.upper() == "PNG" and png_text:
                 png_info = PngInfo()
                 for text_key, text_value in png_text.items():
@@ -583,6 +588,7 @@ def register_routes(router, server):
                         watermark=wm_bytes,
                         cache_path=wm_cache_path,
                         transcode=transcoded,
+                        source=file_path,
                     )
             except Exception as exc:
                 logger.error(

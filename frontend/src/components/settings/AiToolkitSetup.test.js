@@ -128,6 +128,9 @@ async function mountSetup() {
   });
   wrappers.push(wrapper);
   await flushPromises();
+  // Settings › Training shows one row; the tests drive the setup it opens.
+  await wrapper.find('[data-testid="ait-expand"]').trigger("click");
+  await flushPromises();
   return wrapper;
 }
 
@@ -505,3 +508,23 @@ describe("recipe updates (#2122)", () => {
     );
   });
 });
+
+describe("the one row Settings › Training shows (#4581)", () => {
+  it("is collapsed until asked, and says ai-toolkit is only for this computer", async () => {
+    const wrapper = mount(AiToolkitSetup, {
+      props: { open: false },
+      global: { stubs: { FolderBrowser: true } },
+    });
+    wrappers.push(wrapper);
+    await flushPromises();
+    expect(byTestId(wrapper, "ait-summary").text()).toContain("Not set up");
+    expect(byTestId(wrapper, "ait-summary").text()).toContain(
+      "Only needed to train on this computer.",
+    );
+    expect(byTestId(wrapper, "ait-expand").text()).toBe("Set up…");
+    expect(wrapper.find(".ait-card").exists()).toBe(false);
+    await byTestId(wrapper, "ait-expand").trigger("click");
+    expect(wrapper.find(".ait-card").exists()).toBe(true);
+  });
+});
+

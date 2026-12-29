@@ -168,7 +168,7 @@ def strip_or_convert(source: BinaryIO, name: str) -> tuple[bytes | None, str | N
                 )
             else:
                 ext = ".png"
-                ImageUtils.png_writable(upright).save(buffer, format="PNG")
+                ImageUtils.png_writable(upright, source=name).save(buffer, format="PNG")
     except Exception as exc:
         if isinstance(exc, UnidentifiedImageError) and VideoUtils.is_video_file(name):
             return None, None
