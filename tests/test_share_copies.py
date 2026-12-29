@@ -4,14 +4,16 @@ import datetime
 import functools
 import json
 import os
+import shutil
 import tempfile
 import time
 from io import BytesIO
 from types import SimpleNamespace
 
+import numpy as np
 import pytest
 from fastapi.testclient import TestClient
-from PIL import Image, ImageCms, PngImagePlugin
+from PIL import ExifTags, Image, ImageCms, PngImagePlugin
 
 from pixlstash.db_models.picture import Picture
 from pixlstash.routes.pictures import _misc as pictures_misc
@@ -37,9 +39,18 @@ from pixlstash.utils.service.share_copies import (
     sweep_share_copies,
 )
 from pixlstash.utils.service.export_utils import ExportUtils
+from tests.cmyk_vectors import (
+    TOLERANCE,
+    assert_shows_through_profile,
+    cmyk_picture,
+    cmyk_profile,
+    left_and_right,
+    through_profile,
+)
 from tests.utils import (
     API_PREFIX,
     exif_that_does_not_write_back,
+    two_image_jpeg,
     upload_pictures_and_wait,
 )
 
@@ -563,6 +574,35 @@ def test_watermark_is_applied(library):
     assert _pixels(copy) != _pixels(_a1111_png())
 
 
+@pytest.mark.parametrize(
+    "fmt,name,change",
+    [
+        ("JPEG", "print.jpg", "resize"),
+        ("JPEG", "print.jpg", "watermark"),
+        ("TIFF", "scan.tif", "resize"),
+    ],
+)
+def test_a_cmyk_copy_shows_the_colours_its_profile_gives(library, fmt, name, change):
+    """A resized or watermarked copy of a CMYK picture is sRGB in the colours
+    its embedded profile gives, and does not carry the CMYK profile."""
+    profile = cmyk_profile()
+    data = cmyk_picture(profile, fmt)
+    library["add"](data, name)
+    clear = BytesIO()
+    Image.new("RGBA", (64, 16), (0, 0, 0, 0)).save(clear, format="PNG")
+    if change == "resize":
+        kwargs = {"max_long_edge": 600}
+    else:
+        kwargs = {"watermark_bytes": clear.getvalue()}
+
+    (entry,) = _copy(library, **kwargs)["files"]
+
+    with Image.open(entry["path"]) as img:
+        assert img.mode == "RGB"
+        assert "icc_profile" not in img.info
+        assert_shows_through_profile(img, data, profile)
+
+
 def _transparent_png(mode: str) -> bytes:
     """64x64 with its left half see-through, as an alpha channel or a tRNS."""
     buf = BytesIO()
@@ -639,6 +679,108 @@ def test_sweep_removes_only_old_batches(library):
     assert not os.path.exists(old)
     assert os.path.isdir(new)
     assert os.path.isdir(stranger)
+
+
+def _sweep_aged(root, batch_dir):
+    past = time.time() - 13 * 3600
+    os.utime(batch_dir, (past, past))
+    return sweep_share_copies(root)
+
+
+def _replace(path, data):
+    # How most editors save: a new file renamed over the old one.
+    with open(path + ".new", "wb") as fh:
+        fh.write(data)
+    os.replace(path + ".new", path)
+
+
+@pytest.mark.parametrize("linked", [False, True])
+@pytest.mark.parametrize("saved", ["a.xcf", "versions/a.png", "a.png"])
+def test_the_sweep_keeps_a_batch_an_app_saved_a_file_in(library, linked, saved):
+    library["add"](_a1111_png(), "aa.png", "a.png")
+    result = _link(library) if linked else _copy(library)
+    batch_dir = os.path.dirname(result["files"][0]["path"])
+    path = os.path.join(batch_dir, saved)
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    _replace(path, b"hours of work")
+
+    assert _sweep_aged(os.path.dirname(batch_dir), batch_dir) == 0
+    with open(path, "rb") as fh:
+        assert fh.read() == b"hours of work"
+
+
+def test_the_sweep_sees_a_save_of_the_same_size(library):
+    library["add"](_a1111_png(), "a.png")
+    entry = _copy(library)["files"][0]
+    later = time.time() + 60
+    _replace(entry["path"], b"x" * entry["size"])
+    os.utime(entry["path"], (later, later))
+
+    assert _sweep_aged(library["root"], os.path.dirname(entry["path"])) == 0
+
+
+def test_a_linked_batch_goes_when_only_the_library_changed(library):
+    library["add"](_a1111_png(), "a.png")
+    library["add"](_comfy_png(), "b.png")
+    result = _link(library)
+    batch_dir = os.path.dirname(result["files"][0]["path"])
+    # One original is edited in place, so its link shows the new content; the
+    # other is deleted, so its link is the last name of the file.
+    edited = os.path.join(library["image_root"], "a.png")
+    with open(edited, "ab") as fh:
+        fh.write(b"more")
+    os.utime(edited, (time.time() + 60, time.time() + 60))
+    os.unlink(os.path.join(library["image_root"], "b.png"))
+
+    assert _sweep_aged(os.path.dirname(batch_dir), batch_dir) == 1
+    assert not os.path.exists(batch_dir)
+    assert os.path.isfile(edited)
+
+
+def test_the_sweep_judges_a_batch_from_an_older_build_by_its_file_types(library):
+    # No record of what was put in it: only a picture or a video can be ours.
+    root = library["root"]
+    ours, saved = (os.path.join(root, letter * 32) for letter in "ab")
+    for folder in (ours, saved):
+        os.makedirs(folder)
+        with open(os.path.join(folder, "a.png"), "wb") as fh:
+            fh.write(_a1111_png())
+    with open(os.path.join(saved, "a.kra"), "wb") as fh:
+        fh.write(b"hours of work")
+
+    assert _sweep_aged(root, ours) == 1
+    assert _sweep_aged(root, saved) == 0
+    assert os.path.isfile(os.path.join(saved, "a.kra"))
+
+
+def test_the_sweep_takes_what_a_failed_copy_left_behind(library, monkeypatch):
+    def half(source, target):
+        with open(target, "wb") as fh:
+            fh.write(b"half of it")
+        raise OSError(28, "No space left on device")
+
+    monkeypatch.setattr(shutil, "copyfile", half)
+    library["add"](_a1111_png(), "a.png")
+    library["add"](b"a video", "b.mp4")
+    result = _copy(library)
+    assert [skip["reason"] for skip in result["skipped"]] == ["unreadable"]
+    batch_dir = os.path.dirname(result["files"][0]["path"])
+    assert os.path.isfile(os.path.join(batch_dir, "b.mp4"))
+
+    assert _sweep_aged(library["root"], batch_dir) == 1
+
+
+def test_a_batch_that_cannot_be_recorded_is_still_handed_over(library, monkeypatch):
+    def full(value, handle):
+        raise OSError(28, "No space left on device")
+
+    monkeypatch.setattr(json, "dump", full)
+    library["add"](_a1111_png(), "a.png")
+
+    result = _copy(library)
+
+    assert os.path.isfile(result["files"][0]["path"])
+    assert result["skipped"] == []
 
 
 def test_a_sweep_that_cannot_read_a_batch_logs_and_carries_on(tmp_path, monkeypatch):
@@ -993,7 +1135,7 @@ def test_an_edit_saved_while_the_server_was_down_is_reconciled_and_touches_its_s
     assert process_session(server, session_dir) == []
 
 
-def _export(library, scale_factor, **extra):
+def _export(library, scale_factor, feature_faces=None, **extra):
     """Run the export writer over *library* into a dict, as a ZIP would."""
     members = {}
 
@@ -1024,7 +1166,15 @@ def _export(library, scale_factor, **extra):
         )
     )
     ExportUtils._write_export_pictures(
-        Sink(), server, "t", {"t": {"processed": 0}}, pics, params, {}, {}, {}
+        Sink(),
+        server,
+        "t",
+        {"t": {"processed": 0}},
+        pics,
+        params,
+        feature_faces or {},
+        {},
+        {},
     )
     return members
 
@@ -1061,6 +1211,21 @@ def test_export_strips_unless_asked_to_keep(library, scale_factor):
     assert b"KSampler" in _export(library, scale_factor)["image_00001.png"]
 
 
+def test_a_jpeg_with_a_second_image_exports_stripped_and_watermarked(library):
+    """Stored under Pillow's name for it (.mpo), as older versions did."""
+    library["add"](two_image_jpeg(), "aa11.mpo")
+
+    stripped = _export(library, 1.0, keep_generation_data=False)["image_00001.mpo"]
+    with Image.open(BytesIO(stripped)) as img:
+        assert img.format == "JPEG"
+        assert not img.getexif().get_ifd(ExifTags.IFD.GPSInfo)
+
+    mark = BytesIO()
+    Image.new("RGBA", (8, 8), (255, 0, 0, 255)).save(mark, format="PNG")
+    marked = _export(library, 1.0, watermark_bytes=mark.getvalue())
+    assert sorted(marked) == ["image_00001.jpg", "image_00001.txt"]
+
+
 def test_an_export_request_strips_unless_it_says_keep():
     request = SimpleNamespace(query_params=SimpleNamespace(get=lambda k: None))
     request.query_params.getlist = lambda k: []
@@ -1077,3 +1242,33 @@ def test_a_picture_that_cannot_be_stripped_is_left_out_not_sent(library):
 
     assert "image_00001.png" not in members
     _assert_no_generation_data(members["image_00002.png"])
+
+
+def test_a_cmyk_picture_is_exported_in_the_colours_its_profile_gives(library):
+    """A training dataset gets a CMYK picture as an sRGB PNG through its own
+    profile (the trainer's plain conversion would not use it), and a face crop
+    is cut from the picture as it shows; neither carries the CMYK profile."""
+    profile = cmyk_profile()
+    jpeg, tiff = cmyk_picture(profile), cmyk_picture(profile, "TIFF")
+    library["add"](jpeg, "print.jpg")
+    library["add"](tiff, "scan.tif")
+
+    trainer = _export(library, 1.0, trainer_images=True)
+    face = SimpleNamespace(id=1, face_index=0, frame_index=0, bbox=[100, 200, 500, 600])
+    faces = _export(
+        library,
+        1.0,
+        feature_faces={1: [face]},
+        export_type_d=Picture.ExportType.FACE,
+    )
+
+    for name, data in (("image_00001.png", jpeg), ("image_00002.png", tiff)):
+        with Image.open(BytesIO(trainer[name])) as img:
+            assert img.mode == "RGB"
+            assert "icc_profile" not in img.info
+            assert_shows_through_profile(img, data, profile)
+    cyan, _magenta = left_and_right(through_profile(jpeg, profile))
+    with Image.open(BytesIO(faces["image_00001_face_001.png"])) as crop:
+        assert "icc_profile" not in crop.info
+        got = np.asarray(crop.convert("RGB")).reshape(-1, 3).mean(axis=0)
+    assert np.abs(got - cyan).max() < TOLERANCE

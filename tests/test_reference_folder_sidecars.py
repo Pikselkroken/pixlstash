@@ -15,9 +15,11 @@ import math
 import os
 import shutil
 import stat
+import struct
 import sys
 import tempfile
 import time
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -29,18 +31,30 @@ from sqlmodel import Session, delete, select
 
 from pixlstash.db_models import (
     Picture,
+    PictureMove,
     PictureSet,
     PictureSetMember,
     ReferenceFolder,
     Tag,
 )
+from pixlstash.db_models.picture_move import RETENTION_S
 from pixlstash.db_models.tag import TAG_PENDING_SENTINEL
 from pixlstash.event_types import EventType
-from pixlstash.routes.reference_folders import _validate_sidecar_suffix
+from pixlstash.routes.reference_folders import (
+    _move_and_flush,
+    _validate_sidecar_suffix,
+)
+from pixlstash.routes import reference_folders as reference_folders_routes
+from pixlstash.routes.pictures import _crud as crud_routes
 from pixlstash.server import Server
 from pixlstash.services.model_mover import publish_no_clobber, unlink_source
+from pixlstash.services.scrapheap_service import (
+    scrapheap_vanished_pictures_in_session,
+)
 from pixlstash.tasks import TaskType, reference_folder_scan_task
 from pixlstash.tasks.base_task import TaskStatus
+from pixlstash.tasks.missing_description_finder import MissingDescriptionFinder
+from pixlstash.tasks.missing_file_purge_task import MissingFilePurgeTask
 from pixlstash.tasks.reference_folder_scan_task import ReferenceFolderScanTask
 from pixlstash.tasks.tag_task import TagTask
 from pixlstash.utils import caption_file_utils, reference_folder_validator
@@ -179,6 +193,121 @@ def test_write_sidecar_does_not_compare_through_a_link_out_of_its_folder(tmp_pat
     assert not link.is_symlink()
     assert link.read_text(encoding="utf-8") == "test-hunter2"
     assert (tmp_path / "secret.txt").read_text(encoding="utf-8") == "test-hunter2"
+
+
+@pytest.mark.skipif(os.name != "posix", reason="POSIX permissions")
+def test_write_sidecar_leaves_a_caption_other_users_can_read(tmp_path):
+    """A new caption gets the mode any new file gets here, and a rewritten one
+    keeps its own, so a trainer or a share run by another user still reads it."""
+    beside = tmp_path / "beside.txt"
+    beside.write_text("")
+    shared = tmp_path / "photo_tags.txt"
+    shared.write_text("cat")
+    shared.chmod(0o664)
+    private = tmp_path / "private_tags.txt"
+    private.write_text("cat")
+    private.chmod(0o600)
+
+    new = tmp_path / "new_tags.txt"
+    for path in (new, shared, private):
+        assert write_sidecar(str(path), "cat, dog", str(tmp_path)) is not None
+
+    def mode(path):
+        return stat.S_IMODE(path.stat().st_mode)
+
+    assert mode(new) == mode(beside)
+    assert mode(shared) == 0o664
+    assert mode(private) == 0o600
+
+
+@pytest.mark.skipif(sys.platform != "linux", reason="Linux access lists")
+def test_write_sidecar_keeps_a_caption_access_list(tmp_path):
+    """Wrong if a caption shared with one user through an access list loses the
+    list: that user can no longer read it, and the file's group can."""
+    caption = tmp_path / "photo_tags.txt"
+    caption.write_text("cat")
+    caption.chmod(0o600)
+    # What ``setfacl -m u:1234:r`` stores: (tag, permissions, user id) for the
+    # owner, user 1234, the group (nothing), the mask and everyone else.
+    no_id = 0xFFFFFFFF
+    entries = [(1, 6, no_id), (2, 4, 1234), (4, 0, no_id), (16, 4, no_id)]
+    access_list = struct.pack("<I", 2) + b"".join(
+        struct.pack("<HHI", *entry) for entry in [*entries, (32, 0, no_id)]
+    )
+    try:
+        os.setxattr(caption, "system.posix_acl_access", access_list)
+    except OSError as exc:
+        pytest.skip(f"this file system has no access lists: {exc}")
+
+    assert write_sidecar(str(caption), "cat, dog", str(tmp_path)) is not None
+
+    assert os.getxattr(caption, "system.posix_acl_access") == access_list
+
+
+@pytest.mark.skipif(os.name != "posix", reason="POSIX permissions")
+@pytest.mark.skipif(os.name != "posix", reason="POSIX file groups")
+def test_write_sidecar_keeps_the_group_of_a_caption(tmp_path):
+    """Wrong if a caption shared through its group ends up in another group: the
+    people it was shared with can no longer read it, and others can."""
+    caption = tmp_path / "photo_tags.txt"
+    caption.write_text("cat")
+    others = [gid for gid in os.getgroups() if gid != caption.stat().st_gid]
+    if not others:
+        pytest.skip("this user is in one group only")
+    os.chown(caption, -1, others[0])
+    caption.chmod(0o640)
+
+    assert write_sidecar(str(caption), "cat, dog", str(tmp_path)) is not None
+
+    after = caption.stat()
+    assert (after.st_gid, stat.S_IMODE(after.st_mode)) == (others[0], 0o640)
+
+
+@pytest.mark.skipif(os.name != "posix", reason="POSIX file groups")
+@pytest.mark.parametrize(("before", "after"), [(0o640, 0o600), (0o644, 0o644)])
+def test_write_sidecar_gives_another_group_only_what_everyone_had(
+    tmp_path, monkeypatch, before, after
+):
+    """Wrong if a caption that cannot keep its group gives that group's access
+    to the group the new file is in: those people could not read it before."""
+    caption = tmp_path / "photo_tags.txt"
+    caption.write_text("cat")
+    caption.chmod(before)
+
+    def refuse(*_args, **_kwargs):
+        raise PermissionError("not a member of the group")
+
+    monkeypatch.setattr(os, "chown", refuse)
+
+    assert write_sidecar(str(caption), "cat, dog", str(tmp_path)) is not None
+
+    assert stat.S_IMODE(caption.stat().st_mode) == after
+
+
+def test_write_sidecar_gives_an_emptied_caption_a_new_time(tmp_path):
+    """Wrong if a caption that loses its last tag keeps its old modification
+    time, so a backup or another tool misses the change."""
+    caption = tmp_path / "photo_tags.txt"
+    caption.write_text("cat")
+    os.utime(caption, (1_000_000_000, 1_000_000_000))
+
+    assert write_sidecar(str(caption), "", str(tmp_path)) > 1_000_000_000
+
+
+def test_write_sidecar_writes_on_a_drive_that_refuses_permissions(
+    tmp_path, monkeypatch
+):
+    """Some network and FAT drives refuse ``chmod``. The text is still written."""
+    caption = tmp_path / "photo_tags.txt"
+    caption.write_text("cat")
+
+    def refuse(*_args, **_kwargs):
+        raise PermissionError("chmod refused")
+
+    monkeypatch.setattr(os, "chmod", refuse)
+
+    assert write_sidecar(str(caption), "cat, dog", str(tmp_path)) is not None
+    assert caption.read_text() == "cat, dog"
 
 
 def test_write_sidecar_writes_over_a_caption_that_is_not_utf8(tmp_path):
@@ -594,9 +723,9 @@ def _make_folder(server, folder_dir, **kwargs):
     return server.vault.db.run_task(_insert)
 
 
-def _make_image(folder_dir, file_name):
+def _make_image(folder_dir, file_name, color=(10, 20, 30)):
     path = os.path.join(folder_dir, file_name)
-    Image.new("RGB", (8, 8), color=(10, 20, 30)).save(path, format="PNG")
+    Image.new("RGB", (8, 8), color=color).save(path, format="PNG")
     # Past the scan's settle window, so the scan indexes it.
     old = time.time() - 600
     os.utime(path, (old, old))
@@ -636,6 +765,7 @@ def _run_scan(server, folder_id, folder_dir):
         folder_id=folder_id,
         folder_path=folder_dir,
         resolved_path=folder_dir,
+        path_mapper=server.path_mapper,
     )
     return task._run_task()
 
@@ -645,6 +775,13 @@ def _picture_tags(server, pic_id):
         lambda s: s.exec(select(Tag).where(Tag.picture_id == pic_id)).all()
     )
     return sorted(t.tag for t in rows if not t.tag.startswith("__"))
+
+
+def _tag_sources(server, pic_id):
+    rows = server.vault.db.run_task(
+        lambda s: s.exec(select(Tag).where(Tag.picture_id == pic_id)).all()
+    )
+    return {t.tag: t.source for t in rows}
 
 
 def _picture(server, pic_id):
@@ -778,6 +915,44 @@ def test_metadata_import_drops_a_tag_task_that_read_the_old_tags(server, tmp_pat
     assert _picture_tags(server, pic_id) == ["sidecar tag"]
 
 
+@pytest.mark.parametrize("how", ["scan", "metadata import"])
+def test_reset_tags_keeps_the_tags_a_caption_file_gave(server, tmp_path, how):
+    """#3910: a caption file's tag is a person's. PixlStash writes the picture's
+    tags to the same file, so one read back from it keeps the source it had: the
+    tagger's, or unknown for a tag from before sources were recorded."""
+    client = _login_client(server)
+    folder_dir = str(tmp_path / "refs")
+    folder_id = _make_folder(server, folder_dir)
+    img = _make_image(folder_dir, "cat.png")
+    pic_id = _index_picture(server, folder_id, img, tags=["dropped"])
+
+    def _tagger_writes(session: Session):
+        session.add(Tag(picture_id=pic_id, tag="tagger tag", source="model"))
+        session.add(Tag(picture_id=pic_id, tag="older tag", source=None))
+        session.commit()
+
+    server.vault.db.run_task(_tagger_writes)
+    _write(os.path.splitext(img)[0] + "_tags.txt", "tagger tag, older tag, file tag")
+
+    if how == "scan":
+        _run_scan(server, folder_id, folder_dir)
+    else:
+        resp = client.post(
+            f"/reference-folders/{folder_id}/metadata/import",
+            json={"scope_path": folder_dir, "types": ["tags"]},
+        )
+        assert resp.status_code == 200, resp.text
+    assert _tag_sources(server, pic_id) == {
+        "tagger tag": "model",
+        "older tag": None,
+        "file tag": "human",
+    }
+
+    resp = client.post("/pictures/reset_tags", json={"picture_ids": [pic_id]})
+    assert resp.status_code == 200, resp.text
+    assert _picture_tags(server, pic_id) == ["file tag"]
+
+
 def test_scan_reads_separate_tags_and_description_sidecars(server, tmp_path):
     folder_dir = str(tmp_path / "refs")
     folder_id = _make_folder(server, folder_dir)
@@ -796,7 +971,11 @@ def test_scan_reads_separate_tags_and_description_sidecars(server, tmp_path):
             select(Picture.id).where(Picture.reference_folder_id == folder_id)
         ).first()
     )
-    assert _picture_tags(server, pic_id) == ["black cat", "cat", "whiskers"]
+    assert _tag_sources(server, pic_id) == {
+        "black cat": "human",
+        "cat": "human",
+        "whiskers": "human",
+    }
     pic = _picture(server, pic_id)
     assert pic.description == "A black cat sitting on a windowsill."
     assert pic.tags_file.endswith("_tags.txt")
@@ -1259,6 +1438,7 @@ def test_a_tag_edit_keeps_a_tags_file_changed_outside_pixlstash(server, tmp_path
     assert sorted(t["tag"] for t in resp.json()["tags"]) == ["black", "cat", "tabby"]
 
     assert _split(_read(paths["tags"])) == ["black", "cat", "tabby"]
+    assert _tag_sources(server, pic_id)["black"] == "human"
     assert _read(paths["description"]) == "A black cat."
     _run_scan(server, folder_id, folder_dir)
     assert _picture_tags(server, pic_id) == ["black", "cat", "tabby"]
@@ -1454,8 +1634,10 @@ def test_a_description_edit_reads_in_a_description_file_changed_outside(
     assert _picture(server, pic_id).description == "A black cat."
     assert (
         f"Picture {pic_id}: read in description file {paths['description']} "
-        "changed outside PixlStash: 'A black cat.'"
+        "changed outside PixlStash: 12 characters"
     ) in caplog.messages
+    # The owner's text stays out of the INFO log.
+    assert not [m for m in caplog.messages if "black cat" in m]
     assert _read(paths["description"]) == "A black cat."
 
     resp = client.patch(f"/pictures/{pic_id}", json={"description": "A tabby."})
@@ -1514,6 +1696,384 @@ def test_a_description_edit_reads_in_a_changed_file_in_a_mapped_folder(
     resp = client.patch(f"/pictures/{pic_id}", json={"description": "A tabby."})
     assert resp.status_code == 409, resp.text
     assert _picture(server, pic_id).description == "A black cat."
+
+
+def test_a_description_edit_started_from_an_older_description_is_refused(
+    server, tmp_path, caplog
+):
+    """A captioner wrote a description after the editor opened: the edit is
+    refused with the description now stored, and nothing it carries is saved.
+    The INFO log names the lengths, never the owner's text."""
+    client = _login_client(server)
+    folder_dir = str(tmp_path / "refs")
+    folder_id = _make_folder(server, folder_dir)
+    img = _make_image(folder_dir, "cat.png")
+    pic_id = _index_picture(
+        server, folder_id, img, tags=["cat"], description="A black cat."
+    )
+
+    # The database logger names a refused task too.
+    with (
+        caplog.at_level(logging.INFO, logger="pixlstash.routes.pictures._crud"),
+        caplog.at_level(logging.INFO, logger="pixlstash.database"),
+    ):
+        resp = client.patch(
+            f"/pictures/{pic_id}",
+            json={
+                "description": "A tabby.",
+                "base_description": "A cat.",
+                "tags": ["tabby"],
+            },
+        )
+
+    assert resp.status_code == 409, resp.text
+    assert (
+        f"Picture {pic_id}: refused a description edit started from "
+        "6 characters; the description now has 12"
+    ) in caplog.messages
+    assert not [m for m in caplog.messages if "cat." in m]
+    assert resp.json()["detail"] == {
+        "code": "description_changed",
+        "message": "This description changed after you started editing.",
+        "description": "A black cat.",
+    }
+    assert _picture(server, pic_id).description == "A black cat."
+    assert _picture_tags(server, pic_id) == ["cat"]
+
+
+def test_a_description_written_while_an_edit_is_saved_is_kept(
+    server, tmp_path, monkeypatch
+):
+    """A caption committed after the route first read the picture, and before
+    it writes, is compared in the write's own transaction: the edit is refused
+    with the caption, and the caption stays."""
+    client = _login_client(server)
+    folder_dir = str(tmp_path / "refs")
+    folder_id = _make_folder(server, folder_dir)
+    img = _make_image(folder_dir, "cat.png")
+    pic_id = _index_picture(server, folder_id, img, tags=["cat"])
+
+    def _caption_lands(srv, picture_id):
+        def _write(session: Session):
+            session.get(Picture, picture_id).description = "A black cat."
+            session.commit()
+
+        srv.vault.db.run_task(_write)
+        return False
+
+    monkeypatch.setattr(crud_routes, "read_in_outside_description", _caption_lands)
+
+    resp = client.patch(
+        f"/pictures/{pic_id}",
+        json={"description": "A tabby.", "base_description": "", "tags": ["tabby"]},
+    )
+
+    assert resp.status_code == 409, resp.text
+    assert resp.json()["detail"]["code"] == "description_changed"
+    assert resp.json()["detail"]["description"] == "A black cat."
+    assert _picture(server, pic_id).description == "A black cat."
+    assert _picture_tags(server, pic_id) == ["cat"]
+
+
+def test_an_edit_whose_text_was_saved_while_it_ran_is_no_conflict(
+    server, tmp_path, monkeypatch
+):
+    """The same text saved by another tab after the route first read the
+    picture is no conflict: the change the edit asks for is already made."""
+    client = _login_client(server)
+    folder_dir = str(tmp_path / "refs")
+    folder_id = _make_folder(server, folder_dir)
+    img = _make_image(folder_dir, "cat.png")
+    pic_id = _index_picture(server, folder_id, img)
+
+    def _same_text_lands(srv, picture_id):
+        def _write(session: Session):
+            session.get(Picture, picture_id).description = "A tabby."
+            session.commit()
+
+        srv.vault.db.run_task(_write)
+        return False
+
+    monkeypatch.setattr(crud_routes, "read_in_outside_description", _same_text_lands)
+
+    resp = client.patch(
+        f"/pictures/{pic_id}",
+        json={"description": "A tabby.", "base_description": ""},
+    )
+
+    assert resp.status_code == 200, resp.text
+    assert _picture(server, pic_id).description == "A tabby."
+
+
+def test_a_description_edit_with_repeated_tags_saves_both_at_once(server, tmp_path):
+    """A request that names a tag twice saves the tag once, with its
+    description, and an undo takes the whole request back in one step."""
+    client = _login_client(server)
+    folder_dir = str(tmp_path / "refs")
+    folder_id = _make_folder(server, folder_dir)
+    img = _make_image(folder_dir, "cat.png")
+    pic_id = _index_picture(
+        server, folder_id, img, tags=["cat"], description="A black cat."
+    )
+
+    resp = client.patch(
+        f"/pictures/{pic_id}",
+        json={
+            "description": "A tabby.",
+            "base_description": "A black cat.",
+            "tags": ["tabby", "striped", "tabby"],
+        },
+    )
+
+    assert resp.status_code == 200, resp.text
+    assert _picture(server, pic_id).description == "A tabby."
+    assert _picture_tags(server, pic_id) == ["striped", "tabby"]
+
+    resp = client.post("/operations/undo")
+
+    assert resp.status_code == 200, resp.text
+    assert _picture(server, pic_id).description == "A black cat."
+    assert _picture_tags(server, pic_id) == ["cat"]
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        {"tags": ["tabby"]},
+        {"description": "A tabby."},
+        {"description": "A tabby.", "tags": ["tabby"]},
+    ],
+    ids=["tags", "fields", "fields-and-tags"],
+)
+def test_a_saved_edit_answers_with_the_whole_picture(server, tmp_path, body):
+    """The answer to a saved edit carries the picture as it is now."""
+    client = _login_client(server)
+    folder_dir = str(tmp_path / "refs")
+    folder_id = _make_folder(server, folder_dir)
+    img = _make_image(folder_dir, "cat.png")
+    pic_id = _index_picture(
+        server, folder_id, img, tags=["cat"], description="A black cat."
+    )
+
+    resp = client.patch(f"/pictures/{pic_id}", json=body)
+
+    assert resp.status_code == 200, resp.text
+    picture = resp.json()["picture"]
+    assert picture["id"] == pic_id
+    assert picture["description"] == body.get("description", "A black cat.")
+
+
+@pytest.mark.parametrize(
+    ("stored", "base"),
+    [
+        ("A black cat.", "A black cat."),
+        (None, ""),
+        ("", None),
+        ("__description::florence", None),
+        (None, "__description::florence"),
+    ],
+)
+def test_a_description_edit_started_from_the_stored_description_is_saved(
+    server, tmp_path, stored, base
+):
+    """A base that matches is saved. NULL, "" and a pending caption are all
+    "no description", so an edit started from one saves over another."""
+    client = _login_client(server)
+    folder_dir = str(tmp_path / "refs")
+    folder_id = _make_folder(server, folder_dir)
+    img = _make_image(folder_dir, "cat.png")
+    pic_id = _index_picture(server, folder_id, img, description=stored)
+
+    resp = client.patch(
+        f"/pictures/{pic_id}",
+        json={"description": "A tabby.", "base_description": base},
+    )
+
+    assert resp.status_code == 200, resp.text
+    assert _picture(server, pic_id).description == "A tabby."
+
+
+def _newest_operation(client):
+    resp = client.get("/operations", params={"limit": 1})
+    assert resp.status_code == 200, resp.text
+    return resp.json()
+
+
+@pytest.mark.parametrize("locked", [False, True], ids=["unlocked", "locked"])
+@pytest.mark.parametrize("base", ["A black cat.", ""], ids=["same-base", "older-base"])
+def test_a_save_of_the_stored_description_writes_nothing(
+    server, tmp_path, monkeypatch, base, locked
+):
+    """A save that sends the description already stored has nothing to do:
+    the change was made already (RFC 9110 §13.1.1). It answers 200, even from
+    an older base and on a locked picture, and records, announces and writes
+    nothing."""
+    client = _login_client(server)
+    folder_dir = str(tmp_path / "refs")
+    folder_id = _make_folder(server, folder_dir, sync_descriptions=True)
+    img = _make_image(folder_dir, "cat.png")
+    pic_id = _index_picture(server, folder_id, img, description="A black cat.")
+    description_file = os.path.splitext(img)[0] + "_description.txt"
+    _write(description_file, "A black cat.")
+    _set_picture_sidecars(server, pic_id, description_file=description_file)
+    if locked:
+        _lock_picture(server, pic_id)
+    file_mtime = os.stat(description_file).st_mtime_ns
+    newest = _newest_operation(client)
+    announced = _announced_descriptions(server, monkeypatch)
+
+    resp = client.patch(
+        f"/pictures/{pic_id}",
+        json={"description": "A black cat.", "base_description": base},
+    )
+
+    assert resp.status_code == 200, resp.text
+    assert _picture(server, pic_id).description == "A black cat."
+    assert announced == []
+    assert _newest_operation(client) == newest
+    assert os.stat(description_file).st_mtime_ns == file_mtime
+
+
+def test_a_description_edit_without_a_base_is_saved_over_any_description(
+    server, tmp_path
+):
+    """An older client sends no base and saves as before."""
+    client = _login_client(server)
+    folder_dir = str(tmp_path / "refs")
+    folder_id = _make_folder(server, folder_dir)
+    img = _make_image(folder_dir, "cat.png")
+    pic_id = _index_picture(server, folder_id, img, description="A black cat.")
+
+    resp = client.patch(f"/pictures/{pic_id}", json={"description": "A tabby."})
+
+    assert resp.status_code == 200, resp.text
+    assert _picture(server, pic_id).description == "A tabby."
+
+
+@pytest.mark.parametrize("draft", ["A tabby.", "A cat."], ids=["edited", "as-started"])
+def test_a_description_edit_with_a_base_over_a_file_changed_outside_is_refused_once(
+    server, tmp_path, draft
+):
+    """The file read in is newer than the editor's base: one 409 that names
+    it, not the file's 409 and then a second one on the next save. A draft
+    still holding the base is compared with the text read in, not with the
+    picture as it was before."""
+    client = _login_client(server)
+    folder_dir = str(tmp_path / "refs")
+    folder_id = _make_folder(server, folder_dir, sync_descriptions=True)
+    pic_id, paths = _changed_outside(
+        server, folder_id, folder_dir, None, ("A cat.", "A black cat.")
+    )
+
+    resp = client.patch(
+        f"/pictures/{pic_id}",
+        json={"description": draft, "base_description": "A cat."},
+    )
+
+    assert resp.status_code == 409, resp.text
+    assert resp.json()["detail"]["code"] == "description_changed"
+    assert resp.json()["detail"]["description"] == "A black cat."
+    assert _picture(server, pic_id).description == "A black cat."
+
+    resp = client.patch(f"/pictures/{pic_id}", json={"description": draft})
+    assert resp.status_code == 200, resp.text
+    assert _read(paths["description"]) == draft
+
+
+def _waiting_for_a_caption(server, pic_ids):
+    """Which of *pic_ids* the captioner's finder would hand out."""
+    rows = server.vault.db.run_immediate_read_task(
+        lambda s: MissingDescriptionFinder._fetch_missing_descriptions(s, 100)
+    )
+    return sorted(pic.id for pic in rows if pic.id in pic_ids)
+
+
+def test_a_cleared_description_stays_cleared_through_its_description_file(
+    server, tmp_path
+):
+    """A clear is stored as "", which the captioner leaves alone, and the
+    metadata import reads the emptied file it writes back as cleared too.
+    A picture with no description (NULL) is still captioned."""
+    client = _login_client(server)
+    folder_dir = str(tmp_path / "refs")
+    folder_id = _make_folder(server, folder_dir, sync_descriptions=True)
+    img = _make_image(folder_dir, "cat.png")
+    pic_id = _index_picture(server, folder_id, img, description="A cat.")
+    description_file = os.path.splitext(img)[0] + "_description.txt"
+    _write(description_file, "A cat.")
+    _set_picture_sidecars(server, pic_id, description_file=description_file)
+    never_captioned = _index_picture(
+        server, folder_id, _make_image(folder_dir, "dog.png")
+    )
+
+    resp = client.patch(f"/pictures/{pic_id}", json={"description": ""})
+
+    assert resp.status_code == 200, resp.text
+    assert _picture(server, pic_id).description == ""
+    assert _read(description_file) == ""
+    assert _waiting_for_a_caption(server, {pic_id, never_captioned}) == [
+        never_captioned
+    ]
+
+    resp = client.post(
+        f"/reference-folders/{folder_id}/metadata/import",
+        json={"scope_path": folder_dir, "types": ["descriptions"]},
+    )
+
+    assert resp.status_code == 200, resp.text
+    assert _picture(server, pic_id).description == ""
+    assert _waiting_for_a_caption(server, {pic_id, never_captioned}) == [
+        never_captioned
+    ]
+
+
+def test_scan_reads_an_emptied_description_file_as_cleared(server, tmp_path):
+    """A description file the picture tracks, emptied outside PixlStash, is a
+    clear: the scan stores "", not NULL, so the captioner leaves it alone."""
+    folder_dir = str(tmp_path / "refs")
+    folder_id = _make_folder(server, folder_dir)
+    pic_id, _ = _changed_outside(server, folder_id, folder_dir, None, ("A cat.", ""))
+
+    _run_scan(server, folder_id, folder_dir)
+
+    assert _picture(server, pic_id).description == ""
+    assert _waiting_for_a_caption(server, {pic_id}) == []
+
+
+def test_scan_leaves_the_description_for_an_empty_file_it_did_not_track(
+    server, tmp_path
+):
+    """An empty caption file the picture never read in is no clear, even
+    when the file the description was read from is gone: the scan keeps the
+    description rather than wiping it."""
+    folder_dir = str(tmp_path / "refs")
+    folder_id = _make_folder(server, folder_dir)
+    pic_id, paths = _changed_outside(
+        server, folder_id, folder_dir, None, ("A cat.", "A cat.")
+    )
+    os.remove(paths["description"])
+    stem = os.path.splitext(paths["description"])[0][: -len("_description")]
+    _write(stem + ".caption", "")
+
+    _run_scan(server, folder_id, folder_dir)
+
+    assert _picture(server, pic_id).description == "A cat."
+
+
+def test_a_description_edit_reads_in_an_emptied_description_file_as_cleared(
+    server, tmp_path
+):
+    """The edit's read-in of a file emptied outside stores "", not NULL."""
+    client = _login_client(server)
+    folder_dir = str(tmp_path / "refs")
+    folder_id = _make_folder(server, folder_dir, sync_descriptions=True)
+    pic_id, _ = _changed_outside(server, folder_id, folder_dir, None, ("A cat.", ""))
+
+    resp = client.patch(f"/pictures/{pic_id}", json={"description": "A tabby."})
+
+    assert resp.status_code == 409, resp.text
+    assert _picture(server, pic_id).description == ""
+    assert _waiting_for_a_caption(server, {pic_id}) == []
 
 
 def _mapped_folder(server, tmp_path, monkeypatch):
@@ -1986,6 +2546,50 @@ def test_an_edit_after_a_move_that_rounded_the_mtimes_is_written(
     _run_scan(server, folder_id, new_dir)
     assert _picture_tags(server, pic_id) == ["black"]
     assert _picture(server, pic_id).description == "A dog."
+
+
+def test_an_edit_while_the_drive_is_away_is_kept_once_it_is_back(server, tmp_path):
+    """An absent drive leaves its empty folder behind. An edit made then writes no
+    caption file there: its recorded time would make the older file on the drive
+    read as edited outside, and the next scan would put the old text back."""
+    client = _login_client(server)
+    folder_dir = str(tmp_path / "refs")
+    drive = str(tmp_path / "drive")
+    folder_id = _make_folder(server, folder_dir, sync_tags=True, sync_descriptions=True)
+    img = _make_image(folder_dir, "cat.png")
+    pic_id = _index_picture(
+        server, folder_id, img, tags=["cat"], description="An old text."
+    )
+    tags_path = os.path.join(folder_dir, "cat_tags.txt")
+    desc_path = os.path.join(folder_dir, "cat_description.txt")
+    recorded = time.time() - 300
+    for path, content in ((tags_path, "cat"), (desc_path, "An old text.")):
+        _write(path, content)
+        os.utime(path, (recorded, recorded))
+    _set_picture_sidecars(
+        server, pic_id, tags_file=tags_path, description_file=desc_path
+    )
+
+    os.rename(folder_dir, drive)
+    os.mkdir(folder_dir)
+    resp = client.post(f"/pictures/{pic_id}/tags", json={"tag": "new"})
+    assert resp.status_code == 200, resp.text
+    resp = client.patch(f"/pictures/{pic_id}", json={"description": "A new text."})
+    assert resp.status_code == 200, resp.text
+    left_behind = os.listdir(folder_dir)
+    shutil.rmtree(folder_dir)
+    os.rename(drive, folder_dir)
+
+    _run_scan(server, folder_id, folder_dir)
+    assert _picture_tags(server, pic_id) == ["cat", "new"]
+    assert _picture(server, pic_id).description == "A new text."
+    assert left_behind == []
+
+    # The files on the drive get the edits with the next change.
+    resp = client.post(f"/pictures/{pic_id}/tags", json={"tag": "tabby"})
+    assert resp.status_code == 200, resp.text
+    assert _split(_read(tags_path)) == ["cat", "new", "tabby"]
+    assert _read(desc_path) == "A new text."
 
 
 def test_a_scan_that_read_a_picture_before_another_scan_keeps_a_later_tag_edit(
@@ -2971,6 +3575,650 @@ def test_relocate_reference_folder_rolls_back_on_apply_failure(
     # The folder row is untouched (never committed to the new path).
     folder = server.vault.db.run_task(lambda s: s.get(ReferenceFolder, folder_id))
     assert folder.folder == str(old_root)
+
+
+def _curate(server, pic_id):
+    """Give the picture what only its row and its thumbnail hold."""
+
+    def _update(session: Session):
+        picture = session.get(Picture, pic_id)
+        picture.score = 5
+        best = PictureSet(name="best")
+        session.add_all([picture, best, Tag(picture_id=pic_id, tag="mine")])
+        session.flush()
+        session.add(PictureSetMember(set_id=best.id, picture_id=pic_id))
+        path = picture.file_path
+        session.commit()
+        return path
+
+    path = server.vault.db.run_task(_update)
+    thumbnail = ImageUtils.get_thumbnail_path(server.vault.image_root, path)
+    os.makedirs(os.path.dirname(thumbnail), exist_ok=True)
+    _make_image(*os.path.split(thumbnail))
+
+
+def _assert_curated_at(server, pic_id, path):
+    """The one row at *path* is the curated one, and no move of it is open."""
+
+    def _read(session: Session):
+        return (
+            session.exec(
+                select(Picture.id, Picture.deleted).where(Picture.file_path == path)
+            ).all(),
+            session.exec(
+                select(Picture.score, PictureSet.name)
+                .join(PictureSetMember, PictureSetMember.picture_id == Picture.id)
+                .join(PictureSet, PictureSet.id == PictureSetMember.set_id)
+                .where(Picture.id == pic_id)
+            ).all(),
+            session.exec(
+                select(PictureMove.id).where(PictureMove.picture_id == pic_id)
+            ).all(),
+        )
+
+    assert server.vault.db.run_task(_read) == (
+        [(pic_id, False)],
+        [(5, "best")],
+        [],
+    )
+    assert _picture_tags(server, pic_id) == ["mine"]
+    assert os.path.isfile(path)
+    assert os.path.isfile(ImageUtils.get_thumbnail_path(server.vault.image_root, path))
+
+
+def _scan_before_the_rows_change(
+    server, monkeypatch, *folders, fail, then=lambda: None
+):
+    """Scan *folders* once a route has moved its files and before it updates
+    their rows, as the folder watcher can, and call *then*. With *fail* the
+    update then fails."""
+    real_run_task = server.vault.db.run_task
+
+    def run_task(func, *args, **kwargs):
+        if getattr(
+            func, "__module__", ""
+        ) == "pixlstash.routes.reference_folders" and func.__name__ in (
+            "apply_moves",
+            "apply_relocation",
+        ):
+            for folder_id, folder_dir in folders:
+                _run_scan(server, folder_id, folder_dir)
+            then()
+            if fail:
+                raise RuntimeError("the rows could not be updated")
+        return real_run_task(func, *args, **kwargs)
+
+    monkeypatch.setattr(server.vault.db, "run_task", run_task)
+
+
+@pytest.mark.parametrize("fail", [False, True], ids=["moved", "put-back"])
+def test_a_scan_during_a_relocation_keeps_the_pictures_data(
+    server, tmp_path, monkeypatch, fail
+):
+    """The files move before the rows, so a scan between two entries finds the
+    first one's pictures gone. That is not a deletion, and a real one after the
+    move still is."""
+    monkeypatch.setattr(server, "running_in_docker", lambda: False)
+    client = _login_client(server)
+    old_root, new_root = str(tmp_path / "old"), str(tmp_path / "new")
+    folder_id = _make_folder(server, old_root)
+    pictures = {}
+    for name in ("2023", "2024"):
+        os.makedirs(os.path.join(old_root, name))
+        img = _make_image(os.path.join(old_root, name), "bird.png")
+        pictures[_index_picture(server, folder_id, img)] = name
+    for pic_id in pictures:
+        _curate(server, pic_id)
+
+    def move_then_scan(source, destination):
+        _move_and_flush(source, destination)
+        _run_scan(server, folder_id, old_root)
+
+    monkeypatch.setattr(
+        "pixlstash.routes.reference_folders._move_and_flush", move_then_scan
+    )
+    _scan_before_the_rows_change(server, monkeypatch, fail=fail)
+
+    resp = client.post(
+        f"/reference-folders/{folder_id}/relocate",
+        json={"destination_folder": new_root},
+    )
+
+    assert resp.status_code == (500 if fail else 200), resp.text
+    if not fail:
+        assert sorted(resp.json()["moved_picture_ids"]) == sorted(pictures)
+    root = old_root if fail else new_root
+    paths = {i: os.path.join(root, name, "bird.png") for i, name in pictures.items()}
+    for pic_id, path in paths.items():
+        _assert_curated_at(server, pic_id, path)
+    _run_scan(server, folder_id, root)
+    for pic_id, path in paths.items():
+        _assert_curated_at(server, pic_id, path)
+
+    deleted, kept = paths
+    os.remove(paths[deleted])
+    _run_scan(server, folder_id, root)
+    assert _picture(server, deleted).deleted
+    _assert_curated_at(server, kept, paths[kept])
+
+
+@pytest.mark.parametrize("fail", [False, True], ids=["moved", "put-back"])
+def test_a_scan_during_move_pictures_keeps_the_pictures_data(
+    server, tmp_path, monkeypatch, fail
+):
+    """Neither folder's scan takes the picture for deleted or for a new one."""
+    client = _login_client(server)
+    source_dir, dest_dir, dest_id, img, pic_id, _ = _cat_to_move(server, tmp_path)
+    source_id = _picture(server, pic_id).reference_folder_id
+    folders = ((dest_id, dest_dir), (source_id, source_dir))
+    for _, folder_dir in folders:  # a scan never empties a folder it finds bare
+        _make_image(folder_dir, "other.png")
+    _curate(server, pic_id)
+    _scan_before_the_rows_change(server, monkeypatch, *folders, fail=fail)
+
+    resp = client.post(
+        f"/reference-folders/{dest_id}/move-pictures",
+        json={"picture_ids": [pic_id]},
+    )
+
+    assert resp.status_code == (500 if fail else 200), resp.text
+    path = img if fail else os.path.join(dest_dir, "cat.png")
+    _assert_curated_at(server, pic_id, path)
+    owner = source_id if fail else dest_id
+    assert _picture(server, pic_id).reference_folder_id == owner
+    for folder in folders:
+        _run_scan(server, *folder)
+    _assert_curated_at(server, pic_id, path)
+
+    os.remove(path)
+    for folder in folders:
+        _run_scan(server, *folder)
+    assert _picture(server, pic_id).deleted
+
+
+def test_a_move_taken_back_gives_a_picture_the_name_and_thumbnail_it_had(
+    server, tmp_path, monkeypatch
+):
+    """A scan follows a move within one folder as it follows any rename, name
+    and thumbnail included, and the move then fails."""
+    client = _login_client(server)
+    folder_dir = str(tmp_path / "ref")
+    folder_id = _make_folder(server, folder_dir)
+    img = _make_image(folder_dir, "cat.png")
+    pic_id = _index_picture(server, folder_id, img)
+    os.makedirs(os.path.join(folder_dir, "sub"))
+    _make_image(os.path.join(folder_dir, "sub"), "cat.png", color=(200, 0, 0))
+    _curate(server, pic_id)
+
+    def _size(session: Session):
+        # A scan follows a rename by hash and size.
+        session.get(Picture, pic_id).size_bytes = os.path.getsize(img)
+        session.commit()
+
+    server.vault.db.run_task(_size)
+    _scan_before_the_rows_change(
+        server, monkeypatch, (folder_id, folder_dir), fail=True
+    )
+
+    resp = client.post(
+        f"/reference-folders/{folder_id}/move-pictures",
+        json={"picture_ids": [pic_id], "destination_subpath": "sub"},
+    )
+
+    assert resp.status_code == 500, resp.text
+    _assert_curated_at(server, pic_id, img)
+    assert _picture(server, pic_id).original_file_name == "cat.png"
+
+
+@pytest.mark.parametrize("late", ["scan", "sweep"])
+def test_a_repair_written_after_the_file_was_put_back_does_not_last(
+    server, tmp_path, monkeypatch, late
+):
+    """A scan or a sweep finds the file at its new place and writes that down
+    only once the move has failed and the file is back. After the scan the move
+    has ended, so nothing is written. After the sweep the move could not be
+    ended, so the next scan puts it right. Neither write looks at the disk: on
+    a hung share that would hold up every other write."""
+    client = _login_client(server)
+    source_dir, dest_dir, dest_id, img, pic_id, _ = _cat_to_move(server, tmp_path)
+    source_id = _picture(server, pic_id).reference_folder_id
+    for folder_dir in (source_dir, dest_dir):
+        _make_image(folder_dir, "other.png")
+    _curate(server, pic_id)
+    real_run_task = server.vault.db.run_task
+    repairs = []
+
+    def run_task(func, *args, **kwargs):
+        name = getattr(func, "__name__", "")
+        if name == "_repair_moved_pictures":
+            repairs.append((func, args))
+            return 0
+        if getattr(func, "__module__", "") == "pixlstash.routes.reference_folders":
+            if name == "apply_moves":
+                if late == "scan":
+                    _run_scan(server, source_id, source_dir)
+                else:
+                    MissingFilePurgeTask(
+                        database=server.vault.db, pictures=[_picture(server, pic_id)]
+                    )._run_task()
+                raise RuntimeError("the rows could not be updated")
+            if name == "close" and late == "sweep":
+                raise RuntimeError("the move could not be ended")
+        return real_run_task(func, *args, **kwargs)
+
+    monkeypatch.setattr(server.vault.db, "run_task", run_task)
+    resp = client.post(
+        f"/reference-folders/{dest_id}/move-pictures",
+        json={"picture_ids": [pic_id]},
+    )
+    assert resp.status_code == 500, resp.text
+    assert os.path.isfile(img)
+    monkeypatch.setattr(server.vault.db, "run_task", real_run_task)
+
+    [(repair, args)] = repairs
+    looked_at = []
+    with monkeypatch.context() as patch:
+        for name in ("stat", "lstat"):
+
+            def look(path, *args, _real=getattr(os, name), **kwargs):
+                if str(path).startswith(str(tmp_path)):
+                    looked_at.append(path)
+                return _real(path, *args, **kwargs)
+
+            patch.setattr(os, name, look)
+        assert real_run_task(repair, *args) == (0 if late == "scan" else 1)
+    assert looked_at == []
+
+    for folder in ((source_id, source_dir), (dest_id, dest_dir)):
+        _run_scan(server, *folder)
+    picture = _picture(server, pic_id)
+    assert (picture.file_path, picture.reference_folder_id) == (img, source_id)
+    assert (picture.score, _picture_tags(server, pic_id)) == (5, ["mine"])
+
+
+@pytest.mark.parametrize("scanned", [False, True], ids=["unseen", "scanned"])
+def test_a_file_saved_at_the_old_name_does_not_get_the_pictures_data(
+    server, tmp_path, monkeypatch, scanned
+):
+    """The move failed, and another program had saved a file at the picture's
+    old name by then, so the picture stays where it was moved to."""
+    client = _login_client(server)
+    source_dir, dest_dir, dest_id, img, pic_id, cat = _cat_to_move(server, tmp_path)
+    folders = (
+        (_picture(server, pic_id).reference_folder_id, source_dir),
+        (dest_id, dest_dir),
+    )
+    for _, folder_dir in folders:
+        _make_image(folder_dir, "other.png")
+    _curate(server, pic_id)
+    _scan_before_the_rows_change(
+        server,
+        monkeypatch,
+        *(folders if scanned else ()),
+        fail=True,
+        then=lambda: _make_image(source_dir, "cat.png", color=(200, 0, 0)),
+    )
+
+    resp = client.post(
+        f"/reference-folders/{dest_id}/move-pictures",
+        json={"picture_ids": [pic_id]},
+    )
+
+    assert resp.status_code == 500, resp.text
+    landed = os.path.join(dest_dir, "cat.png")
+    _assert_curated_at(server, pic_id, landed)
+    assert _contents(dest_dir)["cat.png"] == cat
+    assert _picture(server, pic_id).reference_folder_id == dest_id
+    for folder in folders:
+        _run_scan(server, *folder)
+    _assert_curated_at(server, pic_id, landed)
+
+
+def test_files_saved_at_the_old_names_do_not_get_a_relocated_pictures_data(
+    server, tmp_path, monkeypatch
+):
+    """The same for a relocation, of a picture in a folder and of one that is
+    not. The last one to move is not seen by any scan. The files are in no
+    reference folder then, so removing the one they left is refused. Once their
+    place is a reference folder, the removal files them there."""
+    monkeypatch.setattr(server, "running_in_docker", lambda: False)
+    client = _login_client(server)
+    old_root, new_root = str(tmp_path / "old"), str(tmp_path / "new")
+    folder_id = _make_folder(server, old_root)
+    pictures = {}
+    os.makedirs(os.path.join(old_root, "2023"))
+    for name in ("cat.png", os.path.join("2023", "bird.png")):
+        img = _make_image(old_root, name)
+        pictures[_index_picture(server, folder_id, img)] = name
+    for pic_id in pictures:
+        _curate(server, pic_id)
+
+    def move_then_scan(source, destination):
+        _move_and_flush(source, destination)
+        _run_scan(server, folder_id, old_root)
+
+    def save_others():
+        os.makedirs(os.path.join(old_root, "2023"))
+        for name in pictures.values():
+            _make_image(old_root, name, color=(200, 0, 0))
+
+    monkeypatch.setattr(
+        "pixlstash.routes.reference_folders._move_and_flush", move_then_scan
+    )
+    _scan_before_the_rows_change(server, monkeypatch, fail=True, then=save_others)
+
+    resp = client.post(
+        f"/reference-folders/{folder_id}/relocate",
+        json={"destination_folder": new_root},
+    )
+
+    assert resp.status_code == 500, resp.text
+    for _ in range(2):
+        for pic_id, name in pictures.items():
+            _assert_curated_at(server, pic_id, os.path.join(new_root, name))
+            with Image.open(os.path.join(old_root, name)) as other:
+                assert other.getpixel((0, 0)) == (200, 0, 0)
+        _run_scan(server, folder_id, old_root)
+
+    def others():
+        paths = [os.path.join(old_root, name) for name in pictures.values()]
+        return server.vault.db.run_task(
+            lambda s: s.exec(
+                select(Picture.id).where(Picture.file_path.in_(paths))
+            ).all()
+        )
+
+    assert len(others()) == 2
+    resp = client.delete(f"/reference-folders/{folder_id}")
+    assert resp.status_code == 409, resp.text
+    assert new_root in resp.json()["detail"]
+    assert len(others()) == 2, "a refused removal deletes nothing"
+    resp = client.post("/reference-folders", json={"folder": new_root})
+    assert resp.status_code == 200, resp.text
+    new_id = resp.json()["id"]
+    _run_scan(server, new_id, new_root)
+    resp = client.delete(f"/reference-folders/{folder_id}")
+    assert resp.status_code == 200, resp.text
+    assert others() == []
+    _run_scan(server, new_id, new_root)
+    for pic_id, name in pictures.items():
+        _assert_curated_at(server, pic_id, os.path.join(new_root, name))
+        assert _picture(server, pic_id).reference_folder_id == new_id
+
+
+@pytest.mark.parametrize(
+    "file_is",
+    ["moved", "moved-name-taken", "away", "not-moved", "half-copied", "long-gone"],
+)
+def test_a_folder_removed_while_a_move_is_open_keeps_the_moved_picture(
+    server, tmp_path, monkeypatch, file_is
+):
+    """A crash left the move open and no scan has looked at it yet, so the
+    picture still has its old path. Only a file seen there and not at its new
+    path, where a cut-off copy can be, is the folder's. An old journal row says
+    nothing any more."""
+    monkeypatch.setattr(server, "running_in_docker", lambda: False)
+    client = _login_client(server)
+    old_root, new_root = str(tmp_path / "old"), str(tmp_path / "new")
+    folder_id = _make_folder(server, old_root)
+    img = _make_image(old_root, "cat.png")
+    pic_id = _index_picture(server, folder_id, img)
+    _curate(server, pic_id)
+    os.makedirs(new_root)
+    landed = os.path.join(new_root, "cat.png")
+
+    def _open(session: Session):
+        session.add(
+            PictureMove(
+                picture_id=pic_id,
+                old_path=img,
+                new_path=landed,
+                reason="folder",
+                moved_at=datetime.now(timezone.utc)
+                - timedelta(seconds=RETENTION_S * 2 if file_is == "long-gone" else 0),
+            )
+        )
+        session.commit()
+
+    server.vault.db.run_task(_open)
+    away = str(tmp_path / "away.png")
+    if file_is == "half-copied":
+        Path(landed).write_bytes(Path(img).read_bytes()[:20])
+    elif file_is != "not-moved":
+        os.rename(img, away if file_is in ("away", "long-gone") else landed)
+    if file_is == "moved-name-taken":
+        _make_image(old_root, "cat.png", color=(200, 0, 0))
+
+    resp = client.delete(f"/reference-folders/{folder_id}")
+
+    if file_is in ("not-moved", "half-copied", "long-gone"):
+        assert resp.status_code == 200, resp.text
+        assert _picture(server, pic_id) is None
+        return
+    assert resp.status_code == 409, resp.text
+    assert landed in resp.json()["detail"]
+    assert _picture(server, pic_id).file_path == img
+    if file_is == "away":
+        os.rename(away, landed)
+    new_id = _make_folder(server, new_root)
+    resp = client.delete(f"/reference-folders/{folder_id}")
+    assert resp.status_code == 200, resp.text
+    _run_scan(server, new_id, new_root)
+    picture = _picture(server, pic_id)
+    assert (picture.file_path, picture.reference_folder_id) == (landed, new_id)
+    assert not picture.deleted
+    assert (picture.score, _picture_tags(server, pic_id)) == (5, ["mine"])
+    assert os.path.isfile(
+        ImageUtils.get_thumbnail_path(server.vault.image_root, landed)
+    )
+
+
+@pytest.mark.parametrize(
+    "saved", ["unmounted", "link", "vanished", "dead-share", "other-system"]
+)
+def test_a_folder_that_no_file_was_moved_out_of_is_removed(
+    server, tmp_path, monkeypatch, saved
+):
+    """A picture's path outside the folder does not always mean that its file
+    is elsewhere: in Docker the folder is known by its host path alone once its
+    mount is gone, a folder can be saved by a link to it, and a file that was
+    left behind by a move may since have been deleted. A library brought from
+    another system has that system's separators. A folder that holds all
+    its pictures by their paths goes without a look at its disk."""
+    monkeypatch.setattr(server, "running_in_docker", lambda: saved == "unmounted")
+    client = _login_client(server)
+    files = str(tmp_path / "files")
+    os.makedirs(files)
+    img = _make_image(files, "cat.png")
+    folder_dir = files if saved == "dead-share" else str(tmp_path / "saved")
+    if saved == "link":
+        try:
+            os.symlink(files, folder_dir, target_is_directory=True)
+        except OSError as exc:
+            pytest.skip(f"cannot make a link here: {exc}")
+    folder_id = _make_folder(server, folder_dir)
+    pic_id = _index_picture(server, folder_id, img)
+    if saved == "vanished":
+        os.remove(img)
+        server.vault.db.run_task(
+            scrapheap_vanished_pictures_in_session, [(pic_id, img)], "test"
+        )
+        assert _picture(server, pic_id).deleted
+    if saved == "dead-share":
+
+        def _no_answer(path):
+            raise AssertionError(f"looked at the disk of {path}")
+
+        monkeypatch.setattr(reference_folders_routes, "real_path", _no_answer)
+    if saved == "other-system":
+
+        def _from_windows(session: Session):
+            session.get(ReferenceFolder, folder_id).folder = "C:\\photos"
+            session.get(Picture, pic_id).file_path = "C:\\photos\\cat.png"
+            session.commit()
+
+        server.vault.db.run_task(_from_windows)
+
+    resp = client.delete(f"/reference-folders/{folder_id}")
+
+    assert resp.status_code == 200, resp.text
+    assert _picture(server, pic_id) is None
+
+
+@pytest.mark.parametrize("file_is", ["away", "back"])
+def test_a_picture_whose_moved_file_went_away_keeps_its_data(
+    server, tmp_path, monkeypatch, file_is
+):
+    """The move fails and the roll-back does not find the file at its new path:
+    the drive dropped out, or something else had put the file back. The next
+    scan points the picture at the file, and neither is a deletion."""
+    client = _login_client(server)
+    source_dir, dest_dir, dest_id, img, pic_id, _ = _cat_to_move(server, tmp_path)
+    source_id = _picture(server, pic_id).reference_folder_id
+    _make_image(source_dir, "other.png")
+    _curate(server, pic_id)
+    landed = os.path.join(dest_dir, "cat.png")
+    gone = (dest_dir, dest_dir + "-away") if file_is == "away" else (landed, img)
+    _scan_before_the_rows_change(
+        server, monkeypatch, fail=True, then=lambda: os.rename(*gone)
+    )
+
+    resp = client.post(
+        f"/reference-folders/{dest_id}/move-pictures",
+        json={"picture_ids": [pic_id]},
+    )
+
+    assert resp.status_code == 500, resp.text
+    _run_scan(server, source_id, source_dir)
+    assert not _picture(server, pic_id).deleted, "read as a deletion"
+    if file_is == "away":
+        os.rename(*reversed(gone))
+    _run_scan(server, source_id, source_dir)
+    _run_scan(server, dest_id, dest_dir)
+    picture = _picture(server, pic_id)
+    assert not picture.deleted, "read as a deletion"
+    assert picture.file_path == (landed if file_is == "away" else img)
+    assert (picture.score, _picture_tags(server, pic_id)) == (5, ["mine"])
+
+
+@pytest.mark.parametrize("why", ["denied", "taken"])
+def test_a_name_a_picture_never_got_is_not_kept_for_it(
+    server, tmp_path, monkeypatch, why
+):
+    """A move that was refused, and a first name that another file had, leave
+    no open move behind once the request has failed."""
+    client = _login_client(server)
+    _, dest_dir, dest_id, img, pic_id, _ = _cat_to_move(server, tmp_path)
+    _curate(server, pic_id)
+    if why == "taken":
+        # Back from another drive the picture is a new file.
+        _arrives_after_every_check(monkeypatch, os.path.join(dest_dir, "cat.png"))
+        _as_if_on_another_drive(monkeypatch, img)
+    else:
+
+        def refuse(src, dst):
+            _write(dst, "the start of a copy")
+            raise PermissionError(errno.EACCES, "Permission denied", dst)
+
+        monkeypatch.setattr(
+            "pixlstash.routes.reference_folders.publish_no_clobber", refuse
+        )
+    _scan_before_the_rows_change(server, monkeypatch, fail=True)
+
+    resp = client.post(
+        f"/reference-folders/{dest_id}/move-pictures",
+        json={"picture_ids": [pic_id]},
+    )
+
+    assert resp.status_code == 500, resp.text
+    _assert_curated_at(server, pic_id, img)
+
+
+@pytest.mark.parametrize("mapped", [False, True], ids=["plain", "path-map"])
+def test_a_picture_that_cannot_be_put_back_keeps_its_data(
+    server, tmp_path, monkeypatch, mapped
+):
+    """The move failed and so did moving the file back, so the picture is
+    pointed at the file and at the folder that holds it: removing the
+    folder it left does not take it along. With a path map the folders are
+    saved under other paths than their pictures."""
+    client = _login_client(server)
+    source_dir, dest_dir, dest_id, img, pic_id, _ = _cat_to_move(server, tmp_path)
+    source_id = _picture(server, pic_id).reference_folder_id
+    _make_image(source_dir, "other.png")
+    _curate(server, pic_id)
+    if mapped:
+        host_root = str(tmp_path / "host")
+
+        def _save_under_host_paths(session: Session):
+            for folder_id, name in ((source_id, "source"), (dest_id, "dest")):
+                folder = session.get(ReferenceFolder, folder_id)
+                folder.folder = os.path.join(host_root, name)
+                session.add(folder)
+            session.commit()
+
+        server.vault.db.run_task(_save_under_host_paths)
+        mapper = PathMapper({host_root: str(tmp_path)})
+        monkeypatch.setattr(server, "path_mapper", mapper)
+    _scan_before_the_rows_change(server, monkeypatch, fail=True)
+
+    def refuse_the_way_back(src, dst):
+        if dst == img:
+            raise PermissionError(errno.EACCES, "Permission denied", dst)
+        publish_no_clobber(src, dst)
+
+    monkeypatch.setattr(
+        "pixlstash.routes.reference_folders.publish_no_clobber", refuse_the_way_back
+    )
+    resp = client.post(
+        f"/reference-folders/{dest_id}/move-pictures",
+        json={"picture_ids": [pic_id]},
+    )
+    assert resp.status_code == 500, resp.text
+    assert not os.path.exists(img)
+
+    _run_scan(server, source_id, source_dir)
+
+    picture = _picture(server, pic_id)
+    assert not picture.deleted, "read as a deletion"
+    assert picture.file_path == os.path.join(dest_dir, "cat.png")
+    assert (picture.score, _picture_tags(server, pic_id)) == (5, ["mine"])
+    assert picture.reference_folder_id == dest_id
+    resp = client.delete(f"/reference-folders/{source_id}")
+    assert resp.status_code == 200, resp.text
+    assert not _picture(server, pic_id).deleted
+
+
+def test_a_move_a_crash_left_open_holds_its_name_back_only_until_it_expires(
+    server, tmp_path
+):
+    """A file at either end of an open move is not imported as a new one, and
+    a move that never ended does not keep the names for ever."""
+    folder_dir = str(tmp_path / "ref")
+    folder_id = _make_folder(server, folder_dir)
+    ends = [_make_image(folder_dir, name) for name in ("bird.png", "new.png")]
+    move = PictureMove(old_path=ends[0], new_path=ends[1], reason="folder")
+
+    def _save(session: Session):
+        session.merge(move)
+        session.commit()
+
+    def _indexed(session: Session):
+        return session.exec(
+            select(Picture.file_path)
+            .where(Picture.file_path.in_(ends))
+            .order_by(Picture.file_path)
+        ).all()
+
+    move.id = 987654
+    server.vault.db.run_task(_save)
+    _run_scan(server, folder_id, folder_dir)
+    assert server.vault.db.run_task(_indexed) == []
+
+    move.moved_at -= timedelta(seconds=RETENTION_S + 60)
+    server.vault.db.run_task(_save)
+    _run_scan(server, folder_id, folder_dir)
+    assert server.vault.db.run_task(_indexed) == ends
 
 
 def _moves_across_drives(monkeypatch, root, moves, fail_folder_flush_with=None):
