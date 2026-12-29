@@ -41,7 +41,7 @@
           <AppSelect
             v-if="clusterOptions.length > 1"
             :model-value="clusterChoice"
-            label="Reference cluster"
+            label="Reference"
             :options="clusterOptions"
             :disabled="clusterSaving"
             data-testid="editor-reference-cluster"
@@ -50,8 +50,8 @@
           <p class="ref-pictures-help">
             {{
               faceClusters?.reference_cluster
-                ? "The most typical faces of this person's reference cluster."
-                : "Automatically selected from the highest-scoring images of this person."
+                ? "This person's reference, most typical face first. Likeness, sheets, Studio and training all use it."
+                : "Automatically selected from the highest-scoring images of this person, until you pick a reference."
             }}
             Click one to use it as this person's thumbnail.
           </p>
@@ -211,7 +211,9 @@ import {
   getReferencePictures,
   getFaceClusters,
   setReferenceCluster,
+  setReferenceSet,
 } from "../../api/characters";
+import { listPictureSets } from "../../api/pictureSets";
 import { getThumbnails, listPicturesByIds } from "../../api/pictures";
 import { useSubmitGuard } from "../../composables/useSubmitGuard";
 import { useNoticeStore } from "../../stores/useNoticeStore";
@@ -395,17 +397,48 @@ async function fetchFaceClusters(characterId, requestId) {
   }
 }
 
+// The set a picked cluster is kept in (services/face_clusters.py): chosen
+// through its cluster, so it is not offered again as a set.
+function isClusterSet(set) {
+  const person = props.character;
+  return (
+    set.parent_character_id === person?.id && set.name === `${person?.name} reference`
+  );
+}
+
+// Any set but the hidden reference sets can be the reference, linked.
+const pictureSets = ref([]);
+
+async function fetchPictureSets(requestId) {
+  try {
+    const rows = await listPictureSets();
+    if (requestId === referenceRequestId) pictureSets.value = rows || [];
+  } catch (e) {
+    console.warn("Couldn't read the picture sets for the Reference menu", e);
+  }
+}
+
+const setOptions = computed(() =>
+  pictureSets.value
+    .filter((s) => !s.reference_character && !isClusterSet(s))
+    .map((s) => ({
+      value: `s${s.id}`,
+      label: `Set: ${s.name}${s.picture_count != null ? ` · ${s.picture_count} pictures` : ""}`,
+    })),
+);
+
 const clusterOptions = computed(() => {
   const body = faceClusters.value;
-  if (!body?.clusters?.length) return [];
-  const options = [{ value: "auto", label: "None: the highest-scoring pictures" }];
-  body.clusters.forEach((c, i) => {
+  if (!body) return [];
+  const options = [{ value: "auto", label: "Automatic: the highest-scoring pictures" }];
+  (body.clusters ?? []).forEach((c, i) => {
     options.push({
       value: `c${i}`,
       label: `Cluster ${i + 1} · ${c.size} pictures${c.from_sheets ? " · from sheets" : ""}`,
     });
   });
-  if (body.reference_cluster && !body.clusters.some((c) => c.is_reference)) {
+  options.push(...setOptions.value);
+  if (clusterChoice.value === "custom") {
     options.push({
       value: "custom",
       label: `As picked (${body.reference_cluster.length} pictures)`,
@@ -417,8 +450,12 @@ const clusterOptions = computed(() => {
 
 const clusterChoice = computed(() => {
   const body = faceClusters.value;
+  const linked = body?.reference_set_id;
+  if (linked != null && setOptions.value.some((o) => o.value === `s${linked}`)) {
+    return `s${linked}`;
+  }
   if (!body?.reference_cluster) return "auto";
-  const at = body.clusters.findIndex((c) => c.is_reference);
+  const at = (body.clusters ?? []).findIndex((c) => c.is_reference);
   return at < 0 ? "custom" : `c${at}`;
 });
 
@@ -426,30 +463,36 @@ async function refreshFaces() {
   const id = props.character?.id;
   if (id == null) return;
   const requestId = ++referenceRequestId;
+  // A cluster pick can make the person's cluster set; the menu need not wait.
+  void fetchPictureSets(requestId);
   await Promise.all([
     fetchReferencePictures(id, requestId),
     fetchFaceClusters(id, requestId),
   ]);
 }
 
-/** A whole cluster as the reference, or none; trimming is the dialog's. */
+/** A whole cluster, a set or automatic as the reference; trimming is the dialog's. */
 async function pickCluster(value) {
   const body = faceClusters.value;
   const id = props.character?.id;
   if (!body || id == null || value === clusterChoice.value || value === "custom") {
     return;
   }
-  const ids =
-    value === "auto"
-      ? []
-      : body.clusters[Number(value.slice(1))].members.map((m) => m.picture_id);
   clusterSaving.value = true;
   try {
-    await setReferenceCluster(id, ids);
+    if (value.startsWith("s")) {
+      await setReferenceSet(id, Number(value.slice(1)));
+    } else {
+      const ids =
+        value === "auto"
+          ? []
+          : body.clusters[Number(value.slice(1))].members.map((m) => m.picture_id);
+      await setReferenceCluster(id, ids);
+    }
     await refreshFaces();
   } catch (e) {
     noticeStore.error(
-      `Couldn't set the reference cluster. ${errorDetail(e) || "Please try again."}`,
+      `Couldn't set the reference. ${errorDetail(e) || "Please try again."}`,
       { key: "character-reference-cluster" },
     );
   } finally {
@@ -504,9 +547,11 @@ watch(
     // before any response, and both are needed.
     referencePictures.value = [];
     faceClusters.value = null;
+    pictureSets.value = [];
     if (charId) {
       fetchReferencePictures(charId, requestId);
       fetchFaceClusters(charId, requestId);
+      fetchPictureSets(requestId);
     }
   },
   { immediate: true },

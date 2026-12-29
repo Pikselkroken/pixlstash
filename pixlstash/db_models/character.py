@@ -32,6 +32,12 @@ class Character(LibraryScoped, table=True):
     # honours the pin when that picture still carries a face of this character,
     # and otherwise falls back to the automatic choice.
     thumbnail_picture_id: Optional[int] = Field(default=None)
+    # The picture set that is this person's reference, or NULL for "pick the
+    # references automatically". A plain column like thumbnail_picture_id: a
+    # deleted set leaves a dangling id, read as no link
+    # (services/face_clusters.py). Never the reference_picture_set above, which
+    # holds the person's own pictures and is hidden.
+    reference_set_link_id: Optional[int] = Field(default=None)
     project_id: Optional[int] = Field(
         default=None, foreign_key="project.id", index=True
     )
