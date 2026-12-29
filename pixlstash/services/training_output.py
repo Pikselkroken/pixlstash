@@ -59,9 +59,11 @@ def safe_folder_path(path: str) -> str:
 
 def unusable_because(path: str) -> str | None:
     """Why runs cannot go to *path* on this computer, or None when they can."""
-    refusal = validate_reference_folder_path(path)
-    if refusal:
-        return f"This folder can't be used on this computer: {refusal}."
+    try:
+        # Checked and resolved before any file call (the CodeQL barrier).
+        path = safe_folder_path(path)
+    except ValueError as exc:
+        return str(exc)
     if os.path.isdir(path):
         if not os.access(path, os.W_OK):
             return "PixlStash cannot write to this folder."
