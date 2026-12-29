@@ -276,6 +276,58 @@ def test_a_spillover_engine_runs_the_configured_plugins(monkeypatch, task_name):
     )
 
 
+def test_a_spilled_caption_reads_its_own_librarys_picture(
+    monkeypatch, install_plugins, tmp_path
+):
+    """Libraries are switched in-process and both can hold the same file name.
+    A batch must not read the folder of another library that uses the shared
+    spillover engine, before it or at the same moment."""
+    from pixlstash.inference.engine import InferenceEngine
+    from pixlstash.tasks.description_task import DescriptionTask
+
+    class _PathCaptioner(_StubPlugin):
+        def generate_descriptions(self, image_paths, parameters, stop_event=None):
+            return {path: f"caption of {path}" for path in image_paths}
+
+    def _bare_engine(image_root=None, **_kwargs):
+        return InferenceEngine(
+            "cpu", None, None, None, None, None, None, None, image_root=image_root
+        )
+
+    install_plugins(_PathCaptioner("example_captioner"))
+    monkeypatch.setattr(InferenceEngine, "create", staticmethod(_bare_engine))
+    monkeypatch.setattr(DescriptionTask, "_cpu_spillover_engine", None)
+    acquire = DescriptionTask._acquire_cpu_spillover_engine
+
+    def _acquire_with_another_library_right_after(image_root, settings):
+        engine = acquire(image_root, settings)
+        acquire(str(tmp_path / "other"), settings)
+        return engine
+
+    monkeypatch.setattr(
+        DescriptionTask,
+        "_acquire_cpu_spillover_engine",
+        staticmethod(_acquire_with_another_library_right_after),
+    )
+
+    for library in ("first", "second"):
+        root = tmp_path / library
+        database = types.SimpleNamespace(
+            image_root=str(root), run_immediate_read_task=lambda *_args: set()
+        )
+        picture = types.SimpleNamespace(id=1, file_path="a.png", description=None)
+        task = DescriptionTask(
+            database,
+            DescriptionWorkflow(_engine("example_captioner"), str(root)),
+            [picture],
+        )
+        task.enable_cpu_spillover()
+
+        task._generate_descriptions_batch([picture])
+
+        assert picture.description == f"caption of {root / 'a.png'}"
+
+
 # ----------------------------------------------------------------------
 # 2. estimated_vram_mb() is consulted
 # ----------------------------------------------------------------------
