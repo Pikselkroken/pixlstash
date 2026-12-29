@@ -1586,6 +1586,7 @@ import {
   rowOfIndex,
   JUSTIFIED_ROW_GAP,
 } from "../../composables/useJustifiedLayout.js";
+import { useMovedHover } from "../../composables/useMovedHover.js";
 import { useMultiSelect } from "../../composables/useMultiSelect.js";
 import { useGridDragDrop } from "../../composables/useGridDragDrop.js";
 import { useStackOrdering } from "../../composables/useStackOrdering.js";
@@ -3377,6 +3378,8 @@ function handleImageMouseLeave(img) {
     hoveredStackId.value = null;
   }
 }
+// A new order moves the cards while the pointer rests on one of them.
+useMovedHover(gridContainer);
 
 // Number of images before/after viewport to load thumbnails for
 // Format date to ISO (YYYY-MM-DD HH:mm:ss)

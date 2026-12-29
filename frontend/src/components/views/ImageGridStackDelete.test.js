@@ -6,6 +6,7 @@ import { useSelectionStore } from "../../stores/useSelectionStore";
 import { useSortStore } from "../../stores/useSortStore";
 import { useGridStore } from "../../stores/useGridStore";
 import { useOperationStore } from "../../stores/useOperationStore";
+import { restPointerOn } from "../../testing/restingPointer.js";
 
 const apiGet = vi.fn();
 const apiPost = vi.fn();
@@ -425,6 +426,19 @@ describe("the cards when their place in the list shifts", () => {
 
     card(1100).dispatchEvent(new MouseEvent("mouseleave"));
     expect(grid.hoveredImageIdx).toBe(null);
+  });
+
+  it("lose the pointer when a new order moves them from under it", async () => {
+    const grid = await mountGrid();
+    document.body.append(wrapper.element);
+    const rows = (ids) => ids.map((id, idx) => ({ id, idx }));
+    restPointerOn(card(1100));
+    expect(grid.hoveredImageId).toBe(1100);
+
+    wrapper.vm.allGridImages = rows([1100, 1300, 1201]);
+    await flushPromises();
+    expect(drawnIds()).toEqual([1100, 1300, 1201]);
+    expect(grid.hoveredImageId).toBe(null);
   });
 
   it("are one each for a picture the list holds twice", async () => {
