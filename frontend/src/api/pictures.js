@@ -38,6 +38,12 @@ export function pictureThumbnailUrl(id, { version } = {}) {
   );
 }
 
+// How the server picks a storyboard's frames, raised with its cached file's
+// name (`{stem}_storyboard-v2.webp`). The browser keeps a strip for an hour,
+// and one cached before tiles were placed by time would not match where the
+// strip now seeks.
+const STORYBOARD_LAYOUT = 2;
+
 /**
  * The URL a browser loads a video's storyboard from: its frames, first to
  * last, laid left to right in one WebP. An `<img src>` or a CSS background,
@@ -50,12 +56,13 @@ export function pictureThumbnailUrl(id, { version } = {}) {
  * @returns {string}
  */
 export function pictureStoryboardUrl(id, { version } = {}) {
-  const query =
-    version === undefined || version === null
-      ? ""
-      : `?v=${encodeURIComponent(version)}`;
+  const params = new URLSearchParams();
+  if (version !== undefined && version !== null) {
+    params.set("v", String(version));
+  }
+  params.set("layout", String(STORYBOARD_LAYOUT));
   return appendShareToken(
-    `${API_BASE_URL}/pictures/storyboards/${id}.webp${query}`,
+    `${API_BASE_URL}/pictures/storyboards/${id}.webp?${params}`,
   );
 }
 
