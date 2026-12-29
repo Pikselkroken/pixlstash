@@ -15708,12 +15708,15 @@ The runner (`training_plugins/vast_ai/runner.py`):
    the queue, and mirrors the job row, `log.txt`, `loss_log.db` and samples
    into the run's files. Checkpoints come back only at the end, with the
    config: each is hundreds of MB, and fetched mid-run they held the step
-   count and the previews still. Between downloads the runner reads the job
-   row and log again, so the step count moves through a catch-up; a pass of
-   more than `QUIET_FETCHES` files (after this computer slept, or the end)
-   writes `FETCH_INFO`, "Bringing back files from the rented machine: k of
-   n", which the plugin's `fetching` hook turns into the live payload's
-   `fetching` `{done, total}` and the run page into a toast.
+   count and the previews still. So a rented run's board offers "Use this
+   step" only for the last column until it ends. Between downloads the
+   runner reads the job row and log again, so the step count moves through a
+   catch-up; a pass of more than `QUIET_FETCHES` samples and checkpoints (the
+   loss log is not counted, so one round of four previews stays quiet; after
+   this computer slept, or at the end) writes `FETCH_INFO`, "Bringing back
+   files from the rented machine: k of n", which the plugin's `fetching` hook
+   turns into the live payload's `fetching` `{done, total}` and the run page
+   into a toast, pushed again only when the count moves.
 4. Destroys the machine once it has collected, with the key it was rented
    with (one removed or replaced since does not keep it alive): done,
    failed, Stop, a signal, or the run's limit. A create whose answer is lost

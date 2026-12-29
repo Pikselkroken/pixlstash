@@ -492,8 +492,9 @@ def test_checkpoints_wait_for_the_end_and_a_catch_up_says_so(work):
     save_root = work["handle"]["save_root"]
     assert not any(name.endswith(".safetensors") for name in os.listdir(save_root))
     assert "/api/jobs/remote-1/files" not in toolkit.got
-    # Six samples and the loss log, told before each and once at the end.
-    assert seen == [(n, 7) for n in range(8)]
+    # Six samples, told before each and once at the end; the loss log is not
+    # counted, so one round of four previews stays under QUIET_FETCHES.
+    assert seen == [(n, 6) for n in range(7)]
     assert runner.fetch_progress(runner.FETCH_INFO.format(done=3, total=7)) == {
         "done": 3,
         "total": 7,
@@ -504,8 +505,23 @@ def test_checkpoints_wait_for_the_end_and_a_catch_up_says_so(work):
     assert {f"{NAME}_000000250.safetensors", f"{NAME}.safetensors"} <= set(
         os.listdir(save_root)
     )
-    # The samples came last time; the checkpoints, loss log and config now.
-    assert seen[-1] == (4, 4)
+    # The samples came last time; the two checkpoints now.
+    assert seen == [(0, 2), (1, 2), (2, 2)]
+
+
+def test_one_round_of_previews_is_no_catch_up(work):
+    class Round(FakeToolkit):
+        def get(self, path, **params):
+            if path.endswith("/samples"):
+                return {
+                    "samples": [f"{self.remote}/samples/{n}__0_0.jpg" for n in range(4)]
+                }
+            return super().get(path, **params)
+
+    written = []
+    mirror = runner.Mirror(Round(1, "test0"), "remote-1", NAME, work["handle"])
+    mirror.files(progress=runner._telling(lambda **f: written.append(f)))
+    assert written == []
 
 
 def test_the_step_count_moves_between_downloads_of_a_catch_up(work, vast, monkeypatch):

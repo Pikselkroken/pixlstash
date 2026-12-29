@@ -1265,26 +1265,34 @@ const notice = computed(() => {
 });
 
 // A rented run bringing back what it made while this computer was away, or its
-// checkpoints at the end: a toast says why the page waits. Every poll renews
-// it; it goes when the files are in.
+// checkpoints at the end: a toast says why the page waits. Pushed again only
+// when the count moves (a push on every poll would count up its ×N badge), and
+// dropped when the files are in, the run changes or the page goes.
+const fetchingKey = () => `training-fetching-${props.jobId}`;
 watch(
-  () => live.value?.fetching,
-  (fetching) => {
-    const key = `training-fetching-${props.jobId}`;
-    if (!fetching) {
+  () => {
+    const f = live.value?.fetching;
+    return f ? `${f.done}/${f.total}` : null;
+  },
+  (count, _was, onCleanup) => {
+    const key = fetchingKey();
+    onCleanup(() => {
+      if (key !== fetchingKey()) useNoticeStore().dismissByKey(key);
+    });
+    if (!count) {
       useNoticeStore().dismissByKey(key);
       return;
     }
+    const [done, total] = count.split("/");
     useNoticeStore().push({
       level: "info",
       key,
-      timeout: 10000,
-      text:
-        `Bringing back files from the rented machine: ${fetching.done} of ` +
-        `${fetching.total}. Checkpoints are large, so this can take a few minutes.`,
+      timeout: 180000,
+      text: `Bringing back files from the rented machine: ${done} of ${total}.`,
     });
   },
 );
+onBeforeUnmount(() => useNoticeStore().dismissByKey(fetchingKey()));
 
 // #2558: the run page's answer to "only quitting ComfyUI makes this fit".
 const quittingComfy = ref(false);

@@ -447,23 +447,33 @@ describe("TrainingRunLive", () => {
     vi.useFakeTimers();
     try {
       const notices = useNoticeStore();
-      await open(
-        payload({ phase: "training", previews: null, fetching: { done: 3, total: 12 } }),
+      const fetching = (value) =>
+        payload({ phase: "training", previews: null, fetching: value });
+      const wrapper = await open(fetching({ done: 3, total: 12 }));
+      const toasts = () =>
+        notices.notices.filter((n) => n.key === "training-fetching-7");
+      expect(toasts()[0].text).toBe(
+        "Bringing back files from the rented machine: 3 of 12.",
       );
-      const toast = () =>
-        notices.notices.find((n) => n.key === "training-fetching-7");
-      expect(toast().text).toContain("Bringing back files from the rented machine: 3 of 12");
-      getTrainingJobLive.mockResolvedValue(
-        payload({ phase: "training", previews: null, fetching: { done: 9, total: 12 } }),
-      );
+      // The same count on the next poll is no new push: the badge stays at 1.
+      getTrainingJobLive.mockResolvedValue(fetching({ done: 3, total: 12 }));
       await vi.advanceTimersByTimeAsync(2_500);
-      expect(notices.notices.filter((n) => n.key === "training-fetching-7")).toHaveLength(1);
-      expect(toast().text).toContain("9 of 12");
-      getTrainingJobLive.mockResolvedValue(
-        payload({ phase: "training", previews: null, fetching: null }),
-      );
+      expect(toasts()).toHaveLength(1);
+      expect(toasts()[0].count ?? 1).toBe(1);
+      getTrainingJobLive.mockResolvedValue(fetching({ done: 9, total: 12 }));
       await vi.advanceTimersByTimeAsync(2_500);
-      expect(toast()).toBeUndefined();
+      expect(toasts()).toHaveLength(1);
+      expect(toasts()[0].text).toContain("9 of 12");
+      getTrainingJobLive.mockResolvedValue(fetching(null));
+      await vi.advanceTimersByTimeAsync(2_500);
+      expect(toasts()).toHaveLength(0);
+      // Leaving the page mid-catch-up takes the toast with it.
+      getTrainingJobLive.mockResolvedValue(fetching({ done: 1, total: 6 }));
+      await vi.advanceTimersByTimeAsync(2_500);
+      expect(toasts()).toHaveLength(1);
+      wrapper.unmount();
+      mounted.splice(mounted.indexOf(wrapper), 1);
+      expect(toasts()).toHaveLength(0);
     } finally {
       vi.useRealTimers();
     }

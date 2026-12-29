@@ -835,7 +835,9 @@ class Mirror:
 
         Checkpoints wait for the end: each is hundreds of MB, and fetched
         mid-run they held up the step count and the previews. *progress*
-        is called as ``progress(done, total)`` before each download.
+        is called as ``progress(done, total)`` before each sample or
+        checkpoint and once after the last; the loss log and config are not
+        counted, so one preview round is its prompts.
         """
         # (path, required, what to remember it by once fetched; None: refetch)
         todo: list[tuple[str, bool, int | None]] = []
@@ -859,13 +861,16 @@ class Mirror:
             (f"{self.remote_dir}/{extra}", False, None)
             for extra in ("loss_log.db",) + (("config.yaml",) if final else ())
         ]
-        for done, (path, required, mark) in enumerate(todo):
-            if progress is not None:
-                progress(done, len(todo))
+        counted = sum(mark is not None for _, _, mark in todo)
+        done = 0
+        for path, required, mark in todo:
+            if progress is not None and mark is not None:
+                progress(done, counted)
+                done += 1
             if self._fetch(path, required=required) and mark is not None:
                 self.fetched[path] = mark
         if progress is not None:
-            progress(len(todo), len(todo))
+            progress(counted, counted)
 
     def _fetch(self, remote_path: str, required: bool = True) -> bool:
         """Download one file of the run's folder; answer whether it came."""
@@ -944,8 +949,9 @@ def _train(order: dict, state: dict, work_dir: str, link: Link, set_job) -> str:
         return row
 
     def told(done: int, total: int) -> None:
-        """Between downloads: the step count moves, and a catch-up says so."""
-        if total > QUIET_FETCHES:
+        """Between downloads: the step count moves, and a catch-up says so
+        until the next poll gives the trainer's own line back."""
+        if total > QUIET_FETCHES and done < total:
             keep_up(FETCH_INFO.format(done=done, total=total))
 
     while True:
@@ -1008,8 +1014,12 @@ def _telling(set_job):
     """Progress for the final collection: training is over, so only the line."""
 
     def progress(done: int, total: int) -> None:
-        if total > QUIET_FETCHES:
+        if total <= QUIET_FETCHES:
+            return
+        if done < total:
             set_job(info=FETCH_INFO.format(done=done, total=total))
+        else:
+            set_job(info="Collected the results; closing the rented machine…")
 
     return progress
 
