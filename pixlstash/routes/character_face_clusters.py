@@ -17,14 +17,11 @@ from __future__ import annotations
 
 from fastapi import APIRouter, HTTPException, Query, Request
 from pydantic import BaseModel, Field
-from sqlmodel import select
 
-from pixlstash.db_models import PictureSetMember
 
 from pixlstash.event_types import EventType
 from pixlstash.pixl_logging import get_logger
 from pixlstash.services import face_clusters, operation_log_service
-from pixlstash.services.picture_set_members import replace_members
 
 logger = get_logger(__name__)
 
@@ -415,89 +412,52 @@ def create_router(server) -> APIRouter:
                 status_code=422,
                 detail=f"Centre {payload.centre} is not one of the picked pictures.",
             )
-        set_id = None
-        previous = ([], None)
-        if payload.picture_ids:
-            # First: a locked set refuses (423) before anything is stored.
-            if not face_clusters.check_cluster_set_unlocked(server.vault, id):
-                raise HTTPException(status_code=404, detail=f"No character {id}.")
-            previous = face_clusters.stored_pick(server.vault, id)
-        try:
-            stored = face_clusters.save_reference_cluster(
-                server.vault, id, payload.picture_ids, payload.centre
-            )
-        except face_clusters.NotThePersonsFace as exc:
+        origin_client_id = getattr(request.state, "origin_client_id", None)
+        count = len(set(payload.picture_ids))
+        # One transaction: a refused (422) or locked (423) pick, or any other
+        # failure, leaves the pick, the set and the link as they were.
+        result, _ = operation_log_service.run_recorded_metadata_task(
+            server.vault,
+            face_clusters.pick_cluster_in_session,
+            id,
+            payload.picture_ids,
+            payload.centre,
+            op_type="picture_sets.members.replace",
+            picture_ids=payload.picture_ids,
+            resolve_picture_ids=lambda session: face_clusters.cluster_set_member_ids(
+                session, id
+            ),
+            expand_stacks=True,
+            summary=f"Made {count} picture(s) the person's reference"
+            if count
+            else "Made the person's reference automatic",
+            **operation_log_service.request_context(request),
+        )
+        if isinstance(result, face_clusters.NotThePersonsFace):
             raise HTTPException(
                 status_code=422,
                 detail={
                     "message": "These pictures do not carry this person's face.",
-                    "picture_ids": exc.picture_ids,
+                    "picture_ids": result.picture_ids,
                 },
-            ) from exc
-        if stored is None:
+            )
+        if result is None:
             raise HTTPException(status_code=404, detail=f"No character {id}.")
-        origin_client_id = getattr(request.state, "origin_client_id", None)
+        stored, set_id = result
         if stored:
-            try:
-                # Made only now, so a refused pick (422) leaves no set behind.
-                set_id = face_clusters.cluster_reference_set_id(server.vault, id)
-                _replace_cluster_set(request, set_id, stored, origin_client_id)
-            except Exception:
-                # Any failure, not only a refusal: the pick must match the set.
-                _restore_pick(id, *previous)
-                raise
-        face_clusters.link_reference_set(server.vault, id, set_id, keep_cluster=True)
+            server.vault.notify(
+                EventType.CHANGED_PICTURES,
+                {
+                    "picture_ids": stored,
+                    "source": "ui",
+                    "origin_client_id": origin_client_id,
+                    "change_kind": "updated",
+                },
+            )
         server.vault.notify(
             EventType.CHANGED_CHARACTERS, {"origin_client_id": origin_client_id}
         )
         return ReferenceCluster(picture_ids=stored, set_id=set_id)
-
-    def _restore_pick(character_id, picture_ids, centre):
-        """Put back the pick a failed request replaced, so it changes nothing."""
-        try:
-            face_clusters.save_reference_cluster(
-                server.vault, character_id, picture_ids, centre
-            )
-        except face_clusters.NotThePersonsFace as exc:
-            logger.error(
-                "Could not put back the reference cluster of character %s; "
-                "pictures %s no longer carry the face, so it is cleared",
-                character_id,
-                exc.picture_ids,
-            )
-            face_clusters.save_reference_cluster(server.vault, character_id, [])
-
-    def _replace_cluster_set(request, set_id, picture_ids, origin_client_id):
-        """The cluster set holds exactly *picture_ids*, undoable like any replace.
-
-        Raises:
-            HTTPException: 423 when the set is locked.
-        """
-        operation_log_service.run_recorded_metadata_task(
-            server.vault,
-            replace_members,
-            set_id,
-            picture_ids,
-            op_type="picture_sets.members.replace",
-            picture_ids=picture_ids,
-            resolve_picture_ids=lambda session: session.exec(
-                select(PictureSetMember.picture_id).where(
-                    PictureSetMember.set_id == set_id
-                )
-            ).all(),
-            expand_stacks=True,
-            summary=f"Made {len(picture_ids)} picture(s) the person's reference",
-            **operation_log_service.request_context(request),
-        )
-        server.vault.notify(
-            EventType.CHANGED_PICTURES,
-            {
-                "picture_ids": picture_ids,
-                "source": "ui",
-                "origin_client_id": origin_client_id,
-                "change_kind": "updated",
-            },
-        )
 
     @router.put(
         "/characters/{id}/reference-set",

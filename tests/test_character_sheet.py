@@ -2623,23 +2623,36 @@ def test_a_reference_cluster_chooses_the_reference_faces(client):
     finally:
         client.patch(set_url_, json={"locked": False})
     assert client.put(cluster_url, json={"picture_ids": b_ids}).status_code == 200
-    # The set locked after the check: the pick it would replace comes back.
+
+    def picked_rows(session):
+        return sorted(
+            session.exec(
+                select(CharacterReferenceMember.picture_id).where(
+                    CharacterReferenceMember.character_id == character_id
+                )
+            ).all()
+        )
+
+    def kept_as_it_was():
+        rows = client.server.vault.db.run_immediate_read_task(picked_rows)
+        assert rows == sorted(b_ids)
+        assert set(client.get(members_url).json()["picture_ids"]) == set(b_ids)
+        assert client.get(clusters_url).json()["reference_set_id"] == cluster_set
+
+    # A pick the locked set refuses keeps the earlier pick, its set and link.
     assert client.patch(set_url_, json={"locked": True}).status_code == 200
     try:
-        with patch.object(face_clusters, "check_cluster_set_unlocked", lambda *a: True):
-            refused = client.put(cluster_url, json={"picture_ids": a_ids})
+        refused = client.put(cluster_url, json={"picture_ids": a_ids})
         assert refused.status_code == 423, refused.text
-        kept = face_clusters.stored_pick(client.server.vault, character_id)
-        assert kept[0] == sorted(b_ids)
+        kept_as_it_was()
     finally:
         client.patch(set_url_, json={"locked": False})
-    # Any other failure there puts the earlier pick back too.
+    # So does any other failure, even after the pick is written.
     broken = RuntimeError("test-cluster-set-failure")
-    with patch.object(face_clusters, "cluster_reference_set_id", side_effect=broken):
+    with patch.object(face_clusters, "replace_members", side_effect=broken):
         with pytest.raises(RuntimeError):
             client.put(cluster_url, json={"picture_ids": a_ids})
-    kept = face_clusters.stored_pick(client.server.vault, character_id)
-    assert kept[0] == sorted(b_ids)
+    kept_as_it_was()
     # The person's own hidden set is never their reference.
     hidden = client.get(char_url).json()["reference_picture_set_id"]
     assert hidden is not None

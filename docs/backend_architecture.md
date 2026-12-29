@@ -15451,14 +15451,12 @@ translates.
   /characters/{id}/reference-cluster` keeps the rows above (for the centre),
   makes the set under the person named `<name> reference` at the first pick
   and found by `Character.reference_cluster_set_id` after, so a rename makes
-  no second one, hold exactly those pictures (`check_cluster_set_unlocked`, a
-  read that refuses a locked set with 423 before anything is stored; then
-  the pick, whose faces are checked (422); only then
-  `cluster_reference_set_id`, so a refused pick makes no set, and
-  `replace_members` from `services/picture_set_members.py`, recorded and
-  undoable like the set screen's replace) and links it; `[]` unlinks. If
-  the set refuses after the pick is stored (locked in between), the earlier
-  pick is put back, so a failed request changes nothing.
+  no second one, hold exactly those pictures (`replace_members` from
+  `services/picture_set_members.py`, recorded and undoable like the set
+  screen's replace) and links it; `[]` unlinks. The pick, the set and the
+  link are one transaction (`pick_cluster_in_session` in one recorded task):
+  a pick refused for a face (422), a locked set (423) or any other failure
+  keeps none of it, so a first pick that fails makes no set.
   A cluster picked before picks were kept as sets (rows, no link), or whose
   set was deleted (a link to no set), gets its set once, when the library
   opens (`link_picked_clusters` in `Vault.start()`, logged, also without
