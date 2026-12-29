@@ -2098,6 +2098,53 @@ def test_a_sheet_is_cut_before_its_faces_are_read(tmp_path, monkeypatch):
     assert unread["cuts_cleanly"] is False
 
 
+def _save_both_depths(image: Image.Image, folder: pathlib.Path, name: str):
+    """*image* saved as 8-bit grey and as 16-bit grey (each value x 256)."""
+    grey = np.asarray(image.convert("L"))
+    eight = folder / f"{name}8.png"
+    sixteen = folder / f"{name}16.png"
+    Image.fromarray(grey).save(eight)
+    Image.fromarray(grey.astype(np.uint16) * 256).save(sixteen)
+    with Image.open(sixteen) as reread:
+        assert reread.mode.startswith("I;16")
+    return str(eight), str(sixteen)
+
+
+def test_a_16_bit_grey_sheet_is_cut_as_its_8_bit_copy(tmp_path):
+    """Pillow clips 16-bit grey to white, and a white sheet is cut on the grid.
+    Each of the three reads must see the dividers, as on the 8-bit copy."""
+    eight, sixteen = _save_both_depths(
+        _sheet([("x", 1900, 0, 1536)]), tmp_path, "character"
+    )
+    expected, _clean = character_sheet._cut_of_file(eight, 0, ())
+    assert expected[4][2] == pytest.approx((1900 - 2) / SHEET_WIDTH)
+    assert character_sheet._cut_of_file(sixteen, 0, ()) == (expected, _clean)
+
+    server = SimpleNamespace(vault=SimpleNamespace(library_picture_path=str))
+
+    def panels(path):
+        sheet = SimpleNamespace(id=1, file_path=path)
+        return [
+            np.asarray(Image.open(io.BytesIO(data)))
+            for data, _ext in character_sheet._cut(server, sheet, [])
+        ]
+
+    for got, want in zip(panels(sixteen), panels(eight), strict=True):
+        assert np.array_equal(got, want)
+
+    eight, sixteen = _save_both_depths(
+        _sheet([("x", 1300, 0, 1536), ("y", 740, 0, 1300), ("y", 800, 1300, 2560)]),
+        tmp_path,
+        "location",
+    )
+    cells, clean, _agreements = character_sheet._item_rank_of_file(eight, 0, "location")
+    assert clean
+    assert character_sheet._item_rank_of_file(sixteen, 0, "location")[:2] == (
+        cells,
+        clean,
+    )
+
+
 def test_a_sheet_cut_by_hand_is_cut_at_its_boxes_exactly(client):
     sheet = _upload_sheet(client, [("x", 1900, 0, 1536)])
     character_id = _new_character(client, "Sheet Hand")
@@ -2570,6 +2617,11 @@ def test_a_reference_cluster_chooses_the_reference_faces(client):
     assert too_many.status_code == 422, too_many.text
 
     cluster_url = f"{API_PREFIX}/characters/{character_id}/reference-cluster"
+    before = [
+        [m["picture_id"] for m in c["members"]]
+        for c in client.get(clusters_url).json()["clusters"]
+    ]
+    assert client.get(clusters_url).json()["reference"] is None
     put = client.put(cluster_url, json={"picture_ids": b_ids})
     assert put.status_code == 200, put.text
     assert put.json()["picture_ids"] == sorted(b_ids)
@@ -2578,10 +2630,29 @@ def test_a_reference_cluster_chooses_the_reference_faces(client):
 
     body = client.get(clusters_url).json()
     assert body["reference_cluster"] == sorted(b_ids)
-    first = body["clusters"][0]
-    assert first["is_reference"] and first["reference_share"] == 1.0
-    assert first["members"][0]["picture_id"] == b_centre
-    assert body["clusters"][1]["similarity_to_reference"] < 0.45
+    # The automatic clusters keep their order and numbers; the reference has
+    # its own entry, ranked round its own centre when none was chosen.
+    assert [[m["picture_id"] for m in c["members"]] for c in body["clusters"]] == before
+    (picked,) = [c for c in body["clusters"] if c["is_reference"]]
+    assert picked["reference_share"] == 1.0
+    (other,) = [c for c in body["clusters"] if not c["is_reference"]]
+    assert other["similarity_to_reference"] < 0.45
+    assert body["reference_centre"] is None
+    saved = body["reference"]
+    assert sorted(m["picture_id"] for m in saved["members"]) == sorted(b_ids)
+    assert saved["members"][0]["picture_id"] == b_centre
+
+    # Picked round another face: the entry ranks round that face.
+    edge = b_ids[-1] if b_ids[-1] != b_centre else b_ids[0]
+    put = client.put(cluster_url, json={"picture_ids": b_ids, "centre": edge})
+    assert put.status_code == 200, put.text
+    body = client.get(clusters_url).json()
+    assert body["reference_centre"] == edge
+    assert body["reference"]["members"][0]["picture_id"] == edge
+    assert body["reference"]["members"][0]["centrality"] == 1.0
+    outside = client.put(cluster_url, json={"picture_ids": b_ids, "centre": a_ids[0]})
+    assert outside.status_code == 422, outside.text
+    assert client.get(clusters_url).json()["reference_centre"] == edge
 
     # A picture without the person's face is refused, and nothing is stored.
     bad = client.put(cluster_url, json={"picture_ids": [b_ids[0], 999999]})

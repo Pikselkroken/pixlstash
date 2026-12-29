@@ -7,6 +7,7 @@ import os
 import sqlite3
 import subprocess
 import sys
+import tempfile
 
 import pytest
 
@@ -336,11 +337,15 @@ def test_image_root_never_names_a_real_folder_left_out_of_the_copy(tmp_path):
     assert config["image_root"] == str(scratch_dir / "library")
 
 
-def test_downgrade_opens_a_vault_whose_folder_name_has_uri_characters(tmp_path):
+def test_downgrade_opens_a_vault_whose_folder_name_has_uri_characters(
+    tmp_path, monkeypatch
+):
     scratch_mod = _load_module()
     _real_dir, library_dir = _make_real_data(tmp_path)
     vault = tmp_path / URI_HOSTILE_FOLDER / "vault.db"
     vault.parent.mkdir()
+    # The downgrade copies the migrations into the temp folder.
+    monkeypatch.setattr(tempfile, "tempdir", str(vault.parent))
     with contextlib.closing(sqlite3.connect(library_dir / "vault.db")) as src:
         (head,) = src.execute("SELECT version_num FROM alembic_version").fetchone()
         with contextlib.closing(sqlite3.connect(vault)) as dst:
