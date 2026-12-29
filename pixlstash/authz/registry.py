@@ -2666,9 +2666,51 @@ ROUTE_POLICIES: dict[tuple[str, str], RoutePolicy] = {
         _LOCAL,
         justification="§16.3 discloses host paths: the configured checkout, its interpreter, its datasets folder and the run folder, with their run counts; owner + loopback/LAN/Tailscale, or remote owner iff allow_remote_host_ops=true (§16.3.1)",
     ),
+    ("GET", "/api/v1/training/output-folder"): RoutePolicy(
+        _LOCAL,
+        justification="§16.3 discloses a host path: the folder every trained LoRA lands in, and PixlStash's own folder beside the hub; owner + loopback/LAN/Tailscale, or remote owner iff allow_remote_host_ops=true (§16.3.1), like ai-toolkit/status (#4581)",
+    ),
+    ("PUT", "/api/v1/training/output-folder"): RoutePolicy(
+        _LOCAL,
+        justification="§16.3 chooses a host folder every later training run writes into, and makes the shelf's other training folders ordinary ones; it moves and deletes nothing; a local owner only (#4581)",
+    ),
     ("PUT", "/api/v1/training/ai-toolkit/config"): RoutePolicy(
         _LOOPBACK,
         justification="§16.3 RED LINE (#2295): stores the Python that is argv[0] of every later trainer process and the checkout it runs in, both checked on this host; loopback-only, allow_remote_host_ops can NOT loosen it",
+    ),
+    # ── routes/training_computers.py (the computer training runs on, Vast.ai; #4581)
+    ("GET", "/api/v1/training/computers"): RoutePolicy(_OWNER),
+    ("PUT", "/api/v1/training/computers/default"): RoutePolicy(
+        _OWNER,
+        justification="Chooses which computer the owner's next training run is quoted for (this one or Vast.ai); writes one choice beside the hub and spends nothing; PUT blocked for READ tokens; owner only",
+    ),
+    ("POST", "/api/v1/training/computers/vastai/key"): RoutePolicy(
+        _LOCAL,
+        justification="Stores the owner's Vast.ai API key on this machine, which every later rental spends that account's credit with; no route reads it back; a local owner only, like the other host credentials (§16.3)",
+    ),
+    ("DELETE", "/api/v1/training/computers/vastai/key"): RoutePolicy(
+        _LOCAL,
+        justification="Deletes the owner's stored Vast.ai API key; a local owner only, as storing it is (§16.3)",
+    ),
+    ("PATCH", "/api/v1/training/computers/vastai/settings"): RoutePolicy(
+        _LOCAL,
+        justification="Changes the countries, preference and per-run spending limit PixlStash rents on with the owner's Vast.ai key; a local owner only, as the key is (§16.3)",
+    ),
+    ("POST", "/api/v1/training/computers/vastai/quote"): RoutePolicy(
+        _OWNER,
+        justification="Searches Vast.ai's offers with the owner's stored key and answers one estimated machine and price; rents nothing, never answers the key, takes no address from the caller; owner only",
+    ),
+    ("POST", "/api/v1/training/huggingface/token"): RoutePolicy(
+        _LOCAL,
+        justification="Stores the owner's HuggingFace token on this machine, given to local training runs as HF_TOKEN; no route reads it back; a local owner only, like the other host credentials (§16.3)",
+    ),
+    ("POST", "/api/v1/training/huggingface/licences"): RoutePolicy(
+        _OWNER,
+        justification="Asks HuggingFace, with the owner's stored token, whether each gated model a recipe downloads may be downloaded; never answers the token, takes no URL; POST blocked for READ tokens; owner only (#4581)",
+    ),
+    ("DELETE", "/api/v1/training/huggingface/token"): RoutePolicy(
+        _LOCAL,
+        justification="Deletes the owner's stored HuggingFace token; a local owner only, as storing it is (§16.3)",
     ),
     # ── routes/skin_detail.py (skin detail: a person's layers and sets) ─────
     ("GET", "/api/v1/characters/{character_id}/skin-detail"): RoutePolicy(
