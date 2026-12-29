@@ -10,6 +10,7 @@ and the end-to-end scan/export/write-back behaviour through a real Server:
 """
 
 import errno
+import json
 import logging
 import math
 import os
@@ -674,6 +675,10 @@ _PICTURE_READING_FINDERS = (
 def server():
     with tempfile.TemporaryDirectory() as temp_dir:
         config_path = os.path.join(temp_dir, "server-config.json")
+        # Most tests here log in, which is over the 120 a minute one address
+        # gets when a fast machine runs the whole file.
+        with open(config_path, "w", encoding="utf-8") as fh:
+            json.dump({"port": 8000, "disable_rate_limit": True}, fh)
         with Server(config_path) as srv:
             # ``_make_folder``'s stamp keeps the planner's scan away only until a
             # PATCH to a new path clears ``last_scanned``. Its scan then runs
