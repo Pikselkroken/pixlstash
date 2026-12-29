@@ -6589,7 +6589,7 @@ copy there keeps its own, and the feature's own Undo makes that reachable (move,
 undo, retag, move again). Choosing between two sets of labels is the owner's
 call, so the picture stays and the notice says why.
 
-**What travels:** the file, its tags, score, description and `created_at`.
+**What travels:** the file, its tags, score, heart, description and `created_at`.
 A picture with no tags gets the pending-tag sentinel every import writes.
 **What does not:** people, sets, projects and stacks, whose ids name different
 things in the other library; reviews, guest scores and `run_workflow_id` /
