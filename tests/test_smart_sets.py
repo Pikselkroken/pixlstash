@@ -332,7 +332,7 @@ def _member_rows_loaded(set_id):
 
 
 @pytest.mark.parametrize("size", [20, 200])
-def test_a_refresh_loads_only_the_member_rows_that_leave(env, caplog, size):
+def test_a_refresh_loads_only_the_member_rows_near_a_change(env, caplog, size):
     """Its cost follows what changed, not the size of the set."""
     server, client = env
     tag = f"smart-rows-{size}"
@@ -355,8 +355,9 @@ def test_a_refresh_loads_only_the_member_rows_that_leave(env, caplog, size):
         _set_score(server, owned, 1)
         _set_score(server, joins, 5)
         _refresh(server, caplog, set_id)
-    assert loaded == [leaves]
-    # The owner's own row stays, though the rule no longer matches it.
+    # The owner's row is between the two that change.
+    assert loaded == [leaves, owned]
+    # It stays, though the rule no longer matches it.
     assert _members(client, set_id) == held - {leaves} | {joins}
 
 
@@ -384,20 +385,23 @@ def test_a_refresh_writes_only_when_a_picture_joins_or_leaves(env, monkeypatch, 
     assert _members(client, set_id) == {a, b}
 
 
-@pytest.mark.parametrize("size", [20, 200])
+@pytest.mark.parametrize(("size", "by_id"), [(20, False), (200, True)])
 def test_the_write_of_a_refresh_looks_up_only_what_changed(
-    env, monkeypatch, no_timed_refresh, caplog, size
+    env, monkeypatch, no_timed_refresh, caplog, size, by_id
 ):
-    """Its cost follows what changed, not the size of the set."""
+    """Its cost follows what changed, not the size of the set. A few rows are read
+    as a range for less than a lookup costs."""
     server, client = env
     tag = f"smart-write-{size}"
-    leaves, joins, *others = _pictures(server, tag, [5, 1] + [5] * (size - 2))
+    leaves, *others, joins = _pictures(server, tag, [5] * (size - 1) + [1])
     set_id = _smart(client, tag, f"tag={tag}&min_score=4")
     looked_up = set()
 
-    def record(_conn, _cursor, statement, parameters, *_args):
+    def record(_conn, _cursor, statement, parameters, _context, executemany):
         if statement.startswith("INSERT INTO _pixlstash_"):
-            looked_up.update(pid for (pid,) in parameters)
+            looked_up.update(
+                p[0] for p in (parameters if executemany else [parameters])
+            )
 
     write = smart_set_refresher.apply_members_in_session
 
@@ -413,8 +417,27 @@ def test_the_write_of_a_refresh_looks_up_only_what_changed(
     _set_score(server, leaves, 1)
     _set_score(server, joins, 5)
     _refresh(server, caplog, set_id)
-    assert looked_up == {leaves, joins}
+    assert looked_up == ({leaves, joins} if by_id else set())
     assert _members(client, set_id) == {joins, *others}
+
+
+@pytest.mark.parametrize(("leave", "rows_read"), [(2, 2), (40, 60)])
+def test_the_write_of_a_refresh_reads_the_rows_the_cheaper_way(
+    env, no_timed_refresh, caplog, leave, rows_read
+):
+    """Each by its id when few change, all from the first to the last when that is
+    most of the set."""
+    server, client = env
+    tag = f"smart-cheaper-{leave}"
+    first, *others, last = _pictures(server, tag, [5] * 60)
+    set_id = _smart(client, tag, f"tag={tag}&min_score=4")
+    leaving = {first, last, *others[: leave - 2]}
+    for pid in leaving:
+        _set_score(server, pid, 1)
+    with _member_rows_loaded(set_id) as loaded:
+        _refresh(server, caplog, set_id)
+    assert len(loaded) == rows_read
+    assert _members(client, set_id) == set(others) - leaving
 
 
 def test_adding_by_hand_loads_only_the_rows_it_claims(env):
@@ -1410,6 +1433,53 @@ def test_a_change_by_hand_during_a_pass_is_kept(
         )
 
     assert server.vault.db.run_task(smart_auto) == expected
+
+
+@pytest.mark.parametrize("stays", [0, 60])
+def test_a_change_by_hand_between_two_portions_is_kept(
+    env, monkeypatch, no_timed_refresh, caplog, stays
+):
+    """Each portion reads its rows again, as a range or by id: what the owner did
+    after the one before wins over what the refresh found."""
+    server, client = env
+    tag = f"smart-between-{stays}"
+    left, claimed, taken_out, *others, added, joins = _pictures(
+        server, tag, [5] * (3 + stays) + [1, 1]
+    )
+    set_id = _smart(client, tag, f"tag={tag}&min_score=4")
+
+    def by_hand(session):
+        session.get(PictureSetMember, (set_id, claimed)).smart_auto = False
+        session.delete(session.get(PictureSetMember, (set_id, taken_out)))
+        session.add(PictureSetMember(set_id=set_id, picture_id=joins))
+        session.commit()
+
+    for pid in (left, claimed, taken_out):
+        _set_score(server, pid, 1)
+    for pid in (added, joins):
+        _set_score(server, pid, 5)
+    # Not the route: its refresh waits for this one.
+    writes = _after_first_portion(
+        server, monkeypatch, set_id, lambda: server.vault.db.run_task(by_hand)
+    )
+    _refresh(server, caplog, set_id)
+    assert writes == [[added, left], [], []]
+
+    def rows(session):
+        return dict(
+            session.exec(
+                select(PictureSetMember.picture_id, PictureSetMember.smart_auto).where(
+                    PictureSetMember.set_id == set_id
+                )
+            ).all()
+        )
+
+    assert server.vault.db.run_task(rows) == {
+        claimed: False,
+        added: True,
+        joins: False,
+        **dict.fromkeys(others, True),
+    }
 
 
 def test_a_library_event_refreshes_smart_sets(env, monkeypatch):

@@ -25,6 +25,8 @@ The query that evaluates a rule lives with the picture listing, outside
 on a session it is handed (§10.1 of the backend architecture).
 """
 
+from bisect import bisect_left, bisect_right
+from itertools import zip_longest
 from typing import Iterable
 from urllib.parse import parse_qsl, urlencode
 
@@ -57,6 +59,7 @@ from pixlstash.utils.query.predicate_filter import (
 )
 from pixlstash.utils.service.filter_helpers import normalize_set_mode
 from pixlstash.utils.service.scope_table import scope_id_subquery
+from pixlstash.utils.sql_chunking import chunked
 
 logger = get_logger(__name__)
 
@@ -333,10 +336,15 @@ def reads_members(query: str) -> bool:
 
 
 def member_changes_in_session(
-    session: Session, set_id: int, rule_ids: Iterable[int], project_ids: Iterable[int]
-) -> tuple[list[int], list[int]]:
-    """What a smart set needs to match its rule now: the pictures that join,
-    and the ones that leave.
+    session: Session,
+    set_id: int,
+    rule_ids: Iterable[int],
+    project_ids: Iterable[int],
+    portion: int,
+) -> list[tuple[list[int], list[int], bool]]:
+    """What a smart set needs to match its rule now, at most ``portion`` pictures
+    that join and as many that leave at a time: the ones that join, the ones that
+    leave, and the ``as_range`` of :func:`apply_members_in_session`.
 
     The rule's pictures join, whole stacks at a time like every set, less what
     the owner took out; a ``smart_auto`` row the rule no longer matches leaves.
@@ -348,7 +356,7 @@ def member_changes_in_session(
     """
     picture_set = session.get(PictureSet, set_id)
     if picture_set is None or not picture_set.smart:
-        return [], []
+        return []
     project_ids = list(project_ids)
     if project_ids:
         # A picture taken out of the set's projects since the rule matched it
@@ -374,7 +382,17 @@ def member_changes_in_session(
     }
     joining = sorted(wanted.difference(members))
     leaving = sorted(pid for pid, auto in members.items() if auto and pid not in wanted)
-    return joining, leaving
+    held = sorted(members) if joining or leaving else []
+    portions = []
+    for join, leave in zip_longest(
+        chunked(joining, portion), chunked(leaving, portion), fillvalue=[]
+    ):
+        first, last = min(join[:1] + leave[:1]), max(join[-1:] + leave[-1:])
+        rows = bisect_right(held, last) - bisect_left(held, first)
+        # The cheaper read, measured with 1 to 450 ids: looking up an id costs as
+        # much as 1.2 rows of a range, and the table for the lookup as much as 35.
+        portions.append((join, leave, rows <= 1.2 * len(join + leave) + 35))
+    return portions
 
 
 def apply_members_in_session(
@@ -383,10 +401,12 @@ def apply_members_in_session(
     joining: Iterable[int],
     leaving: Iterable[int],
     project_ids: Iterable[int],
+    as_range: bool = False,
 ) -> list[int]:
     """Write what :func:`member_changes_in_session` found, or a portion of it;
     returns the ids that joined or left, empty when nothing changed, and commits
-    only then.
+    only then. ``as_range`` changes only how the set's rows are read: all from
+    the first of these pictures to the last, or each one by its id.
 
     The read came before this write, so each change is checked again and the
     rest of the set is not: a picture added or taken out by hand since does not
@@ -404,16 +424,20 @@ def apply_members_in_session(
     if picture_set_project_ids(session, set_id) != project_ids:
         return []
     joining, leaving = set(joining), list(leaving)
-    changed = scope_id_subquery(
-        session, joining.union(leaving), name="_pixlstash_smart_changed_ids"
+    ids = joining.union(leaving)
+    if not ids:
+        return []
+    if not as_range or (joining and project_ids):
+        changed = scope_id_subquery(session, ids, name="_pixlstash_smart_changed_ids")
+    rows = (
+        PictureSetMember.picture_id.between(min(ids), max(ids))
+        if as_range
+        else PictureSetMember.picture_id.in_(changed)
     )
     held = {
         int(m.picture_id): m
         for m in session.exec(
-            select(PictureSetMember).where(
-                PictureSetMember.set_id == set_id,
-                PictureSetMember.picture_id.in_(changed),
-            )
+            select(PictureSetMember).where(PictureSetMember.set_id == set_id, rows)
         ).all()
     }
     joining -= held.keys() | set(picture_set.smart.get("removed") or [])

@@ -10,7 +10,6 @@ at most once per :data:`REFRESH_WINDOW_S`, and writes the members through
 
 import sys
 import threading
-from itertools import zip_longest
 from typing import Iterable
 
 from fastapi import HTTPException
@@ -28,7 +27,6 @@ from pixlstash.services.smart_sets import (
     reads_members,
     smart_sets_to_refresh_in_session,
 )
-from pixlstash.utils.sql_chunking import chunked
 
 logger = get_logger(__name__)
 
@@ -196,21 +194,18 @@ def _refresh_smart_sets_locked(
                 # Compared in a read: a write holds up every other save, and
                 # most refreshes change nothing. The write gets only the
                 # difference, and checks that much again.
-                joining, leaving = vault.db.run_immediate_read_task(
-                    member_changes_in_session, set_id, ids, project_ids
+                portions = vault.db.run_immediate_read_task(
+                    member_changes_in_session, set_id, ids, project_ids, WRITE_PORTION
                 )
                 with set_change_lock(set_id):
-                    for join, leave in zip_longest(
-                        chunked(joining, WRITE_PORTION),
-                        chunked(leaving, WRITE_PORTION),
-                        fillvalue=(),
-                    ):
+                    for join, leave, as_range in portions:
                         changed_this_pass += vault.db.run_task(
                             apply_members_in_session,
                             set_id,
                             join,
                             leave,
                             project_ids,
+                            as_range,
                             priority=DBPriority.IMMEDIATE,
                         )
                 up_to_date.add(set_id)
