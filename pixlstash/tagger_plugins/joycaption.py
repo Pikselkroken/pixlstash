@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import os
 import threading
 import time
@@ -19,6 +20,7 @@ from pixlstash.utils.accelerator import (
     is_apple_silicon,
     physical_memory_mb,
 )
+from pixlstash.utils.image_processing.pixel_depth import eight_bit
 from pixlstash.utils.model_utils import from_pretrained_local_first, locked_ml_import
 from pixlstash.utils.service.caption_utils import sanitise_tag
 from pixlstash.utils.vram_utils import is_vram_oom
@@ -750,14 +752,27 @@ class JoyCaptionPlugin(TaggerPlugin):
         ]
 
     def needs_download(self, parameters: dict[str, Any] | None = None) -> bool:
-        """Return ``True`` if the base model is not yet in the HF cache."""
+        """Return ``True`` unless the config and every weight shard are in the HF cache.
+
+        An interrupted download can leave ``config.json`` without all the shards
+        that ``model.safetensors.index.json`` lists.
+        """
         try:
             from huggingface_hub import try_to_load_from_cache  # type: ignore[import]
 
-            result = try_to_load_from_cache(
-                _MODEL_NAME, "config.json", revision=_MODEL_REVISION
-            )
-            return result is None
+            def cached(filename: str) -> str | None:
+                path = try_to_load_from_cache(
+                    _MODEL_NAME, filename, revision=_MODEL_REVISION
+                )
+                # A file recorded as missing from the repo answers a marker, not None.
+                return path if isinstance(path, str) else None
+
+            index_path = cached("model.safetensors.index.json")
+            if cached("config.json") is None or index_path is None:
+                return True
+            with open(index_path, encoding="utf-8") as handle:
+                shards = set(json.load(handle)["weight_map"].values())
+            return any(cached(shard) is None for shard in shards)
         except Exception:
             # Best-effort cache probe: if we cannot tell, assume the model needs
             # downloading. True IS the safe default; download() surfaces real errors.
@@ -985,7 +1000,7 @@ class JoyCaptionPlugin(TaggerPlugin):
                 results[path_str] = []
                 continue
             try:
-                image = Image.open(path_str).convert("RGB")
+                image = eight_bit(Image.open(path_str)).convert("RGB")
                 image = _resize_to_max_dim(image, max_dim=512)
             except Exception as exc:
                 logger.warning(
@@ -1043,7 +1058,7 @@ class JoyCaptionPlugin(TaggerPlugin):
                 results[path_str] = ""
                 continue
             try:
-                image = Image.open(path_str).convert("RGB")
+                image = eight_bit(Image.open(path_str)).convert("RGB")
                 image = _resize_to_max_dim(image, max_dim=640)
                 caption = self.service.generate_caption(image, desc_prompt, parameters)
                 logger.debug(

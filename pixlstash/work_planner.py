@@ -63,6 +63,7 @@ class WorkPlanner:
         reference_folder_mount_points=None,
         *,
         library_picture_path,
+        open_picture=None,
         own_folders=None,
     ):
         from pixlstash.tasks import TaskType
@@ -130,6 +131,7 @@ class WorkPlanner:
             path_mapper=effective_path_mapper,
             image_root=image_root,
             revoke_removed=revoke_share_links,
+            open_picture=open_picture,
             own_folders=own_folders,
         )
 
@@ -195,6 +197,7 @@ class WorkPlanner:
                 revoke_removed=revoke_share_links,
                 reference_folder_roots=reference_folder_roots,
                 reference_folder_mount_points=reference_folder_mount_points,
+                path_mapper=effective_path_mapper,
             ),
             TaskType.SNAPSHOT_IDENTITY_SCRUB: MissingSnapshotIdentityScrubFinder(
                 database=database,
@@ -215,6 +218,7 @@ class WorkPlanner:
                 database=database,
                 resolve_source=library_picture_path,
                 notifier=notifier,
+                open_picture=open_picture,
             ),
             TaskType.PIXEL_SHA: MissingPixelShaFinder(
                 database=database,
