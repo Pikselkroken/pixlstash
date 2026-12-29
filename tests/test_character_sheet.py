@@ -7,6 +7,7 @@ import pathlib
 import tempfile
 import time
 from types import SimpleNamespace
+from unittest.mock import patch
 
 import numpy as np
 import pytest
@@ -2580,6 +2581,11 @@ def test_a_reference_cluster_chooses_the_reference_faces(client):
         for c in client.get(clusters_url).json()["clusters"]
     ]
     assert client.get(clusters_url).json()["reference"] is None
+    # A refused first pick makes no set: the set is made once a pick is stored.
+    refused = client.put(cluster_url, json={"picture_ids": [*b_ids, 999999]})
+    assert refused.status_code == 422, refused.text
+    assert refused.json()["detail"]["picture_ids"] == [999999]
+    assert client.get(clusters_url).json()["reference_cluster_set_id"] is None
     put = client.put(cluster_url, json={"picture_ids": b_ids})
     assert put.status_code == 200, put.text
     assert put.json()["picture_ids"] == sorted(b_ids)
@@ -2617,6 +2623,16 @@ def test_a_reference_cluster_chooses_the_reference_faces(client):
     finally:
         client.patch(set_url_, json={"locked": False})
     assert client.put(cluster_url, json={"picture_ids": b_ids}).status_code == 200
+    # The set locked after the check: the pick it would replace comes back.
+    assert client.patch(set_url_, json={"locked": True}).status_code == 200
+    try:
+        with patch.object(face_clusters, "check_cluster_set_unlocked", lambda *a: True):
+            refused = client.put(cluster_url, json={"picture_ids": a_ids})
+        assert refused.status_code == 423, refused.text
+        kept = face_clusters.stored_pick(client.server.vault, character_id)
+        assert kept[0] == sorted(b_ids)
+    finally:
+        client.patch(set_url_, json={"locked": False})
     # The person's own hidden set is never their reference.
     hidden = client.get(char_url).json()["reference_picture_set_id"]
     assert hidden is not None
