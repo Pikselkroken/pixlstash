@@ -1,0 +1,21 @@
+{#-
+JoyCaption's own chat template, from chat_template.json in
+fancyfeast/llama-joycaption-beta-one-hf-llava at revision
+ebf414ea497a020da0f82df3913e5b6cb8e9663a, written for llama-server.
+
+The original writes the tokens around the picture itself. Here they come with
+the message, from joycaption.py, because llama-server hands the picture over
+inside the message's text. The date is the original's fixed one: llama-server
+would fill in today's.
+-#}
+{{- bos_token }}
+{%- for message in messages %}
+    {{- '<|start_header_id|>' + message['role'] + '<|end_header_id|>\n\n' }}
+    {%- if message['role'] == 'system' %}
+        {{- 'Cutting Knowledge Date: December 2023\nToday Date: 26 July 2024\n\n' }}
+    {%- endif %}
+    {{- message['content'] + '<|eot_id|>' }}
+{%- endfor %}
+{%- if add_generation_prompt %}
+    {{- '<|start_header_id|>assistant<|end_header_id|>\n\n' }}
+{%- endif %}

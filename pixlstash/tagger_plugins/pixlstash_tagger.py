@@ -31,6 +31,7 @@ from pixlstash.utils.accelerator import (
     coreml_cache_dir,
     is_accelerated,
     onnx_execution_providers,
+    onnx_run_failures,
     runs_on_cpu,
 )
 from pixlstash.utils.image_processing.orientation import exif_transposed
@@ -145,9 +146,10 @@ class PixlStashTaggerService:
             checkpoint, meta.json, and revision sidecar are constructed
             internally from ``model_dir`` and this class's filename constants.
         batch_size_fn: Callable that returns the current batch size cap.
-        cpu_int8: On the CPU, run the int8 graph: 1.3 times faster and a
-            quarter of the weights' memory, at the cost of a few tags near
-            their thresholds changing. See ``build_int8_tagger``.
+        cpu_int8: On the CPU, run the int8 graph: a quarter of the weights'
+            memory, and 1.3 times faster on a CPU with VNNI instructions, at
+            the cost of a few tags near their thresholds changing. See
+            ``build_int8_tagger``.
     """
 
     def __init__(
@@ -838,9 +840,9 @@ class PixlStashTaggerService:
     def _probability_batches(self, items, image_size, stop_event, name: str):
         """Yield ``(keys, probabilities)`` for each batch of *items*.
 
-        A picture that cannot be read is logged and left out. On a GPU out of
-        memory, or a size CoreML cannot build, the session is rebuilt on the
-        CPU and the batch run again there; any other failure ends the run.
+        A picture that cannot be read is logged and left out. When the GPU
+        fails a run, or CoreML cannot build a size, the session is rebuilt on
+        the CPU and the batch run again there; any other failure ends the run.
 
         Args:
             items: ``(key, PIL.Image)`` pairs.
@@ -872,15 +874,16 @@ class PixlStashTaggerService:
             try:
                 logits = self._run(values, batch_size)
             except Exception as exc:
-                moves = is_vram_oom(exc) or isinstance(exc, ShapeCompileError)
+                moves = is_vram_oom(exc) or isinstance(
+                    exc, (ShapeCompileError, *onnx_run_failures())
+                )
                 if not (moves and is_accelerated(device)):
                     logger.error("%s inference failed: %s", name, exc)
                     return
                 logger.warning(
-                    "%s failed on %s (%s); falling back to the CPU for this run: %s",
+                    "%s failed on %s; falling back to the CPU for this run: %s",
                     name,
                     device,
-                    "out of memory" if is_vram_oom(exc) else "could not build",
                     exc,
                 )
                 if isinstance(exc, ShapeCompileError):

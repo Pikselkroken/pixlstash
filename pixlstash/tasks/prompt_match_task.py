@@ -54,9 +54,7 @@ class PromptMatchTask(BaseTask):
         return QueueType.GPU
 
     def estimated_vram_mb(self) -> int:
-        # The CLIP ViT-B-32 the image embeddings already loaded (~350 MB);
-        # 77-token text activations for one batch are small beside it.
-        return 400
+        return self._clip.next_run_vram_mb()
 
     def _run_task(self):
         start = time.time()

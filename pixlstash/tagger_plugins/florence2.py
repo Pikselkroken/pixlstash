@@ -21,7 +21,6 @@ from pixlstash.tagger_plugins.base import TaggerPlugin
 from pixlstash.tagger_plugins.florence2_runtime import (
     ONNX_FILES,
     Florence2Onnx,
-    onnx_run_failures,
     post_process_generation,
 )
 from pixlstash.utils.accelerator import (
@@ -30,6 +29,8 @@ from pixlstash.utils.accelerator import (
     is_device_error,
     normalise_device,
     onnx_execution_providers,
+    onnx_run_failures,
+    runs_on_cpu,
     without_shape_compiling,
 )
 from pixlstash.utils.model_utils import hub_files_local_first
@@ -41,25 +42,29 @@ logger = get_logger(__name__)
 
 FLORENCE_BATCH_SIZE_GPU = 32
 FLORENCE_BATCH_SIZE_CPU = 2
-# Footprints of the float32 exports on a GPU: the four graphs' weights plus
-# room for ONNX Runtime's own workspace. Estimated from the file sizes, not
-# measured on a card yet; torch's float16 figures were 900 and 2600.
-FLORENCE_BASE_VRAM_MB = 1300  # Florence-2-base (0.23B), ~1.1 GB of weights
-FLORENCE_LARGE_FT_VRAM_MB = 3900  # Florence-2-large-ft (0.77B), ~3.3 GB
-# Activation scratch per image in a GPU mini-batch. Doubled from torch's
-# float16 figure of 40 for float32; not measured on a card yet.
-FLORENCE_PER_IMAGE_VRAM_MB = 80
-FLORENCE_OCR_NUM_BEAMS = (
-    3  # Beams text reading decodes with; the VRAM gate charges per beam
-)
+# What a run needs on an NVIDIA card, where the model computes in float16: this
+# for the loaded model and the room it works in, plus a figure below for each
+# answer. The sum is at least 50 MB more than the largest use measured on a 4 GB
+# card with ONNX Runtime 1.32, in a new process and after a short run.
+FLORENCE_BASE_VRAM_MB = 900
+FLORENCE_LARGE_FT_VRAM_MB = 1960
+# Beams detection, region captions and text reading decode with. Each beam is
+# an answer of its own in GPU memory; a caption is one answer.
+FLORENCE_NUM_BEAMS = 3
 FLORENCE_MODEL_REVISION = "d59e079711c57174f29265539fb4cc9f0f335916"
 
 # Selectable Florence-2 checkpoints. One setting drives BOTH captioning and
 # object detection (Segment) - the service is shared, and loading two variants
 # side by side would double the VRAM for no benefit (issue #512). Every entry
 # pins a revision: an unpinned HuggingFace ref is a silent supply-chain change.
-# `vram_mb` is the model footprint the VRAM gate charges before a batch runs;
-# it MUST follow the chosen variant or the gate under-counts and we spill.
+# The `_mb` figures are what the VRAM gate charges before a batch runs; they
+# MUST follow the chosen variant or the gate under-counts and we spill.
+# `answer_mb` is charged for one answer of a caption or a detection. The longest
+# captions the settings allow, 512 tokens, took at most 99 MB each on Base (15 at
+# once) and 183 MB on large-ft (eight at once). Lower figures would put more
+# pages of text in a run than a small card has room for. `reading_answer_mb` is
+# charged for reading text. A full page reaches the 1024 tokens reading allows,
+# and each beam then took 155 MB on Base and 311 MB on large-ft.
 # `stage_depths` is the vision encoder's blocks per stage, which names the
 # constants florence2_runtime.channel_attention_scales corrects.
 FLORENCE_MODEL_VARIANTS: dict[str, dict] = {
@@ -67,15 +72,21 @@ FLORENCE_MODEL_VARIANTS: dict[str, dict] = {
         "model": "onnx-community/Florence-2-base",
         "revision": FLORENCE_MODEL_REVISION,
         "vram_mb": FLORENCE_BASE_VRAM_MB,
+        "loaded_mb": 715,
+        "answer_mb": 130,
+        "reading_answer_mb": 160,
         "stage_depths": (1, 1, 9, 1),
-        "label": "Base (0.23B, ~1.1 GB)",
+        "label": "Base (0.23B, ~0.5 GB)",
     },
     "large-ft": {
         "model": "onnx-community/Florence-2-large-ft",
         "revision": "04ace74913c28d7ec94af32cee5c111a10126b6f",
         "vram_mb": FLORENCE_LARGE_FT_VRAM_MB,
+        "loaded_mb": 1650,
+        "answer_mb": 240,
+        "reading_answer_mb": 320,
         "stage_depths": (1, 1, 9, 1),
-        "label": "Large fine-tuned (0.77B, ~3.3 GB)",
+        "label": "Large fine-tuned (0.77B, ~1.6 GB)",
     },
 }
 DEFAULT_FLORENCE_VARIANT = "base"
@@ -335,9 +346,40 @@ class Florence2Service:
         if is_accelerated(self._device):
             base_batch = min(
                 base_batch,
-                self._vram_cap_fn(self._base_vram_mb, FLORENCE_PER_IMAGE_VRAM_MB),
+                self._vram_cap_fn(
+                    self._base_vram_mb,
+                    FLORENCE_MODEL_VARIANTS[self._model_variant]["answer_mb"],
+                ),
             )
         return max(1, base_batch)
+
+    def _pictures_per_run(self, num_beams: int) -> int:
+        """Return how many pictures go through the model at once on the GPU.
+
+        The batch size counts answers, and a beam is one each. The beams of a
+        picture run together, so one picture runs however many it has.
+        """
+        return max(1, self.description_batch_size() // num_beams)
+
+    def estimated_vram_mb(
+        self, pictures: int, num_beams: int = 1, reading: bool = False
+    ) -> int:
+        """Return the GPU memory a run needs beyond what the model holds now.
+
+        A loaded model still needs its workspace: it is given back to the card
+        after every run (see ``accelerator.shrink_after_run``).
+
+        Args:
+            pictures: Capped at what one run takes, because no more are in
+                memory at once.
+            num_beams: Beams the task decodes with, each an answer of its own.
+            reading: The run reads text, whose answers are longer.
+        """
+        spec = FLORENCE_MODEL_VARIANTS[self._model_variant]
+        at_once = min(max(1, int(pictures or 1)), self._pictures_per_run(num_beams))
+        answer_mb = spec["reading_answer_mb" if reading else "answer_mb"]
+        held_mb = spec["loaded_mb"] if self.is_loaded() else 0
+        return self._base_vram_mb - held_mb + answer_mb * num_beams * at_once
 
     def state_info(self) -> dict:
         """Return a dict of observable service state for diagnostics."""
@@ -554,7 +596,7 @@ class Florence2Service:
             # Beam search (Florence-2's reference default) over greedy:
             # detection is emitted as a sequence of location tokens, and a
             # single greedy path drops/duplicates boxes far more than beams do.
-            num_beams=3,
+            num_beams=FLORENCE_NUM_BEAMS,
             max_new_tokens=max_new_tokens,
             max_dim=max_dim,
             exif_transpose=True,
@@ -572,7 +614,7 @@ class Florence2Service:
                 text, task_token, original
             ),
             what="region captioning",
-            num_beams=3,
+            num_beams=FLORENCE_NUM_BEAMS,
             max_new_tokens=1024,
             max_dim=max_dim,
         )
@@ -614,7 +656,7 @@ class Florence2Service:
             task_token,
             parse,
             what="text reading",
-            num_beams=FLORENCE_OCR_NUM_BEAMS,
+            num_beams=FLORENCE_NUM_BEAMS,
             max_new_tokens=max_new_tokens,
             max_dim=max_dim,
             exif_transpose=True,
@@ -671,12 +713,17 @@ class Florence2Service:
                 if not valid_items:
                     return {}
 
-                generated_texts = model.generate(
-                    [fed for _, _, fed in valid_items],
-                    text_prompt,
-                    max_new_tokens=max_new_tokens,
-                    num_beams=num_beams,
-                )
+                per_run = len(valid_items)
+                if is_accelerated(self._model_device):
+                    per_run = self._pictures_per_run(num_beams)
+                generated_texts = []
+                for start in range(0, len(valid_items), per_run):
+                    generated_texts += model.generate(
+                        [fed for _, _, fed in valid_items[start : start + per_run]],
+                        text_prompt,
+                        max_new_tokens=max_new_tokens,
+                        num_beams=num_beams,
+                    )
                 results = {}
                 for (path, original, fed), text in zip(valid_items, generated_texts):
                     try:
@@ -783,6 +830,12 @@ class Florence2Service:
                     f"(asked for {providers})"
                 ),
             )
+            if not runs_on_cpu(providers):
+                # What was opened is meant for the card: weights in float16,
+                # and options that keep far more memory on the CPU.
+                del model
+                self._load("cpu")
+                return
             loaded_on = "cpu"
         self._model = model
         self._model_device = loaded_on
@@ -1089,10 +1142,7 @@ class Florence2Plugin(TaggerPlugin):
         svc = self._service
         if svc._model_device is None or str(svc._model_device) == "cpu":
             return 0
-        batch = min(max(1, image_count), svc.description_batch_size())
-        if svc.is_loaded():
-            return int(FLORENCE_PER_IMAGE_VRAM_MB * batch)
-        return int(svc.base_vram_mb + FLORENCE_PER_IMAGE_VRAM_MB * batch)
+        return svc.estimated_vram_mb(image_count)
 
     def effective_batch_size(self, parameters=None) -> int:
         """Return the VRAM-constrained batch size."""

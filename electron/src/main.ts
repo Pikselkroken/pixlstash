@@ -1143,7 +1143,12 @@ async function startWithOverlayFallback(
   // i.e. precisely the overlay most likely to need repairing.
   if (accel) await manager.repairIfStale(accel, app.getVersion());
   await launchWithOverlayFallback(accel, {
-    start: (candidate) => startAndLoad(candidate, recovery, navigate),
+    start: async (candidate) => {
+      // A dev run starts the backend from the checkout's own environment, not
+      // from the overlay.
+      if (candidate && !isDevBackend()) await manager.requireCudaLibraries(candidate);
+      await startAndLoad(candidate, recovery, navigate);
+    },
     deactivateOverlay: () => manager.setActiveAccel(null),
     notify: (message) => dialog.showErrorBox('GPU acceleration unavailable', message),
     // Permission failures and an unopenable library database are unrelated to

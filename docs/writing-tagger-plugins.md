@@ -134,7 +134,8 @@ them defensively (`int(parameters.get("max_tokens") or 128)`).
 
 Required keys: `name` (snake_case), `label`, `type`, `default`.
 Optional: `description` (tooltip), `min` / `max` / `step` (numeric types),
-`options` (required for `select`, as `[{"value": ..., "label": ...}]`).
+`options` (required for `select`, as `[{"value": ..., "label": ...}]`),
+`old_values` (for `select`, `{"<value an earlier version saved>": "<option that replaced it>"}`).
 
 | `type` | Control |
 |--------|---------|
@@ -187,38 +188,41 @@ truth between calls — the settings table polls it.
 | `setup(device)` | optional | **Yes** — via `hasattr`, just before `init()`. The only way to learn the device (`"cuda"`, `"cpu"`, …), so implement it if you use a GPU. |
 | `init(parameters)` | yes | **Yes**, before every batch. Return early when already loaded. |
 | `is_loaded()` | yes | **Yes** — the settings table, and `plugin_schema()`. |
-| `unload()` | yes (abstract) | **Yes** — when the workers go idle with "Keep models in memory" off. See below. |
+| `unload()` | yes (abstract) | **Yes** — when PixlStash needs the memory, or goes idle with "Keep models in memory" off. See below. |
 | `estimated_vram_mb(image_count, parameters)` | no | **Yes**, before your batch is scheduled, as the active description or tag plugin. See below. |
+| `loaded_vram_mb()` | no | **Yes**, with the estimate. The part of it that is on the card already. Answer it if your model stays loaded, or its next batch can wait for memory that your own model holds. |
 | `effective_batch_size(parameters)` | no | **Yes** — it caps the `image_count` your VRAM estimate is asked about, and sizes a tag batch. |
 
 **Two of these arrive from outside your batch**, so they are worth reading before you
 implement them (issue #967 wired both; older guides say they are never called):
 
-- **`unload()` is called when the user turns "Keep models in memory" off and every worker
-  has gone idle.** The host unloads its own services first and then walks the plugin
-  registry, calling `unload()` on every plugin whose `is_loaded()` returns true. It runs
-  on the sweep's thread, not yours. The idle condition means it will not normally land
-  mid-batch, but it is not a guarantee you should lean on: **serialise unload against
-  load** — the built-in services hold one lock across both — rather than freeing memory
-  another thread is still writing into, which is a segfault and not an exception. A raise
+- **`unload()` can be called between any two batches**, also with "Keep models in memory"
+  on: when a task waits for GPU memory that loaded models hold, and when a training run or
+  ComfyUI needs the GPU. With the setting off it is also called once every worker is idle.
+  The host unloads its own services first and then walks the plugin registry, calling
+  `unload()` on every plugin whose `is_loaded()` returns true. It runs on the thread that
+  runs the GPU batches, so not during one of yours, but a tag plugin is also loaded from
+  another thread, as soon as a batch of pictures is queued. **Hold one lock across load
+  and across unload**, as the built-in services do. Without it `unload()` can free memory
+  that a load is still writing into, which is a segfault and not an exception. A raise
   here is logged and contained; it will not stop the other plugins being released.
 - **`estimated_vram_mb()` is asked before a batch runs**, when your plugin is the active
   description plugin or the active tag plugin. `image_count` is already capped at your
   `effective_batch_size(parameters)`. On the tag side a 0 is billed the host's default
-  of 256 MiB rather than the Florence-2 figure below, so the same advice holds: a GPU
+  of 256 MiB rather than the 1.9 GB below, so the same advice holds: a GPU
   model should return what it will occupy.
 
   **0 has two meanings and the host has to guess.** `TaggerPlugin.estimated_vram_mb`
   documents 0 as "CPU-only", and 0 is also what the default returns for a plugin that
   never overrode the method. On a CUDA engine the host cannot distinguish them, so it
-  reads any 0 as *no answer* and charges the Florence-2 figure instead — around 900 MB
-  for `base`, 2.6 GB for `large-ft`. Which way that hurts depends on which you meant:
+  reads any 0 as *no answer* and charges a guess of about 1.9 GB. Which way that hurts
+  depends on which you meant:
 
   | You return | You meant | What actually happens |
   |---|---|---|
-  | 0 (no override) | "I haven't thought about it" | Billed the Florence figure. Fine for a small model, badly wrong for a big one. |
-  | 0 (CPU-only model) | "I need no VRAM" | Billed the Florence figure anyway. Harmless over-charge: your batch may wait, it will not break. |
-  | 0 (GPU model, not loaded yet) | "nothing is resident *right now*" | **The dangerous one.** Billed ~1 GB for the several you are about to allocate, and another model is scheduled alongside you. |
+  | 0 (no override) | "I haven't thought about it" | Billed the guess. Fine for a small model, badly wrong for a big one. |
+  | 0 (CPU-only model) | "I need no VRAM" | Billed the guess anyway. Harmless over-charge: your batch may wait, it will not break. |
+  | 0 (GPU model, not loaded yet) | "nothing is resident *right now*" | **The dangerous one.** Billed ~2 GB for the several you may be about to allocate, and another model is scheduled alongside you. |
   | a real figure | "this is what I will occupy" | Budgeted correctly. |
 
   So charge for the **cold start** as well as the warm one — `JoyCaptionPlugin` bills its
@@ -247,10 +251,8 @@ def tag_images(self, image_paths, parameters, preloaded=None, stop_event=None):
 - `stop_event` is a `threading.Event` set when the user cancels or the server shuts
   down. **Check it between images and return what you have** — a batch that runs to
   the end regardless holds up shutdown for as long as your slowest image takes.
-  `DescriptionWorkflow.generate_batch` passes one to `generate_descriptions`; the tag
-  path does **not** pass one to `tag_images` yet (`TagTask` calls
-  `TaggingWorkflow.tag_images` without it), and nothing stops a caller invoking your
-  plugin directly. So it can still be `None` — guard the access.
+  Leave out the pictures you did not reach: PixlStash asks for them again later. A
+  caller may invoke your plugin without one, so it can be `None` — guard the access.
 - `TagResult.confidence` may be `None` for models that do not produce probabilities.
 
 ## 6. Downloads
@@ -304,7 +306,7 @@ The built-ins declare theirs:
 |---|---|---|
 | `florence2` | `GPL-3.0-only` | `onnx-community/Florence-2-base`, `…-large-ft` — MIT |
 | `wd14` | `GPL-3.0-only AND Apache-2.0` (it adapts Kohya_ss) | `SmilingWolf/wd-convnext-tagger-v3` — Apache-2.0 |
-| `joycaption` | `GPL-3.0-only` | `concedo/llama-joycaption-beta-one-hf-llava-mmproj-gguf` — no declared license; a GGUF conversion of `fancyfeast/llama-joycaption-beta-one-hf-llava`, which ships the Llama 3.1 Community License |
+| `joycaption` | `GPL-3.0-only` | `concedo/llama-joycaption-beta-one-hf-llava-mmproj-gguf` — no declared license; a GGUF conversion of `fancyfeast/llama-joycaption-beta-one-hf-llava`, which ships the Llama 3.1 Community License; and `filvyb/llama-joycaption-beta-one-hf-llava-GGUF` (its vision projector) — Llama 3.1 Community License |
 | `pixlstash_tagger` | `GPL-3.0-only` | `PersonalJeebus/pixlvault-anomaly-tagger` — DINOv3 License (a DINOv3 ViT-B/16 fine-tune; `LICENSE.md` is downloaded beside the weights) |
 
 Keep all three as plain literals. They are meant to be read off the source with `ast`,

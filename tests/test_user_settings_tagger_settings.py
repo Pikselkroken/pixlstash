@@ -4,7 +4,12 @@ import json
 import types
 
 import pytest
+from fastapi import FastAPI
+from fastapi.testclient import TestClient
 
+from pixlstash.routes import taggers
+from pixlstash.server import API_V1_PREFIX
+from pixlstash.tagger_plugins.registry import get_tagger_plugin_manager
 from pixlstash.utils.service.user_settings_utils import (
     serialize_user_config,
     apply_user_config_patch,
@@ -208,3 +213,72 @@ def test_patch_accepts_json_string_as_tagger_settings():
     apply_user_config_patch(user, {"tagger_settings": patch_value})
     stored = json.loads(user.tagger_settings)
     assert stored["plugins"]["wd14"]["enabled"] is True
+
+
+def _list_taggers(user) -> dict:
+    """Return what ``GET /taggers`` answers for *user*."""
+    server = types.SimpleNamespace(
+        auth=types.SimpleNamespace(
+            ensure_secure_when_required=lambda request: None,
+            get_user_for_request=lambda request: user,
+        )
+    )
+    app = FastAPI()
+    # Mounted where the server mounts it; the test client adds the prefix.
+    app.include_router(taggers.create_router(server), prefix=API_V1_PREFIX)
+    response = TestClient(app).get("/taggers")
+    assert response.status_code == 200, response.text
+    return response.json()
+
+
+@pytest.mark.parametrize(
+    ("saved", "shown", "other"),
+    [
+        ("nf4", "q4_k", "q8_0"),
+        ("int8", "q8_0", "q4_k"),
+        ("bf16", "q8_0", "q4_k"),
+        ("fp16", "q8_0", "q4_k"),
+    ],
+)
+def test_an_old_joycaption_precision_is_shown_as_its_option_and_stays_saved(
+    saved, shown, other
+):
+    """2.1.1 saved precisions the dropdown no longer offers, so it was blank.
+
+    The settings form sends every value back, and 2.1.1 loads a name it does not
+    know at full 16-bit size, so only another choice may replace the saved name.
+    """
+    user = _make_user(
+        tagger_settings=json.dumps(
+            {"plugins": {"joycaption": {"params": {"precision": saved}}}}
+        )
+    )
+    body = _list_taggers(user)
+
+    params = body["settings"]["plugins"]["joycaption"]["params"]
+    assert params["precision"] == shown
+    plugin = next(p for p in body["plugins"] if p["name"] == "joycaption")
+    field = next(f for f in plugin["parameter_schema"] if f["name"] == "precision")
+    assert shown in [option["value"] for option in field["options"]]
+
+    def save(params):
+        apply_user_config_patch(
+            user,
+            {"tagger_settings": {"plugins": {"joycaption": {"params": params}}}},
+        )
+        stored = json.loads(user.tagger_settings)
+        return stored["plugins"]["joycaption"]["params"]
+
+    stored = save({**params, "temperature": 0.7})
+    assert (stored["precision"], stored["temperature"]) == (saved, 0.7)
+    assert save({**params, "precision": other})["precision"] == other
+
+
+def test_a_plugin_whose_defaults_leave_out_a_setting_still_lists(monkeypatch):
+    """A user's plugin may return fewer defaults than it has settings."""
+    manager = get_tagger_plugin_manager()
+    plugin = manager.get_plugin("joycaption")
+    monkeypatch.setattr(plugin, "default_params", lambda: {})
+    user = _make_user()
+    settings = _list_taggers(user)["settings"]
+    assert settings["plugins"]["joycaption"]["params"] == {}

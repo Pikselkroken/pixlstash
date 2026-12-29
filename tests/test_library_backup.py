@@ -23,6 +23,7 @@ from pixlstash.hub.registry import LibraryRegistry
 from pixlstash.services import library_backup_service as backup_module
 from pixlstash.services import model_mover as mover_module
 from pixlstash.services.library_backup_service import BackupError, create_backup
+from pixlstash.utils.crash_markers import CRASH_MARKER_DIR
 from pixlstash.utils.service.share_copies import SHARE_LINKS_DIRNAME
 
 
@@ -215,6 +216,18 @@ class TestWhatIsInTheArchive:
         result = create_backup(library, str(tmp_path / "out"), registry.hub_path)
 
         assert not [name for name in read_archive(result.path) if "share" in name]
+
+    def test_the_markers_of_reads_in_progress_are_left_out(
+        self, registry, library, tmp_path
+    ):
+        """One can go while the backup runs, which would then fail."""
+        assert backup_module._CRASH_MARKER_DIR == CRASH_MARKER_DIR
+        folder = os.path.join(library.path, CRASH_MARKER_DIR)
+        os.makedirs(folder)
+        Path(folder, "ab.json").write_text("{}")
+        result = create_backup(library, str(tmp_path / "out"), registry.hub_path)
+
+        assert not [name for name in read_archive(result.path) if "crash" in name]
 
 
 class TestLegacySnapshotIdentity:

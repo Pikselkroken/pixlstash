@@ -6,6 +6,7 @@ from pixlstash.db_models import Character, Face, Picture
 from pixlstash.inference.workflows.text_embedding import TextEmbeddingWorkflow
 from pixlstash.pixl_logging import get_logger
 from pixlstash.tasks.base_task import BaseTask, QueueType, TaskPriority
+from pixlstash.utils.accelerator import is_accelerated
 
 
 logger = get_logger(__name__)
@@ -43,7 +44,7 @@ class TextEmbeddingTask(BaseTask):
     def estimated_vram_mb(self) -> int:
         # SBERT all-MiniLM-L6-v2: ~90 MB model weights on GPU.
         # Per-text activation overhead is negligible.
-        return 90
+        return 90 if is_accelerated(self._workflow.device) else 0
 
     def _run_task(self):
         if not self._pictures:

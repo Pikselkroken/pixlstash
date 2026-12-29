@@ -2,7 +2,8 @@ from __future__ import annotations
 
 import threading
 import time
-from typing import TYPE_CHECKING
+from contextlib import contextmanager
+from typing import TYPE_CHECKING, Iterator
 
 from sqlmodel import Session
 
@@ -11,8 +12,13 @@ from pixlstash.db_models import Picture
 from pixlstash.inference.workflows.description import DescriptionWorkflow
 from pixlstash.pixl_logging import get_logger
 from pixlstash.services.set_lock_service import locked_picture_ids
-from pixlstash.tagger_plugins.registry import plugin_allows_cpu_spillover
+from pixlstash.tagger_plugins.registry import (
+    plugin_allows_cpu_spillover,
+    plugin_display_name,
+    plugin_loaded_vram_mb,
+)
 from pixlstash.tasks.base_task import BaseTask, QueueType, TaskPriority
+from pixlstash.utils.accelerator import is_accelerated
 from pixlstash.utils.image_processing.image_utils import ImageUtils
 from pixlstash.utils.vram_utils import is_vram_oom
 
@@ -73,16 +79,27 @@ class DescriptionTask(BaseTask):
     def queue_type(self) -> QueueType:
         return QueueType.GPU
 
+    def _plugin_name(self) -> str:
+        if self._engine_override is not None:
+            return self._engine_override
+        return self._workflow.tagger_settings.get(
+            "active_description_plugin", "florence2"
+        )
+
+    def model_name(self) -> str:
+        return plugin_display_name(self._plugin_name())
+
     def allow_cpu_spillover(self) -> bool:
-        plugin_name = self._engine_override
-        if plugin_name is None:
-            plugin_name = self._workflow.tagger_settings.get(
-                "active_description_plugin", "florence2"
-            )
-        return plugin_allows_cpu_spillover(plugin_name, self._workflow.tagger_settings)
+        return plugin_allows_cpu_spillover(
+            self._plugin_name(), self._workflow.tagger_settings
+        )
 
     def enable_cpu_spillover(self) -> None:
-        self._cpu_spillover_enabled = True
+        # Not when the model is on the CPU already (a card too old for ONNX
+        # Runtime): a second engine would only load it into RAM twice.
+        self._cpu_spillover_enabled = is_accelerated(
+            self._workflow.device_for(self._plugin_name())
+        )
 
     @classmethod
     def _acquire_cpu_spillover_engine(
@@ -97,13 +114,15 @@ class DescriptionTask(BaseTask):
                     device="cpu",
                     image_root=image_root,
                 )
+            # A copy kept across a library switch would read the old folder.
+            cls._cpu_spillover_engine.image_root = image_root
             # The configured captioner and its settings, not the defaults.
             cls._cpu_spillover_engine.set_tagger_settings(tagger_settings)
             cls._cpu_spillover_last_used_at = time.perf_counter()
             return cls._cpu_spillover_engine
 
     @classmethod
-    def _release_idle_cpu_spillover_engine(cls, force: bool = False) -> None:
+    def release_idle_cpu_spillover_engine(cls, force: bool = False) -> None:
         with cls._cpu_spillover_lock:
             engine = cls._cpu_spillover_engine
             if engine is None:
@@ -134,6 +153,9 @@ class DescriptionTask(BaseTask):
                 exc,
             )
             return 0
+
+    def loaded_vram_mb(self) -> int:
+        return plugin_loaded_vram_mb(self._plugin_name())
 
     def _run_task(self):
         if not self._pictures:
@@ -212,7 +234,8 @@ class DescriptionTask(BaseTask):
             picture_ids,
         )
 
-        self._release_idle_cpu_spillover_engine(force=False)
+        if not self._cpu_spillover_enabled:
+            self.release_idle_cpu_spillover_engine(force=False)
         active_workflow = self._workflow
         cpu_spillover_engine = None
         if self._cpu_spillover_enabled:
@@ -269,9 +292,9 @@ class DescriptionTask(BaseTask):
             raise
         finally:
             if cpu_spillover_engine is not None:
-                with self._cpu_spillover_lock:
-                    self._cpu_spillover_last_used_at = time.perf_counter()
-                self._release_idle_cpu_spillover_engine(force=False)
+                # On the class, where the next batch looks: not on this task.
+                with DescriptionTask._cpu_spillover_lock:
+                    DescriptionTask._cpu_spillover_last_used_at = time.perf_counter()
 
         # Blanking is how a picture the model genuinely cannot caption stops
         # being retried for ever - MissingDescriptionFinder selects only NULL
@@ -322,3 +345,35 @@ class DescriptionTask(BaseTask):
         if file_path is None:
             return False
         return self._db.unprocessable_images.hold_if_unreachable(pic.id, file_path)
+
+
+class Florence2CpuSpillover:
+    """Lets a task that runs Florence-2 on ``self._engine`` move to the CPU.
+
+    Segment and text reading run captioning's model, so a batch the GPU has no
+    room for uses captioning's CPU engine: one copy in RAM serves all three.
+    """
+
+    _cpu_spillover_enabled = False
+
+    def allow_cpu_spillover(self) -> bool:
+        return plugin_allows_cpu_spillover("florence2", self._engine.tagger_settings)
+
+    def enable_cpu_spillover(self) -> None:
+        # As in DescriptionTask: no second copy of a model already on the CPU.
+        self._cpu_spillover_enabled = is_accelerated(self._engine.device)
+
+    @contextmanager
+    def _florence_engine(self) -> "Iterator[InferenceEngine]":
+        """The engine this batch runs on: the task's own, or the CPU copy."""
+        if not self._cpu_spillover_enabled:
+            DescriptionTask.release_idle_cpu_spillover_engine()
+            yield self._engine
+            return
+        try:
+            yield DescriptionTask._acquire_cpu_spillover_engine(
+                self._db.image_root, self._engine.tagger_settings
+            )
+        finally:
+            with DescriptionTask._cpu_spillover_lock:
+                DescriptionTask._cpu_spillover_last_used_at = time.perf_counter()

@@ -147,6 +147,7 @@
       }
     ],
     "preempted": [],
+    "never_fits": [],
     "summary": { "state": "waiting", "headline": "1 waiting for memory" }
   }
 }

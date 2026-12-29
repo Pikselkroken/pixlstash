@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from pixlstash.pixl_logging import get_logger
+from pixlstash.resources.arbiter import safety_margin_mb
 from pixlstash.utils.accelerator import (
     CUDA,
     MPS,
@@ -41,14 +42,13 @@ ORT_ARENA_SHARE = {
     # batch of one) and SBERT 32 short texts, so both arenas stay small.
     "clip": None,
     "sbert": None,
-    # None: Florence-2's batches are sized by the description workflow's VRAM
-    # gate (FLORENCE_PER_IMAGE_VRAM_MB), as they were under torch. Unmeasured
-    # on a card: if its arena grows past that, cap it here as WD14's is.
+    # None: Florence-2's batches are sized from its measured need
+    # (FLORENCE_MODEL_VARIANTS), and its arenas are given back after each run.
     "florence": None,
     # None: Saturation Match parses one picture at a time, at most 1024 px.
     "saturation_match": None,
     # None: the tagger's batches are sized by its own memory model below
-    # (PIXLSTASH_TAGGER_CUDA_*), which is the gate that keeps them small.
+    # (PIXLSTASH_TAGGER_CUDA_*), and its arena is given back after each run.
     "pixlstash_tagger": None,
 }
 
@@ -78,15 +78,12 @@ WD14_PER_ITEM_MB = 220
 PIXLSTASH_TAGGER_MPS_BASE_MB = 450
 PIXLSTASH_TAGGER_MPS_PER_ITEM_MB = 340
 
-#: The tagger's CUDA figures. **Estimates, not measured on a card.** The graph
-#: runs float32 with unfused attention, and its arena grew by about 160 MiB
-#: per 576 px picture on the CPU (156 at batch 4, 163 at batch 8); the same
-#: tensors live on the card. The base is the CUDA context (~400 MiB) and the
-#: 345 MiB of float32 weights. torch's fp16 path with fused attention measured
-#: 700 + 90n; these are higher on purpose, as fewer pictures per batch is the
-#: safe side of a wrong guess.
+#: The tagger's CUDA figures, for float32 with unfused attention. Measured on a
+#: 4 GB laptop card (ONNX Runtime 1.32, 576 px): the process holds 680 MiB once
+#: loaded and 191 to 202 MiB more for each picture of a batch, from 1 to 14. The
+#: base leaves room for the larger CUDA context of larger cards.
 PIXLSTASH_TAGGER_CUDA_BASE_MB = 800
-PIXLSTASH_TAGGER_CUDA_PER_ITEM_MB = 170
+PIXLSTASH_TAGGER_CUDA_PER_ITEM_MB = 200
 
 #: The same session's **ORT arena** in MiB, which is a different quantity: ORT's
 #: ``gpu_mem_limit`` governs only the CUDA EP's own allocator, not the context
@@ -185,6 +182,10 @@ class VramBudget:
                 total_mb / 1024.0,
             )
             requested_mb = total_mb
+        if total_mb > 0:
+            # The scheduler keeps this much of the card free. A batch sized to
+            # use it is refused, and then runs on the CPU.
+            requested_mb = min(requested_mb, total_mb - safety_margin_mb(total_mb))
         self._max_vram_usage_mb = requested_mb
         clamp_accelerator_memory(self._device, requested_mb)
         if normalise_device(self._device) != CUDA:
@@ -214,8 +215,9 @@ class VramBudget:
         """CUDAExecutionProvider options for one ONNX Runtime session.
 
         ORT's default arena doubles on every growth (``kNextPowerOfTwo``) and
-        never shrinks, which is where the "20+ GB" arenas came from and why
-        the finders used to tear sessions down on every drain.
+        shrinks only when a run asks for it (``accelerator.shrink_after_run``),
+        which is where the "20+ GB" arenas came from and why the finders used
+        to tear sessions down on every drain.
         ``kSameAsRequested`` grows by what was asked for, and ``HEURISTIC``
         skips the EXHAUSTIVE cudnn search that cost seconds per reload for an
         input size that never changes. The limit is ``share`` of the budget
@@ -246,7 +248,8 @@ class VramBudget:
         options: dict[str, object] = {"cudnn_conv_algo_search": "HEURISTIC"}
         if share is None:
             # Uncapped, and ORT's own arena strategy with it: kSameAsRequested
-            # only pays off against a limit, and fragments without one.
+            # fragments an arena that is kept from run to run. A session that
+            # gives its memory back asks for it with ``exact_arena_growth``.
             return options
         options["arena_extend_strategy"] = "kSameAsRequested"
         if self._max_vram_usage_mb is not None:

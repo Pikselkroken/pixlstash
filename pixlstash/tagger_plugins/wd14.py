@@ -18,12 +18,18 @@ from pixlstash.pixl_logging import get_logger
 from pixlstash.tagger_plugins.base import TagResult, TaggerPlugin
 from pixlstash.utils.accelerator import (
     CUDA,
+    CUDA_PIP_COMMANDS,
+    MIGRAPHX_PIP_COMMANDS,
     coreml_cache_dir,
     coreml_session_arguments,
     is_amd_gpu_host,
     is_accelerated,
     normalise_device,
     onnx_execution_providers,
+    onnx_run_failures,
+    pip_steps,
+    runs_on_cpu,
+    shrink_after_run,
 )
 from pixlstash.utils.service.caption_utils import naturalize_tags, sanitise_tag
 from pixlstash.utils.vram_utils import is_vram_oom
@@ -72,6 +78,7 @@ class WD14Service:
         self._threshold = WD14_GENERAL_THRESHOLD
 
         self._ort_sess = None
+        self._run_options = None
         self._input_name: str | None = None
         self._onnx_batch_capacity: int = 1
         # Set when a batch runs out of GPU memory and is split: the size later
@@ -294,6 +301,7 @@ class WD14Service:
         self._ort_sess = ort.InferenceSession(
             onnx_path, providers=providers, **coreml_session_arguments(providers)
         )
+        self._run_options = shrink_after_run(ort, self._ort_sess)
         self._warn_if_the_session_fell_back_to_cpu()
         self._input_name = self._ort_sess.get_inputs()[0].name
         self._onnx_batch_capacity = self._resolve_batch_capacity()
@@ -345,11 +353,11 @@ class WD14Service:
         elif is_amd_gpu_host():
             # ROCm also answers as "cuda"; the NVIDIA wheel is no use here.
             remedy = (
-                "pip uninstall -y onnxruntime && pip install onnxruntime-migraphx "
+                f"{pip_steps(MIGRAPHX_PIP_COMMANDS)} "
                 "(needs MIGraphX from your ROCm install)"
             )
         else:
-            remedy = "pip uninstall -y onnxruntime && pip install onnxruntime-gpu"
+            remedy = pip_steps(CUDA_PIP_COMMANDS)
         logger.warning(
             "WD14 tagger asked onnxruntime for device %s, but the session "
             "loaded with %s: tagging will run on the CPU at a fraction of the "
@@ -407,9 +415,20 @@ class WD14Service:
             return results
         imgs = np.array([im for _, im in path_imgs])
         try:
-            probs = self._ort_sess.run(None, {self._input_name: imgs})[0]
+            probs = self._ort_sess.run(
+                None, {self._input_name: imgs}, self._run_options
+            )[0]
         except Exception as exc:
             if not is_vram_oom(exc):
+                if isinstance(exc, onnx_run_failures()) and not runs_on_cpu(
+                    self._ort_sess.get_providers()
+                ):
+                    logger.warning(
+                        "WD14 failed on its GPU; it now runs on the CPU: %s", exc
+                    )
+                    self._ort_sess.set_providers(["CPUExecutionProvider"])
+                    self._run_options = None
+                    return self._run_batch(path_imgs)
                 logger.error("Error running ONNX model: %s", exc)
                 logger.error("Images causing error: %s", [p for p, _ in path_imgs])
                 return None

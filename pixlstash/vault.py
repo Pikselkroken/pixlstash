@@ -39,6 +39,7 @@ from .pixl_logging import get_logger
 from .scoring import match_faces_to_characters
 from .scoring.likeness_ranking_cache import LikenessRankingCache
 from pixlstash.startup_permissions import mkdir_private
+from pixlstash.inference.cpu_query_encoders import CpuQueryEncodersNotReadyError
 from pixlstash.inference.engine import InferenceEngine
 from .utils.image_processing.image_utils import ImageUtils
 from .tasks.face_extraction_task import FaceExtractionTask
@@ -125,6 +126,8 @@ from pixlstash.tasks.missing_saved_recipe_workflow_finder import (
 )
 from pixlstash.tasks.downloads_intake_finder import DownloadsIntakeFinder
 from pixlstash.tasks.model_folder_scan_finder import ModelFolderScanFinder
+from pixlstash.tasks.description_task import DescriptionTask
+from pixlstash.tasks.tag_task import TagTask
 from pixlstash.services.model_folder_scanner import SHELF_MODEL_SUFFIXES
 
 
@@ -551,6 +554,7 @@ class Vault:
             # log line. Bound method, like the finders' notifier below.
             notifier=self.notify,
             resource_arbiter=self._arbiter,
+            unload_models=self._unload_for_waiting_task,
         )
         self._planner_work_finders = WorkPlanner.work_finders(
             database=self.db,
@@ -1636,9 +1640,15 @@ class Vault:
             # that blocks until the run ends; they were unloaded before the
             # suspend.
             keep_off_device = worker_alive or cuda_checkpoint.suspended()
-            if not self._disable_background_workers and not keep_off_device:
+            # The task classes share these models between libraries. A vault
+            # that never started ran no task, and is closed beside the live one.
+            if self._started and not keep_off_device:
                 FaceExtractionTask.release_detection_models()
                 ImageEmbeddingTask.release_models()
+            if self._started and not worker_alive:
+                # On the CPU: a suspended card does not matter.
+                for task_class in (TagTask, DescriptionTask):
+                    task_class.release_idle_cpu_spillover_engine(force=True)
             if self._engine:
                 if not keep_off_device:
                     self._engine.close()
@@ -2344,7 +2354,6 @@ class Vault:
     ) -> None:
         if self._engine is None:
             return
-        from pixlstash.tasks.tag_task import TagTask
 
         def _fetch_pic(session: Session):
             return session.get(Picture, picture_id)
@@ -2374,7 +2383,6 @@ class Vault:
         """
         if self._engine is None:
             return
-        from pixlstash.tasks.description_task import DescriptionTask
 
         def _fetch_pic(session: Session):
             return session.get(Picture, picture_id)
@@ -2522,7 +2530,16 @@ class Vault:
         """
         if self._engine is None:
             return None
-        embedding = self._engine.text_embedding_workflow.encode_query(query)
+        try:
+            embedding = self._engine.text_embedding_workflow.encode_query(query)
+        except CpuQueryEncodersNotReadyError:
+            raise
+        except Exception:
+            logger.warning(
+                "The SBERT search model failed; this search runs without it",
+                exc_info=True,
+            )
+            return None
         return embedding[0] if embedding is not None and len(embedding) > 0 else None
 
     def generate_clip_text_embedding(self, query: str) -> Optional[np.ndarray]:
@@ -2531,7 +2548,16 @@ class Vault:
         """
         if self._engine is None:
             return None
-        return self._engine.text_embedding_workflow.encode_clip_query(query)
+        try:
+            return self._engine.text_embedding_workflow.encode_clip_query(query)
+        except CpuQueryEncodersNotReadyError:
+            raise
+        except Exception:
+            logger.warning(
+                "The CLIP search model failed; this search runs without it",
+                exc_info=True,
+            )
+            return None
 
     def set_description(self, description: str):
         def op(session: Session):
@@ -3958,6 +3984,20 @@ class Vault:
             return
         self._release_models()
 
+    def _unload_for_waiting_task(self) -> bool:
+        """Unload every model for a task that waits for GPU memory; False if not.
+
+        Not while a search is encoding. ``keep_models_in_memory`` does not stop
+        it: the models it keeps are what the task would wait for, for ever.
+        """
+        engine = self._engine
+        if engine is None or self._closed:
+            return False
+        with engine.searches_paused() as paused:
+            if paused:
+                self.unload_models()
+            return paused
+
     def _yield_gpu(self, lease) -> list[str]:
         """Make room on the GPU for *lease*: the first rung of the reclaim ladder.
 
@@ -4072,6 +4112,10 @@ class Vault:
             logger.warning(
                 "Aggressive unload failed for image embedding models: %s", exc
             )
+        # The CPU copies of tasks the GPU had no room for. Those tasks run on
+        # the GPU worker, as this does, so none is in use.
+        for task_class in (TagTask, DescriptionTask):
+            task_class.release_idle_cpu_spillover_engine(force=True)
         if platform.system().lower().startswith("linux"):
             try:
                 ctypes.CDLL("libc.so.6").malloc_trim(0)

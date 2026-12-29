@@ -12,11 +12,20 @@ one may not be quietly swapped, and the refusal has to say how to boot.
 """
 
 import logging
+import sys
+from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
 from pixlstash.startup_checks import StartupCheckOutcome, StartupChecks
-from pixlstash.utils.accelerator import Gpu, Host
+from pixlstash.utils.accelerator import (
+    CUDA_PIP_COMMANDS,
+    MIGRAPHX_PIP_COMMANDS,
+    Gpu,
+    Host,
+    pip_steps,
+)
 from tests.utils import fake_ort
 
 NVIDIA = Host(nvidia=(Gpu("Fake GPU", 16_000, 8_000, "GPU-fake", (9, 0)),))
@@ -114,6 +123,47 @@ def test_a_cuda_host_with_the_cpu_onnx_runtime_is_told_the_models_run_on_cpu(
     assert "PyTorch" not in warning
 
 
+@pytest.mark.parametrize(
+    ("installed", "said"),
+    [
+        # What `pip install -U pixlstash` leaves on an NVIDIA machine: the CPU
+        # build's files over the GPU build's, and both packages listed.
+        (("onnxruntime", "onnxruntime-gpu"), "Each update of PixlStash"),
+        (("onnxruntime",), "Detected CPU-only ONNX Runtime."),
+        ((), "Verify ONNX Runtime installation"),
+    ],
+)
+def test_the_cpu_onnx_runtime_on_nvidia_gets_the_whole_fix(
+    patch_runtime, monkeypatch, installed, said
+):
+    """Both builds have to go before the GPU one comes back: with only
+    `onnxruntime` removed, pip takes `onnxruntime-gpu` as installed and its
+    files stay gone. And the GPU build alone cannot load without the CUDA
+    wheels, so every message names them all, as the README does."""
+    from pixlstash import startup_checks
+
+    def distribution(name):
+        if name not in installed:
+            raise startup_checks.metadata.PackageNotFoundError(name)
+        return SimpleNamespace(version="1.32.0")
+
+    monkeypatch.setattr(startup_checks.metadata, "distribution", distribution)
+    patch_runtime(NVIDIA, fake_ort(["CPUExecutionProvider"]))
+    outcome = StartupCheckOutcome()
+    _checks("auto")._check_device_and_vram(outcome)
+
+    (warning,) = outcome.warnings
+    assert said in warning
+    assert warning.count(pip_steps(CUDA_PIP_COMMANDS)) == 1
+
+
+def test_the_readme_lists_the_commands_the_messages_name():
+    readme = (Path(__file__).parents[1] / "README.md").read_text(encoding="utf-8")
+
+    for commands in (CUDA_PIP_COMMANDS, MIGRAPHX_PIP_COMMANDS):
+        assert "\n" + "\n".join(commands) + "\n" in readme
+
+
 def test_cuda_libraries_that_cannot_load_are_named_with_the_fix(patch_runtime):
     """The provider is compiled in, but CUDA's own libraries are not in the
     process: without torch nothing else loads them, and every session would
@@ -129,7 +179,13 @@ def test_cuda_libraries_that_cannot_load_are_named_with_the_fix(patch_runtime):
     (warning,) = outcome.warnings
     assert "libcublasLt.so.13" in warning
     assert "The models will run on CPU." in warning
-    assert "onnxruntime-gpu[cuda,cudnn]" in warning
+    # One ONNX Runtime release: another can need another CUDA generation.
+    assert (
+        'pip install "onnxruntime-gpu~=1.32.0" "nvidia-cuda-runtime~=13.0"' in warning
+    )
+    assert '"nvidia-cudnn-cu13~=9.0"' in warning
+    # The `cuda` extra would also bring cuFFT, which no model uses.
+    assert "[cuda" not in warning
 
 
 def test_cuda_libraries_are_not_loaded_where_the_provider_is_absent(
@@ -147,13 +203,31 @@ def test_cuda_libraries_are_not_loaded_where_the_provider_is_absent(
     assert asked == []
 
 
-def test_a_blackwell_card_is_named_when_onnx_runtime_cannot_use_it(patch_runtime):
-    blackwell = Host(nvidia=(Gpu("RTX 5090", 32_000, 30_000, "GPU-b", (12, 0)),))
-    patch_runtime(blackwell, fake_ort(["CPUExecutionProvider"]))
+@pytest.mark.parametrize("device", ["auto", "cuda"])
+def test_a_card_too_old_for_cuda_13_is_named_and_kept_for_joycaption(
+    patch_runtime, monkeypatch, device
+):
+    """Every check before this one passes on a GTX 10 with driver 580, and then
+    every model fails. llama.cpp's own build still runs on it."""
+    gtx = Host(nvidia=(Gpu("GTX 1080", 8_000, 7_000, "GPU-p", (6, 1)),))
+    ort = fake_ort(["CUDAExecutionProvider", "CPUExecutionProvider"])
+    ort.cuda_version = "13.0"
+    monkeypatch.setitem(sys.modules, "onnxruntime", ort)
+    patch_runtime(gtx, ort)
     outcome = StartupCheckOutcome()
-    _checks("auto")._check_device_and_vram(outcome)
+    _checks(device)._check_device_and_vram(outcome)
 
-    assert "GPU RTX 5090 (sm_120, Blackwell)" in outcome.warnings[0]
+    (warning,) = outcome.warnings
+    assert "GTX 1080 is too old for ONNX Runtime with CUDA 13" in warning
+    assert "The models will run on CPU" in warning
+    assert (
+        "a card with 8 GB or more if PixlStash's VRAM limit is at least 6 GB."
+        in warning
+    )
+    assert ("default_device is set to cuda" in warning) is (device == "cuda")
+    assert "using CUDA inference for JoyCaption only." in " ".join(outcome.notes)
+    assert not outcome.forced_cpu
+    assert not outcome.hard_failures
 
 
 # ---------------------------------------------------------------------------

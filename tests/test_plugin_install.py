@@ -1275,26 +1275,6 @@ def test_image_loads_no_model_for_a_plugin_nothing_will_ever_call(tmp_path, caps
     assert "neither supports_tags nor supports_descriptions" in err
 
 
-def test_a_torch_that_will_not_answer_does_not_take_the_command_down(monkeypatch):
-    """The plugin's own init() gives a better error than a traceback from here.
-
-    An installed-but-unloadable torch raises `OSError` rather than
-    `ImportError` - a missing CUDA shared library is the usual way - so the
-    narrower catch let it escape and end the command before the plugin could
-    report its own missing dependency.
-    """
-    from pixlstash import plugin_check
-
-    class Unloadable:
-        @property
-        def cuda(self):
-            raise OSError("libcuda.so.1: cannot open shared object file")
-
-    monkeypatch.setitem(sys.modules, "torch", Unloadable())
-
-    assert plugin_check._device() == "cpu"
-
-
 def test_image_stops_when_the_plugin_says_its_model_is_missing(tmp_path, capsys):
     """A check command has no business starting a multi-gigabyte fetch.
 

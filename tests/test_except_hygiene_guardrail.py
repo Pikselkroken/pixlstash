@@ -90,14 +90,6 @@ _SILENT_SWALLOW_ALLOWLIST = {
     ),
     (
         "pixlstash/startup_checks.py",
-        "_detect_gpu_arch_note",
-        "Exception",
-    ): (
-        "best-effort startup diagnostic: when GPU capability cannot be queried the "
-        "empty note ('' = no extra hint) IS the answer, and we must not fail startup"
-    ),
-    (
-        "pixlstash/startup_checks.py",
         "_detect_onnxruntime_package",
         "Exception",
     ): (

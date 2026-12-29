@@ -583,6 +583,8 @@ class LlamaServer:
         slots: Requests the server runs at the same time.
         context_per_slot: Tokens each slot holds: the picture, the prompt and
             the answer.
+        chat_template: The Jinja text that turns messages into the prompt,
+            used in place of the one inside the GGUF.
     """
 
     def __init__(
@@ -594,6 +596,7 @@ class LlamaServer:
         gpu_layers: int,
         slots: int,
         context_per_slot: int,
+        chat_template: str,
     ) -> None:
         self.binary = binary
         self.model_path = model_path
@@ -601,6 +604,7 @@ class LlamaServer:
         self.gpu_layers = gpu_layers
         self.slots = max(1, int(slots))
         self.context_per_slot = context_per_slot
+        self.chat_template = chat_template
         self._lock = threading.Lock()
         self._process: subprocess.Popen | None = None
         self._log_path = ""
@@ -716,6 +720,18 @@ class LlamaServer:
             str(self.slots),
             "--ctx-size",
             str(self.context_per_slot * self.slots),
+            # By default llama-server keeps up to 8 GiB of finished prompts in
+            # RAM to use again. The next request is about another picture.
+            "--cache-ram",
+            "0",
+            # Text in a message may hold the model's special tokens. This is
+            # the default, but JoyCaption depends on it.
+            "--chat-input-special",
+            # The text, not --chat-template-file: llama-server opens that file
+            # by a narrow path, which on Windows can fail when the install
+            # folder has letters outside the system's code page.
+            "--chat-template",
+            self.chat_template,
         ]
 
     def _spawn(self) -> None:

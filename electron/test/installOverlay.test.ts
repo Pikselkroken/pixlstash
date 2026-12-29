@@ -14,14 +14,14 @@ function flagValue(args: string[], flag: string): string | undefined {
 }
 
 describe('buildOverlayPipArgs', () => {
-  it('installs only onnxruntime-gpu with its CUDA extras, from PyPI', () => {
+  it('installs only onnxruntime-gpu and its pinned CUDA wheels, from PyPI', () => {
     const args = buildOverlayPipArgs('cu132', '/tmp/overlay/constraints.txt', '/tmp/overlay', undefined);
 
-    // The overlay exists only to give ONNX Runtime the GPU: one requirement,
-    // whose cuda and cudnn extras bring the CUDA libraries into nvidia/.
+    // The overlay exists only to give ONNX Runtime the GPU: its package, and
+    // the wheels that put the CUDA libraries into nvidia/.
     const requirements = args.filter((a) => /^[a-z]/i.test(a) && a.includes('=='));
     assert.deepEqual(requirements, [
-      `onnxruntime-gpu[cuda,cudnn]==${ORT_GPU_PIN.cu132}`,
+      `onnxruntime-gpu==${ORT_GPU_PIN.cu132}`,
       ...(ORT_GPU_CUDA_PINS.cu132 ?? []),
     ]);
     assert.ok(!args.some((a) => /torch/i.test(a)), `no PyTorch in the overlay: ${args.join(' ')}`);
@@ -40,32 +40,25 @@ describe('buildOverlayPipArgs', () => {
     // CUDA 13 build (1.27+), from ORT_GPU_PIN.
     const args = buildOverlayPipArgs('cu132', 'c.txt', 'd', undefined);
     assert.equal(ORT_GPU_PIN.cu132, '1.32.0', 'cu132 pin is the verified CUDA-13 PyPI build');
-    assert.ok(args.includes('onnxruntime-gpu[cuda,cudnn]==1.32.0'), 'uses the per-accel CUDA-generation pin');
+    assert.ok(args.includes('onnxruntime-gpu==1.32.0'), 'uses the per-accel CUDA-generation pin');
     assert.ok(
       !args.some((a) => a.startsWith('onnxruntime-gpu') && a.endsWith('==1.24.3')),
       "the bundle's onnxruntime version must NOT leak into the gpu package pin",
     );
   });
 
-  it('pins every CUDA wheel the extras bring to one exact build', () => {
+  it('pins every CUDA wheel the provider needs to one exact build, and no other', () => {
     const pins = ORT_GPU_CUDA_PINS.cu132 ?? [];
     const args = buildOverlayPipArgs('cu132', 'c.txt', 'd', undefined);
-    // The extras' own ranges, and the unranged cuBLAS and nvJitLink, would
-    // otherwise take whatever NVIDIA last published.
-    for (const wheel of [
-      'nvidia-cublas',
-      'nvidia-cuda-nvrtc',
-      'nvidia-cuda-runtime',
-      'nvidia-cudnn-cu13',
-      'nvidia-cufft',
-      'nvidia-curand',
-      'nvidia-nvjitlink',
-    ]) {
-      const pin = pins.find((p) => p.startsWith(`${wheel}==`));
-      assert.ok(pin, `${wheel} is pinned`);
-      assert.ok(args.includes(pin), `${pin} reaches pip`);
-    }
-    for (const pin of pins) assert.match(pin, /^nvidia-[a-z0-9-]+==\d+(\.\d+)+(\.\*)?$/, pin);
+    // No cuFFT, and no nvJitLink, which only cuFFT needs: no model uses them,
+    // and they are 356 MB. Unpinned, cuDNN's cuBLAS would be whatever NVIDIA
+    // last published.
+    assert.deepEqual(
+      pins.map((p) => p.split('==')[0]),
+      ['nvidia-cublas', 'nvidia-cuda-nvrtc', 'nvidia-cuda-runtime', 'nvidia-cudnn-cu13', 'nvidia-curand'],
+    );
+    for (const pin of pins) assert.ok(args.includes(pin), `${pin} reaches pip`);
+    for (const pin of pins) assert.match(pin, /^nvidia-[a-z0-9-]+==\d+(\.\d+)+$/, pin);
   });
 
   it('refuses to install an accelerator without CUDA wheel pins', () => {
@@ -83,7 +76,7 @@ describe('buildOverlayPipArgs', () => {
     assert.equal(flagValue(args, '--index-url'), 'https://mirror.corp/simple');
     assert.ok(!args.includes('--extra-index-url'));
     // The mirror chooses where the package comes from, never which package.
-    assert.ok(args.includes(`onnxruntime-gpu[cuda,cudnn]==${ORT_GPU_PIN.cu132}`));
+    assert.ok(args.includes(`onnxruntime-gpu==${ORT_GPU_PIN.cu132}`));
   });
 
   it('installs only onnxruntime-migraphx for an AMD GPU, from PyPI', () => {

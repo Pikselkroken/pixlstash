@@ -38,6 +38,7 @@ import platform
 import sys
 from dataclasses import dataclass
 
+from pixlstash.gpu_select import CUDA13_MIN_CAPABILITY
 from pixlstash.pixl_logging import get_logger
 from pixlstash.resources import cuda_checkpoint
 from pixlstash.utils.model_utils import loaded_module
@@ -53,6 +54,35 @@ CUDA = "cuda"
 
 #: Apple Silicon's Metal Performance Shaders backend.
 MPS = "mps"
+
+#: The least memory the models can work with. A card sold with 3 GB reports a
+#: little less than 3072 MB.
+MODELS_MIN_CARD_MB = 3000
+
+#: The pip commands, in order, that put ONNX Runtime's NVIDIA build and the CUDA
+#: libraries it links into a pip install. Every ONNX Runtime build owns the same
+#: ``onnxruntime`` folder and PixlStash requires the CPU one, so an update writes
+#: the CPU build over the GPU one. Both are removed first: with only the CPU one
+#: gone, pip sees the GPU package as installed and leaves the folder empty. One
+#: ONNX Runtime release, because another can need another CUDA generation. The
+#: README lists the same commands.
+CUDA_PIP_COMMANDS = (
+    "pip uninstall -y onnxruntime onnxruntime-gpu",
+    'pip install "onnxruntime-gpu~=1.32.0" "nvidia-cuda-runtime~=13.0" '
+    '"nvidia-cuda-nvrtc~=13.0" "nvidia-curand~=10.0" "nvidia-cudnn-cu13~=9.0"',
+)
+
+#: The same for an AMD GPU. MIGraphX itself comes with the user's ROCm install.
+MIGRAPHX_PIP_COMMANDS = (
+    "pip uninstall -y onnxruntime onnxruntime-migraphx",
+    "pip install onnxruntime-migraphx",
+)
+
+
+def pip_steps(commands: tuple[str, ...]) -> str:
+    """The pip commands as they read in a message: `` `a`, then `b` ``."""
+    return "`" + "`, then `".join(commands) + "`"
+
 
 #: Accelerators in preference order, each with the attribute a loaded torch
 #: names it by (for :func:`empty_accelerator_cache`). Adding a fourth backend
@@ -252,9 +282,9 @@ def _visible(readings: list, visible: str) -> list:
     CUDA reads the list up to the first entry it cannot match, so this does
     too: ``""`` and ``-1`` hide every card, and so does a card named twice or
     a UUID prefix that fits more than one card. An index is NVML's order,
-    which is CUDA's unless ``CUDA_DEVICE_ORDER`` says otherwise. A MIG slice
-    is not matched to its card: NVML lists whole cards here, and the slice's
-    memory is not theirs.
+    which :func:`pixlstash.gpu_select.apply` makes CUDA's too, unless the owner
+    set another ``CUDA_DEVICE_ORDER``. A MIG slice is not matched to its card:
+    NVML lists whole cards here, and the slice's memory is not theirs.
     """
     chosen = []
     for entry in (part.strip() for part in visible.split(",")):
@@ -727,6 +757,57 @@ def coreml_cache_dir() -> str:
     return os.path.join(user_cache_dir("pixlstash"), "coreml-cache")
 
 
+def onnx_card_problem(
+    host: Host | None = None, available: list[str] | None = None
+) -> str | None:
+    """Why ONNX Runtime cannot run on PixlStash's NVIDIA card, or ``None``.
+
+    On a card older than :data:`CUDA13_MIN_CAPABILITY` a CUDA 13 build creates
+    its sessions, because drivers 580 to 582 run CUDA 13 there, and then fails
+    every run. An installed CUDA 12 build still has code for these cards, but
+    needs cuDNN 9.10 or older with it: 9.11 dropped them. A card whose compute
+    capability cannot be read is taken to work.
+
+    A card smaller than :data:`MODELS_MIN_CARD_MB` cannot hold the search model
+    beside anything else, whatever the build.
+
+    Args:
+        host: The host probed already, if any.
+        available: ONNX Runtime's providers, if read already. The card does not
+            matter when :func:`onnx_execution_providers` picks one that is not
+            NVIDIA's.
+    """
+    gpu = device_memory(CUDA, host)
+    if gpu is None or not gpu.uuid:  # An AMD card.
+        return None
+    have = gpu.compute_capability
+    too_small = 0 < gpu.total_mb < MODELS_MIN_CARD_MB
+    if not too_small and (have is None or have >= CUDA13_MIN_CAPABILITY):
+        return None
+    import onnxruntime as ort
+
+    if available is None:
+        available = ort.get_available_providers()
+    if "OpenVINOExecutionProvider" in available or (
+        "CUDAExecutionProvider" not in available
+        and {"ROCMExecutionProvider", "MIGraphXExecutionProvider"} & set(available)
+    ):
+        return None
+    if too_small:
+        return (
+            f"{gpu.name} has {gpu.total_mb / 1024:.1f} GB of memory, and the models "
+            f"need {MODELS_MIN_CARD_MB // 1000} GB"
+        )
+    # The CUDA version the installed build is for; empty in one without CUDA.
+    cuda = getattr(ort, "cuda_version", "")
+    if cuda and int(cuda.partition(".")[0]) < 13:
+        return None
+    return (
+        "{} is too old for ONNX Runtime with CUDA 13: it has compute capability "
+        "{}.{}, and {}.{} is needed"
+    ).format(gpu.name, *have, *CUDA13_MIN_CAPABILITY)
+
+
 def _load_onnx_cuda_libraries() -> None:
     """Load the CUDA libraries ONNX Runtime links to, before its first session.
 
@@ -750,7 +831,7 @@ def _load_onnx_cuda_libraries() -> None:
         )
         return
     try:
-        preload()
+        preload(directory="")  # see load_cuda_libraries
     except Exception as exc:  # noqa: BLE001 - a failed preload must not stop the session
         logger.warning(
             "Could not preload the CUDA libraries for ONNX Runtime %s; the "
@@ -823,6 +904,9 @@ def onnx_execution_providers(
             "CPUExecutionProvider",
         ]
     if "CUDAExecutionProvider" in available:
+        if problem := onnx_card_problem():
+            logger.warning("%s. The model runs on the CPU.", problem)
+            return ["CPUExecutionProvider"]
         _load_onnx_cuda_libraries()
         return [
             ("CUDAExecutionProvider", dict(cuda_options or {})),
@@ -919,6 +1003,67 @@ def runs_on_cpu(providers: list) -> bool:
     return (first if isinstance(first, str) else first[0]) == "CPUExecutionProvider"
 
 
+def onnx_run_failures() -> tuple[type[BaseException], ...]:
+    """The exceptions ONNX Runtime raises when a run fails on a device."""
+    # Local import: see backend_architecture §3, "ML import discipline".
+    from onnxruntime.capi.onnxruntime_pybind11_state import (
+        EPFail,
+        Fail,
+        RuntimeException,
+    )
+
+    return (EPFail, Fail, RuntimeException)
+
+
+def on_cuda(session) -> bool:
+    """Whether ONNX Runtime gave *session* the CUDA provider."""
+    return session.get_providers()[0] == "CUDAExecutionProvider"
+
+
+def exact_arena_growth(providers: list) -> list:
+    """*providers* with a CUDA arena that grows by what a run asks for.
+
+    The default doubles each time, which can take far more than the run uses.
+    Use it with :func:`shrink_after_run`: kept from one run to the next, exact
+    blocks do not fit another batch size and the arena only grows. Not for a
+    session whose input is a little larger at every run, such as a decoder
+    with its cache.
+    """
+    return [
+        (p[0], {**p[1], "arena_extend_strategy": "kSameAsRequested"})
+        if isinstance(p, tuple) and p[0] == "CUDAExecutionProvider"
+        else p
+        for p in providers
+    ]
+
+
+def shrink_after_run(ort, session):
+    """``RunOptions`` that hand a session's workspace back after each run.
+
+    ONNX Runtime keeps the most memory a session ever used, and the sessions
+    do not share it. The VRAM gate then finds less free memory than the next
+    batch needs, though the model holds what it asks for, and on a small card
+    unloads a model or moves the batch to the CPU.
+
+    ONNX Runtime can answer a failed run by moving the session to the CPU,
+    with no more than a printed line. The CPU refuses these options, so that
+    is switched off here: the caller gets the error, and moves to the CPU itself.
+
+    Args:
+        ort: The ``onnxruntime`` module, which the caller imports.
+        session: The session the options are for.
+
+    Returns:
+        The options, or ``None`` off CUDA, where ONNX Runtime refuses them.
+    """
+    if not on_cuda(session):
+        return None
+    session.disable_fallback()
+    options = ort.RunOptions()
+    options.add_run_config_entry("memory.enable_memory_arena_shrinkage", "gpu:0")
+    return options
+
+
 #: torch's own default MPS high-water mark, as a multiple of Metal's
 #: recommended working set. It is deliberately *above* the recommendation, and
 #: on an 8 GiB machine 1.7x lands above physical RAM.
@@ -930,10 +1075,12 @@ def load_cuda_libraries(ort) -> str | None:
 
     Without torch nothing else puts them in the process. ``preload_dlls``
     (onnxruntime 1.21 and later) loads them from the ``nvidia`` wheels beside
-    the onnxruntime package, which ``onnxruntime-gpu[cuda,cudnn]`` and the
-    desktop's GPU download install, and otherwise from the system's library
-    path, which is where the GPU Docker image has them. It prints what it
-    could not load, so its output is sent to the log.
+    the onnxruntime package, which the README's pip command and the desktop's
+    GPU download install, and otherwise from the system's library path, which
+    is where the GPU Docker image has them. It prints what it could not load,
+    so its output is sent to the log. ``directory=""`` names those wheels: the
+    default on Windows is the ``torch/lib`` of an installed PyTorch for the
+    same CUDA, which has no cuBLAS or cuDNN from PyTorch 2.16 on.
 
     Then the provider library itself is opened, which fails naming any library
     still missing. Opening it starts no CUDA context, so this costs no GPU
@@ -950,7 +1097,7 @@ def load_cuda_libraries(ort) -> str | None:
         printed = io.StringIO()
         try:
             with contextlib.redirect_stdout(printed):
-                preload()
+                preload(directory="")
         except Exception as exc:
             logger.warning("onnxruntime.preload_dlls() failed: %s", exc)
         for line in printed.getvalue().splitlines():

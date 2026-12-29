@@ -15,12 +15,14 @@ is usually near zero costs little.
 :func:`dynamic_int8` instead makes a layer a true int8 multiply, activations
 included, for inputs whose values are evenly spread over their channels.
 
-Only numpy and onnx are used.
+Only numpy and onnx are used, and ONNX Runtime once, to ask the CPU how it
+multiplies int8.
 """
 
 from __future__ import annotations
 
 from dataclasses import dataclass
+from functools import lru_cache
 
 import numpy as np
 import onnx
@@ -303,15 +305,47 @@ def quantize_graph(
     return proto
 
 
+@lru_cache(maxsize=1)
+def _cpu_multiplies_int8_exactly() -> bool:
+    """Whether ONNX Runtime's uint8 x int8 multiply is exact on this CPU.
+
+    An x86 CPU without VNNI adds pairs of the products in 16 bits and cuts off
+    what does not fit. ONNX Runtime picks its kernel by the CPU and the two
+    types, so the largest products in a small matrix answer for every layer.
+    The input has two rows because a single row can take another kernel.
+    """
+    # Local import: see backend_architecture §3, "ML import discipline".
+    import onnxruntime as ort
+
+    graph = onnx.helper.make_graph(
+        [onnx.helper.make_node("MatMulInteger", ["x", "weight"], ["y"])],
+        "int8_check",
+        [onnx.helper.make_tensor_value_info("x", onnx.TensorProto.UINT8, [2, 32])],
+        [onnx.helper.make_tensor_value_info("y", onnx.TensorProto.INT32, [2, 16])],
+        [numpy_helper.from_array(np.full((32, 16), 127, np.int8), "weight")],
+    )
+    model = onnx.helper.make_model(
+        graph, ir_version=8, opset_imports=[onnx.helper.make_opsetid("", 17)]
+    )
+    session = ort.InferenceSession(
+        model.SerializeToString(), providers=["CPUExecutionProvider"]
+    )
+    (y,) = session.run(None, {"x": np.full((2, 32), 255, np.uint8)})
+    return bool((y == 32 * 255 * 127).all())
+
+
 def dynamic_int8(proto: onnx.ModelProto, names) -> onnx.ModelProto:
     """Make each named ``MatMul`` an int8 multiply, in place.
 
-    The weight becomes int8 with one scale per output column. The activation
-    is quantized to uint8 on each call, with one scale for the whole tensor,
-    so it suits inputs without a few huge channels: a rotated or smoothed
-    input, not a raw one. The nodes are the ones ONNX Runtime's own dynamic
-    quantizer writes, ``DynamicQuantizeLinear``, ``MatMulInteger``, ``Cast``
-    and ``Mul``; ONNX Runtime fuses them, with a following bias ``Add``, into
+    The weight becomes int8 with one scale per output column. On a CPU where
+    :func:`_cpu_multiplies_int8_exactly` is false, the same integers are stored
+    as uint8 with zero point 128: uint8 x uint8 is exact on every CPU, but
+    slower where int8 is exact too. The activation is quantized to uint8 on
+    each call, with one scale for the whole tensor, so it suits inputs without
+    a few huge channels: a rotated or smoothed input, not a raw one. The nodes
+    are the ones ONNX Runtime's own dynamic quantizer writes,
+    ``DynamicQuantizeLinear``, ``MatMulInteger``, ``Cast`` and ``Mul``; ONNX
+    Runtime fuses them, with a following bias ``Add``, into
     ``DynamicQuantizeMatMul``, which uses the CPU's int8 instructions.
 
     Args:
@@ -331,6 +365,7 @@ def dynamic_int8(proto: onnx.ModelProto, names) -> onnx.ModelProto:
     uses = _uses(graph)
     for value in list(graph.input) + list(graph.output):
         uses[value.name] = uses.get(value.name, 0) + 1
+    dtype, zero = (np.int8, 0) if _cpu_multiplies_int8_exactly() else (np.uint8, 128)
     quantized_inputs: dict[str, tuple[str, str, str]] = {}
     nodes, dropped, added, found = [], set(), [], set()
     for node in graph.node:
@@ -349,13 +384,13 @@ def dynamic_int8(proto: onnx.ModelProto, names) -> onnx.ModelProto:
         b = numpy_helper.to_array(weight).astype(np.float32)  # (K, N)
         scale = np.abs(b).max(axis=0) / 127.0
         scale[scale == 0] = 1.0
-        b_q = np.clip(np.rint(b / scale), -127, 127).astype(np.int8)
+        b_q = (np.clip(np.rint(b / scale), -127, 127) + zero).astype(dtype)
         stem = node.name
         added += [
             numpy_helper.from_array(b_q, f"{stem}__i8"),
             numpy_helper.from_array(scale.astype(np.float32), f"{stem}__i8_scale"),
             numpy_helper.from_array(
-                np.zeros(b.shape[1], np.int8), f"{stem}__i8_zero_point"
+                np.full(b.shape[1], zero, dtype), f"{stem}__i8_zero_point"
             ),
         ]
         source = node.input[0]

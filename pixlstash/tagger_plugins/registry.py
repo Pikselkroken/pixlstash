@@ -29,6 +29,14 @@ _FIRST_PARTY_PLUGINS = [
 ]
 
 
+def current_option(field: dict[str, Any], value: Any) -> Any:
+    """The option to show for *value*, saved for the schema entry *field*.
+
+    That is *value* itself, unless it is one of the field's ``old_values``.
+    """
+    return field.get("old_values", {}).get(str(value), value)
+
+
 def _describe_failure(exc: BaseException) -> str:
     """The text of a load error, led by its type when that alone says nothing.
 
@@ -508,19 +516,20 @@ _manager_lock = Lock()
 def unload_loaded_tagger_plugins() -> None:
     """Release every loaded plugin in the process-wide registry.
 
-    The one caller is :meth:`~pixlstash.vault.Vault._maybe_aggressive_unload`,
-    the *Keep models in memory = off* sweep, which runs only once every worker
-    is idle. That is deliberate on both counts:
+    The one caller is :meth:`~pixlstash.vault.Vault._release_models`, which
+    runs on the GPU worker between two tasks: for the *Keep models in memory =
+    off* sweep, and with the setting on to make room on the GPU.
 
     * The registry is process-wide, and the vault's engine is the one its
       plugins are bound to (``Vault._bind_engine_services``). Hanging this off
       ``InferenceEngine.close()`` instead would mean reaping a throwaway CPU
       spillover engine - which ``DescriptionTask`` and ``TagTask`` do on the
       hot path, before every batch - unloading the GPU engine's models.
-    * A plugin's ``unload()`` may arrive while its own load is in flight, which
-      is memory-unsafe rather than merely wrong (``tests/test_model_unload_race.py``).
-      The built-in services hold one lock across load and unload; a third-party
-      plugin may not, and waiting for idle is what keeps that window shut.
+    * A tag plugin's ``unload()`` may arrive while ``TagTask`` loads it for a
+      queued batch on another thread, which is memory-unsafe rather than merely
+      wrong (``tests/test_model_unload_race.py``). The built-in services hold
+      one lock across load and unload, and a third-party plugin has to as well
+      (``docs/writing-tagger-plugins.md``).
 
     Never triggers a load: a registry nothing has built holds nothing resident,
     and importing every plugin module in order to free memory would be the
@@ -560,8 +569,8 @@ def plugin_allows_cpu_spillover(
 ) -> bool:
     """Whether a batch for *plugin_name* may move to the CPU when the GPU is full.
 
-    The single check behind ``TagTask`` and ``DescriptionTask``'s
-    ``allow_cpu_spillover``. The plugin must allow it (``cpu_spillover``) and
+    The single check behind the tagging, captioning, Segment and text reading
+    tasks' ``allow_cpu_spillover``. The plugin must allow it (``cpu_spillover``) and
     its :meth:`~TaggerPlugin.estimated_cpu_ram_mb` must fit in free RAM. An
     empty name or an unknown plugin answers ``True``: the batch then runs a
     built-in model, which fits on the CPU.
@@ -595,3 +604,29 @@ def plugin_allows_cpu_spillover(
         )
         return False
     return fits_in_ram(need_mb, f"plugin {plugin_name!r}")
+
+
+def plugin_display_name(plugin_name: str) -> str:
+    """*plugin_name* as the app shows it."""
+    plugin = get_tagger_plugin_manager().get_plugin(plugin_name)
+    return getattr(plugin, "display_name", "") or plugin_name
+
+
+def plugin_loaded_vram_mb(plugin_name: str | None) -> int:
+    """What *plugin_name* holds on the GPU already, for ``loaded_vram_mb`` of a task.
+
+    Returns:
+        VRAM in MB. ``0`` for an unknown plugin and when the plugin fails, so
+        the batch is charged in full.
+    """
+    try:
+        plugin = get_tagger_plugin_manager().get_plugin(plugin_name or "")
+        return max(0, int(plugin.loaded_vram_mb())) if plugin is not None else 0
+    except Exception as exc:
+        logger.warning(
+            "Plugin %r could not say what it holds on the GPU; its batch is "
+            "charged in full: %s",
+            plugin_name,
+            exc,
+        )
+        return 0

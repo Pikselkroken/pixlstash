@@ -771,7 +771,10 @@ def _apply_tagger_settings_patch(user, patch_value) -> bool:
         ValueError: If the patch references an unknown plugin or contains an
             invalid ``active_description_plugin`` value.
     """
-    from pixlstash.tagger_plugins.registry import get_tagger_plugin_manager
+    from pixlstash.tagger_plugins.registry import (
+        current_option,
+        get_tagger_plugin_manager,
+    )
 
     if isinstance(patch_value, str):
         try:
@@ -837,7 +840,13 @@ def _apply_tagger_settings_patch(user, patch_value) -> bool:
                         raise ValueError(
                             f"Unknown parameter '{param_name}' for plugin '{plugin_name}'"
                         )
-                    current_params[param_name] = param_value
+                    # The settings form sends back every value as it was shown.
+                    # An old value shown as its new name stays as it was saved,
+                    # because an earlier version does not know the new name.
+                    stored = current_params.get(param_name)
+                    shown = current_option(schema.get(param_name, {}), stored)
+                    if stored == shown or param_value != shown:
+                        current_params[param_name] = param_value
 
     new_json = json.dumps(current)
     if getattr(user, "tagger_settings", None) != new_json:

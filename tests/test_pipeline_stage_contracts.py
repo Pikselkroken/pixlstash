@@ -151,6 +151,7 @@ def test_every_cuda_ort_session_site_is_built_from_the_budget():
         "inference/anime_face_detector.py",
         "inference/depth.py",
         "inference/graphs/builder.py",
+        "inference/graphs/quantize.py",
         "studio_figures/figures.py",
         "studio_figures/swap.py",
         "tagger_plugins/clip_service.py",
@@ -190,8 +191,9 @@ def test_every_cuda_ort_session_site_is_built_from_the_budget():
     # The Studio's 3D-figure route reads faces on the CPU, as the research did.
     assert kinds["studio_figures/figures.py"] == ["cpu"], kinds
     assert kinds["studio_figures/swap.py"] == ["cpu"], kinds
-    # Florence-2's four graphs take the list florence2.py builds.
-    assert kinds["tagger_plugins/florence2_runtime.py"] == ["ladder"] * 4, kinds
+    # Florence-2 opens its four graphs at one site, with the list florence2.py
+    # builds.
+    assert kinds["tagger_plugins/florence2_runtime.py"] == ["ladder"], kinds
     florence_source = (PACKAGE / "tagger_plugins" / "florence2.py").read_text()
     assert "providers = onnx_execution_providers(" in florence_source
     assert "cuda_options=VramBudget(device).ort_cuda_provider_options(" in (
@@ -203,6 +205,8 @@ def test_every_cuda_ort_session_site_is_built_from_the_budget():
     # or for the ladder with the budget's options.
     assert kinds["inference/depth.py"] == ["ladder", "ladder"], kinds
     assert kinds["inference/graphs/builder.py"] == ["ladder"], kinds
+    # One small multiplication that says how this processor adds int8 products.
+    assert kinds["inference/graphs/quantize.py"] == ["cpu"], kinds
     callers = re.compile(
         r"(DepthAnything\.from_hub|DepthPro\.from_hub|Segformer\.from_hub"
         r"|= session)\("
@@ -303,6 +307,7 @@ def test_the_wd14_session_says_so_when_it_did_not_get_the_accelerator(monkeypatc
     assert len(warnings) == 1, warnings
     assert "CPUExecutionProvider" in warnings[0]
     assert "onnxruntime-gpu" in warnings[0][-1]
+    assert "nvidia-cudnn-cu13" in warnings[0][-1]
 
     # ROCm also says "cuda": an AMD host must not be sent to the NVIDIA wheel.
     monkeypatch.setattr(wd14_module, "is_amd_gpu_host", lambda: True)

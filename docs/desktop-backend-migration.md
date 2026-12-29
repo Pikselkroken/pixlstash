@@ -24,7 +24,7 @@ This is option **C** from the design discussion.
 | Runner / platform | Bundled in the installer | Fetched on demand (from PyPI/PyTorch) |
 | --- | --- | --- |
 | Linux x64 | CPython + all deps + **CPU** torch + onnxruntime | NVIDIA → `torch+cu132`, `onnxruntime-gpu`; AMD → `onnxruntime-migraphx` (offered only where ROCm 7 with MIGraphX is installed: the overlay links its `libmigraphx_c.so.3` and `libamdhip64.so.7`) |
-| Windows x64 | CPython + all deps + **CPU** torch + onnxruntime | NVIDIA → `torch+cu132`, `onnxruntime-gpu` (driver 580+; an older driver is not offered the overlay) |
+| Windows x64 | CPython + all deps + **CPU** torch + onnxruntime | NVIDIA → `torch+cu132`, `onnxruntime-gpu` (driver 580+, compute capability 7.5+ and 3 GB of GPU memory; a machine below any of these is not offered the overlay) |
 | macOS arm64 | CPython + all deps + **Metal** torch (default PyPI macOS wheel) + onnxruntime | nothing — MPS is already in the bundled torch |
 
 Notes:
@@ -44,8 +44,11 @@ elevation. So GPU wheels must land in a **writable overlay under `userData/`**.
 ```
 <bundled python> -m pip install --no-cache-dir \
     --target <userData>/backends/<accel> \
-    torch==<bundled-ver> torchvision==<bundled-ver> --index-url <accel index> \
-    onnxruntime-gpu[cuda]==<pinned>
+    -c <bundled versions> --index-url https://pypi.org/simple \
+    onnxruntime-gpu==<pinned> \
+    nvidia-cublas==<pinned> nvidia-cuda-nvrtc==<pinned> \
+    nvidia-cuda-runtime==<pinned> nvidia-cudnn-cu13==<pinned> \
+    nvidia-curand==<pinned>
 # launch: PYTHONPATH=<userData>/backends/<accel> prepended so the GPU torch
 # shadows the bundled CPU torch (PYTHONPATH precedes base site-packages).
 ```
@@ -53,8 +56,8 @@ On Windows the launch also prepends the overlay's CUDA DLL folders to `PATH`
 (`ServerProcess.overlayDllDirs`). From 2.16 torch's Windows wheel leaves the CUDA
 DLLs to the `nvidia-*` wheels and finds them through cuda-pathfinder, which
 searches the interpreter's own site-packages and `PATH` but not `PYTHONPATH`.
-The `[cuda]` extra brings the libraries only ONNX Runtime needs
-(`nvidia-curand` on Linux). ONNX Runtime does not look for them itself, so
+The `nvidia-*` wheels hold the CUDA and cuDNN libraries that ONNX Runtime
+needs. ONNX Runtime does not look for them itself, so
 `onnx_execution_providers` loads them before a CUDA session.
 
 `--target` is chosen over `python -m venv --system-site-packages` because it has
@@ -101,6 +104,13 @@ repair, not a reinstall: the duplicates are exactly what breaks, and the bundle
 already holds a correct copy of every one of them, so nothing is re-downloaded.
 An overlay whose marker predates pruning has no `appVersion` at all, which reads
 as stale and gets the same repair — that is how already-installed overlays heal.
+
+The repair cannot add a library that is missing. Before each launch
+`BackendManager.requireCudaLibraries` therefore checks that the overlay still has
+a wheel for every CUDA library `onnxruntime-gpu` needs. An overlay that lacks one
+takes the usual fallback: the app turns it off, starts on the CPU and asks the
+user to reinstall it. Some overlays from 2.1.0 and earlier need this. On Windows
+their only CUDA libraries were inside torch, and the repair removes torch.
 
 ## Overlay install location (issue #472)
 

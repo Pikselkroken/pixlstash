@@ -449,7 +449,8 @@ let unmounted = false;
 function deriveMaxVramSliderMax(totalVramGb) {
   const total = Number(totalVramGb);
   if (!Number.isFinite(total) || total <= 0) return VRAM_BUDGET_MIN_GB;
-  const available = total - 2;
+  // Whole GB first: a card sold as 8 GB often reports slightly less.
+  const available = Math.round(total) - 2;
   const stepped =
     Math.floor(available / VRAM_BUDGET_STEP_GB) * VRAM_BUDGET_STEP_GB;
   // No fixed ceiling: the backend validates against the card too, and a 32 GB

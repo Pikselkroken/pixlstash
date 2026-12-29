@@ -280,7 +280,7 @@ install shares its library with a pip or Docker install on the same machine. If
 you add GPU acceleration, the desktop app stores the downloaded GPU wheels under
 the app's own user-data directory.
 
-> **Model downloads:** On first startup, PixlStash automatically downloads the AI models required for tagging, captioning, and quality scoring. This includes several hundred MB of model weights. Downloads are stored in the platform user data directory:
+> **Model downloads:** On first startup, PixlStash automatically downloads the AI models required for tagging, captioning, and quality scoring. With the default settings this is about 2.5 GB of model weights. Most of them are stored in the Hugging Face cache (`~/.cache/huggingface`) and in `~/.insightface`. The PixlStash tagger and some small models, about 0.4 GB, are stored in the platform user data directory:
 >
 > | OS | Path |
 > |----|------|
@@ -664,7 +664,7 @@ Import Folders UI/API, not in `server-config.json`.
 | -------------------------------- | -------------- | ---------------------------------------------------------------------------------------------------------- |
 | `default_device`                 | `"cpu"`        | Device used for AI processing (`"cpu"` or `"cuda"`).                                                        |
 | `insightface_model_pack`         | `"buffalo_l"`  | InsightFace model pack used by the face detection / recognition pipeline. One of `"buffalo_l"` or `"auraface"`. |
-| `cpu_int8`                       | `true`         | On the CPU, run the PixlStash tagger with int8 math: about 1.3 times faster, with less memory. A few tags close to their threshold can differ from full precision. Set to `false` for full precision. Has no effect on a GPU. |
+| `cpu_int8`                       | `true`         | On the CPU, run the PixlStash tagger with int8 math. It uses less memory. It is also about 1.3 times faster on a processor with VNNI instructions, such as AMD Zen 4 or 12th-generation Intel Core and newer. A few tags close to their threshold can differ from full precision. Set to `false` for full precision. Has no effect on a GPU. |
 
 #### Face model pack and licensing
 
@@ -733,6 +733,31 @@ python -m pixlstash.app --cleanup-missing-pictures
 </p>
 
 Detailed installation instructions on <a href="http://pixlstash.dev/upgrade.html">pixlstash.dev</a>.
+
+### After you update a pip install
+
+An update installs the CPU build of ONNX Runtime again. To keep using your GPU,
+run the two commands for [NVIDIA](#gpu-startup-fails-cudaexecutionprovider-unavailable)
+or [AMD](#face-extraction-and-wd14-on-an-amd-gpu-rocm-experimental) again after
+each update. The desktop app and the Docker images do not need this.
+
+pip also leaves behind the packages that PixlStash no longer uses. Versions
+before 2.3 installed PyTorch and other packages with it. On Linux they take about
+4 GB. This command removes them:
+
+```bash
+pip uninstall -y torch torchvision triton transformers accelerate bitsandbytes sentence-transformers open-clip-torch timm cuda-toolkit cuda-bindings cuda-pathfinder nvidia-cuda-cccl nvidia-cuda-cupti nvidia-cufft nvidia-cufile nvidia-cusolver nvidia-cusparse nvidia-cusparselt-cu13 nvidia-nccl-cu13 nvidia-nvjitlink nvidia-nvshmem-cu13 nvidia-nvtx
+```
+
+pip skips the names you do not have. Before you run it:
+
+- **Plugins:** a third-party plugin may still need PyTorch. If one stops working,
+  run `pip install torch torchvision`, or what the plugin's own page says.
+- **Other programs:** do not run it if other programs use the same Python
+  environment, because they may need these packages.
+- **NVIDIA GPU:** keep `nvidia-cublas`, `nvidia-cuda-nvrtc`, `nvidia-cuda-runtime`,
+  `nvidia-cudnn-cu13` and `nvidia-curand`. ONNX Runtime uses them. Without an
+  NVIDIA GPU you can remove them too. They take about 1.7 GB on Linux.
 
 ## Installing plugins
 
@@ -1280,15 +1305,18 @@ If startup reports that ONNX `CUDAExecutionProvider` is unavailable, you likely 
 Fix your environment:
 
 ```bash
-pip uninstall -y onnxruntime
-pip install 'onnxruntime-gpu[cuda,cudnn]'
+pip uninstall -y onnxruntime onnxruntime-gpu
+pip install "onnxruntime-gpu~=1.32.0" "nvidia-cuda-runtime~=13.0" "nvidia-cuda-nvrtc~=13.0" "nvidia-curand~=10.0" "nvidia-cudnn-cu13~=9.0"
 ```
-In some cases you may have to uninstall onnxruntime-gpu and reinstall it.
 
-The `[cuda,cudnn]` extras install CUDA's and cuDNN's libraries as Python
-packages. Without them, ONNX Runtime needs CUDA and cuDNN installed on the
-system. If startup reports that the CUDA provider cannot load its CUDA
-libraries, it names the one that is missing.
+Run both commands again after each update of PixlStash. The update installs the
+CPU build again, over the GPU build. Uninstall both packages, as shown: with
+only `onnxruntime` removed, pip does not install the GPU build again.
+
+The `nvidia-` packages hold CUDA's and cuDNN's libraries. Without them, ONNX
+Runtime needs CUDA and cuDNN installed on the system. If startup reports that
+the CUDA provider cannot load its CUDA libraries, it names the one that is
+missing.
 
 Verify providers:
 
@@ -1297,6 +1325,13 @@ python -c "import onnxruntime as ort; print(ort.get_available_providers())"
 ```
 
 Expected output should include `CUDAExecutionProvider`.
+
+This ONNX Runtime needs driver 580 or newer and a GTX 16, RTX 20 or newer card
+(compute capability 7.5) with at least 3 GB. On an older card, such as a GTX
+1080, or a smaller one, the models run on the CPU. JoyCaption still uses the GPU
+if the card has 8 GB or more and PixlStash's VRAM limit, in Settings → GPU &
+compute, is at least 6 GB. On an 8 GB card that leaves about 1 GB for the desktop
+and other programs. If they use more, JoyCaption waits.
 
 If you prefer CPU mode, set `"default_device": "cpu"` in `server-config.json`.
 
@@ -1314,11 +1349,12 @@ In a pip install, if MIGraphX is part of your ROCm install, the AMD build of
 ONNX Runtime does the same:
 
 ```bash
-pip uninstall -y onnxruntime
+pip uninstall -y onnxruntime onnxruntime-migraphx
 pip install onnxruntime-migraphx
 ```
 
-The startup log then names `MIGraphXExecutionProvider`.
+The startup log then names `MIGraphXExecutionProvider`. Run both commands again
+after each update of PixlStash.
 
 ### Import Folders and Reference Folders in Docker
 

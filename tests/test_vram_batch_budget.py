@@ -7,6 +7,7 @@ import pytest
 from pixlstash.inference.vram_budget import (
     MAX_CONCURRENT_GPU_IMAGES,
     ORT_ARENA_SHARE,
+    PIXLSTASH_TAGGER_CUDA_PER_ITEM_MB,
     VramBudget,
     WD14_BASE_MB,
     WD14_PER_ITEM_MB,
@@ -15,10 +16,20 @@ from pixlstash.inference.engine import (
     _MAX_CONCURRENT_BY_DEVICE,
     _MAX_CONCURRENT_CPU,
 )
+from pixlstash.inference.workflows.clip_embedding import ClipEmbeddingWorkflow
+from pixlstash.inference.workflows.face_embedding import FaceEmbeddingWorkflow
 from pixlstash.inference.workflows.tagging import TaggingWorkflow
+from pixlstash.resources import arbiter as arbiter_module
+from pixlstash.tagger_plugins import joycaption
+from pixlstash.tagger_plugins.clip_service import ClipService
+from pixlstash.tasks.face_extraction_task import FaceExtractionTask
 from pixlstash.tasks.missing_tag_finder import MissingTagFinder
+from pixlstash.tasks.prompt_match_task import PromptMatchTask
+from pixlstash.tasks.tag_prediction_backfill_task import TagPredictionBackfillTask
+from pixlstash.tasks.text_embedding_task import TextEmbeddingTask
 from pixlstash.utils.accelerator import normalise_device
 from pixlstash.utils.tag_reset_registry import TagResetRegistry
+from tests import arbiter_fakes
 
 
 class _FakeWD14Service:
@@ -33,7 +44,9 @@ class _FakeEngine:
     def __init__(self, vram_budget, wd14_service, device="cuda"):
         self.vram_budget = vram_budget
         self.wd14_service = wd14_service
+        self.pixlstash_tagger_service = SimpleNamespace(is_loaded=lambda: False)
         self.device = device
+        self.plugin_device = "cuda"
 
     def max_concurrent_images(self):
         """Mirror ``InferenceEngine.max_concurrent_images``.
@@ -134,6 +147,20 @@ def test_incremental_vram_estimate_is_below_full_estimate():
     assert incremental_estimate >= 256
 
 
+def test_a_tagger_batch_is_charged_what_it_was_sized_with():
+    """The lease asked for less than the figures that sized the batch."""
+    workflow = _build_workflow_for_budget_tests(
+        budget_mb=4096,
+        use_wd14=False,
+        use_pixlstash_tagger=True,
+    )
+    base_mb, per_item_mb = workflow._pixlstash_tagger_memory_model()
+    batch = workflow.effective_pixlstash_tagger_batch_size()
+
+    assert workflow.estimated_vram_mb(64) == base_mb + per_item_mb * batch
+    assert workflow.estimated_incremental_vram_mb(64) == per_item_mb * batch
+
+
 class _StubTagPlugin:
     """A third-party tag plugin that declares *mb_per_image* per picture."""
 
@@ -152,7 +179,7 @@ class _StubTagPlugin:
         return self._mb_per_image * image_count
 
 
-def _workflow_running(monkeypatch, plugin):
+def _workflow_running(monkeypatch, plugin, device="cuda"):
     monkeypatch.setattr(
         "pixlstash.tagger_plugins.registry.get_tagger_plugin_manager",
         lambda: SimpleNamespace(
@@ -160,7 +187,9 @@ def _workflow_running(monkeypatch, plugin):
         ),
     )
     return _build_workflow_for_budget_tests(
-        use_wd14=False, tagger_settings={"active_tag_plugin": plugin.name}
+        use_wd14=False,
+        device=device,
+        tagger_settings={"active_tag_plugin": plugin.name},
     )
 
 
@@ -172,12 +201,101 @@ def test_the_active_tag_plugin_is_charged_its_own_estimate(monkeypatch):
     assert workflow.estimated_vram_mb(image_count=64) == 4000
 
 
+@pytest.mark.parametrize("device", ["cuda", "cpu"])
+def test_models_on_the_cpu_are_not_charged_gpu_memory(monkeypatch, device):
+    """The NVIDIA card may still be there, too old for ONNX Runtime: a charge
+    would hold the task back until the card has room it does not use."""
+    monkeypatch.setattr(FaceExtractionTask, "_global_insightface_app", object())
+    on_device = SimpleNamespace(device=device)
+    engine = SimpleNamespace(
+        force_cpu=device == "cpu",
+        keep_models_in_memory=True,
+        face_embedding_workflow=None,
+    )
+    charges = [
+        _build_workflow_for_budget_tests(device=device).estimated_incremental_vram_mb(
+            4
+        ),
+        TextEmbeddingTask(None, on_device, []).estimated_vram_mb(),
+        PromptMatchTask(None, ClipService(device), []).estimated_vram_mb(),
+        FaceExtractionTask(None, engine, []).estimated_vram_mb(),
+    ]
+
+    assert [charge > 0 for charge in charges] == [device == "cuda"] * 4
+
+
+def test_clip_and_face_tasks_are_charged_the_model_they_still_have_to_load(
+    monkeypatch,
+):
+    """Measured on an NVIDIA card: CLIP takes 1147 MB and the face models 1031 MB.
+    They were charged 64 and 400, so a task started on a card without the room."""
+    clip = ClipService("cuda")
+    engine = SimpleNamespace(
+        device="cuda", force_cpu=False, keep_models_in_memory=True, clip_service=clip
+    )
+    engine.face_embedding_workflow = FaceEmbeddingWorkflow(engine)
+    pictures = ClipEmbeddingWorkflow(engine)
+    prompts = PromptMatchTask(None, clip, [])
+    faces = FaceExtractionTask(None, engine, [])
+    monkeypatch.setattr(FaceExtractionTask, "_global_insightface_app", None)
+
+    assert pictures.estimated_vram_mb(1) == prompts.estimated_vram_mb() == 1150
+    assert faces.estimated_vram_mb() == 1050
+
+    # Loaded, only a run is left to pay for, and 128 pictures run one by one.
+    clip._visual = clip._textual = clip._tokenizer = object()
+    monkeypatch.setattr(FaceExtractionTask, "_global_insightface_app", object())
+    assert pictures.estimated_vram_mb(128) == prompts.estimated_vram_mb() == 64
+    assert faces.estimated_vram_mb() == 300
+
+
+def test_a_tag_plugin_is_charged_though_the_models_run_on_the_cpu(monkeypatch):
+    plugin = _StubTagPlugin(mb_per_image=1000)
+    workflow = _workflow_running(monkeypatch, plugin, device="cpu")
+
+    assert workflow.estimated_incremental_vram_mb(image_count=64) == 4000
+
+
 def test_a_tag_plugin_that_declares_nothing_keeps_the_default_charge(monkeypatch):
     """The base class's 0 is no answer: the figures before plugins were asked."""
     workflow = _workflow_running(monkeypatch, _StubTagPlugin(mb_per_image=0))
 
     assert workflow.estimated_incremental_vram_mb(image_count=64) == 256
     assert workflow.estimated_vram_mb(image_count=64) == 1200
+
+    # The built-in tagger, still loaded, tags the face crops after the plugin.
+    workflow._engine.pixlstash_tagger_service.is_loaded = lambda: True
+    assert workflow.estimated_incremental_vram_mb(image_count=64) == 10 * 90
+
+
+def test_a_batch_tagged_by_hand_is_charged_for_the_tagger_it_names(monkeypatch):
+    """Not for the one in Settings, which may be a model of another size."""
+    in_settings = _workflow_running(monkeypatch, _StubTagPlugin(mb_per_image=1000))
+    assert in_settings.estimated_incremental_vram_mb(64, "wd14") == 10 * 220
+    assert (
+        in_settings.estimated_incremental_vram_mb(64, "pixlstash_tagger")
+        == 10 * PIXLSTASH_TAGGER_CUDA_PER_ITEM_MB
+    )
+
+    # The built-in taggers are on the CPU here, the plugin is not.
+    in_settings._engine.pixlstash_tagger_service.is_loaded = lambda: True
+    assert in_settings.quality_crop_vram_mb(64) == 10 * 90
+    in_settings._engine.device = "cpu"
+    assert in_settings.quality_crop_vram_mb(64) == 0
+    in_settings._tagger_settings = {"active_tag_plugin": "wd14"}
+    assert in_settings.estimated_incremental_vram_mb(64, "stub_tagger") == 4000
+
+
+@pytest.mark.parametrize(
+    "device, need_mb", [("cuda", 10 * PIXLSTASH_TAGGER_CUDA_PER_ITEM_MB), ("cpu", 0)]
+)
+def test_a_prediction_backfill_is_charged_for_the_pixlstash_tagger(device, need_mb):
+    """It asked for nothing, so it could start on a card that was full."""
+    workflow = _build_workflow_for_budget_tests(device=device)
+    pictures = [SimpleNamespace(id=i) for i in range(1, 65)]
+    task = TagPredictionBackfillTask(None, workflow, pictures)
+
+    assert task.estimated_vram_mb() == need_mb
 
 
 def test_a_tag_plugin_that_exits_while_sizing_a_batch_is_skipped(monkeypatch, caplog):
@@ -202,6 +320,32 @@ def test_a_tag_plugin_that_exits_while_sizing_a_batch_is_skipped(monkeypatch, ca
     with caplog.at_level(logging.ERROR):
         assert workflow.suggested_task_size() == 10
     assert "'stub_tagger'" in caplog.text
+
+
+def test_a_tag_task_stays_small_where_joycaption_tags_one_picture_at_a_time(
+    monkeypatch,
+):
+    """It held 64 pictures at a limit of 6 GB. A running tag task cannot be
+    stopped, so quitting waited for all of them."""
+    monkeypatch.setattr(arbiter_fakes, "TOTAL", 8188)
+    arb, _, _ = arbiter_fakes.make(thread=False)
+    arb.set_pixlstash_cap_gb(6)
+    monkeypatch.setattr(arbiter_module, "_arbiter", arb)
+    plugin = joycaption.JoyCaptionPlugin()
+    monkeypatch.setattr(
+        "pixlstash.tagger_plugins.registry.get_tagger_plugin_manager",
+        lambda: SimpleNamespace(get_all_plugins=lambda: [plugin]),
+    )
+    params = {"precision": "q4_k", "tag_batch_size": 4}
+    workflow = _build_workflow_for_budget_tests(
+        use_wd14=False,
+        tagger_settings={
+            "plugins": {"joycaption": {"enabled": True, "params": params}}
+        },
+    )
+
+    assert joycaption._tag_batch_size(params) == 1
+    assert workflow.suggested_task_size() == 4
 
 
 def test_missing_tags_finder_uses_suggested_task_size():

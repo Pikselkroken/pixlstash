@@ -2484,8 +2484,9 @@ def test_every_module_level_import_is_a_runtime_dependency():
     PyTorch's accelerate required it, so every install had it until PyTorch
     went: then the server could not start from a plain install, and the e2e
     job was the first to notice. Imports inside functions are left out (they
-    are optional packages installed on demand), and so is the AI Toolkit's
-    trainer hook, which runs in the toolkit's own environment.
+    are optional packages installed on demand). So are the AI Toolkit's trainer
+    hook and the ComfyUI nodes ``setup.py`` copies in: they run in the toolkit's
+    and in ComfyUI's own environment.
     """
     from importlib import metadata
 
@@ -2493,10 +2494,13 @@ def test_every_module_level_import_is_a_runtime_dependency():
 
     providers = metadata.packages_distributions()
     runtime = _runtime_distributions()
-    hook = PIXLSTASH_DIR / "training_plugins" / "ai_toolkit" / "trainer_hook"
+    runs_elsewhere = {
+        PIXLSTASH_DIR / "training_plugins" / "ai_toolkit" / "trainer_hook",
+        PIXLSTASH_DIR / "data" / "comfyui-pack",
+    }
     missing = defaultdict(set)
     for path in PIXLSTASH_DIR.rglob("*.py"):
-        if hook in path.parents:
+        if runs_elsewhere.intersection(path.parents):
             continue
         tree = ast.parse(path.read_text(encoding="utf-8"))
         for node in tree.body:

@@ -190,6 +190,14 @@ class BaseTask(ABC):
     def estimated_vram_mb(self) -> int:
         return 0
 
+    def loaded_vram_mb(self) -> int:
+        """The part of ``estimated_vram_mb`` that a loaded model holds already."""
+        return 0
+
+    def model_name(self) -> str:
+        """What a notice about this task calls the model it runs."""
+        return "A background task"
+
     def allow_cpu_spillover(self) -> bool:
         return False
 

@@ -377,8 +377,7 @@ class UnprocessableImageRegistry:
             self._active_cache = None
         logger.warning(
             "Unprocessable image: picture id=%s path=%s could not be decoded (%s); "
-            "skipping it for the rest of this server session (it will be retried "
-            "only if the file changes).",
+            "skipping it. A changed file is tried again.",
             pid,
             file_path,
             reason or "image could not be decoded",

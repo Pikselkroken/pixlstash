@@ -3,6 +3,8 @@
 PixlStash runs on exactly one GPU (G1). The owner picks it in Settings ›
 Compute, or leaves it on Auto, which takes a spare: a discrete GPU of at least
 ``MIN_SPARE_MB`` that ComfyUI is not on, so the two never share a card (G2).
+Auto passes over a card too old for the models while a newer one of that size
+is there.
 
 It is applied by visible devices and a restart (G3): before CUDA starts,
 ``CUDA_VISIBLE_DEVICES`` is set to the chosen GPU's UUID, so ONNX Runtime and
@@ -49,12 +51,17 @@ SETTING = "compute_gpu"
 COMFYUI_GPU = "comfyui_gpu_uuid"
 AUTO = "auto"
 
-#: The smallest card Auto takes as a spare.
-MIN_SPARE_MB = 4096
+#: The smallest card Auto takes as a spare, or in place of an older one.
+#: A little under 4 GB: some cards sold with 4 GB report less than 4096 MB.
+MIN_SPARE_MB = 4000
 
 #: Set by ``apply`` to the UUID it chose, so the running server can say which
 #: GPU it is on without asking CUDA.
 RESOLVED_ENV = "PIXLSTASH_GPU_UUID"
+
+#: The oldest compute capability a CUDA 13 build of ONNX Runtime has GPU code
+#: for (Turing, the GTX 16 and RTX 20 series).
+CUDA13_MIN_CAPABILITY = (7, 5)
 
 _MB = 1024 * 1024
 
@@ -63,8 +70,22 @@ def _text(value) -> str:
     return value.decode() if isinstance(value, bytes) else str(value)
 
 
+def compute_capability(nvml, handle) -> tuple[int, int] | None:
+    """The card's CUDA compute capability, or None where it cannot be read.
+
+    ``nvidia-smi``, which answers while the context is suspended, has no such
+    call, and the reading is only a hint, so its failure leaves the rest.
+    """
+    try:
+        major, minor = nvml.nvmlDeviceGetCudaComputeCapability(handle)
+        return int(major), int(minor)
+    except Exception as exc:
+        logger.debug("Could not read the card's compute capability: %s", exc)
+        return None
+
+
 def inventory(nvml=pynvml) -> list[dict]:
-    """Every NVIDIA GPU NVML lists: ``{uuid, name, vendor, total_mb, free_mb}``."""
+    """Every NVIDIA GPU NVML lists, with its name, memory and compute capability."""
     if nvml is None:
         return []
     try:
@@ -80,6 +101,7 @@ def inventory(nvml=pynvml) -> list[dict]:
                     "vendor": "nvidia",
                     "total_mb": int(memory.total) // _MB,
                     "free_mb": int(memory.free) // _MB,
+                    "compute_capability": compute_capability(nvml, handle),
                     # NVML never lists an integrated GPU.
                     "integrated": False,
                     "backend": "cu132",
@@ -102,7 +124,10 @@ def choose(
 
     A GPU named by *selected* that is still here wins. Auto takes the spare
     with the most memory, else the GPU with the most memory, which is then
-    shared with ComfyUI and arbitrated.
+    shared with ComfyUI and arbitrated. It takes a card older than
+    :data:`CUDA13_MIN_CAPABILITY`, where only JoyCaption uses the GPU, when no
+    newer one has ``MIN_SPARE_MB``. A card that does not say how old it is
+    counts as new enough.
     """
     if not gpus:
         return None, "No NVIDIA GPU was found."
@@ -118,9 +143,16 @@ def choose(
     if comfyui_uuid is None:
         # Never seen: ComfyUI's own default without --cuda-device is the first.
         comfyui_uuid = gpus[0]["uuid"]
-    spares = [
+    usable = [
         gpu
         for gpu in gpus
+        if gpu["total_mb"] >= MIN_SPARE_MB
+        and (gpu.get("compute_capability") or CUDA13_MIN_CAPABILITY)
+        >= CUDA13_MIN_CAPABILITY
+    ] or gpus
+    spares = [
+        gpu
+        for gpu in usable
         if gpu["uuid"] != comfyui_uuid
         and not gpu["integrated"]
         and gpu["total_mb"] >= MIN_SPARE_MB
@@ -131,7 +163,7 @@ def choose(
             f"Picks {_short(spare['name'])} ({spare['total_mb'] / 1024:.1f} GB), "
             "which nothing else is using."
         )
-    biggest = max(gpus, key=lambda gpu: gpu["total_mb"])
+    biggest = max(usable, key=lambda gpu: gpu["total_mb"])
     if len(gpus) == 1:
         return biggest["uuid"], (
             f"Shares the {_short(biggest['name'])} with ComfyUI; PixlStash waits "
@@ -139,7 +171,7 @@ def choose(
         )
     return biggest["uuid"], (
         f"Shares the {_short(biggest['name'])} with ComfyUI: no other GPU has "
-        f"{MIN_SPARE_MB // 1024} GB."
+        f"{MIN_SPARE_MB // 1000} GB and can run the models."
     )
 
 
@@ -170,8 +202,10 @@ def apply(path: str | None = None, nvml=pynvml) -> str | None:
     """Choose PixlStash's GPU and make it the only one CUDA will show.
 
     A ``CUDA_VISIBLE_DEVICES`` the owner set themselves always wins, and is
-    logged. With fewer than two GPUs there is nothing to choose and nothing is
-    set. Returns the UUID chosen, or None.
+    logged. A number in it then means the card ``nvidia-smi`` shows under that
+    number, unless the owner set ``CUDA_DEVICE_ORDER`` too. With fewer than two
+    GPUs there is nothing to choose and nothing is set. Returns the UUID chosen,
+    or None.
     """
     gpus = inventory(nvml)
     if len(gpus) < 2:
@@ -182,6 +216,9 @@ def apply(path: str | None = None, nvml=pynvml) -> str | None:
         return None
     own = os.environ.get("CUDA_VISIBLE_DEVICES")
     if own is not None:
+        # CUDA counts the fastest card first by default, and NVML, which
+        # measures the card, counts by PCI bus.
+        os.environ.setdefault("CUDA_DEVICE_ORDER", "PCI_BUS_ID")
         _note(
             logging.WARNING,
             f"CUDA_VISIBLE_DEVICES is set to {own!r}, so PixlStash uses that "

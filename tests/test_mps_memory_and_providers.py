@@ -47,6 +47,7 @@ from pixlstash.inference.vram_budget import (
 from pixlstash.inference.workflows.tagging import TaggingWorkflow
 import pixlstash.tagger_plugins.joycaption as jc
 import pixlstash.utils.system_utils as su
+from pixlstash.resources import ledger
 from pixlstash.startup_checks import StartupCheckOutcome, StartupChecks
 from pixlstash.utils import accelerator
 from pixlstash.utils.accelerator import (
@@ -403,10 +404,88 @@ def test_a_cuda_session_gets_its_cuda_libraries_loaded_first(
 ):
     """Torch does not load ``libcurand`` on Linux, and ORT cannot start without it."""
     calls = []
-    fake = types.SimpleNamespace(preload_dlls=lambda: calls.append("loaded"))
+    fake = types.SimpleNamespace(
+        preload_dlls=lambda directory=None: calls.append(directory)
+    )
     monkeypatch.setitem(sys.modules, "onnxruntime", fake)
     onnx_execution_providers(device, available)
-    assert len(calls) == loads
+    # "" is the nvidia wheels; the default can be an installed PyTorch's folder.
+    assert calls == [""] * loads
+
+
+@pytest.mark.parametrize(
+    ("capability", "cuda_version", "provider", "too_old"),
+    [
+        ((6, 1), "13.0", "CUDA", True),
+        # The CPU build: the CUDA 13 one would not help this card.
+        ((7, 0), "", "CPU", True),
+        # onnxruntime-gpu 1.26 has GPU code for these cards.
+        ((6, 1), "12.8", "CUDA", False),
+        ((7, 5), "13.0", "CUDA", False),
+        (None, "13.0", "CUDA", False),
+        # The models run on another GPU, so this card's age does not matter.
+        ((6, 1), "", "OpenVINO", False),
+        ((6, 1), "", "MIGraphX", False),
+    ],
+)
+def test_a_card_is_too_old_only_for_cuda_13(
+    monkeypatch, capability, cuda_version, provider, too_old
+):
+    fake = types.SimpleNamespace(
+        cuda_version=cuda_version,
+        get_available_providers=lambda: [f"{provider}ExecutionProvider"],
+    )
+    monkeypatch.setitem(sys.modules, "onnxruntime", fake)
+    host = Host(nvidia=(Gpu("GTX 1080", 8_000, 7_000, "GPU-a", capability),))
+
+    problem = accelerator.onnx_card_problem(host)
+
+    assert bool(problem) is too_old
+    if too_old:
+        assert "GTX 1080 is too old" in problem
+        assert "{}.{}, and 7.5 is needed".format(*capability) in problem
+
+
+@pytest.mark.parametrize(
+    ("total_mb", "provider", "too_small"),
+    [
+        (2_048, "CUDA", True),
+        (2_048, "CPU", True),
+        (4_096, "CUDA", False),
+        # The driver did not say.
+        (0, "CUDA", False),
+        # The models run on another GPU.
+        (2_048, "OpenVINO", False),
+    ],
+)
+def test_a_card_with_2_gb_is_too_small_for_the_models(
+    monkeypatch, total_mb, provider, too_small
+):
+    """The search model alone takes 1150 MB, and Florence-2 more than the card."""
+    fake = types.SimpleNamespace(cuda_version="12.8")
+    monkeypatch.setitem(sys.modules, "onnxruntime", fake)
+    available = [f"{provider}ExecutionProvider"]
+
+    host = Host(nvidia=(Gpu("GeForce MX450", total_mb, 0, "GPU-a", (7, 5)),))
+    problem = accelerator.onnx_card_problem(host, available)
+    assert problem == (
+        "GeForce MX450 has 2.0 GB of memory, and the models need 3 GB"
+        if too_small
+        else None
+    )
+    # An AMD card is not PixlStash's NVIDIA card, whatever its size.
+    amd = Host(amd=(Gpu("Radeon Graphics", 512),))
+    assert accelerator.onnx_card_problem(amd, available) is None
+
+
+def test_a_session_for_a_card_too_old_runs_on_the_cpu_and_says_so(monkeypatch, caplog):
+    """Such a session starts, and then every run of it fails."""
+    monkeypatch.setattr(accelerator, "onnx_card_problem", lambda: "GTX 1080 is too old")
+    providers = onnx_execution_providers(
+        CUDA, ["CUDAExecutionProvider", "CPUExecutionProvider"]
+    )
+    assert providers == ["CPUExecutionProvider"]
+    assert "GTX 1080 is too old. The model runs on the CPU." in caplog.text
 
 
 def test_an_onnx_runtime_without_preload_still_gets_cuda(monkeypatch, caplog):
@@ -420,7 +499,7 @@ def test_an_onnx_runtime_without_preload_still_gets_cuda(monkeypatch, caplog):
 
 
 def test_a_failed_preload_still_gets_cuda(monkeypatch, caplog):
-    def fail():
+    def fail(directory=None):
         raise OSError("libcurand.so.10: cannot open shared object file")
 
     monkeypatch.setitem(
@@ -574,7 +653,7 @@ def _workflow_on(device):
 
 
 def test_the_tagger_memory_model_follows_the_device():
-    """700 + 90n is a CUDA figure and was being charged on Apple Silicon."""
+    """The CUDA figures were being charged on Apple Silicon."""
     assert _workflow_on(MPS)._pixlstash_tagger_memory_model() == (
         PIXLSTASH_TAGGER_MPS_BASE_MB,
         PIXLSTASH_TAGGER_MPS_PER_ITEM_MB,
@@ -586,11 +665,13 @@ def test_the_tagger_memory_model_follows_the_device():
 
 
 def test_the_cuda_model_covers_the_float32_measurement():
-    """The tagger runs float32 on ONNX Runtime. Its arena grew by about 163 MiB
-    per 576 px picture on the CPU; a card adds the ~400 MiB CUDA context to the
-    345 MiB of float32 weights."""
-    assert PIXLSTASH_TAGGER_CUDA_BASE_MB >= 400 + 345
-    assert PIXLSTASH_TAGGER_CUDA_PER_ITEM_MB >= 163
+    """The process's peak in MiB for each batch size of 576 px pictures, on a
+    4 GB card with ONNX Runtime 1.32."""
+    for pictures, peak in {1: 881, 4: 1453, 7: 2029, 10: 2593, 14: 3347}.items():
+        assert (
+            PIXLSTASH_TAGGER_CUDA_BASE_MB + PIXLSTASH_TAGGER_CUDA_PER_ITEM_MB * pictures
+            >= peak
+        )
 
 
 def test_the_mps_model_covers_the_vit_estimate():
@@ -639,6 +720,18 @@ def test_joycaption_precision_help_is_plain_on_a_card(monkeypatch):
     assert "Q4_K needs about 6 GB" in help_text
 
 
+def test_joycaption_precision_help_names_the_vram_limit(monkeypatch):
+    """The limit that lets one picture at a time start, in the slider's steps."""
+    monkeypatch.setattr(jc, "is_apple_silicon", lambda: False)
+
+    help_text = jc._precision_help()
+    assert "VRAM limit to at least 6 GB for Q4_K." in help_text
+    assert "a limit of 10 GB, which only a card of 12 GB or more allows" in help_text
+    # On a Mac the limit does not hold the model back.
+    monkeypatch.setattr(jc, "is_apple_silicon", lambda: True)
+    assert "VRAM limit" not in jc._precision_help()
+
+
 def test_the_joycaption_warning_reaches_the_rendered_schema(monkeypatch):
     """A helper nothing calls is not a warning. Pin it to the real schema."""
     monkeypatch.setattr(jc, "is_apple_silicon", lambda: True)
@@ -647,6 +740,47 @@ def test_the_joycaption_warning_reaches_the_rendered_schema(monkeypatch):
     schema = jc.JoyCaptionPlugin().parameter_schema()
     precision = next(p for p in schema if p["name"] == "precision")
     assert "system RAM" in precision["description"]
+
+
+@pytest.mark.parametrize(
+    "ram_gb, precision, starts",
+    [(8, "q4_k", False), (16, "q4_k", True), (16, "q8_0", True)],
+)
+def test_joycaption_starts_only_on_a_mac_whose_gpu_can_hold_it(
+    monkeypatch, ram_gb, precision, starts
+):
+    """Refused before the download, and never because other apps are open."""
+
+    class _WouldLoad(Exception):
+        pass
+
+    def _load(files):
+        raise _WouldLoad
+
+    monkeypatch.setattr(accelerator.platform, "system", lambda: "Darwin")
+    monkeypatch.setattr(accelerator.platform, "machine", lambda: "arm64")
+    monkeypatch.setattr(accelerator, "physical_memory_mb", lambda: ram_gb * 1024)
+    monkeypatch.setattr(ledger, "ram", lambda: {"available_mb": 4096})
+    monkeypatch.setattr(jc, "_verified_gguf", _load)
+
+    expected = _WouldLoad if starts else RuntimeError
+    with pytest.raises(expected, match=None if starts else "GPU of this Mac"):
+        jc.JoyCaptionService(MPS, precision=precision)._init()
+
+
+def test_joycaption_takes_one_picture_at_a_time_on_a_mac_by_default(monkeypatch):
+    """Each picture more is 256 MiB more of the machine's only RAM."""
+    monkeypatch.setattr(jc, "is_apple_silicon", lambda: True)
+    plugin = jc.JoyCaptionPlugin()
+    started = []
+    plugin._service = types.SimpleNamespace(
+        is_loaded=lambda: False, ensure_ready=lambda **kw: started.append(kw["slots"])
+    )
+
+    assert plugin.default_params()["tag_batch_size"] == 1
+    plugin.init({})
+    plugin.init({"tag_batch_size": 4})
+    assert started == [1, 4]
 
 
 # ---------------------------------------------------------------------------
@@ -1178,7 +1312,10 @@ def test_a_provider_that_cannot_load_says_why(tmp_path, caplog):
     """What ``preload_dlls`` printed goes to the log; the loader's own error,
     which names the missing library, is the answer."""
 
-    def preload():
+    asked = []
+
+    def preload(directory=None):
+        asked.append(directory)
         print("Failed to load libcublasLt.so.13: not found")
 
     ort = _ort_package(tmp_path, provider_bytes=b"not a library", preload=preload)
@@ -1186,6 +1323,7 @@ def test_a_provider_that_cannot_load_says_why(tmp_path, caplog):
     with caplog.at_level("INFO"):
         reason = accelerator.load_cuda_libraries(ort)
 
+    assert asked == [""]
     assert reason and "libonnxruntime_providers_cuda.so" in reason
     assert "preload_dlls: Failed to load libcublasLt.so.13" in caplog.text
 
@@ -1200,7 +1338,7 @@ def test_a_provider_that_loads_is_ready_even_when_preloading_fails(tmp_path, cap
     with open(libm, "rb") as fh:
         library = fh.read()
 
-    def preload():
+    def preload(directory=None):
         raise RuntimeError("Invalid parameter of directory")
 
     ort = _ort_package(tmp_path, provider_bytes=library, preload=preload)

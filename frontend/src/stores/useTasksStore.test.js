@@ -542,6 +542,40 @@ describe("the GPU queue", () => {
     }
   });
 
+  it("tells a window once, however late it opens, that work can never fit", async () => {
+    const text = "JoyCaption needs a VRAM limit of at least 6 GB. The limit is 4 GB.";
+    const waits = (worker_type, said = text) => ({ worker_type, text: said });
+    const answer = (never_fits) => ({ resources: resourcesAnswer({ never_fits }) });
+    const store = await pollWith(answer([waits("DescriptionTask"), waits("TagTask")]));
+    const shown = useNoticeStore();
+    const again = async (never_fits) => {
+      const asked = getWorkerProgress.mock.calls.length;
+      getWorkerProgress.mockResolvedValue({ status: "success", workers: {}, process: {}, ...answer(never_fits) });
+      store.nudge();
+      await vi.waitFor(() => expect(getWorkerProgress.mock.calls.length).toBeGreaterThan(asked));
+      await flushPromises();
+    };
+    try {
+      expect(shown.notices).toEqual([expect.objectContaining({ level: "warning", text })]);
+      // The row says it for as long as the work waits; the notice does not.
+      shown.dismiss(shown.notices[0].id);
+      await again([waits("TagTask")]);
+      expect(shown.notices).toEqual([]);
+      expect(store.pixlstashEntry.children).toEqual([
+        expect.objectContaining({ workerKey: "TagTask", stopped: true, text }),
+      ]);
+      await again([]);
+      expect(store.pixlstashEntry).toBeNull();
+      await again([waits("TagTask")]);
+      expect(shown.notices).toEqual([]);
+      // Another limit, still too low, is news.
+      await again([waits("TagTask", "The limit is 5 GB.")]);
+      expect(shown.notices).toHaveLength(1);
+    } finally {
+      store.stopPolling();
+    }
+  });
+
   it("keeps a worker paused by two waiting runs as one task with both reasons", async () => {
     const paused = (by) => ({ worker_type: "FaceTask", caused_by: by, since: "2026-10-22T10:01:00Z", text: `Paused: making room for ${by}` });
     for (const workers of [{ FaceTask: { label: "Faces", current: 2, total: 9, running: false, active: true } }, {}]) {

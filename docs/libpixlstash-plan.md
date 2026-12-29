@@ -203,6 +203,12 @@ object, so that move stays open.
    the first file to the last result. Rust functions take file paths, not
    pixels: pixels from Python are copied in while the GIL is held. Plugins
    are the exception, and they take the GIL only for their own call.
+   The image embedding task has one more: a still that is 16-bit grey, CMYK
+   or transparent is turned to RGB in Python (`opaque_rgb`), because the
+   crate would give other colours than the picture shows. The file's header
+   decides this before the crate sees the picture, so it is no second try
+   after a refusal (rule 6). The exception ends when the crate does these
+   steps itself.
 6. **No fallback.** The native module is required (see "Shipping"). A
    picture Rust refuses is not handed to Pillow: it is judged by its error,
    as a picture Pillow refused was (step A, "Errors"). A fallback would keep
@@ -327,9 +333,21 @@ step B.
   clear by itself is tried again later, and anything else is held as
   undecodable until the file changes. A JPEG Pillow refuses but Rust opens
   is used.
-- Python writes a crash marker file with the batch's picture ids before
-  each call, and removes it after. On the next start the pictures in a
-  left-over marker are set aside, and the log names them.
+- The embedding task writes a crash marker, a small file in the library
+  folder that names the pictures, before each native call, and removes it
+  after. Python's `faulthandler` writes a crash of the server to `crash.log`
+  beside `server-config.json`. A marker left behind counts only if the same
+  run logged a crash after the call began, so a forced quit counts for
+  nothing. After a crash the pictures in the marker are read one at a time.
+  One that crashes PixlStash again then is set aside, and the log names it,
+  until its file or the version of a library that reads it changes:
+  libpixlstash, OpenCV, Pillow or pillow-heif.
+- The marker has limits. A Rust abort on Windows and, on Linux, a stack
+  overflow outside the main thread are not logged, so a picture that causes
+  one can still end PixlStash at every start. Two servers with one settings
+  folder share the log, so a crash of one can count for a read that was
+  forced to quit in the other. A log over 1 MB is emptied at the next start,
+  and a library that was not opened since the crash then misses it.
 - WebP is decoded in Rust, lossless, with alpha and animated too, so no
   WebP gate is needed. `image-webp` 0.2.5 built every Huffman group up to
   the highest one a picture names, so a 3.8 MB file of one pixel took about
@@ -347,12 +365,12 @@ step B.
 
 **Writes.** The tag task's writes do not change: they go through the ORM,
 so the flush hooks run. The image embedding task writes only columns the
-metadata hash skips, so it moves to Core `executemany` on the writer
-thread. That needs two statement shapes, since `aesthetic_score` is only
-set when there is one, and a `SELECT` of the ids that still exist, as
+metadata hash skips, so it uses Core `executemany` on the writer thread.
+One statement covers the batch: a picture without a new `aesthetic_score`
+keeps the one it has. A `SELECT` first finds the ids that still exist, as
 `smart_score_task.py` does, for `updated_ids`. The ORM path also filled an
 empty `metadata_hash` on the way. The Core path does not, which is fine:
-it is filled on demand. This write needs no Rust and can ship first.
+it is filled on demand. Done.
 
 **Shipping.** The module is required on every install. A server that
 cannot import it refuses to start and says why (rule 6).
@@ -699,5 +717,34 @@ The background task system:
     the GIL held for 9.4 % instead of 13.2 %, the longest writer-queue wait
     1.4 s instead of 5.3 s, and the backlog done in 21 minutes instead of
     24.
-  - Still to run: the same on a machine with a GPU, and on real pictures
-    (`--pictures-from`).
+- A run with a GPU and real pictures: 100 photos from COCO, three times, on a
+  laptop with an RTX 3050 Ti (4 GB), under WSL 2. Captions were off, because
+  the caption model leaves no room on this card. Each number is the median of
+  the three runs, with the lowest and the highest after it.
+  - Any thread held the GIL for 10.2 % of the backlog (9.9 to 10.4). Step C's
+    bucket held it for 1.1 % (1.0 to 1.3). It would be 3.3 % (3.2 to 3.5) if
+    every sample py-spy could not read was its own. The waiting thread was
+    1.2 ms late at the 95th percentile (0.8 to 2.1).
+  - A backlog took 268 s (260 to 299), and its last 60 s were the wait for
+    more work. Without that wait the shares are higher: 12.8 % (12.7 to 13.6)
+    for any thread. For step C's bucket, with every unread sample counted as
+    its own, it is 4.1 % (4.1 to 4.5).
+  - In all three runs the rule says step C is not needed.
+  - The largest holder was the tagger plugins, with 3.5 % (3.5 to 3.7).
+  - 78 of the 85 stalls over 100 ms came from three places: making an ONNX
+    Runtime session from a model in memory, reading the tagger's weights, and
+    the full `gc.collect()` in `ModelLifecycleManager.aggressive_unload`. The
+    longest stall was 0.8 s.
+  - Those three come back with every tag batch, and need not. The CPU copy of
+    the tagger should be kept for the next batch. `TagTask` writes the time of
+    its last use to the task instead of the class, so the copy looks idle
+    after any batch longer than 8 s. Then it is closed, and the next batch
+    loads it again. `DescriptionTask` has the same fault. Not fixed yet: a fix
+    must also free the copy after the last batch, because nothing else does.
+  - The limits: this is not yet the machine where the model is quick. The
+    GPU was busy for 3 to 9 % of the time, and all eight tag tasks were moved
+    to the CPU. The OCR and text embedding tasks never ran, because the GPU
+    had no room for them. Step C's bucket is the planning, and its queries
+    can take longer in a larger library. 100 pictures do not show that.
+  - Still to run: the same on a card with room for every model, with
+    captions, and in a large library.

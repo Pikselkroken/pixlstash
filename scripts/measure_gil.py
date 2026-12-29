@@ -17,7 +17,8 @@ The run has two phases:
 2. **backlog**: the planner is let go and works through the new pictures.
    A probe asks for a grid page, a search and a picture's details every two
    seconds, so the routes are timed during the backlog. The phase ends when
-   no task has finished for ``--idle-seconds``, or after ``--backlog-seconds``.
+   no task can run and none has finished for ``--idle-seconds`` (at least 15),
+   or after ``--backlog-seconds``.
 
 For each phase the report gives:
 
@@ -42,7 +43,9 @@ At the end it applies the plan's rule for step C: step C goes ahead only if
 its bucket (the planner, the finders and their writes) holds the GIL for
 more than 25 % of the backlog's wall time, or the waiting thread is late by
 more than 20 ms at the 95th percentile and that bucket is the largest
-holder.
+holder. That share can be too low: it leaves out the samples py-spy could not
+read, and the wall time includes the wait at the end. The verdict is "too close
+to call" if only the highest share it can be meets the rule.
 
 It writes ``report.md`` and ``report.json`` to ``--out``, with py-spy's raw
 samples and the server's log beside them. Pictures are made up (gradients,
@@ -99,6 +102,8 @@ WATCHDOG = Path(__file__).resolve().with_name("gil_watchdog.py")
 HEARTBEAT = struct.Struct("d")
 # One frame of ``py-spy record --format raw``: ``function (file:line)``.
 FRAME = re.compile(r"^(?P<function>.*) \((?P<file>.*):(?P<line>\d+)\)$")
+# The samples ``py-spy record`` could not read, from the last line it prints.
+UNREAD = re.compile(r"Samples: \d+ Errors: (\d+)")
 # Linux prctl: let any process of this user read this one (Yama ptrace_scope).
 PR_SET_PTRACER = 0x59616D61
 PR_SET_PTRACER_ANY = ctypes.c_ulong(-1).value
@@ -231,8 +236,11 @@ def _run(
         planner.release(HOLD_OWNER)
         with _Phase("backlog", out, py_spy, args, waiter) as phase:
             probe.start()
-            _wait_for_backlog(finished, args.idle_seconds, args.backlog_seconds)
+            ending = _wait_for_backlog(
+                planner, runner, finished, args.idle_seconds, args.backlog_seconds
+            )
             probe.stop()
+        phase.result.update(ending)
         phase.result["writes"] = writes.summary()
         phase.result["gc"] = collections.summary(phase.result["wall_s"])
         phase.result["routes"] = probe.summary()
@@ -348,13 +356,31 @@ def _import(client: TestClient, pictures: list[Path]) -> None:
         logger.info("imported %d of %d pictures", start + len(batch), len(pictures))
 
 
-def _wait_for_backlog(finished, idle_seconds: float, backlog_seconds: float) -> None:
+def _wait_for_backlog(
+    planner, runner, finished, idle_seconds: float, backlog_seconds: float
+) -> dict:
+    # A task the GPU had no room for is tried again within this time.
+    idle_seconds = max(idle_seconds, runner.VRAM_REQUEUE_MAX_S)
     started = time.monotonic()
-    while time.monotonic() - started < backlog_seconds:
-        if time.monotonic() - finished.last > idle_seconds:
-            return
+    running = False
+    while True:
+        with runner._active_task_lock:
+            refused = {i: str(task.type) for i, (_, task) in runner._requeued.items()}
+        with planner._lock:
+            planned = set(planner._finder_by_task_id)
+        # The planner lets go of a task just before ``finished`` hears of it.
+        ran, running = running, bool(planned - refused.keys())
+        now = time.monotonic()
+        idle_s = 0.0 if running or ran else now - finished.last
+        if idle_s > idle_seconds or now - started >= backlog_seconds:
+            return {
+                "cut_off": running,
+                "waiting_for_gpu": sorted(
+                    {refused[i] for i in planned & refused.keys()}
+                ),
+                "idle_s": round(idle_s, 1),
+            }
         time.sleep(1.0)
-    logger.info("the backlog was cut off after %.0f s", backlog_seconds)
 
 
 class _Finished:
@@ -700,6 +726,8 @@ class _Phase:
     def __enter__(self):
         self.process = None
         if self.sampled:
+            # Not a pipe: nobody reads one until the end, and a full one stops py-spy.
+            self.messages = open(self.samples.with_suffix(".log"), "w+")
             self.process = subprocess.Popen(
                 [
                     self.py_spy,
@@ -716,7 +744,7 @@ class _Phase:
                     "--pid",
                     str(os.getpid()),
                 ],
-                stdout=subprocess.DEVNULL,
+                stdout=self.messages,
                 stderr=subprocess.PIPE,
                 text=True,
             )
@@ -749,6 +777,12 @@ class _Phase:
             if not self.samples.exists():
                 raise SystemExit(f"py-spy wrote no samples: {errors[-2000:]}")
             self.result["gil"] = _gil_shares(self.samples, wall)
+            with self.messages:
+                self.messages.seek(0)
+                unread = UNREAD.search(self.messages.read())
+            if unread is None:
+                raise SystemExit(f"py-spy printed no sample count: {errors[-2000:]}")
+            self.result["unread"] = round(int(unread[1]) / (wall * SAMPLE_RATE_HZ), 4)
             dumps = _stall_dumps(self.stall_dumps, self.started_at, time.time())
             for stall, (woke, late) in zip(self.result["stalls"], stalls):
                 stall["held_by"] = _held_by(dumps, woke - late - WAIT_SLEEP_S, woke)
@@ -905,9 +939,17 @@ def _percentiles(values: list[float]) -> dict:
 
 
 def _rule(backlog: dict) -> dict:
+    notes = ""
+    if backlog["cut_off"]:
+        notes += "; the backlog was cut off with work left"
+    if backlog["waiting_for_gpu"]:
+        notes += (
+            f"; {', '.join(backlog['waiting_for_gpu'])} did not run for lack of GPU "
+            "memory, nor did the work that depends on it"
+        )
     gil = backlog.get("gil")
     if gil is None:
-        return {"verdict": "not judged: no GIL samples (--no-py-spy)"}
+        return {"verdict": f"not judged: no GIL samples (--no-py-spy){notes}"}
     step_c = sum(gil.get(bucket, 0.0) for bucket in STEP_C_BUCKETS)
     holders = {k: v for k, v in gil.items() if k != "any holder"}
     others = max(
@@ -916,15 +958,24 @@ def _rule(backlog: dict) -> dict:
     late_p95 = backlog["waiter_late_s"].get("p95", 0.0)
     share_rule = step_c > RULE_SHARE
     wait_rule = late_p95 > RULE_LATE_P95_S and step_c >= others
+    # Every unread sample may be step C's, and nothing held the GIL while idle.
+    highest = step_c + backlog["unread"]
+    working_s = max(backlog["wall_s"] - backlog["idle_s"], 0.1)
+    at_most = highest * backlog["wall_s"] / working_s
+    if share_rule or wait_rule:
+        verdict = "step C goes ahead"
+    elif at_most > RULE_SHARE or (late_p95 > RULE_LATE_P95_S and highest >= others):
+        verdict = "too close to call"
+    else:
+        verdict = "step C is not needed"
     return {
         "step_c_share": round(step_c, 4),
+        "step_c_share_at_most": round(at_most, 4),
         "waiter_late_p95_s": late_p95,
         "largest_other_bucket_share": round(others, 4),
         "share_over_25_percent": share_rule,
         "late_over_20_ms_and_step_c_largest": wait_rule,
-        "verdict": "step C goes ahead"
-        if share_rule or wait_rule
-        else "step C is not needed",
+        "verdict": verdict + notes,
     }
 
 
@@ -937,6 +988,8 @@ def _markdown(report: dict) -> str:
     ]
     for name, phase in report["phases"].items():
         lines += [f"## {name}", "", f"Wall time: {phase['wall_s']} s", ""]
+        if "idle_s" in phase:
+            lines += [f"The last {phase['idle_s']} s were the wait for more work.", ""]
         late = phase["waiter_late_s"]
         if late.get("n"):
             lines += [
@@ -963,7 +1016,10 @@ def _markdown(report: dict) -> str:
             lines += [
                 f"| {bucket} | {share:.1%} |" for bucket, share in phase["gil"].items()
             ]
-            lines.append("")
+            lines += [
+                f"| not known: py-spy could not read it | {phase['unread']:.1%} |",
+                "",
+            ]
         collected = phase.get("gc", {}).get("generations", {})
         if collected:
             lines += [

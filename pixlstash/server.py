@@ -1431,9 +1431,9 @@ class Server(
         Args:
             workers: ``False`` builds a vault that can never run background
                 work, whatever the server config says. It is how a library
-                other than the active one is opened to receive pictures:
-                closing a worker-capable vault releases the shared detection
-                and embedding models out from under the active library's tasks.
+                other than the active one is opened to receive pictures: only
+                the active library runs tasks. The models all libraries share
+                stay loaded when it closes, as for any vault never started.
         """
         startup_forced_cpu = self._startup_check_report.get("forced_cpu", False)
         force_cpu = (

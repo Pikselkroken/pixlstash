@@ -515,6 +515,25 @@ describe("Which GPU PixlStash uses", () => {
     }
   });
 
+  // A card sold as 8 GB often reports slightly less, for example 8188 MB.
+  it.each([
+    [5.99, 4],
+    [6, 4],
+    [7.99, 6],
+    [8, 6],
+  ])("on a card that reports %s GB, the VRAM limit goes up to %s GB", async (total, max) => {
+    // A stored limit above the maximum would raise the maximum.
+    compute.getUserConfig.mockResolvedValue({ max_vram_gb: 2 });
+    apiClient.get.mockResolvedValue({ data: { process: { vram_total_gb: total } } });
+    try {
+      const wrapper = mount(ComputeSection, { props: { view: "compute" } });
+      await flushPromises();
+      expect(wrapper.find(".vram-meta").text()).toBe(`max ${max} GB`);
+    } finally {
+      apiClient.get.mockReset().mockResolvedValue({ data: {} });
+    }
+  });
+
   it("writes the run-alone switch through the user config", async () => {
     const wrapper = mount(ComputeSection, { props: { view: "compute" } });
     await flushPromises();

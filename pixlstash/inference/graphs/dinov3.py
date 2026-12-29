@@ -39,7 +39,12 @@ from pixlstash.inference.graphs.builder import (
     session,
 )
 from pixlstash.inference.graphs.dinov3_rotation import ROTATION_SEED, rotated_weights
-from pixlstash.utils.accelerator import SHAPE_COMPILING_PROVIDERS, runs_on_cpu
+from pixlstash.utils.accelerator import (
+    SHAPE_COMPILING_PROVIDERS,
+    exact_arena_growth,
+    runs_on_cpu,
+    shrink_after_run,
+)
 
 #: The trainer's normalisation (torchvision's ImageNet values).
 IMAGE_MEAN = np.array([0.485, 0.456, 0.406], dtype=np.float32)
@@ -123,7 +128,13 @@ class Dinov3Tagger:
             )
             self._fixed_providers = [_provider_name(p) for p in providers]
         else:
-            self._session = session(proto, providers, _options(providers))
+            # Local import: see backend_architecture §3, "ML import discipline".
+            import onnxruntime as ort
+
+            self._session = session(
+                proto, exact_arena_growth(providers), _options(providers)
+            )
+            self._run_options = shrink_after_run(ort, self._session)
 
     @classmethod
     def from_files(
@@ -218,7 +229,7 @@ class Dinov3Tagger:
     def _run(self, outputs: list[str], values: np.ndarray) -> list[np.ndarray]:
         feed = self._feed(values)
         if self._fixed is None:
-            return self._session.run(outputs, feed)
+            return self._session.run(outputs, feed, self._run_options)
         height, width = values.shape[-2:]
         return self._fixed_session(height, width, len(values)).run(outputs, feed)
 
@@ -612,13 +623,24 @@ def _provider_name(provider) -> str:
 
 
 def _options(providers: list):
-    """``SessionOptions`` for the CPU's memory, or ``None`` on a device."""
-    if not runs_on_cpu(providers):
+    """``SessionOptions`` for the memory of the CPU or a CUDA card, else ``None``.
+
+    On CUDA the memory pattern is off. ONNX Runtime looks a pattern up by the
+    XOR of all input sizes, where a square picture's two sides cancel out. So
+    the face crops got the full pictures' pattern and took its memory beside
+    their own: 1488 MB for seven crops of 320 px, against 242 MB without it.
+    The full pictures need the same memory and time either way.
+    """
+    cuda = _provider_name(providers[0]) == "CUDAExecutionProvider"
+    if not (cuda or runs_on_cpu(providers)):
         return None
     # Local import: see backend_architecture §3, "ML import discipline".
     import onnxruntime as ort
 
     options = ort.SessionOptions()
+    if cuda:
+        options.enable_mem_pattern = False
+        return options
     options.enable_cpu_mem_arena = False
     options.add_session_config_entry("session.disable_prepacking", "1")
     return options

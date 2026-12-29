@@ -36,6 +36,11 @@ class TextEmbeddingWorkflow:
     def __init__(self, engine: "InferenceEngine") -> None:
         self._engine = engine
 
+    @property
+    def device(self) -> str:
+        """Current inference device (``"cuda"``, ``"mps"`` or ``"cpu"``)."""
+        return self._engine.device
+
     def encode(self, pictures: list) -> list:
         """Generate SBERT embeddings for a list of picture-like objects.
 

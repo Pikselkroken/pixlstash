@@ -556,7 +556,9 @@ def test_wd14_no_longer_drops_tags_of_its_own(tmp_path):
     service._general_tags = ["male_focus", "solo", "meme", "1girl"]
     service._input_name = "input"
     service._ort_sess = SimpleNamespace(
-        run=lambda _outputs, _feeds: [np.array([[0.0] * 4 + [0.99, 0.98, 0.97, 0.1]])]
+        run=lambda _outputs, _feeds, _options: [
+            np.array([[0.0] * 4 + [0.99, 0.98, 0.97, 0.1]])
+        ]
     )
 
     result = service._run_batch([("/tmp/a.png", np.zeros((448, 448, 3)))])

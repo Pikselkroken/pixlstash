@@ -1,6 +1,15 @@
 import assert from 'node:assert/strict';
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { describe, it } from 'node:test';
-import { detectHardware, driverRunsCuda13, gpuUpgrades, Hardware } from '../src/backend/HardwareDetector';
+import {
+  anyCardRunsCuda13,
+  detectHardware,
+  driverRunsCuda13,
+  gpuUpgrades,
+  Hardware,
+} from '../src/backend/HardwareDetector';
 import { ACCEL_LABELS } from '../src/config';
 
 /**
@@ -93,6 +102,63 @@ describe('driverRunsCuda13', () => {
     assert.equal(driverRunsCuda13(''), true);
     assert.equal(driverRunsCuda13('[N/A]'), true);
   });
+});
+
+describe('anyCardRunsCuda13', () => {
+  it('withholds the download when every card is older than compute capability 7.5', () => {
+    assert.equal(anyCardRunsCuda13('6.1\n'), false); // GTX 10
+    assert.equal(anyCardRunsCuda13('5.2\r\n7.0\r\n'), false); // GTX 900 and Titan V
+  });
+
+  it('withholds it unless one card is both new enough and has 3 GB', () => {
+    assert.equal(anyCardRunsCuda13('7.5, 2048 MiB\n'), false);
+    assert.equal(anyCardRunsCuda13('6.1, 11264 MiB\r\n7.5, 2048 MiB\r\n'), false);
+    assert.equal(anyCardRunsCuda13('7.5, 3000 MiB\n'), true); // the backend's own limit
+    assert.equal(anyCardRunsCuda13('7.5, 2048 MiB\n8.6, 12288 MiB\n'), true);
+  });
+
+  it('offers it when one card is new enough, whichever nvidia-smi lists first', () => {
+    assert.equal(anyCardRunsCuda13('7.5\n'), true);
+    assert.equal(anyCardRunsCuda13('6.1\n12.0\n'), true);
+  });
+
+  it('offers it when the value is unreadable rather than hiding the GPU', () => {
+    assert.equal(anyCardRunsCuda13(''), true);
+    assert.equal(anyCardRunsCuda13('[N/A]\n'), true);
+    assert.equal(anyCardRunsCuda13('12.1, [N/A]\n'), true);
+  });
+});
+
+describe('detectHardware reads the age and memory of an NVIDIA card', () => {
+  // The probe runs whatever nvidia-smi is on PATH, so a script stands in for it.
+  // cu128 is never offered; it sends JoyCaption to the GPU, where it needs a
+  // 8 GB card. On a smaller one it would wait for ever, so the CPU runs it.
+  for (const [name, card, expected] of [
+    ['NVIDIA GeForce GTX 1080', 'echo "6.1, 8192 MiB"', ['cu128', 'cpu']],
+    ['NVIDIA GeForce GTX 1060', 'echo "6.1, 6144 MiB"', ['cpu']],
+    ['NVIDIA T400', 'echo "7.5, 2048 MiB"', ['cpu']],
+    ['card of unknown size', 'echo "6.1, [N/A]"', ['cu128', 'cpu']],
+    ['card that nvidia-smi cannot describe', 'exit 1', ['cu132', 'cpu']],
+  ] as const) {
+    it(`lists ${expected.join(' and ')} for the ${name}`, { skip: process.platform !== 'linux' }, async () => {
+      const dir = mkdtempSync(join(tmpdir(), 'pixlstash-nvidia-smi-'));
+      const path = process.env.PATH;
+      try {
+        writeFileSync(
+          join(dir, 'nvidia-smi'),
+          `#!/bin/sh\ncase "$1" in\n*compute_cap,memory.total*) ${card} ;;\n*name,driver_version*) echo "${name}, 580.65.06" ;;\n*) exit 1 ;;\nesac\n`,
+          { mode: 0o755 },
+        );
+        process.env.PATH = `${dir}:${path}`;
+        const hw = await detectHardware(null, () => null, async () => null);
+        assert.equal(hw.gpuName, name);
+        assert.deepEqual(hw.accelerators, expected);
+      } finally {
+        process.env.PATH = path;
+        rmSync(dir, { recursive: true, force: true });
+      }
+    });
+  }
 });
 
 describe('gpuUpgrades', () => {

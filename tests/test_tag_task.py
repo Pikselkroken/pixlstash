@@ -26,6 +26,7 @@ from pixlstash.task_runner import TaskCancelledError
 from pixlstash.tasks import missing_tag_finder
 from pixlstash.tasks.missing_tag_finder import MissingTagFinder
 from pixlstash.tasks.tag_task import TagTask
+from pixlstash.utils.tag_reset_registry import TagResetRegistry
 from pixlstash.utils.unprocessable_image_registry import UnprocessableImageRegistry
 from tests.utils import named_pipe
 
@@ -382,6 +383,7 @@ def _prediction_task(db, workflow, pictures):
     task._preloaded_crops = {}
     task._preload_key = None
     task._preload_cancel = threading.Event()
+    task._cancel_event = threading.Event()
     task.on_queued = lambda: None
     return task
 
@@ -811,6 +813,104 @@ def test_a_tag_task_reports_the_pictures_its_tagger_failed_on(tmp_path):
     assert task._run_task()["deferred"] == [2], (
         "a picture on an unplugged drive waits for the drive, not for a restart"
     )
+
+
+def test_a_stopped_tag_task_leaves_the_rest_of_its_pictures_for_later(tmp_path):
+    """Wrong if a stop waits for the whole batch, or if a picture the tagger did
+    not reach loses its request for tags: after "Reset tags" it has no others."""
+    engine = _make_engine(tmp_path)
+    with Session(engine) as session:
+        for picture_id in range(1, 5):
+            path = _png(tmp_path, f"{picture_id}.png")
+            session.add(Picture(id=picture_id, file_path=str(path)))
+            session.add(Face(picture_id=picture_id, face_index=-1))
+            session.add(Tag(picture_id=picture_id, tag="__tag:acme_tagger"))
+        session.add(Tag(picture_id=2, tag="by hand"))
+        session.commit()
+
+    class _Db:
+        image_root = str(tmp_path)
+        unprocessable_images = UnprocessableImageRegistry()
+        tag_resets = TagResetRegistry()
+
+        def run_task(self, fn, *args, priority=None):
+            with Session(engine) as session:
+                return fn(session, *args)
+
+        run_immediate_read_task = run_task
+
+    class _StoppedWorkflow(_PluginWorkflow):
+        def suggested_task_size(self):
+            return 4
+
+        def tag_images(
+            self, image_paths, stop_event=None, out_failed_paths=None, **_kwargs
+        ):
+            task.on_cancel()  # what the runner does to a running task
+            if stop_event is None or not stop_event.is_set():
+                return {path: ["cat"] for path in image_paths}
+            # The ways a plugin can say that it did not reach a picture. Only
+            # the first is documented: the path is not in the answer.
+            tagged, _left_out, empty, failed = image_paths
+            out_failed_paths.add(failed)
+            return {tagged: ["cat"], empty: []}
+
+        def tag_quality_crops(self, items, **_kwargs):
+            self.crops = [key for key, _crop in items]
+            return {}
+
+    workflow = _StoppedWorkflow()
+    inference = SimpleNamespace(
+        tagger_settings={"active_tag_plugin": "wd14"}, tagging_workflow=workflow
+    )
+    finder = MissingTagFinder(_Db(), engine_getter=lambda: inference)
+    task = finder.find_task()
+    assert task.params["picture_ids"] == [1, 2, 3, 4]
+    task.on_queued()
+    task.run()
+
+    with Session(engine) as session:
+        tags = {picture_id: set() for picture_id in range(1, 5)}
+        for tag in session.exec(select(Tag)):
+            tags[tag.picture_id].add(tag.tag)
+    assert tags == {
+        1: {"cat"},
+        2: {"__tag:acme_tagger", "by hand"},
+        3: {"__tag:acme_tagger"},
+        4: {"__tag:acme_tagger"},
+    }
+    assert workflow.crops == [f"{tmp_path / '1.png'}#centre"]
+    finder.on_task_complete(task, None)
+    assert finder.find_task().params["picture_ids"] == [2, 3, 4]
+
+    task.on_queued()
+    assert not task._cancel_event.is_set(), "a task queued again is a fresh run"
+
+
+@pytest.mark.parametrize("tagger", ["wd14", "pixlstash_tagger"])
+def test_a_built_in_tagger_finishes_its_batch_when_the_task_is_stopped(
+    tmp_path, tagger
+):
+    """Wrong if it gets the stop event: WD14 answers a stop with nothing, so the
+    pictures it had finished would be tagged a second time."""
+    seen = []
+
+    class _BuiltInWorkflow(_PluginWorkflow):
+        def active_plugin_name(self, engine_override=None):
+            return tagger
+
+        def tag_images(self, image_paths, stop_event=None, **_kwargs):
+            seen.append(stop_event)
+            return {path: [] for path in image_paths}
+
+    db = _PredictionDb(str(tmp_path), [1])
+    picture = Picture(id=1, file_path=str(_png(tmp_path, "one.png")))
+    task = _prediction_task(db, _BuiltInWorkflow(), [picture])
+    task._cancel_event.set()
+    task._tag_pictures_batch()
+
+    assert seen == [None]
+    assert [update["pic_id"] for update in db.tag_payloads] == [1]
 
 
 def test_a_tag_task_names_the_tagger_it_runs_when_the_settings_change():

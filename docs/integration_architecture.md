@@ -3116,12 +3116,13 @@ PixlStash admits the GPU work it starts against the card's measured free memory 
            warnings: [{code, text}], comfyui_clear, waiting_reason}],
  comfyui: {device, held_mb, idle, jobs} | null,
  preempted: [{worker_type, caused_by, since, text}],
+ never_fits: [{worker_type, text}],
  summary: {state: idle | running | waiting, headline}}
 ```
 
 `reserved_by` splits `reserved_mb` by tenant (reservations not yet grown into); the GPU bars (Tasks tab, Run anyway dialog) draw each in its tenant's colour, paler, and only the rest as spare.
 
-PixlStash's own tasks appear as `light` leases (one per running GPU task, `worker_type` set; `on_cpu: true` for one that spilled to the CPU) and never wait. `preempted` lists work paused to make room until the lease that caused it is granted.
+PixlStash's own tasks appear as `light` leases (one per running GPU task, `worker_type` set; `on_cpu: true` for one that spilled to the CPU) and never wait. `preempted` lists work paused to make room until the lease that caused it is granted. `never_fits` lists each waiting task that needs more than the VRAM limit or the card itself, for as long as that holds; `text` names the model and what helps. The SPA draws it on the worker's row and shows each `text` as a warning notice once per window.
 
 `resources` sits beside the response's older `process` block, which it does not replace. `process` is this process's usage (`vram_used_gb`, `vram_total_gb`, `vram_percent`, null without a GPU), and the VRAM limit slider in Settings › GPU & compute reads its upper bound from `process.vram_total_gb`.
 

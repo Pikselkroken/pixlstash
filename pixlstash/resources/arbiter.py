@@ -23,6 +23,7 @@ arithmetic, the reclaim ladder and the reasons a lease waits.
 from __future__ import annotations
 
 import itertools
+import math
 import threading
 import time
 import uuid
@@ -129,6 +130,9 @@ class Lease:
     kind: LeaseKind
     device: str | None
     need_mb: int = 0
+    #: What the task's model holds on the card already. Beside ``need_mb``:
+    #: shown as held and counted against the VRAM limit, never asked for again.
+    loaded_mb: int = 0
     ram_mb: int = 0
     worker_type: str | None = None
     run_id: str | None = None
@@ -277,6 +281,8 @@ class ResourceArbiter:
         self._pixlstash_cap_mb: int | None = None
         self._baseline: dict[tuple[Tenant, str], int] = {}
         self._preempted: list[dict] = []
+        # Task id -> what it can never get the memory for (note_never_fits).
+        self._never_fits: dict[str, dict] = {}
         self._devices: list[DeviceReading] = []
         self._ram_now = {"total_mb": 0, "available_mb": 0}
         self._pixlstash_usage: int | None = None
@@ -417,18 +423,24 @@ class ResourceArbiter:
         worker_type: str | None = None,
         urgent: bool = False,
         ram_mb: int = 0,
+        fresh: bool = False,
+        loaded_mb: int = 0,
     ) -> Lease | None:
         """A PixlStash task's lease, decided now: granted, or None if refused.
 
         Never queued. A refused task spills to the CPU or is tried again later.
+        *fresh* reads the card again, right after models were unloaded.
+        *loaded_mb* is the part of *need_mb* that is on the card already.
         """
         need = max(0, int(need_mb))
+        loaded = min(need, max(0, int(loaded_mb)))
         lease = Lease(
             tenant=Tenant.PIXLSTASH,
             label=label,
             kind=LeaseKind.LIGHT,
             device=None,
-            need_mb=need,
+            need_mb=need - loaded,
+            loaded_mb=loaded,
             ram_mb=ram_mb,
             worker_type=worker_type,
             urgent=urgent,
@@ -437,7 +449,7 @@ class ResourceArbiter:
         if not self._pixlstash_on_gpu:
             lease.on_cpu = True
             return self._admit_light(lease, "PixlStash runs on the CPU")
-        self._refresh(cached=True, probes=False)
+        self._refresh(cached=not fresh, probes=False)
         with self._lock:
             lease.device = self._tenant_device(Tenant.PIXLSTASH)
             if lease.device is None:
@@ -450,15 +462,81 @@ class ResourceArbiter:
                 return None
             refusal = self._light_refusal_locked(lease)
             if refusal is not None and self.enforcing:
-                logger.debug("Refused GPU memory to %s: %s", label, refusal)
+                logger.debug("Refused GPU memory to %s: %s", label, refusal[1])
                 return None
             if refusal is not None:
                 logger.info(
                     "Would have refused GPU memory to %s (%s); not enforcing",
                     label,
-                    refusal,
+                    refusal[1],
                 )
             return self._admit_light(lease, "fits")
+
+    def why_refused(
+        self, need_mb: int, urgent: bool = False, loaded_mb: int = 0
+    ) -> tuple[str, str] | None:
+        """Why ``try_light`` refuses *need_mb* now, as ``(code, text)``, or None.
+
+        ``vram`` is the one that unloading PixlStash's own models can end.
+        """
+        loaded = min(need_mb, loaded_mb)
+        with self._lock:
+            if self._checkpoint.suspended():
+                return "suspended", "CUDA is suspended"
+            return self._light_refusal_locked(
+                Lease(
+                    tenant=Tenant.PIXLSTASH,
+                    label="",
+                    kind=LeaseKind.LIGHT,
+                    device=self._tenant_device(Tenant.PIXLSTASH),
+                    need_mb=need_mb - loaded,
+                    loaded_mb=loaded,
+                    urgent=urgent,
+                )
+            )
+
+    def never_fits(self, need_mb: int) -> str | None:
+        """Why no wait gets a PixlStash task *need_mb*, or None if one can.
+
+        Asked of the card and the VRAM limit, not of what is free now. The text
+        goes on from the name of the model, and says what helps.
+        """
+        with self._lock:
+            # From the ledger: a model can load before the first admission pass.
+            reading = self._ledger.device(self._tenant_device(Tenant.PIXLSTASH))
+        if not self.enforcing or reading is None or not reading.measurable:
+            return None
+        most_mb = reading.total_mb - safety_margin_mb(reading.total_mb)
+        if need_mb > most_mb:
+            return (
+                f"needs {_gb(need_mb)} of GPU memory. PixlStash can use at most "
+                f"{_gb(most_mb)} of this GPU, whatever the VRAM limit is. Choose a "
+                "smaller model."
+            )
+        cap_mb = self._pixlstash_cap_mb
+        if cap_mb is not None and need_mb > cap_mb:
+            return (
+                f"needs a VRAM limit of at least {math.ceil(need_mb / 1024)} GB. The "
+                f"limit is {cap_mb / 1024:.3g} GB. Raise it in Settings, under GPU & "
+                "compute. If Settings does not offer that much, choose a smaller model."
+            )
+        return None
+
+    def note_never_fits(
+        self, task_id: str, worker_type: str | None, text: str | None
+    ) -> bool:
+        """Keep why a waiting task can never start, for the snapshot.
+
+        A window reads it whenever it opens. ``text`` None drops it. True when
+        there is something new to say.
+        """
+        with self._lock:
+            before = self._never_fits.pop(task_id, None)
+            if text is None:
+                return False
+            entry = {"worker_type": worker_type, "text": text}
+            self._never_fits[task_id] = entry
+            return entry != before
 
     def note_on_cpu(self, label: str, worker_type: str | None = None) -> Lease:
         """Record a PixlStash task that spilled to the CPU, for the snapshot."""
@@ -702,6 +780,7 @@ class ResourceArbiter:
                 "holders": holders,
                 "leases": [self._lease_row(lease) for lease in ordered],
                 "preempted": [dict(entry) for entry in self._preempted],
+                "never_fits": [dict(entry) for entry in self._never_fits.values()],
                 "summary": {
                     "state": "waiting"
                     if waiting
@@ -834,7 +913,9 @@ class ResourceArbiter:
             "device": lease.device,
             "need_mb": lease.need_mb,
             "ram_mb": lease.ram_mb,
-            "reserved_mb": lease.need_mb if lease.state is LeaseState.GRANTED else 0,
+            "reserved_mb": lease.need_mb + lease.loaded_mb
+            if lease.state is LeaseState.GRANTED
+            else 0,
             "held_mb": self._held_mb_locked(lease),
             "peak_mb": lease.peak_mb,
             "since": lease.since.isoformat(),
@@ -859,7 +940,7 @@ class ResourceArbiter:
             # Its reading counts only for the card this lease was granted on.
             if state.get("device") == lease.device and state.get("usage") is not None:
                 return int(state["usage"])
-        return lease.need_mb
+        return lease.need_mb + lease.loaded_mb
 
     def _holders_locked(self, reading: DeviceReading) -> list[dict]:
         rows = []
@@ -869,7 +950,7 @@ class ResourceArbiter:
             measured = usage is not None
             if usage is None:
                 usage = sum(
-                    lease.need_mb
+                    lease.need_mb + lease.loaded_mb
                     for lease in self._granted_locked(Tenant.PIXLSTASH, reading.uuid)
                 )
             if usage:
@@ -1074,7 +1155,8 @@ class ResourceArbiter:
             ) + outstanding.get(Tenant.COMFYUI, 0)
         return budget
 
-    def _light_refusal_locked(self, lease: Lease) -> str | None:
+    def _light_refusal_locked(self, lease: Lease) -> tuple[str, str] | None:
+        """``(code, text)`` for a LIGHT lease that must not be granted now."""
         reading = next((d for d in self._devices if d.uuid == lease.device), None)
         if reading is None or not reading.measurable:
             # Today's behaviour where the card cannot be measured.
@@ -1087,29 +1169,31 @@ class ResourceArbiter:
                     LeaseState.GRANTED,
                     LeaseState.WAITING,
                 ):
-                    return f"{other.label} needs the GPU to itself"
+                    return "exclusive", f"{other.label} needs the GPU to itself"
                 if other.state is LeaseState.WAITING and (
                     other.waiting_reason or {}
                 ).get("code") in ("vram", "ram", "exclusive_held"):
-                    return f"{other.label} is waiting for memory"
+                    return "heavy_waiting", f"{other.label} is waiting for memory"
         if self._pixlstash_cap_mb is not None:
             held = sum(
-                other.need_mb
+                other.need_mb + other.loaded_mb
                 for other in self._granted_locked(Tenant.PIXLSTASH, lease.device)
             )
-            if held + lease.need_mb > self._pixlstash_cap_mb:
+            if held + lease.need_mb + lease.loaded_mb > self._pixlstash_cap_mb:
                 return (
+                    "limit",
                     f"PixlStash's VRAM limit is {_gb(self._pixlstash_cap_mb)} "
-                    f"and its tasks hold {_gb(held)}"
+                    f"and its tasks hold {_gb(held)}",
                 )
-        if lease.need_mb and lease.need_mb > self._budget_locked(reading):
-            return f"needs {lease.need_mb} MB, {self._budget_locked(reading)} MB free"
+        budget = self._budget_locked(reading)
+        if lease.need_mb and lease.need_mb > budget:
+            return "vram", f"needs {lease.need_mb} MB, {max(0, budget)} MB free"
         if (
             lease.ram_mb
             and self._ram_now.get("total_mb")
             and lease.ram_mb > self._ram_now.get("available_mb", 0)
         ):
-            return f"needs {lease.ram_mb} MB of RAM"
+            return "ram", f"needs {lease.ram_mb} MB of RAM"
         return None
 
     def _grant_locked(self, lease: Lease, why: str) -> list[tuple[Lease, str]]:

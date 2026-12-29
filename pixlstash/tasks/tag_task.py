@@ -46,9 +46,15 @@ from pixlstash.tagger_plugins.pixlstash_tagger import (
 )
 from pixlstash.pixl_logging import get_logger
 from pixlstash.resources import cuda_checkpoint
+from pixlstash.resources.arbiter import arbiter
 from pixlstash.services.set_lock_service import locked_picture_ids
-from pixlstash.tagger_plugins.registry import plugin_allows_cpu_spillover
+from pixlstash.tagger_plugins.registry import (
+    plugin_allows_cpu_spillover,
+    plugin_display_name,
+    plugin_loaded_vram_mb,
+)
 from pixlstash.tasks.base_task import BaseTask, QueueType, TaskPriority
+from pixlstash.utils.accelerator import is_accelerated
 from pixlstash.utils.unprocessable_image_registry import read_error_is_transient
 
 
@@ -184,6 +190,7 @@ class TagTask(BaseTask):
         self._model_preload_error: Exception | None = None
 
     def on_queued(self) -> None:
+        super().on_queued()
         self._leave_out_special_files()
         # Start image preloading immediately so it overlaps with model loading.
         if self._preload_thread is None or not self._preload_thread.is_alive():
@@ -247,6 +254,10 @@ class TagTask(BaseTask):
     def _preload_model(self) -> None:
         t_start = time.perf_counter()
         try:
+            if arbiter().never_fits(self.estimated_vram_mb()):
+                # The batch is refused the GPU, so its model must not take it.
+                # After a change of the limit the batch loads it itself.
+                return
             if not cuda_checkpoint.enter_device_call():
                 # Loading onto the device would block until the training run
                 # ends, and the submitter waits on this. The task is refused
@@ -279,6 +290,7 @@ class TagTask(BaseTask):
             self._model_preload_done.set()
 
     def on_cancel(self) -> None:
+        super().on_cancel()
         self._preload_cancel.set()
         if self._preload_thread is not None:
             self._preload_thread.join(timeout=10)
@@ -682,7 +694,7 @@ class TagTask(BaseTask):
             return max(
                 0,
                 self._tagging_workflow.estimated_incremental_vram_mb(
-                    len(self._pictures)
+                    len(self._pictures), self._engine_override
                 ),
             )
         except Exception as exc:
@@ -692,6 +704,18 @@ class TagTask(BaseTask):
                 exc,
             )
             return 0
+
+    def loaded_vram_mb(self) -> int:
+        loaded_mb = plugin_loaded_vram_mb(
+            self._tagging_workflow.active_plugin_name(self._engine_override)
+        )
+        if not loaded_mb:
+            return 0
+        # The face crops run beside that model, so their memory must be free.
+        # Left out here, not added to the estimate: the sum can be over the
+        # VRAM limit, and the batch would then wait for ever.
+        crops_mb = self._tagging_workflow.quality_crop_vram_mb(len(self._pictures))
+        return max(0, loaded_mb - crops_mb)
 
     @property
     def priority(self) -> TaskPriority:
@@ -703,6 +727,11 @@ class TagTask(BaseTask):
     def queue_type(self) -> QueueType:
         return QueueType.GPU
 
+    def model_name(self) -> str:
+        return plugin_display_name(
+            self._tagging_workflow.active_plugin_name(self._engine_override)
+        )
+
     def allow_cpu_spillover(self) -> bool:
         return plugin_allows_cpu_spillover(
             self._tagging_workflow.active_plugin_name(self._engine_override),
@@ -710,7 +739,11 @@ class TagTask(BaseTask):
         )
 
     def enable_cpu_spillover(self) -> None:
-        self._cpu_spillover_enabled = True
+        # As in DescriptionTask: no second copy of a model already on the CPU.
+        workflow = self._tagging_workflow
+        self._cpu_spillover_enabled = is_accelerated(
+            workflow.device_for(workflow.active_plugin_name(self._engine_override))
+        )
 
     @classmethod
     def _acquire_cpu_spillover_engine(
@@ -1096,7 +1129,8 @@ class TagTask(BaseTask):
             pic_by_path[file_path] = pic
 
         tagged_pictures = []
-        self.release_idle_cpu_spillover_engine(force=False)
+        if not self._cpu_spillover_enabled:
+            self.release_idle_cpu_spillover_engine(force=False)
         active_workflow: TaggingWorkflow = self._tagging_workflow
         cpu_spillover_engine = None
         if self._cpu_spillover_enabled:
@@ -1153,14 +1187,28 @@ class TagTask(BaseTask):
                 # full pass's identity is the whole question.
                 crop_is_full_pass_model = full_pass == "pixlstash_tagger"
                 failed_paths: set[str] = set()
+                # Not for the built-in taggers: they finish a batch in seconds,
+                # and WD14 answers a stop without the pictures it had finished.
+                stop_event = (
+                    None
+                    if full_pass in TaggingWorkflow._BUILTIN_TAG_PLUGIN_NAMES
+                    else self._cancel_event
+                )
                 inference_start = time.perf_counter()
                 tag_results = active_workflow.tag_images(
                     image_paths,
+                    stop_event=stop_event,
                     preloaded_images=preloaded_images,
                     out_raw_scores=full_scores_by_path,
                     engine_override=self._engine_override,
                     out_failed_paths=failed_paths,
                 )
+                if stop_event is not None and stop_event.is_set():
+                    # A picture without tags may be one the plugin did not
+                    # reach. It keeps its pending mark, so it is tagged later.
+                    tag_results = {p: tags for p, tags in tag_results.items() if tags}
+                    batch = [pic_by_path[path] for path in tag_results]
+                    failed_paths.clear()
                 # A picture on an unplugged drive says nothing about the tagger,
                 # and comes back by itself when the drive does.
                 self._failed_picture_ids = sorted(
@@ -1456,9 +1504,9 @@ class TagTask(BaseTask):
                         )
         finally:
             if cpu_spillover_engine is not None:
-                with self._cpu_spillover_lock:
-                    self._cpu_spillover_last_used_at = time.perf_counter()
-                self.release_idle_cpu_spillover_engine(force=False)
+                # On the class, where the next batch looks: not on this task.
+                with TagTask._cpu_spillover_lock:
+                    TagTask._cpu_spillover_last_used_at = time.perf_counter()
 
         return tagged_pictures
 

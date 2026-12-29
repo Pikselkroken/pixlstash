@@ -307,8 +307,9 @@ release, and skips what is already published. Each of those workflows, and
 the install smoke, also takes `release_tag` on its own, to rebuild just one
 part.
 
-Overlay expectations per OS: **Windows/Linux** offer the cu132 (CUDA 13, driver 580+) overlay
-from Settings: `onnxruntime-gpu` with CUDA's and cuDNN's libraries, no PyTorch. **Linux** with
+Overlay expectations per OS: **Windows/Linux** offer the cu132 (CUDA 13, driver 580+,
+GTX 16 / RTX 20 or newer with 3 GB or more) overlay from Settings: `onnxruntime-gpu` with CUDA's and cuDNN's
+libraries, no PyTorch. **Linux** with
 an AMD GPU and ROCm 7 with MIGraphX offers the migraphx overlay: `onnxruntime-migraphx` alone,
 linking the system's ROCm. The old torch-only rocm overlay is retired and deleted at start-up.
 Without ROCm the AMD GPU runs JoyCaption through llama.cpp's Vulkan build only. **macOS

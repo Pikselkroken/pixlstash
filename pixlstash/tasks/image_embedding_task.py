@@ -9,7 +9,8 @@ from typing import Optional
 
 import numpy as np
 import requests
-from sqlalchemy import func, or_
+from PIL import Image
+from sqlalchemy import bindparam, func, or_, update
 from sqlmodel import Session, select
 
 from pixlstash.database import DBPriority
@@ -20,8 +21,12 @@ from pixlstash.services.model_mover import discard_partial
 from pixlstash.tagger_plugins.clip_service import CLIP_MODEL_NAME
 
 from pixlstash.utils.atomic_write import replace_file
+from pixlstash.utils.image_processing.colour_check import needs_opaque_rgb
 from pixlstash.utils.image_processing.image_utils import ImageUtils
+from pixlstash.utils.image_processing.orientation import exif_transposed
+from pixlstash.utils.image_processing.transparency import opaque_rgb
 from pixlstash.utils.image_processing.video_utils import VideoUtils
+from pixlstash.utils.path_utils import require_regular_file
 from pixlstash.utils.torch_checkpoint import CheckpointError, read_state_dict
 from pixlstash.utils.vram_utils import is_vram_oom
 from pixlstash.pixl_logging import get_logger
@@ -184,30 +189,44 @@ class ImageEmbeddingTask(BaseTask):
         CLIP's input and the perceptual hash of the full frame. Measured on
         the GPU worker instead, that CPU work was 4 s of a 4.2 s batch of 128;
         the forward pass is a tenth of a second. Videos and animated GIFs are
-        read frame by frame here, and their frames prepared the same way.
+        read frame by frame here, and their frames prepared the same way. So is
+        a picture whose colours libpixlstash would get wrong.
+
+        A picture that was being read when PixlStash crashed is read alone.
         """
         image_root = self._db.image_root
+        markers = self._db.crash_markers
         stills: list[int] = []
         frames: list[int] = []
-        for index, (_pid, file_path) in enumerate(self._batch):
-            full_path = os.path.join(image_root, file_path)
-            (frames if VideoUtils.is_multiframe_file(full_path) else stills).append(
-                index
-            )
+        alone: list[int] = []
         prepared: dict[int, list] = {}
-        if stills and not self._preload_cancel.is_set():
-            inputs, hashes, errors = libpixlstash.clip_prepare_files(
-                [os.path.join(image_root, self._batch[i][1]) for i in stills],
-                workers=min(self._PRELOAD_WORKERS, len(stills)),
-                cancel=self._preload_cancel,
-            )
-            for place, index in enumerate(stills):
-                pid, file_path = self._batch[index]
-                if place in errors:
-                    prepared[index] = self._read_failed(pid, file_path, errors[place])
-                    continue
-                self._db.unprocessable_images.read_succeeded(pid)
-                prepared[index] = [(pid, file_path, inputs[place], hashes[place])]
+        for index, (pid, file_path) in enumerate(self._batch):
+            full_path = os.path.join(image_root, file_path)
+            if markers.is_held(file_path):
+                self._db.unprocessable_images.mark_unprocessable(
+                    pid,
+                    full_path,
+                    reason="PixlStash crashed twice while reading it, the second "
+                    "time reading nothing else",
+                )
+                prepared[index] = [(pid, file_path, None, None)]
+            elif VideoUtils.is_video_file(full_path) or full_path.lower().endswith(
+                ".gif"
+            ):
+                # Whether a GIF is animated is native code's answer too, so it
+                # is asked under the GIF's own marker.
+                frames.append(index)
+            elif markers.is_suspect(file_path):
+                alone.append(index)
+            else:
+                stills.append(index)
+        for group in [stills, *([index] for index in alone)]:
+            if not group or self._preload_cancel.is_set():
+                continue
+            pictures = [self._batch[index] for index in group]
+            file_paths = [file_path for _pid, file_path in pictures]
+            with markers.reading(file_paths, self._preload_cancel):
+                prepared.update(zip(group, self._preload_stills(pictures)))
         if frames:
             with ThreadPoolExecutor(
                 max_workers=min(self._PRELOAD_WORKERS, len(frames))
@@ -227,23 +246,81 @@ class ImageEmbeddingTask(BaseTask):
             len(self._batch),
         )
 
-    def _preload_frames(self, pid: int, file_path: str) -> list:
-        """The preload entries of a video or an animated GIF, one per frame."""
+    def _preload_stills(self, pictures: list) -> list[list]:
+        """The preload entries of each of *pictures*, in order.
+
+        The caller holds their crash marker. The headers are read under it too:
+        Pillow reads some of them in C.
+        """
+        paths = [os.path.join(self._db.image_root, path) for _pid, path in pictures]
+        plain: list[int] = []
+        shown: list[int] = []
+        for index, path in enumerate(paths):
+            (shown if needs_opaque_rgb(path) else plain).append(index)
+        inputs, hashes, errors = libpixlstash.clip_prepare_files(
+            [paths[index] for index in plain],
+            workers=min(self._PRELOAD_WORKERS, len(pictures)),
+            cancel=self._preload_cancel,
+        )
+        with ThreadPoolExecutor(max_workers=self._PRELOAD_WORKERS) as pool:
+            entries = pool.map(lambda i: self._preload_shown(*pictures[i]), shown)
+            prepared = dict(zip(shown, entries))
+        for place, index in enumerate(plain):
+            pid, file_path = pictures[index]
+            if place in errors:
+                prepared[index] = self._read_failed(pid, file_path, errors[place])
+                continue
+            self._db.unprocessable_images.read_succeeded(pid)
+            prepared[index] = [(pid, file_path, inputs[place], hashes[place])]
+        return [prepared[index] for index in range(len(pictures))]
+
+    def _preload_shown(self, pid: int, file_path: str) -> list:
+        """The preload entry of a picture that needs :func:`opaque_rgb`.
+
+        The caller holds its crash marker.
+        """
         if self._preload_cancel.is_set():
             return []
         full_path = os.path.join(self._db.image_root, file_path)
         try:
-            frames = VideoUtils.extract_representative_video_frames(full_path, count=3)
-            if not frames:
-                # OpenCV answers a video it cannot open with no frames, not
-                # an error. Raised here, it is judged below like a read that
-                # raises, by the read error if there is one.
-                ImageUtils.require_readable(full_path)
-                raise ValueError("no frames could be read")
+            require_regular_file(full_path)
+            with Image.open(full_path) as img:
+                pixels = np.asarray(opaque_rgb(exif_transposed(img), source=full_path))
             inputs, hashes, errors = libpixlstash.clip_prepare_frames(
-                [np.asarray(frame.convert("RGB")) for frame in frames],
-                threads=1,
+                [pixels], threads=1
             )
+            if errors:
+                raise errors[0]
+        except Exception as exc:
+            return self._read_failed(pid, file_path, exc)
+        self._db.unprocessable_images.read_succeeded(pid)
+        return [(pid, file_path, inputs[0], hashes[0])]
+
+    def _preload_frames(self, pid: int, file_path: str) -> list:
+        """The preload entries of a video or a GIF, one per frame.
+
+        A GIF that is not animated is prepared like any other still.
+        """
+        if self._preload_cancel.is_set():
+            return []
+        full_path = os.path.join(self._db.image_root, file_path)
+        try:
+            with self._db.crash_markers.reading([file_path], self._preload_cancel):
+                if not VideoUtils.is_multiframe_file(full_path):
+                    return self._preload_stills([(pid, file_path)])[0]
+                frames = VideoUtils.extract_representative_video_frames(
+                    full_path, count=3
+                )
+                if not frames:
+                    # OpenCV answers a video it cannot open with no frames, not
+                    # an error. Raised here, it is judged below like a read that
+                    # raises, by the read error if there is one.
+                    ImageUtils.require_readable(full_path)
+                    raise ValueError("no frames could be read")
+                inputs, hashes, errors = libpixlstash.clip_prepare_frames(
+                    [np.asarray(frame.convert("RGB")) for frame in frames],
+                    threads=1,
+                )
             if errors:
                 raise next(iter(errors.values()))
         except Exception as exc:
@@ -870,19 +947,39 @@ class ImageEmbeddingTask(BaseTask):
 
     @staticmethod
     def _save_results(session: Session, updates):
-        updated_ids = []
-        for pid, emb_bytes, score, phash in updates:
-            pic = session.get(Picture, pid)
-            if pic:
-                pic.image_embedding = emb_bytes
+        # Core on Picture.__table__, as in SmartScoreTask: no column written here
+        # is part of metadata_hash, so there is nothing for the session hooks to
+        # do that would need each picture loaded.
+        table = Picture.__table__
+        existing = set(
+            session.exec(
+                select(Picture.id).where(Picture.id.in_([row[0] for row in updates]))
+            ).all()
+        )
+        rows = [
+            {"_pid": pid, "_embedding": emb_bytes, "_score": score, "_phash": phash}
+            for pid, emb_bytes, score, phash in updates
+            if pid in existing
+        ]
+        if not rows:
+            return []
+        session.execute(
+            update(table)
+            .where(table.c.id == bindparam("_pid"))
+            .values(
+                image_embedding=bindparam("_embedding"),
                 # Scored against the embedding just replaced; re-queue it.
-                pic.prompt_match = None
-                if score is not None:
-                    pic.aesthetic_score = score
-                pic.perceptual_hash = phash
-                updated_ids.append(pid)
+                prompt_match=None,
+                # No score this time keeps the one the picture has.
+                aesthetic_score=func.coalesce(
+                    bindparam("_score"), table.c.aesthetic_score
+                ),
+                perceptual_hash=bindparam("_phash"),
+            ),
+            rows,
+        )
+        updated_ids = [row["_pid"] for row in rows]
+        PictureLikenessQueue.enqueue(session, updated_ids)
+        # One commit, so an embedding is never stored without its likeness work.
         session.commit()
-        if updated_ids:
-            PictureLikenessQueue.enqueue(session, updated_ids)
-            session.commit()
         return updated_ids

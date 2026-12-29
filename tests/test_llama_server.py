@@ -27,6 +27,7 @@ import pytest
 import requests
 from PIL import Image
 
+from pixlstash.resources import arbiter as arbiter_module
 from pixlstash.tagger_plugins import joycaption, llama_server
 from pixlstash.tagger_plugins.llama_server import (
     Archive,
@@ -34,6 +35,7 @@ from pixlstash.tagger_plugins.llama_server import (
     LlamaServer,
     LlamaServerError,
 )
+from tests import arbiter_fakes
 
 posix_only = pytest.mark.skipif(
     os.name == "nt", reason="the stand-in server is a script run by its shebang"
@@ -415,11 +417,22 @@ def _server(binary, slots=2):
         gpu_layers=0,
         slots=slots,
         context_per_slot=2048,
+        chat_template="{{ messages }}",
     )
 
 
 def _started(binary):
     return json.loads((binary.parent / "started.json").read_text())
+
+
+def _option(argv, name):
+    """The value given to *name*, or None when it is not on the command line."""
+    return argv[argv.index(name) + 1] if name in argv else None
+
+
+def test_the_server_keeps_no_finished_prompts_in_ram():
+    """llama-server keeps up to 8 GiB of them unless it is told not to."""
+    assert _option(_server("llama-server")._command(), "--cache-ram") == "0"
 
 
 @posix_only
@@ -601,8 +614,9 @@ def test_a_saved_precision_still_means_something(saved, used):
     assert joycaption.resolve_precision(saved) == used
 
 
-def test_the_header_names_the_repo_the_plugin_downloads():
-    assert joycaption.JoyCaptionPlugin.models[0]["name"] == joycaption.GGUF_REPO
+def test_the_header_names_the_repos_the_plugin_downloads():
+    named = [model["name"] for model in joycaption.JoyCaptionPlugin.models]
+    assert named == [joycaption.GGUF_REPO, joycaption.PROJECTOR_REPO]
 
 
 def test_suppressed_tokens_become_a_ban_the_server_understands():
@@ -617,7 +631,8 @@ def test_suppressed_tokens_become_a_ban_the_server_understands():
     )
     assert options["logit_bias"] == [[791, False], [2028, False]]
     assert options["max_tokens"] == 99
-    assert options["min_p"] == 0.0
+    # The order of the transformers build, and none of llama.cpp's other samplers.
+    assert options["samplers"] == ["temperature", "top_k", "top_p"]
     assert "logit_bias" not in joycaption._sampling_options({})
 
 
@@ -631,8 +646,51 @@ def test_the_larger_file_and_more_slots_cost_more():
     q4 = plugin.estimated_vram_mb(1, {"precision": "q4_k", "tag_batch_size": 1})
     q8 = plugin.estimated_vram_mb(1, {"precision": "q8_0", "tag_batch_size": 1})
     wide = plugin.estimated_vram_mb(1, {"precision": "q4_k", "tag_batch_size": 8})
-    assert joycaption._BASE_VRAM_MB <= q4 < q8
+    assert joycaption._WEIGHTS["q4_k"].size_mb < q4 < q8
     assert wide > q4
+
+
+@pytest.mark.parametrize("precision, in_ram_mb", [("q4_k", 281), ("q8_0", 532)])
+def test_the_token_embeddings_count_only_where_the_gpu_works_in_ram(
+    monkeypatch, precision, in_ram_mb
+):
+    """llama.cpp keeps them in RAM beside a card, so they take no VRAM there."""
+    plugin = joycaption.JoyCaptionPlugin()
+    asked = {"precision": precision, "tag_batch_size": 1}
+    monkeypatch.setattr(joycaption, "is_apple_silicon", lambda: False)
+    on_a_card = plugin.estimated_vram_mb(1, asked)
+    monkeypatch.setattr(joycaption, "is_apple_silicon", lambda: True)
+
+    assert plugin.estimated_vram_mb(1, asked) - on_a_card == in_ram_mb
+
+
+@pytest.mark.parametrize(
+    "card_mb, limit_gb, precision, asked, slots",
+    [
+        (8188, 6, "q4_k", 4, 1),
+        # The default limit of a 12 GB card, then more.
+        (12281, 6, "q4_k", 4, 1),
+        (12281, 8, "q4_k", 4, 4),
+        (12281, 10, "q8_0", 4, 4),
+        (12281, 10, "q8_0", 5, 1),
+        # A card that is not measured, such as an AMD one, has no enforced limit.
+        (None, 6, "q4_k", 4, 4),
+    ],
+)
+def test_the_vram_limit_decides_how_many_pictures_are_tagged_at_once(
+    monkeypatch, card_mb, limit_gb, precision, asked, slots
+):
+    """Four at once are over the default limit of a 12 GB card, one is not. The
+    arbiter has read no card yet, as when the first batch loads its model."""
+    monkeypatch.setattr(arbiter_fakes, "TOTAL", card_mb or 0)
+    arb, _, _ = arbiter_fakes.make(measurable=card_mb is not None, thread=False)
+    arb.set_pixlstash_cap_gb(limit_gb)
+    monkeypatch.setattr(arbiter_module, "_arbiter", arb)
+
+    parameters = {"precision": precision, "tag_batch_size": asked}
+    assert joycaption._tag_batch_size(parameters) == slots
+    if asked == 4:
+        assert joycaption._tag_batch_size({"precision": precision}) == slots
 
 
 def test_needs_download_asks_about_the_chosen_file(monkeypatch):
@@ -660,6 +718,8 @@ def _cached(tmp_path, body: bytes):
 
 def _pinned(body: bytes, size=None):
     return joycaption.GgufFile(
+        "test/repo",
+        "test-revision",
         "model.gguf",
         hashlib.sha256(body).hexdigest(),
         len(body) if size is None else size,
@@ -713,7 +773,7 @@ def test_loading_checks_the_files_it_was_handed(monkeypatch):
     monkeypatch.setattr(
         joycaption,
         "hub_files_local_first",
-        lambda repo, names, rev: [f"/cache/{name}" for name in names],
+        lambda repo, names, rev: [f"/cache/{repo}/{rev}/{name}" for name in names],
     )
     monkeypatch.setattr(
         joycaption, "_verify", lambda path, gguf: checked.append(gguf.filename)
@@ -725,7 +785,64 @@ def test_loading_checks_the_files_it_was_handed(monkeypatch):
         joycaption._WEIGHTS["q8_0"].filename,
         joycaption._PROJECTOR.filename,
     ]
-    assert paths[0].endswith(joycaption._WEIGHTS["q8_0"].filename)
+    # The weights and the projector are in two repos.
+    assert paths == [
+        f"/cache/{joycaption.GGUF_REPO}/{joycaption.GGUF_REVISION}/"
+        f"{joycaption._WEIGHTS['q8_0'].filename}",
+        f"/cache/{joycaption.PROJECTOR_REPO}/{joycaption.PROJECTOR_REVISION}/"
+        f"{joycaption._PROJECTOR.filename}",
+    ]
+
+
+def test_a_cached_model_is_looked_up_in_both_repos(tmp_path, monkeypatch):
+    cached = tmp_path / "cached.gguf"
+    cached.touch()
+    present = {
+        (gguf.repo, gguf.filename, gguf.revision)
+        for gguf in (joycaption._WEIGHTS["q4_k"], joycaption._PROJECTOR)
+    }
+    monkeypatch.setattr(
+        "huggingface_hub.try_to_load_from_cache",
+        lambda repo, name, revision: (
+            str(cached) if (repo, name, revision) in present else None
+        ),
+    )
+    plugin = joycaption.JoyCaptionPlugin()
+    assert not plugin.needs_download({"precision": "q4_k"})
+    assert plugin.needs_download({"precision": "q8_0"})
+
+
+def test_the_model_artifact_is_both_repos(monkeypatch):
+    """One entry to the user, so its size and its deletion cover both."""
+
+    def _repo(repo_id, commit, size):
+        return SimpleNamespace(
+            repo_id=repo_id,
+            size_on_disk=size,
+            revisions=[SimpleNamespace(commit_hash=commit)],
+        )
+
+    deleted = []
+
+    def _delete_revisions(*commits):
+        return SimpleNamespace(execute=lambda: deleted.extend(commits))
+
+    cache = SimpleNamespace(
+        repos=[
+            _repo(joycaption.GGUF_REPO, "weights", 5),
+            _repo("someone/else", "other", 100),
+            _repo(joycaption.PROJECTOR_REPO, "projector", 1),
+        ],
+        delete_revisions=_delete_revisions,
+    )
+    monkeypatch.setattr("huggingface_hub.scan_cache_dir", lambda: cache)
+    plugin = joycaption.JoyCaptionPlugin()
+
+    artifacts = plugin.list_downloaded_artifacts()
+    assert [(a["name"], a["size_bytes"]) for a in artifacts] == [("base", 6)]
+
+    plugin.delete_artifact("base")
+    assert deleted == ["weights", "projector"]
 
 
 def test_the_engine_artifact_can_be_found_by_the_delete_route(monkeypatch):
@@ -742,6 +859,23 @@ def _picture(tmp_path, name, color):
     path = tmp_path / name
     Image.new("RGB", (900, 600), color).save(path)
     return str(path)
+
+
+def _joined_by_llama_server(content):
+    """The one text llama-server makes of a message's parts for the template.
+
+    A picture becomes a marker. A newline goes between two texts, and none
+    next to a picture (``common_chat_msg::to_json_oaicompat``).
+    """
+    joined = ""
+    after_picture = False
+    for part in content:
+        is_picture = part["type"] == "image_url"
+        if joined and not is_picture and not after_picture:
+            joined += "\n"
+        joined += "<picture>" if is_picture else part["text"]
+        after_picture = is_picture
+    return joined
 
 
 @posix_only
@@ -762,25 +896,43 @@ def test_joycaption_sends_the_picture_and_prompt_to_the_server(
     plugin.setup("cpu")
     plugin.init({"precision": "q4_k"})
     try:
-        path = _picture(tmp_path, "red.png", "red")
+        path = str(tmp_path / "edges.png")
+        edges = bytes(i % 256 for i in range(900 * 600))
+        picture = Image.frombytes("L", (900, 600), edges).convert("RGB")
+        picture.save(path)
         sent = json.loads(
             plugin.generate_descriptions(
-                [path], {"description_prompt": "Describe it.", "max_new_tokens": 40}
+                [path],
+                {"description_prompt": "\n Describe\nit. ", "max_new_tokens": 40},
             )[path]
         )
         system, user = sent["messages"]
         assert system == {"role": "system", "content": joycaption._SYSTEM_PROMPT}
-        image, text = user["content"]
-        assert text == {"type": "text", "text": "Describe it."}
-        url = image["image_url"]["url"]
+        # The model was trained with the picture between these two tokens.
+        assert _joined_by_llama_server(user["content"]) == (
+            "<|reserved_special_token_70|><picture><|reserved_special_token_71|>"
+            "Describe\nit. "
+        )
+        url = user["content"][1]["image_url"]["url"]
         assert url.startswith("data:image/png;base64,")
         sent_image = Image.open(io.BytesIO(base64.b64decode(url.split(",", 1)[1])))
-        assert max(sent_image.size) == 640
-        assert sent_image.getpixel((0, 0)) == (255, 0, 0)
+        squashed = picture.resize((384, 384), Image.LANCZOS)
+        assert sent_image.size == squashed.size
+        assert sent_image.tobytes() == squashed.tobytes()
         assert sent["max_tokens"] == 40
         argv = _started(fake_binary)["argv"]
         assert argv[argv.index("--n-gpu-layers") + 1] == "0"
         assert argv[argv.index("--model") + 1] == "/m/model.gguf"
+        template = _option(argv, "--chat-template")
+        for text in (
+            "{{- bos_token }}",
+            "'<|start_header_id|>' + message['role'] + '<|end_header_id|>\\n\\n'",
+            "'Cutting Knowledge Date: December 2023\\nToday Date: 26 July 2024\\n\\n'",
+            "message['content'] + '<|eot_id|>'",
+            "'<|start_header_id|>assistant<|end_header_id|>\\n\\n'",
+        ):
+            assert text in template
+        assert "--chat-input-special" in argv
         # Loading checks the files, as a download does.
         assert asked == [
             joycaption._WEIGHTS["q4_k"].filename,
@@ -818,8 +970,7 @@ def _loaded(answer):
 
 def test_a_picture_the_server_refuses_gets_no_caption_and_the_rest_do(tmp_path):
     def answer(server, messages, options):
-        text = messages[1]["content"][1]["text"]
-        if text == "refuse":
+        if messages[1]["content"][-1]["text"].endswith("refuse"):
             raise LlamaServerError("llama-server answered 400")
         return "a caption"
 
@@ -848,12 +999,16 @@ def test_a_server_that_died_fails_the_batch_instead_of_clearing_captions(tmp_pat
         _loaded(answer).tag_images(paths, {"tag_batch_size": 2})
 
 
-def test_tags_come_back_for_the_right_pictures_in_a_parallel_batch(tmp_path):
+def test_tags_come_back_for_the_right_pictures_in_a_parallel_batch(
+    tmp_path,
+):
     colors = {"red": (255, 0, 0), "green": (0, 128, 0), "blue": (0, 0, 255)}
+    sizes = set()
 
     def answer(server, messages, options):
-        url = messages[1]["content"][0]["image_url"]["url"]
+        url = messages[1]["content"][1]["image_url"]["url"]
         image = Image.open(io.BytesIO(base64.b64decode(url.split(",", 1)[1])))
+        sizes.add(image.size)
         name = next(n for n, rgb in colors.items() if image.getpixel((0, 0)) == rgb)
         # The slower first answers make the batch finish out of order.
         time.sleep({"red": 0.2, "green": 0.1, "blue": 0.0}[name])
@@ -871,6 +1026,7 @@ def test_tags_come_back_for_the_right_pictures_in_a_parallel_batch(tmp_path):
     assert results[broken] == []
     for name, path in paths.items():
         assert [tag.tag for tag in results[path]] == [name, "1girl"]
+    assert sizes == {(384, 384)}
 
 
 def test_deleting_the_engine_stops_the_server_first(monkeypatch):
@@ -892,6 +1048,26 @@ def test_a_new_device_stops_the_old_server():
     plugin.setup("cpu")
     assert not old.running
     assert plugin.service._device == "cpu"
+
+
+@pytest.mark.parametrize(
+    "setting", [{"precision": "q8_0"}, {"precision": "q4_k", "slots": 4}]
+)
+def test_a_changed_setting_stops_the_old_server_before_the_new_one_starts(
+    monkeypatch, setting
+):
+    """Both on the card at once would take twice the memory the batch asked for."""
+    service = _loaded(lambda *a: "").service
+    old = service._server
+    running_at_start = []
+    monkeypatch.setattr(
+        service, "_init", lambda: running_at_start.append(old.is_running())
+    )
+
+    service.ensure_ready(**setting)
+
+    assert running_at_start == [False]
+    assert service._precision == setting["precision"]
 
 
 def test_a_folder_cut_off_before_its_marker_is_installed_again(tmp_path, monkeypatch):

@@ -22,6 +22,7 @@ from __future__ import annotations
 
 import json
 from pathlib import Path
+from types import SimpleNamespace
 
 import cv2
 import numpy as np
@@ -46,6 +47,8 @@ from pixlstash.inference.graphs.builder import (
     session,
 )
 from pixlstash.inference.graphs.segformer import build_segformer, upsample_argmax
+from pixlstash.inference.vram_budget import ORT_ARENA_SHARE, VramBudget
+from pixlstash.tagger_plugins import wd14
 from pixlstash.utils.accelerator import (
     COREML_DISABLED_OPTIMIZERS,
     MPS,
@@ -281,9 +284,9 @@ def test_dinov3_tagger_runs_the_cpu_in_pairs_without_the_arena_or_prepacking(
     run = tagger._session.run
     batches = []
 
-    def recording(names, feed):
+    def recording(names, feed, options):
         batches.append(len(feed["pixel_values"]))
-        return run(names, feed)
+        return run(names, feed, options)
 
     monkeypatch.setattr(tagger._session, "run", recording)
     logits = tagger.logits(x)
@@ -533,9 +536,9 @@ def test_the_int8_tagger_scores_each_picture_alone(reference, monkeypatch):
     run = tagger._session.run
     batches = []
 
-    def recording(names, feed):
+    def recording(names, feed, options):
         batches.append(len(feed["pixel_values"]))
-        return run(names, feed)
+        return run(names, feed, options)
 
     monkeypatch.setattr(tagger._session, "run", recording)
     together = tagger.logits(x)
@@ -543,6 +546,84 @@ def test_the_int8_tagger_scores_each_picture_alone(reference, monkeypatch):
     assert batches == [1, 1, 1]
     alone = tagger.logits(x[2:3])
     assert np.array_equal(together[2], alone[0])
+
+
+class _SessionWithAnArena:
+    """A session on the provider it is asked for first, on any machine. It keeps
+    what it is told about that provider's memory."""
+
+    def __init__(self, _model, providers, sess_options=None, **_kwargs):
+        self.provider = providers[0]
+        self.session_options = sess_options
+        self.repeats_a_failed_run_on_the_cpu = True
+
+    def get_providers(self):
+        return [self.provider if isinstance(self.provider, str) else self.provider[0]]
+
+    def get_inputs(self):
+        return [SimpleNamespace(name="input", shape=["batch", 448, 448, 3])]
+
+    def disable_fallback(self):
+        self.repeats_a_failed_run_on_the_cpu = False
+
+    def run(self, _names, _feeds, options=None):
+        self.options = options
+        return [np.zeros((1, 5), np.float32)]
+
+
+@pytest.mark.parametrize("device", ["cuda", "cpu"])
+def test_a_tagger_gives_its_gpu_memory_back_after_each_run(
+    reference, monkeypatch, tmp_path, device
+):
+    """With both taggers loaded, a batch of nine pictures filled a 4 GB card and
+    took a minute, because each kept the most memory it had ever used."""
+    monkeypatch.setattr(ort, "InferenceSession", _SessionWithAnArena)
+    monkeypatch.setattr(
+        ort, "get_available_providers", lambda: ["CUDAExecutionProvider"]
+    )
+    monkeypatch.setattr(wd14, "coreml_cache_dir", lambda: str(tmp_path))
+    case, tensors = _dinov3(reference)
+    options = VramBudget(device).ort_cuda_provider_options(
+        ORT_ARENA_SHARE["pixlstash_tagger"]
+    )
+    providers = onnx_execution_providers(device, ["CUDAExecutionProvider"], options)
+    tagger = dinov3.Dinov3Tagger(case["config"], tensors, providers)
+    tagger.logits(seeded_input([1, 3, 64, 64], 24))
+
+    service = wd14.WD14Service(device, str(tmp_path), lambda: 1)
+    model = Path(service._model_location, "model.onnx")
+    model.parent.mkdir()
+    model.touch()
+    service._init_onnx_session()
+    service._general_tags = ["cat"]
+    service._run_batch([("a.png", np.zeros((448, 448, 3)))])
+
+    for used in (tagger._session, service._ort_sess):
+        if device == "cpu":
+            assert used.options is None
+            assert used.repeats_a_failed_run_on_the_cpu
+            continue
+        assert used.provider[1]["arena_extend_strategy"] == "kSameAsRequested"
+        assert used.options is not None
+        shrink = used.options.get_run_config_entry(
+            "memory.enable_memory_arena_shrinkage"
+        )
+        assert shrink == "gpu:0"
+        # The CPU refuses that option, so the repeat would fail as well.
+        assert not used.repeats_a_failed_run_on_the_cpu
+
+
+def test_face_crops_do_not_take_the_memory_of_full_pictures_on_a_card(
+    reference, monkeypatch
+):
+    """ONNX Runtime gives every square size the memory pattern of the first one."""
+    monkeypatch.setattr(ort, "InferenceSession", _SessionWithAnArena)
+    case, tensors = _dinov3(reference)
+    providers = [("CUDAExecutionProvider", {}), "CPUExecutionProvider"]
+
+    tagger = dinov3.Dinov3Tagger(case["config"], tensors, providers)
+
+    assert not tagger._session.session_options.enable_mem_pattern
 
 
 def test_a_dinov3_checkpoint_with_a_weight_left_over_is_refused(reference):

@@ -76,6 +76,8 @@ OUR_REPOS: dict[str, tuple[str, ...]] = {
     # `fancyfeast/llama-joycaption-beta-one-hf-llava`, is read by nothing now; a
     # cached copy is still labelled a captioner by its config, below.
     "concedo/llama-joycaption-beta-one-hf-llava-mmproj-gguf": (FEATURE_CAPTIONER,),
+    # `joycaption.PROJECTOR_REPO`, the vision half of the same model.
+    "filvyb/llama-joycaption-beta-one-hf-llava-GGUF": (FEATURE_CAPTIONER,),
     # `florence2.FLORENCE_MODEL_VARIANTS[*]["model"]`. ONE setting and one set of
     # weights drive two features: `FlorenceService.get_captions` and
     # `.detect_objects`, the latter being what `DetectionTask` runs. Deleting

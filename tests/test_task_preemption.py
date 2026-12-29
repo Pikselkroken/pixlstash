@@ -9,18 +9,29 @@ must end as exactly ``TaskCancelledError``, whatever it raised on the way out.
 A real ``TaskRunner`` with plain fake tasks: no ``Server``, nothing to load.
 """
 
+import math
 import queue
 import threading
 import time
+from collections import Counter
 from types import SimpleNamespace
+from unittest.mock import MagicMock
 
 import pytest
 
-from pixlstash.resources.arbiter import LeaseState, ResourceArbiter
+from pixlstash.inference.engine import InferenceEngine
+from pixlstash.resources.arbiter import (
+    LeaseKind,
+    LeaseState,
+    ResourceArbiter,
+    Tenant,
+)
 from pixlstash.resources.ledger import DeviceReading
 from pixlstash.task_runner import TaskCancelledError, TaskRunner
 from pixlstash.tasks.base_task import BaseTask, QueueType, TaskPriority
+from pixlstash.tasks.description_task import DescriptionTask
 from pixlstash.tasks.missing_ocr_finder import MissingOcrFinder
+from pixlstash.tasks.tag_task import TagTask
 from pixlstash.tasks.task_type import TaskType
 from pixlstash.vault import Vault
 
@@ -247,6 +258,67 @@ def test_a_task_refused_gpu_memory_waits_off_the_queue_and_runs_later():
         assert task.status.value == "completed"
     finally:
         runner.stop()
+
+
+@pytest.mark.parametrize(
+    ("need_mb", "said"),
+    [
+        # On a smaller card Settings stops below 10 GB; the text holds there too.
+        (
+            10048,
+            [
+                "needs a VRAM limit of at least 10 GB. The limit is 4 GB. Raise it in "
+                "Settings, under GPU & compute. If Settings does not offer that "
+                "much, choose a smaller model."
+            ],
+        ),
+        # No limit helps here, so none is suggested.
+        (
+            30000,
+            [
+                "needs 29.3 GB of GPU memory. PixlStash can use at most 22.8 GB of "
+                "this GPU, whatever the VRAM limit is. Choose a smaller model."
+            ],
+        ),
+        # Waits for its turn: another task holds the room for now.
+        (3000, []),
+    ],
+)
+@pytest.mark.parametrize("raised_gb", [12, 24])
+def test_a_task_that_no_wait_can_start_says_so_while_it_waits(
+    caplog, need_mb, said, raised_gb
+):
+    """An event told only the windows open at the first refusal, and after a
+    restart there are none."""
+    arbiter = ResourceArbiter(_OneCard(), usage=lambda: None)
+    arbiter.set_pixlstash_cap_gb(4)
+    arbiter.try_light("other", need_mb=3000)
+    runner = TaskRunner(name="never-fits", resource_arbiter=arbiter)
+    runner.VRAM_REQUEUE_BASE_S = runner.VRAM_REQUEUE_MAX_S = 0.01
+    task = _QuickGpuTask()
+    task.estimated_vram_mb = lambda: need_mb
+    runner.start()
+    try:
+        runner.submit(task)
+        assert _until(lambda: runner._requeue_counts.get(task.id, 0) >= 3)
+        seen_late = arbiter.snapshot()["never_fits"]
+        # 12 GB: it could run now, and waits for the other task. 24 GB: it runs.
+        arbiter.set_pixlstash_cap_gb(raised_gb)
+        assert _until(lambda: need_mb > 24000 or not arbiter.snapshot()["never_fits"])
+    finally:
+        runner.stop()
+
+    assert seen_late == [
+        {"worker_type": "TagTask", "text": f"A background task {text}"} for text in said
+    ]
+    assert arbiter.snapshot()["never_fits"] == [], "it no longer waits"
+    warnings = [r.getMessage() for r in caplog.records if r.levelname == "WARNING"]
+    assert len(warnings) == len(said)
+    for warning, text in zip(warnings, said):
+        # Only the GPU is ruled out: short of RAM now, it may still move to the CPU.
+        assert f"{task.id} (TagTask) cannot start on the GPU" in warning
+        assert f"({need_mb} MB)" in warning
+        assert text in warning
 
 
 def test_only_the_batch_refused_gpu_memory_runs_on_the_cpu():
@@ -556,6 +628,7 @@ def test_the_idle_sweep_runs_with_nothing_polling(monkeypatch, tmp_path):
     monkeypatch.setattr(Vault, "AGGRESSIVE_UNLOAD_INTERVAL", 0.05)
     swept = []
     with Vault(image_root=str(tmp_path), disable_background_workers=False) as vault:
+        assert vault._task_runner._unload_models == vault._unload_for_waiting_task
         vault.set_keep_models_in_memory(False)
         vault._maybe_aggressive_unload = swept.append
         before = set(threading.enumerate())
@@ -575,15 +648,22 @@ def test_stop_leaves_the_models_to_a_worker_that_outlived_the_wait(monkeypatch):
         "pixlstash.vault.FaceExtractionTask.release_detection_models",
         lambda: released.append("faces"),
     )
-    for alive in (True, False):
-        vault = SimpleNamespace(
-            _changed_tags_notify_lock=threading.Lock(),
+    # The CPU copies, which would keep the old library's folder and their RAM.
+    for task_class, name in ((TagTask, "tag copy"), (DescriptionTask, "text copy")):
+        cpu_copy = SimpleNamespace(close=lambda name=name: released.append(name))
+        monkeypatch.setattr(task_class, "_cpu_spillover_engine", cpu_copy)
+        monkeypatch.setattr(
+            task_class, "_cpu_spillover_last_used_at", time.perf_counter()
+        )
+    # Never started, the library was opened beside the live one, to move pictures
+    # into it or to switch to it: the models belong to the live library's tasks.
+    for alive, started in ((True, True), (False, False), (False, True)):
+        released.clear()
+        vault = MagicMock(
             _changed_tags_flush_timer=None,
-            _changed_tags_pending_ids=set(),
-            _started=False,
-            _task_runner=SimpleNamespace(gpu_worker_alive=lambda alive=alive: alive),
+            _started=started,
+            _task_runner=MagicMock(gpu_worker_alive=lambda alive=alive: alive),
             _engine_build_lock=threading.Lock(),
-            _disable_background_workers=False,
             _engine=SimpleNamespace(close=lambda: released.append("engine")),
             db=None,
         )
@@ -591,7 +671,9 @@ def test_stop_leaves_the_models_to_a_worker_that_outlived_the_wait(monkeypatch):
         assert vault._engine is None
         if alive:
             assert released == [], "flushed beside a worker that is still running"
-    assert released == ["faces", "engine"], "a stopped runner releases as before"
+        elif not started:
+            assert released == ["engine"], "took the live library's models"
+    assert released == ["faces", "tag copy", "text copy", "engine"]
 
 
 def test_a_task_requeued_as_the_runner_stops_is_cancelled_not_stranded():
@@ -930,3 +1012,362 @@ def test_a_task_preempted_while_refused_is_cancelled_without_its_backoff():
     finally:
         arbiter.let_through.set()
         runner.stop()
+
+
+# ── a task that waits for memory PixlStash's own idle models hold ───────────
+
+
+class _FullCard(_OneCard):
+    """A 4 GB card that PixlStash's idle models fill until they are unloaded."""
+
+    def __init__(self, free_after=3500):
+        self.free_mb, self._free_after = 600, free_after
+        self._last_read = None
+        self.unloads = 0
+        self.can_unload = True
+
+    def devices(self, max_age_s=1.0, strict=False):
+        if self._last_read is None or max_age_s == 0:
+            self._last_read = self.free_mb
+        free = self._last_read
+        return [DeviceReading(self.CARD, "Test GPU", 4096, 4096 - free, free, True)]
+
+    def unload(self):
+        self.unloads += self.can_unload
+        if self.can_unload:
+            self.free_mb = self._free_after
+        return self.can_unload
+
+
+class _NeedsMemory(_QuickGpuTask):
+    """Needs its model's memory, and has no way to run on the CPU."""
+
+    def __init__(self, need_mb=1150, name="TagTask", priority=TaskPriority.MEDIUM):
+        super().__init__()
+        self._need_mb = need_mb
+        self.type = name
+        self._priority = priority
+        self.on_cpu = False
+
+    @property
+    def priority(self):
+        return self._priority
+
+    def estimated_vram_mb(self):
+        return self._need_mb
+
+
+class _NeedsMemoryOnTheCpuQueue(_NeedsMemory):
+    @property
+    def queue_type(self):
+        return QueueType.CPU
+
+
+class _NeedsMemoryOrTheCpu(_NeedsMemory):
+    def allow_cpu_spillover(self):
+        return True
+
+    def enable_cpu_spillover(self):
+        self.on_cpu = True
+
+
+@pytest.fixture
+def full_card():
+    """A started runner on that card, and what its tasks ended with."""
+    card = _FullCard()
+    arbiter = ResourceArbiter(card, usage=lambda: None)
+    runner = TaskRunner(
+        name="full-card", resource_arbiter=arbiter, unload_models=card.unload
+    )
+    runner.VRAM_REQUEUE_BASE_S = runner.VRAM_REQUEUE_MAX_S = 0.01
+    done, leases = [], []
+    runner.add_task_complete_callback(lambda task, error: done.append(task))
+    runner.start()
+
+    def attempts(task, count=12):
+        return _until(lambda: runner._requeue_counts.get(task.id, 0) >= count)
+
+    yield SimpleNamespace(
+        card=card,
+        arbiter=arbiter,
+        runner=runner,
+        done=done,
+        attempts=attempts,
+        leases=leases,
+    )
+    runner.stop()
+    for lease in leases:
+        lease.release()
+    assert _until(lambda: arbiter._thread is None), "the arbiter's thread lives on"
+
+
+def _lines_about_room(caplog):
+    return [
+        record.getMessage()
+        for record in caplog.records
+        if record.levelname == "INFO"
+        and ("waits for GPU memory" in record.getMessage() or "make room" in record.msg)
+    ]
+
+
+def test_a_task_waiting_for_memory_our_idle_models_hold_has_them_unloaded(
+    full_card, caplog
+):
+    """Nothing else unloads them while other tasks run, so it waited for ever:
+    on a 4 GB card the search texts were only computed after a restart."""
+    caplog.set_level("INFO", logger="pixlstash.task_runner")
+    task = _NeedsMemory()
+    full_card.runner.submit(task)
+    assert _until(lambda: full_card.done, 10), "the task never got the memory"
+
+    assert task.status.value == "completed"
+    assert full_card.card.unloads == 1
+    assert _lines_about_room(caplog) == [
+        f"Task {task.id} (TagTask) waits for GPU memory (1150 MB): "
+        "needs 1150 MB, 0 MB free",
+        "Unloaded PixlStash's models to make room for task "
+        f"{task.id} (TagTask): it starts now",
+    ]
+
+
+def test_a_task_is_charged_its_load_again_after_the_unload(full_card):
+    """The unload took the task's own model too, so it needs more than before."""
+    task = _NeedsMemory()
+    task.estimated_vram_mb = lambda: 3000 if full_card.card.unloads else 64
+    full_card.runner.submit(task)
+    assert full_card.attempts(task)
+    assert not full_card.done, "it was let in for less than it now takes"
+
+
+def test_a_task_that_could_run_on_the_cpu_stays_on_the_gpu_after_an_unload(
+    full_card, caplog
+):
+    """On the CPU a batch takes up to a minute, and the models reload in seconds."""
+    caplog.set_level("INFO", logger="pixlstash.task_runner")
+    first, second = _NeedsMemoryOrTheCpu(), _NeedsMemoryOrTheCpu()
+    full_card.runner.submit(first)
+    assert _until(lambda: full_card.done, 10)
+    # Room is made again at once when the next model needs it.
+    full_card.card.free_mb = 600
+    full_card.card.devices(max_age_s=0)
+    full_card.runner.submit(second)
+    assert _until(lambda: len(full_card.done) == 2, 10)
+
+    assert full_card.card.unloads == 2
+    assert not (first.on_cpu or second.on_cpu)
+    assert not any("waits" in line for line in _lines_about_room(caplog))
+
+
+def test_unloads_that_do_not_help_stop_for_a_long_time(full_card, caplog):
+    """Another program holds the memory after two in a row. After one, it can be
+    a model that a new task loaded again. A task that needs less still gets its
+    memory from our own models, and says nothing about one that needs more."""
+    caplog.set_level("INFO", logger="pixlstash.task_runner")
+    card, runner = full_card.card, full_card.runner
+    card._free_after = 1700
+
+    def run(task):
+        card.free_mb = 600
+        card.devices(max_age_s=0)
+        runner.submit(task)
+        assert _until(lambda: task in full_card.done, 10)
+
+    moved = _NeedsMemoryOrTheCpu()
+    run(moved)
+    assert moved.on_cpu
+    run(_NeedsMemory(500))
+    assert card.unloads == 2
+
+    card.free_mb = 600
+    card.devices(max_age_s=0)
+    waits = _NeedsMemory()
+    began = time.monotonic()
+    runner.submit(waits)
+    assert full_card.attempts(waits)
+    assert card.unloads == 3, "the second unload in vain did not start the pause"
+    assert runner._no_unload[0] - began >= 600
+    said = [line for line in _lines_about_room(caplog) if waits.id in line]
+    assert ["waits" in line for line in said] == [True, False], said
+
+    run(_NeedsMemory(500))
+    assert card.unloads == 4
+
+
+def test_the_pause_after_unloads_that_did_not_help_ends(full_card):
+    """The other program can close, and then an unload makes the room."""
+    card, runner = full_card.card, full_card.runner
+    runner.VRAM_UNLOAD_PAUSE_S = 0.2
+    card._free_after = 1700
+    task = _NeedsMemory()
+    runner.submit(task)
+    assert _until(lambda: runner._no_unload[0], 10), "the pause never began"
+    card._free_after = 3500
+    assert _until(lambda: full_card.done, 10), "the pause never ended"
+    assert runner._no_unload == (0.0, math.inf), "the next one in vain is a first"
+
+
+@pytest.mark.parametrize(
+    ("need_mb", "priority", "order"),
+    [
+        # It uses the loaded models: they are not idle.
+        (0, TaskPriority.MEDIUM, ["Loaded", "Caption"]),
+        # Less urgent, or as short of memory: it does not hold up the caption.
+        (0, TaskPriority.LOW, ["Caption", "Loaded"]),
+        (1150, TaskPriority.MEDIUM, ["Caption", "Loaded"]),
+        # It never runs.
+        (9000, TaskPriority.MEDIUM, ["Caption"]),
+        # A plugin that cannot say what it needs is not the caption's fault.
+        (None, TaskPriority.MEDIUM, ["Loaded", "Caption"]),
+    ],
+)
+def test_models_that_queued_work_uses_are_not_unloaded_before_it_ran(
+    full_card, need_mb, priority, order
+):
+    """Unloaded for each batch in turn, two models would load all the time."""
+    # A backoff would leave the GPU idle once the other work ran.
+    full_card.runner.VRAM_REQUEUE_BASE_S = full_card.runner.VRAM_REQUEUE_MAX_S = 60
+    full_card.runner.VRAM_OTHERS_FIRST = 10**9
+    held = _HeldGpuTask()
+    full_card.runner.submit(held)
+    assert held.started.wait(5)
+    caption = _NeedsMemoryOrTheCpu(1150, "Caption")
+    full_card.runner.submit(caption)
+    full_card.runner.submit(_NeedsMemory(need_mb, "Loaded", priority))
+    held.release.set()
+    assert _until(lambda: len(full_card.done) > len(order), 10)
+    assert [task.type for task in full_card.done[1:]] == order
+    assert full_card.card.unloads == 1
+    assert not caption.on_cpu
+
+
+@pytest.mark.parametrize("kinds", [("Tag", "Embedding"), ("Tag", "Embedding", "Face")])
+def test_kinds_of_task_that_never_run_out_take_turns(full_card, kinds):
+    """Tagging a whole library would hold up every search text for hours, and
+    two models unloaded for each other's batches would load all the time."""
+    runner, card, loaded = full_card.runner, full_card.card, []
+
+    class _NeedsItsModel(_NeedsMemory):
+        def estimated_vram_mb(self):
+            return 0 if card.free_mb == 600 and loaded == [self.type] else 1150
+
+        def _run_task(self):
+            loaded[:] = [self.type]
+            card.free_mb = 600
+            card.devices(max_age_s=0)
+
+    def another(task, _error):
+        if len(full_card.done) < 300:
+            runner.submit(_NeedsItsModel(name=task.type))
+
+    runner.add_task_complete_callback(another)
+    card.free_mb = 3500
+    for kind in kinds:
+        runner.submit(_NeedsItsModel(name=kind))
+    assert _until(lambda: len(full_card.done) >= 300, 20)
+    ran = Counter(task.type for task in full_card.done[:300])
+    assert min(ran[kind] for kind in kinds) >= 50
+    assert card.unloads <= 40
+
+
+def _limit_taken(full_card):
+    full_card.card.free_mb = 4000
+    full_card.arbiter.set_pixlstash_cap_gb(2)
+    full_card.leases.append(
+        full_card.arbiter.try_light("Search", need_mb=1500, urgent=True)
+    )
+    assert full_card.leases[0]
+
+
+def _another_tenant_holds_the_card(full_card):
+    full_card.card.free_mb = 4000
+    lease = full_card.arbiter.request(
+        Tenant.AITOOLKIT, "train", device=_OneCard.CARD, kind=LeaseKind.EXCLUSIVE
+    )
+    full_card.leases.append(lease)
+    assert lease.state is LeaseState.GRANTED
+    full_card.card.free_mb = 600
+
+
+def _another_tenant_waits(full_card):
+    lease = full_card.arbiter.request(
+        Tenant.AITOOLKIT, "train", device=_OneCard.CARD, need_mb=2500
+    )
+    full_card.leases.append(lease)
+    assert lease.state is LeaseState.WAITING
+
+
+def _cuda_is_suspended(full_card):
+    full_card.arbiter._checkpoint = SimpleNamespace(suspended=lambda: True)
+
+
+def _a_cpu_queue_task_is_on_the_card(full_card):
+    full_card.runner._leased_on_gpu.add("ocr-1")
+
+
+def _a_search_is_encoding(full_card):
+    full_card.card.can_unload = False
+
+
+@pytest.mark.parametrize(
+    "scene",
+    [
+        _limit_taken,
+        _another_tenant_holds_the_card,
+        _another_tenant_waits,
+        _cuda_is_suspended,
+        _a_cpu_queue_task_is_on_the_card,
+        _a_search_is_encoding,
+    ],
+)
+def test_models_stay_loaded_when_unloading_cannot_help_or_is_not_safe(full_card, scene):
+    scene(full_card)
+    task = _NeedsMemory()
+    full_card.runner.submit(task)
+    assert full_card.attempts(task)
+    assert full_card.card.unloads == 0
+    assert full_card.runner._no_unload == (0.0, math.inf), "it counted as in vain"
+
+
+@pytest.mark.parametrize(
+    "task",
+    # The CPU worker may not touch the models: the GPU worker can be using them.
+    [_NeedsMemory(3500), _NeedsMemoryOnTheCpuQueue()],
+)
+def test_models_stay_loaded_for_a_task_the_unload_is_not_for(full_card, task, caplog):
+    caplog.set_level("INFO", logger="pixlstash.task_runner")
+    full_card.runner.submit(task)
+    assert full_card.attempts(task)
+    assert full_card.card.unloads == 0
+
+
+@pytest.mark.parametrize("encoding", [False, True])
+def test_the_vault_unloads_for_a_waiting_task_unless_a_search_encodes(encoding):
+    """``keep_models_in_memory`` does not stop it: the task would wait for ever."""
+    unloaded = []
+    engine = InferenceEngine.__new__(InferenceEngine)
+    engine._query_lock = threading.Lock()
+    vault = _vault_on(
+        None, lambda: unloaded.append(1), _engine=engine, _keep_models_in_memory=True
+    )
+    release, held = threading.Event(), threading.Event()
+
+    def encode():
+        with engine._query_lock:
+            held.set()
+            release.wait(5)
+
+    search = threading.Thread(target=encode)
+    if encoding:
+        search.start()
+        assert held.wait(5)
+    try:
+        assert Vault._unload_for_waiting_task(vault) is not encoding
+        assert unloaded == ([] if encoding else [1])
+        assert engine._query_lock.locked() is encoding, "the next search would wait"
+    finally:
+        release.set()
+        if encoding:
+            search.join()
+
+    vault._closed = True
+    assert Vault._unload_for_waiting_task(vault) is False

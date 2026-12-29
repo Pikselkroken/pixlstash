@@ -118,6 +118,8 @@ class TaggerPlugin(ABC):
             step (float|int): Step size for numeric types.
             options (list[dict]): Required for ``"select"`` - each entry is
                 ``{"value": ..., "label": ...}``.
+            old_values (dict): For ``"select"`` - each value an earlier version
+                saved, with the option that replaced it.
 
         Returns:
             List of parameter definition dicts, one per parameter.
@@ -273,8 +275,8 @@ class TaggerPlugin(ABC):
         **0 is ambiguous, and the host resolves it against you.** It is both
         "this model needs no VRAM" and what this default returns for a plugin
         that never overrode the method, and the two cannot be told apart. On a
-        CUDA engine a 0 is therefore read as *no answer*: the host charges the
-        Florence-2 figure instead, which is not your model's. That is a
+        CUDA engine a 0 is therefore read as *no answer*: the host charges about
+        1.9 GB, a guess that knows nothing of your model. That is a
         deliberate over-charge for a CPU-only plugin (harmless - it may delay
         your batch, never break it) and a serious **under**-charge for a GPU
         model that returned 0 because it was not resident yet, which is the
@@ -288,6 +290,19 @@ class TaggerPlugin(ABC):
 
         Returns:
             Estimated VRAM in MB.
+        """
+        return 0
+
+    def loaded_vram_mb(self) -> int:
+        """The part of :meth:`estimated_vram_mb` that is on the GPU already.
+
+        Asked with the estimate, before each batch, and taken off what the
+        batch needs free. A plugin whose estimate counts a model that stays
+        loaded should answer it, or its next batch waits for memory that its
+        own model holds.
+
+        Returns:
+            VRAM in MB. ``0`` charges the whole estimate.
         """
         return 0
 

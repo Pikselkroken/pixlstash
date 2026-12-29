@@ -246,11 +246,9 @@ export async function moveDir(from: string, to: string): Promise<void> {
  *
  * The overlay exists only to give ONNX Runtime the GPU. For AMD it installs
  * `onnxruntime-migraphx==<pin>` alone: ROCm's libraries come from the system.
- * For NVIDIA it installs `onnxruntime-gpu[cuda,cudnn]==<pin>`, and pins the CUDA wheels it
- * brings (see {@link ORT_GPU_CUDA_PINS}). Its `cuda` and `cudnn`
- * extras bring the CUDA runtime, NVRTC, cuFFT, cuRAND, cuDNN and (through cuDNN)
- * cuBLAS wheels, which pip puts in the overlay's `nvidia/` folder next to
- * `onnxruntime/`. That is where `onnxruntime.preload_dlls()` looks for them.
+ * For NVIDIA it installs `onnxruntime-gpu==<pin>` and the CUDA wheels its models
+ * need. {@link ORT_GPU_CUDA_PINS} lists those and says why the package's own
+ * `cuda` extra is not used.
  *
  * The packages and their versions ALWAYS come from the hardcoded
  * {@link ONNX_PACKAGE}, {@link ORT_GPU_PIN} and {@link ORT_GPU_CUDA_PINS} maps
@@ -312,7 +310,7 @@ export function buildOverlayPipArgs(
     // Without them pip takes whatever CUDA wheels NVIDIA last published.
     throw new Error(`No CUDA wheel pins recorded for ${accel} - add them to ORT_GPU_CUDA_PINS`);
   }
-  return [...common, `onnxruntime-gpu[cuda,cudnn]==${ortPin}`, ...cudaPins];
+  return [...common, `onnxruntime-gpu==${ortPin}`, ...cudaPins];
 }
 
 /**
@@ -449,6 +447,22 @@ export function parseDistInfoDir(dirName: string): DistInfo | null {
   const dash = stem.lastIndexOf('-');
   if (dash < 1) return null;
   return { name: stem.slice(0, dash), version: stem.slice(dash + 1), dirName };
+}
+
+/**
+ * The CUDA libraries onnxruntime-gpu needs that an overlay has no wheel for,
+ * by the names in {@link ORT_GPU_CUDA_PINS}.
+ *
+ * NVIDIA names some wheels after their CUDA generation (`nvidia-cublas-cu12`,
+ * `nvidia-cudnn-cu13`), so that suffix is ignored: the CUDA 12 overlays of 2.0
+ * need the same five libraries.
+ */
+function missingCudaLibraries(overlayDists: readonly DistInfo[]): string[] {
+  const library = (name: string) => normalizeDistName(name).replace(/-cu\d+$/, '');
+  const present = new Set(overlayDists.map((dist) => library(dist.name)));
+  return (ORT_GPU_CUDA_PINS.cu132 ?? [])
+    .map((pin) => library(pin.split('==')[0]))
+    .filter((name) => !present.has(name));
 }
 
 /**
@@ -851,6 +865,29 @@ export class BackendManager {
     } catch (e) {
       console.warn(`[overlay] could not re-prune ${accel}: ${(e as Error).message}`);
       return false;
+    }
+  }
+
+  /**
+   * Refuse an installed overlay that lacks a CUDA library (see
+   * {@link missingCudaLibraries}), so that its launch ends in
+   * {@link launchWithOverlayFallback}: the user is told to reinstall it.
+   *
+   * Without this check the backend starts, finds no usable GPU, and runs every
+   * model on the CPU with nothing but a line in the log. Overlays installed by
+   * 2.1.0 and earlier can be in that state. On Windows, torch wheels up to 2.15
+   * held the only copy of the CUDA libraries, and {@link repairIfStale} removes
+   * torch. On Linux, nothing in the 2.1.0 overlay installed cuRAND.
+   */
+  async requireCudaLibraries(accel: Accel): Promise<void> {
+    // An AMD pack holds no libraries: ROCm's come from the system.
+    if (ONNX_PACKAGE[accel] !== 'onnxruntime-gpu') return;
+    const dists = (await readdir(overlayDir(accel)))
+      .map(parseDistInfoDir)
+      .filter((d): d is DistInfo => d !== null);
+    const missing = missingCudaLibraries(dists);
+    if (missing.length) {
+      throw new Error(`the ${accel} overlay has no ${missing.join(', ')}. It must be reinstalled`);
     }
   }
 

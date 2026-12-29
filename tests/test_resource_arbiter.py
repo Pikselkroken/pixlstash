@@ -1025,7 +1025,39 @@ def test_auto_assumes_comfyui_on_the_first_card_when_never_seen():
 def test_auto_shares_the_biggest_card_when_no_spare_is_big_enough():
     chosen, reason = gpu_select.choose([BIG, TINY], "auto", "GPU-big")
     assert chosen == "GPU-big"
-    assert "Shares" in reason
+    assert "no other GPU has 4 GB" in reason
+
+
+@pytest.mark.parametrize(
+    ("first_mb", "ages", "expected"),
+    [
+        (8188, ((8, 9), (6, 1)), "GPU-0"),
+        (8188, ((8, 9), None), "GPU-1"),
+        (8188, ((6, 1), (6, 1)), "GPU-1"),
+        # A T400: new enough, but nothing fits on it.
+        (2048, ((7, 5), (6, 1)), "GPU-1"),
+        (4040, ((8, 6), (6, 1)), "GPU-0"),
+    ],
+    ids=[
+        "too-old",
+        "age-unknown",
+        "all-too-old",
+        "newer-but-too-small",
+        "4-gb-card-that-reports-less",
+    ],
+)
+def test_auto_passes_over_a_bigger_card_too_old_for_the_models(
+    first_mb, ages, expected
+):
+    """An RTX 4060 with ComfyUI on it, beside a GTX 1080 Ti: on the bigger card
+    every model but JoyCaption would run on the CPU."""
+    nvml = _two_card_nvml(
+        nvmlDeviceGetMemoryInfo=lambda handle: SimpleNamespace(
+            total=(first_mb, 11264)[handle] * 1024 * 1024, free=0
+        ),
+        nvmlDeviceGetCudaComputeCapability=lambda handle: ages[handle],
+    )
+    assert gpu_select.choose(gpu_select.inventory(nvml), "auto", None)[0] == expected
 
 
 def test_a_chosen_gpu_wins_and_a_vanished_one_falls_back_to_auto():
@@ -1040,6 +1072,7 @@ def test_apply_sets_the_visible_device_and_an_own_setting_wins(monkeypatch, tmp_
     config.write_text('{"compute_gpu": "auto", "comfyui_gpu_uuid": "GPU-big"}')
     monkeypatch.setattr(gpu_select, "inventory", lambda nvml=None: [BIG, SPARE])
     monkeypatch.delenv("CUDA_VISIBLE_DEVICES", raising=False)
+    monkeypatch.delenv("CUDA_DEVICE_ORDER", raising=False)
     monkeypatch.delenv(gpu_select.RESOLVED_ENV, raising=False)
     # A GPU test earlier in the process may have started CUDA; apply refuses
     # then, which is the guard being exercised second.
@@ -1052,6 +1085,11 @@ def test_apply_sets_the_visible_device_and_an_own_setting_wins(monkeypatch, tmp_
     monkeypatch.setenv("CUDA_VISIBLE_DEVICES", "1")
     assert gpu_select.apply(str(config)) is None
     assert os.environ["CUDA_VISIBLE_DEVICES"] == "1"
+    # CUDA's card 1 is then the one NVML, which measures it, calls 1.
+    assert os.environ["CUDA_DEVICE_ORDER"] == "PCI_BUS_ID"
+    monkeypatch.setenv("CUDA_DEVICE_ORDER", "FASTEST_FIRST")
+    assert gpu_select.apply(str(config)) is None
+    assert os.environ["CUDA_DEVICE_ORDER"] == "FASTEST_FIRST", "the owner's own wins"
     monkeypatch.delenv("CUDA_VISIBLE_DEVICES")
     monkeypatch.setattr(gpu_select, "cuda_driver_loaded", lambda: True)
     assert gpu_select.apply(str(config)) is None, "too late once CUDA started"
@@ -1884,6 +1922,24 @@ def test_a_probe_can_name_the_memory_it_reports():
     arb.register_probe(Tenant.AITOOLKIT, leftover)
     labels = {row["label"] for row in arb.snapshot()["holders"]}
     assert "AI Toolkit · memory not released" in labels
+
+
+def test_a_model_loaded_before_its_batch_is_shown_as_pixlstashs():
+    """From the second batch on it was shown as 0 MB, and as another program's
+    where NVML gives no figure for PixlStash (Docker, Windows, WSL)."""
+    arb, _fake, _ = make(used_mb=600 + 6866, thread=False)
+    assert arb.try_light("Tagging", need_mb=6866, loaded_mb=6866) is not None
+    assert arb.try_light("Faces", need_mb=300) is not None
+
+    shown = arb.snapshot()
+
+    rows = {row["label"]: row for row in shown["leases"]}
+    assert rows["Tagging"]["held_mb"] == rows["Tagging"]["reserved_mb"] == 6866
+    assert rows["Tagging"]["need_mb"] == 0, "nothing more is asked of the card"
+    held = {holder["tenant"]: holder["used_mb"] for holder in shown["holders"]}
+    assert held == {"pixlstash": 6866 + 300, "unattributed": 300}
+    # The card's reading has the loaded part, so admission counts it once.
+    assert shown["devices"][0]["reserved_mb"] == 300
 
 
 # ── suspending PixlStash's CUDA context (#2557) ─────────────────────────────

@@ -171,6 +171,11 @@ class TaggingWorkflow:
             return engine_override
         return self._tagger_settings.get("active_tag_plugin") or "pixlstash_tagger"
 
+    def device_for(self, plugin_name: str) -> str:
+        """The device a batch tagged by *plugin_name* runs on."""
+        built_in = plugin_name in self._BUILTIN_TAG_PLUGIN_NAMES
+        return self._engine.device if built_in else self._engine.plugin_device
+
     def active_model_version(self, engine_override: str | None = None) -> str:
         """The ``model_version`` to stamp on predictions from the active plugin.
 
@@ -471,7 +476,7 @@ class TaggingWorkflow:
             cfg = plugins_cfg.get(active, {})
             params = {**plugin.default_params(), **cfg.get("params", {})}
             if hasattr(plugin, "setup"):
-                plugin.setup(self._engine.device)
+                plugin.setup(self._engine.plugin_device)
             plugin.init(params)
 
     # ------------------------------------------------------------------
@@ -553,7 +558,9 @@ class TaggingWorkflow:
             out_failed_paths=out_failed_paths,
         )
 
-    def _active_extra_plugin_vram_mb(self, image_count: int) -> int:
+    def _active_extra_plugin_vram_mb(
+        self, image_count: int, engine_override: str | None = None
+    ) -> int:
         """VRAM in MiB the active third-party tag plugin says a batch costs.
 
         ``0`` when the active tagger is built in, when the plugin declares
@@ -563,13 +570,14 @@ class TaggingWorkflow:
         Args:
             image_count: Pictures in the task, capped here at the plugin's
                 own batch size since only one batch is resident at once.
+            engine_override: Same meaning as in :meth:`active_plugin_name`.
 
         Returns:
             The plugin's estimate in MiB, or ``0``.
         """
         from pixlstash.tagger_plugins.registry import get_tagger_plugin_manager
 
-        active = self.active_plugin_name()
+        active = self.active_plugin_name(engine_override)
         if not active or active in self._BUILTIN_TAG_PLUGIN_NAMES:
             return 0
         try:
@@ -644,7 +652,7 @@ class TaggingWorkflow:
 
         try:
             if hasattr(plugin, "setup"):
-                plugin.setup(self._engine.device)
+                plugin.setup(self._engine.plugin_device)
             plugin.init(params)
             raw = self._call_plugin_tagger(
                 plugin, plugin_name, image_paths, params, stop_event
@@ -890,7 +898,7 @@ class TaggingWorkflow:
         Two device models, not one. The CUDA pair is for a card; the MPS pair
         is sized for Apple Silicon's unified memory (see ``vram_budget.py`` for
         how each was derived), and they differ enough (450 + 340n against
-        800 + 170n) that reusing either for the other would misprice the
+        800 + 200n) that reusing either for the other would misprice the
         batch. The tagger runs float32 on every device, so neither follows a
         dtype.
 
@@ -977,26 +985,57 @@ class TaggingWorkflow:
             custom_batch = min(
                 self.effective_pixlstash_tagger_batch_size(), image_count
             )
-            candidates.append(700 + 90 * custom_batch)
+            base_mb, per_item_mb = self._pixlstash_tagger_memory_model()
+            candidates.append(base_mb + per_item_mb * custom_batch)
         candidates.append(self._active_extra_plugin_vram_mb(image_count))
         return int(max(candidates))
 
-    def estimated_incremental_vram_mb(self, image_count: int) -> int:
-        """Incremental VRAM estimate (activations only) for *image_count* images."""
+    def quality_crop_vram_mb(self, image_count: int) -> int:
+        """VRAM in MiB that :meth:`tag_quality_crops` takes for a batch.
+
+        ``0`` when the built-in tagger is not loaded, since the pass is then
+        skipped, and when it runs on the CPU.
+        """
+        if not (
+            is_accelerated(self._engine.device)
+            and self._engine.pixlstash_tagger_service.is_loaded()
+        ):
+            return 0
+        # Measured per crop: up to 50 MiB at 320 px, the default, and 146 at 512.
+        return 90 * min(
+            self.effective_pixlstash_tagger_batch_size(), max(1, int(image_count or 1))
+        )
+
+    def estimated_incremental_vram_mb(
+        self, image_count: int, engine_override: str | None = None
+    ) -> int:
+        """Incremental VRAM estimate (activations only) for *image_count* images.
+
+        *engine_override* as in :meth:`active_plugin_name`: a batch is charged
+        for the tagger that runs it.
+        """
+        active = self.active_plugin_name(engine_override)
+        if not is_accelerated(self.device_for(active)):
+            return 0
         candidates = [256]
-        if self._use_wd14:
+        if active == "wd14":
             wd14_batch = min(
                 self.effective_wd14_batch_size(),
                 max(1, int(image_count or 1)),
             )
             candidates.append(WD14_PER_ITEM_MB * wd14_batch)
-        if self._use_pixlstash_tagger:
+        if active == "pixlstash_tagger":
             custom_batch = min(
                 self.effective_pixlstash_tagger_batch_size(),
                 max(1, int(image_count or 1)),
             )
-            candidates.append(90 * custom_batch)
-        # A plugin's figure is its whole cost, weights included, so while its
-        # model is resident this over-charges - the safe direction.
-        candidates.append(self._active_extra_plugin_vram_mb(image_count))
+            _, per_item_mb = self._pixlstash_tagger_memory_model()
+            candidates.append(per_item_mb * custom_batch)
+        else:
+            candidates.append(self.quality_crop_vram_mb(image_count))
+        # A plugin's figure is its whole cost, weights included. The arbiter
+        # takes off what the plugin says is loaded (``loaded_vram_mb``).
+        candidates.append(
+            self._active_extra_plugin_vram_mb(image_count, engine_override)
+        )
         return int(max(candidates))

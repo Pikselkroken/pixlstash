@@ -9,6 +9,7 @@ against the arithmetic it stands for, done in numpy.
 from __future__ import annotations
 
 import numpy as np
+import onnx
 import onnxruntime as ort
 import pytest
 from onnx import TensorProto, helper, numpy_helper
@@ -280,6 +281,53 @@ def test_an_int8_layer_computes_what_its_integers_stand_for():
     np.testing.assert_allclose(got, want, rtol=1e-4, atol=1e-4)
     full = x @ weight.T + bias
     assert np.abs(got - full).max() <= 0.03 * np.abs(full).max()
+
+
+class _CpuStandIn:
+    """Runs the CPU check's ``MatMulInteger`` in place of ONNX Runtime. It adds
+    each pair of products first, as x86 does; without VNNI in 16 bits."""
+
+    vnni = True
+
+    def __init__(self, model, **_):
+        (weight,) = onnx.load_from_string(model).graph.initializer
+        self._weight = numpy_helper.to_array(weight).astype(int)
+
+    def run(self, _, feeds):
+        (x,) = feeds.values()
+        products = x.astype(int)[:, :, None] * self._weight
+        pairs = products[:, ::2] + products[:, 1::2]
+        if not self.vnni:
+            pairs = pairs.clip(-(2**15), 2**15 - 1)
+        return [pairs.sum(axis=1)]
+
+
+@pytest.mark.parametrize(
+    "vnni, dtype, zero", [(True, np.int8, 0), (False, np.uint8, 128)]
+)
+def test_an_int8_weight_has_the_type_this_cpu_multiplies_exactly(
+    monkeypatch, vnni, dtype, zero
+):
+    """x86 without VNNI cuts off the sum of two large uint8 x int8 products, so
+    two large weights side by side gave wrong scores there. uint8 x uint8 is
+    exact on every CPU, but slower with VNNI from ONNX Runtime 1.25 on."""
+    proto, _, _ = _linear_model(96, 24)
+    (layer,) = qz.linears(proto)
+    monkeypatch.setattr(_CpuStandIn, "vnni", vnni)
+    monkeypatch.setattr(ort, "InferenceSession", _CpuStandIn)
+    # Ask again: the answer for this process's real CPU is kept.
+    ask = qz._cpu_multiplies_int8_exactly.__wrapped__
+    monkeypatch.setattr(qz, "_cpu_multiplies_int8_exactly", ask)
+
+    qz.dynamic_int8(proto, [layer.node])
+
+    (multiply,) = [n for n in proto.graph.node if n.op_type == "MatMulInteger"]
+    values = {i.name: numpy_helper.to_array(i) for i in proto.graph.initializer}
+    weight, zero_point = values[multiply.input[1]], values[multiply.input[3]]
+    assert weight.dtype == zero_point.dtype == dtype
+    assert (zero_point == zero).all()
+    # The largest weight of each output still uses the full 8-bit range.
+    assert (np.abs(weight.astype(int) - zero).max(axis=0) == 127).all()
 
 
 def test_layers_that_share_an_input_quantize_it_once():

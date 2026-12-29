@@ -1994,6 +1994,22 @@ def test_gate_score_reads_uploads_upright_and_within_the_pixel_cap(
     assert "too large in pixels" in r.json()["detail"]
 
 
+def test_an_uploaded_cut_out_is_read_upright_and_on_white():
+    """Wrong if the colour a cut-out hides is compared with library pictures laid
+    on white, or if laying it on white loses the orientation it is stored with."""
+    stored = Image.new("RGBA", (64, 48), (0, 0, 0, 0))
+    stored.paste((255, 0, 0, 255), (0, 0, 32, 48))
+    exif = Image.Exif()
+    exif[0x0112] = 6
+    buf = BytesIO()
+    stored.save(buf, format="PNG", exif=exif)
+    read, _ = search_helpers.open_search_image(buf.getvalue(), 0, 0)
+
+    shown = Image.new("RGB", (48, 64), "white")
+    shown.paste("red", (0, 0, 48, 32))
+    assert np.array_equal(np.asarray(read), np.asarray(shown))
+
+
 def test_stored_likeness_scores_no_face_across_packs(pack_env):
     """Stored faces compare within one pack: the person's references are their
     active-pack faces, and a candidate face of another pack scores as a face

@@ -792,7 +792,7 @@ class TestLocality:
 
 class TestOpeningTheOtherLibrary:
     def test_it_is_opened_without_workers_whatever_the_config_says(self, server, other):
-        """Closing a worker-capable vault frees models the active library uses."""
+        """Only the active library runs tasks; this one just receives pictures."""
         configured = server._server_config.get("disable_background_workers")
         server._server_config["disable_background_workers"] = False
         try:

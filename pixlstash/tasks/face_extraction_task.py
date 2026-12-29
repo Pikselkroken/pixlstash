@@ -58,8 +58,8 @@ CROP_EXPAND_SCALE = 1.25
 
 # Inference-only VRAM scratch when InsightFace models are already resident.
 # The cold-load cost is covered by estimate_face_extraction_vram_mb the first
-# time; subsequent tasks only pay for activation memory during a forward pass.
-INSIGHTFACE_INFERENCE_SCRATCH_MB = 150
+# time; a later batch adds at most what one picture did not need: 300 MB.
+INSIGHTFACE_INFERENCE_SCRATCH_MB = 300
 
 
 class FaceExtractionTask(BaseTask):
@@ -307,7 +307,10 @@ class FaceExtractionTask(BaseTask):
         return self._engine.keep_models_in_memory
 
     def estimated_vram_mb(self) -> int:
-        if FaceExtractionTask._global_insightface_app is not None:
+        if (
+            FaceExtractionTask._global_insightface_app is not None
+            and not self._engine.force_cpu
+        ):
             # InsightFace models are already resident in VRAM; only charge for
             # the inference activation scratch, not the cold model-load cost.
             return INSIGHTFACE_INFERENCE_SCRATCH_MB
@@ -369,7 +372,8 @@ class FaceExtractionTask(BaseTask):
             engine: :class:`~pixlstash.inference.engine.InferenceEngine` used to
                 determine whether to use CUDA or CPU-only execution.
             cpu_spillover: When ``True`` use the CPU-only fallback app instead
-                of the GPU app.
+                of the GPU app. No difference when the engine runs on the CPU:
+                its app is the CPU one already.
 
         Returns:
             An initialised :class:`insightface.app.FaceAnalysis` instance.
@@ -400,7 +404,7 @@ class FaceExtractionTask(BaseTask):
         # whole point of both going through `insightface_root()`.
         root = insightface_root()
 
-        if cpu_spillover:
+        if cpu_spillover and not engine.force_cpu:
             with cls._cpu_insightface_lock:
                 if cls._global_cpu_insightface_app is None:
                     logger.debug(

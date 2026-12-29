@@ -57,18 +57,15 @@ describe('planOverlayPrune', () => {
   });
 
   it('keeps every GPU wheel and drops every shared dependency', () => {
-    // The closure of `pip install --target onnxruntime-gpu[cuda,cudnn]`: one
-    // package asked for, its CUDA wheels, and dependencies that duplicate the
-    // bundle.
+    // What pip puts in the overlay: onnxruntime-gpu, the CUDA wheels, and
+    // dependencies that duplicate the bundle.
     const overlay = [
       dist('onnxruntime_gpu', '1.32.0'),
       dist('nvidia_cuda_runtime', '13.5.76'),
       dist('nvidia_cuda_nvrtc', '13.5.79'),
       dist('nvidia_cublas', '13.11.0.59'),
       dist('nvidia_cudnn_cu13', '9.29.0.40'),
-      dist('nvidia_cufft', '12.5.0.65'),
       dist('nvidia_curand', '10.4.5'),
-      dist('nvidia_nvjitlink', '13.5.80'),
       dist('numpy', '2.5.2'),
       dist('protobuf', '6.33.0'),
       dist('packaging', '26.0'),
@@ -89,9 +86,7 @@ describe('planOverlayPrune', () => {
         'nvidia_cuda_nvrtc',
         'nvidia_cuda_runtime',
         'nvidia_cudnn_cu13',
-        'nvidia_cufft',
         'nvidia_curand',
-        'nvidia_nvjitlink',
         'onnxruntime_gpu',
       ],
       'the GPU stack stays whole',

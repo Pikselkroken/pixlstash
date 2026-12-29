@@ -13,7 +13,9 @@ import pytest
 from onnxruntime.capi.onnxruntime_pybind11_state import Fail
 from PIL import Image
 
+from pixlstash.inference import vram_budget
 from pixlstash.inference.engine import InferenceEngine
+from pixlstash.inference.workflows.description import DescriptionWorkflow
 from pixlstash.tagger_plugins import florence2
 from pixlstash.tagger_plugins.florence2 import (
     DEFAULT_FLORENCE_VARIANT,
@@ -23,6 +25,9 @@ from pixlstash.tagger_plugins.florence2 import (
     Florence2Plugin,
     Florence2Service,
 )
+from pixlstash.tasks.detection_task import DetectionTask
+from pixlstash.tasks.ocr_task import OcrTask
+from tests import arbiter_fakes
 
 
 def _service(**kwargs) -> Florence2Service:
@@ -32,11 +37,13 @@ def _service(**kwargs) -> Florence2Service:
 class _FakeOnnx:
     """Stands in for :class:`Florence2Onnx`; records the providers it got.
 
-    ``fail_on`` names a provider whose sessions refuse to build.
+    ``fail_on`` names a provider whose sessions refuse to build. ``only_cpu``
+    has every session open on the CPU, whatever was asked for.
     """
 
     built: list = []
     fail_on: str | None = None
+    only_cpu = False
 
     def __init__(self, paths, providers, stage_depths, text_providers=None):
         names = [p if isinstance(p, str) else p[0] for p in providers]
@@ -51,7 +58,7 @@ class _FakeOnnx:
 
     @property
     def providers(self):
-        return self.vision
+        return ["CPUExecutionProvider"] if _FakeOnnx.only_cpu else self.vision
 
 
 @pytest.fixture
@@ -59,6 +66,7 @@ def fake_onnx(monkeypatch):
     """Load the service without model files, under a chosen provider list."""
     _FakeOnnx.built = []
     _FakeOnnx.fail_on = None
+    _FakeOnnx.only_cpu = False
     monkeypatch.setattr(florence2, "Florence2Onnx", _FakeOnnx)
     monkeypatch.setattr(
         florence2, "hub_files_local_first", lambda repo, files, rev: list(files)
@@ -156,6 +164,66 @@ class TestVramGateFollowsTheVariant:
         svc.description_batch_size()
         assert seen == [expected]
 
+    @pytest.mark.parametrize("variant", ["base", "large-ft"])
+    def test_the_largest_batch_for_a_small_card_is_admitted_on_it(
+        self, monkeypatch, variant
+    ):
+        """Wrong if a batch is sized to use memory the scheduler keeps free:
+        it refuses that batch, and every caption is made on the CPU."""
+        monkeypatch.setattr(vram_budget, "query_total_vram_mb", lambda: 4096)
+        monkeypatch.setattr(arbiter_fakes, "TOTAL", 4096)
+        budget = vram_budget.VramBudget("cuda")
+        budget.set_budget_gb(4.0)
+        svc = Florence2Service(device="cuda", vram_cap_fn=budget.limited_batch_cap)
+        svc.set_model_variant(variant)
+        arbiter, _fake, _usage = arbiter_fakes.make(used_mb=300)
+
+        assert svc.description_batch_size() > 1
+        need_mb = svc.estimated_vram_mb(32)
+        assert arbiter.try_light("Captions", need_mb=need_mb) is not None
+
+    def test_a_loaded_model_is_charged_the_room_it_works_in(self):
+        """The memory a run works in is given back after it, so the next run
+        needs it again: 240 MB for one short caption on Base, measured."""
+        svc = Florence2Service(device="cuda")
+        svc._model = object()
+        assert 240 <= svc.estimated_vram_mb(1) < FLORENCE_BASE_VRAM_MB
+
+    @pytest.mark.parametrize(
+        "task_class, variant, count, card_mb, measured_mb",
+        [
+            (OcrTask, "base", 1, 4096, 1187),
+            (OcrTask, "base", 3, 4096, 2155),
+            (OcrTask, "large-ft", 1, 4096, 2865),
+            (OcrTask, "large-ft", 2, 6144, 3825),
+            (DetectionTask, "large-ft", 1, 4096, 2393),
+            (DetectionTask, "large-ft", 1, 3900, 2393),
+        ],
+    )
+    def test_a_run_with_beams_is_charged_what_it_takes(
+        self, monkeypatch, task_class, variant, count, card_mb, measured_mb
+    ):
+        """Measured on a 4 GB card: pages with the longest answer reading allows,
+        and detections of 450 tokens. Wrong if a page is charged like captions,
+        because its answers are longer. Wrong if the batch size limits the beams:
+        all three of a picture run, also where the batch is one or two. A card
+        never gives more than its size less the 1 GB that stays free."""
+        monkeypatch.setattr(vram_budget, "query_total_vram_mb", lambda: card_mb)
+        budget = vram_budget.VramBudget("cuda")
+        budget.set_budget_gb(card_mb / 1024)
+        engine = SimpleNamespace(
+            device="cuda",
+            florence_model_variant=variant,
+            florence_service=Florence2Service(
+                device="cuda", vram_cap_fn=budget.limited_batch_cap
+            ),
+        )
+        engine.description_workflow = DescriptionWorkflow(engine, image_root=None)
+        pictures = [SimpleNamespace(id=n, file_path="a.png") for n in range(count)]
+
+        need_mb = task_class(None, engine, pictures).estimated_vram_mb()
+        assert measured_mb <= need_mb <= card_mb - 1024
+
 
 class TestDeviceFallback:
     def test_cuda_loads_every_graph_on_the_card(self, fake_onnx):
@@ -176,8 +244,26 @@ class TestDeviceFallback:
         svc.ensure_ready()
 
         assert svc.is_loaded()
+        assert len(_FakeOnnx.built) == 1
         assert svc._model_device == "cpu"
         assert svc._last_fallback_reason.startswith("cuda_unavailable:")
+
+    def test_a_card_that_opens_no_session_gets_the_cpu_model(self, fake_onnx, caplog):
+        """ONNX Runtime can open a session on the CPU where CUDA was asked
+        for. That session holds the graph for the card, in float16."""
+        fake_onnx(["CUDAExecutionProvider", "CPUExecutionProvider"])
+        _FakeOnnx.only_cpu = True
+        svc = Florence2Service(device="cuda")
+        with caplog.at_level("WARNING"):
+            svc.ensure_ready()
+
+        card, cpu = _FakeOnnx.built
+        assert card.vision[0] == "CUDAExecutionProvider"
+        assert cpu.vision == cpu.text == ["CPUExecutionProvider"]
+        assert svc._model is cpu
+        assert svc._model_device == "cpu"
+        assert svc._last_fallback_reason.startswith("cuda_unavailable:")
+        assert "[FLORENCE_FALLBACK] cuda_unavailable" in caplog.text
 
     def test_a_gpu_that_cannot_build_the_sessions_falls_back_to_cpu(self, fake_onnx):
         fake_onnx(["CUDAExecutionProvider", "CPUExecutionProvider"])
@@ -309,6 +395,30 @@ class TestDeviceFallback:
         found = svc.detect_objects(paths, prompt="dog")
         assert list(found) == [paths[0]]
         assert found[paths[0]][0][0] == "dog"
+
+    @pytest.mark.parametrize("device, runs", [("cuda", [2, 2, 1]), ("cpu", [5])])
+    def test_a_beam_counts_as_an_answer_in_the_batch(self, tmp_path, device, runs):
+        """Six answers fit on the card, and each picture decodes with three
+        beams. All five pictures at once would take fifteen."""
+        paths = []
+        for index in range(5):
+            path = tmp_path / f"p{index}.png"
+            Image.new("RGB", (100, 100), "white").save(path)
+            paths.append(str(path))
+        seen = []
+
+        class Model:
+            def generate(self, images, prompt, *, max_new_tokens, num_beams):
+                assert num_beams == 3
+                seen.append(len(images))
+                return ["</s><s>dog<loc_0><loc_0><loc_999><loc_999></s>"] * len(images)
+
+        svc = Florence2Service(device=device, vram_cap_fn=lambda base_mb, item_mb: 6)
+        svc._model = Model()
+        svc._model_device = device
+
+        assert list(svc.detect_objects(paths)) == paths
+        assert seen == runs
 
     def test_mps_batches_are_charged_against_the_memory_budget(self):
         seen = []
