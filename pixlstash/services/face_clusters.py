@@ -734,9 +734,47 @@ def _cluster_set_in_session(session: Session, character_id: int) -> int | None:
         character.reference_cluster_set_id = found.id
         session.add(character)
         session.commit()
-    # Refused before the pick is stored, so a refused pick changes nothing.
     enforce_set_not_locked(session, found, "replace the members of a locked set")
     return int(found.id)
+
+
+def _cluster_set_unlocked_in_session(session: Session, character_id: int) -> bool:
+    character = session.get(Character, character_id)
+    if character is None:
+        return False
+    kept = character.reference_cluster_set_id
+    found = session.get(PictureSet, kept) if kept is not None else None
+    enforce_set_not_locked(session, found, "replace the members of a locked set")
+    return True
+
+
+def check_cluster_set_unlocked(vault, character_id: int) -> bool:
+    """Whether a pick may be stored: False for no such person. A read: a first
+    pick has no set yet, and gets it only once the pick is stored.
+
+    Raises:
+        HTTPException: 423 when the person's cluster set is locked.
+    """
+    return vault.db.run_immediate_read_task(
+        _cluster_set_unlocked_in_session, character_id
+    )
+
+
+def _pick_in_session(
+    session: Session, character_id: int
+) -> tuple[list[int], int | None]:
+    rows = session.exec(
+        select(
+            CharacterReferenceMember.picture_id, CharacterReferenceMember.is_centre
+        ).where(CharacterReferenceMember.character_id == character_id)
+    ).all()
+    centre = next((pid for pid, is_centre in rows if is_centre), None)
+    return sorted(pid for pid, _ in rows), centre
+
+
+def stored_pick(vault, character_id: int) -> tuple[list[int], int | None]:
+    """The person's stored cluster pick and its centre, ``([], None)`` for none."""
+    return vault.db.run_immediate_read_task(_pick_in_session, character_id)
 
 
 def cluster_reference_set_id(vault, character_id: int) -> int | None:

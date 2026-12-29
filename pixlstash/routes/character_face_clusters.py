@@ -22,8 +22,11 @@ from sqlmodel import select
 from pixlstash.db_models import PictureSetMember
 
 from pixlstash.event_types import EventType
+from pixlstash.pixl_logging import get_logger
 from pixlstash.services import face_clusters, operation_log_service
 from pixlstash.services.picture_set_members import replace_members
+
+logger = get_logger(__name__)
 
 MAX_REFERENCE_CLUSTER = 5000
 MAX_SEEDS = 500
@@ -413,11 +416,12 @@ def create_router(server) -> APIRouter:
                 detail=f"Centre {payload.centre} is not one of the picked pictures.",
             )
         set_id = None
+        previous = ([], None)
         if payload.picture_ids:
             # First: a locked set refuses (423) before anything is stored.
-            set_id = face_clusters.cluster_reference_set_id(server.vault, id)
-            if set_id is None:
+            if not face_clusters.check_cluster_set_unlocked(server.vault, id):
                 raise HTTPException(status_code=404, detail=f"No character {id}.")
+            previous = face_clusters.stored_pick(server.vault, id)
         try:
             stored = face_clusters.save_reference_cluster(
                 server.vault, id, payload.picture_ids, payload.centre
@@ -434,12 +438,33 @@ def create_router(server) -> APIRouter:
             raise HTTPException(status_code=404, detail=f"No character {id}.")
         origin_client_id = getattr(request.state, "origin_client_id", None)
         if stored:
-            _replace_cluster_set(request, set_id, stored, origin_client_id)
+            try:
+                # Made only now, so a refused pick (422) leaves no set behind.
+                set_id = face_clusters.cluster_reference_set_id(server.vault, id)
+                _replace_cluster_set(request, set_id, stored, origin_client_id)
+            except HTTPException:
+                _restore_pick(id, *previous)
+                raise
         face_clusters.link_reference_set(server.vault, id, set_id, keep_cluster=True)
         server.vault.notify(
             EventType.CHANGED_CHARACTERS, {"origin_client_id": origin_client_id}
         )
         return ReferenceCluster(picture_ids=stored, set_id=set_id)
+
+    def _restore_pick(character_id, picture_ids, centre):
+        """Put back the pick a failed request replaced, so it changes nothing."""
+        try:
+            face_clusters.save_reference_cluster(
+                server.vault, character_id, picture_ids, centre
+            )
+        except face_clusters.NotThePersonsFace as exc:
+            logger.error(
+                "Could not put back the reference cluster of character %s; "
+                "pictures %s no longer carry the face, so it is cleared",
+                character_id,
+                exc.picture_ids,
+            )
+            face_clusters.save_reference_cluster(server.vault, character_id, [])
 
     def _replace_cluster_set(request, set_id, picture_ids, origin_client_id):
         """The cluster set holds exactly *picture_ids*, undoable like any replace.
