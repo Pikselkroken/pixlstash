@@ -25,9 +25,11 @@ from pixlstash.pixl_logging import get_logger
 from pixlstash.routes._helpers import read_json_object, require_hub
 from pixlstash.routes.model_folders import register_comfyui_model_folders
 from pixlstash.utils.host_open import open_in_file_manager
+from pixlstash.utils.image_processing.colour_profile import convert_for_display
 from pixlstash.utils.path_utils import LibraryRootsUnavailable
 from pixlstash.utils.sql_chunking import chunked
 from pixlstash.services import (
+    comfy_cloud,
     comfyui_connections,
     comfyui_link_service,
     config_service,
@@ -42,6 +44,7 @@ from pixlstash.services import (
     vram_history,
 )
 from pixlstash.services.comfyui_service import live_runs
+from pixlstash.services.comfy_cloud_uploads import live_uploads
 from pixlstash.services.model_downloads import live_downloads
 from pixlstash.resources.arbiter import arbiter
 from pixlstash.telemetry import mark_install_established
@@ -350,9 +353,10 @@ def create_router(server) -> APIRouter:
         undesired_tags: Optional[list[str]] = Field(
             default=None,
             description=(
-                "Tags auto-tagging never adds, whichever tagger runs. A picture "
-                "loses them when it is re-tagged. At most 500 tags of up to 100 "
-                "characters. Null or an empty list clears it."
+                "Tags auto-tagging never adds, whichever tagger runs. A re-tag "
+                "removes the ones the tagger gave a picture and keeps the ones a "
+                "person added. At most 500 tags of up to 100 characters. Null or "
+                "an empty list clears it."
             ),
         )
         tagger_settings: Optional[dict] = None
@@ -753,6 +757,14 @@ def create_router(server) -> APIRouter:
             to another listed address leaves the key alone.
             """
             current = comfyui_connections.current_id(user)
+            if value in ("", None, "null") and comfy_cloud.is_cloud(user.comfyui_url):
+                raise HTTPException(
+                    status_code=409,
+                    detail=(
+                        "Workflows run on Comfy Cloud. Remove the connection in "
+                        "Settings › ComfyUI, which deletes its API key too."
+                    ),
+                )
             if not comfyui_link_service.link_record(server, current):
                 return
             if value not in ("", None, "null") and comfyui_connections.is_listed(
@@ -811,6 +823,10 @@ def create_router(server) -> APIRouter:
             install_id_was_enabled = bool(
                 getattr(user, "telemetry_send_install_id", False)
             )
+            if "comfyui_url" in patch_data:
+                # Again on the row being written: the connection may have been
+                # made or linked since the preview.
+                _refuse_orphaning_a_link(user, patch_data["comfyui_url"])
             try:
                 updated = apply_user_config_patch(user, patch_data)
             except ValueError as exc:
@@ -1191,7 +1207,7 @@ def create_router(server) -> APIRouter:
             img = Image.open(BytesIO(data))
             img.verify()  # raises on corrupt/invalid data
             # Re-open after verify() (verify() leaves the file in an unusable state)
-            img = Image.open(BytesIO(data)).convert("RGBA")
+            img = convert_for_display(Image.open(BytesIO(data)), "RGBA")
             png_buf = BytesIO()
             img.save(png_buf, format="PNG")
             png_data = png_buf.getvalue()
@@ -1371,6 +1387,10 @@ def create_router(server) -> APIRouter:
                 live_downloads()
                 if server.auth.is_unscoped_owner_request(request)
                 else []
+            ),
+            # The owner's LoRAs on their way to their Comfy Cloud account.
+            "uploads": (
+                live_uploads() if server.auth.is_unscoped_owner_request(request) else []
             ),
             "process": hw_monitor.get_usage(),
             # The machine's GPUs and who holds them: the owner's alone, like
