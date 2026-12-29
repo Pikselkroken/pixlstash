@@ -49,6 +49,9 @@ class WorkPlanner:
     # for the tagger, which waits for the engine's model lock while another
     # task loads the captioner. That took 15-20 s on a CPU CI runner (#3802).
     DETACH_WAIT_S = 60.0
+    # How long a restarted loop waits for the thread before it until the log
+    # says so. It goes on waiting, and is_running() is True all that time.
+    RESTART_WARN_S = 60.0
 
     @staticmethod
     def work_finders(
@@ -515,7 +518,18 @@ class WorkPlanner:
 
     def _run(self, previous: threading.Thread | None = None):
         if previous is not None:
-            previous.join()
+            previous.join(timeout=self.RESTART_WARN_S)
+            if previous.is_alive():
+                with self._lock:
+                    busy_with = ", ".join(self._finding) or "no finder"
+                logger.warning(
+                    "WorkPlanner still waits for its previous thread after %.0f s "
+                    "(busy with: %s). No background work is planned until that "
+                    "thread ends.",
+                    self.RESTART_WARN_S,
+                    busy_with,
+                )
+                previous.join()
         while not self._stop.is_set():
             held_for = self._held_for()
             if held_for > 0:

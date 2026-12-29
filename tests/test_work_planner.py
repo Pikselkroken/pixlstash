@@ -351,12 +351,17 @@ def test_restart_over_a_blocked_thread_never_runs_two_loops(caplog):
     blocked.find_task = find_task
     planner = WorkPlanner(task_runner=_NullRunner(), task_finders=[blocked])
     planner.MAX_INTERVAL_S = planner.MIN_INTERVAL_S
+    planner.RESTART_WARN_S = 0.1
     planner.start()
     try:
         assert entered.acquire(timeout=5)
         assert planner.stop(timeout_s=0.1) is False
         planner.start()
         assert "still busy" in caplog.text
+        deadline = time.monotonic() + 5
+        while "busy with: Blocked" not in caplog.text and time.monotonic() < deadline:
+            time.sleep(0.01)
+        assert "busy with: Blocked" in caplog.text, "nothing says the planner waits"
         assert not entered.acquire(timeout=0.3), "a second loop asked the finder"
 
         blocked._release.set()
