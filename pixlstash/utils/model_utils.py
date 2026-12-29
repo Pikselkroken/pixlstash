@@ -18,13 +18,6 @@ from pixlstash.pixl_logging import get_logger
 
 logger = get_logger(__name__)
 
-# transformers 5.25 and later replace some layers with compiled code from the
-# Hub when a model loads on a graphics card, and ask the Hub for it on every
-# load. A model that is already on disk must load without a network. Set here
-# because every model loader imports this module before transformers. A value
-# the owner set is kept.
-os.environ.setdefault("USE_HUB_KERNELS", "NO")
-
 #: Held for the construction of every PyTorch model in this process.
 #:
 #: Building a model goes through an empty-weights ("meta" device) mode that is
@@ -38,6 +31,13 @@ os.environ.setdefault("USE_HUB_KERNELS", "NO")
 #:
 #: Also held for the first import of the ML stack; see ``locked_ml_import``.
 MODEL_CONSTRUCTION_LOCK = threading.RLock()
+
+# transformers 5.25 and later replace some layers with compiled code from the
+# Hub when a model loads on a graphics card, and ask the Hub for it on every
+# load. A model that is already on disk must load without a network. Set here
+# because every model loader imports this module before transformers. A value
+# the owner set is kept.
+os.environ.setdefault("USE_HUB_KERNELS", "NO")
 
 
 def _transformers_logging():
