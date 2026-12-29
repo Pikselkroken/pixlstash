@@ -16,7 +16,9 @@ import time
 from contextlib import closing
 from types import SimpleNamespace
 
+import numpy as np
 import pytest
+from PIL import Image
 from sqlalchemy import event, text, update as sa_update
 from sqlalchemy.engine import Engine
 from sqlalchemy.exc import IntegrityError, SQLAlchemyError
@@ -52,6 +54,7 @@ from pixlstash.utils.likeness.likeness_parameter_utils import LikenessParameterU
 from pixlstash.db_models.user_token import UserToken
 from pixlstash.services import scrapheap_service, snapshot_service
 from pixlstash.services.restore import full_restore as full_restore_module
+from pixlstash.services import snapshot_service as snapshot_service_module
 from pixlstash.services.snapshot_service import GFS_KEEP_OPPORTUNISTIC
 from pixlstash.services.tag_prediction_service import reset_pictures_tags
 from pixlstash.task_runner import TaskRunner
@@ -120,9 +123,10 @@ def clean_db(server):
         ],
     )
 
-    cp_dir = os.path.join(server.vault.image_root, "snapshots")
-    if os.path.isdir(cp_dir):
-        shutil.rmtree(cp_dir)
+    for folder in ("snapshots", snapshot_service_module.SKIN_DETAIL_DIR):
+        path = os.path.join(server.vault.image_root, folder)
+        if os.path.isdir(path):
+            shutil.rmtree(path)
     yield
     # A full restore that fails after closing authentication leaves it closed
     # on purpose; production recovers by restarting. On this module-shared
@@ -514,6 +518,151 @@ def test_full_restore_stops_a_running_task_before_the_swap(server, task_runner):
     assert task.finished.wait(10)
     assert task.asked_to_stop
     assert _get_picture(server, kept.id).description is None
+
+
+class _FinishingTask(BaseTask):
+    """Does *work* once asked to stop, so it ends after the restore's checks
+    and before the swap."""
+
+    def __init__(self, work):
+        super().__init__(task_type="ScrapheapRetentionPurgeTask")
+        self._work = work
+        self.started = threading.Event()
+        self.worked = False
+
+    def _run_task(self):
+        self.started.set()
+        self._cancel_event.wait(60)
+        self._work()
+        self.worked = True
+
+
+def _restore_while_a_task_finishes(server, task_runner, snapshot_id, work):
+    task = _FinishingTask(work)
+    task_runner.submit(task)
+    assert task.started.wait(5)
+    report = server.vault.restore_service.restore_full(snapshot_id)
+    assert task.worked, "the task did not finish its work before the swap"
+    assert not report.errors, f"Restore errors: {report.errors}"
+    return report
+
+
+def test_full_restore_keeps_a_deletion_made_while_it_waits_for_tasks(
+    server, task_runner
+):
+    """A purge that was already running deletes the picture for good. Wrong if
+    the restore brings the picture back without its file, or forgets the
+    deletion, which would let a folder scan import the file again."""
+    _create_file(server, "kept.jpg")
+    kept = _add_picture(server, filename="kept.jpg", pixel_sha="sha-kept")
+    purged_file = _create_file(server, "purged.jpg")
+    purged = _add_picture(server, filename="purged.jpg", pixel_sha="sha-purged")
+    cp = server.vault.snapshot_service.create_snapshot("MANUAL")
+
+    def to_scrapheap(session):
+        pic = session.get(Picture, purged.id)
+        pic.deleted = True
+        pic.deleted_at = datetime.now(timezone.utc)
+        session.add(pic)
+        session.commit()
+
+    server.vault.db.run_task(to_scrapheap)
+
+    report = _restore_while_a_task_finishes(
+        server,
+        task_runner,
+        cp.id,
+        lambda: scrapheap_service.purge_scrapheap_pictures(
+            server.vault, [purged.id], include_protected=False
+        ),
+    )
+
+    assert not os.path.exists(purged_file)
+    assert _get_picture(server, kept.id) is not None
+    assert (
+        _get_picture(server, purged.id),
+        _count_deleted_log(server, "purged.jpg"),
+        report.permanently_deleted_count,
+    ) == (None, 1, 1)
+
+
+def test_full_restore_keeps_a_snapshot_made_while_it_waits_for_tasks(
+    server, task_runner
+):
+    """The daily snapshot can end just before the swap. Wrong if it is missing
+    from the list afterwards: its files stay, and nothing removes them."""
+    _create_file(server, "kept.jpg")
+    _add_picture(server, filename="kept.jpg")
+    cp = server.vault.snapshot_service.create_snapshot("MANUAL")
+    made = []
+
+    _restore_while_a_task_finishes(
+        server,
+        task_runner,
+        cp.id,
+        lambda: made.append(server.vault.snapshot_service.create_snapshot("DAILY")),
+    )
+
+    listed = {s.relative_path for s in server.vault.snapshot_service.list_snapshots()}
+    assert made[0].relative_path in listed
+    assert cp.relative_path in listed
+
+
+@pytest.mark.parametrize("removed_by", ["the next daily snapshot", "a request"])
+def test_full_restore_keeps_its_snapshot_until_it_ends(
+    server, task_runner, monkeypatch, caplog, removed_by
+):
+    """The restore copies skin detail maps from the snapshot after the swap.
+    Wrong if the snapshot can be removed before that: the restore then reports
+    success, and a layer deleted since the snapshot comes back without its map.
+    Wrong too if the log shows the refused request as an error.
+    """
+    caplog.set_level(logging.INFO, logger="pixlstash.database")
+    monkeypatch.setattr(snapshot_service_module, "GFS_KEEP_DAILY", 1)
+    skin_map = Path(
+        server.vault.image_root, snapshot_service_module.SKIN_DETAIL_DIR, "3", "a.npz"
+    )
+    skin_map.parent.mkdir(parents=True)
+    skin_map.write_bytes(b"map")
+    _create_file(server, "kept.jpg")
+    _add_picture(server, filename="kept.jpg")
+    cp = server.vault.snapshot_service.create_snapshot("DAILY")
+    skin_map.unlink()
+    _create_file(server, "later.jpg")
+    _add_picture(server, filename="later.jpg")
+
+    def listed_id():
+        for snap in server.vault.snapshot_service.list_snapshots():
+            if snap.relative_path == cp.relative_path:
+                return snap.id
+        return None
+
+    def remove():
+        """Try to remove the snapshot, and say how a request was answered."""
+        if removed_by == "a request":
+            return owner.delete(f"/api/v1/snapshots/{listed_id()}").status_code
+        server.vault.snapshot_service.create_snapshot("DAILY")
+        return None
+
+    owner = _owner(server)
+    answers = []
+    _restore_while_a_task_finishes(
+        server, task_runner, cp.id, lambda: answers.append(remove())
+    )
+
+    assert skin_map.is_file(), "the restored layer has no map"
+    assert skin_map.read_bytes() == b"map"
+    assert listed_id() is not None
+    assert not server.auth.is_auth_closed_for_restore()
+    assert _live_picture_paths(server) == {"kept.jpg"}
+    refusals = [r.levelname for r in caplog.records if "being restored" in r.message]
+    assert refusals == (["INFO"] if removed_by == "a request" else [])
+
+    # Only while the restore runs: afterwards it goes like any other.
+    owner = _owner(server)
+    answers.append(remove())
+    assert listed_id() is None
+    assert answers == ([409, 204] if removed_by == "a request" else [None, None])
 
 
 def test_full_restore_is_refused_while_a_task_does_not_stop(
@@ -3072,6 +3221,44 @@ def test_upgrade_snapshot_schema_runs_alembic_on_old_snapshot(server):
     finally:
         shutil.rmtree(os.path.dirname(upgraded), ignore_errors=True)
         shutil.rmtree(work_dir, ignore_errors=True)
+
+
+def test_an_old_snapshot_is_upgraded_against_the_librarys_own_files(server):
+    """The scratch copy of a snapshot lies in a folder without pictures. A
+    migration that reads them (0177, 16-bit grey) must look in the library.
+    """
+    grey = Image.fromarray(np.full((4, 6), 30000, dtype=np.uint16))
+    grey.save(os.path.join(server.vault.image_root, "grey16.png"))
+    pic = _add_picture(server, filename="grey16.png")
+
+    def _score(session):
+        row = session.get(Picture, pic.id)
+        row.format = "PNG"
+        row.aesthetic_score = 0.5
+        session.commit()
+
+    server.vault.db.run_task(_score)
+    cp = server.vault.snapshot_service.create_snapshot("MANUAL")
+    with tempfile.TemporaryDirectory() as work_dir:
+        old = os.path.join(work_dir, "snapshot.sqlite")
+        materialize_snapshot(
+            os.path.join(server.vault.image_root, cp.relative_path), old
+        )
+        with closing(sqlite3.connect(old)) as conn:
+            conn.execute(
+                "UPDATE alembic_version SET version_num = '0172_update_saved_freckle_rules'"
+            )
+            conn.commit()
+
+        upgraded = server.vault.restore_service._upgrade_snapshot_schema(old)
+        assert upgraded is not None
+        try:
+            with closing(sqlite3.connect(upgraded)) as conn:
+                assert conn.execute(
+                    "SELECT id, aesthetic_score FROM picture"
+                ).fetchall() == [(pic.id, None)]
+        finally:
+            shutil.rmtree(os.path.dirname(upgraded), ignore_errors=True)
 
 
 def test_restore_schema_scratch_removes_portable_identity(server):
