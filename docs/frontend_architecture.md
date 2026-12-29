@@ -2150,10 +2150,11 @@ from the person's sidebar menu (`face-clusters` event, mounted in `App.vue`),
 from *Create a training set…* and from *Edit person*'s *Faces…* button in the
 Reference Images header (each mounting its own); focus goes back to the opener
 on close. *Edit person* also has a *Reference* drop-down under that header:
-*Automatic*, the picked cluster itself (`Picked cluster · N pictures`, listed
-while one is the reference, since a trimmed or face-centred pick matches no
-automatic cluster), a whole cluster at Normal, or any picture set (`Set: name
-· N pictures`, read with `listPictureSets` on open, the hidden reference sets and
+*Automatic* at the top; then a *Clusters* group, led by the picked cluster
+itself (`Reference cluster · N pictures`, listed while one is the reference,
+since a trimmed or face-centred pick matches no automatic cluster) above the
+whole clusters at Normal; then a *Sets* group of every picture set (`name · N
+pictures`, read with `listPictureSets` on open, the hidden reference sets and
 the person's own cluster set left out), set at once (`setReferenceCluster` /
 `setReferenceSet`). A linked set shows as picked even when a cluster holds
 most of it (`reference_set_id`). The grid under it shows every picture of a

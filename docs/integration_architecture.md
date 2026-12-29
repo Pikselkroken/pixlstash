@@ -2340,7 +2340,9 @@ reference then follows it, and the cluster is cleared), `null` for automatic;
 404 for no such person or set, 422 for a person's own hidden set,
 `CHANGED_CHARACTERS` on success. A cluster pick on a locked cluster set is a
 423 that stores nothing. `GET /face-clusters` answers the link as
-`reference_set_id` and the cluster's set as `reference_cluster_set_id`;
+`reference_set_id`, the cluster's set as `reference_cluster_set_id`, and
+`reference_is_cluster` when the reference is a picked cluster (whichever set
+holds it);
 characters carry them as `reference_set_link_id` and
 `reference_cluster_set_id`, and `GET /training/dataset` answers it as the
 character's `reference_set_id`, so Edit person's Reference menu, the cluster

@@ -71,8 +71,15 @@ describe("CharacterEditor reference cluster", () => {
     // The picked cluster is listed as itself, not as the automatic cluster
     // that holds most of it.
     expect(select.element.value).toBe("picked");
-    expect(select.find('option[value="picked"]').text()).toBe(
-      "Picked cluster · 3 pictures",
+    // At the top of the Clusters group, above the automatic ones.
+    const clusters = select.find('optgroup[label="Clusters"]');
+    expect(clusters.findAll("option").map((o) => o.element.value)).toEqual([
+      "picked",
+      "c0",
+      "c1",
+    ]);
+    expect(clusters.find('option[value="picked"]').text()).toBe(
+      "Reference cluster · 3 pictures",
     );
     await select.setValue("c1");
     await flushPromises();
@@ -80,6 +87,31 @@ describe("CharacterEditor reference cluster", () => {
     await select.setValue("auto");
     await flushPromises();
     expect(api.setReferenceCluster).toHaveBeenLastCalledWith(7, []);
+    wrapper.unmount();
+  });
+
+  it("lists a cluster picked into a set as the reference cluster, not a set", async () => {
+    // Set 42 holds the picked cluster but was made before the server kept
+    // its id: the rows still say the reference is the cluster.
+    api.getFaceClusters.mockResolvedValue({
+      faces: 7,
+      reference_cluster: [1, 2, 3],
+      reference_set_id: 42,
+      reference_cluster_set_id: null,
+      reference_is_cluster: true,
+      clusters: [cluster([1, 2, 3, 4])],
+      unclustered: [],
+    });
+    const wrapper = mount(CharacterEditor, {
+      props: { open: true, character: { id: 7, name: "Wren", project_ids: [] } },
+      global: { stubs: { teleport: true } },
+      attachTo: document.body,
+    });
+    await flushPromises();
+    const select = wrapper.find('[data-testid="editor-reference-cluster"] select');
+    expect(select.element.value).toBe("picked");
+    const sets = select.find('optgroup[label="Sets"]');
+    expect(sets.findAll("option").map((o) => o.element.value)).toEqual(["s40"]);
     wrapper.unmount();
   });
 

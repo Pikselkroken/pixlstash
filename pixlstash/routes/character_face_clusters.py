@@ -108,6 +108,11 @@ class FaceClusters(BaseModel):
         description="The set under the person a picked cluster is kept in, "
         "made at the first pick; null before.",
     )
+    reference_is_cluster: bool = Field(
+        False,
+        description="The reference is a picked cluster (held in "
+        "`reference_set_id`), not a set the owner linked.",
+    )
     clusters: list[FaceCluster] = Field(
         description="Largest first; picking a reference never reorders them."
     )
@@ -220,7 +225,14 @@ def create_router(server) -> APIRouter:
         )
         if found is None:
             raise HTTPException(status_code=404, detail=f"No character {character_id}.")
-        faces, reference, reference_centre, reference_set_id, cluster_set_id = found
+        (
+            faces,
+            reference,
+            reference_centre,
+            reference_set_id,
+            cluster_set_id,
+            picked_cluster,
+        ) = found
         by_id = {face.picture_id: face for face in faces}
         # One answer whether the picture is missing, scrapheaped, someone
         # else's or of another pack: it reveals no more than the face list.
@@ -342,6 +354,7 @@ def create_router(server) -> APIRouter:
             reference_cluster=reference or None,
             reference_set_id=reference_set_id,
             reference_cluster_set_id=cluster_set_id,
+            reference_is_cluster=picked_cluster,
             reference=saved_row,
             # Only a centre the row was ranked round: one of another pack was not.
             reference_centre=reference_centre

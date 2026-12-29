@@ -567,10 +567,17 @@ def set_reference_cluster(
 
 def read_person_in_session(
     session: Session, character_id: int, model_pack: str | None
-) -> tuple[list[PersonFace], list[int], int | None, int | None, int | None] | None:
+) -> (
+    tuple[list[PersonFace], list[int], int | None, int | None, int | None, bool] | None
+):
     """The person's faces, their reference, the face it was picked round, the
-    set linked as it and the set a picked cluster is kept in; ``None`` for no
-    person."""
+    set linked as it, the set a picked cluster is kept in, and whether the
+    reference is a picked cluster; ``None`` for no person.
+
+    A cluster pick keeps its rows and linking a set clears them, so rows mean
+    the reference is the cluster, whichever set holds it (one made before
+    ``reference_cluster_set_id`` was kept, too).
+    """
     character = session.get(Character, character_id)
     if character is None:
         return None
@@ -580,6 +587,12 @@ def read_person_in_session(
         reference_centre_id(session, character_id),
         linked_reference_set_id(session, character_id),
         character.reference_cluster_set_id,
+        session.exec(
+            select(CharacterReferenceMember.picture_id)
+            .where(CharacterReferenceMember.character_id == character_id)
+            .limit(1)
+        ).first()
+        is not None,
     )
 
 

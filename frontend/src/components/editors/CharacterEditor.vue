@@ -400,7 +400,11 @@ async function fetchFaceClusters(characterId, requestId) {
 // The set a picked cluster is kept in (services/face_clusters.py): chosen
 // through its cluster, so it is not offered again as a set.
 function isClusterSet(set) {
-  return set.id === faceClusters.value?.reference_cluster_set_id;
+  const body = faceClusters.value;
+  return (
+    set.id === body?.reference_cluster_set_id ||
+    (body?.reference_is_cluster && set.id === body?.reference_set_id)
+  );
 }
 
 // Any set but the hidden reference sets can be the reference, linked.
@@ -419,8 +423,9 @@ const setOptions = computed(() =>
   pictureSets.value
     .filter((s) => !s.reference_character && !isClusterSet(s))
     .map((s) => ({
+      group: "Sets",
       value: `s${s.id}`,
-      label: `Set: ${s.name}${s.picture_count != null ? ` · ${s.picture_count} pictures` : ""}`,
+      label: `${s.name}${s.picture_count != null ? ` · ${s.picture_count} pictures` : ""}`,
     })),
 );
 
@@ -432,12 +437,14 @@ const clusterOptions = computed(() => {
   // or picked round a face, so no automatic cluster below is the same.
   if (clusterChoice.value === "picked") {
     options.push({
+      group: "Clusters",
       value: "picked",
-      label: `Picked cluster · ${body.reference_cluster.length} pictures`,
+      label: `Reference cluster · ${body.reference_cluster.length} pictures`,
     });
   }
   (body.clusters ?? []).forEach((c, i) => {
     options.push({
+      group: "Clusters",
       value: `c${i}`,
       label: `Cluster ${i + 1} · ${c.size} pictures${c.from_sheets ? " · from sheets" : ""}`,
     });

@@ -2588,6 +2588,7 @@ def test_a_reference_cluster_chooses_the_reference_faces(client):
     body = client.get(clusters_url).json()
     assert body["reference_cluster"] == sorted(b_ids)
     assert body["reference_set_id"] == cluster_set
+    assert body["reference_is_cluster"] is True
     dataset_url = f"{API_PREFIX}/training/dataset?character_id={character_id}"
     trained = client.get(dataset_url).json()["character"]
     assert trained["reference_set_id"] == cluster_set
@@ -2679,6 +2680,7 @@ def test_a_reference_cluster_chooses_the_reference_faces(client):
     body = client.get(clusters_url).json()
     assert body["reference_cluster"] == sorted(a_ids[:3])
     assert body["reference_set_id"] == picks
+    assert body["reference_is_cluster"] is False
     assert body["reference_centre"] is None
     client.post(picks_url, json={"picture_ids": [a_ids[3]]})
     assert client.get(clusters_url).json()["reference_cluster"] == sorted(a_ids)
