@@ -848,7 +848,7 @@ ROUTE_POLICIES: dict[tuple[str, str], RoutePolicy] = {
     ),
     ("DELETE", "/api/v1/model-folders/{folder_id}/runs/{run_name}"): RoutePolicy(
         _LOCAL,
-        justification="§16.3 moves one run folder of a registered ai-toolkit output root to the host trash - POST /model-files/delete's authority over a run. Takes no host path: the run is a name joined and contained against the registered root, a link is refused, and so is a folder a training job may still write into; owner + loopback/LAN/Tailscale, or remote owner iff allow_remote_host_ops=true (§16.3.1)",
+        justification="§16.3 moves one run folder of a registered ai-toolkit output root to the host trash, or deletes it for good with permanent=true - POST /model-files/delete's authority over a run. Takes no host path: the run is a name joined and contained against the registered root, a link is refused, and so is a folder a training job may still write into; owner + loopback/LAN/Tailscale, or remote owner iff allow_remote_host_ops=true (§16.3.1)",
     ),
     ("POST", "/api/v1/model-imports"): RoutePolicy(
         _LOCAL,

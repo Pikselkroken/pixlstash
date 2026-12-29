@@ -17,6 +17,10 @@ import {
   workflowFilterChips,
 } from "../utils/filterChips";
 import {
+  confirmPermanentDelete,
+  trashRefused,
+} from "../composables/confirmPermanentDelete";
+import {
   baseModelOf,
   baseModels,
   markRow,
@@ -788,10 +792,10 @@ export const useWorkflowsStore = defineStore("workflows", () => {
     // resolve was never in that check. The one destructive verb here acts on
     // exactly what was looked at.
     const keys = selectedCards.value.map((card) => card.id);
-    if (!keys.length || verbBusy.value) return { done: 0, refused: 0 };
+    if (!keys.length || verbBusy.value) return { done: 0, refused: 0, kept: 0 };
     const result = await deleteKeys(keys);
     // The deleted cards left the grid, and the selection goes with them.
-    if (!result.refused) clearSelection();
+    if (!result.refused && !result.kept) clearSelection();
     else deselect(result.written);
     return result;
   }
@@ -800,15 +804,30 @@ export const useWorkflowsStore = defineStore("workflows", () => {
    * Delete *keys* and raise the receipt whose Undo takes them back out of the
    * trash. Redo is this again, on what the undo brought back: a restored
    * workflow keeps its id.
+   *
+   * What the trash did not take is offered for a permanent delete, once for
+   * all of it. `kept` counts those the reader then chose to keep.
    */
   async function deleteKeys(keys) {
     const tokens = new Map();
     const names = [];
-    const result = await writeEach("delete", keys, async (key) => {
-      const body = await deleteWorkflow(key);
-      names.push(body?.deleted);
-      if (body?.undo_token) tokens.set(key, body.undo_token);
+    const noTrash = [];
+    const tried = await writeEach("delete", keys, async (key) => {
+      try {
+        const body = await deleteWorkflow(key);
+        names.push(body?.deleted);
+        if (body?.undo_token) tokens.set(key, body.undo_token);
+      } catch (err) {
+        if (!trashRefused(err)) throw err;
+        noTrash.push(key);
+      }
     });
+    const result = {
+      ...tried,
+      done: tried.done - noTrash.length,
+      written: tried.written.filter((key) => !noTrash.includes(key)),
+      kept: 0,
+    };
     if (result.done) notedRecipesChanged();
     if (tokens.size) {
       // What this receipt's own Undo brought back, which its Redo deletes.
@@ -826,7 +845,37 @@ export const useWorkflowsStore = defineStore("workflows", () => {
         redo: async () => (await deleteKeys(back)).done > 0,
       });
     }
-    return result;
+    if (!noTrash.length) return result;
+    if (!(await agreedToDeleteForGood(noTrash))) {
+      return { ...result, kept: noTrash.length };
+    }
+    const gone = await writeEach("delete", noTrash, (key) =>
+      deleteWorkflow(key, { permanent: true }),
+    );
+    if (gone.done) notedRecipesChanged();
+    return {
+      done: result.done + gone.done,
+      refused: result.refused + gone.refused,
+      reason: result.reason || gone.reason,
+      written: [...result.written, ...gone.written],
+      kept: 0,
+    };
+  }
+
+  /** Ask about the workflows the trash did not take. */
+  function agreedToDeleteForGood(keys) {
+    const name = cards.value.find((card) => card.id === keys[0])?.name;
+    const one = keys.length === 1;
+    return confirmPermanentDelete({
+      what: one
+        ? name
+          ? `“${name}”`
+          : "the workflow"
+        : `${keys.length} workflows`,
+      count: keys.length,
+      label: one ? "workflow" : "workflows",
+      stays: `The pictures ${one ? "it" : "they"} made stay.`,
+    });
   }
 
   /** Undo a delete: the keys that came back, and says why when some did not. */

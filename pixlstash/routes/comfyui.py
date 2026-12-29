@@ -122,7 +122,11 @@ from pixlstash.services.workflow_io import (
 )
 from pixlstash.utils.image_processing.image_utils import ImageUtils
 from pixlstash.utils.path_utils import require_regular_file, resolve_path_within
-from pixlstash.utils.trash import TRASH_REFUSED, TrashPermissionError, send2trash
+from pixlstash.utils.trash import (
+    TrashPermissionError,
+    send2trash,
+    trash_refused_detail,
+)
 from pixlstash.utils.trash_restore import NotInTrash, restore_from_trash
 from pixlstash.services.model_mover import publish_no_clobber
 from pixlstash.utils.service.filter_helpers import GENERATION_DATA_REFUSAL
@@ -555,11 +559,14 @@ def store_inbox_workflow(hub, name: str, workflow: dict) -> dict:
     return {"name": _stem(name), "matched": False, "workflow_id": workflow_id}
 
 
-def _trash_stored_workflow(path: str, name: str, sweep: bool = True) -> list[str]:
+def _trash_stored_workflow(
+    path: str, name: str, sweep: bool = True, permanent: bool = False
+) -> list[str]:
     """Move a stored workflow to the system trash by way of the inbox.
 
     Returns what :func:`workflow_inbox.trash_workflow` trashed, or the file
-    itself when it is not a readable workflow.
+    itself when it is not a readable workflow. With *permanent* the file and
+    its inbox copies are deleted instead, and the list is empty.
 
     The trash copy comes first and the stored file goes only once it is there,
     so a failed trash never loses the workflow. The file is first renamed out
@@ -575,10 +582,13 @@ def _trash_stored_workflow(path: str, name: str, sweep: bool = True) -> list[str
         # Nothing to write back that the inbox could import; the file itself
         # is what goes to the trash.
         logger.warning(
-            "Workflow %s is not a readable workflow, trashing the file as it is: %s",
+            "Workflow %s is not a readable workflow, removing the file as it is: %s",
             name,
             exc,
         )
+        if permanent:
+            os.remove(path)
+            return []
         send2trash(path)
         return [path]
     # The file's own spelling, so a put-back never renames it; a unique name,
@@ -588,16 +598,18 @@ def _trash_stored_workflow(path: str, name: str, sweep: bool = True) -> list[str
     disk = os.path.join(os.path.dirname(path), _on_disk_name(path))
     aside = f"{disk}.{uuid.uuid4().hex[:8]}{DELETING_SUFFIX}"
     os.replace(disk, aside)
+    folder, trashed = workflow_inbox.workflow_inbox_dir(), []
     try:
-        trashed = workflow_inbox.trash_workflow(
-            workflow_inbox.workflow_inbox_dir(), name, workflow, sweep=sweep
-        )
+        if not permanent:
+            trashed = workflow_inbox.trash_workflow(folder, name, workflow, sweep=sweep)
+        elif sweep:
+            workflow_inbox.delete_inbox_copies(folder, workflow)
     except Exception as exc:
         try:
             os.replace(aside, disk)
         except OSError as put_back:
             logger.error(
-                "Workflow %s was not trashed (%s) and could not be put back "
+                "Workflow %s was not deleted (%s) and could not be put back "
                 "from %s to %s: %s",
                 name,
                 exc,
@@ -610,7 +622,7 @@ def _trash_stored_workflow(path: str, name: str, sweep: bool = True) -> list[str
         os.remove(aside)
     except OSError as exc:
         logger.warning(
-            "Workflow %s is in the trash but its file %s could not be removed: %s",
+            "Workflow %s is deleted but its file %s could not be removed: %s",
             name,
             aside,
             exc,
@@ -639,7 +651,12 @@ FILE_KEYED_TABLES = (
 
 
 def trash_user_workflow(
-    hub, workflow_name: str, *, sweep: bool = True, undo: dict | None = None
+    hub,
+    workflow_name: str,
+    *,
+    sweep: bool = True,
+    permanent: bool = False,
+    undo: dict | None = None,
 ) -> str:
     """Send one stored workflow to the trash and forget its rows.
 
@@ -656,6 +673,7 @@ def trash_user_workflow(
             server to test.
         workflow_name: The stored file to delete.
         sweep: Also trash every inbox file holding the same workflow.
+        permanent: Delete the files for good instead of trashing them.
         undo: Filled, when given, with what an undo puts back: ``file`` (the
             path it was at), ``trashed`` (what went to the trash, the copy of
             it first) and ``rows`` (its file-keyed rows, by table).
@@ -683,13 +701,13 @@ def trash_user_workflow(
         undo["file"] = os.path.join(os.path.dirname(path), stored_name)
     try:
         with workflow_inbox.INBOX_LOCK:
-            trashed = _trash_stored_workflow(path, normalized, sweep)
+            trashed = _trash_stored_workflow(path, normalized, sweep, permanent)
             if undo is not None:
                 undo["trashed"] = trashed
     except TrashPermissionError as exc:
         logger.warning("The trash refused workflow %s: %s", normalized, exc)
         raise HTTPException(
-            status_code=409, detail=f"{TRASH_REFUSED}, so the workflow was kept."
+            status_code=409, detail=trash_refused_detail("so the workflow was kept.")
         ) from exc
     except (OSError, RecursionError, ValueError) as exc:
         logger.warning("Failed to delete workflow %s: %s", normalized, exc)

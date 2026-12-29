@@ -146,6 +146,24 @@ def reconcile(folder: str, store: Callable[[str, dict], dict]) -> int:
         return imported
 
 
+def delete_inbox_copies(folder: str, workflow: dict) -> None:
+    """Delete for good every inbox file holding *workflow*.
+
+    For a delete the trash refused: nothing is written back, but a file left
+    here would import the workflow again. Call it as :func:`trash_workflow`.
+
+    Raises:
+        OSError: A file could not be deleted. The workflow must then be kept.
+    """
+    if not os.path.isdir(folder):
+        return
+    digest = content_hash(workflow)
+    for entry in _entries(folder):
+        path = os.path.join(folder, entry)
+        if _file_hash(path) == digest:
+            os.remove(path)
+
+
 def trash_workflow(
     folder: str, name: str, workflow: dict, *, sweep: bool = True
 ) -> list[str]:

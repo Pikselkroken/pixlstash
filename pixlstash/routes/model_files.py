@@ -137,10 +137,10 @@ from pixlstash.utils.path_utils import (
 )
 from pixlstash.utils.system_utils import TRASH_NAME
 from pixlstash.utils.trash import (
-    TRASH_REFUSED,
     DeletedForGood,
     TrashPermissionError,
     send2trash,
+    trash_refused_detail,
 )
 from pixlstash.utils.trash_restore import NotInTrash, fingerprint, restore_from_trash
 
@@ -2035,10 +2035,7 @@ def create_router(server) -> APIRouter:
                 logger.error("Could not move %s to the %s: %s", target, TRASH_NAME, exc)
                 raise HTTPException(
                     status_code=409,
-                    detail=(
-                        f"{TRASH_REFUSED}, so nothing was removed. "
-                        "Hold Shift to delete it permanently."
-                    ),
+                    detail=trash_refused_detail("so nothing was removed."),
                 ) from exc
             except OSError as exc:
                 logger.error(

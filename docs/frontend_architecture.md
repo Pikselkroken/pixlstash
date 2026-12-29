@@ -4237,7 +4237,7 @@ The order rows are **left out**, not greyed, when they mean nothing (several sta
 
 #### Confirming a destructive action: two dialogs, deliberately unequal
 
-The app has exactly two bulk-destruction confirms and they are **not** variations of one component. Which ceremony a dialog wears is the only signal the user gets for "recoverable" versus "gone", so borrowing the heavier one flattens the distinction that the whole Scrapheap design rests on.
+The app has two bulk-destruction dialogs of its own and they are **not** variations of one component. Which ceremony a dialog wears is the only signal the user gets for "recoverable" versus "gone", so borrowing the heavier one flattens the distinction that the whole Scrapheap design rests on.
 
 | | `DeleteForeverDialog.vue` | `KeepCoverOnlyDialog.vue` |
 |---|---|---|
@@ -4252,6 +4252,8 @@ The app has exactly two bulk-destruction confirms and they are **not** variation
 - **Nothing is freed.** `originals deleted from disk: 0` is stated out loud in every state, exactly as the auto-stack dialog states its own zero, and the byte count is a *sentence*, never a figure block: a figure is for what changes now, and nothing is reclaimed until the Scrapheap is emptied. The retention sentence branches on the preview's live `scrapheap_retention_days`, whose default (`null`) means the Scrapheap never empties on its own, so hardcoding "30 days" is the class of error this dialog exists to avoid.
 - **Buckets are summed, never subtracted.** "Stacks skipped" is the sum of the disjoint, directly-counted skip buckets, so the row cannot report a number no query answered.
 - **Cancel holds focus and Enter does not accept.** The dialog does not listen for `AppDialog`'s `accept`, and focusing Cancel puts Enter on a native button, where `AppDialog`'s `ENTER_EXEMPT` rule hands it to that button's own activation. So Enter cancels. Users arrive here from the duplicate queue with Enter under their finger from the verdict keys; do not "fix" this by adding an `@accept` handler or focusing the confirm.
+
+**A trash that takes nothing leads to one more question.** A drive can have no trash, or a file can be too big for the Recycle Bin. The server then keeps the item and answers `trash_unavailable`. The stores of the model shelf, the training runs and the workflows hand what was refused to `confirmPermanentDelete` (`composables/confirmPermanentDelete.js`): one question for the whole batch, in the shared `ConfirmDialog`, with `LossBlock`. It passes `enterConfirms: false`, so Cancel has the focus and Enter does not accept. A yes sends only the refused items again, with `permanent=true`. `ShelfRemoveFolderDialog` asks inside itself: it switches to the permanent delete and wants the folder's name typed again.
 
 **Keep recipes only (#1315) is out of the UI** until it has a design of its own: its name never said that it keeps the cover plus whatever could not be made again. The menus, the dialog's recipe mode and its keep-every-ghost box are gone; the server route still takes `keep_recipes` (integration §2.2), and nothing on screen sends it.
 
@@ -6615,8 +6617,9 @@ goes through `store.requestVerb` instead of an emit (see *The Models rail*).
   there at all. One model at a time, deliberately — the keeper is a per-model
   choice and a batch would be a table of radio groups — while the route already
   takes a list, so the batch is a later screen and not a later route. No
-  permanent option: the trash is the undo, and a merge is exactly the gesture
-  that wants one.
+  permanent option up front: the trash is the undo, and a merge is exactly the
+  gesture that wants one. Only where the trash refuses a copy does the shared
+  question offer to delete it for good.
 - **`Open in file manager` is built (#933), and it is the one verb here that
   acts on the machine rather than on the library.** `POST
   /models/{model_id}/open-location` shows the row's file, selected, in the file manager
@@ -8119,7 +8122,8 @@ from the UI today and are not oversights**:
   `/comfyui/workflows/{name}/…`. The card payload carries no filename and the
   grid is keyed by card, so there was nothing to move them onto. **Deleting is
   back**, by id: `DELETE /workflows/{id}` deletes a **manual** workflow (its
-  document goes to the trash; its pictures stay, back on their automatic
+  document goes to the trash, or for good once the reader agrees where no trash
+  takes it; its pictures stay, back on their automatic
   workflow; its saved recipes become unfiled) and 409s on an automatic one,
   so the grid's *Delete…* gates on every selected card being `manual`, and
   its refusal says an automatic workflow is hidden instead. **The gate is not

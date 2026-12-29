@@ -13,6 +13,7 @@ import AppDialog from "./AppDialog.vue";
 import LossBlock from "./LossBlock.vue";
 
 const primaryButton = ref(null);
+const cancelButton = ref(null);
 const dontShowAgain = ref(false);
 let returnFocusTarget = null;
 
@@ -26,9 +27,15 @@ watch(
         ? document.activeElement
         : null;
     await nextTick();
-    primaryButton.value?.focus?.();
+    const enterConfirms = activeConfirm.value?.options.enterConfirms;
+    (enterConfirms ? primaryButton : cancelButton).value?.focus?.();
   },
 );
+
+/** Plain Enter anywhere in the dialog, where the request allows it. */
+function accept() {
+  if (activeConfirm.value?.options.enterConfirms) settle(true);
+}
 
 async function settle(result) {
   if (!activeConfirm.value) return;
@@ -48,7 +55,7 @@ onBeforeUnmount(unregisterConfirmHost);
     :open="Boolean(activeConfirm)"
     :title="activeConfirm?.options.title ?? ''"
     @close="settle(false)"
-    @accept="settle(true)"
+    @accept="accept"
   >
     <LossBlock
       v-if="activeConfirm?.options.loss"
@@ -72,6 +79,7 @@ onBeforeUnmount(unregisterConfirmHost);
         class="confirm-dialog__dont-show"
       />
       <AppButton
+        ref="cancelButton"
         variant="secondary"
         key-hint="esc"
         @click="settle(false)"
@@ -81,7 +89,7 @@ onBeforeUnmount(unregisterConfirmHost);
       <AppButton
         ref="primaryButton"
         :variant="activeConfirm?.options.danger ? 'danger' : 'primary'"
-        key-hint="enter"
+        :key-hint="activeConfirm?.options.enterConfirms ? 'enter' : ''"
         @click="settle(true)"
       >
         {{ activeConfirm?.options.confirmLabel ?? "Confirm" }}

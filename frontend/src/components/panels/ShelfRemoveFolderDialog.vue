@@ -18,7 +18,9 @@
 
     <div class="srf-columns">
       <section class="srf-col" aria-labelledby="srf-goes">
-        <h3 id="srf-goes" class="srf-head">Goes to the {{ trash }}</h3>
+        <h3 id="srf-goes" class="srf-head">
+          {{ noTrash ? "Deleted permanently" : `Goes to the ${trash}` }}
+        </h3>
         <ul class="srf-files" data-testid="remove-folder-files">
           <li v-for="file in facts.files" :key="file.relpath" class="srf-file">
             <span class="srf-name">{{ file.relpath }}</span>
@@ -108,11 +110,15 @@
 // breaks, or when the removal is permanent. Shift turns the button into
 // Permanently delete, and the click's own `shiftKey` is what decides: the
 // tracked key only changes the label, as on the selection pill.
+//
+// Where the drive has no trash the server refuses and removes nothing. The
+// dialog then says so and offers the permanent delete, name typed, in place.
 
 import { computed, nextTick, onUnmounted, ref, watch } from "vue";
 
 import AppButton from "../widgets/AppButton.vue";
 import AppDialog from "../widgets/AppDialog.vue";
+import { trashRefused } from "../../composables/confirmPermanentDelete";
 import {
   planFolderRemove,
   removeFolder,
@@ -139,6 +145,8 @@ const EMPTY = { files: [], models: [], copies: [], breaks: {}, pictures: 0, name
 const facts = ref(EMPTY);
 const typed = ref("");
 const askedName = ref(false);
+/** The server said no trash takes this folder: only a permanent delete is left. */
+const noTrash = ref(false);
 const changed = ref(false);
 const working = ref(false);
 const refusal = ref("");
@@ -169,6 +177,7 @@ watch(
     facts.value = props.plan ?? EMPTY;
     typed.value = "";
     askedName.value = false;
+    noTrash.value = false;
     changed.value = false;
     working.value = false;
     refusal.value = "";
@@ -217,9 +226,15 @@ const picturesWords = computed(() => {
   return `${plural(n, "picture", "pictures")} in this library ${n === 1 ? "was" : "were"} made with these models. They stay.`;
 });
 
-/** Typing the name is asked for when something outside breaks, or on Shift. */
+/** Typing the name is asked for when something outside breaks, on Shift, or
+ *  once only a permanent delete is left. */
 const nameShown = computed(
-  () => hasBreaks.value || shiftHeld.value || askedName.value || typed.value !== "",
+  () =>
+    hasBreaks.value ||
+    noTrash.value ||
+    shiftHeld.value ||
+    askedName.value ||
+    typed.value !== "",
 );
 // Trimmed on both sides: a folder made outside the app can end in a space, and
 // a typed name that strips it must still confirm.
@@ -228,16 +243,18 @@ const nameOk = computed(
 );
 
 const typeHint = computed(() =>
-  hasBreaks.value
+  hasBreaks.value && !noTrash.value
     ? `Something outside this folder breaks. Type ${facts.value.name} to remove it.`
     : `A permanent delete has no undo. Type ${facts.value.name} to confirm.`,
 );
 
 const confirmLabel = computed(() =>
-  shiftHeld.value ? "Permanently delete" : `Move folder to ${trash}`,
+  shiftHeld.value || noTrash.value
+    ? "Permanently delete"
+    : `Move folder to ${trash}`,
 );
 
-// Gated on the breaks only, never on the tracked Shift: a Shift-click with no
+// Gated on what the dialog says, never on the tracked Shift: a Shift-click with no
 // name typed must reach `confirm`, which opens the field and keeps it open.
 // Gating it here would leave the field visible only while Shift is held, and
 // a name typed with Shift held is in capitals.
@@ -245,7 +262,7 @@ const canConfirm = computed(
   () =>
     !working.value &&
     !!facts.value.fingerprint &&
-    (!hasBreaks.value || nameOk.value),
+    ((!hasBreaks.value && !noTrash.value) || nameOk.value),
 );
 
 /** Close, unless the removal is in flight and could not be stopped. */
@@ -255,7 +272,7 @@ function dismiss() {
 
 async function confirm(event) {
   if (working.value) return;
-  const permanent = Boolean(event?.shiftKey);
+  const permanent = Boolean(event?.shiftKey) || noTrash.value;
   if ((hasBreaks.value || permanent) && !nameOk.value) {
     askedName.value = true;
     await nextTick();
@@ -270,6 +287,17 @@ async function confirm(event) {
     emit("close");
   } catch (err) {
     const said = errorMessage(err, `Could not remove ${facts.value.name}.`);
+    if (trashRefused(err)) {
+      // Nothing was removed. A name typed for the move is asked for again: it
+      // agreed to the trash, not to this.
+      noTrash.value = true;
+      typed.value = "";
+      refusal.value = `${said} You can delete it permanently instead.`;
+      working.value = false;
+      await nextTick();
+      nameInput.value?.focus();
+      return;
+    }
     if (err?.response?.status !== 409) {
       refusal.value = said;
       return;

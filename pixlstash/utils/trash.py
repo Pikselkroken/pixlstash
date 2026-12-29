@@ -37,6 +37,15 @@ TRASH_REFUSED = f"This drive has no {TRASH_NAME} PixlStash can use" + (
     ", or the item is too big for it" if sys.platform == "win32" else ""
 )
 
+
+def trash_refused_detail(outcome: str) -> dict:
+    """The body of a 409 for a refused trash: ``TRASH_REFUSED``, then *outcome*.
+
+    The app reads ``code`` and offers to delete the item for good instead.
+    """
+    return {"code": "trash_unavailable", "message": f"{TRASH_REFUSED}, {outcome}"}
+
+
 _CLSID_FILE_OPERATION = uuid.UUID("3ad05575-8857-4850-9277-11b85bdb8e09").bytes_le
 _IID_FILE_OPERATION = uuid.UUID("947aab5f-0a5c-4c13-b4d6-4bf7836fc9f8").bytes_le
 _IID_SHELL_ITEM = uuid.UUID("43826d1e-e718-42ee-bc55-a1e261c37bfe").bytes_le

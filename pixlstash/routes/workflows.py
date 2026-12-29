@@ -433,7 +433,7 @@ from pixlstash.utils.model_utils import quant_from_filename
 from pixlstash.utils.comfyui_utilities import NotAWorkflowError, check_comfy_workflow
 from pixlstash.hub.workflow_origin import FILE_ORIGIN, INBOX_ORIGIN
 from pixlstash.utils.sql_chunking import chunked
-from pixlstash.utils.trash import TRASH_REFUSED, TrashPermissionError
+from pixlstash.utils.trash import TrashPermissionError, trash_refused_detail
 from pixlstash.utils.workflow_ids import MANUAL_PREFIX, WORKFLOW_ID_PATTERN
 
 logger = get_logger(__name__)
@@ -4154,7 +4154,8 @@ class WorkflowDeleted(BaseModel):
         default=None,
         description=(
             "Hand to `POST /workflows/{workflow_id}/restore` to undo the delete. "
-            "Kept in memory only: a restart forgets it."
+            "Kept in memory only: a restart forgets it. None for a permanent "
+            "delete, which has no undo."
         ),
     )
 
@@ -16611,7 +16612,8 @@ def create_router(server) -> APIRouter:
         description=(
             "Delete one manual workflow: its document is written back to the "
             "watched workflows folder and sent to the system trash from there, "
-            "so restoring it from the trash imports it again. Its pictures "
+            "so restoring it from the trash imports it again. "
+            "`permanent=true` deletes it for good instead. Its pictures "
             "stay, on the "
             "automatic workflow their graph is in, and its saved recipes stay, "
             "unfiled. An automatic workflow is not a record and cannot be "
@@ -16623,13 +16625,21 @@ def create_router(server) -> APIRouter:
             409: {
                 "description": (
                     "An automatic workflow, which is hidden instead, or there is "
-                    "no trash that can take the document. The workflow is kept."
+                    "no trash that can take the document (`detail.code` "
+                    "`trash_unavailable`). The workflow is kept."
                 )
             },
             500: {"description": "The document could not be moved to the trash."},
         },
     )
-    def delete_workflow(request: Request, workflow_id: str):
+    def delete_workflow(
+        request: Request,
+        workflow_id: str,
+        permanent: bool = Query(
+            default=False,
+            description="Delete it for good instead of trashing its document.",
+        ),
+    ):
         server.auth.ensure_secure_when_required(request)
         hub = _hub()
         workflow = _require_workflow(hub, workflow_id)
@@ -16668,7 +16678,9 @@ def create_router(server) -> APIRouter:
                 # A user-folder file data step 7 made this workflow of: the
                 # file itself goes to the trash (through the inbox, as a
                 # delete always did), or it would still list and re-adopt.
-                trash_user_workflow(hub, adopted, sweep=sweep, undo=undo)
+                trash_user_workflow(
+                    hub, adopted, sweep=sweep, permanent=permanent, undo=undo
+                )
                 with workflow_inbox.INBOX_LOCK:
                     delete_manual_workflow(hub, workflow_id)
             else:
@@ -16676,17 +16688,25 @@ def create_router(server) -> APIRouter:
                     # The trash copy first, the rows once it is there: a
                     # failed trash never loses the workflow. Under the lock
                     # the inbox stores under, so it cannot land between.
-                    undo["trashed"] = workflow_inbox.trash_workflow(
+                    inbox, document = (
                         workflow_inbox.workflow_inbox_dir(),
-                        f"{download_stem(name) or 'workflow'}.json",
                         json.loads(row["document"]),
-                        sweep=sweep,
                     )
+                    if not permanent:
+                        undo["trashed"] = workflow_inbox.trash_workflow(
+                            inbox,
+                            f"{download_stem(name) or 'workflow'}.json",
+                            document,
+                            sweep=sweep,
+                        )
+                    elif sweep:
+                        workflow_inbox.delete_inbox_copies(inbox, document)
                     delete_manual_workflow(hub, workflow_id)
         except TrashPermissionError as exc:
             logger.warning("The trash refused workflow %s: %s", workflow_id, exc)
             raise HTTPException(
-                status_code=409, detail=f"{TRASH_REFUSED}, so the workflow was kept."
+                status_code=409,
+                detail=trash_refused_detail("so the workflow was kept."),
             ) from exc
         except (OSError, ValueError, RecursionError, sqlite3.Error) as exc:
             # sqlite3.Error: the trash copy may be made and the rows kept.
@@ -16695,6 +16715,8 @@ def create_router(server) -> APIRouter:
                 status_code=500, detail="Failed to delete the workflow."
             ) from exc
         _announce(request, [workflow_id], "changed")
+        if permanent:
+            return WorkflowDeleted(deleted=name, workflow_id=workflow_id)
         token = remember(
             KIND_WORKFLOW,
             {

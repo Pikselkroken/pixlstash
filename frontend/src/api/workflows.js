@@ -578,18 +578,21 @@ export async function planSetClones(workflowId, sets) {
 }
 
 /**
- * Delete a MANUAL workflow; its document goes to the system trash.
+ * Delete a MANUAL workflow; its document goes to the system trash, or with
+ * `permanent` is deleted for good.
  *
  * Its pictures stay, back on the automatic workflow their graph is in, and
  * its saved recipes become unfiled. An automatic workflow answers 409 (hide
- * it instead), which is why every caller gates on `manual`.
+ * it instead), which is why every caller gates on `manual`. A trash that does
+ * not take the document answers 409 too, `trash_unavailable`: nothing is gone.
  *
  * @param {string} workflowId
+ * @param {{permanent?: boolean}} [options]
  * @returns {Promise<{deleted: string, workflow_id: string, undo_token: ?string}>}
  *   `deleted` is its name; `undo_token` undoes it through `restoreWorkflow`.
  */
-export async function deleteWorkflow(workflowId) {
-  return unwrap(apiClient.delete(wf(workflowId)));
+export async function deleteWorkflow(workflowId, { permanent = false } = {}) {
+  return unwrap(apiClient.delete(wf(workflowId), { params: { permanent } }));
 }
 
 /**

@@ -91,7 +91,7 @@ from pixlstash.utils import reference_folder_validator
 from pixlstash.utils.image_processing.image_utils import ImageUtils
 from pixlstash.utils.path_utils import JUNCTION_TAG
 from pixlstash.utils.system_utils import TRASH_NAME
-from pixlstash.utils.trash import DeletedForGood
+from pixlstash.utils.trash import TRASH_REFUSED, DeletedForGood
 from pixlstash.services.model_mover import SHELF_IO_LOCK
 from pixlstash.services.run_importer import RunImporter
 from pixlstash.services import workflow_set_verdicts as verdicts
@@ -6266,8 +6266,10 @@ def run_trash(monkeypatch, tmp_path):
     return bin_dir
 
 
-def _trash_run(env, folders, name):
-    return env.owner.delete(f"{API}/model-folders/{folders.source_id}/runs/{name}")
+def _trash_run(env, folders, name, **params):
+    return env.owner.delete(
+        f"{API}/model-folders/{folders.source_id}/runs/{name}", params=params
+    )
 
 
 def test_clearing_a_run_moves_its_folder_to_the_trash(
@@ -6296,6 +6298,25 @@ def test_clearing_a_run_says_when_windows_deleted_it_for_good(
     )
 
 
+def test_a_run_the_trash_refuses_is_kept_until_deleted_for_good(
+    shelf_env, import_folders, monkeypatch
+):
+    monkeypatch.setattr(model_imports_routes, "send2trash", _no_trash)
+    r = _trash_run(shelf_env, import_folders, "Clementine")
+    assert r.status_code == 409, r.text
+    assert r.json()["detail"] == {
+        "code": "trash_unavailable",
+        "message": f"{TRASH_REFUSED}, so 'Clementine' was left where it is.",
+    }
+    assert (import_folders.run_dir / "Clementine.safetensors").exists()
+
+    r = _trash_run(shelf_env, import_folders, "Clementine", permanent=True)
+    assert r.status_code == 200, r.text
+    assert r.json()["permanent"] is True
+    assert not import_folders.run_dir.exists()
+    assert import_folders.output_root.is_dir()
+
+
 def test_clearing_refuses_what_is_not_a_run(shelf_env, import_folders, run_trash):
     """A folder with no checkpoint is not a run the grid shows, a link is not
     followed, and a name outside the root is not read: each is left alone."""
@@ -6318,6 +6339,9 @@ def test_clearing_refuses_what_is_not_a_run(shelf_env, import_folders, run_trash
     assert _trash_run(shelf_env, import_folders, "missing").status_code == 404
     assert _trash_run(shelf_env, import_folders, "escapes").status_code == 400
     assert _trash_run(shelf_env, import_folders, "alias").status_code == 409
+    for name in ("notes", "escapes", "alias"):
+        r = _trash_run(shelf_env, import_folders, name, permanent=True)
+        assert r.status_code in (400, 404, 409), f"{name} was deleted for good"
     assert import_folders.run_dir.exists()
     assert _trash_run(shelf_env, import_folders, "a%5Cb").status_code == 400
     assert (not_a_run / "todo.txt").exists()
@@ -10303,6 +10327,11 @@ def fake_trash(monkeypatch, tmp_path):
     return bin_dir
 
 
+def _no_trash(path):
+    """A drive no trash takes anything from."""
+    raise TrashPermissionError(path)
+
+
 def _delete_for_good(path):
     """Windows deleting what it was asked to recycle."""
     if os.path.isdir(path):
@@ -13163,6 +13192,22 @@ def test_a_stale_fingerprint_is_a_409_and_removes_nothing(
     missing = shelf_env.owner.post(_REMOVE, json={"path": "old"})
     assert missing.status_code == 400, missing.text
     assert (old_folder / "old").is_dir(), "a removal without a fingerprint went ahead"
+
+
+def test_a_folder_the_trash_refuses_is_kept_and_says_so_in_a_code(
+    shelf_env, old_folder, monkeypatch
+):
+    monkeypatch.setattr(model_files_routes, "send2trash", _no_trash)
+    r = shelf_env.owner.post(
+        _REMOVE,
+        json={"path": "old", "expect": _plan_removal(shelf_env)["fingerprint"]},
+    )
+    assert r.status_code == 409, r.text
+    assert r.json()["detail"] == {
+        "code": "trash_unavailable",
+        "message": f"{TRASH_REFUSED}, so nothing was removed.",
+    }
+    assert (old_folder / "old" / "lost.safetensors").exists()
 
 
 def test_a_folder_windows_deleted_for_good_is_said_to_be_gone(

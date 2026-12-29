@@ -11646,7 +11646,7 @@ longer wants was a file manager and then a rescan.
   recoverable by the mechanism the owner already knows; `permanent=true` unlinks,
   and there is no undo, no operation-log half and no scrapheap behind it (the
   shelf-wide ruling of 2026-08-09 stands). The frontend sends `true` only for Shift+Delete, the
-  Windows-Explorer gesture. A machine with no trash we can reach — a container —
+  Windows-Explorer gesture, and for what the trash refused, after asking. A machine with no trash we can reach — a container —
   refuses with `trash_unavailable` rather than quietly unlinking instead, which
   is the one substitution that could not be taken back. **A trash delete is undoable from the
   app** (`POST /model-files/delete/undo`): the delete snapshots each model's hub rows
@@ -11669,8 +11669,11 @@ longer wants was a file manager and then a rescan.
 - **An item goes to the trash or stays where it is.** Every trash call in the app
   goes through `utils/trash.send2trash`
   (`test_only_the_trash_helper_uses_the_send2trash_package`), and
-  `TrashPermissionError` means the item is still there: the routes answer 409 (the
-  shelf's delete `trash_unavailable`) with `TRASH_REFUSED` as the reason. Off
+  `TrashPermissionError` means the item is still there: the routes answer 409 with
+  `trash_refused_detail` (`{code: "trash_unavailable", message}`, the message starting
+  with `TRASH_REFUSED`), and a batch names the item with the reason
+  `trash_unavailable`. The app reads that word and offers a permanent delete, so the
+  shelf, the training runs and the workflows each take `permanent=true`. Off
   Windows it is the `send2trash` package unchanged. On Windows the package deletes
   for good what the Recycle Bin does not take and reports success, so the helper
   calls the shell's `IFileOperation` itself, with a progress sink. The shell tells

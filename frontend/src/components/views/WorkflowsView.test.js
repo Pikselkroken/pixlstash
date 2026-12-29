@@ -2003,8 +2003,7 @@ describe("the verbs the bar fires", () => {
     store.cards = [card("a", { imported: true, manual: true })];
     store.selectRange(["a"]);
     const ask = vi.spyOn(window, "confirm").mockReturnValue(true);
-    const detail =
-      "This drive has no Recycle Bin PixlStash can use, so the workflow was kept.";
+    const detail = "ComfyUI is saving that workflow, so it was kept.";
     deleteWorkflow.mockRejectedValueOnce({
       response: { status: 409, data: { detail } },
     });
