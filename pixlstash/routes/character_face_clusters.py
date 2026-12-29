@@ -442,7 +442,8 @@ def create_router(server) -> APIRouter:
                 # Made only now, so a refused pick (422) leaves no set behind.
                 set_id = face_clusters.cluster_reference_set_id(server.vault, id)
                 _replace_cluster_set(request, set_id, stored, origin_client_id)
-            except HTTPException:
+            except Exception:
+                # Any failure, not only a refusal: the pick must match the set.
                 _restore_pick(id, *previous)
                 raise
         face_clusters.link_reference_set(server.vault, id, set_id, keep_cluster=True)
