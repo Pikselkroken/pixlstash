@@ -111,6 +111,13 @@ class UndoRequest(BaseModel):
     operation_id: Optional[int] = None
 
 
+class RedoRequest(BaseModel):
+    """Optional body for ``POST /operations/redo``."""
+
+    # The step the caller expects to redo. Refused when another one is next.
+    operation_id: Optional[int] = None
+
+
 def create_router(server) -> APIRouter:
     router = APIRouter()
 
@@ -303,14 +310,22 @@ def create_router(server) -> APIRouter:
             "Restores the recorded *after* state of the most recently undone "
             "operation (and its whole batch). Recording any new operation "
             "invalidates the redo stack, so redo only ever replays onto the "
-            "history it was undone from. 409 when there is nothing to redo."
+            "history it was undone from. 409 when there is nothing to redo, or "
+            "when the body's ``operation_id`` names a step that is not the next "
+            "one to redo."
         ),
         response_model=UndoResultResponse,
     )
-    def redo_operation(request: Request, background_tasks: BackgroundTasks):
+    def redo_operation(
+        request: Request,
+        background_tasks: BackgroundTasks,
+        payload: RedoRequest | None = None,
+    ):
         try:
             result = operation_log_service.redo(
-                server.vault, origin_client_id=_origin(request)
+                server.vault,
+                origin_client_id=_origin(request),
+                operation_id=(payload.operation_id if payload else None),
             )
         except OperationLogError as exc:
             raise HTTPException(status_code=409, detail=exc.detail)

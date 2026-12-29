@@ -99,6 +99,14 @@ describe("api/operations", () => {
     expect(result).toEqual({ operations: [] });
   });
 
+  it("redoOperation POSTs the operation id when one is named", async () => {
+    apiClient.post.mockResolvedValue({ data: {} });
+    await redoOperation({ operationId: 7 });
+    expect(apiClient.post).toHaveBeenCalledWith("/operations/redo", {
+      operation_id: 7,
+    });
+  });
+
   it("undoOperation POSTs the per-operation undo path", async () => {
     apiClient.post.mockResolvedValue({ data: { picture_ids: [3] } });
     const result = await undoOperation(42);

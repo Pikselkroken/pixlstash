@@ -1678,8 +1678,8 @@ def test_a_job_does_not_train_into_a_source_folder_the_path_rules_now_refuse(
         _run_to_terminal(hub, service, refused, expect="error")
         error = _job_status(hub, refused["uuid"]).error
         assert error == (
-            "The model shelf's ai-toolkit folder is not allowed now; the server "
-            "log says why."
+            "Trained LoRAs can't go to the folder set for them on this "
+            "computer. Choose another in Settings › Training."
         )
         assert os.listdir(shelf) == []
         assert importer.calls == []
