@@ -83,7 +83,7 @@ log "Using wheel: $WHEEL"
 
 # --- 2. bundled runtime -> electron/resources/{python,runtime.json} ---
 if [ "$SKIP_RUNTIME" -eq 0 ]; then
-  log "Building bundled runtime (downloads CPython + torch — this is slow)"
+  log "Building bundled runtime (downloads CPython + all dependencies — this is slow)"
   "$PYTHON" scripts/build_desktop_runtime.py \
     --wheel "$WHEEL" \
     --os "$OS" --arch "$ARCH" --accel "$ACCEL" \

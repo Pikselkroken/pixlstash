@@ -403,6 +403,7 @@ def test_the_vault_idle_sweep_is_the_caller(install_plugins):
     # The sweep's unload is the vault's own, shared with making room on the GPU.
     # With no worker running it is unloaded inline.
     fake_vault.unload_models = lambda: Vault.unload_models(fake_vault)
+    fake_vault._release_models = lambda: Vault._release_models(fake_vault)
     fake_vault._unload_models_on_worker = lambda when=None: (
         Vault._unload_models_on_worker(fake_vault, when)
     )
@@ -495,8 +496,9 @@ def test_joycaption_lists_nothing_quietly_before_the_first_download(
 
 
 def test_joycaption_does_not_spill_to_the_cpu():
-    """On the CPU JoyCaption loads in float32, about 34 GB. A spilled batch
-    ended the server with a native allocation failure on every start."""
+    """On the CPU JoyCaption takes about a minute a picture. When it loaded in
+    float32 through transformers, a spilled batch ended the server with a
+    native allocation failure on every start."""
     from pixlstash.tagger_plugins.joycaption import JoyCaptionPlugin
 
     assert JoyCaptionPlugin.cpu_spillover is False
@@ -607,13 +609,16 @@ def test_zero_free_ram_refuses(monkeypatch):
 def test_joycaption_refuses_a_cpu_load_that_would_not_fit(monkeypatch):
     """The backstop for hosts with no CUDA, which never spill: a normal
     exception the workflow falls back from, not a native abort."""
-    from pixlstash.tagger_plugins import joycaption
+    from pixlstash.resources.ledger import _RAM_HEADROOM_MB
+    from pixlstash.tagger_plugins import joycaption, llama_server
 
     def _no_load(*args, **kwargs):
-        raise AssertionError("weights must not be loaded")
+        raise AssertionError("nothing may be fetched or started")
 
-    monkeypatch.setattr(joycaption, "from_pretrained_local_first", _no_load)
-    _free_ram(monkeypatch, 32_000)
+    monkeypatch.setattr(joycaption, "_verified_gguf", _no_load)
+    monkeypatch.setattr(llama_server, "install", _no_load)
+    monkeypatch.setattr(joycaption, "LlamaServer", _no_load)
+    _free_ram(monkeypatch, joycaption.footprint_mb("q4_k", 1) + _RAM_HEADROOM_MB - 1)
 
     with pytest.raises(RuntimeError, match="RAM"):
-        joycaption.JoyCaptionService("cpu", precision="bf16")._init()
+        joycaption.JoyCaptionService("cpu", precision="q4_k")._init()

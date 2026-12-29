@@ -110,9 +110,7 @@ class ModelLifecycleManager:
             if pixlstash_tagger_service is not None:
                 pixlstash_tagger_service.unload()
             if florence_service is not None:
-                florence_service._model = None
-                florence_service._processor = None
-                florence_service._model_device = None
+                florence_service.unload()
         except Exception as exc:
             logger.warning("Exception during aggressive unload: %s", exc)
 

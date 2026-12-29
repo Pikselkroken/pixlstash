@@ -55,8 +55,8 @@ also runs the plugin over one picture with your defaults and prints what came ba
 
 It asks your `needs_download()` first and stops if you answer yes, so a check does not
 start a multi-gigabyte fetch nobody asked for — but that is a courtesy and not a
-guarantee. If your `init()` downloads (which is what `from_pretrained_local_first` does,
-and therefore what the shipped captioners do), it downloads here too. Fetch models from
+guarantee. If your `init()` downloads (which is what `from_pretrained_local_first` does),
+it downloads here too. Fetch models from
 **Settings → Auto-tagging** first if you would rather it did not.
 
 It reports two severities and only one of them is a refusal. A **problem** — it did not
@@ -222,7 +222,7 @@ implement them (issue #967 wired both; older guides say they are never called):
   | a real figure | "this is what I will occupy" | Budgeted correctly. |
 
   So charge for the **cold start** as well as the warm one — `JoyCaptionPlugin` bills its
-  full 8 GB footprint until its weights are actually sitting on the CPU — and keep 0 for
+  full footprint (~6 GB at Q4_K) until its server is actually running on the CPU — and keep 0 for
   a model that genuinely holds nothing on the card.
 
 ## 5. Inference
@@ -278,6 +278,11 @@ in — `pip install llama-cpp-python`, and so on. PixlStash does not read a mani
 will not install anything for you; a missing import simply shows up as that plugin's load
 error. Say what you need in your plugin's own README.
 
+**PixlStash does not install PyTorch, transformers, torchvision or accelerate.** Its own
+models run on ONNX Runtime. A plugin that loads a PyTorch model brings them itself, as
+any other dependency. `from_pretrained_local_first` (in `pixlstash.utils.model_utils`)
+still works with a transformers class you pass it; it does not import transformers.
+
 ## 8. Licensing
 
 `pixlstash/tagger_plugins/base.py` and `plugin_template.py` are MIT-licensed, as an
@@ -297,9 +302,9 @@ The built-ins declare theirs:
 
 | Plugin | Code | Models |
 |---|---|---|
-| `florence2` | `GPL-3.0-only` | `florence-community/Florence-2-base`, `…-large-ft` — MIT |
+| `florence2` | `GPL-3.0-only` | `onnx-community/Florence-2-base`, `…-large-ft` — MIT |
 | `wd14` | `GPL-3.0-only AND Apache-2.0` (it adapts Kohya_ss) | `SmilingWolf/wd-convnext-tagger-v3` — Apache-2.0 |
-| `joycaption` | `GPL-3.0-only` | `fancyfeast/llama-joycaption-beta-one-hf-llava` — no declared license; ships the Llama 3.1 Community License |
+| `joycaption` | `GPL-3.0-only` | `concedo/llama-joycaption-beta-one-hf-llava-mmproj-gguf` — no declared license; a GGUF conversion of `fancyfeast/llama-joycaption-beta-one-hf-llava`, which ships the Llama 3.1 Community License |
 | `pixlstash_tagger` | `GPL-3.0-only` | `PersonalJeebus/pixlvault-anomaly-tagger` — DINOv3 License (a DINOv3 ViT-B/16 fine-tune; `LICENSE.md` is downloaded beside the weights) |
 
 Keep all three as plain literals. They are meant to be read off the source with `ast`,

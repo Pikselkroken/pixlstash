@@ -13,6 +13,8 @@ import os
 import tempfile
 from types import SimpleNamespace
 
+import sys
+
 import pytest
 from fastapi.testclient import TestClient
 
@@ -95,21 +97,18 @@ def tokens(env):
 @pytest.fixture
 def fake_gpus(monkeypatch):
     monkeypatch.setattr(gpu_select, "inventory", lambda nvml=None: list(FAKE_GPUS))
-    fake_torch(monkeypatch, cuda=True)
+    fake_runtime(monkeypatch, cuda=True)
 
 
-def fake_torch(monkeypatch, cuda):
-    """Answer the GPU list's torch question as a CUDA or a CPU-only build would."""
-    from pixlstash.routes import resources as resources_routes
+def fake_runtime(monkeypatch, cuda):
+    """Answer as an ONNX Runtime with, or without, its NVIDIA provider would."""
+    import onnxruntime
 
-    torch = SimpleNamespace(
-        cuda=SimpleNamespace(is_available=lambda: cuda),
-        version=SimpleNamespace(hip=None),
-    )
+    providers = ["CUDAExecutionProvider"] if cuda else []
     monkeypatch.setattr(
-        resources_routes,
-        "loaded_module",
-        lambda name: torch if name == "torch" else None,
+        onnxruntime,
+        "get_available_providers",
+        lambda: [*providers, "CPUExecutionProvider"],
     )
 
 
@@ -272,11 +271,20 @@ def test_the_gpu_list_is_for_a_local_owner(env, tokens, fake_gpus):
 
 
 def test_auto_says_a_cpu_runtime_uses_none_of_the_gpus(env, fake_gpus, monkeypatch):
-    """A CPU-only torch runs on no GPU, so Auto must not name one it would pick."""
-    fake_torch(monkeypatch, cuda=False)
+    """A CPU-only runtime runs on no GPU, so Auto must not name one it would pick."""
+    fake_runtime(monkeypatch, cuda=False)
     body = env.owner.get(f"{API}/compute/gpus").json()
     assert "RTX" not in body["auto_reason"]
     assert "uses none of these" in body["auto_reason"]
+
+
+def test_a_broken_runtime_install_still_lists_the_gpus(env, fake_gpus, monkeypatch):
+    """The import is part of the question: a runtime that cannot load runs on
+    none of the cards, and the owner still sees them."""
+    monkeypatch.setitem(sys.modules, "onnxruntime", None)
+    r = env.owner.get(f"{API}/compute/gpus")
+    assert r.status_code == 200, r.text
+    assert "uses none of these" in r.json()["auto_reason"]
 
 
 def test_choosing_a_gpu_is_stored_for_the_next_start(env, tokens, fake_gpus):

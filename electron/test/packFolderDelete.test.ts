@@ -5,7 +5,6 @@ import Module from 'node:module';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { describe, it, mock, type TestContext } from 'node:test';
-import type { RuntimeInfo } from '../src/config';
 
 /** Under plain node there is no `app`, so stand in the paths that name the install location. */
 let userData = '';
@@ -14,7 +13,6 @@ const stub = new Module(electronId);
 stub.exports = { app: { isPackaged: false, getPath: () => userData } };
 require.cache[electronId] = stub;
 
-const RUNTIME = { accel: 'cpu', torch: '2.13.0+cpu', torchvision: '0.28.0+cpu', onnxruntime: '1.24.0' } as RuntimeInfo;
 
 /** A temporary folder, and a way to put files under the install location in use. */
 function setUp(t: TestContext) {
@@ -39,14 +37,13 @@ async function managerWith(pip: () => Promise<void> = async () => {}) {
   const manager = new BackendManager();
   Object.assign(manager, {
     bundledFreeze: async () => ({ constraints: 'numpy==2.4.0', versions: new Map([['numpy', '2.4.0']]) }),
-    indexVersions: async () => ['2.13.0'],
     runPip: pip,
   });
   return manager;
 }
 
 const install = async (pip?: () => Promise<void>) =>
-  (await managerWith(pip)).installOverlay('cu132', RUNTIME, () => {}, '2.1.2');
+  (await managerWith(pip)).installOverlay('cu132', () => {}, '2.1.2');
 
 /** Every state a pack folder of PixlStash's own can be in. */
 const OWN_PACKS: [string, string[]][] = [

@@ -8,22 +8,21 @@ import gc
 import os
 import pytest
 import time
-import torch
 from pathlib import Path
+
+import onnxruntime
+
 from pixlstash.inference.engine import InferenceEngine
 from pixlstash.server import Server
 
 MAX_TEST_IMAGES = 3 if os.getenv("GITHUB_ACTIONS") == "true" else 50
+HAS_CUDA = "CUDAExecutionProvider" in onnxruntime.get_available_providers()
 
 
 @pytest.fixture(scope="module")
 def tagger(request):
     """Create an InferenceEngine instance with Florence-2 enabled."""
     gc.collect()
-    if torch.cuda.is_available():
-        torch.cuda.synchronize()
-        torch.cuda.empty_cache()
-
     tagger = InferenceEngine.create(fast_captions=Server.DEFAULT_FAST_CAPTIONS)
     try:
         tagger._ensure_captioning_ready()
@@ -44,9 +43,6 @@ def tagger(request):
 
     tagger.close()
     gc.collect()
-    if torch.cuda.is_available():
-        torch.cuda.synchronize()
-        torch.cuda.empty_cache()
 
 
 @pytest.fixture(scope="module")
@@ -114,7 +110,7 @@ def test_florence_caption_generation(tagger, image_files):
 
 
 @pytest.mark.skipif(
-    not torch.cuda.is_available() or bool(Server.DEFAULT_FORCE_CPU),
+    not HAS_CUDA or bool(Server.DEFAULT_FORCE_CPU),
     reason=(
         "Throughput assertions are only meaningful on a real GPU. On a shared "
         "CPU CI runner this test cost ~60 s to assert `time_per_image < 40.0` "
@@ -176,15 +172,15 @@ def test_florence_caption_performance(tagger, image_files):
 
     # Relax requirements when running on CPU; Florence takes longer there.
     device = tagger.florence_service._model_device
-    expect_gpu = torch.cuda.is_available() and not Server.DEFAULT_FORCE_CPU
-    if expect_gpu and (device is None or getattr(device, "type", "cpu") != "cuda"):
+    expect_gpu = HAS_CUDA and not Server.DEFAULT_FORCE_CPU
+    if expect_gpu and device != "cuda":
         pytest.fail(
             "Florence expected to run on GPU but is on CPU. "
             "This usually means an earlier CUDA failure triggered fallback via _reload_on_cpu(), "
             "often due to GPU memory pressure from previous tests."
         )
 
-    if device is not None and getattr(device, "type", "cpu") == "cuda":
+    if device == "cuda":
         assert time_per_image < 2.5, (
             "Performance too slow on GPU: "
             f"{time_per_image:.3f}s per image; "

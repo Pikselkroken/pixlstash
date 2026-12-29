@@ -1,10 +1,11 @@
-"""Time Florence-2 on Apple Metal (fp16) against the CPU (fp32) it is held on.
+"""Time Florence-2 on the Apple GPU (CoreML) against the CPU.
 
 Drives :class:`Florence2Service`'s own load, caption and detection paths, so
 the numbers are the ones the app would see. For each variant it loads the
-model on the CPU in fp32 (what ships), then on ``mps`` in fp16 (the
-checkpoint's own dtype, so no cast), runs captions and ``<OD>`` detection over
-the same pictures on each, and prints ms/picture and how many outputs match.
+model on the CPU, then on ``mps`` (the vision encoder on the CoreML execution
+provider, the text graphs on the CPU), runs captions and ``<OD>`` detection
+over the same pictures on each, and prints ms/picture and how many outputs
+match.
 
 Run on an Apple Silicon Mac with PixlStash installed (issue #1786):
 
@@ -12,19 +13,13 @@ Run on an Apple Silicon Mac with PixlStash installed (issue #1786):
 """
 
 import argparse
-import os
 import platform
 import time
 from pathlib import Path
 
-# Before transformers loads anything: one loader thread on Metal (see
-# docs/apple-metal-thread-safety.md, cause 1).
-os.environ.setdefault("HF_DEACTIVATE_ASYNC_LOAD", "1")
+import onnxruntime as ort
 
-import torch  # noqa: E402
-import transformers  # noqa: E402
-
-from pixlstash.tagger_plugins.florence2 import (  # noqa: E402
+from pixlstash.tagger_plugins.florence2 import (
     FLORENCE_MODEL_VARIANTS,
     Florence2Service,
 )
@@ -45,21 +40,20 @@ def run(service, task, paths, batch_size):
     return outputs, time.perf_counter() - start
 
 
-def measure(variant, device, dtype, paths, batch_size):
-    service = Florence2Service(str(device))
+def measure(variant, device, paths, batch_size):
+    service = Florence2Service(device)
     service.set_model_variant(variant)
     load_start = time.perf_counter()
-    service._load_model(device, dtype)
+    service._load(device)
     print(
-        f"  loaded {variant} on {device} {dtype} in "
-        f"{time.perf_counter() - load_start:.1f} s",
+        f"  loaded {variant} on {device} in {time.perf_counter() - load_start:.1f} s",
         flush=True,
     )
     results = {}
     for task in ("caption", "detect"):
         run(service, task, paths[:1], 1)  # warm-up: Metal compiles its kernels
         outputs, seconds = run(service, task, paths, batch_size)
-        if service._model_device.type != device.type:
+        if service._model_device != device:
             raise SystemExit(
                 f"{variant} {task} fell back to {service._model_device}: "
                 f"{service._last_fallback_reason}"
@@ -94,8 +88,8 @@ def main():
     parser.add_argument("--box-tolerance", type=int, default=4, help="Pixels")
     args = parser.parse_args()
 
-    if not torch.backends.mps.is_available():
-        raise SystemExit("No Metal device: run this on an Apple Silicon Mac.")
+    if "CoreMLExecutionProvider" not in ort.get_available_providers():
+        raise SystemExit("No CoreML provider: run this on an Apple Silicon Mac.")
     paths = sorted(
         str(p) for p in args.folder.iterdir() if p.suffix.lower() in IMAGE_EXTS
     )[: args.count]
@@ -103,19 +97,15 @@ def main():
         raise SystemExit(f"No pictures in {args.folder}")
 
     print(
-        f"{platform.platform()} {platform.machine()}, torch {torch.__version__}, "
-        f"transformers {transformers.__version__}, {len(paths)} pictures, "
+        f"{platform.platform()} {platform.machine()}, "
+        f"onnxruntime {ort.__version__}, {len(paths)} pictures, "
         f"batch cpu {args.cpu_batch} / mps {args.mps_batch}\n"
     )
     rows = []
     for variant in args.variants:
         print(variant)
-        cpu = measure(
-            variant, torch.device("cpu"), torch.float32, paths, args.cpu_batch
-        )
-        mps = measure(
-            variant, torch.device("mps"), torch.float16, paths, args.mps_batch
-        )
+        cpu = measure(variant, "cpu", paths, args.cpu_batch)
+        mps = measure(variant, "mps", paths, args.mps_batch)
         for task in ("caption", "detect"):
             (cpu_out, cpu_ms), (mps_out, mps_ms) = cpu[task], mps[task]
             if task == "caption":
@@ -131,11 +121,11 @@ def main():
             for p in paths:
                 if cpu_out.get(p) != mps_out.get(p):
                     print(f"  {task} differs on {Path(p).name}:")
-                    print(f"    cpu fp32: {cpu_out.get(p)}")
-                    print(f"    mps fp16: {mps_out.get(p)}")
+                    print(f"    cpu:    {cpu_out.get(p)}")
+                    print(f"    coreml: {mps_out.get(p)}")
         print()
 
-    print("| variant | task | CPU fp32 ms/pic | MPS fp16 ms/pic | speed-up | match |")
+    print("| variant | task | CPU ms/pic | CoreML ms/pic | speed-up | match |")
     print("|---|---|---|---|---|---|")
     for variant, task, cpu_ms, mps_ms, same in rows:
         print(

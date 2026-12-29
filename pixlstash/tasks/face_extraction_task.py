@@ -21,7 +21,11 @@ from pixlstash.db_models.picture import Picture
 from pixlstash.inference.anime_face_detector import AnimeFaceDetector
 from pixlstash.inference.engine import InferenceEngine
 from pixlstash.inference.vram_budget import ORT_ARENA_SHARE
-from pixlstash.utils.accelerator import CUDA, onnx_execution_providers
+from pixlstash.utils.accelerator import (
+    CUDA,
+    available_accelerator,
+    onnx_execution_providers,
+)
 from pixlstash.utils.image_processing.image_utils import ImageUtils
 from pixlstash.utils.image_processing.face_utils import FaceUtils
 from pixlstash.utils.image_processing.video_utils import VideoUtils
@@ -376,11 +380,10 @@ class FaceExtractionTask(BaseTask):
                 :func:`~pixlstash.utils.insightface_model_utils.validate_model_pack`).
             RuntimeError: If a required model-pack download fails.
         """
-        # Local imports: insightface (which drags in onnxruntime) and torch each
-        # cost seconds to import, and this module is on the server's import
-        # path. Both are only needed once face detection actually initialises.
+        # Local imports: insightface (which drags in onnxruntime) costs seconds
+        # to import, and this module is on the server's import path. It is
+        # only needed once face detection actually initialises.
         import onnxruntime as ort
-        import torch
         from insightface.app import FaceAnalysis
 
         # Validate the configured pack and provision it on disk (no-op for
@@ -444,12 +447,12 @@ class FaceExtractionTask(BaseTask):
         #
         # Which GPU provider is the shared ladder's call, from what this ONNX
         # Runtime build offers: CUDA on NVIDIA, ROCm or MIGraphX on AMD (#458).
-        # A ROCm torch with the CPU-only `onnxruntime` gets the CPU provider and
+        # An AMD host with the CPU-only `onnxruntime` gets the CPU provider and
         # `ctx_id=-1` rather than a CUDA provider ORT cannot load. OpenVINO,
         # which the ladder ranks first for WD14, is held out: like CoreML it is
         # unmeasured on `det_10g`'s dynamic input, and face extraction never
         # used it.
-        use_gpu = not engine.force_cpu and torch.cuda.is_available()
+        use_gpu = not engine.force_cpu and available_accelerator() == CUDA
         ladder = onnx_execution_providers(
             CUDA if use_gpu else "cpu",
             [

@@ -102,6 +102,10 @@ def vram_limited_batch_cap(
 #: "out of memory", so the phrase check below cannot see it.
 _METAL_COMMAND_BUFFER_OOM = "kiogpucommandbuffercallbackerroroutofmemory"
 
+#: Vulkan's allocation failure, which llama.cpp's Vulkan build prints when the
+#: card is full. Like Metal's, it never says "out of memory".
+_VULKAN_OOM = "erroroutofdevicememory"
+
 #: How far up the ``__cause__``/``__context__`` chain to look. A plugin that
 #: wraps the driver's error in its own class is the common case; a chain deeper
 #: than this is not.
@@ -138,7 +142,7 @@ def is_vram_oom(error: BaseException) -> bool:
         message = str(current).lower()
         if "cuda_error_out_of_memory" in message:
             return True
-        if _METAL_COMMAND_BUFFER_OOM in message:
+        if _METAL_COMMAND_BUFFER_OOM in message or _VULKAN_OOM in message:
             return True
         # ONNX Runtime's BFC arena says neither "out of memory" nor a device
         # word when the card is full: "Failed to allocate memory for requested

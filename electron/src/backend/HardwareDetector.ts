@@ -1,7 +1,7 @@
 import { execFile } from 'node:child_process';
 import { readdir, readFile } from 'node:fs/promises';
 import { promisify } from 'node:util';
-import { Accel, ACCEL_LABELS, RETIRED_ACCELS } from '../config';
+import { Accel, ACCEL_LABELS, isRetired, ROCM_LIBRARIES, rocmLibraryDir } from '../config';
 
 const execFileP = promisify(execFile);
 
@@ -26,10 +26,11 @@ function currentArch(): Hardware['arch'] {
 
 /**
  * The oldest driver branch that runs CUDA 13 (580, both Linux and Windows).
- * The cu132 torch wheels carry their own CUDA 13.2 libraries and run on any
- * CUDA 13 driver through minor-version compatibility; below 580 they cannot
- * initialise CUDA at all, so the overlay would be a multi-GB download that
- * runs on the CPU.
+ * The cu132 overlay's onnxruntime-gpu is a CUDA 13 build, and it carries its
+ * own CUDA 13 runtime, cuBLAS, cuDNN and other libraries as NVIDIA's pip
+ * wheels. Those run on any CUDA 13 driver through minor-version compatibility;
+ * below 580 they cannot initialise CUDA at all, so the overlay would be a
+ * multi-GB download that runs on the CPU.
  */
 export const MIN_CUDA13_DRIVER = 580;
 
@@ -124,16 +125,23 @@ async function hasAmdRocmGpu(): Promise<string | null> {
  * probe so the download/overlay flow can be tested without the matching GPU. It
  * is injected into `accelerators` ahead of CPU (deduped, real probes still run
  * and keep their priority), and sets a synthetic `gpuName`. It never influences
- * the install index - the overlay still resolves through the hardcoded
- * TORCH_INDEX map keyed by this validated `Accel`.
+ * the install index or package - the overlay still resolves through the
+ * hardcoded ONNX_PACKAGE and ORT_GPU_PIN maps keyed by this validated `Accel`.
+ *
+ * `rocmLibs` and `amdGpu` are the ROCm library and AMD GPU probes; tests pass
+ * their own.
  */
-export async function detectHardware(forcedAccel: Accel | null = null): Promise<Hardware> {
+export async function detectHardware(
+  forcedAccel: Accel | null = null,
+  rocmLibs: () => string | null = rocmLibraryDir,
+  amdGpu: () => Promise<string | null> = hasAmdRocmGpu,
+): Promise<Hardware> {
   const os = currentOs();
   const arch = currentArch();
   const accelerators: Accel[] = [];
   let gpuName: string | undefined;
 
-  // Apple Silicon → Metal (torch MPS) ships in the standard macOS wheel.
+  // Apple Silicon → Metal, which the bundled macOS runtime already covers.
   if (os === 'mac' && arch === 'arm64') {
     accelerators.push('metal');
   }
@@ -144,8 +152,8 @@ export async function detectHardware(forcedAccel: Accel | null = null): Promise<
       accelerators.push('cu132');
       gpuName = nvidia.name;
     } else {
-      // Not offered: torch cu132 would install and then never see the GPU.
-      // An existing CUDA 12.8 overlay keeps working (see RETIRED_ACCELS).
+      // Not offered: the CUDA 13 libraries would install and then never see
+      // the GPU. An existing CUDA 12.8 overlay keeps working (see RETIRED_ACCELS).
       console.warn(
         `[hardware] ${nvidia.name} has driver ${nvidia.driver}; GPU acceleration needs ` +
           `driver ${MIN_CUDA13_DRIVER} or newer (CUDA 13), so it is not offered`,
@@ -153,8 +161,22 @@ export async function detectHardware(forcedAccel: Accel | null = null): Promise<
     }
   }
 
-  const rocm = await hasAmdRocmGpu();
+  // An AMD GPU is offered the migraphx overlay when ROCm 7 with MIGraphX is
+  // installed: the overlay holds only ONNX Runtime, which links ROCm's own
+  // libraries. rocm itself is retired (see RETIRED_ACCELS) and never offered;
+  // it is listed so the AMD GPU is named, and so a forced rocm is deduped.
+  const rocm = await amdGpu();
   if (rocm) {
+    if (arch !== 'x64') {
+      console.warn(`[hardware] ${rocm}: onnxruntime-migraphx is built for x86-64 only, so it is not offered`);
+    } else if (rocmLibs() === null) {
+      console.warn(
+        `[hardware] ${rocm}: GPU acceleration needs ROCm 7 with MIGraphX (${ROCM_LIBRARIES.join(', ')} ` +
+          'under $ROCM_PATH/lib or /opt/rocm/lib), so it is not offered',
+      );
+    } else {
+      accelerators.push('migraphx');
+    }
     accelerators.push('rocm');
     gpuName = gpuName ?? rocm;
   }
@@ -175,11 +197,12 @@ export async function detectHardware(forcedAccel: Accel | null = null): Promise<
 /**
  * GPU accelerators worth offering on top of the bundled env. The installer
  * already ships a working `bundledAccel` (cpu on Windows/Linux, metal on macOS);
- * this returns the detected discrete-GPU accelerators (cu132/rocm) that need an
+ * this returns the detected discrete-GPU accelerators (cu132, migraphx) that need an
  * on-demand wheel overlay. Empty when the bundled env already covers the GPU
- * (e.g. Metal on Apple Silicon). A retired accelerator is never offered: its
- * install is refused (forcing one with --force-backend offers nothing).
+ * (e.g. Metal on Apple Silicon). A retired accelerator (cu128, rocm) is never
+ * offered: its install is refused (forcing one with --force-backend offers
+ * nothing).
  */
 export function gpuUpgrades(hw: Hardware, bundledAccel: Accel): Accel[] {
-  return hw.accelerators.filter((a) => a !== 'cpu' && a !== bundledAccel && !RETIRED_ACCELS[a]);
+  return hw.accelerators.filter((a) => a !== 'cpu' && a !== bundledAccel && !isRetired(a));
 }

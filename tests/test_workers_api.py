@@ -207,10 +207,10 @@ def test_version_endpoint_returns_200():
         gc.collect()
 
 
-def test_vram_falls_back_to_torch_when_nvml_reports_no_process_figure(monkeypatch):
+def test_vram_shows_the_card_when_nvml_reports_no_process_figure(monkeypatch):
     """Windows (WDDM) NVML lists the process but its ``usedGpuMemory`` is not
-    available, which rendered "0 / 31.8 GB" during CUDA inference (#1162). With
-    no per-process figure the monitor must leave the reading to torch."""
+    available, which rendered "0 / 31.8 GB" during CUDA inference (#1162).
+    ONNX Runtime has no counter of its own, so the card's use stands in."""
     entry = types.SimpleNamespace(pid=os.getpid(), usedGpuMemory=None)
     handle = object()
     fake_nvml = types.SimpleNamespace(
@@ -218,7 +218,9 @@ def test_vram_falls_back_to_torch_when_nvml_reports_no_process_figure(monkeypatc
         nvmlShutdown=lambda: None,
         nvmlDeviceGetCount=lambda: 1,
         nvmlDeviceGetHandleByIndex=lambda index: handle,
-        nvmlDeviceGetMemoryInfo=lambda h: types.SimpleNamespace(total=32 * 1024**3),
+        nvmlDeviceGetMemoryInfo=lambda h: types.SimpleNamespace(
+            total=32 * 1024**3, used=9 * 1024**3
+        ),
         nvmlDeviceGetComputeRunningProcesses=lambda h: [entry],
         nvmlDeviceGetGraphicsRunningProcesses=lambda h: [],
         NVML_VALUE_NOT_AVAILABLE=-1,
@@ -226,21 +228,14 @@ def test_vram_falls_back_to_torch_when_nvml_reports_no_process_figure(monkeypatc
     fake_ledger = Ledger(fake_nvml)
     monkeypatch.setattr(config_service, "ledger", lambda: fake_ledger)
 
-    def torch_reading(payload):
-        payload["vram_used_gb"] = 4.5
-        payload["vram_total_gb"] = 32.0
-        payload["vram_percent"] = 14.1
-        return True
-
-    monkeypatch.setattr(config_service, "collect_vram_from_torch", torch_reading)
     monitor = config_service.HardwareMonitor()
     usage = monitor.get_usage()
-    assert usage["vram_used_gb"] == 4.5
+    assert usage["vram_used_gb"] == 9.0
 
     # With a real per-process figure NVML still wins.
     entry.usedGpuMemory = 2 * 1024**3
     assert config_service.HardwareMonitor().get_usage()["vram_used_gb"] == 2.0
 
-    # A process NVML does not list holds nothing: that zero stands, no torch.
+    # A process NVML does not list holds nothing: that zero stands.
     fake_nvml.nvmlDeviceGetComputeRunningProcesses = lambda h: []
     assert config_service.HardwareMonitor().get_usage()["vram_used_gb"] == 0.0

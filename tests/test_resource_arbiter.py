@@ -1041,25 +1041,46 @@ def test_apply_sets_the_visible_device_and_an_own_setting_wins(monkeypatch, tmp_
     monkeypatch.setattr(gpu_select, "inventory", lambda nvml=None: [BIG, SPARE])
     monkeypatch.delenv("CUDA_VISIBLE_DEVICES", raising=False)
     monkeypatch.delenv(gpu_select.RESOLVED_ENV, raising=False)
-    # Under pytest torch is already loaded; apply refuses then, which is the
-    # guard being exercised second. Hide it for the first half.
-    torch = sys.modules.pop("torch", None)
-    try:
-        assert gpu_select.apply(str(config)) == "GPU-spare"
-        assert os.environ["CUDA_VISIBLE_DEVICES"] == "GPU-spare"
-        # Kept for app.main to log again once logging is set up.
-        assert gpu_select.NOTE[0] == logging.INFO
-        assert "GPU-spare" in gpu_select.NOTE[1]
-        monkeypatch.setenv("CUDA_VISIBLE_DEVICES", "1")
-        assert gpu_select.apply(str(config)) is None
-        assert os.environ["CUDA_VISIBLE_DEVICES"] == "1"
-    finally:
-        if torch is not None:
-            sys.modules["torch"] = torch
+    # A GPU test earlier in the process may have started CUDA; apply refuses
+    # then, which is the guard being exercised second.
+    monkeypatch.setattr(gpu_select, "cuda_driver_loaded", lambda: False)
+    assert gpu_select.apply(str(config)) == "GPU-spare"
+    assert os.environ["CUDA_VISIBLE_DEVICES"] == "GPU-spare"
+    # Kept for app.main to log again once logging is set up.
+    assert gpu_select.NOTE[0] == logging.INFO
+    assert "GPU-spare" in gpu_select.NOTE[1]
+    monkeypatch.setenv("CUDA_VISIBLE_DEVICES", "1")
+    assert gpu_select.apply(str(config)) is None
+    assert os.environ["CUDA_VISIBLE_DEVICES"] == "1"
     monkeypatch.delenv("CUDA_VISIBLE_DEVICES")
-    monkeypatch.setitem(sys.modules, "torch", object())
-    assert gpu_select.apply(str(config)) is None, "too late once torch is loaded"
+    monkeypatch.setattr(gpu_select, "cuda_driver_loaded", lambda: True)
+    assert gpu_select.apply(str(config)) is None, "too late once CUDA started"
     assert "CUDA_VISIBLE_DEVICES" not in os.environ
+    assert gpu_select.NOTE[0] == logging.ERROR
+
+
+@pytest.mark.parametrize(
+    "mapped, expected",
+    [
+        ("/usr/lib/x86_64-linux-gnu/libcuda.so.570.86.10", True),
+        ("/opt/libcuda.so-tools/libfoo.so", False),
+        ("/usr/lib/libcudart.so.12", False),
+        ("[heap]", False),
+    ],
+    ids=["driver", "directory-name", "runtime-not-driver", "anonymous"],
+)
+@pytest.mark.skipif(not sys.platform.startswith("linux"), reason="reads /proc")
+def test_cuda_has_started_once_its_driver_is_mapped(
+    monkeypatch, tmp_path, mapped, expected
+):
+    maps = tmp_path / "maps"
+    maps.write_text(
+        "7f00-7f01 r-xp 00000000 08:01 1234 /usr/lib/libc.so.6\n"
+        f"7f02-7f03 r-xp 00000000 08:01 5678 {mapped}\n"
+    )
+    monkeypatch.setattr(gpu_select, "_PROCESS_MAPS", str(maps))
+
+    assert gpu_select.cuda_driver_loaded() is expected
 
 
 def test_one_gpu_is_nothing_to_choose(monkeypatch, tmp_path):
@@ -1071,11 +1092,13 @@ def test_one_gpu_is_nothing_to_choose(monkeypatch, tmp_path):
     assert "CUDA_VISIBLE_DEVICES" not in os.environ
 
 
-def test_the_gpu_is_chosen_before_anything_loads_torch():
-    """A torch import ahead of gpu_select makes the choice a silent no-op."""
+def test_the_gpu_is_chosen_before_anything_starts_cuda():
+    """CUDA started ahead of gpu_select makes the choice a silent no-op."""
     probe = (
-        "import sys; import pixlstash.gpu_select; "
-        "assert 'torch' not in sys.modules, 'gpu_select loads torch'"
+        "import sys; import pixlstash.gpu_select as g; "
+        "assert 'torch' not in sys.modules, 'gpu_select loads torch'; "
+        "assert 'onnxruntime' not in sys.modules, 'gpu_select loads onnxruntime'; "
+        "assert not g.cuda_driver_loaded(), 'gpu_select starts CUDA'"
     )
     result = subprocess.run(
         [sys.executable, "-c", probe], capture_output=True, text=True, timeout=120
@@ -1378,6 +1401,85 @@ def test_the_ledger_lists_one_cards_processes_without_its_own():
     assert ledger.processes() == {own + 1: 13254, own + 2: 800}
     assert ledger.own_mb("GPU-0") == 900, "its own figure, only for itself"
     assert ledger.own_mb("GPU-1") is None
+
+
+def _two_card_nvml(**calls):
+    mb = 1024 * 1024
+    nvml = SimpleNamespace(
+        nvmlInit=lambda: None,
+        nvmlDeviceGetCount=lambda: 2,
+        nvmlDeviceGetHandleByIndex=lambda index: index,
+        nvmlDeviceGetUUID=lambda handle: f"GPU-{handle}",
+        nvmlDeviceGetName=lambda handle: f"Card {handle}",
+        nvmlDeviceGetMemoryInfo=lambda handle: SimpleNamespace(
+            total=16_000 * mb, used=4_000 * mb
+        ),
+        nvmlDeviceGetComputeRunningProcesses=lambda handle: (
+            [SimpleNamespace(pid=os.getpid(), usedGpuMemory=1_200 * mb)]
+            if handle == 1
+            else []
+        ),
+        NVML_VALUE_NOT_AVAILABLE=-1,
+    )
+    for name, call in calls.items():
+        setattr(nvml, name, call)
+    return nvml
+
+
+def test_a_card_whose_capability_cannot_be_read_is_still_listed():
+    """``nvidia-smi``, which answers during a suspend, has no such call; the
+    capability is only a hint, so the card's memory reading stands."""
+
+    def capability(handle):
+        if handle == 1:
+            raise RuntimeError("NVML_ERROR_NOT_SUPPORTED")
+        return (8, 9)
+
+    readings = Ledger(
+        _two_card_nvml(nvmlDeviceGetCudaComputeCapability=capability)
+    ).devices(max_age_s=0.0)
+
+    assert [(r.uuid, r.free_mb, r.compute_capability) for r in readings] == [
+        ("GPU-0", 12_000, (8, 9)),
+        ("GPU-1", 12_000, None),
+    ]
+
+
+def test_the_ledger_reads_one_cards_utilisation():
+    rates = {0: 10, 1: 73}
+    ledger = Ledger(
+        _two_card_nvml(
+            nvmlDeviceGetUtilizationRates=lambda handle: SimpleNamespace(
+                gpu=rates[handle]
+            )
+        )
+    )
+
+    assert ledger.utilization("GPU-1") == 73.0
+    assert ledger.utilization("GPU-9") is None
+
+
+def test_no_utilisation_is_read_from_nvidia_smi_during_a_suspend():
+    """A suspend that begins mid-read hands out nvidia-smi's handles, and
+    nvidia-smi has no utilisation call: the sample is skipped, not an error."""
+    from pixlstash.resources.ledger import _SmiHandle
+
+    ledger = Ledger(_two_card_nvml(nvmlDeviceGetHandleByIndex=_SmiHandle))
+
+    assert ledger.utilization("GPU-1") is None
+
+
+def test_pixlstashs_usage_is_its_own_figure_on_its_card(monkeypatch):
+    """ONNX Runtime's arenas have no counter, so NVML's per-process figure on
+    the card ``CUDA_VISIBLE_DEVICES`` names is PixlStash's usage."""
+    from pixlstash.resources import ledger as ledger_module
+
+    fake = Ledger(_two_card_nvml(nvmlDeviceGetCudaComputeCapability=lambda h: (8, 9)))
+    monkeypatch.setattr(ledger_module, "ledger", lambda: fake)
+    monkeypatch.setenv("CUDA_VISIBLE_DEVICES", "GPU-1")
+    assert ledger_module.pixlstash_usage_mb() == 1_200
+    monkeypatch.setenv("CUDA_VISIBLE_DEVICES", "GPU-0")
+    assert ledger_module.pixlstash_usage_mb() is None, "nothing of ours on card 0"
 
 
 def test_a_local_comfyui_loading_a_model_is_still_on_this_card(monkeypatch):
@@ -2052,7 +2154,7 @@ def test_in_a_container_the_card_is_read_either_side_of_the_suspend():
         fake.used_mb -= 1500
 
     ckpt.on_suspend = leave_the_card
-    arb._usage = lambda: 0  # torch's cache is empty after the unload
+    arb._usage = lambda: 0  # nothing is loaded after the unload
     lease = _train(arb)
     assert arb.suspend_pixlstash("SuspendCuda") is True
     assert arb._suspended_mb == 1500
@@ -2078,7 +2180,7 @@ def test_a_training_run_allocating_during_the_suspend_leaves_the_floor():
     ckpt.on_suspend = trainer_loads_while_we_leave
     lease = _train(arb)
     assert arb.suspend_pixlstash("SuspendCuda") is True
-    # torch's reserved memory (CONTEXT_MB here) plus the context estimate.
+    # What is still loaded (CONTEXT_MB here) plus the context estimate.
     assert arb._suspended_mb == CONTEXT_MB + CUDA_CONTEXT_ESTIMATE_MB
     lease.release()
 
@@ -2086,7 +2188,7 @@ def test_a_training_run_allocating_during_the_suspend_leaves_the_floor():
 def test_the_floor_is_read_after_the_calls_in_flight_have_ended():
     arb, fake, ckpt, _asked = _suspend_scene()
     fake.own = None
-    # A search encoding on the GPU grew torch's cache before the drain ended.
+    # A search encoding on the GPU loaded more before the drain ended.
     ckpt.on_drain = lambda: setattr(arb, "_usage", lambda: CONTEXT_MB + 2000)
     lease = _train(arb)
     assert arb.suspend_pixlstash("SuspendCuda") is True
@@ -2106,6 +2208,44 @@ def test_a_card_unread_after_the_suspend_is_sized_at_the_floor():
     lease = _train(arb)
     assert arb.suspend_pixlstash("SuspendCuda") is True
     assert arb._suspended_mb == CONTEXT_MB + CUDA_CONTEXT_ESTIMATE_MB
+    lease.release()
+
+
+def test_the_models_are_released_after_the_drain_and_before_the_floor():
+    """A search may load its encoders onto the GPU after the first unload.
+    Released again once no call is in flight, nothing of ours is left but the
+    context, which is what the floor then counts."""
+    arb, fake, ckpt, _asked = _suspend_scene()
+    fake.own = None
+    order = []
+    ckpt.on_drain = lambda: order.append("drain")
+
+    def release():
+        order.append("release")
+        arb._usage = lambda: None
+
+    def leave_and_lose_the_card():
+        fake.used_mb -= 2000
+        fake.unreadable = True
+
+    ckpt.on_suspend = leave_and_lose_the_card
+    lease = _train(arb)
+    assert arb.suspend_pixlstash("SuspendCuda", release=release) is True
+    assert order == ["drain", "release"]
+    # The floor alone, read after the release: what was loaded is gone.
+    assert arb._suspended_mb == CUDA_CONTEXT_ESTIMATE_MB
+    lease.release()
+
+
+def test_a_release_that_fails_abandons_the_suspend():
+    arb, _fake, ckpt, _asked = _suspend_scene()
+
+    def release():
+        raise RuntimeError("unload failed")
+
+    lease = _train(arb)
+    assert arb.suspend_pixlstash("SuspendCuda", release=release) is False
+    assert ckpt.suspends == 0 and not ckpt.suspended()
     lease.release()
 
 
@@ -2320,8 +2460,8 @@ def test_a_suspend_waits_for_the_device_calls_in_flight(monkeypatch):
 def test_a_driver_without_checkpoint_support_is_not_asked_again(monkeypatch):
     codes = []
     lib = SimpleNamespace(cuCheckpointProcessLock=lambda *args: codes.pop(0))
-    torch = SimpleNamespace(cuda=SimpleNamespace(is_initialized=lambda: True))
-    monkeypatch.setattr(cuda_checkpoint, "loaded_module", lambda name: torch)
+    monkeypatch.setattr(cuda_checkpoint, "cuda_driver_loaded", lambda: True)
+    monkeypatch.setattr(cuda_checkpoint, "_has_context", lambda cuda: True)
     monkeypatch.setattr(cuda_checkpoint, "_cuda", lambda: lib)
     monkeypatch.setattr(cuda_checkpoint, "_suspended", False)
     monkeypatch.setattr(cuda_checkpoint, "_in_flight", 0)
@@ -2341,6 +2481,96 @@ def test_a_driver_without_checkpoint_support_is_not_asked_again(monkeypatch):
     cuda_checkpoint.leave_device_call()
 
 
+class _Driver:
+    """A libcuda that answers the context questions from *active*, per device.
+
+    The ``ctypes.byref`` arguments are written through ``_obj``, as the driver
+    writes through the pointer.
+    """
+
+    def __init__(self, active, initialised=True):
+        self._active = active
+        self._initialised = initialised
+
+    def cuDeviceGetCount(self, count):
+        if not self._initialised:
+            return 3  # CUDA_ERROR_NOT_INITIALIZED
+        count._obj.value = len(self._active)
+        return 0
+
+    def cuDeviceGet(self, device, index):
+        device._obj.value = index
+        return 0
+
+    def cuDevicePrimaryCtxGetState(self, device, flags, active):
+        active._obj.value = int(self._active[device.value])
+        return 0
+
+
+@pytest.mark.parametrize(
+    "driver, expected",
+    [
+        (_Driver([], initialised=False), False),
+        (_Driver([False, False]), False),
+        (_Driver([False, True]), True),
+    ],
+    ids=["not-started", "no-context", "second-card"],
+)
+def test_a_context_is_found_on_any_card_once_cuda_started(driver, expected):
+    """ONNX Runtime works in each device's primary context, so that is what
+    the suspend looks for; before anything started CUDA there is none."""
+    assert cuda_checkpoint._has_context(driver) is expected
+
+
+def test_a_process_that_never_started_cuda_is_not_asked_about_a_context(
+    monkeypatch,
+):
+    """libcuda is only loaded, and asked, once something in the process used
+    CUDA: on a CPU or Apple host the question has no answer worth loading it."""
+    asked = []
+    monkeypatch.setattr(cuda_checkpoint, "_cuda", lambda: object())
+    monkeypatch.setattr(
+        cuda_checkpoint, "_has_context", lambda cuda: asked.append(cuda) or True
+    )
+    monkeypatch.setattr(cuda_checkpoint, "_failed", False)
+    monkeypatch.setattr(cuda_checkpoint, "_unsupported", False)
+    monkeypatch.setattr(cuda_checkpoint, "_suspended", False)
+    monkeypatch.setattr(cuda_checkpoint, "_in_flight", 0)
+
+    monkeypatch.setattr(cuda_checkpoint, "cuda_driver_loaded", lambda: False)
+    assert not cuda_checkpoint.available()
+    assert asked == []
+    monkeypatch.setattr(cuda_checkpoint, "cuda_driver_loaded", lambda: True)
+    assert cuda_checkpoint.available()
+
+
+def test_the_context_check_is_a_device_call_a_suspend_waits_for(monkeypatch):
+    """The poll thread asks before a suspend; once the GPU worker has locked
+    the process, that driver call would block until the restore, which runs
+    on the poll thread itself."""
+    in_flight = []
+
+    def has_context(cuda):
+        in_flight.append(cuda_checkpoint._in_flight)
+        return True
+
+    monkeypatch.setattr(cuda_checkpoint, "_cuda", lambda: object())
+    monkeypatch.setattr(cuda_checkpoint, "_has_context", has_context)
+    monkeypatch.setattr(cuda_checkpoint, "cuda_driver_loaded", lambda: True)
+    monkeypatch.setattr(cuda_checkpoint, "_failed", False)
+    monkeypatch.setattr(cuda_checkpoint, "_unsupported", False)
+    monkeypatch.setattr(cuda_checkpoint, "_suspended", False)
+    monkeypatch.setattr(cuda_checkpoint, "_in_flight", 0)
+
+    assert cuda_checkpoint.available()
+    assert in_flight == [1], "counted while the driver is asked"
+    assert cuda_checkpoint._in_flight == 0
+
+    cuda_checkpoint.begin()
+    assert not cuda_checkpoint.available()
+    assert in_flight == [1], "not asked once a suspend has begun"
+
+
 def test_the_vault_queues_one_unload_and_suspend_on_the_gpu_worker():
     from pixlstash.vault import CUDA_SUSPEND_TASK, Vault
 
@@ -2353,11 +2583,12 @@ def test_the_vault_queues_one_unload_and_suspend_on_the_gpu_worker():
         _cuda_suspend_task=None,
         _arbiter=SimpleNamespace(
             wants_suspend=lambda worker_type=None: worker_type == CUDA_SUSPEND_TASK,
-            suspend_pixlstash=lambda worker_type: steps.append(
-                ("suspend", worker_type)
+            suspend_pixlstash=lambda worker_type, release: steps.append(
+                ("suspend", worker_type, release)
             ),
         ),
         unload_models=lambda: steps.append(("unload", None)),
+        _release_models=object(),
     )
     vault._unload_and_suspend = lambda: Vault._unload_and_suspend(vault)
     Vault._queue_cuda_suspend(vault)
@@ -2366,23 +2597,38 @@ def test_the_vault_queues_one_unload_and_suspend_on_the_gpu_worker():
     task = submitted[0]
     assert task.type == CUDA_SUSPEND_TASK
     task.run()
-    assert steps == [("unload", None), ("suspend", CUDA_SUSPEND_TASK)]
+    assert steps == [
+        ("unload", None),
+        ("suspend", CUDA_SUSPEND_TASK, vault._release_models),
+    ], "the suspend unloads again, past its own suspended check"
     Vault._queue_cuda_suspend(vault)
     assert len(submitted) == 2, "asked again once the last one ran"
 
 
 _REAL_SUSPEND = """
-import torch
+import numpy as np
+import onnxruntime as ort
+from onnx import TensorProto, helper
 from pixlstash.resources import cuda_checkpoint
-x = torch.randn(256, 256, device="cuda")
-y = (x @ x).sum().item()
+assert not cuda_checkpoint.available(), "no context before a CUDA session"
+x = helper.make_tensor_value_info("x", TensorProto.FLOAT, [256, 256])
+y = helper.make_tensor_value_info("y", TensorProto.FLOAT, [256, 256])
+graph = helper.make_graph([helper.make_node("MatMul", ["x", "x"], ["y"])], "g", [x], [y])
+model = helper.make_model(graph, opset_imports=[helper.make_opsetid("", 17)])
+model.ir_version = 8
+session = ort.InferenceSession(
+    model.SerializeToString(), providers=["CUDAExecutionProvider"]
+)
+assert session.get_providers()[0] == "CUDAExecutionProvider", session.get_providers()
+value = np.random.default_rng(0).standard_normal((256, 256)).astype(np.float32)
+before = session.run(None, {"x": value})[0]
 assert cuda_checkpoint.available()
 cuda_checkpoint.begin()
 assert cuda_checkpoint.suspend(), "suspend"
 assert cuda_checkpoint.suspended()
 assert cuda_checkpoint.resume(), "resume"
 assert not cuda_checkpoint.suspended()
-assert (x @ x).sum().item() == y
+assert np.array_equal(session.run(None, {"x": value})[0], before)
 print("ok")
 """
 
@@ -2391,7 +2637,8 @@ print("ok")
     not sys.platform.startswith("linux")
     or cuda_checkpoint._cuda() is None
     or "--force-cpu" in sys.argv,
-    reason="needs an NVIDIA driver with the CUDA checkpoint API (570+)",
+    reason="needs an NVIDIA driver with the CUDA checkpoint API (570+) and "
+    "ONNX Runtime's CUDA provider",
 )
 def test_the_driver_suspends_and_restores_a_real_context():
     done = subprocess.run(

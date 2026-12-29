@@ -8,11 +8,11 @@ from typing import TYPE_CHECKING
 import numpy as np
 from PIL import Image
 
+from pixlstash.image_loading_dataset_prepper import ImageLoadingDatasetPrepper
 from pixlstash.inference.vram_budget import (
     PIXLSTASH_TAGGER_CUDA_BASE_MB,
     PIXLSTASH_TAGGER_CUDA_PER_ITEM_MB,
     PIXLSTASH_TAGGER_MPS_BASE_MB,
-    PIXLSTASH_TAGGER_MPS_PER_ITEM_FP16_MB,
     PIXLSTASH_TAGGER_MPS_PER_ITEM_MB,
     WD14_BASE_MB,
     WD14_PER_ITEM_MB,
@@ -27,7 +27,6 @@ from pixlstash.utils.accelerator import (
     MPS,
     is_accelerated,
     normalise_device,
-    supports_fp16,
 )
 from pixlstash.utils.image_processing.orientation import exif_transposed
 from pixlstash.utils.image_processing.video_utils import VideoUtils
@@ -157,11 +156,6 @@ class TaggingWorkflow:
             size = PIXLSTASH_TAGGER_IMAGE_SIZE_FULL
             return image.resize((size, size), Image.Resampling.BILINEAR)
         if active == "wd14":
-            # Local, as in `wd14._run_preloaded`: the module imports torch.
-            from pixlstash.image_loading_dataset_prepper import (
-                ImageLoadingDatasetPrepper,
-            )
-
             bgr = ImageLoadingDatasetPrepper.preprocess_image(image)
             return Image.fromarray(np.ascontiguousarray(bgr[:, :, ::-1], np.uint8))
         return None
@@ -656,7 +650,7 @@ class TaggingWorkflow:
                 plugin, plugin_name, image_paths, params, stop_event
             )
         except ModuleNotFoundError as exc:
-            # A missing optional dependency (e.g. bitsandbytes) means this plugin
+            # A missing optional dependency (a user plugin's) means this plugin
             # can never succeed in the current environment.  Return an empty-but-
             # present result for every requested path so that TagTask calls
             # _add_tags_bulk and removes the __tag:<plugin> sentinel; without this
@@ -893,26 +887,18 @@ class TaggingWorkflow:
     def _pixlstash_tagger_memory_model(self) -> tuple[int, int]:
         """Return ``(base_mb, per_item_mb)`` for the tagger on this device.
 
-        Two device models, not one. The CUDA pair is the figure the tagger has
-        always used; the MPS pair is sized for Apple Silicon's unified memory
-        (see ``vram_budget.py`` for how it was derived), and differs enough
-        (450 + 340n against 700 + 90n) that reusing either for the other would
-        misprice the batch.
-
-        The MPS per-item figure also follows the dtype, because the tagger runs
-        fp16 there and that lowers the per-image cost - which is most of why
-        fp16 was adopted on MPS at all.
+        Two device models, not one. The CUDA pair is for a card; the MPS pair
+        is sized for Apple Silicon's unified memory (see ``vram_budget.py`` for
+        how each was derived), and they differ enough (450 + 340n against
+        800 + 170n) that reusing either for the other would misprice the
+        batch. The tagger runs float32 on every device, so neither follows a
+        dtype.
 
         Returns:
             Base footprint and per-image cost in MiB.
         """
         if normalise_device(self._engine.device) == MPS:
-            per_item = (
-                PIXLSTASH_TAGGER_MPS_PER_ITEM_FP16_MB
-                if supports_fp16(self._engine.device)
-                else PIXLSTASH_TAGGER_MPS_PER_ITEM_MB
-            )
-            return PIXLSTASH_TAGGER_MPS_BASE_MB, per_item
+            return PIXLSTASH_TAGGER_MPS_BASE_MB, PIXLSTASH_TAGGER_MPS_PER_ITEM_MB
         return PIXLSTASH_TAGGER_CUDA_BASE_MB, PIXLSTASH_TAGGER_CUDA_PER_ITEM_MB
 
     def suggested_task_size(self) -> int:

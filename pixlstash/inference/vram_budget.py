@@ -8,6 +8,7 @@ from pixlstash.utils.accelerator import (
     MPS,
     accelerator_total_memory_mb,
     clamp_accelerator_memory,
+    device_memory,
     is_accelerated,
     normalise_device,
 )
@@ -23,9 +24,7 @@ logger = get_logger(__name__)
 # all five InsightFace sessions, so the share is sized for the largest:
 # recognition (w600k_r50, 112 px) measured ~650 MB at 16 faces and ~1.0 GB
 # at 32 (kSameAsRequested, HEURISTIC); detection at 256 px, batch 1, is
-# ~70-90 MB and the landmark/attribute sessions are smaller still. The
-# PixlStash tagger (~20 %) and CLIP allocate through torch, not ORT, and take
-# what these leave.
+# ~70-90 MB and the landmark/attribute sessions are smaller still.
 ORT_ARENA_SHARE = {
     "wd14": 0.40,
     # None: uncapped. InsightFace was capped at 0.15 for one evening and it
@@ -38,6 +37,19 @@ ORT_ARENA_SHARE = {
     # None: the drawn-face detector is a 12 MB YOLOv8 nano run one picture at
     # a time at 640 px, so its arena stays small - InsightFace's case.
     "anime_face": None,
+    # None: CLIP runs one image or one text at a time (its export takes a
+    # batch of one) and SBERT 32 short texts, so both arenas stay small.
+    "clip": None,
+    "sbert": None,
+    # None: Florence-2's batches are sized by the description workflow's VRAM
+    # gate (FLORENCE_PER_IMAGE_VRAM_MB), as they were under torch. Unmeasured
+    # on a card: if its arena grows past that, cap it here as WD14's is.
+    "florence": None,
+    # None: Saturation Match parses one picture at a time, at most 1024 px.
+    "saturation_match": None,
+    # None: the tagger's batches are sized by its own memory model below
+    # (PIXLSTASH_TAGGER_CUDA_*), which is the gate that keeps them small.
+    "pixlstash_tagger": None,
 }
 
 #: WD14's **process** VRAM in MiB: everything the tagger costs the card once
@@ -55,29 +67,26 @@ WD14_PER_ITEM_MB = 220
 #: the concurrency cap binds first on Apple Silicon anyway, but a batch sized
 #: from them on CoreML is not sized from evidence. Measure before relying on it.
 
-#: The PixlStash tagger (DINOv3 ViT-B/16 @ 576 px) on **Apple Silicon**, in
-#: MiB. An **estimate, not yet measured on a Mac**. The ConvNeXt-B tagger it
-#: replaced measured 2347 MiB fp32 and 1319 MiB fp16 at batch 8 (fresh-process
-#: peak ``torch.mps.driver_allocated_memory()``). On CUDA at batch 8 the ViT
-#: costs *less* than ConvNeXt with fused attention, but 794 MiB (fp32) and
-#: 1216 MiB (fp16) *more* with the unfused path that materialises the
-#: 1301x1301 attention matrix, which is the case to assume on MPS. Adding that
-#: to the ConvNeXt measurement gives 3141 / 2535 MiB; the model below covers
-#: both (450 + 8x340 = 3170; 450 + 8x280 = 2690). Replace with a measurement.
+#: The PixlStash tagger (DINOv3 ViT-B/16 @ 576 px, float32 on ONNX Runtime)
+#: on **Apple Silicon**, in MiB. An **estimate, not yet measured on a Mac**.
+#: It was sized for torch's fp32 MPS path with the unfused attention that
+#: materialises the 1301x1301 attention matrix (450 + 8x340 = 3170 MiB at
+#: batch 8), which is also how the ONNX graph runs. Replace with a measurement.
 #:
-#: Kept separate from the CUDA figures rather than replacing them: the CUDA
-#: path's 700 + 90n is a different card, a different allocator and a different
-#: dtype policy, and nothing here was measured against it.
+#: Kept separate from the CUDA figures rather than replacing them: a different
+#: allocator on unified memory, and nothing here was measured against CUDA.
 PIXLSTASH_TAGGER_MPS_BASE_MB = 450
 PIXLSTASH_TAGGER_MPS_PER_ITEM_MB = 340
-PIXLSTASH_TAGGER_MPS_PER_ITEM_FP16_MB = 280
 
-#: The CUDA figures the tagger has always used, named rather than inline so the
-#: two memory models sit side by side and neither can be changed by accident.
-#: Re-measured for the DINOv3 ViT on an RTX 5090 (fused SDPA): 618 MiB reserved
-#: at batch 8 in fp16 against ConvNeXt's 962, so they still cover it.
-PIXLSTASH_TAGGER_CUDA_BASE_MB = 700
-PIXLSTASH_TAGGER_CUDA_PER_ITEM_MB = 90
+#: The tagger's CUDA figures. **Estimates, not measured on a card.** The graph
+#: runs float32 with unfused attention, and its arena grew by about 160 MiB
+#: per 576 px picture on the CPU (156 at batch 4, 163 at batch 8); the same
+#: tensors live on the card. The base is the CUDA context (~400 MiB) and the
+#: 345 MiB of float32 weights. torch's fp16 path with fused attention measured
+#: 700 + 90n; these are higher on purpose, as fewer pictures per batch is the
+#: safe side of a wrong guess.
+PIXLSTASH_TAGGER_CUDA_BASE_MB = 800
+PIXLSTASH_TAGGER_CUDA_PER_ITEM_MB = 170
 
 #: The same session's **ORT arena** in MiB, which is a different quantity: ORT's
 #: ``gpu_mem_limit`` governs only the CUDA EP's own allocator, not the context
@@ -186,21 +195,12 @@ class VramBudget:
                 accelerator_total_memory_mb(self._device),
             )
             return
-        # Local import: torch costs seconds to import and is only needed once a
-        # budget is actually being set on a CUDA device. Importing it at module
-        # scope would make the API server and every test pay for it at startup.
-        import torch
-
-        try:
-            free_bytes, _ = torch.cuda.mem_get_info()
-            free_gb = free_bytes / 1024**3
-            free_str = f"{free_gb:.1f} GB free VRAM"
-        except Exception:
-            free_str = "VRAM unknown"
-        try:
-            gpu_name = torch.cuda.get_device_name(0)
-        except Exception:
-            gpu_name = "GPU"
+        gpu = device_memory(CUDA)
+        if gpu is not None:
+            gpu_name = gpu.name
+            free_str = f"{gpu.free_mb / 1024:.1f} GB free VRAM"
+        else:
+            gpu_name, free_str = "GPU", "VRAM unknown"
         logger.info(
             "CUDA inference: %s, %s, budget %.2f GB",
             gpu_name,

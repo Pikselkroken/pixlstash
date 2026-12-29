@@ -228,12 +228,17 @@ def create_router(server) -> APIRouter:
         if plugin is None:
             raise HTTPException(status_code=404, detail=f"Plugin '{name}' not found.")
 
-        if not plugin.needs_download():
+        # The owner's saved parameters choose which files are needed, such as
+        # JoyCaption's Q4_K or Q8_0.
+        params = (
+            _current_settings(request).get("plugins", {}).get(name, {}).get("params")
+        )
+        if not plugin.needs_download(params):
             return {"status": "not_required"}
 
         def _run():
             try:
-                plugin.download()
+                plugin.download(params)
             except Exception as exc:
                 logger.error("Download failed for plugin '%s': %s", name, exc)
                 return

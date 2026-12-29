@@ -354,7 +354,9 @@ const showLogs = () => desktop?.showLogs();
 
 function subFor(item) {
   if (item.installed) return item.active ? "Installed · active" : "Installed";
-  return "Downloads torch + GPU libraries (~2.5 GB) from PyPI / PyTorch.";
+  return item.download
+    ? `Downloads ${item.download} from PyPI.`
+    : "Downloads from PyPI.";
 }
 
 // ── Which GPU PixlStash uses, and what PixlStash may take of it ──────────────

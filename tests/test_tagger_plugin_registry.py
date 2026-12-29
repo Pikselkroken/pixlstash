@@ -1,6 +1,5 @@
 """Tests for TaggerPluginManager and first-party plugin schemas."""
 
-import json
 import threading
 from types import SimpleNamespace
 
@@ -220,22 +219,18 @@ def test_joycaption_is_not_loaded_before_init(manager):
     assert plugin.is_loaded() is False
 
 
-def test_joycaption_needs_download_until_every_weight_shard_is_cached(
+def test_joycaption_needs_download_until_every_gguf_file_is_cached(
     manager, tmp_path, monkeypatch
 ):
-    """An interrupted download leaves the config cached without every shard."""
-    index = tmp_path / "model.safetensors.index.json"
-    index.write_text(
-        json.dumps(
-            {"weight_map": {"a": "model-1.safetensors", "b": "model-2.safetensors"}}
-        )
-    )
-    cached = {
-        "config.json": "config",
-        index.name: str(index),
-        "model-1.safetensors": "shard",
-        "model-2.safetensors": "shard",
-    }
+    """An interrupted download leaves the model cached without its projector."""
+    from pixlstash.tagger_plugins import joycaption
+
+    weights = joycaption._WEIGHTS[joycaption.resolve_precision(None)].filename
+    projector = joycaption._PROJECTOR.filename
+    cached = {}
+    for name in (weights, projector):
+        (tmp_path / name).write_bytes(b"gguf")
+        cached[name] = str(tmp_path / name)
     monkeypatch.setattr(
         "huggingface_hub.try_to_load_from_cache",
         lambda repo_id, filename, revision=None: cached.get(filename),
@@ -243,11 +238,11 @@ def test_joycaption_needs_download_until_every_weight_shard_is_cached(
     plugin = manager.get_plugin("joycaption")
     assert plugin.needs_download() is False
 
-    del cached["model-2.safetensors"]
+    del cached[projector]
     assert plugin.needs_download() is True
 
     # What the cache answers for a file it recorded as missing from the repo.
-    cached["model-2.safetensors"] = _CACHED_NO_EXIST
+    cached[projector] = _CACHED_NO_EXIST
     assert plugin.needs_download() is True
 
 
@@ -449,22 +444,27 @@ def test_a_finished_tagger_download_resumes_its_tagging(monkeypatch, download_fa
     tagging waiting out the rest of the pause, or if a failed one ends it."""
 
     class _Plugin:
-        def needs_download(self):
+        def needs_download(self, params=None):
             return True
 
-        def download(self):
+        def download(self, params=None):
             if download_fails:
                 raise OSError("the network is down")
 
     resumed = []
     server = SimpleNamespace(
-        auth=SimpleNamespace(ensure_secure_when_required=lambda _request: None),
+        auth=SimpleNamespace(
+            ensure_secure_when_required=lambda _request: None,
+            get_user_for_request=lambda _request: SimpleNamespace(tagger_settings="{}"),
+        ),
         vault=SimpleNamespace(resume_tagging=resumed.append),
     )
     monkeypatch.setattr(
         taggers_routes,
         "get_tagger_plugin_manager",
-        lambda: SimpleNamespace(get_plugin=lambda _name: _Plugin()),
+        lambda: SimpleNamespace(
+            get_plugin=lambda _name: _Plugin(), fill_defaults=lambda settings: settings
+        ),
     )
     monkeypatch.setattr(
         taggers_routes, "threading", SimpleNamespace(Thread=_ThreadThatRunsAtOnce)
@@ -610,28 +610,19 @@ def test_the_built_in_tagger_keeps_its_bare_version(monkeypatch):
     assert feeds_anomaly_score(workflow.active_model_version())
 
 
-class _WholePictureBoxProcessor:
-    """A Florence-2 processor stand-in: it records the size of each image it
-    is fed, reads no text, and detects one box over the whole picture at the
-    size it is told."""
-
-    tokenizer = SimpleNamespace(pad_token_id=0)
+class _WholePictureBoxModel:
+    """A Florence-2 model stand-in: it records the size of each image it is
+    fed and generates nothing."""
 
     def __init__(self):
         self.fed = []
 
-    def __call__(self, text, images, **_kwargs):
+    def generate(self, images, prompt, **_kwargs):
         self.fed.extend(image.size for image in images)
-        return {"input_ids": None, "pixel_values": None}
-
-    def batch_decode(self, generated, **_kwargs):
-        return [""] * len(generated)
-
-    def post_process_generation(self, _text, task, image_size):
-        return {task: {"bboxes": [[0, 0, *image_size]], "labels": ["page"]}}
+        return [""] * len(images)
 
 
-def test_florence_detection_boxes_land_on_the_upright_picture(tmp_path):
+def test_florence_detection_boxes_land_on_the_upright_picture(tmp_path, monkeypatch):
     """Detection reads a photo stored on its side upright, and measures its
     boxes in the upright picture's pixels, as face boxes are."""
     path = str(tmp_path / "sideways.jpg")
@@ -639,12 +630,19 @@ def test_florence_detection_boxes_land_on_the_upright_picture(tmp_path):
     exif[0x0112] = 6  # stored landscape, shown portrait
     Image.new("RGB", (2560, 1920), "white").save(path, quality=90, exif=exif)
     florence = florence2.Florence2Service(device="cpu")
-    florence._processor = processor = _WholePictureBoxProcessor()
-    florence._model = SimpleNamespace(generate=lambda **_kwargs: [0])
+    florence._model = model = _WholePictureBoxModel()
+    # One box over the whole picture, at the size the parser is told.
+    monkeypatch.setattr(
+        florence2,
+        "post_process_generation",
+        lambda _text, task, image_size: {
+            task: {"bboxes": [[0, 0, *image_size]], "labels": ["page"]}
+        },
+    )
 
     boxes = florence.detect_objects([path])
 
-    assert (processor.fed, boxes) == (
+    assert (model.fed, boxes) == (
         [(768, 1024)],
         {path: [("page", [0, 0, 1920, 2560], None)]},
     )

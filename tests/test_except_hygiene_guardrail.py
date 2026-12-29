@@ -105,14 +105,6 @@ _SILENT_SWALLOW_ALLOWLIST = {
         "just means 'try the next name / unknown'"
     ),
     (
-        "pixlstash/tagger_plugins/joycaption.py",
-        "needs_download",
-        "Exception",
-    ): (
-        "best-effort HF cache probe: if we cannot tell, assume the model needs "
-        "downloading; True IS the safe default and download() surfaces real errors"
-    ),
-    (
         "pixlstash/utils/image_processing/image_utils.py",
         "_coerce_metadata_value",
         "Exception",

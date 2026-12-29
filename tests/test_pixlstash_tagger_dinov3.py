@@ -1,118 +1,199 @@
-"""The DINOv3 ViT-B/16 anomaly tagger: building, loading and Grad-CAM.
+"""The PixlStash tagger service on ONNX Runtime: loading, tagging, the CPU
+fallback and Grad-CAM.
 
-A tiny random ViT stands in for the real 86M-parameter checkpoint; what is
-under test is the module layout (the trainer's state-dict keys must load
-strictly) and the token-to-grid reshape Grad-CAM depends on.
+A tiny DINOv3 ViT with seeded random weights stands in for the real
+86M-parameter checkpoint. ``test_onnx_graphs.py`` holds the graph to the
+PyTorch model; these tests cover what the service does around it.
 """
 
 import json
 import threading
+from types import SimpleNamespace
 
+import cv2
+import numpy as np
 import pytest
-import torch
 from PIL import Image
-from safetensors.torch import save_file
-from torchvision import transforms
+from safetensors.numpy import save_file
 
+from pixlstash.inference.graphs import dinov3
 from pixlstash.inference.model_lifecycle import ModelLifecycleManager
-from pixlstash.utils.model_utils import MODEL_CONSTRUCTION_LOCK
 from pixlstash.tagger_plugins.pixlstash_tagger import (
     PIXLSTASH_TAGGER_CONFIG_FILENAME,
     PIXLSTASH_TAGGER_DINOV3_ARCH,
     PIXLSTASH_TAGGER_FILENAME,
     PIXLSTASH_TAGGER_META_FILENAME,
     PixlStashTaggerService,
-    _build_dinov3_tagger,
-    _vit_patch_tokens_to_nchw,
+    UnknownAnomalyLabel,
 )
+from pixlstash.utils.accelerator import ShapeCompileError
+from tests.test_onnx_graphs import REFERENCE, seeded_weights
 
-LABELS = ["malformed hand", "waxy skin", "1girl"]
-
-# The real dinov3_config.json, shrunk: same token layout (CLS + 4 registers,
-# 16 px patches), a fraction of the width and depth.
-TINY_CONFIG = {
-    "model_type": "dinov3_vit",
-    "hidden_size": 32,
-    "intermediate_size": 64,
-    "num_attention_heads": 2,
-    "num_hidden_layers": 2,
-    "num_register_tokens": 4,
-    "patch_size": 16,
-    "image_size": 64,
-    "layerscale_value": 1.0,
-    "pos_embed_rescale": 2.0,
-    "rope_theta": 100.0,
-    "key_bias": False,
-    "query_bias": True,
-    "value_bias": True,
-    "proj_bias": True,
-    "mlp_bias": True,
-}
+CASE = json.loads(REFERENCE.read_text())["dinov3_tagger"]
+LABELS = ["malformed_hand", "waxy skin", "1girl", "blocky", "flux chin"]
+SIZE = 64
+CPU = ["CPUExecutionProvider"]
+COREML = [("CoreMLExecutionProvider", {}), "CPUExecutionProvider"]
+REFUSAL = "CoreMLExecutionProvider could not build the graph: error code: -14"
 
 
-@pytest.fixture
-def model_dir(tmp_path):
-    """A model folder holding a random tiny ViT tagger as the downloader leaves it."""
-    config_path = tmp_path / PIXLSTASH_TAGGER_CONFIG_FILENAME
-    config_path.write_text(json.dumps(TINY_CONFIG))
-    torch.manual_seed(0)
-    reference = _build_dinov3_tagger(str(config_path), len(LABELS))
-    save_file(reference.state_dict(), str(tmp_path / PIXLSTASH_TAGGER_FILENAME))
-    (tmp_path / PIXLSTASH_TAGGER_META_FILENAME).write_text(
-        json.dumps({"arch": PIXLSTASH_TAGGER_DINOV3_ARCH, "labels": LABELS})
+def _pictures(count: int) -> list[tuple[str, Image.Image]]:
+    rng = np.random.default_rng(5)
+    return [
+        (f"p{i}.png", Image.fromarray(rng.integers(0, 256, (40, 56, 3), np.uint8)))
+        for i in range(count)
+    ]
+
+
+def _write_model(
+    folder, *, labels=LABELS, arch=PIXLSTASH_TAGGER_DINOV3_ARCH, thresholds=None
+):
+    (folder / PIXLSTASH_TAGGER_CONFIG_FILENAME).write_text(json.dumps(CASE["config"]))
+    save_file(
+        seeded_weights(CASE["shapes"], CASE["weight_seed"]),
+        str(folder / PIXLSTASH_TAGGER_FILENAME),
     )
-    return tmp_path, reference.eval()
+    meta = {"arch": arch, "labels": labels, "label_thresholds": thresholds or {}}
+    (folder / PIXLSTASH_TAGGER_META_FILENAME).write_text(json.dumps(meta))
+    return folder
 
 
-def _service(model_dir) -> PixlStashTaggerService:
+def _service(folder, batch=2, **options) -> PixlStashTaggerService:
     service = PixlStashTaggerService(
-        device="cpu", model_dir=str(model_dir), batch_size_fn=lambda: 2
+        device="cpu", model_dir=str(folder), batch_size_fn=lambda: batch, **options
     )
+    service._image_size_full = SIZE
     service.init()
     return service
 
 
-def test_the_trainers_state_dict_loads_strictly_and_scores_the_same(model_dir):
-    folder, reference = model_dir
-    keys = set(reference.state_dict())
-    # pixltagger's layout; a renamed module would no longer load its checkpoints.
-    for key in (
-        "features.embeddings.patch_embeddings.weight",
-        "features.embeddings.register_tokens",
-        "features.model.layer.1.attention.q_proj.weight",
-        "features.norm.weight",
-        "classifier.0.weight",
-        "classifier.2.weight",
-    ):
-        assert key in keys, key
-    assert not any(k.startswith("classifier.1.") for k in keys)
-
-    service = _service(folder)  # load_state_dict is strict
-    x = torch.randn(2, 3, 64, 96)
-    with torch.inference_mode():
-        assert torch.equal(service._model(x), reference(x))
-    assert service._model.classifier[2].out_features == len(LABELS)
+def _probabilities(folder, items, int8=True) -> np.ndarray:
+    """What the graph alone gives for *items*, without the service. On the
+    CPU the service runs the int8 graph unless told not to."""
+    model = dinov3.Dinov3Tagger.from_files(
+        str(folder / PIXLSTASH_TAGGER_FILENAME),
+        str(folder / PIXLSTASH_TAGGER_CONFIG_FILENAME),
+        CPU,
+        int8=int8,
+    )
+    values = dinov3.pixel_values([image for _, image in items], (SIZE, SIZE))
+    return 1.0 / (1.0 + np.exp(-model.logits(values).astype(np.float64)))
 
 
-def test_the_model_is_built_under_the_process_wide_construction_lock(
-    model_dir, monkeypatch
+@pytest.fixture(scope="module")
+def model_dir(tmp_path_factory):
+    return _write_model(tmp_path_factory.mktemp("tagger"))
+
+
+def test_scores_are_the_graph_s_sigmoids_across_batches(model_dir):
+    """Three pictures in batches of two: every picture's scores are its own."""
+    items = _pictures(3)
+    expected = _probabilities(model_dir, items)
+
+    scores = _service(model_dir).score_items(items, min_confidence=0.0)
+
+    assert list(scores) == [key for key, _ in items]
+    for row, (key, _) in zip(expected, items):
+        assert scores[key]["malformed hand"] == pytest.approx(row[0], abs=1e-5)
+        assert scores[key]["blocky"] == pytest.approx(row[3], abs=1e-5)
+
+
+@pytest.mark.parametrize("cpu_int8", [True, False])
+def test_the_cpu_int8_option_picks_the_graph_the_service_runs(model_dir, cpu_int8):
+    """On by default; off, the CPU runs full precision."""
+    items = _pictures(2)
+    options = {} if cpu_int8 else {"cpu_int8": False}
+    service = _service(model_dir, **options)
+
+    scores = service.score_items(items, min_confidence=0.0)
+
+    assert service._model.int8 is cpu_int8
+    expected = _probabilities(model_dir, items, int8=cpu_int8)
+    for row, (key, _) in zip(expected, items):
+        assert scores[key]["blocky"] == pytest.approx(row[3], abs=1e-5)
+
+
+@pytest.mark.parametrize(
+    "providers, int8",
+    [
+        (["CPUExecutionProvider"], True),
+        (["CUDAExecutionProvider", "CPUExecutionProvider"], False),
+        (["CoreMLExecutionProvider", "CPUExecutionProvider"], False),
+    ],
+    ids=["cpu", "cuda", "coreml"],
+)
+def test_only_a_cpu_session_gets_the_int8_graph(
+    model_dir, monkeypatch, providers, int8
 ):
-    """A Transformers load elsewhere can switch construction to the meta device."""
-    folder, _ = model_dir
-    held = []
-    real_build = PixlStashTaggerService._build_model
+    """Int8 multiplies are a CPU path: a GPU keeps its float graph."""
+    service = _service(model_dir)
+    monkeypatch.setattr(service, "_providers", lambda device: providers)
+    asked = []
 
-    def spy(self, arch, num_labels):
-        held.append(MODEL_CONSTRUCTION_LOCK._is_owned())
-        return real_build(self, arch, num_labels)
+    def from_files(weights, config, given, int8=False):
+        asked.append((given, int8))
+        return SimpleNamespace(providers=given, prepare=lambda height, width: None)
 
-    monkeypatch.setattr(PixlStashTaggerService, "_build_model", spy)
-    _service(folder)
-    assert held == [True]
+    monkeypatch.setattr(dinov3.Dinov3Tagger, "from_files", from_files)
+
+    service._build_model("cuda")
+
+    assert asked == [(providers, int8)]
 
 
-def test_a_missing_config_is_named_rather_than_crashing_in_transformers(model_dir):
-    folder, _ = model_dir
+def test_tags_follow_each_label_s_threshold_and_the_offset(tmp_path):
+    """A label's own threshold beats the default; the offset moves them all."""
+    items = _pictures(1)
+    prob = _probabilities(_write_model(tmp_path), items)[0]
+    thresholds = {
+        "malformed_hand": float(prob[0]) - 0.01,  # just passes
+        "waxy skin": float(prob[1]) + 0.01,  # just fails
+    }
+    service = _service(_write_model(tmp_path, thresholds=thresholds))
+
+    tags = service.tag_items(items, threshold=0.999)["p0.png"]
+    raised = service.tag_items(items, threshold=0.999, threshold_offset=0.02)
+
+    assert "malformed hand" in tags
+    assert "waxy skin" not in tags
+    assert "p0.png" not in raised or "malformed hand" not in raised["p0.png"]
+
+
+def test_tag_and_score_gives_what_the_two_passes_give(model_dir):
+    items = _pictures(3)
+    service = _service(model_dir)
+
+    tags, scores = service.tag_and_score_items(items, threshold=0.5)
+
+    assert tags == service.tag_items(items, threshold=0.5)
+    assert scores == service.score_items(items)
+
+
+def test_a_convnext_checkpoint_is_refused_by_name(tmp_path):
+    """Only the ONNX graph can run the tagger now; an old ConvNeXt download
+    must say so rather than fail inside the graph builder."""
+    folder = _write_model(tmp_path, arch="convnext_base")
+    service = PixlStashTaggerService(
+        device="cpu", model_dir=str(folder), batch_size_fn=lambda: 2
+    )
+
+    with pytest.raises(ValueError, match="Unsupported PixlStash tagger arch"):
+        service.init()
+    assert not service.is_loaded()
+
+
+def test_labels_that_do_not_match_the_head_are_refused(tmp_path):
+    folder = _write_model(tmp_path, labels=LABELS[:4])
+    service = PixlStashTaggerService(
+        device="cpu", model_dir=str(folder), batch_size_fn=lambda: 2
+    )
+
+    with pytest.raises(ValueError, match="5 outputs but its metadata lists 4"):
+        service.init()
+
+
+def test_a_missing_config_is_named(tmp_path):
+    folder = _write_model(tmp_path)
     (folder / PIXLSTASH_TAGGER_CONFIG_FILENAME).unlink()
     service = PixlStashTaggerService(
         device="cpu", model_dir=str(folder), batch_size_fn=lambda: 2
@@ -122,12 +203,28 @@ def test_a_missing_config_is_named_rather_than_crashing_in_transformers(model_di
         service.init()
 
 
-def test_an_outdated_tagger_asks_for_its_update_once(model_dir, monkeypatch):
+class _FailingModel:
+    """A model that fails every run with *error*."""
+
+    compiles_per_shape = False
+
+    def __init__(self, error: Exception) -> None:
+        self.error = error
+        self.calls = 0
+
+    def logits(self, values, pad_to=None):
+        self.calls += 1
+        raise self.error
+
+
+def test_an_outdated_tagger_asks_for_its_update_once(tmp_path, monkeypatch):
     """Wrong if the first load does not ask: a tagger that was off when the
     server started keeps its old model until a restart. Wrong too if every
     load asks: the tagger is unloaded when idle, and without a network each
     tagging run waited for minutes."""
-    folder, _ = model_dir
+    # A folder of its own: the module's model_dir is shared, and this test
+    # changes what is in it.
+    folder = _write_model(tmp_path)
     asked = []
 
     def offline(**kwargs):
@@ -157,10 +254,12 @@ def test_an_outdated_tagger_asks_for_its_update_once(model_dir, monkeypatch):
     assert asked == [PIXLSTASH_TAGGER_FILENAME] * 2
 
 
-def test_a_second_load_waits_for_the_update_in_progress(model_dir, monkeypatch):
+def test_a_second_load_waits_for_the_update_in_progress(tmp_path, monkeypatch):
     """Wrong if it loads the old files meanwhile: the tagger then keeps the
     old model after the update, while its metadata names the new one."""
-    folder, _ = model_dir
+    # A folder of its own: the module's model_dir is shared, and this test
+    # changes what is in it.
+    folder = _write_model(tmp_path)
     downloading = threading.Event()
     release = threading.Event()
     loaded_during_download = threading.Event()
@@ -206,30 +305,176 @@ def test_a_second_load_waits_for_the_update_in_progress(model_dir, monkeypatch):
     assert service.is_loaded()
 
 
-def test_patch_tokens_land_on_their_grid_cell_for_a_non_square_input():
-    skip, height, width, patch = 5, 2 * 16, 3 * 16, 16
-    # Token i carries the value i in every channel.
-    tokens = torch.arange(skip + 6, dtype=torch.float32).view(1, -1, 1).expand(1, -1, 4)
-    grid = _vit_patch_tokens_to_nchw(tokens, skip, (height, width), patch)
-    assert grid.shape == (1, 4, 2, 3)
-    for r in range(2):
-        for c in range(3):
-            assert grid[0, 0, r, c].item() == skip + r * 3 + c
-
-
-def test_gradcam_runs_on_a_non_square_token_grid(model_dir, monkeypatch):
-    folder, _ = model_dir
-    service = _service(folder)
-    service._image_size_full = 64
-    non_square = transforms.Compose(
-        [
-            transforms.Resize((48, 80)),
-            transforms.ToTensor(),
-        ]
+def test_a_gpu_out_of_memory_reruns_the_batch_on_the_cpu(model_dir, monkeypatch):
+    """ONNX Runtime's arena says "Failed to allocate memory": the session is
+    rebuilt on the CPU and the same batch runs there, so no picture is lost."""
+    items = _pictures(3)
+    expected = _probabilities(model_dir, items)
+    service = _service(model_dir)
+    built = []
+    real_build = service._build_model
+    monkeypatch.setattr(
+        service,
+        "_build_model",
+        lambda device: built.append(device) or real_build(device),
     )
-    monkeypatch.setattr(service, "_get_transform", lambda size: non_square)
-    cam = service._compute_gradcam(Image.new("RGB", (120, 70), (200, 90, 40)), 0)
-    assert cam.shape == (64, 64)
-    # Normalised to its peak, so a dead hook (an all-zero map) fails here.
+    service._device = "cuda"
+    failing = _FailingModel(
+        RuntimeError("Failed to allocate memory for requested buffer of size 1024")
+    )
+    service._model = failing
+
+    scores = service.score_items(items, min_confidence=0.0)
+
+    assert built == ["cpu"]
+    assert service._device == "cpu"
+    assert failing.calls == 1
+    assert list(scores) == [key for key, _ in items]
+    assert scores["p0.png"]["malformed hand"] == pytest.approx(expected[0][0], abs=1e-5)
+
+
+def test_another_failure_ends_the_run_without_moving_to_the_cpu(model_dir, monkeypatch):
+    service = _service(model_dir)
+    monkeypatch.setattr(
+        service, "_build_model", lambda device: pytest.fail("must not rebuild")
+    )
+    service._device = "cuda"
+    service._model = _FailingModel(RuntimeError("an invalid input"))
+
+    assert service.score_items(_pictures(3)) == {}
+    assert service._device == "cuda"
+
+
+@pytest.mark.filterwarnings("ignore:Specified provider 'CoreMLExecutionProvider'")
+def test_a_graph_coreml_refuses_loads_the_tagger_on_the_cpu(
+    model_dir, monkeypatch, caplog
+):
+    """CoreML failed to build the tagger at load on a Mac, and the tagger was
+    switched off. Wrong if the load fails, or if a later load asks CoreML to
+    compile it again."""
+    refused = []
+    real_prepare = dinov3.Dinov3Tagger.prepare
+
+    def prepare(self, height, width):
+        if self._fixed is not None:
+            refused.append((height, width))
+            raise ShapeCompileError(REFUSAL)
+        real_prepare(self, height, width)
+
+    monkeypatch.setattr(dinov3.Dinov3Tagger, "prepare", prepare)
+    service = PixlStashTaggerService(
+        device="mps", model_dir=str(model_dir), batch_size_fn=lambda: 2
+    )
+    service._image_size_full = SIZE
+    monkeypatch.setattr(
+        service, "_providers", lambda device: CPU if device == "cpu" else COREML
+    )
+
+    service.init()
+
+    assert refused == [(SIZE, SIZE)]
+    assert service.is_loaded() and service._device == "cpu"
+    assert service._model.int8  # the CPU's graph
+    assert "error code: -14" in caplog.text
+    service.unload()
+    service.init()
+    assert refused == [(SIZE, SIZE)]
+    assert service._device == "cpu"
+
+
+def test_a_size_coreml_refuses_mid_run_reruns_the_batch_on_the_cpu(
+    model_dir, monkeypatch
+):
+    """A crop size CoreML cannot build: the batch runs again on the CPU and
+    no picture is lost. Wrong if the run ends, or a later load asks CoreML."""
+    items = _pictures(3)
+    expected = _probabilities(model_dir, items)
+    service = _service(model_dir)
+    built = []
+    real_build = service._build_model
+    monkeypatch.setattr(
+        service,
+        "_build_model",
+        lambda device: built.append(device) or real_build(device),
+    )
+    service._device = service._configured_device = "mps"
+    failing = _FailingModel(ShapeCompileError(REFUSAL))
+    service._model = failing
+
+    scores = service.score_items(items, min_confidence=0.0)
+
+    assert built == ["cpu"]
+    assert failing.calls == 1
+    assert scores["p2.png"]["malformed hand"] == pytest.approx(expected[2][0], abs=1e-5)
+    service.unload()
+    assert service._device == "cpu"
+
+
+class _RecordingModel:
+    """Returns zero logits and records the padding it was asked for."""
+
+    def __init__(self, compiles_per_shape: bool) -> None:
+        self.compiles_per_shape = compiles_per_shape
+        self.pads = []
+
+    def logits(self, values, pad_to=None):
+        self.pads.append(pad_to)
+        return np.zeros((len(values), len(LABELS)), np.float32)
+
+
+@pytest.mark.parametrize("compiles", [True, False])
+def test_batches_are_padded_only_for_a_provider_that_compiles_per_shape(
+    model_dir, compiles
+):
+    """CoreML and MIGraphX compile once per input shape; a short last batch
+    would cost them another compile."""
+    service = _service(model_dir, batch=2)
+    model = _RecordingModel(compiles)
+    service._model = model
+
+    service.score_items(_pictures(3))
+
+    assert model.pads == ([2, 2] if compiles else [None, None])
+
+
+def test_a_picture_that_cannot_be_read_is_left_out(model_dir):
+    class Broken:
+        def convert(self, mode):
+            raise OSError("truncated file")
+
+    items = _pictures(2)
+    items.insert(1, ("broken.png", Broken()))
+
+    scores = _service(model_dir).score_items(items)
+
+    assert list(scores) == ["p0.png", "p1.png"]
+
+
+def test_gradcam_is_the_graph_s_map_resized_and_scaled_to_its_peak(model_dir):
+    """As ``F.interpolate(mode="bilinear")`` did, at the full input size."""
+    service = _service(model_dir)
+    image = _pictures(1)[0][1]
+    raw = service._model.cam(dinov3.pixel_values([image], (SIZE, SIZE)), 3)
+
+    cam = service._compute_gradcam(image, 3)
+
+    expected = cv2.resize(raw.astype(np.float32), (SIZE, SIZE))
+    expected = (expected - expected.min()) / (expected.max() - expected.min())
+    assert cam.shape == (SIZE, SIZE)
     assert float(cam.min()) == 0.0 and float(cam.max()) == pytest.approx(1.0)
-    assert service._model.classifier[2].weight.grad is None  # zeroed afterwards
+    assert np.allclose(cam, expected, atol=1e-5)
+
+
+def test_localising_an_unknown_label_is_refused(model_dir):
+    with pytest.raises(UnknownAnomalyLabel):
+        _service(model_dir).localize_anomaly(_pictures(1)[0][1], "not a label")
+
+
+def test_unload_drops_the_session(model_dir):
+    service = _service(model_dir)
+    assert service.is_loaded()
+
+    service.unload()
+
+    assert not service.is_loaded()
+    assert service.score_items(_pictures(1)) == {}

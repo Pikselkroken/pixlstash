@@ -23,7 +23,6 @@ simulates ROCm: CI's runners are CPU-only Linux, and a test that only ran on an
 Apple machine would guard nothing on the branch that has to stay green.
 """
 
-import contextlib
 import logging
 import sys
 import types
@@ -42,7 +41,6 @@ from pixlstash.inference.vram_budget import (
     PIXLSTASH_TAGGER_CUDA_BASE_MB,
     PIXLSTASH_TAGGER_CUDA_PER_ITEM_MB,
     PIXLSTASH_TAGGER_MPS_BASE_MB,
-    PIXLSTASH_TAGGER_MPS_PER_ITEM_FP16_MB,
     PIXLSTASH_TAGGER_MPS_PER_ITEM_MB,
     VramBudget,
 )
@@ -56,10 +54,14 @@ from pixlstash.utils.accelerator import (
     CUDA,
     MPS,
     VALID_DEVICE_SETTINGS,
+    Gpu,
+    Host,
     available_accelerator,
+    coreml_session_arguments,
     normalise_device,
     onnx_execution_providers,
     resolve_device,
+    runs_on_cpu,
 )
 from pixlstash.utils.vram_utils import (
     empty_device_cache,
@@ -87,42 +89,20 @@ METAL_DRIVER_OOM = (
 )
 
 
-def _apple_torch(*, mps=True, recommended=RECOMMENDED_WORKING_SET_BYTES, allocated=0):
-    """Build a fake torch that looks like an Apple Silicon build.
+#: An Apple Silicon Mac and an NVIDIA box, as ``accelerator.read_host`` would
+#: describe them.
+APPLE = Host(apple_silicon=True)
+NVIDIA = Host(nvidia=(Gpu("Fake GPU", 16_000, 8_000, "GPU-fake", (9, 0)),))
 
-    Shaped like the real thing rather than like the probe: ``torch.backends.mps``
-    carries ``is_available``, while CUDA's lives on ``torch.cuda``. Getting that
-    wrong would let a probe pass here that cannot pass on real torch.
-    """
-    backends = types.SimpleNamespace(
-        mps=types.SimpleNamespace(is_available=lambda: mps)
-    )
-    return types.SimpleNamespace(
-        version=types.SimpleNamespace(hip=None, cuda=None),
-        backends=backends,
-        cuda=types.SimpleNamespace(is_available=lambda: False),
-        mps=types.SimpleNamespace(
-            recommended_max_memory=lambda: recommended,
-            driver_allocated_memory=lambda: allocated,
-            empty_cache=lambda: None,
-        ),
-    )
+#: Physical RAM of the 8 GB machine; two thirds of it is the working set.
+EIGHT_GB_MB = 8192
 
 
-def _cuda_torch():
-    """A fake CUDA build, for the "CUDA still wins" controls."""
-    return types.SimpleNamespace(
-        version=types.SimpleNamespace(hip=None, cuda="12.8"),
-        backends=types.SimpleNamespace(
-            mps=types.SimpleNamespace(is_available=lambda: False)
-        ),
-        cuda=types.SimpleNamespace(
-            is_available=lambda: True,
-            mem_get_info=lambda: (8_000 * 1024**2, 16_000 * 1024**2),
-            get_device_capability=lambda i=0: (9, 0),
-            get_device_name=lambda i=0: "Fake GPU",
-        ),
-    )
+@pytest.fixture
+def on_a_mac(monkeypatch):
+    """This process reads as an 8 GB Apple Silicon Mac."""
+    monkeypatch.setattr(accelerator, "read_host", lambda: APPLE)
+    monkeypatch.setattr(accelerator, "physical_memory_mb", lambda: EIGHT_GB_MB)
 
 
 def _checks(device, config_path="/tmp/server_config.json"):
@@ -137,12 +117,12 @@ def _checks(device, config_path="/tmp/server_config.json"):
 
 
 def test_missing_coreml_is_a_warning_not_a_downgrade(patch_runtime):
-    """CoreML is to ONNX what MPS is to torch, and its absence is partial.
-
-    torch keeps the GPU; only the ONNX models lose it. Forcing CPU for the
-    whole server over that would throw away the 23.7x on the default tagger.
+    """CoreML is how ONNX Runtime reaches the Apple GPU, and its absence is
+    fixable: an ONNX Runtime update brings it back, and JoyCaption keeps Metal
+    through llama.cpp meanwhile. Forcing CPU for the whole server over it would
+    also pin the device in the config.
     """
-    patch_runtime(_apple_torch(), fake_ort(["CPUExecutionProvider"]))
+    patch_runtime(APPLE, fake_ort(["CPUExecutionProvider"]))
     outcome = StartupCheckOutcome()
     _checks("auto")._check_device_and_vram(outcome)
 
@@ -155,8 +135,7 @@ def test_nvidia_smi_is_not_missing_on_a_mac(patch_runtime, monkeypatch):
 
     It is not a missing dependency there, it is the machine.
     """
-    patch_runtime(_apple_torch(), fake_ort(["CoreMLExecutionProvider"]))
-    monkeypatch.setattr(accelerator, "_torch", _apple_torch)
+    patch_runtime(APPLE, fake_ort(["CoreMLExecutionProvider"]))
     monkeypatch.setattr(sc.shutil, "which", lambda name: None)
     outcome = StartupCheckOutcome()
     _checks("auto")._check_optional_dependencies(outcome)
@@ -202,8 +181,8 @@ def test_a_blank_device_is_a_question_for_the_host_not_a_cpu_request(blank):
     documented contract false: an empty config value became a silent CPU
     downgrade, which is the exact failure mode this module exists to remove.
     """
-    assert resolve_device(blank, torch_module=_apple_torch()) == MPS
-    assert resolve_device(blank, torch_module=_cuda_torch()) == CUDA
+    assert resolve_device(blank, host=APPLE) == MPS
+    assert resolve_device(blank, host=NVIDIA) == CUDA
 
 
 def test_an_explicit_cpu_choice_is_honoured_on_an_accelerated_host():
@@ -214,27 +193,17 @@ def test_an_explicit_cpu_choice_is_honoured_on_an_accelerated_host():
     the GPU for something else - and second-guessing it is the same silent
     override as ignoring Metal, pointed the other way.
     """
-    assert resolve_device(CPU, torch_module=_apple_torch()) == CPU
+    assert resolve_device(CPU, host=APPLE) == CPU
 
 
-def test_detection_survives_a_torch_that_cannot_be_reached():
-    """No torch means "no accelerator proven", never a crash at start-up.
-
-    Passing ``None`` explicitly is the caller saying so; it must not be confused
-    with "go and find torch", which is what the ``_UNSET`` sentinel separates.
-    """
-    assert available_accelerator(None) is None
-    assert resolve_device("auto", torch_module=None) == CPU
+def test_a_host_with_no_gpu_resolves_to_the_cpu():
+    assert available_accelerator(Host()) is None
+    assert resolve_device("auto", host=Host()) == CPU
 
 
 def test_cuda_wins_where_both_are_present():
     """Preference order is a fact about the probe list, so pin it."""
-    both = types.SimpleNamespace(
-        backends=types.SimpleNamespace(
-            mps=types.SimpleNamespace(is_available=lambda: True)
-        ),
-        cuda=types.SimpleNamespace(is_available=lambda: True),
-    )
+    both = Host(nvidia=NVIDIA.nvidia, apple_silicon=True)
     assert available_accelerator(both) == CUDA
 
 
@@ -309,17 +278,13 @@ def test_the_batch_cap_applies_to_mps():
     assert vram_limited_batch_cap(4096, CPU, base_mb=900, per_item_mb=220) == 10_000
 
 
-def test_an_unconfigured_mps_budget_defaults_to_the_working_set(monkeypatch):
+def test_an_unconfigured_mps_budget_defaults_to_the_working_set(on_a_mac):
     """``None`` must not mean "unlimited" on unified memory.
 
     Left alone, torch's MPS allocator hands out up to 1.7x Metal's
     recommendation, which on an 8 GB machine is more memory than the machine
     physically has - so "no budget configured" is the case that needs one most.
     """
-    monkeypatch.setattr(accelerator, "_torch", _apple_torch)
-    monkeypatch.setitem(
-        __import__("sys").modules, "torch", _apple_torch()
-    )  # accelerator_total_memory_mb reads sys.modules, never imports
     budget = VramBudget(MPS)
     budget.set_budget_gb(None)
 
@@ -329,7 +294,7 @@ def test_an_unconfigured_mps_budget_defaults_to_the_working_set(monkeypatch):
 def test_an_unconfigured_cuda_budget_is_still_unlimited(monkeypatch):
     """The control: CUDA's allocator already raises a catchable OOM at the
     card's real limit, so unlimited genuinely means unlimited there."""
-    monkeypatch.setattr(accelerator, "_torch", _cuda_torch)
+    monkeypatch.setattr(accelerator, "read_host", lambda: NVIDIA)
     budget = VramBudget(CUDA)
     budget.set_budget_gb(None)
 
@@ -376,6 +341,20 @@ def test_coreml_without_a_cache_directory_omits_the_key():
         MPS, ["CoreMLExecutionProvider", "CPUExecutionProvider"], coreml_cache=None
     )
     assert "ModelCacheDirectory" not in providers[0][1]
+
+
+def test_a_coreml_session_keeps_matmul_and_add_apart():
+    """Merged into a Gemm, a layer's weight lands in the Core ML program as
+    text: 1.2 GB for the tagger, parsed for 35-40 s on every start."""
+    coreml = onnx_execution_providers(
+        MPS, ["CoreMLExecutionProvider", "CPUExecutionProvider"]
+    )
+
+    assert coreml_session_arguments(coreml) == {
+        "disabled_optimizers": ["MatMulAddFusion"]
+    }
+    assert coreml_session_arguments(["CPUExecutionProvider"]) == {}
+    assert coreml_session_arguments([("CUDAExecutionProvider", {})]) == {}
 
 
 def test_an_mps_host_without_coreml_gets_the_cpu_rather_than_nothing():
@@ -483,6 +462,22 @@ def test_forcing_cpu_pins_the_cpu_provider():
     assert providers == ["CPUExecutionProvider"]
 
 
+@pytest.mark.parametrize(
+    "providers, expected",
+    [
+        (["CPUExecutionProvider"], True),
+        ([], True),
+        ([("CUDAExecutionProvider", {}), "CPUExecutionProvider"], False),
+        (["CoreMLExecutionProvider", "CPUExecutionProvider"], False),
+    ],
+    ids=["cpu", "empty", "cuda", "coreml-by-name"],
+)
+def test_a_session_runs_on_the_cpu_only_when_the_cpu_comes_first(providers, expected):
+    """An accelerated list ends in the CPU as its fallback, so the CPU's
+    memory settings are for lists that start with it."""
+    assert runs_on_cpu(providers) is expected
+
+
 def test_the_coreml_cache_lives_under_the_user_cache_directory():
     """Not temp (never reused, never reaped promptly) and not data.
 
@@ -582,7 +577,7 @@ def test_the_tagger_memory_model_follows_the_device():
     """700 + 90n is a CUDA figure and was being charged on Apple Silicon."""
     assert _workflow_on(MPS)._pixlstash_tagger_memory_model() == (
         PIXLSTASH_TAGGER_MPS_BASE_MB,
-        PIXLSTASH_TAGGER_MPS_PER_ITEM_FP16_MB,  # the tagger runs fp16 on MPS
+        PIXLSTASH_TAGGER_MPS_PER_ITEM_MB,
     )
     assert _workflow_on(CUDA)._pixlstash_tagger_memory_model() == (
         PIXLSTASH_TAGGER_CUDA_BASE_MB,
@@ -590,27 +585,21 @@ def test_the_tagger_memory_model_follows_the_device():
     )
 
 
-def test_the_mps_model_follows_the_dtype(monkeypatch):
-    """fp16 is most of why a unified-memory machine can afford the batch."""
-    monkeypatch.setattr(
-        "pixlstash.inference.workflows.tagging.supports_fp16", lambda device: False
-    )
-    assert _workflow_on(MPS)._pixlstash_tagger_memory_model() == (
-        PIXLSTASH_TAGGER_MPS_BASE_MB,
-        PIXLSTASH_TAGGER_MPS_PER_ITEM_MB,
-    )
-    assert PIXLSTASH_TAGGER_MPS_PER_ITEM_FP16_MB < PIXLSTASH_TAGGER_MPS_PER_ITEM_MB
+def test_the_cuda_model_covers_the_float32_measurement():
+    """The tagger runs float32 on ONNX Runtime. Its arena grew by about 163 MiB
+    per 576 px picture on the CPU; a card adds the ~400 MiB CUDA context to the
+    345 MiB of float32 weights."""
+    assert PIXLSTASH_TAGGER_CUDA_BASE_MB >= 400 + 345
+    assert PIXLSTASH_TAGGER_CUDA_PER_ITEM_MB >= 163
 
 
 def test_the_mps_model_covers_the_vit_estimate():
     """Anchored on the numbers it was derived from, so an edit cannot drift.
 
-    ConvNeXt measured 1319 / 2347 MiB (fp16 / fp32) on MPS at batch 8; the
-    DINOv3 ViT's unfused attention adds 1216 / 794 MiB at batch 8 on CUDA.
+    ConvNeXt measured 2347 MiB in fp32 on MPS at batch 8; the DINOv3 ViT's
+    unfused attention adds 794 MiB at batch 8 in fp32 on CUDA.
     """
-    fp16 = PIXLSTASH_TAGGER_MPS_BASE_MB + 8 * PIXLSTASH_TAGGER_MPS_PER_ITEM_FP16_MB
     fp32 = PIXLSTASH_TAGGER_MPS_BASE_MB + 8 * PIXLSTASH_TAGGER_MPS_PER_ITEM_MB
-    assert 1319 + 1216 <= fp16 <= (1319 + 1216) * 1.15
     assert 2347 + 794 <= fp32 <= (2347 + 794) * 1.15
 
 
@@ -622,11 +611,10 @@ def test_the_mps_model_covers_the_vit_estimate():
 def test_joycaption_warns_where_device_memory_is_the_only_memory(monkeypatch):
     """Kept selectable on Apple Silicon, but the cost is said where it is chosen.
 
-    The constraint is **memory**, not availability: bitsandbytes does support
-    mps, so NF4 and INT8 load and run. What makes the plugin a bad bet on a
-    small Mac is that its ~8 GB of weights come out of the machine's only RAM.
-    The warning goes in the parameter's own help text because that is what the
-    Auto-tagging screen renders.
+    The constraint is **memory**, not availability: llama.cpp runs the model on
+    Metal. What makes the plugin a bad bet on a small Mac is that its ~6 GB
+    come out of the machine's only RAM. The warning goes in the parameter's own
+    help text because that is what the Auto-tagging screen renders.
     """
     monkeypatch.setattr(jc, "is_apple_silicon", lambda: True)
     monkeypatch.setattr(jc, "physical_memory_mb", lambda: 8 * 1024)
@@ -634,9 +622,9 @@ def test_joycaption_warns_where_device_memory_is_the_only_memory(monkeypatch):
     help_text = jc._precision_help()
     assert "system RAM" in help_text
     assert "8 GB machine" in help_text
-    # The correction, pinned: this must never claim NF4/INT8 cannot load.
+    # It runs there, and the text must say so rather than scare it away.
     assert "will not load" not in help_text
-    assert "no Metal backend" not in help_text
+    assert "Metal" in help_text
     # The plugin is still offered - a warning, not a removal.
     assert jc.JoyCaptionPlugin.supports_descriptions
 
@@ -647,7 +635,8 @@ def test_joycaption_precision_help_is_plain_on_a_card(monkeypatch):
 
     help_text = jc._precision_help()
     assert "system RAM" not in help_text
-    assert "bitsandbytes" in help_text
+    assert "Metal" not in help_text
+    assert "Q4_K needs about 6 GB" in help_text
 
 
 def test_the_joycaption_warning_reaches_the_rendered_schema(monkeypatch):
@@ -665,108 +654,95 @@ def test_the_joycaption_warning_reaches_the_rendered_schema(monkeypatch):
 # ---------------------------------------------------------------------------
 
 
-class _FakeTensor:
-    """A tensor that refuses to move to *failing_device* and is fine on the CPU.
+_ORT_CUDA_OOM = (
+    "[ONNXRuntimeError] : 1 : FAIL : CUDA failure 2: out of memory ; "
+    "GPU=0 ; expr=cudaMalloc((void**)&p, size);"
+)
+_ORT_COREML_FAIL = (
+    "[ONNXRuntimeError] : 1 : FAIL : Error executing model: Unable to compute "
+    "the prediction using a neural network model."
+)
 
-    The failure is raised by ``.to(device)`` rather than by the model, because
-    that is where a real device OOM lands: the batch is rejected at the moment
-    it is copied across, before any forward pass.
+
+class _FakeClipSession:
+    """One half of CLIP: a batch-of-one graph that fails on an accelerator.
+
+    The failure is raised by ``run`` with the exception ONNX Runtime itself
+    raises, because that is where a device out-of-memory lands now: the
+    session allocates on the device when it runs, not when it is built.
     """
 
-    def __init__(self, count, failing_device, message):
-        self._count = count
-        self._failing_device = failing_device
+    def __init__(self, provider, message=None):
+        self._provider = provider
         self._message = message
+        self.rows = 0
 
-    def to(self, device):
-        if str(device) == self._failing_device:
-            raise RuntimeError(self._message)
-        return self
+    def get_providers(self):
+        return [self._provider, "CPUExecutionProvider"]
 
-    def half(self):
-        return self
+    def run(self, _outputs, feeds):
+        from onnxruntime.capi.onnxruntime_pybind11_state import Fail
 
-    def norm(self, dim=None, keepdim=False):
-        return self
-
-    def __truediv__(self, other):
-        return self
-
-    def cpu(self):
-        return self
-
-    def float(self):
-        return self
-
-    def numpy(self):
-        return np.ones((self._count, 4), dtype=np.float32)
-
-    def unsqueeze(self, _dim):
-        return self
-
-    def __getitem__(self, _index):
-        return np.ones(4, dtype=np.float32)
-
-
-class _FakeClipModel:
-    def encode_image(self, tensors):
-        return tensors
-
-    def float(self):
-        return self
-
-    def to(self, _device):
-        return self
+        (batch,) = feeds.values()
+        assert len(batch) == 1, "the export takes a batch of one"
+        if self._message is not None:
+            raise Fail(self._message)
+        self.rows += 1
+        return [np.full((1, 4), 2.0, dtype=np.float32)]
 
 
 def _clip_service_on(device, message, monkeypatch):
-    """A ClipService pinned to *device*, with torch and the model faked out.
+    """A ClipService on *device* whose sessions fail there and work on the CPU.
 
-    ``sys.modules["torch"]`` is substituted rather than the real one used: the
-    service imports torch function-locally, so this is the seam, and it keeps
-    the test off whatever accelerator the host running it actually has. A test
+    The sessions are faked rather than the real model loaded: it keeps the
+    test off whatever accelerator the host running it actually has. A test
     that needed a Mac would guard nothing on the branch that has to stay green.
     """
     from pixlstash.tagger_plugins import clip_service as clip_module
 
-    fake_torch = types.SimpleNamespace(
-        stack=lambda tensors: _FakeTensor(len(tensors), device, message),
-        no_grad=contextlib.nullcontext,
-    )
-    monkeypatch.setitem(sys.modules, "torch", fake_torch)
+    provider = {
+        MPS: "CoreMLExecutionProvider",
+        CUDA: "CUDAExecutionProvider",
+    }[device]
+    loads = []
 
-    service = clip_module.ClipService.__new__(clip_module.ClipService)
-    service._device = device
-    service._model = _FakeClipModel()
-    service._preprocess = lambda image: _FakeTensor(1, device, message)
-    service.ensure_ready = lambda: None
+    def fake_load_sessions(load_device):
+        loads.append(load_device)
+        assert load_device == CPU, "the retry must load the CPU sessions"
+        return (
+            _FakeClipSession("CPUExecutionProvider"),
+            _FakeClipSession("CPUExecutionProvider"),
+            object(),
+        )
+
+    monkeypatch.setattr(clip_module, "_load_sessions", fake_load_sessions)
+    monkeypatch.setattr(
+        clip_module, "preprocess_image", lambda image: np.zeros((3, 224, 224))
+    )
+
+    service = clip_module.ClipService(device)
+    service._visual = _FakeClipSession(provider, message)
+    service._textual = _FakeClipSession(provider, message)
+    service._tokenizer = object()
+    service.loads = loads
     return service
 
 
 @pytest.mark.parametrize(
     "device, message",
-    [
-        (MPS, MPS_ALLOCATOR_OOM),
-        (CUDA, "CUDA out of memory. Tried to allocate 512.00 MiB"),
-    ],
+    [(MPS, _ORT_COREML_FAIL), (CUDA, _ORT_CUDA_OOM)],
     ids=["mps", "cuda"],
 )
 def test_a_clip_batch_that_oomed_completes_on_the_cpu(device, message, monkeypatch):
     """The recovery path has to reach its `return`, not raise on the way.
 
-    It raised. ``clip_service`` spills by calling
-    ``empty_device_cache(previous_device)`` - naming the device it is spilling
-    *from*, because by then it has already reassigned its own to ``"cpu"`` -
-    and the wrapper took no argument at all, so the flush raised ``TypeError``
-    from inside the ``except RuntimeError`` block. The ``except Exception``
-    clause beside it is a sibling and cannot catch that, so it escaped the
-    method with the model already moved and ``_device`` already reassigned:
-    the batch lost, and the service left half-spilled.
+    An earlier version raised from inside its own ``except`` block while it
+    spilled, and left the service half-moved with the batch lost. The ONNX
+    Runtime version must load the CPU sessions once, run the whole batch
+    again there, and stay on the CPU.
 
-    CUDA is parametrised in deliberately. This fallback worked there before the
-    accelerator refactor, so the bug was a regression on the primary platform
-    and not only a gap on the new one - which is exactly the case a Mac-only
-    test could not have caught.
+    CUDA is parametrised in deliberately: the fallback has to work on the
+    primary platform and not only on the new one.
     """
     service = _clip_service_on(device, message, monkeypatch)
 
@@ -774,53 +750,20 @@ def test_a_clip_batch_that_oomed_completes_on_the_cpu(device, message, monkeypat
 
     assert result is not None, "the CPU retry must produce embeddings"
     assert result.shape == (2, 4)
+    np.testing.assert_allclose(np.linalg.norm(result, axis=1), 1.0, rtol=1e-6)
+    assert service._visual.rows == 2, "every image must run again on the CPU"
+    assert service.loads == [CPU], "the CPU sessions must be loaded exactly once"
     assert service.device == CPU, "the service must be left on the CPU it spilled to"
 
 
 @pytest.mark.parametrize(
     "device, message",
-    [
-        (CUDA, "CUDA out of memory. Tried to allocate 512.00 MiB"),
-        (MPS, MPS_ALLOCATOR_OOM),
-    ],
-    ids=["cuda", "mps"],
-)
-@pytest.mark.parametrize("encode", ["encode_image_batch", "encode_image_crops"])
-def test_a_clip_oom_moves_the_model_off_the_device_before_fp32(
-    encode, device, message, monkeypatch
-):
-    """Wrong if the fp16 model is widened to fp32 first: that conversion
-    allocates on the device that has just run out of memory."""
-    service = _clip_service_on(device, message, monkeypatch)
-    calls = []
-
-    class _RecordingClipModel(_FakeClipModel):
-        def float(self):
-            calls.append("float")
-            return self
-
-        def to(self, device):
-            calls.append(f"to {device}")
-            return self
-
-    service._model = _RecordingClipModel()
-
-    getattr(service, encode)([object()])
-
-    assert calls == ["to cpu", "float"]
-
-
-@pytest.mark.parametrize(
-    "device, message",
-    [
-        (MPS, MPS_ALLOCATOR_OOM),
-        (CUDA, "CUDA out of memory. Tried to allocate 512.00 MiB"),
-    ],
+    [(MPS, _ORT_COREML_FAIL), (CUDA, _ORT_CUDA_OOM)],
     ids=["mps", "cuda"],
 )
 def test_a_face_crop_that_oomed_completes_on_the_cpu(device, message, monkeypatch):
-    """The sibling call site. It carried the identical defect, and a fix that
-    only touched the batch path would have left face embedding broken."""
+    """The sibling call site. A fix that only touched the batch path would
+    have left face embedding broken."""
     service = _clip_service_on(device, message, monkeypatch)
 
     results = service.encode_image_crops([object()], pic_desc="a picture")
@@ -830,33 +773,80 @@ def test_a_face_crop_that_oomed_completes_on_the_cpu(device, message, monkeypatc
     assert service.device == CPU
 
 
+@pytest.mark.parametrize(
+    "device, message",
+    [(MPS, _ORT_COREML_FAIL), (CUDA, _ORT_CUDA_OOM)],
+    ids=["mps", "cuda"],
+)
+def test_a_clip_text_query_that_failed_completes_on_the_cpu(
+    device, message, monkeypatch
+):
+    """Search goes through the text half. It must recover the same way."""
+    service = _clip_service_on(device, message, monkeypatch)
+    monkeypatch.setattr(
+        service,
+        "_tokenize",
+        lambda texts: np.zeros((len(texts), 77), dtype=np.int32),
+    )
+
+    result = service.encode_text("a photo of a cat")
+
+    assert result is not None
+    assert result.shape == (4,)
+    assert service.device == CPU
+
+
+def test_a_clip_failure_on_the_cpu_is_not_retried(monkeypatch):
+    """The control: the CPU has nowhere to spill to, so the failure is logged
+    and the batch returns ``None`` instead of looping or reloading."""
+    from pixlstash.tagger_plugins import clip_service as clip_module
+
+    monkeypatch.setattr(
+        clip_module,
+        "_load_sessions",
+        lambda _device: pytest.fail("a CPU failure must not reload the model"),
+    )
+    monkeypatch.setattr(
+        clip_module, "preprocess_image", lambda image: np.zeros((3, 224, 224))
+    )
+    service = clip_module.ClipService(CPU)
+    service._visual = _FakeClipSession("CPUExecutionProvider", _ORT_CUDA_OOM)
+    service._textual = _FakeClipSession("CPUExecutionProvider")
+    service._tokenizer = object()
+
+    assert service.encode_image_batch([object()]) is None
+    assert service.device == CPU
+
+
 def test_a_tagger_that_fell_back_to_the_cpu_loads_on_its_device_after_an_unload(
     tmp_path, monkeypatch
 ):
-    import safetensors.torch
-
+    """Wrong if the second load goes straight to the CPU: one full GPU would
+    then keep the tagger off the GPU until PixlStash restarts."""
     from pixlstash.tagger_plugins import pixlstash_tagger as tagger_module
 
     (tmp_path / tagger_module.PIXLSTASH_TAGGER_FILENAME).write_bytes(b"")
+    (tmp_path / tagger_module.PIXLSTASH_TAGGER_CONFIG_FILENAME).write_text("{}")
     (tmp_path / tagger_module.PIXLSTASH_TAGGER_META_FILENAME).write_text(
-        '{"labels": ["blur"]}'
+        '{"labels": ["blur"], "arch": "%s"}'
+        % tagger_module.PIXLSTASH_TAGGER_DINOV3_ARCH
     )
-    loaded_on = []
-
-    def _load_file(path, device):
-        loaded_on.append(device)
-        if device == CUDA:
-            raise RuntimeError("CUDA out of memory. Tried to allocate 64.00 MiB")
-        raise RuntimeError("the weights are not read in this test")
-
-    monkeypatch.setattr(safetensors.torch, "load_file", _load_file)
     service = tagger_module.PixlStashTaggerService(CUDA, str(tmp_path), lambda: 1)
-    service.init_or_cpu_fallback()
+    built_on = []
 
+    def _build_model(device):
+        built_on.append(device)
+        if device == CUDA:
+            raise RuntimeError(_ORT_CUDA_OOM)
+        return types.SimpleNamespace(num_labels=1)
+
+    monkeypatch.setattr(service, "_build_model", _build_model)
+
+    assert service.init_or_cpu_fallback()
     service.unload()
-    service.init_or_cpu_fallback()
+    assert service.init_or_cpu_fallback()
 
-    assert loaded_on == [CUDA, CPU, CUDA, CPU]
+    assert built_on == [CUDA, CPU, CUDA, CPU]
 
 
 def test_the_cache_flush_accepts_the_device_being_spilled_from():
@@ -872,39 +862,349 @@ def test_the_cache_flush_accepts_the_device_being_spilled_from():
     assert isinstance(empty_device_cache(CUDA), bool)
 
 
-def test_device_memory_telemetry_answers_on_unified_memory(monkeypatch):
+class _Process:
+    """``psutil.Process()`` holding *rss* bytes."""
+
+    def __init__(self, rss):
+        self._rss = rss
+
+    def memory_info(self):
+        return types.SimpleNamespace(rss=self._rss)
+
+
+def test_device_memory_telemetry_answers_on_unified_memory(on_a_mac, monkeypatch):
     """The settings screen's memory figure, which had no rung that answered here.
 
-    pynvml, then torch, then ``nvidia-smi`` - NVIDIA tooling end to end, so a
-    Mac fell through all three and the screen showed no device memory beside a
-    budget slider whose ceiling *was* Metal-derived. The torch rung is the one
-    that can answer for any accelerator, so it does.
+    NVML, then this, then ``nvidia-smi``: NVIDIA tooling at both ends, so a
+    Mac fell through and the screen showed no device memory beside a budget
+    slider whose ceiling *was* Metal-derived.
 
-    "Total" is the recommended working set and "used" is this process's share
-    of it, which is the only honest reading on a pool shared with the OS.
+    "Total" is the recommended working set and "used" is this process's
+    resident memory, the GPU's buffers included: an upper bound on its share.
     """
-    from pixlstash.services.config_service import collect_vram_from_torch
+    from pixlstash.services import config_service
 
-    monkeypatch.setitem(
-        sys.modules,
-        "torch",
-        _apple_torch(allocated=1319 * 1024**2),
+    monkeypatch.setattr(config_service, "read_host", lambda: APPLE)
+    monkeypatch.setattr(
+        config_service.psutil, "Process", lambda: _Process(1319 * 1024**2)
     )
     payload: dict = {}
 
-    assert collect_vram_from_torch(payload) is True
+    assert config_service.collect_vram_from_host(payload) is True
     assert payload["vram_total_gb"] == 5.33  # the 5461 MiB working set
     assert payload["vram_used_gb"] == 1.29
     assert 0 < payload["vram_percent"] < 100
 
 
-def test_device_memory_telemetry_is_silent_without_an_accelerator(monkeypatch):
-    """The control: a host with neither backend reports nothing rather than 0 GB,
-    so the caller falls through to its next rung instead of publishing a zero."""
-    from pixlstash.services.config_service import collect_vram_from_torch
+def test_device_memory_telemetry_reads_an_amd_card_from_its_driver(monkeypatch):
+    """ROCm has no per-process figure, so the card's own use is shown."""
+    from pixlstash.services import config_service
 
-    monkeypatch.setitem(sys.modules, "torch", _apple_torch(mps=False))
+    amd = Host(rocm=True, amd=(Gpu("AMD GPU (card0)", 16_384, 6_144),))
+    monkeypatch.setattr(config_service, "read_host", lambda: amd)
     payload: dict = {}
 
-    assert collect_vram_from_torch(payload) is False
+    assert config_service.collect_vram_from_host(payload) is True
+    assert payload["vram_total_gb"] == 16.0
+    assert payload["vram_used_gb"] == 10.0
+
+
+@pytest.mark.parametrize("host", [Host(), NVIDIA], ids=["no-gpu", "nvidia"])
+def test_device_memory_telemetry_is_silent_where_it_has_no_answer(host, monkeypatch):
+    """A host with no GPU reports nothing rather than 0 GB, and an NVIDIA card
+    is left to the NVML and ``nvidia-smi`` rungs either side, so the caller
+    falls through instead of publishing a figure from here."""
+    from pixlstash.services import config_service
+
+    monkeypatch.setattr(config_service, "read_host", lambda: host)
+    payload: dict = {}
+
+    assert config_service.collect_vram_from_host(payload) is False
     assert payload == {}
+
+
+@pytest.mark.parametrize(
+    "system, node_exists, expected",
+    [("Linux", True, True), ("Linux", False, False), ("Darwin", True, False)],
+    ids=["linux-amd", "linux-other", "mac"],
+)
+def test_an_amd_host_is_known_by_its_rocm_driver(
+    system, node_exists, expected, monkeypatch
+):
+    """WD14 names the ONNX Runtime build to install from this, so an AMD box
+    is not sent to the NVIDIA one. It must answer without any ML library."""
+    monkeypatch.setattr(accelerator.platform, "system", lambda: system)
+    monkeypatch.setattr(
+        accelerator.os.path,
+        "exists",
+        lambda path: node_exists and path == "/dev/kfd",
+    )
+
+    assert accelerator.is_amd_gpu_host() is expected
+
+
+# ---------------------------------------------------------------------------
+# Reading the host
+# ---------------------------------------------------------------------------
+
+
+def _reading(uuid, name, total=16_000, free=8_000, measurable=True):
+    from pixlstash.resources.ledger import DeviceReading
+
+    return DeviceReading(
+        uuid=uuid,
+        name=name,
+        total_mb=total,
+        used_mb=total - free,
+        free_mb=free,
+        measurable=measurable,
+        compute_capability=(8, 9),
+    )
+
+
+@pytest.fixture
+def two_cards(monkeypatch):
+    """NVML sees two NVIDIA cards, in its own order."""
+    from pixlstash.resources import ledger as ledger_module
+
+    readings = [_reading("GPU-aaa", "Card A"), _reading("GPU-bbb", "Card B")]
+    fake = types.SimpleNamespace(devices=lambda: list(readings))
+    monkeypatch.setattr(ledger_module, "ledger", lambda: fake)
+    return readings
+
+
+@pytest.mark.parametrize(
+    "visible, names",
+    [
+        (None, ["Card A", "Card B"]),
+        ("GPU-bbb", ["Card B"]),
+        ("GPU-bb", ["Card B"]),
+        ("1", ["Card B"]),
+        ("1,0", ["Card B", "Card A"]),
+        ("", []),
+        ("-1", []),
+        ("0,GPU-zzz,1", ["Card A"]),
+        ("0,0", ["Card A"]),
+        ("GPU-", []),
+        ("\u00b2", []),
+        ("MIG-aaa", []),
+    ],
+    ids=[
+        "unset",
+        "uuid",
+        "uuid-prefix",
+        "index",
+        "reordered",
+        "blank",
+        "minus-one",
+        "stops-at-unknown",
+        "named-twice",
+        "prefix-of-both",
+        "superscript-digit",
+        "mig-slice",
+    ],
+)
+def test_the_nvidia_cards_are_the_ones_cuda_would_show(
+    two_cards, monkeypatch, visible, names
+):
+    """``CUDA_VISIBLE_DEVICES`` as CUDA reads it: in its order, up to the first
+    entry it cannot match. A blank or ``-1`` hides every card, which is how an
+    owner keeps PixlStash off the GPU without touching its settings."""
+    if visible is None:
+        monkeypatch.delenv("CUDA_VISIBLE_DEVICES", raising=False)
+    else:
+        monkeypatch.setenv("CUDA_VISIBLE_DEVICES", visible)
+
+    assert [gpu.name for gpu in accelerator._nvidia_gpus()] == names
+
+
+def test_a_mig_slice_is_named_as_the_reason_for_the_cpu(two_cards, monkeypatch, caplog):
+    """A slice's memory is not its card's, so it is not run on; the owner is
+    told why, and how to name the whole GPU instead."""
+    monkeypatch.setenv("CUDA_VISIBLE_DEVICES", "MIG-aaa")
+
+    with caplog.at_level("WARNING"):
+        assert accelerator._nvidia_gpus() == []
+
+    assert "MIG slice (MIG-aaa)" in caplog.text
+
+
+def test_a_card_nvml_cannot_measure_is_not_an_nvidia_card(monkeypatch):
+    """The ledger's stand-in for Metal or ROCm has no NVML behind it."""
+    from pixlstash.resources import ledger as ledger_module
+
+    fake = types.SimpleNamespace(
+        devices=lambda: [_reading("local", "GPU", total=0, free=0, measurable=False)]
+    )
+    monkeypatch.setattr(ledger_module, "ledger", lambda: fake)
+    monkeypatch.delenv("CUDA_VISIBLE_DEVICES", raising=False)
+
+    assert accelerator._nvidia_gpus() == []
+
+
+def _card(root, name, vendor, total=None, used=None):
+    device = root / name / "device"
+    device.mkdir(parents=True)
+    (device / "vendor").write_text(vendor + "\n")
+    if total is not None:
+        (device / "mem_info_vram_total").write_text(f"{total}\n")
+    if used is not None:
+        (device / "mem_info_vram_used").write_text(f"{used}\n")
+
+
+def test_amd_cards_are_read_from_the_amdgpu_driver(tmp_path, monkeypatch):
+    """Only AMD's vendor id, and only a card that publishes its memory."""
+    gib = 1024**3
+    _card(tmp_path, "card0", "0x10de", total=24 * gib, used=0)  # NVIDIA
+    _card(tmp_path, "card1", "0x1002", total=16 * gib, used=6 * gib)
+    _card(tmp_path, "card2", "0x1002")  # an APU without the files
+    monkeypatch.setattr(accelerator, "_DRM_CARDS", str(tmp_path / "card[0-9]*/device"))
+
+    (gpu,) = accelerator._amd_gpus()
+
+    assert (gpu.name, gpu.total_mb, gpu.free_mb) == ("AMD GPU (card1)", 16_384, 10_240)
+
+
+def test_an_amd_card_with_an_unreadable_figure_is_skipped(tmp_path, monkeypatch):
+    _card(tmp_path, "card0", "0x1002", total="n/a", used=0)
+    monkeypatch.setattr(accelerator, "_DRM_CARDS", str(tmp_path / "card[0-9]*/device"))
+
+    assert accelerator._amd_gpus() == []
+
+
+@pytest.mark.parametrize(
+    "host, device, expected",
+    [
+        (Host(nvidia=(Gpu("A", 8_000, 1_000), Gpu("B", 24_000, 20_000))), CUDA, "A"),
+        (Host(rocm=True, amd=(Gpu("small", 4_096), Gpu("big", 16_384))), CUDA, "big"),
+        (Host(rocm=True), CUDA, None),
+        (APPLE, MPS, "Apple GPU"),
+        (APPLE, CPU, None),
+        (Host(), None, None),
+    ],
+    ids=["nvidia-first", "amd-largest", "amd-unreadable", "mac", "cpu", "bare"],
+)
+def test_device_memory_names_the_card_pixlstash_runs_on(
+    on_a_mac, host, device, expected
+):
+    gpu = accelerator.device_memory(device, host)
+
+    assert (gpu.name if gpu else None) == expected
+
+
+def test_a_mac_has_its_working_set_and_no_separate_free_figure(on_a_mac):
+    gpu = accelerator.device_memory(MPS, APPLE)
+
+    assert gpu.total_mb == gpu.free_mb == RECOMMENDED_WORKING_SET_BYTES // 1024**2
+
+
+def test_the_cuda_total_counts_every_visible_nvidia_card():
+    host = Host(nvidia=(Gpu("A", 8_000, 1_000), Gpu("B", 24_000, 20_000)))
+
+    assert accelerator.accelerator_total_memory_mb(CUDA, host) == 32_000
+    assert accelerator.accelerator_total_memory_mb(None, host) == 32_000
+    assert accelerator.accelerator_total_memory_mb(CPU, host) == 0
+    amd = Host(rocm=True, amd=(Gpu("small", 4_096), Gpu("big", 16_384)))
+    assert accelerator.accelerator_total_memory_mb(CUDA, amd) == 16_384
+
+
+def test_the_host_reads_amd_memory_only_where_rocm_drives_a_card(monkeypatch):
+    monkeypatch.setattr(accelerator, "_nvidia_gpus", lambda: [])
+    monkeypatch.setattr(accelerator, "is_apple_silicon", lambda: False)
+    monkeypatch.setattr(accelerator, "_amd_gpus", lambda: [Gpu("AMD", 8_192, 8_192)])
+    monkeypatch.setattr(accelerator, "is_amd_gpu_host", lambda: False)
+    assert accelerator.read_host() == Host()
+
+    monkeypatch.setattr(accelerator, "is_amd_gpu_host", lambda: True)
+    assert accelerator.read_host() == Host(rocm=True, amd=(Gpu("AMD", 8_192, 8_192),))
+
+
+@pytest.mark.parametrize(
+    "cards, rocm, kept",
+    [
+        ([Gpu("iGPU", 512, 400)], False, ()),
+        ([Gpu("iGPU", 512, 400), Gpu("dGPU", 16_384, 16_000)], True, ("dGPU",)),
+        ([], True, ()),
+    ],
+    ids=["integrated-only", "integrated-and-discrete", "none-readable"],
+)
+def test_an_integrated_amd_gpu_is_not_a_gpu_to_run_on(monkeypatch, cards, rocm, kept):
+    """``/dev/kfd`` exists wherever amdgpu loads, a laptop's integrated GPU
+    included. Run there, a Ryzen laptop with the CPU-only runtime was told to
+    install a GPU build, and its batches were sized on a 512 MB carve-out."""
+    monkeypatch.setattr(accelerator, "_nvidia_gpus", lambda: [])
+    monkeypatch.setattr(accelerator, "is_apple_silicon", lambda: False)
+    monkeypatch.setattr(accelerator, "is_amd_gpu_host", lambda: True)
+    monkeypatch.setattr(accelerator, "_amd_gpus", lambda: list(cards))
+
+    host = accelerator.read_host()
+
+    assert host.rocm is rocm
+    assert tuple(gpu.name for gpu in host.amd) == kept
+    assert accelerator.available_accelerator(host) == (CUDA if rocm else None)
+
+
+# ---------------------------------------------------------------------------
+# Loading CUDA's libraries for ONNX Runtime
+# ---------------------------------------------------------------------------
+
+
+def _ort_package(root, provider_bytes=None, preload=None):
+    """A stand-in onnxruntime package at *root*, with its CUDA provider file."""
+    capi = root / "onnxruntime" / "capi"
+    capi.mkdir(parents=True)
+    if provider_bytes is not None:
+        (capi / "libonnxruntime_providers_cuda.so").write_bytes(provider_bytes)
+    module = types.SimpleNamespace(__file__=str(root / "onnxruntime" / "__init__.py"))
+    if preload is not None:
+        module.preload_dlls = preload
+    return module
+
+
+linux_only = pytest.mark.skipif(
+    not sys.platform.startswith("linux"), reason="names the Linux library"
+)
+
+
+@linux_only
+def test_a_cpu_build_has_no_cuda_provider_to_load(tmp_path):
+    ort = _ort_package(tmp_path)
+
+    assert "not in this onnxruntime build" in accelerator.load_cuda_libraries(ort)
+
+
+@linux_only
+def test_a_provider_that_cannot_load_says_why(tmp_path, caplog):
+    """What ``preload_dlls`` printed goes to the log; the loader's own error,
+    which names the missing library, is the answer."""
+
+    def preload():
+        print("Failed to load libcublasLt.so.13: not found")
+
+    ort = _ort_package(tmp_path, provider_bytes=b"not a library", preload=preload)
+
+    with caplog.at_level("INFO"):
+        reason = accelerator.load_cuda_libraries(ort)
+
+    assert reason and "libonnxruntime_providers_cuda.so" in reason
+    assert "preload_dlls: Failed to load libcublasLt.so.13" in caplog.text
+
+
+@linux_only
+def test_a_provider_that_loads_is_ready_even_when_preloading_fails(tmp_path, caplog):
+    """A failing preload is not the verdict: the system path may still have
+    the libraries, as in the GPU Docker image."""
+    # Python itself has libm mapped, so a copy of it is a library that loads.
+    mapped = open("/proc/self/maps", encoding="utf-8").read().splitlines()
+    libm = next(line.split()[-1] for line in mapped if line.endswith("/libm.so.6"))
+    with open(libm, "rb") as fh:
+        library = fh.read()
+
+    def preload():
+        raise RuntimeError("Invalid parameter of directory")
+
+    ort = _ort_package(tmp_path, provider_bytes=library, preload=preload)
+
+    with caplog.at_level("WARNING"):
+        assert accelerator.load_cuda_libraries(ort) is None
+    assert "preload_dlls() failed: Invalid parameter of directory" in caplog.text

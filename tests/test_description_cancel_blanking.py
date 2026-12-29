@@ -227,10 +227,10 @@ def test_a_captioner_that_cannot_load_leaves_the_pictures_waiting(
 
     service = Florence2Service(device="cpu")
 
-    def offline(device, dtype):
+    def offline(device):
         raise OSError("fake: no cached Florence-2 weights and no network")
 
-    monkeypatch.setattr(service, "_load_model", offline)
+    monkeypatch.setattr(service, "_load", offline)
     engine = types.SimpleNamespace(
         tagger_settings={"active_description_plugin": "florence2"},
         ensure_captioning_ready=service.ensure_ready,

@@ -1,16 +1,17 @@
 """The optional packages the 3D-figure route needs, installed on demand.
 
-The body model (Anny) brings warp-lang, trimesh and roma, about 500 MB, and the
-pose detector brings rtmlib. Most libraries never shoot a scene this way, so
-they are not part of the install: the owner installs them from the Studio when
+The pose detector brings rtmlib. Most libraries never shoot a scene this way,
+so it is not part of the install: the owner installs it from the Studio when
 they first pick the route, as the desktop app adds GPU wheels when needed.
+(The body model, Anny, once came this way too, with PyTorch's roma, trimesh
+and warp-lang: about 500 MB. Its body is now baked into the app's data and
+posed in numpy, ``body.py``.)
 
 They go into their own folder under the user data folder, one per set of pins,
 which is put on ``sys.path`` (last, so the app's own packages always win).
-``pip install --target`` runs with ``--no-deps``: every dependency these
-packages have (torch, numpy, onnxruntime, OpenCV, Pillow, PyYAML, requests,
-safetensors, tqdm) is already one of PixlStash's own, and resolving them again
-would put second copies in the folder. rtmlib asks for opencv-contrib-python,
+``pip install --target`` runs with ``--no-deps``: every dependency rtmlib has
+(numpy, onnxruntime, OpenCV, tqdm) is already one of PixlStash's own, and
+resolving them again would put second copies in the folder. rtmlib asks for opencv-contrib-python,
 which would fight the app's OpenCV; the pose code needs only plain OpenCV.
 Wheels only, each checked against its published SHA-256 (``--require-hashes``),
 so nothing is built and nothing unexpected runs at install time.
@@ -44,36 +45,6 @@ logger = get_logger(__name__)
 # PyPI has for it).
 PACKAGES: tuple[tuple[str, str, str, tuple[str, ...]], ...] = (
     (
-        "anny",
-        "0.6.2",
-        "anny",
-        ("bad70bdc2be0dfa9880d60129c3a1339678f08f493184f637dc2825c3e27b8d2",),
-    ),
-    (
-        "roma",
-        "1.8.0",
-        "roma",
-        ("5096d77f807da25537d570714bdb5d6cc93b247f95f332abe2836600b1ddf8e8",),
-    ),
-    (
-        "trimesh",
-        "5.2.5",
-        "trimesh",
-        ("4e0bc8cfa393a2367d3a08a442f9f41e2de36537cb9f258ce7d7cba2d523f503",),
-    ),
-    (
-        "warp-lang",
-        "1.20.1",
-        "warp",
-        (
-            "92aa47ad5a797b7484747a058e613a2fb019a2a3748ea907f7c0b155d509833a",
-            "6b04a0f2bdba5a6ec3dac2339a5ed3b54ee5339daf14713d9a56ca667c2b0d72",
-            "4bd7497f08bed7325592193a65bb5b8d07c522f3750adc3abbe8afa9326d82dd",
-            "685b615e5b2c484042fe0f803c98dbe92bea2cac1f3d600af227009cdbc37a22",
-            "aa50a5756953a39a829b479728c72689b4a0b6a8859e9c29f216b8826a4d2075",
-        ),
-    ),
-    (
         "rtmlib",
         "0.0.16",
         "rtmlib",
@@ -81,8 +52,8 @@ PACKAGES: tuple[tuple[str, str, str, tuple[str, ...]], ...] = (
     ),
 )
 # What the install adds, as the Studio tells the owner before they agree.
-INSTALL_SIZE_MB = 500
-# Seconds: about 350 MB of wheels on a slow line, then unpacking.
+INSTALL_SIZE_MB = 1
+# Seconds: one small wheel, but pip itself can be slow to start on a slow line.
 INSTALL_TIMEOUT_S = 1800
 _COMPLETE = ".complete"
 _STAGING = ".installing-"

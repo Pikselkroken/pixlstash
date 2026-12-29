@@ -1,7 +1,7 @@
 name: Set up the Python backend
 description: >-
   Install Python 3.12, restore the pip and HuggingFace model caches, and
-  install pixlstash with its test and dev extras against CPU-only torch.
+  install pixlstash with its test and dev extras.
   Shared by every Linux backend job so the matrix shards cannot drift apart —
   in particular so they all compute the same cache keys and therefore all hit
   the same warm caches.
@@ -34,10 +34,8 @@ runs:
         path: ~/.cache/pip
         # `pip-cpu-` is a fresh namespace, deliberately. actions/cache only
         # writes on a key miss and restore-keys is a prefix match, so keeping
-        # the old `pip-` prefix would restore the 2.85 GB CUDA-fat cache and
-        # then re-save those same nvidia wheels forever. Renaming makes the
-        # old caches unreachable; the first run is cold, every run after it
-        # restores only the CPU wheel set.
+        # the old `pip-` prefix would restore the 2.85 GB CUDA-fat cache that
+        # PyPI's torch once filled and re-save those nvidia wheels forever.
         key: pip-cpu-${{ runner.os }}-py3.12-${{ hashFiles('setup.py', 'requirements.txt') }}
         restore-keys: pip-cpu-${{ runner.os }}-py3.12-
 
@@ -46,42 +44,25 @@ runs:
       run: |
         set -euo pipefail
         python -m pip install --upgrade pip
-        # CPU-only torch, CI ONLY. Every backend job runs pytest with
-        # --force-cpu, so the CUDA payload PyPI's torch drags in
-        # (nvidia-*-cu13, triton, ~2.5 GB unpacked) is pure cost here: it was
-        # 68 s of the 96 s install, the reason the pip cache was 2.85 GB, and
-        # the reason this action had to reclaim runner disk first.
-        # download.pytorch.org/whl/cpu is PyTorch's own index and mirrors
-        # torch's pure-Python dependencies, so no --extra-index-url is needed.
-        # The specifiers are pyproject.toml's own, so CI resolves exactly the
-        # version it resolves today and just takes the +cpu build of it. If
-        # the pins ever diverge, the assertion after the install fails the job
-        # rather than silently reinstating CUDA.
-        # Nothing here changes what a user's `pip install -e .` resolves —
-        # that still gets the GPU build.
-        pip install --index-url https://download.pytorch.org/whl/cpu \
-          "torch~=2.12" "torchvision~=0.27"
-        # Only torch and torchvision may come from that index. Its mirrors of
-        # their dependencies lag PyPI (filelock 4.2.4 and setuptools 78.1.0,
-        # both with advisories, when PyPI had fixed releases), so the project
-        # install re-resolves every dependency from PyPI (eager), with torch
-        # and torchvision held to the exact +cpu builds just installed.
-        pip freeze | grep -E '^torch(vision)?==' > "$RUNNER_TEMP/torch-pins.txt"
-        pip install --upgrade --upgrade-strategy eager \
-          -c "$RUNNER_TEMP/torch-pins.txt" .[test,dev]
+        pip install .[test,dev]
         df -h /
-        # Fail loudly if a pin change ever lets PyPI's CUDA torch win again,
-        # rather than silently paying the install time and disk back. sed, not
-        # `grep -q`: under `pipefail` an early-exiting grep SIGPIPEs pip and
-        # the guard fires on its own plumbing instead of on the version.
-        torch_version="$(pip show torch | sed -n 's/^Version: //p')"
-        case "$torch_version" in
-          *+cpu) echo "torch $torch_version" ;;
-          *)
-            echo "::error::torch is $torch_version, not a +cpu build; the CUDA wheels are back."
-            exit 1
-            ;;
-        esac
+        # PixlStash runs every model on ONNX Runtime and needs no PyTorch.
+        # Fail if a dependency ever brings any of it back: it is gigabytes on
+        # every runner and every user's disk. The check fails closed: anything
+        # but a clean "not installed" for each package stops the job.
+        python - <<'PY'
+        import importlib.metadata as metadata
+
+        found = []
+        for name in ("torch", "torchvision", "triton", "transformers", "accelerate"):
+            try:
+                found.append(f"{name} {metadata.version(name)}")
+            except metadata.PackageNotFoundError:
+                continue
+        if found:
+            print(f"::error::{', '.join(found)} installed; a dependency pulls PyTorch in again.")
+            raise SystemExit(1)
+        PY
 
     - name: Restore the HuggingFace model cache
       uses: ./.github/actions/model-cache

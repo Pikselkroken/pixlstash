@@ -16,11 +16,7 @@ import shutil
 import stat
 import tempfile
 import time
-
-try:
-    import tomllib
-except ImportError:  # Python < 3.11
-    import tomli as tomllib
+import tomllib
 import zipfile
 from io import BytesIO
 

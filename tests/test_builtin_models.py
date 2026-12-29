@@ -858,10 +858,13 @@ def test_our_own_downloaders_repos_are_facts_not_guesses():
     from pixlstash.services.model_features import OUR_REPOS, feature_for_repo
     from pixlstash.tagger_plugins.wd14 import WD14_HF_REPO
     from pixlstash.tagger_plugins.pixlstash_tagger import PIXLSTASH_TAGGER_HF_REPO
+    from pixlstash.tagger_plugins.joycaption import GGUF_REPO
 
     assert WD14_HF_REPO in OUR_REPOS
     assert PIXLSTASH_TAGGER_HF_REPO in OUR_REPOS
+    assert GGUF_REPO in OUR_REPOS
     assert feature_for_repo(_repo(WD14_HF_REPO)) == "tagger"
+    assert feature_for_repo(_repo(GGUF_REPO)) == "captioner"
 
 
 def test_a_base_model_in_the_shipped_table_needs_no_guess():
@@ -968,15 +971,15 @@ def test_the_clip_the_embedder_loads_is_both_encoder_and_scorer_backbone():
     the result twice: as the search embedding and as the aesthetic predictor's
     input. Deleting the repo stops search AND quality scores.
 
-    The repo id is pinned against the two constants that choose the model, so a
-    switch to another CLIP cannot leave this entry quietly naming the old one.
-    `open_clip` itself is not imported: it pulls torch, and the pin is a string
-    fact rather than a resolution.
+    The repo id is pinned against the constant the service loads from, and
+    that against the two names the rest of the app reports, so a switch to
+    another CLIP cannot leave this entry quietly naming the old one.
     """
     from pixlstash.services.model_features import OUR_REPOS, features_for_repo
     from pixlstash.tagger_plugins.clip_service import (
         CLIP_MODEL_NAME,
         CLIP_MODEL_WEIGHTS,
+        CLIP_ONNX_REPO,
     )
 
     named = [
@@ -984,7 +987,7 @@ def test_the_clip_the_embedder_loads_is_both_encoder_and_scorer_backbone():
         for repo_id, caps in OUR_REPOS.items()
         if "scorer" in caps and "search" in caps
     ]
-    assert len(named) == 1, "exactly one cached repo is the embedder's CLIP"
+    assert named == [CLIP_ONNX_REPO], "exactly one cached repo is the embedder's CLIP"
     repo_id = named[0].lower().replace("_", "-")
     assert CLIP_MODEL_NAME.lower() in repo_id
     assert CLIP_MODEL_WEIGHTS.lower().replace("_", "-") in repo_id
@@ -1050,13 +1053,13 @@ def test_declaring_a_cache_writes_the_whole_capability_set(
     primary label so the Kind column and the curation verbs are unchanged."""
     _hf_cache(
         monkeypatch,
-        ("florence-community/Florence-2-base", "SmilingWolf/wd-convnext-tagger-v3"),
+        ("onnx-community/Florence-2-base", "SmilingWolf/wd-convnext-tagger-v3"),
     )
     folder_id = declare_huggingface_cache(server_hub, str(tmp_path))
     assert folder_id is not None
 
     assert _capabilities_by_name(server_hub, folder_id) == {
-        "florence-community/Florence-2-base": ["captioner", "detector"],
+        "onnx-community/Florence-2-base": ["captioner", "detector"],
         "SmilingWolf/wd-convnext-tagger-v3": ["tagger"],
     }
     kinds = {
@@ -1068,7 +1071,7 @@ def test_declaring_a_cache_writes_the_whole_capability_set(
             (folder_id,),
         )
     }
-    assert kinds["florence-community/Florence-2-base"] == "captioner"
+    assert kinds["onnx-community/Florence-2-base"] == "captioner"
 
 
 def test_a_capability_the_declaration_drops_stops_being_listed(
@@ -1080,10 +1083,10 @@ def test_a_capability_the_declaration_drops_stops_being_listed(
     does, so the leak would be permanent rather than rare."""
     from pixlstash.services import builtin_caches
 
-    _hf_cache(monkeypatch, ("florence-community/Florence-2-base",))
+    _hf_cache(monkeypatch, ("onnx-community/Florence-2-base",))
     folder_id = declare_huggingface_cache(server_hub, str(tmp_path))
     assert _capabilities_by_name(server_hub, folder_id) == {
-        "florence-community/Florence-2-base": ["captioner", "detector"]
+        "onnx-community/Florence-2-base": ["captioner", "detector"]
     }
 
     # The same repo, now classified as serving one feature.
@@ -1092,7 +1095,7 @@ def test_a_capability_the_declaration_drops_stops_being_listed(
     )
     assert declare_huggingface_cache(server_hub, str(tmp_path)) == folder_id
     assert _capabilities_by_name(server_hub, folder_id) == {
-        "florence-community/Florence-2-base": ["captioner"]
+        "onnx-community/Florence-2-base": ["captioner"]
     }
 
 
@@ -1121,7 +1124,7 @@ def test_only_the_repos_pixlstash_fetches_are_declared_as_engines(
     _hf_cache(
         monkeypatch,
         (
-            "florence-community/Florence-2-base",  # ours
+            "onnx-community/Florence-2-base",  # ours
             "Qwen/Qwen-Image",  # theirs, and a known base model
             "krea/Krea-2-Raw",  # theirs, and nothing recognises it
         ),
@@ -1129,7 +1132,7 @@ def test_only_the_repos_pixlstash_fetches_are_declared_as_engines(
     folder_id = declare_huggingface_cache(server_hub, str(tmp_path))
 
     assert _file_kinds_by_name(server_hub, folder_id) == {
-        "florence-community/Florence-2-base": FILE_ENGINE,
+        "onnx-community/Florence-2-base": FILE_ENGINE,
         # Classified off the repo, which for a known base model is a real
         # answer...
         "Qwen/Qwen-Image": FILE_CHECKPOINT,
@@ -1204,7 +1207,7 @@ def test_our_own_engines_are_still_the_declaration_to_state(
     """The other side of the same rule, and the reason it is keyed on OUR_REPOS
     rather than dropped. PixlStash's own captioner is ours: the row says what we
     say, and a rename would make the shelf lie about a file we load by path."""
-    _hf_cache(monkeypatch, ("florence-community/Florence-2-base",))
+    _hf_cache(monkeypatch, ("onnx-community/Florence-2-base",))
     folder_id = declare_huggingface_cache(server_hub, str(tmp_path))
     model_id = server_hub.fetchone(
         "SELECT model_id FROM model_file WHERE model_folder_id = ?", (folder_id,)
@@ -1224,7 +1227,7 @@ def test_our_own_engines_are_still_the_declaration_to_state(
     )
     assert row["file_kind"] == FILE_ENGINE
     assert row["kind"] == "captioner"
-    assert row["display_name"] == "florence-community/Florence-2-base"
+    assert row["display_name"] == "onnx-community/Florence-2-base"
 
 
 def test_forgetting_a_model_takes_its_capabilities_with_it(server_hub, tmp_path):
@@ -1269,7 +1272,7 @@ def test_re_declaring_an_unchanged_set_writes_nothing(
     """
     _hf_cache(
         monkeypatch,
-        ("florence-community/Florence-2-base", "SmilingWolf/wd-convnext-tagger-v3"),
+        ("onnx-community/Florence-2-base", "SmilingWolf/wd-convnext-tagger-v3"),
     )
     folder_id = declare_huggingface_cache(server_hub, str(tmp_path))
     assert folder_id is not None

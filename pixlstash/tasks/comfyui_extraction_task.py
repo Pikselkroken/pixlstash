@@ -239,6 +239,24 @@ class ComfyUIExtractionTask(BaseTask):
 
         def persist(session: Session, rows: list[tuple]):
             vanished: list[str] = []
+            # The batch's pictures and generations in one query each, before
+            # anything changes. A `session.get` per picture autoflushed the
+            # picture before it: a SELECT and a flush per row, with the flush
+            # hooks, twice for a picture with a generation. Each statement
+            # lets go of the GIL and waits to get it back, which made this
+            # write take seconds under load while every other write queued
+            # behind it.
+            ids = [row[0] for row in rows]
+            pictures = {
+                pic.id: pic
+                for pic in session.exec(select(Picture).where(Picture.id.in_(ids)))
+            }
+            generations = {
+                gen.picture_id: gen
+                for gen in session.exec(
+                    select(Generation).where(Generation.picture_id.in_(ids))
+                )
+            }
             for (
                 pid,
                 pos_prompt,
@@ -247,7 +265,7 @@ class ComfyUIExtractionTask(BaseTask):
                 clear_embedding,
                 write_comfyui,
             ) in rows:
-                db_pic = session.get(Picture, pid)
+                db_pic = pictures.get(pid)
                 if db_pic is None:
                     # Destroyed while its file was being read. Its delete queued
                     # the cascade already, but that may have run before the
@@ -310,7 +328,7 @@ class ComfyUIExtractionTask(BaseTask):
                             (db_pic.run_workflow_id, db_pic.workflow_structural_hash)
                         )
                     if db_pic.workflow_instance_hash is not None:
-                        generation = session.get(Generation, pid)
+                        generation = generations.get(pid)
                         if generation is None:
                             session.add(Generation(picture_id=pid, seed=seed))
                         elif seed is not None:

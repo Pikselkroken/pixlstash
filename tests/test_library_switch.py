@@ -1195,6 +1195,7 @@ def test_a_switched_vault_is_built_like_a_started_one(server, tmp_path):
         assert after._disable_background_workers == before._disable_background_workers
         assert after._force_cpu == before._force_cpu
         assert after._insightface_model_pack == before._insightface_model_pack
+        assert after._cpu_int8 == before._cpu_int8
         assert after.auth_service is server.auth
     finally:
         server.library_switch.switch_to(original.uuid)

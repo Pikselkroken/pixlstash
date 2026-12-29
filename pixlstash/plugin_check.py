@@ -758,12 +758,11 @@ def _run_over_image(
         except Exception as exc:
             return None, [f"needs_download() raised {type(exc).__name__}: {exc}"]
 
-    # Outside the window: picking a device imports torch, which loads its own
-    # native libraries, and that is the checker's doing rather than the
-    # plugin's.
+    # Outside the window: picking a device reads the GPU drivers (NVML), and
+    # that is the checker's doing rather than the plugin's.
     device = _device() if wants_device else None
 
-    # Also outside the window, and for the same reason: it probes torch.
+    # Also outside the window, and for the same reason: it reads the host.
     configure_metal_model_loading()
 
     with recorder.watch("--image run"):
@@ -801,16 +800,10 @@ def _device() -> str:
     :meth:`InferenceEngine.create` reaches, so the checker cannot tell a plugin
     author "cpu" while the server would have handed their plugin a GPU.
 
-    Falls back to ``"cpu"`` if torch cannot be reached at all, which is not a
-    guess about the machine so much as a way of getting out of torch's way: a
-    plugin that needs a device needs torch too, and its own ``init()`` is
-    moments away and will say so in terms of its own dependency. Failing here
-    instead would replace that message with a traceback out of the checker,
-    about a library the plugin author may not even import directly.
+    ``"cpu"`` where the host has no GPU the drivers report. A plugin that
+    needs a library for its device, torch for one, imports it in its own
+    ``init()``, which says so in terms of its own dependency.
     """
-    # resolve_device imports torch lazily, for the same reason this function
-    # used to: torch is seconds of start-up and every other verb in this CLI -
-    # including `plugins test` without --image - runs without it. It also owns
-    # the "torch cannot be reached" case, logging the cause rather than
-    # swallowing it, so the fallback described above still holds.
+    # resolve_device reads the host without importing any ML library, so every
+    # verb in this CLI stays fast.
     return resolve_device()

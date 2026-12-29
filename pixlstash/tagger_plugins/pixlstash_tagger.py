@@ -1,7 +1,9 @@
 """Custom (anomaly) tagger service for PixlStash.
 
-Wraps the PixlStash anomaly-detection ConvNext model that generates quality
-and content tags beyond what WD14 covers.
+Wraps the PixlStash anomaly tagger, a DINOv3 ViT-B/16 with a linear head that
+gives quality and content tags beyond what WD14 covers. It runs on ONNX
+Runtime as a graph built from the checkpoint's own weights
+(``pixlstash.inference.graphs.dinov3``).
 """
 
 from __future__ import annotations
@@ -20,19 +22,25 @@ import numpy as np
 from PIL import Image
 
 if TYPE_CHECKING:  # annotations only - see the function-local import note below
-    from torchvision import transforms
+    from pixlstash.inference.graphs.dinov3 import Dinov3Tagger
 
+from pixlstash.inference.vram_budget import ORT_ARENA_SHARE, VramBudget
 from pixlstash.tagger_plugins.base import TagResult, TaggerPlugin
-from pixlstash.utils.accelerator import is_accelerated, supports_fp16
+from pixlstash.utils.accelerator import (
+    ShapeCompileError,
+    coreml_cache_dir,
+    is_accelerated,
+    onnx_execution_providers,
+    runs_on_cpu,
+)
 from pixlstash.utils.image_processing.orientation import exif_transposed
-from pixlstash.utils.model_utils import MODEL_CONSTRUCTION_LOCK
 from pixlstash.utils.service.caption_utils import naturalize_tags, sanitise_tag
 from pixlstash.utils.vram_utils import empty_device_cache, is_vram_oom
 
-# ML imports (torch / torchvision) are deliberately FUNCTION-LOCAL throughout
-# this module. They cost seconds to import, and this module sits on the API
-# server's import path - so importing them at module scope would make server
-# startup and every single test pay that cost before doing any work.
+# ML imports (onnx, onnxruntime, safetensors and the graph module that needs
+# them) are deliberately FUNCTION-LOCAL throughout this module. This module
+# sits on the API server's import path, so importing them at module scope
+# would make server startup and every test pay for them before doing any work.
 
 logger = logging.getLogger(__name__)
 
@@ -121,65 +129,6 @@ PIXLSTASH_ANOMALY_MAX_BOXES = 5
 PIXLSTASH_ANOMALY_HEATMAP_SIZE = 256
 
 
-def _build_dinov3_tagger(config_path: str, num_labels: int):
-    """Build the DINOv3 ViT-B/16 tagger with the trainer's module layout.
-
-    The state-dict keys (``features.embeddings.*``, ``features.model.layer.N.*``,
-    ``classifier.{0,2}.*``) are pixltagger's, so a checkpoint loads strictly.
-    The head reads ``[CLS, mean patch token]``; the ``Identity`` keeps the
-    linear layer at index 2 where the trainer's dropout slot was.
-
-    Args:
-        config_path: The ``dinov3_config.json`` shipped beside the weights.
-        num_labels: Width of the output layer.
-
-    Returns:
-        An untrained ``torch.nn.Module``; the caller loads the weights.
-    """
-    import torch
-    from transformers import DINOv3ViTConfig, DINOv3ViTModel
-
-    class DINOv3Tagger(torch.nn.Module):
-        def __init__(self) -> None:
-            super().__init__()
-            config = DINOv3ViTConfig.from_json_file(config_path)
-            self.features = DINOv3ViTModel(config)
-            # CLS + register tokens precede the patch tokens.
-            self.skip_tokens = 1 + config.num_register_tokens
-            self.patch_size = config.patch_size
-            width = 2 * config.hidden_size
-            self.classifier = torch.nn.Sequential(
-                torch.nn.LayerNorm(width),
-                torch.nn.Identity(),
-                torch.nn.Linear(width, num_labels),
-            )
-
-        def forward(self, x):
-            out = self.features(pixel_values=x)
-            patches = out.last_hidden_state[:, self.skip_tokens :]
-            return self.classifier(torch.cat([out.pooler_output, patches.mean(1)], 1))
-
-    return DINOv3Tagger()
-
-
-def _vit_patch_tokens_to_nchw(tokens, skip_tokens: int, image_hw, patch_size: int):
-    """Turn ViT tokens ``(N, skip + h*w, C)`` into a ``(N, C, h, w)`` map.
-
-    Args:
-        tokens: The encoder's output tokens, CLS and registers first.
-        skip_tokens: How many leading non-patch tokens to drop.
-        image_hw: The input's ``(height, width)`` in pixels.
-        patch_size: The ViT's patch side in pixels.
-
-    Patch tokens are row-major over the grid (the patch embedding flattens
-    ``(h, w)``), so row ``r``, column ``c`` is token ``skip + r * w + c``.
-    """
-    grid_h, grid_w = image_hw[0] // patch_size, image_hw[1] // patch_size
-    patches = tokens[:, skip_tokens:]
-    n, _, channels = patches.shape
-    return patches.reshape(n, grid_h, grid_w, channels).permute(0, 3, 1, 2)
-
-
 class UnknownAnomalyLabel(ValueError):
     """Raised when a requested anomaly label is not known to the tagger model."""
 
@@ -196,6 +145,9 @@ class PixlStashTaggerService:
             checkpoint, meta.json, and revision sidecar are constructed
             internally from ``model_dir`` and this class's filename constants.
         batch_size_fn: Callable that returns the current batch size cap.
+        cpu_int8: On the CPU, run the int8 graph: 1.3 times faster and a
+            quarter of the weights' memory, at the cost of a few tags near
+            their thresholds changing. See ``build_int8_tagger``.
     """
 
     def __init__(
@@ -203,13 +155,14 @@ class PixlStashTaggerService:
         device: str,
         model_dir: str,
         batch_size_fn: Callable[[], int],
+        cpu_int8: bool = True,
     ) -> None:
-        import torch
-
         self._device = device
+        self._cpu_int8 = cpu_int8
         # What ``unload`` puts back: an out-of-memory error moves ``_device``
-        # to the CPU, and the next load would otherwise stay there. The load
-        # sets ``_dtype`` from the device, so that needs no restoring.
+        # to the CPU, and the next load would otherwise stay there. A graph
+        # the provider refused (``ShapeCompileError``) sets it to the CPU too:
+        # the next load would be refused the same way, after the same compile.
         self._configured_device = device
         self._model_path = os.path.join(model_dir, PIXLSTASH_TAGGER_FILENAME)
         self._meta_path = os.path.join(model_dir, PIXLSTASH_TAGGER_META_FILENAME)
@@ -219,18 +172,11 @@ class PixlStashTaggerService:
         self._image_size_quality_crop = PIXLSTASH_TAGGER_IMAGE_SIZE_QUALITY_CROP
         self._batch_size_fn = batch_size_fn
         # Model state - populated by init()
-        self._model = None
+        self._model: Dinov3Tagger | None = None
         self._arch: str | None = None
         self._labels: list | None = None
         self._label_to_idx: dict | None = None
         self._label_thresholds: dict[str, float] = {}
-        self._transform = None
-        self._transform_cache: dict[int, transforms.Compose] = {}
-        self._dtype = torch.float32
-        # Serialises Grad-CAM localisation runs. The CAM needs gradients in
-        # fp32, so it briefly upcasts the shared model; the lock keeps two
-        # localisations from racing on that upcast/restore (see localize_anomaly).
-        self._localize_lock = threading.Lock()
         # Serialises loading against unloading. ``aggressive_unload`` runs from
         # the idle sweep and from shutdown, neither of which knows a load is in
         # flight, and dropping the model mid-load frees device memory the loader
@@ -256,11 +202,7 @@ class PixlStashTaggerService:
 
     def is_loaded(self) -> bool:
         """Return True when the model is ready for inference."""
-        return (
-            self._model is not None
-            and self._labels is not None
-            and self._transform is not None
-        )
+        return self._model is not None and self._labels is not None
 
     def version(self) -> int:
         """Return the version integer from the loaded PixlStash tagger meta.json.
@@ -399,8 +341,6 @@ class PixlStashTaggerService:
 
     def _init_locked(self) -> None:
         """Do the load. The caller must hold ``_load_lock``."""
-        import torch
-
         if not os.path.exists(self._model_path):
             raise FileNotFoundError(
                 f"PixlStash tagger checkpoint not found: {self._model_path}"
@@ -415,9 +355,37 @@ class PixlStashTaggerService:
         arch = meta.get("arch", "convnext_base")
         if not labels:
             raise ValueError("PixlStash tagger metadata missing labels list.")
-        from safetensors.torch import load_file
-
-        state_dict = load_file(self._model_path, device=str(self._device))
+        if arch != PIXLSTASH_TAGGER_DINOV3_ARCH:
+            # The ConvNeXt taggers predate the pinned revision, which the
+            # downloader replaces them with. Nothing else can run them.
+            raise ValueError(
+                f"Unsupported PixlStash tagger arch {arch!r} in {self._meta_path}; "
+                "download the tagger again."
+            )
+        if not os.path.exists(self._config_path):
+            raise FileNotFoundError(
+                f"PixlStash tagger DINOv3 config not found: {self._config_path}"
+            )
+        try:
+            model = self._build_model(self._device)
+        except ShapeCompileError as exc:
+            if not is_accelerated(self._device):
+                raise
+            # The tagger stays on: the CPU runs it, slower. Logged with the
+            # provider's own message, which names what it refused.
+            logger.warning(
+                "PixlStash tagger could not be built for %s; running it on the "
+                "CPU instead: %s",
+                self._device,
+                exc,
+            )
+            self._device = self._configured_device = "cpu"
+            model = self._build_model("cpu")
+        if model.num_labels != len(labels):
+            raise ValueError(
+                f"PixlStash tagger checkpoint has {model.num_labels} outputs but "
+                f"its metadata lists {len(labels)} labels."
+            )
         self._labels = labels
         self._label_to_idx = {label: i for i, label in enumerate(labels)}
         self._label_thresholds = {
@@ -428,38 +396,8 @@ class PixlStashTaggerService:
                 "Loaded per-label thresholds for %d labels from meta.json",
                 len(self._label_thresholds),
             )
-        if arch == PIXLSTASH_TAGGER_DINOV3_ARCH and not os.path.exists(
-            self._config_path
-        ):
-            raise FileNotFoundError(
-                f"PixlStash tagger DINOv3 config not found: {self._config_path}"
-            )
-        # Built under the process-wide lock; see MODEL_CONSTRUCTION_LOCK.
-        with MODEL_CONSTRUCTION_LOCK:
-            self._model = self._build_model(arch, len(labels))
         self._arch = arch
-        # Normalise dtype first: safetensors weights may be FP16 while the
-        # freshly-built classifier head is FP32.  Cast everything to FP32,
-        # load the state dict (now a consistent dtype), then promote to FP16
-        # on an accelerator.  CPU always stays FP32.
-        #
-        # On CUDA fp16 buys speed. On MPS it buys *headroom* - on the ConvNeXt
-        # tagger it measured tag-identical to fp32 and to the CPU, no
-        # measurable speed change, and ~45 % less device memory at the same
-        # batch - which on unified memory is the thing that keeps a batch from
-        # taking the machine with it. The DINOv3 ViT is tag-identical in fp16
-        # on CUDA; its MPS parity is not yet measured.
-        self._model.float()
-        self._model.load_state_dict(state_dict)
-        self._model.to(self._device)
-        if supports_fp16(self._device):
-            self._model.half()
-            self._dtype = torch.float16
-        else:
-            self._dtype = torch.float32
-        self._model.eval()
-        self._transform_cache = {}
-        self._transform = self._build_transform(self._image_size_full)
+        self._model = model
 
     def init_or_cpu_fallback(self) -> bool:
         """Load the model, falling back to CPU on OOM.
@@ -495,65 +433,53 @@ class PixlStashTaggerService:
             return False
 
     def reload_on_cpu(self) -> bool:
-        """Move the already-loaded model to CPU, freeing GPU memory.
+        """Rebuild the session on the CPU, freeing GPU memory.
 
-        Holds the load lock for the same reason :meth:`init` does: the move and
-        dtype conversion rewrite the model in place, and an ``unload`` landing
-        halfway through would free memory the conversion is still using.
+        Holds the load lock for the same reason :meth:`init` does: an
+        ``unload`` landing halfway through would leave a half-built model.
 
         Returns:
-            True on success, False if the move failed.
+            True on success, False if the CPU session could not be built.
         """
-        import torch
-
         logger.warning("PixlStash tagger GPU inference failed; reloading on CPU...")
         with self._load_lock:
-            return self._reload_on_cpu_locked(torch)
-
-    def _reload_on_cpu_locked(self, torch) -> bool:
-        """Do the CPU reload. The caller must hold ``_load_lock``."""
-        try:
-            if self._model is not None:
-                # Move to CPU *before* converting dtype so that the FP16→FP32
-                # conversion does not allocate extra VRAM (which could itself
-                # OOM and leave the model in a partially-converted mixed-dtype
-                # state on GPU, causing every subsequent inference to fail).
-                self._model.to("cpu")
-                self._model.float()
             previous_device = self._device
+            # Drop the GPU session first, so its memory is free for whatever
+            # runs next even while the CPU session is being built.
+            self._model = None
             self._device = "cpu"
-            self._dtype = torch.float32
-            # Release the accelerator's cache, not CUDA's specifically: this is
-            # the recovery path, and on MPS the old code freed nothing at all,
-            # so the retry met the same full device it had just failed on.
-            empty_device_cache()
+            empty_device_cache(previous_device)
+            try:
+                self._model = self._build_model("cpu")
+            except Exception as cpu_error:
+                logger.error(
+                    "Failed to reload PixlStash tagger on CPU from %s: %s",
+                    previous_device,
+                    cpu_error,
+                    exc_info=True,
+                )
+                self._unload_locked()
+                return False
             logger.debug("PixlStash tagger reloaded on CPU from %s", previous_device)
             return True
-        except Exception as cpu_error:
-            # If the move to CPU itself failed, unload the model entirely so it
-            # is not left in a partially-converted, unrunnable state.
-            logger.error(
-                "Failed to reload PixlStash tagger on CPU: %s",
-                cpu_error,
-                exc_info=True,
-            )
-            self.unload()
-            return False
 
     def unload(self) -> None:
-        """Release model memory and clear the transform cache.
+        """Release model memory.
 
         Waits for an in-flight load rather than dropping the model underneath
         it, which would free device memory the loader is still writing into.
         """
         with self._load_lock:
-            self._model = None
-            self._arch = None
-            self._labels = None
-            self._label_to_idx = None
-            self._transform = None
-            self._transform_cache = {}
-            self._device = self._configured_device
+            self._unload_locked()
+
+    def _unload_locked(self) -> None:
+        """Drop the model and its labels. The caller must hold ``_load_lock``."""
+        self._model = None
+        self._arch = None
+        self._labels = None
+        self._label_to_idx = None
+        # The next load tries the configured device again; see __init__.
+        self._device = self._configured_device
 
     # ------------------------------------------------------------------ #
     # Inference
@@ -581,81 +507,24 @@ class PixlStashTaggerService:
         Returns:
             Dict mapping key to list of tags above threshold, naturalized.
         """
-        import torch
-
         if not items:
             return {}
         if self._model is None or self._labels is None:
             logger.warning("PixlStash tagger model is None; skipping tag_items.")
             return {}
 
-        tag_threshold = (
-            float(threshold)
-            if threshold is not None and float(threshold) > 0
-            else PIXLSTASH_TAGGER_DEFAULT_THRESHOLD
-        )
-        if image_size is None:
-            image_size = self._image_size_full
-        transform = self._get_transform(image_size)
-
+        tag_threshold = self._tag_threshold(threshold)
         logger.debug(
             "Performing custom tagging (%s) on %d items...",
             pass_name,
             len(items),
         )
-        batch_size = self._batch_size_fn()
         results = {}
-        for batch_start in range(0, len(items), batch_size):
-            if stop_event is not None and stop_event.is_set():
-                logger.info("Tagging interrupted by stop event.")
-                break
-            batch = items[batch_start : batch_start + batch_size]
-            batch_paths = []
-            batch_tensors = []
-            for path, image in batch:
-                try:
-                    batch_tensors.append(transform(image))
-                    batch_paths.append(path)
-                except Exception as e:
-                    logger.error(
-                        "PixlStash tagger failed to preprocess %s: %s", path, e
-                    )
-            if not batch_tensors:
-                continue
-            inputs = torch.stack(batch_tensors)
-            device = self._device
-            try:
-                inputs = inputs.to(device=device, dtype=self._dtype)
-                with torch.inference_mode():
-                    logits = self._model(inputs)
-                    probs = torch.sigmoid(logits).cpu().numpy()
-            except Exception as exc:
-                if is_vram_oom(exc) and is_accelerated(device):
-                    logger.warning(
-                        "PixlStash tagger CUDA OOM; falling back to CPU for this run."
-                    )
-                    if self.reload_on_cpu():
-                        logger.warning("PixlStash tagger is now running on CPU.")
-                        inputs = inputs.to(device="cpu", dtype=torch.float32)
-                        with torch.inference_mode():
-                            logits = self._model(inputs)
-                            probs = torch.sigmoid(logits).cpu().numpy()
-                    else:
-                        logger.error("PixlStash tagger CPU fallback failed.")
-                        break
-                else:
-                    logger.error("PixlStash tagger inference failed: %s", exc)
-                    break
+        for batch_paths, probs in self._probability_batches(
+            items, image_size, stop_event, "PixlStash tagger"
+        ):
             for path, prob in zip(batch_paths, probs):
-                tag_probs = []
-                for label, p in zip(self._labels, prob):
-                    base = self._label_thresholds.get(label, tag_threshold)
-                    per_label_threshold = max(0.01, base + threshold_offset)
-                    if p >= per_label_threshold:
-                        tag_probs.append((label, float(p)))
-                all_tags_sorted = sorted(tag_probs, key=lambda x: x[1], reverse=True)
-                results[path] = [tag for tag, _ in all_tags_sorted]
-
+                results[path] = self._thresholded(prob, tag_threshold, threshold_offset)
         return naturalize_tags(results)
 
     def tag_and_score_items(
@@ -671,7 +540,7 @@ class PixlStashTaggerService:
         """Run the PixlStash tagger once and return both thresholded tags and raw scores.
 
         Identical to calling ``tag_items`` followed by ``score_items`` on the
-        same batch, but runs the GPU forward pass only once.
+        same batch, but runs the forward pass only once.
 
         Args:
             items: List of ``(key, PIL.Image)`` pairs.
@@ -687,8 +556,6 @@ class PixlStashTaggerService:
             - ``tags_by_key``: ``{key: [tag, ...]}`` thresholded and naturalized.
             - ``scores_by_key``: ``{key: {natural_label: float}}`` raw scores.
         """
-        import torch
-
         if not items:
             return {}, {}
         if self._model is None or self._labels is None:
@@ -697,84 +564,22 @@ class PixlStashTaggerService:
             )
             return {}, {}
 
-        tag_threshold = (
-            float(threshold)
-            if threshold is not None and float(threshold) > 0
-            else PIXLSTASH_TAGGER_DEFAULT_THRESHOLD
-        )
-        if image_size is None:
-            image_size = self._image_size_full
-        transform = self._get_transform(image_size)
-
+        tag_threshold = self._tag_threshold(threshold)
         logger.debug(
             "Performing custom tagging+scoring (%s) on %d items...",
             pass_name,
             len(items),
         )
-        batch_size = self._batch_size_fn()
         tags_results: dict = {}
         scores_results: dict = {}
-
-        for batch_start in range(0, len(items), batch_size):
-            if stop_event is not None and stop_event.is_set():
-                logger.info("Tagging interrupted by stop event.")
-                break
-            batch = items[batch_start : batch_start + batch_size]
-            batch_paths = []
-            batch_tensors = []
-            for path, image in batch:
-                try:
-                    batch_tensors.append(transform(image))
-                    batch_paths.append(path)
-                except Exception as e:
-                    logger.error(
-                        "PixlStash tagger failed to preprocess %s: %s", path, e
-                    )
-            if not batch_tensors:
-                continue
-            inputs = torch.stack(batch_tensors)
-            device = self._device
-            dtype = self._dtype
-            try:
-                inputs = inputs.to(device=device, dtype=dtype)
-                with torch.inference_mode():
-                    logits = self._model(inputs)
-                    probs = torch.sigmoid(logits).float().cpu().numpy()
-            except Exception as exc:
-                if is_vram_oom(exc) and is_accelerated(device):
-                    logger.warning(
-                        "PixlStash tagger CUDA OOM; falling back to CPU for this run."
-                    )
-                    if self.reload_on_cpu():
-                        logger.warning("PixlStash tagger is now running on CPU.")
-                        self._dtype = torch.float32
-                        inputs = inputs.to(device="cpu", dtype=torch.float32)
-                        with torch.inference_mode():
-                            logits = self._model(inputs)
-                            probs = torch.sigmoid(logits).float().cpu().numpy()
-                    else:
-                        logger.error("PixlStash tagger CPU fallback failed.")
-                        break
-                else:
-                    logger.error("PixlStash tagger inference failed: %s", exc)
-                    break
+        for batch_paths, probs in self._probability_batches(
+            items, image_size, stop_event, "PixlStash tagger"
+        ):
             for path, prob in zip(batch_paths, probs):
-                tag_probs = []
-                scores: dict = {}
-                for label, p in zip(self._labels, prob):
-                    p_f = float(p)
-                    base = self._label_thresholds.get(label, tag_threshold)
-                    per_label_threshold = max(0.01, base + threshold_offset)
-                    if p_f >= per_label_threshold:
-                        tag_probs.append((label, p_f))
-                    if p_f >= min_confidence:
-                        natural = sanitise_tag(label)
-                        if natural:
-                            scores[natural] = p_f
-                all_tags_sorted = sorted(tag_probs, key=lambda x: x[1], reverse=True)
-                tags_results[path] = [tag for tag, _ in all_tags_sorted]
-                scores_results[path] = scores
-
+                tags_results[path] = self._thresholded(
+                    prob, tag_threshold, threshold_offset
+                )
+                scores_results[path] = self._scores(prob, min_confidence)
         return naturalize_tags(tags_results), scores_results
 
     def tag_quality_crop_items(
@@ -855,64 +660,16 @@ class PixlStashTaggerService:
         Returns:
             Dict mapping path to ``{label: confidence}`` for each kept label.
         """
-        import torch
-
         if not items:
             return {}
         if self._model is None or self._labels is None:
             return {}
-        if image_size is None:
-            image_size = self._image_size_full
-        transform = self._get_transform(image_size)
-
-        batch_size = self._batch_size_fn()
         results: dict[str, dict[str, float]] = {}
-        for batch_start in range(0, len(items), batch_size):
-            if stop_event is not None and stop_event.is_set():
-                break
-            batch = items[batch_start : batch_start + batch_size]
-            batch_paths = []
-            batch_tensors = []
-            for path, image in batch:
-                try:
-                    batch_tensors.append(transform(image))
-                    batch_paths.append(path)
-                except Exception as exc:
-                    logger.error("Custom scorer failed to preprocess %s: %s", path, exc)
-            if not batch_tensors:
-                continue
-            inputs = torch.stack(batch_tensors)
-            device = self._device
-            try:
-                inputs = inputs.to(device=device, dtype=self._dtype)
-                with torch.inference_mode():
-                    logits = self._model(inputs)
-                    probs = torch.sigmoid(logits).cpu().numpy()
-            except Exception as exc:
-                if is_vram_oom(exc) and is_accelerated(device):
-                    logger.warning(
-                        "Custom scorer CUDA OOM; falling back to CPU for this batch."
-                    )
-                    if self.reload_on_cpu():
-                        inputs = inputs.to(device="cpu", dtype=torch.float32)
-                        with torch.inference_mode():
-                            logits = self._model(inputs)
-                            probs = torch.sigmoid(logits).cpu().numpy()
-                    else:
-                        logger.error("Custom scorer CPU fallback failed.")
-                        break
-                else:
-                    logger.error("Custom scorer inference failed: %s", exc)
-                    break
+        for batch_paths, probs in self._probability_batches(
+            items, image_size, stop_event, "Custom scorer"
+        ):
             for path, prob in zip(batch_paths, probs):
-                scores: dict[str, float] = {}
-                for label, p in zip(self._labels, prob):
-                    p_f = float(p)
-                    if p_f >= min_confidence:
-                        natural = sanitise_tag(label)
-                        if natural:
-                            scores[natural] = p_f
-                results[path] = scores
+                results[path] = self._scores(prob, min_confidence)
         return results
 
     def resolve_label_index(self, label: str) -> int | None:
@@ -942,19 +699,16 @@ class PixlStashTaggerService:
     def localize_anomaly(self, pil_image: Image.Image, label: str) -> dict:
         """Locate an anomaly label in an image via Grad-CAM (approximate).
 
-        Runs a single Grad-CAM pass on the backbone's last feature map for the
-        given label and derives an APPROXIMATE bounding box plus a colourised heatmap
-        overlay. Intended as a "zoom to the anomaly" UI hint, not precise
-        detection. When the activation is too spread out (a global or surface
-        defect), the result is flagged diffuse with no box or heatmap.
+        Runs a single Grad-CAM pass on the final layer norm's patch tokens for
+        the given label and derives an APPROXIMATE bounding box plus a
+        colourised heatmap overlay. Intended as a "zoom to the anomaly" UI hint,
+        not precise detection. When the activation is too spread out (a global
+        or surface defect), the result is flagged diffuse with no box or
+        heatmap.
 
-        Grad-CAM needs gradients, so this runs OUTSIDE ``torch.inference_mode``
-        and forces fp32: the CUDA model is kept in fp16 for the hot tagging
-        path, which yields NaN gradients. To stay correct without permanently
-        mutating the shared model, the model is temporarily upcast to fp32 for
-        the CAM and its original dtype is restored in a ``finally`` block. A
-        per-service lock serialises localisation calls so two of them never race
-        on that upcast/restore.
+        The gradient is worked out in closed form from the head's weights (see
+        ``pixlstash.inference.graphs.dinov3``), so this is one forward pass on
+        the shared session and changes nothing on it.
 
         Args:
             pil_image: The source image (any mode; converted to RGB).
@@ -977,9 +731,7 @@ class PixlStashTaggerService:
         if label_idx is None:
             raise UnknownAnomalyLabel(label)
 
-        rgb_image = pil_image.convert("RGB")
-        with self._localize_lock:
-            cam = self._compute_gradcam(rgb_image, label_idx)
+        cam = self._compute_gradcam(pil_image.convert("RGB"), label_idx)
 
         boxes, diffuse = self._boxes_from_cam(cam)
         if diffuse or not boxes:
@@ -994,118 +746,185 @@ class PixlStashTaggerService:
     # Private helpers
     # ------------------------------------------------------------------ #
 
-    def _build_model(self, arch: str, num_labels: int):
-        import torch
+    def _build_model(self, device: str) -> Dinov3Tagger:
+        """Load the checkpoint into a session for *device*.
 
-        from torchvision.models import convnext_tiny, convnext_base
+        Where the provider needs a session per picture size (CoreML), the
+        full-picture size is built here, so a provider that refuses the graph
+        fails the load and not the first batch.
 
-        if arch == "convnext_tiny":
-            model = convnext_tiny(weights=None)
-            in_features = model.classifier[2].in_features
-            model.classifier[2] = torch.nn.Linear(in_features, num_labels)
-            return model
-        if arch == "convnext_base":
-            model = convnext_base(weights=None)
-            in_features = model.classifier[2].in_features
-            model.classifier[2] = torch.nn.Linear(in_features, num_labels)
-            return model
-        if arch == PIXLSTASH_TAGGER_DINOV3_ARCH:
-            return _build_dinov3_tagger(self._config_path, num_labels)
-        raise ValueError(f"Unsupported PixlStash tagger arch: {arch}")
+        Raises:
+            ShapeCompileError: The provider could not build the graph.
+        """
+        # Local import: see the note at the top of this module.
+        from pixlstash.inference.graphs.dinov3 import Dinov3Tagger
 
-    def _build_transform(self, image_size: int) -> transforms.Compose:
-        from torchvision import transforms
+        providers = self._providers(device)
+        model = Dinov3Tagger.from_files(
+            self._model_path,
+            self._config_path,
+            providers,
+            int8=self._cpu_int8 and runs_on_cpu(providers),
+        )
+        model.prepare(self._image_size_full, self._image_size_full)
+        if is_accelerated(device) and model.providers[0] == "CPUExecutionProvider":
+            logger.warning(
+                "PixlStash tagger asked for %s but ONNX Runtime gave it only the "
+                "CPU (providers %s).",
+                device,
+                providers,
+            )
+        return model
 
-        return transforms.Compose(
-            [
-                transforms.Resize((image_size, image_size)),
-                transforms.ToTensor(),
-                transforms.Normalize(
-                    mean=[0.485, 0.456, 0.406],
-                    std=[0.229, 0.224, 0.225],
-                ),
-            ]
+    def _providers(self, device: str) -> list:
+        """The provider list for *device*, with the VRAM budget's CUDA options."""
+        # Local import: see the note at the top of this module.
+        import onnxruntime as ort
+
+        return onnx_execution_providers(
+            device,
+            ort.get_available_providers(),
+            cuda_options=VramBudget(device).ort_cuda_provider_options(
+                ORT_ARENA_SHARE["pixlstash_tagger"]
+            ),
+            coreml_cache=self._coreml_cache() if is_accelerated(device) else None,
         )
 
-    def _get_transform(self, image_size: int) -> transforms.Compose:
-        transform = self._transform_cache.get(image_size)
-        if transform is None:
-            transform = self._build_transform(image_size)
-            self._transform_cache[image_size] = transform
-        return transform
+    def _coreml_cache(self) -> str | None:
+        """Directory CoreML compiles the tagger into, or ``None`` if it cannot
+        be made. Without it the tagger is recompiled on every start-up."""
+        cache_dir = coreml_cache_dir()
+        try:
+            os.makedirs(cache_dir, exist_ok=True)
+            return cache_dir
+        except OSError as exc:
+            logger.warning(
+                "Could not create the CoreML model cache at %s (%s); the "
+                "PixlStash tagger will be recompiled on every start-up.",
+                cache_dir,
+                exc,
+            )
+            return None
+
+    def _tag_threshold(self, threshold) -> float:
+        """The base threshold for labels that have none of their own."""
+        if threshold is not None and float(threshold) > 0:
+            return float(threshold)
+        return PIXLSTASH_TAGGER_DEFAULT_THRESHOLD
+
+    def _thresholded(
+        self, prob: np.ndarray, tag_threshold: float, threshold_offset: float
+    ) -> list[str]:
+        """The labels at or above their threshold, most confident first."""
+        tag_probs = []
+        for label, p in zip(self._labels, prob):
+            base = self._label_thresholds.get(label, tag_threshold)
+            if p >= max(0.01, base + threshold_offset):
+                tag_probs.append((label, float(p)))
+        tag_probs.sort(key=lambda x: x[1], reverse=True)
+        return [tag for tag, _ in tag_probs]
+
+    def _scores(self, prob: np.ndarray, min_confidence: float) -> dict[str, float]:
+        """``{natural label: confidence}`` for labels at or above the floor."""
+        scores: dict[str, float] = {}
+        for label, p in zip(self._labels, prob):
+            p_f = float(p)
+            if p_f >= min_confidence:
+                natural = sanitise_tag(label)
+                if natural:
+                    scores[natural] = p_f
+        return scores
+
+    def _probability_batches(self, items, image_size, stop_event, name: str):
+        """Yield ``(keys, probabilities)`` for each batch of *items*.
+
+        A picture that cannot be read is logged and left out. On a GPU out of
+        memory, or a size CoreML cannot build, the session is rebuilt on the
+        CPU and the batch run again there; any other failure ends the run.
+
+        Args:
+            items: ``(key, PIL.Image)`` pairs.
+            image_size: The square input size, or ``None`` for the full size.
+            stop_event: Optional threading.Event to interrupt.
+            name: What to call the run in log lines.
+        """
+        # Local import: see the note at the top of this module.
+        from pixlstash.inference.graphs.dinov3 import pixel_values
+
+        size = image_size or self._image_size_full
+        batch_size = max(1, int(self._batch_size_fn()))
+        for batch_start in range(0, len(items), batch_size):
+            if stop_event is not None and stop_event.is_set():
+                logger.info("Tagging interrupted by stop event.")
+                return
+            keys = []
+            rows = []
+            for key, image in items[batch_start : batch_start + batch_size]:
+                try:
+                    rows.append(pixel_values([image], (size, size))[0])
+                    keys.append(key)
+                except Exception as exc:
+                    logger.error("%s failed to preprocess %s: %s", name, key, exc)
+            if not rows:
+                continue
+            values = np.stack(rows)
+            device = self._device
+            try:
+                logits = self._run(values, batch_size)
+            except Exception as exc:
+                moves = is_vram_oom(exc) or isinstance(exc, ShapeCompileError)
+                if not (moves and is_accelerated(device)):
+                    logger.error("%s inference failed: %s", name, exc)
+                    return
+                logger.warning(
+                    "%s failed on %s (%s); falling back to the CPU for this run: %s",
+                    name,
+                    device,
+                    "out of memory" if is_vram_oom(exc) else "could not build",
+                    exc,
+                )
+                if isinstance(exc, ShapeCompileError):
+                    # See ``_configured_device`` in __init__.
+                    self._configured_device = "cpu"
+                if not self.reload_on_cpu():
+                    logger.error("%s CPU fallback failed.", name)
+                    return
+                logger.warning("%s is now running on the CPU.", name)
+                try:
+                    logits = self._run(values, batch_size)
+                except Exception as cpu_exc:
+                    logger.error("%s inference failed on the CPU: %s", name, cpu_exc)
+                    return
+            yield keys, 1.0 / (1.0 + np.exp(-logits.astype(np.float64)))
+
+    def _run(self, values: np.ndarray, batch_size: int) -> np.ndarray:
+        """The logits for one batch, padded for a provider that compiles per
+        shape so it sees one shape per picture size."""
+        model = self._model
+        if model is None:
+            raise RuntimeError("PixlStash tagger model is not loaded")
+        pad_to = batch_size if model.compiles_per_shape else None
+        return model.logits(values, pad_to=pad_to)
 
     def _compute_gradcam(self, rgb_image: Image.Image, label_idx: int) -> np.ndarray:
         """Return a normalised ``[0, 1]`` Grad-CAM heatmap for ``label_idx``.
 
-        Hooks the last ConvNeXt stage (or, for the DINOv3 ViT, its final
-        layernorm, whose patch tokens are reshaped to a grid), runs one
-        forward+backward pass at the full image size, and resizes the
-        class-activation map to the input resolution. The shared model is
-        temporarily upcast to fp32 (CUDA keeps it in fp16 for the hot path,
-        which produces NaN gradients) and restored to its original dtype in ``finally`` so the hot tagging path is
-        unaffected.
+        One forward pass at the full image size gives the final layer norm's
+        patch tokens; the map is worked out from them and the head's weights,
+        then resized to the input size as the PyTorch version did
+        (``F.interpolate``, bilinear, without aligned corners).
         """
-        import torch.nn.functional as F
-        import torch
+        # Local import: see the note at the top of this module.
+        from pixlstash.inference.graphs.dinov3 import pixel_values
 
         model = self._model
-        transform = self._get_transform(self._image_size_full)
-        inp = (
-            transform(rgb_image)
-            .unsqueeze(0)
-            .to(device=self._device, dtype=torch.float32)
+        if model is None:
+            raise RuntimeError("PixlStash tagger model is not loaded")
+        size = self._image_size_full
+        cam = model.cam(pixel_values([rgb_image], (size, size)), label_idx)
+        cam = cv2.resize(
+            cam.astype(np.float32), (size, size), interpolation=cv2.INTER_LINEAR
         )
-
-        original_dtype = next(model.parameters()).dtype
-        upcast = original_dtype != torch.float32
-        activations: dict = {}
-        gradients: dict = {}
-        if self._arch == PIXLSTASH_TAGGER_DINOV3_ARCH:
-            # Tokens out, (1, skip + h*w, C): drop CLS and registers, grid them.
-            target_layer = model.features.norm
-
-            def to_nchw(t):
-                return _vit_patch_tokens_to_nchw(
-                    t, model.skip_tokens, inp.shape[-2:], model.patch_size
-                )
-
-        else:
-            target_layer = model.features[-1]  # last ConvNeXt stage, NCHW
-
-            def to_nchw(t):
-                return t
-
-        def fwd_hook(_m, _i, out):
-            activations["v"] = out
-            out.register_hook(lambda g: gradients.__setitem__("v", g))
-
-        handle = target_layer.register_forward_hook(fwd_hook)
-        try:
-            if upcast:
-                # Temporary: restored below so the fp16 hot path is unchanged.
-                model.float()
-            model.eval()
-            model.zero_grad(set_to_none=True)
-            logits = model(inp)  # (1, num_labels)
-            logits[0, label_idx].backward()
-            acts = to_nchw(activations["v"])  # (1, C, h, w)
-            grads = to_nchw(gradients["v"])  # (1, C, h, w)
-            weights = grads.mean(dim=(2, 3), keepdim=True)  # (1, C, 1, 1)
-            cam = F.relu((weights * acts).sum(dim=1, keepdim=True))  # (1, 1, h, w)
-            cam = F.interpolate(
-                cam,
-                size=(self._image_size_full, self._image_size_full),
-                mode="bilinear",
-                align_corners=False,
-            )
-            cam = cam.squeeze().detach().cpu().numpy()
-        finally:
-            handle.remove()
-            if upcast:
-                model.to(original_dtype)
-            model.zero_grad(set_to_none=True)
-
-        cam = cam.astype(np.float32)
         cam -= cam.min()
         peak = cam.max()
         if peak > 1e-8:

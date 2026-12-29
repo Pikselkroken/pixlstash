@@ -7,7 +7,14 @@ import { randomBytes } from 'node:crypto';
 import { join, dirname, delimiter } from 'node:path';
 import { Writable } from 'node:stream';
 import { existsSync } from 'node:fs';
-import { bundledFfmpeg, bundledInterpreter, isDevBackend, serverConfigPath, serverLogPath } from '../config';
+import {
+  bundledFfmpeg,
+  bundledInterpreter,
+  isDevBackend,
+  rocmLibraryDir,
+  serverConfigPath,
+  serverLogPath,
+} from '../config';
 import {
   isPermissionRepairRequired,
   parsePermissionRepairRequest,
@@ -89,10 +96,33 @@ export function devPythonPath(
  * overlay's DLLs were invisible and `import torch` failed. Found by scanning,
  * because the folders differ per wheel and CUDA release (`cu13/bin/x86_64`,
  * `cudnn/bin`). Linux needs nothing here: torch searches sys.path itself.
+ *
+ * Without torch, ONNX Runtime's `preload_dlls` loads the same folders itself
+ * (`onnx_execution_providers` calls it before a CUDA session), so this PATH
+ * entry is a second route to them rather than the only one.
  */
 export function overlayDllDirs(overlayDir: string): string[] {
   const dlls = globSync('nvidia/**/*.dll', { cwd: overlayDir });
   return [...new Set(dlls.map((dll) => join(overlayDir, dirname(dll))))].sort();
+}
+
+/**
+ * LD_LIBRARY_PATH for an AMD overlay: ROCm's library folder first, so the
+ * overlay's MIGraphX provider finds `libmigraphx_c` and HIP even where ROCm did
+ * not register its folder with the system loader. Undefined for any other
+ * overlay, or when ROCm is not installed, so the variable stays as it was.
+ */
+export function rocmLibraryPath(
+  overlayDir: string | null,
+  existing: string | undefined,
+  rocmDir: string | null = rocmLibraryDir(),
+  exists: (path: string) => boolean = existsSync,
+): string | undefined {
+  if (!overlayDir || !rocmDir) return undefined;
+  if (!exists(join(overlayDir, 'onnxruntime', 'capi', 'libonnxruntime_providers_migraphx.so'))) {
+    return undefined;
+  }
+  return [rocmDir, existing].filter(Boolean).join(':');
 }
 
 /**
@@ -511,7 +541,7 @@ function killTree(child: ChildProcess, detached: boolean): Promise<string | null
   };
   // Ask politely first so uvicorn can close the DB and sockets cleanly...
   signal('SIGTERM');
-  // ...but a backend still importing torch can't service a Python-level SIGTERM
+  // ...but a backend still loading a native ML library can't service a Python-level SIGTERM
   // (its handler is deferred behind the long native call), so escalate to an
   // unmaskable SIGKILL shortly after. No-op once the process is already gone.
   setTimeout(() => signal('SIGKILL'), 1500).unref();
@@ -573,7 +603,7 @@ export class ServerProcess {
   /**
    * Launch the server. In production we always run the bundled interpreter;
    * `overlayDir` (a GPU wheel overlay from BackendManager) is prepended to
-   * PYTHONPATH so its torch/onnxruntime shadow the bundled CPU build, and on
+   * PYTHONPATH so its onnxruntime-gpu shadows the bundled CPU build, and on
    * Windows its CUDA DLL folders to PATH (see {@link overlayDllDirs}). `null`
    * runs the bundled CPU/Metal env as-is.
    */
@@ -603,6 +633,10 @@ export class ServerProcess {
         : process.env.PYTHONPATH;
     const dllDirs =
       process.platform === 'win32' && overlayDir && !isDevBackend() ? overlayDllDirs(overlayDir) : [];
+    const ldPath =
+      process.platform === 'linux' && !isDevBackend()
+        ? rocmLibraryPath(overlayDir, process.env.LD_LIBRARY_PATH)
+        : undefined;
 
     const ffmpeg = bundledFfmpeg();
     const env = {
@@ -611,6 +645,7 @@ export class ServerProcess {
       // Ahead of the machine's own PATH, so a separately installed CUDA toolkit
       // cannot supply a mismatched DLL.
       ...(dllDirs.length ? { PATH: [...dllDirs, process.env.PATH].filter(Boolean).join(delimiter) } : {}),
+      ...(ldPath ? { LD_LIBRARY_PATH: ldPath } : {}),
       PIXLSTASH_HOST: '127.0.0.1',
       // The installer's own LGPL ffmpeg, unless the user pointed at another.
       ...(ffmpeg && !process.env.PIXLSTASH_FFMPEG ? { PIXLSTASH_FFMPEG: ffmpeg } : {}),
@@ -716,7 +751,7 @@ export class ServerProcess {
     });
 
     try {
-      // The first launch loads torch and runs startup checks; allow a generous
+      // The first launch loads the ML runtime and runs startup checks; allow a generous
       // window, held open during a library upgrade. /version is auth-excluded
       // so it answers as soon as uvicorn binds. Race it against an early exit
       // so a crashing backend reports at once rather than after the full

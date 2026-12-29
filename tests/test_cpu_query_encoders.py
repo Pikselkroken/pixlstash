@@ -24,6 +24,7 @@ No weights load. The services are stubs, except where a test says otherwise.
 import threading
 import types
 
+import numpy as np
 import pytest
 
 import pixlstash.inference.cpu_query_encoders as cpu_query_encoders_module
@@ -74,8 +75,12 @@ class _RecordingService:
         self.calls.append(("encode_text", query))
         return f"{self.label}-clip-text"
 
-    def encode_image_batch(self, images, tensors=None):
+    def encode_image_batch(self, images):
         self.calls.append(("encode_image_batch", len(images)))
+        return f"{self.label}-clip-image"
+
+    def encode_inputs(self, inputs):
+        self.calls.append(("encode_inputs", len(inputs)))
         return f"{self.label}-clip-image"
 
 
@@ -157,17 +162,17 @@ def test_without_cpu_copies_every_query_uses_the_engines_own_services():
 
 
 def test_picture_embeddings_stay_on_the_accelerator():
-    """``encode``/``encode_images`` are the GPU worker indexing the library.
+    """``encode``/``encode_inputs`` are the GPU worker indexing the library.
     Routing them to the CPU copies would be a silent, library-wide throughput
     regression, and it is the mistake a blanket reroute makes."""
     engine = _engine(with_cpu_copies=True)
     picture = types.SimpleNamespace(text_embedding_data=lambda: {"caption": "a cat"})
 
     TextEmbeddingWorkflow(engine).encode([picture])
-    ClipEmbeddingWorkflow(engine).encode_images([object(), object()])
+    ClipEmbeddingWorkflow(engine).encode_inputs(np.zeros((2, 3, 224, 224)))
 
     assert engine.sbert_service.calls, "picture text embedding moved off the device"
-    assert engine.clip_service.calls == [("encode_image_batch", 2)]
+    assert engine.clip_service.calls == [("encode_inputs", 2)]
     assert engine.query_encoders._sbert_service.calls == [("ensure_ready", None)]
     assert engine.query_encoders._clip_service.calls == [("ensure_ready", None)]
 
@@ -348,6 +353,7 @@ def _stand_in_vault(monkeypatch, seen):
         _keep_models_in_memory=False,
         _insightface_model_pack=None,
         _tagger_settings={},
+        _cpu_int8=True,
         _bind_engine_services=lambda: None,
         _reapply_engine_settings=lambda: None,
     )

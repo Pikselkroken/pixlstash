@@ -9,7 +9,7 @@
  * refuse; the backend can demand a permission repair the user may decline; and
  * a machine with no GPU skips half of it. Every one of those is a real first
  * run for somebody, and none of them can be exercised through an IPC handler
- * that needs Electron, a window and a real 2.5 GB download.
+ * that needs Electron, a window and a real GPU runtime download.
  */
 
 export type SetupChoices = {

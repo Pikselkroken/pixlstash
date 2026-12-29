@@ -9,7 +9,6 @@ detection, original-pixel coordinate scaling, and graceful failure handling.
 import gc
 import os
 import pytest
-import torch
 from pathlib import Path
 
 from pixlstash.inference.engine import InferenceEngine
@@ -24,9 +23,6 @@ DETECTION_MAX_DIM = 1024
 def engine():
     """Create an InferenceEngine with Florence-2 loaded (skips if HF throttles)."""
     gc.collect()
-    if torch.cuda.is_available():
-        torch.cuda.empty_cache()
-
     eng = InferenceEngine.create(fast_captions=Server.DEFAULT_FAST_CAPTIONS)
     try:
         eng._ensure_captioning_ready()
@@ -44,8 +40,6 @@ def engine():
 
     eng.close()
     gc.collect()
-    if torch.cuda.is_available():
-        torch.cuda.empty_cache()
 
 
 @pytest.fixture(scope="module")

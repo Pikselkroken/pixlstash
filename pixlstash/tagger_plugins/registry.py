@@ -52,8 +52,8 @@ class TaggerPluginManager:
     """Registry for first-party and user-supplied tagger / captioner plugins.
 
     Plugins are imported lazily on first call to :meth:`reload`.  If a
-    plugin module fails to import (e.g. because an optional dependency like
-    ``bitsandbytes`` is absent), the error is logged and the plugin is skipped
+    plugin module fails to import (e.g. because a user plugin's optional
+    dependency is absent), the error is logged and the plugin is skipped
     - the rest of the app continues to boot normally.
 
     User plugins are discovered from *user_dir* at load time only; adding one

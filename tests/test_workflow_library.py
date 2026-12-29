@@ -34,8 +34,9 @@ import piexif.helper
 import pytest
 from PIL import Image
 from PIL.PngImagePlugin import PngInfo
-from sqlalchemy import text as sa_text
+from sqlalchemy import event, text as sa_text
 from sqlalchemy.exc import OperationalError
+from sqlalchemy.orm import Session as OrmSession
 from sqlmodel import delete as sqlmodel_delete, select
 
 from pixlstash.db_models import DeletedFileLog, Generation, Picture
@@ -1618,6 +1619,50 @@ def test_ingest_files_the_workflow_and_stamps_the_picture(store):
     assert picture.workflow_instance_hash == instance_hash(api_graph(TXT2IMG))
     # The hub holds the graph the vault is now pointing at.
     assert get_document(store.hub, picture.workflow_structural_hash) is not None
+
+
+def _flushes_while_extracting(store, count, prefix):
+    """How many flushes the extraction of *count* keyed pictures takes."""
+    ids = [
+        add_picture(
+            store,
+            write_png(
+                Path(store.image_root), f"{prefix}{i}.png", api=api_graph(TXT2IMG)
+            ),
+        )
+        for i in range(count)
+    ]
+    flushes = []
+
+    def count_flush(session, flush_context):
+        flushes.append(1)
+
+    event.listen(OrmSession, "after_flush", count_flush)
+    try:
+        result = run_extraction(store, ids)
+    finally:
+        event.remove(OrmSession, "after_flush", count_flush)
+    assert result["found_workflow"] == count
+    seeds = store.vault.run_immediate_read_task(
+        lambda session: session.exec(
+            select(Generation.picture_id).where(Generation.picture_id.in_(ids))
+        ).all()
+    )
+    assert sorted(seeds) == sorted(ids), "a keyed picture got no generation row"
+    return len(flushes)
+
+
+def test_the_extraction_writes_a_batch_in_a_fixed_number_of_flushes(store):
+    """A picture looked up one at a time autoflushed the one before it, so a
+    32-picture batch took 32 flushes, each with its hooks, on the single
+    writer thread. Under load that write took seconds and every other write
+    waited behind it. The batch is loaded first, so the count does not grow
+    with the batch."""
+    few = _flushes_while_extracting(store, 2, "few")
+    many = _flushes_while_extracting(store, 10, "many")
+    assert few == many, (
+        f"flushes grew with the batch: {few} for 2 pictures, {many} for 10"
+    )
 
 
 def test_a_turned_tiff_is_shaped_at_its_stored_size(store):

@@ -27,21 +27,32 @@ from pixlstash.tagger_plugins.joycaption import JoyCaptionService
 from pixlstash.tagger_plugins.pixlstash_tagger import PixlStashTaggerService
 from pixlstash.tagger_plugins.sbert import SBertService
 from pixlstash.tagger_plugins.wd14 import WD14Service
-from pixlstash.utils.accelerator import CUDA, available_accelerator
 from pixlstash.utils.model_utils import loaded_module
+
+
+class _RunningServer:
+    """Stands in for a started llama-server."""
+
+    def __init__(self):
+        self.stopped = False
+
+    def is_running(self):
+        return not self.stopped
+
+    def stop(self):
+        self.stopped = True
 
 
 def _service():
     """A service whose model load is stubbed out but still takes real time."""
-    service = JoyCaptionService(device="cpu", precision="nf4")
+    service = JoyCaptionService(device="cpu", precision="q4_k")
     started = threading.Event()
     finished = threading.Event()
 
     def _slow_init():
         started.set()
         time.sleep(0.3)
-        service._model = object()
-        service._processor = object()
+        service._server = _RunningServer()
         finished.set()
 
     service._init = _slow_init
@@ -72,22 +83,22 @@ def test_a_load_already_holding_the_lock_can_still_unload_itself():
     A plain (non-reentrant) lock would deadlock the loader against itself, so
     this pins the reentrancy the fix depends on.
     """
-    service = JoyCaptionService(device="cpu", precision="nf4")
-    service._init = lambda: setattr(service, "_model", object())
-    service._processor = object()
-    service._model = object()
+    service = JoyCaptionService(device="cpu", precision="q4_k")
+    service._init = lambda: setattr(service, "_server", _RunningServer())
+    service._server = _RunningServer()
 
     done = threading.Event()
 
     def _switch():
-        service.ensure_ready(precision="bf16")
+        service.ensure_ready(precision="q8_0")
         done.set()
 
     thread = threading.Thread(target=_switch, daemon=True)
     thread.start()
 
     assert done.wait(5), "a precision change deadlocked on its own lock"
-    assert service._precision == "bf16"
+    assert service._precision == "q8_0"
+    assert service.is_loaded(), "the switch must start the server again"
 
 
 def _install_slow_load(service, monkeypatch, slow):
@@ -100,8 +111,8 @@ def _install_slow_load(service, monkeypatch, slow):
     """
     if isinstance(service, SBertService):
         monkeypatch.setattr(
-            "pixlstash.tagger_plugins.sbert.load_sentence_transformer",
-            lambda *a, **k: slow() or object(),
+            "pixlstash.tagger_plugins.sbert._load_encoder",
+            lambda *a, **k: slow() or (object(), object()),
         )
         return
     patched = False
@@ -117,7 +128,7 @@ def _install_slow_load(service, monkeypatch, slow):
 _SERVICES = [
     (lambda: SBertService(device="cpu"), "ensure_ready"),
     (lambda: ClipService(device="cpu"), "ensure_ready"),
-    (lambda: JoyCaptionService(device="cpu", precision="nf4"), "ensure_ready"),
+    (lambda: JoyCaptionService(device="cpu", precision="q4_k"), "ensure_ready"),
     (lambda: Florence2Service(device="cpu"), "ensure_ready"),
     (
         lambda: WD14Service(
@@ -295,27 +306,6 @@ def test_a_huggingface_load_holds_the_construction_lock():
     assert seen == [True]
 
 
-def test_a_sentence_transformer_load_holds_the_construction_lock(monkeypatch):
-    import sys
-    from types import SimpleNamespace
-
-    from pixlstash.utils.model_utils import load_sentence_transformer
-
-    seen = []
-
-    def _fake(*args, **kwargs):
-        seen.append(_lock_held_by_another_thread())
-        return object()
-
-    monkeypatch.setitem(
-        sys.modules, "sentence_transformers", SimpleNamespace(SentenceTransformer=_fake)
-    )
-
-    load_sentence_transformer("some/model", device="cpu", local_files_only=True)
-
-    assert seen == [True]
-
-
 def _fake_hub(monkeypatch, seen: list) -> list:
     """Stand in for the Hub; record whether the lock was held at each fetch.
 
@@ -364,47 +354,70 @@ def test_a_first_huggingface_download_does_not_hold_the_construction_lock(
     assert cached == ["example/model"]
 
 
-def test_a_first_sentence_transformer_download_does_not_hold_the_construction_lock(
+def test_a_first_hub_file_download_does_not_hold_the_construction_lock(
     monkeypatch,
 ):
-    """Wrong if it does: a search's first query waits for the whole download."""
-    from pixlstash.utils.model_utils import load_sentence_transformer
+    """Wrong if it does: a search's first query waits for every model load."""
+    from huggingface_hub.errors import LocalEntryNotFoundError
+
+    from pixlstash.utils.model_utils import hub_files_local_first
 
     seen = []
-    cached = _fake_hub(monkeypatch, seen)
 
-    def _fake(model_name, local_files_only=False, **kwargs):
-        stage = "build" if local_files_only else "download"
-        seen.append((stage, _lock_held_by_another_thread()))
-        return object()
+    def _hf_hub_download(repo_id, filename, revision=None, local_files_only=False):
+        stage = "cache" if local_files_only else "download"
+        seen.append((stage, filename, _lock_held_by_another_thread()))
+        if local_files_only:
+            raise LocalEntryNotFoundError(f"{filename} is not cached")
+        return f"/cache/{repo_id}/{filename}"
 
-    monkeypatch.setitem(
-        sys.modules, "sentence_transformers", SimpleNamespace(SentenceTransformer=_fake)
+    monkeypatch.setattr(huggingface_hub, "hf_hub_download", _hf_hub_download)
+
+    paths = hub_files_local_first(
+        "example-org/example-model", ["model.onnx", "tokenizer.json"], "example-rev"
     )
 
-    load_sentence_transformer("all-MiniLM-L6-v2", device="cpu")
+    assert seen == [
+        ("cache", "model.onnx", False),
+        ("download", "model.onnx", False),
+        ("cache", "tokenizer.json", False),
+        ("download", "tokenizer.json", False),
+    ]
+    assert paths == [
+        "/cache/example-org/example-model/model.onnx",
+        "/cache/example-org/example-model/tokenizer.json",
+    ]
 
-    assert seen == [("list", False), ("download", False), ("build", True)]
-    assert cached == ["sentence-transformers/all-MiniLM-L6-v2"]
 
-
-def test_a_studio_segformer_load_is_not_inside_the_import_lock(monkeypatch):
-    """The lock is reentrant: a load nested in ``locked_ml_import`` would keep
-    it held through the helper's download."""
+@pytest.mark.parametrize("load", ["segformer", "depth_map", "depth_pro"])
+def test_a_studio_model_download_is_not_inside_the_import_lock(load, monkeypatch):
+    """Wrong if it is: a tagger load waits out the Studio's multi-GB fetch."""
+    from pixlstash.inference import depth
+    from pixlstash.inference.graphs import segformer
     from pixlstash.studio_figures import room
 
     seen = []
 
-    def _load(cls, name, **kwargs):
+    class _Fetched(Exception):
+        pass
+
+    def _fetch(repo_id, filenames, revision):
         seen.append(_lock_held_by_another_thread())
-        return SimpleNamespace(eval=lambda: None)
+        raise _Fetched(repo_id)
 
-    monkeypatch.setattr(room, "from_pretrained_local_first", _load)
+    monkeypatch.setattr(segformer, "hub_files_local_first", _fetch)
+    monkeypatch.setattr(depth, "hub_files_local_first", _fetch)
     monkeypatch.setattr(room, "_models", {})
+    calls = {
+        "segformer": lambda: room._segformer(room.ADE_MODEL),
+        "depth_map": lambda: room.depth_map(None),
+        "depth_pro": lambda: room.depth_pro(None),
+    }
 
-    room._segformer("example/segformer")
+    with pytest.raises(_Fetched):
+        calls[load]()
 
-    assert seen == [False, False]
+    assert seen == [False]
 
 
 def test_a_tagger_load_does_not_wait_for_a_florence_download():
@@ -446,70 +459,24 @@ def test_a_tagger_load_does_not_wait_for_a_florence_download():
         captioner.join(5)
 
 
-def test_a_clip_load_holds_the_construction_lock(monkeypatch):
-    import sys
-    from types import SimpleNamespace
-
-    seen = []
-
-    class _Model:
-        def to(self, device):
-            return self
-
-        def half(self):
-            return self
-
-    def _create(*args, **kwargs):
-        seen.append(_lock_held_by_another_thread())
-        return _Model(), None, object()
-
-    monkeypatch.setitem(
-        sys.modules,
-        "open_clip",
-        SimpleNamespace(
-            create_model_and_transforms=_create,
-            get_pretrained_cfg=lambda name, tag: {
-                "hf_hub": "example-org/example-clip/"
-            },
-            get_tokenizer=lambda name: object(),
-        ),
-    )
-    # Nothing caches the stand-in repo, and the path is never read.
-    monkeypatch.setattr(
-        huggingface_hub, "hf_hub_download", lambda **_kwargs: "example-weights"
-    )
-
-    ClipService(device="cpu")._load()
-
-    assert seen == [True]
-
-
 def test_a_clip_download_does_not_hold_the_construction_lock(monkeypatch):
     """Wrong if it does: on a first run every other model load, a search's
     query encoders among them, waits for the whole download."""
+    from pixlstash.tagger_plugins import clip_service
+
     seen = []
 
-    def _hub_download(**kwargs):
-        if kwargs.get("local_files_only"):
-            raise OSError("not cached")
+    class _Fetched(Exception):
+        pass
+
+    def _fetch(repo_id, filenames, revision):
         seen.append(_lock_held_by_another_thread())
-        return "example-weights"
+        raise _Fetched(repo_id)
 
-    model = SimpleNamespace(to=lambda device: model)
-    monkeypatch.setitem(
-        sys.modules,
-        "open_clip",
-        SimpleNamespace(
-            create_model_and_transforms=lambda *a, **k: (model, None, object()),
-            get_pretrained_cfg=lambda name, tag: {
-                "hf_hub": "example-org/example-clip/"
-            },
-            get_tokenizer=lambda name: object(),
-        ),
-    )
-    monkeypatch.setattr(huggingface_hub, "hf_hub_download", _hub_download)
+    monkeypatch.setattr(clip_service, "hub_files_local_first", _fetch)
 
-    ClipService(device="cpu")._load()
+    with pytest.raises(_Fetched):
+        clip_service._load_sessions("cpu")
 
     assert seen == [False]
 
@@ -560,19 +527,3 @@ def test_loaded_module_hands_out_a_module_only_once_its_import_finishes(
     importer.join(5)
 
     assert loaded_module("torch") is sys.modules["torch"]
-
-
-def test_the_accelerator_waits_for_a_torch_another_thread_is_importing(
-    torch_importing,
-):
-    gate, importer = torch_importing
-    answers = []
-    asker = threading.Thread(target=lambda: answers.append(available_accelerator()))
-    asker.start()
-    # An asker still running after this is waiting on the import, as it should.
-    asker.join(1)
-    gate.release.set()
-    asker.join(5)
-    importer.join(5)
-
-    assert answers == [CUDA]

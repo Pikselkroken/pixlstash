@@ -39,6 +39,7 @@ from pixlstash.db_models import Face, Picture, Quality, Tag
 from pixlstash.db_models.tag import TAG_PENDING_SENTINEL
 from pixlstash.event_types import EventType
 from pixlstash.inference.anime_face_detector import AnimeFaceDetector
+from pixlstash.native import libpixlstash
 from pixlstash.services import scrapheap_service
 from pixlstash.tasks import MissingOrientationFinder, OrientationTask, TaskType
 from pixlstash.tasks.base_task import TaskStatus
@@ -135,7 +136,7 @@ def _count_remaining(vault, suppressed_ids=None) -> int:
 def _run_failed_decode(vault, pic_id: int, file_path: str) -> None:
     """Drive the real decode-failure path of ImageEmbeddingTask for one picture.
 
-    A ``None`` preloaded image is exactly what the preload thread produces for a
+    A ``None`` CLIP input is exactly what the preload thread produces for a
     corrupt file. This branch writes the empty-blob 'failed' marker and calls the
     shared ``mark_unprocessable`` choke point - without ever touching CLIP.
     """
@@ -144,7 +145,7 @@ def _run_failed_decode(vault, pic_id: int, file_path: str) -> None:
         clip_workflow=None,
         batch=[(pic_id, file_path)],
     )
-    task._process_preloaded([(pic_id, file_path, None)])
+    task._process_preloaded([(pic_id, file_path, None, None)])
 
 
 def test_585_corrupt_image_is_suppressed_after_failed_decode(tmp_path):
@@ -832,6 +833,27 @@ def test_a_hash_read_that_keeps_failing_holds_the_picture_at_the_limit(
         assert finder.find_task() is None
 
 
+def _reads_of(monkeypatch, path, failure):
+    """Make libpixlstash's read of *path* raise ``failure()``, when not None.
+
+    The other pictures, and *path* while ``failure()`` is None, are prepared
+    as they are. The crate's own tests show it raises these errors with the
+    system's errno; here the task's handling of each is under test.
+    """
+    real = libpixlstash.clip_prepare_files
+
+    def prepare(paths, **kwargs):
+        inputs, hashes, errors = real(paths, **kwargs)
+        for place, each in enumerate(paths):
+            error = failure()
+            if str(each) == str(path) and error is not None:
+                errors[place] = error
+                hashes[place] = None
+        return inputs, hashes, errors
+
+    monkeypatch.setattr(libpixlstash, "clip_prepare_files", prepare)
+
+
 @pytest.mark.parametrize(
     ("failure", "held"),
     [
@@ -848,14 +870,7 @@ def test_an_embedding_read_is_retried_only_when_the_machine_failed(
     file the server may not read is held, as the hash stage holds it."""
     path = tmp_path / "a.png"
     path.write_bytes(b"a")
-    real_open = Image.open
-
-    def _open(fp, *args, **kwargs):
-        if str(fp) == str(path):
-            raise failure
-        return real_open(fp, *args, **kwargs)
-
-    monkeypatch.setattr(Image, "open", _open)
+    _reads_of(monkeypatch, path, lambda: failure)
     with Vault(image_root=str(tmp_path)) as vault:
         pic_id = _seed_picture(vault, str(path))
         task = ImageEmbeddingTask(
@@ -879,14 +894,9 @@ def test_an_embedding_read_that_keeps_failing_holds_the_picture_at_the_limit(
     picture is held, and the finder runs dry so a duplicate scan can start."""
     path = tmp_path / "a.png"
     path.write_bytes(b"a")
-    real_open = Image.open
-
-    def _open(fp, *args, **kwargs):
-        if str(fp) == str(path):
-            raise OSError(errno.EBUSY, "Device or resource busy")
-        return real_open(fp, *args, **kwargs)
-
-    monkeypatch.setattr(Image, "open", _open)
+    _reads_of(
+        monkeypatch, path, lambda: OSError(errno.EBUSY, "Device or resource busy")
+    )
     engine = SimpleNamespace(
         clip_embedding_workflow=SimpleNamespace(suggested_batch_size=lambda: 1)
     )
@@ -912,15 +922,12 @@ def test_a_good_read_between_failed_reads_starts_the_count_again(tmp_path, monke
     hold it."""
     path = tmp_path / "a.png"
     Image.new("RGB", (4, 4)).save(path)
-    real_open = Image.open
     reads_fail = True
-
-    def _open(fp, *args, **kwargs):
-        if reads_fail and str(fp) == str(path):
-            raise OSError(errno.EIO, "Input/output error")
-        return real_open(fp, *args, **kwargs)
-
-    monkeypatch.setattr(Image, "open", _open)
+    _reads_of(
+        monkeypatch,
+        path,
+        lambda: OSError(errno.EIO, "Input/output error") if reads_fail else None,
+    )
     with Vault(image_root=str(tmp_path)) as vault:
         pic_id = _seed_picture(vault, str(path))
 

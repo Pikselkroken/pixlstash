@@ -333,6 +333,7 @@ def test_the_second_tagger_is_not_downloaded_after_the_close(closed, monkeypatch
     stand_in._force_cpu = True
     stand_in._fast_captions = True
     stand_in._insightface_model_pack = "buffalo_l"
+    stand_in._cpu_int8 = True
 
     Vault._create_engine(stand_in)
 
