@@ -1229,6 +1229,16 @@ TagPrediction: id, picture_id, tag, confidence, model_version,
 PictureLikeness: picture_id_a, picture_id_b (a < b), likeness, metric
 ```
 
+**Faces of an older face model are found through `ix_face_model_pack`.** The face
+refresh finder and every `GET /workers/progress` ask which pictures have a face
+embedded by another model pack (`stale_pack_filter`). The index is
+`((features IS NOT NULL), model_pack, picture_id)`, so neither opens the table
+with its 2 KB embedding per row. It leads with the nullable column (§7, probe
+cost), and the filter has no `DISTINCT`, with which SQLite reads the whole table
+again. Reflection skips an index that holds an expression: create this one with
+`IF NOT EXISTS`, and create it again after a batch rebuild of `face`, which drops
+it.
+
 ### Grouping & scoping
 
 ```text
@@ -2939,6 +2949,8 @@ Selected milestones:
 | 0100 | `pending_score_invalidation`: the durable record that scores are owed a recompute, so an invalidation raised against a dormant library is not lost across the hub/vault boundary |
 
 | 0101 | `library_settings.settings_fingerprint`, the keyed fingerprint that lets a dormant library detect it has fallen behind owner settings and catch up on activation |
+
+| 0178 | `ix_face_model_pack`: which model pack embedded a picture's faces, answered without reading the embeddings (§6). Index only, no `NULL` reset |
 
 Current head: `0101_add_settings_fingerprint`.
 

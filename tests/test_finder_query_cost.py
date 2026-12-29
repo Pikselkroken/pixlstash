@@ -38,6 +38,8 @@ and for all of the vault's own bookkeeping, so a raw total would measure
 something other than the query under test.
 """
 
+from types import SimpleNamespace
+
 import numpy as np
 import pytest
 from PIL import Image
@@ -48,18 +50,24 @@ from sqlmodel import Session, select
 from pixlstash.db_models import Character, Face, Picture, PictureStack
 from pixlstash.tasks.base_task import QueueType
 from pixlstash.tasks.image_embedding_task import ImageEmbeddingTask
+from pixlstash.tasks.missing_face_model_refresh_finder import (
+    MissingFaceModelRefreshFinder,
+)
 from pixlstash.tasks.missing_smart_score_finder import MissingSmartScoreFinder
 from pixlstash.tasks.missing_thumbnail_finder import MissingThumbnailFinder
 from pixlstash.tasks.smart_score_task import SmartScoreTask
 from pixlstash.tasks.thumbnail_generation_task import ThumbnailGenerationTask
 from pixlstash.utils.image_processing.image_utils import ImageUtils
 from pixlstash.vault import Vault
+from tests.utils import MIGRATIONS_DIR, run_alembic
 
 # Substrings that identify each probe's statement among everything else the
 # engine executes. Both are unique to the finder query they name.
 _THUMBNAIL_PROBE = "picture.thumbnail_width is null"
 _SMART_SCORE_PROBE = "picture.smart_score is null"
 _FACE_SELECTIN = "from face where face.picture_id in"
+# In the face refresh pass and in its count for the progress answer.
+_OLD_FACE_MODEL_PROBE = "face.model_pack != ? or face.model_pack is null"
 
 # LargeBinary / blob columns that must never be dragged off disk by a probe.
 _BLOB_COLUMNS = (
@@ -251,6 +259,64 @@ def test_character_features_rollup_is_served_by_its_partial_index(tmp_path):
         plan = _explain(vault, str(statement), ())
         assert any("ix_face_character_features" in line for line in plan), (
             f"character-features rollup is not using its partial index; plan was {plan}"
+        )
+
+
+@pytest.mark.parametrize("library", ["fresh", "migrated"])
+def test_old_face_model_probes_are_served_by_the_model_pack_index(tmp_path, library):
+    """The face refresh pass and its count in the progress answer read an index.
+
+    Without ``ix_face_model_pack``, or with a ``DISTINCT`` in their filter, both
+    walk the whole face table, 2 KB of embedding per row, on every pass and every
+    poll. The other counts of that answer must keep the index they had.
+    """
+    with Vault(image_root=str(tmp_path)) as vault:
+        _seed(vault, tmp_path, count=4, with_faces=True)
+    if library == "migrated":
+        # A library with faces from before the index; opening it below migrates it.
+        down = run_alembic(
+            ["downgrade", "0176_add_character_reference_centre"],
+            f"sqlite:///{tmp_path / 'vault.db'}",
+            MIGRATIONS_DIR,
+        )
+        assert down.returncode == 0, down.stderr
+
+    with Vault(image_root=str(tmp_path)) as vault:
+        finder = MissingFaceModelRefreshFinder(
+            vault.db, lambda: SimpleNamespace(insightface_model_pack="auraface")
+        )
+        with _StatementRecorder(vault.db._engine, _OLD_FACE_MODEL_PROBE) as finder_rec:
+            assert finder.find_task() is not None
+        with _StatementRecorder(vault.db._engine, "from face where") as count_rec:
+            vault.get_worker_progress()
+
+        plan = _explain(vault, finder_rec.only, finder_rec.parameters[0])
+        assert any("ix_face_model_pack" in line for line in plan), (
+            f"the refresh pass is not using its index; plan was {plan}"
+        )
+
+        plans = {
+            statement: _explain(vault, statement, parameters)
+            for statement, parameters in zip(count_rec.statements, count_rec.parameters)
+        }
+        (stale_count,) = [s for s in plans if _OLD_FACE_MODEL_PROBE in s]
+        plan = plans.pop(stale_count)
+        assert any("ix_face_model_pack" in line for line in plan), (
+            f"the progress count is not using its index; plan was {plan}"
+        )
+        assert plans
+        for statement, plan in plans.items():
+            assert not any("ix_face_model_pack" in line for line in plan), (
+                f"the index took over {statement}; plan was {plan}"
+            )
+
+        with vault.db._engine.connect() as conn:
+            index_sql = conn.exec_driver_sql(
+                "SELECT sql FROM sqlite_master WHERE name = 'ix_face_model_pack'"
+            ).scalar()
+        assert index_sql == (
+            "CREATE INDEX ix_face_model_pack ON face "
+            "((features IS NOT NULL), model_pack, picture_id)"
         )
 
 

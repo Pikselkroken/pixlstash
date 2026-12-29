@@ -982,6 +982,44 @@ def test_finder_selects_only_stale_pack_pictures(tmp_path):
     assert current_id not in selected_ids
 
 
+def test_a_picture_with_several_old_faces_is_found_and_counted_once(tmp_path):
+    """The refresh pass and its count in the progress answer name the same
+    pictures, each once, however many of their faces another model embedded."""
+    engine = _make_sqlite(tmp_path)
+    packs_by_file = {
+        "three_old.jpg": ["buffalo_l", "buffalo_l", None],
+        "current.jpg": ["auraface"],
+        "one_of_two_old.jpg": ["auraface", "buffalo_l"],
+        "no_face.jpg": [],
+    }
+    with Session(engine) as session:
+        for file_path, packs in packs_by_file.items():
+            picture = Picture(file_path=file_path)
+            session.add(picture)
+            session.flush()
+            for index, pack in enumerate(packs):
+                face = Face(
+                    picture_id=picture.id,
+                    frame_index=0,
+                    face_index=index,
+                    bbox=[0, 0, 4, 4],
+                )
+                face.model_pack = pack
+                face.features = np.zeros(512, dtype="float32").tobytes()
+                session.add(face)
+        session.commit()
+
+        found = MissingFaceModelRefreshFinder._fetch_stale_pack_pictures(
+            session, "auraface"
+        )
+        counted = Vault._count_pictures_where(
+            session, set(), MissingFaceModelRefreshFinder.stale_pack_filter("auraface")
+        )
+
+        assert [p.file_path for p in found] == ["three_old.jpg", "one_of_two_old.jpg"]
+        assert counted == 2
+
+
 def test_finder_yields_to_face_extraction():
     from pixlstash.tasks.task_type import TaskType
 

@@ -118,16 +118,14 @@ class MissingFaceModelRefreshFinder(BaseTaskFinder):
         # pack. Without this guard the refresh sweep would select the picture and
         # FaceModelRefreshTask would re-detect and delete the manual annotation as
         # "no longer detected" - the box vanishes silently after being drawn.
-        stale_face_subq = (
-            select(Face.picture_id)
-            .where(
-                Face.features.is_not(None),
-                or_(
-                    Face.model_pack != current_pack,
-                    Face.model_pack.is_(None),
-                ),
-            )
-            .distinct()
+        # No DISTINCT: inside ``IN`` it changes nothing, and with it SQLite reads
+        # the whole table in picture order instead of ``ix_face_model_pack``.
+        stale_face_subq = select(Face.picture_id).where(
+            Face.features.is_not(None),
+            or_(
+                Face.model_pack != current_pack,
+                Face.model_pack.is_(None),
+            ),
         )
         return (Picture.id.in_(stale_face_subq),)
 
