@@ -161,6 +161,10 @@ def main() -> None:
     parser.add_argument("--keep", type=int, default=50, help="ids kept per answer")
     parser.add_argument("--seed", type=int, default=1)
     options = parser.parse_args()
+    if options.phase == "repeat" and (options.clients > 1 or options.writes):
+        # One arm sends every text before the first counts again. The server
+        # keeps only the latest texts, so a long list would be encoded anew.
+        parser.error("--phase repeat needs one client and no writes")
     safety.enter(options.home)
     actors = json.loads((options.home / "actors.json").read_text())
     url, actors = actors["url"], actors["actors"]

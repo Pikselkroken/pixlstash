@@ -461,6 +461,18 @@ def test_only_one_search_runs_beside_writes():
         assert sorted(groups, key=str) == [{"one"}, {"two"}]
 
 
+@pytest.mark.parametrize("busy", [["--clients", "2"], ["--writes", "5"]])
+def test_repeated_texts_are_not_timed_on_a_busy_server(
+    busy, monkeypatch, tmp_path, capsys
+):
+    # The server forgets the first texts of a long list before they come again.
+    command = ["collect.py", str(tmp_path), "queries", "out", "--phase", "repeat"]
+    monkeypatch.setattr(sys, "argv", command + busy)
+    with pytest.raises(SystemExit):
+        collect.main()
+    assert "one client and no writes" in capsys.readouterr().err
+
+
 def test_a_stopped_collection_goes_on_where_it_was(tmp_path):
     asked = []
 

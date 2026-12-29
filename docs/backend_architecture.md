@@ -16014,9 +16014,10 @@ for bit (`tests/test_search_v2.py` compares them after random writes).
 - **`words`** (`tag_terms.kept_vocabulary`): how the last list of tag names
   splits into words. The list itself is read by every search, and is the key.
 - `Vault.stop` waits for the thread before it closes the database.
-- With every setting, the vectors of the 128 latest search texts are kept
-  (`TextEmbeddingWorkflow.query_vectors`). A kept text answers sooner, so each
-  token has its own: a link cannot tell what somebody else has searched for.
+- With every setting, the 128 latest query vectors are kept
+  (`TextEmbeddingWorkflow.query_vectors`). A text has two, so that is about 64
+  texts for all callers together. A kept text answers sooner, so each token has
+  its own: a link cannot tell what somebody else has searched for.
 - There is no cache of results or of permissions.
 
 ### 28.5 The text index

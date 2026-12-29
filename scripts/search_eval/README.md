@@ -108,7 +108,8 @@ tool collect "$HOME_DIR" QUERIES ANSWERS --clients 4 --writes 5
 ```
 
 - `--phase unseen` encodes the text in every request, `repeat` sends each request
-  once before it counts, and `cold` needs a fresh server for every trial:
+  once before it counts (one client, no writes), and `cold` needs a fresh server
+  for every trial:
 
   ```bash
   for trial in 0 1 2 3 4; do
