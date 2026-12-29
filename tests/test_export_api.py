@@ -1415,9 +1415,7 @@ def test_a_search_view_in_a_set_person_project_or_filter_exports_what_search_ret
         monkeypatch.setattr(
             server.vault, "generate_clip_text_embedding", lambda q: None
         )
-        monkeypatch.setattr(
-            server.vault, "query_vectors", lambda q, *, sentence=True: (None, None)
-        )
+        monkeypatch.setattr(server.vault, "query_vectors", lambda q, **_: (None, None))
         files = ["Bad1.png", "Bad2.png", "Reference1.png", "Reference2.png"]
         ids = [_upload_picture(client, name) for name in files]
         # The background smart scorer would fill in the smart scores the
@@ -1569,9 +1567,7 @@ def test_a_search_in_a_large_set_stays_under_the_sqlite_variable_limit(monkeypat
         monkeypatch.setattr(
             server.vault, "generate_clip_text_embedding", lambda q: None
         )
-        monkeypatch.setattr(
-            server.vault, "query_vectors", lambda q, *, sentence=True: (None, None)
-        )
+        monkeypatch.setattr(server.vault, "query_vectors", lambda q, **_: (None, None))
         lighthouse = _upload_picture(client, "Bad1.png")
         # No sweep may pick up the seeded rows, whose files do not exist.
         quiesce_background_work(server)

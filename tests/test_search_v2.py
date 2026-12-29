@@ -1308,6 +1308,13 @@ def test_a_vector_belongs_to_its_device(encoders):
     assert clip.asked == ["cat", "cat"]
 
 
+def test_a_link_cannot_tell_what_others_searched_for(encoders):
+    query_vectors, clip, sbert = encoders
+    for link in (None, "one", "two", "one", None):
+        query_vectors("cat", link=link)
+    assert clip.asked == sbert.asked == ["cat"] * 3
+
+
 def test_only_what_is_needed_is_made_and_kept(encoders, monkeypatch):
     monkeypatch.setattr(text_embedding, "QUERY_VECTORS_KEPT", 2)
     query_vectors, clip, sbert = encoders

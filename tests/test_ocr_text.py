@@ -417,9 +417,7 @@ def test_an_excluded_tag_does_not_hide_a_text_match(
     server, client, pictures, monkeypatch
 ):
     monkeypatch.setenv("PIXLSTASH_SEARCH_V2", "1")
-    monkeypatch.setattr(
-        server.vault, "query_vectors", lambda q, *, sentence=True: (None, None)
-    )
+    monkeypatch.setattr(server.vault, "query_vectors", lambda q, **_: (None, None))
     matched = {pictures["receipt"]: True, pictures["menu"]: True}
 
     def flags(query):

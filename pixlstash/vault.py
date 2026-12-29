@@ -2809,13 +2809,13 @@ class Vault:
         return self._engine.text_embedding_workflow.encode_clip_query(query)
 
     def query_vectors(
-        self, query: str, *, sentence: bool = True
+        self, query: str, *, sentence: bool = True, link: Optional[str] = None
     ) -> tuple[Optional[np.ndarray], Optional[np.ndarray]]:
         """Return the SBERT (if ``sentence``) and the CLIP vector of a search text."""
         if self._engine is None:
             return None, None
         return self._engine.text_embedding_workflow.query_vectors(
-            query, sentence=sentence
+            query, sentence=sentence, link=link
         )
 
     def set_description(self, description: str):

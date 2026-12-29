@@ -235,12 +235,13 @@ def test_a_search_matches_the_prompt_only_for_those_who_may_read_it(
     monkeypatch.setattr(
         env.server.vault, "generate_clip_text_embedding", lambda q: None
     )
-    # The sentence vector would answer which prompts are near a text.
-    sentences = []
+    # The sentence vector would answer which prompts are near a text. A vector
+    # kept for one caller answers another sooner, so each asks under its own name.
+    asked = []
     monkeypatch.setattr(
         env.server.vault,
         "query_vectors",
-        lambda q, *, sentence=True: sentences.append(sentence) or (None, None),
+        lambda q, *, sentence, link: asked.append((sentence, link)) or (None, None),
     )
     pid = env.ids["text_exif_png"]
 
@@ -262,7 +263,12 @@ def test_a_search_matches_the_prompt_only_for_those_who_may_read_it(
     assert _found(env.client) == [pid]
     assert _found(_guest(strip_metadata=False)) == [pid]
     assert _found(_guest(strip_metadata=True)) == []
-    assert sentences == ([True, True, False] if search_v2 == "1" else [])
+    if search_v2 == "1":
+        assert [sentence for sentence, _ in asked] == [True, True, False]
+        links = [link for _, link in asked]
+        assert links[0] is None and len(set(links)) == 3
+    else:
+        assert asked == []
 
 
 def test_a_share_link_to_a_row_with_no_file_answers_404(env):

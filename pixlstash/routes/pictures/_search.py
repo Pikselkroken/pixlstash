@@ -513,7 +513,11 @@ def find_pictures_by_text(
     try:
         if parsed is not None:
             # The stored SBERT vectors are made from the prompts too.
-            sbert, clip = server.vault.query_vectors(parsed.text, sentence=read_prompts)
+            sbert, clip = server.vault.query_vectors(
+                parsed.text,
+                sentence=read_prompts,
+                link=getattr(request.state, "token_public_id", None),
+            )
         else:
             search_arguments = text_search_arguments(server.vault, query)
     except CpuQueryEncodersNotReadyError as exc:

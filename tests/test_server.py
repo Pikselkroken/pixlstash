@@ -2914,7 +2914,7 @@ def test_text_search_answers_503_when_its_encoders_failed_to_load(
     if failing == "search-v2":
         monkeypatch.setenv("PIXLSTASH_SEARCH_V2", "1")
         monkeypatch.setattr(
-            server.vault, "query_vectors", lambda text, *, sentence: not_ready(text)
+            server.vault, "query_vectors", lambda text, **_: not_ready(text)
         )
     elif failing == "sbert":
         monkeypatch.setattr(server.vault, "generate_text_embedding", not_ready)
@@ -3099,7 +3099,7 @@ def test_text_search_over_a_scope_beyond_the_sqlite_variable_limit(
         monkeypatch.setattr(
             vault,
             "query_vectors",
-            lambda text, *, sentence: (
+            lambda text, **_: (
                 np.full(384, 0.5, dtype=np.float32),
                 np.full(512, 0.25, dtype=np.float32),
             ),

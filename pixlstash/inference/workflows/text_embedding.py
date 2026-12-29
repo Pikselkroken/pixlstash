@@ -102,18 +102,20 @@ class TextEmbeddingWorkflow:
             return clip.encode_text(query)
 
     def query_vectors(
-        self, query: str, *, sentence: bool = True
+        self, query: str, *, sentence: bool = True, link: Optional[str] = None
     ) -> tuple[Optional[np.ndarray], Optional[np.ndarray]]:
         """Return the SBERT and the CLIP vector of a search text.
 
         The latest ones are kept in memory, so the next page or another order
         of the same search runs no model. Two searches for the same new text
         encode it once: the second waits for the engine's query lock and then
-        finds the vector.
+        finds the vector. Each link has its own: a kept text answers sooner,
+        so a shared one would show what somebody else has searched for.
 
         Args:
             query: Search query.
             sentence: Whether the SBERT vector is needed.
+            link: The public id of the token that asks; None for the owner.
 
         Returns:
             Read-only vectors; None for one that is not needed, that failed,
@@ -123,14 +125,20 @@ class TextEmbeddingWorkflow:
             return None, None
         with self._engine.query_services() as (clip, sbert):
             return (
-                self._query_vector(sbert, query.lower(), lambda q: sbert.encode([q])[0])
+                self._query_vector(
+                    sbert, link, query.lower(), lambda q: sbert.encode([q])[0]
+                )
                 if sentence
                 else None,
-                self._query_vector(clip, query, clip.encode_text),
+                self._query_vector(clip, link, query, clip.encode_text),
             )
 
     def _query_vector(
-        self, service, text: str, encode: Callable[[str], Optional[np.ndarray]]
+        self,
+        service,
+        link: Optional[str],
+        text: str,
+        encode: Callable[[str], Optional[np.ndarray]],
     ) -> Optional[np.ndarray]:
         """Return the kept vector of ``text``, or make and keep it.
 
@@ -139,7 +147,7 @@ class TextEmbeddingWorkflow:
         differ in the last digits.
         """
         kept = self._query_vectors
-        key = (type(service), service.device, text)
+        key = (type(service), service.device, link, text)
         if (vector := kept.get(key)) is not None:
             kept.move_to_end(key)
             return vector
@@ -148,7 +156,7 @@ class TextEmbeddingWorkflow:
             return None
         vector = np.array(vector, dtype=np.float32)
         vector.setflags(write=False)
-        kept[type(service), service.device, text] = vector
+        kept[type(service), service.device, link, text] = vector
         if len(kept) > QUERY_VECTORS_KEPT:
             kept.popitem(last=False)
         return vector
