@@ -796,6 +796,12 @@ def _session_options(ort, providers: list):
     On an accelerator the weights stay out of the arena. It grows in doubling
     blocks, so with the weights inside, 180 MB more is taken and never used.
 
+    An accelerator also computes in a fixed order. On CUDA, ONNX Runtime's fast
+    average adds partial sums in the order the card finishes them, and in
+    float16 that order changes the result. The same picture could then get
+    another answer. The fixed order takes about the same time and memory.
+    CoreML, MIGraphX and OpenVINO do not read this option.
+
     Args:
         ort: The ``onnxruntime`` module, which the caller imports.
         providers: The session's provider list.
@@ -808,4 +814,5 @@ def _session_options(ort, providers: list):
         options.add_session_config_entry(
             "session.use_device_allocator_for_initializers", "1"
         )
+        options.use_deterministic_compute = True
     return options

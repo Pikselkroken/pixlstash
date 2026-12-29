@@ -468,6 +468,17 @@ def test_the_weights_stay_out_of_the_arena_on_a_card():
     assert options.get_session_config_entry(key) == "1"
 
 
+@pytest.mark.parametrize(
+    "providers, fixed_order", [(CPU, False), (CUDA, True)], ids=["cpu", "cuda"]
+)
+def test_a_card_adds_in_a_fixed_order(providers, fixed_order):
+    """Without the option, 3 of 25 answers of the base model changed from run
+    to run on an NVIDIA card."""
+    options = runtime._session_options(ort, providers)
+
+    assert options.use_deterministic_compute is fixed_order
+
+
 def test_every_session_of_a_cpu_model_is_lean(base_model):
     sessions = [
         base_model._vision,
