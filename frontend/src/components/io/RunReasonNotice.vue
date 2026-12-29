@@ -2,9 +2,15 @@
   <!-- No `role` of its own: several of these render at once for a mixed batch,
        and five simultaneous alerts is five interruptions for one fact. The
        dialogs wrap the list in a single live region instead. -->
-  <div class="rrn" :class="{ 'rrn--notice': !read.blocking }">
+  <div class="rrn" :class="{ 'rrn--notice': !read.blocking, 'rrn--ok': read.ok }">
     <v-icon class="rrn-glyph" size="18">
-      {{ read.blocking ? "mdi-alert-circle-outline" : "mdi-alert-outline" }}
+      {{
+        read.ok
+          ? "mdi-check-circle-outline"
+          : read.blocking
+            ? "mdi-alert-circle-outline"
+            : "mdi-alert-outline"
+      }}
     </v-icon>
     <div class="rrn-body">
       <p class="rrn-text">
@@ -12,6 +18,7 @@
              about to happen would be the opposite of what the notice says. -->
         <b v-if="subject && read.blocking">{{ subject }} can't run.</b>
         <b v-else-if="subject">{{ subject }}:</b>
+        <b v-if="read.lead">{{ read.lead }}</b>
         {{ read.text }}
       </p>
       <ul v-if="read.files.length" class="rrn-files">
@@ -23,10 +30,16 @@
             }}</template
           >
           <template v-if="file.reason"> — {{ file.reason }}</template>
-          <template v-if="file.folder">
+          <template v-if="file.upload_refused">. {{ file.upload_refused }}</template>
+          <template v-if="file.folder && file.on_cloud !== false">
             , expected in <span class="rrn-mono">models/{{ file.folder }}</span>
           </template>
           <ModelDownloadButton v-if="file.downloadable" :file="file.file" />
+          <CloudUploadButton
+            v-if="file.upload_sha256"
+            :file="file.file"
+            :sha256="file.upload_sha256"
+          />
         </li>
       </ul>
       <!-- No catch-all "learn more" link. A refusal with no fix has its whole
@@ -36,6 +49,16 @@
            already does. An action that goes somewhere unhelpful is worse than
            no action, because it has to be tried before it can be dismissed. -->
       <div v-if="hasAction" class="rrn-acts">
+        <AppButton
+          v-if="read.fix === FIX_CLOUD_PLAN"
+          size="sm"
+          icon-left="open-in-new"
+          :on-dark="onDark"
+          data-testid="rrn-cloud-plans"
+          @click="openPlans"
+        >
+          See Comfy Cloud plans
+        </AppButton>
         <AppButton
           v-if="read.fix === FIX_SETTINGS"
           size="sm"
@@ -199,7 +222,9 @@ import { VIcon } from "vuetify/components";
 import { getNodePack, installNodePack } from "../../api/comfyui";
 import { usePixlstashPackUpdate } from "../../composables/usePixlstashPackUpdate";
 import { errorMessage } from "../../utils/apiError";
+import { COMFY_CLOUD_PLANS_URL } from "../../utils/comfyCloud";
 import {
+  FIX_CLOUD_PLAN,
   FIX_DROP_LORA,
   FIX_EDIT_LORAS,
   FIX_INSTALL_PACK,
@@ -209,6 +234,7 @@ import {
 } from "../../utils/runReasons";
 import AppButton from "../widgets/AppButton.vue";
 import DownloadingMark from "../widgets/DownloadingMark.vue";
+import CloudUploadButton from "../widgets/CloudUploadButton.vue";
 import ModelDownloadButton from "../widgets/ModelDownloadButton.vue";
 import Tooltip from "../widgets/Tooltip.vue";
 
@@ -229,6 +255,10 @@ const props = defineProps({
 const emit = defineEmits(["settings", "retry", "drop-lora", "edit-loras"]);
 
 const read = computed(() => readReason(props.reason));
+
+function openPlans() {
+  window.open(COMFY_CLOUD_PLANS_URL, "_blank", "noopener,noreferrer");
+}
 
 // ── Updating PixlStash's own nodes (`pack_outdated`) ───────────────────────
 // Like an install below: the notice owns the wait and emits `retry` once,
@@ -384,6 +414,14 @@ onBeforeUnmount(stopPolling);
 
 .rrn--notice .rrn-glyph {
   color: rgb(var(--v-theme-surface-warning));
+}
+
+.rrn--ok {
+  border-left-color: rgb(var(--v-theme-surface-success));
+}
+
+.rrn--ok .rrn-glyph {
+  color: rgb(var(--v-theme-surface-success));
 }
 
 .rrn-body {

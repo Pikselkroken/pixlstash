@@ -37,7 +37,9 @@ from pixlstash.services.character_sheet import (
 )
 from pixlstash.services.edit_selection import upright_size
 from pixlstash.studio_figures import shoot as figure_shoot
+from pixlstash.utils.image_processing.colour_profile import convert_for_display
 from pixlstash.utils.image_processing.orientation import exif_transposed
+from pixlstash.utils.image_processing.pixel_depth import eight_bit
 from pixlstash.utils.image_processing.video_utils import VideoUtils
 
 logger = get_logger(__name__)
@@ -360,7 +362,7 @@ def check_restored(
             raise SheetUnreadable(f"Picture {pid} can't be read as an image.")
         try:
             with Image.open(path) as image:
-                return exif_transposed(image).convert("RGB")
+                return eight_bit(exif_transposed(image)).convert("RGB")
         except (OSError, TypeError) as exc:
             logger.warning(
                 "Couldn't read picture %s at %s to check it: %s", pid, path, exc
@@ -543,7 +545,7 @@ def turn_windows(server, picture_id: int, sides: list[str]) -> list[int]:
     try:
         frame = figure_shoot.frame_of(Path(path), None)
         with Image.open(path) as opened:
-            full = exif_transposed(opened).convert("RGB")
+            full = convert_for_display(exif_transposed(opened), source=path)
     except (OSError, ValueError) as exc:
         logger.warning(
             "Couldn't read picture %s at %s to turn it: %s", picture_id, path, exc

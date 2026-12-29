@@ -5,6 +5,7 @@ from typing import List, Optional
 from PIL import Image
 
 from pixlstash.pixl_logging import get_logger
+from pixlstash.utils.image_processing.pixel_depth import eight_bit
 from pixlstash.utils.image_processing.video_utils import VideoUtils
 
 logger = get_logger(__name__)
@@ -138,7 +139,7 @@ class FaceUtils:
         x1, y1, x2, y2 = [int(round(v)) for v in bbox]
         img = None
         try:
-            img = Image.open(file_path)
+            img = eight_bit(Image.open(file_path))
         except Image.DecompressionBombError as exc:
             logger.warning("Not cropping a face from %s: %s", file_path, exc)
             return None
