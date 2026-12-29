@@ -35,7 +35,7 @@
 22. [Tiered Duplicate Detection](#22-tiered-duplicate-detection)
 23. [Opt-in telemetry](#23-opt-in-telemetry-the-install-id-and-the-consent-flags)
 24. [Folder structure: read, commit, layout and moves](#24-folder-structure-read-commit-layout-and-moves) — incl. [24.1 The folder-structure read](#241-the-folder-structure-read), [24.2 The folder-structure commit](#242-the-folder-structure-commit), [24.3 The library layout](#243-the-library-layout), [24.4 The layout and the move engine](#244-the-layout-and-the-move-engine), [24.5 Reconciling moves made outside PixlStash](#245-reconciling-moves-made-outside-pixlstash)
-25. [Model Shelf](#25-model-shelf), incl. [25.1 The shelf's five verbs (shelf plan F3)](#251-the-shelfs-five-verbs-shelf-plan-f3), [25.2 The built-in model folder: declared, never scanned](#252-the-built-in-model-folder-declared-never-scanned), [25.3 The other two roots: InsightFace packs and the HuggingFace cache](#253-the-other-two-roots-insightface-packs-and-the-huggingface-cache), [25.4 What a cached model is FOR: the feature classifier and `model_capability`](#254-what-a-cached-model-is-for-the-feature-classifier-and-model_capability), [25.5 The managed model store (shelf plan B7)](#255-the-managed-model-store-shelf-plan-b7), [25.6 `Add file`: one loose model onto the shelf (shelf plan F6)](#256-add-file-one-loose-model-onto-the-shelf-shelf-plan-f6), [25.7 A trained model's previews: `<stem>_samples/`](#257-a-trained-models-previews-stem_samples), [25.8 `Delete`: models off the shelf and off the disk (#933)](#258-delete-models-off-the-shelf-and-off-the-disk-933), [25.9 `Keep one copy`: merging duplicate models (#1439)](#259-keep-one-copy-merging-duplicate-models-1439), [25.10 The Downloads folder and the default folder](#2510-the-downloads-folder-and-the-default-folder), [25.11 The kind a workflow loads a model as (#1962)](#2511-the-kind-a-workflow-loads-a-model-as-1962), [25.12 Downloading a model a workflow is missing](#2512-downloading-a-model-a-workflow-is-missing), [25.13 Folders scan themselves, and picking up a model before they do (#1985)](#2513-folders-scan-themselves-and-picking-up-a-model-before-they-do-1985), [25.14 Training runs: the record a trained model names](#2514-training-runs-the-record-a-trained-model-names), [25.15 The ai-toolkit install: find, check, and where runs land](#2515-the-ai-toolkit-install-find-check-and-where-runs-land), [25.16 Training recipes and the memory-profile resolver (#2116)](#2516-training-recipes-and-the-memory-profile-resolver-2116), [25.17 Sample prompts written from the dataset (#2117)](#2517-sample-prompts-written-from-the-dataset-2117), [25.18 Watching a run live (#2118)](#2518-watching-a-run-live-2118), [25.19 The Train dialog's preview: dataset checks and resolve (#2119)](#2519-the-train-dialogs-preview-dataset-checks-and-resolve-2119), [25.20 Checking memory and speed, and learning from runs (#2120)](#2520-checking-memory-and-speed-and-learning-from-runs-2120), [25.21 Recipe updates from pixlstash.dev (#2122)](#2521-recipe-updates-from-pixlstashdev-2122), [25.22 Dataset snapshots: what a LoRA was trained on (#2123)](#2522-dataset-snapshots-what-a-lora-was-trained-on-2123), [25.23 Browsing a model folder by directory (#2203)](#2523-browsing-a-model-folder-by-directory-2203), [25.24 Moving into a subfolder, and when a file is already there (#2204)](#2524-moving-into-a-subfolder-and-when-a-file-is-already-there-2204), [25.25 Where ComfyUI loads each kind from (#2205)](#2525-where-comfyui-loads-each-kind-from-2205), [25.26 Creating, renaming and moving a folder inside a model folder (#2206)](#2526-creating-renaming-and-moving-a-folder-inside-a-model-folder-2206), [25.27 Removing a folder inside a model folder (#2207)](#2527-removing-a-folder-inside-a-model-folder-2207), [25.28 Training set picker](#2528-training-set-picker), [25.29 Character sheets: drawing a training set](#2529-character-sheets-drawing-a-training-set), [25.30 Face clusters and the reference cluster](#2530-face-clusters-and-the-reference-cluster), [25.31 The prompt assist: curated prompt text per model family](#2531-the-prompt-assist-curated-prompt-text-per-model-family)
+25. [Model Shelf](#25-model-shelf), incl. [25.1 The shelf's five verbs (shelf plan F3)](#251-the-shelfs-five-verbs-shelf-plan-f3), [25.2 The built-in model folder: declared, never scanned](#252-the-built-in-model-folder-declared-never-scanned), [25.3 The other two roots: InsightFace packs and the HuggingFace cache](#253-the-other-two-roots-insightface-packs-and-the-huggingface-cache), [25.4 What a cached model is FOR: the feature classifier and `model_capability`](#254-what-a-cached-model-is-for-the-feature-classifier-and-model_capability), [25.5 The managed model store (shelf plan B7)](#255-the-managed-model-store-shelf-plan-b7), [25.6 `Add file`: one loose model onto the shelf (shelf plan F6)](#256-add-file-one-loose-model-onto-the-shelf-shelf-plan-f6), [25.7 A trained model's previews: `<stem>_samples/`](#257-a-trained-models-previews-stem_samples), [25.8 `Delete`: models off the shelf and off the disk (#933)](#258-delete-models-off-the-shelf-and-off-the-disk-933), [25.9 `Keep one copy`: merging duplicate models (#1439)](#259-keep-one-copy-merging-duplicate-models-1439), [25.10 The Downloads folder and the default folder](#2510-the-downloads-folder-and-the-default-folder), [25.11 The kind a workflow loads a model as (#1962)](#2511-the-kind-a-workflow-loads-a-model-as-1962), [25.12 Downloading a model a workflow is missing](#2512-downloading-a-model-a-workflow-is-missing), [25.13 Folders scan themselves, and picking up a model before they do (#1985)](#2513-folders-scan-themselves-and-picking-up-a-model-before-they-do-1985), [25.14 Training runs: the record a trained model names](#2514-training-runs-the-record-a-trained-model-names), [25.15 The ai-toolkit install: find, check, and where runs land](#2515-the-ai-toolkit-install-find-check-and-where-runs-land), [25.16 Training recipes and the memory-profile resolver (#2116)](#2516-training-recipes-and-the-memory-profile-resolver-2116), [25.17 Sample prompts written from the dataset (#2117)](#2517-sample-prompts-written-from-the-dataset-2117), [25.18 Watching a run live (#2118)](#2518-watching-a-run-live-2118), [25.19 The Train dialog's preview: dataset checks and resolve (#2119)](#2519-the-train-dialogs-preview-dataset-checks-and-resolve-2119), [25.20 Checking memory and speed, and learning from runs (#2120)](#2520-checking-memory-and-speed-and-learning-from-runs-2120), [25.21 Recipe updates from pixlstash.dev (#2122)](#2521-recipe-updates-from-pixlstashdev-2122), [25.22 Dataset snapshots: what a LoRA was trained on (#2123)](#2522-dataset-snapshots-what-a-lora-was-trained-on-2123), [25.23 Browsing a model folder by directory (#2203)](#2523-browsing-a-model-folder-by-directory-2203), [25.24 Moving into a subfolder, and when a file is already there (#2204)](#2524-moving-into-a-subfolder-and-when-a-file-is-already-there-2204), [25.25 Where ComfyUI loads each kind from (#2205)](#2525-where-comfyui-loads-each-kind-from-2205), [25.26 Creating, renaming and moving a folder inside a model folder (#2206)](#2526-creating-renaming-and-moving-a-folder-inside-a-model-folder-2206), [25.27 Removing a folder inside a model folder (#2207)](#2527-removing-a-folder-inside-a-model-folder-2207), [25.28 Training set picker](#2528-training-set-picker), [25.29 Character sheets: drawing a training set](#2529-character-sheets-drawing-a-training-set), [25.30 Face clusters and the reference cluster](#2530-face-clusters-and-the-reference-cluster), [25.31 The prompt assist: curated prompt text per model family](#2531-the-prompt-assist-curated-prompt-text-per-model-family), [25.32 Training computers: this one or a rented GPU on Vast.ai (#4581)](#2532-training-computers-this-one-or-a-rented-gpu-on-vastai-4581)
 26. [Prompt match](#26-prompt-match)
 27. [The Studio](#27-the-studio)
 
@@ -714,409 +714,420 @@ Public guest scoring and shared-link endpoints.
 > Auto-generated from `server.api.openapi()`. Regenerate with `python scripts/render_backend_architecture.py`.
 
 <!-- AUTOGEN:start name="routes" -->
-| Method | Path                                                                          | Tags            | Summary                                                       |
-| ------ | ----------------------------------------------------------------------------- | --------------- | ------------------------------------------------------------- |
-| GET    | /api/v1/adapters                                                              | model_shelf     | List adapters on the shelf                                    |
-| GET    | /api/v1/adapters/{sha256}                                                     | model_shelf     | One adapter by hash                                           |
-| PUT    | /api/v1/adapters/{sha256}/attachments                                         | model_shelf     | Set which characters and sets use an adapter                  |
-| GET    | /api/v1/adapters/{sha256}/file                                                | model_shelf     | Download one adapter's bytes                                  |
-| POST   | /api/v1/character-sheets/prompt                                               | characters      | Build a character sheet prompt                                |
-| GET    | /api/v1/characters                                                            | characters      | List characters                                               |
-| POST   | /api/v1/characters                                                            | characters      | Create character                                              |
-| POST   | /api/v1/characters/likeness-search                                            | characters      | Search characters by face likeness                            |
-| POST   | /api/v1/characters/membership                                                 | characters      | Batch character membership lookup                             |
-| POST   | /api/v1/characters/{character_id}/faces                                       | characters      | Assign faces to character                                     |
-| DELETE | /api/v1/characters/{character_id}/faces                                       | characters      | Unassign faces from character                                 |
-| POST   | /api/v1/characters/{character_id}/sheets/rank                                 | characters      | Rank drawn character sheets                                   |
-| POST   | /api/v1/characters/{character_id}/sheets/use                                  | characters      | Use character sheets                                          |
-| GET    | /api/v1/characters/{character_id}/skin-detail                                 | characters      | A person's skin-detail layers and sets                        |
-| POST   | /api/v1/characters/{character_id}/skin-detail/layers                          | characters      | Make a layer                                                  |
-| PATCH  | /api/v1/characters/{character_id}/skin-detail/layers/{layer_id}               | characters      | Change a layer                                                |
-| DELETE | /api/v1/characters/{character_id}/skin-detail/layers/{layer_id}               | characters      | Delete a layer                                                |
-| POST   | /api/v1/characters/{character_id}/skin-detail/layers/{layer_id}/copy          | characters      | Copy a layer                                                  |
-| POST   | /api/v1/characters/{character_id}/skin-detail/sets                            | characters      | Make a set                                                    |
-| PATCH  | /api/v1/characters/{character_id}/skin-detail/sets/{set_id}                   | characters      | Change a set                                                  |
-| DELETE | /api/v1/characters/{character_id}/skin-detail/sets/{set_id}                   | characters      | Delete a set                                                  |
-| PATCH  | /api/v1/characters/{id}                                                       | characters      | Update character                                              |
-| DELETE | /api/v1/characters/{id}                                                       | characters      | Delete character                                              |
-| GET    | /api/v1/characters/{id}                                                       | characters      | Get character by id                                           |
-| GET    | /api/v1/characters/{id}/faces                                                 | characters      | List character faces                                          |
-| PUT    | /api/v1/characters/{id}/reference-cluster                                     | characters      | Set a person's reference cluster                              |
-| GET    | /api/v1/characters/{id}/reference_pictures                                    | characters      | List reference pictures                                       |
-| GET    | /api/v1/characters/{id}/summary                                               | characters      | Get character category summary                                |
-| GET    | /api/v1/characters/{id}/{field}                                               | characters      | Get character field                                           |
-| GET    | /api/v1/check-session                                                         | auth            | Check Session                                                 |
-| GET    | /api/v1/checkpoints                                                           | model_shelf     | List checkpoints on the shelf                                 |
-| POST   | /api/v1/dedup/auto-stack                                                      | dedup           | Bulk auto-stack the exact tier                                |
-| POST   | /api/v1/dedup/counts                                                          | dedup           | Live duplicate counts, global and scoped                      |
-| GET    | /api/v1/dedup/groups                                                          | dedup           | One page of the duplicate queue                               |
-| GET    | /api/v1/dedup/mixed-stacks                                                    | dedup           | Live stacks whose members do not all match                    |
-| POST   | /api/v1/dedup/mixed-stacks/{stack_id}/keep                                    | dedup           | Keep a mixed stack as it is                                   |
-| DELETE | /api/v1/dedup/mixed-stacks/{stack_id}/keep                                    | dedup           | Undo a Keep                                                   |
-| POST   | /api/v1/dedup/mixed-stacks/{stack_id}/split                                   | dedup           | Split the marked member(s) off a mixed stack                  |
-| POST   | /api/v1/dedup/mixed-stacks/{stack_id}/unstack                                 | dedup           | Dissolve a mixed stack                                        |
-| GET    | /api/v1/dedup/policy                                                          | dedup           | Duplicate detection tier defaults                             |
-| POST   | /api/v1/dedup/scan                                                            | dedup           | Queue a duplicate scan                                        |
-| GET    | /api/v1/dedup/stacks/{stack_id}/members                                       | dedup           | One page of an existing stack's members                       |
-| POST   | /api/v1/dedup/sweep/dry-run                                                   | dedup           | Plan a vault-wide near-duplicate sweep                        |
-| GET    | /api/v1/dedup/sweep/policy                                                    | dedup           | Near-duplicate sweep policy defaults                          |
-| POST   | /api/v1/dedup/verdicts/batch                                                  | dedup           | Apply one atomic multi-group duplicate gesture                |
-| POST   | /api/v1/dedup/verdicts/keep-separate                                          | dedup           | Record that a group is not duplicates                         |
-| POST   | /api/v1/dedup/verdicts/reopen                                                 | dedup           | Return a decided group to the queue                           |
-| POST   | /api/v1/dedup/verdicts/stack                                                  | dedup           | Stack a duplicate group                                       |
-| GET    | /api/v1/face-clusters                                                         | characters      | Group a person's faces by identity                            |
-| GET    | /api/v1/favourites                                                            | favourites      | The owner's favourites                                        |
-| PUT    | /api/v1/favourites                                                            | favourites      | Mark or unmark favourites                                     |
-| GET    | /api/v1/insights                                                              | insights        | Findings about the library, read-only                         |
-| POST   | /api/v1/item-sheets/prompt/embellish                                          | workflows       | Rewrite a prompt richer with a workflow's own LLM             |
-| POST   | /api/v1/item-sheets/prompt/embellish/{ask_id}/stop                            | workflows       | Stop a prompt rewrite                                         |
-| POST   | /api/v1/item-sheets/rank                                                      | characters      | Rank drawn outfit, location or prop sheets                    |
-| POST   | /api/v1/item-sheets/shots                                                     | characters      | Take a location's new views out of its shots video            |
-| POST   | /api/v1/item-sheets/shots/check                                               | characters      | Check a location's restored views                             |
-| POST   | /api/v1/item-sheets/shots/prompt                                              | characters      | Write a location's shots prompt                               |
-| POST   | /api/v1/item-sheets/shots/things                                              | characters      | The things in a location's picture, for its new views         |
-| POST   | /api/v1/item-sheets/turns                                                     | characters      | Turn a location's picture left or right, for Qwen-Image 2.1   |
-| POST   | /api/v1/item-sheets/use                                                       | characters      | Use outfit, location or prop sheets                           |
-| GET    | /api/v1/libraries                                                             | libraries       | List registered libraries                                     |
-| POST   | /api/v1/libraries                                                             | libraries       | Add a library                                                 |
-| POST   | /api/v1/libraries/active                                                      | libraries       | Switch the active library                                     |
-| POST   | /api/v1/libraries/active/downgrade                                            | libraries       | Downgrade the open library to 2.0.4                           |
-| GET    | /api/v1/libraries/inspect                                                     | libraries       | Ask what a folder is                                          |
-| PATCH  | /api/v1/libraries/{library_uuid}                                              | libraries       | Rename a library                                              |
-| DELETE | /api/v1/libraries/{library_uuid}                                              | libraries       | Stop using a library                                          |
-| POST   | /api/v1/libraries/{library_uuid}/discard                                      | libraries       | Give a folder back: undo a first import                       |
-| GET    | /api/v1/library/video-copies                                                  | pictures        | Count the playable video copies                               |
-| DELETE | /api/v1/library/video-copies                                                  | pictures        | Delete every playable video copy                              |
-| GET    | /api/v1/login                                                                 | auth            | Check Registration                                            |
-| POST   | /api/v1/login                                                                 | auth            | Login                                                         |
-| POST   | /api/v1/logout                                                                | auth            | Logout                                                        |
-| POST   | /api/v1/model-downloads                                                       | model_shelf     | Download a missing model onto the shelf                       |
-| POST   | /api/v1/model-downloads/{download_id}/cancel                                  | model_shelf     | Cancel a model download                                       |
-| POST   | /api/v1/model-files                                                           | model_shelf     | Add one model file to the shelf                               |
-| POST   | /api/v1/model-files/delete                                                    | model_shelf     | Delete models from disk                                       |
-| POST   | /api/v1/model-files/delete/undo                                               | model_shelf     | Undo a delete that went to the trash                          |
-| POST   | /api/v1/model-files/merge                                                     | model_shelf     | Keep one copy of a model and remove the rest                  |
-| GET    | /api/v1/model-folders                                                         | model_shelf     | List registered model folders                                 |
-| POST   | /api/v1/model-folders                                                         | model_shelf     | Register a model folder                                       |
-| GET    | /api/v1/model-folders/comfyui-reads                                           | model_shelf     | Where ComfyUI loads each kind of model from                   |
-| GET    | /api/v1/model-folders/devices                                                 | model_shelf     | Capacity of the drives the model folders sit on               |
-| POST   | /api/v1/model-folders/pick-up                                                 | model_shelf     | Find and register model files that landed after the last scan |
-| PATCH  | /api/v1/model-folders/{folder_id}                                             | model_shelf     | Update a registered model folder                              |
-| DELETE | /api/v1/model-folders/{folder_id}                                             | model_shelf     | Forget a registered model folder                              |
-| GET    | /api/v1/model-folders/{folder_id}/dirs                                        | model_shelf     | List one directory level of a model folder                    |
-| POST   | /api/v1/model-folders/{folder_id}/dirs                                        | model_shelf     | Create a directory inside a model folder                      |
-| POST   | /api/v1/model-folders/{folder_id}/dirs/move                                   | model_shelf     | Move or rename a directory inside a model folder              |
-| POST   | /api/v1/model-folders/{folder_id}/dirs/remove                                 | model_shelf     | Remove a directory inside a model folder                      |
-| POST   | /api/v1/model-folders/{folder_id}/open                                        | model_shelf     | Open a model folder in the file manager                       |
-| POST   | /api/v1/model-folders/{folder_id}/relocate                                    | model_shelf     | Move a folder PixlStash owns to another location              |
-| POST   | /api/v1/model-folders/{folder_id}/rename                                      | model_shelf     | Rename a registered model folder on disk                      |
-| GET    | /api/v1/model-folders/{folder_id}/runs                                        | model_shelf     | List the training runs in an ai-toolkit output folder         |
-| DELETE | /api/v1/model-folders/{folder_id}/runs/{run_name}                             | model_shelf     | Move a training run to the trash                              |
-| GET    | /api/v1/model-folders/{folder_id}/runs/{run_name}/samples/{filename}          | model_shelf     | One preview (image or clip) from a training run               |
-| GET    | /api/v1/model-icons/{sha256}                                                  | model_shelf     | Serve one stored icon                                         |
-| POST   | /api/v1/model-imports                                                         | model_shelf     | Import a training run onto the shelf                          |
-| GET    | /api/v1/model-moves                                                           | model_shelf     | How the current or last model move is going                   |
-| POST   | /api/v1/model-moves                                                           | model_shelf     | Move model files into another registered folder               |
-| DELETE | /api/v1/model-moves                                                           | model_shelf     | Cancel the running model move                                 |
-| POST   | /api/v1/model-stacks                                                          | model_shelf     | Collapse models into one stack                                |
-| GET    | /api/v1/model-stacks/proposals                                                | model_shelf     | Groups of loose adapters that look like one subject           |
-| DELETE | /api/v1/model-stacks/{stack_id}                                               | model_shelf     | Break a stack apart                                           |
-| PATCH  | /api/v1/model-stacks/{stack_id}/cover                                         | model_shelf     | Choose which member covers a stack                            |
-| DELETE | /api/v1/model-stacks/{stack_id}/members/{model_id}                            | model_shelf     | Take one model out of a stack                                 |
-| PATCH  | /api/v1/models                                                                | model_shelf     | Correct what the shelf records about one or more models       |
-| POST   | /api/v1/models/base-model-lookup                                              | model_shelf     | Fill empty base models from Civitai, by file hash             |
-| GET    | /api/v1/models/base-models                                                    | model_shelf     | Completion targets for the base-model field                   |
-| POST   | /api/v1/models/companions                                                     | model_shelf     | What deleting models would leave behind                       |
-| POST   | /api/v1/models/forget                                                         | model_shelf     | Forget models whose files are gone                            |
-| PUT    | /api/v1/models/hidden                                                         | model_shelf     | Hide or show models in this library                           |
-| POST   | /api/v1/models/icons/clear                                                    | model_shelf     | Clear the icon on one or more models                          |
-| GET    | /api/v1/models/workflow-sets                                                  | model_shelf     | Which models have actually run together                       |
-| POST   | /api/v1/models/workflow-sets                                                  | model_shelf     | Make a workflow set by hand                                   |
-| PUT    | /api/v1/models/workflow-sets/hidden                                           | model_shelf     | Hide or show workflow sets in this library                    |
-| PUT    | /api/v1/models/workflow-sets/verdicts/{combo_key}                             | model_shelf     | Record the owner's verdict on a workflow set                  |
-| DELETE | /api/v1/models/workflow-sets/verdicts/{combo_key}                             | model_shelf     | Clear the owner's verdict on a workflow set                   |
-| PUT    | /api/v1/models/workflow-sets/verdicts/{combo_key}/members/{model_id}          | model_shelf     | Record whether a member is a problem in a workflow set        |
-| DELETE | /api/v1/models/workflow-sets/verdicts/{combo_key}/members/{model_id}          | model_shelf     | Clear whether a member is a problem in a workflow set         |
-| PATCH  | /api/v1/models/workflow-sets/{set_id}                                         | model_shelf     | Rename a workflow set                                         |
-| DELETE | /api/v1/models/workflow-sets/{set_id}                                         | model_shelf     | Delete a workflow set                                         |
-| PUT    | /api/v1/models/workflow-sets/{set_id}/declines                                | model_shelf     | Set the models removed from a workflow set                    |
-| POST   | /api/v1/models/workflow-sets/{set_id}/members                                 | model_shelf     | Add models to a workflow set                                  |
-| POST   | /api/v1/models/workflow-sets/{set_id}/members/remove                          | model_shelf     | Take models out of a workflow set                             |
-| POST   | /api/v1/models/workflow-sets/{set_id}/merge                                   | model_shelf     | Merge workflow sets on the same checkpoint                    |
-| PUT    | /api/v1/models/workflow-sets/{set_id}/seen                                    | model_shelf     | Mark models as seen in a workflow set                         |
-| GET    | /api/v1/models/workflow-templates                                             | model_shelf     | ComfyUI's workflow templates against the shelf                |
-| POST   | /api/v1/models/{model_id}/icon                                                | model_shelf     | Set a model's icon                                            |
-| POST   | /api/v1/models/{model_id}/open-location                                       | model_shelf     | Open a model's folder in the host file manager                |
-| GET    | /api/v1/models/{model_id}/samples                                             | model_shelf     | The training previews stored beside one imported checkpoint   |
-| GET    | /api/v1/models/{model_id}/samples/{filename}                                  | model_shelf     | One training preview stored beside an imported checkpoint     |
-| POST   | /api/v1/moves/apply                                                           | moves           | Apply the given pending moves                                 |
-| POST   | /api/v1/moves/dismiss                                                         | moves           | Drop the given pending moves without changing anything        |
-| GET    | /api/v1/moves/pending                                                         | moves           | Moves made outside PixlStash, awaiting reconciliation         |
-| GET    | /api/v1/operations                                                            | operations      | List recorded operations (newest first)                       |
-| POST   | /api/v1/operations/batches/{batch_id}/undo                                    | operations      | Undo one whole bulk action by its batch id                    |
-| POST   | /api/v1/operations/redo                                                       | operations      | Re-apply the most recently undone operation                   |
-| POST   | /api/v1/operations/undo                                                       | operations      | Undo the newest reversible operation                          |
-| GET    | /api/v1/operations/undo-state                                                 | operations      | What undo and redo would do next                              |
-| GET    | /api/v1/operations/{operation_id}                                             | operations      | Get one operation including its before/after state            |
-| GET    | /api/v1/operations/{operation_id}/pictures                                    | operations      | Count and preview the pictures one undo step touched          |
-| POST   | /api/v1/operations/{operation_id}/undo                                        | operations      | Undo one specific operation (and its batch)                   |
-| GET    | /api/v1/picture_sets                                                          | picture_sets    | List picture sets                                             |
-| POST   | /api/v1/picture_sets                                                          | picture_sets    | Create picture set                                            |
-| GET    | /api/v1/picture_sets/locked-members                                           | picture_sets    | List locked sets and their frozen pictures                    |
-| POST   | /api/v1/picture_sets/membership                                               | picture_sets    | Batch set membership lookup                                   |
-| GET    | /api/v1/picture_sets/{id}                                                     | picture_sets    | Get picture set                                               |
-| PATCH  | /api/v1/picture_sets/{id}                                                     | picture_sets    | Update picture set                                            |
-| DELETE | /api/v1/picture_sets/{id}                                                     | picture_sets    | Delete picture set                                            |
-| GET    | /api/v1/picture_sets/{id}/members                                             | picture_sets    | List picture set members                                      |
-| POST   | /api/v1/picture_sets/{id}/members                                             | picture_sets    | Bulk add pictures to set                                      |
-| PUT    | /api/v1/picture_sets/{id}/members                                             | picture_sets    | Bulk replace picture set members                              |
-| POST   | /api/v1/picture_sets/{id}/members/{picture_id}                                | picture_sets    | Add picture to set                                            |
-| DELETE | /api/v1/picture_sets/{id}/members/{picture_id}                                | picture_sets    | Remove picture from set                                       |
-| GET    | /api/v1/picture_sets/{id}/thumbnail                                           | picture_sets    | Get picture set thumbnail                                     |
-| DELETE | /api/v1/pictures                                                              | pictures        | Bulk move pictures to scrapheap                               |
-| GET    | /api/v1/pictures                                                              | pictures        | List pictures                                                 |
-| POST   | /api/v1/pictures/apply-scores                                                 | pictures        | Batch apply manual scores                                     |
-| POST   | /api/v1/pictures/character_likeness/batch                                     | pictures        | Batch picture character likeness                              |
-| GET    | /api/v1/pictures/count                                                        | pictures        | Total picture count for a listing filter                      |
-| POST   | /api/v1/pictures/detect                                                       | pictures        | Detect objects in pictures                                    |
-| GET    | /api/v1/pictures/export                                                       | pictures        | Start picture export job                                      |
-| POST   | /api/v1/pictures/export                                                       | pictures        | Start picture export job for a selection                      |
-| POST   | /api/v1/pictures/export/cancel/{task_id}                                      | pictures        | Cancel export job                                             |
-| GET    | /api/v1/pictures/export/download/{task_id}                                    | pictures        | Download completed export                                     |
-| POST   | /api/v1/pictures/export/folder                                                | pictures        | Start picture export-to-folder job                            |
-| POST   | /api/v1/pictures/export/folder/selection                                      | pictures        | Start picture export-to-folder job for a selection            |
-| GET    | /api/v1/pictures/export/status                                                | pictures        | Get export job status                                         |
-| POST   | /api/v1/pictures/face-search                                                  | pictures        | Search by face likeness                                       |
-| POST   | /api/v1/pictures/favourite                                                    | pictures        | Mark or unmark favourite pictures                             |
-| POST   | /api/v1/pictures/import                                                       | pictures        | Import media files                                            |
-| POST   | /api/v1/pictures/import/staging                                               | pictures        | Open an async import staging session                          |
-| DELETE | /api/v1/pictures/import/staging/{staging_id}                                  | pictures        | Cancel a staging session                                      |
-| POST   | /api/v1/pictures/import/staging/{staging_id}/commit                           | pictures        | Hand off a staging session to the background import           |
-| POST   | /api/v1/pictures/import/staging/{staging_id}/files                            | pictures        | Stream files into a staging session                           |
-| GET    | /api/v1/pictures/import/staging/{staging_id}/status                           | pictures        | Get async import staging status                               |
-| GET    | /api/v1/pictures/import/status                                                | pictures        | Get import job status                                         |
-| POST   | /api/v1/pictures/impossible-tags/clear                                        | tags            | Bulk-clear impossible tags                                    |
-| POST   | /api/v1/pictures/impossible-tags/restore                                      | tags            | Undo a bulk impossible-tags clear                             |
-| POST   | /api/v1/pictures/layout/move-to-match                                         | pictures        | Move pictures to where the layout would put them              |
-| POST   | /api/v1/pictures/likeness-search                                              | pictures        | Search by image likeness                                      |
-| POST   | /api/v1/pictures/move-to-library                                              | pictures        | Move pictures to another library                              |
-| PATCH  | /api/v1/pictures/project                                                      | pictures        | Set project for pictures                                      |
-| POST   | /api/v1/pictures/rotate                                                       | pictures        | Rotate pictures in place                                      |
-| POST   | /api/v1/pictures/score_character_likeness                                     | pictures        | Score uploaded images by character likeness                   |
-| DELETE | /api/v1/pictures/scrapheap                                                    | pictures        | Permanently delete scrapheap pictures                         |
-| POST   | /api/v1/pictures/scrapheap/delete-preview                                     | pictures        | Preview a scrapheap delete-forever                            |
-| POST   | /api/v1/pictures/scrapheap/restore                                            | pictures        | Restore deleted pictures                                      |
-| GET    | /api/v1/pictures/search                                                       | pictures        | Search pictures by text                                       |
-| POST   | /api/v1/pictures/share-copies                                                 | pictures        | Make share-ready copies of pictures                           |
-| GET    | /api/v1/pictures/storyboards/{id}.webp                                        | pictures        | Get a video's storyboard                                      |
-| GET    | /api/v1/pictures/stream                                                       | pictures        | Stream pictures in batches                                    |
-| POST   | /api/v1/pictures/tags/bulk_add                                                | tags            | Add a tag to many pictures                                    |
-| POST   | /api/v1/pictures/tags/bulk_fetch                                              | tags            | Fetch tags for multiple pictures                              |
-| POST   | /api/v1/pictures/tags/bulk_remove                                             | tags            | Remove a tag from many pictures                               |
-| POST   | /api/v1/pictures/tags/summary                                                 | tags            | Count tags over many pictures                                 |
-| POST   | /api/v1/pictures/thumbnails                                                   | pictures        | Get batch thumbnail metadata                                  |
-| GET    | /api/v1/pictures/thumbnails/{id}.webp                                         | pictures        | Get picture thumbnail image                                   |
-| POST   | /api/v1/pictures/video-copies/{id}                                            | pictures        | Make a playable copy of a video                               |
-| GET    | /api/v1/pictures/video-copies/{id}.mp4                                        | pictures        | Get the playable copy of a video                              |
-| GET    | /api/v1/pictures/video-copies/{id}/status                                     | pictures        | Get the playable copy status of a video                       |
-| GET    | /api/v1/pictures/waveforms/{id}.json                                          | pictures        | Get a video's audio waveform                                  |
-| PATCH  | /api/v1/pictures/{id}                                                         | pictures        | Patch picture fields                                          |
-| DELETE | /api/v1/pictures/{id}                                                         | pictures        | Move picture to scrapheap                                     |
-| GET    | /api/v1/pictures/{id}.{ext}                                                   | pictures        | Get original picture file                                     |
-| GET    | /api/v1/pictures/{id}/anomaly_region                                          | pictures        | Locate an anomaly region                                      |
-| GET    | /api/v1/pictures/{id}/detections                                              | pictures        | Get picture detections                                        |
-| GET    | /api/v1/pictures/{id}/faces                                                   | pictures        | List picture faces                                            |
-| POST   | /api/v1/pictures/{id}/faces/detail-boxes                                      | pictures        | Face boxes to redraw                                          |
-| GET    | /api/v1/pictures/{id}/layout                                                  | pictures        | Where this picture is, and where the layout would put it      |
-| POST   | /api/v1/pictures/{id}/mask                                                    | pictures        | Render a selection's mask                                     |
-| GET    | /api/v1/pictures/{id}/metadata                                                | pictures        | Get picture metadata                                          |
-| POST   | /api/v1/pictures/{id}/tags                                                    | tags            | Add tag to picture                                            |
-| GET    | /api/v1/pictures/{id}/tags                                                    | tags            | List picture tags                                             |
-| DELETE | /api/v1/pictures/{id}/tags                                                    | tags            | Clear all tags on picture                                     |
-| POST   | /api/v1/pictures/{id}/tags/remove_all                                         | tags            | Remove tag everywhere on picture                              |
-| DELETE | /api/v1/pictures/{id}/tags/{tag_id}                                           | tags            | Remove picture tag                                            |
-| GET    | /api/v1/pictures/{id}/text                                                    | pictures        | Get the text read out of a picture                            |
-| POST   | /api/v1/pictures/{id}/text/read                                               | pictures        | Read the text in a picture again                              |
-| POST   | /api/v1/pictures/{picture_id}/skin-detail/face-map                            | characters      | Map points between a picture and a person's face map          |
-| GET    | /api/v1/pictures/{picture_id}/skin-detail/original                            | characters      | The picture a skin-detail result was drawn on                 |
-| GET    | /api/v1/pictures/{picture_id}/skin-detail/paint                               | characters      | The body freckles on a picture, per person                    |
-| PUT    | /api/v1/pictures/{picture_id}/skin-detail/paint/{character_id}                | characters      | Save a person's body freckles on a picture                    |
-| DELETE | /api/v1/pictures/{picture_id}/skin-detail/paint/{character_id}                | characters      | Delete a person's body freckles on a picture                  |
-| POST   | /api/v1/pictures/{picture_id}/skin-detail/preview                             | characters      | Draw a picture with sets applied, without saving it           |
-| GET    | /api/v1/pictures/{picture_id}/skin-detail/versions                            | characters      | The pictures in a stack made from the same original           |
-| GET    | /api/v1/pictures/{picture_id}/stack                                           | stacks          | Get picture's stack                                           |
-| GET    | /api/v1/projects                                                              | projects        | List all projects                                             |
-| POST   | /api/v1/projects                                                              | projects        | Create a project                                              |
-| POST   | /api/v1/projects/membership                                                   | projects        | Batch project membership lookup                               |
-| GET    | /api/v1/projects/{id_or_name}                                                 | projects        | Get a project by ID or name                                   |
-| GET    | /api/v1/projects/{id_or_name}/picture_sets                                    | projects        | List picture sets for a project                               |
-| PUT    | /api/v1/projects/{project_id}                                                 | projects        | Update a project                                              |
-| DELETE | /api/v1/projects/{project_id}                                                 | projects        | Delete a project                                              |
-| GET    | /api/v1/projects/{project_id}/attachments                                     | projects        | List attachments for a project                                |
-| POST   | /api/v1/projects/{project_id}/attachments                                     | projects        | Upload an attachment to a project                             |
-| POST   | /api/v1/projects/{project_id}/attachments/url                                 | projects        | Add a URL bookmark to a project                               |
-| GET    | /api/v1/projects/{project_id}/attachments/{attachment_id}                     | projects        | Download a project attachment                                 |
-| DELETE | /api/v1/projects/{project_id}/attachments/{attachment_id}                     | projects        | Delete a project attachment                                   |
-| GET    | /api/v1/projects/{project_id}/export                                          | projects        | Export project as ZIP                                         |
-| GET    | /api/v1/projects/{project_id}/summary                                         | projects        | Get project picture count                                     |
-| GET    | /api/v1/projects/{project_name}/characters/{character_name}                   | characters      | Get character by project name and character name              |
-| GET    | /api/v1/projects/{project_name}/picture_sets/{picture_set_name}               | picture_sets    | Get picture set by project name and set name                  |
-| GET    | /api/v1/recipes                                                               | recipes         | List saved recipes                                            |
-| POST   | /api/v1/recipes                                                               | recipes         | Save a recipe                                                 |
-| PUT    | /api/v1/recipes/order                                                         | recipes         | Reorder saved recipes                                         |
-| GET    | /api/v1/recipes/used                                                          | recipes         | Looks this workflow's pictures were made with                 |
-| PATCH  | /api/v1/recipes/{recipe_id}                                                   | recipes         | Edit a saved recipe                                           |
-| DELETE | /api/v1/recipes/{recipe_id}                                                   | recipes         | Delete a saved recipe                                         |
-| GET    | /api/v1/recipes/{recipe_id}/export                                            | recipes         | Export a saved recipe                                         |
-| POST   | /api/v1/recipes/{recipe_id}/extract-workflow                                  | workflows       | Make a saved recipe a manual workflow of its own              |
-| POST   | /api/v1/reviews                                                               | reviews         | Create a review session for one tag                           |
-| GET    | /api/v1/reviews                                                               | reviews         | List review sessions                                          |
-| DELETE | /api/v1/reviews                                                               | reviews         | Bulk-delete review sessions by status (clear all archived)    |
-| GET    | /api/v1/reviews/preview                                                       | reviews         | Preview a review's coverage before creating it                |
-| GET    | /api/v1/reviews/{review_id}                                                   | reviews         | Get one review's detail                                       |
-| DELETE | /api/v1/reviews/{review_id}                                                   | reviews         | Delete one review session                                     |
-| POST   | /api/v1/reviews/{review_id}/abort                                             | reviews         | Abort a review (discard the session)                          |
-| POST   | /api/v1/reviews/{review_id}/archive                                           | reviews         | Archive a review (completed)                                  |
-| POST   | /api/v1/reviews/{review_id}/refresh                                           | reviews         | Re-scan a review append-only                                  |
-| GET    | /api/v1/reviews/{review_id}/suggestions                                       | reviews         | List a review's ranked queue                                  |
-| GET    | /api/v1/snapshots                                                             | snapshots       | List Snapshots                                                |
-| POST   | /api/v1/snapshots                                                             | snapshots       | Create Snapshot                                               |
-| GET    | /api/v1/snapshots/status                                                      | snapshots       | Snapshots Status                                              |
-| PATCH  | /api/v1/snapshots/{snapshot_id}                                               | snapshots       | Rename Snapshot                                               |
-| DELETE | /api/v1/snapshots/{snapshot_id}                                               | snapshots       | Delete Snapshot                                               |
-| POST   | /api/v1/snapshots/{snapshot_id}/hash-compare                                  | snapshots       | Hash Compare                                                  |
-| POST   | /api/v1/snapshots/{snapshot_id}/restore                                       | snapshots       | Restore Snapshot                                              |
-| POST   | /api/v1/snapshots/{snapshot_id}/restore/batch                                 | snapshots       | Restore Batch                                                 |
-| GET    | /api/v1/snapshots/{snapshot_id}/restore/preview                               | snapshots       | Preview Full Restore                                          |
-| POST   | /api/v1/snapshots/{snapshot_id}/restore/preview/batch                         | snapshots       | Preview Batch Restore                                         |
-| POST   | /api/v1/snapshots/{snapshot_id}/restore/{resource_type}/{resource_id}         | snapshots       | Restore Resource                                              |
-| GET    | /api/v1/snapshots/{snapshot_id}/restore/{resource_type}/{resource_id}/preview | snapshots       | Preview Resource Restore                                      |
-| GET    | /api/v1/sort_mechanisms                                                       | pictures        | List picture sort mechanisms                                  |
-| POST   | /api/v1/stacks                                                                | stacks          | Create stack                                                  |
-| POST   | /api/v1/stacks/keep-cover-only                                                | stacks          | Collapse stacks to their covers                               |
-| POST   | /api/v1/stacks/keep-cover-only/preview                                        | stacks          | Preview collapsing stacks to their covers                     |
-| GET    | /api/v1/stacks/{stack_id}                                                     | stacks          | Get stack details                                             |
-| POST   | /api/v1/stacks/{stack_id}/members                                             | stacks          | Add stack members                                             |
-| DELETE | /api/v1/stacks/{stack_id}/members                                             | stacks          | Remove stack members                                          |
-| PATCH  | /api/v1/stacks/{stack_id}/members/{picture_id}                                | stacks          | Set member position                                           |
-| PATCH  | /api/v1/stacks/{stack_id}/order                                               | stacks          | Reorder stack                                                 |
-| GET    | /api/v1/stacks/{stack_id}/pictures                                            | stacks          | List pictures in stack                                        |
-| PUT    | /api/v1/studio/favourites                                                     | studio          | Star or unstar a Studio item                                  |
-| GET    | /api/v1/studio/figure-shoots/{job_id}                                         | workflows       | How a 3D-figure shoot is going                                |
-| GET    | /api/v1/studio/figures                                                        | workflows       | Whether the Studio's 3D-figure route can shoot                |
-| POST   | /api/v1/studio/figures/install                                                | workflows       | Install the Studio's 3D-figure packages                       |
-| PUT    | /api/v1/studio/items/{set_id}                                                 | studio          | Use a picture set in the Studio                               |
-| DELETE | /api/v1/studio/items/{set_id}                                                 | studio          | Stop using a picture set in the Studio                        |
-| GET    | /api/v1/studio/overview                                                       | studio          | Everything the Studio lists                                   |
-| POST   | /api/v1/studio/scenes                                                         | studio          | Make a scene                                                  |
-| GET    | /api/v1/studio/scenes/{scene_id}                                              | studio          | One scene and its takes                                       |
-| PATCH  | /api/v1/studio/scenes/{scene_id}                                              | studio          | Change a scene                                                |
-| DELETE | /api/v1/studio/scenes/{scene_id}                                              | studio          | Delete a scene                                                |
-| POST   | /api/v1/studio/scenes/{scene_id}/figure-shoot                                 | workflows       | Shoot a scene with the 3D-figure route                        |
-| POST   | /api/v1/studio/scenes/{scene_id}/runs                                         | studio          | Follow a scene's shoots                                       |
-| POST   | /api/v1/studio/scenes/{scene_id}/shot                                         | studio          | Write one shot of a scene                                     |
-| POST   | /api/v1/studio/scenes/{scene_id}/takes                                        | studio          | File finished pictures as a scene's takes                     |
-| DELETE | /api/v1/studio/scenes/{scene_id}/takes/{picture_id}                           | studio          | Take a picture out of a scene's takes                         |
-| GET    | /api/v1/tag_groups                                                            | tag_groups      | The tag group map                                             |
-| POST   | /api/v1/tag_groups                                                            | tag_groups      | Create a tag group (last in position)                         |
-| POST   | /api/v1/tag_groups/assign                                                     | tag_groups      | File tags under a group (or make them Ungrouped)              |
-| POST   | /api/v1/tag_groups/import                                                     | tag_groups      | Import a Danbooru tag file (.xlsx or .csv) as tag groups      |
-| PUT    | /api/v1/tag_groups/order                                                      | tag_groups      | Reorder the tag groups                                        |
-| GET    | /api/v1/tag_groups/tags                                                       | tag_groups      | Page through tags by group, with library picture counts       |
-| PATCH  | /api/v1/tag_groups/{group_id}                                                 | tag_groups      | Change a tag group's settings                                 |
-| GET    | /api/v1/tag_health                                                            | tag_health      | Tag health board rows                                         |
-| POST   | /api/v1/tag_health/rebuild                                                    | tag_health      | Rebuild the tag health cache                                  |
-| GET    | /api/v1/tag_suggestions                                                       | tag_suggestions | List ranked tag-fix suggestions                               |
-| POST   | /api/v1/tag_suggestions/bulk-accept                                           | tag_suggestions | Resolve all confident suggestions for a tag                   |
-| POST   | /api/v1/tag_suggestions/bulk-reopen                                           | tag_suggestions | Batch-undo a bulk accept                                      |
-| POST   | /api/v1/tag_suggestions/scan                                                  | tag_suggestions | Scan a tag for near-neighbour label disagreements             |
-| POST   | /api/v1/tag_suggestions/{suggestion_id}/accept                                | tag_suggestions | Accept a tag-fix suggestion                                   |
-| POST   | /api/v1/tag_suggestions/{suggestion_id}/dismiss                               | tag_suggestions | Dismiss a tag-fix suggestion                                  |
-| POST   | /api/v1/tag_suggestions/{suggestion_id}/fix-twin                              | tag_suggestions | Resolve a suggestion in the twin's favour                     |
-| POST   | /api/v1/tag_suggestions/{suggestion_id}/reopen                                | tag_suggestions | Reopen (undo) a reviewed suggestion                           |
-| POST   | /api/v1/tag_suggestions/{suggestion_id}/skip                                  | tag_suggestions | Skip a tag-fix suggestion (no decision)                       |
-| POST   | /api/v1/tag_suggestions/{suggestion_id}/swap                                  | tag_suggestions | Swap a pair's labels (both were wrong, opposite ways)         |
-| POST   | /api/v1/tagger-runs                                                           | tagger_runs     | Ingest a tagger evaluation run from PixlTagger                |
-| GET    | /api/v1/tagger-runs                                                           | tagger_runs     | List ingested tagger runs (newest first)                      |
-| GET    | /api/v1/tags                                                                  | tags            | List all tags                                                 |
-| GET    | /api/v1/telemetry/install-id                                                  | telemetry       | Get the anonymous install ID                                  |
-| POST   | /api/v1/telemetry/install-id/recreate                                         | telemetry       | Recreate the anonymous install ID                             |
-| POST   | /api/v1/training/ai-toolkit/check                                             |                 | Check that an ai-toolkit install can train                    |
-| PUT    | /api/v1/training/ai-toolkit/config                                            |                 | Save or disconnect the ai-toolkit install                     |
-| GET    | /api/v1/training/ai-toolkit/discover                                          |                 | Find an ai-toolkit checkout on this computer                  |
-| GET    | /api/v1/training/ai-toolkit/status                                            |                 | The configured ai-toolkit install and its folders             |
-| GET    | /api/v1/training/character_set_suggestion                                     |                 | Suggest a training set for a character LoRA                   |
-| GET    | /api/v1/training/dataset                                                      |                 | What a training run of a set or character would hold          |
-| POST   | /api/v1/training/jobs                                                         |                 | Enqueue a training job                                        |
-| GET    | /api/v1/training/jobs                                                         |                 | List training jobs                                            |
-| GET    | /api/v1/training/jobs/{job_id}                                                |                 | Get training job detail                                       |
-| DELETE | /api/v1/training/jobs/{job_id}                                                |                 | Delete a training job, its work directory and its dataset     |
-| POST   | /api/v1/training/jobs/{job_id}/cancel                                         |                 | Cancel a training job                                         |
-| PUT    | /api/v1/training/jobs/{job_id}/cover                                          |                 | Choose the step that covers a training job                    |
-| GET    | /api/v1/training/jobs/{job_id}/live                                           |                 | Watch a training job                                          |
-| POST   | /api/v1/training/jobs/{job_id}/quit-comfyui                                   |                 | Let PixlStash quit ComfyUI for a queued run                   |
-| GET    | /api/v1/training/jobs/{job_id}/snapshot                                       |                 | What a training job trained on                                |
-| GET    | /api/v1/training/jobs/{job_id}/snapshot/export                                |                 | Download what a training job trained on, as a zip             |
-| GET    | /api/v1/training/jobs/{job_id}/status                                         |                 | Poll training job status                                      |
-| GET    | /api/v1/training/jobs/{job_id}/train-longer                                   |                 | What a training job can be trained on from                    |
-| POST   | /api/v1/training/jobs/{job_id}/train-longer                                   |                 | Train a training job longer                                   |
-| GET    | /api/v1/training/presets                                                      |                 | List training recipes                                         |
-| POST   | /api/v1/training/presets/check                                                |                 | Check pixlstash.dev for newer training recipes                |
-| POST   | /api/v1/training/resolve                                                      |                 | Preview what a training run would use                         |
-| GET    | /api/v1/training/sample-prompts                                               |                 | Default sample prompts for a training run                     |
-| GET    | /api/v1/workflow-operations                                                   | workflows       | Which workflows each operation lists                          |
-| PUT    | /api/v1/workflow-operations/{operation}                                       | workflows       | Choose which workflows an operation lists                     |
-| POST   | /api/v1/workflow-operations/{operation}/steps                                 | workflows       | What a graph still lacks for an operation                     |
-| GET    | /api/v1/workflows                                                             | workflows       | The Workflows grid                                            |
-| POST   | /api/v1/workflows/run                                                         | workflows       | Run a workflow                                                |
-| POST   | /api/v1/workflows/run/opening                                                 | workflows       | Hold a run for ComfyUI to open                                |
-| POST   | /api/v1/workflows/run/preflight                                               | workflows       | Check what a run would do                                     |
-| DELETE | /api/v1/workflows/runs                                                        | workflows       | Clear the finished runs                                       |
-| GET    | /api/v1/workflows/runs/{prompt_id}                                            | workflows       | How a run ended                                               |
-| DELETE | /api/v1/workflows/runs/{run_id}                                               | workflows       | Dismiss a finished run                                        |
-| POST   | /api/v1/workflows/runs/{run_id}/stop                                          | workflows       | Stop one run                                                  |
-| POST   | /api/v1/workflows/upscale                                                     | workflows       | Upscale pictures                                              |
-| POST   | /api/v1/workflows/upscale/preflight                                           | workflows       | What an upscale of pictures would start from                  |
-| GET    | /api/v1/workflows/{workflow_id}                                               | workflows       | One workflow                                                  |
-| PATCH  | /api/v1/workflows/{workflow_id}                                               | workflows       | Edit a workflow                                               |
-| DELETE | /api/v1/workflows/{workflow_id}                                               | workflows       | Delete a manual workflow                                      |
-| GET    | /api/v1/workflows/{workflow_id}/changes                                       | workflows       | A workflow's unsaved changes                                  |
-| PUT    | /api/v1/workflows/{workflow_id}/changes                                       | workflows       | Replace a workflow's unsaved changes                          |
-| DELETE | /api/v1/workflows/{workflow_id}/changes                                       | workflows       | Discard a workflow's unsaved changes                          |
-| POST   | /api/v1/workflows/{workflow_id}/clone-with-models                             | workflows       | Clone a workflow onto other models                            |
-| POST   | /api/v1/workflows/{workflow_id}/cloud-copy                                    | workflows       | Save a copy of a workflow on Comfy Cloud, to open there       |
-| POST   | /api/v1/workflows/{workflow_id}/cloud-copy/bring-back                         | workflows       | Store what was saved in a workflow's copy on Comfy Cloud      |
-| PUT    | /api/v1/workflows/{workflow_id}/default-lora                                  | workflows       | Put one LoRA in or out of a workflow's default recipe         |
-| PUT    | /api/v1/workflows/{workflow_id}/defaults                                      | workflows       | Set a workflow's parameter defaults                           |
-| POST   | /api/v1/workflows/{workflow_id}/duplicate                                     | workflows       | Duplicate a workflow                                          |
-| GET    | /api/v1/workflows/{workflow_id}/export                                        | workflows       | Export a workflow                                             |
-| POST   | /api/v1/workflows/{workflow_id}/face-detailer-copy                            | workflows       | Convert a workflow to a face detailer                         |
-| POST   | /api/v1/workflows/{workflow_id}/fixed-copy                                    | workflows       | Save a workflow with this ComfyUI's repairs applied           |
-| GET    | /api/v1/workflows/{workflow_id}/form-inputs                                   | workflows       | The inputs of a workflow a parameter can be made of           |
-| GET    | /api/v1/workflows/{workflow_id}/graph                                         | workflows       | A workflow's runnable graph                                   |
-| PUT    | /api/v1/workflows/{workflow_id}/graph                                         | workflows       | Save a whole graph over a workflow                            |
-| POST   | /api/v1/workflows/{workflow_id}/inpaint-copy                                  | workflows       | Convert a workflow to inpainting                              |
-| PUT    | /api/v1/workflows/{workflow_id}/inputs                                        | workflows       | Set a workflow's picture inputs                               |
-| GET    | /api/v1/workflows/{workflow_id}/lora-chain                                    | workflows       | A workflow's LoRA chain                                       |
-| PUT    | /api/v1/workflows/{workflow_id}/lora-chain                                    | workflows       | Edit a workflow's LoRA chain                                  |
-| GET    | /api/v1/workflows/{workflow_id}/lora-summary                                  | workflows       | The LoRAs of a workflow                                       |
-| PUT    | /api/v1/workflows/{workflow_id}/model-fix                                     | workflows       | Replace a missing model in a workflow                         |
-| GET    | /api/v1/workflows/{workflow_id}/model-swap                                    | workflows       | What a workflow could be cloned onto                          |
-| POST   | /api/v1/workflows/{workflow_id}/outpaint-copy                                 | workflows       | Convert a workflow to outpainting                             |
-| GET    | /api/v1/workflows/{workflow_id}/people                                        | workflows       | The people a workflow can make pictures of                    |
-| GET    | /api/v1/workflows/{workflow_id}/pictures                                      | workflows       | Pictures made with a workflow                                 |
-| PUT    | /api/v1/workflows/{workflow_id}/pins                                          | workflows       | Set a workflow's pinned parameters                            |
-| POST   | /api/v1/workflows/{workflow_id}/restore                                       | workflows       | Undo deleting a manual workflow                               |
-| POST   | /api/v1/workflows/{workflow_id}/save                                          | workflows       | Save a workflow's changes over it                             |
-| POST   | /api/v1/workflows/{workflow_id}/save-as-new                                   | workflows       | Save a workflow's changes as a new workflow                   |
-| POST   | /api/v1/workflows/{workflow_id}/set-clone-plans                               | workflows       | What cloning a workflow onto each workflow set would write    |
-| POST   | /api/v1/workflows/{workflow_id}/sheet-copy                                    | workflows       | Convert a workflow to draw character sheets                   |
-| POST   | /api/v1/workflows/{workflow_id}/thumbnail                                     | workflows       | Give a workflow a custom thumbnail                            |
-| GET    | /api/v1/workflows/{workflow_id}/versions                                      | workflows       | A workflow's versions                                         |
-| POST   | /api/v1/workflows/{workflow_id}/versions/{version}/opening                    | workflows       | Hold an earlier version of a workflow for ComfyUI to open     |
-| POST   | /api/v1/workflows/{workflow_id}/versions/{version}/restore                    | workflows       | Go back to an earlier version of a workflow                   |
-| GET    | /version                                                                      | server          | Read Version                                                  |
-| WS     | /api/v1/ws/updates                                                            | config          | Real-time event stream                                        |
+| Method | Path                                                                          | Tags            | Summary                                                               |
+| ------ | ----------------------------------------------------------------------------- | --------------- | --------------------------------------------------------------------- |
+| GET    | /api/v1/adapters                                                              | model_shelf     | List adapters on the shelf                                            |
+| GET    | /api/v1/adapters/{sha256}                                                     | model_shelf     | One adapter by hash                                                   |
+| PUT    | /api/v1/adapters/{sha256}/attachments                                         | model_shelf     | Set which characters and sets use an adapter                          |
+| GET    | /api/v1/adapters/{sha256}/file                                                | model_shelf     | Download one adapter's bytes                                          |
+| POST   | /api/v1/character-sheets/prompt                                               | characters      | Build a character sheet prompt                                        |
+| GET    | /api/v1/characters                                                            | characters      | List characters                                                       |
+| POST   | /api/v1/characters                                                            | characters      | Create character                                                      |
+| POST   | /api/v1/characters/likeness-search                                            | characters      | Search characters by face likeness                                    |
+| POST   | /api/v1/characters/membership                                                 | characters      | Batch character membership lookup                                     |
+| POST   | /api/v1/characters/{character_id}/faces                                       | characters      | Assign faces to character                                             |
+| DELETE | /api/v1/characters/{character_id}/faces                                       | characters      | Unassign faces from character                                         |
+| POST   | /api/v1/characters/{character_id}/sheets/rank                                 | characters      | Rank drawn character sheets                                           |
+| POST   | /api/v1/characters/{character_id}/sheets/use                                  | characters      | Use character sheets                                                  |
+| GET    | /api/v1/characters/{character_id}/skin-detail                                 | characters      | A person's skin-detail layers and sets                                |
+| POST   | /api/v1/characters/{character_id}/skin-detail/layers                          | characters      | Make a layer                                                          |
+| PATCH  | /api/v1/characters/{character_id}/skin-detail/layers/{layer_id}               | characters      | Change a layer                                                        |
+| DELETE | /api/v1/characters/{character_id}/skin-detail/layers/{layer_id}               | characters      | Delete a layer                                                        |
+| POST   | /api/v1/characters/{character_id}/skin-detail/layers/{layer_id}/copy          | characters      | Copy a layer                                                          |
+| POST   | /api/v1/characters/{character_id}/skin-detail/sets                            | characters      | Make a set                                                            |
+| PATCH  | /api/v1/characters/{character_id}/skin-detail/sets/{set_id}                   | characters      | Change a set                                                          |
+| DELETE | /api/v1/characters/{character_id}/skin-detail/sets/{set_id}                   | characters      | Delete a set                                                          |
+| PATCH  | /api/v1/characters/{id}                                                       | characters      | Update character                                                      |
+| DELETE | /api/v1/characters/{id}                                                       | characters      | Delete character                                                      |
+| GET    | /api/v1/characters/{id}                                                       | characters      | Get character by id                                                   |
+| GET    | /api/v1/characters/{id}/faces                                                 | characters      | List character faces                                                  |
+| PUT    | /api/v1/characters/{id}/reference-cluster                                     | characters      | Set a person's reference cluster                                      |
+| GET    | /api/v1/characters/{id}/reference_pictures                                    | characters      | List reference pictures                                               |
+| GET    | /api/v1/characters/{id}/summary                                               | characters      | Get character category summary                                        |
+| GET    | /api/v1/characters/{id}/{field}                                               | characters      | Get character field                                                   |
+| GET    | /api/v1/check-session                                                         | auth            | Check Session                                                         |
+| GET    | /api/v1/checkpoints                                                           | model_shelf     | List checkpoints on the shelf                                         |
+| POST   | /api/v1/dedup/auto-stack                                                      | dedup           | Bulk auto-stack the exact tier                                        |
+| POST   | /api/v1/dedup/counts                                                          | dedup           | Live duplicate counts, global and scoped                              |
+| GET    | /api/v1/dedup/groups                                                          | dedup           | One page of the duplicate queue                                       |
+| GET    | /api/v1/dedup/mixed-stacks                                                    | dedup           | Live stacks whose members do not all match                            |
+| POST   | /api/v1/dedup/mixed-stacks/{stack_id}/keep                                    | dedup           | Keep a mixed stack as it is                                           |
+| DELETE | /api/v1/dedup/mixed-stacks/{stack_id}/keep                                    | dedup           | Undo a Keep                                                           |
+| POST   | /api/v1/dedup/mixed-stacks/{stack_id}/split                                   | dedup           | Split the marked member(s) off a mixed stack                          |
+| POST   | /api/v1/dedup/mixed-stacks/{stack_id}/unstack                                 | dedup           | Dissolve a mixed stack                                                |
+| GET    | /api/v1/dedup/policy                                                          | dedup           | Duplicate detection tier defaults                                     |
+| POST   | /api/v1/dedup/scan                                                            | dedup           | Queue a duplicate scan                                                |
+| GET    | /api/v1/dedup/stacks/{stack_id}/members                                       | dedup           | One page of an existing stack's members                               |
+| POST   | /api/v1/dedup/sweep/dry-run                                                   | dedup           | Plan a vault-wide near-duplicate sweep                                |
+| GET    | /api/v1/dedup/sweep/policy                                                    | dedup           | Near-duplicate sweep policy defaults                                  |
+| POST   | /api/v1/dedup/verdicts/batch                                                  | dedup           | Apply one atomic multi-group duplicate gesture                        |
+| POST   | /api/v1/dedup/verdicts/keep-separate                                          | dedup           | Record that a group is not duplicates                                 |
+| POST   | /api/v1/dedup/verdicts/reopen                                                 | dedup           | Return a decided group to the queue                                   |
+| POST   | /api/v1/dedup/verdicts/stack                                                  | dedup           | Stack a duplicate group                                               |
+| GET    | /api/v1/face-clusters                                                         | characters      | Group a person's faces by identity                                    |
+| GET    | /api/v1/favourites                                                            | favourites      | The owner's favourites                                                |
+| PUT    | /api/v1/favourites                                                            | favourites      | Mark or unmark favourites                                             |
+| GET    | /api/v1/insights                                                              | insights        | Findings about the library, read-only                                 |
+| POST   | /api/v1/item-sheets/prompt/embellish                                          | workflows       | Rewrite a prompt richer with a workflow's own LLM                     |
+| POST   | /api/v1/item-sheets/prompt/embellish/{ask_id}/stop                            | workflows       | Stop a prompt rewrite                                                 |
+| POST   | /api/v1/item-sheets/rank                                                      | characters      | Rank drawn outfit, location or prop sheets                            |
+| POST   | /api/v1/item-sheets/shots                                                     | characters      | Take a location's new views out of its shots video                    |
+| POST   | /api/v1/item-sheets/shots/check                                               | characters      | Check a location's restored views                                     |
+| POST   | /api/v1/item-sheets/shots/prompt                                              | characters      | Write a location's shots prompt                                       |
+| POST   | /api/v1/item-sheets/shots/things                                              | characters      | The things in a location's picture, for its new views                 |
+| POST   | /api/v1/item-sheets/turns                                                     | characters      | Turn a location's picture left or right, for Qwen-Image 2.1           |
+| POST   | /api/v1/item-sheets/use                                                       | characters      | Use outfit, location or prop sheets                                   |
+| GET    | /api/v1/libraries                                                             | libraries       | List registered libraries                                             |
+| POST   | /api/v1/libraries                                                             | libraries       | Add a library                                                         |
+| POST   | /api/v1/libraries/active                                                      | libraries       | Switch the active library                                             |
+| POST   | /api/v1/libraries/active/downgrade                                            | libraries       | Downgrade the open library to 2.0.4                                   |
+| GET    | /api/v1/libraries/inspect                                                     | libraries       | Ask what a folder is                                                  |
+| PATCH  | /api/v1/libraries/{library_uuid}                                              | libraries       | Rename a library                                                      |
+| DELETE | /api/v1/libraries/{library_uuid}                                              | libraries       | Stop using a library                                                  |
+| POST   | /api/v1/libraries/{library_uuid}/discard                                      | libraries       | Give a folder back: undo a first import                               |
+| GET    | /api/v1/library/video-copies                                                  | pictures        | Count the playable video copies                                       |
+| DELETE | /api/v1/library/video-copies                                                  | pictures        | Delete every playable video copy                                      |
+| GET    | /api/v1/login                                                                 | auth            | Check Registration                                                    |
+| POST   | /api/v1/login                                                                 | auth            | Login                                                                 |
+| POST   | /api/v1/logout                                                                | auth            | Logout                                                                |
+| POST   | /api/v1/model-downloads                                                       | model_shelf     | Download a missing model onto the shelf                               |
+| POST   | /api/v1/model-downloads/{download_id}/cancel                                  | model_shelf     | Cancel a model download                                               |
+| POST   | /api/v1/model-files                                                           | model_shelf     | Add one model file to the shelf                                       |
+| POST   | /api/v1/model-files/delete                                                    | model_shelf     | Delete models from disk                                               |
+| POST   | /api/v1/model-files/delete/undo                                               | model_shelf     | Undo a delete that went to the trash                                  |
+| POST   | /api/v1/model-files/merge                                                     | model_shelf     | Keep one copy of a model and remove the rest                          |
+| GET    | /api/v1/model-folders                                                         | model_shelf     | List registered model folders                                         |
+| POST   | /api/v1/model-folders                                                         | model_shelf     | Register a model folder                                               |
+| GET    | /api/v1/model-folders/comfyui-reads                                           | model_shelf     | Where ComfyUI loads each kind of model from                           |
+| GET    | /api/v1/model-folders/devices                                                 | model_shelf     | Capacity of the drives the model folders sit on                       |
+| POST   | /api/v1/model-folders/pick-up                                                 | model_shelf     | Find and register model files that landed after the last scan         |
+| PATCH  | /api/v1/model-folders/{folder_id}                                             | model_shelf     | Update a registered model folder                                      |
+| DELETE | /api/v1/model-folders/{folder_id}                                             | model_shelf     | Forget a registered model folder                                      |
+| GET    | /api/v1/model-folders/{folder_id}/dirs                                        | model_shelf     | List one directory level of a model folder                            |
+| POST   | /api/v1/model-folders/{folder_id}/dirs                                        | model_shelf     | Create a directory inside a model folder                              |
+| POST   | /api/v1/model-folders/{folder_id}/dirs/move                                   | model_shelf     | Move or rename a directory inside a model folder                      |
+| POST   | /api/v1/model-folders/{folder_id}/dirs/remove                                 | model_shelf     | Remove a directory inside a model folder                              |
+| POST   | /api/v1/model-folders/{folder_id}/open                                        | model_shelf     | Open a model folder in the file manager                               |
+| POST   | /api/v1/model-folders/{folder_id}/relocate                                    | model_shelf     | Move a folder PixlStash owns to another location                      |
+| POST   | /api/v1/model-folders/{folder_id}/rename                                      | model_shelf     | Rename a registered model folder on disk                              |
+| GET    | /api/v1/model-folders/{folder_id}/runs                                        | model_shelf     | List the training runs in an ai-toolkit output folder                 |
+| DELETE | /api/v1/model-folders/{folder_id}/runs/{run_name}                             | model_shelf     | Move a training run to the trash                                      |
+| GET    | /api/v1/model-folders/{folder_id}/runs/{run_name}/samples/{filename}          | model_shelf     | One preview (image or clip) from a training run                       |
+| GET    | /api/v1/model-icons/{sha256}                                                  | model_shelf     | Serve one stored icon                                                 |
+| POST   | /api/v1/model-imports                                                         | model_shelf     | Import a training run onto the shelf                                  |
+| GET    | /api/v1/model-moves                                                           | model_shelf     | How the current or last model move is going                           |
+| POST   | /api/v1/model-moves                                                           | model_shelf     | Move model files into another registered folder                       |
+| DELETE | /api/v1/model-moves                                                           | model_shelf     | Cancel the running model move                                         |
+| POST   | /api/v1/model-stacks                                                          | model_shelf     | Collapse models into one stack                                        |
+| GET    | /api/v1/model-stacks/proposals                                                | model_shelf     | Groups of loose adapters that look like one subject                   |
+| DELETE | /api/v1/model-stacks/{stack_id}                                               | model_shelf     | Break a stack apart                                                   |
+| PATCH  | /api/v1/model-stacks/{stack_id}/cover                                         | model_shelf     | Choose which member covers a stack                                    |
+| DELETE | /api/v1/model-stacks/{stack_id}/members/{model_id}                            | model_shelf     | Take one model out of a stack                                         |
+| PATCH  | /api/v1/models                                                                | model_shelf     | Correct what the shelf records about one or more models               |
+| POST   | /api/v1/models/base-model-lookup                                              | model_shelf     | Fill empty base models from Civitai, by file hash                     |
+| GET    | /api/v1/models/base-models                                                    | model_shelf     | Completion targets for the base-model field                           |
+| POST   | /api/v1/models/companions                                                     | model_shelf     | What deleting models would leave behind                               |
+| POST   | /api/v1/models/forget                                                         | model_shelf     | Forget models whose files are gone                                    |
+| PUT    | /api/v1/models/hidden                                                         | model_shelf     | Hide or show models in this library                                   |
+| POST   | /api/v1/models/icons/clear                                                    | model_shelf     | Clear the icon on one or more models                                  |
+| GET    | /api/v1/models/workflow-sets                                                  | model_shelf     | Which models have actually run together                               |
+| POST   | /api/v1/models/workflow-sets                                                  | model_shelf     | Make a workflow set by hand                                           |
+| PUT    | /api/v1/models/workflow-sets/hidden                                           | model_shelf     | Hide or show workflow sets in this library                            |
+| PUT    | /api/v1/models/workflow-sets/verdicts/{combo_key}                             | model_shelf     | Record the owner's verdict on a workflow set                          |
+| DELETE | /api/v1/models/workflow-sets/verdicts/{combo_key}                             | model_shelf     | Clear the owner's verdict on a workflow set                           |
+| PUT    | /api/v1/models/workflow-sets/verdicts/{combo_key}/members/{model_id}          | model_shelf     | Record whether a member is a problem in a workflow set                |
+| DELETE | /api/v1/models/workflow-sets/verdicts/{combo_key}/members/{model_id}          | model_shelf     | Clear whether a member is a problem in a workflow set                 |
+| PATCH  | /api/v1/models/workflow-sets/{set_id}                                         | model_shelf     | Rename a workflow set                                                 |
+| DELETE | /api/v1/models/workflow-sets/{set_id}                                         | model_shelf     | Delete a workflow set                                                 |
+| PUT    | /api/v1/models/workflow-sets/{set_id}/declines                                | model_shelf     | Set the models removed from a workflow set                            |
+| POST   | /api/v1/models/workflow-sets/{set_id}/members                                 | model_shelf     | Add models to a workflow set                                          |
+| POST   | /api/v1/models/workflow-sets/{set_id}/members/remove                          | model_shelf     | Take models out of a workflow set                                     |
+| POST   | /api/v1/models/workflow-sets/{set_id}/merge                                   | model_shelf     | Merge workflow sets on the same checkpoint                            |
+| PUT    | /api/v1/models/workflow-sets/{set_id}/seen                                    | model_shelf     | Mark models as seen in a workflow set                                 |
+| GET    | /api/v1/models/workflow-templates                                             | model_shelf     | ComfyUI's workflow templates against the shelf                        |
+| POST   | /api/v1/models/{model_id}/icon                                                | model_shelf     | Set a model's icon                                                    |
+| POST   | /api/v1/models/{model_id}/open-location                                       | model_shelf     | Open a model's folder in the host file manager                        |
+| GET    | /api/v1/models/{model_id}/samples                                             | model_shelf     | The training previews stored beside one imported checkpoint           |
+| GET    | /api/v1/models/{model_id}/samples/{filename}                                  | model_shelf     | One training preview stored beside an imported checkpoint             |
+| POST   | /api/v1/moves/apply                                                           | moves           | Apply the given pending moves                                         |
+| POST   | /api/v1/moves/dismiss                                                         | moves           | Drop the given pending moves without changing anything                |
+| GET    | /api/v1/moves/pending                                                         | moves           | Moves made outside PixlStash, awaiting reconciliation                 |
+| GET    | /api/v1/operations                                                            | operations      | List recorded operations (newest first)                               |
+| POST   | /api/v1/operations/batches/{batch_id}/undo                                    | operations      | Undo one whole bulk action by its batch id                            |
+| POST   | /api/v1/operations/redo                                                       | operations      | Re-apply the most recently undone operation                           |
+| POST   | /api/v1/operations/undo                                                       | operations      | Undo the newest reversible operation                                  |
+| GET    | /api/v1/operations/undo-state                                                 | operations      | What undo and redo would do next                                      |
+| GET    | /api/v1/operations/{operation_id}                                             | operations      | Get one operation including its before/after state                    |
+| GET    | /api/v1/operations/{operation_id}/pictures                                    | operations      | Count and preview the pictures one undo step touched                  |
+| POST   | /api/v1/operations/{operation_id}/undo                                        | operations      | Undo one specific operation (and its batch)                           |
+| GET    | /api/v1/picture_sets                                                          | picture_sets    | List picture sets                                                     |
+| POST   | /api/v1/picture_sets                                                          | picture_sets    | Create picture set                                                    |
+| GET    | /api/v1/picture_sets/locked-members                                           | picture_sets    | List locked sets and their frozen pictures                            |
+| POST   | /api/v1/picture_sets/membership                                               | picture_sets    | Batch set membership lookup                                           |
+| GET    | /api/v1/picture_sets/{id}                                                     | picture_sets    | Get picture set                                                       |
+| PATCH  | /api/v1/picture_sets/{id}                                                     | picture_sets    | Update picture set                                                    |
+| DELETE | /api/v1/picture_sets/{id}                                                     | picture_sets    | Delete picture set                                                    |
+| GET    | /api/v1/picture_sets/{id}/members                                             | picture_sets    | List picture set members                                              |
+| POST   | /api/v1/picture_sets/{id}/members                                             | picture_sets    | Bulk add pictures to set                                              |
+| PUT    | /api/v1/picture_sets/{id}/members                                             | picture_sets    | Bulk replace picture set members                                      |
+| POST   | /api/v1/picture_sets/{id}/members/{picture_id}                                | picture_sets    | Add picture to set                                                    |
+| DELETE | /api/v1/picture_sets/{id}/members/{picture_id}                                | picture_sets    | Remove picture from set                                               |
+| GET    | /api/v1/picture_sets/{id}/thumbnail                                           | picture_sets    | Get picture set thumbnail                                             |
+| DELETE | /api/v1/pictures                                                              | pictures        | Bulk move pictures to scrapheap                                       |
+| GET    | /api/v1/pictures                                                              | pictures        | List pictures                                                         |
+| POST   | /api/v1/pictures/apply-scores                                                 | pictures        | Batch apply manual scores                                             |
+| POST   | /api/v1/pictures/character_likeness/batch                                     | pictures        | Batch picture character likeness                                      |
+| GET    | /api/v1/pictures/count                                                        | pictures        | Total picture count for a listing filter                              |
+| POST   | /api/v1/pictures/detect                                                       | pictures        | Detect objects in pictures                                            |
+| GET    | /api/v1/pictures/export                                                       | pictures        | Start picture export job                                              |
+| POST   | /api/v1/pictures/export                                                       | pictures        | Start picture export job for a selection                              |
+| POST   | /api/v1/pictures/export/cancel/{task_id}                                      | pictures        | Cancel export job                                                     |
+| GET    | /api/v1/pictures/export/download/{task_id}                                    | pictures        | Download completed export                                             |
+| POST   | /api/v1/pictures/export/folder                                                | pictures        | Start picture export-to-folder job                                    |
+| POST   | /api/v1/pictures/export/folder/selection                                      | pictures        | Start picture export-to-folder job for a selection                    |
+| GET    | /api/v1/pictures/export/status                                                | pictures        | Get export job status                                                 |
+| POST   | /api/v1/pictures/face-search                                                  | pictures        | Search by face likeness                                               |
+| POST   | /api/v1/pictures/favourite                                                    | pictures        | Mark or unmark favourite pictures                                     |
+| POST   | /api/v1/pictures/import                                                       | pictures        | Import media files                                                    |
+| POST   | /api/v1/pictures/import/staging                                               | pictures        | Open an async import staging session                                  |
+| DELETE | /api/v1/pictures/import/staging/{staging_id}                                  | pictures        | Cancel a staging session                                              |
+| POST   | /api/v1/pictures/import/staging/{staging_id}/commit                           | pictures        | Hand off a staging session to the background import                   |
+| POST   | /api/v1/pictures/import/staging/{staging_id}/files                            | pictures        | Stream files into a staging session                                   |
+| GET    | /api/v1/pictures/import/staging/{staging_id}/status                           | pictures        | Get async import staging status                                       |
+| GET    | /api/v1/pictures/import/status                                                | pictures        | Get import job status                                                 |
+| POST   | /api/v1/pictures/impossible-tags/clear                                        | tags            | Bulk-clear impossible tags                                            |
+| POST   | /api/v1/pictures/impossible-tags/restore                                      | tags            | Undo a bulk impossible-tags clear                                     |
+| POST   | /api/v1/pictures/layout/move-to-match                                         | pictures        | Move pictures to where the layout would put them                      |
+| POST   | /api/v1/pictures/likeness-search                                              | pictures        | Search by image likeness                                              |
+| POST   | /api/v1/pictures/move-to-library                                              | pictures        | Move pictures to another library                                      |
+| PATCH  | /api/v1/pictures/project                                                      | pictures        | Set project for pictures                                              |
+| POST   | /api/v1/pictures/rotate                                                       | pictures        | Rotate pictures in place                                              |
+| POST   | /api/v1/pictures/score_character_likeness                                     | pictures        | Score uploaded images by character likeness                           |
+| DELETE | /api/v1/pictures/scrapheap                                                    | pictures        | Permanently delete scrapheap pictures                                 |
+| POST   | /api/v1/pictures/scrapheap/delete-preview                                     | pictures        | Preview a scrapheap delete-forever                                    |
+| POST   | /api/v1/pictures/scrapheap/restore                                            | pictures        | Restore deleted pictures                                              |
+| GET    | /api/v1/pictures/search                                                       | pictures        | Search pictures by text                                               |
+| POST   | /api/v1/pictures/share-copies                                                 | pictures        | Make share-ready copies of pictures                                   |
+| GET    | /api/v1/pictures/storyboards/{id}.webp                                        | pictures        | Get a video's storyboard                                              |
+| GET    | /api/v1/pictures/stream                                                       | pictures        | Stream pictures in batches                                            |
+| POST   | /api/v1/pictures/tags/bulk_add                                                | tags            | Add a tag to many pictures                                            |
+| POST   | /api/v1/pictures/tags/bulk_fetch                                              | tags            | Fetch tags for multiple pictures                                      |
+| POST   | /api/v1/pictures/tags/bulk_remove                                             | tags            | Remove a tag from many pictures                                       |
+| POST   | /api/v1/pictures/tags/summary                                                 | tags            | Count tags over many pictures                                         |
+| POST   | /api/v1/pictures/thumbnails                                                   | pictures        | Get batch thumbnail metadata                                          |
+| GET    | /api/v1/pictures/thumbnails/{id}.webp                                         | pictures        | Get picture thumbnail image                                           |
+| POST   | /api/v1/pictures/video-copies/{id}                                            | pictures        | Make a playable copy of a video                                       |
+| GET    | /api/v1/pictures/video-copies/{id}.mp4                                        | pictures        | Get the playable copy of a video                                      |
+| GET    | /api/v1/pictures/video-copies/{id}/status                                     | pictures        | Get the playable copy status of a video                               |
+| GET    | /api/v1/pictures/waveforms/{id}.json                                          | pictures        | Get a video's audio waveform                                          |
+| PATCH  | /api/v1/pictures/{id}                                                         | pictures        | Patch picture fields                                                  |
+| DELETE | /api/v1/pictures/{id}                                                         | pictures        | Move picture to scrapheap                                             |
+| GET    | /api/v1/pictures/{id}.{ext}                                                   | pictures        | Get original picture file                                             |
+| GET    | /api/v1/pictures/{id}/anomaly_region                                          | pictures        | Locate an anomaly region                                              |
+| GET    | /api/v1/pictures/{id}/detections                                              | pictures        | Get picture detections                                                |
+| GET    | /api/v1/pictures/{id}/faces                                                   | pictures        | List picture faces                                                    |
+| POST   | /api/v1/pictures/{id}/faces/detail-boxes                                      | pictures        | Face boxes to redraw                                                  |
+| GET    | /api/v1/pictures/{id}/layout                                                  | pictures        | Where this picture is, and where the layout would put it              |
+| POST   | /api/v1/pictures/{id}/mask                                                    | pictures        | Render a selection's mask                                             |
+| GET    | /api/v1/pictures/{id}/metadata                                                | pictures        | Get picture metadata                                                  |
+| POST   | /api/v1/pictures/{id}/tags                                                    | tags            | Add tag to picture                                                    |
+| GET    | /api/v1/pictures/{id}/tags                                                    | tags            | List picture tags                                                     |
+| DELETE | /api/v1/pictures/{id}/tags                                                    | tags            | Clear all tags on picture                                             |
+| POST   | /api/v1/pictures/{id}/tags/remove_all                                         | tags            | Remove tag everywhere on picture                                      |
+| DELETE | /api/v1/pictures/{id}/tags/{tag_id}                                           | tags            | Remove picture tag                                                    |
+| GET    | /api/v1/pictures/{id}/text                                                    | pictures        | Get the text read out of a picture                                    |
+| POST   | /api/v1/pictures/{id}/text/read                                               | pictures        | Read the text in a picture again                                      |
+| POST   | /api/v1/pictures/{picture_id}/skin-detail/face-map                            | characters      | Map points between a picture and a person's face map                  |
+| GET    | /api/v1/pictures/{picture_id}/skin-detail/original                            | characters      | The picture a skin-detail result was drawn on                         |
+| GET    | /api/v1/pictures/{picture_id}/skin-detail/paint                               | characters      | The body freckles on a picture, per person                            |
+| PUT    | /api/v1/pictures/{picture_id}/skin-detail/paint/{character_id}                | characters      | Save a person's body freckles on a picture                            |
+| DELETE | /api/v1/pictures/{picture_id}/skin-detail/paint/{character_id}                | characters      | Delete a person's body freckles on a picture                          |
+| POST   | /api/v1/pictures/{picture_id}/skin-detail/preview                             | characters      | Draw a picture with sets applied, without saving it                   |
+| GET    | /api/v1/pictures/{picture_id}/skin-detail/versions                            | characters      | The pictures in a stack made from the same original                   |
+| GET    | /api/v1/pictures/{picture_id}/stack                                           | stacks          | Get picture's stack                                                   |
+| GET    | /api/v1/projects                                                              | projects        | List all projects                                                     |
+| POST   | /api/v1/projects                                                              | projects        | Create a project                                                      |
+| POST   | /api/v1/projects/membership                                                   | projects        | Batch project membership lookup                                       |
+| GET    | /api/v1/projects/{id_or_name}                                                 | projects        | Get a project by ID or name                                           |
+| GET    | /api/v1/projects/{id_or_name}/picture_sets                                    | projects        | List picture sets for a project                                       |
+| PUT    | /api/v1/projects/{project_id}                                                 | projects        | Update a project                                                      |
+| DELETE | /api/v1/projects/{project_id}                                                 | projects        | Delete a project                                                      |
+| GET    | /api/v1/projects/{project_id}/attachments                                     | projects        | List attachments for a project                                        |
+| POST   | /api/v1/projects/{project_id}/attachments                                     | projects        | Upload an attachment to a project                                     |
+| POST   | /api/v1/projects/{project_id}/attachments/url                                 | projects        | Add a URL bookmark to a project                                       |
+| GET    | /api/v1/projects/{project_id}/attachments/{attachment_id}                     | projects        | Download a project attachment                                         |
+| DELETE | /api/v1/projects/{project_id}/attachments/{attachment_id}                     | projects        | Delete a project attachment                                           |
+| GET    | /api/v1/projects/{project_id}/export                                          | projects        | Export project as ZIP                                                 |
+| GET    | /api/v1/projects/{project_id}/summary                                         | projects        | Get project picture count                                             |
+| GET    | /api/v1/projects/{project_name}/characters/{character_name}                   | characters      | Get character by project name and character name                      |
+| GET    | /api/v1/projects/{project_name}/picture_sets/{picture_set_name}               | picture_sets    | Get picture set by project name and set name                          |
+| GET    | /api/v1/recipes                                                               | recipes         | List saved recipes                                                    |
+| POST   | /api/v1/recipes                                                               | recipes         | Save a recipe                                                         |
+| PUT    | /api/v1/recipes/order                                                         | recipes         | Reorder saved recipes                                                 |
+| GET    | /api/v1/recipes/used                                                          | recipes         | Looks this workflow's pictures were made with                         |
+| PATCH  | /api/v1/recipes/{recipe_id}                                                   | recipes         | Edit a saved recipe                                                   |
+| DELETE | /api/v1/recipes/{recipe_id}                                                   | recipes         | Delete a saved recipe                                                 |
+| GET    | /api/v1/recipes/{recipe_id}/export                                            | recipes         | Export a saved recipe                                                 |
+| POST   | /api/v1/recipes/{recipe_id}/extract-workflow                                  | workflows       | Make a saved recipe a manual workflow of its own                      |
+| POST   | /api/v1/reviews                                                               | reviews         | Create a review session for one tag                                   |
+| GET    | /api/v1/reviews                                                               | reviews         | List review sessions                                                  |
+| DELETE | /api/v1/reviews                                                               | reviews         | Bulk-delete review sessions by status (clear all archived)            |
+| GET    | /api/v1/reviews/preview                                                       | reviews         | Preview a review's coverage before creating it                        |
+| GET    | /api/v1/reviews/{review_id}                                                   | reviews         | Get one review's detail                                               |
+| DELETE | /api/v1/reviews/{review_id}                                                   | reviews         | Delete one review session                                             |
+| POST   | /api/v1/reviews/{review_id}/abort                                             | reviews         | Abort a review (discard the session)                                  |
+| POST   | /api/v1/reviews/{review_id}/archive                                           | reviews         | Archive a review (completed)                                          |
+| POST   | /api/v1/reviews/{review_id}/refresh                                           | reviews         | Re-scan a review append-only                                          |
+| GET    | /api/v1/reviews/{review_id}/suggestions                                       | reviews         | List a review's ranked queue                                          |
+| GET    | /api/v1/snapshots                                                             | snapshots       | List Snapshots                                                        |
+| POST   | /api/v1/snapshots                                                             | snapshots       | Create Snapshot                                                       |
+| GET    | /api/v1/snapshots/status                                                      | snapshots       | Snapshots Status                                                      |
+| PATCH  | /api/v1/snapshots/{snapshot_id}                                               | snapshots       | Rename Snapshot                                                       |
+| DELETE | /api/v1/snapshots/{snapshot_id}                                               | snapshots       | Delete Snapshot                                                       |
+| POST   | /api/v1/snapshots/{snapshot_id}/hash-compare                                  | snapshots       | Hash Compare                                                          |
+| POST   | /api/v1/snapshots/{snapshot_id}/restore                                       | snapshots       | Restore Snapshot                                                      |
+| POST   | /api/v1/snapshots/{snapshot_id}/restore/batch                                 | snapshots       | Restore Batch                                                         |
+| GET    | /api/v1/snapshots/{snapshot_id}/restore/preview                               | snapshots       | Preview Full Restore                                                  |
+| POST   | /api/v1/snapshots/{snapshot_id}/restore/preview/batch                         | snapshots       | Preview Batch Restore                                                 |
+| POST   | /api/v1/snapshots/{snapshot_id}/restore/{resource_type}/{resource_id}         | snapshots       | Restore Resource                                                      |
+| GET    | /api/v1/snapshots/{snapshot_id}/restore/{resource_type}/{resource_id}/preview | snapshots       | Preview Resource Restore                                              |
+| GET    | /api/v1/sort_mechanisms                                                       | pictures        | List picture sort mechanisms                                          |
+| POST   | /api/v1/stacks                                                                | stacks          | Create stack                                                          |
+| POST   | /api/v1/stacks/keep-cover-only                                                | stacks          | Collapse stacks to their covers                                       |
+| POST   | /api/v1/stacks/keep-cover-only/preview                                        | stacks          | Preview collapsing stacks to their covers                             |
+| GET    | /api/v1/stacks/{stack_id}                                                     | stacks          | Get stack details                                                     |
+| POST   | /api/v1/stacks/{stack_id}/members                                             | stacks          | Add stack members                                                     |
+| DELETE | /api/v1/stacks/{stack_id}/members                                             | stacks          | Remove stack members                                                  |
+| PATCH  | /api/v1/stacks/{stack_id}/members/{picture_id}                                | stacks          | Set member position                                                   |
+| PATCH  | /api/v1/stacks/{stack_id}/order                                               | stacks          | Reorder stack                                                         |
+| GET    | /api/v1/stacks/{stack_id}/pictures                                            | stacks          | List pictures in stack                                                |
+| PUT    | /api/v1/studio/favourites                                                     | studio          | Star or unstar a Studio item                                          |
+| GET    | /api/v1/studio/figure-shoots/{job_id}                                         | workflows       | How a 3D-figure shoot is going                                        |
+| GET    | /api/v1/studio/figures                                                        | workflows       | Whether the Studio's 3D-figure route can shoot                        |
+| POST   | /api/v1/studio/figures/install                                                | workflows       | Install the Studio's 3D-figure packages                               |
+| PUT    | /api/v1/studio/items/{set_id}                                                 | studio          | Use a picture set in the Studio                                       |
+| DELETE | /api/v1/studio/items/{set_id}                                                 | studio          | Stop using a picture set in the Studio                                |
+| GET    | /api/v1/studio/overview                                                       | studio          | Everything the Studio lists                                           |
+| POST   | /api/v1/studio/scenes                                                         | studio          | Make a scene                                                          |
+| GET    | /api/v1/studio/scenes/{scene_id}                                              | studio          | One scene and its takes                                               |
+| PATCH  | /api/v1/studio/scenes/{scene_id}                                              | studio          | Change a scene                                                        |
+| DELETE | /api/v1/studio/scenes/{scene_id}                                              | studio          | Delete a scene                                                        |
+| POST   | /api/v1/studio/scenes/{scene_id}/figure-shoot                                 | workflows       | Shoot a scene with the 3D-figure route                                |
+| POST   | /api/v1/studio/scenes/{scene_id}/runs                                         | studio          | Follow a scene's shoots                                               |
+| POST   | /api/v1/studio/scenes/{scene_id}/shot                                         | studio          | Write one shot of a scene                                             |
+| POST   | /api/v1/studio/scenes/{scene_id}/takes                                        | studio          | File finished pictures as a scene's takes                             |
+| DELETE | /api/v1/studio/scenes/{scene_id}/takes/{picture_id}                           | studio          | Take a picture out of a scene's takes                                 |
+| GET    | /api/v1/tag_groups                                                            | tag_groups      | The tag group map                                                     |
+| POST   | /api/v1/tag_groups                                                            | tag_groups      | Create a tag group (last in position)                                 |
+| POST   | /api/v1/tag_groups/assign                                                     | tag_groups      | File tags under a group (or make them Ungrouped)                      |
+| POST   | /api/v1/tag_groups/import                                                     | tag_groups      | Import a Danbooru tag file (.xlsx or .csv) as tag groups              |
+| PUT    | /api/v1/tag_groups/order                                                      | tag_groups      | Reorder the tag groups                                                |
+| GET    | /api/v1/tag_groups/tags                                                       | tag_groups      | Page through tags by group, with library picture counts               |
+| PATCH  | /api/v1/tag_groups/{group_id}                                                 | tag_groups      | Change a tag group's settings                                         |
+| GET    | /api/v1/tag_health                                                            | tag_health      | Tag health board rows                                                 |
+| POST   | /api/v1/tag_health/rebuild                                                    | tag_health      | Rebuild the tag health cache                                          |
+| GET    | /api/v1/tag_suggestions                                                       | tag_suggestions | List ranked tag-fix suggestions                                       |
+| POST   | /api/v1/tag_suggestions/bulk-accept                                           | tag_suggestions | Resolve all confident suggestions for a tag                           |
+| POST   | /api/v1/tag_suggestions/bulk-reopen                                           | tag_suggestions | Batch-undo a bulk accept                                              |
+| POST   | /api/v1/tag_suggestions/scan                                                  | tag_suggestions | Scan a tag for near-neighbour label disagreements                     |
+| POST   | /api/v1/tag_suggestions/{suggestion_id}/accept                                | tag_suggestions | Accept a tag-fix suggestion                                           |
+| POST   | /api/v1/tag_suggestions/{suggestion_id}/dismiss                               | tag_suggestions | Dismiss a tag-fix suggestion                                          |
+| POST   | /api/v1/tag_suggestions/{suggestion_id}/fix-twin                              | tag_suggestions | Resolve a suggestion in the twin's favour                             |
+| POST   | /api/v1/tag_suggestions/{suggestion_id}/reopen                                | tag_suggestions | Reopen (undo) a reviewed suggestion                                   |
+| POST   | /api/v1/tag_suggestions/{suggestion_id}/skip                                  | tag_suggestions | Skip a tag-fix suggestion (no decision)                               |
+| POST   | /api/v1/tag_suggestions/{suggestion_id}/swap                                  | tag_suggestions | Swap a pair's labels (both were wrong, opposite ways)                 |
+| POST   | /api/v1/tagger-runs                                                           | tagger_runs     | Ingest a tagger evaluation run from PixlTagger                        |
+| GET    | /api/v1/tagger-runs                                                           | tagger_runs     | List ingested tagger runs (newest first)                              |
+| GET    | /api/v1/tags                                                                  | tags            | List all tags                                                         |
+| GET    | /api/v1/telemetry/install-id                                                  | telemetry       | Get the anonymous install ID                                          |
+| POST   | /api/v1/telemetry/install-id/recreate                                         | telemetry       | Recreate the anonymous install ID                                     |
+| POST   | /api/v1/training/ai-toolkit/check                                             |                 | Check that an ai-toolkit install can train                            |
+| PUT    | /api/v1/training/ai-toolkit/config                                            |                 | Save or disconnect the ai-toolkit install                             |
+| GET    | /api/v1/training/ai-toolkit/discover                                          |                 | Find an ai-toolkit checkout on this computer                          |
+| GET    | /api/v1/training/ai-toolkit/status                                            |                 | The configured ai-toolkit install and its folders                     |
+| GET    | /api/v1/training/character_set_suggestion                                     |                 | Suggest a training set for a character LoRA                           |
+| GET    | /api/v1/training/computers                                                    |                 | Where training runs, and Vast.ai's connection                         |
+| PUT    | /api/v1/training/computers/default                                            |                 | Choose the computer training runs on                                  |
+| POST   | /api/v1/training/computers/vastai/key                                         |                 | Connect Vast.ai with an API key                                       |
+| DELETE | /api/v1/training/computers/vastai/key                                         |                 | Disconnect Vast.ai and delete its key                                 |
+| POST   | /api/v1/training/computers/vastai/quote                                       |                 | The machine PixlStash would rent for a run, and its cost              |
+| PATCH  | /api/v1/training/computers/vastai/settings                                    |                 | Change where and how PixlStash rents on Vast.ai                       |
+| GET    | /api/v1/training/dataset                                                      |                 | What a training run of a set or character would hold                  |
+| POST   | /api/v1/training/huggingface/licences                                         |                 | Which of a recipe's models need a licence, and whether it is accepted |
+| POST   | /api/v1/training/huggingface/token                                            |                 | Store the owner's HuggingFace token                                   |
+| DELETE | /api/v1/training/huggingface/token                                            |                 | Delete the owner's HuggingFace token                                  |
+| POST   | /api/v1/training/jobs                                                         |                 | Enqueue a training job                                                |
+| GET    | /api/v1/training/jobs                                                         |                 | List training jobs                                                    |
+| GET    | /api/v1/training/jobs/{job_id}                                                |                 | Get training job detail                                               |
+| DELETE | /api/v1/training/jobs/{job_id}                                                |                 | Delete a training job, its work directory and its dataset             |
+| POST   | /api/v1/training/jobs/{job_id}/cancel                                         |                 | Cancel a training job                                                 |
+| PUT    | /api/v1/training/jobs/{job_id}/cover                                          |                 | Choose the step that covers a training job                            |
+| GET    | /api/v1/training/jobs/{job_id}/live                                           |                 | Watch a training job                                                  |
+| POST   | /api/v1/training/jobs/{job_id}/quit-comfyui                                   |                 | Let PixlStash quit ComfyUI for a queued run                           |
+| GET    | /api/v1/training/jobs/{job_id}/snapshot                                       |                 | What a training job trained on                                        |
+| GET    | /api/v1/training/jobs/{job_id}/snapshot/export                                |                 | Download what a training job trained on, as a zip                     |
+| GET    | /api/v1/training/jobs/{job_id}/status                                         |                 | Poll training job status                                              |
+| GET    | /api/v1/training/jobs/{job_id}/train-longer                                   |                 | What a training job can be trained on from                            |
+| POST   | /api/v1/training/jobs/{job_id}/train-longer                                   |                 | Train a training job longer                                           |
+| GET    | /api/v1/training/output-folder                                                |                 | Where trained LoRAs go                                                |
+| PUT    | /api/v1/training/output-folder                                                |                 | Choose where trained LoRAs go                                         |
+| GET    | /api/v1/training/presets                                                      |                 | List training recipes                                                 |
+| POST   | /api/v1/training/presets/check                                                |                 | Check pixlstash.dev for newer training recipes                        |
+| POST   | /api/v1/training/resolve                                                      |                 | Preview what a training run would use                                 |
+| GET    | /api/v1/training/sample-prompts                                               |                 | Default sample prompts for a training run                             |
+| GET    | /api/v1/workflow-operations                                                   | workflows       | Which workflows each operation lists                                  |
+| PUT    | /api/v1/workflow-operations/{operation}                                       | workflows       | Choose which workflows an operation lists                             |
+| POST   | /api/v1/workflow-operations/{operation}/steps                                 | workflows       | What a graph still lacks for an operation                             |
+| GET    | /api/v1/workflows                                                             | workflows       | The Workflows grid                                                    |
+| POST   | /api/v1/workflows/run                                                         | workflows       | Run a workflow                                                        |
+| POST   | /api/v1/workflows/run/opening                                                 | workflows       | Hold a run for ComfyUI to open                                        |
+| POST   | /api/v1/workflows/run/preflight                                               | workflows       | Check what a run would do                                             |
+| DELETE | /api/v1/workflows/runs                                                        | workflows       | Clear the finished runs                                               |
+| GET    | /api/v1/workflows/runs/{prompt_id}                                            | workflows       | How a run ended                                                       |
+| DELETE | /api/v1/workflows/runs/{run_id}                                               | workflows       | Dismiss a finished run                                                |
+| POST   | /api/v1/workflows/runs/{run_id}/stop                                          | workflows       | Stop one run                                                          |
+| POST   | /api/v1/workflows/upscale                                                     | workflows       | Upscale pictures                                                      |
+| POST   | /api/v1/workflows/upscale/preflight                                           | workflows       | What an upscale of pictures would start from                          |
+| GET    | /api/v1/workflows/{workflow_id}                                               | workflows       | One workflow                                                          |
+| PATCH  | /api/v1/workflows/{workflow_id}                                               | workflows       | Edit a workflow                                                       |
+| DELETE | /api/v1/workflows/{workflow_id}                                               | workflows       | Delete a manual workflow                                              |
+| GET    | /api/v1/workflows/{workflow_id}/changes                                       | workflows       | A workflow's unsaved changes                                          |
+| PUT    | /api/v1/workflows/{workflow_id}/changes                                       | workflows       | Replace a workflow's unsaved changes                                  |
+| DELETE | /api/v1/workflows/{workflow_id}/changes                                       | workflows       | Discard a workflow's unsaved changes                                  |
+| POST   | /api/v1/workflows/{workflow_id}/clone-with-models                             | workflows       | Clone a workflow onto other models                                    |
+| POST   | /api/v1/workflows/{workflow_id}/cloud-copy                                    | workflows       | Save a copy of a workflow on Comfy Cloud, to open there               |
+| POST   | /api/v1/workflows/{workflow_id}/cloud-copy/bring-back                         | workflows       | Store what was saved in a workflow's copy on Comfy Cloud              |
+| PUT    | /api/v1/workflows/{workflow_id}/default-lora                                  | workflows       | Put one LoRA in or out of a workflow's default recipe                 |
+| PUT    | /api/v1/workflows/{workflow_id}/defaults                                      | workflows       | Set a workflow's parameter defaults                                   |
+| POST   | /api/v1/workflows/{workflow_id}/duplicate                                     | workflows       | Duplicate a workflow                                                  |
+| GET    | /api/v1/workflows/{workflow_id}/export                                        | workflows       | Export a workflow                                                     |
+| POST   | /api/v1/workflows/{workflow_id}/face-detailer-copy                            | workflows       | Convert a workflow to a face detailer                                 |
+| POST   | /api/v1/workflows/{workflow_id}/fixed-copy                                    | workflows       | Save a workflow with this ComfyUI's repairs applied                   |
+| GET    | /api/v1/workflows/{workflow_id}/form-inputs                                   | workflows       | The inputs of a workflow a parameter can be made of                   |
+| GET    | /api/v1/workflows/{workflow_id}/graph                                         | workflows       | A workflow's runnable graph                                           |
+| PUT    | /api/v1/workflows/{workflow_id}/graph                                         | workflows       | Save a whole graph over a workflow                                    |
+| POST   | /api/v1/workflows/{workflow_id}/inpaint-copy                                  | workflows       | Convert a workflow to inpainting                                      |
+| PUT    | /api/v1/workflows/{workflow_id}/inputs                                        | workflows       | Set a workflow's picture inputs                                       |
+| GET    | /api/v1/workflows/{workflow_id}/lora-chain                                    | workflows       | A workflow's LoRA chain                                               |
+| PUT    | /api/v1/workflows/{workflow_id}/lora-chain                                    | workflows       | Edit a workflow's LoRA chain                                          |
+| GET    | /api/v1/workflows/{workflow_id}/lora-summary                                  | workflows       | The LoRAs of a workflow                                               |
+| PUT    | /api/v1/workflows/{workflow_id}/model-fix                                     | workflows       | Replace a missing model in a workflow                                 |
+| GET    | /api/v1/workflows/{workflow_id}/model-swap                                    | workflows       | What a workflow could be cloned onto                                  |
+| POST   | /api/v1/workflows/{workflow_id}/outpaint-copy                                 | workflows       | Convert a workflow to outpainting                                     |
+| GET    | /api/v1/workflows/{workflow_id}/people                                        | workflows       | The people a workflow can make pictures of                            |
+| GET    | /api/v1/workflows/{workflow_id}/pictures                                      | workflows       | Pictures made with a workflow                                         |
+| PUT    | /api/v1/workflows/{workflow_id}/pins                                          | workflows       | Set a workflow's pinned parameters                                    |
+| POST   | /api/v1/workflows/{workflow_id}/restore                                       | workflows       | Undo deleting a manual workflow                                       |
+| POST   | /api/v1/workflows/{workflow_id}/save                                          | workflows       | Save a workflow's changes over it                                     |
+| POST   | /api/v1/workflows/{workflow_id}/save-as-new                                   | workflows       | Save a workflow's changes as a new workflow                           |
+| POST   | /api/v1/workflows/{workflow_id}/set-clone-plans                               | workflows       | What cloning a workflow onto each workflow set would write            |
+| POST   | /api/v1/workflows/{workflow_id}/sheet-copy                                    | workflows       | Convert a workflow to draw character sheets                           |
+| POST   | /api/v1/workflows/{workflow_id}/thumbnail                                     | workflows       | Give a workflow a custom thumbnail                                    |
+| GET    | /api/v1/workflows/{workflow_id}/versions                                      | workflows       | A workflow's versions                                                 |
+| POST   | /api/v1/workflows/{workflow_id}/versions/{version}/opening                    | workflows       | Hold an earlier version of a workflow for ComfyUI to open             |
+| POST   | /api/v1/workflows/{workflow_id}/versions/{version}/restore                    | workflows       | Go back to an earlier version of a workflow                           |
+| GET    | /version                                                                      | server          | Read Version                                                          |
+| WS     | /api/v1/ws/updates                                                            | config          | Real-time event stream                                                |
 <!-- AUTOGEN:end name="routes" -->
 
 ---
@@ -15615,6 +15626,165 @@ prompt box, and keeps the two apart in the picture.
   graph that takes no picture.
 - **Choices live in the client** (browser storage) for now; the run carries
   them, never a reference to stored state. Contract: integration §2.
+
+### 25.32 Training computers: this one or a rented GPU on Vast.ai (#4581)
+
+The Models sidebar's top slot picks where training runs: **this computer** or
+**Vast.ai**. Vast.ai is one choice, never a marketplace. PixlStash searches its
+offers on the owner's terms and quotes one machine.
+
+**Files.**
+
+- `services/training_computers.py`: `training-computers.json` beside the hub
+  (`update()` reads, changes and writes it under one lock),
+  `{default, vast: {countries, preference, limit_usd, idle_timeout_minutes}}`.
+  The machine's choice,
+  not a library's. `countries` null is "anywhere", chosen on purpose; `[]` is
+  the starting state and refuses a quote until the owner picks.
+- `services/vast_ai.py`: the key in `vast-ai.key` beside the hub, created by
+  `create_private_file(strict=True)` and moved over the old one. No route reads
+  it back; the listing says only `connected`. It goes to
+  `https://console.vast.ai` in a `Bearer` header and nowhere else. Also the
+  offer search (`POST /api/v0/bundles/`), the credit (`GET
+  /api/v0/users/current`: `credit`, else `balance`; an answer or a refusal is
+  kept a minute, so the sidebar never waits on a Vast.ai that is down) and
+  `choose`.
+- `training/rented_quote.py`: the whole-run estimate for one offer.
+- `routes/training_computers.py`: the routes (integration §2).
+
+**The trust terms** (`vast_ai.offer_query`): verified, a datacenter host, one
+on-demand GPU (no `bid` offer), reliability at least 0.99, CUDA 13 (Ostris's
+image needs driver 580), at
+least 100 Mbit/s down, a direct port, the disk the run needs, the owner's
+countries, and a host rentable for the retrieval window. `clean_offer` and
+`search_offers` check again only what an offer carries reliably: not
+interruptible, one GPU, a price, the reliability floor and the country. The
+estimate drops a host whose remaining rental time would not cover the run and
+a day to collect it. The rest is Vast's filter alone.
+
+**Speeds** are read as Mbit/s, though Vast's API page says MB/s: the console
+shows Mbps, and the smaller unit can only make a transfer estimate longer.
+
+**The estimate.** A rented card has no measurement here. `reference` takes the
+newest `training_profile_measurement` row for the same recipe and profile on a
+card in `RELATIVE_SPEED` and scales it to an RTX 3090; with none the time per
+update is guessed from the profile's memory and the quote says `basis:
+rough`. The route resolves the recipe once per offered card size with `fit:
+auto` (the quality the owner chose stays fixed) and drops sizes no profile
+fits. The total is the GPU hours for worker start, model download, training
+and previews, and collecting results, plus Vast's per-GB bandwidth. Storage
+while results wait on a stopped machine is quoted apart, per day.
+
+**Choosing** (`vast_ai.choose`), within the per-run limit only (the limit
+covers the run's GPU time and bandwidth; storage while results wait is quoted
+apart): Cheapest is the
+lowest total; Fastest the shortest time; Balanced the fastest within 10% of the
+cheapest total if it saves at least 15% of its time, else the cheapest. Totals
+equal to the cent and times equal to the minute are a tie the more reliable
+machine wins. Nothing over the limit is ever picked, and the search is never
+widened: the answer is `recommendation: null` with a `reason`.
+
+**A rented run.** With Vast.ai the default, `POST /training/jobs` skips this
+computer's checkout and GPU and runs the quote (`rented_quote.quote_run`, the
+quote route's own code). It is refused (409, the quote's reason) unless a
+machine fits within the limit. The run is enqueued with the pick as
+`rented` and the trainer `ai-toolkit-vastai`
+(`training_plugins/vast_ai`). That plugin is the ai-toolkit plugin with no
+recipes of its own, and what it launches is `runner.py`, not `run.py`, with
+the same argv, process group and pid tracking. The service's `_run_rented`
+builds the dataset and runs the usual prepare, submit, poll, early-save drop
+and import with `_RentedLease`, which holds no card here. No memory probe, no
+measurement and no deferred preview pass is made: none would be of this
+machine.
+
+The runner (`training_plugins/vast_ai/runner.py`):
+
+1. Rents the offer with Ostris's `ostris/aitoolkit` image at a pinned tag
+   (`vast_ai.IMAGE`), in SSH mode. Its `onstart` exports a fresh secret as
+   `AI_TOOLKIT_AUTH` (the UI's password; unset, the UI admits anyone), starts
+   `/start.sh`, and starts the watchdog, which never touches a machine that
+   is training (`pgrep run.py`), so a run goes on with this computer asleep.
+   It STOPS the machine (disk and results kept) with Vast's per-instance
+   `CONTAINER_API_KEY` when the run's limit is up since the machine started,
+   training or not, or when nothing trains and `/root/.pixlstash-alive` is
+   older than the owner's timeout (never with no timeout).
+2. Attaches a key pair made for the run to this instance only, and opens
+   `ssh -L` to the UI's port 8675, which is never opened to the internet.
+   The ssh ignores the owner's `~/.ssh/config` (`-F none`, no agent or X
+   forwarding, no shared connection). The tunnel's remote command touches the
+   heartbeat file for each line a thread writes every 30 s, and ends when the
+   runner does. Vast publishes no host keys,
+   so the first one is kept for the run (`accept-new`).
+3. Uploads the dataset, posts the rendered config with the machine's paths
+   (it refuses a config that still names a folder here), starts the job and
+   the queue, and mirrors the job row, `log.txt`, `loss_log.db` and samples
+   into the run's files. Checkpoints come back only at the end, with the
+   config: each is hundreds of MB, and fetched mid-run they held the step
+   count and the previews still. So a rented run's board offers "Use this
+   step" only for the last column until it ends. Between downloads the
+   runner reads the job row and log again, so the step count moves through a
+   catch-up; a pass of more than `QUIET_FETCHES` samples and checkpoints (the
+   loss log is not counted, so one round of four previews stays quiet; after
+   this computer slept, or at the end) writes `FETCH_INFO`, "Bringing back
+   files from the rented machine: k of n", which the plugin's `fetching` hook
+   turns into the live payload's `fetching` `{done, total}` and the run page
+   into a toast, pushed again only when the count moves.
+4. Destroys the machine once it has collected, with the key it was rented
+   with (one removed or replaced since does not keep it alive): done,
+   failed, Stop, a signal, or the run's limit. A create whose answer is lost
+   is followed by destroying any machine labelled with the run's id. A
+   machine that cannot be destroyed fails the run with where to destroy it
+   by hand.
+
+**PixlStash away.** A lost connection (a laptop asleep) is not a failed run:
+`Link.reconnect` waits for the network and Vast for up to 7 days, starts a
+machine its watchdog stopped (`state.restarted`), and reopens the tunnel. A
+restarted machine has finished training, so the runner collects and the run
+is completed if its final LoRA came back. A runner that died (a reboot) is
+replaced at the next start: `reconcile_on_startup` asks the plugin to
+`resume` a run whose job is on a live machine, then watches it as a live
+run. One that died before its job was made has its machine destroyed.
+
+**The limit** is by cost or by time (`limit_kind`). By cost, the quote picks
+within `limit_usd`; by time, an estimate within `max_run_hours`. Either is
+also the machine's firm stop (`rented_quote.hard_stop_seconds`): the hours,
+or the GPU time the dollars buy at the machine's price an hour.
+
+Stop only raises the job's stop flag; the runner stops the remote job,
+collects what it saved and destroys the machine.
+
+The secret, the private key and the instance id are in `vast-state.json` and
+`vast-ssh-key` in the run's work dir, made for this account only.
+
+**Gated models.** A recipe whose model HuggingFace gates
+(`rented_quote.gated_models`, asked of `/api/models/{repo}`; unknown counts as
+gated) trains once the owner has accepted its licence on HuggingFace with
+their own account: no API accepts it for them. `huggingface.access` asks with
+the stored token for one of the model's guarded files (`HEAD
+/{repo}/resolve/main/<file>`: 401/403 is not accepted), and `POST
+/training/huggingface/licences` answers it per model with the page to accept
+it on. A rented machine gets the token only when the owner allows it
+(`vast.send_hf_token`), exported as `HF_TOKEN` in its start-up script, which
+the runner builds from the token file and never logs. Without that, or with a
+licence not accepted, the quote answers a reason and nothing is rented.
+
+**Where trained LoRAs go** (`services/training_output.py`,
+`GET`/`PUT /training/output-folder`, both local-owner): one shelf `source`
+folder takes every run, local or rented, the oldest such row being the one
+used. It no longer comes from an ai-toolkit checkout: linking one registers
+nothing, and with no folder chosen the first run registers PixlStash's own,
+`trained-loras` beside the hub (`TrainingService.default_output_folder`, set
+by the server). Choosing a folder makes it the `source` row and every other
+`source` row an ordinary `user` folder, scanned at once, so their LoRAs stay
+on the shelf; nothing is moved or deleted. A folder the path rules refuse on
+this computer (one from another machine's library) is answered with a
+`problem`, and a run that meets it fails pointing at Settings › Training.
+
+**The HuggingFace token** (`services/huggingface.py`): the owner's own read
+token in `huggingface.token` beside the hub, like the Vast.ai key, checked
+with `/api/whoami-v2` when stored. Local runs get it as `HF_TOKEN`, ahead of
+the server's own `HF_TOKEN` variable, which still works for a server set up
+that way.
 
 ## 26. Prompt match
 
