@@ -133,6 +133,36 @@ describe("with one ComfyUI saved", () => {
     warn.mockRestore();
   });
 
+  it("asks again on waking and on a timer while offline, then stops once connected", async () => {
+    vi.useFakeTimers();
+    try {
+      probeComfyui.mockImplementation(async (url) => ({ reachable: false, url }));
+      const { wrapper } = await mountSlot();
+      expect(slot(wrapper).text()).toContain("Offline");
+      // Back from sleep: the network is up again.
+      probeComfyui.mockImplementation(async (url) => ({ reachable: true, url }));
+      window.dispatchEvent(new Event("online"));
+      await flushPromises();
+      expect(slot(wrapper).find(".wcs-dot").attributes("data-state")).toBe("connected");
+      // Connected: neither a wake nor the timer asks again.
+      const asked = probeComfyui.mock.calls.length;
+      window.dispatchEvent(new Event("focus"));
+      await vi.advanceTimersByTimeAsync(60_000);
+      expect(probeComfyui).toHaveBeenCalledTimes(asked);
+
+      // Offline again: the timer alone brings it back.
+      probeComfyui.mockImplementation(async (url) => ({ reachable: false, url }));
+      await slot(wrapper).trigger("click");
+      await flushPromises();
+      expect(slot(wrapper).find(".wcs-dot").attributes("data-state")).toBe("offline");
+      probeComfyui.mockImplementation(async (url) => ({ reachable: true, url }));
+      await vi.advanceTimersByTimeAsync(30_000);
+      expect(slot(wrapper).find(".wcs-dot").attributes("data-state")).toBe("connected");
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it("checks again when the saved address changes, and drops the old answer at once", async () => {
     const { wrapper, filterStore } = await mountSlot();
     expect(slot(wrapper).text()).toContain("RTX 4090");

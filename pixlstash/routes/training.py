@@ -47,7 +47,11 @@ from pixlstash.resources.arbiter import Lease, LeaseState, arbiter
 from pixlstash.resources.comfyui_tenant import probe as comfyui_probe
 from pixlstash.resources.ledger import ledger
 from pixlstash.resources.ledger import ram as read_ram
-from pixlstash.routes.model_folders import register_model_folder
+from pixlstash.routes.model_folders import (
+    _DERIVED_BY_KIND,
+    queue_model_folder_scan,
+    register_model_folder,
+)
 from pixlstash.scoring import select_reference_faces_for_character
 from pixlstash.services import face_clusters
 from pixlstash.services.dedup_tier_service import (
@@ -58,6 +62,7 @@ from pixlstash.services.dedup_tier_service import (
 from pixlstash.services.model_folder_scanner import SOURCE_FOLDER_KIND
 from pixlstash.services.picture_set_tree import owning_character_id
 from pixlstash.services.comfyui_service import RUN_CLIENT_ID
+from pixlstash.services import training_computers, training_output, vast_ai
 from pixlstash.services.training_service import handle_for_run
 from pixlstash.training import (
     dataset_picker,
@@ -67,6 +72,7 @@ from pixlstash.training import (
     presets,
     preview_likeness,
     registry,
+    rented_quote,
     sample_prompts,
 )
 from pixlstash.training.config_render import (
@@ -1853,6 +1859,8 @@ def create_router(server) -> APIRouter:
             "phase": phase,
             "previews": previews,
             "downloading": downloading,
+            # A rented run bringing back what it made: { done, total } or null.
+            "fetching": trainer.fetching(info) if live else None,
             "previews_deferred": deferred,
             "step": step,
             "total_steps": total,
@@ -2005,6 +2013,56 @@ def create_router(server) -> APIRouter:
 
     # ── Training jobs ─────────────────────────────────────────────────────
 
+    hard_stop_seconds = rented_quote.hard_stop_seconds
+
+    def _rented_resolution(preset: dict, terms: dict, **run) -> tuple[dict, dict]:
+        """The recipe resolved for the Vast.ai machine a run rents, and the
+        rental: the quote's pick, within the owner's limit (#4581).
+
+        Raises:
+            HTTPException: 409 when Vast.ai is not set up or nothing fits
+                (the quote's reason), 502 when Vast.ai does not answer.
+        """
+        key = vast_ai.read_key()
+        if key is None:
+            raise HTTPException(status_code=409, detail="Vast.ai is not connected.")
+        if terms["countries"] == []:
+            raise HTTPException(
+                status_code=409,
+                detail="Choose where the machine may be in Vast.ai settings first.",
+            )
+        try:
+            answer, resolution = rented_quote.quote_run(
+                server.hub, key, terms, preset, **run
+            )
+        except vast_ai.VastRefused as exc:
+            raise HTTPException(status_code=502, detail=str(exc)) from exc
+        pick = answer["recommendation"]
+        if pick is None or resolution is None:
+            raise HTTPException(status_code=409, detail=answer["reason"])
+        logger.info(
+            "Renting offer %s (%s, ~$%.2f) for a %s run.",
+            pick["offer_id"],
+            pick["gpu_name"],
+            pick["cost_usd"],
+            preset["id"],
+        )
+        return resolution, {
+            "offer_id": pick["offer_id"],
+            "gpu_name": pick["gpu_name"],
+            "cost_usd": pick["cost_usd"],
+            "seconds": pick["seconds"],
+            "disk_gb": rented_quote.DISK_GB,
+            "idle_timeout_minutes": terms["idle_timeout_minutes"],
+            # The token itself is read by the runner from its own file; only
+            # the owner's permission travels in the order.
+            "send_hf_token": bool(terms.get("send_hf_token"))
+            and bool(rented_quote.gated_models(preset)),
+            # The machine stops itself at the run's limit: the hours given, or
+            # the GPU time the cost limit pays for.
+            "max_seconds": hard_stop_seconds(terms, pick["dph_total"]),
+        }
+
     @router.post(
         "/training/jobs",
         summary="Enqueue a training job",
@@ -2025,7 +2083,10 @@ def create_router(server) -> APIRouter:
             raise HTTPException(
                 status_code=404, detail=f"No training recipe '{payload.preset}'."
             )
-        refusal = _refusal(preset)
+        computers = training_computers.read()
+        on_vast = computers["default"] == "vastai"
+        # A rented run needs no trainer here; what it can train is the quote's.
+        refusal = None if on_vast else _refusal(preset)
         if refusal:
             raise HTTPException(status_code=422, detail=refusal)
         if presets.trains_clips(preset):
@@ -2061,48 +2122,61 @@ def create_router(server) -> APIRouter:
         prompts = None
         if presets.PROMPTS_KEY not in pins:
             prompts = sample_prompts.prompt_texts(written)
-        room = _room()
-        if room["ram_mb"] is None:
-            logger.warning(
-                "RAM could not be read; resolving %s for job %r without a RAM "
-                "check, so a profile that streams from RAM may not fit.",
-                preset["id"],
-                payload.name,
-            )
-        if room["vram_mb"] is None:
-            raise HTTPException(
-                status_code=422,
-                detail=(
-                    "PixlStash cannot read this GPU's memory, so it cannot "
-                    "choose how to fit the run to it."
-                ),
-            )
-        try:
-            resolution = presets.resolve(
+        rented = None
+        if on_vast:
+            resolution, rented = _rented_resolution(
                 preset,
+                computers["vast"],
                 subject=subject,
                 effort=payload.effort,
-                fit=payload.fit,
                 picture_count=picture_count,
-                vram_mb=room["vram_mb"],
-                ram_mb=room["ram_mb"],
                 pins=pins,
                 prompts=prompts,
                 preservation=sample_prompts.preservation(written),
-                lookup=_lookup(preset, _measured(preset)),
             )
-        except presets.NoProfileFits as exc:
-            raise HTTPException(
-                status_code=422,
-                detail={
-                    "message": str(exc),
-                    "budget": exc.budget,
-                    "need_mb": exc.need_mb,
-                    "free_mb": exc.free_mb,
-                },
-            ) from exc
-        except (TunableOverrideError, ValueError) as exc:
-            raise HTTPException(status_code=422, detail=str(exc)) from exc
+        else:
+            room = _room()
+            if room["ram_mb"] is None:
+                logger.warning(
+                    "RAM could not be read; resolving %s for job %r without a RAM "
+                    "check, so a profile that streams from RAM may not fit.",
+                    preset["id"],
+                    payload.name,
+                )
+            if room["vram_mb"] is None:
+                raise HTTPException(
+                    status_code=422,
+                    detail=(
+                        "PixlStash cannot read this GPU's memory, so it cannot "
+                        "choose how to fit the run to it."
+                    ),
+                )
+            try:
+                resolution = presets.resolve(
+                    preset,
+                    subject=subject,
+                    effort=payload.effort,
+                    fit=payload.fit,
+                    picture_count=picture_count,
+                    vram_mb=room["vram_mb"],
+                    ram_mb=room["ram_mb"],
+                    pins=pins,
+                    prompts=prompts,
+                    preservation=sample_prompts.preservation(written),
+                    lookup=_lookup(preset, _measured(preset)),
+                )
+            except presets.NoProfileFits as exc:
+                raise HTTPException(
+                    status_code=422,
+                    detail={
+                        "message": str(exc),
+                        "budget": exc.budget,
+                        "need_mb": exc.need_mb,
+                        "free_mb": exc.free_mb,
+                    },
+                ) from exc
+            except (TunableOverrideError, ValueError) as exc:
+                raise HTTPException(status_code=422, detail=str(exc)) from exc
         # Kept with the run's other choices, so Retry can ask for them again.
         caption_mode = payload.captions or presets.caption_mode(preset)
         resolution["captions"] = caption_mode
@@ -2121,6 +2195,7 @@ def create_router(server) -> APIRouter:
                 pins=pins,
                 caption_mode=caption_mode,
                 quit_comfyui=payload.comfyui == "quit",
+                rented=rented,
             )
         except ValueError as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
@@ -2869,38 +2944,6 @@ def create_router(server) -> APIRouter:
             ),
         )
 
-    def _shelve_default_runs_folder(repo: str) -> None:
-        """Put ``<repo>/output`` on the shelf as its ai-toolkit folder, if none.
-
-        Linking a checkout is what sets the default, so the first run has
-        somewhere to land and the shelf shows it from the start. A shelf that
-        already has an ai-toolkit folder keeps it. Failing here does not fail
-        the save, which is already committed: the first job tries the same
-        registration again and reports it there. In Docker a shelf folder needs
-        its host path, which only the folder dialog can give, so nothing is
-        registered here.
-        """
-        if server.running_in_docker():
-            return
-        output = os.path.join(repo, "output")
-        try:
-            if _shelf_source_folders():
-                return
-            os.makedirs(output, exist_ok=True)
-            register_model_folder(server, output, SOURCE_FOLDER_KIND)
-        except HTTPException as exc:
-            logger.warning(
-                "Could not put %s on the shelf as its ai-toolkit folder: %s",
-                output,
-                exc.detail,
-            )
-        except Exception as exc:
-            logger.warning(
-                "Could not put %s on the shelf as its ai-toolkit folder: %s",
-                output,
-                exc,
-            )
-
     @router.put(
         "/training/ai-toolkit/config",
         response_model=AiToolkitConfigResponse,
@@ -2925,8 +2968,6 @@ def create_router(server) -> APIRouter:
         except ValueError as exc:
             raise HTTPException(status_code=422, detail=str(exc)) from exc
         user_id = server.auth.require_user_id(request)
-        previous = server.auth.get_user()
-        previous_repo = previous.ai_toolkit_repo_path if previous is not None else None
 
         def save(session, user_id: int):
             user = session.get(User, user_id)
@@ -2946,14 +2987,139 @@ def create_router(server) -> APIRouter:
         # config PATCH does.
         server.auth.user = user
         server._user = user
-        # Only when a checkout is linked, not on every save: a shelf folder the
-        # owner forgot is not put back by changing the Python.
-        if repo_path and repo_path != previous_repo:
-            _shelve_default_runs_folder(repo_path)
+        # Linking a checkout no longer decides where trained LoRAs go: that is
+        # Settings › Training's own folder (#4581).
         return {
             "repo_path": user.ai_toolkit_repo_path,
             "python": user.ai_toolkit_python,
         }
+
+    # ── Where trained LoRAs go (#4581) ───────────────────────────────────
+
+    class OutputFolderAnswer(BaseModel):
+        """``/training/output-folder``: the folder every run lands in."""
+
+        path: str = Field(description="The folder runs go to now, or would.")
+        chosen: bool = Field(
+            description="A folder is on the shelf; false: the first run makes it."
+        )
+        is_default: bool = Field(description="It is PixlStash's own folder.")
+        default_path: str = Field(description="PixlStash's own folder.")
+        problem: Optional[str] = Field(
+            description="Why runs cannot go there on this computer; null: they can."
+        )
+
+    class OutputFolderRequest(BaseModel):
+        model_config = ConfigDict(extra="forbid")
+
+        path: Optional[str] = Field(
+            default=None,
+            description="An existing folder, absolute; null for PixlStash's own.",
+        )
+
+    def _config_dir() -> str:
+        return os.path.dirname(server.server_config_path)
+
+    @router.get(
+        "/training/output-folder",
+        response_model=OutputFolderAnswer,
+        summary="Where trained LoRAs go",
+        description=(
+            "The model shelf folder every training run lands in, on this "
+            "computer or rented, and whether this computer can use it. Owner-only."
+        ),
+    )
+    def get_training_output_folder(request: Request):
+        _ensure_secure(request)
+        return training_output.status(
+            server.hub, _config_dir(), server.running_in_docker()
+        )
+
+    @router.put(
+        "/training/output-folder",
+        response_model=OutputFolderAnswer,
+        summary="Choose where trained LoRAs go",
+        description=(
+            "Makes the folder the shelf's training-output folder. Every other "
+            "one stays on the shelf as an ordinary model folder; nothing is "
+            "moved or deleted. A local owner only."
+        ),
+    )
+    def put_training_output_folder(payload: OutputFolderRequest, request: Request):
+        _ensure_secure(request)
+        default = training_output.default_folder(_config_dir())
+        if payload.path is None:
+            target = default
+            os.makedirs(target, exist_ok=True)
+        else:
+            typed = payload.path.strip()
+            if not os.path.isabs(typed):
+                raise HTTPException(
+                    status_code=400, detail="Choose a folder that exists."
+                )
+            try:
+                target = training_output.safe_folder_path(typed)
+            except ValueError as exc:
+                raise HTTPException(status_code=400, detail=str(exc)) from exc
+            if not os.path.isdir(target):
+                raise HTTPException(
+                    status_code=400, detail="Choose a folder that exists."
+                )
+        problem = training_output.unusable_because(target)
+        if problem:
+            raise HTTPException(status_code=400, detail=problem)
+        if training_runs.unfinished_runs(*_store()):
+            raise HTTPException(
+                status_code=409,
+                detail="A training run is still going. Change the folder when it ends.",
+            )
+        found = server.hub.fetchone(
+            "SELECT id, kind, is_default, is_download_target, "
+            "(SELECT COUNT(*) FROM model_file WHERE model_folder_id = model_folder.id) "
+            "AS files FROM model_folder WHERE path = ?",
+            (os.path.realpath(target),),
+        )
+        if found is None:
+            folder_id = register_model_folder(server, target, SOURCE_FOLDER_KIND)
+        elif found["kind"] == "user" and (
+            found["files"] or found["is_default"] or found["is_download_target"]
+        ):
+            # A training folder is never scanned in place and never written
+            # into by downloads, so one already holding models or marked as a
+            # destination cannot become one.
+            raise HTTPException(
+                status_code=400,
+                detail=(
+                    "That folder already holds models on the shelf. Choose an "
+                    "empty folder, or a new one inside it."
+                ),
+            )
+        elif found["kind"] == "user":
+            movable, owner = _DERIVED_BY_KIND[SOURCE_FOLDER_KIND]
+            with server.hub.transaction() as conn:
+                conn.execute(
+                    "UPDATE model_folder SET kind = ?, movable = ?, owner = ? "
+                    "WHERE id = ?",
+                    (SOURCE_FOLDER_KIND, movable, owner, found["id"]),
+                )
+            folder_id = int(found["id"])
+        elif found["kind"] == SOURCE_FOLDER_KIND:
+            folder_id = int(found["id"])
+        else:
+            raise HTTPException(
+                status_code=400,
+                detail="That folder is one PixlStash keeps for itself; choose another.",
+            )
+        demoted = training_output.demote_others(
+            server.hub, folder_id, _DERIVED_BY_KIND["user"]
+        )
+        for demoted_id, demoted_path in demoted:
+            # Now an ordinary folder, its LoRAs are catalogued in place.
+            queue_model_folder_scan(server, demoted_id, demoted_path, "user")
+        logger.info("Trained LoRAs now go to %s.", target)
+        return training_output.status(
+            server.hub, _config_dir(), server.running_in_docker()
+        )
 
     # ── Recipes ───────────────────────────────────────────────────────────
 

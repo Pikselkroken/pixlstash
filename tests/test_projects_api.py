@@ -14,7 +14,11 @@ from fastapi.testclient import TestClient
 
 from pixlstash.db_models.project import ProjectAttachment
 from pixlstash.server import Server
-from tests.utils import API_PREFIX, upload_pictures_and_wait
+from tests.utils import (
+    API_PREFIX,
+    quiesce_background_work,
+    upload_pictures_and_wait,
+)
 
 PICTURES_DIR = os.path.join(os.path.dirname(__file__), "..", "pictures")
 
@@ -232,6 +236,8 @@ def test_project_export_does_not_hold_the_archive_in_memory():
         project_id = resp.json()["id"]
         size = 4 << 20
         _attach(client, project_id, "noise.bin", os.urandom(size))
+        # The measurement covers the whole process, the first snapshot included.
+        quiesce_background_work(server)
 
         received = chunks = 0
         tracemalloc.start()

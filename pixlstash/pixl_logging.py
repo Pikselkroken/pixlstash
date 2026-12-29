@@ -270,6 +270,21 @@ def hold_log_output():
                     handler.handle(record)
 
 
+def setting_for_log(value) -> str:
+    """A stored setting as a log line may hold it: a number, else its length.
+
+    A workflow's parameter and a recipe's override can each be a prompt, so
+    text stays out of the log. A number is written as it is, also one stored
+    as text: it is what the line is read for, and it says nothing private.
+    """
+    if value is not None:
+        try:
+            float(value)
+        except (TypeError, ValueError, OverflowError):
+            return f"text of {len(str(value))} characters"
+    return repr(value)
+
+
 def get_logger(name=None):
     return logging_.getLogger(name)
 
