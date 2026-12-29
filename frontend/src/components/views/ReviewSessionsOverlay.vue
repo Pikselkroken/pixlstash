@@ -510,12 +510,13 @@ function onZoomClick() {
 // --- Keyboard --------------------------------------------------------------------
 
 // Genuine text entry only - NOT <select> (see the old overlay's select-blur
-// fix: a focused select must not swallow decision keys into its type-ahead).
+// fix: a focused select must not swallow decision keys into its type-ahead),
+// and NOT a checkbox, which keeps the focus after a click and takes no text.
 function isEditable(el) {
   if (!(el instanceof HTMLElement)) return false;
   if (el.isContentEditable) return true;
   const tag = el.tagName;
-  return tag === "INPUT" || tag === "TEXTAREA";
+  return (tag === "INPUT" && el.type !== "checkbox") || tag === "TEXTAREA";
 }
 
 /**
