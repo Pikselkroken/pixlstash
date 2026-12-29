@@ -9,6 +9,7 @@ import math
 import re
 from collections.abc import Callable, Collection, Iterable
 from dataclasses import dataclass
+from operator import itemgetter
 from typing import Protocol
 
 import numpy as np
@@ -142,11 +143,10 @@ class TagScorer:
         tags: set[str] = set()
         for found in (words(query.text), *query.phrases, *query.excluded_labels):
             tags.update(self._complete(found))
-        flat = []
-        for whole, parts in tokens:
-            flat += (whole, *parts)
+        flat = [part for _, parts in tokens for part in parts]
         normalized = [normalize_token(token) for token in flat]
         candidates = {*flat, *normalized, *join_counts(normalized)}
+        candidates.update(whole for whole, _ in tokens)
         candidates.update(first + second for first, second in zip(flat, flat[1:]))
         labels: set[int] = set()
         for word in filter(None, candidates):
@@ -386,6 +386,9 @@ class TagScorer:
             found.append((negated, 1.0))
         if not found:
             return best, best
+        # Labels come in the order of all tag names, also of those outside the
+        # search. A float sum shows its order, so add up by strength instead.
+        found.sort(key=itemgetter(1))
         positions = np.concatenate([rows for rows, _ in found])
         values = np.repeat([s for _, s in found], [len(rows) for rows, _ in found])
         np.maximum.at(best, positions, values)

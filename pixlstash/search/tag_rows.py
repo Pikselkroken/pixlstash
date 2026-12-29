@@ -53,8 +53,18 @@ class _Rows:
         self._rows: dict[str, np.ndarray] = {}
 
     def rows(self, tag: str) -> np.ndarray:
-        """Return the sorted positions of the pictures carrying ``tag``."""
+        """Return the sorted positions of the pictures carrying ``tag``.
+
+        A tag that was not loaded is read now: no rows would say that no
+        picture carries it.
+        """
+        if tag not in self._rows:
+            self.load((tag,))
         return self._rows.get(tag, _NO_ROWS)
+
+    def load(self, tags: Collection[str]) -> None:
+        """Make the rows of ``tags`` ready, in one go."""
+        raise NotImplementedError
 
     def _read(self, condition) -> None:
         """Read the rows of the tags that meet ``condition``."""
@@ -96,7 +106,6 @@ class PicturesOfTags(_Rows):
         self.vocabulary = kept_vocabulary(names) if keep_words else Vocabulary(names)
 
     def load(self, tags: Collection[str]) -> None:
-        """Fetch the rows of ``tags``, in one go."""
         if missing := set(tags) - self._rows.keys():
             self._rows.update(dict.fromkeys(missing, _NO_ROWS))
             if self.size:

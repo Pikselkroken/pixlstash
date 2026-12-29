@@ -358,6 +358,9 @@ QUERIES = [
     "-cat",
     "zebra",
     "blue car beach 2023 dog",
+    "be ach, dog",
+    "2 girls/dog",
+    "girls",
 ]
 
 
@@ -388,6 +391,15 @@ def test_the_ranking_is_the_one_told_picture_by_picture(
         assert np.allclose(scores, [-s for s, _ in expected], atol=1e-6), query
 
 
+def test_a_tag_read_without_loading_it_has_its_pictures(library, monkeypatch):
+    monkeypatch.setattr(tag_rows, "SMALL_SCOPE", 0)
+    pictures = snapshot(library)
+    ids = np.array([p["id"] for p in pictures])
+    expected = [i for i, p in enumerate(pictures) if "cat" in p["tags"]]
+    assert expected
+    assert tag_rows.tag_rows(library, ids).rows("cat").tolist() == expected
+
+
 @pytest.mark.parametrize("query", ["two girls", "2 cars", "1girl"])
 def test_a_count_lifts_the_pictures_that_state_it(library, query):
     pictures = snapshot(library)
@@ -404,17 +416,27 @@ def test_a_count_lifts_the_pictures_that_state_it(library, query):
     assert all(after[picture] >= score for picture, score in before.items())
 
 
-def test_other_pictures_change_no_score(library):
+@pytest.mark.parametrize("small_scope", [0, 1024])
+def test_other_pictures_change_no_score(library, monkeypatch, small_scope):
     """A scoped link may not learn from a score what lies outside its scope."""
-    inside = {p["id"] for p in snapshot(library)[::4]}
-    before = [rank(library, request_for(q, candidate_ids=inside)) for q in QUERIES]
+    monkeypatch.setattr(tag_rows, "SMALL_SCOPE", small_scope)
+    listed = [p["id"] for p in snapshot(library)]
+    inside = set(listed[::4])
+    # The sum of these seven strengths depends on the order they are added in,
+    # and the capitals outside sort first.
+    held = "a girl girls,b girls,c girl,d girls,e girl girls,f girl,g girl".split(",")
+    library.add_all(Tag(picture_id=i, tag=tag) for i in listed[:40:4] for tag in held)
+    library.add(Tag(picture_id=listed[1], tag="F GIRL"))
+    library.flush()
+    scope = {"candidate_ids": inside, "counts": "both"}
+    before = [rank(library, request_for(q, **scope)) for q in QUERIES]
     library.exec(delete(Tag).where(Tag.picture_id.not_in(inside)))
     library.exec(delete(Picture).where(Picture.id.not_in(inside)))
     library.flush()
     assert sum(len(ids) > 0 for ids, _ in before) >= 8
     for query, (ids, scores) in zip(QUERIES, before):
         assert set(ids.tolist()) <= inside
-        after = rank(library, request_for(query, candidate_ids=inside))
+        after = rank(library, request_for(query, **scope))
         assert after[0].tolist() == ids.tolist(), query
         assert after[1].tolist() == scores.tolist(), query
 
