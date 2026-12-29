@@ -1,4 +1,4 @@
-import { ref, computed, toRaw, watch } from "vue";
+import { ref, computed, watch } from "vue";
 import {
   applyStackOrderToList,
   buildStackLeaderMap,
@@ -104,13 +104,11 @@ export function useStackOrdering(
   // Stacked cards read this while they render. Reading each row through
   // the reactive proxy made it depend on two things per picture, so on a large
   // library a re-render after a size change spent tens of seconds re-checking
-  // and re-running it (#3662). `map` tracks the array once, and fires on any
-  // row replaced by index; rows are read raw. Rows are only ever replaced, never
-  // given a new stack id in place, so nothing is missed.
+  // and re-running it (#3662). `rawRows` fires on any row replaced by index, as
+  // every loaded thumbnail does. Rows are only ever replaced, never given a new
+  // stack id in place, so nothing is missed.
   const stackVisualOrderMap = computed(() => {
-    const stackIds = (allGridImages.value ?? []).map((img) =>
-      getPictureStackId(toRaw(img)),
-    );
+    const stackIds = rawRows(allGridImages.value).map(getPictureStackId);
     const cols = Math.max(1, gridStore.columns || 1);
     const result = new Map();
     let stackAppearanceIndex = 0;

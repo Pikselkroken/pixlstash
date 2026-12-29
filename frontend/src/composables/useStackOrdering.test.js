@@ -792,6 +792,27 @@ describe("useStackOrdering: stack colours depend on the grid, not each row", () 
     expect(reads.stack).toBeLessThan(5);
   });
 
+  it("makes no reactive proxy per row", () => {
+    const { cards } = countingGrid(500);
+    const stack = makeStack(cards);
+    const first = stack.grid.value[0];
+    const NativeProxy = Proxy;
+    let made = 0;
+    vi.stubGlobal("Proxy", function (target, handler) {
+      made += 1;
+      return new NativeProxy(target, handler);
+    });
+    try {
+      stack.getStackCardColor(first);
+      expect(made).toBeLessThan(5);
+      // The count above sees a proxy when one is made.
+      void stack.grid.value[250];
+      expect(made).toBeGreaterThan(0);
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
   it("still recolours when a row is replaced", () => {
     const stack = makeStack([
       { id: 1, stack_id: 1 },
