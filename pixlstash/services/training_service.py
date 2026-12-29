@@ -44,12 +44,14 @@ from pixlstash.resources.aitoolkit_tenant import AiToolkitProbe
 from pixlstash.resources.arbiter import Lease
 from pixlstash.resources.ledger import ledger
 from pixlstash.resources.ledger import ram as read_ram
+from pixlstash.services import huggingface
 from pixlstash.services.downloads_intake import safetensors_complete
 from pixlstash.services.model_mover import file_digest
 from pixlstash.services.model_folder_scanner import SOURCE_FOLDER_KIND
 from pixlstash.training import live_view, measurements, presets, registry
 from pixlstash.training.backend import TrainerBackend, TrainingProgress, TrainingSpec
 from pixlstash.training.config_render import deep_merge
+from pixlstash.training_plugins.vast_ai.plugin import VastAiToolkitPlugin
 from pixlstash.utils.atomic_write import write_json_atomic
 from pixlstash.utils.image_processing.video_utils import VideoUtils
 from pixlstash.utils.reference_folder_validator import validate_reference_folder_path
@@ -124,6 +126,42 @@ class _Watch:
     def peak_vram_mb(self) -> int | None:
         figures = [e["vram_mb"] for e in self.peaks.values() if e["vram_mb"]]
         return max(figures) if figures else None
+
+
+class _RentedLease:
+    """The lease of a run on a rented machine: it holds no card here.
+
+    Granted at once, never shrunk, released for nothing, so the poll loop,
+    the re-attach and the import treat a rented run like a local one.
+    """
+
+    device = None
+
+    def __init__(self) -> None:
+        self.warnings: list = []
+
+    def wait(self, stop) -> bool:
+        return True
+
+    def allow_comfyui_quit(self) -> None:
+        return None
+
+    def set_progress(self, **fields) -> None:
+        return None
+
+    def shrink(self, need_mb) -> bool:
+        return False
+
+    def warn(self, code: str, text: str) -> None:
+        logger.warning("Rented run: %s", text)
+
+    def release(self) -> None:
+        return None
+
+
+def _rented(info: dict | None) -> bool:
+    """Whether *info* (a run row) trains on a rented machine."""
+    return registry.name_of(info) == VastAiToolkitPlugin.name
 
 
 def handle_for_run(training_root: str, info: dict, backend=None):
@@ -265,6 +303,10 @@ class TrainingService:
         self.poll_interval_s = poll_interval_s
         self._disable_background_workers = disable_background_workers
         self._register_source_folder = register_source_folder
+        # Where trained LoRAs go when the shelf has no training folder yet:
+        # PixlStash's own (services/training_output), named by the server.
+        # None leaves the trainer's suggestion.
+        self.default_output_folder: str | None = None
         self._adopt_gpu = adopt_gpu
         self._tenant = tenant
         # Leases granted at start-up to runs that outlived the restart, by job
@@ -371,6 +413,7 @@ class TrainingService:
         pins: dict | None = None,
         caption_mode: str | None = None,
         quit_comfyui: bool = False,
+        rented: dict | None = None,
     ) -> dict:
         """Create a queued training run and wake the worker.
 
@@ -401,6 +444,8 @@ class TrainingService:
                 builder's default (tags) when None.
             quit_comfyui: The owner said ComfyUI may be quit if only that
                 makes the run fit (#2558).
+            rented: The Vast.ai offer to rent and the owner's terms for it
+                (#4581); the run then trains on that machine, not this one.
 
         Returns:
             The persisted run, as the hub row (a dict of its columns).
@@ -416,6 +461,8 @@ class TrainingService:
         # The recipe names the run's trainer; a run without one is ai-toolkit's.
         preset_id = str((resolution or {}).get("preset") or "").split("@")[0]
         trainer = registry.name_of(presets.get_preset(preset_id) if preset_id else None)
+        if rented is not None:
+            trainer = VastAiToolkitPlugin.name
         job_uuid = uuid.uuid4().hex
         run_id = training_runs.create_run(
             hub,
@@ -444,6 +491,7 @@ class TrainingService:
             "config_overrides": config_overrides,
             "locked": locked,
             "caption_mode": caption_mode,
+            "rented": rented,
         }
         with self._pending_specs_lock:
             self._pending_specs[job_uuid] = pending
@@ -769,8 +817,8 @@ class TrainingService:
             logger.exception("adopt_live_runs: failed to load unfinished jobs")
             return
         for info in unfinished:
-            if not info.get("training_folder"):
-                continue
+            if not info.get("training_folder") or _rented(info):
+                continue  # a rented run holds no card here
             try:
                 try:
                     backend = self._make_backend(info)
@@ -859,6 +907,10 @@ class TrainingService:
             self._unreachable(info, exc)
             return
         handle = self._handle_for_job(backend, info)
+        if _rented(info) and not backend.is_alive(handle) and backend.resume(handle):
+            # Its machine trained on without PixlStash; a new runner picks
+            # it up and the run is watched as a live one from here (#4581).
+            self._update_job(info["uuid"], pid=handle.pid)
         if backend.is_alive(handle):
             logger.info(
                 "reconcile: job %s still alive (pid=%s); re-attaching.",
@@ -871,6 +923,8 @@ class TrainingService:
             # at 0 MB: it keeps other GPU work off the card under the running
             # trainer, and is released when the run ends.
             lease = self._adopted.pop(info["uuid"], None)
+            if lease is None and _rented(info):
+                lease = _RentedLease()
             if lease is None:
                 vram_mb, ram_mb = self._lease_need(info) or (0, 0)
                 lease = self._request_gpu(
@@ -1024,6 +1078,9 @@ class TrainingService:
             # so one that stays queued would hold up every run behind it.
             self._fail(job_uuid, str(exc))
             return
+        if _rented(info):
+            self._run_rented(info, work_dir)
+            return
 
         if continuing:
             training_folder = handle_for_run(self._training_root, info).training_folder
@@ -1038,28 +1095,10 @@ class TrainingService:
                 )
                 return
         else:
-            # 0. Where the run lands and where its dataset is written.
-            try:
-                training_folder, dataset_dir = self._run_folders(info)
-            except RuntimeError as exc:
-                self._fail(job_uuid, str(exc))
-                return
-
-            # 1. Build the dataset snapshot.
-            manifest = self._build_dataset(info, dataset_dir)
-            if manifest is None:
-                return  # dataset error already recorded
-            if int(manifest.get("image_count") or 0) <= 0:
-                self._fail(job_uuid, "Training dataset is empty (no eligible images).")
-                return
-
-            self._update_job(
-                job_uuid,
-                dataset_snapshot_path=manifest.get("dest_dir"),
-                dataset_picture_ids=json.dumps(manifest.get("picture_ids") or []),
-            )
-            if not self._record_snapshot(info, manifest):
-                return  # snapshot error already recorded
+            built = self._new_dataset(info)
+            if built is None:
+                return  # the error is already recorded
+            training_folder, manifest = built
 
         # 2. Wait for the arbiter: PixlStash yields the card, an idle ComfyUI
         # frees it, and the Tasks tab shows the job waiting until then.
@@ -1146,6 +1185,105 @@ class TrainingService:
             lease.release()
             self._drop_pending_spec(job_uuid)
 
+    def _new_dataset(self, info: dict) -> tuple[str | None, dict] | None:
+        """Where a new run lands, and its dataset snapshot built and recorded.
+
+        Returns:
+            ``(training_folder, manifest)``, or None when the run failed here
+            (the row says why).
+        """
+        job_uuid = info["uuid"]
+        # 0. Where the run lands and where its dataset is written.
+        try:
+            training_folder, dataset_dir = self._run_folders(info)
+        except RuntimeError as exc:
+            self._fail(job_uuid, str(exc))
+            return None
+
+        # 1. Build the dataset snapshot.
+        manifest = self._build_dataset(info, dataset_dir)
+        if manifest is None:
+            return None  # dataset error already recorded
+        if int(manifest.get("image_count") or 0) <= 0:
+            self._fail(job_uuid, "Training dataset is empty (no eligible images).")
+            return None
+
+        self._update_job(
+            job_uuid,
+            dataset_snapshot_path=manifest.get("dest_dir"),
+            dataset_picture_ids=json.dumps(manifest.get("picture_ids") or []),
+        )
+        if not self._record_snapshot(info, manifest):
+            return None  # snapshot error already recorded
+        return training_folder, manifest
+
+    def _run_rented(self, info: dict, work_dir: str) -> None:
+        """Run one job on a rented Vast.ai machine: dataset → rent → train → import.
+
+        No card here is asked for. The plugin launches the runner, which rents
+        the machine and keeps the run's files as a local run's; the poll, the
+        early-save drop and the import are a local run's.
+        """
+        job_uuid = info["uuid"]
+        rented = self._load_pending_spec(job_uuid).get("rented")
+        if not rented:
+            self._fail(
+                job_uuid, "This run has no Vast.ai machine to rent; start it again."
+            )
+            return
+        built = self._new_dataset(info)
+        if built is None:
+            return
+        training_folder, manifest = built
+        lease = _RentedLease()
+        watch = _Watch()
+        backend: TrainerBackend | None = None
+        try:
+            backend = self._make_backend(info)
+            VastAiToolkitPlugin.write_rental(work_dir, rented)
+            launched = self._train_under_lease(
+                backend,
+                info,
+                work_dir,
+                manifest,
+                lease,
+                training_folder=training_folder,
+                watch=watch,
+            )
+            if launched is None:
+                return  # cancelled before launch
+            handle, progress = launched
+            if self._after_training(backend, handle, info, progress, lease, watch):
+                self._finalize(backend, handle, info, progress)
+        except Exception:
+            logger.exception("Rented job %s failed", job_uuid)
+            if self._update_job(
+                job_uuid,
+                status="error",
+                error="Training run failed",
+                only_if_status=(
+                    "queued",
+                    *training_runs.UNFINISHED_STATUSES,
+                    "completed",
+                    "error",
+                ),
+            ):
+                self._emit_progress(
+                    job_uuid, status="error", message="Training run failed"
+                )
+        finally:
+            with self._active_lock:
+                if backend is not None and self._active_backend is backend:
+                    self._active_backend = None
+                    self._active_job_uuid = None
+            lease.release()
+            self._drop_pending_spec(job_uuid)
+
+    @staticmethod
+    def _hf_token() -> str | None:
+        """The owner's stored HuggingFace token, else the server's ``HF_TOKEN``."""
+        return huggingface.read_token() or os.environ.get("HF_TOKEN") or None
+
     def _train_under_lease(
         self,
         backend: TrainerBackend,
@@ -1189,7 +1327,8 @@ class TrainingService:
             dataset_dir=manifest["dest_dir"],
             trigger_word=info.get("trigger_word") or "",
             work_dir=work_dir,
-            hf_token=os.environ.get("HF_TOKEN") or None,
+            # A rented machine is never given the owner's token.
+            hf_token=None if _rented(info) else self._hf_token(),
             config_overrides=pending.get("config_overrides"),
             locked=pending.get("locked"),
             gpu_ids=gpu_ids,
@@ -1686,7 +1825,7 @@ class TrainingService:
             dataset_dir=manifest["dest_dir"],
             trigger_word=info.get("trigger_word") or "",
             work_dir=probe_dir,
-            hf_token=os.environ.get("HF_TOKEN") or None,
+            hf_token=self._hf_token(),
             config_overrides=presets.to_patch(values),
             locked=deep_merge(pending.get("locked") or {}, probe),
             gpu_ids=lease.device or "0",
@@ -1823,6 +1962,10 @@ class TrainingService:
         if progress.status != "completed":
             return True
         resolution = self._resolution(info["uuid"])
+        if _rented(info):
+            # Not a measurement of this machine, and no previews to draw here.
+            self._drop_early_saves(info, progress, resolution)
+            return True
         # Recorded even on shutdown: only the preview passes wait for a start.
         self._record_run(info["uuid"], handle, progress, lease, watch, resolution)
         if self._stop.is_set():
@@ -1995,7 +2138,7 @@ class TrainingService:
                 dataset_dir=run.get("dataset_snapshot_path") or "",
                 trigger_word=info.get("trigger_word") or "",
                 work_dir=pass_dir,
-                hf_token=os.environ.get("HF_TOKEN") or None,
+                hf_token=self._hf_token(),
                 config_overrides=pending.get("config_overrides"),
                 locked=deep_merge(
                     pending.get("locked") or {},
@@ -2473,7 +2616,11 @@ class TrainingService:
             self.owner_config(trainer.name),
             os.path.join(self._training_root, info["uuid"]),
             info["uuid"],
-            self.ensure_source_folder,
+            # Every trainer's runs land in one folder, not one its checkout
+            # names (#4581).
+            lambda suggested: self.ensure_source_folder(
+                self.default_output_folder or suggested
+            ),
         )
 
     def ensure_source_folder(self, folder: str) -> str:
@@ -2499,8 +2646,8 @@ class TrainingService:
             if refusal is not None:
                 logger.warning("Not training into %s: %s", training_folder, refusal)
                 raise RuntimeError(
-                    "The model shelf's ai-toolkit folder is not allowed now; the "
-                    "server log says why."
+                    "Trained LoRAs can't go to the folder set for them on this "
+                    "computer. Choose another in Settings › Training."
                 )
             return training_folder
         if self._register_source_folder is None:
