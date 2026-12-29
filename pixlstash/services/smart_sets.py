@@ -31,8 +31,7 @@ from typing import Iterable
 from urllib.parse import parse_qsl, urlencode
 
 from fastapi import HTTPException
-from sqlalchemy import or_
-from sqlalchemy.orm import aliased
+from sqlalchemy import exists, literal_column
 from sqlmodel import Session, select
 
 from pixlstash.db_models import (
@@ -62,10 +61,6 @@ from pixlstash.utils.service.scope_table import scope_id_subquery
 from pixlstash.utils.sql_chunking import chunked
 
 logger = get_logger(__name__)
-
-# Another picture of the same stack. One alias for every call: a new one makes
-# SQLAlchemy compile the query again each time.
-_StackMate = aliased(Picture)
 
 # The `GET /pictures` keys a rule may keep: the ones that say which pictures,
 # as `PictureListFilters` documents them. Left out on purpose: sort, paging,
@@ -395,6 +390,51 @@ def member_changes_in_session(
     return portions
 
 
+def _in_projects(session: Session, picture_ids, project_ids: list[int]) -> set[int]:
+    """The live pictures of *picture_ids* (a subquery) that are in one of the
+    projects, or whose stack has a live picture that is."""
+    stacks = dict(
+        session.exec(
+            select(Picture.id, Picture.stack_id).where(
+                Picture.id.in_(picture_ids), Picture.deleted.is_not(True)
+            )
+        ).all()
+    )
+    # The "+" keeps SQLite off the index on ``project_id``: it would read every
+    # picture of the projects, where only these pictures and their stacks count.
+    in_projects = literal_column("+pictureprojectmember.project_id").in_(project_ids)
+    found = stacks.keys() & set(
+        session.exec(
+            select(PictureProjectMember.picture_id).where(
+                PictureProjectMember.picture_id.in_(picture_ids), in_projects
+            )
+        ).all()
+    )
+    others = {
+        stack_id
+        for pid, stack_id in stacks.items()
+        if stack_id is not None and pid not in found
+    }
+    if others:
+        scope = scope_id_subquery(
+            session, others, name="_pixlstash_smart_stack_ids"
+        ).subquery()
+        others = set(
+            session.exec(
+                select(scope.c.id).where(
+                    exists().where(
+                        Picture.stack_id == scope.c.id,
+                        Picture.deleted.is_not(True),
+                        PictureProjectMember.picture_id == Picture.id,
+                        in_projects,
+                    )
+                )
+            ).all()
+        )
+        found.update(pid for pid, stack_id in stacks.items() if stack_id in others)
+    return found
+
+
 def apply_members_in_session(
     session: Session,
     set_id: int,
@@ -442,27 +482,7 @@ def apply_members_in_session(
     }
     joining -= held.keys() | set(picture_set.smart.get("removed") or [])
     if joining and project_ids:
-        joining &= set(
-            session.exec(
-                select(Picture.id)
-                .join(
-                    _StackMate,
-                    or_(
-                        _StackMate.id == Picture.id,
-                        _StackMate.stack_id == Picture.stack_id,
-                    ),
-                )
-                .join(
-                    PictureProjectMember,
-                    PictureProjectMember.picture_id == _StackMate.id,
-                )
-                .where(
-                    Picture.id.in_(changed),
-                    _StackMate.deleted.is_not(True),
-                    PictureProjectMember.project_id.in_(project_ids),
-                )
-            ).all()
-        )
+        joining &= _in_projects(session, changed, project_ids)
     joining = sorted(joining)
     leaving = [pid for pid in leaving if pid in held and held[pid].smart_auto]
     if not joining and not leaving:

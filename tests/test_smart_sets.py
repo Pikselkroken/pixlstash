@@ -21,7 +21,7 @@ import numpy as np
 import pytest
 from fastapi.testclient import TestClient
 from sqlalchemy import event, inspect
-from sqlmodel import select
+from sqlmodel import Session, SQLModel, create_engine, select
 
 from pixlstash.database import DBPriority
 from pixlstash.db_models import (
@@ -44,6 +44,7 @@ from pixlstash.services.set_lock_service import set_change_lock
 from pixlstash.services.smart_sets import (
     SmartFilterError,
     apply_members_in_session,
+    new_smart,
     normalise_filter,
 )
 from pixlstash.utils.service import smart_set_refresher
@@ -438,6 +439,59 @@ def test_the_write_of_a_refresh_reads_the_rows_the_cheaper_way(
         _refresh(server, caplog, set_id)
     assert len(loaded) == rows_read
     assert _members(client, set_id) == set(others) - leaving
+
+
+def _join_in_project(joining, in_project, unrelated=0):
+    """Write that a stack's pictures join a set in a project.
+
+    ``joining`` pictures are one stack, of which the last ``in_project`` are in
+    the project, and so are ``unrelated`` other pictures. Returns how many
+    pictures joined and the SQLite steps that took.
+    """
+    engine = create_engine("sqlite://")
+    SQLModel.metadata.create_all(engine)
+    with Session(engine) as session:
+        project, stack = Project(name="Project"), PictureStack()
+        picture_set = PictureSet(name="Set", smart=new_smart("min_score=4"))
+        session.add_all([project, stack, picture_set])
+        session.flush()
+        others = [Picture(file_path=f"other{i}.png") for i in range(unrelated)]
+        stacked = [
+            Picture(file_path=f"{i}.png", stack_id=stack.id) for i in range(joining)
+        ]
+        session.add_all(others + stacked)
+        session.flush()
+        session.add_all(
+            PictureProjectMember(picture_id=p.id, project_id=project.id)
+            for p in others + stacked[joining - in_project :]
+        )
+        set_picture_set_projects(session, picture_set, [project.id])
+        session.commit()
+        ids, set_id, project_id = [p.id for p in stacked], picture_set.id, project.id
+        steps = []
+        connection = session.connection().connection.driver_connection
+        connection.set_progress_handler(lambda: steps.append(1), 1)
+        joined = apply_members_in_session(session, set_id, ids, [], [project_id])
+        connection.set_progress_handler(None, 1)
+    return len(joined), len(steps)
+
+
+@pytest.mark.parametrize("joining", [1, 2])
+def test_joining_a_set_does_not_read_its_whole_project(joining):
+    """Of two pictures, the first joins for the other one of its stack."""
+    joined, steps = _join_in_project(joining, in_project=1, unrelated=20)
+    larger_joined, larger_steps = _join_in_project(joining, in_project=1, unrelated=200)
+    assert joined == larger_joined == joining
+    assert larger_steps == steps
+
+
+def test_joining_a_set_costs_no_more_for_each_picture_of_a_larger_stack():
+    """Each picture of the stack may join for the one that is in the project, so
+    that one is looked for once, not once for each picture."""
+    joined, steps = _join_in_project(joining=20, in_project=1)
+    larger_joined, larger_steps = _join_in_project(joining=200, in_project=1)
+    assert (joined, larger_joined) == (20, 200)
+    assert larger_steps < 11 * steps
 
 
 def test_adding_by_hand_loads_only_the_rows_it_claims(env):
@@ -1248,6 +1302,36 @@ def test_a_large_change_lets_other_saves_in_between(
     _refresh(server, caplog, set_id)
     assert order == [(2, 2), "a save", (1, 2), (0, 1)]
     assert _members(client, set_id) == set(pictures[5:])
+
+
+def test_a_change_that_fails_partway_is_finished_by_the_next_refresh(
+    env, monkeypatch, no_timed_refresh, caplog
+):
+    server, client = env
+    held, joined, failed = _pictures(server, "smart-partway", [5, 1, 1])
+    set_id = _smart(client, "Partway", "tag=smart-partway&min_score=4")
+    monkeypatch.setattr(smart_set_refresher, "WRITE_PORTION", 1)
+    _set_score(server, joined, 5)
+    _set_score(server, failed, 5)
+    events = _refresh_events(monkeypatch, server)
+    write = smart_set_refresher.apply_members_in_session
+
+    def fails(session, written_id, join, *args):
+        if join == [failed]:
+            raise OSError("the disk is full")
+        return write(session, written_id, join, *args)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(smart_set_refresher, "apply_members_in_session", fails)
+        assert refresh_smart_sets(server, [set_id]) == [joined]
+    assert _members(client, set_id) == {held, joined}
+    assert {tuple(e["picture_ids"]) for e in events} == {(joined,)}
+
+    events.clear()
+    caplog.clear()
+    _refresh(server, caplog, set_id)
+    assert _members(client, set_id) == {held, joined, failed}
+    assert {tuple(e["picture_ids"]) for e in events} == {(failed,)}
 
 
 def _after_first_portion(server, monkeypatch, set_id, action):
