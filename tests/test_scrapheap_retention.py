@@ -2430,6 +2430,46 @@ def test_delete_forever_reads_and_writes_the_ledger_in_groups(
     assert many - few < 20, f"{few} statements for 20 pictures, {many} for 200"
 
 
+def test_the_ledger_lookup_uses_the_path_index_after_analyze(server):
+    """Nothing in the app runs ``ANALYZE``, but a user can. With its figures
+    SQLite must not read the whole ledger for each group of paths."""
+
+    def _plan(session: Session):
+        session.add_all(
+            DeletedFileLog(
+                path_sha=f"{n:064x}",
+                deleted_at=datetime.now(timezone.utc),
+                file_removed=True,
+            )
+            for n in range(1000)
+        )
+        session.flush()
+        seen = []
+
+        def _record(_conn, _cursor, statement, params, _context, _many):
+            seen.append((statement, params))
+
+        connection = session.connection()
+        connection.exec_driver_sql("ANALYZE")
+        event.listen(connection, "before_cursor_execute", _record)
+        try:
+            found = scrapheap_service._ledger_rows_by_path(
+                session, [f"{n:064x}" for n in range(scrapheap_service._LEDGER_GROUP)]
+            )
+        finally:
+            event.remove(connection, "before_cursor_execute", _record)
+        ((statement, params),) = seen
+        plan = connection.exec_driver_sql(f"EXPLAIN QUERY PLAN {statement}", params)
+        details = [row[3] for row in plan]
+        session.rollback()
+        return len(found), details
+
+    found, details = server.vault.db.run_task(_plan)
+    assert found == scrapheap_service._LEDGER_GROUP
+    assert details[0].startswith("SEARCH deleted_file_log USING"), details
+    assert "path_sha" in details[0], details
+
+
 def test_purge_rows_writes_raises_or_keeps_the_ledger_row_of_each_path(server):
     """A new path gets one row, an earlier "file kept" row is raised, and an
     earlier permanent deletion stays as it is. The purge names more paths than
