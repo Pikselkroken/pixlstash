@@ -1264,6 +1264,28 @@ const notice = computed(() => {
   return null;
 });
 
+// A rented run bringing back what it made while this computer was away, or its
+// checkpoints at the end: a toast says why the page waits. Every poll renews
+// it; it goes when the files are in.
+watch(
+  () => live.value?.fetching,
+  (fetching) => {
+    const key = `training-fetching-${props.jobId}`;
+    if (!fetching) {
+      useNoticeStore().dismissByKey(key);
+      return;
+    }
+    useNoticeStore().push({
+      level: "info",
+      key,
+      timeout: 10000,
+      text:
+        `Bringing back files from the rented machine: ${fetching.done} of ` +
+        `${fetching.total}. Checkpoints are large, so this can take a few minutes.`,
+    });
+  },
+);
+
 // #2558: the run page's answer to "only quitting ComfyUI makes this fit".
 const quittingComfy = ref(false);
 // Per view: the notice is a reminder, not a record, so it is not stored.

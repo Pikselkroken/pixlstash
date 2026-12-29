@@ -51,6 +51,11 @@ class VastAiToolkitPlugin(AiToolkitPlugin):
             os.path.dirname(_RUNNER_PATH), sys.executable, run_script=_RUNNER_PATH
         )
 
+    @staticmethod
+    def fetching(info: str | None) -> dict | None:
+        """The runner's progress while it brings files back (a catch-up)."""
+        return runner.fetch_progress(info)
+
     @classmethod
     def from_owner_config(cls, cfg: dict) -> VastAiToolkitPlugin:
         """The plugin; it needs no local checkout."""

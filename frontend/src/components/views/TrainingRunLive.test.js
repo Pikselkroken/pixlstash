@@ -38,6 +38,7 @@ vi.mock("../../api/modelImports", () => ({
 
 import TrainingRunLive from "./TrainingRunLive.vue";
 import { useSidebarStore } from "../../stores/useSidebarStore";
+import { useNoticeStore } from "../../stores/useNoticeStore";
 
 const stubs = {
   "v-icon": true,
@@ -437,6 +438,32 @@ describe("TrainingRunLive", () => {
       await flushPromises();
       expect(confirm).not.toHaveBeenCalled();
       expect(cancelTrainingJob).toHaveBeenCalledWith(7);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("says in a toast while a rented run brings its files back, and drops it after", async () => {
+    vi.useFakeTimers();
+    try {
+      const notices = useNoticeStore();
+      await open(
+        payload({ phase: "training", previews: null, fetching: { done: 3, total: 12 } }),
+      );
+      const toast = () =>
+        notices.notices.find((n) => n.key === "training-fetching-7");
+      expect(toast().text).toContain("Bringing back files from the rented machine: 3 of 12");
+      getTrainingJobLive.mockResolvedValue(
+        payload({ phase: "training", previews: null, fetching: { done: 9, total: 12 } }),
+      );
+      await vi.advanceTimersByTimeAsync(2_500);
+      expect(notices.notices.filter((n) => n.key === "training-fetching-7")).toHaveLength(1);
+      expect(toast().text).toContain("9 of 12");
+      getTrainingJobLive.mockResolvedValue(
+        payload({ phase: "training", previews: null, fetching: null }),
+      );
+      await vi.advanceTimersByTimeAsync(2_500);
+      expect(toast()).toBeUndefined();
     } finally {
       vi.useRealTimers();
     }

@@ -44,6 +44,7 @@ import argparse  # noqa: E402
 import contextlib  # noqa: E402
 import json  # noqa: E402
 import logging  # noqa: E402
+import re  # noqa: E402
 import secrets  # noqa: E402
 import shutil  # noqa: E402
 import signal  # noqa: E402
@@ -105,6 +106,12 @@ BEAT_EVERY_S = 30.0
 RECONNECT_GIVE_UP_S = 7 * 86400
 RECONNECT_WAIT_S = 60.0
 DESTROY_TRIES = 20
+# One preview round's worth of files: more than this in one pass is a catch-up
+# (after this computer slept, or at the end) worth telling the owner about.
+QUIET_FETCHES = 4
+# The info line while files come back; :func:`fetch_progress` reads it.
+FETCH_INFO = "Bringing back files from the rented machine: {done} of {total}"
+_FETCH_RE = re.compile(r"^Bringing back files from the rented machine: (\d+) of (\d+)$")
 
 _stopping = False
 
@@ -165,6 +172,14 @@ def _set_job(sqlite_db_path: str, job_id: str, **fields) -> None:
             conn.close()
     except sqlite3.Error as exc:
         logger.warning("Could not write %s to job %s: %s", sorted(fields), job_id, exc)
+
+
+def fetch_progress(info: str | None) -> dict | None:
+    """``{"done": k, "total": n}`` while files come back from the machine."""
+    match = _FETCH_RE.match((info or "").strip())
+    if match is None:
+        return None
+    return {"done": int(match.group(1)), "total": int(match.group(2))}
 
 
 def _stop_requested(sqlite_db_path: str, job_id: str) -> bool:
@@ -801,7 +816,6 @@ class Mirror:
         self.save_root = handle["save_root"]
         self.log_path = handle["log_path"]
         self.log_offset: int | None = None
-        self.sizes: dict[str, int] = {}
         self.fetched: dict[str, int] = {}
 
     def log(self) -> None:
@@ -815,30 +829,43 @@ class Mirror:
                 handle.write(text)
         self.log_offset = answer.get("offset")
 
-    def files(self, final: bool = False) -> None:
-        """Fetch new checkpoints and samples once their size stops changing;
-        *final* fetches every one, and the loss log and config."""
-        sizes: dict[str, int] = {}
-        for entry in self.toolkit.get(f"/api/jobs/{self.job_id}/files").get(
-            "files", []
-        ):
-            if entry["path"].endswith(".safetensors"):
-                sizes[entry["path"]] = int(entry.get("size") or 0)
-        for path, size in sizes.items():
-            # A checkpoint still being written grows between two polls.
-            steady = final or self.sizes.get(path) == size
-            if steady and self.fetched.get(path) != size:
-                self._fetch(path)
-                self.fetched[path] = size
-        self.sizes = sizes
+    def files(self, final: bool = False, progress=None) -> None:
+        """Fetch new samples and the loss log; *final* also every checkpoint
+        and the config.
+
+        Checkpoints wait for the end: each is hundreds of MB, and fetched
+        mid-run they held up the step count and the previews. *progress*
+        is called as ``progress(done, total)`` before each download.
+        """
+        # (path, required, what to remember it by once fetched; None: refetch)
+        todo: list[tuple[str, bool, int | None]] = []
+        if final:
+            for entry in self.toolkit.get(f"/api/jobs/{self.job_id}/files").get(
+                "files", []
+            ):
+                path = entry["path"]
+                size = int(entry.get("size") or 0)
+                if path.endswith(".safetensors") and self.fetched.get(path) != size:
+                    todo.append((path, True, size))
         samples = self.toolkit.get(f"/api/jobs/{self.job_id}/samples")
-        for path in samples.get("samples", []):
-            # A sample can be listed a moment before it can be downloaded:
-            # tried again on the next poll, never the end of the run.
-            if path not in self.fetched and self._fetch(path, required=False):
-                self.fetched[path] = 0
-        for extra in ("loss_log.db",) + (("config.yaml",) if final else ()):
-            self._fetch(f"{self.remote_dir}/{extra}", required=False)
+        # A sample can be listed a moment before it can be downloaded: not
+        # required, so it is tried again on the next poll.
+        todo += [
+            (path, False, 0)
+            for path in samples.get("samples", [])
+            if path not in self.fetched
+        ]
+        todo += [
+            (f"{self.remote_dir}/{extra}", False, None)
+            for extra in ("loss_log.db",) + (("config.yaml",) if final else ())
+        ]
+        for done, (path, required, mark) in enumerate(todo):
+            if progress is not None:
+                progress(done, len(todo))
+            if self._fetch(path, required=required) and mark is not None:
+                self.fetched[path] = mark
+        if progress is not None:
+            progress(len(todo), len(todo))
 
     def _fetch(self, remote_path: str, required: bool = True) -> bool:
         """Download one file of the run's folder; answer whether it came."""
@@ -900,31 +927,42 @@ def _train(order: dict, state: dict, work_dir: str, link: Link, set_job) -> str:
     # Wall clock, kept with the run: a sleeping laptop's monotonic clock stops.
     started = float(state.get("train_started_at") or time.time())
     files_at = 0.0
+
+    def keep_up(info: str | None = None) -> dict:
+        """The job's status, step and log, mirrored; *info* in place of its own."""
+        if not link.tunnel.alive():
+            raise ConnectionError(link.tunnel.error_text()[-200:])
+        link.tunnel.beat()
+        row = link.toolkit.get("/api/jobs", id=job_id) or {}
+        set_job(
+            status="running",
+            info=info if info is not None else row.get("info") or "",
+            step=int(row.get("step") or 0),
+            speed_string=row.get("speed_string") or "",
+        )
+        mirror.log()
+        return row
+
+    def told(done: int, total: int) -> None:
+        """Between downloads: the step count moves, and a catch-up says so."""
+        if total > QUIET_FETCHES:
+            keep_up(FETCH_INFO.format(done=done, total=total))
+
     while True:
         try:
             if state.get("restarted"):
                 return _collect_after_restart(link, mirror, name, handle, set_job)
-            if not link.tunnel.alive():
-                raise ConnectionError(link.tunnel.error_text()[-200:])
-            link.tunnel.beat()
-            row = link.toolkit.get("/api/jobs", id=job_id) or {}
+            row = keep_up()
             status = row.get("status") or "queued"
-            set_job(
-                status="running",
-                info=row.get("info") or "",
-                step=int(row.get("step") or 0),
-                speed_string=row.get("speed_string") or "",
-            )
-            mirror.log()
             if status in ("completed", "error", "stopped"):
                 set_job(info="Collecting the results from the rented machine…")
-                mirror.files(final=True)
+                mirror.files(final=True, progress=_telling(set_job))
                 mirror.log()
                 if status == "error":
                     return f"error:{row.get('info') or ''}"
                 return status
             if time.monotonic() - files_at >= FILES_EVERY_S:
-                mirror.files()
+                mirror.files(progress=told)
                 files_at = time.monotonic()
             overdue = time.time() - started > float(order["max_seconds"])
             if (
@@ -936,7 +974,7 @@ def _train(order: dict, state: dict, work_dir: str, link: Link, set_job) -> str:
                 link.toolkit.get(f"/api/jobs/{job_id}/stop")
                 _wait_stopped(link.toolkit, job_id, link.tunnel)
                 set_job(info="Collecting the results from the rented machine…")
-                mirror.files(final=True)
+                mirror.files(final=True, progress=_telling(set_job))
                 mirror.log()
                 if overdue:
                     return (
@@ -955,7 +993,7 @@ def _train(order: dict, state: dict, work_dir: str, link: Link, set_job) -> str:
 def _collect_after_restart(link: Link, mirror, name: str, handle: dict, set_job) -> str:
     """Collect from a machine its watchdog stopped; answer the outcome."""
     set_job(info="Collecting the results from the rented machine…")
-    mirror.files(final=True)
+    mirror.files(final=True, progress=_telling(set_job))
     mirror.log()
     if os.path.exists(os.path.join(handle["save_root"], f"{name}.safetensors")):
         return "completed"
@@ -964,6 +1002,16 @@ def _collect_after_restart(link: Link, mirror, name: str, handle: dict, set_job)
         "the run's limit, or waited too long without PixlStash. What it had "
         "saved is collected."
     )
+
+
+def _telling(set_job):
+    """Progress for the final collection: training is over, so only the line."""
+
+    def progress(done: int, total: int) -> None:
+        if total > QUIET_FETCHES:
+            set_job(info=FETCH_INFO.format(done=done, total=total))
+
+    return progress
 
 
 def _wait_stopped(toolkit: Toolkit, job_id: str, tunnel: Tunnel) -> None:

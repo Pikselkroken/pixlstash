@@ -464,6 +464,79 @@ def test_a_file_outside_the_runs_folder_is_never_fetched(work):
     assert fetched == [os.path.join(work["handle"]["save_root"], f"{NAME}.safetensors")]
 
 
+class CatchUpToolkit(FakeToolkit):
+    """Two checkpoints and a backlog of samples: what a slept laptop finds."""
+
+    def get(self, path, **params):
+        if path.endswith("/files"):
+            self.got.append(path)
+            return {
+                "files": [
+                    {"path": f"{self.remote}/{NAME}_000000250.safetensors", "size": 4},
+                    {"path": f"{self.remote}/{NAME}.safetensors", "size": 4},
+                ]
+            }
+        if path.endswith("/samples"):
+            self.got.append(path)
+            return {
+                "samples": [f"{self.remote}/samples/{n}__0_0.jpg" for n in range(6)]
+            }
+        return super().get(path, **params)
+
+
+def test_checkpoints_wait_for_the_end_and_a_catch_up_says_so(work):
+    toolkit = CatchUpToolkit(1, "test0")
+    mirror = runner.Mirror(toolkit, "remote-1", NAME, work["handle"])
+    seen = []
+    mirror.files(progress=lambda done, total: seen.append((done, total)))
+    save_root = work["handle"]["save_root"]
+    assert not any(name.endswith(".safetensors") for name in os.listdir(save_root))
+    assert "/api/jobs/remote-1/files" not in toolkit.got
+    # Six samples and the loss log, told before each and once at the end.
+    assert seen == [(n, 7) for n in range(8)]
+    assert runner.fetch_progress(runner.FETCH_INFO.format(done=3, total=7)) == {
+        "done": 3,
+        "total": 7,
+    }
+    assert runner.fetch_progress("Training") is None
+    seen.clear()
+    mirror.files(final=True, progress=lambda done, total: seen.append((done, total)))
+    assert {f"{NAME}_000000250.safetensors", f"{NAME}.safetensors"} <= set(
+        os.listdir(save_root)
+    )
+    # The samples came last time; the checkpoints, loss log and config now.
+    assert seen[-1] == (4, 4)
+
+
+def test_the_step_count_moves_between_downloads_of_a_catch_up(work, vast, monkeypatch):
+    class Training(CatchUpToolkit):
+        polls = 0
+
+        def get(self, path, **params):
+            if path == "/api/jobs":
+                Training.polls += 1
+                status = "running" if Training.polls < 4 else "completed"
+                return {"status": status, "step": 1400 + Training.polls, "info": ""}
+            return super().get(path, **params)
+
+    written = []
+    real = runner._set_job
+    monkeypatch.setattr(
+        runner,
+        "_set_job",
+        lambda db, job, **fields: (written.append(fields), real(db, job, **fields)),
+    )
+    monkeypatch.setattr(runner, "Toolkit", Training)
+    monkeypatch.setattr(runner, "_connect", lambda *a: FakeTunnel())
+    monkeypatch.setattr(runner, "POLL_S", 0)
+    monkeypatch.setattr(runner, "FILES_EVERY_S", 0)
+    assert runner.run(work["config"]) == 0
+    # Mid-run, each line of the catch-up comes with the step read again.
+    told = [f for f in written if runner.fetch_progress(f.get("info")) and "step" in f]
+    assert len(told) >= 2
+    assert len({f["step"] for f in told}) >= 2
+
+
 # ── PixlStash away: reconnect, restart, resume ───────────────────────────────
 
 

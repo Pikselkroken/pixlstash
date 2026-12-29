@@ -1859,6 +1859,8 @@ def create_router(server) -> APIRouter:
             "phase": phase,
             "previews": previews,
             "downloading": downloading,
+            # A rented run bringing back what it made: { done, total } or null.
+            "fetching": trainer.fetching(info) if live else None,
             "previews_deferred": deferred,
             "step": step,
             "total_steps": total,

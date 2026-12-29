@@ -2588,6 +2588,11 @@ default, the server quotes again with the run's own pictures and prompts and
 rents the pick: 409 with the quote's `reason` when nothing fits, or when
 Vast.ai is not connected or has no places. The run then follows the usual
 training events and job routes; its `trainer` is `ai-toolkit-vastai`.
+While it brings files back from the machine in a catch-up (after this
+computer slept, and its checkpoints at the end), `GET
+/training/jobs/{id}/live` answers `fetching: {done, total}`, null otherwise
+and for every other trainer; the run page shows it as a toast keyed to the
+run and drops it when `fetching` goes null.
 
 ## 3. API Client ([apiClient.js](../frontend/src/utils/apiClient.js))
 
