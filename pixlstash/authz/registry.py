@@ -348,6 +348,8 @@ ROUTE_POLICIES: dict[tuple[str, str], RoutePolicy] = {
     # #2458: the Folders tree, read from where pictures are filed. Names
     # folders relative to the library root, never a host path.
     ("GET", "/api/v1/library/folders"): RoutePolicy(_OWNER),
+    # The sidebar's Recently changed order: a time per person and set id.
+    ("GET", "/api/v1/library/changes"): RoutePolicy(_OWNER),
     # #3831: the pictures one Folders-tree folder holds, for its Create set
     # and Create person. Picture ids only, never a host path.
     ("GET", "/api/v1/library/folders/pictures"): RoutePolicy(_OWNER),
@@ -1901,6 +1903,22 @@ ROUTE_POLICIES: dict[tuple[str, str], RoutePolicy] = {
         _OWNER,
         justification="Saves an address the owner names for this server to fetch once chosen; the same reach comfyui_url already has; owner only",
     ),
+    ("POST", "/api/v1/comfyui/connections/cloud"): RoutePolicy(
+        _LOCAL,
+        justification="Stores the owner's Comfy Cloud API key on this machine, where every later run spends that account's credits; no route reads it back; a local owner only, like POST /comfyui/link (§16.3)",
+    ),
+    ("GET", "/api/v1/comfyui/connections/cloud/credits"): RoutePolicy(
+        _OWNER,
+        justification="Asks the owner's connected Comfy Cloud account for its balance and answers one number, never the key; names no address; owner only",
+    ),
+    ("POST", "/api/v1/comfyui/connections/cloud/loras"): RoutePolicy(
+        _OWNER,
+        justification="Reads one LoRA file off the owner's shelf and sends it to the Comfy Cloud account the owner connected; the body is a digest looked up on the shelf, never a path or an address; writes nothing on this host; owner only, as a run that uploads its pictures there is",
+    ),
+    ("POST", "/api/v1/comfyui/connections/cloud/loras/{upload_id}/cancel"): RoutePolicy(
+        _OWNER,
+        justification="Stops an upload to the owner's own Comfy Cloud account; returns only whether one was running; owner only",
+    ),
     ("PATCH", "/api/v1/comfyui/connections/{connection_id}"): RoutePolicy(
         _LOCAL,
         justification="Renames a ComfyUI connection or moves it, and moving a linked one revokes its key and has this server write into that ComfyUI's settings on its own network; a local owner only, like DELETE /comfyui/link (§16.3, #2194)",
@@ -2393,6 +2411,14 @@ ROUTE_POLICIES: dict[tuple[str, str], RoutePolicy] = {
         _OWNER,
         justification="Store a whole graph over a workflow as its next version, or as a new workflow; PUT blocked for READ tokens; owner only",
     ),
+    ("POST", "/api/v1/workflows/{workflow_id}/cloud-copy"): RoutePolicy(
+        _OWNER,
+        justification="Save a copy of a workflow to the owner's own Comfy Cloud account; POST blocked for READ tokens; owner only",
+    ),
+    ("POST", "/api/v1/workflows/{workflow_id}/cloud-copy/bring-back"): RoutePolicy(
+        _OWNER,
+        justification="Store the owner's Comfy Cloud copy of a workflow as its next version; POST blocked for READ tokens; owner only",
+    ),
     ("GET", "/api/v1/workflows/{workflow_id}/people"): RoutePolicy(
         _OWNER,
         justification="Every person with a LoRA for a workflow's base model, read across the whole library and shelf; owner only",
@@ -2634,9 +2660,51 @@ ROUTE_POLICIES: dict[tuple[str, str], RoutePolicy] = {
         _LOCAL,
         justification="§16.3 discloses host paths: the configured checkout, its interpreter, its datasets folder and the run folder, with their run counts; owner + loopback/LAN/Tailscale, or remote owner iff allow_remote_host_ops=true (§16.3.1)",
     ),
+    ("GET", "/api/v1/training/output-folder"): RoutePolicy(
+        _LOCAL,
+        justification="§16.3 discloses a host path: the folder every trained LoRA lands in, and PixlStash's own folder beside the hub; owner + loopback/LAN/Tailscale, or remote owner iff allow_remote_host_ops=true (§16.3.1), like ai-toolkit/status (#4581)",
+    ),
+    ("PUT", "/api/v1/training/output-folder"): RoutePolicy(
+        _LOCAL,
+        justification="§16.3 chooses a host folder every later training run writes into, and makes the shelf's other training folders ordinary ones; it moves and deletes nothing; a local owner only (#4581)",
+    ),
     ("PUT", "/api/v1/training/ai-toolkit/config"): RoutePolicy(
         _LOOPBACK,
         justification="§16.3 RED LINE (#2295): stores the Python that is argv[0] of every later trainer process and the checkout it runs in, both checked on this host; loopback-only, allow_remote_host_ops can NOT loosen it",
+    ),
+    # ── routes/training_computers.py (the computer training runs on, Vast.ai; #4581)
+    ("GET", "/api/v1/training/computers"): RoutePolicy(_OWNER),
+    ("PUT", "/api/v1/training/computers/default"): RoutePolicy(
+        _OWNER,
+        justification="Chooses which computer the owner's next training run is quoted for (this one or Vast.ai); writes one choice beside the hub and spends nothing; PUT blocked for READ tokens; owner only",
+    ),
+    ("POST", "/api/v1/training/computers/vastai/key"): RoutePolicy(
+        _LOCAL,
+        justification="Stores the owner's Vast.ai API key on this machine, which every later rental spends that account's credit with; no route reads it back; a local owner only, like the other host credentials (§16.3)",
+    ),
+    ("DELETE", "/api/v1/training/computers/vastai/key"): RoutePolicy(
+        _LOCAL,
+        justification="Deletes the owner's stored Vast.ai API key; a local owner only, as storing it is (§16.3)",
+    ),
+    ("PATCH", "/api/v1/training/computers/vastai/settings"): RoutePolicy(
+        _LOCAL,
+        justification="Changes the countries, preference and per-run spending limit PixlStash rents on with the owner's Vast.ai key; a local owner only, as the key is (§16.3)",
+    ),
+    ("POST", "/api/v1/training/computers/vastai/quote"): RoutePolicy(
+        _OWNER,
+        justification="Searches Vast.ai's offers with the owner's stored key and answers one estimated machine and price; rents nothing, never answers the key, takes no address from the caller; owner only",
+    ),
+    ("POST", "/api/v1/training/huggingface/token"): RoutePolicy(
+        _LOCAL,
+        justification="Stores the owner's HuggingFace token on this machine, given to local training runs as HF_TOKEN; no route reads it back; a local owner only, like the other host credentials (§16.3)",
+    ),
+    ("POST", "/api/v1/training/huggingface/licences"): RoutePolicy(
+        _OWNER,
+        justification="Asks HuggingFace, with the owner's stored token, whether each gated model a recipe downloads may be downloaded; never answers the token, takes no URL; POST blocked for READ tokens; owner only (#4581)",
+    ),
+    ("DELETE", "/api/v1/training/huggingface/token"): RoutePolicy(
+        _LOCAL,
+        justification="Deletes the owner's stored HuggingFace token; a local owner only, as storing it is (§16.3)",
     ),
     # ── routes/skin_detail.py (skin detail: a person's layers and sets) ─────
     ("GET", "/api/v1/characters/{character_id}/skin-detail"): RoutePolicy(

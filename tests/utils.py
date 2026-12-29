@@ -16,7 +16,7 @@ from io import BytesIO
 import cv2
 import numpy as np
 from fastapi.testclient import TestClient
-from PIL import Image
+from PIL import ExifTags, Image
 from sqlalchemy import event, func, update
 from sqlmodel import delete, select, text
 
@@ -607,6 +607,30 @@ def exif_that_does_not_write_back(orientation: int | float) -> bytes:
         + struct.pack(">HHI4s", 0x0128, 2, 2, b"x")
         + struct.pack(">I", 0)
     )
+
+
+def two_image_jpeg() -> bytes:
+    """A phone portrait: a JPEG with GPS that holds a second image after the
+    photo. Pillow names this layout "MPO"."""
+    exif = Image.Exif()
+    exif[ExifTags.Base.Orientation] = 6
+    exif.get_ifd(ExifTags.IFD.GPSInfo).update(
+        {
+            ExifTags.GPS.GPSLatitudeRef: "N",
+            ExifTags.GPS.GPSLatitude: (59.0, 54.0, 0.0),
+            ExifTags.GPS.GPSLongitudeRef: "E",
+            ExifTags.GPS.GPSLongitude: (10.0, 45.0, 0.0),
+        }
+    )
+    buf = BytesIO()
+    Image.new("RGB", (64, 48), (200, 80, 40)).save(
+        buf,
+        format="MPO",
+        save_all=True,
+        append_images=[Image.new("RGB", (32, 24), (90, 90, 90))],
+        exif=exif.tobytes(),
+    )
+    return buf.getvalue()
 
 
 @functools.cache
