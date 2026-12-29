@@ -412,6 +412,23 @@ def test_search_flags_text_matches_and_counts_them_in_the_score(
     )
 
 
+def test_an_excluded_tag_does_not_hide_a_text_match(
+    server, client, pictures, monkeypatch
+):
+    monkeypatch.setenv("PIXLSTASH_SEARCH_V2", "1")
+    monkeypatch.setattr(
+        server.vault, "query_vectors", lambda q, *, sentence=True: (None, None)
+    )
+    matched = {pictures["receipt"]: True, pictures["menu"]: True}
+
+    def flags(query):
+        return {pid: row["text_match"] for pid, row in _search(client, query).items()}
+
+    assert flags("coffee") == {**matched, pictures["photo"]: False}
+    assert flags("coffee -zebra") == flags("coffee")
+    assert flags("coffee -coffee") == matched
+
+
 @pytest.mark.parametrize("query", ["sunset beach", "cart", "notification bell"])
 def test_search_does_not_return_text_heavy_pictures_for_unrelated_queries(
     server, client, pictures, query
@@ -515,6 +532,7 @@ def described(server, pictures, engine, monkeypatch):
     monkeypatch.setattr(
         server.vault, "generate_clip_text_embedding", workflow.encode_clip_query
     )
+    monkeypatch.setattr(server.vault, "query_vectors", workflow.query_vectors)
     good = Path(__file__).parent.parent / "pictures" / "good"
     rows = {
         "flamingo": (good / "Good4.jpg", None, []),
@@ -603,6 +621,7 @@ def described(server, pictures, engine, monkeypatch):
         ("submarine", set()),
     ],
 )
+@pytest.mark.usefixtures("both_searches")
 def test_search_returns_the_pictures_that_answer_the_query(
     server, client, pictures, described, query, expected
 ):

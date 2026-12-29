@@ -2,7 +2,8 @@
 
 from __future__ import annotations
 
-from typing import TYPE_CHECKING, Optional
+from collections import OrderedDict
+from typing import TYPE_CHECKING, Callable, Optional
 
 import numpy as np
 
@@ -14,6 +15,9 @@ if TYPE_CHECKING:
     from pixlstash.inference.engine import InferenceEngine
 
 logger = get_logger(__name__)
+
+# How many vectors of search texts are kept, about 2 KB each.
+QUERY_VECTORS_KEPT = 128
 
 
 class TextEmbeddingWorkflow:
@@ -35,6 +39,8 @@ class TextEmbeddingWorkflow:
 
     def __init__(self, engine: "InferenceEngine") -> None:
         self._engine = engine
+        # Read and written only inside ``query_services``, one search at a time.
+        self._query_vectors: OrderedDict[tuple, np.ndarray] = OrderedDict()
 
     def encode(self, pictures: list) -> list:
         """Generate SBERT embeddings for a list of picture-like objects.
@@ -94,6 +100,58 @@ class TextEmbeddingWorkflow:
         """
         with self._engine.query_services() as (clip, _sbert):
             return clip.encode_text(query)
+
+    def query_vectors(
+        self, query: str, *, sentence: bool = True
+    ) -> tuple[Optional[np.ndarray], Optional[np.ndarray]]:
+        """Return the SBERT and the CLIP vector of a search text.
+
+        The latest ones are kept in memory, so the next page or another order
+        of the same search runs no model. Two searches for the same new text
+        encode it once: the second waits for the engine's query lock and then
+        finds the vector.
+
+        Args:
+            query: Search query.
+            sentence: Whether the SBERT vector is needed.
+
+        Returns:
+            Read-only vectors; None for one that is not needed, that failed,
+            or of a blank query.
+        """
+        if not query.strip():
+            return None, None
+        with self._engine.query_services() as (clip, sbert):
+            return (
+                self._query_vector(sbert, query.lower(), lambda q: sbert.encode([q])[0])
+                if sentence
+                else None,
+                self._query_vector(clip, query, clip.encode_text),
+            )
+
+    def _query_vector(
+        self, service, text: str, encode: Callable[[str], Optional[np.ndarray]]
+    ) -> Optional[np.ndarray]:
+        """Return the kept vector of ``text``, or make and keep it.
+
+        The model and its revision are fixed for a process. The device is not:
+        a service moves to the CPU when the GPU fails, and there the numbers
+        differ in the last digits.
+        """
+        kept = self._query_vectors
+        key = (type(service), service.device, text)
+        if (vector := kept.get(key)) is not None:
+            kept.move_to_end(key)
+            return vector
+        vector = encode(text)
+        if vector is None:
+            return None
+        vector = np.array(vector, dtype=np.float32)
+        vector.setflags(write=False)
+        kept[type(service), service.device, text] = vector
+        if len(kept) > QUERY_VECTORS_KEPT:
+            kept.popitem(last=False)
+        return vector
 
     @staticmethod
     def _flatten_texts(texts: dict) -> list[str]:

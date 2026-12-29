@@ -473,6 +473,11 @@ def _prove_token_reads(server, token: str, path: str = "/pictures", **params) ->
     return {row["id"] for row in body}
 
 
+# Leaves out only pictures tagged "zzz", so none here. Read as excluded by the
+# new search, which then needs no model either; the old one is stubbed.
+ANY_PICTURE = "-zzz"
+
+
 def _no_vector(_query):
     """Stand in for a text encoder: the stubbed search never compares vectors,
     so the query needs no model (and no model download)."""
@@ -2764,6 +2769,7 @@ class TestResourceScopedReadTokenIsolation:
             "stack mate pic_a out of No character"
         )
 
+    @pytest.mark.usefixtures("both_searches")
     def test_unassigned_readers_ignore_a_stack_mate_outside_the_scope(self, env):
         """The other readers of the unassigned rule a scoped token reaches -
         No set, /pictures/stats, /pictures/search and the CHARACTER_LIKENESS
@@ -2824,7 +2830,11 @@ class TestResourceScopedReadTokenIsolation:
             ):
                 for label, path, params in (
                     ("No set", "/pictures", {**unassigned, "unassigned_by": "set"}),
-                    ("search", "/pictures/search", {**unassigned, "query": "x"}),
+                    (
+                        "search",
+                        "/pictures/search",
+                        {**unassigned, "query": ANY_PICTURE},
+                    ),
                     (
                         "likeness sort",
                         "/pictures",
@@ -2970,6 +2980,7 @@ class TestResourceScopedReadTokenIsolation:
                     answers[label] = {p["id"] for p in body}
         return answers
 
+    @pytest.mark.usefixtures("both_searches")
     def test_no_set_does_not_tell_a_picture_token_its_picture_is_in_a_set(self, env):
         """A picture token sees no set, so for it ``pic_a`` is in no set
         whether or not the owner has filed it. No set, the Inbox, their stream
@@ -2993,7 +3004,7 @@ class TestResourceScopedReadTokenIsolation:
             ("Inbox count", "/pictures/count", inbox),
             ("stats", "/pictures/stats", {"character_id": "UNASSIGNED"}),
             ("Inbox stats", "/pictures/stats", inbox),
-            ("search", "/pictures/search", {**no_set, "query": "x"}),
+            ("search", "/pictures/search", {**no_set, "query": ANY_PICTURE}),
         )
 
         def listing(ids):
@@ -3069,6 +3080,7 @@ class TestResourceScopedReadTokenIsolation:
 
         env.server.vault.db.run_task(_remove)
 
+    @pytest.mark.usefixtures("both_searches")
     def test_a_project_token_counts_only_its_projects_sets_and_people(self, env):
         """A project token sees its project's sets and people only. ``pic_a``
         and ``pic_c`` are in the project; ``pic_a`` is in set A and has a face
@@ -3104,8 +3116,12 @@ class TestResourceScopedReadTokenIsolation:
             views = (
                 ("No set", "/pictures", no_set),
                 ("No character", "/pictures", no_char),
-                ("search No set", "/pictures/search", {**no_set, "query": "x"}),
-                ("search No character", "/pictures/search", {**no_char, "query": "x"}),
+                ("search No set", "/pictures/search", {**no_set, "query": ANY_PICTURE}),
+                (
+                    "search No character",
+                    "/pictures/search",
+                    {**no_char, "query": ANY_PICTURE},
+                ),
                 ("groups No set", "/pictures/likeness-groups", {**no_set, **groups}),
                 (
                     "groups No character",
@@ -3155,6 +3171,7 @@ class TestResourceScopedReadTokenIsolation:
         finally:
             self._remove_test_rows(env, [pic_c])
 
+    @pytest.mark.usefixtures("both_searches")
     def test_no_set_does_not_tell_a_character_token_its_pictures_are_in_sets(self, env):
         """A person token sees no set. Its pictures, ``pic_a`` (set A) and
         ``pic_b`` (set B), are in no set for it on search and likeness groups,
@@ -3187,9 +3204,13 @@ class TestResourceScopedReadTokenIsolation:
             no_char = {"character_id": "UNASSIGNED", "unassigned_by": "character"}
             groups = {"threshold": 0.5}
             views = (
-                ("search No set", "/pictures/search", {**no_set, "query": "x"}),
+                ("search No set", "/pictures/search", {**no_set, "query": ANY_PICTURE}),
                 ("groups No set", "/pictures/likeness-groups", {**no_set, **groups}),
-                ("search No character", "/pictures/search", {**no_char, "query": "x"}),
+                (
+                    "search No character",
+                    "/pictures/search",
+                    {**no_char, "query": ANY_PICTURE},
+                ),
                 (
                     "groups No character",
                     "/pictures/likeness-groups",
@@ -3283,7 +3304,7 @@ class TestResourceScopedReadTokenIsolation:
             (
                 "/pictures/search",
                 "/pictures/search",
-                {**unassigned, "project_id": env.project, "query": "x"},
+                {**unassigned, "project_id": env.project, "query": ANY_PICTURE},
             ),
         )
         assert set(self._read_views(env, tokens["project"], own)) == set(paths)
@@ -4205,6 +4226,7 @@ class TestResourceScopedReadTokenIsolation:
         finally:
             env.server.vault.db.run_task(_uncover)
 
+    @pytest.mark.usefixtures("both_searches")
     def test_a_share_link_sees_no_stack_it_holds_one_member_of(self, env):
         """A stack with one member in scope reads as no stack to a share link.
 
@@ -4253,7 +4275,7 @@ class TestResourceScopedReadTokenIsolation:
             ("/pictures", {"fields": "grid"}),
             ("/pictures", likeness),
             ("/pictures/stream", {"fields": "grid"}),
-            ("/pictures/search", {"query": "x"}),
+            ("/pictures/search", {"query": ANY_PICTURE}),
             (f"/pictures/{env.pic_a}/metadata", {}),
         ]
         set_path = f"/picture_sets/{env.set_a}"
@@ -4656,6 +4678,19 @@ class TestResourceScopedReadTokenIsolation:
                     + [
                         ("/pictures", likeness),
                         ("/pictures/stats", {}),
+                        ("/pictures/search", search),
+                        ("/pictures/search", {**search, "sort": "DATE"}),
+                    ],
+                    {"owner": (2, 0), "set token": (0, 1), "picture token": (0, 1)},
+                )
+            with (
+                patch.dict(os.environ, {"PIXLSTASH_SEARCH_V2": "1"}),
+                patch.object(
+                    env.server.vault, "query_vectors", lambda *_a, **_kw: (None, None)
+                ),
+            ):
+                assert_filters(
+                    [
                         ("/pictures/search", search),
                         ("/pictures/search", {**search, "sort": "DATE"}),
                     ],

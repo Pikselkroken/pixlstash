@@ -1179,3 +1179,9 @@ def pytest_unconfigure(config):
     for the evidence and for the environment variable that overrides it.
     """
     exit_if_enabled(config)
+
+
+@pytest.fixture(params=["off", "on"], ids=["old-search", "new-search"])
+def both_searches(request, monkeypatch):
+    """Run the test once with each text search."""
+    monkeypatch.setenv("PIXLSTASH_SEARCH_V2", request.param)

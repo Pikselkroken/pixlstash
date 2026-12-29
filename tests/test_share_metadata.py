@@ -225,11 +225,22 @@ def test_a_share_link_sends_a_turned_png_upright_with_its_metadata(env):
     }
 
 
-def test_a_search_matches_the_prompt_only_for_those_who_may_read_it(env, monkeypatch):
+@pytest.mark.parametrize("search_v2", ["0", "1"])
+def test_a_search_matches_the_prompt_only_for_those_who_may_read_it(
+    env, monkeypatch, search_v2
+):
     """A match tells the searcher which words the prompt holds."""
+    monkeypatch.setenv("PIXLSTASH_SEARCH_V2", search_v2)
     monkeypatch.setattr(env.server.vault, "generate_text_embedding", lambda q: None)
     monkeypatch.setattr(
         env.server.vault, "generate_clip_text_embedding", lambda q: None
+    )
+    # The sentence vector would answer which prompts are near a text.
+    sentences = []
+    monkeypatch.setattr(
+        env.server.vault,
+        "query_vectors",
+        lambda q, *, sentence=True: sentences.append(sentence) or (None, None),
     )
     pid = env.ids["text_exif_png"]
 
@@ -251,6 +262,7 @@ def test_a_search_matches_the_prompt_only_for_those_who_may_read_it(env, monkeyp
     assert _found(env.client) == [pid]
     assert _found(_guest(strip_metadata=False)) == [pid]
     assert _found(_guest(strip_metadata=True)) == []
+    assert sentences == ([True, True, False] if search_v2 == "1" else [])
 
 
 def test_a_share_link_to_a_row_with_no_file_answers_404(env):

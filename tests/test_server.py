@@ -2897,7 +2897,7 @@ def _run_export(server, client, params):
         server.export_tasks.pop(task_id, None)
 
 
-@pytest.mark.parametrize("failing", ["sbert", "clip"])
+@pytest.mark.parametrize("failing", ["sbert", "clip", "search-v2"])
 def test_text_search_answers_503_when_its_encoders_failed_to_load(
     server, client, monkeypatch, caplog, failing
 ):
@@ -2911,7 +2911,12 @@ def test_text_search_answers_503_when_its_encoders_failed_to_load(
     def not_ready(text):
         raise CpuQueryEncodersNotReadyError(reason)
 
-    if failing == "sbert":
+    if failing == "search-v2":
+        monkeypatch.setenv("PIXLSTASH_SEARCH_V2", "1")
+        monkeypatch.setattr(
+            server.vault, "query_vectors", lambda text, *, sentence: not_ready(text)
+        )
+    elif failing == "sbert":
         monkeypatch.setattr(server.vault, "generate_text_embedding", not_ready)
     else:
         monkeypatch.setattr(
@@ -3060,11 +3065,12 @@ def _sqlite_variables_capped(server):
         engine.dispose()
 
 
+@pytest.mark.parametrize("search_v2", ["0", "1"])
 @pytest.mark.parametrize(
     "variant", ["set", "set-sorted", "person", "people", "hidden-tags"]
 )
 def test_text_search_over_a_scope_beyond_the_sqlite_variable_limit(
-    server, client, monkeypatch, variant
+    server, client, monkeypatch, variant, search_v2
 ):
     """A text search scoped to more pictures than SQLite will bind succeeds.
 
@@ -3088,6 +3094,15 @@ def test_text_search_over_a_scope_beyond_the_sqlite_variable_limit(
             vault,
             "generate_clip_text_embedding",
             lambda text: np.full(512, 0.25, dtype=np.float32),
+        )
+        monkeypatch.setenv("PIXLSTASH_SEARCH_V2", search_v2)
+        monkeypatch.setattr(
+            vault,
+            "query_vectors",
+            lambda text, *, sentence: (
+                np.full(384, 0.5, dtype=np.float32),
+                np.full(512, 0.25, dtype=np.float32),
+            ),
         )
         set_id, character_id, ranked, hidden = _seed_large_scope(
             server, client, with_hidden_tags=variant == "hidden-tags"

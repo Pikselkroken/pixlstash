@@ -41,6 +41,11 @@ class SBertService:
         """Return True when the model is ready for inference."""
         return self._model is not None
 
+    @property
+    def device(self) -> str:
+        """The torch device string this service is running on."""
+        return self._device
+
     def ensure_ready(self) -> None:
         """Load the model if not already loaded."""
         with self._load_lock:
