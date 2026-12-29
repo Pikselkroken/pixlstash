@@ -15454,8 +15454,10 @@ translates.
   `replace_members` from `services/picture_set_members.py`, recorded and
   undoable like the set screen's replace) and links it; `[]` unlinks.
   A cluster picked before picks were kept as sets (rows, no link) gets its
-  set the first time training asks (`reference_set_for_training`, on the
-  writer, logged), so it is the reference without a new pick.
+  set once, when the library opens (`link_picked_clusters` in
+  `Vault.start()`, logged), so it is the reference without a new pick.
+  Training only reads the link (`reference_set_for_training`): no read of
+  the reference waits on the writer.
   `reference_cluster_ids` reads the link first, the person's live faces on the
   set's pictures, else the rows, so every reader below agrees: likeness and
   face assignment, Edit person (`GET /characters/{id}/reference_pictures`

@@ -18,7 +18,12 @@ from pixlstash.db_models import CharacterReferenceMember, Face, Picture
 from pixlstash.server import Server
 from pixlstash.event_types import EventType
 from pixlstash.routes.comfyui import WORKFLOW_BUILTIN_DIR
-from pixlstash.services import character_sheet, comfyui_service, scrapheap_service
+from pixlstash.services import (
+    character_sheet,
+    comfyui_service,
+    face_clusters,
+    scrapheap_service,
+)
 from pixlstash.routes import workflows as workflows_routes
 from pixlstash.services import prompt_llm, workflow_run_service
 from pixlstash.services.comfyui_recipe_service import plan_lora_insertion
@@ -2699,7 +2704,8 @@ def test_a_reference_cluster_chooses_the_reference_faces(client):
     assert client.get(dataset_url).json()["character"]["reference_set_id"] is None
 
     # A cluster picked before picks were kept as sets (rows, no link) is the
-    # reference all the same: training's first ask gives it its set.
+    # reference all the same: the library gets its set when it opens. Training
+    # only reads, so asking it first changes nothing.
     def legacy_pick(session):
         for pid in b_ids:
             session.add(
@@ -2708,6 +2714,9 @@ def test_a_reference_cluster_chooses_the_reference_faces(client):
         session.commit()
 
     client.server.vault.db.run_task(legacy_pick)
+    assert client.get(dataset_url).json()["character"]["reference_set_id"] is None
+    assert face_clusters.link_picked_clusters(client.server.vault) == 1
+    assert face_clusters.link_picked_clusters(client.server.vault) == 0
     trained = client.get(dataset_url).json()["character"]
     assert trained["reference_set_id"] == cluster_set
     assert trained["reference_count"] == len(b_ids)
