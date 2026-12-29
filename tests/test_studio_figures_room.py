@@ -3,8 +3,15 @@
 import cv2
 import numpy as np
 import pytest
+import torch
 from PIL import Image
+from transformers import (
+    DepthProConfig,
+    DepthProForDepthEstimation,
+    DepthProImageProcessorFast,
+)
 
+from pixlstash.resources import ledger
 from pixlstash.studio_figures.grain import add_grain, spectrum
 from pixlstash.studio_figures.light import combine
 from pixlstash.studio_figures import room as room_mod
@@ -268,3 +275,42 @@ def test_no_measured_camera_is_read_from_the_layout_boxes():
 def test_boxes_above_the_horizon_say_nothing_about_the_camera():
     room = _camera_room(eye_m=4.2, f_px=1400.0)
     assert with_layout_camera(room, [(100.0, 300.0)]) == (room, None)
+
+
+@pytest.mark.parametrize(
+    "free_mb, dtype", [(16_000, torch.float32), (6_000, torch.float16)]
+)
+def test_depth_pro_runs_in_full_precision_when_the_ram_allows(
+    tmp_path, monkeypatch, free_mb, dtype
+):
+    """Its files are stored in half precision, which a CPU computes slowly."""
+    vit = {
+        "model_type": "dinov2",
+        "hidden_size": 16,
+        "num_hidden_layers": 2,
+        "num_attention_heads": 2,
+        "mlp_ratio": 1,
+        "image_size": 32,
+        "patch_size": 8,
+    }
+    tiny = DepthProConfig(
+        fusion_hidden_size=16,
+        patch_size=32,
+        intermediate_hook_ids=[1, 0],
+        intermediate_feature_dims=[16, 16],
+        scaled_images_ratios=[0.5, 1.0],
+        scaled_images_overlap_ratios=[0.0, 0.2],
+        scaled_images_feature_dims=[16, 16],
+        image_model_config=vit,
+        patch_model_config=vit,
+        fov_model_config=vit,
+    )
+    DepthProForDepthEstimation(tiny).half().save_pretrained(tmp_path)
+    DepthProImageProcessorFast().save_pretrained(tmp_path)
+    monkeypatch.setattr(room_mod, "DEPTH_PRO_MODEL", str(tmp_path))
+    monkeypatch.setattr(room_mod, "_models", {})
+    monkeypatch.setattr(ledger, "ram", lambda: {"available_mb": free_mb})
+
+    _, model = room_mod._depth_pro()
+
+    assert {p.dtype for p in model.parameters()} == {dtype}

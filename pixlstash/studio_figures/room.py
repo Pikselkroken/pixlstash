@@ -38,6 +38,7 @@ import torch
 from PIL import Image
 
 from pixlstash.pixl_logging import get_logger
+from pixlstash.resources.ledger import fits_in_ram
 from pixlstash.utils.atomic_write import replace_file
 from pixlstash.utils.model_utils import from_pretrained_local_first, locked_ml_import
 
@@ -48,6 +49,7 @@ ADE_MODEL = "nvidia/segformer-b5-finetuned-ade-640-640"
 # 'earth', 'field', 'sand' and 'path'.
 ADE_FLOOR = (3, 28, 6, 9, 11, 13, 29, 46, 52)
 DEPTH_PRO_MODEL = "apple/DepthPro-hf"
+_DEPTH_PRO_FULL_MB = 3800  # its weights in full precision
 DEPTH_ANYTHING_MODEL = "depth-anything/Depth-Anything-V2-Small-hf"
 
 # The research defaults, used only when the measurement cannot be made.
@@ -161,8 +163,19 @@ def _depth_pro():
             )
         # Outside the import lock, so a first download does not hold it.
         proc = from_pretrained_local_first(DepthProImageProcessorFast, DEPTH_PRO_MODEL)
+        # Its files are stored in half precision, which most CPUs compute many
+        # times slower than full precision. Full precision needs twice the RAM.
+        dtype = torch.float32
+        if not fits_in_ram(_DEPTH_PRO_FULL_MB, "Depth Pro in full precision"):
+            logger.warning(
+                "Too little RAM is free to run Depth Pro in full precision "
+                "(~%d MB of weights). It runs in the precision of its files, "
+                "which can take many minutes.",
+                _DEPTH_PRO_FULL_MB,
+            )
+            dtype = "auto"
         model = from_pretrained_local_first(
-            DepthProForDepthEstimation, DEPTH_PRO_MODEL
+            DepthProForDepthEstimation, DEPTH_PRO_MODEL, dtype=dtype
         ).eval()
         return proc, model
 
