@@ -199,7 +199,7 @@ def main() -> None:
             if not group:
                 continue
             if options.phase == "repeat":
-                for task in {(t["query"], t["actor"]): t for t in group}.values():
+                for task in group:  # Not every arm keeps the vectors of a text.
                     send(task).result()
             if options.writes:
                 stop, seed = manager.Event(), f"{options.seed} {group[0]['trial']}"

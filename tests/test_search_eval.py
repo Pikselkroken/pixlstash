@@ -504,9 +504,20 @@ def test_a_stopped_collection_goes_on_where_it_was(tmp_path):
         write_lines(out, [line for line in lines_of(out) if line not in answers[5:]])
         asked.clear()
         subprocess.run(command, check=True, capture_output=True, timeout=60)
+        resumed = asked[:]
+        asked.clear()
+        repeat = [*command, "--phase", "repeat"]
+        subprocess.run(repeat, check=True, capture_output=True, timeout=60)
 
+    # Every arm has seen the text before its answer counts.
+    searches = [
+        (headers["X-Search-Arm"], headers["Authorization"], params["query"][0])
+        for headers, params in asked
+    ]
+    assert len(searches) == 16 and set(Counter(searches).values()) == {2}
+    asked = resumed
     assert len(asked) == 3
-    again = [line for line in lines_of(out) if "arm" in line]
+    again = [line for line in lines_of(out) if line.get("phase") == "unseen"]
     assert {collect.key(line) for line in again} == {
         collect.key(line) for line in answers
     }

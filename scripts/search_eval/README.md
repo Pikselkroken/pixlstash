@@ -107,7 +107,7 @@ tool collect "$HOME_DIR" QUERIES ANSWERS --phase repeat --trials 5
 tool collect "$HOME_DIR" QUERIES ANSWERS --clients 4 --writes 5
 ```
 
-- `--phase unseen` encodes the text in every request, `repeat` sends each search
+- `--phase unseen` encodes the text in every request, `repeat` sends each request
   once before it counts, and `cold` needs a fresh server for every trial:
 
   ```bash
