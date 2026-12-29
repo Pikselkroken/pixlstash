@@ -32,7 +32,10 @@ from pixlstash.db_models import (
 )
 from pixlstash.db_models.snapshot import Snapshot
 from pixlstash.pixl_logging import get_logger
-from pixlstash.services.scrapheap_service import picture_file_is_gone
+from pixlstash.services.scrapheap_service import (
+    picture_file_is_gone,
+    unstorable_rename_check,
+)
 from pixlstash.utils.path_utils import resolve_path_within
 from pixlstash.utils.snapshot_compression import is_compressed
 from pixlstash.utils.sql_chunking import chunked
@@ -95,9 +98,12 @@ class PreviewMixin:
         try:
             snap_engine = snapshot_engine(upgraded_snapshot)
             try:
+                taken_ids = self._follow_live_files(
+                    upgraded_snapshot, installs_folders=True
+                )
                 with Session(snap_engine) as snap_session:
                     self._compute_full_preview(
-                        snap_session, preview, vault_root, snapshot_id
+                        snap_session, preview, vault_root, snapshot_id, taken_ids
                     )
             except Exception as exc:
                 logger.error(
@@ -171,6 +177,7 @@ class PreviewMixin:
         try:
             snap_engine = snapshot_engine(upgraded_snapshot)
             try:
+                taken_ids = self._follow_live_files(upgraded_snapshot)
                 with Session(snap_engine) as snap_session:
                     self._compute_resource_preview(
                         snap_session,
@@ -178,6 +185,7 @@ class PreviewMixin:
                         resource_type,
                         resource_id,
                         vault_root,
+                        taken_ids,
                     )
             except Exception as exc:
                 logger.error(
@@ -243,6 +251,7 @@ class PreviewMixin:
         try:
             snap_engine = snapshot_engine(upgraded_snapshot)
             try:
+                taken_ids = self._follow_live_files(upgraded_snapshot)
                 with Session(snap_engine) as snap_session:
                     for item in resources:
                         self._compute_resource_preview(
@@ -251,6 +260,7 @@ class PreviewMixin:
                             item.get("type", ""),
                             int(item.get("id", 0)),
                             vault_root,
+                            taken_ids,
                         )
             except Exception as exc:
                 logger.error(
@@ -550,7 +560,7 @@ class PreviewMixin:
 
         Opens a standalone SQLite session on *db_path* (independent of the
         vault DB), computes SHA-256 metadata hashes, and commits the results.
-        This is the **only** restore path that writes to a snapshot file; it
+        This is the **only** restore path that writes to a snapshot itself; it
         uses ``snapshot_engine`` (non-WAL, see there) and checkpoints/converts
         the file back to a rollback journal afterwards, because the caller may
         ``copy2`` the main file by name over the real snapshot.
@@ -620,6 +630,7 @@ class PreviewMixin:
         preview: RestorePreview,
         vault_root: str,
         snapshot_id: int,
+        taken_ids: set[int],
     ) -> None:
         """Populate *preview* with only the resources that actually change.
 
@@ -630,14 +641,16 @@ class PreviewMixin:
         counted but never fill the resource table, so the cap is spent on the
         rows the user cares about. Only id/path/hash columns are scanned - the
         now-retained embeddings are never pulled into memory for the full set.
-        A live picture with no stored hash is the exception: it is loaded
-        whole, in chunks, to compute one.
+        A picture with no stored hash is the exception: it is loaded whole, in
+        chunks, to compute one; on the snapshot side only when it looks changed.
 
         Args:
             snap_session: Read session on the (upgraded) snapshot.
             preview: Preview object to mutate.
             vault_root: Vault root for file-existence checks.
             snapshot_id: Snapshot being previewed (for the hash sidecar).
+            taken_ids: Pictures whose file is another's now
+                (:meth:`_follow_live_files`); they count as missing.
         """
         from pixlstash.utils.image_processing.image_utils import ImageUtils
 
@@ -665,14 +678,26 @@ class PreviewMixin:
         # Snapshot hashes: prefer the complete sidecar (legacy snapshots fall
         # back to the per-row metadata_hash scanned above).
         sidecar = self._vault.snapshot_service.load_picture_hashes(snapshot_id)
-
-        def _snap_hash(pid: int, scanned_hash) -> "str | None":
-            if sidecar:
-                return sidecar.get(str(pid))
-            return scanned_hash
+        snap_hash: dict[int, str | None] = {
+            pid: sidecar.get(str(pid)) if sidecar else scanned_hash
+            for pid, _, scanned_hash in snap_rows
+        }
+        # The sidecar has a picture as the snapshot does, and the restore writes
+        # the row in this copy: for a moved file that is another one, left
+        # without a stored hash (``_follow_live_files``).
+        unhashed = [
+            pid
+            for pid, _, scanned_hash in snap_rows
+            if scanned_hash is None
+            and pid in live_ids
+            and snap_hash[pid] != live_hash[pid]
+        ]
+        for chunk in chunked(unhashed):
+            snap_hash.update(_compute_picture_metadata_hashes(snap_session, chunk))
 
         roots = (vault_root, *self._vault.reference_folder_roots())
         mounts = self._vault.reference_folder_mount_points()
+        may_be_renamed = unstorable_rename_check(roots, mounts)
         missing_ids: list[int] = []
         pictures_to_revert = 0
         pictures_unchanged = 0
@@ -680,7 +705,7 @@ class PreviewMixin:
         pictures_to_delete = 0
         shown_reverts: list = []  # (ResourcePreview, picture_id) for tag diffing
 
-        for pid, file_path, scanned_hash in snap_rows:
+        for pid, file_path, _ in snap_rows:
             # File presence - a picture whose file vanished is dropped on
             # restore unless a locked set holds it, so it counts as a change
             # regardless of its hash.
@@ -688,7 +713,10 @@ class PreviewMixin:
             if file_path:
                 try:
                     resolved = ImageUtils.resolve_picture_path(vault_root, file_path)
-                    file_ok = not picture_file_is_gone(resolved, roots, mounts)
+                    file_ok = pid not in taken_ids and (
+                        not picture_file_is_gone(resolved, roots, mounts)
+                        or may_be_renamed(resolved)
+                    )
                 except Exception:
                     file_ok = False
             if not file_ok:
@@ -727,7 +755,7 @@ class PreviewMixin:
 
             # Present in both - changed iff the metadata hash differs (a NULL
             # on either side is treated as "can't confirm identical" → changed).
-            s_hash = _snap_hash(pid, scanned_hash)
+            s_hash = snap_hash[pid]
             l_hash = live_hash.get(pid)
             if s_hash is not None and l_hash is not None and s_hash == l_hash:
                 pictures_unchanged += 1
@@ -865,6 +893,7 @@ class PreviewMixin:
         resource_type: str,
         resource_id: int,
         vault_root: str,
+        taken_ids: set[int],
     ) -> None:
         """Populate *preview* for a single resource.
 
@@ -880,6 +909,7 @@ class PreviewMixin:
             resource_type: Resource type string.
             resource_id: Primary key of the resource.
             vault_root: Vault root for file-existence checks.
+            taken_ids: Pictures whose file is another's now.
         """
         from pixlstash.utils.image_processing.image_utils import ImageUtils
 
@@ -899,7 +929,10 @@ class PreviewMixin:
                         resolved = ImageUtils.resolve_picture_path(
                             vault_root, snap_pic.file_path
                         )
-                        file_ok = not picture_file_is_gone(resolved, roots, mounts)
+                        file_ok = (
+                            resource_id not in taken_ids
+                            and not picture_file_is_gone(resolved, roots, mounts)
+                        )
                     except Exception:
                         file_ok = False
                 if not file_ok:

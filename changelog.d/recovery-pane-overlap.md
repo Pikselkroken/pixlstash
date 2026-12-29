@@ -1,2 +1,1 @@
 - Fixed: in a small window, the Ghosts settings covered part of the snapshot list in Settings → Recovery.
-- Fixed: Settings → AI-toolkit no longer needs scrolling when AI-toolkit is not found.

@@ -27,6 +27,7 @@ DEFAULT_TRAINER = "ai-toolkit"
 
 _FIRST_PARTY_PLUGINS = [
     ("pixlstash.training_plugins.ai_toolkit", "AiToolkitPlugin"),
+    ("pixlstash.training_plugins.vast_ai", "VastAiToolkitPlugin"),
 ]
 
 _plugins: dict[str, type[TrainerBackend]] = {}

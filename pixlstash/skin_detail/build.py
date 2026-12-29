@@ -26,6 +26,7 @@ from functools import lru_cache
 
 import cv2
 import numpy as np
+from scipy.special import ndtr, ndtri
 
 from . import geometry as G
 from . import skin_map as SM
@@ -144,7 +145,10 @@ def _dots(rng, P, w):
     cov = np.array([[P["sd_lsig"] ** 2, c], [c, P["sd_ldep"] ** 2]])
     z = rng.multivariate_normal([P["mu_lsig"], P["mu_ldep"]], cov, n)
     sig = np.clip(np.exp(z[:, 0]), 0.5, 8.0)
-    dep = np.clip(np.exp(z[:, 1]), 0.0, 30.0)
+    # Only the log-normal's lower depth_top share, as the program freckles': the few past it, up to 30 L* darker than
+    # the skin, stood out from every other freckle.
+    u = ndtr((z[:, 1] - P["mu_ldep"]) / P["sd_ldep"]) * P["depth_top"]
+    dep = np.exp(P["mu_ldep"] + P["sd_ldep"] * ndtri(np.maximum(u, 1e-9)))
     asp = np.clip(np.exp(np.abs(rng.normal(0, P["sd_lasp"], n))), 1.0, 3.0)
     ang = rng.uniform(0, np.pi, n)
     out = np.zeros((_N, _N), np.float32)

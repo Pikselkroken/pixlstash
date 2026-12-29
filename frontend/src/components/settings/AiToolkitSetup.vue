@@ -23,11 +23,10 @@ const props = defineProps({
 
 const store = useTrainingStore();
 
-const SETUP_DESC =
-  "Train LoRAs of your people and picture sets. PixlStash hands AI-toolkit a dataset and takes the finished run back onto the model shelf.";
-
 // idle | probing | found | not-found | connected
 const phase = ref("idle");
+// Settings › Training shows one row; the setup opens on asking (#4581).
+const expanded = ref(false);
 // The checkout and python a check is run on, or that Connect would save.
 const candidate = ref(null);
 const checking = ref(false);
@@ -121,6 +120,23 @@ const recipesSentence = computed(() => {
 
 const discovery = computed(() => store.aiToolkitDiscovery);
 const status = computed(() => store.aiToolkitStatus);
+
+/** The one row: what state this computer's install is in. */
+const summaryLabel = computed(() => {
+  if (phase.value === "connected") {
+    if (checkPassed.value) return "Ready";
+    return checking.value ? "Checking" : "Not ready";
+  }
+  if (phase.value === "found") return "Found, not connected";
+  return "Not set up";
+});
+const summaryDetail = computed(() => {
+  if (phase.value !== "connected")
+    return "Only needed to train on this computer.";
+  return [store.aiToolkitCheck?.version, store.aiToolkitRepoPath]
+    .filter(Boolean)
+    .join(" · ");
+});
 
 // The folders: from the check before Connect, from the saved install's status
 // after it (the check's own folders while the status is still loading).
@@ -319,258 +335,338 @@ watch(
 
 <template>
   <div>
-    <SettingsSection title="AI-toolkit" :desc="SETUP_DESC" first>
-      <template v-if="phase === 'connected'" #action>
+    <SettingsSection title="AI-toolkit on this computer">
+      <template v-if="phase === 'connected' && expanded" #action>
         <SettingsUpstream program="ai-toolkit" compact />
       </template>
-      <div class="ait-card" :aria-busy="showSpinner ? 'true' : 'false'">
-        <!-- Always present, so a line that arrives in it is announced. -->
-        <div role="status" class="ait-status">
-          <p v-if="liveText" class="ait-pending">
-            <v-progress-circular v-if="showSpinner" indeterminate size="16" width="2" />
-            <span>{{ liveText }}</span>
-          </p>
-        </div>
-
-        <!-- Found: the two steps before Connect. -->
-        <template v-if="phase === 'found'">
-          <span class="ait-pip">
-            <v-icon size="16">mdi-circle-outline</v-icon>
-            Not connected
-          </span>
-          <div class="ait-stack">
-            <p class="ait-title">Find AI-toolkit</p>
-            <p class="ait-small ait-muted" data-testid="ait-found-version">
-              On this computer, version {{ discovery?.version }}.
-            </p>
-            <p class="ait-mono ait-muted" data-testid="ait-found-path">
-              {{ candidate?.repo_path }}
-            </p>
-          </div>
-          <div class="ait-stack">
-            <p class="ait-title">Check it can train</p>
-            <p
-              v-if="checkSentence"
-              class="ait-small ait-muted"
-              data-testid="ait-check-sentence"
-            >
-              {{ checkSentence }}
-            </p>
-            <p
-              v-if="checkSentence && recipesSentence"
-              class="ait-small ait-muted"
-              data-testid="ait-recipes-sentence"
-            >
-              {{ recipesSentence }}
-            </p>
-          </div>
-        </template>
-
-        <!-- Not found: say where it looked and offer a folder. -->
-        <template v-if="phase === 'not-found'">
-          <!-- The status line above already says it was not found. One
-               running line of places: a row each made the pane scroll. -->
-          <p v-if="searched.length" class="ait-small ait-muted">
-            Searched
-            <template v-for="(place, i) in searched" :key="place">
-              <span v-if="i">, </span><span class="ait-mono">{{ place }}</span>
-            </template>
-          </p>
-          <div class="ait-field">
-            <AppInput
-              v-model="folderPath"
-              label="AI-toolkit folder"
-              placeholder="/home/you/ai-toolkit"
-              mono
-              :error="!!formError"
-              :disabled="busy || checking"
-              data-testid="ait-folder-input"
-              @enter="checkTyped"
-            />
-            <p v-if="formError" class="ait-error" role="alert">
-              <v-icon size="16" class="ait-error__icon">mdi-alert-rhombus-outline</v-icon>
-              <span>{{ formError }}</span>
-            </p>
-          </div>
-        </template>
-
-        <!-- Connected: the Ready to train card's header and install facts. -->
-        <template v-if="phase === 'connected'">
-          <div class="ait-row">
-            <span v-if="checkPassed" class="ait-pip ait-pip--ok">
-              <v-icon size="16">mdi-check-circle</v-icon>
-              Ready to train
-            </span>
-            <span v-else-if="checking" class="ait-pip">
-              <v-progress-circular indeterminate size="16" width="2" />
-              Checking
-            </span>
-            <span v-else class="ait-pip ait-pip--bad">
-              <v-icon size="16">mdi-alert-rhombus-outline</v-icon>
-              Not ready to train
-            </span>
-            <span v-if="store.aiToolkitCheck?.version" class="ait-mono ait-muted">
-              AI-toolkit {{ store.aiToolkitCheck.version }}
-            </span>
-          </div>
-          <dl class="ait-facts">
-            <dt>Install</dt>
-            <dd>On this computer</dd>
-            <dt>Trains by</dt>
-            <dd>
-              starting the trainer itself
-              <span v-if="store.aiToolkitCheck?.cuda" class="ait-pip ait-pip--ok">
-                <v-icon size="14">mdi-check-circle</v-icon>
-                CUDA
-              </span>
-            </dd>
-            <template v-if="recipesSentence">
-              <dt>Models</dt>
-              <dd data-testid="ait-recipes-sentence">{{ recipesSentence }}</dd>
-            </template>
-          </dl>
-        </template>
-
-        <!-- Folders: from the check before Connect, from the status after it. -->
-        <div v-if="showFolders" class="ait-stack" data-testid="ait-folders">
-          <p class="ait-title">Folders</p>
-          <dl class="ait-facts">
-            <template v-if="folders.datasets">
-              <dt>Datasets</dt>
-              <dd>
-                <span class="ait-mono">{{ folders.datasets.path }}</span>
-                <span
-                  :class="folders.datasets.writable ? 'ait-pip ait-pip--ok' : 'ait-pip ait-pip--bad'"
-                  data-testid="ait-datasets-writable"
-                >
-                  {{ folders.datasets.writable ? "writable" : "not writable" }}
-                </span>
-              </dd>
-            </template>
-            <template v-if="folders.runs">
-              <dt>Runs</dt>
-              <dd>
-                <span class="ait-mono">{{ folders.runs.path }}</span>
-                <span class="ait-pip ait-pip--ok" data-testid="ait-runs-count">
-                  {{ folders.runs.run_count }} runs
-                </span>
-              </dd>
-            </template>
-          </dl>
-          <p v-if="folders.runs" class="ait-small ait-muted" data-testid="ait-shelf-line">
-            {{ shelfLine }}
-          </p>
-        </div>
-
-        <p v-if="checkError" class="ait-error" role="alert" data-testid="ait-check-error">
-          <v-icon size="16" class="ait-error__icon">mdi-alert-rhombus-outline</v-icon>
-          <span>{{ checkError }}</span>
-        </p>
-        <p v-if="statusError" class="ait-error" role="alert">
-          <v-icon size="16" class="ait-error__icon">mdi-alert-rhombus-outline</v-icon>
-          <span>{{ statusError }}</span>
-        </p>
-        <p v-if="connectError" class="ait-error" role="alert" data-testid="ait-connect-error">
-          <v-icon size="16" class="ait-error__icon">mdi-alert-rhombus-outline</v-icon>
-          <span>{{ connectError }}</span>
-        </p>
-        <p v-if="showNoPython" class="ait-small ait-muted" data-testid="ait-no-python">
-          PixlStash could not find a Python for this folder, so it cannot connect it.
-        </p>
-
-        <div v-if="phase === 'found' || phase === 'not-found'" class="ait-row">
-          <AppButton
-            v-if="checkPassed"
-            ref="connectButton"
-            variant="primary"
-            :loading="busy"
-            :disabled="!canConnect || checking"
-            data-testid="ait-connect"
-            @click="connect"
-          >
-            Connect
-          </AppButton>
-          <AppButton
-            v-if="phase === 'not-found'"
-            variant="secondary"
-            :loading="checking"
-            :disabled="busy"
-            data-testid="ait-check-folder"
-            @click="checkTyped"
-          >
-            Check this folder
-          </AppButton>
-          <AppButton
-            ref="chooseButton"
-            variant="ghost"
-            :disabled="busy || checking"
-            data-testid="ait-choose-folder"
-            @click="browseOpen = true"
-          >
-            Choose folder…
-          </AppButton>
-          <AppButton
-            v-if="phase === 'not-found'"
-            variant="ghost"
-            :disabled="busy || checking"
-            data-testid="ait-search-again"
-            @click="detect"
-          >
-            Search again
-          </AppButton>
-        </div>
-
-        <!-- Not once a typed folder passed: they have it. -->
-        <SettingsUpstream
-          v-if="phase === 'not-found' && !checkPassed"
-          program="ai-toolkit"
-        />
-
-        <div v-if="phase === 'connected'" class="ait-row">
-          <AppButton
-            ref="checkAgainButton"
-            variant="secondary"
-            :loading="busy || checking"
-            data-testid="ait-check-again"
-            @click="checkAgain"
-          >
-            Check again
-          </AppButton>
-          <span class="ait-spacer" />
-          <AppButton
-            variant="ghost"
-            :disabled="busy || checking"
-            data-testid="ait-disconnect"
-            @click="disconnect"
-          >
-            Disconnect
-          </AppButton>
-        </div>
+      <div class="ait-summary" data-testid="ait-summary">
+        <span
+          class="ait-pip"
+          :class="{
+            'ait-pip--ok': summaryLabel === 'Ready',
+            'ait-pip--bad': summaryLabel === 'Not ready',
+          }"
+          >{{ summaryLabel }}</span
+        >
+        <span class="ait-summary__detail">{{ summaryDetail }}</span>
+        <AppButton
+          variant="secondary"
+          size="sm"
+          :aria-expanded="expanded ? 'true' : 'false'"
+          data-testid="ait-expand"
+          @click="expanded = !expanded"
+          >{{
+            expanded ? "Hide" : phase === "connected" ? "Details…" : "Set up…"
+          }}</AppButton
+        >
       </div>
-
-      <!-- How this install trains. The same for every local install, so it is
-           read once: a closed disclosure, which keeps the pane from scrolling. -->
-      <details class="ait-how">
-        <summary class="ait-how__summary">How this install trains</summary>
-        <div class="ait-how__item">
-          <v-icon size="16" class="ait-how__icon">mdi-play-circle-outline</v-icon>
-          <div>
-            <p class="ait-title">PixlStash starts the trainer itself</p>
-            <p class="ait-small ait-muted">
-              AI-toolkit's web UI does not need to be open, and runs do not
-              appear in its job list. Progress, samples and the finished LoRA
-              show in PixlStash.
+      <template v-if="expanded">
+        <div class="ait-card" :aria-busy="showSpinner ? 'true' : 'false'">
+          <!-- Always present, so a line that arrives in it is announced. -->
+          <div role="status" class="ait-status">
+            <p v-if="liveText" class="ait-pending">
+              <v-progress-circular
+                v-if="showSpinner"
+                indeterminate
+                size="16"
+                width="2"
+              />
+              <span>{{ liveText }}</span>
             </p>
           </div>
-        </div>
-        <div class="ait-how__other">
-          <FieldLabel>Other install types</FieldLabel>
-          <p class="ait-small ait-muted">
-            In Docker or on another machine, the same three steps connect
-            through AI-toolkit's web UI instead, and runs are queued there.
+
+          <!-- Found: the two steps before Connect. -->
+          <template v-if="phase === 'found'">
+            <span class="ait-pip">
+              <v-icon size="16">mdi-circle-outline</v-icon>
+              Not connected
+            </span>
+            <div class="ait-stack">
+              <p class="ait-title">Find AI-toolkit</p>
+              <p class="ait-small ait-muted" data-testid="ait-found-version">
+                On this computer, version {{ discovery?.version }}.
+              </p>
+              <p class="ait-mono ait-muted" data-testid="ait-found-path">
+                {{ candidate?.repo_path }}
+              </p>
+            </div>
+            <div class="ait-stack">
+              <p class="ait-title">Check it can train</p>
+              <p
+                v-if="checkSentence"
+                class="ait-small ait-muted"
+                data-testid="ait-check-sentence"
+              >
+                {{ checkSentence }}
+              </p>
+              <p
+                v-if="checkSentence && recipesSentence"
+                class="ait-small ait-muted"
+                data-testid="ait-recipes-sentence"
+              >
+                {{ recipesSentence }}
+              </p>
+            </div>
+          </template>
+
+          <!-- Not found: say where it looked and offer a folder. -->
+          <template v-if="phase === 'not-found'">
+            <div class="ait-stack">
+              <p class="ait-title">AI-toolkit not found on this computer</p>
+              <p v-if="searched.length" class="ait-small ait-muted">Searched</p>
+              <p
+                v-for="place in searched"
+                :key="place"
+                class="ait-mono ait-muted"
+              >
+                {{ place }}
+              </p>
+            </div>
+            <div class="ait-field">
+              <AppInput
+                v-model="folderPath"
+                label="AI-toolkit folder"
+                placeholder="/home/you/ai-toolkit"
+                mono
+                :error="!!formError"
+                :disabled="busy || checking"
+                data-testid="ait-folder-input"
+                @enter="checkTyped"
+              />
+              <p v-if="formError" class="ait-error" role="alert">
+                <v-icon size="16" class="ait-error__icon"
+                  >mdi-alert-rhombus-outline</v-icon
+                >
+                <span>{{ formError }}</span>
+              </p>
+            </div>
+          </template>
+
+          <!-- Connected: the Ready to train card's header and install facts. -->
+          <template v-if="phase === 'connected'">
+            <div class="ait-row">
+              <span v-if="checkPassed" class="ait-pip ait-pip--ok">
+                <v-icon size="16">mdi-check-circle</v-icon>
+                Ready to train
+              </span>
+              <span v-else-if="checking" class="ait-pip">
+                <v-progress-circular indeterminate size="16" width="2" />
+                Checking
+              </span>
+              <span v-else class="ait-pip ait-pip--bad">
+                <v-icon size="16">mdi-alert-rhombus-outline</v-icon>
+                Not ready to train
+              </span>
+              <span
+                v-if="store.aiToolkitCheck?.version"
+                class="ait-mono ait-muted"
+              >
+                AI-toolkit {{ store.aiToolkitCheck.version }}
+              </span>
+            </div>
+            <dl class="ait-facts">
+              <dt>Install</dt>
+              <dd>On this computer</dd>
+              <dt>Trains by</dt>
+              <dd>
+                starting the trainer itself
+                <span
+                  v-if="store.aiToolkitCheck?.cuda"
+                  class="ait-pip ait-pip--ok"
+                >
+                  <v-icon size="14">mdi-check-circle</v-icon>
+                  CUDA
+                </span>
+              </dd>
+              <template v-if="recipesSentence">
+                <dt>Models</dt>
+                <dd data-testid="ait-recipes-sentence">
+                  {{ recipesSentence }}
+                </dd>
+              </template>
+            </dl>
+          </template>
+
+          <!-- Folders: from the check before Connect, from the status after it. -->
+          <div v-if="showFolders" class="ait-stack" data-testid="ait-folders">
+            <p class="ait-title">Folders</p>
+            <dl class="ait-facts">
+              <template v-if="folders.datasets">
+                <dt>Datasets</dt>
+                <dd>
+                  <span class="ait-mono">{{ folders.datasets.path }}</span>
+                  <span
+                    :class="
+                      folders.datasets.writable
+                        ? 'ait-pip ait-pip--ok'
+                        : 'ait-pip ait-pip--bad'
+                    "
+                    data-testid="ait-datasets-writable"
+                  >
+                    {{
+                      folders.datasets.writable ? "writable" : "not writable"
+                    }}
+                  </span>
+                </dd>
+              </template>
+              <template v-if="folders.runs">
+                <dt>Runs</dt>
+                <dd>
+                  <span class="ait-mono">{{ folders.runs.path }}</span>
+                  <span
+                    class="ait-pip ait-pip--ok"
+                    data-testid="ait-runs-count"
+                  >
+                    {{ folders.runs.run_count }} runs
+                  </span>
+                </dd>
+              </template>
+            </dl>
+            <p
+              v-if="folders.runs"
+              class="ait-small ait-muted"
+              data-testid="ait-shelf-line"
+            >
+              {{ shelfLine }}
+            </p>
+          </div>
+
+          <p
+            v-if="checkError"
+            class="ait-error"
+            role="alert"
+            data-testid="ait-check-error"
+          >
+            <v-icon size="16" class="ait-error__icon"
+              >mdi-alert-rhombus-outline</v-icon
+            >
+            <span>{{ checkError }}</span>
           </p>
+          <p v-if="statusError" class="ait-error" role="alert">
+            <v-icon size="16" class="ait-error__icon"
+              >mdi-alert-rhombus-outline</v-icon
+            >
+            <span>{{ statusError }}</span>
+          </p>
+          <p
+            v-if="connectError"
+            class="ait-error"
+            role="alert"
+            data-testid="ait-connect-error"
+          >
+            <v-icon size="16" class="ait-error__icon"
+              >mdi-alert-rhombus-outline</v-icon
+            >
+            <span>{{ connectError }}</span>
+          </p>
+          <p
+            v-if="showNoPython"
+            class="ait-small ait-muted"
+            data-testid="ait-no-python"
+          >
+            PixlStash could not find a Python for this folder, so it cannot
+            connect it.
+          </p>
+
+          <div
+            v-if="phase === 'found' || phase === 'not-found'"
+            class="ait-row"
+          >
+            <AppButton
+              v-if="checkPassed"
+              ref="connectButton"
+              variant="primary"
+              :loading="busy"
+              :disabled="!canConnect || checking"
+              data-testid="ait-connect"
+              @click="connect"
+            >
+              Connect
+            </AppButton>
+            <AppButton
+              v-if="phase === 'not-found'"
+              variant="secondary"
+              :loading="checking"
+              :disabled="busy"
+              data-testid="ait-check-folder"
+              @click="checkTyped"
+            >
+              Check this folder
+            </AppButton>
+            <AppButton
+              ref="chooseButton"
+              variant="ghost"
+              :disabled="busy || checking"
+              data-testid="ait-choose-folder"
+              @click="browseOpen = true"
+            >
+              Choose folder…
+            </AppButton>
+            <AppButton
+              v-if="phase === 'not-found'"
+              variant="ghost"
+              :disabled="busy || checking"
+              data-testid="ait-search-again"
+              @click="detect"
+            >
+              Search again
+            </AppButton>
+          </div>
+
+          <!-- Not once a typed folder passed: they have it. -->
+          <SettingsUpstream
+            v-if="phase === 'not-found' && !checkPassed"
+            program="ai-toolkit"
+          />
+
+          <div v-if="phase === 'connected'" class="ait-row">
+            <AppButton
+              ref="checkAgainButton"
+              variant="secondary"
+              :loading="busy || checking"
+              data-testid="ait-check-again"
+              @click="checkAgain"
+            >
+              Check again
+            </AppButton>
+            <span class="ait-spacer" />
+            <AppButton
+              variant="ghost"
+              :disabled="busy || checking"
+              data-testid="ait-disconnect"
+              @click="disconnect"
+            >
+              Disconnect
+            </AppButton>
+          </div>
         </div>
-      </details>
+
+        <!-- How this install trains. The same for every local install, so it is
+           read once: a closed disclosure, which keeps the pane from scrolling. -->
+        <details class="ait-how">
+          <summary class="ait-how__summary">How this install trains</summary>
+          <div class="ait-how__item">
+            <v-icon size="16" class="ait-how__icon"
+              >mdi-play-circle-outline</v-icon
+            >
+            <div>
+              <p class="ait-title">PixlStash starts the trainer itself</p>
+              <p class="ait-small ait-muted">
+                AI-toolkit's web UI does not need to be open, and runs do not
+                appear in its job list. Progress, samples and the finished LoRA
+                show in PixlStash.
+              </p>
+            </div>
+          </div>
+          <div class="ait-how__other">
+            <FieldLabel>Other install types</FieldLabel>
+            <p class="ait-small ait-muted">
+              In Docker or on another machine, the same three steps connect
+              through AI-toolkit's web UI instead, and runs are queued there.
+            </p>
+          </div>
+        </details>
+      </template>
 
       <FolderBrowser
         :open="browseOpen"
@@ -583,7 +679,7 @@ watch(
     <SettingsSection title="Recipe updates">
       <SettingsRow
         label="Check pixlstash.dev for recipe updates"
-        sub="Once a day, when you open Train a LoRA. Updates can correct settings and the memory estimates for setups not yet run on this computer; they never replace memory measured here, and a setup an update changes is measured afresh. They never change which model is trained."
+        sub="Once a day, when you open Train a LoRA. They never replace memory measured here or change which model is trained."
       >
         <v-switch
           :model-value="store.presetsAutoCheck === true"
@@ -596,7 +692,9 @@ watch(
         />
       </SettingsRow>
       <p v-if="autoCheckError" class="ait-error" role="alert">
-        <v-icon size="16" class="ait-error__icon">mdi-alert-rhombus-outline</v-icon>
+        <v-icon size="16" class="ait-error__icon"
+          >mdi-alert-rhombus-outline</v-icon
+        >
         <span>{{ autoCheckError }}</span>
       </p>
     </SettingsSection>
@@ -693,6 +791,22 @@ watch(
 
 .ait-pip--bad {
   color: rgb(var(--v-theme-surface-error));
+}
+
+.ait-summary {
+  display: flex;
+  align-items: center;
+  gap: var(--space-3);
+}
+
+.ait-summary__detail {
+  flex: 1;
+  min-width: 0;
+  font-size: var(--text-sm);
+  opacity: var(--opacity-text-secondary);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .ait-error {
