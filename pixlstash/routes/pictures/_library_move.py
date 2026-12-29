@@ -17,7 +17,8 @@ other library already holds, live or in its Scrapheap, stays here and is
 reported: its tags and score there may differ from the ones here, and choosing
 between them is the owner's call, not a side effect of a move.
 
-**What travels:** the file, its tags, score, description and creation date.
+**What travels:** the file, its tags, score, heart, description and creation
+date.
 **What does not:** people, sets, projects and stacks, whose ids name different
 things in the other library; reviews, guest scores and the link to the workflow
 run that made the picture; and everything derived, which is computed again.
@@ -132,6 +133,7 @@ def _read_source(session: Session, ids: list[int]):
             file_path=pic.file_path,
             original_file_name=pic.original_file_name,
             score=pic.score,
+            favourite=pic.favourite,
             description=pic.description,
             created_at=pic.created_at,
             tags=sorted(tags.get(pic.id, [])),
@@ -167,6 +169,7 @@ def _copy_into(target, source, row) -> str:
     picture.created_at = row.created_at or picture.created_at
     picture.imported_at = datetime.now(timezone.utc)
     picture.score = row.score
+    picture.favourite = row.favourite
     picture.description = row.description
 
     def persist(session: Session):
@@ -213,8 +216,8 @@ def register_routes(router, server):
             "Copies the named pictures and videos into another attached "
             "library, then moves them to this library's Scrapheap - one "
             "`pictures.scrapheap.move` operation, so one undo brings them back "
-            "here. Tags, score, description and creation date travel with the "
-            "file; people, sets, projects and stacks do not. A file the other "
+            "here. Tags, score, heart, description and creation date travel with "
+            "the file; people, sets, projects and stacks do not. A file the other "
             "library already holds, live or in its Scrapheap, is left where it "
             "is in both and reported."
         ),

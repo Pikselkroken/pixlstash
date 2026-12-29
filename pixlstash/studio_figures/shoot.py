@@ -52,7 +52,7 @@ from pixlstash.db_models.studio import Scene, SceneTake
 from pixlstash.event_types import EventType
 from pixlstash.image_plugins.service import _import_output_images
 from pixlstash.pixl_logging import get_logger
-from pixlstash.services import studio, studio_db
+from pixlstash.services import comfy_cloud, studio, studio_db
 from pixlstash.services.comfyui_service import (
     _download_comfyui_image,
     _extract_history_entry,
@@ -63,6 +63,7 @@ from pixlstash.services.comfyui_service import (
 )
 from pixlstash.services.workflow_composition import aspect_crop
 from pixlstash.studio_figures import extra, grain, graphs, prompt, swap
+from pixlstash.utils.image_processing.colour_profile import convert_for_display
 from pixlstash.utils.image_processing.orientation import exif_transposed
 
 logger = get_logger(__name__)
@@ -74,6 +75,8 @@ ROOM_SIDE = 2560
 CANVAS_LONG = 1920
 WAIT_SECONDS = 3600
 POLL_SECONDS = 2.0
+# How often Comfy Cloud is asked whether it still has the run.
+CHECK_SECONDS = 30.0
 # Finished jobs kept for the Studio to read back.
 KEEP_JOBS = 20
 
@@ -299,7 +302,7 @@ def frame_of(path: Path, aspect: str | None) -> Image.Image:
     """The location picture as the shot frames it: upright, cut to the
     camera's aspect, its long side at most ROOM_SIDE."""
     with Image.open(path) as opened:
-        im = exif_transposed(opened).convert("RGB")
+        im = convert_for_display(exif_transposed(opened), source=str(path))
     if aspect:
         w, h, x, y = aspect_crop(im.size, aspect)
         im = im.crop((x, y, x + w, y + h))
@@ -342,7 +345,13 @@ def _run_graph(comfyui_url: str, graph: dict, what: str) -> Image.Image:
     if not prompt_id:
         raise RuntimeError(f"ComfyUI did not take the {what}.")
     deadline = time.monotonic() + WAIT_SECONDS
+    check = time.monotonic() + CHECK_SECONDS
     while time.monotonic() < deadline:
+        lost = False
+        if comfy_cloud.is_cloud(comfyui_url) and time.monotonic() >= check:
+            # Before the history, so a run that ends in between is still read.
+            lost = not comfy_cloud.going(prompt_id)
+            check = time.monotonic() + CHECK_SECONDS
         history = _fetch_comfyui_history(comfyui_url, prompt_id)
         status, error = _extract_history_status_and_error(history, prompt_id)
         if error or status in {"error", "interrupted"}:
@@ -354,6 +363,8 @@ def _run_graph(comfyui_url: str, graph: dict, what: str) -> Image.Image:
                     data, _ext = _download_comfyui_image(comfyui_url, image)
                     return Image.open(io.BytesIO(data)).convert("RGB")
             raise RuntimeError(f"The {what} finished without a picture.")
+        if lost:
+            raise RuntimeError(comfy_cloud.LOST_RUN)
         time.sleep(POLL_SECONDS)
     raise RuntimeError(f"The {what} took longer than {WAIT_SECONDS // 60} minutes.")
 
