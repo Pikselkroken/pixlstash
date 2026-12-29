@@ -7569,8 +7569,9 @@ and updates `file_path` on the existing row instead.
   consults the `PictureMove` journal through
   `MissingFilePurgeTask._separate_our_own_moves` before it deletes anything, so a
   scan overlapping the move engine's rename-then-repoint window repoints the row
-  instead of binning it. A row it does bin goes to the Scrapheap, not away
-  (§18.7).
+  instead of binning it. The reference-folder relocate and move-pictures
+  routes journal their moves too, see §24.4. A row it does bin goes to the
+  Scrapheap, not away (§18.7).
   Both sweeps decide from rows read before their write is queued, so each
   checks a row again before binning it. Just before the write is queued, on
   the task's own thread, each keeps a row whose file is back at the path that
@@ -10377,8 +10378,7 @@ drop the source name, carry the thumbnail and sidecars, write the row.
   one.
 - **The residue no ordering removes** is a power loss between the last rename
   and the commit: the file is at the new path and the row still names the old
-  one. It is the same residue `POST /reference-folders/{id}/move-pictures` has
-  always carried. In a reference folder the scan repairs it by `pixel_sha` every
+  one. In a reference folder the scan repairs it by `pixel_sha` every
   300 s, well inside the purge sweep's hour; in the library's own root there is
   no scan, which is why the batch is 200 files rather than the whole library.
 - **A symlinked source is refused.** `os.link` follows the link, so moving one
@@ -10501,6 +10501,28 @@ picture id in hand until after it has decided the pairing. A claimed row is
 marked consumed and rows are pruned after `RETENTION_S`: a pair is not unique
 over time, and a row kept for ever would let a genuine owner move between the
 same two folders next month be dismissed as ours.
+
+The reference-folder relocate and move-pictures routes also move files first and
+repoint the rows after, so they journal each file before it moves
+(`open_folder_moves`, reason `folder`). While such a row is open, a scan or a
+purge sweep does not read the vanished file as deleted, and a scan does not
+import a file at either end as new. The row ends with the move: `close_folder_moves`
+drops it in the write that repoints the pictures, or after the files were put
+back. It first takes back a repoint a scan made meanwhile, with the name and the
+cached files that went along. Only the roll-back itself says that a file is back:
+a file at the old path can be another one that took the name. A picture whose file
+could not be put back is pointed at the file where it is, and a file that cannot
+be seen keeps its row for the next scan. A scan's repair checks again in its own
+write that the move is still open, and does not touch the disk there.
+`repoint_moved_pictures` changes a picture's path and its reference folder
+together, since removing a folder deletes the pictures that name it. A path in no
+reference folder leaves the picture in its old folder, so
+`DELETE /reference-folders/{folder_id}` looks at where each file is, by the
+picture's path or its open move. A file in another reference folder keeps its
+picture, which is filed there. A file in none refuses the removal with 409, until
+its place is a reference folder. In Docker only an open move counts: a folder
+whose mount is gone is known by its host path, while its pictures have container
+paths.
 
 `ReferenceFolderScanTask`'s result carries `external_moved_picture_ids` — the
 moves it attributes to the owner — which is exactly Phase 5's input.
