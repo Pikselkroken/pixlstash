@@ -149,8 +149,8 @@ def _smart(client, name, query, **extra):
     return r.json()["picture_set"]["id"]
 
 
-def _members(client, set_id):
-    r = client.get(f"/picture_sets/{set_id}/members")
+def _members(client, set_id, **params):
+    r = client.get(f"/picture_sets/{set_id}/members", params=params)
     assert r.status_code == 200, r.text
     return set(r.json()["picture_ids"])
 
@@ -445,17 +445,20 @@ def _join_in_project(joining, in_project, unrelated=0):
     """Write that a stack's pictures join a set in a project.
 
     ``joining`` pictures are one stack, of which the last ``in_project`` are in
-    the project, and so are ``unrelated`` other pictures. Returns how many
-    pictures joined and the SQLite steps that took.
+    the project, and so are ``unrelated`` pictures of another stack. Returns how
+    many pictures joined and the SQLite steps that took.
     """
     engine = create_engine("sqlite://")
     SQLModel.metadata.create_all(engine)
     with Session(engine) as session:
-        project, stack = Project(name="Project"), PictureStack()
+        project, stack, other = Project(name="Project"), PictureStack(), PictureStack()
         picture_set = PictureSet(name="Set", smart=new_smart("min_score=4"))
-        session.add_all([project, stack, picture_set])
+        session.add_all([project, stack, other, picture_set])
         session.flush()
-        others = [Picture(file_path=f"other{i}.png") for i in range(unrelated)]
+        others = [
+            Picture(file_path=f"other{i}.png", stack_id=other.id)
+            for i in range(unrelated)
+        ]
         stacked = [
             Picture(file_path=f"{i}.png", stack_id=stack.id) for i in range(joining)
         ]
@@ -471,7 +474,9 @@ def _join_in_project(joining, in_project, unrelated=0):
         steps = []
         connection = session.connection().connection.driver_connection
         connection.set_progress_handler(lambda: steps.append(1), 1)
-        joined = apply_members_in_session(session, set_id, ids, [], [project_id])
+        joined = apply_members_in_session(
+            session, set_id, ids, [], set(ids), [project_id]
+        )
         connection.set_progress_handler(None, 1)
     return len(joined), len(steps)
 
@@ -1517,6 +1522,138 @@ def test_a_change_by_hand_during_a_pass_is_kept(
         )
 
     assert server.vault.db.run_task(smart_auto) == expected
+
+
+def _make_stack(client, *picture_ids):
+    r = client.post("/stacks", json={"picture_ids": picture_ids})
+    assert r.status_code == 200, r.text
+    return r.json()["id"]
+
+
+def _enlarge_stack(client, stack_id, picture_id):
+    r = client.post(f"/stacks/{stack_id}/members", json={"picture_ids": [picture_id]})
+    assert r.status_code == 200, r.text
+
+
+def _take_out_of_stack(client, stack_id, picture_id):
+    r = client.request(
+        "DELETE",
+        f"/api/v1/stacks/{stack_id}/members",
+        json={"picture_ids": [picture_id]},
+    )
+    assert r.status_code == 200, r.text
+
+
+def _scrap(client, _first, picture_id):
+    r = client.delete(f"/pictures/{picture_id}")
+    assert r.status_code == 200, r.text
+
+
+@pytest.mark.parametrize(
+    ("scores", "stacked", "score", "change", "expected"),
+    [
+        # The first picture gets ``score``, so it joins or leaves. The first
+        # ``stacked`` pictures are a stack, which ``change`` makes or changes with
+        # the last picture. Then the pictures the set should hold.
+        pytest.param([1, 1], 0, 5, _make_stack, {0, 1}, id="joins-made"),
+        pytest.param([1, 1, 1], 2, 5, _enlarge_stack, {0, 1, 2}, id="joins-enlarged"),
+        pytest.param([1, 1], 2, 5, _take_out_of_stack, {0}, id="joins-taken-apart"),
+        pytest.param([1, 1], 2, 5, _scrap, {0}, id="joins-mate-scrapped"),
+        pytest.param([5, 5], 0, 1, _make_stack, {0, 1}, id="leaves-made"),
+        pytest.param([5, 1, 5], 2, 1, _enlarge_stack, {0, 1, 2}, id="leaves-enlarged"),
+    ],
+)
+def test_a_stack_changed_during_a_pass_is_whole_when_the_set_is_locked(
+    env,
+    monkeypatch,
+    no_timed_refresh,
+    caplog,
+    scores,
+    stacked,
+    score,
+    change,
+    expected,
+):
+    """A pass reads the stacks before it writes. A stack made or changed in
+    between joins or leaves as it is now: a lock right after would keep half a
+    stack, as no refresh repairs a locked set."""
+    server, client = env
+    tag = f"smart-stack-{uuid.uuid4().hex}"
+    pictures = _pictures(server, tag, scores)
+    first = _make_stack(client, *pictures[:stacked]) if stacked else pictures[0]
+    set_id = _smart(client, tag, f"tag={tag}&min_score=4")
+
+    compare = smart_set_refresher.member_changes_in_session
+    changed = []
+
+    def compare_then_change(session, *args):
+        changes = compare(session, *args)
+        if not changed:
+            changed.append(True)
+            change(client, first, pictures[-1])
+        return changes
+
+    monkeypatch.setattr(
+        smart_set_refresher, "member_changes_in_session", compare_then_change
+    )
+    _set_score(server, pictures[0], score)
+    _refresh(server, caplog, set_id)
+    assert changed
+    _lock_by_patch(server, client, set_id, None)
+    members = _members(client, set_id, include_deleted=True)
+    assert members == {pictures[i] for i in expected}
+
+
+def test_a_stack_enlarged_between_two_portions_stays_whole(
+    env, monkeypatch, no_timed_refresh, caplog
+):
+    """The first portion takes the stack out. A picture of the set that is put in
+    that stack then brings all of it back, and the next portion leaves it."""
+    server, client = env
+    leaves, mate, stays = pictures = _pictures(server, "smart-stack-later", [5, 1, 5])
+    stack_id = _make_stack(client, leaves, mate)
+    set_id = _smart(client, "Stack later", "tag=smart-stack-later&min_score=4")
+    assert _members(client, set_id) == set(pictures)
+    writes = _after_first_portion(
+        server,
+        monkeypatch,
+        set_id,
+        lambda: _enlarge_stack(client, stack_id, stays),
+    )
+    _set_score(server, leaves, 1)
+    _refresh(server, caplog, set_id)
+    assert len(writes) == 2
+    assert _members(client, set_id) == set(pictures)
+
+
+def test_a_large_change_writes_each_stack_once(
+    env, monkeypatch, no_timed_refresh, caplog
+):
+    """The pictures of a stack go in one portion, however far apart they are: a
+    write takes whole stacks, so one portion could write all the others. What a
+    portion wrote of a stack that was cut is not given to the next one."""
+    server, client = env
+    pictures = _pictures(server, "smart-stack-once", [5, 1, 1, 1, 1, 1])
+    _stays, a1, b1, a2, b2, b3 = pictures
+    _make_stack(client, a1, a2)
+    _make_stack(client, b1, b2, b3)
+    set_id = _smart(client, "Stack once", "tag=smart-stack-once&min_score=4")
+    monkeypatch.setattr(smart_set_refresher, "WRITE_PORTION", 2)
+    run_task = server.vault.db.run_task
+    given = []
+
+    def recorded(func, *args, **kwargs):
+        if func is apply_members_in_session and args[0] == set_id:
+            given.append((args[1], args[2]))
+        return run_task(func, *args, **kwargs)
+
+    monkeypatch.setattr(server.vault.db, "run_task", recorded)
+    for score in (5, 1):
+        _set_score(server, a1, score)
+        _set_score(server, b1, score)
+        _refresh(server, caplog, set_id)
+    portions = [[a1, a2], [b1, b2], []]
+    assert given == [(p, []) for p in portions] + [([], p) for p in portions]
 
 
 @pytest.mark.parametrize("stays", [0, 60])

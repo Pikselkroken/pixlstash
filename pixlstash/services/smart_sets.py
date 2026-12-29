@@ -25,17 +25,17 @@ The query that evaluates a rule lives with the picture listing, outside
 on a session it is handed (§10.1 of the backend architecture).
 """
 
+import json
 from bisect import bisect_left, bisect_right
 from itertools import zip_longest
 from typing import Iterable
 from urllib.parse import parse_qsl, urlencode
 
 from fastapi import HTTPException
-from sqlalchemy import exists, literal_column
+from sqlalchemy import literal_column, text
 from sqlmodel import Session, select
 
 from pixlstash.db_models import (
-    Picture,
     PictureProjectMember,
     PictureSet,
     PictureSetMember,
@@ -330,6 +330,26 @@ def reads_members(query: str) -> bool:
     return any(key in MEMBER_KEYS for key, _ in parse_qsl(query))
 
 
+# The stack each of some pictures is in, and the live pictures of some stacks. Plain
+# SQL, so a write does not wait for SQLAlchemy to build it. Two statements: when no
+# stack is found, nothing else is read. CROSS JOIN makes SQLite start at the given
+# ids: after ANALYZE it could read every picture instead.
+_STACK_OF_EACH = text(
+    "SELECT p.id, p.stack_id FROM json_each(:picture_ids) AS given "
+    "CROSS JOIN picture AS p ON p.id = given.value WHERE p.stack_id IS NOT NULL"
+)
+_LIVE_PICTURES_OF = text(
+    "SELECT p.id, p.stack_id FROM json_each(:stack_ids) AS given "
+    "CROSS JOIN picture AS p ON p.stack_id = given.value WHERE p.deleted IS NOT 1"
+)
+
+
+def _stack_of_each(session: Session, picture_ids: Iterable[int]) -> dict[int, int]:
+    """The stack of each picture of *picture_ids* that is in one."""
+    given = {"picture_ids": json.dumps(list(picture_ids))}
+    return dict(session.execute(_STACK_OF_EACH, given).all())
+
+
 def member_changes_in_session(
     session: Session,
     set_id: int,
@@ -377,62 +397,27 @@ def member_changes_in_session(
     }
     joining = sorted(wanted.difference(members))
     leaving = sorted(pid for pid, auto in members.items() if auto and pid not in wanted)
-    held = sorted(members) if joining or leaving else []
+    # With what joins: a stack's ids can lie far apart, so a portion's range can
+    # hold the rows of an earlier portion.
+    held = sorted([*members, *joining]) if joining or leaving else []
+    large = rule_ids and max(len(joining), len(leaving)) > portion
+    stacks = _stack_of_each(session, joining + leaving) if large else {}
+    if stacks:
+        # A write takes whole stacks, so a stack's pictures go next to its first:
+        # cut by id, one portion could bring in the pictures of all the others.
+        first_of = {stacks[pid]: pid for pid in sorted(stacks, reverse=True)}
+        for changing in (joining, leaving):
+            changing.sort(key=lambda pid: first_of.get(stacks.get(pid), pid))
     portions = []
     for join, leave in zip_longest(
         chunked(joining, portion), chunked(leaving, portion), fillvalue=[]
     ):
-        first, last = min(join[:1] + leave[:1]), max(join[-1:] + leave[-1:])
-        rows = bisect_right(held, last) - bisect_left(held, first)
+        first, last = min(join + leave), max(join + leave)
+        rows = bisect_right(held, last) - bisect_left(held, first) - len(join)
         # The cheaper read, measured with 1 to 450 ids: looking up an id costs as
         # much as 1.2 rows of a range, and the table for the lookup as much as 35.
         portions.append((join, leave, rows <= 1.2 * len(join + leave) + 35))
     return portions
-
-
-def _in_projects(session: Session, picture_ids, project_ids: list[int]) -> set[int]:
-    """The live pictures of *picture_ids* (a subquery) that are in one of the
-    projects, or whose stack has a live picture that is."""
-    stacks = dict(
-        session.exec(
-            select(Picture.id, Picture.stack_id).where(
-                Picture.id.in_(picture_ids), Picture.deleted.is_not(True)
-            )
-        ).all()
-    )
-    # The "+" keeps SQLite off the index on ``project_id``: it would read every
-    # picture of the projects, where only these pictures and their stacks count.
-    in_projects = literal_column("+pictureprojectmember.project_id").in_(project_ids)
-    found = stacks.keys() & set(
-        session.exec(
-            select(PictureProjectMember.picture_id).where(
-                PictureProjectMember.picture_id.in_(picture_ids), in_projects
-            )
-        ).all()
-    )
-    others = {
-        stack_id
-        for pid, stack_id in stacks.items()
-        if stack_id is not None and pid not in found
-    }
-    if others:
-        scope = scope_id_subquery(
-            session, others, name="_pixlstash_smart_stack_ids"
-        ).subquery()
-        others = set(
-            session.exec(
-                select(scope.c.id).where(
-                    exists().where(
-                        Picture.stack_id == scope.c.id,
-                        Picture.deleted.is_not(True),
-                        PictureProjectMember.picture_id == Picture.id,
-                        in_projects,
-                    )
-                )
-            ).all()
-        )
-        found.update(pid for pid, stack_id in stacks.items() if stack_id in others)
-    return found
 
 
 def apply_members_in_session(
@@ -440,21 +425,27 @@ def apply_members_in_session(
     set_id: int,
     joining: Iterable[int],
     leaving: Iterable[int],
+    rule_ids: set[int],
     project_ids: Iterable[int],
     as_range: bool = False,
 ) -> list[int]:
-    """Write what :func:`member_changes_in_session` found, or a portion of it;
-    returns the ids that joined or left, empty when nothing changed, and commits
-    only then. ``as_range`` changes only how the set's rows are read: all from
-    the first of these pictures to the last, or each one by its id.
+    """Write what :func:`member_changes_in_session` found in ``rule_ids``, or a
+    portion of it; returns the ids that joined or left, empty when nothing
+    changed, and commits only then. ``as_range`` changes only how the set's rows
+    are read: all from the first of these pictures to the last, or each one by
+    its id.
 
-    The read came before this write, so each change is checked again and the
+    The read came before this write, so each change is decided again and the
     rest of the set is not: a picture added or taken out by hand since does not
-    join, nor does one whose stack left the set's projects, and a row the owner
-    has made their own stays. When the set is no longer in exactly
-    ``project_ids``, nothing is written. A new member joins every project the
-    set is in, as a hand add does.
+    join, nor does one that left the set's projects, and a row the owner has made
+    their own stays. A picture in a stack is decided with the whole stack as it
+    is now, so a stack made or enlarged since joins or leaves whole too. When the
+    set is no longer in exactly ``project_ids``, nothing is written. A new member
+    joins every project the set is in, as a hand add does.
     """
+    ids = set(joining).union(leaving)
+    if not ids:
+        return []
     picture_set = session.get(PictureSet, set_id)
     if picture_set is None or not picture_set.smart or picture_set.locked:
         return []
@@ -463,28 +454,50 @@ def apply_members_in_session(
     # them in the new ones.
     if picture_set_project_ids(session, set_id) != project_ids:
         return []
-    joining, leaving = set(joining), list(leaving)
-    ids = joining.union(leaving)
-    if not ids:
-        return []
-    if not as_range or (joining and project_ids):
-        changed = scope_id_subquery(session, ids, name="_pixlstash_smart_changed_ids")
-    rows = (
-        PictureSetMember.picture_id.between(min(ids), max(ids))
-        if as_range
-        else PictureSetMember.picture_id.in_(changed)
-    )
+    # A rule that matches nothing brings in no stack either.
+    stacks = _stack_of_each(session, ids) if rule_ids else {}
+    live = {}
+    if stacks:
+        given = {"stack_ids": json.dumps(list(set(stacks.values())))}
+        live = dict(session.execute(_LIVE_PICTURES_OF, given).all())
+        stacks.update(live)
+    if not ids.issuperset(live):
+        # The range was chosen for the pictures it was given.
+        ids.update(live)
+        as_range = False
+    if as_range:
+        rows = PictureSetMember.picture_id.between(min(ids), max(ids))
+    else:
+        rows = PictureSetMember.picture_id.in_(
+            scope_id_subquery(session, ids, name="_pixlstash_smart_changed_ids")
+        )
     held = {
         int(m.picture_id): m
         for m in session.exec(
             select(PictureSetMember).where(PictureSetMember.set_id == set_id, rows)
         ).all()
     }
-    joining -= held.keys() | set(picture_set.smart.get("removed") or [])
-    if joining and project_ids:
-        joining &= _in_projects(session, changed, project_ids)
-    joining = sorted(joining)
-    leaving = [pid for pid in leaving if pid in held and held[pid].smart_auto]
+    wanted = ids & rule_ids
+    if wanted and project_ids:
+        scope = scope_id_subquery(session, wanted, name="_pixlstash_smart_changed_ids")
+        # The "+" keeps SQLite off the index on ``project_id``: it would read
+        # every picture of the projects.
+        in_projects = literal_column("+pictureprojectmember.project_id")
+        wanted = set(
+            session.exec(
+                select(PictureProjectMember.picture_id).where(
+                    PictureProjectMember.picture_id.in_(scope),
+                    in_projects.in_(project_ids),
+                )
+            ).all()
+        )
+    joining_stacks = {stacks[pid] for pid in wanted if pid in stacks}
+    wanted |= {pid for pid, stack_id in live.items() if stack_id in joining_stacks}
+    wanted -= set(picture_set.smart.get("removed") or [])
+    joining = sorted(wanted.difference(held))
+    leaving = sorted(
+        [pid for pid in ids - wanted if pid in held and held[pid].smart_auto]
+    )
     if not joining and not leaving:
         return []
     for pid in leaving:

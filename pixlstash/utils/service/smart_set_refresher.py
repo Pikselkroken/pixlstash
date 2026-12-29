@@ -193,21 +193,27 @@ def _refresh_smart_sets_locked(
                 ids = rule_picture_ids(server, query, project_ids)
                 # Compared in a read: a write holds up every other save, and
                 # most refreshes change nothing. The write gets only the
-                # difference, and checks that much again.
+                # difference, and decides that much again.
                 portions = vault.db.run_immediate_read_task(
                     member_changes_in_session, set_id, ids, project_ids, WRITE_PORTION
                 )
+                written: set[int] = set()
                 with set_change_lock(set_id):
                     for join, leave, as_range in portions:
-                        changed_this_pass += vault.db.run_task(
+                        # A stack is written whole, also with its pictures of the
+                        # next portion.
+                        done = vault.db.run_task(
                             apply_members_in_session,
                             set_id,
-                            join,
-                            leave,
+                            [pid for pid in join if pid not in written],
+                            [pid for pid in leave if pid not in written],
+                            ids,
                             project_ids,
                             as_range,
                             priority=DBPriority.IMMEDIATE,
                         )
+                        changed_this_pass += done
+                        written.update(done)
                 up_to_date.add(set_id)
                 _refused.pop(refusal_key, None)
             except HTTPException as exc:
