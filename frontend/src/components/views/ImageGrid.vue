@@ -8229,12 +8229,15 @@ function selectAndRevealPicture(picture) {
   selectedImageIds.value = [card.id];
   lastSelectedImageId.value = card.id;
   cursorIdx.value = idx;
-  void nextTick(() => {
+  void nextTick(async () => {
     scrollCursorIntoView(idx, { center: true });
     // Move the render window and its thumbnail fetch now, rather than after
     // the scroll handler's debounce shows a screenful of blank tiles.
     recalculateVisibleRange();
-    // After the window moves, so the tile is rendered by the time it is asked.
+    // The scroll is made again in the next tick when it had to measure the rows
+    // first. After the window moves, so the tile is rendered by the time it is
+    // asked.
+    await nextTick();
     void focusGridIfDropped(idx);
   });
   return true;
