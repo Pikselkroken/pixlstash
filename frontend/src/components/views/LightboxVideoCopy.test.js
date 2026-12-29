@@ -70,7 +70,16 @@ const STUBS = {
 
 const PICTURES = [
   { id: 7, tags: [], format: "png" },
-  { id: 9, tags: [], format: "mov", thumbnail: "/pictures/thumbnails/9.webp?v=a1" },
+  {
+    id: 9,
+    tags: [],
+    format: "mov",
+    width: 1280,
+    height: 720,
+    thumbnail: "/pictures/thumbnails/9.webp?v=a1",
+  },
+  // A clip whose size the library does not know.
+  { id: 11, tags: [], format: "mp4" },
 ];
 
 const PREPARING = {
@@ -110,6 +119,13 @@ async function refuse(wrapper, code = 4) {
   const video = wrapper.find("video").element;
   Object.defineProperty(video, "error", { value: { code, message: "nope" } });
   video.dispatchEvent(new Event("error"));
+  await settle();
+}
+
+/** The browser loads the clip with sound but without its picture (a codec it
+ * has no decoder for, such as ProRes): no error, a picture of 0 x 0. */
+async function loadWithoutPicture(wrapper) {
+  wrapper.find("video").element.dispatchEvent(new Event("loadedmetadata"));
   await settle();
 }
 
@@ -168,6 +184,41 @@ describe("a playable copy of a clip the browser refuses", () => {
     const w = await openOn(9);
     await refuse(w);
     await refuse(w);
+    expect(requestVideoCopy).toHaveBeenCalledTimes(1);
+    expect(box(w).text()).toContain("Your browser cannot play this video format");
+  });
+
+  it("asks for one when the clip loads with its sound but without its picture", async () => {
+    requestVideoCopy.mockResolvedValue(PREPARING);
+    const w = await openOn(9);
+    await loadWithoutPicture(w);
+    expect(requestVideoCopy).toHaveBeenCalledWith(9, { confirm: false });
+    expect(box(w).text()).toContain("Preparing a playable copy");
+  });
+
+  it("asks for nothing when the clip loads with its picture", async () => {
+    const w = await openOn(9);
+    const video = w.find("video").element;
+    Object.defineProperty(video, "videoWidth", { value: 1280 });
+    Object.defineProperty(video, "videoHeight", { value: 720 });
+    await loadWithoutPicture(w);
+    expect(requestVideoCopy).not.toHaveBeenCalled();
+    expect(box(w).exists()).toBe(false);
+  });
+
+  it("asks for nothing when the library does not know the clip has a picture", async () => {
+    const w = await openOn(11);
+    await loadWithoutPicture(w);
+    expect(requestVideoCopy).not.toHaveBeenCalled();
+    expect(box(w).exists()).toBe(false);
+  });
+
+  it("does not ask again when the copy loads without its picture too", async () => {
+    requestVideoCopy.mockResolvedValue({ state: "ready" });
+    const w = await openOn(9);
+    await loadWithoutPicture(w);
+    expect(w.find("video").attributes("src")).toBe("/api/v1/pictures/video-copies/9.mp4");
+    await loadWithoutPicture(w);
     expect(requestVideoCopy).toHaveBeenCalledTimes(1);
     expect(box(w).text()).toContain("Your browser cannot play this video format");
   });

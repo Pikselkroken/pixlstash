@@ -153,3 +153,19 @@ export function putAiToolkitConfig({ repo_path, python }) {
 export function getAiToolkitStatus() {
   return unwrap(apiClient.get("/training/ai-toolkit/status"));
 }
+
+/**
+ * Where trained LoRAs go (#4581): `{path, chosen, is_default, default_path,
+ * problem}`. `problem` says why this computer cannot use the folder.
+ */
+export function getTrainingOutputFolder() {
+  return unwrap(apiClient.get("/training/output-folder"));
+}
+
+/**
+ * Make *path* (an existing folder) where trained LoRAs go, or PixlStash's own
+ * folder with null. The old one stays on the shelf. Answers as the GET does.
+ */
+export function setTrainingOutputFolder(path) {
+  return unwrap(apiClient.put("/training/output-folder", { path }));
+}

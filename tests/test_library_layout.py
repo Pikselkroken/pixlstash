@@ -6,9 +6,11 @@ path. The second half puts files on a disk and a session over them - still no
 ``Server``, because the engine takes a session and a root and nothing else.
 """
 
+import json
 import os
 import time
 import unicodedata
+from datetime import datetime, timezone
 
 import pytest
 from fastapi import HTTPException
@@ -23,6 +25,7 @@ from pixlstash.db_models import (
     PictureSetMember,
     Project,
     Tag,
+    TagPrediction,
 )
 from pixlstash.db_models.external_move_review import ExternalMoveReview
 from pixlstash.db_models.library_settings import LibrarySettings
@@ -33,6 +36,7 @@ from pixlstash.routes.library_layout import _MIGRATION_BATCH_ID_RE
 from pixlstash.services import layout_migration_service as migration
 from pixlstash.services import layout_move_service as engine
 from pixlstash.services import move_reconciliation_service as reconciliation
+from pixlstash.services import picture_changes_service as changes
 from pixlstash.db_models.operation import Operation
 from pixlstash.services.operation_log_service import (
     FACET_LOCATION,
@@ -2406,6 +2410,33 @@ def test_a_move_applied_in_part_reports_the_change_it_left_out(library, caplog):
     ]
 
 
+def test_a_move_with_a_refused_name_changes_nothing(library):
+    """The set's name is not unique, so the project swap beside it is not made
+    either: the picture stays where it was, as for a locked set."""
+    session = library["session"]
+    session.add_all([PictureSet(name="Summer"), PictureSet(name="Summer")])
+    session.commit()
+    picture_id, review_id = _moved_reference_picture(
+        library, "refused.png", "Client · Nordvik/Summer"
+    )
+
+    changed, skipped = reconciliation._apply_or_dismiss(
+        session, [review_id], apply_changes=True
+    )
+
+    assert changed == []
+    assert session.get(Picture, picture_id).project_id == library["project_id"]
+    assert skipped == [
+        {
+            "review_id": review_id,
+            "reasons": [
+                'Nothing was changed: set "Summer" could not be added, as more '
+                "than one set has that name."
+            ],
+        }
+    ]
+
+
 def test_a_move_to_the_person_a_picture_already_waits_for_is_not_a_skip(library):
     """Pending for Mira and moved into Mira's folder: nothing is left to do."""
     session = library["session"]
@@ -2469,7 +2500,10 @@ def test_a_move_into_a_tag_folder_says_tags_are_not_changed(library):
     assert skipped == [
         {
             "review_id": review_id,
-            "reasons": ['Tag "sunset" was not added: a move does not change tags.'],
+            "reasons": [
+                'Nothing was changed: tag "sunset" could not be added, as a move '
+                "does not change tags."
+            ],
         }
     ]
 
@@ -3463,9 +3497,10 @@ def test_a_file_the_owner_moved_back_is_queued_for_review_not_only_repointed(lib
     assert [item["picture_id"] for item in offered] == [picture_id]
 
 
-def test_a_file_the_owner_really_deleted_is_still_purged(library):
+def test_a_file_the_owner_really_deleted_is_still_binned(library):
     """The guard must not become a blanket exemption: with no journal row
-    naming the path, a missing file is a deletion and is recorded as one."""
+    naming the path, a missing file's picture goes to the Scrapheap. The
+    ledger waits for the Scrapheap to empty."""
     session, root = library["session"], library["root"]
     picture_id = _plant(library, "0003.png")
     os.remove(os.path.join(root, "0003.png"))
@@ -3474,9 +3509,8 @@ def test_a_file_the_owner_really_deleted_is_still_purged(library):
 
     assert result["purged"] == 1
     assert result["repaired"] == 0
-    assert session.get(Picture, picture_id) is None
-    logged = session.exec(select(DeletedFileLog)).all()
-    assert [row.file_removed for row in logged] == [True]
+    assert session.get(Picture, picture_id).deleted is True
+    assert session.exec(select(DeletedFileLog)).all() == []
 
 
 def test_another_pictures_journal_row_at_the_same_path_is_not_repair_evidence(
@@ -3504,7 +3538,7 @@ def test_another_pictures_journal_row_at_the_same_path_is_not_repair_evidence(
 
     assert result["purged"] == 1
     assert result["repaired"] == 0
-    assert session.get(Picture, later) is None
+    assert session.get(Picture, later).deleted is True
     assert session.get(Picture, earlier).file_path == "2024 Shoots/Mira/0005.png"
 
 
@@ -3625,6 +3659,77 @@ def test_the_folders_tree_is_where_pictures_are_filed(library, tmp_path):
             "count": 1,
         },
     ]
+
+
+def test_changes_date_people_sets_and_folders(library):
+    """The newest edit or import of the pictures in each, whatever the kind of
+    edit; an undo is an edit too, a layout move by PixlStash is not, and a label
+    the tagger set is not a person's."""
+    session, root = library["session"], library["root"]
+
+    def at(seconds):
+        return datetime.fromtimestamp(seconds, tz=timezone.utc)
+
+    def edit(picture, seconds, op_type="pictures.tags.add", **fields):
+        session.add(
+            Operation(
+                op_type=op_type,
+                target_ids=json.dumps([picture.id]),
+                created_at=at(seconds),
+                **fields,
+            )
+        )
+
+    def label(picture, seconds, source):
+        session.add(
+            TagPrediction(
+                picture_id=picture.id,
+                tag="hat",
+                confidence=0.5,
+                model_version="test",
+                label_source=source,
+                labeled_at=at(seconds),
+            )
+        )
+
+    tagged = _file(session, "Trips/Rome/a.png", imported_at=at(1000))
+    undone = _file(session, "Trips/b.png", imported_at=at(1000))
+    reviewed = _file(session, "Reviewed/c.png", imported_at=at(1000))
+    imported = _file(session, "Imported/d.png", imported_at=at(6000))
+    _file(session, "Binned/kept.png", imported_at=at(1000))
+    binned = _file(session, "Binned/e.png", imported_at=at(1000), deleted=True)
+    # The newest edit is recorded first: time decides, not the row's id.
+    edit(tagged, 5000)
+    edit(tagged, 2000)
+    edit(undone, 2000, undone_at=at(4000))
+    edit(imported, 9000, op_type=engine.OP_LAYOUT_MOVE)
+    edit(binned, 7000, op_type="pictures.scrapheap")
+    label(reviewed, 3000, "human")
+    label(imported, 9000, "model")
+    person = Character(name="Ada")
+    kept = PictureSet(name="Kept")
+    empty = PictureSet(name="Empty")
+    session.add_all([person, kept, empty])
+    session.commit()
+    session.add(Face(picture_id=tagged.id, character_id=person.id))
+    session.add(Face(picture_id=undone.id, character_id=person.id))
+    session.add(PictureSetMember(set_id=kept.id, picture_id=reviewed.id))
+    session.commit()
+
+    folders = changes.folder_changes(session, root)
+    entities = changes.entity_changes(session)
+
+    assert {path: round(when) for path, when in folders.items()} == {
+        "Trips": 5000,
+        "Trips/Rome": 5000,
+        "Reviewed": 3000,
+        "Imported": 6000,
+        "Binned": 7000,
+    }
+    assert round(entities["characters"][person.id]) == 5000
+    assert round(entities["sets"][kept.id]) == 3000
+    assert empty.id not in entities["sets"]
+    assert round(changes.picture_changes(session)[undone.id]) == 4000
 
 
 def test_the_folders_tree_nests_by_the_librarys_own_layout(library):
