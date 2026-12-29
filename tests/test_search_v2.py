@@ -20,12 +20,13 @@ from pixlstash.db_models import Picture, SortMechanism, Tag
 from pixlstash.inference.workflows import text_embedding
 from pixlstash.inference.workflows.text_embedding import TextEmbeddingWorkflow
 from pixlstash.search import tag_rows
+from pixlstash.search.counts import counted_thing, description_counts, label_counts
 from pixlstash.search.dense import Vectors, cosines
 from pixlstash.search.engine import SearchRequest, rank, search_page
 from pixlstash.search.query import ParsedQuery, parse_query
-from pixlstash.search.settings import search_settings
+from pixlstash.search.settings import COUNT_SOURCES, search_settings
 from pixlstash.search.tag_scorer import TagScorer
-from pixlstash.search.tag_terms import Vocabulary
+from pixlstash.search.tag_terms import Vocabulary, positive_words
 from pixlstash.utils.image_processing.image_utils import ImageUtils
 from pixlstash.utils.query.predicate_filter import PredicateFilter
 
@@ -131,6 +132,64 @@ def test_excluded_and_quoted_labels():
     assert required.tolist() == [True, True, True, False]
 
 
+# Counts
+
+
+@pytest.mark.parametrize("query", ["two bicycles", "2 bicycles", "2bicycles"])
+def test_a_count_is_the_same_in_every_spelling(query):
+    thing = counted_thing(parse_query(query))
+    assert thing == "2bicycles"
+    pictures = [
+        ["two bicycles"],
+        ["2bicycles"],
+        ["2 red bicycles"],
+        ["three bicycles"],
+        ["bicycles", "2 cars"],
+        ["not two bicycles"],
+    ]
+    counting = TagScorer(Labels(pictures)).counting(thing)
+    assert counting.tolist() == [True, True, True, False, False, False]
+
+
+@pytest.mark.parametrize(
+    "query",
+    [
+        "02 bicycles",
+        "-2 bicycles",
+        "2.0 bicycles",
+        "2-3 bicycles",
+        "two bicycles outdoors",
+        "2 bicycle",
+        "two red",
+        "2024",
+        '"two bicycles"',
+        "",
+    ],
+)
+def test_what_is_no_plain_count(query):
+    assert counted_thing(parse_query(query)) is None
+
+
+@pytest.mark.parametrize(
+    "description, counts",
+    [
+        ("Two dogs run on a beach.", True),
+        ("On a beach, 2 brown dogs play", True),
+        ("There are no people, but two dogs sleep.", True),
+        ("There are not two dogs here.", False),
+        ("There aren't two dogs here.", False),
+        ("Two cats look at dogs.", False),
+        ("Three dogs, two cats", False),
+        ("A photo from the 1.2 dogs show", False),
+        ("two dogs-only signs", False),
+        ("__description::two dogs", False),
+        (None, False),
+    ],
+)
+def test_what_a_description_counts(description, counts):
+    assert description_counts(description, "2dogs") is counts
+
+
 # The vectors
 
 
@@ -157,7 +216,9 @@ def test_an_unusable_vector_scores_nothing():
 
 # The database
 
-WORDS = "red blue car cars cat hat dog beach 2girls 1girl girl 2023 long hair".split()
+WORDS = (
+    "red blue car cars cat hat dog beach 2girls 1girl girl 2023 long hair two girls"
+).split()
 
 
 def vector(rng, size=8):
@@ -223,6 +284,7 @@ def request_for(query, **changes):
 def one_by_one(pictures, request):
     """The same search, told picture by picture."""
     query = request.query
+    thing = counted_thing(query)
     tags = TagScorer(Labels([p["tags"] for p in pictures]), request.guard)
     tags = tags.evidence(query)
     results = []
@@ -246,6 +308,13 @@ def one_by_one(pictures, request):
             or prompt_text_match(picture["comfyui_positive_prompt"], query.text)
         )
         tag = tags.score[i]
+        if thing and (
+            request.counts in ("tags", "both")
+            and any(label_counts(positive_words(t), thing) for t in picture["tags"])
+            or request.counts in ("descriptions", "both")
+            and description_counts(picture["description"], thing)
+        ):
+            tag = max(tag, 0.5 + 0.5 / 2.2)
         if not (query.only_excludes or tag or sbert >= 0.45 or clip >= 0.25 or literal):
             continue
         score = 0.5 * tag**1.5 + 0.5 * max(0.0, sbert + 1.25 * clip) ** 0.5
@@ -290,6 +359,22 @@ def test_the_ranking_is_the_one_told_picture_by_picture(
         ids, scores = rank(library, request)
         assert ids.tolist() == [i for _, i in expected], query
         assert np.allclose(scores, [-s for s, _ in expected], atol=1e-6), query
+
+
+@pytest.mark.parametrize("query", ["two girls", "2 cars", "1girl"])
+def test_a_count_lifts_the_pictures_that_state_it(library, query):
+    pictures = snapshot(library)
+    rankings = {}
+    for counts in COUNT_SOURCES:
+        request = request_for(query, counts=counts)
+        expected = one_by_one(pictures, request)
+        ids, scores = rank(library, request)
+        assert ids.tolist() == [i for _, i in expected], counts
+        assert np.allclose(scores, [-s for s, _ in expected], atol=1e-6), counts
+        rankings[counts] = dict(zip(ids.tolist(), scores.tolist()))
+    before, after = rankings["off"], rankings["both"]
+    assert after != before
+    assert all(after[picture] >= score for picture, score in before.items())
 
 
 def test_other_pictures_change_no_score(library):

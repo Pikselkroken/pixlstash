@@ -41,7 +41,8 @@ def normalize_token(token: str) -> str:
     return token
 
 
-def _is_counted_noun(count: str, noun: str) -> bool:
+def is_counted_noun(count: str, noun: str) -> bool:
+    """Whether ``count`` before ``noun`` counts it: 2 girls, but not 2 blue."""
     return (
         noun.isalpha()
         and len(noun) >= 3
@@ -66,7 +67,7 @@ def join_counts(tokens: Sequence[str]) -> Iterator[str]:
         if _SMALL_COUNT.fullmatch(token) and noun < len(tokens):
             if tokens[noun] in COLOURS:
                 noun += 1
-            if noun < len(tokens) and _is_counted_noun(token, tokens[noun]):
+            if noun < len(tokens) and is_counted_noun(token, tokens[noun]):
                 yield token + tokens[noun]
                 yield from tokens[index + 1 : noun]
                 index = noun + 1

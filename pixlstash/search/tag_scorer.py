@@ -15,6 +15,7 @@ import numpy as np
 from rapidfuzz import process
 from rapidfuzz.distance import OSA
 
+from pixlstash.search.counts import label_counts, noun_of
 from pixlstash.search.guards import (
     COLOURS,
     CONFUSABLE,
@@ -118,6 +119,20 @@ class TagScorer:
                 denied |= self._mask(self._complete(label))
         score, terms = self._score(query, tokens, required)
         return TagEvidence(score, required, denied, terms)
+
+    def counting(self, thing: str) -> np.ndarray:
+        """Return which pictures carry a label that counts ``thing`` ("2dogs")."""
+        vocabulary = self._vocabulary
+        named = vocabulary.by_word.get(noun_of(thing), ())
+        labels = {
+            *vocabulary.by_number.get(thing, ()),
+            *(i for i in named if label_counts(vocabulary.labels[i].words, thing)),
+        }
+        self._load_labels(labels)
+        mask = np.zeros(self._rows.size, dtype=bool)
+        for label in labels:
+            mask[self._label(label)] = True
+        return mask
 
     # Rows and words
 

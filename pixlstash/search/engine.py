@@ -10,17 +10,18 @@ from dataclasses import dataclass, field
 from typing import Optional
 
 import numpy as np
-from sqlalchemy import ColumnElement, func, literal, select
+from sqlalchemy import ColumnElement, case, func, literal, select
 from sqlalchemy.orm import load_only, selectinload
 from sqlmodel import Session
 
 from pixlstash.database import OCR_TEXT_MATCH_WEIGHT, SEARCH_MATCH_FLOORS
 from pixlstash.db_models import Picture, SortMechanism
 from pixlstash.pixl_logging import get_logger
+from pixlstash.search.counts import counted_thing, description_counts, noun_of
 from pixlstash.search.dense import Vectors, cosines
 from pixlstash.search.query import ParsedQuery
 from pixlstash.search.tag_rows import json_values, tag_rows
-from pixlstash.search.tag_scorer import TagScorer
+from pixlstash.search.tag_scorer import REPEAT_DAMPING, TagScorer
 from pixlstash.utils.query.predicate_filter import PredicateFilter
 
 logger = get_logger(__name__)
@@ -29,6 +30,9 @@ TAG_WEIGHT = 0.5
 EMBEDDING_WEIGHT = 0.5
 # The CLIP cosine of a true match is lower than the SBERT one.
 CLIP_FACTOR = 1.25
+# The tag score of a picture that holds the count a query asks for, however it
+# is written: that of one label answering the whole query.
+COUNT_SCORE = 0.5 + 0.5 / (1 + REPEAT_DAMPING)
 # Rows read at a time, about 7 MB of vectors.
 BLOCK_ROWS = 2048
 
@@ -48,6 +52,7 @@ class SearchRequest:
         candidate_ids: The only pictures to look at, or None for all.
         threshold: The least score of a result.
         guard: Which tag checks run, see :mod:`pixlstash.search.settings`.
+        counts: Where another spelling of a count is looked for, see there.
     """
 
     query: ParsedQuery
@@ -59,6 +64,7 @@ class SearchRequest:
     candidate_ids: Optional[Collection[int]] = None
     threshold: float = 0.0
     guard: str = "guarded"
+    counts: str = "off"
 
 
 def search_page(
@@ -104,10 +110,17 @@ def rank(session: Session, request: SearchRequest) -> tuple[np.ndarray, np.ndarr
     ):
         return nothing
     _hold_snapshot(session)
-    ids, sbert, clip, texts = _scan(session, request)
+    thing = None if request.counts == "off" else counted_thing(query)
+    described = thing if request.counts in ("descriptions", "both") else None
+    ids, sbert, clip, texts, counted = _scan(session, request, described)
     if not len(ids):
         return nothing
-    tags = TagScorer(tag_rows(session, ids), request.guard).evidence(query)
+    scorer = TagScorer(tag_rows(session, ids), request.guard)
+    tags = scorer.evidence(query)
+    if thing:
+        if request.counts in ("tags", "both"):
+            counted |= scorer.counting(thing)
+        tags.score[counted] = np.maximum(tags.score[counted], COUNT_SCORE)
     if query.only_excludes:
         found = np.ones(len(ids), dtype=bool)
         score = np.zeros(len(ids))
@@ -152,10 +165,11 @@ def _hold_snapshot(session: Session) -> None:
 
 
 def _scan(
-    session: Session, request: SearchRequest
-) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
+    session: Session, request: SearchRequest, counted: Optional[str]
+) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
     """Return the sorted ids of the pictures of the search and, for each, both
-    cosines and whether its texts hold the query."""
+    cosines, whether its texts hold the query and whether its description
+    counts ``counted``."""
     text = request.query.text
     queries = [
         None if vector is None else np.asarray(vector, dtype=np.float32).ravel()
@@ -170,6 +184,9 @@ def _scan(
     columns = [
         Picture.id,
         func.max(*matches) if text else literal(0),
+        case((Picture.description.contains(noun_of(counted)), Picture.description))
+        if counted
+        else literal(None),
         *(
             literal(None) if vector is None else column
             for vector, column in zip(
@@ -182,11 +199,12 @@ def _scan(
         statement = statement.where(
             Picture.id.in_(json_values(map(int, request.candidate_ids)))
         )
-    ids, texts, found = [], [], ([], [])
+    ids, texts, counts, found = [], [], [], ([], [])
     for block in session.execute(statement).partitions(BLOCK_ROWS):
-        block_ids, block_texts, *blobs = zip(*block)
+        block_ids, block_texts, described, *blobs = zip(*block)
         ids += block_ids
         texts += block_texts
+        counts += (bool(d) and description_counts(d, counted) for d in described)
         for vector, column, parts in zip(queries, blobs, found):
             if vector is None or not vector.size:
                 parts.append(np.zeros(len(block), dtype=np.float32))
@@ -199,7 +217,8 @@ def _scan(
         np.concatenate(parts).astype(np.float64)[order] if parts else np.empty(0)
         for parts in found
     )
-    return ids[order], sbert, clip, np.array(texts, dtype=bool)[order]
+    texts, counts = (np.array(held, dtype=bool)[order] for held in (texts, counts))
+    return ids[order], sbert, clip, texts, counts
 
 
 def _load_pictures(

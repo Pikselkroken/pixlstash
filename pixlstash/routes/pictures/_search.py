@@ -556,6 +556,7 @@ def find_pictures_by_text(
                 candidate_ids=candidate_ids,
                 threshold=threshold,
                 guard=settings.guard,
+                counts=settings.counts,
             ),
             sort_mech=sort_mech,
             offset=offset,
