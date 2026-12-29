@@ -861,11 +861,12 @@ class AuthService:
         # Set by ``Server``; left None for a Vault built without one (tests, the
         # CLI tools), where minting is not exercised.
         self.library_uuid_provider = None
-        # Called with no arguments once a full restore's drain has closed every
-        # socket, with the gate still closed. ``Server`` rolls the updates
+        # Called with no arguments once a full restore has replaced the
+        # library, with the gate still closed. ``Server`` rolls the updates
         # epoch here, so only a socket opened after the restore carries the
-        # new one. Left None without a server.
-        self.on_restore_drained = None
+        # new one, and a restore that refuses leaves it alone. Left None
+        # without a server.
+        self.on_restored = None
         # The *active library's* database, as distinct from ``self._db``, which
         # is the hub. This service is not purely identity: guest sessions are
         # per-library state and stay in the vault (plan §9), so the guest-session
@@ -1366,8 +1367,6 @@ class AuthService:
                         "restore; the database was not replaced."
                     )
                 self._restore_admission_condition.wait(timeout=remaining)
-        if self.on_restore_drained is not None:
-            self.on_restore_drained()
 
     def reopen_auth_after_restore(self) -> None:
         """Re-enable authentication after a restore succeeds or refuses before
@@ -1689,6 +1688,8 @@ class AuthService:
         )
         self.ensure_user()
         self.seed_desktop_session()
+        if self.on_restored is not None:
+            self.on_restored()
 
     def ensure_secure_when_required(self, request: Request):
         if not self._server_config.get("require_ssl", False):

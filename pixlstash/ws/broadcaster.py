@@ -102,11 +102,12 @@ class WsBroadcasterMixin:
     def _roll_updates_epoch(self) -> None:
         """Give every socket opened from now on a new epoch.
 
-        A full restore calls this once its drain has closed every socket (the
-        auth service's ``on_restore_drained``), not when it starts. A tab
-        that reconnects between the two keeps the old epoch, and reloads once,
-        when the drain closes its socket. No socket can open while the gate is
-        closed, so none reads the new epoch before the restore is done.
+        A full restore calls this once it has replaced the library (the auth
+        service's ``on_restored``), not when it starts. A tab that reconnects
+        before its drain keeps the old epoch, and reloads once, when the drain
+        closes its socket. No socket can open while the gate is closed, so
+        none reads the new epoch before the restore is done. A restore that
+        refuses keeps the epoch: the ids a tab holds are still right.
         """
         self._updates_epoch = secrets.token_hex(8)
 

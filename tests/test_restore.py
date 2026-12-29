@@ -581,6 +581,7 @@ def test_full_restore_refuses_requests_while_it_waits_for_a_task(
         json={"username": "owner", "password": "example-owner-password"},
     )
     assert login.status_code == 200, login.text
+    epoch = owner.get("/api/v1/check-session").json()["epoch"]
     cp, later = _snapshot_then_add_a_later_picture(server, "waited")
     monkeypatch.setattr(full_restore_module, "_RUNNING_TASKS_STOP_S", 0.3)
     waiting = threading.Event()
@@ -619,6 +620,8 @@ def test_full_restore_refuses_requests_while_it_waits_for_a_task(
     assert "still running" in str(outcome.get("error"))
     after = owner.get("/api/v1/session/context")
     assert after.status_code == 200, after.text
+    # The epoch is how a tab tells that its ids belong to another library.
+    assert owner.get("/api/v1/check-session").json()["epoch"] == epoch
     assert later in _live_picture_paths(server)
 
 

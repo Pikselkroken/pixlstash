@@ -243,19 +243,22 @@ function connect({
   refreshSidebarDebounced = vi.fn(),
   onCharactersChanged,
 } = {}) {
+  let api;
   host = mount({
     setup() {
-      useUpdatesSocket({
+      api = useUpdatesSocket({
         gridContainer,
         refreshSidebar,
         refreshSidebarDebounced,
         refreshSidebarPicturesDebounced: vi.fn(),
         onCharactersChanged,
         openModel,
-      }).connectUpdatesSocket();
+      });
+      api.connectUpdatesSocket();
       return () => null;
     },
   });
+  return api;
 }
 
 describe("useUpdatesSocket: routing to the duplicate queue", () => {
@@ -863,6 +866,31 @@ describe("useUpdatesSocket: connection lifecycle", () => {
     expect(socketCount).toBe(1);
     // The request's failure path reloads on this mark.
     expect(markFullRestoreSocketClosed).toHaveBeenCalledTimes(1);
+    vi.useRealTimers();
+  });
+
+  // App calls connect again when the server refuses this tab's full restore.
+  it("reads everything again, without a reload, after its own full restore was refused", async () => {
+    vi.useFakeTimers();
+    isFullRestoreRequestInFlight.mockReturnValue(true);
+    const reads = stubResyncReads();
+    const { connectUpdatesSocket } = connect();
+    receive({ type: "connected", epoch: "test-epoch-a" });
+    receive({ type: "restore_started", resource_type: "full" });
+    socket.onclose(RESTORE_CLOSE);
+
+    isFullRestoreRequestInFlight.mockReturnValue(false);
+    connectUpdatesSocket();
+    expect(socketCount).toBe(2);
+    receive({ type: "connected", epoch: "test-epoch-a" });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(reads.snapshotStatus).toHaveBeenCalledOnce();
+    expect(reloadAfterFullRestore).not.toHaveBeenCalled();
+
+    // And it is an ordinary socket again: a drop reconnects.
+    socket.onclose({ code: 1006 });
+    await vi.advanceTimersByTimeAsync(2000);
+    expect(socketCount).toBe(3);
     vi.useRealTimers();
   });
 

@@ -1288,6 +1288,7 @@ defineExpose({
           :snapshot-id="snapshotsStore.restoreDialogSnapshotId"
           :resources="snapshotsStore.restoreDialogResources"
           @confirmed="onRestoreConfirmed"
+          @refused="connectUpdatesSocket"
         />
         <!-- The centre column and the right rail: everything a picture opened
              in the lightbox may cover (#2163). The title bar and the left
