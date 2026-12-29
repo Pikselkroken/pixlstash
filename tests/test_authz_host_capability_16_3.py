@@ -603,7 +603,16 @@ def test_host_capability_tier_split_is_49_local_7_loopback():
     98 = 77 + 21 with ``POST /comfyui/connections/cloud``: it stores the owner's
     Comfy Cloud API key on this machine for every later run to spend from, which
     is ``POST /comfyui/link``'s class of host secret.
-    100 = 79 + 21 with ``POST`` and ``GET /plugins/install`` (#3297). The
+    101 = 80 + 21 with the Vast.ai key's ``POST`` and ``DELETE`` and its
+    ``PATCH .../vastai/settings`` (#4581): they store, delete and set the
+    spending limit of a credential that rents machines with the owner's
+    credit, the class of ``POST /comfyui/link``. They take no path.
+    103 = 82 + 21 with the HuggingFace token's ``POST`` and ``DELETE``
+    (#4581): a host credential like the Vast.ai key. They take no path.
+    105 = 84 + 21 with ``GET`` and ``PUT /training/output-folder`` (#4581):
+    the host folder trained LoRAs land in, read like ``ai-toolkit/status``
+    and set like a model folder.
+    107 = 86 + 21 with ``POST`` and ``GET /plugins/install`` (#3297). The
     POST runs pip and writes a plugin the server imports, the figures
     install's class, but local rather than loopback, as the accepted design
     for Settings > Plugins settled: it takes a catalogue name and nothing
@@ -623,7 +632,7 @@ def test_host_capability_tier_split_is_49_local_7_loopback():
     }
     assert loopback == _LOOPBACK_ROUTE_KEYS, loopback
     assert len(loopback) == 21, sorted(loopback)
-    assert len(local) == 79, sorted(local)
+    assert len(local) == 86, sorted(local)
 
 
 # ===========================================================================
