@@ -41,7 +41,6 @@ from __future__ import annotations
 import logging
 import re
 
-from pixlstash.pixl_logging import setting_for_log
 from pixlstash.services.workflow_hash import (
     _MAX_INLINED_NODES,
     UI_PASSTHROUGH_CLASSES,
@@ -95,6 +94,16 @@ _CONTROL_VALUES = frozenset({"fixed", "increment", "decrement", "randomize"})
 # `audio` with `audio_upload` (`uploadAudio.ts`). One `upload` key, so one
 # button at most.
 _MEDIA_UPLOAD_OPTIONS = ("image_upload", "video_upload", "animated_image_upload")
+
+
+def said_of(value) -> str:
+    """*value* as a problem names it: never a text, which may be a credential
+    and is both shown and logged."""
+    if isinstance(value, str):
+        return f"a text of {len(value)} characters"
+    if isinstance(value, (list, dict)):
+        return "a list" if isinstance(value, list) else "an object"
+    return repr(value)
 
 
 def _empty(value) -> bool:
@@ -867,8 +876,8 @@ class _Converter:
         holds = _TYPE_HOLDS.get(type_field) if isinstance(type_field, str) else None
         if holds is not None and not holds(literal.value):
             self.problems.append(
-                f"{where} has {setting_for_log(literal.value)} from a "
-                f"{_PRIMITIVE_NODE} where its {name!r} input takes a {type_field}"
+                f"{where} has {said_of(literal.value)} from a {_PRIMITIVE_NODE} where "
+                f"its {name!r} input takes a {type_field}"
             )
             return None
         return _prompt_value(literal.value)
@@ -961,7 +970,7 @@ class _Converter:
         nested = _dynamic_option_inputs(name, options, chosen)
         if nested is None:
             self.problems.append(
-                f"{where} has {chosen!r} for its {name!r}, which this ComfyUI's "
+                f"{where} has {said_of(chosen)} for its {name!r}, which this ComfyUI's "
                 "version of the node does not offer"
             )
             return False
@@ -985,9 +994,9 @@ class _Converter:
             value = positional[at]
             if not (isinstance(value, str) and value in _CONTROL_VALUES):
                 self.problems.append(
-                    f"{where} has {setting_for_log(value)} where the editor "
-                    f"keeps the control for its {name!r}, so its widget values do "
-                    "not line up with the node this ComfyUI has"
+                    f"{where} has {said_of(value)} where the editor keeps the control "
+                    f"for its {name!r}, so its widget values do not line up "
+                    "with the node this ComfyUI has"
                 )
                 return None
         return 1
@@ -1144,9 +1153,9 @@ class _Converter:
                 )
                 if holds is not None and not holds(value):
                     self.problems.append(
-                        f"{where} has {setting_for_log(value)} where its {name!r} "
-                        f"input takes a {type_field}, so its widget values do not "
-                        "line up with the node this ComfyUI has"
+                        f"{where} has {said_of(value)} where its {name!r} input takes "
+                        f"a {type_field}, so its widget values do not line up "
+                        "with the node this ComfyUI has"
                     )
                     return None
                 inputs[name] = _prompt_value(value)
@@ -1226,9 +1235,9 @@ class _Converter:
                 break
             if not holds(positional[consumed]):
                 self.problems.append(
-                    f"{where} has {setting_for_log(positional[consumed])} where "
-                    "the editor keeps a widget of its own, so its widget values do "
-                    "not line up with the node this ComfyUI has"
+                    f"{where} has {said_of(positional[consumed])} where the editor keeps "
+                    "a widget of its own, so its widget values do not line up "
+                    "with the node this ComfyUI has"
                 )
                 return None
             consumed += 1
@@ -1342,7 +1351,7 @@ def convert_ui_graph_to_api(workflow, object_info) -> tuple[dict | None, list[st
                 seen.append(problem)
         logger.info(
             "[comfyui] Editor graph could not be converted to an API prompt: %s",
-            "; ".join(seen),
+            "; ".join(seen)[:2000],
         )
         return None, seen
     if not prompt:

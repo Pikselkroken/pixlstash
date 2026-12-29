@@ -632,9 +632,47 @@ def test_tag_add_records_one_undoable_operation_with_provenance(client, server):
     # The recorded state is the RAW tag list, sentinel included: adding the
     # first real tag also consumes the importer's pending-retag sentinel, and
     # undo must put that back or the picture silently leaves the retag queue.
+    # Who added each tag rides along, so undo and redo put it back too.
     detail = client.get(f"{API}/operations/{operation['id']}").json()
-    assert detail["before"] == {str(picture_id): {"tags": ["__tag"]}}
-    assert detail["after"] == {str(picture_id): {"tags": ["sunset"]}}
+    assert detail["before"] == {str(picture_id): {"tags": ["__tag"], "tag_sources": {}}}
+    assert detail["after"] == {
+        str(picture_id): {"tags": ["sunset"], "tag_sources": {"sunset": "human"}}
+    }
+
+
+def test_a_tag_edit_dates_the_pictures_set_for_the_owner_only(
+    client, server, monkeypatch
+):
+    """The sidebar's Recently changed order: any edit counts, tags included."""
+    picture_id = _upload(client)
+    set_id = client.post(f"{API}/picture_sets", json={"name": "Dated"}).json()[
+        "picture_set"
+    ]["id"]
+    added = client.post(f"{API}/picture_sets/{set_id}/members/{picture_id}")
+    assert added.status_code == 200, added.text
+
+    def changed():
+        resp = client.get(f"{API}/library/changes")
+        assert resp.status_code == 200, resp.text
+        return resp.json()["sets"][str(set_id)]
+
+    before = changed()
+    tagged = client.post(f"{API}/pictures/{picture_id}/tags", json={"tag": "dusk"})
+    assert tagged.status_code == 200, tagged.text
+    assert changed() > before
+
+    folders = client.get(f"{API}/library/folders", params={"changed": True})
+    assert folders.status_code == 200, folders.text
+
+    # The READ belt answers first, so it is emptied for the gate to refuse alone.
+    token = mint_read_token(
+        client, "changes token", resource_type="picture_set", resource_id=set_id
+    )
+    share = bearer_client(server, token)
+    assert share.get(f"{API}/pictures").status_code == 200
+    assert share.get(f"{API}/library/changes").status_code == 403
+    monkeypatch.setattr(auth, "READ_BLOCKED_GET_PATHS", frozenset())
+    assert share.get(f"{API}/library/changes").status_code == 403
 
 
 def test_no_op_mutation_records_nothing(client, server):
@@ -3161,9 +3199,13 @@ def test_confirm_is_recorded_and_undo_removes_the_tag_row_it_created(client, ser
     assert confirmed["status"] == "CONFIRMED"
     assert confirmed["label_state"] == "POS"
 
-    # Both facets moved, so both are recorded and both come back.
+    # Every facet that moved is recorded and comes back.
     detail = client.get(f"{API}/operations/{operations[0]['id']}").json()
-    assert set(detail["before"][str(picture_id)]) == {"tags", "tag_predictions"}
+    assert set(detail["before"][str(picture_id)]) == {
+        "tags",
+        "tag_sources",
+        "tag_predictions",
+    }
 
     assert client.post(f"{API}/operations/undo").status_code == 200
     assert _tags(server, picture_id) == []
@@ -3595,7 +3637,8 @@ def test_undo_and_redo_of_a_tag_keep_what_a_retag_wrote_since(client, server):
     # the real tagger, whose own tags could land between two asserts here.
     resp = client.post(f"{API}/pictures/reset_tags", json={"picture_ids": [picture_id]})
     assert resp.status_code == 200, resp.text
-    assert _raw_tags(server, picture_id) == ["__tag"]
+    # Retag keeps the tag the person added and takes the tagger's own.
+    assert _raw_tags(server, picture_id) == ["__tag", CONTENT_TAG]
 
     assert client.post(f"{API}/operations/undo").status_code == 200
     assert _raw_tags(server, picture_id) == ["__tag"]
@@ -3605,6 +3648,33 @@ def test_undo_and_redo_of_a_tag_keep_what_a_retag_wrote_since(client, server):
     assert _raw_tags(server, picture_id) == sorted([CONTENT_TAG, "new-model-tag"])
     assert client.post(f"{API}/operations/undo").status_code == 200
     assert _raw_tags(server, picture_id) == ["new-model-tag"]
+
+
+def test_undo_keeps_who_added_a_tag_written_since(client, server):
+    """A caption file adds the person's tags without an operation. An undo of an
+    earlier edit wrote its recorded sources over theirs, so the next Retag took
+    them for the tagger's own and removed them."""
+    picture_id = _upload(client)
+    resp = client.post(f"{API}/pictures/{picture_id}/tags", json={"tag": CONTENT_TAG})
+    assert resp.status_code == 200, resp.text
+
+    def caption_file_sync(session):
+        session.add(Tag(picture_id=picture_id, tag="by-hand", source="human"))
+        session.commit()
+
+    def sources(session):
+        rows = session.exec(select(Tag).where(Tag.picture_id == picture_id)).all()
+        return {row.tag: row.source for row in rows if not is_tag_sentinel(row.tag)}
+
+    server.vault.db.run_task(caption_file_sync)
+
+    assert client.post(f"{API}/operations/undo").status_code == 200
+    assert server.vault.db.run_task(sources) == {"by-hand": "human"}
+    assert client.post(f"{API}/operations/redo").status_code == 200
+    assert server.vault.db.run_task(sources) == {
+        CONTENT_TAG: "human",
+        "by-hand": "human",
+    }
 
 
 def test_undo_asks_for_tagging_again_only_if_nothing_tagged_the_picture(client, server):

@@ -23,6 +23,7 @@ from pixlstash.inference.anime_face_detector import (
     merge,
 )
 from pixlstash.server import Server
+from pixlstash.tasks.base_task import TaskCancelledError
 from pixlstash.tasks.drawn_face_task import DrawnFaceTask
 from pixlstash.tasks.face_extraction_task import FaceExtractionTask
 from pixlstash.tasks.missing_drawn_face_finder import MissingDrawnFaceFinder
@@ -407,7 +408,12 @@ def test_a_failed_task_pauses_the_finder(server):
     engine = object()  # any engine: the guard only asks that there is one
     finder = MissingDrawnFaceFinder(server.vault.db, lambda: engine)
     assert finder._guard()
-    finder.on_task_complete(DrawnFaceTask(server.vault.db, None, []), OSError("x"))
+    task = DrawnFaceTask(server.vault.db, None, [])
+    # Neither says anything about the detector.
+    finder.on_task_complete(task, TaskCancelledError("fake: ComfyUI took the GPU"))
+    finder.on_task_complete(task, RuntimeError("CUDA out of memory"))
+    assert finder._guard(), "a stop or a full GPU paused the pass"
+    finder.on_task_complete(task, OSError("x"))
     assert not finder._guard()
 
 
