@@ -78,7 +78,10 @@ async function load() {
   error.value = "";
   // The last recipe's licences are not this one's; Start waits meanwhile.
   models.value = [];
-  if (!props.preset) return;
+  if (!props.preset) {
+    loading.value = false; // an older check's answer no longer resets it
+    return;
+  }
   loading.value = true;
   try {
     const answer = await getModelLicences(props.preset);
