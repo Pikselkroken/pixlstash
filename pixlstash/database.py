@@ -693,6 +693,25 @@ def softmin(distances, beta=1.0):
     return sum(d * exp_neg for d, exp_neg in zip(distances, exp_neg_dists)) / sum_exp
 
 
+@functools.lru_cache(maxsize=8)
+def _tag_query_words(query) -> tuple[str, ...]:
+    """The lower-cased words of a query that a picture's tags are compared with.
+
+    Stopwords and words of two letters or fewer are left out, unless that would
+    leave none. A repeated word stays: it counts twice.
+    """
+    words = query.split() if isinstance(query, str) else [query]
+    words = tuple(str(word).lower() for word in words)
+    return (
+        tuple(
+            word
+            for word in words
+            if len(word) > 2 and word not in LEVENSHTEIN_STOPWORDS
+        )
+        or words
+    )
+
+
 def _levenshtein_internal(concatenated_tags, query, picture_id=None):
     # Split the concatenated tags into tags
     tags = (
@@ -700,28 +719,23 @@ def _levenshtein_internal(concatenated_tags, query, picture_id=None):
         if isinstance(concatenated_tags, str)
         else [concatenated_tags]
     )
-    query_words = query.split() if isinstance(query, str) else [query]
-    d_query_words = [str(word).lower() for word in query_words]
-    filtered_query_words = [
-        word
-        for word in d_query_words
-        if len(word) > 2 and word not in LEVENSHTEIN_STOPWORDS
-    ]
-    if filtered_query_words:
-        d_query_words = filtered_query_words
-
+    d_query_words = _tag_query_words(query)
     d_tags = [str(tag).lower() for tag in tags if tag is not None]
 
     # One tags x words matrix in a single C call; both minima below read it.
     # Per-pair Python calls, twice over, were most of a search's cost (#3033).
     matrix = process.cdist(
         d_tags, d_query_words, scorer=Levenshtein.normalized_distance, dtype=np.float64
-    ).tolist()
-    tag_dists = [min([1.0, *row]) for row in matrix]
-    # One entry per query word, repeats included: a repeated word counts twice.
-    query_dists = [
-        min([1.0, *(row[j] for row in matrix)]) for j in range(len(d_query_words))
-    ]
+    )
+    # Turned to one row per query word, so that Python handles few, long lists.
+    rows = matrix.T.tolist()
+    if d_query_words and d_tags:
+        # One entry per query word, repeats included: a repeated word counts twice.
+        query_dists = list(map(min, rows))
+        tag_dists = rows[0] if len(rows) == 1 else list(map(min, *rows))
+    else:
+        query_dists = [1.0] * len(d_query_words)
+        tag_dists = [1.0] * len(d_tags)
 
     tag_dists = sorted(tag_dists)
     best_k = min(5, len(tag_dists))
