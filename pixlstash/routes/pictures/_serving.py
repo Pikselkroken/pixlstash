@@ -13,7 +13,7 @@ lives here.
 
 import os
 import re
-from contextlib import ExitStack, nullcontext
+from contextlib import ExitStack
 from email.utils import formatdate
 from io import BytesIO
 from typing import BinaryIO, Callable, Iterator
@@ -27,6 +27,7 @@ from pixlstash.db_models import Picture
 from pixlstash.db_models.user import User
 from pixlstash.pixl_logging import get_logger
 from pixlstash.routes._helpers import content_disposition
+from pixlstash.utils.image_processing.colour_profile import convert_for_display
 from pixlstash.utils.image_processing.generation_data import strip_generation_data
 from pixlstash.utils.image_processing.image_utils import (
     ImageUtils,
@@ -105,18 +106,22 @@ def strip_shared_metadata(data: bytes, what: str) -> bytes:
 
 
 def derived_render(
-    source: str | BinaryIO,
+    picture_file: BinaryIO,
     fmt_lower: str,
     *,
     turn: bool,
     watermark: bytes | None,
     cache_path: str | None,
     transcode: bool = True,
+    source: str | None = None,
 ) -> tuple[bytes, str]:
-    """The picture at *source*, a path or a file open to read, encoded again,
-    turned upright if *turn* and with *watermark* drawn on it if given: the
-    render both the picture route and a share link send in place of the
-    stored file.
+    """The picture read from *picture_file* encoded again, turned upright if
+    *turn* and with *watermark* drawn on it if given: the render both the
+    picture route and a share link send in place of the stored file.
+
+    *picture_file* comes from ``Vault.open_picture`` or
+    ``Vault.open_contained_picture``, never the path by name, so a named pipe
+    in the picture's place cannot hold the request.
 
     With *transcode*, a format in :data:`BROWSER_TRANSCODED_FORMATS` comes out
     in the format it maps to, which browsers can show; every other format, and
@@ -125,12 +130,15 @@ def derived_render(
     type. Raises whatever Pillow raises for a file it
     cannot read or write; the caller answers 500.
 
+    *source* is the stored picture's path, for the log: the open file does not
+    always know it.
+
     With *cache_path* the bytes are also written there, for the next request
     to send as they are; a write that fails is logged and the render still
     returned.
     """
     transcode_to = BROWSER_TRANSCODED_FORMATS.get(fmt_lower) if transcode else None
-    with Image.open(source) as pil_img:
+    with Image.open(picture_file) as pil_img:
         # ComfyUI provenance rides in the PNG's text chunks
         # (`workflow` / `prompt`), and a PIL re-save drops every one
         # of them. This response is what "Save image as" hands the
@@ -172,13 +180,17 @@ def derived_render(
         out_fmt = transcode_to or source_format or fmt_lower.upper()
         if out_fmt.upper() in ("JPG", "JPEG"):
             out_fmt = "JPEG"
-            pil_img = pil_img.convert("RGB")
+            pil_img = convert_for_display(pil_img, source=source)
             save_kwargs = {"quality": 92}
         else:
             save_kwargs = {}
             if out_fmt.upper() == "PNG" and pil_img.mode not in PNG_WRITABLE_MODES:
                 has_alpha = "A" in pil_img.getbands()
-                pil_img = pil_img.convert("RGBA" if has_alpha else "RGB")
+                pil_img = convert_for_display(
+                    pil_img,
+                    "RGBA" if has_alpha else "RGB",
+                    source=source,
+                )
             if out_fmt.upper() == "PNG" and png_text:
                 png_info = PngInfo()
                 for text_key, text_value in png_text.items():
@@ -331,7 +343,9 @@ def register_routes(router, server):
         # folder. Anything else is a row that did not come from this library's
         # own writes, so the file is refused rather than streamed.
         try:
-            library_roots = server.vault.library_picture_roots()
+            reference_folders = server.vault.reference_folder_roots()
+            library_roots = (server.vault.image_root, *reference_folders)
+            refusal = server.vault.picture_link_refusal(file_path, reference_folders)
         except LibraryRootsUnavailable as exc:
             logger.warning(
                 "Refusing to serve picture id=%s: its folders could not be listed: %s",
@@ -347,6 +361,11 @@ def register_routes(router, server):
                 pic.id,
                 pic.file_path,
             )
+            raise HTTPException(
+                status_code=404, detail=f"File not found for picture id={pic.id}"
+            )
+        if refusal is not None:
+            logger.error("Refusing to serve picture id=%s: %s", pic.id, refusal)
             raise HTTPException(
                 status_code=404, detail=f"File not found for picture id={pic.id}"
             )
@@ -419,7 +438,7 @@ def register_routes(router, server):
                             "Cache-Control": "no-cache, must-revalidate",
                         },
                     )
-                with open(path, "rb") as fh:
+                with server.vault.open_picture(path) as fh:
                     data = _stripped(fh.read())
             except OSError as exc:
                 logger.error(
@@ -557,16 +576,17 @@ def register_routes(router, server):
             wm_cache_path = None
 
         if transcoded or apply_wm or needs_transpose:
-            opened = _open_shared() if shared else nullcontext(file_path)
+            opened = _open_shared() if shared else None
             try:
-                with opened as source:
+                with opened or server.vault.open_picture(file_path) as picture_file:
                     encoded_bytes, out_mime = derived_render(
-                        source,
+                        picture_file,
                         fmt_lower,
                         turn=needs_transpose,
                         watermark=wm_bytes,
                         cache_path=wm_cache_path,
                         transcode=transcoded,
+                        source=file_path,
                     )
             except Exception as exc:
                 logger.error(
