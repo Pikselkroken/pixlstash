@@ -788,7 +788,7 @@ def link_reference_set(
     return vault.db.run_task(_link_in_session, character_id, set_id, keep_cluster)
 
 
-def _training_set_in_session(session: Session, character_id: int) -> int | None:
+def _link_picked_cluster_in_session(session: Session, character_id: int) -> int | None:
     linked = linked_reference_set_id(session, character_id)
     if linked is not None:
         return linked
@@ -815,14 +815,48 @@ def _training_set_in_session(session: Session, character_id: int) -> int | None:
     return set_id
 
 
+def _unlinked_picks(session: Session) -> list[int]:
+    """The people with a picked cluster (rows) and no linked reference set."""
+    return list(
+        session.exec(
+            select(Character.id)
+            .where(Character.reference_set_link_id.is_(None))
+            .where(Character.id.in_(select(CharacterReferenceMember.character_id)))
+            .order_by(Character.id)
+        ).all()
+    )
+
+
+def link_picked_clusters(vault) -> int:
+    """Give each cluster picked before picks were kept as sets its set: once.
+
+    Called when a library opens, before background work starts, so the picked
+    cluster is the reference without a new pick and every reader, training
+    included, only reads. Returns how many people got their set.
+    """
+    linked = 0
+    for character_id in vault.db.run_immediate_read_task(_unlinked_picks):
+        try:
+            if vault.db.run_task(_link_picked_cluster_in_session, character_id):
+                linked += 1
+        except Exception as exc:
+            logger.error(
+                "Could not keep the reference cluster of character %s in a set; "
+                "it stays automatic for training until it is picked again: %s",
+                character_id,
+                exc,
+                exc_info=True,
+            )
+    return linked
+
+
 def reference_set_for_training(vault, character_id: int) -> int | None:
     """The set training uses as the person's reference; None while automatic.
 
-    A cluster picked before picks were kept as sets gets its set here, once,
-    the first time training asks: the picked cluster is the reference without
-    being picked again. On the vault's writer.
+    A read: an older cluster pick got its set when the library opened
+    (:func:`link_picked_clusters`).
     """
-    return vault.db.run_task(_training_set_in_session, character_id)
+    return vault.db.run_immediate_read_task(linked_reference_set_id, character_id)
 
 
 def most_central(rows: list, vector_of) -> list:
