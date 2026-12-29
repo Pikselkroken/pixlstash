@@ -36,6 +36,7 @@ from PIL import Image
 from pixlstash.pixl_logging import get_logger
 from pixlstash.studio_figures import swap
 from pixlstash.utils.image_processing.orientation import exif_transposed
+from pixlstash.utils.image_processing.pixel_depth import eight_bit
 from pixlstash.utils.insightface_model_utils import (
     DEFAULT_MODEL_PACK,
     ensure_model_pack_available,
@@ -680,7 +681,7 @@ def _skeleton(path: Path, near: list[list[float]] | None) -> dict:
     in that area's pixels."""
     pose = _pose_model()
     with Image.open(path) as src:
-        im = _own_area(exif_transposed(src).convert("RGB"), near)
+        im = _own_area(eight_bit(exif_transposed(src)).convert("RGB"), near)
     kp, sc = pose(
         np.asarray(im)[:, :, ::-1].copy(), bboxes=[[0, 0, im.width, im.height]]
     )
@@ -713,7 +714,9 @@ def _read_reference(
     hair, coat = None, None
     for key, path in paths.items():
         with Image.open(path) as src:
-            im = _own_area(exif_transposed(src).convert("RGB"), face_boxes.get(path))
+            im = _own_area(
+                eight_bit(exif_transposed(src)).convert("RGB"), face_boxes.get(path)
+            )
         orig_w = im.width
         if max(im.size) > 1600:
             im = im.resize(

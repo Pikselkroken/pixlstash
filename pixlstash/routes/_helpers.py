@@ -3,7 +3,7 @@
 from collections.abc import Iterator
 from contextlib import contextmanager
 from io import BytesIO
-from typing import Callable, Sequence
+from typing import BinaryIO, Callable, Sequence
 from urllib.parse import quote
 
 from fastapi import HTTPException, Request
@@ -17,6 +17,7 @@ from starlette.types import ASGIApp, Receive, Scope, Send
 
 from pixlstash.pixl_logging import get_logger
 from pixlstash.utils.image_processing.orientation import exif_transposed
+from pixlstash.utils.image_processing.pixel_depth import eight_bit
 from pixlstash.utils.service.filter_helpers import is_resource_scoped_request
 from pixlstash.db_models import (
     Character,
@@ -27,6 +28,7 @@ from pixlstash.db_models import (
     PictureSetProjectMember,
 )
 from pixlstash.services.model_mover import SHELF_IO_LOCK
+from pixlstash.utils.path_utils import LibraryRootsUnavailable
 
 
 @contextmanager
@@ -203,7 +205,7 @@ def open_search_image(
             ),
         )
     try:
-        rgb = probe.convert("RGB")
+        rgb = eight_bit(probe).convert("RGB")
     except Exception as exc:
         _search_logger.warning(
             "similarity search: could not decode uploaded image %d (%s bytes): %s",
@@ -399,15 +401,40 @@ async def read_json_object(request: Request) -> dict:
 
 
 def picture_path_for(vault, request: Request, stored_path: str | None) -> str | None:
-    """The path a route may read a stored picture from for *request*, or ``None``.
+    """The path of a stored picture that *request* may read, or ``None``.
 
     The owner reads through links (:meth:`Vault.library_picture_path`); a share
     link's recipient only when every link in the path stays inside the library
-    (:meth:`Vault.contained_picture_path`).
+    (:meth:`Vault.contained_picture_path`). To read the file, use
+    :func:`open_picture_for`: a file can be replaced after its path was checked.
     """
     if is_resource_scoped_request(request):
         return vault.contained_picture_path(stored_path)
     return vault.library_picture_path(stored_path)
+
+
+def open_picture_for(
+    vault, request: Request | None, stored_path: str | None
+) -> BinaryIO:
+    """Open a stored picture for *request*, under the same rule as
+    :func:`picture_path_for`; ``None`` is one of the owner's own reads.
+
+    The file is checked as it is opened. Everything the route reads from the
+    picture comes from this handle: a path opened again may lead to another file.
+
+    Raises:
+        OSError: The picture is refused, is not a regular file or cannot be
+            opened.
+    """
+    try:
+        if request is not None and is_resource_scoped_request(request):
+            return vault.open_contained_picture(stored_path)
+        path = vault.library_picture_path(stored_path)
+        if path is None:
+            raise FileNotFoundError(f"{stored_path} is not a picture of this library")
+        return vault.open_picture(path)
+    except LibraryRootsUnavailable as exc:
+        raise OSError(f"the library's folders could not be listed: {exc}") from exc
 
 
 def content_disposition(disposition: str, filename: str) -> str:
