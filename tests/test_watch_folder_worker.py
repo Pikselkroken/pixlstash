@@ -1695,6 +1695,36 @@ def test_a_watch_folder_is_walked_at_the_path_that_was_checked(tmp_path, monkeyp
     ]
 
 
+@pytest.mark.skipif(sys.platform != "linux", reason="needs a non-UTF-8 file name")
+def test_a_name_that_cannot_be_stored_is_left_out_of_a_watch_folder(
+    tmp_path, monkeypatch, caplog
+):
+    """A file or folder whose name is not UTF-8 cannot be stored. Wrong if it is
+    offered for import, if the files beside it are not, or if it is logged on
+    every scan rather than once."""
+    (tmp_path / "picture.png").write_bytes(b"png")
+    raw = os.fsencode(tmp_path)
+    (Path(os.fsdecode(os.path.join(raw, b"caf\xe9.png")))).write_bytes(b"png")
+    odd_dir = os.path.join(raw, b"\xe9t\xe9")
+    os.mkdir(odd_dir)
+    Path(os.fsdecode(os.path.join(odd_dir, b"inside.png"))).write_bytes(b"png")
+    finder = missing_watch_folder_import_finder.MissingWatchFolderImportFinder(None)
+    monkeypatch.setattr(finder, "SETTLE_SECONDS", 0)
+    monkeypatch.setattr(finder, "_persist_db_last_checked", lambda updates: None)
+    rows = [ImportFolder(id=1, folder=str(tmp_path), label="odd")]
+
+    with caplog.at_level(logging.WARNING):
+        finder._find_task_from_db(rows)
+        task = finder._find_task_from_db(rows)
+        finder._find_task_from_db(rows)
+
+    assert [c["file_path"] for c in task._candidate_files] == [
+        os.path.join(os.path.realpath(tmp_path), "picture.png")
+    ]
+    said = [r for r in caplog.records if "cannot be stored" in r.getMessage()]
+    assert len(said) == 1, said
+
+
 def test_a_watch_folder_that_leads_into_the_library_is_not_scanned(
     tmp_path, monkeypatch
 ):
