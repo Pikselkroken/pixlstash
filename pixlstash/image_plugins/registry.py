@@ -34,6 +34,8 @@ class ImagePluginManager:
         self.user_dir = user_dir
         self._plugins: dict[str, ImagePlugin] = {}
         self._errors: list[PluginLoadError] = []
+        # State of the files the last load read; None when one did not load.
+        self._loaded_files: list[tuple[str, int, int]] | None = None
         self._lock = Lock()
 
     def plugin_dirs(self) -> list[tuple[str, str]]:
@@ -42,61 +44,21 @@ class ImagePluginManager:
             ("built_in", self.built_in_dir),
         ]
 
-    def reload(self) -> None:
+    def refresh(self) -> None:
+        """Reload when a plugin file was added, changed or removed.
+
+        For the list of plugins, which the app reads each time a Filters menu
+        opens. A plugin that did not load is tried again each time: the package
+        it needs may be there now, and that changes no plugin file.
+        """
         with self._lock:
-            # `pixlstash plugins install` runs in another process, so the
-            # packages it added are not on this one's sys.path yet.
-            activate_packages()
-            self._plugins = {}
-            self._errors = []
-            # name -> (source, path) of the file that claimed it, so a later
-            # collision can name the *claiming* file rather than itself.
-            origins: dict[str, tuple[str, str]] = {}
-            logger.info("User image plugins directory: %s", self.user_dir)
-            for source, folder in self.plugin_dirs():
-                if not os.path.isdir(folder):
-                    continue
-                for entry in sorted(os.listdir(folder)):
-                    if not entry.endswith(".py"):
-                        continue
-                    if entry in IGNORED_PLUGIN_FILES:
-                        continue
-                    path = os.path.join(folder, entry)
-                    loaded = self._load_plugin_from_path(path)
-                    if loaded is None:
-                        continue
-                    plugin_name, plugin = loaded
-                    if not plugin_name:
-                        self._errors.append(
-                            PluginLoadError(
-                                file=path,
-                                message="Plugin missing non-empty name",
-                            )
-                        )
-                        continue
-                    if plugin_name in self._plugins:
-                        claimed_by, claimed_path = origins[plugin_name]
-                        if source == "built_in" and claimed_by == "user":
-                            # User directories are walked first, so a shadowed
-                            # built-in arrives second and used to be logged as
-                            # "the duplicate" - pointing at the file that lost,
-                            # not the one that took over. Name the user file.
-                            message = (
-                                f"Replaces the built-in image plugin '{plugin_name}'"
-                            )
-                            self._errors.append(
-                                PluginLoadError(file=claimed_path, message=message)
-                            )
-                            logger.warning("%s (%s)", message, claimed_path)
-                        else:
-                            logger.warning(
-                                "Ignoring duplicate plugin name '%s' from %s",
-                                plugin_name,
-                                path,
-                            )
-                        continue
-                    self._plugins[plugin_name] = plugin
-                    origins[plugin_name] = (source, path)
+            if self._loaded_files is None or self._loaded_files != self._file_states():
+                self._load()
+
+    def reload(self) -> None:
+        """Import every plugin file again."""
+        with self._lock:
+            self._load()
 
     def list_plugins(self) -> list[dict[str, Any]]:
         with self._lock:
@@ -115,6 +77,80 @@ class ImagePluginManager:
             return None
         with self._lock:
             return self._plugins.get(name)
+
+    def _plugin_files(self) -> list[tuple[str, str]]:
+        """Return the source and path of every plugin file, in load order."""
+        return [
+            (source, os.path.join(folder, entry))
+            for source, folder in self.plugin_dirs()
+            if os.path.isdir(folder)
+            for entry in sorted(os.listdir(folder))
+            if entry.endswith(".py") and entry not in IGNORED_PLUGIN_FILES
+        ]
+
+    def _file_states(self) -> list[tuple[str, int, int]] | None:
+        """Return path, change time and size of every plugin file.
+
+        ``None`` when one cannot be read, so the next refresh loads again.
+        """
+        states = []
+        for _source, path in self._plugin_files():
+            try:
+                stat = os.stat(path)
+            except OSError as exc:
+                logger.warning("Could not read image plugin %s: %s", path, exc)
+                return None
+            states.append((path, stat.st_mtime_ns, stat.st_size))
+        return states
+
+    def _load(self) -> None:
+        """Import every plugin file; the caller holds the lock."""
+        # `pixlstash plugins install` runs in another process, so the
+        # packages it added are not on this one's sys.path yet.
+        activate_packages()
+        self._plugins = {}
+        self._errors = []
+        # Read before the files are, so that one saved meanwhile loads again.
+        self._loaded_files = self._file_states()
+        # name -> (source, path) of the file that claimed it, so a later
+        # collision can name the *claiming* file rather than itself.
+        origins: dict[str, tuple[str, str]] = {}
+        logger.info("User image plugins directory: %s", self.user_dir)
+        for source, path in self._plugin_files():
+            loaded = self._load_plugin_from_path(path)
+            if loaded is None:
+                self._loaded_files = None
+                continue
+            plugin_name, plugin = loaded
+            if not plugin_name:
+                self._errors.append(
+                    PluginLoadError(
+                        file=path,
+                        message="Plugin missing non-empty name",
+                    )
+                )
+                continue
+            if plugin_name in self._plugins:
+                claimed_by, claimed_path = origins[plugin_name]
+                if source == "built_in" and claimed_by == "user":
+                    # User directories are walked first, so a shadowed
+                    # built-in arrives second and used to be logged as
+                    # "the duplicate" - pointing at the file that lost,
+                    # not the one that took over. Name the user file.
+                    message = f"Replaces the built-in image plugin '{plugin_name}'"
+                    self._errors.append(
+                        PluginLoadError(file=claimed_path, message=message)
+                    )
+                    logger.warning("%s (%s)", message, claimed_path)
+                else:
+                    logger.warning(
+                        "Ignoring duplicate plugin name '%s' from %s",
+                        plugin_name,
+                        path,
+                    )
+                continue
+            self._plugins[plugin_name] = plugin
+            origins[plugin_name] = (source, path)
 
     def _load_plugin_from_path(self, path: str) -> tuple[str, ImagePlugin] | None:
         module = self._load_module(path)

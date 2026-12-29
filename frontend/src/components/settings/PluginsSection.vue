@@ -253,7 +253,7 @@ const STEP_LABELS = {
   fetching: "Downloading…",
   resolving: "Checking packages…",
   installing_plugin: "Installing…",
-  installing_packages: "Installing packages…",
+  installing_packages: "Installing packages… This can take a long time.",
 };
 
 const desktop = typeof window !== "undefined" ? window.pixlstashDesktop : null;

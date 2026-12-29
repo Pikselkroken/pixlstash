@@ -2461,10 +2461,12 @@ on the same `plugin_install` steps. There is no second installer.
   no WebSocket event: the install is hub-level and `vault.notify` is bound to a
   library, the same reason `POST /studio/figures/install` polls.
 - **Which kinds load without a restart.** An image filter loads at once:
-  `GET /pictures/plugins` calls `ImagePluginManager.reload()`, which rescans
-  the user folder. The grid reads that list each time a menu that offers
-  *Filters…* opens, so a filter shows there however its install ended, even
-  with the pane closed. A captioning plugin needs a restart, because
+  `GET /pictures/plugins` calls `ImagePluginManager.refresh()`, which imports
+  the plugins again only when a plugin file was added, changed or removed since
+  the last load, or when one did not load. The grid reads that list each time a
+  menu that offers *Filters…* opens, so a filter shows there however its install
+  ended, even with the pane closed or from the CLI. Running a plugin still
+  calls `reload()`. A captioning plugin needs a restart, because
   `TaggerPluginManager` discovers user plugins at start-up only and its
   `reload()` rebuilds the instances it already has. A replaced package also
   needs one, since the old copy stays imported. So does a package that is new
@@ -2507,6 +2509,9 @@ on the same `plugin_install` steps. There is no second installer.
   versions see what earlier plugins added there; and it refuses a plan that moves a package the app ships (one
   not in those folders), because that copy would still win. A package an earlier
   plugin put there can be replaced.
+  Nothing removes these folders, also not when a plugin is uninstalled: another
+  plugin may import from the same one. A folder that no plugin uses any more
+  stays on disk and on `sys.path`, behind the app's own packages.
 - **Reinstalling is not offered.** The pane shows *Install* only for a plugin
   that is not installed. If the list was out of date, `check_destination` raises
   `AlreadyInstalled` and the service answers in the pane's words instead of

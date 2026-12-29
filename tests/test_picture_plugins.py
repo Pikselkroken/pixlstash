@@ -9,7 +9,7 @@ import cv2
 import numpy as np
 import pytest
 from pathlib import Path
-from types import SimpleNamespace
+from types import ModuleType, SimpleNamespace
 
 from datetime import datetime, timezone
 from io import BytesIO
@@ -2478,6 +2478,82 @@ def test_pixelate_debug_output_goes_to_a_folder_only_its_owner_can_read(
             # Windows synthesises st_mode (0o777 for any folder); its ACL is
             # not visible here.
             assert os.stat(folder).st_mode & 0o077 == 0
+
+
+def test_the_plugin_list_imports_the_plugins_again_only_after_a_change(
+    tmp_path, monkeypatch
+):
+    """The app reads the list each time a Filters menu opens."""
+    manager = _manager(str(tmp_path))
+    monkeypatch.setattr(plugin_service, "get_image_plugin_manager", lambda: manager)
+    imports = []
+    monkeypatch.setattr(sys, "zz_plugin_imports", imports, raising=False)
+    source = """
+import sys
+
+from pixlstash.image_plugins.base import ImagePlugin
+
+sys.zz_plugin_imports.append("{name}")
+
+
+class Example(ImagePlugin):
+    name = "{name}"
+
+    def parameter_schema(self):
+        return []
+
+    def run(self, images, parameters=None, **kwargs):
+        return images
+"""
+
+    def listed():
+        imports.clear()
+        plugins = plugin_service.list_plugins(None)["plugins"]
+        return [plugin["name"] for plugin in plugins], list(imports)
+
+    user = str(tmp_path / "user")
+    _write(user, "one.py", source.format(name="one"))
+    assert listed() == (["one"], ["one"])
+    assert listed() == (["one"], [])
+
+    # As the CLI does it, from another process.
+    _write(user, "two.py", source.format(name="two"))
+    assert listed() == (["one", "two"], ["one", "two"])
+    _write(user, "two.py", source.format(name="second"))
+    assert listed() == (["one", "second"], ["one", "second"])
+    os.remove(os.path.join(user, "two.py"))
+    assert listed() == (["one"], ["one"])
+    assert listed() == (["one"], [])
+
+
+def test_the_plugin_list_tries_a_plugin_that_did_not_load_again(tmp_path, monkeypatch):
+    """The package it needs can arrive without a change to the plugin's file."""
+    manager = _manager(str(tmp_path))
+    monkeypatch.setattr(plugin_service, "get_image_plugin_manager", lambda: manager)
+    _write(
+        str(tmp_path / "user"),
+        "needy.py",
+        """
+import zz_late_package
+
+from pixlstash.image_plugins.base import ImagePlugin
+
+
+class Needy(ImagePlugin):
+    name = "needy"
+
+    def parameter_schema(self):
+        return []
+
+    def run(self, images, parameters=None, **kwargs):
+        return images
+""",
+    )
+    assert plugin_service.list_plugins(None) == {"plugins": []}
+
+    monkeypatch.setitem(sys.modules, "zz_late_package", ModuleType("zz_late_package"))
+    plugins = plugin_service.list_plugins(None)["plugins"]
+    assert [plugin["name"] for plugin in plugins] == ["needy"]
 
 
 def test_a_plugin_run_loads_its_plugin_off_the_event_loop(monkeypatch):
