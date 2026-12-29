@@ -197,6 +197,7 @@ class WorkPlanner:
                 revoke_removed=revoke_share_links,
                 reference_folder_roots=reference_folder_roots,
                 reference_folder_mount_points=reference_folder_mount_points,
+                path_mapper=effective_path_mapper,
             ),
             TaskType.SNAPSHOT_IDENTITY_SCRUB: MissingSnapshotIdentityScrubFinder(
                 database=database,
