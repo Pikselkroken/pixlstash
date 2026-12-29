@@ -41,6 +41,7 @@ from __future__ import annotations
 import logging
 import re
 
+from pixlstash.pixl_logging import setting_for_log
 from pixlstash.services.workflow_hash import (
     _MAX_INLINED_NODES,
     UI_PASSTHROUGH_CLASSES,
@@ -866,8 +867,8 @@ class _Converter:
         holds = _TYPE_HOLDS.get(type_field) if isinstance(type_field, str) else None
         if holds is not None and not holds(literal.value):
             self.problems.append(
-                f"{where} has {literal.value!r} from a {_PRIMITIVE_NODE} where "
-                f"its {name!r} input takes a {type_field}"
+                f"{where} has {setting_for_log(literal.value)} from a "
+                f"{_PRIMITIVE_NODE} where its {name!r} input takes a {type_field}"
             )
             return None
         return _prompt_value(literal.value)
@@ -984,9 +985,9 @@ class _Converter:
             value = positional[at]
             if not (isinstance(value, str) and value in _CONTROL_VALUES):
                 self.problems.append(
-                    f"{where} has {value!r} where the editor keeps the control "
-                    f"for its {name!r}, so its widget values do not line up "
-                    "with the node this ComfyUI has"
+                    f"{where} has {setting_for_log(value)} where the editor "
+                    f"keeps the control for its {name!r}, so its widget values do "
+                    "not line up with the node this ComfyUI has"
                 )
                 return None
         return 1
@@ -1143,9 +1144,9 @@ class _Converter:
                 )
                 if holds is not None and not holds(value):
                     self.problems.append(
-                        f"{where} has {value!r} where its {name!r} input takes "
-                        f"a {type_field}, so its widget values do not line up "
-                        "with the node this ComfyUI has"
+                        f"{where} has {setting_for_log(value)} where its {name!r} "
+                        f"input takes a {type_field}, so its widget values do not "
+                        "line up with the node this ComfyUI has"
                     )
                     return None
                 inputs[name] = _prompt_value(value)
@@ -1225,9 +1226,9 @@ class _Converter:
                 break
             if not holds(positional[consumed]):
                 self.problems.append(
-                    f"{where} has {positional[consumed]!r} where the editor keeps "
-                    "a widget of its own, so its widget values do not line up "
-                    "with the node this ComfyUI has"
+                    f"{where} has {setting_for_log(positional[consumed])} where "
+                    "the editor keeps a widget of its own, so its widget values do "
+                    "not line up with the node this ComfyUI has"
                 )
                 return None
             consumed += 1

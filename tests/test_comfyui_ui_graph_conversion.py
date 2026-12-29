@@ -14,6 +14,7 @@ widget arrays this does not account for - each named in the report rather than
 papered over.
 """
 
+import logging
 from copy import deepcopy
 
 import pytest
@@ -802,9 +803,9 @@ class TestItRefusesRatherThanGuesses:
         prompt, problems = convert_ui_graph_to_api(graph, OBJECT_INFO)
         assert prompt is None
         assert problems == [
-            "KSampler (node 3) has 'extra' where its 'steps' input takes a "
-            "INT, so its widget values do not line up with the node this "
-            "ComfyUI has"
+            "KSampler (node 3) has text of 5 characters where its 'steps' "
+            "input takes a INT, so its widget values do not line up with the "
+            "node this ComfyUI has"
         ]
 
     def test_an_unexplained_widget_value_stops_it(self):
@@ -1914,7 +1915,7 @@ class TestPrimitiveNode:
         graph = _graph([_primitive(12), _encoder()], [[1, 9, 0, 6, 1, "STRING"]])
         prompt, problems = convert_ui_graph_to_api(graph, OBJECT_INFO)
         assert prompt is None
-        assert any("takes a STRING" in p for p in problems)
+        assert any("has 12 from a" in p and "takes a STRING" in p for p in problems)
 
     def test_one_with_no_value_is_refused_and_says_so(self):
         """Refused by name: a None value would otherwise end the conversion
@@ -1953,6 +1954,56 @@ class TestPrimitiveNode:
         prompt, problems = convert_ui_graph_to_api(graph, OBJECT_INFO)
         assert prompt is None
         assert any("no such widget for it to fill" in p for p in problems)
+
+
+@pytest.mark.parametrize(
+    "graph",
+    [
+        pytest.param(
+            _graph(
+                [
+                    _primitive("a private cat"),
+                    _node(
+                        3,
+                        "KSampler",
+                        inputs=[
+                            {
+                                "name": "steps",
+                                "type": "INT",
+                                "link": 1,
+                                "widget": {"name": "steps"},
+                            }
+                        ],
+                        widgets=[1, "fixed", 20, 7.5],
+                    ),
+                ],
+                [[1, 9, 0, 3, 0, "INT"]],
+            ),
+            id="primitive",
+        ),
+        pytest.param(
+            _graph(
+                [_node(1, "PackSampler", widgets=[7, "a private cat", 20])],
+                [],
+            ),
+            id="seed control",
+        ),
+        pytest.param(
+            _graph([_node(1, "LoadImage", widgets=["a.png", "a private cat"])], []),
+            id="editor widget",
+        ),
+    ],
+)
+def test_text_where_another_value_belongs_is_named_by_its_length(graph, caplog):
+    """The problems are logged, and the text may be a prompt."""
+    caplog.set_level(logging.INFO)
+    prompt, problems = convert_ui_graph_to_api(
+        graph, {**OBJECT_INFO, **SEED_OBJECT_INFO}
+    )
+    assert prompt is None
+    assert any("has text of 13 characters" in p for p in problems)
+    assert problems[0] in caplog.text
+    assert "a private cat" not in "".join(problems) + caplog.text
 
 
 # ---------------------------------------------------------------------------

@@ -132,7 +132,7 @@ from pixlstash.hub.workflows import (
     recipes_for_topology,
     unvouched_model_values,
 )
-from pixlstash.pixl_logging import get_logger
+from pixlstash.pixl_logging import get_logger, setting_for_log
 from pixlstash.routes._helpers import require_hub
 from pixlstash.services.a1111_recipe import reduce_a1111
 from pixlstash.services.comfyui_recipe_service import (
@@ -15794,11 +15794,11 @@ def create_router(server) -> APIRouter:
         for d, now in changed:
             logger.info(
                 "[workflows] Workflow %s: the graph saved over it changes %s "
-                "from %r to %r%s.",
+                "from %s to %s%s.",
                 workflow_id,
                 d.label,
-                d.value,
-                now,
+                setting_for_log(d.value),
+                setting_for_log(now),
                 ", over the value typed for it" if d.provenance == EDITED else "",
             )
 

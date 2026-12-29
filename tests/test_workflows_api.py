@@ -29220,11 +29220,11 @@ def test_a_graph_read_with_the_waiting_changes_clears_them(saving):
     assert _changes(saving, saving.manual)["count"] == 0
 
 
-def _with_steps(env, name, steps=20):
+def _with_steps(env, name, steps=20, **inputs):
     """A manual workflow that is CHAIN_DOCUMENT with a step count, and the
     address of that parameter."""
     graph = json.loads(json.dumps(CHAIN_DOCUMENT))
-    graph["3"]["inputs"]["steps"] = steps
+    graph["3"]["inputs"].update(steps=steps, **inputs)
     manual = workflows_routes.store_manual_workflow(
         env.server.hub, name, graph, "import"
     )
@@ -29241,7 +29241,9 @@ def _opened(env, workflow_id, **params) -> dict:
     return r.json()
 
 
-def test_a_parameter_changed_in_a_saved_graph_is_the_workflows_from_then_on(saving):
+def test_a_parameter_changed_in_a_saved_graph_is_the_workflows_from_then_on(
+    saving, caplog
+):
     """Ctrl+S in ComfyUI means one thing: the canvas is the workflow.
 
     Wrong if the next run still uses the value typed in PixlStash (the edit
@@ -29266,11 +29268,21 @@ def test_a_parameter_changed_in_a_saved_graph_is_the_workflows_from_then_on(savi
     assert _run(saving, workflow_id=manual)["3"]["inputs"]["steps"] == 30
 
     # A parameter nobody typed is named the same way.
-    plain, _steps = _with_steps(saving, "Steps read")
+    plain, _steps = _with_steps(saving, "Steps read", sampler_name="euler")
     graph = _opened(saving, plain)["workflow"]
     graph["3"]["inputs"]["steps"] = 12
-    r = _put_graph(saving, plain, graph)
-    assert [(c["was"], c["now"]) for c in r.json()["parameters"]] == [(20, 12)]
+    # Text among them may be a prompt: the log gives its length, the answer it.
+    graph["3"]["inputs"]["sampler_name"] = "a very private portrait"
+    caplog.clear()
+    with caplog.at_level(logging.INFO, logger=workflows_routes.logger.name):
+        r = _put_graph(saving, plain, graph)
+    assert {(c["was"], c["now"]) for c in r.json()["parameters"]} == {
+        (20, 12),
+        ("euler", "a very private portrait"),
+    }
+    assert "from 20 to 12" in caplog.text
+    assert "from text of 5 characters to text of 23 characters" in caplog.text
+    assert "a very private portrait" not in caplog.text
 
 
 def test_a_saved_graph_leaves_the_workflow_its_prompt_and_seed(saving):
