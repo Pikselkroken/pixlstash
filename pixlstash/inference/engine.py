@@ -5,6 +5,7 @@ from __future__ import annotations
 import os
 import threading
 from contextlib import contextmanager
+from functools import cached_property
 from typing import TYPE_CHECKING, Callable, Iterator
 
 from pixlstash.inference.cpu_query_encoders import (
@@ -270,9 +271,13 @@ class InferenceEngine:
 
         return DescriptionWorkflow(engine=self, image_root=self.image_root)
 
-    @property
+    @cached_property
     def text_embedding_workflow(self) -> "TextEmbeddingWorkflow":
-        """Return a :class:`TextEmbeddingWorkflow` bound to this engine."""
+        """The :class:`TextEmbeddingWorkflow` bound to this engine.
+
+        One for the engine's lifetime, because it keeps the vectors of the
+        latest search texts.
+        """
         from pixlstash.inference.workflows.text_embedding import TextEmbeddingWorkflow
 
         return TextEmbeddingWorkflow(engine=self)

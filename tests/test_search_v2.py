@@ -24,8 +24,8 @@ from pixlstash.database import (
     prompt_text_match,
 )
 from pixlstash.db_models import Picture, SortMechanism, Tag
+from pixlstash.inference.engine import InferenceEngine
 from pixlstash.inference.workflows import text_embedding
-from pixlstash.inference.workflows.text_embedding import TextEmbeddingWorkflow
 from pixlstash.search import tag_rows, text_index, vector_cache
 from pixlstash.search.changes import changed_since, hold_snapshot, latest_change
 from pixlstash.search.counts import counted_thing, description_counts, label_counts
@@ -1233,7 +1233,7 @@ class Encoder:
 
 @pytest.fixture
 def encoders():
-    """A workflow over a pretend CLIP and SBERT service, one search at a time."""
+    """An engine over a pretend CLIP and SBERT service, asked as the vault does."""
 
     class Sentences(Encoder):
         pass
@@ -1245,49 +1245,53 @@ def encoders():
         with lock:
             yield clip, sbert
 
-    engine = SimpleNamespace(query_services=query_services)
-    return TextEmbeddingWorkflow(engine), clip, sbert
+    engine = InferenceEngine.__new__(InferenceEngine)
+    engine.query_services = query_services
+
+    def query_vectors(query, **options):
+        return engine.text_embedding_workflow.query_vectors(query, **options)
+
+    return query_vectors, clip, sbert
 
 
 def test_a_repeated_search_runs_no_model(encoders):
-    workflow, clip, sbert = encoders
+    query_vectors, clip, sbert = encoders
     threads = [
-        threading.Thread(target=workflow.query_vectors, args=("Red Car",))
-        for _ in range(8)
+        threading.Thread(target=query_vectors, args=("Red Car",)) for _ in range(8)
     ]
     for thread in threads:
         thread.start()
     for thread in threads:
         thread.join()
     assert (clip.asked, sbert.asked) == (["Red Car"], ["red car"])
-    for kept in workflow.query_vectors("Red Car"):
+    for kept in query_vectors("Red Car"):
         with pytest.raises(ValueError):
             kept[0] = 5
 
 
 def test_a_failed_vector_is_asked_for_again(encoders):
-    workflow, clip, _ = encoders
+    query_vectors, clip, _ = encoders
     clip.answer = None
-    assert workflow.query_vectors("cat")[1] is None
+    assert query_vectors("cat")[1] is None
     clip.answer = np.zeros(3)
-    assert workflow.query_vectors("cat")[1] is not None
+    assert query_vectors("cat")[1] is not None
     assert clip.asked == ["cat", "cat"]
 
 
 def test_a_vector_belongs_to_its_device(encoders):
-    workflow, clip, _ = encoders
-    workflow.query_vectors("cat")
+    query_vectors, clip, _ = encoders
+    query_vectors("cat")
     clip.device = "cpu"
-    workflow.query_vectors("cat")
+    query_vectors("cat")
     assert clip.asked == ["cat", "cat"]
 
 
 def test_only_what_is_needed_is_made_and_kept(encoders, monkeypatch):
     monkeypatch.setattr(text_embedding, "QUERY_VECTORS_KEPT", 2)
-    workflow, clip, sbert = encoders
-    assert workflow.query_vectors("  ") == (None, None)
+    query_vectors, clip, sbert = encoders
+    assert query_vectors("  ") == (None, None)
     for query in ("a", "b", "a", "c", "a", "b"):
-        assert workflow.query_vectors(query, sentence=False)[0] is None
+        assert query_vectors(query, sentence=False)[0] is None
     assert sbert.asked == []
     assert clip.asked == ["a", "b", "c", "b"]
 
