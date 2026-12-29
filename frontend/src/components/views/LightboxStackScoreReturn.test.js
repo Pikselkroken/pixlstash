@@ -255,6 +255,45 @@ describe("Lightbox rating and heart survive an undo of a delete", () => {
   });
 });
 
+// A removal made elsewhere reaches the lightbox with every id it removed,
+// including pictures this sequence never held.
+describe("Lightbox removal of pictures it does not hold", () => {
+  it("changes nothing, and an undo of a delete made here still lands", async () => {
+    const wrapper = await openOn(1, [1, 2, 3].map((id) => ({ id, tags: [] })));
+    const order = () => strip(wrapper).props("items").map((item) => item.id);
+    wrapper.vm.removePictures([2]);
+    expect(wrapper.vm.removePictures([42])).toBe(true);
+    await flush();
+    expect(order()).toEqual([1, 3]);
+    expect(wrapper.vm.currentPicture().id).toBe(1);
+
+    useOperationStore().lastRestore = { ids: [2] };
+    await flush();
+    expect(order()).toEqual([1, 2, 3]);
+    expect(wrapper.vm.currentPicture().id).toBe(2);
+  });
+
+  // Two deletes made elsewhere can arrive as one removal; undoing one of them
+  // must not bring back the other, which is still in the Scrapheap.
+  it("an undo of one of two removals arriving together brings back only its own", async () => {
+    const wrapper = await openOn(1, [1, 2, 3, 4].map((id) => ({ id, tags: [] })));
+    const order = () => strip(wrapper).props("items").map((item) => item.id);
+    wrapper.vm.removePictures([2, 3]);
+    await flush();
+    expect(order()).toEqual([1, 4]);
+
+    useOperationStore().lastRestore = { ids: [3] };
+    await flush();
+    expect(order()).toEqual([1, 3, 4]);
+    expect(wrapper.vm.currentPicture().id).toBe(3);
+
+    useOperationStore().lastRestore = { ids: [2] };
+    await flush();
+    expect(order()).toEqual([1, 2, 3, 4]);
+    expect(wrapper.vm.currentPicture().id).toBe(2);
+  });
+});
+
 describe("rapid filmstrip deletes", () => {
   it("steps twice before confirmation and restores a refused picture in place", async () => {
     const wrapper = await openOn(1, [1, 2, 3].map((id) => ({ id, tags: [] })));

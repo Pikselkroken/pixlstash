@@ -22,6 +22,8 @@ vi.mock("../../utils/apiClient", async () => {
     },
     // The grid store reads it when it starts.
     isReadOnly: ref(false),
+    // The entity list store registers with it when it starts.
+    onSessionReset: () => () => {},
   };
 });
 

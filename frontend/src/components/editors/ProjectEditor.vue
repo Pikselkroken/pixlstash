@@ -6,6 +6,7 @@ import {
   deleteProject as deleteProjectRequest,
 } from "../../api/projects";
 import { useConfirm } from "../../composables/useConfirm";
+import { useEntityListsStore } from "../../stores/useEntityListsStore";
 import { useNoticeStore } from "../../stores/useNoticeStore";
 import AppDialog from "../widgets/AppDialog.vue";
 import AppButton from "../widgets/AppButton.vue";
@@ -29,6 +30,7 @@ const emit = defineEmits(["close", "saved", "deleted"]);
 // central notice (a no-op on screen until the notice host lands).
 const { confirm } = useConfirm();
 const noticeStore = useNoticeStore();
+const entityLists = useEntityListsStore();
 
 const name = ref("");
 const description = ref("");
@@ -65,8 +67,16 @@ async function save() {
   error.value = null;
   try {
     if (props.project?.id) {
-      // An emptied description goes as "": the server reads null as unchanged.
-      await updateProject(props.project.id, changedFields(opened, fields()));
+      const saved = await updateProject(
+        props.project.id,
+        // An emptied description goes as "": the server reads null as unchanged.
+        changedFields(opened, fields()),
+      );
+      // Not the whole row: this answer carries no picture count.
+      entityLists.noteSaved("projects", saved.id, {
+        name: saved.name,
+        description: saved.description,
+      });
       emit("saved", null);
     } else {
       const created = await createProject(
