@@ -778,3 +778,69 @@ def test_a_failure_with_no_info_line_says_the_logs_last_line(work, vast, monkeyp
     runner.run(work["config"])
     status, info = _job_row(work)
     assert status == "error" and "step 10" in info
+
+
+def test_an_http_error_while_setting_up_ends_the_run_at_once(work, vast, monkeypatch):
+    class Refusing(FakeToolkit):
+        uploads = 0
+
+        def upload(self, dataset, paths):
+            Refusing.uploads += 1
+            raise runner.requests.HTTPError("test-413-too-large")
+
+    monkeypatch.setattr(runner, "Toolkit", Refusing)
+    monkeypatch.setattr(runner, "_connect", lambda *a: FakeTunnel())
+    monkeypatch.setattr(
+        vast_ai, "instance", lambda key, i: {"actual_status": "running"}
+    )
+    monkeypatch.setattr(runner, "RECONNECT_WAIT_S", 0)
+    assert runner.run(work["config"]) == 1
+    # Not repeated while the machine bills: tried once, then destroyed.
+    assert Refusing.uploads == 1
+    assert vast["destroyed"] == [7]
+
+
+def test_a_restart_while_setting_up_is_no_finished_run(work, vast, away, monkeypatch):
+    class Dropping(FakeToolkit):
+        drops = 1
+        polled = 0
+
+        def upload(self, dataset, paths):
+            if Dropping.drops:
+                Dropping.drops -= 1
+                raise runner.requests.ConnectionError("test-laptop-asleep")
+            super().upload(dataset, paths)
+
+        def get(self, path, **params):
+            if path == "/api/jobs":
+                Dropping.polled += 1
+            return super().get(path, **params)
+
+    # Away past the idle timeout: the watchdog stopped the machine.
+    away["machine"].update(actual_status="stopped", intended_status="stopped")
+    monkeypatch.setattr(runner, "Toolkit", Dropping)
+    monkeypatch.setattr(runner, "RECONNECT_WAIT_S", 0)
+    assert runner.run(work["config"]) == 0
+    assert away["started"] == [7]
+    # The job just started is followed, not collected as a stopped run.
+    assert Dropping.polled >= 1
+    assert _job_row(work) == ("completed", "Completed")
+
+
+def test_a_checkpoint_not_downloadable_yet_is_fetched_again(work, vast, monkeypatch):
+    class Late(CatchUpToolkit):
+        refused = 1
+
+        def download(self, remote_path, local_path):
+            if remote_path.endswith("_000000250.safetensors") and Late.refused:
+                Late.refused -= 1
+                raise runner.requests.HTTPError("test-not-there-yet")
+            super().download(remote_path, local_path)
+
+    monkeypatch.setattr(runner, "Toolkit", Late)
+    monkeypatch.setattr(runner, "_connect", lambda *a: FakeTunnel())
+    monkeypatch.setattr(runner, "COLLECT_WAIT_S", 0)
+    assert runner.run(work["config"]) == 0
+    assert os.path.exists(
+        os.path.join(work["handle"]["save_root"], f"{NAME}_000000250.safetensors")
+    )

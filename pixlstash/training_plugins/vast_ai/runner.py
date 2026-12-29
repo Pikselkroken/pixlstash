@@ -110,6 +110,8 @@ DESTROY_TRIES = 20
 # before it can be downloaded.
 COLLECT_TRIES = 3
 COLLECT_WAIT_S = 10.0
+# Reconnects while the dataset goes up before the run is given up.
+SETUP_TRIES = 5
 # One preview round's worth of files: more than this in one pass is a catch-up
 # (after this computer slept, or at the end) worth telling the owner about.
 QUIET_FETCHES = 4
@@ -828,6 +830,8 @@ class Mirror:
         self.log_path = handle["log_path"]
         self.log_offset: int | None = None
         self.fetched: dict[str, int] = {}
+        # Checkpoints the last pass could not download.
+        self.missed: list[str] = []
 
     def log(self) -> None:
         params = {} if self.log_offset is None else {"offset": self.log_offset}
@@ -876,12 +880,17 @@ class Mirror:
         ]
         counted = sum(mark is not None for _, _, mark in todo)
         done = 0
+        self.missed = []
         for path, required, mark in todo:
             if progress is not None and mark is not None:
                 progress(done, counted)
                 done += 1
-            if self._fetch(path, required=required) and mark is not None:
-                self.fetched[path] = mark
+            if self._fetch(path, required=required):
+                if mark is not None:
+                    self.fetched[path] = mark
+            elif path.endswith(".safetensors"):
+                logger.warning("Checkpoint %s did not come back yet.", path)
+                self.missed.append(path)
         if progress is not None:
             progress(counted, counted)
 
@@ -918,9 +927,14 @@ def _train(order: dict, state: dict, work_dir: str, link: Link, set_job) -> str:
     name = config["config"]["name"]
     if not state.get("remote_job_id"):
         # A dropped connection during the long upload is reconnected and the
-        # upload made again (the same names overwrite), as in the loop below.
-        # A job whose answer was lost is never started, so it costs nothing.
-        while True:
+        # upload made again (the same names overwrite), a few times. An HTTP
+        # error is no dropped connection: it ends the run, which destroys the
+        # machine, rather than repeat while it bills.
+        for attempt in range(SETUP_TRIES):
+            # Stop between reconnects; a first pass goes on to the job, which
+            # the loop below stops cleanly.
+            if attempt and _stop_requested(handle["sqlite_db_path"], handle["job_id"]):
+                raise RunFailed("Stopped.")
             try:
                 link.tunnel.put(TRAINER_HOOK, REMOTE_HOOK_DIR)
                 dataset = _upload(
@@ -940,9 +954,21 @@ def _train(order: dict, state: dict, work_dir: str, link: Link, set_job) -> str:
                     },
                 )
                 break
-            except (requests.RequestException, ConnectionError) as exc:
+            except (
+                requests.ConnectionError,
+                requests.Timeout,
+                ConnectionError,
+            ) as exc:
+                if attempt + 1 == SETUP_TRIES:
+                    raise RunFailed(
+                        "The connection to the rented machine kept dropping "
+                        "while the dataset went up."
+                    ) from exc
                 logger.warning("The connection dropped while setting up: %s", exc)
                 link.reconnect()
+        # A restart while setting up came before training: it is no sign that
+        # the watchdog stopped a run.
+        state.pop("restarted", None)
         state["remote_job_id"] = job["id"]
         state["train_started_at"] = time.time()
         _save_state(work_dir, state)
@@ -984,7 +1010,9 @@ def _train(order: dict, state: dict, work_dir: str, link: Link, set_job) -> str:
             status = row.get("status") or "queued"
             if status in ("completed", "error", "stopped"):
                 set_job(info="Collecting the results from the rented machine…")
-                got_lora = _collect(mirror, name, handle, set_job)
+                got_lora = _collect(
+                    mirror, name, handle, set_job, expect_lora=status == "completed"
+                )
                 if status == "error":
                     return f"error:{row.get('info') or _last_line(handle['log_path'])}"
                 if status == "completed" and not got_lora:
@@ -1006,7 +1034,7 @@ def _train(order: dict, state: dict, work_dir: str, link: Link, set_job) -> str:
                 link.toolkit.get(f"/api/jobs/{job_id}/stop")
                 _wait_stopped(link.toolkit, job_id, link.tunnel)
                 set_job(info="Collecting the results from the rented machine…")
-                _collect(mirror, name, handle, set_job)
+                _collect(mirror, name, handle, set_job, expect_lora=False)
                 if overdue:
                     return (
                         "error:The run reached its limit, so PixlStash stopped it. "
@@ -1033,16 +1061,17 @@ def _collect_after_restart(link: Link, mirror, name: str, handle: dict, set_job)
     )
 
 
-def _collect(mirror, name: str, handle: dict, set_job) -> bool:
+def _collect(mirror, name: str, handle: dict, set_job, expect_lora=True) -> bool:
     """Bring every result back; answer whether the final LoRA came.
 
-    A file listed a moment before it can be downloaded is tried again a few
-    times, so the run's LoRA is not lost to one early answer.
+    A checkpoint listed a moment before it can be downloaded is tried again a
+    few times, and so is the final LoRA when *expect_lora* (a run that
+    finished; a stopped one may have saved none).
     """
     final = os.path.join(handle["save_root"], f"{name}.safetensors")
     for attempt in range(COLLECT_TRIES):
         mirror.files(final=True, progress=_telling(set_job))
-        if os.path.exists(final):
+        if not mirror.missed and (os.path.exists(final) or not expect_lora):
             break
         if attempt + 1 < COLLECT_TRIES:
             time.sleep(COLLECT_WAIT_S)
@@ -1061,7 +1090,9 @@ def _last_line(log_path: str) -> str:
         logger.warning("The trainer log %s could not be read: %s", log_path, exc)
         return ""
     lines = [line.strip() for line in re.split(r"[\r\n]", tail) if line.strip()]
-    return lines[-1][:300] if lines else ""
+    # The exception over a progress bar printed after it.
+    errors = [line for line in lines if "error" in line.lower()]
+    return (errors or lines or [""])[-1][:300]
 
 
 def _telling(set_job):

@@ -76,12 +76,9 @@ const allAccepted = computed(() => models.value.every((m) => m.access === "accep
 async function load() {
   const mine = ++seq;
   error.value = "";
-  // The last recipe's licences must not block (or free) this one meanwhile.
+  // The last recipe's licences are not this one's; Start waits meanwhile.
   models.value = [];
-  if (!props.preset) {
-    models.value = [];
-    return;
-  }
+  if (!props.preset) return;
   loading.value = true;
   try {
     const answer = await getModelLicences(props.preset);
@@ -100,9 +97,10 @@ watch(() => props.preset, load, { immediate: true });
 
 // Start waits until every licence is accepted (the Train dialog reads it).
 watch(
-  [models, noToken, allAccepted],
+  [models, noToken, allAccepted, loading],
   () => {
-    if (!models.value.length) computer.licenceBlock = "";
+    if (loading.value) computer.licenceBlock = "Checking the model's licence…";
+    else if (!models.value.length) computer.licenceBlock = "";
     else if (noToken.value)
       computer.licenceBlock = "Add your HuggingFace token in Settings › Training.";
     else if (!allAccepted.value)
