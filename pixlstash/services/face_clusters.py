@@ -762,7 +762,8 @@ def pick_cluster_in_session(
     the caller's transaction, so a failure anywhere keeps none of it. ``[]``
     clears the pick and makes the reference automatic.
 
-    Returns ``(stored ids, set id)``; None for no such person; a refusal
+    Returns ``(the reference's ids, set id)``, the picked ids plus any stack
+    siblings with the face the set keeps with them; None for no such person; a refusal
     (:class:`NotThePersonsFace`) is returned, not raised, since nothing is
     written before it and the writer should not log it as a failure.
 
@@ -782,6 +783,11 @@ def pick_cluster_in_session(
         replace_members(session, set_id, stored)
     character.reference_set_link_id = set_id
     session.add(character)
+    if stored:
+        # Sets keep stacks whole, so a picked picture's stack siblings with
+        # the face are in the reference too: answer what it holds.
+        session.flush()
+        stored = reference_cluster_ids(session, character_id)
     return stored, set_id
 
 

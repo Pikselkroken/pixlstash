@@ -2821,6 +2821,18 @@ def test_a_reference_cluster_chooses_the_reference_faces(client):
         client.get(f"{API_PREFIX}/face-clusters?character_id=999999").status_code == 404
     )
 
+    # Sets keep stacks whole: a picked picture's stack sibling with the face
+    # joins the reference, and the reply names it.
+    stacked = client.post(
+        f"{API_PREFIX}/stacks", json={"picture_ids": [a_ids[0], a_ids[1]]}
+    )
+    assert stacked.status_code == 200, stacked.text
+    put = client.put(cluster_url, json={"picture_ids": [a_ids[0]]})
+    assert put.status_code == 200, put.text
+    assert put.json()["picture_ids"] == sorted(a_ids[:2])
+    assert client.get(clusters_url).json()["reference_cluster"] == sorted(a_ids[:2])
+    assert client.put(cluster_url, json={"picture_ids": []}).status_code == 200
+
     # Owner only: a READ token and one scoped to this very person are refused
     # both routes, which the owner reached above (so they resolve).
     for restriction in (

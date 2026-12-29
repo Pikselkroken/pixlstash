@@ -15456,7 +15456,9 @@ translates.
   screen's replace) and links it; `[]` unlinks. The pick, the set and the
   link are one transaction (`pick_cluster_in_session` in one recorded task):
   a pick refused for a face (422), a locked set (423) or any other failure
-  keeps none of it, so a first pick that fails makes no set.
+  keeps none of it, so a first pick that fails makes no set. The set keeps
+  stacks whole like any set, so the reply names the reference as it stands:
+  the picked pictures and any stack sibling with the person's face.
   A cluster picked before picks were kept as sets (rows, no link), or whose
   set was deleted (a link to no set), gets its set once, when the library
   opens (`link_picked_clusters` in `Vault.start()`, logged, also without
