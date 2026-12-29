@@ -1560,6 +1560,7 @@ The write path has to tell the two apart. Blanking a description is how a pictur
 | `SCRAPHEAP_RETENTION_PURGE` | CPU | `ScrapheapRetentionPurgeFinder` | Scrapheap auto-purge. Every 15 minutes, selects UNPROTECTED, UNLOCKED soft-deleted pictures whose deadline has passed and permanently destroys them through the ONE destruction path, `scrapheap_service.purge_scrapheap_pictures(..., include_protected=False)`. **Deadline = `max(deleted_at + scrapheap_retention_days, scrapheap_retention_reduced_at + 1 day)`** — the second term is a FLOOR measured from the last window *lowering*, not a per-picture extension, so after a reduction nothing is purgeable for a day regardless of age. (Measuring the grace from `deleted_at` would only help the `[days, days+1)` band, leaving `Never -> 30` free to wipe a long-lived scrapheap on the next sweep.) The deadline and the locked-set freeze are enforced **twice** — in the finder's candidate query and again by a `RetentionGuard` inside `build_purge_plan`, which re-derives them from the row's current `deleted_at` (the task runs at LOW priority, so a restore/re-delete in between is a real TOCTOU). Locked-set members (directly, or via a live stack sibling) are skipped and reported, never raised — on **every** path: `build_purge_plan` enforces the freeze unconditionally, so the manual `DELETE /pictures/scrapheap` cannot destroy one either, at either `include_protected` value (returned as `skipped_locked`). `POST /pictures/scrapheap/delete-preview` reports `locked_count` / `protected_count` / `unprotected_count` as three DISJOINT buckets summing to `total_count`, keyed on which action destroys the row — locked classified FIRST (the opposite of `auto_purge_exempt_reason`, where protected wins) because the preview answers "what will this button destroy?" and must lead with the binding blocker, while the badge answers "why is this kept?" and leads with the permanent reason. The candidate query evaluates the deadline in SQL — `deleted = TRUE AND deleted_at <= now - retention_days`, keyset-paginated on `(deleted_at, id)` so `ix_picture_deleted_at` is actually used (ordering by `id` instead made SQLite walk every scrapheap row via `ix_picture_deleted`: 1.23 ms/page vs 0.08 ms/page on a 200k library with a 20k scrapheap) — and returns early without scanning at all while `now < reduced_at + grace`, since no row can be due inside the floor. The lock lookup is chunked; the lock lookup is chunked to `LOCK_QUERY_CHUNK` ids so a large scrapheap cannot hit the 999-variable limit of SQLite < 3.32 and silently disable the sweep. The scrapheap listing applies the SAME two exemptions through the same helpers, exposing `purge_at` / `auto_purge_exempt` / `auto_purge_exempt_reason` (`"protected"` | `"locked"` | `null`; protected wins when both apply), so the countdown the UI renders can never disagree with what the sweep will do. Full restore and per-resource restore both re-stamp `deleted_at = now()` on restored scrapheap rows, so restoring an old snapshot cannot hand the sweep an already-expired deadline. Protected reference-folder originals (`allow_delete_file=False`) are exempt from any timer and are excluded from the candidate query — only the consent-gated manual delete-forever (`include_protected=true`) can destroy them. `scrapheap_retention_days=null` ("Never") disables the finder entirely, and a config save NEVER purges synchronously. **`null` is the DEFAULT (`scrapheap_service.DEFAULT_RETENTION_DAYS`): auto-purge is opt-in.** An unattended path that removes files from disk must be one the user switched on, so an install that has never saved a window — a fresh install, or one upgraded from a release without the setting — is never on the clock; an unparseable stored value also resolves to Never rather than to a window. The server-config key is written *only* by `apply_retention_config` (i.e. by an explicit PATCH), so "key absent" reliably means "never chosen" and an existing explicit choice, including an explicit `30`, survives the upgrade untouched. Because the default is Never (an infinite window), **turning auto-purge on is a *reduction*** and therefore earns both the grace floor and the `/impact` confirm — the switch-on is the one change that can expose an entire long-lived scrapheap at once. Registered in `vault.py`. |
 | `TAG_HEALTH_AUTO_REBUILD` | CPU | `TagHealthAutoRebuildFinder` | Checks `tag_health_service.is_stale` at most every 5 minutes (`AUTO_REBUILD_CHECK_INTERVAL_S`); when stale and no rebuild is running, dispatches through the same idempotent `start_rebuild` path `POST /tag_health/rebuild` uses. Closes the loop so `GET /tag_health`'s `stale` flag (new pictures / `TaggerRun`s / reviewed `TagSuggestion`s since the cache's `computed_at`) self-heals without a manual click. |
 | `GHOST_CASCADE` | CPU | `GhostCascadeFinder` | Picture ghosts (B4). Hub-attached vaults only. Every 10 s, drains `pending_ghost_cascade`, which the `picture` delete/re-hash triggers fill, through the covered-ghost cascade (see *Picture ghosts* below) |
+| `TEXT_INDEX` | CPU | `TextIndexFinder` | Keeps the full-text tables of the new text search (§28.5), or removes them. Does nothing unless `PIXLSTASH_SEARCH_V2_INDEX` asks for them. Looks every 15 s, writes 500 pictures per transaction at the lowest priority. Registered in `vault.py`. |
 | `WORKFLOW_CARD_BACKFILL` | CPU | `WorkflowCardBackfillFinder` | Workflow cards (v1.12 B2). Hub-attached vaults only, and hub-only in the strongest sense: every input is a stored `workflow_recipe_graph.document`, so it reads no picture and keys the recipes of libraries that are not attached. Hands out variants with no card or with one keyed by a superseded `WORKFLOW_KEY_VERSION` / `CORE_VERSION`, which is the whole of the backfill's once-only-ness; a document that will not reduce is deferred for the life of the process, since it cannot change by itself, while a busy hub (`sqlite3.OperationalError`) leaves its batch eligible — deriving a card is cheap to retry, unlike the 24 GB read the checkpoint hasher this is modelled on defers for. LOW priority, 50 variants per task, and counted over the hub's recipes rather than the library's pictures (`workflows_carded`) so the row does not read as finished from the first second |
 | `CHECKPOINT_HASH` | CPU | `MissingCheckpointHashFinder` | Model shelf (v1.10). The **only finder that works on the hub rather than on the vault**, because a model folder is a fact about the machine: `ModelFolderScanner` (`services/model_folder_scanner.py`) registers a checkpoint the instant it sees it as a `model` row with `file_kind = 'checkpoint'` and `sha256` NULL — it may be 24 GB and the shelf must not stall behind it — and this fills the digest in, which is what `model.hashed_at` was always for. **A changed file at a known path forks onto a new `model` row rather than editing the old one in place.** A `model` row is per *content* and legitimately holds many `model_file` rows, so clearing `sha256` by id stripped the digest off copies in other folders that nobody had touched, and it was rejected outright by `CHECK (file_kind <> 'adapter' OR sha256 IS NOT NULL)` when an adapter had been replaced by a checkpoint at that path, rolling the whole write batch back and aborting the scan before its missing and unreachable sweeps ran. The stored row is reused only when it is that path's sole location and its `file_kind` still matches, which is the case where the entry is the same and only the hash is stale. Adapters are not in this lane; they are hashed on sight by the scan, and `CHECK (file_kind <> 'adapter' OR sha256 IS NOT NULL)` is what makes that a schema fact. The queue is `sha256 IS NULL` joined to a `model_file` row in state `present`, matching the partial index `ix_model_hash_queue`. **A `sha256 UNIQUE` collision is a MERGE inside the task, never a raise**: two rows legitimately reach one digest, because an unhashed checkpoint is identified by the location it was found at, so one file in two registered folders is two rows (as is the duplicate the move invariant's crash window is *designed* to leave). The lower id survives, **every `model_file` row the dropped id held is repointed at it**, and it fills any column only the dropped row had. The merge can delete the stack a running import is filling, so it waits for `SHELF_IO_LOCK`, outside any hub transaction, and stops waiting when the task is cancelled. That location move is what stops a checkpoint present at two paths being re-hashed and re-merged once per scan cycle forever. A row whose file cannot be read, or no longer has the size and mtime the scan recorded (it is read through the descriptor those were compared on), is deferred until a re-scan records a different size or mtime for it, otherwise for the life of the process, or one broken path would make the planner submit a doomed task every cycle. The deferral follows the recorded size and mtime rather than the id because a re-scan keeps the id of a file rewritten in place. Registered in `vault.py` only when the vault was opened through a hub registration (`RegisteredVaultPath`), so a Vault built without a hub — CLI tools, most tests — simply does not have this lane. |
 | `TRAINING_PREVIEW_FACES` | CPU | `TrainingPreviewFacesFinder` | Training runs (§25.18, #2522). Hub-attached vaults only, registered in `vault.py`. Every 5 s lists the sample folders of the open library's runs filed under a character and hands out previews unchanged for 2 s that `<work_dir>/preview_faces.json` does not hold yet, one run per task. The task embeds them with the **CPU** InsightFace app (the trainer holds the GPU while they land); a video model's MP4 clip is read on the frames `FACE_EXTRACTION` samples (`_read_video_frames`) and keeps every face they hold; an unreadable preview is stored as such, never as "no face". A run that has ended with every preview embedded, or whose task failed, is not listed again until a restart. Counted over previews (`training_previews_scored`). |
@@ -15931,8 +15932,10 @@ value logs a warning and counts as the default.
 | `PIXLSTASH_SEARCH_V2_COUNTS` | `off`, `tags`, `descriptions`, `both` | `off` | Where "two dogs" also finds "2dogs" or "a pair of dogs" |
 | `PIXLSTASH_SEARCH_V2_CACHE` | `off`, `vectors`, `words`, `both` | `off` | What stays in memory between searches (§28.4) |
 | `PIXLSTASH_SEARCH_V2_CACHE_MB` | whole number | `256` | The most the embeddings may take |
+| `PIXLSTASH_SEARCH_V2_INDEX` | `legacy`, `shadow`, `indexed` | `legacy` | How texts are searched (§28.5) |
 
-Unset `PIXLSTASH_SEARCH_V2` to go back. Nothing it does is stored.
+Unset `PIXLSTASH_SEARCH_V2` to go back. Of all this only the text index is
+stored, and `TextIndexTask` removes it when it is no longer asked for.
 
 ### 28.2 One score
 
@@ -16012,6 +16015,58 @@ for bit (`tests/test_search_v2.py` compares them after random writes).
   splits into words. The list itself is read by every search, and is the key.
 - `Vault.stop` waits for the thread before it closes the database.
 - There is no cache of results or of permissions.
+
+### 28.5 The text index
+
+Without it a search reads the texts of every picture in its scope. The index
+(`text_index.py`) answers the same question from three FTS5 tables. It decides
+only which pictures hold the query. It has no part in their order, and no BM25
+score is used.
+
+| Mode | Answers from | Use |
+|---|---|---|
+| `legacy` | the texts | the default |
+| `shadow` | the texts | also asks the index, and logs how many pictures it is wrong about and what it took |
+| `indexed` | the index | reads the texts whenever the index cannot answer |
+
+- **One table per text:** `search_index_ocr`, `search_index_description` and
+  `search_index_prompt`. A search that may not read prompts never opens the last
+  one.
+- **A row holds the words the matchers compare**, made by the same functions of
+  `database.py` (`ocr_words`, `description_words`, `prompt_words`). Change what
+  a matcher compares and the index has to be made again: raise
+  `text_index.FORMAT`.
+- **Misread words.** Text read from a picture may be off by a letter or two
+  (`C0FFEE`). The words of the index with the same first letter and nearly the
+  same length go through the matcher, and those that pass are looked up. The
+  spellings come from the whole library, so a hidden picture can add one, but
+  only pictures in the scope that hold it can answer.
+- **Nothing from the query is FTS5 syntax.** Each word is quoted and bound, and
+  a word holds only letters, digits and `_`.
+- **`TextIndexTask`** keeps it. `TextIndexFinder` looks every 15 s and compares
+  the last `seq` in the index with the journal (§28.3). A batch is 500 pictures
+  in one transaction, in which the index and its `seq` change together. A stop
+  loses only the batch at hand.
+- **A search is never behind.** Pictures changed after the `seq` of the index
+  are read from the library.
+- **It reads the texts instead** for up to 200 pictures (`FEW_PICTURES`, faster
+  that way), a query over 1,024 letters, more than 4,096 changed pictures, more
+  than 40,000 words to compare, more than 512 spellings of one word, no index,
+  or a damaged one. The last case logs a warning.
+- **Any change to the tables of the library ends it.** The index stores
+  SQLite's `schema_version`. A migration or a `VACUUM` changes that number, and
+  a snapshot or backup is a file with another one. The task then makes the
+  index again (1.4 s for 20,000 pictures).
+- **Without FTS5** in SQLite, or without the triggers of the journal, there is
+  no index. The log says so once.
+- **Damage** shows as an SQLite error in a search, and the first look after a
+  start runs FTS5's own check. A damaged index is dropped and made again. Until
+  then `PRAGMA integrity_check` fails for the whole file, and so does a library
+  backup.
+
+To take it back, unset the variable. The task removes the tables within
+15 seconds. An older version of the app ignores the tables, and its writes are
+still recorded, because the triggers are in the database.
 
 ---
 

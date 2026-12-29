@@ -30,6 +30,7 @@ class TaskType(str, Enum):
     TAG_HEALTH_AUTO_REBUILD = "TagHealthAutoRebuildTask"
     SCRAPHEAP_RETENTION_PURGE = "ScrapheapRetentionPurgeTask"
     PENDING_SCORE_INVALIDATION = "PendingScoreInvalidationTask"
+    TEXT_INDEX = "TextIndexTask"
     THUMBNAIL_GENERATION = "ThumbnailGenerationTask"
     PIXEL_SHA = "PixelShaTask"
     ORIENTATION = "OrientationTask"

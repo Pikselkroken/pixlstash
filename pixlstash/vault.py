@@ -657,6 +657,11 @@ class Vault:
         self._planner_work_finders[TaskType.PENDING_SCORE_INVALIDATION] = (
             PendingScoreInvalidationFinder(vault=self)
         )
+        # Registered with the search switched off too: it is also what takes the
+        # text index out of a library again.
+        from pixlstash.tasks.text_index_finder import TextIndexFinder
+
+        self._planner_work_finders[TaskType.TEXT_INDEX] = TextIndexFinder(vault=self)
         self._model_folder_watcher = None
         # The one finder here that works on the HUB rather than on this vault:
         # a model folder is a fact about the machine, so the checkpoints it

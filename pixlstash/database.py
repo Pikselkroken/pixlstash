@@ -883,7 +883,17 @@ def ocr_query_terms(query: str) -> tuple[str, ...]:
     return significant or words
 
 
-def _ocr_term_matches_token(term: str, token: str) -> bool:
+def ocr_words(ocr_text: str | None) -> set[str]:
+    """Return the words of the text in a picture, as a query is matched with."""
+    return set(re.findall(r"\w+", (ocr_text or "").lower()))
+
+
+def ocr_edits(term: str) -> int:
+    """Return how many letters of ``term`` may have been misread."""
+    return 0 if len(term) < 5 else 1 if len(term) < 9 else 2
+
+
+def ocr_term_matches_token(term: str, token: str) -> bool:
     """Whether one lower-cased alphanumeric token matches one query term.
 
     No edits below five letters, one below nine, two beyond, and never on the
@@ -892,7 +902,7 @@ def _ocr_term_matches_token(term: str, token: str) -> bool:
     """
     if token == term:
         return True
-    budget = 0 if len(term) < 5 else 1 if len(term) < 9 else 2
+    budget = ocr_edits(term)
     return (
         budget > 0
         and token[:1] == term[:1]
@@ -909,10 +919,10 @@ def ocr_word_matches(term: str, word: str) -> bool:
 
     Returns:
         True when any alphanumeric run in *word* matches, by
-        :func:`_ocr_term_matches_token`.
+        :func:`ocr_term_matches_token`.
     """
     return any(
-        _ocr_term_matches_token(term, token)
+        ocr_term_matches_token(term, token)
         for token in re.findall(r"\w+", word.lower())
     )
 
@@ -937,9 +947,9 @@ def ocr_text_match(ocr_text, query) -> float:
     terms = ocr_query_terms(query)
     if not terms:
         return 0.0
-    tokens = set(re.findall(r"\w+", ocr_text.lower()))
+    tokens = ocr_words(ocr_text)
     matched = all(
-        term in tokens or any(_ocr_term_matches_token(term, token) for token in tokens)
+        term in tokens or any(ocr_term_matches_token(term, token) for token in tokens)
         for term in terms
     )
     return 1.0 if matched else 0.0
@@ -951,15 +961,23 @@ def _folded(text) -> str:
     return unicodedata.normalize("NFC", str(text or "")).casefold().replace("_", " ")
 
 
-def _holds_query_words(text, query) -> bool:
-    """Whether every significant word of *query* is a whole word of *text*.
+def text_query_terms(query: str) -> tuple[str, ...]:
+    """Return the words of a query that a description or a prompt must hold.
 
     "the" is in nearly every text, so a query without a significant word is
-    held by none. Each word is looked up in place: an ordinary prompt word is
-    in most prompts, so splitting every text that holds it is slow.
+    held by none.
     """
-    text = _folded(text)
-    terms = _query_words(_folded(query))[1]
+    return _query_words(_folded(query))[1]
+
+
+def _holds_query_words(text: str, query: str) -> bool:
+    """Whether every significant word of *query* is a whole word of *text*.
+
+    *text* is folded already. Each word is looked up in place: an ordinary
+    prompt word is in most prompts, so splitting every text that holds it is
+    slow.
+    """
+    terms = text_query_terms(query)
     return bool(terms) and all(_has_word(text, term) for term in terms)
 
 
@@ -989,7 +1007,17 @@ def description_text_match(description, query) -> float:
     Returns:
         1.0 on a match, else 0.0.
     """
-    return float(_holds_query_words(description_caption_content(description), query))
+    return float(_holds_query_words(folded_description(description), query))
+
+
+def folded_description(description: str | None) -> str:
+    """Return a description as a query is compared with it."""
+    return _folded(description_caption_content(description))
+
+
+def description_words(description: str | None) -> set[str]:
+    """Return the words that :func:`description_text_match` finds."""
+    return set(re.findall(r"\w+", folded_description(description)))
 
 
 # The parts of a prompt that name a file: an extra network, "<lora:name:0.8>",
@@ -1013,9 +1041,17 @@ def prompt_text_match(prompt, query) -> float:
     Returns:
         1.0 on a match, else 0.0.
     """
+    return float(_holds_query_words(_folded_prompt(prompt), query))
+
+
+def _folded_prompt(prompt) -> str:
     text = _PROMPT_NETWORK_RE.sub(" ", str(prompt or ""))
-    text = _PROMPT_EMBEDDING_RE.sub(" ", text)
-    return float(_holds_query_words(text, query))
+    return _folded(_PROMPT_EMBEDDING_RE.sub(" ", text))
+
+
+def prompt_words(prompt: str | None) -> set[str]:
+    """Return the words that :func:`prompt_text_match` finds."""
+    return set(re.findall(r"\w+", _folded_prompt(prompt)))
 
 
 def character_face_likeness(candidate_blob: bytes, refs_blob: bytes) -> float:

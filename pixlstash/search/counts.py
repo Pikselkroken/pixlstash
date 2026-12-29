@@ -9,7 +9,7 @@ import re
 from collections.abc import Iterable
 from functools import lru_cache
 
-from pixlstash.db_models.tag import description_caption_content
+from pixlstash.database import folded_description
 from pixlstash.search.guards import (
     COLOURS,
     is_counted_noun,
@@ -29,8 +29,7 @@ _JOINED = re.compile(r"([1-9][0-9]?)(\D+)")
 # Where one statement of a description ends. Not inside 2.5 or 1,000.
 _CLAUSE_END = re.compile(r"[.,;:!?]+(?=\s|$)|\n")
 _NEGATION = re.compile(
-    r"\b(?:no|not|without|never|lacks|neither|nor|none|cannot|\w+n['\u2019]t)\b",
-    re.IGNORECASE,
+    r"\b(?:no|not|without|never|lacks|neither|nor|none|cannot|\w+n['\u2019]t)\b"
 )
 
 
@@ -69,8 +68,7 @@ def _statement(thing: str) -> re.Pattern:
     numbers = [count, *(word for word, n in NUMBER_WORDS.items() if n == count)]
     return re.compile(
         rf"(?<![\w.+/-])(?:{thing}|(?:{'|'.join(numbers)})\s+"
-        rf"(?:(?:{'|'.join(sorted(COLOURS))})\s+)?{noun})(?![\w-])",
-        re.IGNORECASE,
+        rf"(?:(?:{'|'.join(sorted(COLOURS))})\s+)?{noun})(?![\w-])"
     )
 
 
@@ -80,7 +78,7 @@ def description_counts(description: str | None, thing: str) -> bool:
     The number and the noun must stand in one clause, one without a negation.
     """
     statement = _statement(thing)
-    text = description_caption_content(description)
+    text = folded_description(description)
     return bool(statement.search(text)) and any(
         statement.search(clause) and not _NEGATION.search(clause)
         for clause in _CLAUSE_END.split(text)

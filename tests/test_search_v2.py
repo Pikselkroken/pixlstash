@@ -2,8 +2,10 @@
 
 import importlib
 import json
+import sqlite3
 import threading
 from contextlib import contextmanager
+from dataclasses import replace
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -12,6 +14,7 @@ import pytest
 from alembic.migration import MigrationContext
 from alembic.operations import Operations
 from sqlalchemy import event, text
+from sqlalchemy.exc import DatabaseError, OperationalError
 from sqlmodel import Session, SQLModel, delete
 
 from pixlstash.database import (
@@ -23,7 +26,7 @@ from pixlstash.database import (
 from pixlstash.db_models import Picture, SortMechanism, Tag
 from pixlstash.inference.workflows import text_embedding
 from pixlstash.inference.workflows.text_embedding import TextEmbeddingWorkflow
-from pixlstash.search import tag_rows, vector_cache
+from pixlstash.search import tag_rows, text_index, vector_cache
 from pixlstash.search.changes import changed_since, hold_snapshot, latest_change
 from pixlstash.search.counts import counted_thing, description_counts, label_counts
 from pixlstash.search.dense import Vectors, cosines
@@ -33,6 +36,7 @@ from pixlstash.search.settings import COUNT_SOURCES, SearchSettings, search_sett
 from pixlstash.search.tag_scorer import TagScorer
 from pixlstash.search.tag_terms import Vocabulary, positive_words
 from pixlstash.search.vector_cache import VectorCache
+from pixlstash.tasks.text_index_finder import TextIndexFinder
 from pixlstash.utils.image_processing.image_utils import ImageUtils
 from pixlstash.utils.query.predicate_filter import PredicateFilter
 
@@ -234,13 +238,17 @@ def vector(rng, size=8):
 def new_library(path):
     engine = create_configured_engine(str(path))
     SQLModel.metadata.create_all(engine)
+    new_journal(engine)
+    return engine
+
+
+def new_journal(engine):
     journal = importlib.import_module(
         "pixlstash.migrations.versions.0177_add_picture_change_journal"
     )
     with engine.begin() as connection:
         with Operations.context(MigrationContext.configure(connection)):
             journal.upgrade()
-    return engine
 
 
 @pytest.fixture(scope="module")
@@ -801,6 +809,412 @@ def test_a_column_joins_the_cache_when_a_search_needs_it(engine, library):
 
 
 # The vectors of the search texts
+
+
+@pytest.fixture
+def index(engine, library, monkeypatch):
+    """Keep a text index. Returns the function that brings it up to date."""
+    monkeypatch.setattr("pixlstash.search.engine.FEW_PICTURES", 0)
+
+    def update():
+        library.rollback()
+        with Session(engine) as session:
+            while text_index.update(session, 128):
+                pass
+            assert text_index.up_to_date(session)
+
+    update()
+    yield update
+    library.rollback()
+    with Session(engine) as session:
+        text_index.drop(session)
+
+
+def same_by_index(session, query, **changes):
+    """Check a search by the index against one that reads the texts."""
+    session.rollback()
+    read = request_for(query, **changes)
+    found = text_index.look_up(session, read.query.text, read.read_prompts)
+    assert found is not None, query
+    ids, scores = rank(session, read)
+    by_index_ids, by_index = rank(session, replace(read, index="indexed"))
+    assert by_index_ids.tolist() == ids.tolist(), query
+    assert by_index.tobytes() == scores.tobytes(), query
+    return set(ids.tolist())
+
+
+TEXTS = {
+    # id: description, ocr_text, comfyui_positive_prompt
+    5001: ("running", "glimring", None),
+    5002: ("café", "C0FFEE", None),
+    5003: ("Straße", "L00SE", None),
+    5004: ("red", "hat", None),
+    5005: ("__description::engine", "1", "<lora:coffee:0.8> embedding:coffee"),
+    5006: ("the", "the glimmeringly", None),
+    5007: ("blue sports car", None, None),
+    5008: ("red fox", "foo_bar", "whisper"),
+    5009: ("red fox", "GLIMM3R1NG", "Café porcelain"),
+    5010: ("Two dogs. No 3 cats, 2girls", "it's x-ray 日本語テキスト", "2_dogs"),
+    144444444: ("BLUE SHIRT", "19", "hat embroidery"),
+}
+
+
+@pytest.mark.parametrize(
+    ("query", "with_prompts", "without"),
+    [
+        ("run", [], None),
+        ("running", [5001], None),
+        ("cafe", [], None),
+        ("café", [5002, 5009], [5002]),
+        ("cafe\u0301", [5002, 5009], [5002]),
+        ("STRASSE", [5003], None),
+        ("coffee", [5002], None),
+        ("loose", [], None),
+        ("lo0se", [5003], None),
+        ("red hat", [], None),
+        ("engine", [], None),
+        ("the", [5006], None),
+        ("blue car", [5007], None),
+        ("1", [5005], None),
+        ("19", [144444444], None),
+        ("foo_bar", [5008], None),
+        ("foo", [], None),
+        ("blue_shirt", [144444444], None),
+        ("glimmering", [5001, 5006, 5009], None),
+        ("whisper", [5008], []),
+        ("red fox", [5008, 5009], None),
+        ("dogs", [5010], None),
+        ("日本語テキスト", [5010], None),
+        ('(fox AND "*blue)', [], None),
+        ("fox OR red", [5008, 5009], None),
+        ("NEAR(fox)", [], None),
+        ("fox' OR 1=1 --", [5008, 5009], None),
+        ("☃", [], None),
+        ("hat embroidery", [144444444], []),
+    ],
+)
+def test_the_index_holds_the_words_the_texts_are_matched_by(
+    library, index, query, with_prompts, without
+):
+    texts = {"sbert": None, "clip": None}
+    library.exec(delete(Tag))
+    library.exec(delete(Picture))
+    for picture_id, (description, ocr_text, prompt) in TEXTS.items():
+        library.add(
+            Picture(
+                id=picture_id,
+                file_path=f"{picture_id}.png",
+                format="png",
+                description=description,
+                ocr_text=ocr_text,
+                comfyui_positive_prompt=prompt,
+            )
+        )
+    library.commit()
+    index()
+    everything = {
+        True: with_prompts,
+        False: with_prompts if without is None else without,
+    }
+    for read_prompts, expected in everything.items():
+        texts["read_prompts"] = read_prompts
+        assert same_by_index(library, query, **texts) == set(expected)
+        for some in ([5007], [5001, 5009, 144444444]):
+            found = same_by_index(library, query, candidate_ids=some, **texts)
+            assert found == {*expected} & {*some}
+
+
+def test_the_index_changes_no_result(engine, library, index, monkeypatch):
+    """Whatever is written, and whether the index knows it yet or not."""
+    monkeypatch.setattr(text_index, "BATCH", 16)
+    rng = np.random.default_rng(12)
+    cache = cache_of(engine)
+    cache.renew((8, 8), 1)
+    some = [p["id"] for p in snapshot(library)[::3]]
+    texts = ["two girls", "2 cars by the beach", "no 2girls", "car", "C4R beach", None]
+    counted = 0
+    for step in range(60):
+        picture_id = int(rng.integers(1, 900))
+        with Session(engine) as session:
+            picture = session.get(Picture, picture_id)
+            if picture and step % 4 == 0:
+                session.delete(picture)
+            else:
+                picture = picture or Picture(
+                    id=picture_id, file_path=f"new{step}.png", format="png"
+                )
+                picture.description, picture.ocr_text = rng.choice(texts, size=2)
+                picture.comfyui_positive_prompt = rng.choice(texts)
+                session.add(picture)
+            session.commit()
+        if step % 7 == 6:
+            index()
+        for query in ("2girls", "beach", QUERIES[step % len(QUERIES)]):
+            everything = {
+                "counts": "descriptions",
+                "read_prompts": step % 2 == 0,
+                "vector_cache": cache if step % 3 else None,
+            }
+            same_by_index(library, query, **everything)
+            same_by_index(library, query, candidate_ids=some, **everything)
+        found = text_index.look_up(library, "girls", False, ("2girls", "girls"))
+        counted += len(found.described)
+    assert counted
+
+
+def test_a_search_by_the_index_reads_only_the_texts_it_must(
+    engine, library, index, monkeypatch
+):
+    def reads_texts(request):
+        library.rollback()
+        with statements(engine) as seen:
+            rank(library, request)
+        return any("_text_match" in statement for statement in seen)
+
+    request = request_for("red car", index="indexed", counts="descriptions")
+    rank(library, request)
+    assert not reads_texts(request)
+    three = replace(request, candidate_ids=[4, 7, 10])
+    assert not reads_texts(three)
+    monkeypatch.setattr("pixlstash.search.engine.FEW_PICTURES", 3)
+    assert reads_texts(three)
+    assert not reads_texts(request)
+    with engine.begin() as connection:
+        connection.execute(text("UPDATE picture SET ocr_text = NULL WHERE id = 7"))
+    library.rollback()
+    with statements(engine) as seen:
+        rank(library, request)
+    (again,) = (statement for statement in seen if "ocr_text_match" in statement)
+    assert "json_each" in again
+
+
+def test_the_words_of_prompts_are_opened_only_with_the_right_to(engine, library, index):
+    def deny(action, table, column, *rest):
+        private = column == "comfyui_positive_prompt" or "index_prompt" in str(table)
+        return sqlite3.SQLITE_DENY if private else sqlite3.SQLITE_OK
+
+    library.rollback()
+    connection = library.connection().connection.dbapi_connection
+    connection.set_authorizer(deny)
+    try:
+        request = request_for("beach", index="indexed", read_prompts=False)
+        assert len(rank(library, request)[0])
+        with pytest.raises(DatabaseError, match="prohibited"):
+            rank(library, replace(request, read_prompts=True))
+    finally:
+        connection.set_authorizer(None)
+
+
+def test_a_hidden_picture_does_not_stand_in_for_a_misread_word(library, index):
+    library.get(Picture, 7).ocr_text = "C0FFEE"
+    library.get(Picture, 10).ocr_text = "coffee"
+    library.commit()
+    index()
+    texts = {"sbert": None, "clip": None}
+    assert same_by_index(library, "coffee", candidate_ids=[7], **texts) == {7}
+    assert same_by_index(library, "coffee", **texts) == {7, 10}
+
+
+@pytest.mark.parametrize(
+    ("limit", "most", "query"),
+    [
+        ("MOST_WORDS", 2, "coffee"),
+        ("MOST_WORDS", 5, "coffee c0ffee"),
+        ("MOST_SPELLINGS", 2, "coffee"),
+        ("MOST_CHANGED", 2, "beach"),
+        ("LONGEST_QUERY", 5, "coffee"),
+    ],
+)
+def test_what_is_too_much_for_the_index_is_read(
+    library, index, monkeypatch, limit, most, query
+):
+    library.get(Picture, 7).ocr_text = "coffee c0ffee coffe3"
+    library.commit()
+    if limit != "MOST_CHANGED":
+        index()
+        assert text_index.look_up(library, query, True)
+    else:
+        library.execute(text("UPDATE picture SET ocr_text = NULL WHERE id < 9"))
+        library.commit()
+    monkeypatch.setattr(text_index, limit, most)
+    assert text_index.look_up(library, query, True) is None
+    expected = [list(part) for part in rank(library, request_for(query))]
+    by_index = rank(library, request_for(query, index="indexed"))
+    assert [list(part) for part in by_index] == expected
+    monkeypatch.setattr(text_index, limit, most + 1)
+    assert text_index.look_up(library, query, True)
+
+
+def test_an_index_that_does_not_fit_the_library_is_not_used(engine, library, index):
+    def usable():
+        with Session(engine) as session:
+            return text_index.look_up(session, "beach", True) is not None
+
+    assert usable()
+    # As a migration would, or an older version that filled them otherwise.
+    for change in (
+        "CREATE TABLE another (id INTEGER)",
+        "DROP TABLE another",
+        "UPDATE search_index_state SET format = format + 1",
+        "DROP TRIGGER trg_picture_change_update",
+    ):
+        with engine.begin() as connection:
+            connection.execute(text(change))
+        assert not usable()
+        if "TRIGGER" not in change:
+            index()
+            assert usable()
+    with Session(engine) as session:
+        assert not text_index.possible(session)
+    new_journal(engine)
+    index()
+    assert usable()
+
+
+def test_pictures_from_before_the_journal_are_indexed(engine, library, index):
+    library.rollback()
+    with Session(engine) as session:
+        text_index.drop(session)
+        session.execute(text("DELETE FROM picture_change"))
+        session.commit()
+    index()
+    assert len(text_index.look_up(library, "beach", True).texts)
+    same_by_index(library, "beach")
+
+
+def test_a_stopped_build_goes_on_where_it_was(engine, library, index):
+    with Session(engine) as session:
+        text_index.drop(session)
+        assert not text_index.exists(session)
+    with Session(engine) as session:
+        assert text_index.update(session, 200)
+        assert not text_index.up_to_date(session)
+    same_by_index(library, "beach")
+    before = library.execute(text("SELECT count(*) FROM search_index_ocr")).scalar()
+    library.rollback()
+    with Session(engine) as session, pytest.MonkeyPatch.context() as patched:
+        patched.setattr(text_index, "_index", lambda *_: 1 / 0)
+        with pytest.raises(ZeroDivisionError):
+            text_index.update(session)
+    after = library.execute(text("SELECT count(*) FROM search_index_ocr")).scalar()
+    assert 0 < before == after
+    index()
+    same_by_index(library, "beach")
+
+
+def test_the_shadow_compares_and_changes_nothing(engine, library, index, caplog):
+    caplog.set_level("INFO", logger="pixlstash.search.engine")
+    request = request_for("beach", index="shadow")
+    expected = [list(part) for part in rank(library, request_for("beach"))]
+    assert [list(part) for part in rank(library, request)] == expected
+    (record,) = caplog.records
+    assert record.levelname == "INFO" and "wrong about 0 of 270 pictures" in caplog.text
+    caplog.clear()
+    library.rollback()
+    with engine.begin() as connection:
+        connection.execute(text("DELETE FROM search_index_ocr"))
+    assert [list(part) for part in rank(library, request)] == expected
+    (record,) = caplog.records
+    assert record.levelname == "WARNING" and "wrong about 0" not in caplog.text
+    assert "beach" not in caplog.text
+
+
+@pytest.fixture
+def finder(engine, library, monkeypatch):
+    """The finder of the task that keeps the index, over the made-up library."""
+    monkeypatch.setattr("pixlstash.tasks.text_index_finder._CHECK_INTERVAL_S", 0)
+    monkeypatch.setenv("PIXLSTASH_SEARCH_V2", "on")
+    monkeypatch.setenv("PIXLSTASH_SEARCH_V2_INDEX", "indexed")
+
+    def run(step, *args, priority=None):
+        with Session(engine) as session:
+            return step(session, *args)
+
+    library.rollback()
+    vault = SimpleNamespace(
+        db=SimpleNamespace(run_task=run, run_immediate_read_task=run)
+    )
+    yield TextIndexFinder(vault)
+    library.rollback()
+    with Session(engine) as session:
+        text_index.drop(session)
+
+
+def test_the_index_is_kept_while_it_is_asked_for(engine, library, finder, monkeypatch):
+    def tables():
+        names = "SELECT count(*) FROM sqlite_master WHERE name LIKE 'search_index%'"
+        with engine.connect() as connection:
+            return connection.execute(text(names)).scalar()
+
+    finder.find_task().run()
+    assert finder.find_task() is None
+    same_by_index(library, "beach")
+    library.get(Picture, 7).ocr_text = "beach"
+    library.commit()
+    finder.find_task().run()
+    assert finder.find_task() is None
+    for name, value in (("_INDEX", "legacy"), ("", "off")):
+        monkeypatch.setenv("PIXLSTASH_SEARCH_V2" + name, value)
+        assert tables()
+        finder.find_task().run()
+        assert not tables() and finder.find_task() is None
+        monkeypatch.setenv("PIXLSTASH_SEARCH_V2", "on")
+        monkeypatch.setenv("PIXLSTASH_SEARCH_V2_INDEX", "shadow")
+        finder.find_task().run()
+
+
+def test_a_damaged_index_is_not_used_and_made_anew(engine, library, finder, caplog):
+    finder.find_task().run()
+    with engine.begin() as connection:
+        connection.execute(text("DELETE FROM search_index_ocr_data WHERE id > 10"))
+    expected = [list(part) for part in rank(library, request_for("beach"))]
+    library.rollback()
+    by_index = rank(library, request_for("beach", index="indexed"))
+    assert [list(part) for part in by_index] == expected
+    assert "gives no answer" in caplog.text and "[SQL" not in caplog.text
+    # Nothing has changed, so only the first look of the next start finds out.
+    assert finder.find_task() is None
+    finder = TextIndexFinder(finder._vault)
+    finder.find_task().run()
+    assert "is damaged" in caplog.text
+    same_by_index(library, "beach")
+    assert finder.find_task() is None
+
+
+@pytest.mark.parametrize(
+    ("error", "kept"),
+    [(OperationalError, True), (DatabaseError, False)],
+)
+def test_an_index_that_cannot_be_written_is_dropped_only_if_damaged(
+    engine, library, finder, monkeypatch, caplog, error, kept
+):
+    finder.find_task().run()
+    library.get(Picture, 7).ocr_text = "secret"
+    library.commit()
+
+    def fail(session):
+        raise error("INSERT", {"words": "secret"}, sqlite3.Error("no room"))
+
+    with monkeypatch.context() as patched:
+        patched.setattr(text_index, "update", fail)
+        finder.find_task().run()
+    assert "no room" in caplog.text and "secret" not in caplog.text
+    with Session(engine) as session:
+        assert text_index.exists(session) == kept
+    finder.find_task().run()
+    same_by_index(library, "secret")
+
+
+def test_a_library_that_cannot_keep_an_index_says_so_once(
+    engine, library, finder, caplog
+):
+    with engine.begin() as connection:
+        connection.execute(text("DROP TRIGGER trg_picture_change_insert"))
+    try:
+        assert finder.find_task() is None and finder.find_task() is None
+        assert caplog.text.count("cannot be kept") == 1
+    finally:
+        new_journal(engine)
 
 
 class Encoder:

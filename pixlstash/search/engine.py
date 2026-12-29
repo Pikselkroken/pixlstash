@@ -5,6 +5,8 @@ the pictures the person may see: scope, filters and hidden tags come first, so
 no other picture changes a score.
 """
 
+import logging
+import time
 from collections.abc import Collection, Sequence
 from dataclasses import dataclass, field, replace
 from typing import NamedTuple, Optional
@@ -17,6 +19,7 @@ from sqlmodel import Session
 from pixlstash.database import OCR_TEXT_MATCH_WEIGHT, SEARCH_MATCH_FLOORS
 from pixlstash.db_models import Picture, SortMechanism
 from pixlstash.pixl_logging import get_logger
+from pixlstash.search import text_index
 from pixlstash.search.changes import hold_snapshot
 from pixlstash.search.counts import counted_thing, description_counts, noun_of
 from pixlstash.search.dense import Vectors, cosines
@@ -35,6 +38,8 @@ CLIP_FACTOR = 1.25
 # The tag score of a picture that holds the count a query asks for, however it
 # is written: that of one label answering the whole query.
 COUNT_SCORE = 0.5 + 0.5 / (1 + REPEAT_DAMPING)
+# So many texts are read before the index has answered.
+FEW_PICTURES = 200
 
 
 @dataclass(frozen=True)
@@ -56,6 +61,7 @@ class SearchRequest:
         vector_cache: The embeddings in memory, or None to read them.
         cache_mb: What the cache may take.
         keep_words: Keep the words of the tags for the next search.
+        index: How the texts are searched, see :mod:`pixlstash.search.settings`.
     """
 
     query: ParsedQuery
@@ -71,6 +77,7 @@ class SearchRequest:
     vector_cache: Optional[VectorCache] = None
     cache_mb: int = 256
     keep_words: bool = False
+    index: str = "legacy"
 
 
 def search_page(
@@ -177,12 +184,88 @@ class _Scan(NamedTuple):
 
 
 def _scan(session: Session, request: SearchRequest, counted: Optional[str]) -> _Scan:
-    """Return what the texts and the embeddings say, read or from the cache."""
+    """Return what the texts and the embeddings say.
+
+    The texts are read or looked up in the index, the embeddings are read or in
+    memory. The answer is the same.
+    """
+    started = time.perf_counter()
+    found = None
+    if request.index != "legacy" and (
+        request.candidate_ids is None or len(request.candidate_ids) > FEW_PICTURES
+    ):
+        found = text_index.look_up(
+            session,
+            request.query.text,
+            request.read_prompts,
+            (counted, noun_of(counted)) if counted else (),
+        )
+    if found is None:
+        return _scan_embeddings(session, request, request.query.text, counted)
+    took = time.perf_counter() - started
+    if request.index == "indexed":
+        scan = _scan_embeddings(session, request, "", None)
+        return _with_texts(session, request, scan, found, counted)
+    scan = _scan_embeddings(session, request, request.query.text, counted)
+    started = time.perf_counter()
+    other = _with_texts(session, request, scan, found, counted)
+    took += time.perf_counter() - started
+    differ = np.count_nonzero(
+        (scan.texts != other.texts) | (scan.counts != other.counts)
+    )
+    logger.log(
+        logging.WARNING if differ else logging.INFO,
+        "Text index in shadow: wrong about %d of %d pictures, %d changed since,"
+        " %.1f ms",
+        differ,
+        len(scan.ids),
+        len(found.changed),
+        1000 * took,
+    )
+    return scan
+
+
+def _with_texts(
+    session: Session,
+    request: SearchRequest,
+    scan: _Scan,
+    found: text_index.Found,
+    counted: Optional[str],
+) -> _Scan:
+    """Return ``scan`` with what the index says about the texts.
+
+    The index only names descriptions that may count something, so these are
+    read, and so are the texts of pictures it may be wrong about.
+    """
+    texts = np.isin(scan.ids, found.texts)
+    counts = np.zeros(len(scan.ids), dtype=bool)
+    no_vectors = [None, None]
+    if counted:
+        rows, some = _some_of(scan.ids, found.described, request)
+        counts[rows] = _read(session, some, no_vectors, "", counted).counts
+    rows, some = _some_of(scan.ids, found.changed, request)
+    if len(rows):
+        read = _read(session, some, no_vectors, request.query.text, counted)
+        texts[rows], counts[rows] = read.texts, read.counts
+    return scan._replace(texts=texts, counts=counts)
+
+
+def _some_of(
+    ids: np.ndarray, wanted: np.ndarray, request: SearchRequest
+) -> tuple[np.ndarray, SearchRequest]:
+    """Return where the ``wanted`` ids are, and the request for only these."""
+    some = np.intersect1d(ids, wanted, assume_unique=True)
+    return np.searchsorted(ids, some), replace(request, candidate_ids=some.tolist())
+
+
+def _scan_embeddings(
+    session: Session, request: SearchRequest, text: str, counted: Optional[str]
+) -> _Scan:
+    """Read the pictures, or all but their embeddings if these are in memory."""
     queries = [
         None if vector is None or not np.size(vector) else np.float32(vector).ravel()
         for vector in (request.sbert, request.clip)
     ]
-    text = request.query.text
     kept = request.vector_cache and request.vector_cache.look_up(
         session, tuple(None if q is None else q.size for q in queries), request.cache_mb
     )
@@ -193,9 +276,8 @@ def _scan(session: Session, request: SearchRequest, counted: Optional[str]) -> _
     for query, column, line in zip(queries, entry.columns, scan.cosines):
         if query is not None:
             line[:] = column.cosines(scan.ids, query)
-    if len(changed := np.intersect1d(scan.ids, changed, assume_unique=True)):
-        some = replace(request, candidate_ids=changed.tolist())
-        rows = np.searchsorted(scan.ids, changed)
+    rows, some = _some_of(scan.ids, changed, request)
+    if len(rows):
         scan.cosines[:, rows] = _read(session, some, queries, "", None).cosines
     return scan
 

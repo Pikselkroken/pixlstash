@@ -562,6 +562,7 @@ def find_pictures_by_text(
                 else None,
                 cache_mb=settings.cache_mb,
                 keep_words=settings.cache in ("words", "both"),
+                index=settings.index,
             ),
             sort_mech=sort_mech,
             offset=offset,
