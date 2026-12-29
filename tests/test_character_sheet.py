@@ -2705,6 +2705,23 @@ def test_a_reference_cluster_chooses_the_reference_faces(client):
     linked = client.put(set_url, json={"set_id": picks})
     assert linked.status_code == 200, linked.text
     assert set(client.get(refs_url).json()["reference_picture_ids"]) == set(a_ids[:3])
+    # The cap counts pictures with the face: a first member without it takes
+    # no place.
+    first, second, _ = sorted(a_ids[:3])
+
+    def scrap(flag):
+        def run(session):
+            session.get(Picture, first).deleted = flag
+            session.commit()
+
+        client.server.vault.db.run_task(run)
+
+    with patch.object(face_clusters, "MAX_LINKED_REFERENCES", 1):
+        scrap(True)
+        try:
+            assert client.get(clusters_url).json()["reference_cluster"] == [second]
+        finally:
+            scrap(False)
     body = client.get(clusters_url).json()
     assert body["reference_cluster"] == sorted(a_ids[:3])
     assert body["reference_set_id"] == picks
@@ -2754,6 +2771,9 @@ def test_a_reference_cluster_chooses_the_reference_faces(client):
     gone = client.delete(f"{API_PREFIX}/picture_sets/{cluster_set}")
     assert gone.status_code == 200, gone.text
     assert client.get(dataset_url).json()["character"]["reference_set_id"] is None
+    # Still linked, but a deleted set names no one.
+    orphan = client.get(f"{API_PREFIX}/training/dataset?set_id={cluster_set}")
+    assert orphan.json()["character_id"] is None, orphan.text
     assert face_clusters.link_picked_clusters(client.server.vault) == 1
     renewed = client.get(dataset_url).json()["character"]
     assert renewed["reference_set_id"] not in (None, cluster_set)

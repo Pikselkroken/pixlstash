@@ -49,6 +49,7 @@ from collections import Counter
 from dataclasses import dataclass, field
 
 import numpy as np
+import sqlalchemy as sa
 from scipy.cluster.hierarchy import fcluster, linkage
 from fastapi import HTTPException
 from sqlmodel import Session, delete, select
@@ -444,16 +445,19 @@ def sheet_panels(faces: list[PersonFace]) -> set[int]:
 
 
 def _carrying_face(session: Session, character_id: int, picture_ids) -> set[int]:
-    """The live pictures among *picture_ids* with a face of the person that has
-    an embedding: one without has nothing to steer with."""
-    if not picture_ids:
-        return set()
+    """The live pictures among *picture_ids* (ids, or a select of them) with a
+    face of the person that has an embedding: one without has nothing to steer
+    with."""
+    if not isinstance(picture_ids, sa.Select):
+        picture_ids = list(picture_ids)
+        if not picture_ids:
+            return set()
     rows = session.exec(
         select(Face.picture_id, Face.features)
         .join(Picture, Face.picture_id == Picture.id)
         .where(
             Face.character_id == character_id,
-            Face.picture_id.in_(list(picture_ids)),
+            Face.picture_id.in_(picture_ids),
             Face.features.is_not(None),
             Picture.deleted.is_(False),
         )
@@ -463,9 +467,9 @@ def _carrying_face(session: Session, character_id: int, picture_ids) -> set[int]
 
 
 # The most pictures of a linked set read as references: every reader puts them
-# in one IN (...), which SQLite caps.
-# shortcut: the lowest picture ids past it are taken, unranked; join on
-# PictureSetMember instead if a real person needs a larger reference.
+# in one IN (...), which SQLite caps. Counted among the pictures with the face.
+# shortcut: the lowest picture ids past it are taken, unranked; rank them if a
+# real person needs a larger reference.
 MAX_LINKED_REFERENCES = 5000
 
 
@@ -486,18 +490,17 @@ def reference_cluster_ids(session: Session, character_id: int) -> list[int]:
     """
     set_id = linked_reference_set_id(session, character_id)
     if set_id is not None:
-        stored = session.exec(
-            select(PictureSetMember.picture_id)
-            .where(PictureSetMember.set_id == set_id)
-            .order_by(PictureSetMember.picture_id)
-            .limit(MAX_LINKED_REFERENCES)
-        ).all()
-    else:
-        stored = session.exec(
-            select(CharacterReferenceMember.picture_id).where(
-                CharacterReferenceMember.character_id == character_id
-            )
-        ).all()
+        # Filtered in SQL, so members without the face take no place.
+        members = select(PictureSetMember.picture_id).where(
+            PictureSetMember.set_id == set_id
+        )
+        live = _carrying_face(session, character_id, members)
+        return sorted(live)[:MAX_LINKED_REFERENCES]
+    stored = session.exec(
+        select(CharacterReferenceMember.picture_id).where(
+            CharacterReferenceMember.character_id == character_id
+        )
+    ).all()
     live = _carrying_face(session, character_id, stored)
     return sorted(pid for pid in stored if pid in live)
 

@@ -1924,7 +1924,10 @@ def create_router(server) -> APIRouter:
 
     def _linked_person(session, set_id: int) -> Optional[int]:
         """The one person whose reference is linked to *set_id*; None for none
-        or several, as a set shared by two people names neither."""
+        or several, as a set shared by two people names neither. A deleted
+        set names no one, as for every other reader of the link."""
+        if session.get(PictureSet, set_id) is None:
+            return None
         people = session.exec(
             select(Character.id)
             .where(Character.reference_set_link_id == set_id)

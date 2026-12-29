@@ -14401,7 +14401,7 @@ reads that change nothing:
 accepted only when the set is that character's reference set, and a reference
 set given alone is resolved to its character (`_scope`): the person it sits
 under, else the one person whose reference is linked to it (none when two
-share it). The run is then filed
+share it, and none for a deleted set). The run is then filed
 under the character (`training_run.character_id`) while the builder reads the
 set's pictures (`_gather_export_pictures` takes the set first), and its subject
 defaults to a person. `TrainingService.enqueue` needs at least one of the two.
@@ -15446,7 +15446,7 @@ translates.
   /characters/{id}/reference-set {set_id}` links any set, clears the
   reference cluster, and `null` makes it automatic; the reference then
   follows the set as it changes (its first `MAX_LINKED_REFERENCES`, 5000,
-  pictures: every reader puts them in one `IN`). A person's own hidden set
+  pictures with the person's face: every reader puts them in one `IN`). A person's own hidden set
   is refused (422). A cluster pick is a set too: `PUT
   /characters/{id}/reference-cluster` keeps the rows above (for the centre),
   makes the set under the person named `<name> reference` at the first pick
