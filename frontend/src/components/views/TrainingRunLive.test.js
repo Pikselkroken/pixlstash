@@ -464,6 +464,7 @@ describe("TrainingRunLive", () => {
       await vi.advanceTimersByTimeAsync(2_500);
       expect(toasts()).toHaveLength(1);
       expect(toasts()[0].text).toContain("9 of 12");
+      expect(toasts()[0].count ?? 1).toBe(1);
       getTrainingJobLive.mockResolvedValue(fetching(null));
       await vi.advanceTimersByTimeAsync(2_500);
       expect(toasts()).toHaveLength(0);

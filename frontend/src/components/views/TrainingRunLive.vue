@@ -1284,10 +1284,13 @@ watch(
       return;
     }
     const [done, total] = count.split("/");
+    // A fresh card, not a repeat: a repeat counts up the card's ×N badge.
+    useNoticeStore().dismissByKey(key);
     useNoticeStore().push({
       level: "info",
       key,
-      timeout: 180000,
+      // Long enough for one large checkpoint on a slow link.
+      timeout: 600000,
       text: `Bringing back files from the rented machine: ${done} of ${total}.`,
     });
   },
