@@ -48,6 +48,11 @@ def _redact_query_token(match: re.Match) -> str:
     return f"{match[1]}{match[2]}=<redacted>"
 
 
+def redact_queries(text: str) -> str:
+    """*text* without the value of any query parameter."""
+    return _QUERY_PAIR.sub(r"\1\2=<redacted>", text)
+
+
 def _redact(text: str) -> str:
     return _QUERY_PAIR.sub(_redact_query_token, _SHARE_PATH.sub(r"\1<redacted>", text))
 
@@ -105,6 +110,10 @@ class RedactTokenFilter(logging_.Filter):
                 record.args = tuple(_redact_value(arg) for arg in record.args)
         else:
             redacted = _redact(msg)
+            if record.name.startswith("urllib3"):
+                # It quotes the address it was given, and one a storage host
+                # signed opens the file under any parameter's name.
+                redacted = redact_queries(redacted)
             if redacted != msg:
                 record.msg = redacted
                 record.args = ()
@@ -259,6 +268,21 @@ def hold_log_output():
             for handler in previous:
                 if record.levelno >= handler.level:
                     handler.handle(record)
+
+
+def setting_for_log(value) -> str:
+    """A stored setting as a log line may hold it: a number, else its length.
+
+    A workflow's parameter and a recipe's override can each be a prompt, so
+    text stays out of the log. A number is written as it is, also one stored
+    as text: it is what the line is read for, and it says nothing private.
+    """
+    if value is not None:
+        try:
+            float(value)
+        except (TypeError, ValueError, OverflowError):
+            return f"text of {len(str(value))} characters"
+    return repr(value)
 
 
 def get_logger(name=None):
