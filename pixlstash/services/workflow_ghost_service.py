@@ -96,6 +96,7 @@ picture.
 from __future__ import annotations
 
 from dataclasses import dataclass
+from itertools import chain
 from typing import Optional
 
 from sqlalchemy import text
@@ -256,7 +257,7 @@ def collect_ghost_candidates_in_session(
     scope = scope_id_subquery(
         session, picture_ids, name="_pixlstash_ghost_candidate_ids"
     )
-    rows = session.exec(
+    rows = session.connection().execute(
         select(
             Picture.id,
             Picture.pixel_sha,
@@ -264,14 +265,12 @@ def collect_ghost_candidates_in_session(
             Picture.workflow_structural_hash,
             Picture.comfyui_positive_prompt,
             Picture.file_path,
-        )
-        .where(Picture.id.in_(scope))
-        .execution_options(yield_per=1000)
+        ).where(Picture.id.in_(scope))
     )
     candidates = []
     # Many pictures share a workflow, so each of its hashes is held once.
     structural_hashes: dict[str | None, str | None] = {}
-    for row in rows:
+    for row in chain.from_iterable(rows.partitions(1000)):
         if not row.workflow_instance_hash:
             continue
         structural_hash = row.workflow_structural_hash
