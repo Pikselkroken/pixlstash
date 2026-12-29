@@ -52,6 +52,8 @@ class MissingDescriptionFinder(BaseTaskFinder):
         # until it is resumed or a person asks for them, or each is tried again
         # on every sweep.
         self._deferred: dict[str | None, frozenset[int]] = {}
+        # The captioners whose last task was one picture, and failed on it.
+        self._failed_alone: set[str | None] = set()
 
     def finder_name(self) -> str:
         return "MissingDescriptionFinder"
@@ -79,6 +81,11 @@ class MissingDescriptionFinder(BaseTaskFinder):
                 for name, ids in self._deferred.items()
                 if captioner is not None and name != captioner
             }
+            # One of those failing again is a first failure, not a second in a row.
+            if captioner is None:
+                self._failed_alone.clear()
+            else:
+                self._failed_alone.discard(captioner)
 
     def try_again(self, picture_ids: list[int]) -> None:
         """Hand out pictures a captioner failed on once more, as a person asked.
@@ -181,11 +188,36 @@ class MissingDescriptionFinder(BaseTaskFinder):
 
     def on_task_complete(self, task, error) -> None:
         captioner = task.captioner
-        if task.deferred_ids:
-            # Also when the task failed: one picture that always fails must not
-            # use up the captioner's tries. Before the claims are released, or
-            # a sweep in between would hand the pictures straight back.
-            with self._claim_lock:
+        # A cancel (the GPU taken for ComfyUI) or a full GPU says nothing
+        # about the captioner, so the next sweep may try again at once.
+        failed = (
+            error is not None
+            and not isinstance(error, TaskCancelledError)
+            and not is_vram_oom(error)
+        )
+        # Nor does one picture. Two that fail alone in a row do: a captioner
+        # that gets one picture at a time would otherwise fail its way through
+        # the whole library.
+        alone = failed and len(task.deferred_ids) == 1
+        # Before the claims are released, or a sweep in between would hand the
+        # pictures straight back.
+        with self._claim_lock:
+            counts = failed and (not alone or captioner in self._failed_alone)
+            if alone:
+                self._failed_alone.add(captioner)
+            elif failed or error is None:
+                self._failed_alone.discard(captioner)
+            if error is None:
+                self._failed_tries.pop(captioner, None)
+            tries = self._failed_tries.get(captioner, 0) + 1
+            if counts:
+                self._failed_tries[captioner] = tries
+                wait = RETRY_AFTER_FAILURE_S if tries < MAX_FAILED_TRIES else math.inf
+                self._waits_until[captioner] = time.monotonic() + wait
+            # A whole batch it failed on is tried once more after the wait: the
+            # captioner may work again by then. The second time the pictures
+            # are left out, so that they do not use up the tries.
+            if task.deferred_ids and (not failed or alone or tries > 1):
                 # Bound whole, never changed in place: a sweep may be reading it.
                 self._deferred = {
                     **self._deferred,
@@ -193,17 +225,7 @@ class MissingDescriptionFinder(BaseTaskFinder):
                         task.deferred_ids
                     ),
                 }
-        if error is None:
-            with self._claim_lock:
-                self._failed_tries.pop(captioner, None)
-        # A cancel (the GPU taken for ComfyUI) or a full GPU says nothing
-        # about the captioner, so the next sweep may try again at once.
-        elif not isinstance(error, TaskCancelledError) and not is_vram_oom(error):
-            with self._claim_lock:
-                tries = self._failed_tries.get(captioner, 0) + 1
-                self._failed_tries[captioner] = tries
-                wait = RETRY_AFTER_FAILURE_S if tries < MAX_FAILED_TRIES else math.inf
-                self._waits_until[captioner] = time.monotonic() + wait
+        if counts:
             if tries < MAX_FAILED_TRIES:
                 then = f"tried again in {RETRY_AFTER_FAILURE_S:.0f} s"
             else:

@@ -257,7 +257,7 @@ class _Captioner:
     supports_descriptions = True
 
     def __init__(self, answer):
-        self._answer = answer
+        self.answer = answer
 
     def default_params(self):
         return {}
@@ -266,7 +266,7 @@ class _Captioner:
         return None
 
     def generate_descriptions(self, paths, parameters, stop_event=None):
-        return {path: self._answer(path) for path in paths}
+        return {path: self.answer(path) for path in paths}
 
 
 def _captioning_engine(monkeypatch, plugin=None, florence=None):
@@ -368,8 +368,13 @@ def test_a_new_request_tries_a_picture_the_captioner_failed_on(
     task of its own that the picture view starts is cancelled. The other picture
     the captioner failed on keeps waiting."""
     with Vault(image_root=str(tmp_path), planner_finders=()) as vault:
-        ids = _seed_files(vault.db, tmp_path, 2)
-        engine = _captioning_engine(monkeypatch, plugin=_Captioner(lambda path: None))
+        ids = _seed_files(vault.db, tmp_path, 3)
+        engine = _captioning_engine(
+            monkeypatch,
+            plugin=_Captioner(
+                lambda path: "fake-caption" if path.endswith("3.png") else None
+            ),
+        )
         finder = MissingDescriptionFinder(vault.db, lambda: engine)
         # The vault's own planner does not see it, so only this test sweeps.
         monkeypatch.setattr(
@@ -387,28 +392,87 @@ def test_a_new_request_tries_a_picture_the_captioner_failed_on(
         assert task.params["picture_ids"] == ids[:1]
 
 
-def test_a_captioner_that_raises_on_every_picture_fails_the_batch(
-    tmp_path, monkeypatch
-):
-    """Nothing came back, so the captioner is taken to be broken: the task
-    fails, which makes the finder wait before it tries the next pictures."""
-    db = _StubDB()
-    ids = _seed_files(db, tmp_path, 2)
-    engine = _captioning_engine(monkeypatch, plugin=_Captioner(_fail))
-    finder = MissingDescriptionFinder(db, lambda: engine)
-
+def _run_next(finder):
+    """Run the finder's next task to its end; return its pictures, or None."""
     task = finder.find_task()
+    if task is None:
+        return None
     error = None
     try:
         task.run()
     except RuntimeError as exc:
         error = exc
     finder.on_task_complete(task, error)
+    return task.params["picture_ids"]
 
+
+@pytest.fixture
+def clock(monkeypatch):
+    """The time the finder's waits run on, as a list of one number."""
+    now = [1000.0]
+    monkeypatch.setattr(
+        missing_description_finder,
+        "time",
+        types.SimpleNamespace(monotonic=lambda: now[0]),
+    )
+    return now
+
+
+@pytest.mark.parametrize(
+    "answer",
+    [pytest.param(_fail, id="raises"), pytest.param(lambda path: None, id="none")],
+)
+def test_a_captioner_that_fails_on_a_whole_batch_waits(
+    tmp_path, monkeypatch, clock, answer
+):
+    """Nothing came back, so the captioner is taken to be broken: no picture
+    is handed out until the wait is over. Then the batch is tried once more,
+    since the captioner may work again. A second failure leaves its pictures
+    out, or they would use up the tries and stop the ones after them."""
+    db = _StubDB()
+    ids = _seed_files(db, tmp_path, 2)
+    captioner = _Captioner(answer)
+    engine = _captioning_engine(monkeypatch, plugin=captioner)
+    finder = MissingDescriptionFinder(db, lambda: engine)
+
+    assert _run_next(finder) == ids
     assert _descriptions(db, ids) == [None, None]
-    assert task.status == TaskStatus.FAILED
-    _seed_files(db, tmp_path, 1)
-    assert finder.find_task() is None
+    assert finder.find_task() is None, "a broken captioner was tried again at once"
+
+    clock[0] += missing_description_finder.RETRY_AFTER_FAILURE_S
+    assert _run_next(finder) == ids, "the pictures were not tried again"
+    later = _seed_files(db, tmp_path, 1)
+    clock[0] += missing_description_finder.RETRY_AFTER_FAILURE_S
+    captioner.answer = lambda path: "fake-caption"
+    assert _run_next(finder) == later
+    assert _descriptions(db, later) == ["fake-caption"]
+
+
+def test_one_picture_a_captioner_fails_on_does_not_pause_it(
+    tmp_path, monkeypatch, clock
+):
+    """A batch of one (a single new request, the end of the backlog, a small
+    GPU) that fails says nothing about the captioner. Two in a row do."""
+    db = _StubDB()
+    captioner = _Captioner(_fail)
+    engine = _captioning_engine(monkeypatch, plugin=captioner)
+    engine.description_batch_size = lambda: 1
+    finder = MissingDescriptionFinder(db, lambda: engine)
+    bad, good, *others = _seed_files(db, tmp_path, 5)
+
+    assert _run_next(finder) == [bad]
+    captioner.answer = lambda path: "fake-caption"
+    assert _run_next(finder) == [good], "one bad picture held up the ones after it"
+
+    captioner.answer = _fail
+    assert _run_next(finder) == others[:1]
+    assert _run_next(finder) == others[1:2], "failures apart were taken for a row"
+    assert finder.find_task() is None, "two failures in a row did not pause it"
+
+    clock[0] += missing_description_finder.RETRY_AFTER_FAILURE_S
+    captioner.answer = lambda path: "fake-caption"
+    assert _run_next(finder) == others[2:]
+    assert finder.find_task() is None, "a picture it failed on was tried again"
 
 
 def test_a_tag_batch_joycaption_failed_on_is_not_answered_with_no_tags(tmp_path):

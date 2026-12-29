@@ -304,8 +304,9 @@ class DescriptionTask(BaseTask):
             descriptions_generated.append(pic)
         if self.deferred_ids:
             captioner = self._engine_override or self.captioner
-            if not batch_results:
-                # It raised on every one, so it is at fault, not the pictures.
+            if all(answer is None for answer in batch_results.values()):
+                # Not one answer: the finder weighs whether the captioner is
+                # at fault, or the one picture it was given.
                 raise RuntimeError(
                     f"{captioner} failed on all {len(self.deferred_ids)} "
                     "picture(s) of a batch; see the log above"
