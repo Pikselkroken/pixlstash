@@ -92,6 +92,7 @@ class _FakeTrainingService:
         pins=None,
         caption_mode=None,
         quit_comfyui=False,
+        rented=None,
     ):
         if set_id is None and character_id is None:
             raise ValueError("A training run needs a set_id or a character_id.")
@@ -3002,75 +3003,21 @@ def test_ai_toolkit_status_reports_the_saved_checkout_and_its_folders():
             "path": os.path.join(repo, "datasets"),
             "writable": True,
         }
-        # Linking the checkout put <repo>/output on the shelf: runs go there.
-        assert status["runs"] == {
-            "path": os.path.realpath(os.path.join(repo, "output")),
-            "run_count": 0,
-            "on_shelf": True,
-        }
-    finally:
-        _teardown(temp_dir, server)
-
-
-def test_linking_a_checkout_puts_its_output_folder_on_the_shelf():
-    """With no ai-toolkit folder on the shelf, saving a checkout creates
-    <repo>/output and registers it as one, so the first run has somewhere to
-    land. Linking another checkout later keeps the folder already there."""
-    temp_dir, owner, server, read_token = _setup(checkout=False)
-    try:
-        repo = _fake_checkout(os.path.join(temp_dir.name, "kit"))
-        output = os.path.join(repo, "output")
-        assert not os.path.exists(output)
-        _save_checkout(owner, repo, _venv_python(repo))
-
-        assert os.path.isdir(output)
-        rows = server.hub.fetchall(
-            "SELECT path FROM model_folder WHERE kind = 'source'"
-        )
-        assert [row["path"] for row in rows] == [os.path.realpath(output)]
-
-        other = _fake_checkout(os.path.join(temp_dir.name, "kit2"))
-        _save_checkout(owner, other, _venv_python(other))
-        rows = server.hub.fetchall(
-            "SELECT path FROM model_folder WHERE kind = 'source'"
-        )
-        assert [row["path"] for row in rows] == [os.path.realpath(output)]
-        assert not os.path.exists(os.path.join(other, "output"))
-    finally:
-        _teardown(temp_dir, server)
-
-
-def test_linking_saves_even_when_the_shelf_folder_cannot_be_added(monkeypatch):
-    """The save is committed before the shelf is touched, so a failure there is
-    logged, not a 500, and the paths read back as saved."""
-    import pixlstash.routes.training as training_routes
-
-    def refuse(*args, **kwargs):
-        raise sqlite3.OperationalError("database is locked")
-
-    monkeypatch.setattr(training_routes, "register_model_folder", refuse)
-    temp_dir, owner, server, read_token = _setup(checkout=False)
-    try:
-        repo = _fake_checkout(os.path.join(temp_dir.name, "kit"))
-        _save_checkout(owner, repo, _venv_python(repo))
-        status = owner.get("/training/ai-toolkit/status").json()
-        assert status["configured"] is True
+        # Linking no longer puts <repo>/output on the shelf (#4581).
+        assert status["runs"]["run_count"] == 0
         assert status["runs"]["on_shelf"] is False
     finally:
         _teardown(temp_dir, server)
 
 
-def test_resaving_the_same_checkout_does_not_put_a_forgotten_folder_back():
-    """Only linking a checkout sets the default. Saving it again (a new Python,
-    say) leaves a shelf the owner emptied alone."""
+def test_linking_a_checkout_puts_nothing_on_the_shelf():
+    """Where trained LoRAs go is Settings › Training's own folder (#4581):
+    linking a checkout neither creates <repo>/output nor registers it."""
     temp_dir, owner, server, read_token = _setup(checkout=False)
     try:
         repo = _fake_checkout(os.path.join(temp_dir.name, "kit"))
-        python = _venv_python(repo)
-        _save_checkout(owner, repo, python)
-        with server.hub.transaction() as conn:
-            conn.execute("DELETE FROM model_folder WHERE kind = 'source'")
-        _save_checkout(owner, repo, python)
+        _save_checkout(owner, repo, _venv_python(repo))
+        assert not os.path.exists(os.path.join(repo, "output"))
         assert (
             server.hub.fetchone("SELECT 1 FROM model_folder WHERE kind = 'source'")
             is None

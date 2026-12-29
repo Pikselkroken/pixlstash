@@ -2537,10 +2537,15 @@ def test_a_start_with_an_unchanged_shelf_runs_no_family_pass(hub):
     ), "a shelf changed since the last pass arms one at start"
 
 
-def test_a_default_on_a_node_the_core_does_not_have_is_left_out(hub, monkeypatch):
+def test_a_default_on_a_node_the_core_does_not_have_is_left_out(
+    hub, monkeypatch, caplog
+):
     """A split heir is copied its old workflow's whole label map (#1696), so a
     `core:` default can name a node its own core pruned: never shown or run,
-    even with no sampled picture to read the core labels off."""
+    even with no sampled picture to read the core labels off. Its value may be
+    a prompt, so the log line gives the length."""
+    caplog.set_level(logging.INFO)
+    prompt = "a very private portrait"
     keys = _file_run(hub)
     workflow_id = workflow_of_variant(hub, keys.structural_hash)
     document = json.loads(
@@ -2557,7 +2562,7 @@ def test_a_default_on_a_node_the_core_does_not_have_is_left_out(hub, monkeypatch
             "VALUES (?, ?, ?)",
             [
                 (workflow_id, f"{sampler}/steps", "7"),
-                (workflow_id, f"{pruned}/cfg", "9"),
+                (workflow_id, f"{pruned}/text", prompt),
             ],
         )
     monkeypatch.setattr(workflow_card_service, "read_instance_hashes", lambda *args: [])
@@ -2570,6 +2575,8 @@ def test_a_default_on_a_node_the_core_does_not_have_is_left_out(hub, monkeypatch
     assert [(d.slot_label, d.input_name, d.value) for d in recipe.values] == [
         (sampler, "steps", 7)
     ]
+    assert f"text of {len(prompt)} characters" in caplog.text
+    assert prompt not in caplog.text
 
 
 def test_an_orphan_loader_the_core_pruned_adds_no_family(hub):
