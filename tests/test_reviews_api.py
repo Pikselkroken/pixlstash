@@ -53,6 +53,10 @@ _CONFLICTING_FINDERS = (
     # TagPredictionBackfillTask rewrites tag_prediction, which several tests
     # seed by hand to drive auto-resolvable / human-label assertions.
     TaskType.TAG_PREDICTION_BACKFILL,
+    # The wipe between tests deletes rows and leaves the uploaded files in the
+    # library folder. Once those files are a minute old, a scan of that folder
+    # imports them again under new ids, in the middle of a later test.
+    TaskType.REFERENCE_FOLDER_SCAN,
 )
 
 
