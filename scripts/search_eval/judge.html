@@ -1,0 +1,85 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width">
+<title>Judge search results</title>
+<style>
+  :root { color-scheme: light dark; font: 16px/1.5 system-ui, sans-serif; }
+  body { margin: 0 auto; max-width: 60rem; padding: 1rem; text-align: center; }
+  h1 { font-size: 1.5rem; margin: 0; }
+  img { display: block; height: 50vh; margin: 1rem auto; max-width: 100%; object-fit: contain; }
+  button { font: inherit; margin: .25rem; padding: .5rem 1rem; }
+  progress { width: 100%; }
+</style>
+<main hidden>
+  <p>Someone searched for</p>
+  <h1></h1>
+  <a target="_blank" title="Open the whole picture"><img alt="The picture to judge"></a>
+  <p>How well does this picture fit?</p>
+  <div>
+    <button value="0">0 Does not fit</button>
+    <button value="1">1 Fits a little</button>
+    <button value="2">2 Fits</button>
+    <button value="3">3 Exactly right</button>
+    <button value="x">X Shows the opposite, such as another number</button>
+  </div>
+  <p><button value="back">← Back</button> Or press the key.</p>
+  <progress></progress>
+</main>
+<p id="done" hidden>Every picture is judged. You can close this page.</p>
+<script>
+  const main = document.querySelector("main");
+  const picture = document.querySelector("img");
+  let search, place = 0, busy = false;
+
+  function show() {
+    const number = search.pictures[place];
+    document.querySelector("h1").textContent = search.query;
+    picture.src = `small/${number}`;
+    document.querySelector("a").href = `large/${number}`;
+    const bar = document.querySelector("progress");
+    bar.max = search.all;
+    bar.value = search.all - search.left + place;
+  }
+
+  async function load() {
+    search = await (await fetch("next")).json();
+    place = 0;
+    main.hidden = !search;
+    document.querySelector("#done").hidden = Boolean(search);
+    if (search) show();
+  }
+
+  async function press(key) {
+    if (busy || main.hidden || !/^([0-3x]|back)$/.test(key)) return;
+    busy = true;
+    try {
+      if (key === "back") {
+        place = Math.max(0, place - 1);
+        show();
+        return;
+      }
+      const grade = key === "x" ? 0 : Number(key);
+      const body = JSON.stringify({ number: search.pictures[place], grade, contradicts: key === "x" });
+      const answer = await fetch("grade", { method: "POST", body });
+      if (!answer.ok) throw new Error(answer.status);
+      place += 1;
+      if (place < search.pictures.length) show();
+      else await load();
+    } catch (error) {
+      alert(`The grade was not kept (${error.message}). Is pilot.py still running?`);
+    } finally {
+      busy = false;
+    }
+  }
+
+  document.addEventListener("click", (event) => {
+    if (event.target.value) press(event.target.value);
+  });
+  document.addEventListener("keydown", (event) => {
+    if (event.ctrlKey || event.metaKey || event.altKey) return;
+    press(event.key === "ArrowLeft" ? "back" : event.key.toLowerCase());
+  });
+  load();
+</script>
+</html>
