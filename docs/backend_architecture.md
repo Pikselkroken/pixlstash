@@ -281,6 +281,8 @@ No model download runs under `MODEL_CONSTRUCTION_LOCK`. `from_pretrained_local_f
 
 `utils/vram_utils.empty_cuda_cache()` is the shared cache-flush helper and deliberately asks `loaded_module("torch")` instead of importing: if torch was never imported, the process cannot hold CUDA allocations, so there is nothing to free and importing torch to learn that would cost seconds on every teardown.
 
+`utils/model_utils` sets `USE_HUB_KERNELS=NO` when it is imported, unless the owner set a value: from 5.25 on, `transformers` otherwise fetches compiled layers from the Hub each time a model loads on a graphics card, and a cached model then fails to load without a network.
+
 Code that wants an ML package only if something else already loaded it asks `utils/model_utils.loaded_module(name)`, not `sys.modules`: while another thread is still importing torch, its `sys.modules` entry is the half-built module, and `loaded_module` answers None for it.
 
 Modules **off** the server import path (`tagger_plugins/wd14.py`, `tagger_plugins/joycaption.py`, `image_loading_dataset_prepper.py`) may still import ML at module scope; they are only ever reached through function-local imports. `image_loading_dataset_prepper.py` in particular *must* keep its module-scope `torch`, since it subclasses `torch.utils.data.Dataset`.
