@@ -854,11 +854,18 @@ def _link_picked_cluster_in_session(session: Session, character_id: int) -> int 
 
 
 def _unlinked_picks(session: Session) -> list[int]:
-    """The people with a picked cluster (rows) and no linked reference set."""
+    """The people with a picked cluster (rows) and no live linked reference set.
+
+    A link to a deleted set counts as none: readers fall back to the cluster
+    rows then, so training must get the set back too.
+    """
     return list(
         session.exec(
             select(Character.id)
-            .where(Character.reference_set_link_id.is_(None))
+            .where(
+                Character.reference_set_link_id.is_(None)
+                | Character.reference_set_link_id.not_in(select(PictureSet.id))
+            )
             .where(Character.id.in_(select(CharacterReferenceMember.character_id)))
             .order_by(Character.id)
         ).all()

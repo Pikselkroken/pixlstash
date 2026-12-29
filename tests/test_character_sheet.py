@@ -2719,6 +2719,10 @@ def test_a_reference_cluster_chooses_the_reference_faces(client):
     )
     assert started.status_code == 200, started.text
     assert started.json()["character_id"] == character_id
+    # The linked set alone is filed under its person too, though it is not
+    # under them.
+    alone = client.get(f"{API_PREFIX}/training/dataset?set_id={picks}")
+    assert alone.json()["character_id"] == character_id
     assert client.put(set_url, json={"set_id": 999999}).status_code == 404
     automatic = client.put(set_url, json={"set_id": None})
     assert automatic.status_code == 200, automatic.text
@@ -2745,6 +2749,15 @@ def test_a_reference_cluster_chooses_the_reference_faces(client):
     assert trained["reference_count"] == len(b_ids)
     assert set(client.get(members_url).json()["picture_ids"]) == set(b_ids)
     assert client.get(clusters_url).json()["reference_set_id"] == cluster_set
+    # Deleting that set keeps the pick, which readers fall back to: training
+    # gets a new set for it when the library opens again.
+    gone = client.delete(f"{API_PREFIX}/picture_sets/{cluster_set}")
+    assert gone.status_code == 200, gone.text
+    assert client.get(dataset_url).json()["character"]["reference_set_id"] is None
+    assert face_clusters.link_picked_clusters(client.server.vault) == 1
+    renewed = client.get(dataset_url).json()["character"]
+    assert renewed["reference_set_id"] not in (None, cluster_set)
+    assert renewed["reference_count"] == len(b_ids)
     client.put(cluster_url, json={"picture_ids": b_ids})
 
     cleared = client.put(cluster_url, json={"picture_ids": []})

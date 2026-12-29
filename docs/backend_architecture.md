@@ -14399,7 +14399,9 @@ reads that change nothing:
 
 **A character's reference set.** `set_id` and `character_id` together are
 accepted only when the set is that character's reference set, and a reference
-set given alone is resolved to its character (`_scope`). The run is then filed
+set given alone is resolved to its character (`_scope`): the person it sits
+under, else the one person whose reference is linked to it (none when two
+share it). The run is then filed
 under the character (`training_run.character_id`) while the builder reads the
 set's pictures (`_gather_export_pictures` takes the set first), and its subject
 defaults to a person. `TrainingService.enqueue` needs at least one of the two.
@@ -15457,9 +15459,10 @@ translates.
   undoable like the set screen's replace) and links it; `[]` unlinks. If
   the set refuses after the pick is stored (locked in between), the earlier
   pick is put back, so a failed request changes nothing.
-  A cluster picked before picks were kept as sets (rows, no link) gets its
-  set once, when the library opens (`link_picked_clusters` in
-  `Vault.start()`, logged), so it is the reference without a new pick.
+  A cluster picked before picks were kept as sets (rows, no link), or whose
+  set was deleted (a link to no set), gets its set once, when the library
+  opens (`link_picked_clusters` in `Vault.start()`, logged, also without
+  background workers), so it is the reference without a new pick.
   Training only reads the link (`reference_set_for_training`): no read of
   the reference waits on the writer.
   `reference_cluster_ids` reads the link first, the person's live faces on the

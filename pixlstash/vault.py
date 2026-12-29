@@ -845,15 +845,19 @@ class Vault:
 
         Must be called once after configuration is complete (e.g. from
         ``Server.lifespan``).  Idempotent: subsequent calls are no-ops.
-        When ``disable_background_workers=True`` this method is a no-op.
+        When ``disable_background_workers=True`` it only gives older cluster
+        picks their reference set.
         """
-        if self._disable_background_workers or self._started:
+        if self._started:
+            return
+        # Before any reader or background task asks for a person's reference;
+        # with or without workers, as training reads only the link.
+        face_clusters.link_picked_clusters(self)
+        if self._disable_background_workers:
             return
         # A trainer that outlived the restart gets its card before PixlStash's
         # own GPU workers start, so none of them loads a model under it.
         self.training_service.adopt_live_runs()
-        # Before any reader or background task asks for a person's reference.
-        face_clusters.link_picked_clusters(self)
         self._task_runner.start()
         self._work_planner.start()
         self._arbiter.add_yielder(self._yield_gpu)
