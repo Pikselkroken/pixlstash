@@ -70,6 +70,7 @@ from pixlstash.tasks.detection_task import DetectionTask
 from pixlstash.tasks.drawn_face_task import DrawnFaceTask
 from pixlstash.tasks.face_extraction_task import FaceExtractionTask
 from pixlstash.tasks.face_model_refresh_task import FaceModelRefreshTask
+from pixlstash.tasks.image_embedding_task import ImageEmbeddingTask
 from pixlstash.tasks.missing_drawn_face_finder import MissingDrawnFaceFinder
 from pixlstash.tasks.missing_face_extraction_finder import MissingFaceExtractionFinder
 from pixlstash.tasks.missing_thumbnail_finder import MissingThumbnailFinder
@@ -115,6 +116,9 @@ _REGENERATION_FINDERS = (
     # the picture turned instead of skipped (`assert [] == [2]`). The import
     # reads the orientation itself, so no upload here waits on this finder.
     TaskType.ORIENTATION,
+    # LikenessParametersTask fills an empty perceptual hash from the file, so a
+    # hash the rotate cleared comes back before the row is read.
+    TaskType.LIKENESS_PARAMETERS,
 )
 
 
@@ -124,7 +128,7 @@ def _disable_regeneration_finders(server):
     The planner keeps running: ``POST /pictures/import`` refuses a picture
     outright unless a ``TaskType.FACE_EXTRACTION`` finder is registered
     (``vault.worker_unavailable_reason``), and nearly every test here uploads.
-    Only the two finders above go, and neither is consulted by the import path.
+    Only the finders above go, and none is consulted by the import path.
 
     Thumbnail columns are still populated - the import writes them itself
     (``ImageUtils`` renders the bitmap from the uploaded bytes), so a picture
@@ -481,6 +485,7 @@ def _derived(server, picture_id):
         return {
             "thumbnail": (picture.thumbnail_width, picture.thumbnail_height),
             "text": picture.ocr_text,
+            "embedding": (picture.image_embedding, picture.perceptual_hash),
             "checked": picture.drawn_faces_checked,
             "faces": session.exec(
                 select(Face.face_index, Face.bbox_, Face.model_pack)
@@ -509,6 +514,30 @@ def _thumbnail_run(server, monkeypatch, picture_id, read):
         _offered(server, MissingThumbnailFinder.fetch_missing, picture_id),
         server.vault.library_picture_path,
     )
+
+
+def _embedding_run(server, monkeypatch, picture_id, read):
+    monkeypatch.setattr(ImageEmbeddingTask, "_aesthetic_disabled", True)
+    workflow = SimpleNamespace(
+        is_ready=lambda: True,
+        ensure_ready=lambda: None,
+        reduce_for_preprocess=lambda images: images,
+        preprocess_images=lambda images: images,
+        encode_images=lambda images, tensors=None: (
+            read(),
+            np.ones((len(images), 4), dtype=np.float32),
+        )[1],
+    )
+    offered = _offered(
+        server,
+        lambda session, limit: ImageEmbeddingTask.fetch_work(session, limit=limit),
+        picture_id,
+    )
+    task = ImageEmbeddingTask(
+        server.vault.db, workflow, [(row.id, row.file_path) for row in offered]
+    )
+    task.on_queued()
+    return task
 
 
 def _text_run(server, monkeypatch, picture_id, read):
@@ -634,6 +663,7 @@ def _loaded(server, picture_id):
     "make_task",
     [
         pytest.param(_thumbnail_run, id="thumbnail"),
+        pytest.param(_embedding_run, id="embedding"),
         pytest.param(_text_run, id="text"),
         pytest.param(_objects_run, id="objects"),
         pytest.param(_drawn_faces_run, id="drawn-faces"),

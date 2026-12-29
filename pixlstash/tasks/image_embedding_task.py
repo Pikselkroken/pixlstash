@@ -29,6 +29,7 @@ from pixlstash.utils.vram_utils import is_vram_oom
 from pixlstash.pixl_logging import get_logger
 from pixlstash.tasks.base_task import BaseTask, QueueType, TaskPriority
 from pixlstash.utils.service.scope_table import without_ids
+from pixlstash.utils.service.turned_pictures import stored_orientations, turned_since
 
 
 logger = get_logger(__name__)
@@ -117,6 +118,8 @@ class ImageEmbeddingTask(BaseTask):
         # (pid, file_path, image, dhash, tensor): the image is already reduced
         # by CLIP's own first resize, never the decoded original (#2748).
         self._preloaded_images: list = []
+        # Picture.orientation by id from right before the files are read.
+        self._orientations: dict[int, int | None] = {}
         self._preload_lock = threading.Lock()
         self._preload_thread: threading.Thread | None = None
         self._preload_cancel = threading.Event()
@@ -228,6 +231,9 @@ class ImageEmbeddingTask(BaseTask):
                 for i, img in enumerate(images)
             ]
 
+        self._orientations = stored_orientations(
+            self._db, [pid for pid, _ in self._batch]
+        )
         preloaded = []
         workers = min(self._PRELOAD_WORKERS, max(1, len(self._batch)))
         with ThreadPoolExecutor(max_workers=workers) as pool:
@@ -680,7 +686,10 @@ class ImageEmbeddingTask(BaseTask):
         if not flat_images:
             failure_updates = self._build_failure_updates(batch_pids)
             updated_ids = self._db.run_task(
-                self._save_results, failure_updates, priority=DBPriority.LOW
+                self._save_results,
+                failure_updates,
+                self._orientations,
+                priority=DBPriority.LOW,
             )
             changed = [(Picture, pid, "image_embedding", None) for pid in updated_ids]
             logger.warning(
@@ -776,7 +785,10 @@ class ImageEmbeddingTask(BaseTask):
 
         db_start = time.perf_counter()
         updated_ids = self._db.run_task(
-            self._save_results, updates, priority=DBPriority.LOW
+            self._save_results,
+            updates,
+            self._orientations,
+            priority=DBPriority.LOW,
         )
         db_s = time.perf_counter() - db_start
         changed = [(Picture, pid, "image_embedding", None) for pid in updated_ids]
@@ -936,9 +948,19 @@ class ImageEmbeddingTask(BaseTask):
         )
 
     @staticmethod
-    def _save_results(session: Session, updates):
+    def _save_results(
+        session: Session, updates, orientations: dict[int, int | None]
+    ) -> list[int]:
+        """Store the results, and queue the pictures for likeness.
+
+        One turned since it was read is left out: the turn cleared its
+        embedding, so the finder offers it again.
+        """
         updated_ids = []
+        turned = turned_since(session, orientations, "embedding")
         for pid, emb_bytes, score, phash in updates:
+            if pid in turned:
+                continue
             pic = session.get(Picture, pid)
             if pic:
                 pic.image_embedding = emb_bytes

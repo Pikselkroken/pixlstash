@@ -488,7 +488,7 @@ def test_the_worker_uses_the_preloaded_tensors_and_hashes(tmp_path, monkeypatch)
         monkeypatch.setattr(
             ImageEmbeddingTask,
             "_save_results",
-            staticmethod(lambda session, updates: []),
+            staticmethod(lambda session, updates, orientations: []),
         )
 
         task._process_preloaded(
