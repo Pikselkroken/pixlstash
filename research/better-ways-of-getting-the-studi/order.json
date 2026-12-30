@@ -1,11 +1,11 @@
 {
-  "at": "2026-12-30T09:53:36.765Z",
-  "cause": "the question was approved and its first ideas filed",
+  "at": "2026-12-30T09:59:09.495Z",
+  "cause": "after 5 came back",
   "order": [
     "21-measure-how-often-today-s-3d-figure-rout",
     "23-name-every-surface-of-the-room-in-the-pr",
-    "25-keep-the-real-room-fixed-while-the-3d-fi",
     "22-score-each-finished-take-for-the-right-f",
+    "25-keep-the-real-room-fixed-while-the-3d-fi",
     "26-take-each-person-s-pose-from-a-quick-dra",
     "24-darken-the-room-just-around-each-person",
     "28-find-why-people-vanish-from-outdoor-scen",
@@ -36,18 +36,6 @@
         "path": "It waits for nothing, and could make the two larger room ideas less needed."
       }
     },
-    "25-keep-the-real-room-fixed-while-the-3d-fi": {
-      "impact": 3,
-      "odds": 2,
-      "time": 2,
-      "line": "It would make a lost room impossible, but people may look less lit by the place.",
-      "why": {
-        "impact": "It removes the lost-room fault at its source instead of making it rarer.",
-        "odds": "A close relative kept the room every time, but its pub people looked flat.",
-        "time": "A changed workflow and at most eight renders.",
-        "path": "It waits for nothing, but is only worth its risk if words alone do not hold the room."
-      }
-    },
     "22-score-each-finished-take-for-the-right-f": {
       "impact": 2,
       "odds": 2,
@@ -58,6 +46,18 @@
         "odds": "Counting people already works well, while drawn faces often score low even when they are right.",
         "time": "Measuring and marking about 30 saved pictures by eye takes hours.",
         "path": "It can run at any time, and the takes from 21 would be good material."
+      }
+    },
+    "25-keep-the-real-room-fixed-while-the-3d-fi": {
+      "impact": 3,
+      "odds": 1,
+      "time": 2,
+      "line": "It would make a lost room impossible, but in 5 people painted into a kept pub looked pasted in. Not yet judged.",
+      "why": {
+        "impact": "It removes the lost-room fault at its source instead of making it rarer.",
+        "odds": "In 5 judges preferred the redrawn pub in 11 of 12 comparisons, partly because people had almost no floor shadow; 3D figures do not fix that by themselves.",
+        "time": "A changed workflow and at most eight renders.",
+        "path": "It is only worth its risk if the words in 23 do not hold the room."
       }
     },
     "26-take-each-person-s-pose-from-a-quick-dra": {
@@ -110,5 +110,8 @@
     }
   },
   "pinned": {},
-  "moved": {}
+  "moved": {
+    "22-score-each-finished-take-for-the-right-f": 1,
+    "25-keep-the-real-room-fixed-while-the-3d-fi": -1
+  }
 }
