@@ -1,10 +1,15 @@
-"""The face step's pictures (ideas 192, 212 and 270; the crop and paste as idea 102 runs them).
+"""The face step's pictures (ideas 192, 212, 270 and 278; the crop and paste as idea 102 runs them).
 
 Each person's face is found in the render, cut out as a square three faces
 wide at 1024 px, given the person's own face by the face edit workflow, and
 pasted back through an oval with a 16 px blend: a wide one over head and hair,
 or one that stops at the brows when the outfit puts something on the head, so
 the hat the render drew stays (idea 230).
+
+The face comes from the calmest of the person's reference pictures
+(:func:`calmest`): the edit copies a laugh or a turned head. A head the render
+turned more than MAX_TURN degrees away is left as drawn, since the edit
+paints a face on the back of it.
 
 The research found each drawn person with a YOLO person detector first. Here
 the person's own 3D figure box stands in for that box: the render draws each
@@ -17,11 +22,12 @@ from __future__ import annotations
 
 import math
 import threading
+from dataclasses import dataclass
 from pathlib import Path
 
 import numpy as np
 from PIL import Image, ImageDraw
-from scipy.ndimage import gaussian_filter, grey_dilation
+from scipy.ndimage import gaussian_filter, grey_dilation, laplace
 
 from pixlstash.pixl_logging import get_logger
 from pixlstash.utils.image_processing.orientation import exif_transposed
@@ -43,13 +49,17 @@ BROW = dict(BIG, above=0.0)  # the same, stopping at the face box's top: about t
 BLEND_PX = 16
 # How far past its figure's box a drawn person may reach, as shares of the box.
 ROOM_ABOVE, ROOM_SIDE = 0.10, 0.05
+MAX_TURN = 75.0  # degrees from the camera; a head turned further keeps its drawn face
+# A reference face is clear from this detector score and this height in pixels.
+CLEAR_SCORE, CLEAR_HEIGHT = 0.6, 96
 
 _lock = threading.Lock()
 _app = None
 
 
 def face_app():
-    """InsightFace's face detector, on the CPU, loaded once."""
+    """InsightFace's face detector and 68-point landmarks (which also give the
+    head's turn), on the CPU, loaded once."""
     global _app
     with _lock:
         if _app is None:
@@ -60,7 +70,7 @@ def face_app():
                 name=DEFAULT_MODEL_PACK,
                 root=insightface_root(),
                 providers=["CPUExecutionProvider"],
-                allowed_modules=["detection"],
+                allowed_modules=["detection", "landmark_3d_68"],
             )
             app.prepare(ctx_id=-1)
             _app = app
@@ -104,10 +114,86 @@ def own_face(faces: list, near: list[list[float]] | None):
     return None
 
 
-def biggest_face(im: Image.Image) -> list[float] | None:
-    """The biggest face's box in *im*, ``[x0, y0, x1, y1]`` pixels, or None."""
-    f = own_face(face_app().get(np.asarray(im.convert("RGB"))[:, :, ::-1].copy()), None)
-    return None if f is None else [float(v) for v in f.bbox[:4]]
+def _reference_face(path: Path, near: list[list[float]] | None):
+    """A reference picture, upright and opaque, and the person's face in it
+    (:func:`own_face`).
+
+    Raises:
+        ValueError: no face in the picture.
+    """
+    im = opaque_rgb(exif_transposed(Image.open(path)), source=str(path))
+    found = own_face(face_app().get(np.asarray(im)[:, :, ::-1].copy()), near)
+    if found is None:
+        raise ValueError(f"No face found in the reference picture {path}.")
+    return im, found
+
+
+@dataclass
+class FaceMeasure:
+    """What :func:`calmest` compares of a reference picture's face."""
+
+    det_score: float
+    height: float  # the face box's, pixels
+    gap: float  # between the inner lips, as a share of the height
+    turn: float  # degrees, signed: 0 looks at the camera
+    eyes: float  # eye aspect ratio, the mean of both
+    sharpness: float  # Laplacian variance of the grey face at 256 x 256
+
+    @property
+    def clear(self) -> bool:
+        return self.det_score >= CLEAR_SCORE and self.height >= CLEAR_HEIGHT
+
+
+def measure(path: Path, *, near: list[list[float]] | None) -> FaceMeasure:
+    """The person's face in their reference picture, measured (idea 212).
+
+    Raises:
+        ValueError: no face in the picture.
+    """
+    im, face = _reference_face(path, near)
+    x0, y0, x1, y1 = (float(v) for v in face.bbox[:4])
+    points = np.asarray(face.landmark_3d_68, np.float64)[:, :2]
+
+    def opening(first: int) -> float:
+        p = points[first : first + 6]
+        tall = np.linalg.norm(p[1] - p[5]) + np.linalg.norm(p[2] - p[4])
+        return float(tall / (2 * np.linalg.norm(p[0] - p[3])))
+
+    inside = (
+        max(0, round(x0)),
+        max(0, round(y0)),
+        min(im.width, round(x1)),
+        min(im.height, round(y1)),
+    )
+    grey = im.convert("L").crop(inside).resize((256, 256))
+    return FaceMeasure(
+        det_score=float(face.det_score),
+        height=y1 - y0,
+        gap=float(np.mean(points[[67, 66, 65], 1] - points[[61, 62, 63], 1]))
+        / (y1 - y0),
+        turn=float(face.pose[1]),
+        eyes=(opening(36) + opening(42)) / 2,
+        sharpness=float(laplace(np.asarray(grey, np.float32)).var()),
+    )
+
+
+def calmness(face: FaceMeasure, drawn_turn: float) -> float:
+    """How well a reference face suits a head drawn at *drawn_turn*, 0 to 1:
+    a closed mouth and the same turn first (idea 212's weights)."""
+    return (
+        0.35 * math.exp(-max(face.gap, 0.0) / 0.03)
+        + 0.35 * math.exp(-abs(face.turn - drawn_turn) / 20)
+        + 0.15 * min(max((face.eyes - 0.15) / 0.15, 0.0), 1.0)
+        + 0.075 * min(face.height / 512, 1.0)
+        + 0.075 * min(math.log10(max(face.sharpness, 1.0)) / 3, 1.0)
+    )
+
+
+def calmest(measures: dict[Path, FaceMeasure], drawn_turn: float) -> Path | None:
+    """The clear reference picture with the highest :func:`calmness`, or None
+    when none is clear."""
+    clear = [path for path, face in measures.items() if face.clear]
+    return max(clear, key=lambda p: calmness(measures[p], drawn_turn), default=None)
 
 
 def head_picture(
@@ -120,10 +206,7 @@ def head_picture(
     Raises:
         ValueError: no face in the picture.
     """
-    im = opaque_rgb(exif_transposed(Image.open(path)), source=str(path))
-    found = own_face(face_app().get(np.asarray(im)[:, :, ::-1].copy()), near)
-    if found is None:
-        raise ValueError(f"No face found in the reference picture {path}.")
+    im, found = _reference_face(path, near)
     f = [float(v) for v in found.bbox[:4]]
     fh = f[3] - f[1]
     crop = min(2.6 * fh, im.width, im.height)
@@ -146,9 +229,10 @@ def figure_det(box: list[float]) -> list[float]:
     ]
 
 
-def face_in(im: Image.Image, det: list[float]) -> list[float] | None:
+def face_in(im: Image.Image, det: list[float]) -> tuple[list[float], float] | None:
     """The face in the top of person box *det* (fractions), as fractions of
-    *im*, found on that part enlarged twice; None when there is none."""
+    *im*, and its signed turn from the camera in degrees, found on that part
+    enlarged twice; None when there is none."""
     W, H = im.size
     x0, y0, x1, y1 = det
     hh = 0.40 * (y1 - y0)
@@ -157,16 +241,20 @@ def face_in(im: Image.Image, det: list[float]) -> list[float] | None:
     left, top = cx - side / 2, y0 * H - 0.1 * side
     crop = im.crop((round(left), round(top), round(left + side), round(top + side)))
     crop = crop.resize((round(2 * side),) * 2, Image.LANCZOS)
-    f = biggest_face(crop)
-    if f is None:
+    found = own_face(
+        face_app().get(np.asarray(crop.convert("RGB"))[:, :, ::-1].copy()), None
+    )
+    if found is None:
         return None
+    f = [float(v) for v in found.bbox[:4]]
     k = side / crop.width
-    return [
+    box = [
         (left + f[0] * k) / W,
         (top + f[1] * k) / H,
         (left + f[2] * k) / W,
         (top + f[3] * k) / H,
     ]
+    return box, float(found.pose[1])
 
 
 def crop_box(face: list[float], W: int, H: int) -> list[int]:
