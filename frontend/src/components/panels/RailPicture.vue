@@ -315,6 +315,8 @@ const props = defineProps({
   /** The details read for the rail (`useRailPicture`); null while reading. */
   image: { type: Object, default: null },
   faces: { type: Array, default: () => [] },
+  /** The picture's details are still being read (false once that failed). */
+  reading: { type: Boolean, default: false },
   /** The rating the tile shows (a guest's own, in a read-only session). */
   score: { type: Number, default: 0 },
   /** The tile's heart rule: not read-only, not the Scrapheap. */
@@ -522,11 +524,9 @@ watch(
 // A step to another picture keeps the pane as it was (#3341): the next
 // picture's details and tags are cleared while they are read, and shorter
 // sections would pull the ones below them up, and fold or open others. So the
-// open sections keep their height until both have landed.
-// ponytail: a failed details read keeps the hold until the next picture; it is
-// only blank room under the sections.
+// open sections keep their height until both reads have ended.
 const stepping = ref(false);
-const settled = computed(() => Boolean(props.image) && !tagsRef.value?.loading);
+const settled = computed(() => !props.reading && !tagsRef.value?.loading);
 watch(
   () => String(props.pictureId),
   () => {
@@ -543,12 +543,12 @@ watch(
   },
   { flush: "post" },
 );
-// Likewise, whether there are colours to show is only known of a read picture.
+// Likewise, the Colours section comes or goes once the step is over.
 const showColours = ref(false);
 watch(
-  () => [props.image, colourSegments.value.length],
-  ([image, count]) => {
-    if (image) showColours.value = count > 0;
+  () => [stepping.value || props.reading, colourSegments.value.length],
+  ([busy, count]) => {
+    if (!busy) showColours.value = count > 0;
   },
   { immediate: true },
 );

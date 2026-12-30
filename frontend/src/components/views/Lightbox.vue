@@ -1291,6 +1291,7 @@
             :picture-id="image.id"
             :card="image"
             :image="image"
+            :reading="image.description === undefined && !descriptionUnread"
             :score="shownScore(image)"
             :readonly="!!ratingBlock(image)"
             :favouritable="!isReadOnly && favouritable"

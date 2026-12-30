@@ -1071,7 +1071,7 @@ watch(
     props.hold || predictionLoading.value,
   ],
   ([has, reading]) => {
-    if (has || !reading) showRejected.value = has;
+    if (!reading) showRejected.value = has;
   },
   { immediate: true, flush: "sync" },
 );

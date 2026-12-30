@@ -5,7 +5,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { enableAutoUnmount, mount } from "@vue/test-utils";
 import { createPinia, setActivePinia } from "pinia";
-import { ref } from "vue";
+import { ref, watch } from "vue";
 
 const getPictureStats = vi.fn();
 const getPictureMetadata = vi.fn();
@@ -58,6 +58,7 @@ vi.mock("../../api/tagGroups", () => ({
 }));
 
 import FoldList from "../widgets/FoldList.vue";
+import RailPicture from "./RailPicture.vue";
 import RailTags from "./RailTags.vue";
 import StatsSidebar from "./StatsSidebar.vue";
 import { useSelectionStore } from "../../stores/useSelectionStore";
@@ -899,6 +900,60 @@ describe("a step to another picture", () => {
     landTags([]);
     await flush();
     expect(held()).toBe(false);
+  });
+
+  it("adds and removes no section until the step is over", async () => {
+    const wrapper = mountRail();
+    await select(wrapper, [8]);
+    const names = () =>
+      wrapper.findAll(".fold-section").map((s) => s.attributes("aria-label"));
+    const before = names();
+    expect(before).not.toContain("Rejected");
+    expect(before).not.toContain("Colours");
+
+    getPictureMetadata.mockResolvedValueOnce({
+      ...DETAILS[7],
+      colour_shares: [60, 40, ...Array(10).fill(0)],
+    });
+    listTagPredictions.mockResolvedValueOnce([
+      { tag: "umbrella", status: "REJECTED", confidence: 0.4 },
+    ]);
+    let landTags;
+    bulkFetchTags.mockImplementationOnce(
+      () => new Promise((resolve) => (landTags = resolve)),
+    );
+    await select(wrapper, [7]);
+    expect(names()).toEqual(before);
+    landTags([]);
+    await flush();
+    expect(names()).toContain("Rejected");
+    expect(names()).toContain("Colours");
+  });
+
+  it("lets go when the next picture's details cannot be read", async () => {
+    const wrapper = mountRail();
+    await select(wrapper, [7]);
+    getPictureMetadata.mockRejectedValueOnce(new Error("gone"));
+    await select(wrapper, [8]);
+    expect(wrapper.findComponent(FoldList).props("hold")).toBe(false);
+  });
+
+  // The old details go in the same tick as the id changes, so the hold can
+  // never be let go by the last picture's.
+  it("never shows the pane the next id with the last picture's details", async () => {
+    const wrapper = mountRail();
+    await select(wrapper, [7]);
+    const pane = wrapper.findComponent(RailPicture);
+    const seen = [];
+    const stop = watch(
+      () => [pane.props("pictureId"), pane.props("image")?.id],
+      (pair) => seen.push(pair),
+    );
+    await select(wrapper, [8]);
+    stop();
+    expect(pane.props("image").id).toBe(8);
+    expect(wrapper.findComponent(FoldList).props("hold")).toBe(false);
+    expect(seen).not.toContainEqual([8, 7]);
   });
 
   it("aborts the picture's reads when the rail goes instead", async () => {
