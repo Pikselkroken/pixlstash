@@ -16193,8 +16193,9 @@ resolved on each call so a library switch is seen. A scene PATCH's `camera` and
   shadows. Each person is found by SAM (`facebook/sam-vit-large`, on the CPU,
   loaded inside the job) from their figure's box, reaching 4% of the height
   lower because a render can draw the shoes below the figure's. What differs
-  from the photo by more than 20 delta E and touches them, off the floor, is
-  what they hold. The shadow joined to their feet darkens the real floor in
+  from the photo by more than 20 delta E and touches them is what they hold;
+  on the floor it must differ that much from the photo darkened to match, so a
+  shadow is not taken for a thing (a near-black thing there still is). The shadow joined to their feet darkens the real floor in
   linear light; no floor pixel is copied. The grain then goes on the people
   only, with the spectrum measured on the photo at the canvas size. The step
   changes nothing and leaves a note when the render lost the room (SSIM

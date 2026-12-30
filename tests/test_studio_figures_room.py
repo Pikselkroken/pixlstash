@@ -459,12 +459,41 @@ def test_a_person_who_is_not_found_is_never_painted_over():
             _put_back(_drawn(photo), photo, lambda im, box: mask)
 
 
+def test_a_bag_at_their_feet_is_kept_and_its_shadow_is_not_copied():
+    photo = _room_photo()
+    render = _drawn(photo)
+    bag = (slice(290, 326), slice(352, 374))
+    render[bag] = (40, 120, 60)
+    picture, drawn = _put_back(render, photo)
+    inside = (slice(296, 320), slice(355, 369))
+    assert np.array_equal(np.asarray(picture)[inside], render[inside])
+    assert drawn[332:344, 270:420].max() == 0
+
+
+def test_a_render_a_little_off_the_photo_is_moved_back_to_the_planned_boxes():
+    # The boxes are planned on the photo, so they fit the render once it is moved.
+    photo = gaussian_filter(_room_photo(), (2, 2, 0))
+    render = _drawn(photo)
+    prompted = []
+
+    def find(im, box):
+        prompted.append(np.asarray(im).astype(int))
+        return _find(im, box)
+
+    picture, _ = _put_back(np.roll(render, 2, axis=1), photo, find)
+    edge = (slice(130, 250), slice(256, 258))  # where the shift would show
+    assert abs(prompted[0][edge] - render[edge]).mean() < 15
+    assert abs(np.asarray(picture)[edge].astype(int) - render[edge]).mean() < 15
+
+
 def test_a_person_found_only_in_part_does_not_lose_the_rest():
     photo = _room_photo()
     waist_up = _find(None, None)
-    waist_up[250:] = False  # the legs are on the floor
+    waist_up[250:] = False
+    render = _drawn(photo)
+    render[250:320, 256:352] = (8, 8, 8)  # dark legs on the floor, as a shadow is
     with pytest.raises(restore.NotRestored, match="only partly found"):
-        _put_back(_drawn(photo), photo, lambda im, box: waist_up)
+        _put_back(render, photo, lambda im, box: waist_up)
 
 
 def _plan(**changes):

@@ -309,13 +309,22 @@ def put_room_back(
     grow = max(1, round(0.006 * h))
     apart = np.sqrt(((_lab(R, 2) - _lab(F, 2)) ** 2).sum(-1)) > HELD_DE
     different, _ = label(apart)
+    # A shadow is the photo's own floor, only darker. What differs even from the
+    # photo darkened to match is a thing: a bag at someone's feet.
+    luma = [0.2126, 0.7152, 0.0722]
+    dimmed = gaussian_filter(_lin(R) @ luma + 1e-3, 2) / gaussian_filter(
+        _lin(F) @ luma + 1e-3, 2
+    )
+    shaded = _srgb(_lin(F) * np.minimum(dimmed, 1)[..., None])
+    thing = np.sqrt(((_lab(R, 2) - _lab(shaded, 2)) ** 2).sum(-1)) > HELD_DE
     keep = np.zeros((h, w), bool)
     for s, mask in zip(subjects, masks):
         touching = np.setdiff1d(different[binary_dilation(mask, iterations=3)], [0])
         x, y, bw, bh = s.box
-        reach = _rect([x - bw / 4, y, bw * 1.5, bh], (h, w))
-        # Not on the floor: a shadow there differs too, and is carried over below.
-        held = np.isin(different, touching) & reach & ~floor
+        beside = _rect([x - bw / 4, y, bw * 1.5, bh], (h, w))
+        at_feet = _rect([x - bw / 4, y, bw * 1.5, bh + WIDEN], (h, w))
+        # A shadow on the floor differs too, and is carried over below.
+        held = np.isin(different, touching) & ((beside & ~floor) | (at_feet & thing))
         keep |= binary_fill_holes(
             binary_closing(binary_dilation(mask, iterations=grow) | held, iterations=3)
         )
@@ -334,12 +343,11 @@ def put_room_back(
     )
     alpha[alpha < 1 / 512] = 0
 
-    weights = [0.2126, 0.7152, 0.0722]
     blur = 0.004 * h
-    ratio = gaussian_filter(_lin(R) @ weights + 1e-3, blur) / gaussian_filter(
-        _lin(F) @ weights + 1e-3, blur
+    ratio = gaussian_filter(_lin(R) @ luma + 1e-3, blur) / gaussian_filter(
+        _lin(F) @ luma + 1e-3, blur
     )
-    taken = binary_dilation(everyone, iterations=grow)
+    taken = binary_dilation(everyone, iterations=grow) | keep
     dark = np.max([_shadow(ratio, m, floor, taken) for m in masks], axis=0)
     # Beside a person the blurred light is theirs, not the floor's, so the shadow
     # there is the nearest one outside. Without it their soft edge showed a
