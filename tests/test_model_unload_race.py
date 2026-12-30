@@ -382,8 +382,7 @@ def test_a_cached_model_load_does_not_ask_the_hub_for_kernels(owner_value, expec
         [
             sys.executable,
             "-c",
-            "import os, pixlstash.utils.model_utils; "
-            "print(os.environ.get('USE_HUB_KERNELS'))",
+            "import os, pixlstash.utils.model_utils; print(os.environ.get('USE_HUB_KERNELS'))",
         ],
         env=env,
         capture_output=True,
