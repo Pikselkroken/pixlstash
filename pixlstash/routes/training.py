@@ -1930,6 +1930,19 @@ def create_router(server) -> APIRouter:
         """The set linked as the person's reference; None while automatic."""
         return face_clusters.reference_set_for_training(server.vault, character_id)
 
+    def _linked_person(session, set_id: int) -> Optional[int]:
+        """The one person whose reference is linked to *set_id*; None for none
+        or several, as a set shared by two people names neither. A deleted
+        set names no one, as for every other reader of the link."""
+        if session.get(PictureSet, set_id) is None:
+            return None
+        people = session.exec(
+            select(Character.id)
+            .where(Character.reference_set_link_id == set_id)
+            .limit(2)
+        ).all()
+        return people[0] if len(people) == 1 else None
+
     def _scope(set_id, character_id) -> tuple[Optional[int], Optional[int]]:
         """The set the pictures come from and the character the run is filed under.
 
@@ -1947,6 +1960,8 @@ def create_router(server) -> APIRouter:
             return None, character_id
 
         owner = server.vault.db.run_immediate_read_task(owning_character_id, set_id)
+        if character_id is None and owner is None:
+            owner = server.vault.db.run_immediate_read_task(_linked_person, set_id)
         if character_id is not None and set_id == _reference_of(character_id):
             return set_id, character_id
         if character_id is not None and owner != character_id:

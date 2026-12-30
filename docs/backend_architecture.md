@@ -14498,7 +14498,9 @@ reads that change nothing:
 
 **A character's reference set.** `set_id` and `character_id` together are
 accepted only when the set is that character's reference set, and a reference
-set given alone is resolved to its character (`_scope`). The run is then filed
+set given alone is resolved to its character (`_scope`): the person it sits
+under, else the one person whose reference is linked to it (none when two
+share it, and none for a deleted set). The run is then filed
 under the character (`training_run.character_id`) while the builder reads the
 set's pictures (`_gather_export_pictures` takes the set first), and its subject
 defaults to a person. `TrainingService.enqueue` needs at least one of the two.
@@ -15535,7 +15537,7 @@ translates.
   reused picture id never joins. `reference_cluster_ids` drops an
   id whose picture is deleted or no longer carries the person's face; none left
   means no reference cluster. `is_centre` marks the face it was picked round
-  (at most one; `reference_centre_id`), so the view ranks it against that face.
+  (at most one, and only while the set still holds it; `reference_centre_id`), so the view ranks it against that face.
 - **The person's reference is one thing.** It is automatic (the star rules
   below) until the owner picks one, and then it is a picture set linked by
   `Character.reference_set_link_id` (a plain id, like `thumbnail_picture_id`;
@@ -15543,22 +15545,23 @@ translates.
   /characters/{id}/reference-set {set_id}` links any set, clears the
   reference cluster, and `null` makes it automatic; the reference then
   follows the set as it changes (its first `MAX_LINKED_REFERENCES`, 5000,
-  pictures: every reader puts them in one `IN`). A person's own hidden set
+  pictures with the person's face: every reader puts them in one `IN`). A person's own hidden set
   is refused (422). A cluster pick is a set too: `PUT
   /characters/{id}/reference-cluster` keeps the rows above (for the centre),
   makes the set under the person named `<name> reference` at the first pick
   and found by `Character.reference_cluster_set_id` after, so a rename makes
-  no second one, hold exactly those pictures (`check_cluster_set_unlocked`, a
-  read that refuses a locked set with 423 before anything is stored; then
-  the pick, whose faces are checked (422); only then
-  `cluster_reference_set_id`, so a refused pick makes no set, and
-  `replace_members` from `services/picture_set_members.py`, recorded and
-  undoable like the set screen's replace) and links it; `[]` unlinks. If
-  the set refuses after the pick is stored (locked in between), the earlier
-  pick is put back, so a failed request changes nothing.
-  A cluster picked before picks were kept as sets (rows, no link) gets its
-  set once, when the library opens (`link_picked_clusters` in
-  `Vault.start()`, logged), so it is the reference without a new pick.
+  no second one, hold exactly those pictures (`replace_members` from
+  `services/picture_set_members.py`, recorded and undoable like the set
+  screen's replace) and links it; `[]` unlinks. The pick, the set and the
+  link are one transaction (`pick_cluster_in_session` in one recorded task):
+  a pick refused for a face (422), a locked set (423) or any other failure
+  keeps none of it, so a first pick that fails makes no set. The set keeps
+  stacks whole like any set, so the reply names the reference as it stands:
+  the picked pictures and any stack sibling with the person's face.
+  A cluster picked before picks were kept as sets (rows, no link), or whose
+  set was deleted (a link to no set), gets its set once, when the library
+  opens (`link_picked_clusters` in `Vault.start()`, logged, also without
+  background workers), so it is the reference without a new pick.
   Training only reads the link (`reference_set_for_training`): no read of
   the reference waits on the writer.
   `reference_cluster_ids` reads the link first, the person's live faces on the
