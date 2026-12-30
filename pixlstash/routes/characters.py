@@ -46,7 +46,11 @@ from pixlstash.db_models import (
 )
 from pixlstash.event_types import EventType
 from pixlstash.pixl_logging import get_logger
-from pixlstash.services.face_clusters import comparable_faces, model_pack_of
+from pixlstash.services.face_clusters import (
+    comparable_faces,
+    model_pack_of,
+    reference_cluster_ids,
+)
 from pixlstash.services.picture_set_tree import lift_children
 from pixlstash.services.skin_detail_service import remove_character_maps
 from pixlstash.services.project_membership_service import (
@@ -351,6 +355,21 @@ class CharacterResponse(BaseModel):
         ),
     )
     reference_picture_set_id: Optional[int] = None
+    reference_set_link_id: Optional[int] = PydanticField(
+        default=None,
+        description=(
+            "The picture set that is this person's reference "
+            "(``PUT /characters/{id}/reference-set``); ``null`` while the "
+            "references are picked automatically."
+        ),
+    )
+    reference_cluster_set_id: Optional[int] = PydanticField(
+        default=None,
+        description=(
+            "The set under this person a picked face cluster is kept in; "
+            "``null`` before the first pick."
+        ),
+    )
     thumbnail_picture_id: Optional[int] = PydanticField(
         default=None,
         description=(
@@ -386,6 +405,21 @@ class CharacterListItemResponse(BaseModel):
         ),
     )
     reference_picture_set_id: Optional[int] = None
+    reference_set_link_id: Optional[int] = PydanticField(
+        default=None,
+        description=(
+            "The picture set that is this person's reference "
+            "(``PUT /characters/{id}/reference-set``); ``null`` while the "
+            "references are picked automatically."
+        ),
+    )
+    reference_cluster_set_id: Optional[int] = PydanticField(
+        default=None,
+        description=(
+            "The set under this person a picked face cluster is kept in; "
+            "``null`` before the first pick."
+        ),
+    )
     thumbnail_picture_id: Optional[int] = PydanticField(
         default=None,
         description=(
@@ -925,7 +959,11 @@ def create_router(server) -> APIRouter:
     @router.get(
         "/characters/{id}/reference_pictures",
         summary="List reference pictures",
-        description="Returns picture ids selected as reference faces for the given character.",
+        description=(
+            "Returns the picture ids of the person's reference faces, most "
+            "central first: every one of a picked reference (a linked set or "
+            "face cluster), else up to 10 picked automatically."
+        ),
         response_model=CharacterReferencePicturesResponse,
     )
     def get_character_reference_pictures(request: Request, id: int):
@@ -940,10 +978,11 @@ def create_router(server) -> APIRouter:
         scope_allowed = fetch_scope_allowed_picture_ids(server, request)
 
         def fetch_reference_pictures(session: Session, character_id: int):
+            picked = len(reference_cluster_ids(session, character_id))
             faces = select_reference_faces_for_character(
                 session,
                 character_id=character_id,
-                max_refs=10,
+                max_refs=picked or 10,
             )
             picture_ids = []
             seen = set()

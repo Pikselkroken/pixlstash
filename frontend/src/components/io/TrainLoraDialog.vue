@@ -925,7 +925,11 @@ const trainOnOptions = computed(() => {
       : []),
     {
       id: "reference",
-      label: `Reference set · ${formatCount(reference)}`,
+      // Automatic references are no set to train on: pick one first.
+      label:
+        ch.reference_set_id == null
+          ? "Reference set · none picked yet (Edit person)"
+          : `Reference set · ${formatCount(reference)}`,
       disabled: ch.reference_set_id == null || reference === 0,
     },
     {
