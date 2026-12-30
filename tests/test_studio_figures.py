@@ -335,18 +335,8 @@ def test_a_picture_whose_exif_does_not_parse_is_framed_and_its_head_cut(
     assert swap.head_picture(path, near=None).size == (swap.HEAD_SIDE, swap.HEAD_SIDE)
 
 
-def test_a_cmyk_location_is_framed_and_turned_in_the_colours_its_profile_gives(
-    monkeypatch, tmp_path
-):
-    """The figure shoot's canvas and the turned windows are pictures a person
-    gets, so a scan comes out as the lightbox shows it."""
-    profile = cmyk_profile()
-    data = cmyk_picture(profile)
-    path = tmp_path / "scan.jpg"
-    path.write_bytes(data)
-
-    assert_shows_through_profile(shoot.frame_of(path, None), data, profile)
-
+def _turned_photo(monkeypatch, path) -> np.ndarray:
+    """The photo ``turn_windows`` hands to the turn of the picture at *path*."""
     turned = []
 
     def turn_window(photo, focal, horizon, turn):
@@ -355,7 +345,7 @@ def test_a_cmyk_location_is_framed_and_turned_in_the_colours_its_profile_gives(
 
     vault = SimpleNamespace(
         db=SimpleNamespace(
-            run_immediate_read_task=lambda *_: [SimpleNamespace(file_path="scan.jpg")]
+            run_immediate_read_task=lambda *_: [SimpleNamespace(file_path=path.name)]
         ),
         library_picture_path=lambda _: str(path),
     )
@@ -368,7 +358,40 @@ def test_a_cmyk_location_is_framed_and_turned_in_the_colours_its_profile_gives(
     assert location_angles.turn_windows(SimpleNamespace(vault=vault), 1, ["left"]) == [
         7
     ]
-    assert_shows_through_profile(turned[0], data, profile)
+    return turned[0]
+
+
+def test_a_cmyk_location_is_framed_and_turned_in_the_colours_its_profile_gives(
+    monkeypatch, tmp_path
+):
+    """The figure shoot's canvas and the turned windows are pictures a person
+    gets, so a scan comes out as the lightbox shows it."""
+    profile = cmyk_profile()
+    data = cmyk_picture(profile)
+    path = tmp_path / "scan.jpg"
+    path.write_bytes(data)
+
+    assert_shows_through_profile(shoot.frame_of(path, None), data, profile)
+    assert_shows_through_profile(_turned_photo(monkeypatch, path), data, profile)
+
+
+def test_a_transparent_picture_is_framed_turned_and_cut_over_white(
+    monkeypatch, tmp_path
+):
+    """The three pictures made for ComfyUI are opaque, so the colour stored under
+    a clear pixel would show in them."""
+    path = tmp_path / "cut-out.png"
+    Image.new("RGBA", (1200, 800), (255, 0, 0, 0)).save(path)
+    found = SimpleNamespace(bbox=[400, 200, 800, 600])
+    monkeypatch.setattr(swap, "face_app", lambda: SimpleNamespace(get=lambda _: []))
+    monkeypatch.setattr(swap, "own_face", lambda *_: found)
+
+    for made in (
+        shoot.frame_of(path, None),
+        _turned_photo(monkeypatch, path),
+        swap.head_picture(path, near=None),
+    ):
+        assert np.asarray(made)[..., :3].min() == 255
 
 
 def test_a_cmyk_reference_gives_a_head_in_the_colours_its_profile_gives(

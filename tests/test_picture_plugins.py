@@ -1493,13 +1493,47 @@ def test_a_built_in_filter_keeps_a_transparent_pictures_transparency(
         assert {xy: out.getpixel(xy)[3] for xy in alpha_at} == alpha_at
 
 
+@pytest.mark.parametrize(
+    ("plugin_name", "params", "colour"),
+    [
+        # Handed the alpha with the picture.
+        ("rotate", {"direction": "180"}, (200, 120, 40)),
+        # Handed RGB, and the service puts the alpha back. Half as bright.
+        ("brightness_contrast", {"brightness": 0.5}, (100, 60, 20)),
+    ],
+)
+def test_a_built_in_filter_leaves_no_white_in_a_half_clear_pixel(
+    monkeypatch, tmp_path, plugin_name, params, colour
+):
+    """The output keeps the alpha, so white mixed into the colour first would
+    show as a pale edge on any other background."""
+    from pixlstash.image_plugins.registry import get_image_plugin_manager
+
+    source = str(tmp_path / "soft.png")
+    image = Image.new("RGBA", (24, 24), (200, 120, 40, 128))
+    # Something to turn: an output like its source is not stored.
+    image.paste((20, 60, 220, 255), (20, 20, 24, 24))
+    image.save(source)
+    _result, [(data, _ext)] = _run_on_files(
+        monkeypatch,
+        get_image_plugin_manager().get_plugin(plugin_name),
+        [source],
+        params,
+    )
+
+    with Image.open(BytesIO(data)) as out:
+        got = out.convert("RGBA").getpixel((12, 12))
+    assert got[3] == 128
+    assert max(abs(a - b) for a, b in zip(got[:3], colour)) <= 2, got
+
+
 def test_a_plugin_that_does_not_keep_transparency_still_gets_rgb():
     """A third-party plugin that does not set ``transparency`` is handed RGB,
-    as before, and a value it cannot mean is refused when it loads."""
+    laid over white, and a value it cannot mean is refused when it loads."""
     from pixlstash.image_plugins import service
     from pixlstash.image_plugins.base import ImagePlugin
 
-    seen: list[str] = []
+    seen: list[tuple] = []
 
     class Records(ImagePlugin):
         name = "test-records-modes"
@@ -1509,7 +1543,7 @@ def test_a_plugin_that_does_not_keep_transparency_still_gets_rgb():
             return []
 
         def run(self, images, parameters=None, progress_callback=None, **_):
-            seen.extend(image.mode for image in images)
+            seen.extend((image.mode, image.getpixel((0, 0))) for image in images)
             return [image.copy() for image in images]
 
     with tempfile.TemporaryDirectory() as temp_dir:
@@ -1524,7 +1558,7 @@ def test_a_plugin_that_does_not_keep_transparency_still_gets_rgb():
         )
         result = service.apply_plugin_to_pictures(server, Records(), [7], {})
 
-    assert seen == ["RGB"]
+    assert seen == [("RGB", (255, 255, 255))]
     assert result["created_picture_ids"] == []
 
     class Misspelt(Records):
@@ -1678,6 +1712,36 @@ def test_a_colour_filter_keeps_the_transparency_of_every_frame(monkeypatch, ext,
             assert (frame.getpixel((12, 8))[3], frame.getpixel((4, 8))[3]) == (0, 255)
             # 200 at half brightness.
             assert abs(frame.getpixel((4, 8))[index] - 100) < 12
+
+
+def test_a_plugin_that_keeps_no_transparency_gets_each_frame_over_white(
+    monkeypatch, tmp_path
+):
+    """The colour stored under a frame's clear pixels never shows in the opaque
+    frames such a plugin makes."""
+    from pixlstash.image_plugins.base import ImagePlugin
+
+    source = str(tmp_path / "moving.png")
+    frames = [Image.new("RGBA", (8, 8), (*c, 0)) for c in ((255, 0, 0), (0, 0, 255))]
+    for frame in frames:
+        frame.paste((10, 20, 30, 255), (0, 0, 4, 8))
+    frames[0].save(source, save_all=True, append_images=frames[1:], duration=100)
+    seen: list[tuple] = []
+
+    class Records(ImagePlugin):
+        name = "test-records-frames"
+        display_name = "test-records-frames"
+        supports_animation = True
+
+        def parameter_schema(self):
+            return []
+
+        def run(self, images, parameters=None, progress_callback=None, **_):
+            seen.extend((im.getpixel((1, 1)), im.getpixel((6, 1))) for im in images)
+            return [image.copy() for image in images]
+
+    _run_on_files(monkeypatch, Records(), [source], {})
+    assert seen == [((10, 20, 30), (255, 255, 255))] * 2
 
 
 @pytest.mark.parametrize("ext", [".gif", ".webp", ".png"])
