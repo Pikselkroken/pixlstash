@@ -980,6 +980,7 @@ def _copy_source_faces(
                         detail_bbox_=face.detail_bbox_,
                         features=face.features,
                         model_pack=face.model_pack,
+                        frame_ms=face.frame_ms,
                     )
                 )
                 copied += 1
