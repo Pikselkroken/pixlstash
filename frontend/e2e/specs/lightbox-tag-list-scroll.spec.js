@@ -109,3 +109,70 @@ test.describe('lightbox Info fits its pane', () => {
     }
   })
 })
+
+/** The contrast of an element's text with the nearest solid ground behind it. */
+function contrast(locator) {
+  return locator.evaluate((el) => {
+    const pen = document.createElement('canvas').getContext('2d', { willReadFrequently: true })
+    const rgba = (colour) => {
+      pen.clearRect(0, 0, 1, 1)
+      pen.fillStyle = colour
+      pen.fillRect(0, 0, 1, 1)
+      const [r, g, b, a] = pen.getImageData(0, 0, 1, 1).data
+      return [r, g, b, a / 255]
+    }
+    let node = el
+    let ground = rgba(getComputedStyle(node).backgroundColor)
+    while (ground[3] < 0.99 && node.parentElement) {
+      node = node.parentElement
+      ground = rgba(getComputedStyle(node).backgroundColor)
+    }
+    const ink = rgba(getComputedStyle(el).color)
+    const light = (at) =>
+      [0.2126, 0.7152, 0.0722].reduce((sum, weight, i) => {
+        const v = at(i) / 255
+        return sum + weight * (v <= 0.03928 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4)
+      }, 0)
+    const pair = [
+      light((i) => ink[i] * ink[3] + ground[i] * (1 - ink[3])),
+      light((i) => ground[i]),
+    ]
+    return (Math.max(...pair) + 0.05) / (Math.min(...pair) + 0.05)
+  })
+}
+
+// The lightbox is dark in both themes, so a label in the theme's own ink
+// disappears in the light one.
+test('the section names can be read in the light theme', async ({
+  page,
+  grid,
+  lightbox,
+  apiContext,
+}) => {
+  const setTheme = async (theme_mode) => {
+    const res = await apiContext.patch('/api/v1/users/me/config', { data: { theme_mode } })
+    expect(res.ok(), await res.text()).toBe(true)
+  }
+  const { theme_mode: before } = await (await apiContext.get('/api/v1/users/me/config')).json()
+  await setTheme('light')
+  try {
+    await grid.goto()
+    await grid.waitForThumbnailLoaded()
+    await expect(page.locator('html')).toHaveClass(/v-theme--pixlStashLight/)
+    const id = idFromThumbSrc(await grid.thumbnailImages.first().getAttribute('src'))
+    await page.goto(`/?overlay=${id}`)
+    await expect(lightbox.root).toBeVisible({ timeout: 15_000 })
+    await lightbox.openRail()
+    const readable = async (names) => {
+      for (const name of names) {
+        const label = page.locator(`.lightbox-sidebar section[aria-label="${name}"] .section-label`)
+        expect(await contrast(label), `${name} must be readable`).toBeGreaterThan(4)
+      }
+    }
+    await readable(['Tags', 'Description', 'File'])
+    await lightbox.openEditTab()
+    await readable(['What', 'Quick changes'])
+  } finally {
+    await setTheme(before || 'dark')
+  }
+})

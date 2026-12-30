@@ -228,6 +228,8 @@ const emit = defineEmits(["update:modelValue", "update:bandValue", "close-band"]
   min-height: 0;
 }
 
+/* The section names too: their own ink is the theme's, dark in the light one. */
+.inspector--lightbox .inspector-body :deep(.section-label),
 .inspector--lightbox .inspector-body :deep(.inspector-kv dt) {
   color: rgba(var(--v-theme-on-dark-surface), var(--opacity-text-secondary));
 }

@@ -903,9 +903,10 @@ defineExpose({
   grid-row: 1;
 }
 
-.rail-id--inline .rail-face-edit {
+.rail-id--inline .rail-faces .rail-face-edit {
   grid-column: 3;
   grid-row: 2;
+  width: auto;
   justify-self: start;
   max-width: 100%;
 }
