@@ -8,6 +8,7 @@ import { enableAutoUnmount, mount } from "@vue/test-utils";
 import { createPinia, setActivePinia } from "pinia";
 import { useSidebarStore } from "../../stores/useSidebarStore";
 
+import { isReadOnly } from "../../utils/apiClient";
 import Lightbox from "./Lightbox.vue";
 import SkinDetailSection from "../skinDetail/SkinDetailSection.vue";
 
@@ -608,6 +609,76 @@ describe("boxes are drawn while asked about or switched on", () => {
       wrapper.find(".lightbox-segmentation-btn").attributes("aria-pressed"),
     ).toBe("true");
     expect(shownBoxes(wrapper)).toEqual(["dragon"]);
+  });
+
+  describe("with no detection boxes", () => {
+    const note = (wrapper) => wrapper.find(".face-bbox-empty");
+    const button = (wrapper) => wrapper.find(".lightbox-segment-btn");
+    let answer;
+    let rows;
+
+    beforeEach(() => {
+      rows = [];
+      answer = getMock.getMockImplementation();
+      getMock.mockImplementation(async (url) =>
+        String(url).includes("/detections") ? { data: rows } : answer(url),
+      );
+    });
+    afterEach(() => {
+      getMock.mockImplementation(answer);
+      isReadOnly.value = false;
+    });
+
+    async function openNote(props = {}) {
+      const wrapper = await openMeasured();
+      await wrapper.setProps(props);
+      await wrapper.find(".lightbox-segmentation-btn").trigger("click");
+      return wrapper;
+    }
+
+    it("offers Segment for the picture on screen", async () => {
+      const wrapper = await openNote();
+      expect(note(wrapper).text()).toContain("No objects found");
+      await button(wrapper).trigger("click");
+      expect(wrapper.emitted("segment")[0][0].id).toBe(7);
+      expect(wrapper.emitted("close")).toBeUndefined();
+    });
+
+    it("says the run started, and offers again when its signal finds nothing", async () => {
+      const wrapper = await openNote();
+      wrapper.vm.showSegmentation([7]);
+      await flush();
+      expect(note(wrapper).text()).toBe("Object detection started");
+      // Another picture's run is not this one's answer.
+      await wrapper.setProps({ detectionUpdate: { key: 1, pictureIds: [8] } });
+      await flush();
+      expect(note(wrapper).text()).toBe("Object detection started");
+      await wrapper.setProps({ detectionUpdate: { key: 2, pictureIds: [7] } });
+      await flush();
+      expect(note(wrapper).text()).toContain("No objects found");
+      expect(button(wrapper).exists()).toBe(true);
+    });
+
+    it("gives way to the boxes a run found", async () => {
+      const wrapper = await openNote();
+      wrapper.vm.showSegmentation([7]);
+      rows = [{ label: "dragon", bbox: [1, 1, 9, 9], frame_index: 0 }];
+      await wrapper.setProps({ detectionUpdate: { key: 1, pictureIds: [7] } });
+      await flush();
+      expect(note(wrapper).exists()).toBe(false);
+      expect(shownBoxes(wrapper)).toEqual(["dragon"]);
+    });
+
+    it("keeps the note without the button for a guest and in the Scrapheap", async () => {
+      const wrapper = await openNote({ inScrapheap: true });
+      expect(note(wrapper).text()).toContain("No objects found");
+      expect(button(wrapper).exists()).toBe(false);
+      await wrapper.setProps({ inScrapheap: false });
+      expect(button(wrapper).exists()).toBe(true);
+      isReadOnly.value = true;
+      await flush();
+      expect(button(wrapper).exists()).toBe(false);
+    });
   });
 
   it("rings a face's crop while the face on the picture is pointed at", async () => {
