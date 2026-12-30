@@ -49,6 +49,7 @@ vi.mock("../../utils/apiClient", () => ({
   onSessionReset: () => () => {},
 }));
 
+import { resetFoldSections } from "../../composables/useFoldSections";
 import LightboxEditPanel from "./LightboxEditPanel.vue";
 import { useRunDialogStore } from "../../stores/useRunDialogStore";
 import { useLibrariesStore } from "../../stores/useLibrariesStore";
@@ -1483,6 +1484,7 @@ describe("the Edit tab holds the tools (lightbox design C)", () => {
   });
 
   it("folds the Prompt from its label, as every other head", async () => {
+    resetFoldSections();
     listWorkflowCards.mockResolvedValue({ cards: CARDS });
     const wrapper = await mountPanel({ paint: fakePaint() });
     const section = wrapper.find('section[aria-label="Prompt"]');
@@ -1492,6 +1494,15 @@ describe("the Edit tab holds the tools (lightbox design C)", () => {
       label.attributes("id"),
     );
     expect(section.find("label").exists()).toBe(false);
+    const expanded = () =>
+      section.find(".section-head__chevron").attributes("aria-expanded");
+    const inert = () => section.find(".fold-section__clip").attributes("inert");
+    expect([expanded(), inert()]).toEqual(["true", undefined]);
+    await label.trigger("click");
+    expect(expanded()).toBe("false");
+    expect(inert()).toBeDefined();
+    await label.trigger("click");
+    expect([expanded(), inert()]).toEqual(["true", undefined]);
     // The Guide rings these by their markers.
     for (const id of ["mark-where", "quick-changes"]) {
       expect(wrapper.find(`[data-guide="edit-picture.${id}"]`).exists()).toBe(true);
