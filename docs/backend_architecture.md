@@ -16165,9 +16165,9 @@ resolved on each call so a library switch is seen. A scene PATCH's `camera` and
   (`graphs.render_graph`: a head picture per person, then the outfit and
   prop pictures up to 10 pictures with the canvas, props dropped first and a
   dropped one named in words only; for the first 15 of 25 steps a region per
-  person with their head, outfit and the props they hold, and one per prop
-  placed in a box); Qwen-Image 2.1's face edit per person, no LoRA, the
-  face found by InsightFace in the top of the person's figure box rather than
+  person with what they are doing, their head, outfit and the props they hold,
+  and one per prop placed in a box); Qwen-Image 2.1's face edit per person,
+  no LoRA, the face found by InsightFace in the top of the person's figure box rather than
   the research's YOLO box, pasted through a soft oval that stops at the brows
   when the outfit names headwear (`swap`); the location's own fine-texture
   spectrum as grain at 0.87, the face ovals left out (`grain`; over the

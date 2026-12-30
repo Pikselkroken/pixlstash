@@ -3,7 +3,8 @@
 Four parts only: the scene in plain words, as a Studio user sets it up; one
 clause per person, "<name> wears <outfit set text>."; one line per prop,
 "<prop set text>, <state>, held by <name>."; and the light sentence from
-measurements of the photo (``light``). An outfit or prop whose picture the
+measurements of the photo (``light``). Each person's own region also starts
+with what they are doing, as a full sentence. An outfit or prop whose picture the
 render carries cites it, "(<Picture n>)". The fixed glue is the same for
 every scene: "<name> is the person in <Picture n>.", which ties each name to
 its head picture, and one background sentence that keeps people out of the
@@ -12,9 +13,10 @@ room's own region. No language model writes any of it.
 - The main prompt (the last 10 of the 25 steps): the scene, each person's
   glue, each person's clause, each prop's line, the light. Its pictures are
   the canvas, the heads, then the outfits and the props that have one.
-- Each person's region (the first 15 steps): their glue, with their head as
-  <Picture 2>, their clause, the lines of the props they hold, and the light;
-  its pictures are the canvas, their head, their outfit and those props.
+- Each person's region (the first 15 steps): what they are doing as a full
+  sentence (ideas 288, 316), their glue, with their head as <Picture 2>, their
+  clause, the lines of the props they hold, and the light; its pictures are
+  the canvas, their head, their outfit and those props.
 - Each prop not held by anyone: its line, with its picture as <Picture 2>,
   and the light, for its own region when it has a box.
 - The background region: the background sentence and the light.
@@ -52,6 +54,21 @@ HEADWEAR = (
     "hat", "cap", "beanie", "beret", "helmet", "hood", "headscarf", "turban",
     "bandana", "hijab", "headband", "visor", "fedora", "tiara",
 )  # fmt: skip
+# First words that end like a verb ("leaning", "hails") and are none.
+NOT_A_VERB = frozenset(
+    "during nothing something anything everything morning evening ceiling lots "
+    "always as his its this perhaps sometimes towards upstairs downstairs "
+    "indoors outdoors "
+    "ankles arms elbows eyes fingers fists glasses hands headphones knees legs "
+    "lips palms shoulders sleeves sunglasses wrists".split()
+)
+# What follows "they" when a name stands in for it.
+THEY_TO_NAME = {
+    "are": "is", "have": "has", "were": "was",
+    "'re": "'s", "'ve": "'s", "’re": "’s", "’ve": "’s",
+}  # fmt: skip
+# "leaning", with a vowel before the "ing", so not "sing" or "bring".
+_ING = r"\w*[aeiouy]\w*ing"
 
 
 @dataclass
@@ -62,6 +79,7 @@ class Person:
     outfit: str = ""  # the outfit set's own text
     looks: str = ""  # the person's own description
     outfit_pictured: bool = False  # the render carries the outfit's picture
+    doing: str = ""  # what they are doing in the scene, as the user wrote it
 
 
 @dataclass
@@ -94,6 +112,50 @@ def clause(name: str, outfit: str, n: int | None = None) -> str:
     if not text:
         return ""
     return f"{name} wears {text}{_cite(n)}."
+
+
+def doing_sentence(name: str, doing: str) -> str:
+    """What the person is doing as a full sentence with their name; empty when
+    nothing is said.
+
+    Users write it their own way: "leaning on the bar" and "she's leaning on
+    the bar" get the name (and "is"), "leans on the bar" and "she leans on the
+    bar" the name, and words that start with the person's name keep it.
+    Anything else is said as the main prompt says it, "<name>, <doing>."."""
+    text = " ".join((doing or "").split()).rstrip(" .,")
+    if not text:
+        return ""
+    end = "" if text[-1] in "!?" else "."
+    own = "|".join(re.escape(n) for n in (name, *name.split()[:1]) if n)
+    subject = re.match(
+        rf"(?:(?P<own>{own})|(?P<they>they)|he|she)(?=[\s,:'’]|$)", text, re.I
+    )
+    who, rest = name, text
+    if subject:
+        rest = text[subject.end() :].lstrip(" ,:")
+        if not rest:
+            return ""
+        if subject["own"] and subject["own"].lower() != name.lower():
+            who = _upper_first(subject["own"])  # their first name alone
+    if subject and not subject["own"]:  # "she's leaning", not "Ann's painting"
+        rest = re.sub(rf"^['’](?:s|re)\s+(?={_ING}\b)", "is ", rest, flags=re.I)
+    first = re.match(r"['’]?\w*", rest)[0]
+    word = first.lower()
+    if subject and subject["they"] and word != "is":
+        if word in THEY_TO_NAME:
+            rest = THEY_TO_NAME[word] + rest[len(first) :]
+        elif not re.fullmatch(_ING, word):
+            return f"{name}, they {rest}{end}"  # "they lean" does not fit a name
+    if rest[0] in "'’":  # "she's got a glass", "Ann's hand is on the bar"
+        return f"{who}{rest}{end}"
+    whole = word not in NOT_A_VERB and rest[len(first) :][:1] not in ("'", "’", "-")
+    if whole and re.fullmatch(_ING, word):
+        return f"{who} is {word}{rest[len(first) :]}{end}"
+    if subject:
+        return f"{who} {rest}{end}"
+    if whole and re.fullmatch(r"\w*[^\W\dsu]s", word):
+        return f"{who} {word}{rest[len(first) :]}{end}"
+    return f"{name}, {text}{end}"
 
 
 def thing_line(thing: Thing, n: int | None, holder: str = "") -> str:
@@ -167,6 +229,7 @@ def texts(
     for i, p in enumerate(people):
         numbers = count(3)
         out[f"person{i}"] = join(
+            doing_sentence(p.name, p.doing),
             glue(p.name, 2),
             clause(p.name, p.outfit, next(numbers) if p.outfit_pictured else None),
             *(

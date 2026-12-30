@@ -48,6 +48,65 @@ def test_the_words_are_the_three_parts_and_the_fixed_glue():
     assert prompt.clause("Ann", "") == ""
 
 
+@pytest.mark.parametrize(
+    "name, doing, sentence",
+    [
+        ("Ann", "leaning on the bar", "Ann is leaning on the bar."),
+        ("Ann", "Leaning on the bar.", "Ann is leaning on the bar."),
+        ("Ann", "leans on the bar", "Ann leans on the bar."),
+        # The Studio's own example.
+        ("Ann", "hails the taxi, laughing", "Ann hails the taxi, laughing."),
+        ("Ann", "is on the phone", "Ann is on the phone."),
+        ("Ann", "she leans on the bar", "Ann leans on the bar."),
+        ("Ann", "She's leaning on the bar", "Ann is leaning on the bar."),
+        ("Ann", "they are leaning on the bar", "Ann is leaning on the bar."),
+        ("Ann", "they’re leaning on the bar", "Ann is leaning on the bar."),
+        ("Ann", "She's got a glass", "Ann's got a glass."),
+        ("Ann", "they've got a glass", "Ann's got a glass."),
+        ("Ann", "They lean on the bar", "Ann, they lean on the bar."),
+        ("Ann", "they bring the wine", "Ann, they bring the wine."),
+        ("Ann", "Ann's painting is on the easel", "Ann's painting is on the easel."),
+        ("Ann", "morning light on her face", "Ann, morning light on her face."),
+        ("Ann", "Ann is leaning on the bar.", "Ann is leaning on the bar."),
+        ("Ann", "ann, leaning on the bar", "Ann is leaning on the bar."),
+        ("Ann", "Ann's hand is on the bar", "Ann's hand is on the bar."),
+        ("Ann", "Anna's hand in hers", "Ann, Anna's hand in hers."),
+        ("Ann Lee", "Ann leans on the bar", "Ann leans on the bar."),
+        ("Ann Lee", "ann lee leans on the bar", "Ann Lee leans on the bar."),
+        ("Ann Lee", "leaning on the bar", "Ann Lee is leaning on the bar."),
+        ("Ann (guest)", "Ann (guest) waves", "Ann (guest) waves."),
+        # Where "is" does not fit, the main prompt's own form.
+        ("Ann", "asleep on the sofa", "Ann, asleep on the sofa."),
+        ("Ann", "arms crossed", "Ann, arms crossed."),
+        ("Ann", "cross-legged on the rug", "Ann, cross-legged on the rug."),
+        ("Ann", "sing a song", "Ann, sing a song."),
+        ("Ann", 'shouting "Over here!"', 'Ann is shouting "Over here!".'),
+        ("Ann", "waving!", "Ann is waving!"),
+        ("Ann", " . ", ""),
+        ("Ann", "Ann", ""),
+        ("Ann", "", ""),
+    ],
+)
+def test_what_a_person_is_doing_reads_as_a_sentence(name, doing, sentence):
+    assert prompt.doing_sentence(name, doing) == sentence
+
+
+def test_each_region_starts_with_its_own_person_s_doing_and_no_other_text_changes():
+    def words(*doings: str) -> dict[str, str]:
+        people = [prompt.Person("Ann", "A red coat", doing=d) for d in doings]
+        return prompt.texts("S.", people, "L.", [prompt.Thing("A rug")])
+
+    said, silent = words("reading", "waving", ""), words("", "", "")
+    # Two people may share a name: each keeps their own, by cast order.
+    assert said["person0"] == f"Ann is reading. {silent['person0']}"
+    assert said["person1"] == f"Ann is waving. {silent['person1']}"
+    assert silent["person0"] == (
+        "Ann is the person in <Picture 2>. Ann wears a red coat. L."
+    )
+    for key in ("main", "background", "person2", "prop0"):
+        assert said[key] == silent[key]
+
+
 def test_the_render_graph_has_a_region_per_person_for_the_first_15_steps():
     base = graphs.template(graphs.RENDER)
     words = {"main": "M", "background": "B", "person0": "P0", "person1": "P1"}
