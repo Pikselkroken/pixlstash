@@ -8758,14 +8758,14 @@ let detectionsRead = null;
 onPictureSignal(detectionUpdate, "any", (id) => {
   detectionsRead = fetchDetections(id);
 });
-// The run's own ids, whichever picture is on screen when it lands.
-watch(detectionUpdate, async (payload) => {
-  const ids = payload?.pictureIds;
-  if (!Array.isArray(ids) || !segmentStartedIds.value.size) return;
+
+/** A Segment run answered for these pictures: the note stops saying "started". */
+async function segmentationFinished(ids) {
   // Boxes first, so the note does not say "No objects found" in between.
+  await nextTick();
   await detectionsRead;
   for (const id of ids) segmentStartedIds.value.delete(String(id));
-});
+}
 
 // OCR finished (or was cleared for a re-read) for some pictures. Unlike the
 // detection signal this one is gated on the open picture: a text read is one
@@ -9328,6 +9328,7 @@ defineExpose({
     showDetections.value = true;
     for (const id of ids) segmentStartedIds.value.add(String(id));
   },
+  segmentationFinished,
   restoreRating,
   forgetFilmstripThumbs,
 });

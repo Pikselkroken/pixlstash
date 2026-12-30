@@ -9845,6 +9845,15 @@ async function confirmSegment() {
   tasksStore.nudge();
 }
 
+// Synchronous, so every run is heard: the lightbox's `detectionUpdate` prop
+// only carries the last of two signals that arrive in one flush.
+watch(
+  () => wsStore.wsDetectionUpdate,
+  (update) =>
+    lightboxRef.value?.segmentationFinished?.(update?.pictureIds ?? []),
+  { flush: "sync" },
+);
+
 const { detectFacesAgain } = useFaceRedetect();
 
 function detectFacesOnSelection() {

@@ -629,6 +629,14 @@ describe("boxes are drawn while asked about or switched on", () => {
       isReadOnly.value = false;
     });
 
+    // As the grid does it: it reports every run, and the prop re-reads.
+    let key = 0;
+    async function signal(wrapper, pictureIds) {
+      wrapper.vm.segmentationFinished(pictureIds);
+      await wrapper.setProps({ detectionUpdate: { key: ++key, pictureIds } });
+      await flush();
+    }
+
     async function openNote(props = {}) {
       const wrapper = await openMeasured();
       await wrapper.setProps(props);
@@ -650,11 +658,9 @@ describe("boxes are drawn while asked about or switched on", () => {
       await flush();
       expect(note(wrapper).text()).toBe("Object detection started");
       // Another picture's run is not this one's answer.
-      await wrapper.setProps({ detectionUpdate: { key: 1, pictureIds: [8] } });
-      await flush();
+      await signal(wrapper, [8]);
       expect(note(wrapper).text()).toBe("Object detection started");
-      await wrapper.setProps({ detectionUpdate: { key: 2, pictureIds: [7] } });
-      await flush();
+      await signal(wrapper, [7]);
       expect(note(wrapper).text()).toContain("No objects found");
       expect(button(wrapper).exists()).toBe(true);
     });
@@ -663,8 +669,7 @@ describe("boxes are drawn while asked about or switched on", () => {
       const wrapper = await openNote();
       wrapper.vm.showSegmentation([7]);
       rows = [{ label: "dragon", bbox: [1, 1, 9, 9], frame_index: 0 }];
-      await wrapper.setProps({ detectionUpdate: { key: 1, pictureIds: [7] } });
-      await flush();
+      await signal(wrapper, [7]);
       expect(note(wrapper).exists()).toBe(false);
       expect(shownBoxes(wrapper)).toEqual(["dragon"]);
     });
