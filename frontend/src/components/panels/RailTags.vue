@@ -1048,9 +1048,12 @@ const shownRejected = computed(() =>
 
 // A folded head's one line: the first few, cut by the pane's edge.
 const SUMMARY_TAGS = 8;
-const tagsSummary = computed(() =>
-  applied.value.slice(0, SUMMARY_TAGS).map((t) => t.label).join(", "),
-);
+const tagsSummary = computed(() => {
+  if (applied.value.length) {
+    return applied.value.slice(0, SUMMARY_TAGS).map((t) => t.label).join(", ");
+  }
+  return tagDataLoading.value || tagReadFailed.value ? "" : "No tags yet";
+});
 const rejectedSummary = computed(() =>
   [...rejected.value]
     .sort((a, b) => b.avgConf - a.avgConf)

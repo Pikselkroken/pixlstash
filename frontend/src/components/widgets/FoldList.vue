@@ -71,11 +71,12 @@ onBeforeUnmount(() => observer?.disconnect());
 </script>
 
 <style scoped>
-/* It takes what the pane has left. On a very short pane it keeps room for its
-   heads and a little of one section, and the pane scrolls instead. */
+/* It takes what the pane has left, and scrolls when that is less than its heads
+   and a little of one section. The basis is the room it asks for in a pane
+   that can scroll as a whole (Info); over a pinned footer it gives way. */
 .fold-list {
   position: relative;
-  flex: 1 0 calc(8 * var(--control-h-bar));
+  flex: 1 1 calc(8 * var(--control-h-bar));
   min-height: 0;
   overflow: hidden auto;
   scrollbar-width: thin;

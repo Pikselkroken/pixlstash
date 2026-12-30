@@ -51,6 +51,10 @@ vi.mock("../../api/tagGroups", () => ({
   assignTagsToGroup: (...a) => assignTagsToGroup(...a),
 }));
 
+import {
+  foldSection,
+  resetFoldSections,
+} from "../../composables/useFoldSections";
 import RailTags from "./RailTags.vue";
 import { listTags } from "../../api/tags";
 import { getUserConfig } from "../../api/config";
@@ -728,6 +732,20 @@ describe("tags by group", () => {
       group: { id: 9, name: "Mood", position: 3 },
     });
     useOperationStore().refresh = vi.fn(async () => {});
+  });
+
+  it("says a folded Tags head's answer, and that there is none", async () => {
+    foldSection("tags");
+    const wrapper = await mountGrouped([5], { pane: true });
+    const head = () => wrapper.find('section[aria-label="Tags"] .section-head').text();
+    expect(head()).toContain("watermark, coat, desk, lamp, rain");
+    wrapper.unmount();
+    bulkFetchTags.mockResolvedValue([{ id: 5, tags: [] }]);
+    const none = await mountGrouped([5], { pane: true });
+    expect(none.find('section[aria-label="Tags"] .section-head').text()).toContain(
+      "No tags yet",
+    );
+    resetFoldSections();
   });
 
   it("offers no grouping while the library has no groups", async () => {

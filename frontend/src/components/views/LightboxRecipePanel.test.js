@@ -36,7 +36,11 @@ vi.mock("../../api/modelShelf", () => ({ listAdapters }));
 const listWorkflowCards = vi.hoisted(() => vi.fn(async () => ({ cards: [] })));
 vi.mock("../../api/workflows", () => ({ listWorkflowCards }));
 
-import { resetFoldSections } from "../../composables/useFoldSections";
+import {
+  foldSection,
+  openSection,
+  resetFoldSections,
+} from "../../composables/useFoldSections";
 import LightboxRecipePanel from "./LightboxRecipePanel.vue";
 
 const RECIPE = {
@@ -367,6 +371,28 @@ describe("LightboxRecipePanel", () => {
     expect(box.find("textarea").element.value).toBe(
       JSON.stringify(GRAPH, null, 2),
     );
+  });
+
+  it("reads the graph on mount when the section was left open", async () => {
+    openSection("recipe.json");
+    const wrapper = render();
+    await flushPromises();
+    expect(getPictureWorkflow).toHaveBeenCalledWith(7);
+    expect(wrapper.find(".recipe-json textarea").element.value).toBe(
+      JSON.stringify(GRAPH, null, 2),
+    );
+    // And on the next picture, without a press.
+    await wrapper.setProps({ pictureId: 8 });
+    await flushPromises();
+    expect(getPictureWorkflow).toHaveBeenLastCalledWith(8);
+  });
+
+  it("folds Settings to the seed when there is nothing else to say", async () => {
+    foldSection("recipe.settings");
+    const head = (recipe) =>
+      render({ recipe }).find('section[aria-label="Settings"] .section-head').text();
+    expect(head({ ...RECIPE, settings: {} })).toContain(`Seed ${RECIPE.seedText}`);
+    expect(head(RECIPE)).toContain("20 steps · CFG 2 · euler");
   });
 
   // The panel outlives a filmstrip step, and the Lightbox clears the recipe

@@ -5,7 +5,6 @@
     label="Description"
     :count="headerCount"
     :rank="4"
-    @update:open="(open) => open || cancelEditDescription()"
   >
       <template #summary>{{ summary }}</template>
       <template v-if="showTabs" #label>
@@ -907,7 +906,9 @@ async function submitDescription({ checkBase, stored }) {
         });
         return;
       }
-      // The edit stays open, with its text, for the person to choose.
+      // The edit stays open, with its text, for the person to choose, and in
+      // sight: the section may have folded while it saved.
+      openSection("description");
       descriptionConflict.value = {
         pictureId: capturedImageId,
         description: detail.description ?? null,
@@ -915,6 +916,7 @@ async function submitDescription({ checkBase, stored }) {
       return;
     }
     console.error("Failed to update description", err);
+    if (isSameEdit()) openSection("description");
     noticeStore.error(
       `Couldn't save the description. ${errorDetail(err) || err?.message || "Please try again."}`,
       { key: "description-save" },

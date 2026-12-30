@@ -61,7 +61,10 @@ const props = defineProps({
   defaultOpen: { type: Boolean, default: true },
 });
 
-/** `update:open` as the body comes into view or folds, for whatever reason. */
+/**
+ * `update:open` as the body comes into view or folds, for whatever reason, and
+ * once at the start for a section that starts open.
+ */
 const emit = defineEmits(["update:open"]);
 
 const host = inject(FOLD_HOST, null);
@@ -97,14 +100,20 @@ function use() {
 }
 
 watch(open, (now) => emit("update:open", now));
+if (open.value) emit("update:open", true);
+
+function measure() {
+  entry.head = headRef.value?.offsetHeight ?? 0;
+  entry.body = bodyRef.value?.offsetHeight ?? 0;
+}
+// What changed size while held was not measured, and need not change again.
+if (host) watch(host.hold, (held) => held || measure(), { flush: "post" });
 
 let observer = null;
 onMounted(() => {
   if (!host || typeof ResizeObserver === "undefined") return;
   observer = new ResizeObserver(() => {
-    if (host.hold.value) return;
-    entry.head = headRef.value?.offsetHeight ?? 0;
-    entry.body = bodyRef.value?.offsetHeight ?? 0;
+    if (!host.hold.value) measure();
   });
   observer.observe(headRef.value);
   observer.observe(bodyRef.value);

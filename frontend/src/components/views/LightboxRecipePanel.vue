@@ -1038,9 +1038,13 @@ const settingsSummary = computed(() => {
     settingRows.value.find((row) => row.label === label)?.value;
   const steps = value("Steps");
   const cfg = value("CFG");
-  return [steps && `${steps} steps`, cfg && `CFG ${cfg}`, value("Sampler")]
-    .filter(Boolean)
-    .join(" · ");
+  const parts = [
+    steps && `${steps} steps`,
+    cfg && `CFG ${cfg}`,
+    value("Sampler"),
+  ].filter(Boolean);
+  // The seed is the one row that is always there.
+  return parts.join(" · ") || `Seed ${value("Seed")}`;
 });
 
 const modelsSummary = computed(() => {

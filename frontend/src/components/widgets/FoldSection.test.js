@@ -142,6 +142,17 @@ describe("a fold list", () => {
   });
 });
 
+it("measures again when a hold ends, though nothing changes size then", async () => {
+  const w = await mountPane(372);
+  expect(isOpen(w, "File")).toBe(true);
+  await w.setProps({ hold: true, tagsHeight: 260 });
+  await layout();
+  // No layout() after this: the observer has nothing new to report.
+  await w.setProps({ hold: false });
+  await nextTick();
+  expect([isOpen(w, "Tags"), isOpen(w, "File")]).toEqual([true, false]);
+});
+
 it("outside a list, a section is a plain heading that does not fold", async () => {
   const w = mount(FoldSection, {
     props: { name: "tags", label: "Tags" },
