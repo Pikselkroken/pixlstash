@@ -1,0 +1,10 @@
+{
+  "id": "8-redraw-the-whole-finished-picture-gently",
+  "number": 8,
+  "title": "Redraw the whole finished picture gently to blend the people in",
+  "body": "Composed idea 551. The finished picture was run through the model again at low strength (0.3 or 0.5), with the faces pasted back, in the hope that people and floor would take on the room's light.",
+  "origin": "history",
+  "parent": null,
+  "createdAt": "2026-12-30T09:52:52.302Z",
+  "reopenings": []
+}

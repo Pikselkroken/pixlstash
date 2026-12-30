@@ -1,0 +1,12 @@
+{
+  "idea": "11-guide-qwen-image-2-1-with-a-depth-pictur",
+  "round": 0,
+  "questionRev": 1,
+  "verdict": "positive",
+  "finding": "Judged by the owner's eye, 4 of 5 shots were good, with one small broken face as the fault; the stricter measure of feet within 15 pixels and nobody missing held on 3 of 5.",
+  "wouldSettle": null,
+  "evidence": [],
+  "followUps": [],
+  "status": "superseded",
+  "concludedAt": null
+}

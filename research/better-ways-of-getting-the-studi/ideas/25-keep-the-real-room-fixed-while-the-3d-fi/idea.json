@@ -1,0 +1,10 @@
+{
+  "id": "25-keep-the-real-room-fixed-while-the-3d-fi",
+  "number": 25,
+  "title": "Keep the real room fixed while the 3D figures are painted in",
+  "body": "Give Qwen-Image 2.1 the empty location photo and let it draw only inside an area around each 3D figure, with a strip of floor for the shadow, instead of redrawing the whole picture. The ControlNet that already follows the depth guide has such an inpaint mode, where everything outside a mask is kept. It should help because a room that is never redrawn cannot turn white, which is the fault that spoiled three of four pub takes in earlier Studio idea 293. Something close was tried in the composed-pictures research (idea 522): the room stayed almost pixel for pixel and nobody was missing, but stick figures were the only pose guide, clothes and poses could not both be right, and the pub people looked flat. What is new here is the 3D figures' depth and each person's own words held for 15 of the 25 steps, which have since fixed poses and clothes in whole-picture renders. Whether people will still look lit by the room is the real risk. Test it on the pub and the café with two seeds each, against the normal render, which is at most eight renders. It works if everyone is on their spot in their own clothes, the room is unchanged, and by eye the people look as much part of the photograph as in the normal render. End with a before and after sheet.",
+  "origin": "assistant",
+  "parent": null,
+  "createdAt": "2026-12-30T09:52:52.317Z",
+  "reopenings": []
+}

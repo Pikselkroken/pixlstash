@@ -1,0 +1,12 @@
+{
+  "idea": "18-seat-two-people-at-a-cafe-table",
+  "round": 0,
+  "questionRev": 1,
+  "verdict": "negative",
+  "finding": "Both drew the seated pair correctly, but the face step then turned their heads to match the reference photos, on Qwen putting a face on the back of a head.",
+  "wouldSettle": null,
+  "evidence": [],
+  "followUps": [],
+  "status": "superseded",
+  "concludedAt": null
+}

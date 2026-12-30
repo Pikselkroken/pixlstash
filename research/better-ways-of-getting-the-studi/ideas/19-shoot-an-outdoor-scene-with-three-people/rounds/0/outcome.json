@@ -1,0 +1,12 @@
+{
+  "idea": "19-shoot-an-outdoor-scene-with-three-people",
+  "round": 0,
+  "questionRev": 1,
+  "verdict": "negative",
+  "finding": "Qwen drew only 1 of 3 people; MiniMax drew all 3 as themselves, but only one stood on her spot.",
+  "wouldSettle": null,
+  "evidence": [],
+  "followUps": [],
+  "status": "superseded",
+  "concludedAt": null
+}

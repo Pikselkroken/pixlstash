@@ -1,0 +1,12 @@
+{
+  "idea": "17-describe-the-room-with-the-prompt-it-was",
+  "round": 0,
+  "questionRev": 1,
+  "verdict": "positive",
+  "finding": "The room check rose from about 0.28 to 0.81 against a bar of 0.59 with all three people right, but the floor, the one surface the prompt never names, came out blank white. It is one take.",
+  "wouldSettle": null,
+  "evidence": [],
+  "followUps": [],
+  "status": "superseded",
+  "concludedAt": null
+}

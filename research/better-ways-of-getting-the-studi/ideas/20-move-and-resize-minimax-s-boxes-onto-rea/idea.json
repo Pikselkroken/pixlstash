@@ -1,0 +1,10 @@
+{
+  "id": "20-move-and-resize-minimax-s-boxes-onto-rea",
+  "number": 20,
+  "title": "Move and resize MiniMax's boxes onto real floor",
+  "body": "Studio idea 311, after 282 and 283. Fixed code looked for a spot with floor under it, using a box already sized to a man of 1.76 metres, before MiniMax H3 drew the office scene.",
+  "origin": "history",
+  "parent": null,
+  "createdAt": "2026-12-30T09:52:52.317Z",
+  "reopenings": []
+}

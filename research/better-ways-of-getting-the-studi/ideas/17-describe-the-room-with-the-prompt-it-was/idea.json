@@ -1,0 +1,10 @@
+{
+  "id": "17-describe-the-room-with-the-prompt-it-was",
+  "number": 17,
+  "title": "Describe the room with the prompt it was generated from",
+  "body": "Studio idea 302. The location picture was itself made by a model. Its stored prompt, with the 'empty, no people' part removed, replaced the Studio's short description of the place on a seed that had lost the room.",
+  "origin": "history",
+  "parent": null,
+  "createdAt": "2026-12-30T09:52:52.317Z",
+  "reopenings": []
+}

@@ -1,0 +1,10 @@
+{
+  "id": "24-darken-the-room-just-around-each-person",
+  "number": 24,
+  "title": "Darken the room just around each person in the depth guide instead of brightening the person",
+  "body": "The depth guide is a grey picture that tells Qwen-Image 2.1 how near everything is: near things are light, far things dark. A person who is not clearly lighter than the room beside them is left out of the picture, so the Studio now brightens such a person. But at the Red Lion pub the brighter guide lost the room on a seed where the plain guide kept it (earlier Studio idea 252). The idea is to leave the person's grey as measured and instead darken a narrow, soft-edged band of room around them, until the difference is the same 35 grey levels. It might help if the model needs a clear edge to see a person, while a person who is too bright for their distance upsets how it reads the whole room. That second part is a guess. Darkening the whole room was already tried and did not solve it (ideas 237 and 254), so only a local band is new. Test it on the pub on seeds 11, 33 and 44 against the brightened guide, which is at most six renders. It works if all three people are still drawn on their spots and the room check (likeness to the empty location outside the people, bar 0.59) passes on more seeds than today, with no dark ring visible around anyone. End with a before and after sheet.",
+  "origin": "assistant",
+  "parent": null,
+  "createdAt": "2026-12-30T09:52:52.317Z",
+  "reopenings": []
+}

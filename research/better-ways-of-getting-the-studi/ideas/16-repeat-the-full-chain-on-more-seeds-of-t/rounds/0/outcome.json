@@ -1,0 +1,12 @@
+{
+  "idea": "16-repeat-the-full-chain-on-more-seeds-of-t",
+  "round": 0,
+  "questionRev": 1,
+  "verdict": "negative",
+  "finding": "All three people stood on their spots every time, but the pub turned white on both new seeds, so only 1 of 4 seeds passes both the people check and the room check.",
+  "wouldSettle": null,
+  "evidence": [],
+  "followUps": [],
+  "status": "superseded",
+  "concludedAt": null
+}

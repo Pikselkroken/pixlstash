@@ -1,0 +1,12 @@
+{
+  "idea": "20-move-and-resize-minimax-s-boxes-onto-rea",
+  "round": 0,
+  "questionRev": 1,
+  "verdict": "negative",
+  "finding": "The spot passed the floor rule, but MiniMax still put his feet 100.6 pixels below the box against a limit of 15, no better than before.",
+  "wouldSettle": null,
+  "evidence": [],
+  "followUps": [],
+  "status": "superseded",
+  "concludedAt": null
+}

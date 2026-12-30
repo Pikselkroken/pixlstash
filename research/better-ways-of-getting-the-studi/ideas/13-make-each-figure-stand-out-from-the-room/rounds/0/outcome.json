@@ -1,0 +1,12 @@
+{
+  "idea": "13-make-each-figure-stand-out-from-the-room",
+  "round": 0,
+  "questionRev": 1,
+  "verdict": "positive",
+  "finding": "Every dropped person was at most 23 grey levels lighter than the room beside them, and nobody at 33 or more was ever dropped; lifting them brought 1 of 3 people up to 2 of 3.",
+  "wouldSettle": null,
+  "evidence": [],
+  "followUps": [],
+  "status": "superseded",
+  "concludedAt": null
+}

@@ -1,0 +1,10 @@
+{
+  "id": "21-measure-how-often-today-s-3d-figure-rout",
+  "number": 21,
+  "title": "Measure how often today's 3D-figure route gets a shot right",
+  "body": "Shoot a small fixed set of scenes with the Studio exactly as it ships and count how many first takes are right. The set would be the office (two people), the Red Lion pub (three), the café (four) and the outdoor stage (three), with three seeds each, which makes twelve renders. A seed is the number that sets the starting noise, so a new seed gives a new take. This does not improve a picture by itself. It is needed because the earlier research measured its own scripts, often one take at a time, and the shipped code has changed since, so nobody knows today's real success rate or which fault is most common. For every take, record whether everyone was drawn with nobody extra, whether each person's feet and height match their 3D figure, whether they do what was asked, whether each face is closest to its own person's photos, and whether the room was kept, using the room check from earlier Studio idea 227 (likeness to the empty location outside the people, bar 0.59). It has worked when it gives one success rate and a ranked list of faults that later ideas can be compared with. End the round by showing the owner one sheet with all the takes.",
+  "origin": "assistant",
+  "parent": null,
+  "createdAt": "2026-12-30T09:52:52.317Z",
+  "reopenings": []
+}

@@ -1,0 +1,12 @@
+{
+  "idea": "9-let-the-owner-blind-pick-three-routes-ov",
+  "round": 0,
+  "questionRev": 1,
+  "verdict": "positive",
+  "finding": "The depth-guided Qwen route won 24 of 39 shots against 8 and 6, but the owner found very few pictures good in absolute terms and it lost 8 of 75 people.",
+  "wouldSettle": null,
+  "evidence": [],
+  "followUps": [],
+  "status": "superseded",
+  "concludedAt": null
+}

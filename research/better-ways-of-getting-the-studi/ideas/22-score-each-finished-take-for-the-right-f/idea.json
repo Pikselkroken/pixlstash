@@ -1,0 +1,10 @@
+{
+  "id": "22-score-each-finished-take-for-the-right-f",
+  "number": 22,
+  "title": "Score each finished take for the right faces and the right number of people",
+  "body": "Let the Studio judge a finished picture by itself: count the people, and for each cast member measure how alike the drawn face is to that person's own reference pictures. The score compares the drawn face with every reference picture of the person and keeps the closest match, because the same person measures differently when smiling, looking aside or turned. A face turned too far away to read is reported as 'not readable' and never as a failure. It might help because one shot often fails while the next seed (a new starting noise, so a new take) is fine, and a score that can be trusted would let the Studio flag or redraw the bad ones. Earlier work found that counting people and checking the room catch those two faults well, but a check on the shoes' position threw away many takes (Studio ideas 42, 204 and 227), and no check covered whether each face belongs to the right person. Test it on takes that already exist, with no new renders: about 30 saved pictures, each first marked by the test session, by eye, as right or wrong for every person, before any score is read. It works if the score flags at least 8 of 10 takes with a wrong or missing person and wrongly flags no more than 1 in 10 good takes, and if closest-match scoring does better than comparing with one reference picture. End with a sheet of the flagged takes and the ones it missed.",
+  "origin": "assistant",
+  "parent": null,
+  "createdAt": "2026-12-30T09:52:52.317Z",
+  "reopenings": []
+}

@@ -1,0 +1,10 @@
+{
+  "id": "26-take-each-person-s-pose-from-a-quick-dra",
+  "number": 26,
+  "title": "Take each person's pose from a quick draft picture",
+  "body": "Today every 3D figure in the shipped route stands in the same relaxed pose, whatever the scene says the person is doing. The idea is to first draw a small, quick picture of one person from the words alone, for example 'a woman leaning on a bar with a glass', then read the body's joints from it with the pose detector the route already installs, and bend the 3D figure to match. It might help because the depth guide decides the pose much more than the words do, so a standing figure fights a prompt that says sitting. Earlier tests drew people sitting and walking well once the figure itself was posed that way (Studio ideas 242 and 243), but those poses were made one at a time, and a list of poses can never cover everything a user types. The hard part is that a flat picture does not show how far forward an arm or leg reaches. Test three actions: sitting on a chair, leaning on a counter, and reaching up to a shelf, with one draft and one final render each, plus the same shots with today's standing figure. It works if at least two of the three people clearly do what was asked, with feet or seat resting where they should and a believable size. End with a before and after sheet.",
+  "origin": "assistant",
+  "parent": null,
+  "createdAt": "2026-12-30T09:52:52.317Z",
+  "reopenings": []
+}

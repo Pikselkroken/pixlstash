@@ -1,0 +1,10 @@
+{
+  "id": "2-place-people-with-krea-2-s-box-lines",
+  "number": 2,
+  "title": "Place people with Krea 2's box lines",
+  "body": "Composed idea 5. Krea 2 BBOX is an image model that takes each person's box as numbers in the prompt. It was compared with MiniMax H3 and its collage on the same boxes and seeds.",
+  "origin": "history",
+  "parent": null,
+  "createdAt": "2026-12-30T09:52:52.301Z",
+  "reopenings": []
+}

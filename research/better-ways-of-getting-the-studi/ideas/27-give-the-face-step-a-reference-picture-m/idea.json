@@ -1,0 +1,10 @@
+{
+  "id": "27-give-the-face-step-a-reference-picture-m",
+  "number": 27,
+  "title": "Give the face step a reference picture made at the drawn head's angle",
+  "body": "After the main render, a second step redraws each face from the person's reference picture so that they look like themselves. In earlier tests this step often turned the head too, so two people who should look at each other looked away, and in one test every edited head ended near 45 degrees whatever the reference showed (Studio ideas 242 and 305). Real reference photos rarely include the needed side view. The idea is to use the Studio's character sheet, a set of pictures of the same person from the front, side and back, and hand the face step the panel whose head turn is closest to the drawn head. It might help because the model would not have to invent the side of a face from a front view. It is uncertain, because choosing the closest photo and mirroring a photo did not help before; those tests never had a reference that truly matched the angle. Test it on four saved heads turned 40 to 75 degrees, editing each with today's reference and with the matching panel, so eight face edits and no new scenes. It works if at least three of the four heads stay within 15 degrees of the drawn turn and likeness to photos the model has not seen does not fall. End with a before and after sheet.",
+  "origin": "assistant",
+  "parent": null,
+  "createdAt": "2026-12-30T09:52:52.317Z",
+  "reopenings": []
+}

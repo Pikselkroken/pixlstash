@@ -1,0 +1,10 @@
+{
+  "id": "28-find-why-people-vanish-from-outdoor-scen",
+  "number": 28,
+  "title": "Find why people vanish from outdoor scenes",
+  "body": "Take the outdoor stage scene, where Qwen-Image 2.1 drew only one of three people, and change one thing at a time to learn what makes the others disappear. In that scene one person's box ended on a door and another's in potted plants, so there was no clear ground at their feet, and the camera's height could not be read from the photo and had to be guessed from the boxes. Any of these might be the cause, or the people may simply not stand out enough from the bright background in the depth guide, the grey picture that tells the model how near things are. An earlier round meant to answer this was stopped before its render (Studio idea 310), so it is still open. First measure on the saved depth guide how much each person stands out, which costs nothing. Then make at most four renders: as before, with the missing two moved to clear ground, with them made to stand out more, and with both. It works if one change clearly brings back both missing people on their spots, because that names the rule to build. End with a sheet of the four pictures.",
+  "origin": "assistant",
+  "parent": null,
+  "createdAt": "2026-12-30T09:52:52.317Z",
+  "reopenings": []
+}

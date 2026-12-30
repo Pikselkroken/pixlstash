@@ -1,0 +1,10 @@
+{
+  "id": "5-paint-people-into-an-untouched-photo-of",
+  "number": 5,
+  "title": "Paint people into an untouched photo of the empty room",
+  "body": "Composed idea 522. The Qwen-Image 2.1 ControlNet (an add-on that makes the model follow a guide picture) was used in its inpaint mode: everything outside the people was kept from the photo, and stick figures gave the poses.",
+  "origin": "history",
+  "parent": null,
+  "createdAt": "2026-12-30T09:52:52.302Z",
+  "reopenings": []
+}

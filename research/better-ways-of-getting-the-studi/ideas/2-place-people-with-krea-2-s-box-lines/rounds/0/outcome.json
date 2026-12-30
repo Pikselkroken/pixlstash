@@ -1,0 +1,12 @@
+{
+  "idea": "2-place-people-with-krea-2-s-box-lines",
+  "round": 0,
+  "questionRev": 1,
+  "verdict": "negative",
+  "finding": "It placed people no better than MiniMax (median overlap with the box 0.35 against 0.45), redrew the room as a different one, and drew reference pictures in as extra people.",
+  "wouldSettle": null,
+  "evidence": [],
+  "followUps": [],
+  "status": "superseded",
+  "concludedAt": null
+}

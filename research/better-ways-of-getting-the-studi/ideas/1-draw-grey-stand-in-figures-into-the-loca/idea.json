@@ -1,0 +1,10 @@
+{
+  "id": "1-draw-grey-stand-in-figures-into-the-loca",
+  "number": 1,
+  "title": "Draw grey stand-in figures into the location picture for MiniMax H3",
+  "body": "Composed idea 3. Instead of sending a separate layout picture, each person's box was drawn as a grey figure straight into the location picture that MiniMax H3 Image is given, so the model could see how big each person should be. This is the collage the MiniMax route still uses.",
+  "origin": "history",
+  "parent": null,
+  "createdAt": "2026-12-30T09:52:52.301Z",
+  "reopenings": []
+}
