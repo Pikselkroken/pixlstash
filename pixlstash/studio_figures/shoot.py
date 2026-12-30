@@ -10,15 +10,16 @@ The chain (the research's write-up of ideas 117 to 282):
    that clips into furniture is nudged sideways.
 3. Draw the depth guide in the render's own framing; measure the light.
 4. Build the words by fixed code (``prompt``).
-5. Render with the *Qwen-Image 2.1 3D Figures Scene* workflow, each person's
+5. Render, and draw again on the next seed, at most REDRAWS times, while the
+   location's room is lost (``room_check``); when none kept it, the best stays.
+   This is the *Qwen-Image 2.1 3D Figures Scene* workflow, each person's
    head and outfit pictures and the props' pictures as its references.
 6. Give each person their own face (*Qwen-Image 2.1 Face Edit*) and paste it
    back.
 7. Add the location's own fine texture (``grain``), the faces left out.
 8. Import the finished picture and file it as one of the scene's takes.
 
-Not here yet from the write-up: the check that the render kept the room (and
-the redraw on the next seed), putting the real room back around the people,
+Not here yet from the write-up: putting the real room back around the people,
 and picking the calmest reference face.
 
 The graphs are submitted straight to the owner's ComfyUI and waited on, as
@@ -40,10 +41,13 @@ import secrets
 import tempfile
 import threading
 import time
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
+from functools import partial
 from pathlib import Path
 
+import numpy as np
 from PIL import Image
 from platformdirs import user_cache_dir
 from sqlmodel import select
@@ -64,7 +68,7 @@ from pixlstash.services.comfyui_service import (
 )
 from pixlstash.services.edit_selection import REFERENCE_MAX_PIXELS
 from pixlstash.services.workflow_composition import aspect_crop
-from pixlstash.studio_figures import extra, grain, graphs, prompt, swap
+from pixlstash.studio_figures import extra, grain, graphs, prompt, room_check, swap
 from pixlstash.utils.image_processing.orientation import exif_transposed
 from pixlstash.utils.image_processing.transparency import opaque_rgb
 
@@ -79,6 +83,9 @@ WAIT_SECONDS = 3600
 POLL_SECONDS = 2.0
 # How often Comfy Cloud is asked whether it still has the run.
 CHECK_SECONDS = 30.0
+# How often a render that lost the room is drawn again. Some inputs lose it on
+# every seed, so there is an end to it.
+REDRAWS = 2
 # Finished jobs kept for the Studio to read back.
 KEEP_JOBS = 20
 
@@ -422,6 +429,61 @@ def _run_graph(comfyui_url: str, graph: dict, what: str) -> Image.Image:
     raise RuntimeError(f"The {what} took longer than {WAIT_SECONDS // 60} minutes.")
 
 
+def _render(
+    job_id: str,
+    comfyui_url: str,
+    graph_of: Callable[..., dict],
+    location: Image.Image,
+    figures: list[np.ndarray],
+    size: tuple[int, int],
+    seed: int,
+) -> tuple[Image.Image, int]:
+    """Render the scene, again on the next seed while the room is lost.
+
+    Args:
+        graph_of: the render's graph for a ``seed=``.
+        location: the location as the shot frames it.
+        figures: each planned figure's silhouette.
+        size: the canvas; a render of another size is brought to it.
+        seed: the first seed.
+
+    Returns:
+        The render that kept the room, or the best of them when none did (with
+        a note to the owner), and its seed.
+    """
+    best: tuple[float, Image.Image, int] | None = None
+    _update(job_id, step="Rendering with Qwen-Image 2.1")
+    for i in range(REDRAWS + 1):
+        if i:
+            _update(
+                job_id,
+                step=f"The render lost the room. Drawing it again ({i} of {REDRAWS})",
+            )
+        render = _run_graph(comfyui_url, graph_of(seed=seed + i), "render")
+        if render.size != size:
+            render = render.resize(size, Image.LANCZOS)
+        kept = room_check.score(render, location, figures)
+        logger.info(
+            "3D figure shoot %s: the render on seed %d scored %.3f for its room "
+            "(lost below %.2f)",
+            job_id,
+            seed + i,
+            kept,
+            room_check.LOST_BELOW,
+        )
+        if best is None or kept > best[0]:
+            best = (kept, render, seed + i)
+        if kept >= room_check.LOST_BELOW:
+            break
+    else:
+        _note(
+            job_id,
+            "The room may have changed: it was drawn "
+            f"{REDRAWS + 1} times, and the picture closest to the location was kept.",
+        )
+    return best[1], best[2]
+
+
 def _shoot(
     job_id: str,
     server,
@@ -550,7 +612,8 @@ def _shoot(
         for i, m in enumerate(plan.cast):
             near = m.face_boxes.get(faces[i])
             heads.append(upload(swap.head_picture(faces[i], near=near), f"head{i}"))
-        graph = graphs.render_graph(
+        graph_of = partial(
+            graphs.render_graph,
             render_base,
             canvas=upload(canvas, "canvas"),
             guide=upload(guide.image, "guide"),
@@ -558,7 +621,6 @@ def _shoot(
             words=words,
             boxes=guide.boxes,
             size=size,
-            seed=plan.seed,
             outfits=[
                 upload_file(path, f"outfit{i}") for i, path in enumerate(outfit_paths)
             ],
@@ -567,10 +629,16 @@ def _shoot(
                 for j, (p, path) in enumerate(zip(plan.props, prop_paths))
             ],
         )
-        _update(job_id, step="Rendering with Qwen-Image 2.1")
-        render = _run_graph(comfyui_url, graph, "render")
-        if render.size != size:
-            render = render.resize(size, Image.LANCZOS)
+        # The kept seed is the plan's from here: the face step and the grain read it.
+        render, plan.seed = _render(
+            job_id,
+            comfyui_url,
+            graph_of,
+            frame,
+            guide.masks,
+            size,
+            plan.seed,
+        )
 
         edits = []
         for i, (m, person) in enumerate(zip(plan.cast, people)):

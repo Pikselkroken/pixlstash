@@ -16172,10 +16172,18 @@ resolved on each call so a library switch is seen. A scene PATCH's `camera` and
   when the outfit names headwear (`swap`); the location's own fine-texture
   spectrum as grain at 0.87, the face ovals left out (`grain`; over the
   whole picture until the real room is put back, where the research grains
-  the people only). When the layout's camera replaces Depth Pro's, its
+  the people only). Before the face step the render is checked for the room
+  (`room_check.score`, idea 227: grey SSIM against the location frame, both
+  at 1024 px on the long side, where the limit was measured, outside the
+  figures' silhouettes grown by 2% of the height). Below 0.59 the room is
+  lost and the scene is drawn again on the next seed, at most twice
+  (`shoot.REDRAWS`); when no render keeps it, the best score stays and the
+  job gets a note. The face step and the grain use the kept render's seed. A
+  small lost area, such as a blank floor, does not show in the score.
+  When the layout's camera replaces Depth Pro's, its
   metric depth is dropped for that shoot, so the floor check and the
   furniture-in-front rule do not run. Not built
-  yet: the check that the render kept the room, putting the real room back
+  yet: putting the real room back
   around the people, and choosing the calmest reference face. Both
   graphs are submitted straight to ComfyUI and waited on, as `prompt_llm`
   does, with `PreviewImage` outputs, so only the finished picture is imported
