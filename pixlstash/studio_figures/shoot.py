@@ -23,9 +23,9 @@ and picking the calmest reference face.
 
 Between steps 5 and 6 the real location photo is put back everywhere but the
 people, what they hold, the props and their floor shadows (``restore``), and
-step 7's grain then goes on the people only. A render that lost the room, does
-not line up with the photo, or shows weather, a time or a crowd the photo does
-not have is kept as it is, with a note, and grained all over.
+step 7's grain then goes on the people only. A render that lost the room or
+does not line up with the photo is kept as it is, with a note, and grained all
+over. So is one whose scene sets its weather, time or happenings.
 
 The graphs are submitted straight to the owner's ComfyUI and waited on, as
 ``prompt_llm`` does, so the in-between pictures (the raw render, the swap

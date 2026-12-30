@@ -53,7 +53,7 @@ def spectrum(frame: Image.Image) -> dict:
     radial bin is kept. Only frequencies finer than 8 px count.
 
     Args:
-        frame: The RGB picture to measure (the location photo, at its own size).
+        frame: The RGB picture to measure (the location photo).
 
     Returns:
         A JSON-able dict: tiles (the number of plain tiles), rbins (the radial

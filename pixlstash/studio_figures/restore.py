@@ -55,6 +55,9 @@ MAX_OFFSET = 0.01
 # as shares of the height and in CIE76 delta E.
 WIDEN = 0.04
 HELD_DE = 20.0
+# The most of a person's figure that may be drawn over the photo and still not
+# be found as theirs. A half-found person would lose the rest to the photo.
+MAX_LOST = 0.1
 
 
 class NotRestored(ValueError):
@@ -67,6 +70,7 @@ class Subject:
 
     name: str
     box: list[float]  # [x, y, w, h], fractions of the picture
+    outline: np.ndarray | None = None  # their 3D figure's pixels, a boolean mask
 
 
 def _lin(a: np.ndarray) -> np.ndarray:
@@ -258,7 +262,6 @@ def put_room_back(
     render: Image.Image,
     photo: Image.Image,
     subjects: list[Subject],
-    figures: np.ndarray,
     floor: np.ndarray,
     find: Callable[[Image.Image, list[float]], np.ndarray] = segment,
 ) -> tuple[Image.Image, np.ndarray]:
@@ -268,7 +271,6 @@ def put_room_back(
         render: The render, at the photo's size.
         photo: The location frame the render was made from.
         subjects: Everyone and everything drawn in whose pixels stay.
-        figures: The 3D figures' silhouettes, a boolean mask of the picture.
         floor: The photo's floor, a boolean mask of the picture.
         find: Finds what is in a box; SAM unless a test says otherwise.
 
@@ -277,12 +279,12 @@ def put_room_back(
 
     Raises:
         NotRestored: the render lost the room, does not line up with the
-            photo, or a subject was not found in it.
+            photo, or a subject was not found in it, or only in part.
     """
-    h, w = figures.shape
-    drawn = figures.copy()
+    h, w = floor.shape
+    drawn = np.zeros((h, w), bool)
     for s in subjects:
-        drawn |= _rect(s.box, (h, w))
+        drawn |= _rect(s.box, (h, w)) if s.outline is None else s.outline
     likeness = room_likeness(render, photo, drawn)
     logger.info("The render kept the room at %.3f", likeness)
     if likeness < ROOM_KEPT:
@@ -305,7 +307,8 @@ def put_room_back(
 
     R, F = np.asarray(render, np.float64), np.asarray(photo, np.float64)
     grow = max(1, round(0.006 * h))
-    different, _ = label(np.sqrt(((_lab(R, 2) - _lab(F, 2)) ** 2).sum(-1)) > HELD_DE)
+    apart = np.sqrt(((_lab(R, 2) - _lab(F, 2)) ** 2).sum(-1)) > HELD_DE
+    different, _ = label(apart)
     keep = np.zeros((h, w), bool)
     for s, mask in zip(subjects, masks):
         touching = np.setdiff1d(different[binary_dilation(mask, iterations=3)], [0])
@@ -316,6 +319,12 @@ def put_room_back(
         keep |= binary_fill_holes(
             binary_closing(binary_dilation(mask, iterations=grow) | held, iterations=3)
         )
+    for s in subjects:
+        if s.outline is not None:
+            lost = (s.outline & apart & ~keep).sum() / max(1, s.outline.sum())
+            logger.info("%.3f of a figure was drawn and not found", lost)
+            if lost > MAX_LOST:
+                raise NotRestored(f"{s.name} was only partly found in the render")
     everyone = np.any(masks, axis=0)
     # The person's own edge stays whole, softened by a pixel: a hard one showed
     # as a step under a shoe (idea 185).
@@ -370,14 +379,15 @@ def real_room(
         # Nothing says where the render drew it, so the photo could cover it.
         return render, None, "a prop has no holder and no place on the stage"
     subjects = [
-        *(Subject(m.name, box) for m, box in zip(plan.cast, guide.boxes)),
+        *(
+            Subject(m.name, box, outline)
+            for m, box, outline in zip(plan.cast, guide.boxes, guide.masks)
+        ),
         *(Subject(p.what, p.box) for p in placed),
     ]
     on_floor = Image.fromarray(floor).resize(photo.size, Image.NEAREST)
     try:
-        picture, drawn = put_room_back(
-            render, photo, subjects, np.any(guide.masks, axis=0), np.asarray(on_floor)
-        )
+        picture, drawn = put_room_back(render, photo, subjects, np.asarray(on_floor))
     except NotRestored as exc:
         return render, None, str(exc)
     except Exception:

@@ -375,8 +375,7 @@ def _put_back(render, photo, find=_find, name="Ann"):
     return restore.put_room_back(
         Image.fromarray(render),
         Image.fromarray(photo),
-        [restore.Subject(name, BOX)],
-        _find(None, None),
+        [restore.Subject(name, BOX, _find(None, None))],
         _floor(),
         find,
     )
@@ -460,6 +459,14 @@ def test_a_person_who_is_not_found_is_never_painted_over():
             _put_back(_drawn(photo), photo, lambda im, box: mask)
 
 
+def test_a_person_found_only_in_part_does_not_lose_the_rest():
+    photo = _room_photo()
+    waist_up = _find(None, None)
+    waist_up[250:] = False  # the legs are on the floor
+    with pytest.raises(restore.NotRestored, match="only partly found"):
+        _put_back(_drawn(photo), photo, lambda im, box: waist_up)
+
+
 def _plan(**changes):
     member = shoot.CastPlan(name="Ann", reference_paths=[Path("a.png")], box=BOX)
     base = dict(
@@ -503,9 +510,9 @@ def test_a_placed_prop_keeps_its_pixels_and_a_held_one_goes_with_its_holder(
     monkeypatch.setattr(
         restore,
         "put_room_back",
-        lambda r, p, subjects, figs, floor: (
+        lambda r, p, subjects, floor: (
             seen.update(names=[s.name for s in subjects], floor=floor.shape),
-            (r, figs),
+            (r, floor),
         )[1],
     )
     im = Image.fromarray(_room_photo())

@@ -16200,7 +16200,7 @@ resolved on each call so a library switch is seen. A scene PATCH's `camera` and
   changes nothing and leaves a note when the render lost the room (SSIM
   outside the figures below 0.59), does not line up (under 60 matched points,
   or a corner more than 1% of the width off), when someone or a placed prop is
-  not found, when a prop has neither a holder nor a box (nothing says where
+  not found, or over 10% of a figure was drawn but not found as its person, when a prop has neither a holder nor a box (nothing says where
   the render drew it), when the scene sets its weather, time or happenings
   (the photo does not show them), or when the step itself fails. The grain
   then goes on the whole picture.
