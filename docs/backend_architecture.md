@@ -16186,6 +16186,24 @@ resolved on each call so a library switch is seen. A scene PATCH's `camera` and
   (`LOOPBACK_OWNER_ONLY`) pip-installs them, wheels only, hash-pinned,
   `--no-deps`, into a folder per pin set under the user data dir, which
   `extra.activate` puts last on `sys.path`.
+- **The real room goes back after the 3D-figure render**
+  (`studio_figures/restore.py`, ideas 185, 186 and 279), before the face step.
+  The location photo at the canvas size replaces the render everywhere except
+  the people, what they hold, the props drawn in a box, and their floor
+  shadows. Each person is found by SAM (`facebook/sam-vit-large`, on the CPU,
+  loaded inside the job) from their figure's box, reaching 4% of the height
+  lower because a render can draw the shoes below the figure's. What differs
+  from the photo by more than 20 delta E and touches them, off the floor, is
+  what they hold. The shadow joined to their feet darkens the real floor in
+  linear light; no floor pixel is copied. The grain then goes on the people
+  only, with the spectrum measured on the photo at the canvas size. The step
+  changes nothing and leaves a note when the render lost the room (SSIM
+  outside the figures below 0.59), does not line up (under 60 matched points,
+  or a corner more than 1% of the width off), when someone or a placed prop is
+  not found, when a prop has neither a holder nor a box (nothing says where
+  the render drew it), when the scene sets its weather, time or happenings
+  (the photo does not show them), or when the step itself fails. The grain
+  then goes on the whole picture.
 - **No Workbench.** The Workbench (a set per project that takes landed on)
   was taken out. A library that had one keeps it as a plain picture set; its
   `studio_item` row of kind `workbench` is read by nothing, since the
