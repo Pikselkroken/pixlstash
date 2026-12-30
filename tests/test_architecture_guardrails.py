@@ -4285,3 +4285,212 @@ def test_a_new_scoped_row_leaves_library_id_to_the_database():
         session.refresh(merged)
         assert (merged.file_path, merged.library_id) == ("b.png", 1)
     engine.dispose()
+
+
+# ---------------------------------------------------------------------------
+# Guardrail: a hard delete of pictures first clears the links to them (#4493)
+# ---------------------------------------------------------------------------
+# ``picture.source_picture_id`` is a foreign key to ``picture`` with no ON
+# DELETE action, so one picture still naming a deleted row fails the whole
+# delete. Every function that deletes picture rows therefore calls
+# ``clear_links_to_source_pictures`` first.
+#
+# Shapes followed: ``delete(Picture)`` under any import name, ``.delete()`` on
+# ``query(Picture)`` or ``Picture.__table__``, with or without an argument such
+# as ``"fetch"``, a string that starts with
+# ``DELETE FROM picture``, and ``session.delete(x)`` where ``x`` was read with
+# ``select``, ``query`` or ``get`` of ``Picture``, is annotated as ``Picture``,
+# came from such a name through an assignment, a loop or ``append``, or is
+# itself called ``pic``, ``picture`` or the plural. Shapes it does not follow,
+# and so lets through:
+#
+# - a table name put into the SQL at run time;
+# - a row unpacked from a tuple, or handed over by another function without an
+#   annotation, under any other name.
+#
+# Migrations are left out: they run with foreign keys off, and a released one
+# must not change.
+
+_PICTURE_READS = ("select", "query", "get")
+_PICTURE_NAME_RE = re.compile(r"(?:\w+_)?pic(?:ture)?s?")
+_PICTURE_DELETE_SQL_RE = re.compile(
+    r"\s*delete\s+from\s+[\"'`\[]?picture\b", re.IGNORECASE
+)
+
+
+def _picture_delete_sites(source: str) -> list[tuple[int, str, bool]]:
+    """Return ``(lineno, function, cleared)`` for each delete of picture rows.
+
+    ``cleared`` tells whether that function calls
+    ``clear_links_to_source_pictures`` on an earlier line.
+    """
+    if "delete" not in source.lower():
+        return []
+    tree = ast.parse(source)
+    nodes = list(ast.walk(tree))
+    imported_as = {
+        alias.asname: alias.name
+        for node in nodes
+        if isinstance(node, ast.ImportFrom)
+        for alias in node.names
+        if alias.asname
+    }
+
+    def name_of(node) -> str | None:
+        name = getattr(node, "attr", None) or getattr(node, "id", None)
+        return imported_as.get(name, name)
+
+    def is_model(node) -> bool:
+        if name_of(node) == "__table__":
+            node = node.value
+        return name_of(node) == "Picture"
+
+    def holds_pictures(node, held: set[str]) -> bool:
+        if is_model(node):
+            return True
+        if isinstance(node, ast.Name):
+            return node.id in held or bool(_PICTURE_NAME_RE.fullmatch(node.id))
+        return any(
+            isinstance(part, ast.Call)
+            and name_of(part.func) in _PICTURE_READS
+            and any(is_model(arg) for arg in part.args)
+            for part in ast.walk(node)
+        )
+
+    def names_holding_pictures(scopes) -> set[str]:
+        held = set()
+        bindings = []
+        for node in (node for scope in scopes for node in _own_scope_nodes(scope)):
+            if isinstance(node, ast.Assign):
+                bindings += [(target, node.value) for target in node.targets]
+            elif isinstance(node, ast.NamedExpr):
+                bindings.append((node.target, node.value))
+            elif isinstance(node, (ast.For, ast.comprehension)):
+                bindings.append((node.target, node.iter))
+            elif isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute):
+                if node.func.attr == "append":
+                    bindings += [(node.func.value, arg) for arg in node.args]
+            elif isinstance(node, (ast.AnnAssign, ast.arg)) and node.annotation:
+                if any(is_model(part) for part in ast.walk(node.annotation)):
+                    held.add(getattr(node, "arg", None) or name_of(node.target))
+        while (
+            found := {
+                target.id
+                for target, value in bindings
+                if isinstance(target, ast.Name) and holds_pictures(value, held)
+            }
+            - held
+        ):
+            held |= found
+        return held
+
+    sites = []
+    for node in nodes:
+        if isinstance(node, ast.Constant) and isinstance(node.value, str):
+            if not _PICTURE_DELETE_SQL_RE.match(node.value):
+                continue
+            chain = _innermost_enclosing_functions(tree, node.lineno)
+        elif isinstance(node, ast.Call) and name_of(node.func) == "delete":
+            # What is deleted is the argument, or what ``.delete`` is called on.
+            operands = [getattr(node.func, "value", node), *node.args[:1]]
+            chain = _innermost_enclosing_functions(tree, node.lineno)
+            held = names_holding_pictures([tree, *chain])
+            if not any(holds_pictures(operand, held) for operand in operands):
+                continue
+        else:
+            continue
+        function = chain[-1] if chain else tree
+        cleared = any(
+            isinstance(call, ast.Call)
+            and name_of(call.func) == "clear_links_to_source_pictures"
+            and call.lineno < node.lineno
+            for call in _own_scope_nodes(function)
+        )
+        sites.append((node.lineno, getattr(function, "name", "<module>"), cleared))
+    return sorted(sites)
+
+
+def test_every_hard_delete_of_pictures_clears_the_links_to_them():
+    """A picture made from a deleted one would otherwise fail the whole delete."""
+    sites = []
+    clearing = set()
+    for path in sorted(PIXLSTASH_DIR.rglob("*.py")):
+        if PIXLSTASH_DIR / "migrations" in path.parents:
+            continue
+        rel = path.relative_to(REPO_ROOT).as_posix()
+        source = path.read_text("utf-8")
+        sites += [(rel, *site) for site in _picture_delete_sites(source)]
+        if "clear_links_to_source_pictures(" in source:
+            tree = ast.parse(source)
+            clearing |= {
+                (rel, _innermost_enclosing_functions(tree, node.lineno)[-1].name)
+                for node in ast.walk(tree)
+                if isinstance(node, ast.Call)
+                and getattr(node.func, "id", None) == "clear_links_to_source_pictures"
+            }
+    assert sites, "the scan no longer finds any delete of pictures"
+    # A function clears the links because it deletes pictures. So these are the
+    # known sites, and a scan that misses one of them is broken.
+    missed = clearing - {(rel, function) for rel, _line, function, _cleared in sites}
+    assert not missed, f"the scan no longer finds the delete in {sorted(missed)}"
+    offenders = [
+        f"  {rel}:{lineno} in {function}"
+        for rel, lineno, function, cleared in sites
+        if not cleared
+    ]
+    assert not offenders, (
+        "Call clear_links_to_source_pictures (pixlstash/utils/service/"
+        "source_links.py) in the same function, before the delete. Without it "
+        "the delete fails when another picture was made from one of these:\n"
+        + "\n".join(offenders)
+    )
+
+
+@pytest.mark.parametrize(
+    "delete",
+    [
+        "session.execute(sa_delete(Picture).where(Picture.id.in_(ids)))",
+        "session.query(Picture).filter(Picture.id.in_(ids)).delete()",
+        "session.query(Picture).filter(Picture.id.in_(ids)).delete('fetch')",
+        "session.execute(Picture.__table__.delete())",
+        "session.execute(text('DELETE FROM picture WHERE id = 1'))",
+        "session.delete(session.get(Picture, 1))",
+        "row = session.get(Picture, 1); session.delete(row)",
+        "for row in session.exec(select(Picture)).all(): session.delete(row)",
+        "[session.delete(row) for row in rows]",
+        "for row in old_pictures: session.delete(row)",
+        "gone = []; gone.append(rows[0]); gone.append(old_pic); session.delete(gone)",
+        "session.delete(picture)",
+    ],
+)
+def test_the_picture_delete_guardrail_has_teeth(delete):
+    clear = "clear_links_to_source_pictures(session, ids)"
+
+    def cleared(*body: str) -> list[bool]:
+        lines = "".join(f"    {line}\n" for line in body)
+        return [
+            site[-1]
+            for site in _picture_delete_sites(
+                "from sqlalchemy import delete as sa_delete\n"
+                f"def drop(session, ids, rows: list[Picture]):\n{lines}"
+            )
+        ]
+
+    assert cleared(delete) == [False]
+    assert cleared(delete, clear) == [False]
+    assert cleared(clear, delete) == [True]
+
+
+def test_the_picture_delete_guardrail_leaves_other_rows_alone():
+    source = (
+        "@router.delete('/pictures')\n"
+        "def drop(session, ids, pictures: list[Picture]):\n"
+        "    session.query(Tag).filter(Tag.picture_id.in_(ids)).delete('fetch')\n"
+        "    session.exec(delete(Tag).where(Tag.picture_id.in_(ids)))\n"
+        "    session.execute(text('DELETE FROM picture_set'))\n"
+        "    kept = [picture.id for picture in pictures]\n"
+        "    for row in session.exec(select(Tag).where(Tag.picture_id.in_(kept))):\n"
+        "        session.delete(row)\n"
+        "    session.delete(session.get(Face, 1))\n"
+    )
+    assert _picture_delete_sites(source) == []
