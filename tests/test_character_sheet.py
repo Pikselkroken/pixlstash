@@ -2762,6 +2762,43 @@ def test_a_reference_cluster_chooses_the_reference_faces(client):
     assert body["reference_centre"] is None
     client.post(picks_url, json={"picture_ids": [a_ids[3]]})
     assert client.get(clusters_url).json()["reference_cluster"] == sorted(a_ids)
+
+    # One undo of a cluster pick brings back the set linked before it, not only
+    # the cluster set's old pictures; one redo makes the pick again.
+    def reference_now():
+        body = client.get(clusters_url).json()
+        return (
+            body["reference_set_id"],
+            body["reference_cluster"],
+            body["reference_is_cluster"],
+            body["reference_centre"],
+        )
+
+    def step(direction):
+        done = client.post(f"{API_PREFIX}/operations/{direction}", json={})
+        assert done.status_code == 200, done.text
+
+    was_linked = (picks, sorted(a_ids), False, None)
+    was_picked = (cluster_set, sorted(a_ids[:2]), True, a_ids[0])
+    repick = {"picture_ids": a_ids[:2], "centre": a_ids[0]}
+    assert client.put(cluster_url, json=repick).status_code == 200
+    assert reference_now() == was_picked
+    step("undo")
+    assert reference_now() == was_linked
+    assert set(client.get(members_url).json()["picture_ids"]) == set(b_ids)
+    step("redo")
+    assert reference_now() == was_picked
+    # Clearing the pick changes no set, and is undone all the same.
+    assert client.put(cluster_url, json={"picture_ids": []}).status_code == 200
+    assert reference_now() == (None, None, False, None)
+    step("undo")
+    assert reference_now() == was_picked
+    # A reference changed after the pick is kept when the pick is undone.
+    assert client.put(set_url, json={"set_id": None}).status_code == 200
+    step("undo")
+    assert reference_now() == (None, None, False, None)
+    assert client.put(set_url, json={"set_id": picks}).status_code == 200
+    assert set(client.get(members_url).json()["picture_ids"]) == set(b_ids)
     trained = client.get(dataset_url).json()["character"]
     assert trained["reference_set_id"] == picks and trained["reference_count"] == 4
     started = client.get(

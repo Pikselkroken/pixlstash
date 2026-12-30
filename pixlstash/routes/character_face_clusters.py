@@ -21,7 +21,7 @@ from pydantic import BaseModel, Field
 
 from pixlstash.event_types import EventType
 from pixlstash.pixl_logging import get_logger
-from pixlstash.services import face_clusters, operation_log_service
+from pixlstash.services import face_clusters, operation_log_service, reference_pick
 
 logger = get_logger(__name__)
 
@@ -414,24 +414,30 @@ def create_router(server) -> APIRouter:
             )
         origin_client_id = getattr(request.state, "origin_client_id", None)
         count = len(set(payload.picture_ids))
+        undo_step = {
+            "summary": f"Made {count} picture(s) the person's reference"
+            if count
+            else "Made the person's reference automatic",
+            **operation_log_service.request_context(
+                request, fallback_batch_id=operation_log_service.new_batch_id()
+            ),
+        }
         # One transaction: a refused (422) or locked (423) pick, or any other
         # failure, leaves the pick, the set and the link as they were.
         result, _ = operation_log_service.run_recorded_metadata_task(
             server.vault,
-            face_clusters.pick_cluster_in_session,
+            reference_pick.pick_cluster_in_session,
             id,
             payload.picture_ids,
             payload.centre,
+            undo_step,
             op_type="picture_sets.members.replace",
             picture_ids=payload.picture_ids,
             resolve_picture_ids=lambda session: face_clusters.cluster_set_member_ids(
                 session, id
             ),
             expand_stacks=True,
-            summary=f"Made {count} picture(s) the person's reference"
-            if count
-            else "Made the person's reference automatic",
-            **operation_log_service.request_context(request),
+            **undo_step,
         )
         if isinstance(result, face_clusters.NotThePersonsFace):
             raise HTTPException(
