@@ -132,6 +132,17 @@ describe("the lightbox head", () => {
   });
 });
 
+describe("the grid rail's head", () => {
+  it("names a lone face beside it, to a read-only session too", () => {
+    const rail = { pinnable: false, onDark: false };
+    expect(mountHead(1, rail).find("button.rail-face-edit").text()).toBe("Ranger");
+    sessionContext.value = { scope: "READ" };
+    const guest = mountHead(1, rail);
+    expect(guest.find("button.rail-face-edit").exists()).toBe(false);
+    expect(guest.find("span.rail-face-edit").text()).toBe("Ranger");
+  });
+});
+
 // The rail outlives a step to the next picture, and a face's save can still
 // be out when the reader steps: the grid card to refresh is the one the face
 // is on, and the next picture's faces are left alone.

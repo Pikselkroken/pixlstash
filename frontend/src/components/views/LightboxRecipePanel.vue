@@ -1545,6 +1545,11 @@ async function copyPrompt() {
   flex-basis: 100%;
 }
 
+/* Under the two buttons, which share a row: it says why the first is off. */
+.recipe-foot-actions > .recipe-foot-note {
+  order: 1;
+}
+
 /* The same secondary ink the rest of the pane's prose uses. */
 .recipe-run-reason {
   margin: 0;
