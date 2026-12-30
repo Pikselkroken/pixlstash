@@ -87,10 +87,16 @@
               <v-icon size="16">mdi-chevron-left</v-icon>
             </button>
             <v-icon size="16">mdi-layers-outline</v-icon>
-            <span class="lightbox-stack-chip-text num"
-              >{{ lightboxStackPlace.position + 1 }} of
-              {{ lightboxStackPlace.count }} in this stack</span
-            >
+            <span class="lightbox-stack-chip-text num">
+              <Tooltip
+                text="Place in this stack"
+                activator="parent"
+                :describe="false"
+              />
+              {{ lightboxStackPlace.position + 1 }} of
+              {{ lightboxStackPlace.count
+              }}<span class="visually-hidden"> in this stack</span>
+            </span>
             <button
               type="button"
               class="lightbox-stack-chip-step"
@@ -143,11 +149,8 @@
                scroll sideways, so they clip anything drawn in place below.
                Neither is offered in the Scrapheap: the server adds no deleted
                picture to a set or a project, and the grid's menus hide both
-               there too. -->
-          <Tooltip
-            v-if="image && !isReadOnly && !inScrapheap"
-            :text="stackGroupingLockReason || lastSetHint"
-          >
+               there too. Nor for one picture of a stack, whose ⋯ says why. -->
+          <Tooltip v-if="groupingOffered" :text="lastSetHint">
             <template #activator="{ props: setTipProps }">
               <AddToEntityControl
                 v-bind="withRef(setTipProps, (el) => (addToSetControlRef = el))"
@@ -156,30 +159,21 @@
                 :key="addToSetControlKey"
                 :subject-ids="[image.id]"
                 :include-deleted-members="true"
-                :disabled="!!stackGroupingLockReason"
                 last-set-key="G"
                 :locked-set-ids="lockedSetsStore.lockedSetIds"
                 @added="(payload) => emit('added-to-set', payload)"
               />
             </template>
           </Tooltip>
-          <Tooltip
-            v-if="image && !isReadOnly && !inScrapheap"
-            :text="stackGroupingLockReason || ''"
-          >
-            <template #activator="{ props: projectTipProps }">
-              <AddToEntityControl
-                v-bind="projectTipProps"
-                type="project"
-                float-menu
-                :subject-ids="[image.id]"
-                :include-deleted-members="true"
-                :expand-stacks="false"
-                :disabled="!!stackGroupingLockReason"
-                @selected="(payload) => emit('set-project', payload)"
-              />
-            </template>
-          </Tooltip>
+          <AddToEntityControl
+            v-if="groupingOffered"
+            type="project"
+            float-menu
+            :subject-ids="[image.id]"
+            :include-deleted-members="true"
+            :expand-stacks="false"
+            @selected="(payload) => emit('set-project', payload)"
+          />
           <!-- Segmentation boxes stay on while this is pressed; starting a
                Segment run presses it (`showSegmentation`). -->
           <AppBarButton
@@ -191,14 +185,13 @@
             :aria-pressed="showDetections ? 'true' : 'false'"
             @click.stop="showDetections = !showDetections"
           />
-          <!-- Compare two pictures Ctrl-clicked in the filmstrip. Shown greyed
-               until there are two: the tip says how to pick them. -->
+          <!-- Compare two pictures Ctrl-clicked in the filmstrip: here only
+               while it holds a pair. The ⋯ row's tip says how to pick them. -->
           <AppBarButton
-            v-if="image"
+            v-if="image && !filmstripCompareReason"
             class="lightbox-compare-btn"
             icon="compare-horizontal"
-            :tooltip="filmstripCompareReason || 'Compare the two pictures picked'"
-            :aria-disabled="filmstripCompareReason ? 'true' : undefined"
+            tooltip="Compare the two pictures picked"
             @click.stop="compareFilmstripPicks"
           />
           <!-- The zoom readout lives ON the control (owner ruling): a live
@@ -216,16 +209,6 @@
           >
             <span class="zoom-btn-label">{{ zoomButtonLabel }}</span>
           </AppBarButton>
-          <!-- Full screen (F): the real one, title bar and sidebar gone. In it
-               this bar comes down from the top edge and ends in the way out. -->
-          <AppBarButton
-            v-if="!fullscreen"
-            class="lightbox-fullscreen-btn"
-            icon="fullscreen"
-            tooltip="Full screen (F)"
-            aria-keyshortcuts="F"
-            @click.stop="toggleFullscreen"
-          />
           <!-- Windows of 720px or less have no rail, so the rating comes back
                here as a menu. Not in the Scrapheap: the server rates no
                deleted picture. -->
@@ -288,10 +271,11 @@
             </div>
           </v-menu>
         </div>
-        <!-- The bar's ⋯: the picture tools that fold first when the rail
-             takes the width (`@container lbbar`, Lightbox.css). Outside the
-             scroller, so its in-place panel is not clipped. Each row is its
-             bar button again, with the same v-if. -->
+        <!-- The bar's ⋯, at every width: the view tools that are not always on
+             the bar, whether or not they can act on this picture. Outside the
+             scroller, so its in-place panel is not clipped. Full screen (F)
+             is the real one, title bar and sidebar gone; in it this bar comes
+             down from the top edge and ends in the way out. -->
         <TbOverflowMenu v-if="image" class="lightbox-overflow">
           <template #default="{ close }">
             <button
@@ -343,6 +327,18 @@
               <v-icon class="ctx-icon">mdi-fullscreen</v-icon>
               <span class="ctx-label-text">Full screen</span>
               <kbd class="ctx-shortcut" aria-hidden="true">F</kbd>
+            </button>
+            <button
+              v-if="groupingAllowed && stackGroupingLockReason"
+              type="button"
+              class="ctx-item ctx-item--disabled lightbox-overflow-grouping"
+              role="menuitem"
+              aria-disabled="true"
+            >
+              <Tooltip :text="stackGroupingLockReason" activator="parent" />
+              <v-icon class="ctx-icon">mdi-folder-plus</v-icon>
+              <span class="ctx-label-text">Set and Project</span>
+              <span class="ctx-meta">Unstack first</span>
             </button>
           </template>
         </TbOverflowMenu>
@@ -1988,6 +1984,14 @@ const stackGroupingLockReason = computed(() => {
     ? "Unstack first to change the project or set of an individual stack picture."
     : null;
 });
+// Whether this picture can be put in a set or a project at all, and whether the
+// bar offers it: a stacked picture's ⋯ says "Unstack first" instead.
+const groupingAllowed = computed(
+  () => !!image.value && !isReadOnly.value && !props.inScrapheap,
+);
+const groupingOffered = computed(
+  () => groupingAllowed.value && !stackGroupingLockReason.value,
+);
 const addToSetControlRef = ref(null);
 const entityListsStore = useEntityListsStore();
 const lastSetHint = computed(() => {
@@ -4968,7 +4972,7 @@ function addToLastSet() {
   if (props.inScrapheap) return;
   const control = addToSetControlRef.value;
   if (stackGroupingLockReason.value) {
-    // The Set control is greyed for the same reason, with this as its tooltip.
+    // The bar has no Set control for the same reason; its ⋯ says so too.
     noticeStore.info(stackGroupingLockReason.value, { key: "g-stacked" });
   } else if (control?.lastUsedSet) {
     void control.addToLastSet();
@@ -7047,7 +7051,10 @@ async function compareFilmstrip(ids) {
 
 async function compareFilmstripPicks() {
   // Kept on a refusal (a video among them), so a pick can be swapped out.
-  if (await compareFilmstrip(filmstripPicks.value)) filmstripPicks.value = [];
+  if (!(await compareFilmstrip(filmstripPicks.value))) return;
+  filmstripPicks.value = [];
+  // The button leaves the bar with the picks: focus must not go with it.
+  lightboxCanvasRef.value?.focus?.();
 }
 
 // The filmstrip's right-click menu: `{x, y, invoker, ids, picked}` while

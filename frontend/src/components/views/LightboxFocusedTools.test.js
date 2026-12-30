@@ -223,8 +223,45 @@ describe("the lightbox toolbar is navigation, filing and view", () => {
     }
     expect(bar.find(".lightbox-segmentation-btn").exists()).toBe(true);
     expect(bar.find(".zoom-btn").exists()).toBe(true);
-    expect(bar.find(".lightbox-compare-btn").exists()).toBe(true);
-    expect(bar.find(".lightbox-fullscreen-btn").exists()).toBe(true);
+  });
+
+  // The bar shows a tool only while it can act on the picture; the ⋯ has them
+  // all, so nothing is lost with a button.
+  it("shows Compare only while the filmstrip holds a pair", async () => {
+    const wrapper = await openMeasured();
+    const compare = () => wrapper.find(".lightbox-topbar .lightbox-compare-btn");
+    expect(compare().exists()).toBe(false);
+    wrapper.vm.filmstripPicks = ["7", "8"];
+    await flush();
+    expect(compare().exists()).toBe(true);
+    compare().element.focus();
+    await compare().trigger("click");
+    await flush();
+    await flush();
+    expect(compare().exists()).toBe(false);
+    expect(document.activeElement).toBe(
+      wrapper.find(".lightbox-canvas").element,
+    );
+  });
+
+  it("offers Set and Project unless the picture is stacked, and then says why", async () => {
+    const wrapper = await openMeasured({
+      // Set sits inside its tooltip's activator slot.
+      "v-tooltip": { template: "<div><slot name='activator' :props='{}' /></div>" },
+    });
+    const groupings = () =>
+      wrapper.findAll(
+        ".lightbox-topbar add-to-entity-control-stub[type='set'], .lightbox-topbar add-to-entity-control-stub[type='project']",
+      ).length;
+    const row = () => wrapper.find(".lightbox-overflow-grouping");
+    expect(groupings()).toBe(2);
+    await wrapper.find(".lightbox-overflow .tbo-trigger").trigger("click");
+    expect(row().exists()).toBe(false);
+    wrapper.vm.image.stackCount = 3;
+    await flush();
+    expect(groupings()).toBe(0);
+    expect(row().attributes("aria-disabled")).toBe("true");
+    expect(row().text()).toContain("Unstack first");
   });
 });
 
@@ -251,7 +288,7 @@ describe("the lightbox toolbar on a narrow column", () => {
     }
   });
 
-  it("gives each folded tool a row that does what its button does", async () => {
+  it("gives each view tool a row in the ⋯ that does what its button does", async () => {
     const wrapper = await openMeasured();
     await openMenu(wrapper);
     const panel = wrapper.find(".lightbox-overflow .tbo-panel");
@@ -278,7 +315,7 @@ describe("the lightbox toolbar on a narrow column", () => {
     expect(compare.attributes("aria-disabled")).toBe("true");
     await compare.trigger("click");
     await flush();
-    // Nothing picked: the row stays put, as its greyed button does.
+    // Nothing picked: the row stays put, greyed.
     expect(wrapper.find(".lightbox-overflow .tbo-panel").exists()).toBe(true);
 
     await wrapper.find(".lightbox-overflow-fullscreen").trigger("click");
@@ -315,7 +352,7 @@ describe("the lightbox toolbar on a narrow column", () => {
     expect(wrapper.emitted("close")).toHaveLength(1);
   });
 
-  it("hides each folded button in the rung that shows the ⋯", async () => {
+  it("shows the ⋯ at every width, and folds the buttons on a narrow bar", async () => {
     const { readFileSync } = await import("node:fs");
     const css = readFileSync(
       `${process.cwd()}/src/components/views/Lightbox.css`,
@@ -335,11 +372,10 @@ describe("the lightbox toolbar on a narrow column", () => {
       // With the bar's class: the button's own loses to App.css's `.bar-btn`.
       ".lightbox-topbar .lightbox-segmentation-btn",
       ".lightbox-topbar .lightbox-compare-btn",
-      ".lightbox-topbar .lightbox-fullscreen-btn",
-      ".lightbox-overflow",
     ]) {
       expect(rung, folded).toContain(folded);
     }
+    expect(block("\n.lightbox-overflow")).toMatch(/display: flex;/);
   });
 });
 
@@ -441,11 +477,11 @@ describe("boxes are drawn while asked about or switched on", () => {
     );
   });
 
-  // The top bar's buttons too: Space on the focused zoom or full-screen button
+  // The top bar's buttons too: Space on the focused zoom or ⋯ button
   // presses it, and only Space with focus on the picture hides the chrome.
   it("leaves Space on a focused top-bar button to the button", async () => {
     const wrapper = await openMeasured();
-    for (const selector of [".zoom-btn", ".lightbox-fullscreen-btn"]) {
+    for (const selector of [".zoom-btn", ".tbo-trigger"]) {
       const button = wrapper.find(`.lightbox-topbar ${selector}`).element;
       button.focus({ focusVisible: true });
       const event = press(" ", { target: button });
