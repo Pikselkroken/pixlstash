@@ -479,6 +479,7 @@ def _shoot(
             name=m.name,
             reference_paths=m.reference_paths,
             face_boxes=m.face_boxes,
+            doing=m.doing,
             cx_px=(m.box[0] + m.box[2] / 2) * fw,
             feet_px=(m.box[1] + m.box[3]) * fh,
         )

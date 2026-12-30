@@ -9,9 +9,12 @@ from types import SimpleNamespace
 import cv2
 import numpy as np
 import pytest
+import torch
 from PIL import Image
 
 from pixlstash.studio_figures import figures as F
+from pixlstash.studio_figures import room as room_mod
+from pixlstash.studio_figures import shoot
 
 
 def _cam(w: int = 400, h: int = 1000) -> F._Camera:
@@ -384,3 +387,203 @@ def test_a_reference_stored_on_its_side_is_read_upright(monkeypatch, tmp_path: P
     F._read_reference({"a": path}, {"a": F._skeleton(path)})
     assert seen["pose"] == ((200, 100), [[0, 0, 100, 200]])
     assert seen["parse"] == (100, 200)
+
+
+@pytest.mark.parametrize(
+    ("doing", "turn"),
+    [
+        ("walking across the café from left to right", 60.0),
+        ("Walks towards the bar", 60.0),
+        ("smiling, walking from right to left", -60.0),
+        ("walks Right-to-Left", -60.0),
+        ("standing, looking from right to left", None),
+        ("a sleepwalker in bed", None),
+        ("sleep-walking", None),
+        ("standing on the sidewalk", None),
+        ("", None),
+    ],
+)
+def test_a_word_starting_with_walk_picks_the_walking_direction(doing, turn):
+    assert F._walk_turn(doing) == turn
+
+
+# The default 1.63 m woman's rest skeleton as Anny gives it: bone -> (parent, head). Left side; the right mirrors it.
+_SPINE = {
+    "root": (None, (0.0, 0.0, 0.0)),
+    "spine03": ("root", (0.0, -0.0558, 0.1406)),
+    "neck02": ("spine03", (0.0, -0.0712, 0.5539)),
+    "head": ("neck02", (0.0, -0.0942, 0.6187)),
+}
+_LEFT = {
+    "upperleg01": ("root", (0.0959, -0.0799, 0.0005)),
+    "lowerleg01": ("upperleg01", (0.1334, -0.1041, -0.4004)),
+    "foot": ("lowerleg01", (0.1649, -0.0614, -0.7898)),
+    "toe1-1": ("foot", (0.1376, -0.1953, -0.8363)),
+    "toe5-1": ("foot", (0.2079, -0.178, -0.8391)),
+    "upperarm01": ("spine03", (0.1515, -0.0767, 0.4304)),
+    "lowerarm01": ("upperarm01", (0.3228, -0.0809, 0.2393)),
+    "wrist": ("lowerarm01", (0.435, -0.2275, 0.125)),
+}
+# Skin: the nose, and the sole's tip, heel, inner and outer edge.
+_NOSE = (0.0, -0.2129, 0.6226)
+_SOLE = [
+    (0.1434, -0.2465, -0.8518),
+    (0.1803, -0.0154, -0.8521),
+    (0.1253, -0.1831, -0.8523),
+    (0.2189, -0.1573, -0.8522),
+]
+
+
+class _Skeleton:
+    """A stand-in for the Anny body, which CI does not install: its real rest joints, a few skin points, and
+    rigid skinning. `forward` replaces `figures._forward`, so the real pose fit runs on it."""
+
+    def __init__(self):
+        bones = dict(_SPINE)
+        for side, sx in (("L", 1), ("R", -1)):
+            for name, (parent, (x, y, z)) in _LEFT.items():
+                parent = parent if parent in _SPINE else f"{parent}.{side}"
+                bones[f"{name}.{side}"] = (parent, (sx * x, y, z))
+        self.bone_labels = list(bones)
+        at = self.bone_labels.index
+        self.parents = [None if p is None else at(p) for p, _ in bones.values()]
+        self.heads = torch.tensor([h for _, h in bones.values()], dtype=torch.float64)
+        skin = [(at("head"), _NOSE)]
+        skin += [(at("foot.L"), q) for q in _SOLE]
+        skin += [(at("foot.R"), (-x, y, z)) for x, y, z in _SOLE]
+        self.verts = torch.tensor([q for _, q in skin], dtype=torch.float64)
+        self.vertex_bone_indices = torch.tensor([[b] for b, _ in skin])
+        self.vertex_bone_weights = torch.ones(len(skin), 1)
+        self.faces = torch.tensor([[1, 2, 3, 4], [5, 6, 7, 8]])
+
+    def forward(self, ph, lc, rv=None):
+        if rv is None:
+            rv = torch.zeros(len(self.heads), 3, dtype=torch.float64)
+        zero = torch.zeros(len(rv), dtype=torch.float64)
+        x, y, z = rv.unbind(1)
+        cross = torch.stack([zero, -z, y, z, zero, -x, -y, x, zero], 1)
+        local = torch.matrix_exp(cross.reshape(-1, 3, 3))
+        turn, head = [], []
+        for i, parent in enumerate(self.parents):
+            if parent is None:
+                turn.append(local[i])
+                head.append(self.heads[i])
+                continue
+            offset = self.heads[i] - self.heads[parent]
+            head.append(head[parent] + turn[parent] @ offset)
+            turn.append(turn[parent] @ local[i])
+        owner = self.vertex_bone_indices[:, 0].tolist()
+        verts = [
+            head[b] + turn[b] @ (q - self.heads[b]) for b, q in zip(owner, self.verts)
+        ]
+        return {"vertices": torch.stack(verts)[None], "bone_heads": torch.stack(head)[None]}  # fmt: skip
+
+
+@pytest.fixture
+def skeleton(monkeypatch) -> _Skeleton:
+    """`build_figures` on the stand-in body, with nothing read from the reference pictures."""
+    body = _Skeleton()
+    colours = {m: (c, "default") for m, c in F.COLOUR_DEFAULT.items()}
+    monkeypatch.setattr(F, "_body_model", lambda: body)
+    monkeypatch.setattr(F, "_forward", body.forward)
+    monkeypatch.setattr(F, "_phenotype", lambda p, lc: ({}, p["height_m"]))
+    monkeypatch.setattr(F, "_dress", lambda v, *_, **__: (v, F._faces_tri(), {}))
+    monkeypatch.setattr(F, "_gender_votes", lambda *_: [("f", 30)])
+    monkeypatch.setattr(F, "_skeleton", lambda _: {q: [0.0] * 3 for q in F.COCO})
+    monkeypatch.setattr(F, "_read_reference", lambda *_: (colours, None, None))
+    return body
+
+
+def _build(*doings: str) -> list[F.Figure]:
+    """One figure per action text, side by side from left to right."""
+    cast = [
+        F.CastMember(str(i), [], cx_px=100.0 + 200.0 * i, feet_px=400.0, doing=doing)
+        for i, doing in enumerate(doings)
+    ]
+    return F.build_figures(_room(), cast)[0]
+
+
+@pytest.mark.parametrize(
+    ("doing", "turn", "lead"),
+    [("walking", 60.0, "L"), ("walking from right to left", -60.0, "R")],
+)
+def test_a_walking_figure_strides_with_both_feet_on_the_floor(
+    skeleton, doing, turn, lead
+):
+    [fig] = _build(doing)
+    assert (fig.meta["pose"], fig.meta["turn_deg"]) == ("walking", turn)
+    assert max(fig.meta["soles_m"].values()) < 0.01
+    # Upright, not crouching: the nose is 4.5 cm lower than at rest (1.475 m).
+    assert fig.verts[0, 2] == pytest.approx(1.43, abs=0.02)
+    # Turned back, the body's front is -y again: tip, heel, inner and outer edge of each sole.
+    v = fig.verts @ F._rotz(turn)
+    soles = {"L": v[1:5], "R": v[5:9]}
+    front, back = soles.pop(lead), soles.popitem()[1]
+    assert back[:, 1].mean() - front[:, 1].mean() == pytest.approx(0.6, abs=0.06)
+    # The front foot lands on its heel with the toes up 12 degrees; the back one is up on its toes.
+    rise = front[0, 2] - front[1, 2]
+    assert np.degrees(np.arcsin(rise / 0.234)) == pytest.approx(12.0, abs=3.0)
+    assert back[1, 2] - back[0, 2] > 0.05
+    # Walking right, the body faces image right: the front foot is on that side in the picture.
+    side = {"L": fig.verts[1:5], "R": fig.verts[5:9]}
+    other = "R" if lead == "L" else "L"
+    assert np.sign(side[lead][:, 0].mean() - side[other][:, 0].mean()) == np.sign(turn)
+
+
+def test_each_arm_of_a_walking_figure_swings_opposite_its_own_leg(skeleton):
+    at = skeleton.bone_labels.index
+    for lead, other in (("L", "R"), ("R", "L")):
+        _, hb, _ = F._pose({"pose": "walking", "lead": lead, "head": 0.0}, {}, {})
+        shoulder = hb[at(f"upperarm01.{lead}"), 1]
+        assert hb[at(f"wrist.{lead}"), 1] > shoulder + 0.1
+        assert hb[at(f"wrist.{other}"), 1] < shoulder - 0.1
+
+
+def test_a_walking_figure_s_coat_does_not_wrap_the_swinging_hand(skeleton):
+    hb = skeleton.heads.numpy()
+    rows = np.linspace(-0.45, 0.05, 101)
+    legs = np.array([[x, 0.0, z] for z in rows for x in (-0.15, 0.15)])
+    hand = np.array([[0.2, -0.5, z] for z in rows])
+    v = np.concatenate([legs, hand])
+    reg = np.array(["leg"] * len(legs) + ["bare"] * len(hand))
+    assert F._skirt(v, hb, reg)[0][:, 1].min() < -0.5
+    assert F._skirt(v, hb, reg, hands=False)[0][:, 1].min() > -0.1
+
+
+def test_one_person_walking_leaves_the_others_as_they_were(skeleton):
+    before = _build("", "reading")
+    after = _build("walking", "reading")
+    assert [f.meta["pose"] for f in before] == ["standing", "standing"]
+    assert [f.meta["pose"] for f in after] == ["walking", "standing"]
+    assert np.array_equal(before[1].verts, after[1].verts)
+    assert before[1].meta == after[1].meta
+    assert before[1].meta["turn_deg"] == -F.MAX_TURN_DEG  # still turned to the other
+
+
+def test_a_shoot_passes_each_person_s_action_to_their_figure(monkeypatch, tmp_path):
+    class Built(Exception):
+        pass
+
+    def build(room, cast):
+        raise Built([(m.name, m.doing) for m in cast])
+
+    cache = tmp_path / "room"
+    cache.touch()
+    room = _room(w=100, h=100)
+    room.vp_y = 10.0
+    monkeypatch.setattr(shoot.extra, "activate", lambda: True)
+    monkeypatch.setattr(shoot, "_update", lambda *a, **k: None)
+    monkeypatch.setattr(shoot, "_face_reference", lambda m: None)
+    monkeypatch.setattr(shoot, "frame_of", lambda *a: Image.new("RGB", (100, 100)))
+    monkeypatch.setattr(shoot, "room_cache_path", lambda frame: cache)
+    monkeypatch.setattr(room_mod, "load_room", lambda path: room)
+    monkeypatch.setattr(room_mod, "with_layout_camera", lambda room, boxes: (room, ""))
+    monkeypatch.setattr(F, "build_figures", build)
+    cast = [
+        shoot.CastPlan("Ann", [], [0.1, 0.4, 0.2, 0.5], doing="walking"),
+        shoot.CastPlan("Ben", [], [0.6, 0.4, 0.2, 0.5], doing="reading"),
+    ]
+    plan = shoot.Plan(1, tmp_path / "room.png", "", None, {}, cast)
+    with pytest.raises(Built) as built:
+        shoot._shoot("job", None, plan, "", {}, {})
+    assert built.value.args[0] == [("Ann", "walking"), ("Ben", "reading")]
