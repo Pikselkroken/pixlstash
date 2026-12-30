@@ -486,7 +486,10 @@ def _shoot_with(monkeypatch, tmp_path, renders):
     def run_graph(url, graph, what):
         seen.steps.append(shoot.job("lost-room")["step"])
         seen.render.append(graph["ks"]["inputs"]["noise_seed"])
-        return left.pop(0)
+        drawn = left.pop(0)
+        if isinstance(drawn, Exception):
+            raise drawn
+        return drawn
 
     monkeypatch.setattr(grain, "add_grain", add_grain)
     monkeypatch.setattr(shoot, "_run_graph", run_graph)
@@ -535,6 +538,18 @@ def test_a_room_lost_every_time_keeps_the_best_render(monkeypatch, tmp_path):
     assert (seen.render, seen.kept, seen.grain) == ([7, 8, 9], 8, [8])
     assert _same(seen.taken, best)
     assert len(seen.notes) == 1 and "room may have changed" in seen.notes[0]
+
+
+def test_a_failed_redraw_keeps_the_render_there_is(monkeypatch, tmp_path):
+    lost = _whitened(_room(), 40)
+    failed = RuntimeError("Out of memory")
+    seen = _shoot_with(monkeypatch, tmp_path, [lost, failed])
+    assert (seen.render, seen.kept, seen.grain) == ([7, 8], 7, [7])
+    assert _same(seen.taken, lost)
+    assert len(seen.notes) == 1 and "failed in ComfyUI" in seen.notes[0]
+    # With nothing drawn yet, the shoot fails as before.
+    with pytest.raises(RuntimeError, match="Out of memory"):
+        _shoot_with(monkeypatch, tmp_path, [failed])
 
 
 def test_the_face_comes_from_the_first_reference_that_has_one(monkeypatch, tmp_path):

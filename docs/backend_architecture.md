@@ -16177,14 +16177,15 @@ resolved on each call so a library switch is seen. A scene PATCH's `camera` and
   at 1024 px on the long side, where the limit was measured, outside the
   figures' silhouettes grown by 2% of the height). Below 0.59 the room is
   lost and the scene is drawn again on the next seed, at most twice
-  (`shoot.REDRAWS`); when no render keeps it, the best score stays and the
-  job gets a note. The face step and the grain use the kept render's seed. A
-  small lost area, such as a blank floor, does not show in the score.
+  (`shoot.REDRAWS`); when no render keeps it, or a redraw fails, the
+  best-scoring render stays and the job gets a note. The face step and the
+  grain use the kept render's seed. A small lost area, such as a blank floor,
+  does not show in the score.
   When the layout's camera replaces Depth Pro's, its
   metric depth is dropped for that shoot, so the floor check and the
   furniture-in-front rule do not run. Not built
   yet: putting the real room back
-  around the people, and choosing the calmest reference face. Both
+  around the people. Both
   graphs are submitted straight to ComfyUI and waited on, as `prompt_llm`
   does, with `PreviewImage` outputs, so only the finished picture is imported
   (`_import_output_images`) and filed as a still take; a scene deleted

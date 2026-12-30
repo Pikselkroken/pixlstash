@@ -19,8 +19,7 @@ The chain (the research's write-up of ideas 117 to 282):
 7. Add the location's own fine texture (``grain``), the faces left out.
 8. Import the finished picture and file it as one of the scene's takes.
 
-Not here yet from the write-up: putting the real room back around the people,
-and picking the calmest reference face.
+Not here yet from the write-up: putting the real room back around the people.
 
 The graphs are submitted straight to the owner's ComfyUI and waited on, as
 ``prompt_llm`` does, so the in-between pictures (the raw render, the swap
@@ -448,8 +447,11 @@ def _render(
         seed: the first seed.
 
     Returns:
-        The render that kept the room, or the best of them when none did (with
-        a note to the owner), and its seed.
+        The render that kept the room, or the best of them when none did or a
+        redraw failed (with a note to the owner), and its seed.
+
+    Raises:
+        Exception: the first render failed.
     """
     best: tuple[float, Image.Image, int] | None = None
     _update(job_id, step="Rendering with Qwen-Image 2.1")
@@ -459,7 +461,25 @@ def _render(
                 job_id,
                 step=f"The render lost the room. Drawing it again ({i} of {REDRAWS})",
             )
-        render = _run_graph(comfyui_url, graph_of(seed=seed + i), "render")
+        try:
+            render = _run_graph(comfyui_url, graph_of(seed=seed + i), "render")
+        except Exception:
+            if best is None:
+                raise
+            logger.exception(
+                "3D figure shoot %s: drawing again on seed %d failed; the render "
+                "on seed %d is kept, its room lost (%.3f)",
+                job_id,
+                seed + i,
+                best[2],
+                best[0],
+            )
+            _note(
+                job_id,
+                "The room may have changed: drawing it again failed in ComfyUI, "
+                "so the picture closest to the location was kept.",
+            )
+            break
         if render.size != size:
             render = render.resize(size, Image.LANCZOS)
         kept = room_check.score(render, location, figures)
