@@ -1016,14 +1016,14 @@ describe("the Edit tab with the Paint tools", () => {
     expect(checkedRow(wrapper)).toBe("Relight, Image to Image");
     expect(rows()[0]).toBe("Widen, Outpaint");
     // One label, "Prompt", in every mode; the placeholder and the tips say what to write.
-    expect(wrapper.find(".edit-sec label").text()).toBe("Prompt");
+    expect(wrapper.find(".section-head label").text()).toBe("Prompt");
     expect(wrapper.find("textarea").attributes("placeholder")).toBe("Make the sky stormy");
     paint.hasSelection.value = true;
     await flush();
     expect(checkedRow(wrapper)).toBe("Fill, Inpaint");
     expect(rows()).toEqual(["Fill, Inpaint"]);
     // The prompt box asks for what goes in the selection, and says how.
-    expect(wrapper.find(".edit-sec label").text()).toBe("Prompt");
+    expect(wrapper.find(".section-head label").text()).toBe("Prompt");
     expect(wrapper.find("textarea").attributes("placeholder")).toContain("scarf");
     paint.hasSelection.value = false;
     await flush();
@@ -1482,7 +1482,7 @@ describe("the Edit tab holds the tools (lightbox design C)", () => {
     expect(paint.undo).toHaveBeenCalledTimes(1);
   });
 
-  it("puts the Quick changes under the form", async () => {
+  it("gives the Quick changes a section of their own", async () => {
     listWorkflowCards.mockResolvedValue({ cards: CARDS });
     const wrapper = mount(LightboxEditPanel, {
       props: { pictureId: 7, active: true },
@@ -1491,7 +1491,7 @@ describe("the Edit tab holds the tools (lightbox design C)", () => {
     });
     await flush();
     await flush();
-    expect(wrapper.find(".edit-scroll .quick").exists()).toBe(true);
+    expect(wrapper.find('section[aria-label="Quick changes"] .quick').exists()).toBe(true);
   });
 
   it("without ComfyUI holds only the Quick changes and reads no workflows", async () => {

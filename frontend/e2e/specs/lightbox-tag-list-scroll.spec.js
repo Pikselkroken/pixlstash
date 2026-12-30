@@ -1,10 +1,9 @@
 import { test, expect } from '../fixtures/test.js'
 
-// The lightbox sidebar is a fixed-height flex column (.lightbox-sidebar is
-// `overflow: hidden`). Info is the grid rail's one-picture view, a column
-// that scrolls as a whole, so a heavily tagged picture scrolls Description
-// and Properties into reach rather than pushing them off the bottom, where
-// the extra chips would be clipped with no way to reach them.
+// Info's sections share one fixed-height pane, which does not scroll: opening
+// a section folds the one used longest ago, and a section taller than the
+// room scrolls inside itself. Without that, a heavily tagged picture would
+// push the other sections' heads off the bottom, out of reach.
 
 /** Extract the picture id from a thumbnail src (.../thumbnails/<id>.webp). */
 function idFromThumbSrc(src) {
@@ -29,8 +28,8 @@ function geometry(locator) {
   })
 }
 
-test.describe('lightbox Info stays scrollable', () => {
-  test('a long tag list scrolls the Info column inside the sidebar', async ({
+test.describe('lightbox Info fits its pane', () => {
+  test('a long tag list scrolls inside its own section, under heads that stay put', async ({
     page,
     grid,
     lightbox,
@@ -70,26 +69,39 @@ test.describe('lightbox Info stays scrollable', () => {
       await lightbox.openRail()
       await expect(lightbox.tags.first()).toBeVisible()
 
-      const column = page.locator('.lightbox-sidebar-group')
       const sidebar = page.locator('.lightbox-sidebar')
+      const section = (name) => sidebar.locator(`section[aria-label="${name}"]`)
+      const list = section('Tags').locator('.fold-section__clip')
+      const inside = async (name) => {
+        const { bottom } = await geometry(section(name).locator('.section-head'))
+        expect(bottom).toBeLessThanOrEqual((await geometry(sidebar)).bottom + 1)
+      }
 
-      const columnBox = await geometry(column)
-      expect(columnBox.overflowY).toBe('auto')
-      // 40 chips cannot fit in a 600px-tall sidebar, so the column must scroll.
-      expect(columnBox.scrollHeight).toBeGreaterThan(columnBox.clientHeight)
-
-      // ...and it must scroll *within* the sidebar rather than overflowing it.
-      const sidebarBox = await geometry(sidebar)
-      expect(columnBox.bottom).toBeLessThanOrEqual(sidebarBox.bottom + 1)
-
-      // The scrollbar has to actually move, and bring Properties into view.
-      await column.evaluate((el) => {
+      // 40 chips cannot fit in a 600px-tall sidebar, so the list scrolls...
+      await expect
+        .poll(async () => {
+          const box = await geometry(list)
+          return box.overflowY === 'auto' && box.scrollHeight > box.clientHeight
+        })
+        .toBe(true)
+      await list.evaluate((el) => {
         el.scrollTop = el.scrollHeight
       })
-      expect(await column.evaluate((el) => el.scrollTop)).toBeGreaterThan(0)
-      await expect(
-        page.locator('.lightbox .rail-picture__section', { hasText: 'Properties' }),
-      ).toBeInViewport()
+      expect(await list.evaluate((el) => el.scrollTop)).toBeGreaterThan(0)
+
+      // ...and the heads under it stay in the pane, which itself does not.
+      await inside('Description')
+      await inside('File')
+      const pane = await geometry(sidebar.locator('.rail-picture'))
+      expect(pane.scrollHeight).toBeLessThanOrEqual(pane.clientHeight + 1)
+
+      // Opening File folds the tags, and T brings them back under the caret.
+      await sidebar.getByRole('button', { name: 'Expand File' }).click()
+      await expect(sidebar.locator('.rail-picture__props')).toBeVisible()
+      await expect(sidebar.getByRole('button', { name: 'Expand Tags' })).toBeVisible()
+      await page.keyboard.press('t')
+      await expect(lightbox.tagInput).toBeFocused()
+      await expect(sidebar.getByRole('button', { name: 'Collapse Tags' })).toBeVisible()
     } finally {
       for (const tagId of added) {
         await apiContext.delete(`/api/v1/pictures/${pictureId}/tags/${tagId}`)

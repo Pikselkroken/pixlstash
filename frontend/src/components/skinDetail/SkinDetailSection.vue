@@ -3,8 +3,9 @@
        their sets, then that set's layers with a visibility each. Preview and Apply
        use the chosen set for this picture only. -->
   <div ref="root" class="skin-detail" data-testid="skin-detail">
-    <div class="section-label section-label--on-dark skin-detail__title">
-      <span>Skin detail</span>
+    <FoldSection name="edit.face" label="Face" :rank="7">
+      <template #summary>{{ selectedSet?.name ?? "" }}</template>
+      <template #actions>
       <v-menu v-if="canAddLayer" location="bottom end" :offset="4">
         <template #activator="{ props: menuProps }">
           <button
@@ -68,8 +69,8 @@
           </template>
         </div>
       </v-menu>
-    </div>
-
+      </template>
+    <div class="skin-detail__body">
     <p v-if="peopleLoading" class="skin-detail__note">Reading the people on this picture…</p>
     <template v-else-if="!people.length">
       <!-- Skin detail is kept per person, so a face nobody is named on cannot take it. -->
@@ -98,7 +99,6 @@
       />
 
       <div class="skin-detail__face-head">
-        <span class="section-label">Face</span>
         <span class="skin-detail__chip" data-testid="skin-detail-scope">
           {{ isResult ? "On this picture" : `Saved for ${person.name}` }}
         </span>
@@ -141,53 +141,55 @@
             class="skin-detail__row"
             data-testid="skin-detail-layer"
           >
+            <!-- One line: the eye, the name (which opens the layer's own sliders), the whole layer's slider
+                 (how much of it shows; for moles, their darkness), More. The eye switches the layer off for this
+                 run's preview and Apply, keeping its strength. -->
             <div class="skin-detail__head">
-              <v-icon size="18" class="skin-detail__glyph" aria-hidden="true">{{
-                kindIcon(layer.kind)
-              }}</v-icon>
-              <span class="skin-detail__label">
-                <span class="skin-detail__name">{{ layer.name }}</span>
-                <!-- Takes back the last saved settings of this layer (its sliders, moles or count). -->
-                <button
-                  v-if="undoableSettings[layer.id]"
-                  type="button"
-                  class="skin-detail__edit"
-                  :aria-label="`Undo ${layer.name} settings`"
-                  :data-testid="`skin-detail-settings-undo-${layer.id}`"
-                  @click="undoSettings(undoableSettings[layer.id])"
-                >
-                  <v-icon size="16" aria-hidden="true">mdi-undo-variant</v-icon>
-                  Undo
-                </button>
-                <!-- Takes back the last saved visibility change of this layer. -->
-                <button
-                  v-if="undoable[layer.id]"
-                  type="button"
-                  class="skin-detail__edit"
-                  :aria-label="`Undo ${layer.name} visibility, back to ${fmt(undoable[layer.id].before)}`"
-                  :data-testid="`skin-detail-undo-${layer.id}`"
-                  @click="undoStrength(undoable[layer.id])"
-                >
-                  <v-icon size="16" aria-hidden="true">mdi-undo-variant</v-icon>
-                  Undo
-                  <Tooltip :text="`Back to ${fmt(undoable[layer.id].before)}`" activator="parent" :describe="false" />
-                </button>
-              </span>
-              <span v-if="otherSetsOf(layer).length" class="skin-detail__shared">
-                <v-icon size="14" aria-hidden="true">mdi-link-variant</v-icon>
-                also in {{ otherSetsOf(layer).length }} {{ otherSetsOf(layer).length === 1 ? "set" : "sets" }}
-              </span>
               <button
                 type="button"
-                class="skin-detail__edit"
+                class="skin-detail__eye"
+                :aria-pressed="isHidden(layer) ? 'true' : 'false'"
+                :aria-label="`Hide ${layer.name}`"
+                :data-testid="`skin-detail-eye-${layer.id}`"
+                @click="toggleHidden(layer.id)"
+              >
+                <v-icon size="16" aria-hidden="true">{{
+                  isHidden(layer) ? "mdi-eye-off-outline" : "mdi-eye-outline"
+                }}</v-icon>
+                <Tooltip
+                  :text="isHidden(layer) ? 'Show this layer' : 'Hide this layer'"
+                  activator="parent"
+                  :describe="false"
+                />
+              </button>
+              <button
+                type="button"
+                class="skin-detail__name"
                 :aria-expanded="editor?.layer.id === layer.id ? 'true' : 'false'"
                 :aria-label="`Edit ${layer.name}`"
                 :data-testid="`skin-detail-edit-${layer.id}`"
                 @click="toggleEditor(layer)"
               >
-                <v-icon size="16" aria-hidden="true">mdi-pencil-outline</v-icon>
-                Edit
+                {{ layer.name }}
+                <Tooltip :text="`${layer.name}: open its settings`" activator="parent" :describe="false" />
               </button>
+              <label class="skin-detail__slider">
+                <Tooltip text="Visibility of the whole layer" activator="parent" :describe="false" />
+                <span class="skin-detail__sr">Visibility of {{ layer.name }}</span>
+                <input
+                  type="range"
+                  :min="rangeOf(layer.kind).min"
+                  :max="rangeOf(layer.kind).max"
+                  step="0.01"
+                  :value="drafts[layer.id] ?? layer.strength"
+                  :aria-valuetext="fmt(drafts[layer.id] ?? layer.strength)"
+                  :disabled="isHidden(layer)"
+                  :data-testid="`skin-detail-strength-${layer.id}`"
+                  @input="setDraft(layer.id, Number($event.target.value))"
+                  @change="commitStrength(layer, Number($event.target.value))"
+                />
+                <output>{{ fmt(drafts[layer.id] ?? layer.strength) }}</output>
+              </label>
               <v-menu location="bottom end" :offset="4">
                 <template #activator="{ props: menuProps }">
                   <button
@@ -229,43 +231,39 @@
                 </div>
               </v-menu>
             </div>
-            <!-- The whole layer's slider: how much of it shows (for moles, their darkness). The eye
-                 switches the layer off for this run's preview and Apply, keeping its strength. -->
-            <div class="skin-detail__strength">
-              <button
-                type="button"
-                class="skin-detail__eye"
-                :aria-pressed="isHidden(layer) ? 'true' : 'false'"
-                :aria-label="`Hide ${layer.name}`"
-                :data-testid="`skin-detail-eye-${layer.id}`"
-                @click="toggleHidden(layer.id)"
-              >
-                <v-icon size="16" aria-hidden="true">{{
-                  isHidden(layer) ? "mdi-eye-off-outline" : "mdi-eye-outline"
-                }}</v-icon>
-                <Tooltip
-                  :text="isHidden(layer) ? 'Show this layer' : 'Hide this layer'"
-                  activator="parent"
-                  :describe="false"
-                />
-              </button>
-              <label class="skin-detail__slider">
-                <Tooltip text="Visibility of the whole layer" activator="parent" :describe="false" />
-                <span class="skin-detail__sr">Visibility of {{ layer.name }}</span>
-                <input
-                  type="range"
-                  :min="rangeOf(layer.kind).min"
-                  :max="rangeOf(layer.kind).max"
-                  step="0.01"
-                  :value="drafts[layer.id] ?? layer.strength"
-                  :aria-valuetext="fmt(drafts[layer.id] ?? layer.strength)"
-                  :disabled="isHidden(layer)"
-                  :data-testid="`skin-detail-strength-${layer.id}`"
-                  @input="setDraft(layer.id, Number($event.target.value))"
-                  @change="commitStrength(layer, Number($event.target.value))"
-                />
-                <output>{{ fmt(drafts[layer.id] ?? layer.strength) }}</output>
-              </label>
+            <div
+              v-if="undoableSettings[layer.id] || undoable[layer.id] || otherSetsOf(layer).length"
+              class="skin-detail__extra"
+            >
+                <!-- Takes back the last saved settings of this layer (its sliders, moles or count). -->
+                <button
+                  v-if="undoableSettings[layer.id]"
+                  type="button"
+                  class="skin-detail__edit"
+                  :aria-label="`Undo ${layer.name} settings`"
+                  :data-testid="`skin-detail-settings-undo-${layer.id}`"
+                  @click="undoSettings(undoableSettings[layer.id])"
+                >
+                  <v-icon size="16" aria-hidden="true">mdi-undo-variant</v-icon>
+                  Undo
+                </button>
+                <!-- Takes back the last saved visibility change of this layer. -->
+                <button
+                  v-if="undoable[layer.id]"
+                  type="button"
+                  class="skin-detail__edit"
+                  :aria-label="`Undo ${layer.name} visibility, back to ${fmt(undoable[layer.id].before)}`"
+                  :data-testid="`skin-detail-undo-${layer.id}`"
+                  @click="undoStrength(undoable[layer.id])"
+                >
+                  <v-icon size="16" aria-hidden="true">mdi-undo-variant</v-icon>
+                  Undo
+                  <Tooltip :text="`Back to ${fmt(undoable[layer.id].before)}`" activator="parent" :describe="false" />
+                </button>
+              <span v-if="otherSetsOf(layer).length" class="skin-detail__shared">
+                <v-icon size="14" aria-hidden="true">mdi-link-variant</v-icon>
+                also in {{ otherSetsOf(layer).length }} {{ otherSetsOf(layer).length === 1 ? "set" : "sets" }}
+              </span>
             </div>
             <SkinDetailLayerEditor
               v-if="editor?.layer.id === layer.id"
@@ -292,19 +290,30 @@
           {{ selectedSet.name }} has no layers yet. Use Add layer at the top to add one.
         </p>
 
+      </template>
+    </template>
+    </div>
+    </FoldSection>
+
         <!-- Body: freckles on the skin inside the area, on this picture only. The look is the face freckle layer's
              own values, read here and never edited here. The area is saved only while it is edited. -->
-        <div class="skin-body" data-testid="skin-body">
-          <div class="skin-body__head">
-            <span class="skin-body__title">
-              <span class="section-label">Body</span>
+    <FoldSection
+      v-if="selectedSet && person && !skin.loadError.value"
+      name="edit.body"
+      label="Body"
+      :rank="1"
+      class="skin-body"
+      data-testid="skin-body"
+    >
+      <template #summary>{{ bodySummary }}</template>
+      <template #actions>
               <button type="button" class="skin-body__help" aria-label="About body freckles" data-testid="skin-body-help">
                 <Tooltip :text="bodyHelp" activator="parent" />
                 <v-icon size="14" aria-hidden="true">mdi-help-circle-outline</v-icon>
               </button>
-            </span>
             <span class="skin-detail__chip" data-testid="skin-body-scope">This picture only</span>
-          </div>
+      </template>
+      <div class="skin-detail__body">
           <template v-if="!bodyLayer">
             <p class="skin-detail__note">
               Body freckles copy the face freckles. {{ person.name }} has none yet.
@@ -392,10 +401,11 @@
               </AppButton>
             </details>
           </template>
-        </div>
+      </div>
+    </FoldSection>
 
         <!-- Apply and what it says sit in the panel's foot, under the scroll area. Drawn here until there is one. -->
-        <Teleport :to="foot" :disabled="!foot">
+        <Teleport v-if="selectedSet && person && !skin.loadError.value" :to="foot" :disabled="!foot">
         <div class="skin-detail__foot">
         <p v-if="previewing" class="skin-detail__preview" role="status" data-testid="skin-detail-preview-label">
           Previewing {{ selectedSet.name }} · not applied
@@ -428,9 +438,6 @@
         </p>
         </div>
         </Teleport>
-      </template>
-
-    </template>
 
     <SkinDetailSetDialog
       v-if="setDialog.open"
@@ -463,6 +470,7 @@ import AppSelect from "../widgets/AppSelect.vue";
 import Tooltip from "../widgets/Tooltip.vue";
 import SkinDetailDeleteSetDialog from "./SkinDetailDeleteSetDialog.vue";
 import SkinDetailLayerEditor from "./SkinDetailLayerEditor.vue";
+import FoldSection from "../widgets/FoldSection.vue";
 import SkinDetailSetBand from "./SkinDetailSetBand.vue";
 import SkinDetailSetDialog from "./SkinDetailSetDialog.vue";
 import { useConfirm } from "../../composables/useConfirm.js";
@@ -482,7 +490,6 @@ import {
 import { onMenuKeydown } from "../../utils/menuKeyboard.js";
 import {
   deletePlan,
-  kindIcon,
   layersOfSet,
   otherSetsOf as otherSetsOfPure,
   peopleParam,
@@ -848,6 +855,11 @@ function dialText(value) {
   return value == null || value === "" ? null : String(value);
 }
 /** The look the body copies, read from the face freckle layer (the body has no sliders of its own). */
+/** Body's one line while folded: the look it copies, and its area. */
+const bodySummary = computed(() => {
+  if (!bodyLayer.value) return "None yet";
+  return body.value ? `${bodyLayer.value.name}, 1 area` : "None yet";
+});
 const bodyLook = computed(() => {
   const layer = bodyLayer.value;
   if (!layer) return [];
@@ -1778,12 +1790,10 @@ defineExpose({ apply, chooseSet, onPersonPick, buildPeople, drafts });
   --hover-wash: rgba(var(--v-theme-on-dark-surface), 0.16);
 }
 
-.skin-detail {
+.skin-detail__body {
   display: flex;
   flex-direction: column;
   gap: var(--space-3);
-  /* Section spacing from the Quick changes above it. */
-  margin-top: var(--space-6);
 }
 
 .skin-detail__foot {
@@ -1839,33 +1849,28 @@ defineExpose({ apply, chooseSet, onPersonPick, buildPeople, drafts });
   background: color-mix(in srgb, var(--set-colour, transparent) var(--set-row-wash), transparent);
 }
 
-/* A layer: its head (what it is, Edit, more), its visibility, and its own sliders when open. */
+/* A layer: its one line, what there is to undo or know under it, and its own sliders when open. */
 .skin-detail__row {
   display: flex;
   flex-direction: column;
-  gap: var(--space-2);
-  padding: var(--space-2) var(--space-3);
+  padding: 0 0 var(--space-2);
 }
 
 .skin-detail__head {
-  display: flex;
-  align-items: center;
-  gap: var(--space-3);
-  min-width: 0;
-}
-
-.skin-detail__glyph {
-  flex-shrink: 0;
-  opacity: var(--opacity-text-secondary);
-}
-
-/* The name, then the row's Undo right after it; the rest of the line sits at the end. */
-.skin-detail__label {
-  display: flex;
-  flex: 1;
+  display: grid;
+  grid-template-columns: 24px 64px minmax(0, 1fr) 24px;
   align-items: center;
   gap: var(--space-2);
-  min-width: 0;
+  min-height: var(--toolbar-height);
+  font-size: var(--text-sm);
+}
+
+.skin-detail__extra {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-2);
+  padding-left: 28px;
 }
 
 .skin-detail__name {
@@ -1875,6 +1880,20 @@ defineExpose({ apply, chooseSet, onPersonPick, buildPeople, drafts });
   white-space: nowrap;
   font-size: var(--text-sm);
   font-weight: var(--weight-semibold);
+}
+
+button.skin-detail__name {
+  padding: 0;
+  border: 0;
+  border-radius: var(--radius-sm);
+  background: transparent;
+  color: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+
+button.skin-detail__name:hover {
+  background: var(--hover-wash);
 }
 
 .skin-detail__shared {
@@ -1889,14 +1908,6 @@ defineExpose({ apply, chooseSet, onPersonPick, buildPeople, drafts });
   gap: var(--space-1);
 }
 
-.skin-detail__strength {
-  display: flex;
-  align-items: center;
-  gap: var(--space-2);
-  width: 100%;
-  font-size: var(--text-xs);
-}
-
 .skin-detail__slider {
   display: flex;
   flex: 1;
@@ -1904,8 +1915,10 @@ defineExpose({ apply, chooseSet, onPersonPick, buildPeople, drafts });
   gap: var(--space-2);
   min-width: 0;
 }
-.skin-detail__strength input {
+.skin-detail__slider input {
+  accent-color: rgb(var(--v-theme-primary));
   flex: 1;
+  min-width: 0;
 }
 .skin-detail__eye {
   display: inline-flex;
@@ -1926,7 +1939,7 @@ defineExpose({ apply, chooseSet, onPersonPick, buildPeople, drafts });
   outline: none;
 }
 
-.skin-detail__strength output {
+.skin-detail__slider output {
   width: 2.5em;
   text-align: right;
   font-variant-numeric: tabular-nums;
@@ -1959,14 +1972,6 @@ defineExpose({ apply, chooseSet, onPersonPick, buildPeople, drafts });
   background: transparent;
   color: inherit;
   cursor: pointer;
-}
-
-/* The heading row: the label, then Add layer at its end. */
-.skin-detail__title {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: var(--space-3);
 }
 
 /* The Edit tab's heading action (LightboxEditPanel's `.edit-sec-act`). */
@@ -2023,9 +2028,8 @@ defineExpose({ apply, chooseSet, onPersonPick, buildPeople, drafts });
   cursor: default;
 }
 
-/* The face's heading over the set band, and the chip that says whose look or whose picture it is. */
-.skin-detail__face-head,
-.skin-body__head {
+/* Over the set band, the chip that says whose look or whose picture it is. */
+.skin-detail__face-head {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
@@ -2043,23 +2047,6 @@ defineExpose({ apply, chooseSet, onPersonPick, buildPeople, drafts });
   color: rgb(var(--v-theme-on-dark-surface));
   font-size: var(--text-xs);
   white-space: nowrap;
-}
-
-/* The body block: ruled off from the face layers above. */
-.skin-body {
-  display: flex;
-  flex-direction: column;
-  gap: var(--space-3);
-  margin-top: var(--space-3);
-  padding-top: var(--space-5);
-  border-top: 1px solid rgba(var(--v-theme-on-dark-surface), 0.12);
-}
-
-/* The "?" of Mark where (PaintToolbox), on this heading. */
-.skin-body__title {
-  display: inline-flex;
-  align-items: center;
-  gap: var(--space-2);
 }
 
 .skin-body__help {
@@ -2157,6 +2144,7 @@ defineExpose({ apply, chooseSet, onPersonPick, buildPeople, drafts });
   font-variant-numeric: tabular-nums;
 }
 
+button.skin-detail__name:focus-visible,
 .skin-detail__action:focus-visible,
 .skin-body__help:focus-visible,
 .skin-body__fold:focus-visible,

@@ -47,7 +47,8 @@ const STUBS = {
   RailTags: {
     name: "RailTags",
     props: ["boxedTags"],
-    template: "<div class='tags-stub' />",
+    template:
+      '<div><slot name="lead" /><div class="tags-stub" /><slot name="sections" /></div>',
   },
   LightboxFilmstrip: true,
   // Closing the lightbox ends an edit and resets the copy state through it.

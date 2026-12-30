@@ -30,7 +30,9 @@ const STUBS = {
   "v-icon": true,
   Tooltip: { props: ["text"], template: '<span class="tip" :data-text="text" />' },
   StarRatingOverlay: true,
-  RailTags: true,
+  RailTags: {
+    template: '<div><slot name="lead" /><slot name="sections" /></div>',
+  },
   LightboxDescriptionPanel: true,
   FacesPanel: true,
 };
@@ -70,11 +72,11 @@ describe("the lightbox head", () => {
     expect(edit.attributes("aria-label")).toBe("No faces: edit faces");
   });
 
-  it("one face: a 64 px portrait with its name on the edit button", () => {
+  it("one face: a 60 px portrait with its name on the edit button", () => {
     const w = mountHead(1);
     expect(crops(w)).toHaveLength(1);
     expect(w.find(".rail-face__crop").attributes("style")).toContain(
-      "width: 64px",
+      "width: 60px",
     );
     expect(w.find(".rail-face__name").exists()).toBe(false);
     expect(w.find(".rail-picture__title").classes()).toContain(

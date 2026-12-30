@@ -1,15 +1,13 @@
 <template>
-  <div
-    class="sidebar-section sidebar-section--description"
-    :class="{ 'sidebar-section--collapsed': descriptionCollapsed }"
+  <FoldSection
+    class="sidebar-section--description"
+    name="description"
+    label="Description"
+    :count="headerCount"
+    :rank="4"
+    @update:open="(open) => open || cancelEditDescription()"
   >
-    <SectionHeader
-      :collapsed="descriptionCollapsed"
-      label="Description"
-      :count="headerCount"
-      on-dark
-      @update:collapsed="setDescriptionCollapsed"
-    >
+      <template #summary>{{ summary }}</template>
       <template v-if="showTabs" #label>
         <!-- Description and Text share this header as label tabs, one panel on
              screen at a time. The Text tab only exists once the reader found
@@ -190,8 +188,7 @@
           </v-menu>
         </span>
       </template>
-    </SectionHeader>
-    <template v-if="!descriptionCollapsed && isTextTab">
+    <template v-if="isTextTab">
       <!-- Read-only: the text is what the reader saw, with a box behind every
            word, so a misread is fixed by reading again, not by typing. -->
       <div
@@ -258,7 +255,7 @@
         >
       </div>
     </template>
-    <template v-else-if="!descriptionCollapsed">
+    <template v-else>
       <div v-if="locked && lockNote" class="lightbox-lock-note">
         <Tooltip :text="lockNote" activator="parent" />
         <v-icon size="12">mdi-lock-outline</v-icon>
@@ -410,7 +407,7 @@
         </div>
       </div>
     </template>
-  </div>
+  </FoldSection>
 </template>
 
 <script setup>
@@ -426,8 +423,8 @@ import { useNoticeStore } from "../../stores/useNoticeStore";
 import { errorDetail } from "../../utils/apiError";
 import { onMenuKeydown } from "../../utils/menuKeyboard.js";
 import Tooltip from "../widgets/Tooltip.vue";
-import SectionHeader from "../widgets/SectionHeader.vue";
-import { useSectionCollapse } from "../../composables/useSectionCollapse";
+import FoldSection from "../widgets/FoldSection.vue";
+import { openSection } from "../../composables/useFoldSections";
 import {
   isDescriptionSentinel,
   formatDescriptionSentinel,
@@ -593,7 +590,7 @@ function onWordKeydown(event, word, lineIdx) {
 function pickTab(tab) {
   if (tab === TEXT_TAB && !hasWords.value) return;
   if (tab === TEXT_TAB) cancelEditDescription();
-  descriptionCollapsed.value = false;
+  openSection("description");
   emit("pick-tab", tab);
 }
 
@@ -626,14 +623,6 @@ function revealWord(index) {
       ?.querySelector?.(`[data-word="${index}"]`)
       ?.scrollIntoView?.({ block: "nearest" });
   });
-}
-
-const descriptionCollapsed = useSectionCollapse("description");
-
-/** Collapsing drops an edit in progress, as it always has. */
-function setDescriptionCollapsed(value) {
-  descriptionCollapsed.value = value;
-  if (value) cancelEditDescription();
 }
 
 // What the panel knows about the description, which the field, Save,
@@ -671,6 +660,10 @@ const headerCount = computed(() => {
   if (descriptionState.value !== "loaded") return null;
   return isSentinelDescription.value ? null : descriptionDraft.value.length;
 });
+/** The folded head's one line: the first words of the panel on show. */
+const summary = computed(() =>
+  (isTextTab.value ? fullText.value : descriptionDraft.value).slice(0, 80),
+);
 const descriptionEditorRef = ref(null);
 const descriptionCopy = copyMark("idle");
 const descriptionCopyState = descriptionCopy.state;
@@ -812,7 +805,7 @@ function selectText(text) {
     descriptionState.value !== "loaded"
   )
     return;
-  descriptionCollapsed.value = false;
+  openSection("description");
   if (isTextTab.value) pickTab(DESCRIPTION_TAB);
   nextTick(() => {
     const field = descriptionEditorRef.value;
@@ -1023,15 +1016,6 @@ defineExpose({
 <style scoped>
 /* As tall as its text, not the room left: blank space under a short caption
    is space Properties could have had. The column around it scrolls. */
-.sidebar-section--description {
-  display: flex;
-  flex-direction: column;
-}
-
-.sidebar-section--description.sidebar-section--collapsed {
-  overflow: hidden;
-}
-
 .section-meta-btn {
   color: rgba(var(--v-theme-on-dark-surface), 0.7);
   padding: var(--space-1);

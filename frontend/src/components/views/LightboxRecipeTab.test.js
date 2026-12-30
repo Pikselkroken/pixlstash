@@ -120,7 +120,9 @@ vi.mock("../../utils/apiClient", async () => ({
 }));
 
 const STUBS = {
-  RailTags: true,
+  RailTags: {
+    template: '<div><slot name="lead" /><slot name="sections" /></div>',
+  },
   LightboxFilmstrip: true,
   LightboxDescriptionPanel: true,
   // Real-but-thin, so the payload the lightbox hands the panel can be read off
