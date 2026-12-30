@@ -497,6 +497,79 @@ def test_a_person_found_only_in_part_does_not_lose_the_rest():
         _put_back(render, photo, lambda im, box: waist_up)
 
 
+def test_a_prop_found_only_in_part_is_not_cut_but_its_shadow_is_no_loss():
+    photo = _room_photo()
+    render = _drawn(photo)
+    lamp = (slice(200, 300), slice(450, 520))
+    box = [450 / W, 200 / H, 80 / W, 130 / H]  # with floor beside and below it
+    render[280:330, 450:530] = (photo[280:330, 450:530] * 0.55).astype(np.uint8)
+    render[lamp] = (210, 40, 40)
+
+    def put_back(found):
+        mask = np.zeros((H, W), bool)
+        mask[found] = True
+        return restore.put_room_back(
+            Image.fromarray(render),
+            Image.fromarray(photo),
+            [
+                restore.Subject("Ann", BOX, _find(None, None)),
+                restore.Subject("A lamp", box),
+            ],
+            _floor(),
+            lambda im, b: mask if b == box else _find(im, b),
+        )
+
+    picture, _ = put_back(lamp)
+    inside = (slice(205, 295), slice(455, 515))
+    assert np.array_equal(np.asarray(picture)[inside], render[inside])
+    # Its other half was drawn as a piece of its own, so nothing joins it on.
+    render[200:340, 475:491] = photo[200:340, 475:491]
+    with pytest.raises(restore.NotRestored, match="A lamp was only partly found"):
+        put_back((slice(200, 300), slice(450, 475)))
+
+
+def test_sam_s_best_of_three_masks_is_read_at_its_place(monkeypatch):
+    """The real SAM classes, tiny and untrained, with three known answers."""
+    import torch
+    from transformers import SamConfig, SamImageProcessor, SamModel, SamProcessor
+
+    small = dict(hidden_size=16, num_hidden_layers=1, num_attention_heads=2)
+    model = SamModel(
+        SamConfig(
+            vision_config=dict(
+                small,
+                output_channels=32,
+                num_pos_feats=16,
+                mlp_dim=16,
+                global_attn_indexes=[],
+            ),
+            prompt_encoder_config=dict(hidden_size=32),
+            mask_decoder_config=dict(
+                small, hidden_size=32, mlp_dim=16, iou_head_hidden_dim=16
+            ),
+        )
+    ).eval()
+
+    def answered(**inputs):
+        found = model(**inputs)
+        assert found.pred_masks.shape[:3] == found.iou_scores.shape == (1, 1, 3)
+        found.pred_masks[:] = -10
+        found.pred_masks[0, 0, 0] = 10  # everything
+        found.pred_masks[0, 0, 1, :, :128] = 10  # the left half: the best
+        found.iou_scores[0, 0] = torch.tensor([0.2, 0.9, 0.1])
+        return found
+
+    monkeypatch.setattr(
+        restore, "_sam", lambda: (SamProcessor(SamImageProcessor()), answered)
+    )
+    found = restore.segment(Image.fromarray(_room_photo()), [0.25, 0.25, 0.5, 0.5])
+    rows, cols = np.nonzero(found)
+    # The part SAM reads: 128-512 by 84-332. Its left half, two-dimensional.
+    assert (rows.min(), rows.max()) == (84, 331)
+    assert cols.min() == 128 and 315 <= cols.max() <= 325
+    assert found[84:332, 128:310].all()
+
+
 def _plan(**changes):
     member = shoot.CastPlan(name="Ann", reference_paths=[Path("a.png")], box=BOX)
     base = dict(

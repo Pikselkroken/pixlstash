@@ -55,8 +55,8 @@ MAX_OFFSET = 0.01
 # as shares of the height and in CIE76 delta E.
 WIDEN = 0.04
 HELD_DE = 20.0
-# The most of a person's figure that may be drawn over the photo and still not
-# be found as theirs. A half-found person would lose the rest to the photo.
+# The most of a person's figure, or of a prop's box, that may be drawn over the
+# photo and still not be found as theirs. The photo would cover that part.
 MAX_LOST = 0.1
 
 
@@ -337,10 +337,13 @@ def put_room_back(
         )
     for s in subjects:
         if s.outline is not None:
-            lost = (s.outline & apart & ~keep).sum() / max(1, s.outline.sum())
-            logger.info("%.3f of a figure was drawn and not found", lost)
-            if lost > MAX_LOST:
-                raise NotRestored(f"{s.name} was only partly found in the render")
+            place, own = s.outline, apart
+        else:  # a prop's box holds floor beside it too, where its shadow falls
+            place, own = _rect(s.box, (h, w)), apart & (thing | ~floor)
+        lost = (place & own & ~keep).sum() / max(1, place.sum())
+        logger.info("%.3f of a figure or prop was drawn and not found", lost)
+        if lost > MAX_LOST:
+            raise NotRestored(f"{s.name} was only partly found in the render")
     everyone = np.any(masks, axis=0)
     # The person's own edge stays whole, softened by a pixel: a hard one showed
     # as a step under a shoe (idea 185).
