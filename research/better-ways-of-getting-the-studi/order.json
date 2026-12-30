@@ -1,0 +1,114 @@
+{
+  "at": "2026-12-30T09:53:36.765Z",
+  "cause": "the question was approved and its first ideas filed",
+  "order": [
+    "21-measure-how-often-today-s-3d-figure-rout",
+    "23-name-every-surface-of-the-room-in-the-pr",
+    "25-keep-the-real-room-fixed-while-the-3d-fi",
+    "22-score-each-finished-take-for-the-right-f",
+    "26-take-each-person-s-pose-from-a-quick-dra",
+    "24-darken-the-room-just-around-each-person",
+    "28-find-why-people-vanish-from-outdoor-scen",
+    "27-give-the-face-step-a-reference-picture-m"
+  ],
+  "notes": {
+    "21-measure-how-often-today-s-3d-figure-rout": {
+      "impact": 3,
+      "odds": 3,
+      "time": 2,
+      "line": "It gives the success rate that every other idea is compared with.",
+      "why": {
+        "impact": "Nobody knows how often the shipped route gets a shot right, or which fault is most common.",
+        "odds": "It is a count, so it gives an answer whatever the answer is.",
+        "time": "Twelve renders with their face edits, plus marking the takes, fit in a day.",
+        "path": "The others can run without it, but their gains are hard to weigh until it is done."
+      }
+    },
+    "23-name-every-surface-of-the-room-in-the-pr": {
+      "impact": 3,
+      "odds": 2,
+      "time": 2,
+      "line": "It goes after the biggest known fault, the room turning white, with a cheap change to the words.",
+      "why": {
+        "impact": "In the last pub test the room was lost on 3 of 4 seeds.",
+        "odds": "Richer place words brought the room back on a losing seed, but words made from the Studio's own data failed twice.",
+        "time": "A small script and at most six renders.",
+        "path": "It waits for nothing, and could make the two larger room ideas less needed."
+      }
+    },
+    "25-keep-the-real-room-fixed-while-the-3d-fi": {
+      "impact": 3,
+      "odds": 2,
+      "time": 2,
+      "line": "It would make a lost room impossible, but people may look less lit by the place.",
+      "why": {
+        "impact": "It removes the lost-room fault at its source instead of making it rarer.",
+        "odds": "A close relative kept the room every time, but its pub people looked flat.",
+        "time": "A changed workflow and at most eight renders.",
+        "path": "It waits for nothing, but is only worth its risk if words alone do not hold the room."
+      }
+    },
+    "22-score-each-finished-take-for-the-right-f": {
+      "impact": 2,
+      "odds": 2,
+      "time": 2,
+      "line": "It needs no renders, and a trusted score would let the Studio spot bad takes by itself.",
+      "why": {
+        "impact": "It does not improve a take, but it can stop a wrong one from being shown as finished.",
+        "odds": "Counting people already works well, while drawn faces often score low even when they are right.",
+        "time": "Measuring and marking about 30 saved pictures by eye takes hours.",
+        "path": "It can run at any time, and the takes from 21 would be good material."
+      }
+    },
+    "26-take-each-person-s-pose-from-a-quick-dra": {
+      "impact": 3,
+      "odds": 2,
+      "time": 3,
+      "line": "It could let people do whatever the scene says, but it takes the most building.",
+      "why": {
+        "impact": "Every figure stands in the same pose today, so most actions cannot come out right.",
+        "odds": "Posed figures were drawn well before, but a flat draft hides how far a limb reaches.",
+        "time": "Turning a flat pose into a 3D one is likely more than a day of work before the renders.",
+        "path": "It waits for nothing. The walking pose is a separate shipping card."
+      }
+    },
+    "24-darken-the-room-just-around-each-person": {
+      "impact": 2,
+      "odds": 1,
+      "time": 2,
+      "line": "It is a small test of a guess about why the room is lost, and close relatives failed.",
+      "why": {
+        "impact": "It would keep both the people and the room without new steps.",
+        "odds": "Darkening the whole room and shortening the lift both failed to save the pub.",
+        "time": "A small change to the guide and at most six renders.",
+        "path": "It matters less if 23 or 25 holds the room."
+      }
+    },
+    "28-find-why-people-vanish-from-outdoor-scen": {
+      "impact": 2,
+      "odds": 2,
+      "time": 2,
+      "line": "It explains outdoor failures, after 21 shows whether they still happen in the shipped code.",
+      "why": {
+        "impact": "Outdoor scenes may not work at all, but only one has been tried.",
+        "odds": "There are only a few likely causes, and one can be checked without a render.",
+        "time": "A measurement and at most four renders.",
+        "path": "21 includes the same stage scene, so its takes show whether the fault is still there."
+      }
+    },
+    "27-give-the-face-step-a-reference-picture-m": {
+      "impact": 2,
+      "odds": 1,
+      "time": 2,
+      "line": "It could keep heads turned as drawn, but two earlier fixes to the reference changed nothing.",
+      "why": {
+        "impact": "It matters mostly when people look at each other.",
+        "odds": "Every edited head ended near 45 degrees in earlier tests, whatever the reference showed.",
+        "time": "Eight face edits on saved pictures, plus character sheets where they are missing.",
+        "path": "It waits for nothing."
+      }
+    }
+  },
+  "pinned": {},
+  "moved": {}
+}
