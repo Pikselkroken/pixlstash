@@ -472,7 +472,8 @@ def test_a_bag_at_their_feet_is_kept_and_its_shadow_is_not_copied():
 
 def test_a_render_a_little_off_the_photo_is_moved_back_to_the_planned_boxes():
     # The boxes are planned on the photo, so they fit the render once it is moved.
-    photo = gaussian_filter(_room_photo(), (2, 2, 0))
+    # Unmoved, a room this finely textured scores as lost.
+    photo = _room_photo()
     render = _drawn(photo)
     prompted = []
 
@@ -480,7 +481,7 @@ def test_a_render_a_little_off_the_photo_is_moved_back_to_the_planned_boxes():
         prompted.append(np.asarray(im).astype(int))
         return _find(im, box)
 
-    picture, _ = _put_back(np.roll(render, 2, axis=1), photo, find)
+    picture, _ = _put_back(np.roll(render, 5, axis=1), photo, find)
     edge = (slice(130, 250), slice(256, 258))  # where the shift would show
     assert abs(prompted[0][edge] - render[edge]).mean() < 15
     assert abs(np.asarray(picture)[edge].astype(int) - render[edge]).mean() < 15

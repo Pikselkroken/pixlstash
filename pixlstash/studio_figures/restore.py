@@ -285,12 +285,19 @@ def put_room_back(
     drawn = np.zeros((h, w), bool)
     for s in subjects:
         drawn |= _rect(s.box, (h, w)) if s.outline is None else s.outline
+    around = binary_dilation(drawn, iterations=max(1, round(0.02 * h)))
+    # Lined up first: a few pixels off, a finely textured room scores as lost.
+    off = None
+    try:
+        render = line_up(render, photo, around)
+    except NotRestored as exc:
+        off = exc
     likeness = room_likeness(render, photo, drawn)
     logger.info("The render kept the room at %.3f", likeness)
     if likeness < ROOM_KEPT:
-        raise NotRestored("the render did not keep the room")
-    around = binary_dilation(drawn, iterations=max(1, round(0.02 * h)))
-    render = line_up(render, photo, around)
+        raise NotRestored("the render did not keep the room") from off
+    if off is not None:
+        raise off
 
     masks = []
     for s in subjects:
