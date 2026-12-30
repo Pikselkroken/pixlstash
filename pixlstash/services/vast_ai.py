@@ -492,7 +492,12 @@ def create_instance(
         timeout=120,
     )
     instance_id = data.get("new_contract")
-    if not data.get("success") or not isinstance(instance_id, int):
+    # bool is an int: a "true" answer is no instance id.
+    if (
+        not data.get("success")
+        or not isinstance(instance_id, int)
+        or isinstance(instance_id, bool)
+    ):
         logger.warning("Vast.ai did not rent offer %s: %s", offer_id, data.get("msg"))
         raise VastRefused(
             "Vast.ai did not rent that machine. It may have just been taken."
