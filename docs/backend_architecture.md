@@ -8062,8 +8062,8 @@ whole restore and the operation stays `applied`.
 - **A non-picture operation is not fed to the picture applier.** `_restore` skips
   any operation whose `target_type` is not `TARGET_PICTURE`: its payload is not a
   `{picture_id: facets}` map, and reading its keys as picture ids would corrupt the
-  restore. Such an operation is restored entirely by its hook (the tag-group move, §6.1
-  is the first). It is recorded with `record_payload_operation_in_session`, which
+  restore. Such an operation is restored entirely by its hook (the tag-group move, §6.1,
+  and a person's reference pick, §25.30). It is recorded with `record_payload_operation_in_session`, which
   shares the redo-stack supersession with the picture recorder.
 
 Pinned by `tests/test_operation_log.py::test_a_post_restore_hook_runs_once_per_restore_with_its_whole_batch`
@@ -15555,7 +15555,11 @@ translates.
   screen's replace) and links it; `[]` unlinks. The pick, the set and the
   link are one transaction (`pick_cluster_in_session` in one recorded task):
   a pick refused for a face (422), a locked set (423) or any other failure
-  keeps none of it, so a first pick that fails makes no set. The set keeps
+  keeps none of it, so a first pick that fails makes no set. The link and the
+  rows are no picture facet, so the pick records them as a second operation,
+  `characters.reference` (`services/reference_pick.py`), in the same batch; its
+  post-restore hook (§21.3) writes them back, unless the person's reference
+  changed since. The set keeps
   stacks whole like any set, so the reply names the reference as it stands:
   the picked pictures and any stack sibling with the person's face.
   A cluster picked before picks were kept as sets (rows, no link), or whose
