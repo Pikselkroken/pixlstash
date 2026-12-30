@@ -435,7 +435,7 @@
 
         <FoldSection name="edit.prompt" :label="promptHelp.label" :rank="7">
           <template #label
-            ><label :for="instructionFieldId">{{ promptHelp.label }}</label></template
+            ><span :id="promptLabelId">{{ promptHelp.label }}</span></template
           >
           <template #summary>{{ instruction }}</template>
           <template #actions>
@@ -452,6 +452,7 @@
           </template>
         <textarea
           :id="instructionFieldId"
+          :aria-labelledby="promptLabelId"
           v-model="instruction"
           class="edit-textarea"
           rows="4"
@@ -823,6 +824,7 @@ const PROMPT_HELP = {
 
 const workflowLabelId = useId();
 const pickerValueId = useId();
+const promptLabelId = useId();
 const instructionFieldId = useId();
 const helpId = useId();
 

@@ -71,7 +71,7 @@ import { useSelectionTags } from "../../composables/useSelectionTags";
 import { useNoticeStore } from "../../stores/useNoticeStore";
 import { useRunDialogStore } from "../../stores/useRunDialogStore";
 import { useWsStore } from "../../stores/useWsStore";
-import { resetFoldSections } from "../../composables/useFoldSections";
+import { foldSection, resetFoldSections } from "../../composables/useFoldSections";
 import { useSectionCollapse } from "../../composables/useSectionCollapse";
 import { sessionContext } from "../../utils/apiClient";
 import { fitWords, pictureTitle } from "../../composables/useRailPicture";
@@ -799,6 +799,21 @@ describe("the File property's Show in folder", () => {
 });
 
 describe("several pictures' ratings", () => {
+  it("claim nothing on the folded head until a card is loaded", async () => {
+    foldSection("ratings");
+    const wrapper = mountRail();
+    const head = () =>
+      wrapper.find('section[aria-label="Ratings"] .section-head').text();
+    useSelectionStore().selectedImageIds = [7, 8];
+    await wrapper.setProps({ pictures: [] });
+    await flush();
+    expect(head()).toBe("Ratings");
+    await wrapper.setProps({ pictures: [{ ...CARDS[7], score: 0 }] });
+    expect(head()).toContain("None rated");
+    await wrapper.setProps({ pictures: [CARDS[7], CARDS[9]] });
+    expect(head()).toContain("2 of 2 rated, average 2.0");
+  });
+
   it("count each rating among the loaded cards", async () => {
     const wrapper = mountRail();
     await select(wrapper, [7, 8, 9]);
@@ -928,6 +943,18 @@ describe("a step to another picture", () => {
     await flush();
     expect(names()).toContain("Rejected");
     expect(names()).toContain("Colours");
+
+    // And back, to a picture with neither: they stay until the tags land.
+    listTagPredictions.mockResolvedValueOnce([]);
+    bulkFetchTags.mockImplementationOnce(
+      () => new Promise((resolve) => (landTags = resolve)),
+    );
+    await select(wrapper, [8]);
+    expect(names()).toContain("Rejected");
+    expect(names()).toContain("Colours");
+    landTags([]);
+    await flush();
+    expect(names()).toEqual(before);
   });
 
   it("lets go when the next picture's details cannot be read", async () => {

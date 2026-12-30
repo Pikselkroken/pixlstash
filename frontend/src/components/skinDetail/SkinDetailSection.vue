@@ -1858,7 +1858,7 @@ defineExpose({ apply, chooseSet, onPersonPick, buildPeople, drafts });
 
 .skin-detail__head {
   display: grid;
-  grid-template-columns: 24px 64px minmax(0, 1fr) 24px;
+  grid-template-columns: var(--control-h-sm) var(--space-9) minmax(0, 1fr) var(--control-h-sm);
   align-items: center;
   gap: var(--space-2);
   min-height: var(--toolbar-height);
@@ -1870,7 +1870,8 @@ defineExpose({ apply, chooseSet, onPersonPick, buildPeople, drafts });
   flex-wrap: wrap;
   align-items: center;
   gap: var(--space-2);
-  padding-left: 28px;
+  /* Under the name: past the eye and the gap after it. */
+  padding-left: calc(var(--control-h-sm) + var(--space-2));
 }
 
 .skin-detail__name {

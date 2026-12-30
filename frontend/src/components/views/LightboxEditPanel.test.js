@@ -1016,14 +1016,14 @@ describe("the Edit tab with the Paint tools", () => {
     expect(checkedRow(wrapper)).toBe("Relight, Image to Image");
     expect(rows()[0]).toBe("Widen, Outpaint");
     // One label, "Prompt", in every mode; the placeholder and the tips say what to write.
-    expect(wrapper.find(".section-head label").text()).toBe("Prompt");
+    expect(wrapper.find('section[aria-label="Prompt"] .section-head__label').text()).toBe("Prompt");
     expect(wrapper.find("textarea").attributes("placeholder")).toBe("Make the sky stormy");
     paint.hasSelection.value = true;
     await flush();
     expect(checkedRow(wrapper)).toBe("Fill, Inpaint");
     expect(rows()).toEqual(["Fill, Inpaint"]);
     // The prompt box asks for what goes in the selection, and says how.
-    expect(wrapper.find(".section-head label").text()).toBe("Prompt");
+    expect(wrapper.find('section[aria-label="Prompt"] .section-head__label').text()).toBe("Prompt");
     expect(wrapper.find("textarea").attributes("placeholder")).toContain("scarf");
     paint.hasSelection.value = false;
     await flush();
@@ -1480,6 +1480,22 @@ describe("the Edit tab holds the tools (lightbox design C)", () => {
     const wrapper = await mountPanel({ paint });
     await wrapper.find(".edit-undo").trigger("click");
     expect(paint.undo).toHaveBeenCalledTimes(1);
+  });
+
+  it("folds the Prompt from its label, as every other head", async () => {
+    listWorkflowCards.mockResolvedValue({ cards: CARDS });
+    const wrapper = await mountPanel({ paint: fakePaint() });
+    const section = wrapper.find('section[aria-label="Prompt"]');
+    const label = section.find(".section-head__label > span");
+    // Named by the head, with no <label> to take the click elsewhere.
+    expect(section.find("textarea").attributes("aria-labelledby")).toBe(
+      label.attributes("id"),
+    );
+    expect(section.find("label").exists()).toBe(false);
+    // The Guide rings these by their markers.
+    for (const id of ["mark-where", "quick-changes"]) {
+      expect(wrapper.find(`[data-guide="edit-picture.${id}"]`).exists()).toBe(true);
+    }
   });
 
   it("gives the Quick changes a section of their own", async () => {

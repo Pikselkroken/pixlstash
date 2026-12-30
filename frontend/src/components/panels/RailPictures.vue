@@ -91,6 +91,8 @@ const ratingSummary = computed(() => {
   const counts = histogram.value.map((col) => col.count);
   const total = counts.reduce((a, b) => a + b, 0);
   const rated = total - counts[0];
+  // No card is loaded yet: nothing is known about the ratings.
+  if (!total) return "";
   if (!rated) return "None rated";
   const sum = counts.reduce((a, count, score) => a + count * score, 0);
   return `${rated.toLocaleString()} of ${total.toLocaleString()} rated, average ${(sum / rated).toFixed(1)}`;
