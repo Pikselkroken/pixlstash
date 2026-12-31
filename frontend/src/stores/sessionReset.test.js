@@ -56,6 +56,7 @@ import { useImportArrivalsStore } from "./useImportArrivalsStore";
 import { useProjectStore } from "./useProjectStore";
 import { useSelectionStore } from "./useSelectionStore";
 import { useSnapshotsStore } from "./useSnapshotsStore";
+import { useTrainingComputerStore } from "./useTrainingComputerStore";
 import { useTrainingRunsStore } from "./useTrainingRunsStore";
 import { useTrainingStore } from "./useTrainingStore";
 import { useDedupStore } from "./useDedupStore";
@@ -83,12 +84,23 @@ import { useTagClipboardStore } from "./useTagClipboardStore";
 import { useTagGroupsStore } from "./useTagGroupsStore";
 import { useLocationDrawStore } from "./useLocationDrawStore";
 import { useSheetDrawsStore } from "./useSheetDrawsStore";
+import { useComfyCloudStore } from "./useComfyCloudStore";
 
 /**
  * The matrix. One row per store that holds server-sourced data: how to fill it
  * with a previous credential's rows, and what "dropped" means for it.
  */
 const STORES = [
+  {
+    // What is left on the owner's Comfy Cloud account.
+    name: "useComfyCloudStore",
+    use: useComfyCloudStore,
+    seed: (s) => {
+      s.connected = true;
+      s.credits = 100;
+    },
+    isEmpty: (s) => !s.connected && s.credits === null,
+  },
   {
     // Sheet draws closed mid-way (#2819): their runs and sheets are the
     // library's, and a person's id means another person in another one.
@@ -452,6 +464,15 @@ const STORES = [
       s.aiToolkitDiscovery === null &&
       s.aiToolkitCheck === null &&
       s.aiToolkitStatus === null,
+  },
+  {
+    name: "useTrainingComputerStore",
+    use: useTrainingComputerStore,
+    seed: (s) => {
+      s.listing = { default: "vastai", vast: { connected: true, balance_usd: 18.4 } };
+      s.vastDialogOpen = true;
+    },
+    isEmpty: (s) => s.listing === null && s.vastDialogOpen === false,
   },
   {
     name: "useTrainingRunsStore",
