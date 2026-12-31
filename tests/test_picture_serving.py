@@ -525,7 +525,13 @@ def test_the_suggested_name_fits_the_file_that_is_sent(
 
 @pytest.mark.parametrize(
     "earlier",
-    ["_oriented", "_watermarked-v2", "_watermarked-v3", "_watermarked-v4"],
+    [
+        "_oriented",
+        "_watermarked-v2",
+        "_watermarked-v3",
+        "_watermarked-v4",
+        "_watermarked-v5",
+    ],
 )
 def test_a_render_cached_under_an_earlier_name_is_not_served(server, earlier):
     """A cached render is valid by mtime alone, so one cached under a name an
