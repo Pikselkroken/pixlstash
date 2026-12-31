@@ -398,7 +398,7 @@ needs a real server run with workers ON.
 
 - [ ] Drag two or more image files from the OS file manager onto the grid and drop — import starts immediately, a progress indicator appears, and the pictures appear in the grid without a reload (`import.spec.js` drops a synthetic DataTransfer; a drag from a real file manager is not automated)
 - [ ] After importing a batch of 5+ pictures: the task indicator shows live progress; faces, a generated caption (Description section), and predicted tags appear on the new pictures once processing completes
-- [ ] Deleting all tags on a processed picture and requeueing (Reset and regenerate) produces fresh predictions
+- [ ] The wand button in the tag section ("Generate tags with the default tagger"), confirmed with **Retag**, replaces the predicted tags of a processed picture with fresh ones
 
 ---
 
