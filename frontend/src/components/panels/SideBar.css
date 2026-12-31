@@ -1110,7 +1110,7 @@
 
 .sidebar-ctx-icon-or-text {
   font-size: var(--text-2xs);
-  opacity: 0.35;
+  opacity: var(--opacity-text-secondary);
   text-transform: uppercase;
   letter-spacing: 0.05em;
   line-height: 1;
@@ -1156,7 +1156,7 @@
   font-weight: var(--weight-semibold);
   text-transform: uppercase;
   letter-spacing: 0.07em;
-  opacity: 0.45;
+  opacity: var(--opacity-text-secondary);
   padding: var(--space-2) 0 var(--space-1);
   line-height: 1;
 }
@@ -1195,7 +1195,7 @@
   font-weight: var(--weight-semibold);
   text-transform: uppercase;
   letter-spacing: 0.07em;
-  opacity: 0.45;
+  opacity: var(--opacity-text-secondary);
   padding: 0 0 var(--space-2);
   line-height: 1;
 }

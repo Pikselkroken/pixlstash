@@ -131,7 +131,7 @@ defineExpose({ focus, selection });
 }
 
 .app-textarea__field::placeholder {
-  color: rgba(var(--v-theme-on-surface), 0.45);
+  color: rgba(var(--v-theme-on-surface), var(--opacity-text-secondary));
 }
 
 /* Marking: the copy takes the field's ground and the field goes clear over it.

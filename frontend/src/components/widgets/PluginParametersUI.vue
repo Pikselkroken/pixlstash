@@ -371,7 +371,7 @@ function emitValue() {
   font-size: var(--text-2xs);
   text-transform: uppercase;
   letter-spacing: 0.08em;
-  color: rgba(var(--v-theme-on-dark-surface), 0.6);
+  color: rgba(var(--v-theme-on-dark-surface), var(--opacity-text-secondary));
 }
 
 .plugin-ui-input {

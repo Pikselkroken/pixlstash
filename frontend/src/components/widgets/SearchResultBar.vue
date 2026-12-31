@@ -533,7 +533,7 @@ onUnmounted(() => {
 .search-result-label {
   font-size: var(--text-sm);
   font-weight: var(--weight-regular);
-  color: rgba(var(--v-theme-on-surface), 0.65);
+  color: rgba(var(--v-theme-on-surface), var(--opacity-text-secondary));
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
@@ -576,7 +576,7 @@ onUnmounted(() => {
 .search-result-threshold-refs {
   font-size: var(--text-sm);
   font-variant-numeric: tabular-nums;
-  color: rgba(var(--v-theme-on-surface), 0.65);
+  color: rgba(var(--v-theme-on-surface), var(--opacity-text-secondary));
   white-space: nowrap;
 }
 
@@ -629,7 +629,7 @@ onUnmounted(() => {
   margin: var(--space-2) 0 0;
   font-size: var(--text-xs);
   line-height: var(--leading-snug);
-  color: rgba(var(--v-theme-on-surface), 0.65);
+  color: rgba(var(--v-theme-on-surface), var(--opacity-text-secondary));
 }
 
 .threshold-panel-row {
@@ -662,7 +662,7 @@ onUnmounted(() => {
   padding-top: var(--space-3);
   border-top: 1px solid rgb(var(--v-theme-border));
   font-size: var(--text-xs);
-  color: rgba(var(--v-theme-on-surface), 0.65);
+  color: rgba(var(--v-theme-on-surface), var(--opacity-text-secondary));
 }
 
 /* All | In text. The segmented recipe (Segmented.vue, buttons.md), as toggle

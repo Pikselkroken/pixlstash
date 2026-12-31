@@ -41,7 +41,7 @@
 
 .studio-sub {
   font-size: var(--text-sm);
-  color: rgba(var(--v-theme-on-surface), 0.6);
+  color: rgba(var(--v-theme-on-surface), var(--opacity-text-secondary));
   font-variant-numeric: tabular-nums;
   white-space: nowrap;
 }
@@ -130,7 +130,7 @@
 .studio-card__meta {
   display: block;
   font-size: var(--text-2xs);
-  color: rgba(var(--v-theme-on-surface), 0.6);
+  color: rgba(var(--v-theme-on-surface), var(--opacity-text-secondary));
 }
 
 /* The kind badge over a card: its icon, then its word. */
@@ -180,7 +180,7 @@
   justify-content: center;
   gap: var(--space-3);
   padding: var(--space-8) var(--space-5);
-  color: rgba(var(--v-theme-on-surface), 0.6);
+  color: rgba(var(--v-theme-on-surface), var(--opacity-text-secondary));
   font-size: var(--text-sm);
   text-align: center;
 }
@@ -214,7 +214,7 @@
   align-items: center;
   gap: var(--space-2);
   font-size: var(--text-sm);
-  color: rgba(var(--v-theme-on-surface), 0.6);
+  color: rgba(var(--v-theme-on-surface), var(--opacity-text-secondary));
   white-space: nowrap;
 }
 
@@ -266,7 +266,7 @@
   font-weight: var(--weight-semibold);
   text-transform: uppercase;
   letter-spacing: var(--tracking-label);
-  color: rgba(var(--v-theme-on-surface), 0.6);
+  color: rgba(var(--v-theme-on-surface), var(--opacity-text-secondary));
 }
 
 .studio-group > summary::-webkit-details-marker {
@@ -299,7 +299,7 @@
 
 .studio-hint {
   font-size: var(--text-xs);
-  color: rgba(var(--v-theme-on-surface), 0.6);
+  color: rgba(var(--v-theme-on-surface), var(--opacity-text-secondary));
   line-height: var(--leading-snug);
   margin: 0;
 }
@@ -315,7 +315,7 @@
   flex-direction: column;
   gap: var(--space-2);
   font-size: var(--text-xs);
-  color: rgba(var(--v-theme-on-surface), 0.6);
+  color: rgba(var(--v-theme-on-surface), var(--opacity-text-secondary));
 }
 
 .studio-angle img {

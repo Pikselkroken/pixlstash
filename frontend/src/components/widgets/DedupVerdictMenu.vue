@@ -152,7 +152,7 @@ function formatCount(value) {
 .vm-count {
   font-size: var(--text-xs);
   font-variant-numeric: tabular-nums;
-  color: rgba(var(--v-theme-on-surface), 0.6);
+  color: rgba(var(--v-theme-on-surface), var(--opacity-text-secondary));
 }
 
 .vrow {
@@ -212,13 +212,13 @@ function formatCount(value) {
 
 .vhint {
   font-size: var(--text-2xs);
-  color: rgba(var(--v-theme-on-surface), 0.55);
+  color: rgba(var(--v-theme-on-surface), var(--opacity-text-secondary));
 }
 
 .vcount {
   font-size: var(--text-xs);
   font-variant-numeric: tabular-nums;
-  color: rgba(var(--v-theme-on-surface), 0.6);
+  color: rgba(var(--v-theme-on-surface), var(--opacity-text-secondary));
 }
 
 .vnote {
@@ -226,6 +226,6 @@ function formatCount(value) {
   padding: var(--space-2) var(--space-3);
   font-size: var(--text-2xs);
   line-height: var(--leading-body);
-  color: rgba(var(--v-theme-on-surface), 0.55);
+  color: rgba(var(--v-theme-on-surface), var(--opacity-text-secondary));
 }
 </style>

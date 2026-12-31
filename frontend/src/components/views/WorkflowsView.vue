@@ -2494,7 +2494,7 @@ onBeforeUnmount(() => {
 .wfv-note {
   margin: 0;
   padding: var(--space-3) var(--space-5);
-  color: rgba(var(--v-theme-on-surface), 0.6);
+  color: rgba(var(--v-theme-on-surface), var(--opacity-text-secondary));
   font-size: var(--text-sm);
 }
 /* The rename dialog's helper line. Deliberately NOT `.wfv-note`: that class is
@@ -2503,7 +2503,7 @@ onBeforeUnmount(() => {
 .wfv-hint {
   margin: 0;
   padding-top: var(--space-3);
-  color: rgba(var(--v-theme-on-surface), 0.6);
+  color: rgba(var(--v-theme-on-surface), var(--opacity-text-secondary));
   font-size: var(--text-sm);
 }
 

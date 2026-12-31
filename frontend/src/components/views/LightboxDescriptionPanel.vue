@@ -1064,7 +1064,7 @@ defineExpose({
   gap: var(--space-2);
   margin-bottom: var(--space-2);
   font-size: var(--text-2xs);
-  color: rgba(var(--v-theme-on-dark-surface), 0.6);
+  color: rgba(var(--v-theme-on-dark-surface), var(--opacity-text-secondary));
 }
 
 .description-body {

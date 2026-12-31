@@ -808,7 +808,7 @@ defineExpose({ handleKey });
 }
 .rs-session-receipt {
   font-size: var(--text-2xs);
-  color: rgba(var(--v-theme-on-dark-surface), 0.6);
+  color: rgba(var(--v-theme-on-dark-surface), var(--opacity-text-secondary));
 }
 .rs-session-spacer {
   flex: 1;
@@ -905,7 +905,7 @@ defineExpose({ handleKey });
   color: rgb(var(--v-theme-dark-surface-success));
 }
 .rs-tally-skipped {
-  color: rgba(var(--v-theme-on-dark-surface), 0.55);
+  color: rgba(var(--v-theme-on-dark-surface), var(--opacity-text-secondary));
 }
 
 .rs-session-body {
@@ -981,15 +981,14 @@ defineExpose({ handleKey });
 }
 .rs-state-sub {
   font-size: var(--text-sm);
-  color: rgba(var(--v-theme-on-dark-surface), 0.65);
+  color: rgba(var(--v-theme-on-dark-surface), var(--opacity-text-secondary));
   display: flex;
   gap: 10px;
 }
 /* The emptyScan reassurance line (Spec C item 4) is a secondary clarification,
-   not the primary receipt line above it - quieter size and tone. */
+   not the primary receipt line above it, so it is smaller. */
 .rs-state-sub--muted {
   font-size: var(--text-2xs);
-  color: rgba(var(--v-theme-on-dark-surface), 0.5);
   max-width: 420px;
 }
 .rs-state-actions {

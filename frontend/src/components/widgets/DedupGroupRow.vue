@@ -1203,7 +1203,7 @@ function onDblClick(event) {
 
 .gn span {
   font-size: var(--text-xs);
-  color: rgba(var(--v-theme-on-surface), 0.6);
+  color: rgba(var(--v-theme-on-surface), var(--opacity-text-secondary));
 }
 
 /* The decided row's verdict statement - reads as state, not as a button.
@@ -1233,7 +1233,7 @@ function onDblClick(event) {
   border-inline: 1px solid transparent;
   padding: 0 var(--space-5);
   font-size: var(--text-xs);
-  color: rgba(var(--v-theme-on-surface), 0.6);
+  color: rgba(var(--v-theme-on-surface), var(--opacity-text-secondary));
   font-variant-numeric: tabular-nums;
   white-space: nowrap;
 }

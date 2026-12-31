@@ -1316,7 +1316,7 @@ function onNewOnly() {
 
 .tsb-bar__sub {
   font-size: var(--text-xs);
-  color: rgba(var(--v-theme-toolbar-text), 0.6);
+  color: rgba(var(--v-theme-toolbar-text), var(--opacity-text-secondary));
   white-space: nowrap;
   min-width: 0;
   overflow: hidden;
@@ -1424,7 +1424,7 @@ function onNewOnly() {
   gap: var(--space-3);
   margin-left: var(--space-4);
   font-size: var(--text-xs);
-  color: rgba(var(--v-theme-toolbar-text), 0.6);
+  color: rgba(var(--v-theme-toolbar-text), var(--opacity-text-secondary));
 }
 
 .cts-stp__s {

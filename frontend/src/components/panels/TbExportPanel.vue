@@ -275,7 +275,7 @@ function onFolderSelected(path) {
 .tb-export-hint {
   margin: var(--space-1) 0 0;
   font-size: var(--text-xs);
-  color: rgba(var(--v-theme-on-surface), 0.6);
+  color: rgba(var(--v-theme-on-surface), var(--opacity-text-secondary));
 }
 
 .tb-export-folder-btn {

@@ -71,7 +71,7 @@ defineProps({
 
 .s-section__desc {
   font-size: var(--text-xs);
-  color: rgba(var(--v-theme-on-surface), 0.65);
+  color: rgba(var(--v-theme-on-surface), var(--opacity-text-secondary));
   line-height: var(--leading-snug);
   margin-bottom: var(--space-3);
 }

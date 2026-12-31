@@ -430,7 +430,7 @@ watch(
 
 .lora-loss-empty {
   font-size: var(--text-xs);
-  opacity: 0.6;
+  opacity: var(--opacity-text-secondary);
   margin: 0;
   padding: var(--space-3) 0;
 }
@@ -477,7 +477,7 @@ watch(
   text-align: left;
   padding: var(--space-2) var(--space-2);
   font-size: var(--text-2xs);
-  opacity: 0.6;
+  opacity: var(--opacity-text-secondary);
 }
 
 .lora-loss-table th,

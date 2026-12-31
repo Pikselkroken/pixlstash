@@ -90,7 +90,7 @@ const href = computed(() => {
   font-size: var(--text-sm);
   font-weight: var(--weight-medium);
   line-height: var(--leading-snug);
-  color: rgba(var(--v-theme-on-surface), 0.65);
+  color: rgba(var(--v-theme-on-surface), var(--opacity-text-secondary));
 }
 
 .needs-you:hover .needs-you__text {

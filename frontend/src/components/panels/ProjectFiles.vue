@@ -515,7 +515,7 @@ onMounted(() => {
   justify-content: center;
   gap: var(--space-3);
   min-height: 72px;
-  color: rgba(var(--v-theme-on-surface), 0.4);
+  color: rgba(var(--v-theme-on-surface), var(--opacity-text-secondary));
   font-size: var(--text-sm);
 }
 
@@ -529,7 +529,7 @@ onMounted(() => {
   justify-content: center;
   gap: var(--space-3);
   min-height: 72px;
-  color: rgba(var(--v-theme-on-surface), 0.6);
+  color: rgba(var(--v-theme-on-surface), var(--opacity-text-secondary));
   font-size: var(--text-sm);
 }
 
@@ -611,7 +611,7 @@ onMounted(() => {
 
 .pf-file-meta {
   font-size: var(--text-2xs);
-  color: rgba(var(--v-theme-on-surface), 0.4);
+  color: rgba(var(--v-theme-on-surface), var(--opacity-text-secondary));
   margin-top: var(--space-2);
   line-height: 1.3;
 }
@@ -623,7 +623,7 @@ onMounted(() => {
   justify-content: center;
   gap: var(--space-2);
   font-size: var(--text-xs);
-  color: rgba(var(--v-theme-on-surface), 0.3);
+  color: rgba(var(--v-theme-on-surface), var(--opacity-text-secondary));
   margin-top: var(--space-3);
 }
 

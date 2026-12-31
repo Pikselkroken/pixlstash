@@ -138,7 +138,7 @@ body {
 }
 
 .empty-state {
-  color: rgba(var(--v-theme-on-background), 0.6);
+  color: rgba(var(--v-theme-on-background), var(--opacity-text-secondary));
   font-size: var(--text-lg);
   margin-top: var(--space-7);
   text-align: center;
@@ -610,12 +610,12 @@ kbd {
   padding: var(--space-3) var(--space-4);
   border-top: 1px solid rgb(var(--v-theme-divider));
   font-size: var(--text-xs);
-  color: rgba(var(--v-theme-on-panel), 0.6);
+  color: rgba(var(--v-theme-on-panel), var(--opacity-text-secondary));
 }
 .tbm-count {
   font-family: var(--font-mono);
   font-size: var(--text-xs);
-  color: rgba(var(--v-theme-on-panel), 0.6);
+  color: rgba(var(--v-theme-on-panel), var(--opacity-text-secondary));
   white-space: nowrap;
   /* Hard-reserve room for "1,000,000 matches" - fixed basis, no grow, no shrink
      - so the header never shifts as the count changes. Right-aligned and clipped

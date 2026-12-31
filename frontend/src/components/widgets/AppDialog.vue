@@ -309,7 +309,7 @@ function onTabKeydown(e) {
 .app-dialog__subtitle {
   font-size: var(--text-xs);
   font-family: var(--font-mono);
-  color: rgba(var(--v-theme-on-surface), 0.6);
+  color: rgba(var(--v-theme-on-surface), var(--opacity-text-secondary));
 }
 
 .app-dialog__actions {

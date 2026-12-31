@@ -262,7 +262,7 @@ function openZoom(id, ext) {
 }
 .rs-pair-banner-sub {
   font-size: var(--text-2xs);
-  color: rgba(var(--v-theme-on-dark-surface), 0.65);
+  color: rgba(var(--v-theme-on-dark-surface), var(--opacity-text-secondary));
 }
 .rs-pair-new {
   flex-shrink: 0;
@@ -305,7 +305,7 @@ function openZoom(id, ext) {
 .rs-pair-id {
   font-family: var(--font-mono, monospace);
   font-size: var(--text-xs);
-  color: rgba(var(--v-theme-on-dark-surface), 0.6);
+  color: rgba(var(--v-theme-on-dark-surface), var(--opacity-text-secondary));
 }
 .rs-pair-state {
   display: inline-flex;
@@ -313,7 +313,7 @@ function openZoom(id, ext) {
   gap: var(--space-2);
   font-size: var(--text-2xs);
   font-weight: var(--weight-semibold);
-  color: rgba(var(--v-theme-on-dark-surface), 0.6);
+  color: rgba(var(--v-theme-on-dark-surface), var(--opacity-text-secondary));
 }
 .rs-pair-state--tagged {
   color: rgb(var(--v-theme-accent));
@@ -321,7 +321,7 @@ function openZoom(id, ext) {
 .rs-pair-conf {
   margin-left: auto;
   font-size: var(--text-2xs);
-  color: rgba(var(--v-theme-on-dark-surface), 0.55);
+  color: rgba(var(--v-theme-on-dark-surface), var(--opacity-text-secondary));
   white-space: nowrap;
 }
 .rs-pair-imgwrap {

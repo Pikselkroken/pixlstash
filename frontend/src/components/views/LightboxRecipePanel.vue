@@ -1194,7 +1194,7 @@ async function copyPrompt() {
 
 .recipe-empty {
   font-size: var(--text-xs);
-  color: rgba(var(--v-theme-on-dark-surface), 0.6);
+  color: rgba(var(--v-theme-on-dark-surface), var(--opacity-text-secondary));
 }
 
 /* A section label with an action on its right, the shape the design draws for
@@ -1398,7 +1398,7 @@ async function copyPrompt() {
   flex: none;
   font-family: var(--font-mono);
   font-variant-numeric: tabular-nums;
-  color: rgba(var(--v-theme-on-dark-surface), 0.6);
+  color: rgba(var(--v-theme-on-dark-surface), var(--opacity-text-secondary));
 }
 
 /* `.inspector-kv` is the inspector's own two-column grid; this only sets what
@@ -1417,7 +1417,7 @@ async function copyPrompt() {
 
 /* An absence is not a status, so it stays neutral and merely quiet. */
 .recipe-kv-none {
-  color: rgba(var(--v-theme-on-dark-surface), 0.5);
+  color: rgba(var(--v-theme-on-dark-surface), var(--opacity-text-secondary));
 }
 
 .recipe-input-row {

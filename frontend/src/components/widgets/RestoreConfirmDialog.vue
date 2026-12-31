@@ -756,7 +756,7 @@ const canRestore = computed(
 }
 
 .diff-id {
-  opacity: 0.55;
+  opacity: var(--opacity-text-secondary);
 }
 
 .diff-fields {
@@ -768,7 +768,7 @@ const canRestore = computed(
 .diff-deps {
   display: flex;
   gap: var(--space-3);
-  opacity: 0.55;
+  opacity: var(--opacity-text-secondary);
   flex-shrink: 0;
 }
 

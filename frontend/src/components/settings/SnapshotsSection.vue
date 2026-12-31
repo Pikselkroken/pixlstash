@@ -441,7 +441,7 @@ function handleRestore(cp) {
   justify-content: center;
   gap: var(--space-2);
   padding: var(--space-7) 0;
-  color: rgba(var(--v-theme-on-surface), 0.6);
+  color: rgba(var(--v-theme-on-surface), var(--opacity-text-secondary));
   font-size: var(--text-base);
   text-align: center;
 }
@@ -511,7 +511,7 @@ function handleRestore(cp) {
 
 .snapshot-created-at {
   font-size: var(--text-xs);
-  color: rgba(var(--v-theme-on-surface), 0.6);
+  color: rgba(var(--v-theme-on-surface), var(--opacity-text-secondary));
   white-space: nowrap;
 }
 
@@ -533,7 +533,7 @@ function handleRestore(cp) {
 
 .snapshot-label-text--empty {
   font-style: normal;
-  color: rgba(var(--v-theme-on-surface), 0.6);
+  color: rgba(var(--v-theme-on-surface), var(--opacity-text-secondary));
 }
 
 .snapshot-edit-field {
@@ -545,7 +545,7 @@ function handleRestore(cp) {
   gap: var(--space-4);
   align-items: center;
   font-size: var(--text-xs);
-  color: rgba(var(--v-theme-on-surface), 0.6);
+  color: rgba(var(--v-theme-on-surface), var(--opacity-text-secondary));
   white-space: nowrap;
   flex-shrink: 0;
 }

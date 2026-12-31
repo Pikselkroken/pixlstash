@@ -1931,7 +1931,7 @@ defineExpose({
 }
 
 .edit-textarea::placeholder {
-  color: rgba(var(--v-theme-on-dark-surface), 0.45);
+  color: rgba(var(--v-theme-on-dark-surface), var(--opacity-text-secondary));
 }
 
 .edit-help {
@@ -2024,7 +2024,7 @@ defineExpose({
 }
 
 .edit-num-field--zero {
-  color: rgba(var(--v-theme-on-dark-surface), 0.5);
+  color: rgba(var(--v-theme-on-dark-surface), var(--opacity-text-secondary));
 }
 
 .edit-num-unit {
@@ -2033,7 +2033,7 @@ defineExpose({
   right: var(--space-2);
   transform: translateY(-50%);
   font-size: var(--text-2xs);
-  color: rgba(var(--v-theme-on-dark-surface), 0.55);
+  color: rgba(var(--v-theme-on-dark-surface), var(--opacity-text-secondary));
   pointer-events: none;
 }
 

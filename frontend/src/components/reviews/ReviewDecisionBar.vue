@@ -367,7 +367,7 @@ onUnmounted(() => {
 }
 .rs-decide-sub {
   font-size: var(--text-2xs);
-  color: rgba(var(--v-theme-on-dark-surface), 0.6);
+  color: rgba(var(--v-theme-on-dark-surface), var(--opacity-text-secondary));
   white-space: nowrap;
 }
 
@@ -401,7 +401,7 @@ onUnmounted(() => {
   gap: 7px;
   cursor: pointer;
   font-size: var(--text-2xs);
-  color: rgba(var(--v-theme-on-dark-surface), 0.6);
+  color: rgba(var(--v-theme-on-dark-surface), var(--opacity-text-secondary));
   user-select: none;
   white-space: nowrap;
 }

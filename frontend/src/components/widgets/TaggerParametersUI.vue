@@ -269,7 +269,7 @@ function setScaled(field, raw) {
 
 .tagger-params-empty {
   font-size: var(--text-sm);
-  color: rgba(var(--v-theme-on-surface), 0.55);
+  color: rgba(var(--v-theme-on-surface), var(--opacity-text-secondary));
   overflow-wrap: anywhere;
 }
 
@@ -310,7 +310,7 @@ function setScaled(field, raw) {
 
 .tagger-params-unit {
   font-size: var(--text-sm);
-  color: rgba(var(--v-theme-on-surface), 0.6);
+  color: rgba(var(--v-theme-on-surface), var(--opacity-text-secondary));
   flex-shrink: 0;
   overflow-wrap: anywhere;
 }
@@ -330,7 +330,7 @@ function setScaled(field, raw) {
 
 .tagger-params-help {
   font-size: var(--text-2xs);
-  color: rgba(var(--v-theme-on-surface), 0.5);
+  color: rgba(var(--v-theme-on-surface), var(--opacity-text-secondary));
   margin-top: var(--space-1);
   overflow-wrap: anywhere;
 }

@@ -1529,7 +1529,7 @@ async function addSet() {
   justify-content: center;
   gap: var(--space-3);
   padding: var(--space-4);
-  color: rgba(var(--v-theme-on-surface), 0.6);
+  color: rgba(var(--v-theme-on-surface), var(--opacity-text-secondary));
   font-size: var(--text-xs);
   text-align: center;
   pointer-events: none;

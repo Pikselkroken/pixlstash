@@ -1144,13 +1144,13 @@ watch(
 
 .compute-note {
   font-size: var(--text-xs);
-  color: rgba(var(--v-theme-on-surface), 0.6);
+  color: rgba(var(--v-theme-on-surface), var(--opacity-text-secondary));
   line-height: var(--leading-snug);
 }
 
 .compute-loading {
   font-size: var(--text-xs);
-  color: rgba(var(--v-theme-on-surface), 0.6);
+  color: rgba(var(--v-theme-on-surface), var(--opacity-text-secondary));
 }
 
 .compute-progress {
@@ -1171,7 +1171,7 @@ watch(
   flex-direction: column;
   gap: var(--space-1);
   font-size: var(--text-xs);
-  color: rgba(var(--v-theme-on-surface), 0.6);
+  color: rgba(var(--v-theme-on-surface), var(--opacity-text-secondary));
 }
 
 .server-url {
@@ -1194,7 +1194,7 @@ watch(
 .owner-setup-desc {
   margin-bottom: var(--space-1);
   font-size: var(--text-xs);
-  color: rgba(var(--v-theme-on-surface), 0.6);
+  color: rgba(var(--v-theme-on-surface), var(--opacity-text-secondary));
   line-height: var(--leading-snug);
 }
 
@@ -1293,7 +1293,7 @@ watch(
 .vram-meta {
   flex-shrink: 0;
   font-size: var(--text-xs);
-  color: rgba(var(--v-theme-on-surface), 0.6);
+  color: rgba(var(--v-theme-on-surface), var(--opacity-text-secondary));
   white-space: nowrap;
 }
 

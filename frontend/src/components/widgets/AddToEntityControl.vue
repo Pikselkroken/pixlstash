@@ -1735,7 +1735,7 @@ defineExpose({
 }
 
 .ate-menu.force-dark .ate-search {
-  color: rgba(var(--v-theme-on-dark-surface), 0.55);
+  color: rgba(var(--v-theme-on-dark-surface), var(--opacity-text-secondary));
   background: rgba(var(--v-theme-on-dark-surface), 0.06);
 }
 
@@ -1750,7 +1750,7 @@ defineExpose({
 }
 
 .ate-menu.force-dark .ate-empty {
-  color: rgba(var(--v-theme-on-dark-surface), 0.6);
+  color: rgba(var(--v-theme-on-dark-surface), var(--opacity-text-secondary));
 }
 
 .ate-menu.force-dark .ate-status {
@@ -1772,7 +1772,7 @@ defineExpose({
   align-items: center;
   gap: var(--space-2);
   font-size: var(--text-xs);
-  color: rgba(var(--v-theme-on-surface), 0.6);
+  color: rgba(var(--v-theme-on-surface), var(--opacity-text-secondary));
   margin: var(--space-2);
   padding: var(--space-2) var(--space-3);
   border-radius: var(--radius-sm);
@@ -1862,7 +1862,7 @@ defineExpose({
 .ate-empty {
   padding: var(--space-2) var(--space-4);
   font-size: var(--text-sm);
-  color: rgba(var(--v-theme-on-surface), 0.6);
+  color: rgba(var(--v-theme-on-surface), var(--opacity-text-secondary));
 }
 
 /* Pinned create row: separated from the scrolling list by a hairline so it

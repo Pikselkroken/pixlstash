@@ -392,7 +392,7 @@ async function clearGuestSession() {
 
 .appearance-note {
   font-size: var(--text-xs);
-  color: rgba(var(--v-theme-on-surface), 0.5);
+  color: rgba(var(--v-theme-on-surface), var(--opacity-text-secondary));
   margin-top: var(--space-2);
 }
 

@@ -607,12 +607,12 @@ function onDblClick(event) {
 
 .gn span {
   font-size: var(--text-xs);
-  color: rgba(var(--v-theme-on-surface), 0.6);
+  color: rgba(var(--v-theme-on-surface), var(--opacity-text-secondary));
 }
 
 .mqnote {
   font-size: var(--text-xs);
-  color: rgba(var(--v-theme-on-surface), 0.55);
+  color: rgba(var(--v-theme-on-surface), var(--opacity-text-secondary));
 }
 
 /* The lock note. Its own padding is pulled back by exactly the step it adds, so

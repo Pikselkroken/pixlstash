@@ -587,7 +587,7 @@ onUnmounted(() => document.removeEventListener("keydown", handleKeydown));
 
 .lock-row__help {
   font-size: var(--text-xs);
-  color: rgba(var(--v-theme-on-surface), 0.6);
+  color: rgba(var(--v-theme-on-surface), var(--opacity-text-secondary));
   line-height: var(--leading-body);
 }
 
@@ -664,7 +664,7 @@ onUnmounted(() => document.removeEventListener("keydown", handleKeydown));
 
 .icon-or-text {
   font-size: var(--text-2xs);
-  color: rgba(var(--v-theme-on-surface), 0.5);
+  color: rgba(var(--v-theme-on-surface), var(--opacity-text-secondary));
   text-transform: uppercase;
   letter-spacing: var(--tracking-label);
   line-height: 1;
@@ -721,7 +721,7 @@ onUnmounted(() => document.removeEventListener("keydown", handleKeydown));
   font-weight: var(--weight-bold);
   text-transform: uppercase;
   letter-spacing: var(--tracking-label);
-  color: rgba(var(--v-theme-on-surface), 0.5);
+  color: rgba(var(--v-theme-on-surface), var(--opacity-text-secondary));
   padding: var(--space-2) 0 var(--space-1);
   line-height: 1;
 }

@@ -593,7 +593,7 @@ watch(
   font-family: var(--font-ui);
   font-size: var(--text-sm);
   font-weight: var(--weight-medium);
-  color: rgba(var(--v-theme-on-surface), 0.65);
+  color: rgba(var(--v-theme-on-surface), var(--opacity-text-secondary));
   transition:
     color var(--dur-1) var(--ease-standard),
     background var(--dur-1) var(--ease-standard);

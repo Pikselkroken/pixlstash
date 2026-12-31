@@ -36,7 +36,7 @@ defineProps({
 
 .field-block__desc {
   font-size: var(--text-xs);
-  color: rgba(var(--v-theme-on-surface), 0.6);
+  color: rgba(var(--v-theme-on-surface), var(--opacity-text-secondary));
   line-height: var(--leading-snug);
   margin-bottom: var(--space-3);
 }

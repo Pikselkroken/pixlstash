@@ -886,7 +886,7 @@ watch(
   font-size: var(--text-2xs);
   text-transform: uppercase;
   letter-spacing: var(--tracking-label);
-  color: rgba(var(--v-theme-on-surface), 0.6);
+  color: rgba(var(--v-theme-on-surface), var(--opacity-text-secondary));
 }
 
 .account-meta__value {
@@ -955,7 +955,7 @@ watch(
   font-weight: var(--weight-semibold);
   text-transform: uppercase;
   letter-spacing: var(--tracking-label);
-  color: rgba(var(--v-theme-on-surface), 0.6);
+  color: rgba(var(--v-theme-on-surface), var(--opacity-text-secondary));
   background: rgb(var(--v-theme-input-background));
   border-bottom: 1px solid rgb(var(--v-theme-divider));
   white-space: nowrap;
@@ -1017,7 +1017,7 @@ watch(
 }
 
 .account-token-sub {
-  color: rgba(var(--v-theme-on-surface), 0.6);
+  color: rgba(var(--v-theme-on-surface), var(--opacity-text-secondary));
   white-space: nowrap;
 }
 
@@ -1055,7 +1055,7 @@ watch(
 
 .account-token-empty {
   font-size: var(--text-xs);
-  color: rgba(var(--v-theme-on-surface), 0.6);
+  color: rgba(var(--v-theme-on-surface), var(--opacity-text-secondary));
   padding: var(--space-3) var(--space-1);
 }
 

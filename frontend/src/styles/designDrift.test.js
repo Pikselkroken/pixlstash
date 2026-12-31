@@ -185,6 +185,27 @@ describe("design drift", () => {
     ).toEqual([]);
   });
 
+  // Text meant to be read fades to `--opacity-text-secondary` and to nothing
+  // lower (visual-language.md §11, #836). Only a placeholder or a rule that sets
+  // a font size is read, because an icon may be quieter. A separator is not
+  // read as text, and a disabled control has its own token.
+  it("fades no text below the secondary token", () => {
+    const faint =
+      /(?<![-\w])(?:color:\s*rgba\(\s*var\([^)]*\),\s*|opacity:\s*)0?\.[0-6]\d*/;
+    const found = files.flatMap(({ name, text }) =>
+      [...text.matchAll(/([^{}]*)\{([^{}]*)\}/g)]
+        .filter(
+          ([, selector, body]) =>
+            (/font-size:\s*var\(--text-/.test(body) ||
+              selector.includes("::placeholder")) &&
+            faint.test(body) &&
+            !/sep(?:arator)?\b|:disabled/.test(selector),
+        )
+        .map(([, selector]) => `${name}: ${selector.trim().split("\n").pop()}`),
+    );
+    expect(found).toEqual([]);
+  });
+
   // The dialog body owns the 16px gutter and spaces its children with `gap`
   // (buttons.md, "Dialogs"). Nothing outside AppDialog restyles either.
   it("leaves the dialog gutter to AppDialog", () => {

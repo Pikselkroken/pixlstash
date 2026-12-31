@@ -497,7 +497,7 @@ async function create() {
   font-weight: var(--weight-semibold);
   text-transform: uppercase;
   letter-spacing: 0.06em;
-  color: rgba(var(--v-theme-on-dark-surface), 0.6);
+  color: rgba(var(--v-theme-on-dark-surface), var(--opacity-text-secondary));
 }
 .rs-dialog-label-note {
   text-transform: none;
@@ -582,7 +582,7 @@ async function create() {
 }
 .rs-dialog-nomatch {
   font-size: var(--text-xs);
-  color: rgba(var(--v-theme-on-dark-surface), 0.6);
+  color: rgba(var(--v-theme-on-dark-surface), var(--opacity-text-secondary));
   padding: var(--space-2) var(--space-1);
 }
 
@@ -713,7 +713,7 @@ async function create() {
 }
 .rs-dialog-frozen {
   font-size: var(--text-xs);
-  color: rgba(var(--v-theme-on-dark-surface), 0.6);
+  color: rgba(var(--v-theme-on-dark-surface), var(--opacity-text-secondary));
   margin-top: -6px;
 }
 
@@ -735,7 +735,7 @@ async function create() {
   color: rgb(var(--v-theme-accent));
 }
 .rs-dialog-preview-body {
-  color: rgba(var(--v-theme-on-dark-surface), 0.65);
+  color: rgba(var(--v-theme-on-dark-surface), var(--opacity-text-secondary));
 }
 .rs-dialog-include {
   display: flex;
@@ -763,7 +763,7 @@ async function create() {
   accent-color: rgb(var(--v-theme-primary));
 }
 .rs-dialog-include-note {
-  color: rgba(var(--v-theme-on-dark-surface), 0.55);
+  color: rgba(var(--v-theme-on-dark-surface), var(--opacity-text-secondary));
   font-size: var(--text-xs);
 }
 

@@ -284,7 +284,7 @@ defineExpose({
   min-width: 0;
   font-size: var(--text-xs);
   line-height: var(--leading-snug);
-  color: rgba(var(--r-ink), 0.6);
+  color: rgba(var(--r-ink), var(--opacity-text-secondary));
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -298,7 +298,7 @@ defineExpose({
 
 .r-limit {
   font-size: var(--text-xs);
-  color: rgba(var(--r-ink), 0.6);
+  color: rgba(var(--r-ink), var(--opacity-text-secondary));
   padding-inline: var(--space-3);
   white-space: nowrap;
   flex-shrink: 0;

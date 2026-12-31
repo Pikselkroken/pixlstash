@@ -349,7 +349,7 @@ watch(
 <style scoped>
 .tagger-panel-status {
   font-size: var(--text-xs);
-  color: rgba(var(--v-theme-on-surface), 0.6);
+  color: rgba(var(--v-theme-on-surface), var(--opacity-text-secondary));
   white-space: nowrap;
 }
 
@@ -366,7 +366,7 @@ watch(
 .label-thresholds-loading,
 .label-thresholds-empty {
   font-size: var(--text-sm);
-  color: rgba(var(--v-theme-on-surface), 0.6);
+  color: rgba(var(--v-theme-on-surface), var(--opacity-text-secondary));
 }
 
 .label-thresholds-table {

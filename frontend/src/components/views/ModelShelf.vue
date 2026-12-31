@@ -4877,7 +4877,7 @@ watch(
    agree. */
 .shelf-sub {
   font-size: var(--text-xs);
-  color: rgba(var(--v-theme-toolbar-text), 0.6);
+  color: rgba(var(--v-theme-toolbar-text), var(--opacity-text-secondary));
   font-variant-numeric: tabular-nums;
 }
 
