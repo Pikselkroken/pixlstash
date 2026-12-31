@@ -194,21 +194,11 @@ SECRET_FIELD_RE = re.compile(r"(api_?key|token|auth|password|secret)", re.IGNORE
 
 # Present in the UI graph, absent from the executed API graph. Dropping them is
 # what makes a UI-side topology key comparable to an API-side one.
+# `PrimitiveNode` is the editor's own. `PrimitiveInt`, `PrimitiveString` and the
+# others like them are server nodes: they run, so they stay in both keys.
 UI_PASSTHROUGH_CLASSES = frozenset({"Reroute", "GetNode", "SetNode"})
 UI_ONLY_CLASSES = (
-    frozenset(
-        {
-            "Note",
-            "MarkdownNote",
-            "PrimitiveNode",
-            "PrimitiveString",
-            "PrimitiveStringMultiline",
-            "PrimitiveInt",
-            "PrimitiveFloat",
-            "PrimitiveBoolean",
-        }
-    )
-    | UI_PASSTHROUGH_CLASSES
+    frozenset({"Note", "MarkdownNote", "PrimitiveNode"}) | UI_PASSTHROUGH_CLASSES
 )
 
 # `mode` 2 is muted and 4 is bypassed. Neither reaches the executed graph, but
