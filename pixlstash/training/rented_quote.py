@@ -320,6 +320,7 @@ def _ssh_problem() -> str | None:
             text=True,
             errors="replace",
             timeout=30,
+            check=False,
         )
     except (OSError, subprocess.TimeoutExpired) as exc:
         logger.warning("%s -V did not run: %s", ssh, exc)
