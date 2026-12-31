@@ -11778,7 +11778,9 @@ longer wants was a file manager and then a rescan.
   original path, so there it refuses) and re-inserts the rows under the same ids, so the
   client's Redo is the same delete again. Nothing at a path is ever replaced: a file goes
   back through `publish_no_clobber`, a directory by a rename that refuses a non-empty
-  target. A model whose files the trash no longer holds stays deleted and is reported. A
+  target. A model whose files the trash no longer holds stays deleted and is reported.
+  One whose file was already gone when it was deleted lost only its rows, so they come
+  back without a file. A
   stack the model was in that dissolved meanwhile does not come back. Workflow deletes
   (the watched inbox, under `comfyui.py` in the route map) use the same token store. **Two honest limits on "the trash is the
   undo":** Windows deletes outright anything larger than the Recycle Bin's

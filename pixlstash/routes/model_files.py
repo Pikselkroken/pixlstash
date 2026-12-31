@@ -379,9 +379,10 @@ class DeleteModelsResponse(BaseModel):
         default=None,
         description=(
             "Hand to `POST /model-files/delete/undo` to take the files back out "
-            "of the trash and the models back onto the shelf. Null for a "
-            "permanent delete or when nothing went to the trash. Kept in memory "
-            "only: a restart forgets it."
+            "of the trash and the models back onto the shelf, a model whose "
+            "file was already gone included. Null for a permanent delete or "
+            "when no model was deleted. Kept in memory only: a restart forgets "
+            "it."
         ),
     )
 
@@ -1557,11 +1558,12 @@ def create_router(server) -> APIRouter:
                     len(deleted),
                     len(deleted) - len(purged),
                 )
-            # Only what is gone and left something in the trash to bring back.
+            # Every model that left the shelf, one whose file was already gone
+            # too: its row held the name and trigger words, and is all it lost.
             undo = {
                 model_id: entry
                 for model_id, entry in undo.items()
-                if model_id in purged and entry["trashed"]
+                if model_id in purged
             }
         finally:
             SHELF_IO_LOCK.release()
@@ -1621,7 +1623,6 @@ def create_router(server) -> APIRouter:
             partly: list[int] = []
             refused: list[dict] = []
             for model_id, entry in undo.items():
-                back = 0
                 reason = "not_in_trash"
                 # Copies first, then previews, and previews only beside a copy
                 # that came back: a refused model must not leave them orphaned.
@@ -1633,7 +1634,6 @@ def create_router(server) -> APIRouter:
                         break
                     try:
                         restore_from_trash(path, stamp)
-                        back += 1
                         files_back += bool(stamp)
                     except FileExistsError:
                         # The first decisive reason stands.
@@ -1657,7 +1657,7 @@ def create_router(server) -> APIRouter:
                 # A copy must come back. A model whose file was already gone
                 # when it was deleted had only its row (and previews) to lose,
                 # so that row coming back is it as it was.
-                if not (files_back if files else back):
+                if files and not files_back:
                     refused.append({"id": model_id, "reason": reason})
                     continue
                 try:
