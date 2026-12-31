@@ -79,6 +79,29 @@ LOOPS = {
         40,
         185,
     ],
+    # The inner edge of the lips: the mouth opening, inside "lips".
+    "mouth": [
+        78,
+        95,
+        88,
+        178,
+        87,
+        14,
+        317,
+        402,
+        318,
+        324,
+        308,
+        415,
+        310,
+        311,
+        312,
+        13,
+        82,
+        81,
+        80,
+        191,
+    ],
 }
 FEATURE_PAD = {  # map px (about 0.18 mm each): a thin edge only; the face parser keeps marks off the features
     "eye_l": 4,
@@ -86,6 +109,7 @@ FEATURE_PAD = {  # map px (about 0.18 mm each): a thin edge only; the face parse
     "brow_l": 4,
     "brow_r": 4,
     "lips": 4,
+    "mouth": 4,
 }
 
 
@@ -102,8 +126,9 @@ def _frozen(a):
 
 # The features a freckle layer is cut away from on the map. Not the brows: the mesh's brow outline is wider than
 # a real brow and sits off it, and freckles stopped in a bare band about 3 mm round the brows. The face parser
-# keeps them off the brow hair itself (NOT_SKIN_CLASSES).
-FRECKLE_CUT = ("eye_l", "eye_r", "lips")
+# keeps them off the brow hair itself (NOT_SKIN_CLASSES). Not the lips either, only the mouth opening: on
+# freckled faces the spots run up to the lip line and some lie on the lips.
+FRECKLE_CUT = ("eye_l", "eye_r", "mouth")
 
 
 @functools.cache

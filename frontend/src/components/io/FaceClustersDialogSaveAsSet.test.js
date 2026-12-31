@@ -122,6 +122,40 @@ describe("FaceClustersDialog: Save as set…", () => {
     expect(nameField().exists()).toBe(false);
   });
 
+  it("keeps the new set in the rail as a row of its own, ahead of the clusters", async () => {
+    api.setReferenceCluster.mockResolvedValue({ picture_ids: [1, 2] });
+    mountDialog();
+    await flushPromises();
+    await wrapper.find('[data-testid="fc-cut"]').setValue("0.75");
+    await wrapper.find('[data-testid="fc-save-set"]').trigger("click");
+    await create();
+    await flushPromises();
+    const labels = () =>
+      wrapper.findAll('[data-testid="fc-row"]').map((r) => r.attributes("aria-label"));
+    expect(labels()).toEqual([
+      "Wren keepers, 2 pictures, saved as a set",
+      "Cluster 1, 4 pictures",
+      "Cluster 2, 3 pictures",
+    ]);
+    // It is shown: exactly the faces saved, all counting.
+    expect(wrapper.find(".fc-title").text()).toBe("Wren keepers");
+    expect(wrapper.findAll('[data-testid="fc-face"]')).toHaveLength(2);
+    expect(wrapper.find('[data-testid="fc-count"]').text()).toContain("2 of 2");
+    // Cluster 1 kept its own slider and faces.
+    await wrapper.findAll('[data-testid="fc-row"]')[1].trigger("click");
+    expect(wrapper.find('[data-testid="fc-count"]').text()).toContain("2 of 4");
+    // The set can become the reference like any cluster.
+    await wrapper.findAll('[data-testid="fc-row"]')[0].trigger("click");
+    await wrapper.find('[data-testid="fc-pick"]').trigger("click");
+    await flushPromises();
+    expect(api.setReferenceCluster).toHaveBeenLastCalledWith(7, [1, 2], null);
+    // Closed and opened again, the rail is the server's alone.
+    await wrapper.setProps({ open: false });
+    await wrapper.setProps({ open: true });
+    await flushPromises();
+    expect(labels()).toEqual(["Cluster 1, 4 pictures", "Cluster 2, 3 pictures"]);
+  });
+
   it("takes the selected cluster's faces, and is off when none count", async () => {
     mountDialog();
     await flushPromises();

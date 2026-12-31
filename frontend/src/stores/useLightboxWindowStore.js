@@ -9,7 +9,10 @@ import { defineStore } from "pinia";
  * `?window=lightbox`. It runs its own grid (hidden) so the Lightbox keeps
  * every path it has today, and its own socket, so a change made in one window
  * reaches the other the way any other change does. The two windows only talk
- * about which picture is on display 2, over one BroadcastChannel:
+ * about which picture is on display 2, over one BroadcastChannel. The main
+ * grid's filters, search and sort travel on the detached window's URL
+ * (`?listing=`, see `useDetachedLightbox`), so a `show` with another listing
+ * reloads that window like one for another view:
  *
  * | message   | from     | means                                             |
  * |-----------|----------|---------------------------------------------------|
@@ -99,6 +102,11 @@ export const useLightboxWindowStore = defineStore("lightboxWindow", () => {
   const live = ref(false);
   /** Main window: the picture the detached window shows. */
   const shownId = ref(null);
+  /**
+   * Main window: the `?listing=` display 2 was last sent. Kept here because
+   * the grid, which sends it, is unmounted while another workspace is open.
+   */
+  const sentListing = ref(null);
   /**
    * Main window: counts each picture this window sends to display 2, so the
    * title bar's pill can flash. Steps taken on display 2 itself do not count.
@@ -311,6 +319,7 @@ export const useLightboxWindowStore = defineStore("lightboxWindow", () => {
     detached,
     live,
     shownId,
+    sentListing,
     showCount,
     connect,
     setHandler,

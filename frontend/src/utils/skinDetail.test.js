@@ -9,6 +9,7 @@ import {
   peopleParam,
   setColour,
   strengthRange,
+  versionNames,
 } from "./skinDetail";
 
 const layers = [
@@ -82,5 +83,17 @@ describe("skin detail helpers", () => {
   it("changedLayerIds lists only the strengths that differ from saved", () => {
     expect(changedLayerIds({ 7: 0.5, 8: 0.8 }, { 7: 0.5, 8: 0.6 })).toEqual([8]);
     expect(changedLayerIds({ 7: 0.5 }, { 7: 0.5 })).toEqual([]);
+  });
+});
+
+describe("versionNames", () => {
+  const named = (...ids) => [...versionNames(ids.map((picture_id) => ({ picture_id })), 1).values()];
+
+  it("numbers the tries after the original", () => {
+    expect(named(1, 2, 5)).toEqual(["Original", "Try 1", "Try 2"]);
+  });
+
+  it("has no Original when the original is gone", () => {
+    expect(named(2, 5)).toEqual(["Try 1", "Try 2"]);
   });
 });
