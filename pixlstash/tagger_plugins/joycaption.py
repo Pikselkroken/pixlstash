@@ -20,6 +20,7 @@ from pixlstash.utils.accelerator import (
     is_apple_silicon,
     physical_memory_mb,
 )
+from pixlstash.utils.image_processing.transparency import opaque_rgb
 from pixlstash.utils.model_utils import from_pretrained_local_first, locked_ml_import
 from pixlstash.utils.service.caption_utils import sanitise_tag
 from pixlstash.utils.vram_utils import is_vram_oom
@@ -995,7 +996,7 @@ class JoyCaptionPlugin(TaggerPlugin):
             try:
                 image = Image.open(path_str)
                 image.draft("RGB", (512, 512))
-                image = _resize_to_max_dim(image.convert("RGB"), max_dim=512)
+                image = _resize_to_max_dim(opaque_rgb(image), max_dim=512)
                 batch_paths.append(path_str)
                 batch_images.append(image)
                 if len(batch_paths) >= tag_batch_size:
@@ -1054,7 +1055,7 @@ class JoyCaptionPlugin(TaggerPlugin):
             try:
                 image = Image.open(path_str)
                 image.draft("RGB", (640, 640))
-                image = _resize_to_max_dim(image.convert("RGB"), max_dim=640)
+                image = _resize_to_max_dim(opaque_rgb(image), max_dim=640)
                 caption = self.service.generate_caption(image, desc_prompt, parameters)
                 logger.debug(
                     "[JoyCaption] Described %s → %d characters",

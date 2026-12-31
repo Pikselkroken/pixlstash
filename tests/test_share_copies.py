@@ -10,9 +10,10 @@ import time
 from io import BytesIO
 from types import SimpleNamespace
 
+import numpy as np
 import pytest
 from fastapi.testclient import TestClient
-from PIL import Image, ImageCms, PngImagePlugin
+from PIL import ExifTags, Image, ImageCms, PngImagePlugin
 
 from pixlstash.db_models.picture import Picture
 from pixlstash.routes.pictures import _misc as pictures_misc
@@ -38,9 +39,18 @@ from pixlstash.utils.service.share_copies import (
     sweep_share_copies,
 )
 from pixlstash.utils.service.export_utils import ExportUtils
+from tests.cmyk_vectors import (
+    TOLERANCE,
+    assert_shows_through_profile,
+    cmyk_picture,
+    cmyk_profile,
+    left_and_right,
+    through_profile,
+)
 from tests.utils import (
     API_PREFIX,
     exif_that_does_not_write_back,
+    two_image_jpeg,
     upload_pictures_and_wait,
 )
 
@@ -564,6 +574,35 @@ def test_watermark_is_applied(library):
     assert _pixels(copy) != _pixels(_a1111_png())
 
 
+@pytest.mark.parametrize(
+    "fmt,name,change",
+    [
+        ("JPEG", "print.jpg", "resize"),
+        ("JPEG", "print.jpg", "watermark"),
+        ("TIFF", "scan.tif", "resize"),
+    ],
+)
+def test_a_cmyk_copy_shows_the_colours_its_profile_gives(library, fmt, name, change):
+    """A resized or watermarked copy of a CMYK picture is sRGB in the colours
+    its embedded profile gives, and does not carry the CMYK profile."""
+    profile = cmyk_profile()
+    data = cmyk_picture(profile, fmt)
+    library["add"](data, name)
+    clear = BytesIO()
+    Image.new("RGBA", (64, 16), (0, 0, 0, 0)).save(clear, format="PNG")
+    if change == "resize":
+        kwargs = {"max_long_edge": 600}
+    else:
+        kwargs = {"watermark_bytes": clear.getvalue()}
+
+    (entry,) = _copy(library, **kwargs)["files"]
+
+    with Image.open(entry["path"]) as img:
+        assert img.mode == "RGB"
+        assert "icc_profile" not in img.info
+        assert_shows_through_profile(img, data, profile)
+
+
 def _transparent_png(mode: str) -> bytes:
     """64x64 with its left half see-through, as an alpha channel or a tRNS."""
     buf = BytesIO()
@@ -593,6 +632,23 @@ def test_a_re_encoded_copy_keeps_its_transparency(library, mode, keep):
             rgba = img.convert("RGBA")
             assert rgba.getpixel((1, 1))[3] == 0, kwargs
             assert rgba.getpixel((rgba.width - 1, 1))[3] == 255, kwargs
+
+
+def test_a_re_encoded_copy_leaves_no_white_in_a_half_clear_pixel(library):
+    """The copy keeps the alpha, so white mixed into the colour first would show
+    as a pale edge on any other background."""
+    buf = BytesIO()
+    Image.new("RGBA", (200, 200), (200, 120, 40, 128)).save(buf, format="PNG")
+    library["add"](buf.getvalue(), "soft.png")
+    mark = BytesIO()
+    Image.new("RGBA", (16, 16), (255, 0, 0, 255)).save(mark, format="PNG")
+
+    for kwargs in ({"max_long_edge": 100}, {"watermark_bytes": mark.getvalue()}):
+        (entry,) = _copy(library, **kwargs)["files"]
+        with Image.open(entry["path"]) as img:
+            got = img.convert("RGBA").getpixel((5, 5))
+        # The resize rounds by one.
+        assert np.abs(np.subtract(got, (200, 120, 40, 128))).max() <= 1, (kwargs, got)
 
 
 def test_keep_survives_a_re_encode(library):
@@ -1096,7 +1152,7 @@ def test_an_edit_saved_while_the_server_was_down_is_reconciled_and_touches_its_s
     assert process_session(server, session_dir) == []
 
 
-def _export(library, scale_factor, **extra):
+def _export(library, scale_factor, feature_faces=None, **extra):
     """Run the export writer over *library* into a dict, as a ZIP would."""
     members = {}
 
@@ -1127,7 +1183,15 @@ def _export(library, scale_factor, **extra):
         )
     )
     ExportUtils._write_export_pictures(
-        Sink(), server, "t", {"t": {"processed": 0}}, pics, params, {}, {}, {}
+        Sink(),
+        server,
+        "t",
+        {"t": {"processed": 0}},
+        pics,
+        params,
+        feature_faces or {},
+        {},
+        {},
     )
     return members
 
@@ -1164,6 +1228,21 @@ def test_export_strips_unless_asked_to_keep(library, scale_factor):
     assert b"KSampler" in _export(library, scale_factor)["image_00001.png"]
 
 
+def test_a_jpeg_with_a_second_image_exports_stripped_and_watermarked(library):
+    """Stored under Pillow's name for it (.mpo), as older versions did."""
+    library["add"](two_image_jpeg(), "aa11.mpo")
+
+    stripped = _export(library, 1.0, keep_generation_data=False)["image_00001.mpo"]
+    with Image.open(BytesIO(stripped)) as img:
+        assert img.format == "JPEG"
+        assert not img.getexif().get_ifd(ExifTags.IFD.GPSInfo)
+
+    mark = BytesIO()
+    Image.new("RGBA", (8, 8), (255, 0, 0, 255)).save(mark, format="PNG")
+    marked = _export(library, 1.0, watermark_bytes=mark.getvalue())
+    assert sorted(marked) == ["image_00001.jpg", "image_00001.txt"]
+
+
 def test_an_export_request_strips_unless_it_says_keep():
     request = SimpleNamespace(query_params=SimpleNamespace(get=lambda k: None))
     request.query_params.getlist = lambda k: []
@@ -1180,3 +1259,33 @@ def test_a_picture_that_cannot_be_stripped_is_left_out_not_sent(library):
 
     assert "image_00001.png" not in members
     _assert_no_generation_data(members["image_00002.png"])
+
+
+def test_a_cmyk_picture_is_exported_in_the_colours_its_profile_gives(library):
+    """A training dataset gets a CMYK picture as an sRGB PNG through its own
+    profile (the trainer's plain conversion would not use it), and a face crop
+    is cut from the picture as it shows; neither carries the CMYK profile."""
+    profile = cmyk_profile()
+    jpeg, tiff = cmyk_picture(profile), cmyk_picture(profile, "TIFF")
+    library["add"](jpeg, "print.jpg")
+    library["add"](tiff, "scan.tif")
+
+    trainer = _export(library, 1.0, trainer_images=True)
+    face = SimpleNamespace(id=1, face_index=0, frame_index=0, bbox=[100, 200, 500, 600])
+    faces = _export(
+        library,
+        1.0,
+        feature_faces={1: [face]},
+        export_type_d=Picture.ExportType.FACE,
+    )
+
+    for name, data in (("image_00001.png", jpeg), ("image_00002.png", tiff)):
+        with Image.open(BytesIO(trainer[name])) as img:
+            assert img.mode == "RGB"
+            assert "icc_profile" not in img.info
+            assert_shows_through_profile(img, data, profile)
+    cyan, _magenta = left_and_right(through_profile(jpeg, profile))
+    with Image.open(BytesIO(faces["image_00001_face_001.png"])) as crop:
+        assert "icc_profile" not in crop.info
+        got = np.asarray(crop.convert("RGB")).reshape(-1, 3).mean(axis=0)
+    assert np.abs(got - cyan).max() < TOLERANCE
