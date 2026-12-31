@@ -58,6 +58,7 @@ from pixlstash.utils.query.predicate_filter import (
     ONLY_MADE_BY,
     RUN_VARIANT,
     PredicateFilter,
+    base_character_first,
     inbox_character_id,
     inbox_cutoff,
     is_truthy_flag,
@@ -343,6 +344,13 @@ class PictureListFilters:
         ),
         character_mode: str | None = Query(
             None, description="union | intersection | difference | xor"
+        ),
+        base_character_id: str | None = Query(
+            None,
+            description=(
+                "Base person for character_mode=difference: one of "
+                "character_ids. Omitted, the lowest id is the base."
+            ),
         ),
         set_id: str | None = Query(None, description="Single picture-set filter."),
         set_ids: list[str] = Query(
@@ -862,6 +870,9 @@ def select_pictures_for_listing(
                     _v,
                 )
         character_id_list = sorted(set(character_id_list))
+    character_id_list = base_character_first(
+        character_id_list, query_params.pop("base_character_id", None)
+    )
     character_mode_raw = query_params.pop("character_mode", "union")
     character_mode = (character_mode_raw or "union").strip().lower()
     if character_mode not in {"union", "intersection", "difference", "xor"}:

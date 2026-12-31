@@ -309,7 +309,7 @@ The route is the single source of truth for what the grid shows (§2). `useViewS
 
 It is split in two so the URL contract is testable on its own:
 
-- **`parseRouteView(route)`** is pure. It resolves a route to a *view descriptor* (project scope, selected character/characters, selected set/sets, multi modes, difference base, category label, folder key), or `null` for a route the grid is not driven from. Every URL shape the router declares is unit-tested here (`useViewStore.test.js`), with no router, grid, or mounted App.
+- **`parseRouteView(route)`** is pure. It resolves a route to a *view descriptor* (project scope, selected character/characters, selected set/sets, multi modes, the base of a difference of sets or of people, category label, folder key), or `null` for a route the grid is not driven from. Every URL shape the router declares is unit-tested here (`useViewStore.test.js`), with no router, grid, or mounted App.
 - **`applyRoute(route)`** writes the descriptor into `useSelectionStore` / `useProjectStore`. Idempotent by construction: values that have not changed are not written, and the character guard compares stringified ids because the id space mixes numbers with the `ALL` / `UNASSIGNED` / `SCRAPHEAP` pseudo-ids.
 
 **`startRouteSync(route, { watch })` installs the app's one and only route watcher**, called once from `App.vue`. `watch` is injected (same pattern as `useReviewRoute`) so the watcher is created in App.vue's effect scope and dies with it, and so the store stays testable. Two rules keep the seam honest:
@@ -463,6 +463,16 @@ Order still counts: overlap and difference views tell `[1,2]` from `[2,1]`.
 `handleSelectCharacter` matches this: it clears the "new pictures" and
 "re-sorted" pills only when the click goes somewhere else, because a click the
 grid ignores must not drop pills it would otherwise never act on.
+
+**A difference of several people or sets starts from a base, and the toolbar's
+*Base* select shows it.** The base is `characterDifferenceBaseId` or
+`setDifferenceBaseId` in the selection store. Without a choice, or with one that
+is no longer in the selection, it is the first of the selected ids in the order
+the server uses. `characterDifferenceBaseId` reaches the server as
+`base_character_id`, from the grid's two request builders in `useGridFetch.js`
+and from the stats rail. The view-change watcher keys the *effective* base of
+the people, so a base left over from an earlier selection does not reload a
+view of one person.
 
 **A sort-only change keeps the selection (#3823).** When only the sort, its
 direction, the "Similarity to" person or the Random seed moved (`changedOnlyAt`
@@ -4991,7 +5001,7 @@ While the lightbox is open, the user's own in-lightbox edits (and any other chan
 ### localStorage / sessionStorage keys
 All persisted keys are prefixed `pixlstash:` to avoid collisions:
 - `pixlstash:statsSidebarOpen`, `pixlstash:lightboxRailOpen`, `pixlstash:sidebarDocked`
-- `pixlstash:characterMultiMode`, `pixlstash:setMultiMode`, `pixlstash:setDifferenceBaseId`
+- `pixlstash:characterMultiMode`, `pixlstash:setMultiMode`, `pixlstash:setDifferenceBaseId`, `pixlstash:characterDifferenceBaseId`
 - `pixlstash:collapsedSections` (one JSON map, `<inspector>:<section>` → collapsed; `useSectionCollapse`, see `SectionHeader`)
 - `pixlstash:sidebar:tree` (the child-set tree's open parents, `useSetTreeExpansion`)
 - `pixlstash:recentTags:<library uuid>` (the tags last added from `RailTags`' field, newest first, 20 kept by `withRecent`; nothing kept when no active library is known)

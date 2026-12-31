@@ -41,6 +41,7 @@ from sqlmodel import select
 from pixlstash.db_models.dedup import DedupGroup, DedupGroupMember
 from pixlstash.db_models.picture import Picture
 from pixlstash.db_models.tag import TAG_SENTINEL_LIKE_PATTERN, TAG_SENTINEL_ESCAPE_CHAR
+from pixlstash.pixl_logging import get_logger
 from pixlstash.utils.image_processing.colour_shares import SWATCH_NAMES, swatch_index
 from pixlstash.utils.query.folder_match import (
     directly_in_folder_clause,
@@ -52,6 +53,8 @@ from pixlstash.utils.service.person_tags import (
     OBJECT_META_TAGS,
     PERSON_TAGS,
 )
+
+logger = get_logger(__name__)
 
 _WORKFLOW_ID_PREFIXES = (AUTO_PREFIX, MANUAL_PREFIX)
 #: A ``file_path_prefix`` ending in this takes the whole folder, sub-folders
@@ -329,6 +332,37 @@ def numeric_id(text: str) -> Optional[int]:
         return None
     value = int(significant)
     return value if value <= _SQLITE_MAX_INT else None
+
+
+def base_character_first(
+    character_ids: list[int], base_character_id_value: str | None
+) -> list[int]:
+    """Put the person a difference starts from at the front of a selection.
+
+    A difference takes the pictures of the other people away from those of the
+    first one. The listing, the statistics and the search all order the people
+    with this, so that all three start from the same person.
+
+    Args:
+        character_ids: The selected people, in id order.
+        base_character_id_value: The raw ``base_character_id`` query value. It
+            names no further person: it counts only when it is one of
+            ``character_ids``. Without it, a difference starts from the lowest
+            id.
+
+    Returns:
+        The same people, the base first.
+    """
+    if base_character_id_value is None:
+        return character_ids
+    base_id = numeric_id(base_character_id_value)
+    if base_id is None:
+        logger.warning(
+            "Ignoring invalid base_character_id value %r", base_character_id_value
+        )
+    if base_id not in character_ids:
+        return character_ids
+    return [base_id] + [cid for cid in character_ids if cid != base_id]
 
 
 def json_id(value: object) -> int:

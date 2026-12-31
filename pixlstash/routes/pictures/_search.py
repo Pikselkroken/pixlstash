@@ -32,6 +32,7 @@ from pixlstash.utils.service.filter_helpers import (
 )
 from pixlstash.utils.query.predicate_filter import (
     PredicateFilter,
+    base_character_first,
     inbox_character_id,
     is_truthy_flag,
     numeric_id,
@@ -339,8 +340,11 @@ def find_pictures_by_text(
                     _v,
                 )
         # In id order, as the listing reads them, so that a difference starts
-        # from the same person in both.
-        search_character_id_list = sorted(set(search_character_id_list))
+        # from the same person in both when the request names no base.
+        search_character_id_list = base_character_first(
+            sorted(set(search_character_id_list)),
+            request.query_params.get("base_character_id"),
+        )
         if search_character_id_list:
             search_character_mode_raw = query_params.get("character_mode", "union")
             search_character_mode = (

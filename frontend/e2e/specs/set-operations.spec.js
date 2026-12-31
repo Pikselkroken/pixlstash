@@ -118,3 +118,94 @@ test.describe('boolean set operations', () => {
     await expect(grid.multiSelectToolbar).toBeHidden()
   })
 })
+
+// Several people selected with Ctrl/Cmd get the same toolbar. A difference
+// takes the others away from one person, and the toolbar says which one.
+//
+// Two people of its own, so their pictures are known: the first gets two of a
+// fixture person's faces and the second gets one. The faces go back afterwards.
+test.describe('a difference of two people', () => {
+  let owner
+  let faces = []
+  const people = []
+
+  const ok = async (res) => {
+    expect(res.ok(), `${res.url()} answered ${res.status()}: ${await res.text()}`).toBe(true)
+    return res.json()
+  }
+
+  test.beforeAll(async ({ apiContext }) => {
+    const listed = await ok(
+      await apiContext.get('/api/v1/pictures', { params: { fields: 'grid', limit: 200 } }),
+    )
+    const loose = new Set(listed.filter((p) => p.stack_id == null).map((p) => p.id))
+    for (const person of await ok(await apiContext.get('/api/v1/characters'))) {
+      const { faces: all } = await ok(
+        await apiContext.get(`/api/v1/characters/${person.id}/faces`),
+      )
+      // One face per picture, or two of them could land on both people.
+      const usable = all.filter(
+        (f) =>
+          loose.has(f.picture_id) &&
+          all.filter((other) => other.picture_id === f.picture_id).length === 1,
+      )
+      if (usable.length < 3) continue
+      owner = person
+      faces = usable.slice(0, 3)
+      break
+    }
+    expect(owner, 'no person with three loose single-face pictures').toBeTruthy()
+
+    const tag = Date.now().toString(36)
+    for (const [name, given] of [
+      [`e2e-diff-a-${tag}`, faces.slice(0, 2)],
+      [`e2e-diff-b-${tag}`, faces.slice(2)],
+    ]) {
+      const { character } = await ok(
+        await apiContext.post('/api/v1/characters', { data: { name } }),
+      )
+      people.push({ ...character, pictureIds: sorted(given.map((f) => f.picture_id)) })
+      await ok(
+        await apiContext.post(`/api/v1/characters/${character.id}/faces`, {
+          data: { face_ids: given.map((f) => f.id) },
+        }),
+      )
+    }
+  })
+
+  test.afterAll(async ({ apiContext }) => {
+    if (faces.length) {
+      await ok(
+        await apiContext.post(`/api/v1/characters/${owner.id}/faces`, {
+          data: { face_ids: faces.map((f) => f.id) },
+        }),
+      )
+    }
+    for (const person of people) {
+      await ok(await apiContext.delete(`/api/v1/characters/${person.id}`))
+    }
+  })
+
+  test('starts from the person the toolbar names', async ({ page, grid, sidebar }) => {
+    const [first, second] = people
+    const row = (person) =>
+      sidebar.characterItems.filter({ hasText: new RegExp(person.name, 'i') })
+    const base = page.getByLabel('Base:')
+
+    await grid.goto()
+    await row(first).click()
+    await row(second).click({ modifiers: ['ControlOrMeta'] })
+    await expect(grid.multiSelectLabel).toContainText('2 people selected')
+    await expect(base).toBeHidden()
+
+    await grid.multiSelectMode.selectOption('difference')
+    await expect(base).toHaveValue(String(first.id))
+    await expect.poll(() => gridPictureIds(page)).toEqual(first.pictureIds)
+
+    await base.selectOption(String(second.id))
+    await expect.poll(() => gridPictureIds(page)).toEqual(second.pictureIds)
+
+    await grid.multiSelectClear.click()
+    await expect(grid.multiSelectToolbar).toBeHidden()
+  })
+})

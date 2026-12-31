@@ -207,3 +207,56 @@ describe("the pills on a sidebar click", () => {
     wrapper.unmount();
   });
 });
+
+describe("a difference of people in the URL", () => {
+  const ANY = { mode: "global", projectId: null };
+
+  function startFrom(baseId) {
+    const selection = useSelectionStore();
+    selection.setCharacterMultiMode("difference");
+    selection.setCharacterDifferenceBaseId(baseId);
+    return selection;
+  }
+
+  it("names the person it starts from", async () => {
+    const { wrapper, api } = mountNav();
+    startFrom(9);
+    const query = { ids: "7,9", mode: "difference", base: "9" };
+    await api.handleSelectCharacter({
+      id: 7,
+      ids: [7, 9],
+      projectContext: ANY,
+    });
+    expect(nav.push.mock.calls.at(-1)[0]).toMatchObject({
+      name: "character",
+      query,
+    });
+    await api.handleSelectCharacter({
+      id: 7,
+      ids: [7, 9],
+      projectContext: { mode: "project", projectId: 4 },
+    });
+    expect(nav.push.mock.calls.at(-1)[0]).toMatchObject({
+      name: "project-character",
+      query,
+    });
+    wrapper.unmount();
+  });
+
+  it("forgets that person once they leave the selection", async () => {
+    const { wrapper, api } = mountNav();
+    const selection = startFrom(9);
+    await api.handleSelectCharacter({
+      id: 7,
+      ids: [7, 8],
+      projectContext: ANY,
+    });
+    expect(selection.characterDifferenceBaseId).toBeNull();
+    expect(nav.push.mock.calls.at(-1)[0].query).not.toHaveProperty("base");
+
+    selection.setCharacterDifferenceBaseId(8);
+    await api.handleSelectCharacter({ id: 8, ids: [8], projectContext: ANY });
+    expect(selection.characterDifferenceBaseId).toBeNull();
+    wrapper.unmount();
+  });
+});

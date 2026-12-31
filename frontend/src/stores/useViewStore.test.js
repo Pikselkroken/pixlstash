@@ -93,6 +93,21 @@ describe("parseRouteView", () => {
     ).toBeNull();
   });
 
+  it("parses a person difference base only when it is a real id", () => {
+    const q = { ids: "7,9", mode: "difference" };
+    const base = (name, params, query) =>
+      parseRouteView(routeOf(name, params, query)).characterDifferenceBaseId;
+    expect(base("character", { id: "7" }, { ...q, base: "9" })).toBe(9);
+    expect(
+      base("project-character", { projectId: "12", id: "7" }, { ...q, base: 9 }),
+    ).toBe(9);
+    expect(base("character", { id: "7" }, { ...q, base: "nope" })).toBeNull();
+    // One person has nothing to subtract, as with one set above.
+    expect(
+      base("character", { id: "7" }, { mode: "difference", base: "7" }),
+    ).toBeNull();
+  });
+
   it("scopes the project routes and rejects an unusable project id", () => {
     expect(parseRouteView(routeOf("project", { id: "12" }))).toMatchObject({
       projectViewMode: "project",
@@ -274,6 +289,23 @@ describe("useViewStore.applyRoute", () => {
 
     expect(selection.selectedFolderFilter).toStrictEqual(filter);
     expect(viewStore.activeFolderKey).toBe("rf-5");
+  });
+
+  it("writes the person a difference starts from", () => {
+    const viewStore = useViewStore();
+    const selection = useSelectionStore();
+
+    viewStore.applyRoute(
+      routeOf(
+        "character",
+        { id: "7" },
+        { ids: "7,9", mode: "difference", base: "9" },
+      ),
+    );
+
+    expect(selection.selectedCharacterIds).toEqual([7, 9]);
+    expect(selection.characterMultiMode).toBe("difference");
+    expect(selection.characterDifferenceBaseId).toBe(9);
   });
 
   it("writes the ?path= folder filter, and replaces a stale one", () => {
