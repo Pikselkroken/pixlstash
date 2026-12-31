@@ -2996,6 +2996,7 @@ _COLUMNS_ADDED_AFTER_0156 |= {
     ("tag_suggestion", "removed_tag_source"),
 }
 _COLUMNS_ADDED_AFTER_0156 |= {("character_reference_member", "is_centre")}
+_COLUMNS_ADDED_AFTER_0156 |= {("face", "frame_ms")}
 
 # Indexes and triggers a later migration puts on a table 0156 rebuilt, by name.
 _DEPENDENTS_ADDED_AFTER_0156 = {"trg_picturestack_drop_when_empty"}
@@ -3702,3 +3703,161 @@ def test_0176_adds_reference_centre_to_a_populated_vault():
             conn.commit()
         again = run_alembic(["upgrade", "head"], db_url, MIGRATIONS_DIR)
         assert again.returncode == 0, again.stderr
+
+
+# 0178 hands back the fixture's pictures, none of which was ever scanned.
+_VALUES_RESET_AFTER_0156 |= {
+    ("picture", "comfyui_models"),
+    ("picture", "workflow_hash_version"),
+}
+
+
+def test_0178_hands_back_a_filed_picture_whose_generation_columns_are_empty():
+    """An A1111 picture was filed on its recipe with no prompt, model or LoRA
+    stored. It is re-offered. One with any of the three stored, and one filed
+    on no recipe, keep both markers."""
+    with tempfile.TemporaryDirectory() as tmp:
+        db_path = os.path.join(tmp, "vault.db")
+        db_url = f"sqlite:///{db_path}"
+        up = run_alembic(["upgrade", "head"], db_url, MIGRATIONS_DIR)
+        assert up.returncode == 0, up.stderr
+
+        scanned = dict(
+            workflow_hash_version="v2", comfyui_models="[]", comfyui_loras="[]"
+        )
+        with contextlib.closing(sqlite3.connect(db_path)) as conn:
+            insert_minimal_row(
+                conn,
+                "picture",
+                file_path="a1111.png",
+                workflow_instance_hash="a" * 64,
+                **scanned,
+            )
+            insert_minimal_row(
+                conn,
+                "picture",
+                file_path="prompted.png",
+                workflow_instance_hash="b" * 64,
+                comfyui_positive_prompt="a castle",
+                **scanned,
+            )
+            insert_minimal_row(
+                conn,
+                "picture",
+                file_path="lora-only.png",
+                workflow_instance_hash="c" * 64,
+                **{**scanned, "comfyui_loras": '["example-style.safetensors"]'},
+            )
+            insert_minimal_row(conn, "picture", file_path="photo.jpg", **scanned)
+            conn.execute(
+                "UPDATE alembic_version SET version_num = '0177_rebuild_16_bit_grey_picture_data'"
+            )
+            conn.commit()
+
+        up = run_alembic(["upgrade", "head"], db_url, MIGRATIONS_DIR)
+        assert up.returncode == 0, up.stderr
+
+        with contextlib.closing(sqlite3.connect(db_path)) as conn:
+            rows = {
+                row[0]: row[1:]
+                for row in conn.execute(
+                    "SELECT file_path, workflow_hash_version, comfyui_models "
+                    "FROM picture"
+                )
+            }
+        assert rows == {
+            "a1111.png": (None, None),
+            "prompted.png": ("v2", "[]"),
+            "lora-only.png": ("v2", "[]"),
+            "photo.jpg": ("v2", "[]"),
+        }
+
+
+def test_0178_hands_back_a_never_scanned_picture_whose_columns_are_empty():
+    """A picture checked once without a hub has empty generation columns and
+    no scan marker. With a hub, the scan skips columns that are not NULL, so
+    its models and prompt were never read; 0178 clears them. A picture scanned
+    on no recipe, such as a photo, keeps both markers."""
+    with tempfile.TemporaryDirectory() as tmp:
+        db_path = os.path.join(tmp, "vault.db")
+        db_url = f"sqlite:///{db_path}"
+        up = run_alembic(["upgrade", "head"], db_url, MIGRATIONS_DIR)
+        assert up.returncode == 0, up.stderr
+
+        empty = dict(comfyui_models="[]", comfyui_loras="[]")
+        with contextlib.closing(sqlite3.connect(db_path)) as conn:
+            insert_minimal_row(
+                conn,
+                "picture",
+                file_path="a1111.png",
+                workflow_hash_version=None,
+                **empty,
+            )
+            insert_minimal_row(
+                conn,
+                "picture",
+                file_path="prompted.png",
+                workflow_hash_version=None,
+                comfyui_positive_prompt="a castle",
+                **empty,
+            )
+            insert_minimal_row(
+                conn,
+                "picture",
+                file_path="photo.jpg",
+                workflow_hash_version="v2",
+                **empty,
+            )
+            conn.execute(
+                "UPDATE alembic_version SET version_num = '0177_rebuild_16_bit_grey_picture_data'"
+            )
+            conn.commit()
+
+        up = run_alembic(["upgrade", "head"], db_url, MIGRATIONS_DIR)
+        assert up.returncode == 0, up.stderr
+
+        with contextlib.closing(sqlite3.connect(db_path)) as conn:
+            rows = {
+                row[0]: row[1:]
+                for row in conn.execute(
+                    "SELECT file_path, workflow_hash_version, comfyui_models "
+                    "FROM picture"
+                )
+            }
+        assert rows == {
+            "a1111.png": (None, None),
+            "prompted.png": (None, "[]"),
+            "photo.jpg": ("v2", "[]"),
+        }
+
+
+def test_0179_adds_the_frame_time_empty_and_keeps_every_face():
+    """A library from before the column gets it empty, and each face keeps its
+    frame number."""
+    with tempfile.TemporaryDirectory() as tmp:
+        db_path = os.path.join(tmp, "vault.db")
+        db_url = f"sqlite:///{db_path}"
+        up = run_alembic(["upgrade", "head"], db_url, MIGRATIONS_DIR)
+        assert up.returncode == 0, up.stderr
+
+        with contextlib.closing(sqlite3.connect(db_path)) as conn:
+            conn.execute("ALTER TABLE face DROP COLUMN frame_ms")
+            conn.execute(
+                "UPDATE alembic_version SET version_num = "
+                "'0178_rescan_a1111_pictures_for_their_models'"
+            )
+            insert_minimal_row(conn, "picture", id=1, file_path="clip.mp4")
+            for frame in (0, 10, 20):
+                insert_minimal_row(
+                    conn, "face", picture_id=1, frame_index=frame, face_index=0
+                )
+            conn.commit()
+
+        up = run_alembic(["upgrade", "head"], db_url, MIGRATIONS_DIR)
+        assert up.returncode == 0, up.stderr
+
+        with contextlib.closing(sqlite3.connect(db_path)) as conn:
+            rows = conn.execute(
+                "SELECT frame_index, frame_ms FROM face ORDER BY frame_index"
+            ).fetchall()
+        assert rows == [(0, None), (10, None), (20, None)]
