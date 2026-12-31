@@ -653,6 +653,23 @@ def test_a_re_encoded_copy_keeps_its_transparency(library, mode, keep):
             assert rgba.getpixel((rgba.width - 1, 1))[3] == 255, kwargs
 
 
+def test_a_re_encoded_copy_leaves_no_white_in_a_half_clear_pixel(library):
+    """The copy keeps the alpha, so white mixed into the colour first would show
+    as a pale edge on any other background."""
+    buf = BytesIO()
+    Image.new("RGBA", (200, 200), (200, 120, 40, 128)).save(buf, format="PNG")
+    library["add"](buf.getvalue(), "soft.png")
+    mark = BytesIO()
+    Image.new("RGBA", (16, 16), (255, 0, 0, 255)).save(mark, format="PNG")
+
+    for kwargs in ({"max_long_edge": 100}, {"watermark_bytes": mark.getvalue()}):
+        (entry,) = _copy(library, **kwargs)["files"]
+        with Image.open(entry["path"]) as img:
+            got = img.convert("RGBA").getpixel((5, 5))
+        # The resize rounds by one.
+        assert np.abs(np.subtract(got, (200, 120, 40, 128))).max() <= 1, (kwargs, got)
+
+
 def test_keep_survives_a_re_encode(library):
     library["add"](_comfy_png(), "a.png")
     library["add"](_a1111_jpeg(), "b.jpg")

@@ -53,6 +53,29 @@ describe("ModelLicences", () => {
     expect(useTrainingComputerStore().licenceBlock).toBe("");
   });
 
+  it("holds Start, with nothing from the last recipe, while it asks about the next", async () => {
+    getModelLicences.mockResolvedValueOnce({
+      models: [
+        { repo: "black-forest-labs/FLUX.2-klein-base-9B", access: "needs_licence", url: URL },
+      ],
+    });
+    const wrapper = mountLicences();
+    await flushPromises();
+    expect(useTrainingComputerStore().licenceBlock).not.toBe("");
+    let answer;
+    getModelLicences.mockReturnValueOnce(new Promise((r) => (answer = r)));
+    await wrapper.setProps({ preset: "zimage-turbo" });
+    await flushPromises();
+    // Start waits for this recipe's answer, and the last one's rows are gone.
+    expect(useTrainingComputerStore().licenceBlock).toBe(
+      "Checking the model's licence…",
+    );
+    expect(wrapper.find('[data-testid="tld-licence-open"]').exists()).toBe(false);
+    answer({ models: [] });
+    await flushPromises();
+    expect(useTrainingComputerStore().licenceBlock).toBe("");
+  });
+
   it("asks for the owner's token when none is stored", async () => {
     getModelLicences.mockResolvedValue({
       models: [{ repo: "krea/Krea-2-Raw", access: "no_token", url: URL }],

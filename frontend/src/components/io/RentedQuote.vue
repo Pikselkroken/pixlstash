@@ -202,7 +202,13 @@ watch(
 // The terms that change the answer, not the credit, which changes on its own.
 const terms = computed(() => {
   const vast = computer.vast ?? {};
-  return JSON.stringify([vast.countries, vast.preference, vast.limit_usd]);
+  return JSON.stringify([
+    vast.countries,
+    vast.preference,
+    vast.limit_kind,
+    vast.limit_usd,
+    vast.max_run_hours,
+  ]);
 });
 
 watch(
