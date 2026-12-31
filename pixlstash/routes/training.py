@@ -2037,6 +2037,9 @@ def create_router(server) -> APIRouter:
             )
         except vast_ai.VastRefused as exc:
             raise HTTPException(status_code=502, detail=str(exc)) from exc
+        except (TunableOverrideError, ValueError) as exc:
+            # As the local path answers a bad pin.
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
         pick = answer["recommendation"]
         if pick is None or resolution is None:
             raise HTTPException(status_code=409, detail=answer["reason"])
