@@ -3,9 +3,9 @@ import { ref } from "vue";
 import { setActivePinia, createPinia } from "pinia";
 
 import { useFilterStore } from "../stores/useFilterStore.js";
+import { useNoticeStore } from "../stores/useNoticeStore.js";
 import { useGridScoring } from "./useGridScoring.js";
 import { applyScores, submitGuestScores } from "../api/pictures";
-import { useNoticeStore } from "../stores/useNoticeStore.js";
 
 vi.mock("../api/pictures", () => ({
   applyScores: vi.fn(() => Promise.resolve()),
