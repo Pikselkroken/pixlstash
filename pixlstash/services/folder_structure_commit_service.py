@@ -76,6 +76,7 @@ from pixlstash.db_models.project import Project
 from pixlstash.db_models.reference_folder import ReferenceFolder, ReferenceFolderStatus
 from pixlstash.db_models.tag import Tag, TAG_SOURCE_HUMAN
 from pixlstash.pixl_logging import get_logger
+from pixlstash.services.folder_structure_service import folder_display_name
 from pixlstash.services.library_settings_service import (
     caption_read_plan,
     seed_caption_suffixes,
@@ -1265,12 +1266,22 @@ def _link_pictures(
                 return candidate
             counter += 1
 
+    def _folder_name(assignment: Assignment) -> str:
+        """What the entity is called: the folder's name, as the read showed it.
+
+        The top folder's ``relative_path`` is ``""``, so its name comes from
+        *root_path*.
+        """
+        return os.path.basename(assignment.relative_path) or folder_display_name(
+            root_path
+        )
+
     project_cache: dict[tuple[str, str], int] = {}
     character_cache: dict[tuple[str, str], int] = {}
     set_cache: dict[tuple[str, str], int] = {}
 
     def get_project(assignment: Assignment) -> int:
-        name = os.path.basename(assignment.relative_path) or assignment.relative_path
+        name = _folder_name(assignment)
         key = (
             ("id", str(assignment.match_id)) if assignment.match_id else ("name", name)
         )
@@ -1290,7 +1301,7 @@ def _link_pictures(
         return project.id
 
     def get_character(assignment: Assignment, project_id: Optional[int]) -> int:
-        name = os.path.basename(assignment.relative_path) or assignment.relative_path
+        name = _folder_name(assignment)
         key = (
             ("id", str(assignment.match_id)) if assignment.match_id else ("name", name)
         )
@@ -1312,7 +1323,7 @@ def _link_pictures(
         return character.id
 
     def get_set(assignment: Assignment, project_id: Optional[int]) -> int:
-        name = os.path.basename(assignment.relative_path) or assignment.relative_path
+        name = _folder_name(assignment)
         key = (
             ("id", str(assignment.match_id)) if assignment.match_id else ("name", name)
         )
@@ -1380,7 +1391,7 @@ def _link_pictures(
         set_id = get_set(set_a, project_id) if set_a else None
         tag_names = []
         for tag_a in tag_as:
-            tag_name = os.path.basename(tag_a.relative_path) or tag_a.relative_path
+            tag_name = _folder_name(tag_a)
             tag_names.append(tag_name)
             if tag_name not in tag_created:
                 tag_created.add(tag_name)

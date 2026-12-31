@@ -549,7 +549,9 @@ class FolderStructureRead:
             folder = _Folder(
                 depth=depth,
                 index=len(self._folders),
-                name=(_display_name(root) if not rel else os.path.basename(dirpath)),
+                name=(
+                    folder_display_name(root) if not rel else os.path.basename(dirpath)
+                ),
                 abs_path=dirpath,
                 rel_path=rel,
                 parent_index=by_path.get(parent_path) if rel else None,
@@ -858,7 +860,7 @@ class FolderStructureRead:
         return {
             "root": {
                 "path": self._root,
-                "name": root.name if root else _display_name(self._root),
+                "name": root.name if root else folder_display_name(self._root),
                 "picture_count": root.picture_count if root else 0,
             },
             "sampled_per_folder": SAMPLED_PER_FOLDER,
@@ -1344,7 +1346,7 @@ def load_existing_entities(db) -> list[tuple[str, Optional[int], str]]:
     return db.run_immediate_read_task(fetch)
 
 
-def _display_name(path: str) -> str:
+def folder_display_name(path: str) -> str:
     r"""A non-empty name for a folder row.
 
     ``os.path.basename`` is empty for a filesystem root - ``/`` on POSIX, ``C:\``

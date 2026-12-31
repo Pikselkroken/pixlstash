@@ -114,6 +114,19 @@ describe("FolderMappingPreviewStep", () => {
 
   // "N are created or matched" is the only number on the screen that says how
   // much the commit changes, and it is arithmetic nobody re-checks by eye.
+  it.each([
+    ["the read's name for it", { root: { name: "My photos" } }, "My photos"],
+    ["its path when the read is gone", null, "pictures"],
+  ])("names the top folder from %s", (_from, readResult, name) => {
+    const wrapper = mountStep({
+      assignments: [{ kind: "project", relative_path: "" }],
+      commitOnMount: false,
+      readResult,
+    });
+
+    expect(wrapper.find(".preview-step__chip").text()).toBe(name);
+  });
+
   describe("the count under 'what happens when you press the button'", () => {
     function factText(wrapper) {
       return wrapper
