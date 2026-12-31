@@ -60,7 +60,7 @@ from pixlstash.hub.workflow_group_writes import (
     set_manual_api_document,
 )
 from pixlstash.hub.workflows import model_ghost_names, picture_ghosts_by_variant
-from pixlstash.pixl_logging import get_logger
+from pixlstash.pixl_logging import get_logger, setting_for_log
 from pixlstash.services import workflow_bindings
 from pixlstash.services.comfyui_recipe_service import (
     LORA_DIGEST_FIELD_RE,
@@ -1893,11 +1893,11 @@ def workflow_defaults(
             # Kept in the hub, never shown or run: a node this workflow's core
             # does not have would be a parameter row that sets nothing.
             logger.info(
-                "Workflow %s holds default %r = %r on a node its core does not "
+                "Workflow %s holds default %r = %s on a node its core does not "
                 "have; it is left out of the default recipe.",
                 workflow_id,
                 address,
-                value,
+                setting_for_log(value),
             )
         elif not slot_label or not input_name:
             logger.warning(
