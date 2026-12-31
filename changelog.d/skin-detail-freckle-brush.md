@@ -6,9 +6,8 @@
   face's freckle layer. They land only on skin of the face's colour, and they
   stay with that one picture.
 - Skin detail: a picture made with skin detail stays editable. Change its
-  layers or body freckles and that picture updates in place, in saves and
-  exports too; turn everything off to see the original. Apply as a new
-  picture keeps another copy.
+  layers or body freckles and you see a preview on that picture. Apply adds a
+  new picture and keeps the old one.
 - Skin detail: Detail face on a picture with skin detail can detail the face
   without its freckles, then draw the same freckles on every result.
 - Skin detail: layer settings save as you change them, with Undo on the

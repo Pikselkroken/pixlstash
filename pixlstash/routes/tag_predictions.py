@@ -340,8 +340,9 @@ def create_router(server) -> APIRouter:
         "/pictures/{id}/reset_tags",
         summary="Reset tags and predictions for a picture",
         description=(
-            "Atomically deletes all non-manual TagPrediction rows and all Tag rows "
-            "for the picture, then restores the pending-retag sentinel.  This is the "
+            "Atomically deletes all non-manual TagPrediction rows and the picture's "
+            "Tag rows except those a person added or confirmed, then restores the "
+            "pending-retag sentinel.  This is the "
             "single-round-trip equivalent of calling tag_predictions/delete followed "
             "by DELETE tags - it avoids the intermediate state where predictions are "
             "gone but tags still exist, which otherwise tricks the background "
@@ -405,8 +406,9 @@ def create_router(server) -> APIRouter:
         summary="Reset tags for many pictures",
         description=(
             "The multi-picture form of /pictures/{id}/reset_tags: one transaction "
-            "drops every listed picture's non-manual predictions and tags and "
-            "restores the pending-retag sentinel. The background tagger then "
+            "drops every listed picture's non-manual predictions and the tags no "
+            "person added or confirmed, and restores the pending-retag sentinel. "
+            "The background tagger then "
             "processes them in batches; no per-picture task is queued."
         ),
         response_model=BulkResetResponse,

@@ -654,6 +654,25 @@ class TestRecipeReadsTheWholeRecipe:
         assert body["node_classes"] == []
         assert body["node_count"] == 0
 
+    def test_an_a1111_prompt_reads_as_the_stored_one(self, env, monkeypatch):
+        """A recipe saved from the tab finds its picture by the exact prompt."""
+        server, client, _ = env
+        _comfyui_unreachable(monkeypatch)
+        parameters = A1111_PARAMETERS.replace(
+            "a castle on a hill <lora:example-style:0.8>",
+            "a castle, <lora:example-style:0.8>, on a hill",
+        )
+        pic = _upload_one(
+            client, "a1111-tag.png", _a1111_png_bytes(parameters, (190, 45, 45))
+        )
+
+        body = client.get(f"{API}/comfyui/pictures/{pic}/recipe").json()
+
+        stored = server.vault.db.run_immediate_read_task(
+            lambda session: session.get(Picture, pic).comfyui_positive_prompt
+        )
+        assert body["positive_prompt"] == stored == "a castle, on a hill"
+
     def test_a_picture_with_neither_is_still_no_prompt_chunk(self, env, monkeypatch):
         """The control: the A1111 branch must not answer for a plain photo."""
         server, client, _ = env
@@ -817,16 +836,26 @@ class TestPictureListWorkflowFilters:
         narrow each other, as every pair of filters on this route does.
 
         The env picture loads the same checkpoint but is in another workflow,
-        so the model filter alone lists it and the pair must not; beta is in
-        the workflow but its A1111 infotext is not a ComfyUI model record, so
-        the workflow alone lists it and the pair must not either.
+        so the model filter alone lists it and the pair must not. Beta's A1111
+        infotext names the same checkpoint, so it is in both. Gamma is in the
+        workflow with another checkpoint, so the workflow alone lists it and
+        the pair must not.
         """
         server, client, pic_id = env
         alpha, beta = self._two_carded_pictures(server, client)
+        gamma = _upload_one(
+            client,
+            "gamma.png",
+            _a1111_png_bytes(
+                A1111_PARAMETERS.replace("sd_xl_base_1.0", "example-other"),
+                (4, 5, 6),
+            ),
+        )
+        _card_picture(server, gamma, "key-gamma", CORE_SHARED)
         model = "sd_xl_base_1.0.safetensors"
 
-        assert {pic_id, alpha} <= self._ids(client, f"?comfyui_model={model}")
-        assert beta in self._ids(
+        assert {pic_id, alpha, beta} <= self._ids(client, f"?comfyui_model={model}")
+        assert gamma in self._ids(
             client, "?workflow=" + auto_workflow_id(CORE_SHARED, "")
         )
         assert self._ids(
@@ -834,7 +863,7 @@ class TestPictureListWorkflowFilters:
             "?workflow="
             + auto_workflow_id(CORE_SHARED, "")
             + f"&comfyui_model={model}",
-        ) == {alpha}
+        ) == {alpha, beta}
         assert (
             self._ids(
                 client,

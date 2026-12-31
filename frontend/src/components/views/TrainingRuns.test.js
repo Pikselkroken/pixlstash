@@ -310,6 +310,7 @@ describe("drawing the grid", () => {
         subject: "style",
         effort: "strong",
         fit: "save_memory",
+        captions: "none",
       },
       advanced_pins: { "train.steps": 1200 },
     };
@@ -353,6 +354,7 @@ describe("drawing the grid", () => {
         subject: "style",
         effort: "strong",
         fit: "save_memory",
+        captions: "none",
         pins: { "train.steps": 1200 },
       });
       // Created first, so a refused retry leaves the failed run alone.
@@ -902,6 +904,31 @@ describe("importing the batch", () => {
     expect(importRun.mock.calls.map((c) => c[0].steps)).toEqual([
       [500, null],
       [500, null],
+    ]);
+  });
+
+  it("imports what was picked at the press, whatever is picked meanwhile", async () => {
+    const longer = run("Foxglove");
+    longer.checkpoints.unshift({
+      filename: "Foxglove_000000250.safetensors",
+      step: 250,
+      size: 9,
+    });
+    const wrapper = await openWith([run(), longer]);
+    await tick(wrapper, "Clementine");
+    await tick(wrapper, "Foxglove");
+    let landed;
+    importRun.mockImplementationOnce(() => new Promise((r) => (landed = r)));
+    importRun.mockResolvedValue({ run_name: "x", files: [] });
+    await importBtn(wrapper).trigger("click");
+    // The first run is still copying when the second is unticked.
+    await tick(wrapper, "Foxglove");
+    landed({ run_name: "Clementine", files: [] });
+    await settle(wrapper);
+
+    expect(importRun.mock.calls.map((c) => [c[0].runName, c[0].steps])).toEqual([
+      ["Clementine", [500, null]],
+      ["Foxglove", [250, 500, null]],
     ]);
   });
 

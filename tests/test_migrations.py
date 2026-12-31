@@ -2,8 +2,10 @@
 and on an upgrade from the pre-snapshots (v1.4.1) schema with real data."""
 
 import contextlib
+import copy
 import hashlib
 import json
+import math
 import os
 import re
 import shutil
@@ -12,7 +14,9 @@ import subprocess
 import sys
 import tempfile
 
+import numpy as np
 import pytest
+from PIL import Image
 from sqlmodel import text
 
 from tests.utils import MIGRATIONS_DIR, insert_minimal_row, run_alembic
@@ -1712,6 +1716,38 @@ def test_0161_adds_stack_cover_order_to_a_populated_vault():
         assert again.returncode == 0, again.stderr
 
 
+def test_0173_adds_undesired_tags_to_a_populated_vault():
+    """The column arrives on an existing user as NULL (no tags), the downgrade
+    drops it, and a re-run is a no-op."""
+    previous = "0172_update_saved_freckle_rules"
+
+    def present_columns(conn):
+        return {row[1] for row in conn.execute("PRAGMA table_info(user)")}
+
+    with tempfile.TemporaryDirectory() as tmp:
+        db_path = os.path.join(tmp, "vault.db")
+        db_url = f"sqlite:///{db_path}"
+        up = run_alembic(["upgrade", "head"], db_url, MIGRATIONS_DIR)
+        assert up.returncode == 0, up.stderr
+        down = run_alembic(["downgrade", previous], db_url, MIGRATIONS_DIR)
+        assert down.returncode == 0, down.stderr
+        with contextlib.closing(sqlite3.connect(db_path)) as conn:
+            assert "undesired_tags" not in present_columns(conn)
+            insert_minimal_row(conn, "user", username="owner")
+            conn.commit()
+
+        up = run_alembic(["upgrade", "head"], db_url, MIGRATIONS_DIR)
+        assert up.returncode == 0, up.stderr
+        with contextlib.closing(sqlite3.connect(db_path)) as conn:
+            assert conn.execute(
+                "SELECT username, undesired_tags FROM user"
+            ).fetchall() == [("owner", None)]
+            conn.execute("UPDATE alembic_version SET version_num = ?", (previous,))
+            conn.commit()
+        again = run_alembic(["upgrade", "head"], db_url, MIGRATIONS_DIR)
+        assert again.returncode == 0, again.stderr
+
+
 def test_0145_adds_control_state_to_a_populated_vault():
     """The column arrives, an existing suggestion reads as not a control, and a
     re-run is a no-op."""
@@ -2168,6 +2204,139 @@ def test_a_populated_library_upgrades_through_the_picture_table_rebuild():
             db.close()
 
 
+def test_an_upgrade_needs_room_for_the_database_and_half_again(monkeypatch):
+    """A migration rewrites the only copy of the library, so it is refused
+    before any step runs unless the database's volume holds its size and half
+    again. A database at the newest revision is not checked."""
+    from pixlstash.database import VaultDatabase
+    from pixlstash.startup_checks import StartupCheckError
+
+    asked = []
+    free = {"bytes": 0}
+
+    def disk_usage(path):
+        asked.append(path)
+        return shutil._ntuple_diskusage(total=1, used=1, free=free["bytes"])
+
+    monkeypatch.setattr(shutil, "disk_usage", disk_usage)
+    with tempfile.TemporaryDirectory() as tmp:
+        db_path = os.path.join(tmp, "vault.db")
+        shutil.copyfile(_E2E_FIXTURE, db_path)
+        size = os.path.getsize(db_path)
+        needed = size + size // 2
+
+        def revision():
+            with contextlib.closing(sqlite3.connect(db_path)) as conn:
+                return conn.execute(
+                    "SELECT version_num FROM alembic_version"
+                ).fetchone()
+
+        before = revision()
+        free["bytes"] = needed - 1
+        with pytest.raises(StartupCheckError) as refused:
+            VaultDatabase(db_path)
+        assert f"requires >= {math.ceil(needed / 2**20)} MB" in str(refused.value)
+        assert asked == [tmp]
+        assert revision() == before
+
+        free["bytes"] = needed
+        VaultDatabase(db_path).close()
+
+        free["bytes"] = 0
+        asked.clear()
+        VaultDatabase(db_path).close()
+        assert asked == []
+
+
+def test_an_upgrade_counts_committed_pages_still_in_the_wal(monkeypatch):
+    """Pages that no checkpoint has copied into the database file yet are
+    part of the database a migration rewrites, so they count towards its
+    size."""
+    from pixlstash.database import VaultDatabase
+    from pixlstash.startup_checks import StartupCheckError
+
+    free = {"bytes": 0}
+    monkeypatch.setattr(
+        shutil,
+        "disk_usage",
+        lambda path: shutil._ntuple_diskusage(total=1, used=1, free=free["bytes"]),
+    )
+    with tempfile.TemporaryDirectory() as tmp:
+        db_path = os.path.join(tmp, "vault.db")
+        shutil.copyfile(_E2E_FIXTURE, db_path)
+        # The open holder keeps the writer's close from checkpointing.
+        with contextlib.closing(sqlite3.connect(db_path)) as holder:
+            holder.execute("PRAGMA journal_mode=WAL")
+            with contextlib.closing(sqlite3.connect(db_path)) as writer:
+                writer.execute("PRAGMA wal_autocheckpoint=0")
+                writer.execute("CREATE TABLE ballast (data BLOB)")
+                writer.execute("INSERT INTO ballast VALUES (zeroblob(8388608))")
+                writer.commit()
+            (page_size,) = holder.execute("PRAGMA page_size").fetchone()
+            (pages,) = holder.execute("PRAGMA page_count").fetchone()
+            size = page_size * pages
+            needed = size + size // 2
+            free["bytes"] = needed - 1
+            file_size = os.path.getsize(db_path)
+            assert file_size + file_size // 2 <= free["bytes"]
+
+            with pytest.raises(
+                StartupCheckError, match=f"requires >= {math.ceil(needed / 2**20)} MB"
+            ):
+                VaultDatabase(db_path)
+
+
+def test_a_newer_vault_opens_on_a_full_volume(monkeypatch):
+    """A vault a newer build left at a revision this one does not know opens
+    as it is, without migrating (``schema_compat``), so the free space a
+    migration needs does not stop it."""
+    from pixlstash.database import VaultDatabase
+
+    with tempfile.TemporaryDirectory() as tmp:
+        db_path = os.path.join(tmp, "vault.db")
+        VaultDatabase(db_path).close()
+        with contextlib.closing(sqlite3.connect(db_path)) as conn:
+            conn.execute(
+                "UPDATE alembic_version SET version_num = '9999_from_a_newer_build'"
+            )
+            conn.commit()
+        monkeypatch.setattr(
+            shutil,
+            "disk_usage",
+            lambda path: shutil._ntuple_diskusage(total=1, used=1, free=0),
+        )
+
+        VaultDatabase(db_path).close()
+
+
+def test_a_vault_without_a_version_table_needs_room_too(monkeypatch):
+    """A database without an Alembic version table is stamped and upgraded
+    through every migration, so it needs the same free space first."""
+    from pixlstash.database import VaultDatabase
+    from pixlstash.startup_checks import StartupCheckError
+
+    with tempfile.TemporaryDirectory() as tmp:
+        db_path = os.path.join(tmp, "vault.db")
+        shutil.copyfile(_E2E_FIXTURE, db_path)
+        with contextlib.closing(sqlite3.connect(db_path)) as conn:
+            conn.execute("DROP TABLE alembic_version")
+            conn.commit()
+        size = os.path.getsize(db_path)
+        needed = size + size // 2
+        monkeypatch.setattr(
+            shutil,
+            "disk_usage",
+            lambda path: shutil._ntuple_diskusage(total=1, used=1, free=needed - 1),
+        )
+
+        with pytest.raises(
+            StartupCheckError, match=f"requires >= {math.ceil(needed / 2**20)} MB"
+        ):
+            VaultDatabase(db_path)
+        with contextlib.closing(sqlite3.connect(db_path)) as conn:
+            assert not _has_table(conn, "alembic_version")
+
+
 def test_a_library_carrying_dangling_rows_still_opens():
     """Orphan rows that predate the run must not stop a library opening.
 
@@ -2211,6 +2380,111 @@ def test_a_library_carrying_dangling_rows_still_opens():
             db.close()
 
 
+def _rows_by_table(conn):
+    """Every row of every table, without the column migration 0052 drops."""
+    conn.row_factory = sqlite3.Row
+    tables = conn.execute("SELECT name FROM sqlite_master WHERE type = 'table'")
+    rows = {}
+    for (table,) in tables.fetchall():
+        rows[table] = [dict(row) for row in conn.execute(f'SELECT * FROM "{table}"')]
+        for row in rows[table]:
+            row.pop("import_excluded", None)
+    return rows
+
+
+def test_a_library_with_deleted_protected_pictures_opens():
+    """0052 takes the rows of the pictures it converts along, and no others.
+
+    v1.1.0 to v1.5.3 kept a picture that was deleted for good from a protected
+    reference folder as a hidden row, with its tags, faces and scores. 0052
+    turns such a row into a deletion record. Foreign keys are off during a
+    migration run, so the child rows stayed behind, the check at the end of the
+    run refused them, and the library could not be opened.
+
+    Both directions: every other row is the same after 0052, and a library that
+    is past 0052 keeps what the person entered when it goes on to head.
+
+    The committed fixture is a library of that age with rows in the tables that
+    point at ``picture``, all but the likeness queue.
+    """
+    from pixlstash.database import VaultDatabase
+
+    converted = {123, 133}
+    with tempfile.TemporaryDirectory() as tmp:
+        db_path = os.path.join(tmp, "vault.db")
+        db_url = f"sqlite:///{db_path}"
+        shutil.copyfile(_E2E_FIXTURE, db_path)
+        result = run_alembic(
+            ["upgrade", "0051_deleted_file_log_path_sha"], db_url, MIGRATIONS_DIR
+        )
+        assert result.returncode == 0, result.stderr
+
+        with contextlib.closing(sqlite3.connect(db_path)) as conn:
+            conn.execute(
+                "UPDATE picture SET deleted = 1, import_excluded = 1 "
+                "WHERE id IN (123, 133)"
+            )
+            # In the Scrapheap, but not deleted for good: it stays.
+            conn.execute("UPDATE picture SET deleted = 1 WHERE id = 127")
+            conn.execute("UPDATE picture SET source_picture_id = 133 WHERE id = 134")
+            insert_minimal_row(conn, "picturelikenessqueue", picture_id=133)
+            conn.commit()
+            before = _rows_by_table(conn)
+
+        expected = {}
+        for table, rows in before.items():
+            link = "id" if table == "picture" else "picture_id"
+            expected[table] = [
+                row
+                for row in rows
+                if converted.isdisjoint(
+                    {row.get(link), row.get("picture_id_a"), row.get("picture_id_b")}
+                )
+            ]
+            if rows and {"picture_id", "picture_id_a"} & rows[0].keys():
+                assert len(expected[table]) < len(rows), (
+                    f"no {table} row of a converted picture, so it tests nothing"
+                )
+        for row in expected["picture"]:
+            if row["source_picture_id"] in converted:
+                row["source_picture_id"] = None
+
+        result = run_alembic(
+            ["upgrade", "0052_drop_import_excluded_sentinel"], db_url, MIGRATIONS_DIR
+        )
+        assert result.returncode == 0, result.stderr
+
+        with contextlib.closing(sqlite3.connect(db_path)) as conn:
+            after = _rows_by_table(conn)
+        logged = {row["path_sha"] for row in after.pop("deleted_file_log")}
+        assert {
+            hashlib.sha256(row["file_path"].encode()).hexdigest()
+            for row in before["picture"]
+            if row["id"] in converted
+        } <= logged
+        del expected["deleted_file_log"], expected["alembic_version"]
+        del after["alembic_version"]
+        assert after.keys() == expected.keys()
+        for table, rows in expected.items():
+            assert after[table] == rows, f"0052 changed other rows of {table}"
+
+        VaultDatabase(db_path).close()
+        with contextlib.closing(sqlite3.connect(db_path)) as conn:
+            at_head = _rows_by_table(conn)
+        for table, columns in {
+            "picture": "id file_path description score deleted source_picture_id",
+            "tag": "id picture_id tag",
+            "face": "id picture_id character_id",
+            "picturesetmember": "set_id picture_id",
+            "pictureprojectmember": "project_id picture_id",
+        }.items():
+            past, head = (
+                [[row[column] for column in columns.split()] for row in rows[table]]
+                for rows in (after, at_head)
+            )
+            assert head == past, f"a library past 0052 lost or changed {table} rows"
+
+
 _BREAKING_MIGRATION = '''"""Orphan a character by deleting its project (test fixture only)."""
 
 from alembic import op
@@ -2250,6 +2524,37 @@ def upgrade() -> None:
 
 def downgrade() -> None:
     op.drop_column("project", "half_applied")
+'''
+
+
+_RENUMBERING_MIGRATION = '''"""Rebuild a table, its two keys the other way round (test fixture only)."""
+
+from alembic import op
+
+revision = "9999_renumber_foreign_keys"
+down_revision = "{head}"
+branch_labels = None
+depends_on = None
+__all__ = ["revision", "down_revision", "branch_labels", "depends_on"]
+
+
+def upgrade() -> None:
+    op.execute(
+        "CREATE TABLE rebuilt (id INTEGER PRIMARY KEY,"
+        " second_id REFERENCES project(id), first_id REFERENCES project(id))"
+    )
+    op.execute(
+        "INSERT INTO rebuilt (id, first_id, second_id)"
+        " SELECT id, first_id, second_id FROM two_keys"
+    )
+    op.execute("DROP TABLE two_keys")
+    op.execute("ALTER TABLE rebuilt RENAME TO two_keys")
+    # Row 2 only: mend the key that dangled and break the other one.
+    op.execute("UPDATE two_keys SET first_id = NULL, second_id = 8 WHERE id = 2")
+
+
+def downgrade() -> None:
+    pass
 '''
 
 
@@ -2314,8 +2619,12 @@ def test_a_migration_that_orphans_a_row_is_refused_and_the_run_rolled_back():
 
         with _migration_tree_with(_BREAKING_MIGRATION) as tree:
             config = Config(os.path.join(tree, "alembic.ini"))
-            config.set_main_option("script_location", os.path.join(tree, "migrations"))
-            config.set_main_option("sqlalchemy.url", f"sqlite:///{db_path}")
+            config.set_main_option(
+                "script_location", f"{tree}/migrations".replace("%", "%%")
+            )
+            config.set_main_option(
+                "sqlalchemy.url", f"sqlite:///{db_path}".replace("%", "%%")
+            )
 
             engine = create_configured_engine(db_path)
             try:
@@ -2372,7 +2681,9 @@ def test_a_migration_that_fails_part_way_leaves_no_schema_change_behind(existing
 
         with _migration_tree_with(_FAILING_MIGRATION) as tree:
             config = Config(os.path.join(tree, "alembic.ini"))
-            config.set_main_option("script_location", os.path.join(tree, "migrations"))
+            config.set_main_option(
+                "script_location", f"{tree}/migrations".replace("%", "%%")
+            )
 
             engine = create_configured_engine(db_path)
             try:
@@ -2413,6 +2724,50 @@ def test_the_standalone_engine_refuses_a_broken_foreign_key_too():
             f"the broken migration was accepted:\nstdout: {result.stdout}"
         )
         assert "introduced dangling foreign keys" in result.stderr, result.stderr
+
+
+def test_a_rebuild_that_renumbers_foreign_keys_is_judged_by_the_column():
+    """A dangling row keeps its identity when a rebuild renumbers its key.
+
+    SQLite numbers a table's foreign keys by the order they are written in, and
+    a batch rebuild writes them in any order (0080 does so to ``picture``). A
+    row that dangled before the run must not count as new for that, or its
+    library is refused on some starts and opens on others. Nor may a row the
+    run did break pass for the old one because its key took over the number.
+    """
+    with tempfile.TemporaryDirectory() as tmp:
+        kept_path = os.path.join(tmp, "kept.db")
+        _database_at_head_with_a_character_in_a_project(kept_path)
+        with contextlib.closing(sqlite3.connect(kept_path)) as conn:
+            conn.execute(
+                "CREATE TABLE two_keys (id INTEGER PRIMARY KEY,"
+                " first_id REFERENCES project(id), second_id REFERENCES project(id))"
+            )
+            conn.execute("INSERT INTO two_keys VALUES (1, 7, 1)")
+            conn.commit()
+            before = conn.execute("PRAGMA foreign_key_check").fetchall()
+        broken_path = os.path.join(tmp, "broken.db")
+        shutil.copyfile(kept_path, broken_path)
+        with contextlib.closing(sqlite3.connect(broken_path)) as conn:
+            conn.execute("UPDATE two_keys SET id = 2")
+            conn.commit()
+
+        with _migration_tree_with(_RENUMBERING_MIGRATION) as tree:
+            kept, broken = (
+                run_alembic(["upgrade", "head"], f"sqlite:///{path}", tree)
+                for path in (kept_path, broken_path)
+            )
+
+        assert kept.returncode == 0, (
+            f"refused for a row the run did not break:\n{kept.stderr}"
+        )
+        with contextlib.closing(sqlite3.connect(kept_path)) as conn:
+            after = conn.execute("PRAGMA foreign_key_check").fetchall()
+        assert [row[:3] for row in after] == [row[:3] for row in before]
+        assert after != before, "the key must be renumbered to test anything"
+
+        assert broken.returncode != 0, "a row the run broke passed for the old one"
+        assert "introduced dangling foreign keys (1 rows)" in broken.stderr
 
 
 def _scope_triggers(conn):
@@ -2560,6 +2915,7 @@ def test_the_models_declare_autoincrement_on_every_rowid_table():
 # Columns migrations after 0156 add. The 0156 test leaves exactly these out of
 # its comparison, so a column the rebuild itself added would still fail it.
 _COLUMNS_ADDED_AFTER_0156 = {
+    ("picture", "vanished_at"),
     ("reference_folder", "mount_points"),
     ("user", "stack_cover_order"),
 }
@@ -2616,7 +2972,11 @@ def _schema_and_rows(conn, known=None):
             t: repr(
                 conn.execute(
                     "SELECT rowid, "
-                    + ", ".join(f'"{col[1]}"' for col in columns[t])
+                    + ", ".join(
+                        f'"{col[1]}"'
+                        for col in columns[t]
+                        if (t, col[1]) not in _VALUES_RESET_AFTER_0156
+                    )
                     + f' FROM "{t}" ORDER BY rowid'
                 ).fetchall()
             )
@@ -2629,10 +2989,24 @@ def _schema_and_rows(conn, known=None):
 # add columns in parallel do not all edit the set literal above.
 _COLUMNS_ADDED_AFTER_0156 |= {("user", "show_set_tabs")}
 _COLUMNS_ADDED_AFTER_0156 |= {("face", "detail_bbox")}
+_COLUMNS_ADDED_AFTER_0156 |= {("library_settings", "tagger_adds_to_captions")}
+_COLUMNS_ADDED_AFTER_0156 |= {("user", "undesired_tags")}
+_COLUMNS_ADDED_AFTER_0156 |= {
+    ("tag", "source"),
+    ("tag_suggestion", "removed_tag_source"),
+}
+_COLUMNS_ADDED_AFTER_0156 |= {("character_reference_member", "is_centre")}
+_COLUMNS_ADDED_AFTER_0156 |= {("face", "frame_ms")}
 
 # Indexes and triggers a later migration puts on a table 0156 rebuilt, by name.
 _DEPENDENTS_ADDED_AFTER_0156 = {"trg_picturestack_drop_when_empty"}
 _DEPENDENTS_ADDED_AFTER_0156 |= {"ix_picture_unscored"}
+
+# Columns whose values a data-only migration after 0156 clears, so that a
+# finder computes them again. The 0156 test leaves their values out of its row
+# comparison; their schema is still compared. Each migration adds its columns
+# on a line of its own, beside its own test.
+_VALUES_RESET_AFTER_0156: set[tuple[str, str]] = set()
 
 
 def test_0156_stops_a_populated_library_reusing_deleted_ids():
@@ -2790,6 +3164,146 @@ def test_0158_clears_the_thumbnail_of_a_turned_tiff_only():
             "unread.tif": kept,
             "turned.jpg": kept,
         }
+
+
+_PICTURE_DATA_0177_CLEARS = dict(
+    thumbnail_width=256,
+    thumbnail_height=192,
+    square_crop_x=32,
+    square_crop_y=0,
+    square_crop_side=192,
+    colour_shares="[1.0]",
+    image_embedding=b"\x01\x02",
+    aesthetic_score=0.5,
+    perceptual_hash="ab" * 8,
+    size_bin_index=7,
+    text_score=0.25,
+    ocr_text="EXIT",
+    ocr_words="[]",
+    smart_score=3.5,
+)
+_QUALITY_0177_CLEARS = dict(
+    sharpness=0.1,
+    edge_density=0.2,
+    contrast=0.3,
+    brightness=0.4,
+    noise_level=0.5,
+    colorfulness=0.0,
+    luminance_entropy=0.7,
+    dominant_hue=0.8,
+)
+
+
+def test_0177_clears_what_was_read_from_a_16_bit_grey_picture_only():
+    """Only a 16-bit grey PNG or TIFF loses the thumbnail, embedding, scores,
+    read text and quality metrics read from its pixels. Every other picture
+    keeps them, and so does a file that is missing or damaged. Descriptions and
+    tags stay.
+    """
+    with tempfile.TemporaryDirectory() as tmp, tempfile.TemporaryDirectory() as ref:
+        db_path = os.path.join(tmp, "vault.db")
+        db_url = f"sqlite:///{db_path}"
+        up = run_alembic(["upgrade", "head"], db_url, MIGRATIONS_DIR)
+        assert up.returncode == 0, up.stderr
+
+        grey_16 = Image.fromarray(np.full((4, 6), 30000, dtype=np.uint16))
+        big_endian = Image.fromarray(np.full((4, 6), 30000, dtype=">u2"))
+        in_reference_folder = os.path.join(ref, "scan.tif")
+        cleared = {
+            "grey16.png": ("PNG", grey_16),
+            "grey16.tiff": ("TIFF", big_endian),
+            in_reference_folder: ("TIF", grey_16),
+        }
+        kept = {
+            "grey8.png": ("PNG", Image.new("L", (6, 4), 90)),
+            "grey8.tiff": ("TIFF", Image.new("L", (6, 4), 90)),
+            "colour.png": ("PNG", Image.new("RGB", (6, 4), "red")),
+            "photo.jpg": ("JPEG", Image.new("L", (6, 4), 90)),
+            "missing.png": ("PNG", None),
+            "damaged.png": ("PNG", None),
+        }
+        with contextlib.closing(sqlite3.connect(db_path)) as conn:
+            for path, (fmt, img) in (cleared | kept).items():
+                if img is not None:
+                    img.save(os.path.join(tmp, path))
+                insert_minimal_row(
+                    conn,
+                    "picture",
+                    file_path=path,
+                    format=fmt,
+                    description="A grey hill.",
+                    **_PICTURE_DATA_0177_CLEARS,
+                )
+                (picture_id,) = conn.execute(
+                    "SELECT id FROM picture WHERE file_path = ?", (path,)
+                ).fetchone()
+                insert_minimal_row(
+                    conn, "quality", picture_id=picture_id, **_QUALITY_0177_CLEARS
+                )
+                insert_minimal_row(conn, "tag", picture_id=picture_id, tag="hill")
+            conn.execute(
+                "UPDATE alembic_version SET version_num = '0176_add_character_reference_centre'"
+            )
+            conn.commit()
+        with open(os.path.join(tmp, "damaged.png"), "wb") as handle:
+            handle.write(b"\x89PNG\r\n\x1a\n and nothing more")
+
+        up = run_alembic(["upgrade", "head"], db_url, MIGRATIONS_DIR)
+        assert up.returncode == 0, up.stderr
+
+        columns = [f"picture.{c}" for c in _PICTURE_DATA_0177_CLEARS]
+        columns += [f"quality.{c}" for c in _QUALITY_0177_CLEARS]
+        with contextlib.closing(sqlite3.connect(db_path)) as conn:
+            rows = {
+                row[0]: row[1:]
+                for row in conn.execute(
+                    "SELECT picture.file_path, picture.description, tag.tag, "
+                    + ", ".join(columns)
+                    + " FROM picture JOIN tag ON tag.picture_id = picture.id"
+                    " JOIN quality ON quality.picture_id = picture.id"
+                )
+            }
+        as_seeded = (
+            *_PICTURE_DATA_0177_CLEARS.values(),
+            *_QUALITY_0177_CLEARS.values(),
+        )
+        assert rows == {
+            path: ("A grey hill.", "hill")
+            + ((None,) * len(columns) if path in cleared else as_seeded)
+            for path in cleared | kept
+        }
+
+
+def test_0177_does_not_open_a_picture_scored_as_having_colour():
+    """A colour score above zero rules a file out, so a library of colour PNGs
+    is not read through at start-up. The file here is damaged: opening it
+    would log a warning.
+    """
+    with tempfile.TemporaryDirectory() as tmp:
+        db_path = os.path.join(tmp, "vault.db")
+        db_url = f"sqlite:///{db_path}"
+        up = run_alembic(["upgrade", "head"], db_url, MIGRATIONS_DIR)
+        assert up.returncode == 0, up.stderr
+        with contextlib.closing(sqlite3.connect(db_path)) as conn:
+            for path, colour in (("colour.png", 0.4), ("grey.png", 0.0)):
+                with open(os.path.join(tmp, path), "wb") as handle:
+                    handle.write(b"not a png")
+                insert_minimal_row(conn, "picture", file_path=path, format="PNG")
+                (picture_id,) = conn.execute(
+                    "SELECT id FROM picture WHERE file_path = ?", (path,)
+                ).fetchone()
+                insert_minimal_row(
+                    conn, "quality", picture_id=picture_id, colorfulness=colour
+                )
+            conn.execute(
+                "UPDATE alembic_version SET version_num = '0176_add_character_reference_centre'"
+            )
+            conn.commit()
+
+        up = run_alembic(["upgrade", "head"], db_url, MIGRATIONS_DIR)
+        assert up.returncode == 0, up.stderr
+        assert "grey.png" in up.stderr
+        assert "colour.png" not in up.stderr
 
 
 _REVISION_BEFORE_BOX_TURN = "0163_add_face_detail_bbox"
@@ -2958,6 +3472,49 @@ def test_0164_deletes_the_segment_boxes_of_a_rotated_picture():
         assert _segment_boxes(db_path) == {"kept.jpg": box}
 
 
+# 0173 clears the text score of every fixture picture that scored 0.
+_VALUES_RESET_AFTER_0156 |= {("picture", "text_score")}
+
+
+def test_0173_scores_text_again_only_where_it_scored_zero():
+    """A text score of exactly 0 goes back to NULL, which the text score finder
+    selects; a failed score, a positive one and an unscored picture keep theirs.
+    """
+    with tempfile.TemporaryDirectory() as tmp:
+        db_path = os.path.join(tmp, "vault.db")
+        db_url = f"sqlite:///{db_path}"
+        up = run_alembic(["upgrade", "head"], db_url, MIGRATIONS_DIR)
+        assert up.returncode == 0, up.stderr
+
+        seeded = {
+            "page.png": 0.0,
+            "failed.png": -1.0,
+            "sign.jpg": 0.4,
+            "faint.jpg": 0.0001,
+            "unscored.jpg": None,
+        }
+        with contextlib.closing(sqlite3.connect(db_path)) as conn:
+            for path, score in seeded.items():
+                insert_minimal_row(conn, "picture", file_path=path, text_score=score)
+            conn.execute(
+                "UPDATE alembic_version SET version_num = '0172_update_saved_freckle_rules'"
+            )
+            conn.commit()
+
+        up = run_alembic(["upgrade", "head"], db_url, MIGRATIONS_DIR)
+        assert up.returncode == 0, up.stderr
+
+        with contextlib.closing(sqlite3.connect(db_path)) as conn:
+            scores = dict(conn.execute("SELECT file_path, text_score FROM picture"))
+        assert scores == {
+            "page.png": None,
+            "failed.png": -1.0,
+            "sign.jpg": 0.4,
+            "faint.jpg": 0.0001,
+            "unscored.jpg": None,
+        }
+
+
 def test_0165_clears_every_stored_metadata_hash():
     """The hash leaves out the columns PixlStash recalculates, so a hash stored
     before 0165 is cleared and computed again with the current skip set."""
@@ -2983,3 +3540,324 @@ def test_0165_clears_every_stored_metadata_hash():
         with contextlib.closing(sqlite3.connect(db_path)) as conn:
             stored = conn.execute("SELECT metadata_hash FROM picture").fetchall()
         assert stored == [(None,)]
+
+
+def _freckle_layer_json(draw):
+    """A saved freckle layer around a drawing rule, complete enough for apply.check_layer."""
+    from pixlstash.skin_detail import (
+        apply as A,
+        layers as L,
+    )  # heavy: the face model loads on import
+
+    return json.dumps(
+        dict(
+            kind="freckles",
+            schema=A.LAYER_SCHEMA,
+            draw=draw,
+            seeds={"nose": 1, "face": 2, "face_thin": 3, "map_thin": 4},
+            map={"sha256": "test-sha", "master_blur_map_px": 1.0},
+            **L.FRECKLE_PRESETS["subtle"],
+        )
+    )
+
+
+def test_0172_brings_a_saved_freckle_rule_to_the_one_without_nose_rules():
+    """A freckle layer saved with the nose rules (nose_fit, underside, part_share, the old density) is rewritten
+    to today's shape and draws again, keeping its own by_skin. A layer already in today's shape, a mole layer
+    and a row that is not JSON are left as they were."""
+    from pixlstash.skin_detail import (
+        apply as A,
+        layers as L,
+    )  # heavy: the face model loads on import
+
+    today = L.default_rule("freckles")
+    old = copy.deepcopy(today)
+    del old["by_skin"]
+    old["nose_fit"] = {
+        "density": {"bridge": 1.05, "tip": 1.0},
+        "size": {"bridge": 1.18, "tip": 1.0},
+        "by_skin": 0.8,
+    }
+    old["underside"] = {"density": 0.59, "share": 0.52}
+    parts = old["nose_scatter"].pop("parts")
+    old["nose_scatter"]["part_share"] = {p: 1.0 for p in parts}
+    del old["measured"]["density"]["regular_mm"]
+    old["measured"]["density"]["coef"] = [
+        c + 0.1 for c in old["measured"]["density"]["coef"]
+    ]
+    with pytest.raises(ValueError, match="not shaped like"):
+        A.check_layer(json.loads(_freckle_layer_json(old)))
+
+    kept = {
+        "current": ("freckles", _freckle_layer_json(today)),
+        "moles": ("moles", json.dumps({"kind": "moles", "moles": []})),
+        "broken": ("freckles", "not json"),
+    }
+    with tempfile.TemporaryDirectory() as tmp:
+        db_path = os.path.join(tmp, "vault.db")
+        db_url = f"sqlite:///{db_path}"
+        up = run_alembic(["upgrade", "head"], db_url, MIGRATIONS_DIR)
+        assert up.returncode == 0, up.stderr
+
+        with contextlib.closing(sqlite3.connect(db_path)) as conn:
+            insert_minimal_row(
+                conn,
+                "skin_detail_layer",
+                name="old",
+                kind="freckles",
+                layer_json=_freckle_layer_json(old),
+            )
+            for name, (kind, text) in kept.items():
+                insert_minimal_row(
+                    conn, "skin_detail_layer", name=name, kind=kind, layer_json=text
+                )
+            conn.execute(
+                "UPDATE alembic_version "
+                "SET version_num = '0171_add_tagger_adds_to_captions'"
+            )
+            conn.commit()
+
+        up = run_alembic(["upgrade", "head"], db_url, MIGRATIONS_DIR)
+        assert up.returncode == 0, up.stderr
+
+        with contextlib.closing(sqlite3.connect(db_path)) as conn:
+            rows = dict(conn.execute("SELECT name, layer_json FROM skin_detail_layer"))
+
+    layer = json.loads(rows.pop("old"))
+    A.check_layer(layer)
+    assert layer["draw"]["by_skin"] == 0.8
+    assert "nose_fit" not in layer["draw"] and "underside" not in layer["draw"]
+    assert layer["draw"]["nose_scatter"]["parts"] == parts
+    assert layer["draw"]["measured"]["density"] == today["measured"]["density"]
+    assert rows == {name: text for name, (_, text) in kept.items()}
+
+
+def test_0174_adds_tag_source_to_a_populated_vault():
+    """The columns arrive with every existing tag as NULL (no backfill), the
+    downgrade drops them, and a re-run is a no-op."""
+    previous = "0173_add_undesired_tags"
+
+    def present_columns(conn, table="tag"):
+        return {row[1] for row in conn.execute(f"PRAGMA table_info({table})")}
+
+    with tempfile.TemporaryDirectory() as tmp:
+        db_path = os.path.join(tmp, "vault.db")
+        db_url = f"sqlite:///{db_path}"
+        up = run_alembic(["upgrade", "head"], db_url, MIGRATIONS_DIR)
+        assert up.returncode == 0, up.stderr
+        down = run_alembic(["downgrade", previous], db_url, MIGRATIONS_DIR)
+        assert down.returncode == 0, down.stderr
+        with contextlib.closing(sqlite3.connect(db_path)) as conn:
+            assert "source" not in present_columns(conn)
+            assert "removed_tag_source" not in present_columns(conn, "tag_suggestion")
+            insert_minimal_row(conn, "picture", id=1, file_path="tagged.png")
+            insert_minimal_row(conn, "tag", picture_id=1, tag="typed")
+            conn.commit()
+
+        up = run_alembic(["upgrade", "head"], db_url, MIGRATIONS_DIR)
+        assert up.returncode == 0, up.stderr
+        with contextlib.closing(sqlite3.connect(db_path)) as conn:
+            assert conn.execute("SELECT tag, source FROM tag").fetchall() == [
+                ("typed", None)
+            ]
+            assert "removed_tag_source" in present_columns(conn, "tag_suggestion")
+            conn.execute("UPDATE alembic_version SET version_num = ?", (previous,))
+            conn.commit()
+        again = run_alembic(["upgrade", "head"], db_url, MIGRATIONS_DIR)
+        assert again.returncode == 0, again.stderr
+
+
+def test_0176_adds_reference_centre_to_a_populated_vault():
+    """Every saved reference member arrives as no centre, the downgrade drops
+    the column with the rows kept, and a re-run is a no-op."""
+    previous = "0175_add_picture_vanished_at"
+
+    def present_columns(conn):
+        return {
+            row[1]
+            for row in conn.execute("PRAGMA table_info(character_reference_member)")
+        }
+
+    with tempfile.TemporaryDirectory() as tmp:
+        db_path = os.path.join(tmp, "vault.db")
+        db_url = f"sqlite:///{db_path}"
+        up = run_alembic(["upgrade", "head"], db_url, MIGRATIONS_DIR)
+        assert up.returncode == 0, up.stderr
+        down = run_alembic(["downgrade", previous], db_url, MIGRATIONS_DIR)
+        assert down.returncode == 0, down.stderr
+        with contextlib.closing(sqlite3.connect(db_path)) as conn:
+            assert "is_centre" not in present_columns(conn)
+            insert_minimal_row(conn, "character", id=1, name="Ida")
+            insert_minimal_row(
+                conn, "character_reference_member", character_id=1, picture_id=5
+            )
+            conn.commit()
+
+        up = run_alembic(["upgrade", "head"], db_url, MIGRATIONS_DIR)
+        assert up.returncode == 0, up.stderr
+        with contextlib.closing(sqlite3.connect(db_path)) as conn:
+            assert conn.execute(
+                "SELECT picture_id, is_centre FROM character_reference_member"
+            ).fetchall() == [(5, 0)]
+            conn.execute("UPDATE alembic_version SET version_num = ?", (previous,))
+            conn.commit()
+        again = run_alembic(["upgrade", "head"], db_url, MIGRATIONS_DIR)
+        assert again.returncode == 0, again.stderr
+
+
+# 0178 hands back the fixture's pictures, none of which was ever scanned.
+_VALUES_RESET_AFTER_0156 |= {
+    ("picture", "comfyui_models"),
+    ("picture", "workflow_hash_version"),
+}
+
+
+def test_0178_hands_back_a_filed_picture_whose_generation_columns_are_empty():
+    """An A1111 picture was filed on its recipe with no prompt, model or LoRA
+    stored. It is re-offered. One with any of the three stored, and one filed
+    on no recipe, keep both markers."""
+    with tempfile.TemporaryDirectory() as tmp:
+        db_path = os.path.join(tmp, "vault.db")
+        db_url = f"sqlite:///{db_path}"
+        up = run_alembic(["upgrade", "head"], db_url, MIGRATIONS_DIR)
+        assert up.returncode == 0, up.stderr
+
+        scanned = dict(
+            workflow_hash_version="v2", comfyui_models="[]", comfyui_loras="[]"
+        )
+        with contextlib.closing(sqlite3.connect(db_path)) as conn:
+            insert_minimal_row(
+                conn,
+                "picture",
+                file_path="a1111.png",
+                workflow_instance_hash="a" * 64,
+                **scanned,
+            )
+            insert_minimal_row(
+                conn,
+                "picture",
+                file_path="prompted.png",
+                workflow_instance_hash="b" * 64,
+                comfyui_positive_prompt="a castle",
+                **scanned,
+            )
+            insert_minimal_row(
+                conn,
+                "picture",
+                file_path="lora-only.png",
+                workflow_instance_hash="c" * 64,
+                **{**scanned, "comfyui_loras": '["example-style.safetensors"]'},
+            )
+            insert_minimal_row(conn, "picture", file_path="photo.jpg", **scanned)
+            conn.execute(
+                "UPDATE alembic_version SET version_num = '0177_rebuild_16_bit_grey_picture_data'"
+            )
+            conn.commit()
+
+        up = run_alembic(["upgrade", "head"], db_url, MIGRATIONS_DIR)
+        assert up.returncode == 0, up.stderr
+
+        with contextlib.closing(sqlite3.connect(db_path)) as conn:
+            rows = {
+                row[0]: row[1:]
+                for row in conn.execute(
+                    "SELECT file_path, workflow_hash_version, comfyui_models "
+                    "FROM picture"
+                )
+            }
+        assert rows == {
+            "a1111.png": (None, None),
+            "prompted.png": ("v2", "[]"),
+            "lora-only.png": ("v2", "[]"),
+            "photo.jpg": ("v2", "[]"),
+        }
+
+
+def test_0178_hands_back_a_never_scanned_picture_whose_columns_are_empty():
+    """A picture checked once without a hub has empty generation columns and
+    no scan marker. With a hub, the scan skips columns that are not NULL, so
+    its models and prompt were never read; 0178 clears them. A picture scanned
+    on no recipe, such as a photo, keeps both markers."""
+    with tempfile.TemporaryDirectory() as tmp:
+        db_path = os.path.join(tmp, "vault.db")
+        db_url = f"sqlite:///{db_path}"
+        up = run_alembic(["upgrade", "head"], db_url, MIGRATIONS_DIR)
+        assert up.returncode == 0, up.stderr
+
+        empty = dict(comfyui_models="[]", comfyui_loras="[]")
+        with contextlib.closing(sqlite3.connect(db_path)) as conn:
+            insert_minimal_row(
+                conn,
+                "picture",
+                file_path="a1111.png",
+                workflow_hash_version=None,
+                **empty,
+            )
+            insert_minimal_row(
+                conn,
+                "picture",
+                file_path="prompted.png",
+                workflow_hash_version=None,
+                comfyui_positive_prompt="a castle",
+                **empty,
+            )
+            insert_minimal_row(
+                conn,
+                "picture",
+                file_path="photo.jpg",
+                workflow_hash_version="v2",
+                **empty,
+            )
+            conn.execute(
+                "UPDATE alembic_version SET version_num = '0177_rebuild_16_bit_grey_picture_data'"
+            )
+            conn.commit()
+
+        up = run_alembic(["upgrade", "head"], db_url, MIGRATIONS_DIR)
+        assert up.returncode == 0, up.stderr
+
+        with contextlib.closing(sqlite3.connect(db_path)) as conn:
+            rows = {
+                row[0]: row[1:]
+                for row in conn.execute(
+                    "SELECT file_path, workflow_hash_version, comfyui_models "
+                    "FROM picture"
+                )
+            }
+        assert rows == {
+            "a1111.png": (None, None),
+            "prompted.png": (None, "[]"),
+            "photo.jpg": ("v2", "[]"),
+        }
+
+
+def test_0179_adds_the_frame_time_empty_and_keeps_every_face():
+    """A library from before the column gets it empty, and each face keeps its
+    frame number."""
+    with tempfile.TemporaryDirectory() as tmp:
+        db_path = os.path.join(tmp, "vault.db")
+        db_url = f"sqlite:///{db_path}"
+        up = run_alembic(["upgrade", "head"], db_url, MIGRATIONS_DIR)
+        assert up.returncode == 0, up.stderr
+
+        with contextlib.closing(sqlite3.connect(db_path)) as conn:
+            conn.execute("ALTER TABLE face DROP COLUMN frame_ms")
+            conn.execute(
+                "UPDATE alembic_version SET version_num = "
+                "'0178_rescan_a1111_pictures_for_their_models'"
+            )
+            insert_minimal_row(conn, "picture", id=1, file_path="clip.mp4")
+            for frame in (0, 10, 20):
+                insert_minimal_row(
+                    conn, "face", picture_id=1, frame_index=frame, face_index=0
+                )
+            conn.commit()
+
+        up = run_alembic(["upgrade", "head"], db_url, MIGRATIONS_DIR)
+        assert up.returncode == 0, up.stderr
+
+        with contextlib.closing(sqlite3.connect(db_path)) as conn:
+            rows = conn.execute(
+                "SELECT frame_index, frame_ms FROM face ORDER BY frame_index"
+            ).fetchall()
+        assert rows == [(0, None), (10, None), (20, None)]

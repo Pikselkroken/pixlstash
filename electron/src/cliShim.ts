@@ -73,6 +73,30 @@ function cmdQuote(value: string): string {
 }
 
 /**
+ * A batch file that runs *command* and passes its exit status on.
+ *
+ * cmd reads a batch file in the console's code page, not as UTF-8, so a path
+ * holding a letter outside ASCII (a user folder named `Jørn`) would name a
+ * folder that does not exist. Such a file switches the console to UTF-8 before
+ * the first of those letters is read. A code page belongs to the console and
+ * outlives `setlocal`, so the old one is put back afterwards; `chcp` words its
+ * answer in the display language, and some of them end it with a dot.
+ */
+function cmdScript(command: string, setup: readonly string[] = []): string {
+  const body = /^[\x20-\x7e]*$/.test(command)
+    ? [command, 'exit /b %ERRORLEVEL%']
+    : [
+        `for /f "tokens=2 delims=:." %%a in ('chcp') do set "PIXLSTASH_CODE_PAGE=%%a"`,
+        'chcp 65001 >nul',
+        command,
+        'set "PIXLSTASH_EXIT=%ERRORLEVEL%"',
+        'chcp %PIXLSTASH_CODE_PAGE% >nul',
+        'exit /b %PIXLSTASH_EXIT%',
+      ];
+  return ['@echo off', `REM ${MARKER}`, 'setlocal', ...setup, ...body, ''].join('\r\n');
+}
+
+/**
  * The shim's contents: forward to the CLI, keeping the caller's exit status.
  *
  * POSIX `exec`s the app's own launcher with the `cli` marker, replacing the
@@ -93,15 +117,9 @@ export function shimScript(launcher: string, windowsHub?: string): string {
   if (windowsHub === undefined) {
     return `#!/bin/sh\n# ${MARKER}\nexec ${shQuote(launcher)} cli "$@"\n`;
   }
-  return [
-    '@echo off',
-    `REM ${MARKER}`,
-    'setlocal',
+  return cmdScript(`${cmdQuote(launcher)} -m pixlstash.cli --hub ${cmdQuote(windowsHub)} %*`, [
     'set "PIXLSTASH_CLI_COMMAND=pixlstash"',
-    `${cmdQuote(launcher)} -m pixlstash.cli --hub ${cmdQuote(windowsHub)} %*`,
-    'exit /b %ERRORLEVEL%',
-    '',
-  ].join('\r\n');
+  ]);
 }
 
 /**
@@ -132,14 +150,9 @@ export function mcpShimScript(
       `exec ${shQuote(launcher)} mcp --server-config ${shQuote(serverConfig)} "$@"\n`
     );
   }
-  return [
-    '@echo off',
-    `REM ${MARKER}`,
-    'setlocal',
+  return cmdScript(
     `${cmdQuote(windowsPython)} -m pixlstash.mcp_server --server-config ${cmdQuote(serverConfig)} %*`,
-    'exit /b %ERRORLEVEL%',
-    '',
-  ].join('\r\n');
+  );
 }
 
 /**
@@ -326,14 +339,18 @@ export function pathWithout(value: string, dir: string): string | null {
  *   instead: `HKCU\Environment` always exists for a signed-in user, which makes
  *   a non-zero exit unambiguously a failure and an absent `Path` row
  *   unambiguously an absent value.
- * - reg.exe writes a pipe in the console's OEM code page and we decode it as
- *   UTF-8, so a PATH holding `Ø` would come back as a replacement character and
- *   writing it back would corrupt the value. Every byte of a Windows PATH we
- *   could safely round-trip is printable ASCII; anything else means the decode
- *   is not trustworthy and the right move is to touch nothing.
+ * - reg.exe writes a pipe in its console's code page, and a letter that page
+ *   lacks comes out as a plain `?` or a look-alike, which nothing afterwards can
+ *   tell from the real value. So it runs in a hidden console of its own that is
+ *   switched to UTF-8 first. A failed switch fails the whole command, and text
+ *   that still does not decode means the right move is to touch nothing.
  */
 function readUserPath(): { name?: string; kind?: string; value?: string; ownedDir?: string } | null {
-  const reg = spawnSync('reg', ['query', USER_ENV_KEY], { encoding: 'utf8', windowsHide: true });
+  const reg = spawnSync('cmd', ['/d', '/s', '/c', `"chcp 65001 >nul && reg query ${USER_ENV_KEY}"`], {
+    encoding: 'utf8',
+    windowsHide: true,
+    windowsVerbatimArguments: true,
+  });
   if (reg.error) throw reg.error;
   if (reg.status !== 0) {
     throw new Error(`reg query ${USER_ENV_KEY} exited ${reg.status}: ${reg.stderr}`);
@@ -341,13 +358,13 @@ function readUserPath(): { name?: string; kind?: string; value?: string; ownedDi
   const m = reg.stdout.match(/^\s*(Path)\s+(REG_\w+)\s+(.*)$/im);
   const ownership = reg.stdout.match(new RegExp(`^\\s*${PATH_OWNERSHIP_VALUE}\\s+REG_\\w+\\s+(.*)$`, 'im'));
   const ownedDir = ownership?.[1].trimEnd();
-  if (ownedDir && /[^\x20-\x7e]/.test(ownedDir)) {
-    throw new Error('the PixlStash PATH ownership record did not decode as ASCII; refusing to rewrite it');
+  if (ownedDir?.includes('\ufffd')) {
+    throw new Error('the PixlStash PATH ownership record did not decode as UTF-8; refusing to rewrite it');
   }
   if (!m) return ownedDir ? { ownedDir } : null;
   const value = m[3].trimEnd();
-  if (/[^\x20-\x7e]/.test(value)) {
-    throw new Error('the user PATH did not decode as ASCII; refusing to rewrite it');
+  if (value.includes('\ufffd')) {
+    throw new Error('the user PATH did not decode as UTF-8; refusing to rewrite it');
   }
   return { name: m[1], kind: m[2], value, ownedDir };
 }

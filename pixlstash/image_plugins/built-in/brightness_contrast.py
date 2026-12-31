@@ -18,6 +18,8 @@ class BrightnessContrastPlugin(ImagePlugin):
     models = []
     supports_images = True
     supports_videos = True
+    supports_animation = True
+    transparency = "restore"
 
     def parameter_schema(self) -> list[dict[str, Any]]:
         return [
