@@ -25,6 +25,7 @@ from sqlalchemy import (
 )
 from sqlalchemy.orm import load_only
 from sqlmodel import Session, select
+from starlette.concurrency import run_in_threadpool
 
 from pixlstash.db_models import (
     Character,
@@ -306,7 +307,8 @@ def register_routes(router, server):
             thumb_path = ImageUtils.derived_media_path(
                 vault.image_root, file_path, "shared-thumbnail"
             )
-            existing = thumb_path if os.path.isfile(thumb_path or "") else None
+            stored = await run_in_threadpool(os.path.isfile, thumb_path or "")
+            existing = thumb_path if stored else None
         else:
             thumb_path = ImageUtils.get_thumbnail_path(vault.image_root, file_path)
             existing = ImageUtils.find_thumbnail(vault.image_root, file_path)
