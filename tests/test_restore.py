@@ -60,6 +60,7 @@ from pixlstash.services import snapshot_service as snapshot_service_module
 from pixlstash.services.snapshot_service import GFS_KEEP_OPPORTUNISTIC
 from pixlstash.task_runner import TaskRunner
 from pixlstash.tasks.base_task import BaseTask
+from pixlstash.tasks.base_task_finder import BaseTaskFinder
 from pixlstash.utils.snapshot_compression import (
     compress_snapshot,
     materialize_snapshot,
@@ -674,6 +675,62 @@ def test_full_restore_is_refused_while_a_task_does_not_stop(
     try:
         with pytest.raises(RuntimeError, match="still running"):
             server.vault.restore_service.restore_full(cp.id)
+        assert planner.is_running()
+    finally:
+        task.release.set()
+        planner.stop()
+
+    assert later in _live_picture_paths(server)
+
+
+class _SlowToQueueTask(BaseTask):
+    """A task that is slow to queue, the way tagging loads its model first."""
+
+    def __init__(self):
+        super().__init__(task_type="TagTask")
+        self.queueing = threading.Event()
+        self.release = threading.Event()
+
+    def on_queued(self):
+        self.queueing.set()
+        self.release.wait(120)
+
+    def _run_task(self):
+        return None
+
+
+class _OneTaskFinder(BaseTaskFinder):
+    def __init__(self, task):
+        super().__init__()
+        self._tasks = [task]
+
+    def finder_name(self):
+        return "OneTaskFinder"
+
+    def find_task(self):
+        return self._tasks.pop() if self._tasks else None
+
+
+def test_full_restore_is_refused_while_a_task_is_still_being_queued(
+    server, task_runner, monkeypatch
+):
+    """A task the planner is handing over is in no queue yet, so cancelling the
+    queues misses it and it would run on the restored library. The restore
+    refuses, and background work goes on when the task is queued."""
+    cp, later = _snapshot_then_add_a_later_picture(server, "queueing")
+    task = _SlowToQueueTask()
+    planner = WorkPlanner(task_runner=task_runner, task_finders=[_OneTaskFinder(task)])
+    task_runner.add_task_complete_callback(planner.on_task_complete)
+    monkeypatch.setattr(server.vault, "_work_planner", planner)
+    monkeypatch.setattr(full_restore_module, "_RUNNING_TASKS_STOP_S", 0.3)
+    planner.start()
+    try:
+        assert task.queueing.wait(5)
+        with pytest.raises(RuntimeError, match="still starting a task"):
+            server.vault.restore_service.restore_full(cp.id)
+        assert planner.is_running()
+        task.release.set()
+        assert task._done_event.wait(5), "the task it was starting never ran"
         assert planner.is_running()
     finally:
         task.release.set()
@@ -2152,6 +2209,62 @@ def test_restore_resource_picture_replaces_dependents(server):
     assert len(other_faces) == 1, (
         "Face on unrelated picture must survive a picture-scoped restore"
     )
+
+
+def test_restore_gives_a_video_face_its_frame_back(server, tmp_path):
+    """A face's frame time comes back with it. A snapshot from before
+    ``face.frame_ms`` has none, and its faces keep their frame numbers."""
+    _create_file(server, "video_face.jpg")
+    pic = _add_picture(server, filename="video_face.jpg")
+
+    def _add_faces(session):
+        for frame_index, frame_ms in ((0, None), (10, 1700.0)):
+            session.add(
+                Face(
+                    picture_id=pic.id,
+                    frame_index=frame_index,
+                    frame_ms=frame_ms,
+                    face_index=0,
+                )
+            )
+        session.commit()
+
+    server.vault.db.run_task(_add_faces)
+    cp = server.vault.snapshot_service.create_snapshot("MANUAL")
+
+    def _restored() -> list:
+        def _drop(session):
+            session.exec(delete(Face).where(Face.picture_id == pic.id))
+            session.commit()
+
+        server.vault.db.run_task(_drop)
+        report = server.vault.restore_service.restore_resource(cp.id, "picture", pic.id)
+        assert not report.errors, f"restore_resource errors: {report.errors}"
+        return server.vault.db.run_immediate_read_task(
+            lambda session: [
+                tuple(row)
+                for row in session.exec(
+                    select(Face.frame_index, Face.frame_ms)
+                    .where(Face.picture_id == pic.id)
+                    .order_by(Face.frame_index)
+                ).all()
+            ]
+        )
+
+    assert _restored() == [(0, None), (10, 1700.0)]
+
+    archive = os.path.join(server.vault.image_root, cp.relative_path)
+    plain = str(tmp_path / "older.sqlite")
+    materialize_snapshot(archive, plain)
+    with closing(sqlite3.connect(plain)) as conn:
+        conn.execute("ALTER TABLE face DROP COLUMN frame_ms")
+        conn.execute(
+            "UPDATE alembic_version SET version_num = '0173_add_undesired_tags'"
+        )
+        conn.commit()
+    compress_snapshot(plain, archive)
+
+    assert _restored() == [(0, None), (10, None)]
 
 
 # ---------------------------------------------------------------------------

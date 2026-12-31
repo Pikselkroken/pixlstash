@@ -59,6 +59,7 @@ import { useTagClipboardStore } from "../../stores/useTagClipboardStore";
 import { useSidebarStore } from "../../stores/useSidebarStore";
 import { useUserPrefsStore } from "../../stores/useUserPrefsStore";
 import { useOperationStore } from "../../stores/useOperationStore";
+import { useLibrariesStore } from "../../stores/useLibrariesStore";
 import { useWsStore } from "../../stores/useWsStore";
 
 enableAutoUnmount(afterEach);
@@ -1140,6 +1141,128 @@ describe("the library's tag list", () => {
     await flush();
 
     expect(optionTexts(wrapper)).toEqual(["zebra1Tab"]);
+  });
+
+  it("offers the tags last added, newest first, when the field is focused empty (#3366)", async () => {
+    window.localStorage.clear();
+    const libraries = useLibrariesStore();
+    libraries.libraries = [{ uuid: "lib-a", name: "A", is_active: true }];
+    const added = ["alpha", "bravo", "charlie", "delta", "echo", "foxtrot", "golf"];
+    // "gone" is on no picture any more; "man" is on this one already.
+    vi.mocked(listTags).mockResolvedValue([
+      ...added.map((tag) => ({ tag, count: 2 })),
+      { tag: "man", count: 5 },
+    ]);
+    const wrapper = await mountTags([1]);
+    const input = wrapper.find(".rail-tags__input");
+    input.element.focus();
+    for (const tag of ["gone", "man", ...added]) {
+      await input.setValue(tag);
+      await input.trigger("keydown", { key: "Enter" });
+      await flush();
+    }
+    input.element.blur();
+    await flush();
+    expect(wrapper.find('[role="listbox"]').exists()).toBe(false);
+
+    input.element.focus();
+    await flush();
+
+    expect(input.attributes("aria-expanded")).toBe("true");
+    expect(wrapper.find('[role="listbox"]').attributes("aria-label")).toBe(
+      "Recent tags",
+    );
+    // Six, newest first; no Tab to take one, so Tab still leaves the field.
+    expect(optionTexts(wrapper)).toEqual([
+      "golf2",
+      "foxtrot2",
+      "echo2",
+      "delta2",
+      "charlie2",
+      "bravo2",
+    ]);
+
+    // Another library keeps its own list.
+    input.element.blur();
+    libraries.libraries = [{ uuid: "lib-b", name: "B", is_active: true }];
+    input.element.focus();
+    await flush();
+    expect(wrapper.find('[role="listbox"]').exists()).toBe(false);
+  });
+
+  it("forgets the arrowed recent tag once it is added", async () => {
+    window.localStorage.clear();
+    const libraries = useLibrariesStore();
+    libraries.libraries = [{ uuid: "lib-a", name: "A", is_active: true }];
+    vi.mocked(listTags).mockResolvedValue([
+      { tag: "alpha", count: 2 },
+      { tag: "bravo", count: 2 },
+    ]);
+    const wrapper = await mountTags([1]);
+    const input = wrapper.find(".rail-tags__input");
+    input.element.focus();
+    for (const tag of ["alpha", "bravo"]) {
+      await input.setValue(tag);
+      await input.trigger("keydown", { key: "Enter" });
+      await flush();
+    }
+    input.element.blur();
+    await flush();
+    input.element.focus();
+    await flush();
+    bulkAddTag.mockClear();
+
+    await input.trigger("keydown", { key: "ArrowDown" });
+    await input.trigger("keydown", { key: "Enter" });
+    await flush();
+    expect(bulkAddTag).toHaveBeenCalledTimes(1);
+
+    // A second Enter on the empty field adds nothing: the arrowed row is gone.
+    await input.trigger("keydown", { key: "Enter" });
+    await flush();
+    expect(bulkAddTag).toHaveBeenCalledTimes(1);
+    expect(input.attributes("aria-activedescendant")).toBeUndefined();
+  });
+
+  it("keeps the arrowed recent tag when an earlier add lands under it", async () => {
+    window.localStorage.clear();
+    const libraries = useLibrariesStore();
+    libraries.libraries = [{ uuid: "lib-a", name: "A", is_active: true }];
+    vi.mocked(listTags).mockResolvedValue(
+      ["alpha", "bravo", "charlie", "delta"].map((tag) => ({ tag, count: 2 })),
+    );
+    const wrapper = await mountTags([1]);
+    const input = wrapper.find(".rail-tags__input");
+    input.element.focus();
+    for (const tag of ["alpha", "bravo", "charlie"]) {
+      await input.setValue(tag);
+      await input.trigger("keydown", { key: "Enter" });
+      await flush();
+    }
+    // "delta" is still being saved while bravo is arrowed to.
+    let saved;
+    bulkAddTag.mockImplementationOnce(
+      () => new Promise((resolve) => (saved = resolve)),
+    );
+    await input.setValue("delta");
+    await input.trigger("keydown", { key: "Enter" });
+    await flush();
+    expect(optionTexts(wrapper)).toEqual(["charlie2", "bravo2", "alpha2"]);
+    await input.trigger("keydown", { key: "ArrowDown" });
+    await input.trigger("keydown", { key: "ArrowDown" });
+    expect(wrapper.find(".rail-chip--on").text()).toBe("bravo2");
+
+    // The save lands: delta leads the list, and the highlight stays on bravo.
+    saved({});
+    await flush();
+    expect(optionTexts(wrapper)[0]).toBe("delta2");
+    expect(wrapper.find(".rail-chip--on").text()).toBe("bravo2");
+    bulkAddTag.mockClear();
+    await input.trigger("keydown", { key: "Enter" });
+    await flush();
+
+    expect(bulkAddTag).toHaveBeenCalledTimes(1);
+    expect(bulkAddTag.mock.calls[0][1]).toBe("bravo");
   });
 
   it("marks the new session's anomalies only", async () => {
