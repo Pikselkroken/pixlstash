@@ -3447,6 +3447,17 @@ def test_dockerfiles_install_every_runtime_dependency():
     )
 
 
+def test_the_docker_images_carry_the_ssh_client():
+    """Without it no GPU can be rented: ssh is the only way to the machine.
+
+    Only the last stage counts: that is the image people run.
+    """
+    for filename in ("Dockerfile", "Dockerfile.gpu"):
+        text = (REPO_ROOT / filename).read_text(encoding="utf-8")
+        last_stage = re.split(r"^FROM ", text, flags=re.MULTILINE)[-1]
+        assert re.search(r"^ +openssh-client \\$", last_stage, re.MULTILINE), filename
+
+
 def test_frontend_import_extensions_match_the_staging_allowlist():
     """The importer's client-side filter must say exactly what the server takes.
 

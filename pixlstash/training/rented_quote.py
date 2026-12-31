@@ -22,6 +22,8 @@ from __future__ import annotations
 
 import math
 import re
+import shutil
+import subprocess
 
 from pixlstash.hub.db import HubDatabase
 from pixlstash.pixl_logging import get_logger
@@ -297,6 +299,42 @@ def downloaded_repos(preset: dict) -> list[str]:
     return repos
 
 
+def _ssh_problem() -> str | None:
+    """Why this computer could not reach a rented machine, or None.
+
+    Asked before renting: the run would only find out once the machine is up
+    and billed. ``ssh -V`` is run and not only looked up, because in a container
+    started with ``--user`` ssh is there and refuses a user id without an account.
+    """
+    ssh = shutil.which("ssh")
+    if ssh is None:
+        return (
+            "PixlStash reaches a rented machine over ssh, and this computer has "
+            "no ssh program. Install the OpenSSH client, then try again."
+        )
+    try:
+        asked = subprocess.run(
+            [ssh, "-V"],
+            stdin=subprocess.DEVNULL,
+            capture_output=True,
+            text=True,
+            errors="replace",
+            timeout=30,
+        )
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        logger.warning("%s -V did not run: %s", ssh, exc)
+        said = str(exc)
+    else:
+        if asked.returncode == 0:
+            return None
+        said = asked.stderr.strip()
+        logger.warning("%s -V ended with %s: %s", ssh, asked.returncode, said)
+    return (
+        "PixlStash reaches a rented machine over ssh, and the ssh program on "
+        f"this computer does not work: {said}"
+    )
+
+
 def quote_run(
     hub: HubDatabase | None,
     key: str,
@@ -335,6 +373,9 @@ def quote_run(
         "offers_found": 0,
         "cheapest_usd": None,
     }
+    out["reason"] = _ssh_problem()
+    if out["reason"]:
+        return out, None
     if gated_models(preset):
         if not terms.get("send_hf_token"):
             out["reason"] = (

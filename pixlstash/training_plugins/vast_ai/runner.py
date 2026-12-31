@@ -447,6 +447,7 @@ class Tunnel:
                 stdin=subprocess.PIPE,
                 stdout=subprocess.DEVNULL,
                 stderr=log,
+                cwd=self.work_dir,
             )
         # Beats on its own, so a long upload or download never lets the
         # remote loop time out.
@@ -466,6 +467,7 @@ class Tunnel:
                     stdin=source,
                     capture_output=True,
                     timeout=PUT_TIMEOUT_S,
+                    cwd=self.work_dir,
                 )
         except subprocess.TimeoutExpired as exc:
             raise RunFailed(
@@ -478,7 +480,11 @@ class Tunnel:
             )
 
     def _ssh(self) -> list[str]:
-        """ssh and the options every connection to the machine uses."""
+        """ssh and the options every connection to the machine uses.
+
+        Run it in the work dir: its two files go by name alone, because ssh
+        splits a path at a space and expands a ``%`` in it.
+        """
         ssh = shutil.which("ssh")
         if ssh is None:
             raise RunFailed(
@@ -498,7 +504,7 @@ class Tunnel:
             "-o",
             "ControlPath=none",
             "-i",
-            os.path.join(self.work_dir, KEY_FILENAME),
+            KEY_FILENAME,
             "-p",
             str(self.port),
             "-o",
@@ -509,7 +515,7 @@ class Tunnel:
             # Vast publishes no host keys: the first key is kept for the run.
             "StrictHostKeyChecking=accept-new",
             "-o",
-            f"UserKnownHostsFile={os.path.join(self.work_dir, KNOWN_HOSTS_FILENAME)}",
+            f"UserKnownHostsFile={KNOWN_HOSTS_FILENAME}",
             "-o",
             "ConnectTimeout=20",
         ]
