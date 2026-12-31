@@ -3,6 +3,7 @@ import math
 
 from sqlmodel import (
     Column,
+    Float,
     ForeignKey,
     Index,
     Integer,
@@ -52,6 +53,13 @@ class Face(LibraryScoped, table=True):
     # column existed; backfilled to "buffalo_l" by the Alembic migration.
     model_pack: Optional[str] = Field(
         sa_column=Column("model_pack", String, default=None)
+    )
+    # When this video face's frame is, in ms from the clip's first frame. NULL
+    # on a still and on rows made before the column. ``frame_index`` is the
+    # same frame's number for an OpenCV frame-number seek, on every row: that
+    # is what builds without this column read.
+    frame_ms: Optional[float] = Field(
+        sa_column=Column("frame_ms", Float, default=None, nullable=True)
     )
 
     # Relationships
@@ -147,7 +155,7 @@ class Face(LibraryScoped, table=True):
         This is an allowlist, not a dump: it is the projection behind
         ``GET /pictures/{id}/faces`` and ``GET /characters/{id}/faces``, which
         replaced serving the ``faces`` relationship through the generic by-name
-        readers (issue #721). Four columns are deliberately **omitted**:
+        readers (issue #721). Five columns are deliberately **omitted**:
 
         * ``features`` - the ArcFace embedding. It is biometric data, and the
           generic reader used to hand it out base64-encoded to any token that
@@ -166,6 +174,8 @@ class Face(LibraryScoped, table=True):
         * ``detail_bbox`` - the tighter box Detail face crops from. The Detail
           face route reads it on the server and answers with its own boxes, so
           no caller needs it here.
+        * ``frame_ms`` - when in its video the face's frame is. Only the face
+          model refresh reads it.
 
         ``bbox`` is taken from the property, which parses the ``bbox_`` text
         column. That reproduces exactly what ``safe_model_dict`` did for the
