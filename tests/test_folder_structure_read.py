@@ -20,6 +20,13 @@ from types import SimpleNamespace
 import numpy as np
 import pytest
 
+from pixlstash.db_models import (
+    TAG_PENDING_SENTINEL,
+    Picture,
+    Tag,
+    is_tag_sentinel,
+    make_tag_sentinel,
+)
 from pixlstash.server import Server
 from pixlstash.tasks.face_extraction_task import FaceExtractionTask
 from pixlstash.services.folder_structure_service import (
@@ -1246,6 +1253,25 @@ def test_load_existing_entities_reads_the_vault(owner_env):
             assert entity_id is None, "a tag is a string, not a row"
         else:
             assert entity_id is not None
+
+
+def test_a_picture_waiting_for_tags_adds_no_name_to_match(owner_env):
+    """The pending marker reads as "tag", so a folder called "Tag" matched it."""
+
+    def tag_a_waiting_picture(session):
+        picture = Picture(file_path="example-waiting.png")
+        session.add(picture)
+        session.flush()
+        for tag in (TAG_PENDING_SENTINEL, make_tag_sentinel("wd14"), "example-tag"):
+            session.add(Tag(picture_id=picture.id, tag=tag))
+        session.commit()
+
+    db = owner_env["server"].vault.db
+    db.run_task(tag_a_waiting_picture)
+
+    tags = {name for kind, _id, name in load_existing_entities(db) if kind == "tag"}
+    assert "example-tag" in tags
+    assert not {name for name in tags if is_tag_sentinel(name)}
 
 
 def test_match_existing_false_reads_without_the_active_librarys_entities(owner_env):

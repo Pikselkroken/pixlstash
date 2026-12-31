@@ -46,7 +46,9 @@ from pixlstash.db_models import (
     PictureSetMember,
     Project,
     ReferenceFolder,
+    TAG_PENDING_SENTINEL,
     Tag,
+    is_tag_sentinel,
 )
 from pixlstash.db_models.library_settings import LibrarySettings
 from pixlstash.db_models.picture_move import (
@@ -224,8 +226,11 @@ def library_vocabulary(session: Session, layouts: Iterable[Layout]) -> FacetVoca
             name for name in session.exec(select(Character.name)).all() if name
         ]
     if Facet.TAG in wanted:
+        # The pending marker stays readable though no picture is filed under
+        # it: v2.1.1 made folders named after it, and what is in one moves out.
         vocabulary[Facet.TAG] = [
-            tag for tag in session.exec(select(Tag.tag).distinct()).all() if tag
+            TAG_PENDING_SENTINEL,
+            *(tag for tag in session.exec(select(Tag.tag).distinct()).all() if tag),
         ]
     return vocabulary
 
@@ -295,7 +300,7 @@ def picture_facets(session: Session, picture_ids: Iterable[int]) -> dict:
     for picture_id, tag in session.exec(
         select(Tag.picture_id, Tag.tag).where(Tag.picture_id.in_(ids)).order_by(Tag.tag)
     ).all():
-        if tag:
+        if tag and not is_tag_sentinel(tag):
             facets[int(picture_id)][Facet.TAG].append(tag)
 
     return facets
