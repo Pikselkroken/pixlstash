@@ -35,11 +35,13 @@ from pixlstash.utils.image_processing.animation import (
     animation_frames,
     save_animation,
 )
+from pixlstash.utils.image_processing.colour_profile import convert_for_display
 from pixlstash.utils.image_processing.image_utils import ImageUtils, rgb_icc_profile
 from pixlstash.utils.image_processing.orientation import (
     exif_transposed,
     png_text_after_turn,
 )
+from pixlstash.utils.image_processing.transparency import opaque_rgb
 from pixlstash.pixl_logging import get_logger
 from pixlstash.services.layout_move_service import resolve_placement
 from pixlstash.stacking import (
@@ -208,9 +210,7 @@ def _run_on_animation(
             then hands back unfiltered, or gave frames of different sizes.
         ValueError: The plugin did not return one image for each frame.
     """
-    frames = animation.frames
-    if plugin.transparency != "rgba":
-        frames = [_opaque(frame) for frame in frames]
+    frames = [_plugin_input(frame, plugin) for frame in animation.frames]
     extra = dict(notice_kwargs)
     if plugin.needs_picture_context:
         extra["picture_context"] = _picture_contexts(
@@ -293,17 +293,19 @@ def _run_on_animation(
 
 
 def _with_source_alpha(rgb: Image.Image, source_path: str) -> Image.Image:
-    """*rgb* with the still picture's transparency put back, or *rgb* itself.
+    """The still picture with its transparency, or *rgb* when it has none.
 
-    ``ImageUtils.load_image_or_video`` flattens every picture to RGB. A picture
-    with a pixel that is not fully opaque comes back RGBA, so a plugin that
-    keeps transparency (``ImagePlugin.transparency``) has the alpha to keep.
+    ``ImageUtils.load_image_or_video`` lays every picture over white. A picture
+    with a pixel that is not fully opaque comes back RGBA with the colours the
+    file stores, so a plugin that keeps transparency
+    (``ImagePlugin.transparency``) has the alpha to keep, and its half-clear
+    pixels hold no white.
     """
     try:
         with Image.open(source_path) as src:
             if not src.has_transparency_data:
                 return rgb
-            alpha = exif_transposed(src).convert("RGBA").getchannel("A")
+            rgba = convert_for_display(exif_transposed(src), "RGBA", source=source_path)
     except (OSError, ValueError) as exc:
         logger.warning(
             "Could not read the transparency of %s, so plugins see it as opaque: %s",
@@ -311,16 +313,21 @@ def _with_source_alpha(rgb: Image.Image, source_path: str) -> Image.Image:
             exc,
         )
         return rgb
-    if alpha.getextrema()[0] == 255:
-        return rgb
-    rgba = rgb.copy()
-    rgba.putalpha(alpha)
-    return rgba
+    return rgb if rgba.getchannel("A").getextrema()[0] == 255 else rgba
 
 
-def _opaque(image: Image.Image) -> Image.Image:
-    """*image* as RGB, the input a plugin that does not keep transparency gets."""
-    return image if image.mode == "RGB" else image.convert("RGB")
+def _plugin_input(image: Image.Image, plugin: ImagePlugin) -> Image.Image:
+    """*image* as *plugin* is handed it, by its ``transparency``.
+
+    A ``"restore"`` plugin gets the stored colours, because the alpha goes back
+    on them. A plugin that keeps no transparency gets the picture over white, so
+    the colour stored under a clear pixel never shows in its opaque output.
+    """
+    if image.mode == "RGB" or plugin.transparency == "rgba":
+        return image
+    if plugin.transparency == "restore":
+        return image.convert("RGB")
+    return opaque_rgb(image)
 
 
 def _restore_alpha(output: Any, source: Image.Image, plugin_name: str) -> Any:
@@ -1007,6 +1014,7 @@ def _copy_source_faces(
                         detail_bbox_=face.detail_bbox_,
                         features=face.features,
                         model_pack=face.model_pack,
+                        frame_ms=face.frame_ms,
                     )
                 )
                 copied += 1
@@ -1344,13 +1352,10 @@ def apply_plugin_to_pictures(
     if skipped and len(skipped) == len(loaded):
         raise ValueError(errors[0]["message"])
 
-    # Only an "rgba" plugin is handed the alpha; the others get RGB, as before.
-    keeps_alpha = plugin.transparency == "rgba"
     for idx, (_pic, pil_image, source_format, source_path) in enumerate(loaded):
         if idx in animated_entries:
             continue
-        if not keeps_alpha:
-            pil_image = _opaque(pil_image)
+        pil_image = _plugin_input(pil_image, plugin)
         if source_format in _VIDEO_FORMATS and plugin.supports_videos:
             if type(plugin).run_video is not ImagePlugin.run_video:
                 outputs[idx] = plugin.run_video(
@@ -1435,7 +1440,7 @@ def apply_plugin_to_pictures(
                 output_entries.append(animated_entries[idx])
             continue
         if not plugin.transparency:
-            pil_image = _opaque(pil_image)
+            pil_image = _plugin_input(pil_image, plugin)
         # A filter that found nothing to change hands back its input. Imported,
         # the re-encoded file would never match the original's bytes and would
         # become a second, pixel-identical picture; the source is the output.

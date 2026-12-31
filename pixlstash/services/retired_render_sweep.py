@@ -29,6 +29,7 @@ RETIRED_RENDER_SUFFIXES = (
     "_watermarked-v5",
     "_watermarked-v4",
     "_watermarked-v3",
+    "_oriented-v3",
     "_oriented-v2",
     "_watermarked-v2",
     "_watermarked",

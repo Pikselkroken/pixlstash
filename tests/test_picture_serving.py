@@ -439,6 +439,7 @@ def test_an_original_named_outside_latin_1_is_served_with_its_name(server, tmp_p
 @pytest.mark.parametrize(
     "earlier",
     [
+        "_oriented-v3",
         "_oriented-v2",
         "_oriented",
         "_watermarked-v6",
