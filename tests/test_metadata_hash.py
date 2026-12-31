@@ -13,6 +13,7 @@ hash, not just trigger a hash recompute to the same value.
 
 import json
 import tempfile
+from datetime import datetime, timezone
 
 import pytest
 from fastapi.testclient import TestClient
@@ -431,10 +432,33 @@ _HASHED_PICTURE_COLUMNS = frozenset(
         "stack_position",
         "tags_file",
         "tags_file_mtime",
-        "vanished_at",
         "width",
     }
 )
+
+
+def test_an_unchanged_picture_keeps_the_hash_v2_1_1_stored(server):
+    """Snapshots keep the hashes of the version that took them. The expected
+    digest was computed by v2.1.1. A new hashed column changes it, even while
+    the column is NULL: skip the column, or reset ``metadata_hash`` in a
+    migration, as 0165 did, and update the digest here."""
+
+    def _add(session):
+        pic = Picture(
+            file_path="fox.jpg",
+            description="a red fox",
+            score=4,
+            imported_at=datetime(2026, 1, 2, 3, 4, 5, tzinfo=timezone.utc),
+        )
+        session.add(pic)
+        session.commit()
+        return pic.id
+
+    pic_id = server.vault.db.run_task(_add)
+
+    assert _hash_of(server, pic_id) == (
+        "ebd927f19f3eee3a45984ab76c64d2b7609bf24dbea7c76caf9b54e4fe86f9d3"
+    )
 
 
 def test_every_picture_column_is_hashed_or_skipped():

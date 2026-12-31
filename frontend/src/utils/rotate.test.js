@@ -19,8 +19,9 @@ import {
 } from "./rotate";
 
 describe("canRotateInPlace", () => {
-  it("accepts the two formats every renderer agrees on", () => {
-    for (const format of ["jpg", "jpeg", "png", "JPG", "PNG"]) {
+  it("accepts the formats every renderer agrees on", () => {
+    // MPO is a JPEG with a second image after the first.
+    for (const format of ["jpg", "jpeg", "png", "JPG", "PNG", "MPO"]) {
       expect(canRotateInPlace({ id: 1, format }), format).toBe(true);
     }
   });
