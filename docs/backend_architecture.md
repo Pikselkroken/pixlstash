@@ -15856,6 +15856,12 @@ collects what it saved and destroys the machine.
 The secret, the private key and the instance id are in `vast-state.json` and
 `vast-ssh-key` in the run's work dir, made for this account only.
 
+The start of PixlStash does not wait for a dead run's machine to be destroyed
+(`TrainingService._finish_dead_rented`): without a network that is tried for
+almost two hours, so it has a thread of its own. The run stays unfinished until
+the machine is gone, so a start that is cut short is followed by another try at
+the next one.
+
 **Gated models.** A recipe whose model HuggingFace gates
 (`rented_quote.gated_models`, asked of `/api/models/{repo}`; unknown counts as
 gated) trains once the owner has accepted its licence on HuggingFace with

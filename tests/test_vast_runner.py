@@ -638,6 +638,16 @@ def test_the_plugin_resumes_only_a_run_whose_job_is_on_a_live_machine(
     assert launched[0].job_id == JOB
 
 
+def test_a_stop_pressed_while_the_leftover_machine_is_destroyed_counts(
+    work, monkeypatch
+):
+    """Destroying it can take hours, and the owner may press Stop meanwhile."""
+    plugin = VastAiToolkitPlugin()
+    handle = VastAiToolkitPlugin.handle_for(str(work["dir"]), JOB, "aria")
+    monkeypatch.setattr(runner, "destroy_leftover", lambda _dir: plugin.cancel(handle))
+    assert plugin.reconcile(handle).status == "stopped"
+
+
 def test_a_machine_that_cannot_be_destroyed_on_resume_is_said_on_the_run(
     work, vast, monkeypatch
 ):

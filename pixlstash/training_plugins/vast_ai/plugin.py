@@ -169,8 +169,11 @@ class VastAiToolkitPlugin(AiToolkitPlugin):
         return True
 
     def reconcile(self, handle: TrainingHandle) -> TrainingProgress:
-        """As ai-toolkit's, and a machine its dead runner left is destroyed."""
-        progress = super().reconcile(handle)
+        """As ai-toolkit's, after a machine its dead runner left is destroyed.
+
+        That can take hours without a network, so the end is read after it: a
+        Stop pressed meanwhile counts.
+        """
         if not self.is_alive(handle):
             runner.destroy_leftover(handle.work_dir)
-        return progress
+        return super().reconcile(handle)
