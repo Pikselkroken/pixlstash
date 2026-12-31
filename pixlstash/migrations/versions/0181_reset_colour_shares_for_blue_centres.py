@@ -8,8 +8,8 @@ differently. Setting the column to NULL hands every picture back to
 ``MissingColourSharesFinder``, which recomputes it from the thumbnail. The
 twelve names and their stored order do not change. Data-only; no schema change.
 
-Revision ID: 0177_reset_colour_shares_for_blue_centres
-Revises: 0176_add_character_reference_centre
+Revision ID: 0181_reset_colour_shares_for_blue_centres
+Revises: 0180_merge_reference_sets_and_face_frame_time
 Create Date: 2026-12-19
 """
 
@@ -19,8 +19,8 @@ import sqlalchemy as sa
 from alembic import op
 
 # revision identifiers, used by Alembic.
-revision: str = "0177_reset_colour_shares_for_blue_centres"
-down_revision: Union[str, None] = "0176_add_character_reference_centre"
+revision: str = "0181_reset_colour_shares_for_blue_centres"
+down_revision: Union[str, None] = "0180_merge_reference_sets_and_face_frame_time"
 branch_labels: Union[str, Sequence[str], None] = None
 depends_on: Union[str, Sequence[str], None] = None
 

@@ -1330,6 +1330,69 @@ class TestPromotingAFirstImport:
         assert server.vault.image_root == pending_library.path
         assert server.auth.vault_db is server.vault.db
 
+    def test_a_failed_finish_after_the_rename_reopens_the_renamed_file(
+        self, server, pending_library, monkeypatch
+    ):
+        """The rename happened and clearing the mark did not, so the hub row
+        still names the temporary file the rename just removed."""
+        folder = Path(pending_library.path)
+        server.vault.db.run_task(
+            lambda session: (
+                session.add(Picture(file_path="beach.jpg", pixel_sha="b" * 40)),
+                session.commit(),
+            )
+        )
+
+        def hub_locked(_name_or_id):
+            raise sqlite3.OperationalError("database is locked")
+
+        monkeypatch.setattr(
+            server.library_registry, "finish_pending_import", hub_locked
+        )
+
+        with pytest.raises(LibrarySwitchError, match="Restart PixlStash"):
+            server.library_switch.promote_pending_vault(pending_library)
+
+        monkeypatch.undo()
+        assert not (folder / TEMP_VAULT_FILENAME).exists()
+        assert (folder / VAULT_FILENAME).is_file()
+        assert server.vault.image_root == pending_library.path
+        assert server.auth.vault_db is server.vault.db
+        assert _picture_count(server) == 1
+
+    @pytest.mark.skipif(os.name == "nt", reason="Windows has no folder fsync")
+    def test_the_rename_is_on_disk_before_the_mark_is_cleared(
+        self, server, pending_library, monkeypatch
+    ):
+        """The hub can be on another drive than the folder, and once its row
+        stops naming the temporary file, the rename is the only way to the
+        database."""
+        folder = os.stat(pending_library.path)
+        permanent = Path(pending_library.path) / VAULT_FILENAME
+        events: list[str] = []
+        real_fsync = os.fsync
+        real_finish = server.library_registry.finish_pending_import
+
+        def recording_fsync(fd):
+            info = os.fstat(fd)
+            renamed = permanent.exists()
+            if (info.st_dev, info.st_ino) == (folder.st_dev, folder.st_ino) and renamed:
+                events.append("folder flushed")
+            return real_fsync(fd)
+
+        def recording_finish(library_id):
+            events.append("mark cleared")
+            return real_finish(library_id)
+
+        monkeypatch.setattr(os, "fsync", recording_fsync)
+        monkeypatch.setattr(
+            server.library_registry, "finish_pending_import", recording_finish
+        )
+
+        server.library_switch.promote_pending_vault(pending_library)
+
+        assert "folder flushed" in events[: events.index("mark cleared")], events
+
 
 class TestDiscardingAFirstImport:
     """The answer was no, so the folder goes back to being the owner's."""
