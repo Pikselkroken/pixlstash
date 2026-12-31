@@ -10,7 +10,7 @@ from fastapi.testclient import TestClient
 from sqlalchemy import event
 
 import pixlstash.routes.pictures as pictures_module  # noqa: F401  (kept for backward compat with other tests)
-from pixlstash.db_models import Face, Picture, Tag
+from pixlstash import db_models
 from pixlstash.utils.service import picture_stats as picture_stats_module
 from pixlstash.utils.service.picture_stats import (
     STATS_TTL,
@@ -285,25 +285,29 @@ def test_stats_count_what_the_grid_shows_under_its_filters():
     try:
         # A pixel_sha keeps the hashing task off rows that have no file.
         def create(session):
-            flux = Picture(
+            flux = db_models.Picture(
                 file_path="made/flux.png",
                 pixel_sha="flux",
                 comfyui_models=json.dumps(["flux.safetensors"]),
                 comfyui_loras=json.dumps(["detail.safetensors"]),
             )
-            sdxl = Picture(
+            sdxl = db_models.Picture(
                 file_path="made/sdxl.png",
                 pixel_sha="sdxl",
                 comfyui_models=json.dumps(["sdxl.safetensors"]),
             )
-            faceless = Picture(file_path="made/faceless.png", pixel_sha="faceless")
-            private = Picture(file_path="made/private.png", pixel_sha="private")
+            faceless = db_models.Picture(
+                file_path="made/faceless.png", pixel_sha="faceless"
+            )
+            private = db_models.Picture(
+                file_path="made/private.png", pixel_sha="private"
+            )
             session.add_all([flux, sdxl, faceless, private])
             session.flush()
-            session.add(Tag(picture_id=private.id, tag="private"))
+            session.add(db_models.Tag(picture_id=private.id, tag="private"))
             # The extractor's row for "looked and found no face".
-            session.add(Face(picture_id=faceless.id, face_index=-1))
-            session.add(Tag(picture_id=faceless.id, tag="face"))
+            session.add(db_models.Face(picture_id=faceless.id, face_index=-1))
+            session.add(db_models.Tag(picture_id=faceless.id, tag="face"))
             session.commit()
             return flux.id, sdxl.id, faceless.id
 
