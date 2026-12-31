@@ -1120,6 +1120,7 @@
                   :compact="true"
                   :stars="gridStore.showStars"
                   shortens
+                  :readonly="isScrapheapView"
                   :favouritable="!isReadOnly && !isScrapheapView"
                   :favourite="Boolean(img.favourite)"
                   @set-score="setScore(img, $event)"
@@ -1526,6 +1527,7 @@ import {
   faceAssignmentOutcome,
   idsThatJoined,
   noFaceNote,
+  waitingNote,
 } from "../../utils/faceAssignment.js";
 import {
   chooseCharacterAssignment,
@@ -4164,18 +4166,19 @@ async function handleCreatePersonSaved(savedCharacter) {
     }
     const n = pending.ids.length;
     const unit = pending.mode === "faces" ? "face" : "picture";
+    const waiting = outcome?.pending ? `; ${waitingNote(outcome)}` : "";
     if (outcome?.noFace && !outcome.joined) {
       noticeStore.warning(`Created ${name}. ${noFaceNote(outcome)}.`, {
         key: "create-person-assign",
       });
     } else if (outcome?.noFace) {
       noticeStore.success(
-        `Created ${name}, assigned ${outcome.joined} of ${outcome.total} pictures; ${noFaceNote(outcome)}.`,
+        `Created ${name}, assigned ${outcome.joined} of ${outcome.total} pictures; ${noFaceNote(outcome)}${waiting}.`,
         { key: "create-person-assign" },
       );
     } else {
       noticeStore.success(
-        `Created ${name}, assigned ${n} ${unit}${n === 1 ? "" : "s"}.`,
+        `Created ${name}, assigned ${n} ${unit}${n === 1 ? "" : "s"}${waiting}.`,
         { key: "create-person-assign" },
       );
     }
@@ -7721,6 +7724,7 @@ const {
   getGridSmartScoreValue,
   invalidateVisibleThumbnailRanges,
   insertGridImagesById,
+  noteImagesRemoved,
   refreshSmartScoreForImage,
   applyScore,
   applyScoresForSelection,
@@ -10039,6 +10043,8 @@ defineExpose({
   isImagesLoading: () => imagesLoading.value,
   isSearchResultsActive: () => searchResultsActive.value,
   isLightboxOpen: () => lightboxOpen.value,
+  // The realtime sync reads `removed` and `restored` the other way round here.
+  isScrapheapView: () => isScrapheapView.value,
   // The title bar's Detach Lightbox and Attach (#3331).
   detachLightbox: () => detachedLightbox.detach(),
   attachLightboxToMain: () => detachedLightbox.attachToMain(),
@@ -10196,6 +10202,10 @@ watch(allGridImages, () => {
 // lightbox nobody sees the gap close, and each delete there ends the one
 // before it: rebuilding a large grid per delete held up the next one (#4156).
 // They are dropped together once the deletes pause, or as the lightbox closes.
+// In the Scrapheap view those pictures have arrived rather than left (see
+// `ghostedIdSet`), so the window closes without taking their tiles away. A redo
+// of a move ghosts its pictures from wherever the user stands, this view
+// included.
 const LIGHTBOX_COLLAPSE_DELAY_MS = 1000;
 let ghostCollapseTimer = null;
 
@@ -10203,7 +10213,7 @@ function collapseEndedGhosts() {
   clearTimeout(ghostCollapseTimer);
   ghostCollapseTimer = null;
   const doomed = operationStore.takeCollapsingGhosts();
-  if (doomed.length) void collapseGhostedImages(doomed);
+  if (doomed.length && !isScrapheapView.value) void collapseGhostedImages(doomed);
 }
 
 watch(
@@ -10384,6 +10394,7 @@ function removeImagesById(imageIds, { leftLibrary = false } = {}) {
   const dIds = new Set(
     imageIds.map((id) => getPictureId(id)).filter((id) => id !== null),
   );
+  noteImagesRemoved(dIds);
   const removeId = (img) => dIds.has(getPictureId(img?.id));
   allGridImages.value = rawRows(allGridImages.value).filter(
     (img) => !removeId(img),

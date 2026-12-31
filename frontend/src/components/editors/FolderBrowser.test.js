@@ -11,9 +11,10 @@ import { mount } from "@vue/test-utils";
 
 const browseFilesystem = vi.fn();
 const fetchFilesystemPlaces = vi.fn();
+const createFilesystemFolder = vi.fn();
 vi.mock("../../api/folders", () => ({
   browseFilesystem: (...args) => browseFilesystem(...args),
-  createFilesystemFolder: vi.fn(),
+  createFilesystemFolder: (...args) => createFilesystemFolder(...args),
   fetchFilesystemPlaces: (...args) => fetchFilesystemPlaces(...args),
 }));
 
@@ -77,6 +78,7 @@ beforeEach(() => {
   browseFilesystem.mockResolvedValue(LISTING);
   fetchFilesystemPlaces.mockReset();
   fetchFilesystemPlaces.mockResolvedValue({ drives: [], places: [] });
+  createFilesystemFolder.mockReset();
 });
 
 describe("FolderBrowser in file mode", () => {
@@ -143,7 +145,7 @@ describe("FolderBrowser plain-Enter accept", () => {
   it("selects the browsed directory, but not while a new folder is being named", async () => {
     // The new-folder field's own Enter creates the folder; the dialog-level
     // accept must not also confirm the picker behind it.
-    const wrapper = await open({ allowCreateFolder: true });
+    const wrapper = await open();
     const dialog = wrapper.findComponent({ name: "AppDialog" });
 
     await wrapper
@@ -153,11 +155,110 @@ describe("FolderBrowser plain-Enter accept", () => {
     dialog.vm.$emit("accept");
     expect(wrapper.emitted("select")).toBeUndefined();
 
-    await wrapper
-      .findAll("button")
-      .find((b) => b.text() === "Cancel")
-      .trigger("click");
+    await wrapper.find(".browse-entry--naming input").trigger("keydown", {
+      key: "Escape",
+    });
     dialog.vm.$emit("accept");
+    expect(wrapper.emitted("select")[0]).toEqual(["/home/u/Downloads"]);
+  });
+});
+
+function newFolderButton(wrapper) {
+  return wrapper.findAll("button").find((b) => b.text() === "New folder");
+}
+
+async function settle(wrapper) {
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  await wrapper.vm.$nextTick();
+}
+
+describe("FolderBrowser New folder", () => {
+  it("is in every folder picker and not in the file picker", async () => {
+    expect(newFolderButton(await open())).toBeDefined();
+    expect(newFolderButton(await open({ pickModelFile: true }))).toBeUndefined();
+  });
+
+  it("names the folder in the list, then stays with it picked for Select", async () => {
+    createFilesystemFolder.mockResolvedValue({
+      path: "/home/u/Downloads/summer",
+    });
+    const wrapper = await open();
+    await newFolderButton(wrapper).trigger("click");
+
+    // Nothing is chosen while the name is typed.
+    expect(selectButton(wrapper).attributes("disabled")).toBeDefined();
+    const input = wrapper.find(".browse-entry--naming input");
+    await input.setValue("summer");
+    await input.trigger("keydown", { key: "Enter" });
+    await settle(wrapper);
+
+    expect(createFilesystemFolder).toHaveBeenCalledWith(
+      "/home/u/Downloads/summer",
+    );
+    // No navigation: the listing is the one it was made in.
+    expect(browseFilesystem).toHaveBeenCalledTimes(1);
+    expect(wrapper.find(".browse-entry--naming").exists()).toBe(false);
+    const picked = wrapper.find(".browse-entry--picked");
+    expect(picked.attributes("data-path")).toBe("/home/u/Downloads/summer");
+    expect(picked.text()).toContain("New");
+    expect(wrapper.findAll(".browse-entry").at(1).element).toBe(picked.element);
+    expect(selectButton(wrapper).text()).toContain('Select "summer"');
+
+    await selectButton(wrapper).trigger("click");
+    expect(wrapper.emitted("select")[0]).toEqual(["/home/u/Downloads/summer"]);
+  });
+
+  it("keeps the name and says why when the folder cannot be made", async () => {
+    createFilesystemFolder.mockRejectedValue({
+      response: { data: { detail: "Folder already exists." } },
+    });
+    const wrapper = await open();
+    await newFolderButton(wrapper).trigger("click");
+    const input = wrapper.find(".browse-entry--naming input");
+    await input.setValue("sub");
+    await input.trigger("keydown", { key: "Enter" });
+    await settle(wrapper);
+
+    const row = wrapper.find(".browse-entry--naming");
+    expect(row.text()).toContain("Folder already exists.");
+    expect(row.find("input").element.value).toBe("sub");
+  });
+
+  it("picks nothing when the folder is made after another one was opened", async () => {
+    let finish;
+    createFilesystemFolder.mockReturnValue(
+      new Promise((resolve) => (finish = resolve)),
+    );
+    const wrapper = await open();
+    await newFolderButton(wrapper).trigger("click");
+    const input = wrapper.find(".browse-entry--naming input");
+    await input.setValue("late");
+    await input.trigger("keydown", { key: "Enter" });
+
+    browseFilesystem.mockResolvedValue({ ...LISTING, path: "/home/u/Downloads/sub" });
+    await wrapper.find('[data-path="/home/u/Downloads/sub"]').trigger("click");
+    await settle(wrapper);
+    finish({ path: "/home/u/Downloads/late" });
+    await settle(wrapper);
+
+    expect(wrapper.find(".browse-entry--picked").exists()).toBe(false);
+    expect(wrapper.find('[data-path="/home/u/Downloads/late"]').exists()).toBe(false);
+    await selectButton(wrapper).trigger("click");
+    expect(wrapper.emitted("select")[0]).toEqual(["/home/u/Downloads/sub"]);
+  });
+
+  it("drops the pick when another row is opened", async () => {
+    createFilesystemFolder.mockResolvedValue({ path: "/home/u/Downloads/new" });
+    const wrapper = await open();
+    await newFolderButton(wrapper).trigger("click");
+    const input = wrapper.find(".browse-entry--naming input");
+    await input.setValue("new");
+    await input.trigger("keydown", { key: "Enter" });
+    await settle(wrapper);
+
+    await wrapper.find('[data-path="/home/u/Downloads/sub"]').trigger("click");
+    await settle(wrapper);
+    await selectButton(wrapper).trigger("click");
     expect(wrapper.emitted("select")[0]).toEqual(["/home/u/Downloads"]);
   });
 });
