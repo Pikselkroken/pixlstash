@@ -137,6 +137,7 @@ from pixlstash.routes._helpers import require_hub
 from pixlstash.services.a1111_recipe import reduce_a1111
 from pixlstash.services.comfyui_recipe_service import (
     CLIP_TYPE_BY_FAMILY,
+    FILE_SAVE_NODE_CLASSES,
     LORA_DIGEST_FIELD_RE,
     LORA_FILENAME_FIELD_RE,
     MAX_SEED_64,
@@ -178,7 +179,6 @@ from pixlstash.services.comfyui_recipe_service import (
     swap_to_adapter_loader,
 )
 from pixlstash.services.comfyui_service import (
-    FILE_SAVE_NODE_CLASSES,
     PIXLSTASH_PICTURE_LOADER,
     _extract_output_node_ids,
     RUN_CLIENT_ID,
@@ -9703,8 +9703,8 @@ def create_router(server) -> APIRouter:
             "takes; nothing in between reaches the library. Poll GET "
             "/studio/figure-shoots/{job_id}. 409 when the packages are not "
             "installed, a shoot is running or ComfyUI cannot be read; 422 when "
-            "the scene is not ready (no location picture, no cast, someone "
-            "with no box or no reference picture)."
+            "the scene is not ready (no location picture, no cast, more than "
+            "nine people, someone with no box or no reference picture)."
         ),
         response_model=FigureShootStarted,
     )
@@ -10649,7 +10649,7 @@ def create_router(server) -> APIRouter:
     def _tag_save_nodes(graph: dict, tagged_prefix) -> bool:
         """Rewrite each file saver's ``filename_prefix`` to ``tagged_prefix(own)``.
 
-        ``SaveImage`` and the video savers (``FILE_SAVE_NODE_CLASSES``).
+        The picture and the video savers (``FILE_SAVE_NODE_CLASSES``).
 
         Each save node keeps its OWN prefix under the tag; one wired from
         another node is left alone, since overwriting it drops the link.
