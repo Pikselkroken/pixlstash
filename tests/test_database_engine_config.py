@@ -287,8 +287,6 @@ def installed_in_a_percent_folder(tmp_path, monkeypatch):
     monkeypatch.setattr(database, "__file__", str(package / "database.py"))
     # Not through __file__: this function caches its answer for the process.
     monkeypatch.setattr(schema_upgrade, "_alembic_paths", lambda: (ini, migrations))
-    # env.py puts the folder it runs from on sys.path.
-    monkeypatch.setattr(sys, "path", [*sys.path])
 
 
 @pytest.mark.usefixtures("installed_in_a_percent_folder")
@@ -308,6 +306,24 @@ def test_snapshot_upgrades_when_the_install_folder_has_a_percent_sign(tmp_path):
 
     with closing(sqlite3.connect(snapshot)) as probe:
         assert probe.execute("SELECT version_num FROM alembic_version").fetchone()
+
+
+@pytest.mark.parametrize("opened", ["library", "snapshot"])
+def test_migrations_do_not_import_from_the_folder_pixlstash_is_started_in(
+    tmp_path, monkeypatch, opened
+):
+    """A file there named like a package would run in place of that package."""
+    package = str(Path(database.__file__).parent)
+    searched = [entry for entry in sys.path if entry not in (".", package)]
+    monkeypatch.setattr(sys, "path", [*searched])
+    target = tmp_path / "vault.db"
+
+    if opened == "library":
+        VaultDatabase(str(target)).close()
+    else:
+        command.upgrade(_alembic_config(sqlite_url(target)), "head")
+
+    assert sys.path == searched
 
 
 def test_a_write_proceeds_while_immediate_reads_fill_the_pool(vault_db):

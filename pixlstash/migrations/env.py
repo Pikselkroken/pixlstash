@@ -2,11 +2,9 @@ from __future__ import annotations
 
 import logging
 import os
-import sys
 from collections import Counter
 from contextlib import contextmanager
 from logging.config import fileConfig
-from pathlib import Path
 
 from alembic import context
 from sqlalchemy import engine_from_config, pool, text
@@ -17,11 +15,6 @@ from pixlstash import db_models  # noqa: F401
 
 # Alembic Config object
 config = context.config
-
-# Configure Python path to import local modules
-project_root = Path(__file__).resolve().parents[1]
-if str(project_root) not in sys.path:
-    sys.path.insert(0, str(project_root))
 
 # Interpret the config file for Python logging.
 if config.config_file_name is not None:
