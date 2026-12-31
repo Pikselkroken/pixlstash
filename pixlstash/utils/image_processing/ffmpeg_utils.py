@@ -205,6 +205,7 @@ def has_zscale() -> bool:
     try:
         listing = subprocess.run(
             [exe, "-hide_banner", "-filters"],
+            check=False,
             capture_output=True,
             text=True,
             timeout=30,
