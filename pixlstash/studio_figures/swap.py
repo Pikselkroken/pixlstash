@@ -24,8 +24,8 @@ from PIL import Image, ImageDraw
 from scipy.ndimage import gaussian_filter, grey_dilation
 
 from pixlstash.pixl_logging import get_logger
-from pixlstash.utils.image_processing.colour_profile import convert_for_display
 from pixlstash.utils.image_processing.orientation import exif_transposed
+from pixlstash.utils.image_processing.transparency import opaque_rgb
 from pixlstash.utils.insightface_model_utils import (
     DEFAULT_MODEL_PACK,
     ensure_model_pack_available,
@@ -112,7 +112,7 @@ def biggest_face(im: Image.Image) -> list[float] | None:
 
 def _reference_image(path: Path) -> Image.Image:
     """A reference picture as shown."""
-    return convert_for_display(exif_transposed(Image.open(path)), source=str(path))
+    return opaque_rgb(exif_transposed(Image.open(path)), source=str(path))
 
 
 def reference_face(path: Path, near: list[list[float]] | None) -> list[float] | None:
