@@ -4078,9 +4078,9 @@ variant is in (`RunGroup.workflow_id`); `workflow_key` is no longer a source.
   `find_workflow` (a malformed id is 422, an unknown one 404). The ones that act
   on ONE graph - the graph, export, the LoRA chain, the loader insertion, model
   swap and fix, duplicate, clone, delete - act on the **base card**. A file one
-  of them writes answers with the `workflow_id` it landed in; a clone or a
-  chain edit changes filenames or LoRA loaders only, so it stays in the same
-  workflow, and the original's name, pins and defaults already apply to it.
+  of them writes answers with the `workflow_id` it landed in. A copy is a
+  manual workflow of its own, and takes the owner's defaults, names and pins
+  with it ("A copy takes what was saved by address with it").
 - The writes go to the `workflow_group*` tables through
   `hub/workflow_group_writes.py`: `PATCH` (name, notes, hidden), `PUT
   …/defaults` (the PARAMETER rows only: an address naming a model loader's
@@ -4696,6 +4696,22 @@ not `shelf_uuid`): a nested hub transaction would commit the version early. The
 rows are always addressed on the current version. A read of an earlier one (a
 saved recipe, *Open version n*) follows them back to that graph
 (`addresses_at`).
+
+**A copy takes what was saved by address with it** (`_carried_into_copy`,
+`carry_to_copy`): duplicate, the clone, the fixed copy, a LoRA chain written as
+a new workflow, both saves as new, and the inpaint, face detailer and sheet
+copies. It is written in the transaction that stores the copy, for the version
+copied, and each address is followed into the copy's graph (`follow_into_copy`).
+A copy has no earlier version to go back to, so a row that names nothing in its
+graph is not taken. A typed value goes along where the copy's graph holds what
+the original's did. Where making the copy wrote something else there (another
+model, another LoRA strength, the redraw strength of an inpaint copy), the
+graph wins: a parameter keeps its row, at the graph's value, and a model's row
+goes. A save as new wrote every default into its graph, so there the graph wins
+everywhere. The setup of the picture inputs is left behind by the three copies
+made for another operation, which ask for their own picture. An outpaint copy
+and a finished draft are graphs of their own and take nothing. Of an automatic
+workflow only the owner's own rows go along, never what its pictures vote for.
 
 **A version can be duplicated or opened without going back to it** (#1792):
 `POST …/duplicate?version=n` and `POST …/versions/{n}/opening` read that
@@ -13234,12 +13250,11 @@ walk the graph through `comfyui_utilities.iter_model_fields_api`. The route is
 all or nothing: any swap that did not land refuses the clone (409) rather than
 saving the old model beside the new one's VAE. It names the new card only when
 it is a card nobody has named, because a repeat clone re-keys onto the card the
-first one made. By the same rule it carries the original's pins and parameter
-defaults onto a card that has none of its own (`_carry_to_clone`): both are
-addressed by `(slot label, input name)` and a filename swap moves no label.
-A default on a loader field the swap rewrote is dropped, by address and
-whatever its value, or the first run would load another model again. Notes are not carried; they describe
-the original's history. A `CLIPVisionLoader`'s `clip_name` is reported as
+first one made. It takes the owner's pins, names and typed values with it
+("A copy takes what was saved by address with it"); a default on a loader field
+the swap rewrote is dropped, or the first run would load the earlier model
+again. Notes are not carried; they describe the original's history. A
+`CLIPVisionLoader`'s `clip_name` is reported as
 `clip_vision`, never offered text encoders. The base slot is offered only
 checkpoints of its loader's file type and, when ComfyUI answers, only ones that
 loader lists, because the shelf files a diffusion-only UNET and an all-in-one

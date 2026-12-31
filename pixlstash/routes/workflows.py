@@ -110,6 +110,7 @@ from pixlstash.hub.workflow_group_writes import (
     STAGE_OFF,
     STAGE_ON,
     WAITING,
+    carry_to_copy,
     clear_changes,
     delete_manual_workflow,
     restore_manual_workflow,
@@ -246,7 +247,12 @@ from pixlstash.studio_figures import extra as figure_extra
 from pixlstash.studio_figures import graphs as figure_graphs
 from pixlstash.studio_figures import shoot as figure_shoot
 from pixlstash.services import workflow_run_service as run_service
-from pixlstash.services.workflow_addresses import follow_addresses, followed
+from pixlstash.services.workflow_addresses import (
+    follow_addresses,
+    follow_into_copy,
+    followed,
+    values_held,
+)
 from pixlstash.services.workflow_card_service import (
     BASE_MODEL_KINDS,
     BEST_SCORE,
@@ -4537,6 +4543,83 @@ def _stored_value(value: bool | int | float | str) -> str:
             return value
         return json.dumps(value)
     return str(value)
+
+
+def _carried_into_copy(
+    hub,
+    workflow_id: str,
+    source: run_service.Source,
+    graph: dict,
+    *,
+    values_in_graph: bool,
+    pictures: bool,
+) -> Callable[[sqlite3.Connection, str], None] | None:
+    """What writes *workflow_id*'s own defaults, names and pins on a copy.
+
+    The copy holds *graph*, made from *source*. A default stands where the
+    copy's graph holds what the source's did. Where making the copy wrote
+    another value, model or LoRA strength there, the graph speaks for it, and
+    a parameter's row takes the graph's value: the form shows one the owner
+    added for its row alone. With *values_in_graph* (a save, which wrote every
+    default into the graph) it speaks for all of them. ``None`` when a graph
+    has no addresses.
+    """
+    before, after = (with_stock_loaders(hub, g) for g in (source.graph, graph))
+    try:
+        held, holds = values_held(before), values_held(after)
+        into_copy = follow_into_copy(before, after)
+        into_picture = follow_into_copy(before, after, pictures=True)
+    except WorkflowGraphError as exc:
+        logger.warning(
+            "[workflows] The defaults, names and pins of workflow %s are not "
+            "carried into a copy of it, whose parameters cannot be read: %s",
+            workflow_id,
+            exc,
+        )
+        return None
+    shelf_index = adapter_digest_index(hub)
+
+    def strengths(of: dict) -> dict[str | None, list[dict]]:
+        slots = detect_lora_targets(of)
+        digests = _slot_digests(slots, shelf_index)
+        found: dict[str | None, list[dict]] = {}
+        for slot in slots:
+            digest = digests[(slot["node_id"], slot["field"])]
+            found.setdefault(digest, []).append(slot["strengths"])
+        return found
+
+    loras, loras_after = strengths(before), strengths(after)
+
+    def settled(address: str, value: str) -> str | None:
+        to = None
+        if address.startswith(STAGE_ADDRESS_PREFIX):
+            same = True
+        elif address.startswith(LORA_ADDRESS_PREFIX):
+            digest = address[len(LORA_ADDRESS_PREFIX) :].lower()
+            same = loras.get(digest) == loras_after.get(digest)
+        else:
+            to = into_copy(address)
+            same = held.get(address) == holds.get(to)
+        if same and not values_in_graph:
+            return value
+        if to is not None and is_parameter_address(address):
+            return _stored_value(holds[to][0])
+        return None
+
+    at_version = addresses_at(hub, workflow_id, source.workflow_version)
+
+    def carry(conn: sqlite3.Connection, copy_id: str) -> None:
+        carry_to_copy(
+            conn,
+            workflow_id,
+            copy_id,
+            at_version,
+            (into_copy, into_picture),
+            settled,
+            pictures=pictures,
+        )
+
+    return carry
 
 
 def _iso(value) -> str | None:
@@ -12078,6 +12161,8 @@ def create_router(server) -> APIRouter:
             "duplicate",
             workflow,
             card,
+            source,
+            pictures=operation is None,
         )
         _announce(request, [landed], "imported")
         return WorkflowFile(name=name, workflow_id=landed)
@@ -12136,6 +12221,8 @@ def create_router(server) -> APIRouter:
             "duplicate",
             workflow,
             card,
+            source,
+            pictures=False,
         )
         _announce(request, [landed], "imported")
         return WorkflowFile(name=name, workflow_id=landed)
@@ -12258,6 +12345,8 @@ def create_router(server) -> APIRouter:
             "duplicate",
             workflow,
             card,
+            None if rebuilt else source,
+            pictures=False,
         )
         if rebuilt:
             # How strongly it redraws, as a row in the Run popup.
@@ -12320,6 +12409,8 @@ def create_router(server) -> APIRouter:
             "duplicate",
             workflow,
             card,
+            source,
+            pictures=False,
         )
         _announce(request, [landed], "imported")
         return WorkflowFile(name=name, workflow_id=landed)
@@ -12450,6 +12541,7 @@ def create_router(server) -> APIRouter:
             "fixed",
             workflow,
             card,
+            source,
         )
         _announce(request, [landed], "imported")
         logger.info(
@@ -12828,6 +12920,7 @@ def create_router(server) -> APIRouter:
             "chain",
             workflow,
             card,
+            source,
         )
         _announce(request, [landed], "imported")
         return LoraChainSaved(
@@ -14021,8 +14114,8 @@ def create_router(server) -> APIRouter:
             "new name is written as ComfyUI lists it and a name it does not "
             "list is left out, unless a run loads it off the shelf through "
             "the PixlStash loader; when it does not, the names are written "
-            "unchecked. The original file is not changed; the clone is a file "
-            "of its own, in the same workflow."
+            "unchecked. The original is not changed. The clone is a workflow "
+            "of its own, with the values, names and pins set on the original."
         ),
         response_model=ClonedWorkflow,
         status_code=201,
@@ -14118,6 +14211,7 @@ def create_router(server) -> APIRouter:
             "clone",
             workflow,
             card,
+            source,
         )
         _announce(request, [landed], "imported")
         return ClonedWorkflow(
@@ -14219,6 +14313,10 @@ def create_router(server) -> APIRouter:
         origin: str,
         workflow,
         card,
+        source: run_service.Source | None = None,
+        *,
+        values_in_graph: bool = False,
+        pictures: bool = True,
     ) -> tuple[str, str]:
         """Store one graph as a new manual workflow made from *workflow*.
 
@@ -14228,8 +14326,19 @@ def create_router(server) -> APIRouter:
         a copy of a workflow that opted out of a picture input would opt back
         in on its first run, and a copy of a face detailer would be an inpaint
         workflow. The copy remembers where it came from, by id and by the
-        name the source had then.
+        name the source had then, and with *source* it takes what the
+        owner had set on it (``_carried_into_copy``). *pictures* is False for
+        a copy made into another kind of workflow, which asks for its pictures
+        itself.
         """
+        carry = source and _carried_into_copy(
+            hub,
+            workflow.workflow_id,
+            source,
+            graph,
+            values_in_graph=values_in_graph,
+            pictures=pictures,
+        )
         graph = {**graph, **keys}
         name = stem or "workflow"
         # The source's name as the grid shows it now, generated or typed.
@@ -14244,6 +14353,7 @@ def create_router(server) -> APIRouter:
                 origin,
                 from_workflow_id=workflow.workflow_id,
                 from_name=shown or workflow.name or _display_name(card),
+                also=carry,
             )
         except WorkflowFileTooLarge as exc:
             raise HTTPException(status_code=413, detail=str(exc)) from exc
@@ -15308,17 +15418,31 @@ def create_router(server) -> APIRouter:
             rows = _default_rows(
                 WorkflowChanges(stages=changes.stages), stages, every=True
             )
+            # Read apart from the plan, which edits the graph it reads.
+            before = _card_source(
+                card,
+                workflow_id=workflow_id,
+                comfyui_url=_comfyui_url(_user(request)),
+            )
             graph, source, _plan_made, left_out = _graph_to_save(
                 request, hub, workflow_id, changes, "new"
             )
             name, landed = _store_copy(
-                hub, name, graph, source.document_keys(), "duplicate", workflow, card
+                hub,
+                name,
+                graph,
+                source.document_keys(),
+                "duplicate",
+                workflow,
+                card,
+                before,
+                values_in_graph=True,
             )
             with hub.transaction() as conn:
                 write_saved_defaults(conn, landed, [], rows)
                 # This workflow has the version it had: what was made after
                 # the run, and the new one has not, waits on as it did.
-                settle(conn, changes, before=source, graph=graph, shown=True)
+                settle(conn, changes, before=before, graph=graph, shown=True)
             _announce(request, [landed], "imported")
             _announce(request, [workflow_id], "changed")
             logger.info(
@@ -15682,52 +15806,30 @@ def create_router(server) -> APIRouter:
         Against the default recipe, which is what the graph was opened with:
         the value typed for a parameter, else the one read for it. That one is
         addressed on *before*, the graph this one replaces, so it is followed
-        to the same input here (``follow_addresses``). A wired input holds
-        no value, except the size, which is the number its wire carries, as
-        the recipe reads it. *run_only* (prompt, seed) is no parameter of a
-        workflow.
+        to the same input here (``follow_addresses``). *run_only* (prompt,
+        seed) is no parameter of a workflow.
         """
         if recipe is None or not recipe.values:
             return []
         before, graph = (with_stock_loaders(_hub(), g) for g in (before, graph))
         try:
-            labels, core = _graph_labels(graph, "parameters")
-        except HTTPException as exc:
+            holds = values_held(graph, run_only)
+        except WorkflowGraphError as exc:
             logger.warning(
                 "[workflows] The parameters a graph saved over workflow %s "
                 "changes cannot be read, so the ones typed for it stand: %s",
                 recipe.workflow_id,
-                exc.detail,
+                exc,
             )
             return []
-        holds: dict[tuple[str, str], list] = {}
-        addresses = node_addresses(labels, core)
-        sized = size_inputs(graph)
-        for node_id, node in graph.items():
-            inputs = node.get("inputs") if isinstance(node, dict) else None
-            if not isinstance(inputs, dict):
-                continue
-            names = addresses.get(str(node_id), [])
-            for name, value in inputs.items():
-                if isinstance(value, list) and (str(node_id), name) in sized:
-                    value = linked_size(graph, value)
-                if (
-                    isinstance(value, (bool, int, float, str))
-                    and (str(node_id), name) not in run_only
-                ):
-                    for label in names:
-                        holds.setdefault((label, name), []).append(value)
         changed = []
         follow = follow_addresses(before, graph)
         for default in recipe.values:
             address = follow(f"{default.slot_label}/{default.input_name}")
             if address is None:
                 continue
-            label, _, name = address.rpartition("/")
             other = [
-                value
-                for value in holds.get((label, name), [])
-                if value != default.value
+                value for value in holds.get(address, []) if value != default.value
             ]
             if other:
                 changed.append((default, other[0]))
@@ -16246,6 +16348,8 @@ def create_router(server) -> APIRouter:
                 "duplicate",
                 workflow,
                 card,
+                before,
+                values_in_graph=True,
             )
             # Its stages are defaults of its own, as after Save as new, and
             # what waited went into it: only what was changed after the graph

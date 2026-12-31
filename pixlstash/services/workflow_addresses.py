@@ -8,7 +8,7 @@ and a row left at the old label is read by nothing.
 
 from __future__ import annotations
 
-from typing import Callable, Optional, TypeVar
+from typing import Callable, Collection, Optional, TypeVar
 
 from pixlstash.hub.workflow_cards import STRIP_LORAS_FOR_STACKS
 from pixlstash.pixl_logging import get_logger
@@ -120,6 +120,69 @@ def followed(stored: dict[str, T], follow: Follow) -> dict[str, T]:
         elif to is not None:
             moves.setdefault(to, stored[address])
     return {**stays, **moves}
+
+
+def values_held(
+    graph: dict, skip: Collection[tuple[str, str]] = frozenset()
+) -> dict[str, list]:
+    """``{address: the values *graph* holds there}``, for its parameters.
+
+    A wired input holds no value, except the size, which is the number its
+    wire carries, as the recipe reads it. *skip* are ``(node id, input)`` to
+    leave out.
+
+    Raises:
+        WorkflowGraphError: *graph* will not reduce, so nothing in it has an
+            address.
+    """
+    held: dict[str, list] = {}
+    addresses = _names(graph, False)
+    sized = size_inputs(graph)
+    for node_id, node in graph.items():
+        inputs = node.get("inputs") if isinstance(node, dict) else None
+        if not isinstance(inputs, dict):
+            continue
+        for name, value in inputs.items():
+            if isinstance(value, list) and (str(node_id), name) in sized:
+                value = linked_size(graph, value)
+            if (
+                isinstance(value, (bool, int, float, str))
+                and (str(node_id), name) not in skip
+            ):
+                for label in addresses.get(str(node_id), []):
+                    held.setdefault(f"{label}/{name}", []).append(value)
+    return held
+
+
+def follow_into_copy(was: dict, now: dict, *, pictures: bool = False) -> Follow:
+    """How an address read on the graph *was* reads on its copy *now*.
+
+    :func:`follow_addresses`, with two differences. A copy is a manual
+    workflow, which is read by slot label, so a ``core:`` label becomes the
+    slot label of its node. And a copy has no earlier graph to go back to, so
+    an address that names nothing there goes. A LoRA's and a stage's row name
+    no node and stay.
+
+    Raises:
+        WorkflowGraphError: *now* will not reduce.
+    """
+    follow = follow_addresses(was, now, pictures=pictures)
+    slots: dict[str, str] = {}
+    for names in _names(now, pictures).values():
+        for label in names:
+            slots.setdefault(label, names[-1])
+    held = values_held(now)
+
+    def into(address: str) -> Optional[str]:
+        if "/" not in address:
+            return address  # A LoRA's row or a stage's.
+        label, _, name = (follow(address) or "").rpartition("/")
+        if label not in slots:
+            return None
+        address = f"{slots[label]}/{name}"
+        return address if pictures or address in held else None
+
+    return into
 
 
 def _stays(address: str) -> Optional[str]:

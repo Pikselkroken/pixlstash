@@ -30099,6 +30099,335 @@ def test_what_is_typed_for_an_input_taken_out_is_there_when_it_comes_back(sample
     assert typed["run"] == 3.5 and typed["pinned"] == [True]
 
 
+COPIES = ["duplicate", "an earlier version", "clone", "chain", "save", "comfyui"]
+
+
+@pytest.mark.parametrize("how", COPIES)
+def test_a_copy_keeps_what_was_typed_named_and_pinned(sampled, how):
+    """Wrong if the copy runs CFG 7, or has lost the name or the pin. A LoRA
+    that goes on the way gives the copy's sampler another address."""
+    manual, url = sampled.manual, f"{API}/workflows/{sampled.manual}"
+    if how == "an earlier version":
+        assert _save(sampled, manual, changes=SKIP_FIVE).status_code == 200
+    _type_guidance(sampled, manual)
+    typed = {"run": 3.5, "listed": [(3.5, "Guidance")], "pinned": [True]}
+    assert _guidance(sampled, manual) == typed
+
+    if how in ("duplicate", "an earlier version"):
+        version = "?version=1" if how == "an earlier version" else ""
+        r = sampled.owner.post(f"{url}/duplicate{version}")
+    elif how == "clone":
+        _comfyui_lists(sampled, "realvisxl.safetensors", "krea.safetensors")
+        swaps = {"realvisxl.safetensors": "krea.safetensors"}
+        r = sampled.owner.post(
+            f"{url}/clone-with-models", json={"name": "On Krea", "swaps": swaps}
+        )
+    elif how == "chain":
+        entries = [{"node_id": "2", "strength": 0.8}]
+        r = sampled.owner.put(
+            f"{url}/lora-chain", json={"entries": entries, "overwrite": False}
+        )
+    elif how == "save":
+        r = _save(sampled, manual, as_new=True, name="Mine", changes=SKIP_FIVE)
+    else:
+        graph = _opened(sampled, manual, all_stages="true")["workflow"]
+        r = _put_graph(sampled, manual, graph, source="comfyui", as_new=True)
+    assert r.status_code in (200, 201), r.text
+    copy = r.json()["workflow_id"]
+    assert copy != manual
+    lost_five = how in ("chain", "save")
+    assert ("5" in _run(sampled, workflow_id=copy)) is not lost_five
+    assert _guidance(sampled, copy) == typed
+    assert _guidance(sampled, manual) == typed
+
+
+def _enlarged(env) -> dict:
+    """The sampled graph with its picture enlarged, on a ComfyUI that can."""
+    info = json.loads(json.dumps(CHAIN_OBJECT_INFO))
+    info["ImageScaleBy"] = {
+        "input": {"required": {"scale_by": ["FLOAT", {"default": 1.0}]}},
+        "output": ["IMAGE"],
+    }
+    env.monkeypatch.setattr(
+        workflows_routes, "_read_object_info", lambda url, **_: (info, None)
+    )
+    graph = json.loads(json.dumps(env.document))
+    graph["13"] = {
+        "class_type": "ImageScaleBy",
+        "inputs": {"image": ["3", 0], "upscale_method": "area", "scale_by": 2.0},
+    }
+    graph["4"]["inputs"]["images"] = ["13", 0]
+    return graph
+
+
+def _type_scale(env, workflow_id, value) -> None:
+    """The enlargement added to the parameters, set to *value* and pinned.
+
+    Beside what is typed and pinned already: each request replaces its list.
+    """
+    url = f"{API}/workflows/{workflow_id}"
+    nodes = env.owner.get(f"{url}/form-inputs").json()["nodes"]
+    (slot,) = [
+        row["slot_label"]
+        for node in nodes
+        for row in node["inputs"]
+        if row["input_name"] == "scale_by"
+    ]
+    at = {"slot_label": slot, "input_name": "scale_by"}
+    detail = env.owner.get(url).json()
+    typed = [
+        {key: row[key] for key in ("slot_label", "input_name", "value", "name")}
+        for row in detail["card"]["default_recipe"]["values"]
+        if row["provenance"] == "edited"
+    ]
+    typed.append({**at, "value": value})
+    r = env.owner.put(f"{url}/defaults", json={"defaults": typed})
+    assert r.status_code == 200, r.text
+    pins = [
+        {key: pin[key] for key in ("slot_label", "input_name")}
+        for pin in detail["pins"] or []
+    ]
+    r = env.owner.put(f"{url}/pins", json={"pins": [*pins, at]})
+    assert r.status_code == 200, r.text
+
+
+@pytest.mark.parametrize("how", ["save", "comfyui"])
+def test_a_workflow_saved_as_new_has_the_values_it_was_saved_with(sampled, how):
+    """CFG goes back to the graph's own 7: wrong if the 3.5 typed before
+    returns. A parameter the owner added is listed for its row alone: wrong if
+    the new workflow does not list the enlargement."""
+    manual = workflows_routes.store_manual_workflow(
+        sampled.server.hub, "Enlarged", _enlarged(sampled), "import"
+    )
+    _type_guidance(sampled, manual)
+    _type_scale(sampled, manual, 2.5)
+    if how == "save":
+        detail = sampled.owner.get(f"{API}/workflows/{manual}").json()
+        changes = {"values": [{**detail["pins"][0], "value": 7.0}]}
+        r = _save(sampled, manual, as_new=True, name="Mine", changes=changes)
+    else:
+        graph = _opened(sampled, manual, all_stages="true")["workflow"]
+        graph["3"]["inputs"]["cfg"] = 7.0
+        r = _put_graph(sampled, manual, graph, source="comfyui", as_new=True)
+    assert r.status_code in (200, 201), r.text
+    copy = r.json()["workflow_id"]
+    cfg = {"run": 7.0, "listed": [(7.0, "Guidance")], "pinned": [True]}
+    assert _guidance(sampled, copy) == cfg
+    scale = {"run": 2.5, "listed": [(2.5, None)], "pinned": [True]}
+    assert _guidance(sampled, copy, "13", "scale_by") == scale
+
+
+@pytest.mark.parametrize("lacks", ["the node", "the input"])
+def test_a_copy_has_no_parameter_its_graph_lacks(sampled, lacks):
+    """Setting it would do nothing. The original keeps it: it has versions to
+    go back to."""
+    manual, url = sampled.manual, f"{API}/workflows/{sampled.manual}"
+    larger = _enlarged(sampled)
+    if lacks == "the node":
+        assert _put_graph(sampled, manual, larger, source="comfyui").status_code == 200
+        _type_scale(sampled, manual, 2.5)
+        duplicate = f"{url}/duplicate?version=1"
+    else:
+        _type_guidance(sampled, manual, 2.5)
+        graph = _opened(sampled, manual, all_stages="true")["workflow"]
+        del graph["3"]["inputs"]["cfg"]
+        assert _put_graph(sampled, manual, graph, source="comfyui").status_code == 200
+        duplicate = f"{url}/duplicate"
+    r = sampled.owner.post(duplicate)
+    assert r.status_code == 201, r.text
+    copy = r.json()["workflow_id"]
+    assert _group_defaults(sampled.server.hub, copy) == {}
+    assert _group_pins(sampled.server.hub, copy) == []
+    assert list(_group_defaults(sampled.server.hub, manual).values()) == ["2.5"]
+
+
+def test_a_copy_of_an_automatic_workflow_keeps_only_what_was_typed(voted):
+    """The rest of its default recipe is a vote of its pictures, and stays one:
+    wrong if the copy stores the model or the LoRA they used."""
+    _type_guidance(voted, RUN_WF)
+    r = voted.owner.post(f"{API}/workflows/{RUN_WF}/duplicate")
+    assert r.status_code == 201, r.text
+    copy = r.json()["workflow_id"]
+    assert _defaults_written(voted, copy) == {"cfg": "3.5"}
+    assert _guidance(voted, copy) == _guidance(voted, RUN_WF)
+    assert _guidance(voted, copy)["pinned"] == [True]
+
+
+def test_a_fixed_copy_keeps_what_was_typed(runnable, tmp_path):
+    """The LoRA loader above the sampler is another node in the copy."""
+    _isolate_workflow_folders(tmp_path, runnable.monkeypatch)
+    _graph_loads_a_shelf_lora_comfyui_lacks(runnable)
+    _type_guidance(runnable, RUN_WF)
+    r = runnable.owner.post(f"{API}/workflows/{RUN_WF}/fixed-copy")
+    assert r.status_code == 201, r.text
+    typed = {"run": 3.5, "listed": [(3.5, "Guidance")], "pinned": [True]}
+    assert _guidance(runnable, r.json()["workflow_id"]) == typed
+
+
+@pytest.mark.parametrize("strength", [0.8, 0.3])
+def test_a_copy_keeps_a_stage_left_off_and_a_lora_strength(every_kind, strength):
+    """Both are set for the workflow and not written in its graph. In a chain
+    saved with another strength, that one is right."""
+    env, manual = every_kind, every_kind.manual
+    left_off = every_kind.edits["stages"]
+    assert _save(env, manual, changes=left_off).status_code == 200
+    with env.server.hub.transaction() as conn:
+        conn.execute(
+            "INSERT INTO workflow_group_default (workflow_id, address, value) "
+            "VALUES (?, ?, '0.4')",
+            (manual, f"lora:{RUN_ADAPTER_DIGEST}"),
+        )
+
+    def made(workflow_id) -> tuple[bool, float]:
+        ran = _run(env, workflow_id=workflow_id)
+        return "10" in ran, ran["2"]["inputs"]["strength_model"]
+
+    assert made(manual) == (False, 0.4)
+    entries = [
+        {"node_id": "2", "strength": strength},
+        {"node_id": "5", "strength": 0.5},
+    ]
+    if strength == 0.8:
+        entries.reverse()  # Else there is nothing to save.
+    r = env.owner.put(
+        f"{API}/workflows/{manual}/lora-chain",
+        json={"entries": entries, "overwrite": False},
+    )
+    assert r.status_code == 201, r.text
+    kept = 0.4 if strength == 0.8 else strength
+    assert made(r.json()["workflow_id"]) == (False, kept)
+    r = env.owner.post(f"{API}/workflows/{manual}/duplicate")
+    assert made(r.json()["workflow_id"]) == (False, 0.4)
+
+
+def test_the_models_a_copy_is_made_with_win_over_the_saved_ones(every_kind):
+    """The VAE the clone was asked for, and not the default it replaces. The
+    checkpoint nobody swapped is still the default."""
+    env, manual = every_kind, every_kind.manual
+    info, _ = workflows_routes._read_object_info("")
+    info["VAELoader"]["input"]["required"]["vae_name"][0].append("sharp.safetensors")
+    models = env.owner.get(f"{API}/workflows/{manual}").json()["card"][
+        "default_recipe"
+    ]["models"]
+    at = {m["address"].rpartition("/")[2]: m["address"] for m in models}
+    with env.server.hub.transaction() as conn:
+        conn.executemany(
+            "INSERT INTO workflow_group_default (workflow_id, address, value) "
+            "VALUES (?, ?, ?)",
+            [
+                (manual, at["vae_name"], "soft.safetensors"),
+                (manual, at["ckpt_name"], "krea.safetensors"),
+            ],
+        )
+
+    def loads(workflow_id) -> tuple[str, str]:
+        ran = _run(env, workflow_id=workflow_id)
+        return ran["1"]["inputs"]["ckpt_name"], ran["7"]["inputs"]["vae_name"]
+
+    assert loads(manual) == ("krea.safetensors", "soft.safetensors")
+    r = env.owner.post(
+        f"{API}/workflows/{manual}/clone-with-models",
+        json={"name": "Sharp", "swaps": {"plain.safetensors": "sharp.safetensors"}},
+    )
+    assert r.status_code == 201, r.text
+    copy = r.json()["workflow_id"]
+    assert loads(copy) == ("krea.safetensors", "sharp.safetensors")
+    # No row for it either: that would win over a VAE put in from ComfyUI later.
+    assert list(_group_defaults(env.server.hub, copy).values()) == ["krea.safetensors"]
+
+
+@pytest.mark.parametrize(
+    "route, redraw",
+    [("inpaint-copy", 0.4), ("face-detailer-copy", 0.4), ("sheet-copy", 1.0)],
+)
+def test_a_copy_made_into_another_kind_asks_for_its_own_picture(i2i, route, redraw):
+    """It keeps what was typed. A sheet is drawn in full, so its redraw strength
+    is the conversion's, under the name it had. Wrong if the copy runs on the
+    picture picked for the original, which a plain duplicate does."""
+    i2i.monkeypatch.setattr(
+        workflows_routes, "_read_object_info", lambda *a, **k: (I2I_OBJECT_INFO, None)
+    )
+    graph = _full_i2i_graph()
+    if route == "sheet-copy":
+        graph["8"] = {
+            "class_type": "TextEncodeQwenImageEditPlus",
+            "inputs": {"clip": ["1", 1], "image1": ["5", 0], "prompt": "x"},
+        }
+    manual = workflows_routes.store_manual_workflow(
+        i2i.server.hub, "Repaint", graph, "import"
+    )
+    url = f"{API}/workflows/{manual}"
+    values = i2i.owner.get(url).json()["card"]["default_recipe"]["values"]
+    slots = {v["input_name"]: v["slot_label"] for v in values}
+    typed = [
+        {"slot_label": slots[name], "input_name": name, "value": value, "name": label}
+        for name, value, label in [("cfg", 3.5, "Guidance"), ("denoise", 0.4, "Redraw")]
+    ]
+    r = i2i.owner.put(f"{url}/defaults", json={"defaults": typed})
+    assert r.status_code == 200, r.text
+    picture = _add_picture(i2i.server, i2i.tmp_path, "picked.png")
+    picked = {
+        "slot_label": _label_of(graph, "5"),
+        "input_name": "image",
+        "mode": "fixed",
+        "picture_id": picture,
+    }
+    r = i2i.owner.put(f"{url}/inputs", json={"inputs": [picked]})
+    assert r.status_code == 200, r.text
+
+    def copied(path) -> tuple[list, set]:
+        r = i2i.owner.post(f"{url}/{path}")
+        assert r.status_code == 201, r.text
+        copy = r.json()["workflow_id"]
+        listed = i2i.owner.get(f"{API}/workflows/{copy}").json()["card"]
+        inputs = _inputs_of(_preflight(i2i.owner, workflow_id=copy))
+        return sorted(
+            (v["name"], v["value"])
+            for v in listed["default_recipe"]["values"]
+            if v["name"]
+        ), {item["picture_id"] for item in inputs.values()}
+
+    assert copied("duplicate") == ([("Guidance", 3.5), ("Redraw", 0.4)], {picture})
+    assert copied(route) == ([("Guidance", 3.5), ("Redraw", redraw)], {None})
+
+
+def test_a_copy_keeps_both_pictures_picked_for_one_node(i2i):
+    """A subject and a reference that feed one sampler have the same place in
+    the wiring, so their addresses name the input they feed as well."""
+    i2i.monkeypatch.setattr(
+        workflows_routes, "_read_object_info", lambda *a, **k: (I2I_OBJECT_INFO, None)
+    )
+    graph = _i2i_graph(references=1)
+    manual = workflows_routes.store_manual_workflow(
+        i2i.server.hub, "Restyle", graph, "import"
+    )
+    picked = {
+        _label_of(graph, node_id): _add_picture(i2i.server, i2i.tmp_path, name)
+        for node_id, name in [("5", "who.png"), ("6", "how.png")]
+    }
+    r = i2i.owner.put(
+        f"{API}/workflows/{manual}/inputs",
+        json={
+            "inputs": [
+                {
+                    "slot_label": label,
+                    "input_name": "image",
+                    "mode": "fixed",
+                    "picture_id": picture,
+                }
+                for label, picture in picked.items()
+            ]
+        },
+    )
+    assert r.status_code == 200, r.text
+    r = i2i.owner.post(f"{API}/workflows/{manual}/duplicate")
+    assert r.status_code == 201, r.text
+    inputs = _inputs_of(_preflight(i2i.owner, workflow_id=r.json()["workflow_id"]))
+    assert sorted(item["picture_id"] for item in inputs.values()) == sorted(
+        picked.values()
+    )
+
+
 def _wire_width(graph: dict, value) -> dict:
     """*graph* with its latent's width wired to a primitive holding *value*."""
     graph["12"] = {"class_type": "PrimitiveInt", "inputs": {"value": value}}

@@ -9,6 +9,7 @@ import threading
 import time
 import uuid
 from collections import Counter
+from collections.abc import Callable
 from copy import deepcopy
 
 from fastapi import APIRouter, Body, HTTPException, Query, Request
@@ -385,6 +386,7 @@ def store_manual_workflow(
     from_name: str | None = None,
     api_document: dict | None = None,
     record: tuple[str, str, int | None, str | None] | None = None,
+    also: Callable[[sqlite3.Connection, str], None] | None = None,
 ) -> str:
     """Store *workflow* as a new manual workflow called *name*; return its id.
 
@@ -417,6 +419,7 @@ def store_manual_workflow(
         from_name=from_name,
         api_document=api_document,
         record=record,
+        also=also,
     )
 
 

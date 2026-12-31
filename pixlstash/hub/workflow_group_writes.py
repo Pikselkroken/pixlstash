@@ -18,7 +18,7 @@ import json
 import sqlite3
 import uuid
 from datetime import datetime, timezone
-from typing import Optional
+from typing import Callable, Optional
 
 from pixlstash.hub.db import HubDatabase
 from pixlstash.hub import workflow_origin, workflow_versions
@@ -512,6 +512,49 @@ def move_addresses(
         )
 
 
+def carry_to_copy(
+    conn: sqlite3.Connection,
+    workflow_id: str,
+    copy_id: str,
+    at_version: tuple[Follow, Follow],
+    into_copy: tuple[Follow, Follow],
+    settled: Callable[[str, str], Optional[str]],
+    *,
+    pictures: bool,
+) -> None:
+    """Give the copy *copy_id* what is saved by address for *workflow_id*.
+
+    The four things :func:`move_addresses` takes along, each follow a pair as
+    it takes them: *at_version* to the version the copy is made from, and
+    *into_copy* from there to the copy's own graph. *settled* answers, for a
+    default's ``(address, value)``, the value the copy keeps, or ``None`` for
+    none. *pictures* is whether the setup of the picture inputs goes too. On
+    the caller's transaction.
+    """
+    tables = [
+        "workflow_group_default",
+        "workflow_group_parameter_name",
+        "workflow_group_pins",
+    ]
+    if pictures:
+        tables.append("workflow_group_picture_input")
+    for table in tables:
+        rows = snapshot_rows(conn, table, "workflow_id", workflow_id)
+        insert_rows(conn, table, [{**row, "workflow_id": copy_id} for row in rows])
+    move_addresses(conn, copy_id, *at_version)
+    values = {
+        row["address"]: settled(row["address"], row["value"])
+        for row in snapshot_rows(conn, "workflow_group_default", "workflow_id", copy_id)
+    }
+    write_saved_defaults(
+        conn,
+        copy_id,
+        [address for address, value in values.items() if value is None],
+        [(address, value) for address, value in values.items() if value is not None],
+    )
+    move_addresses(conn, copy_id, *into_copy)
+
+
 def create_manual_workflow(
     hub: HubDatabase,
     name: str,
@@ -521,6 +564,7 @@ def create_manual_workflow(
     from_name: Optional[str] = None,
     api_document: Optional[dict] = None,
     record: Optional[tuple[str, str, Optional[int], Optional[str]]] = None,
+    also: Optional[Callable[[sqlite3.Connection, str], None]] = None,
 ) -> str:
     """Store *document* as a new manual workflow called *name*; return its id.
 
@@ -542,6 +586,8 @@ def create_manual_workflow(
             ``workflow_origin`` row that says where it came from, written in
             the same transaction: a row stored without it would be stored
             again by the next hand-over.
+        also: What else to write with the row, given the connection and the
+            new id, in the same transaction.
 
     An editor-format *document* is stored tagged with the new id
     (``extra.pixlstash_workflow_id``), replacing any tag it came with, so a
@@ -592,6 +638,8 @@ def create_manual_workflow(
                 remote_modified,
                 content_hash,
             )
+        if also is not None:
+            also(conn, workflow_id)
     logger.info("Stored manual workflow %s (%s) from %s.", workflow_id, name, origin)
     return workflow_id
 
