@@ -26,9 +26,12 @@ from pixlstash.scoring.likeness_ranking_cache import LikenessRankingCache
 from pixlstash.tasks.base_task import TaskStatus
 from pixlstash.tasks.face_extraction_task import FaceExtractionTask
 from pixlstash.tasks.face_model_refresh_task import FaceModelRefreshTask, _bbox_iou
+from pixlstash.tasks import model_file_watch
+from pixlstash.tasks import missing_drawn_face_finder as drawn_finder_module
 from pixlstash.tasks import missing_face_extraction_finder as extraction_finder_module
 from pixlstash.tasks import missing_face_model_refresh_finder as refresh_finder_module
 from pixlstash.tasks.base_task import TaskCancelledError
+from pixlstash.tasks.missing_drawn_face_finder import MissingDrawnFaceFinder
 from pixlstash.tasks.missing_face_extraction_finder import MissingFaceExtractionFinder
 from pixlstash.tasks.missing_face_model_refresh_finder import (
     MissingFaceModelRefreshFinder,
@@ -307,7 +310,7 @@ def test_get_or_init_loads_from_the_recorded_root(tmp_path, monkeypatch, cpu_spi
     relocated = str(tmp_path / "big-drive" / ".insightface")
     monkeypatch.setattr(model_utils, "_configured_root", lambda: relocated)
     try:
-        assert model_utils._pack_dir("buffalo_l") == os.path.join(
+        assert model_utils.model_pack_dir("buffalo_l") == os.path.join(
             relocated, "models", "buffalo_l"
         )
         with (
@@ -1103,6 +1106,67 @@ def test_refresh_handles_new_detection_and_removal(tmp_path):
     boxes = sorted(f.bbox[0] for f in faces if f.bbox)
     assert boxes == [10, 200]
     assert all(f.model_pack == "auraface" for f in faces)
+
+
+@pytest.mark.parametrize(
+    "stored, detected",
+    [
+        pytest.param(
+            [("Anna", 0, 0, [10, 200, 30, 220])],
+            [(None, 0, 0, [10, 10, 30, 30]), ("Anna", 0, 1, [10, 200, 30, 220])],
+            id="after another face was deleted",
+        ),
+        pytest.param(
+            [("Anna", 0, 0, [10, 200, 30, 220]), ("Ben", 0, 1, [10, 10, 30, 30])],
+            [("Ben", 0, 0, [10, 10, 30, 30]), ("Anna", 0, 1, [10, 200, 30, 220])],
+            id="after a turn changed their order",
+        ),
+        pytest.param(
+            # The extractor numbers a clip's faces across all its frames.
+            [
+                ("Anna", 0, 0, [10, 10, 30, 30]),
+                ("Anna", 4, 1, [10, 10, 30, 30]),
+                ("Ben", 4, 2, [10, 200, 30, 220]),
+            ],
+            [
+                ("Anna", 0, 0, [10, 10, 30, 30]),
+                ("Anna", 4, 0, [10, 10, 30, 30]),
+                ("Ben", 4, 1, [10, 200, 30, 220]),
+            ],
+            id="on a later frame of a clip",
+        ),
+    ],
+)
+def test_a_new_pack_leaves_each_person_on_their_own_face(tmp_path, stored, detected):
+    engine = _make_sqlite(tmp_path)
+    with Session(engine) as session:
+        pic = Picture(file_path="p.jpg")
+        people = {name: Character(name=name) for name in ("Anna", "Ben")}
+        session.add_all([pic, *people.values()])
+        session.commit()
+        pic_id = pic.id
+        for name, frame, index, bbox in stored:
+            face = _detected(pic_id, bbox, _unit(0), face_index=index)
+            face.frame_index = frame
+            face.character_id = people[name].id
+            session.add(face)
+        session.commit()
+
+        new_faces = []
+        for _name, frame, index, bbox in detected:
+            face = _detected(pic_id, bbox, _unit(1), face_index=index)
+            face.frame_index = frame
+            new_faces.append(face)
+        FaceModelRefreshTask._refresh_picture_faces(
+            session, pic_id, new_faces, "auraface"
+        )
+
+        names = {person.id: name for name, person in people.items()}
+        after = [
+            (names.get(f.character_id), f.frame_index, f.face_index, f.bbox)
+            for f in _faces(engine, pic_id)
+        ]
+    assert sorted(after, key=lambda f: f[1:3]) == detected
 
 
 # --------------------------------------------------------------------------- #
@@ -1942,6 +2006,64 @@ def test_commit_reraises_on_unexpected_error(tmp_path):
 
     with pytest.raises(RuntimeError, match="boom"):
         FaceModelRefreshTask._commit(_ExplodingSession(), pic_id)
+
+
+@pytest.mark.parametrize(
+    "finder_cls, finder_module, model_file",
+    [
+        (
+            MissingFaceExtractionFinder,
+            extraction_finder_module,
+            "models/auraface/glintr100.onnx",
+        ),
+        (
+            MissingFaceModelRefreshFinder,
+            refresh_finder_module,
+            "models/auraface/glintr100.onnx",
+        ),
+        (MissingDrawnFaceFinder, drawn_finder_module, "drawn/model.onnx"),
+    ],
+)
+def test_a_face_model_that_arrives_ends_the_pause(
+    tmp_path, monkeypatch, finder_cls, finder_module, model_file
+):
+    """Wrong if face work waits out the ten minutes after the model's files
+    were put in place, or tries a model that is still being copied."""
+    clock = [1000.0]
+    fake_time = types.SimpleNamespace(monotonic=lambda: clock[0])
+    monkeypatch.setattr(finder_module, "time", fake_time)
+    monkeypatch.setattr(model_file_watch, "time", fake_time)
+    monkeypatch.setattr(model_utils, "insightface_root", lambda: str(tmp_path))
+    model_file = tmp_path / model_file
+    monkeypatch.setattr(drawn_finder_module, "model_path", lambda: str(model_file))
+    looks = []
+    db = types.SimpleNamespace(
+        unprocessable_images=UnprocessableImageRegistry(),
+        run_immediate_read_task=lambda _fn, *_: looks.append(clock[0]) or [],
+    )
+    finder = finder_cls(database=db, engine_getter=lambda: _make_engine("auraface"))
+    finder.on_task_complete(types.SimpleNamespace(), RuntimeError("no model"))
+
+    def looks_for_work():
+        looks.clear()
+        finder.find_task()
+        return bool(looks)
+
+    clock[0] += model_file_watch.SETTLE_S
+    assert not looks_for_work(), "nothing arrived"
+
+    model_file.parent.mkdir(parents=True)
+    model_file.write_bytes(b"half")
+    assert not looks_for_work()
+    clock[0] += model_file_watch.SETTLE_S
+    model_file.write_bytes(b"the whole file")
+    assert not looks_for_work(), "the file is still being copied"
+    clock[0] += model_file_watch.SETTLE_S
+    assert looks_for_work()
+
+    finder.on_task_complete(types.SimpleNamespace(), RuntimeError("a bad model"))
+    clock[0] += model_file_watch.SETTLE_S
+    assert not looks_for_work(), "the same files failed to load"
 
 
 @pytest.mark.parametrize(
