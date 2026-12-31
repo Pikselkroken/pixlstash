@@ -14,7 +14,9 @@ import subprocess
 import sys
 import tempfile
 
+import numpy as np
 import pytest
+from PIL import Image
 from sqlmodel import text
 
 from tests.utils import MIGRATIONS_DIR, insert_minimal_row, run_alembic
@@ -2913,6 +2915,8 @@ def test_the_models_declare_autoincrement_on_every_rowid_table():
 # Columns migrations after 0156 add. The 0156 test leaves exactly these out of
 # its comparison, so a column the rebuild itself added would still fail it.
 _COLUMNS_ADDED_AFTER_0156 = {
+    ("character", "reference_cluster_set_id"),
+    ("character", "reference_set_link_id"),
     ("picture", "vanished_at"),
     ("reference_folder", "mount_points"),
     ("user", "stack_cover_order"),
@@ -2987,10 +2991,6 @@ def _schema_and_rows(conn, known=None):
 # add columns in parallel do not all edit the set literal above.
 _COLUMNS_ADDED_AFTER_0156 |= {("user", "show_set_tabs")}
 _COLUMNS_ADDED_AFTER_0156 |= {("face", "detail_bbox")}
-_COLUMNS_ADDED_AFTER_0156 |= {
-    ("picture", "display_width"),
-    ("picture", "display_height"),
-}
 _COLUMNS_ADDED_AFTER_0156 |= {("library_settings", "tagger_adds_to_captions")}
 _COLUMNS_ADDED_AFTER_0156 |= {("user", "undesired_tags")}
 _COLUMNS_ADDED_AFTER_0156 |= {
@@ -2998,6 +2998,11 @@ _COLUMNS_ADDED_AFTER_0156 |= {
     ("tag_suggestion", "removed_tag_source"),
 }
 _COLUMNS_ADDED_AFTER_0156 |= {("character_reference_member", "is_centre")}
+_COLUMNS_ADDED_AFTER_0156 |= {("face", "frame_ms")}
+_COLUMNS_ADDED_AFTER_0156 |= {
+    ("picture", "display_width"),
+    ("picture", "display_height"),
+}
 
 # Indexes and triggers a later migration puts on a table 0156 rebuilt, by name.
 _DEPENDENTS_ADDED_AFTER_0156 = {"trg_picturestack_drop_when_empty"}
@@ -3165,6 +3170,146 @@ def test_0158_clears_the_thumbnail_of_a_turned_tiff_only():
             "unread.tif": kept,
             "turned.jpg": kept,
         }
+
+
+_PICTURE_DATA_0177_CLEARS = dict(
+    thumbnail_width=256,
+    thumbnail_height=192,
+    square_crop_x=32,
+    square_crop_y=0,
+    square_crop_side=192,
+    colour_shares="[1.0]",
+    image_embedding=b"\x01\x02",
+    aesthetic_score=0.5,
+    perceptual_hash="ab" * 8,
+    size_bin_index=7,
+    text_score=0.25,
+    ocr_text="EXIT",
+    ocr_words="[]",
+    smart_score=3.5,
+)
+_QUALITY_0177_CLEARS = dict(
+    sharpness=0.1,
+    edge_density=0.2,
+    contrast=0.3,
+    brightness=0.4,
+    noise_level=0.5,
+    colorfulness=0.0,
+    luminance_entropy=0.7,
+    dominant_hue=0.8,
+)
+
+
+def test_0177_clears_what_was_read_from_a_16_bit_grey_picture_only():
+    """Only a 16-bit grey PNG or TIFF loses the thumbnail, embedding, scores,
+    read text and quality metrics read from its pixels. Every other picture
+    keeps them, and so does a file that is missing or damaged. Descriptions and
+    tags stay.
+    """
+    with tempfile.TemporaryDirectory() as tmp, tempfile.TemporaryDirectory() as ref:
+        db_path = os.path.join(tmp, "vault.db")
+        db_url = f"sqlite:///{db_path}"
+        up = run_alembic(["upgrade", "head"], db_url, MIGRATIONS_DIR)
+        assert up.returncode == 0, up.stderr
+
+        grey_16 = Image.fromarray(np.full((4, 6), 30000, dtype=np.uint16))
+        big_endian = Image.fromarray(np.full((4, 6), 30000, dtype=">u2"))
+        in_reference_folder = os.path.join(ref, "scan.tif")
+        cleared = {
+            "grey16.png": ("PNG", grey_16),
+            "grey16.tiff": ("TIFF", big_endian),
+            in_reference_folder: ("TIF", grey_16),
+        }
+        kept = {
+            "grey8.png": ("PNG", Image.new("L", (6, 4), 90)),
+            "grey8.tiff": ("TIFF", Image.new("L", (6, 4), 90)),
+            "colour.png": ("PNG", Image.new("RGB", (6, 4), "red")),
+            "photo.jpg": ("JPEG", Image.new("L", (6, 4), 90)),
+            "missing.png": ("PNG", None),
+            "damaged.png": ("PNG", None),
+        }
+        with contextlib.closing(sqlite3.connect(db_path)) as conn:
+            for path, (fmt, img) in (cleared | kept).items():
+                if img is not None:
+                    img.save(os.path.join(tmp, path))
+                insert_minimal_row(
+                    conn,
+                    "picture",
+                    file_path=path,
+                    format=fmt,
+                    description="A grey hill.",
+                    **_PICTURE_DATA_0177_CLEARS,
+                )
+                (picture_id,) = conn.execute(
+                    "SELECT id FROM picture WHERE file_path = ?", (path,)
+                ).fetchone()
+                insert_minimal_row(
+                    conn, "quality", picture_id=picture_id, **_QUALITY_0177_CLEARS
+                )
+                insert_minimal_row(conn, "tag", picture_id=picture_id, tag="hill")
+            conn.execute(
+                "UPDATE alembic_version SET version_num = '0176_add_character_reference_centre'"
+            )
+            conn.commit()
+        with open(os.path.join(tmp, "damaged.png"), "wb") as handle:
+            handle.write(b"\x89PNG\r\n\x1a\n and nothing more")
+
+        up = run_alembic(["upgrade", "head"], db_url, MIGRATIONS_DIR)
+        assert up.returncode == 0, up.stderr
+
+        columns = [f"picture.{c}" for c in _PICTURE_DATA_0177_CLEARS]
+        columns += [f"quality.{c}" for c in _QUALITY_0177_CLEARS]
+        with contextlib.closing(sqlite3.connect(db_path)) as conn:
+            rows = {
+                row[0]: row[1:]
+                for row in conn.execute(
+                    "SELECT picture.file_path, picture.description, tag.tag, "
+                    + ", ".join(columns)
+                    + " FROM picture JOIN tag ON tag.picture_id = picture.id"
+                    " JOIN quality ON quality.picture_id = picture.id"
+                )
+            }
+        as_seeded = (
+            *_PICTURE_DATA_0177_CLEARS.values(),
+            *_QUALITY_0177_CLEARS.values(),
+        )
+        assert rows == {
+            path: ("A grey hill.", "hill")
+            + ((None,) * len(columns) if path in cleared else as_seeded)
+            for path in cleared | kept
+        }
+
+
+def test_0177_does_not_open_a_picture_scored_as_having_colour():
+    """A colour score above zero rules a file out, so a library of colour PNGs
+    is not read through at start-up. The file here is damaged: opening it
+    would log a warning.
+    """
+    with tempfile.TemporaryDirectory() as tmp:
+        db_path = os.path.join(tmp, "vault.db")
+        db_url = f"sqlite:///{db_path}"
+        up = run_alembic(["upgrade", "head"], db_url, MIGRATIONS_DIR)
+        assert up.returncode == 0, up.stderr
+        with contextlib.closing(sqlite3.connect(db_path)) as conn:
+            for path, colour in (("colour.png", 0.4), ("grey.png", 0.0)):
+                with open(os.path.join(tmp, path), "wb") as handle:
+                    handle.write(b"not a png")
+                insert_minimal_row(conn, "picture", file_path=path, format="PNG")
+                (picture_id,) = conn.execute(
+                    "SELECT id FROM picture WHERE file_path = ?", (path,)
+                ).fetchone()
+                insert_minimal_row(
+                    conn, "quality", picture_id=picture_id, colorfulness=colour
+                )
+            conn.execute(
+                "UPDATE alembic_version SET version_num = '0176_add_character_reference_centre'"
+            )
+            conn.commit()
+
+        up = run_alembic(["upgrade", "head"], db_url, MIGRATIONS_DIR)
+        assert up.returncode == 0, up.stderr
+        assert "grey.png" in up.stderr
+        assert "colour.png" not in up.stderr
 
 
 _REVISION_BEFORE_BOX_TURN = "0163_add_face_detail_bbox"
@@ -3566,8 +3711,211 @@ def test_0176_adds_reference_centre_to_a_populated_vault():
         assert again.returncode == 0, again.stderr
 
 
-def test_0177_adds_the_display_size_and_clears_every_video_thumbnail():
-    """0177 adds the two display size columns, and clears the thumbnail size
+# 0178 hands back the fixture's pictures, none of which was ever scanned.
+_VALUES_RESET_AFTER_0156 |= {
+    ("picture", "comfyui_models"),
+    ("picture", "workflow_hash_version"),
+}
+
+
+def test_0178_hands_back_a_filed_picture_whose_generation_columns_are_empty():
+    """An A1111 picture was filed on its recipe with no prompt, model or LoRA
+    stored. It is re-offered. One with any of the three stored, and one filed
+    on no recipe, keep both markers."""
+    with tempfile.TemporaryDirectory() as tmp:
+        db_path = os.path.join(tmp, "vault.db")
+        db_url = f"sqlite:///{db_path}"
+        up = run_alembic(["upgrade", "head"], db_url, MIGRATIONS_DIR)
+        assert up.returncode == 0, up.stderr
+
+        scanned = dict(
+            workflow_hash_version="v2", comfyui_models="[]", comfyui_loras="[]"
+        )
+        with contextlib.closing(sqlite3.connect(db_path)) as conn:
+            insert_minimal_row(
+                conn,
+                "picture",
+                file_path="a1111.png",
+                workflow_instance_hash="a" * 64,
+                **scanned,
+            )
+            insert_minimal_row(
+                conn,
+                "picture",
+                file_path="prompted.png",
+                workflow_instance_hash="b" * 64,
+                comfyui_positive_prompt="a castle",
+                **scanned,
+            )
+            insert_minimal_row(
+                conn,
+                "picture",
+                file_path="lora-only.png",
+                workflow_instance_hash="c" * 64,
+                **{**scanned, "comfyui_loras": '["example-style.safetensors"]'},
+            )
+            insert_minimal_row(conn, "picture", file_path="photo.jpg", **scanned)
+            conn.execute(
+                "UPDATE alembic_version SET version_num = '0177_rebuild_16_bit_grey_picture_data'"
+            )
+            conn.commit()
+
+        up = run_alembic(["upgrade", "head"], db_url, MIGRATIONS_DIR)
+        assert up.returncode == 0, up.stderr
+
+        with contextlib.closing(sqlite3.connect(db_path)) as conn:
+            rows = {
+                row[0]: row[1:]
+                for row in conn.execute(
+                    "SELECT file_path, workflow_hash_version, comfyui_models "
+                    "FROM picture"
+                )
+            }
+        assert rows == {
+            "a1111.png": (None, None),
+            "prompted.png": ("v2", "[]"),
+            "lora-only.png": ("v2", "[]"),
+            "photo.jpg": ("v2", "[]"),
+        }
+
+
+def test_0178_hands_back_a_never_scanned_picture_whose_columns_are_empty():
+    """A picture checked once without a hub has empty generation columns and
+    no scan marker. With a hub, the scan skips columns that are not NULL, so
+    its models and prompt were never read; 0178 clears them. A picture scanned
+    on no recipe, such as a photo, keeps both markers."""
+    with tempfile.TemporaryDirectory() as tmp:
+        db_path = os.path.join(tmp, "vault.db")
+        db_url = f"sqlite:///{db_path}"
+        up = run_alembic(["upgrade", "head"], db_url, MIGRATIONS_DIR)
+        assert up.returncode == 0, up.stderr
+
+        empty = dict(comfyui_models="[]", comfyui_loras="[]")
+        with contextlib.closing(sqlite3.connect(db_path)) as conn:
+            insert_minimal_row(
+                conn,
+                "picture",
+                file_path="a1111.png",
+                workflow_hash_version=None,
+                **empty,
+            )
+            insert_minimal_row(
+                conn,
+                "picture",
+                file_path="prompted.png",
+                workflow_hash_version=None,
+                comfyui_positive_prompt="a castle",
+                **empty,
+            )
+            insert_minimal_row(
+                conn,
+                "picture",
+                file_path="photo.jpg",
+                workflow_hash_version="v2",
+                **empty,
+            )
+            conn.execute(
+                "UPDATE alembic_version SET version_num = '0177_rebuild_16_bit_grey_picture_data'"
+            )
+            conn.commit()
+
+        up = run_alembic(["upgrade", "head"], db_url, MIGRATIONS_DIR)
+        assert up.returncode == 0, up.stderr
+
+        with contextlib.closing(sqlite3.connect(db_path)) as conn:
+            rows = {
+                row[0]: row[1:]
+                for row in conn.execute(
+                    "SELECT file_path, workflow_hash_version, comfyui_models "
+                    "FROM picture"
+                )
+            }
+        assert rows == {
+            "a1111.png": (None, None),
+            "prompted.png": (None, "[]"),
+            "photo.jpg": ("v2", "[]"),
+        }
+
+
+@pytest.mark.parametrize(
+    "stamped, missing",
+    [
+        (
+            "0177_rebuild_16_bit_grey_picture_data",
+            {
+                "character": ["reference_set_link_id", "reference_cluster_set_id"],
+                "face": ["frame_ms"],
+            },
+        ),
+        (
+            "0179_add_face_frame_ms",
+            {"character": ["reference_set_link_id", "reference_cluster_set_id"]},
+        ),
+        ("0178_add_character_reference_cluster_set", {"face": ["frame_ms"]}),
+    ],
+)
+def test_0180_upgrades_a_library_from_either_line(stamped, missing):
+    """Main and develop each went on from 0176. A library stamped on one line
+    gets the columns of the other."""
+    with tempfile.TemporaryDirectory() as tmp:
+        db_path = os.path.join(tmp, "vault.db")
+        db_url = f"sqlite:///{db_path}"
+        up = run_alembic(["upgrade", "head"], db_url, MIGRATIONS_DIR)
+        assert up.returncode == 0, up.stderr
+
+        with contextlib.closing(sqlite3.connect(db_path)) as conn:
+            for table, columns in missing.items():
+                for column in columns:
+                    conn.execute(f"ALTER TABLE {table} DROP COLUMN {column}")
+            conn.execute("UPDATE alembic_version SET version_num = ?", (stamped,))
+            conn.commit()
+
+        merged = "0180_merge_reference_sets_and_face_frame_time"
+        up = run_alembic(["upgrade", merged], db_url, MIGRATIONS_DIR)
+        assert up.returncode == 0, up.stderr
+
+        with contextlib.closing(sqlite3.connect(db_path)) as conn:
+            for table, columns in missing.items():
+                present = {r[1] for r in conn.execute(f"PRAGMA table_info({table})")}
+                assert set(columns) <= present
+            versions = conn.execute("SELECT version_num FROM alembic_version")
+            assert versions.fetchall() == [(merged,)]
+
+
+def test_0179_adds_the_frame_time_empty_and_keeps_every_face():
+    """A library from before the column gets it empty, and each face keeps its
+    frame number."""
+    with tempfile.TemporaryDirectory() as tmp:
+        db_path = os.path.join(tmp, "vault.db")
+        db_url = f"sqlite:///{db_path}"
+        up = run_alembic(["upgrade", "head"], db_url, MIGRATIONS_DIR)
+        assert up.returncode == 0, up.stderr
+
+        with contextlib.closing(sqlite3.connect(db_path)) as conn:
+            conn.execute("ALTER TABLE face DROP COLUMN frame_ms")
+            conn.execute(
+                "UPDATE alembic_version SET version_num = "
+                "'0178_rescan_a1111_pictures_for_their_models'"
+            )
+            insert_minimal_row(conn, "picture", id=1, file_path="clip.mp4")
+            for frame in (0, 10, 20):
+                insert_minimal_row(
+                    conn, "face", picture_id=1, frame_index=frame, face_index=0
+                )
+            conn.commit()
+
+        up = run_alembic(["upgrade", "head"], db_url, MIGRATIONS_DIR)
+        assert up.returncode == 0, up.stderr
+
+        with contextlib.closing(sqlite3.connect(db_path)) as conn:
+            rows = conn.execute(
+                "SELECT frame_index, frame_ms FROM face ORDER BY frame_index"
+            ).fetchall()
+        assert rows == [(0, None), (10, None), (20, None)]
+
+
+def test_0181_adds_the_display_size_and_clears_every_video_thumbnail():
+    """0181 adds the two display size columns, and clears the thumbnail size
     and square crop of every video so the sweep renders it again in the shape
     it plays at and fills them; a still keeps its thumbnail."""
     with tempfile.TemporaryDirectory() as tmp:
@@ -3593,7 +3941,9 @@ def test_0177_adds_the_display_size_and_clears_every_video_thumbnail():
             conn.commit()
 
         down = run_alembic(
-            ["downgrade", "0176_add_character_reference_centre"], db_url, MIGRATIONS_DIR
+            ["downgrade", "0180_merge_reference_sets_and_face_frame_time"],
+            db_url,
+            MIGRATIONS_DIR,
         )
         assert down.returncode == 0, down.stderr
         with contextlib.closing(sqlite3.connect(db_path)) as conn:

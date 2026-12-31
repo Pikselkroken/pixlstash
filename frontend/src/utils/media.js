@@ -6,6 +6,7 @@ import { useNoticeStore } from "../stores/useNoticeStore";
 export const PIL_IMAGE_EXTENSIONS = [
   "jpg",
   "jpeg",
+  "mpo",
   "png",
   "bmp",
   "gif",
@@ -83,6 +84,7 @@ export const VIDEO_EXTENSIONS = [
 export const IMPORT_MEDIA_EXTENSIONS = [
   "jpg",
   "jpeg",
+  "mpo",
   "png",
   "webp",
   "gif",

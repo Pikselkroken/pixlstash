@@ -92,6 +92,7 @@ class _FakeTrainingService:
         pins=None,
         caption_mode=None,
         quit_comfyui=False,
+        rented=None,
     ):
         if set_id is None and character_id is None:
             raise ValueError("A training run needs a set_id or a character_id.")
@@ -2148,16 +2149,30 @@ def test_dataset_counts_and_checks_and_knows_a_reference_set():
         assert out["character"] is None
 
         char_id = _make_character(owner, "Grandad")
-        ref_id = _reference_set_of(server, char_id)
-        assert ref_id is not None
-        # A reference set alone is the character's.
-        r = owner.get("/training/dataset", params={"set_id": ref_id})
+        own_id = _reference_set_of(server, char_id)
+        assert own_id is not None
+        # The person's own hidden set alone is still filed under them, but it
+        # is not their reference: none is picked yet, so there is none.
+        r = owner.get("/training/dataset", params={"set_id": own_id})
         out = r.json()
         assert out["character_id"] == char_id
         assert out["character"]["name"] == "Grandad"
+        assert out["character"]["reference_set_id"] is None
+        assert out["character"]["reference_count"] == 0
+        assert out["character"]["child_set"] is None
+        # A picked reference is a linked set, wherever it sits.
+        ref_id = _make_picture_set(owner, "Grandad picks")
+        r = owner.put(f"/characters/{char_id}/reference-set", json={"set_id": ref_id})
+        assert r.status_code == 200, r.text
+        r = owner.get(
+            "/training/dataset", params={"set_id": ref_id, "character_id": char_id}
+        )
+        out = r.json()
+        assert out["character_id"] == char_id
         assert out["character"]["reference_set_id"] == ref_id
         assert out["character"]["reference_count"] == 3
         assert out["character"]["all_count"] == _PICTURES["count"]
+        assert out["character"]["child_set"] is None
         # The clips a clip recipe adds ride beside each count.
         assert (out["character"]["reference_clips"], out["character"]["all_clips"]) == (
             2,
@@ -2200,14 +2215,18 @@ def test_dataset_counts_and_checks_and_knows_a_reference_set():
         assert r.status_code == 200, r.text
         # A set under the person's reference set is theirs too.
         r = owner.post(
-            "/picture_sets", json={"name": "ref kid", "parent_set_id": ref_id}
+            "/picture_sets", json={"name": "ref kid", "parent_set_id": own_id}
         )
         ref_kid = r.json()["picture_set"]["id"]
         r = owner.get("/training/dataset", params={"set_id": ref_kid})
         assert r.json()["character_id"] == char_id
         assert r.json()["character"]["child_set"]["id"] == ref_kid
-        # The reference set itself is not a child set.
-        r = owner.get("/training/dataset", params={"set_id": ref_id})
+        # The person's own set and their linked reference are no child sets.
+        r = owner.get("/training/dataset", params={"set_id": own_id})
+        assert r.json()["character"]["child_set"] is None
+        r = owner.get(
+            "/training/dataset", params={"set_id": ref_id, "character_id": char_id}
+        )
         assert r.json()["character"]["child_set"] is None
         # A set under an ordinary set is a concept's: no character.
         r = owner.post("/picture_sets", json={"name": "Neon", "parent_set_id": set_id})
@@ -3002,75 +3021,21 @@ def test_ai_toolkit_status_reports_the_saved_checkout_and_its_folders():
             "path": os.path.join(repo, "datasets"),
             "writable": True,
         }
-        # Linking the checkout put <repo>/output on the shelf: runs go there.
-        assert status["runs"] == {
-            "path": os.path.realpath(os.path.join(repo, "output")),
-            "run_count": 0,
-            "on_shelf": True,
-        }
-    finally:
-        _teardown(temp_dir, server)
-
-
-def test_linking_a_checkout_puts_its_output_folder_on_the_shelf():
-    """With no ai-toolkit folder on the shelf, saving a checkout creates
-    <repo>/output and registers it as one, so the first run has somewhere to
-    land. Linking another checkout later keeps the folder already there."""
-    temp_dir, owner, server, read_token = _setup(checkout=False)
-    try:
-        repo = _fake_checkout(os.path.join(temp_dir.name, "kit"))
-        output = os.path.join(repo, "output")
-        assert not os.path.exists(output)
-        _save_checkout(owner, repo, _venv_python(repo))
-
-        assert os.path.isdir(output)
-        rows = server.hub.fetchall(
-            "SELECT path FROM model_folder WHERE kind = 'source'"
-        )
-        assert [row["path"] for row in rows] == [os.path.realpath(output)]
-
-        other = _fake_checkout(os.path.join(temp_dir.name, "kit2"))
-        _save_checkout(owner, other, _venv_python(other))
-        rows = server.hub.fetchall(
-            "SELECT path FROM model_folder WHERE kind = 'source'"
-        )
-        assert [row["path"] for row in rows] == [os.path.realpath(output)]
-        assert not os.path.exists(os.path.join(other, "output"))
-    finally:
-        _teardown(temp_dir, server)
-
-
-def test_linking_saves_even_when_the_shelf_folder_cannot_be_added(monkeypatch):
-    """The save is committed before the shelf is touched, so a failure there is
-    logged, not a 500, and the paths read back as saved."""
-    import pixlstash.routes.training as training_routes
-
-    def refuse(*args, **kwargs):
-        raise sqlite3.OperationalError("database is locked")
-
-    monkeypatch.setattr(training_routes, "register_model_folder", refuse)
-    temp_dir, owner, server, read_token = _setup(checkout=False)
-    try:
-        repo = _fake_checkout(os.path.join(temp_dir.name, "kit"))
-        _save_checkout(owner, repo, _venv_python(repo))
-        status = owner.get("/training/ai-toolkit/status").json()
-        assert status["configured"] is True
+        # Linking no longer puts <repo>/output on the shelf (#4581).
+        assert status["runs"]["run_count"] == 0
         assert status["runs"]["on_shelf"] is False
     finally:
         _teardown(temp_dir, server)
 
 
-def test_resaving_the_same_checkout_does_not_put_a_forgotten_folder_back():
-    """Only linking a checkout sets the default. Saving it again (a new Python,
-    say) leaves a shelf the owner emptied alone."""
+def test_linking_a_checkout_puts_nothing_on_the_shelf():
+    """Where trained LoRAs go is Settings › Training's own folder (#4581):
+    linking a checkout neither creates <repo>/output nor registers it."""
     temp_dir, owner, server, read_token = _setup(checkout=False)
     try:
         repo = _fake_checkout(os.path.join(temp_dir.name, "kit"))
-        python = _venv_python(repo)
-        _save_checkout(owner, repo, python)
-        with server.hub.transaction() as conn:
-            conn.execute("DELETE FROM model_folder WHERE kind = 'source'")
-        _save_checkout(owner, repo, python)
+        _save_checkout(owner, repo, _venv_python(repo))
+        assert not os.path.exists(os.path.join(repo, "output"))
         assert (
             server.hub.fetchone("SELECT 1 FROM model_folder WHERE kind = 'source'")
             is None

@@ -37,6 +37,7 @@ from PIL import Image, PngImagePlugin
 from pixlstash.pixl_logging import get_logger
 from pixlstash.startup_permissions import makedirs_private
 from pixlstash.trusted_sqlite import create_private_directory
+from pixlstash.utils.image_processing.colour_profile import convert_for_display
 from pixlstash.utils.image_processing.generation_data import strip_generation_data
 from pixlstash.utils.image_processing.orientation import (
     EXIF_WRITE_ERRORS,
@@ -467,6 +468,9 @@ def _reencode(
         if not resized and not watermark_bytes:
             return None
         fmt = img.format if img.format in _REENCODE_FORMATS else "PNG"
+        # A CMYK picture leaves as sRGB, through its own profile (below or in
+        # the watermark), so the profile that describes its inks stays behind.
+        cmyk = img.mode == "CMYK"
         out = exif_transposed(img)
         exif = readable_exif(img)
         # The turned image's: the turn also takes the orientation out of its
@@ -477,19 +481,21 @@ def _reencode(
         out.thumbnail((max_long_edge, max_long_edge), Image.LANCZOS)
     if watermark_bytes:
         # apply_watermark answers RGB; put the picture's own alpha back so a
-        # transparent area stays transparent.
-        alpha = (
-            out.convert("RGBA").getchannel("A")
-            if keep_alpha
-            and (out.mode in ("RGBA", "LA", "PA") or "transparency" in out.info)
-            else None
-        )
+        # transparent area stays transparent. It then needs the stored colours:
+        # laid over white first, a half-clear pixel would keep that white.
+        alpha = None
+        if keep_alpha and (
+            out.mode in ("RGBA", "LA", "PA") or "transparency" in out.info
+        ):
+            rgba = convert_for_display(out, "RGBA")
+            alpha = rgba.getchannel("A")
+            out = rgba.convert("RGB")
         out = apply_watermark(out, watermark_bytes)
         if alpha is not None:
             out.putalpha(alpha)
 
     save_kwargs = {}
-    if info.get("icc_profile"):
+    if info.get("icc_profile") and not cmyk:
         save_kwargs["icc_profile"] = info["icc_profile"]
     if keep_generation_data:
         # The pixels are now upright, so the orientation tag would turn them
@@ -515,8 +521,9 @@ def _reencode(
             save_kwargs["xmp"] = info["xmp"]
         if fmt == "JPEG" and info.get("comment"):
             save_kwargs["comment"] = info["comment"]
+    if fmt == "JPEG" or out.mode == "CMYK":
+        out = convert_for_display(out, source=getattr(img, "filename", "") or None)
     if fmt == "JPEG":
-        out = out.convert("RGB")
         save_kwargs["quality"] = 92
     elif fmt == "WEBP":
         save_kwargs["quality"] = 92
