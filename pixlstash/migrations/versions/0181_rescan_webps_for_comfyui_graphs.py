@@ -12,8 +12,8 @@ graph is read once too and stamped again with the same empty values.
 
 Data only: no schema change, so ``SCHEMA_FLOOR`` stays where it is.
 
-Revision ID: 0177_rescan_webps_for_comfyui_graphs
-Revises: 0176_add_character_reference_centre
+Revision ID: 0181_rescan_webps_for_comfyui_graphs
+Revises: 0180_merge_reference_sets_and_face_frame_time
 Create Date: 2026-12-28
 """
 
@@ -23,8 +23,8 @@ import sqlalchemy as sa
 from alembic import op
 
 # revision identifiers, used by Alembic.
-revision: str = "0177_rescan_webps_for_comfyui_graphs"
-down_revision: Union[str, None] = "0176_add_character_reference_centre"
+revision: str = "0181_rescan_webps_for_comfyui_graphs"
+down_revision: Union[str, None] = "0180_merge_reference_sets_and_face_frame_time"
 branch_labels: Union[str, Sequence[str], None] = None
 depends_on: Union[str, Sequence[str], None] = None
 
