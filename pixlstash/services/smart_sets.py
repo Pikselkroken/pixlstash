@@ -480,8 +480,8 @@ def apply_members_in_session(
     wanted = ids & rule_ids
     if wanted and project_ids:
         scope = scope_id_subquery(session, wanted, name="_pixlstash_smart_changed_ids")
-        # The "+" keeps SQLite off the index on ``project_id``: it would read
-        # every picture of the projects.
+        # The "+" keeps SQLite from looking up every project for each picture, and
+        # from reading all pictures of the projects in a library with statistics.
         in_projects = literal_column("+pictureprojectmember.project_id")
         wanted = set(
             session.exec(
