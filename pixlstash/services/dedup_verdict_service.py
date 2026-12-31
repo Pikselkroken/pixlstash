@@ -2234,7 +2234,13 @@ def apply_verdict_batch(
         registry=vault.interactive_rescore_registry,
     )
     event_picture_ids = report.pop("event_picture_ids", [])
-    _notify_pictures_changed(vault, event_picture_ids, origin_client_id, source)
+    _notify_pictures_changed(
+        vault,
+        event_picture_ids,
+        origin_client_id,
+        source,
+        stacks_moved=any(r["verdict"] == VERDICT_STACKED for r in report["results"]),
+    )
     return report
 
 
@@ -2264,7 +2270,13 @@ def reopen_verdict(
         origin_client_id,
     )
     event_picture_ids = result.pop("event_picture_ids", [])
-    _notify_pictures_changed(vault, event_picture_ids, origin_client_id, source)
+    _notify_pictures_changed(
+        vault,
+        event_picture_ids,
+        origin_client_id,
+        source,
+        stacks_moved=bool(result["unstacked_picture_ids"]),
+    )
     return result
 
 

@@ -15,6 +15,7 @@ import { useFilterStore } from "../stores/useFilterStore";
 import { useSelectionStore } from "../stores/useSelectionStore";
 import { useProjectStore } from "../stores/useProjectStore";
 import { useSearchStore } from "../stores/useSearchStore";
+import { UNASSIGNED_PICTURES_ID } from "../stores/useViewStore";
 import { useOperationStore } from "../stores/useOperationStore";
 import { useSnapshotsStore } from "../stores/useSnapshotsStore";
 import { useDedupStore } from "../stores/useDedupStore";
@@ -31,7 +32,6 @@ import { useModelShelfStore } from "../stores/useModelShelfStore";
 import { useWorkflowTemplatesStore } from "../stores/useWorkflowTemplatesStore";
 import { useLightboxWindowStore } from "../stores/useLightboxWindowStore";
 import { useFilterListsStore } from "../stores/useFilterListsStore";
-import { UNASSIGNED_PICTURES_ID } from "../stores/useViewStore";
 import { SKIN_DETAIL_CHANGED_EVENT } from "./useSkinDetail";
 import {
   isFullRestoreRequestInFlight,
@@ -667,6 +667,15 @@ export function useUpdatesSocket({
           payload.origin_client_id && payload.origin_client_id === wsStore.clientId
         );
         wsStore.wsDescriptionUpdate = { key: nextKey, pictureIds, external };
+        // A text search reads descriptions, so an edit made in another window
+        // can put a picture in or take one out. Background captions stay quiet.
+        if (
+          external &&
+          payload.source === "ui" &&
+          searchStore.isSearchActive
+        ) {
+          offerRefresh(pictureIds);
+        }
       } else if (payload?.type === "plugin_progress") {
         wsStore.wsPluginProgress = {
           key: Date.now(),
@@ -998,6 +1007,17 @@ export function useUpdatesSocket({
   // A Set, so a long pass costs one insert per id rather than a rebuild of
   // everything held so far on every eight-picture batch.
   const heldSortChangedIds = new Set();
+
+  /** Raise the pill, or leave the change to the lightbox's close: no pill
+   *  under an open one, as in useGridRealtimeSync. */
+  function offerRefresh(ids) {
+    if (!ids?.length) return;
+    if (gridApi.isLightboxOpen()) {
+      gridApi.markLightboxDeferredRefresh();
+      return;
+    }
+    wsStore.addSortChangedExternalIds(ids);
+  }
 
   /** Hand whatever is held to the store. Bypasses the hold test on purpose:
    *  the two callers below release BECAUSE the reason to hold has gone (the

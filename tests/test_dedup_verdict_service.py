@@ -3614,6 +3614,48 @@ def test_a_keep_separate_verdict_names_no_stack_or_set_change():
     ]
 
 
+@pytest.mark.parametrize(
+    ("call", "result", "stacks_moved"),
+    [
+        (
+            verdicts.apply_verdict_batch,
+            {"results": [{"verdict": VERDICT_KEEP_SEPARATE}]},
+            False,
+        ),
+        (
+            verdicts.apply_verdict_batch,
+            {
+                "results": [
+                    {"verdict": VERDICT_KEEP_SEPARATE},
+                    {"verdict": VERDICT_STACKED},
+                ]
+            },
+            True,
+        ),
+        (verdicts.reopen_verdict, {"unstacked_picture_ids": []}, False),
+        (verdicts.reopen_verdict, {"unstacked_picture_ids": [1, 2]}, True),
+    ],
+)
+def test_a_batch_or_a_reopen_names_the_stacks_only_when_one_moved(
+    call, result, stacks_moved
+):
+    """Naming them makes every other window re-read its grid."""
+    notifications = []
+    vault = SimpleNamespace(
+        db=SimpleNamespace(
+            run_task=lambda *args, **kwargs: {**result, "event_picture_ids": [2, 1]}
+        ),
+        interactive_rescore_registry=None,
+        notify=lambda event_type, payload: notifications.append(payload),
+    )
+
+    call(vault, "asked", source="ui", origin_client_id="tab-1")
+
+    assert [payload.get("fields") for payload in notifications] == (
+        [None, ["stack_count", "stack_id"], ["set_ids"]] if stacks_moved else [None]
+    )
+
+
 # ── B2: the cover may be a folded stack's leader ──────────────────────────────
 
 

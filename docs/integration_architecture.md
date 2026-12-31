@@ -437,9 +437,8 @@ number as its stack badge.
   (`onSetMembershipChange`), not from the per-card metadata refresh. A
   resource-scoped token reads it as `null`. Every membership change (the set
   routes, a set's deletion, a smart set's refresh, an applied move, and the
-  undo and redo of any of them) also sends an `updated` event of its own whose
-  `fields` name `set_ids`, for the pictures whose sets changed; see §8.2. A
-  project change does the same with `project_ids`.
+  undo and redo of any of them) also sends an `updated` event of its own with
+  `fields: ["set_ids"]`, naming the pictures whose sets changed; see §8.2.
 - **The undo and the redo announce it back**, from
   `operation_log_service._emit`. The surviving members carry no facet diff and
   are therefore not even in the operation's picture list, so they are resolved
@@ -2851,6 +2850,11 @@ all of them the origin makes no difference to what has to happen:
 All three require **every** named field to be in the class. Mixed fields fall through
 to the ordinary dispatch, so a cover that also gained a score still gets the
 sort treatment its own (separate) announcement carries.
+
+A text search reads descriptions, and the card refresh does not place a picture
+in its results. So under a search a `descriptions_changed` from another UI tab
+raises the "View changed externally" pill, or waits for an open lightbox to
+close. Background captions raise none.
 
 ### 8.3 `pixels` and `orientation`: the picture's own bytes
 

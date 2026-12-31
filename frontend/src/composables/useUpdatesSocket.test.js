@@ -89,9 +89,9 @@ import { useWsStore } from "../stores/useWsStore";
 import { useTasksStore } from "../stores/useTasksStore";
 import { useGridStore } from "../stores/useGridStore";
 import { useFilterStore } from "../stores/useFilterStore";
-import { useSortStore } from "../stores/useSortStore";
-import { useSelectionStore } from "../stores/useSelectionStore";
 import { useProjectStore } from "../stores/useProjectStore";
+import { useSelectionStore } from "../stores/useSelectionStore";
+import { useSortStore } from "../stores/useSortStore";
 import { useWorkflowsStore } from "../stores/useWorkflowsStore";
 import { useModelShelfStore } from "../stores/useModelShelfStore";
 import { useWorkflowTemplatesStore } from "../stores/useWorkflowTemplatesStore";
@@ -104,6 +104,7 @@ import { useMovesStore } from "../stores/useMovesStore";
 import { useSnapshotsStore } from "../stores/useSnapshotsStore";
 import { useLightboxWindowStore } from "../stores/useLightboxWindowStore";
 import { useFilterListsStore } from "../stores/useFilterListsStore";
+import { useSearchStore } from "../stores/useSearchStore";
 // The real ones: the apiClient mock below spreads `importOriginal`, so a test
 // can drive an actual session transition rather than a stand-in for one.
 import {
@@ -1386,6 +1387,48 @@ describe("useUpdatesSocket: which views a rating or a face can change", () => {
     expect(realtimeDeps.viewReadsRatingOrFaces()).toBe(false);
     arrange();
     expect(realtimeDeps.viewReadsRatingOrFaces()).toBe(true);
+  });
+});
+
+describe("useUpdatesSocket: a description edited under a text search", () => {
+  const otherWindow = {
+    type: "descriptions_changed",
+    picture_ids: [5, 9],
+    source: "ui",
+    origin_client_id: "another-window",
+  };
+  const search = (query) => (useSearchStore().searchQuery = query);
+
+  it("offers a refresh when another window edits it", () => {
+    connect();
+    search("red bicycle");
+    receive(otherWindow);
+    expect(useWsStore().sortChangedExternalIds).toEqual([5, 9]);
+  });
+
+  it("offers none without a search, for this window's edit or for background work", () => {
+    connect();
+    const wsStore = useWsStore();
+    receive(otherWindow);
+    search("red bicycle");
+    receive({ ...otherWindow, origin_client_id: wsStore.clientId });
+    receive({ ...otherWindow, origin_client_id: null, source: "external" });
+    expect(wsStore.wsDescriptionUpdate.key).toBe(3);
+    expect(wsStore.sortChangedExternalIds).toEqual([]);
+  });
+
+  it("waits for an open lightbox to close", () => {
+    const markLightboxDeferredRefresh = vi.fn();
+    connect({
+      gridContainer: ref({
+        isLightboxOpen: () => true,
+        markLightboxDeferredRefresh,
+      }),
+    });
+    search("red bicycle");
+    receive(otherWindow);
+    expect(markLightboxDeferredRefresh).toHaveBeenCalledTimes(1);
+    expect(useWsStore().sortChangedExternalIds).toEqual([]);
   });
 });
 

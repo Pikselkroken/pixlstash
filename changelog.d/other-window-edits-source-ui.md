@@ -2,7 +2,8 @@
   now shows on the picture in the main window at once. Before, the main window
   said the view had changed externally and kept the old picture card until you
   pressed Refresh. A view sorted or filtered by rating still offers Refresh,
-  because the picture may belong in another place.
+  because the picture may belong in another place. So does a text search when
+  a description changes.
 - Fixed: a window that shows a set, Unassigned or the Inbox now follows set
   changes made in another window. Before, a picture added to or taken out of
   the open set did not appear or disappear until you loaded the page again. An
