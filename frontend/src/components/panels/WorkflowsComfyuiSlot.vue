@@ -100,6 +100,17 @@
         <span class="ctx-icon" aria-hidden="true"></span>
         <span class="ctx-label-text">New ComfyUI connection…</span>
       </button>
+      <button
+        v-if="!hasCloud"
+        type="button"
+        class="ctx-item"
+        role="menuitem"
+        data-testid="workflows-comfyui-connect-cloud"
+        @click="connectCloud"
+      >
+        <span class="ctx-icon" aria-hidden="true"></span>
+        <span class="ctx-label-text">Connect Comfy Cloud…</span>
+      </button>
       <button type="button" class="ctx-item" role="menuitem" @click="settings">
         <span class="ctx-icon" aria-hidden="true"></span>
         <span class="ctx-label-text">ComfyUI settings…</span>
@@ -113,17 +124,33 @@
     @close="closeDialog"
     @added="added"
   />
+  <ConnectComfyCloudDialog
+    v-if="connectingCloud"
+    open
+    @close="closeDialog"
+    @connected="added"
+  />
 </template>
 
 <script setup>
-import { computed, nextTick, reactive, ref, watch } from "vue";
+import {
+  computed,
+  nextTick,
+  onBeforeUnmount,
+  onMounted,
+  reactive,
+  ref,
+  watch,
+} from "vue";
 import { VIcon, VMenu } from "vuetify/components";
 import ComfyuiIcon from "../widgets/ComfyuiIcon.vue";
+import ConnectComfyCloudDialog from "./ConnectComfyCloudDialog.vue";
 import NewComfyuiConnectionDialog from "./NewComfyuiConnectionDialog.vue";
 import { listComfyuiConnections, probeComfyui } from "../../api/comfyui";
 import { patchUserConfig } from "../../api/config";
 import { useFilterStore } from "../../stores/useFilterStore";
 import { errorMessage } from "../../utils/apiError";
+import { isComfyCloud } from "../../utils/comfyCloud";
 import { onMenuKeydown } from "../../utils/menuKeyboard.js";
 import { withRef } from "../../utils/withRef.js";
 
@@ -132,6 +159,7 @@ const emit = defineEmits(["open-settings"]);
 const filterStore = useFilterStore();
 const open = ref(false);
 const adding = ref(false);
+const connectingCloud = ref(false);
 // The slot button, set through `withRef` beside the menu's own activator ref.
 let trigger = null;
 const pickError = ref("");
@@ -203,6 +231,8 @@ const rows = computed(() => {
   return listed;
 });
 
+const hasCloud = computed(() => rows.value.some((row) => isComfyCloud(row.url)));
+
 const instance = computed(() => {
   const row = rows.value.find((r) => r.current) || { state: "checking" };
   return { ...row, status: STATUS[row.state] };
@@ -227,8 +257,47 @@ async function check(url) {
   }
 }
 
-// ponytail: checked on mount, on an address change and on each menu open, not
-// polled; a ComfyUI that stops reads Connected until the menu is next opened.
+// shortcut: checked on mount, on an address change and on each menu open; only
+// rechecked on waking or by timer while not connected, so a ComfyUI that stops
+// reads Connected until the menu is next opened.
+const RETRY_MS = 30_000;
+
+function recheck() {
+  const url = filterStore.comfyuiUrl;
+  if (document.visibilityState !== "visible") return;
+  if (state.value !== "offline" && state.value !== "unknown") return;
+  if (filterStore.comfyuiConfigured && url) check(url);
+}
+
+// After a laptop sleeps the probe can fail before the network is back, so a
+// ComfyUI that is not connected is asked again: on waking, and every
+// RETRY_MS until it answers.
+let retryTimer = null;
+watch(
+  state,
+  (now) => {
+    clearInterval(retryTimer);
+    retryTimer =
+      now === "offline" || now === "unknown"
+        ? setInterval(recheck, RETRY_MS)
+        : null;
+  },
+  { immediate: true },
+);
+
+onMounted(() => {
+  document.addEventListener("visibilitychange", recheck);
+  window.addEventListener("focus", recheck);
+  window.addEventListener("online", recheck);
+});
+
+onBeforeUnmount(() => {
+  clearInterval(retryTimer);
+  document.removeEventListener("visibilitychange", recheck);
+  window.removeEventListener("focus", recheck);
+  window.removeEventListener("online", recheck);
+});
+
 watch(
   () => filterStore.comfyuiUrl,
   (url) => {
@@ -269,10 +338,16 @@ function newConnection() {
   adding.value = true;
 }
 
+function connectCloud() {
+  open.value = false;
+  connectingCloud.value = true;
+}
+
 // Opened from a menu item that is gone by the time it closes, so focus goes
 // back to the slot rather than to the page.
 async function closeDialog() {
   adding.value = false;
+  connectingCloud.value = false;
   await nextTick();
   trigger?.focus();
 }

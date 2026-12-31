@@ -9191,16 +9191,38 @@ function canvasToBlob(canvas, type) {
 /**
  * The frame on screen as a new picture: the built-in `extract_frame` plugin
  * reads it from the original at the video's current time, as a JPEG dated
- * like the video, in this video's stack.
+ * like the video, in this video's stack. The plugin counts that time from the
+ * clip's first frame, so the time sent is from `videoOrigin`; without it the
+ * frame on screen cannot be named, and nothing is extracted. A browser that
+ * never reports a frame's time counts from 0, where most clips start.
  */
 function extractFrame(target = null) {
   const info = mediaActionInfo(target);
   if (info?.mediaKind !== "video") return;
   if (String(info.id) !== String(image.value?.id)) return;
+  const video = videoRef.value;
+  let origin = videoOrigin.value;
+  if (origin === null && video && !("requestVideoFrameCallback" in video)) {
+    console.warn(
+      "Extract frame: this browser cannot report a video frame's time, so the clip is taken to start at 0 s; if it starts later, a later frame is extracted",
+    );
+    origin = 0;
+  }
+  if (origin === null) {
+    console.warn(
+      "Extract frame: the video's first frame time is not known, so the frame on screen cannot be named",
+    );
+    noticeStore.error(
+      "Couldn't extract the frame. Close and reopen the video, then try again.",
+      { key: "extract-lightbox-frame" },
+    );
+    return;
+  }
+  const time = Math.max(0, (video?.currentTime || 0) - origin);
   emit("run-plugin", {
     pluginName: "extract_frame",
     pictureIds: [info.id],
-    parameters: { time: videoRef.value?.currentTime || 0 },
+    parameters: { time },
     stack: true,
   });
 }
@@ -9357,6 +9379,8 @@ function restoreHandoff(state) {
     pendingVideo = state.video;
     applyPendingVideo();
   }
+  // Only a reload onto the same picture carries this (`editDraft` below).
+  if (state.editDraft) paint.restoreDraft(state.editDraft);
   pendingInstruction = state.instruction || "";
   if (editPanelRef.value && pendingInstruction) {
     editPanelRef.value.setInstruction(pendingInstruction);
@@ -9369,6 +9393,8 @@ defineExpose({
   currentPicture: () => image.value,
   handoffState,
   restoreHandoff,
+  // The detached window keeps it over a reload onto a new listing.
+  editDraft: () => paint.draftState(),
   saveMedia,
   saveMediaAs,
   copyMedia,

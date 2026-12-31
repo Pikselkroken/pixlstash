@@ -6,7 +6,7 @@ import pytest
 from PIL import Image
 
 from pixlstash.studio_figures.grain import add_grain, spectrum
-from pixlstash.studio_figures.light import combine
+from pixlstash.studio_figures.light import SOFT_MAX, combine, lobe, profile
 from pixlstash.studio_figures import room as room_mod
 from pixlstash.studio_figures.room import (
     Room,
@@ -207,6 +207,62 @@ def test_combine_builds_the_template_from_hand_made_readings(
     assert out["sentence"] == sentence
     assert out["side_from"] in ("window", "none")
     assert out["softness"] in ("soft", "clear but soft-edged")
+
+
+class _FlatFloor:
+    """A floor seen straight from above: one floor metre is 100 px, the foot at (50, 50)."""
+
+    def to_floor(self, u, v):
+        return 0.0, 2.0
+
+    def to_image(self, xs, zs):
+        return 50 + 100 * xs, 50 + 100 * (zs - 2.0)
+
+
+def _ring_reading(dark=(), unseen=()):
+    """Read one foot's ring on a 0.40 floor. *dark* and *unseen* are (from, to) degree spans:
+    darker floor (0.0), and floor no sample reaches (NaN, as off the floor)."""
+    yy, xx = np.mgrid[0:101, 0:101]
+    deg = np.rad2deg(np.arctan2(yy - 50, xx - 50)) % 360
+    s = np.full((101, 101), 0.40)
+    for lo, hi in dark:
+        s[(deg >= lo) & (deg <= hi)] = 0.0
+    for lo, hi in unseen:
+        s[(deg >= lo) & (deg <= hi)] = np.nan
+    prof, _ = profile(s, np.array([[50.0, 50.0]]), _FlatFloor())
+    return lobe(prof)
+
+
+def test_an_evenly_lit_floor_reads_as_soft_light():
+    reading = _ring_reading()
+    assert reading["contrast_log"] == pytest.approx(0.0, abs=1e-9)
+
+
+def test_floor_the_camera_cannot_see_is_not_read_as_a_shadow():
+    # Before the fix, the unseen side counted as 0 (dark): a 90 degree shadow, contrast 0.40.
+    reading = _ring_reading(unseen=[(65, 115)])
+    assert reading["contrast_log"] == pytest.approx(0.0, abs=1e-9)
+    assert reading["contrast_log"] < SOFT_MAX
+
+
+def test_a_real_shadow_is_still_found_beside_unseen_floor():
+    reading = _ring_reading(dark=[(180, 220)], unseen=[(65, 115)])
+    assert reading["contrast_log"] > SOFT_MAX
+    assert 180 <= reading["argmin_deg"] <= 220
+
+
+def test_a_dark_side_whose_opposite_side_is_unseen_is_not_a_direction():
+    # 250-290 is dark, but 70-110 opposite it was never seen: no contrast to read there.
+    reading = _ring_reading(dark=[(250, 290)], unseen=[(65, 115)])
+    assert reading["contrast_log"] < SOFT_MAX
+    assert not 250 <= reading["argmin_deg"] <= 290
+
+
+def test_a_ring_with_no_floor_on_opposite_sides_has_no_direction():
+    reading = _ring_reading(unseen=[(0, 179)])
+    assert reading["paired_bins"] == 0
+    assert reading["contrast_log"] == 0.0
+    assert reading["azimuth_deg"] is None
 
 
 def _camera_room(eye_m: float, f_px: float, with_depth: bool = True) -> Room:
