@@ -16,8 +16,11 @@ from pixlstash.services.face_clusters import (
     cluster_faces,
     probable_faces,
     ranked_by_likeness,
+    reference_centre_id,
+    reference_cluster,
     reference_cluster_faces,
     reference_cluster_ids,
+    reference_shares,
     seeded_cluster,
     set_reference_cluster,
     vector,
@@ -222,6 +225,39 @@ def test_probable_faces_are_unassigned_look_alikes_on_other_pictures():
         ] == [twice]
 
 
+def test_the_reference_ranks_against_the_face_it_was_picked_round():
+    person = _person()
+    faces = [(1, person)] + _faces_of(person, range(2, 8), spread=0.8)
+    edge = max(faces[1:], key=lambda f: -float(np.dot(f[1], person)))[0]
+    reference = [pid for pid, _ in faces]
+    # Round its own centre, the planted face leads; round an edge face, that one.
+    assert reference_cluster(faces, reference, None).members[0][0] == 1
+    picked = reference_cluster(faces, reference, edge)
+    assert picked.members[0] == (edge, pytest.approx(1.0))
+    assert sorted(pid for pid, _ in picked.members) == reference
+    # Only the saved faces are members; none left is no reference.
+    assert [pid for pid, _ in reference_cluster(faces, [2, 3], None).members] in (
+        [2, 3],
+        [3, 2],
+    )
+    assert reference_cluster(faces, [99], None) is None
+
+
+def test_picking_a_reference_never_reorders_the_clusters(monkeypatch):
+    """ "Cluster N" stays the grid filter's numbering whatever the reference."""
+    a, b = _person(), _person()
+    faces = _faces_of(a, range(1, 9), 0.1) + _faces_of(b, range(11, 14), 0.1)
+    clusters, _ = cluster_faces(faces, 0.45)
+    best, shares = reference_shares(clusters, [11, 12])
+    assert best == 1
+    assert shares == [0.0, pytest.approx(2 / 3)]
+    assert reference_shares(clusters, []) == (None, [0.0, 0.0])
+    person = [face_clusters.PersonFace(pid, vec, None, None) for pid, vec in faces]
+    monkeypatch.setattr(face_clusters, "read_person", lambda *_: (person, [11, 12], 11))
+    numbered = face_clusters.person_cluster_ids(None, 98)
+    assert [sorted(c) for c in numbered] == [list(range(1, 9)), [11, 12, 13]]
+
+
 def test_a_single_face_is_unclustered():
     assert cluster_faces([(7, _person())]) == ([], [7])
     assert cluster_faces([]) == ([], [])
@@ -317,6 +353,15 @@ def test_a_face_without_an_embedding_does_not_carry_the_person():
             for f in reference_cluster_faces(session, person.id, 10)
         }
         assert chosen == {both: 1, plain: 0}
+        # The face it was picked round is kept with it, and must be one of it.
+        assert reference_centre_id(session, person.id) is None
+        set_reference_cluster(session, person.id, [both, plain], centre=plain)
+        assert reference_centre_id(session, person.id) == plain
+        with pytest.raises(ValueError):
+            set_reference_cluster(session, person.id, [both], centre=plain)
+        assert reference_centre_id(session, person.id) == plain
+        set_reference_cluster(session, person.id, [both, plain])
+        assert reference_centre_id(session, person.id) is None
 
 
 def test_person_clusters_are_recomputed_when_a_face_changes(monkeypatch):

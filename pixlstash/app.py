@@ -613,7 +613,7 @@ def build_parser() -> argparse.ArgumentParser:
         metavar="PATH",
         help=(
             "Path to the server config file, which is created on first run "
-            f"if it is missing (default: {SERVER_CONFIG_PATH})."
+            "if it is missing (default: %(default)s)."
         ),
     )
     parser.add_argument(
