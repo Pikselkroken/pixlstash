@@ -6090,6 +6090,22 @@ def _set_deleted(server, pic_id, deleted_at):
     server.vault.db.run_task(_do)
 
 
+def _add_vanished_picture(server, filename):
+    """A picture a sweep binned for its missing file, whose file is back since."""
+    _create_file(server, filename)
+    pic = _add_picture(server, filename=filename)
+
+    def _do(session):
+        p = session.get(Picture, pic.id)
+        p.deleted = True
+        p.deleted_at = p.vanished_at = datetime.now(timezone.utc) - timedelta(days=400)
+        session.add(p)
+        session.commit()
+
+    server.vault.db.run_task(_do)
+    return pic.id
+
+
 def test_full_restore_rearms_the_scrapheap_retention_clock(server):
     """A restored scrapheap must get a FULL retention window, not the snapshot's.
 
@@ -6106,6 +6122,7 @@ def test_full_restore_rearms_the_scrapheap_retention_clock(server):
     pic = _add_picture(server, filename="scrapheaped.jpg")
     ancient = datetime.now(timezone.utc) - timedelta(days=400)
     _set_deleted(server, pic.id, ancient)
+    vanished_id = _add_vanished_picture(server, "vanished.jpg")
 
     cp = server.vault.snapshot_service.create_snapshot("MANUAL")
     report = server.vault.restore_service.restore_full(cp.id)
@@ -6129,6 +6146,10 @@ def test_full_restore_rearms_the_scrapheap_retention_clock(server):
         )
         == []
     ), "a just-restored scrapheap picture must not be immediately purgeable"
+    assert not scrapheap_service.is_vanished(restored)
+    assert scrapheap_service.is_vanished(_get_picture(server, vanished_id)), (
+        "the next scan must still bring this picture back with its file"
+    )
 
 
 def test_full_restore_leaves_live_pictures_deleted_at_alone(server):
@@ -6156,6 +6177,7 @@ def test_resource_restore_rearms_the_scrapheap_retention_clock(server):
     pic = _add_picture(server, filename="res_scrapheaped.jpg")
     ancient = datetime.now(timezone.utc) - timedelta(days=400)
     _set_deleted(server, pic.id, ancient)
+    vanished_id = _add_vanished_picture(server, "res_vanished.jpg")
 
     cp = server.vault.snapshot_service.create_snapshot("MANUAL")
 
@@ -6178,6 +6200,12 @@ def test_resource_restore_rearms_the_scrapheap_retention_clock(server):
         stamped = stamped.replace(tzinfo=timezone.utc)
     assert stamped > datetime.now(timezone.utc) - timedelta(minutes=5), (
         f"deleted_at must be re-stamped by the resource restore, got {stamped}"
+    )
+    assert not scrapheap_service.is_vanished(restored)
+
+    server.vault.restore_service.restore_resource(cp.id, "picture", vanished_id)
+    assert scrapheap_service.is_vanished(_get_picture(server, vanished_id)), (
+        "the next scan must still bring this picture back with its file"
     )
     assert (
         scrapheap_service.find_due_retention_picture_ids(

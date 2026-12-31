@@ -198,6 +198,8 @@ class ScrapheapRow:
     reference_folder_id: Optional[int]
     pixel_sha: Optional[str]
     deleted_at: Optional[datetime]
+    # Read by the due-row scan only.
+    vanished_at: Optional[datetime] = None
 
     def is_protected(self, no_delete_folder_ids: set[int]) -> bool:
         """Whether this row is a reference original whose file must be kept."""
@@ -649,6 +651,35 @@ def is_vanished(picture: Picture) -> bool:
         and picture.deleted_at is not None
         and _as_utc(picture.vanished_at) == _as_utc(picture.deleted_at)
     )
+
+
+def _file_is_back(image_root: str, file_path: Optional[str]) -> bool:
+    """Whether the path of a vanished picture holds a file again.
+
+    A file put back while the app was closed, or since the last scan, belongs to
+    the next scan: it brings the picture back, or gives up the path to a
+    different file. A disk that gives no answer counts as a file.
+    """
+    path = ImageUtils.resolve_picture_path(image_root, file_path)
+    return bool(path) and may_be_file(path)
+
+
+def returned_picture_ids(vault, ids: list[int]) -> set[int]:
+    """The vanished pictures among *ids* whose path holds a file again.
+
+    The due-row scan passes over them already. This looks again right before the
+    purge, which may have waited behind other work.
+    """
+
+    def _read(session: Session) -> list[tuple[int, str]]:
+        pictures = session.exec(select(Picture).where(Picture.id.in_(ids)))
+        return [(p.id, p.file_path) for p in pictures if is_vanished(p)]
+
+    return {
+        picture_id
+        for picture_id, file_path in vault.db.run_immediate_read_task(_read)
+        if _file_is_back(vault.image_root, file_path)
+    }
 
 
 def take_out_of_scrapheap(picture: Picture) -> None:
@@ -1137,6 +1168,7 @@ def _due_candidate_rows_in_session(
         Picture.reference_folder_id,
         Picture.pixel_sha,
         Picture.deleted_at,
+        Picture.vanished_at,
     ).where(
         Picture.deleted.is_(True),
         # A soft-deleted row with no stamp has no deadline and is never
@@ -1162,13 +1194,14 @@ def _scan_due_rows_in_session(
     session: Session,
     cutoff: datetime,
     limit: Optional[int],
-    on_due: Callable[[ScrapheapRow], None],
+    on_due: Callable[[ScrapheapRow], bool],
 ) -> None:
     """Walk past-deadline rows, skipping protected and locked ones.
 
     Shared by the sweep's candidate query and the retention-impact count so the
     two cannot disagree about who is eligible. ``limit`` of ``None`` means "walk
     every candidate" (the count); an int stops after that many due rows.
+    ``on_due`` returns whether the row counts towards ``limit``.
 
     Pages are over-fetched relative to ``limit`` because protected/locked rows
     are filtered out AFTER the SQL window, so a page of exactly ``limit`` rows
@@ -1203,7 +1236,8 @@ def _scan_due_rows_in_session(
                     row.id,
                 )
                 continue
-            on_due(row)
+            if not on_due(row):
+                continue
             found += 1
             if limit is not None and found >= limit:
                 return
@@ -1217,6 +1251,7 @@ def find_due_retention_picture_ids_in_session(
     retention_days: Optional[int],
     reduced_at: Optional[datetime],
     limit: int,
+    image_root: str,
 ) -> list[int]:
     """Ids of UNPROTECTED, UNLOCKED soft-deleted pictures that are past deadline.
 
@@ -1225,6 +1260,8 @@ def find_due_retention_picture_ids_in_session(
     must never even select them. Locked pictures are skipped and logged rather
     than raising: this runs in a background sweep, so one frozen member must not
     abort the batch (same convention as ``reference_folder_scan_task.py``).
+    A vanished picture whose file is back is passed over too: it stays due until
+    a scan has seen the file, and a batch full of them would hold up the rest.
 
     The deadline itself is evaluated in SQL. That is a pure performance change,
     equivalent to the previous row-by-row :func:`compute_purge_at` filter:
@@ -1253,7 +1290,17 @@ def find_due_retention_picture_ids_in_session(
     cutoff = now_utc - timedelta(days=int(retention_days))
     due: list[int] = []
 
-    def _record(row: ScrapheapRow) -> None:
+    def _record(row: ScrapheapRow) -> bool:
+        if row.vanished_at == row.deleted_at and _file_is_back(
+            image_root, row.file_path
+        ):
+            logger.info(
+                "Scrapheap auto-purge: SKIPPING picture id=%s - its file is back "
+                "at %s; the next scan decides about it",
+                row.id,
+                row.file_path,
+            )
+            return False
         logger.info(
             "Scrapheap auto-purge: picture id=%s path=%s is due "
             "(deleted_at=%s cutoff=%s now=%s retention_days=%s reduced_at=%s)",
@@ -1266,6 +1313,7 @@ def find_due_retention_picture_ids_in_session(
             _as_utc(reduced_at),
         )
         due.append(int(row.id))
+        return True
 
     _scan_due_rows_in_session(session, _as_utc(cutoff), limit, _record)
     return due
@@ -1306,9 +1354,10 @@ def retention_impact_in_session(
     cutoff = first_purge_at - timedelta(days=int(candidate_days))
     count = 0
 
-    def _count(_row: ScrapheapRow) -> None:
+    def _count(_row: ScrapheapRow) -> bool:
         nonlocal count
         count += 1
+        return True
 
     _scan_due_rows_in_session(session, _as_utc(cutoff), None, _count)
     return {
@@ -2361,6 +2410,7 @@ def find_due_retention_picture_ids(
         retention_days,
         reduced_at,
         limit,
+        vault.image_root,
     )
 
 

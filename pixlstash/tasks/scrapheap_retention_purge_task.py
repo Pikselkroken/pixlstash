@@ -8,7 +8,8 @@ to the ONE destruction path,
 ``include_protected=False`` - so a protected reference-folder original can never
 be destroyed by a timer, only by an explicit human confirmation - together with a
 :class:`~pixlstash.services.scrapheap_service.RetentionGuard` that re-checks the
-deadline and the locked-set freeze against current state.
+deadline and the locked-set freeze against current state. A picture whose file
+vanished and has since come back is left for the next scan.
 """
 
 from datetime import datetime, timezone
@@ -66,6 +67,16 @@ class ScrapheapRetentionPurgeTask(BaseTask):
             len(self._picture_ids),
             self._picture_ids,
         )
+        returned = scrapheap_service.returned_picture_ids(
+            self._vault, self._picture_ids
+        )
+        if returned:
+            logger.info(
+                "ScrapheapRetentionPurgeTask: leaving %d vanished picture(s) to "
+                "the next scan, their files are back on disk: %s",
+                len(returned),
+                sorted(returned),
+            )
         # Second-layer deadline guard, re-evaluated HERE rather than reusing the
         # finder's verdict. This task runs at LOW priority and may sit queued
         # behind other work, so a picture restored and re-deleted in the meantime
@@ -80,7 +91,7 @@ class ScrapheapRetentionPurgeTask(BaseTask):
         )
         outcome = scrapheap_service.purge_scrapheap_pictures(
             self._vault,
-            self._picture_ids,
+            [pid for pid in self._picture_ids if pid not in returned],
             # NEVER true here. The retention timer governs unprotected (managed)
             # pictures only; protected reference originals are exempt and are
             # destroyed solely by the consent-gated manual delete-forever.
@@ -138,5 +149,5 @@ class ScrapheapRetentionPurgeTask(BaseTask):
             "purged": outcome.deleted_count,
             "skipped": outcome.skipped_count,
             "skipped_locked": len(outcome.skipped_locked),
-            "retained": outcome.retained_count,
+            "retained": outcome.retained_count + len(returned),
         }
