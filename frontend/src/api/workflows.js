@@ -60,8 +60,12 @@ export function workflowCoverUrl(cover) {
  * flags say, so the Filters panel can label a ticked checkbox with the number
  * it is letting in (F7).
  *
+ * `successors` maps each retired workflow id to the workflow that took its
+ * place, so a selection held across a regroup the socket missed can follow it.
+ *
  * @param {{includeHidden?: boolean, includeOneOffs?: boolean}} [options]
- * @returns {Promise<{cards: Array<Object>, one_offs: number, hidden: number}>}
+ * @returns {Promise<{cards: Array<Object>, one_offs: number, hidden: number,
+ *   successors: Object<string, string>}>}
  */
 export async function listWorkflowCards({
   includeHidden = false,
@@ -76,6 +80,7 @@ export async function listWorkflowCards({
     cards: Array.isArray(body?.cards) ? body.cards : [],
     one_offs: body?.one_offs ?? 0,
     hidden: body?.hidden ?? 0,
+    successors: body?.successors ?? {},
   };
 }
 
@@ -103,6 +108,21 @@ export async function getWorkflowCard(workflowId) {
  */
 export async function patchWorkflowCard(workflowId, changes) {
   return unwrap(apiClient.patch(wf(workflowId), changes));
+}
+
+/**
+ * The graph a run of this workflow would submit, with its own nodes and the
+ * changes waiting on it: `{name, workflow, draft, editor}`. `workflow` is null
+ * for a draft, whose `editor` is the template as it is.
+ *
+ * @param {string} workflowId
+ */
+export async function getWorkflowGraph(workflowId) {
+  return unwrap(
+    apiClient.get(wf(workflowId, "/graph"), {
+      params: { waiting: true, drafts: true },
+    }),
+  );
 }
 
 /**
@@ -262,6 +282,31 @@ export async function openWorkflowRun(body) {
 }
 
 /**
+ * Save a copy of a workflow on Comfy Cloud, which opens it at
+ * `?workflows=<folder>`. `unread` says why changes saved in an earlier copy
+ * cannot come back yet; that copy is then opened as it is. `back` is what did.
+ *
+ * @param {string} workflowId
+ * @returns {Promise<{folder: string, unread: ?string, new_copy: boolean,
+ *   back: ?Object}>}
+ */
+export async function openCloudCopy(workflowId) {
+  return unwrap(apiClient.post(wf(workflowId, "/cloud-copy")));
+}
+
+/**
+ * Store what was saved in that copy as the workflow's next version.
+ *
+ * @param {string} workflowId
+ * @returns {Promise<{state: "none"|"gone"|"unchanged"|"saved",
+ *   workflow_id: string, new_workflow: boolean, kept_apart: boolean, replaced_newer: boolean,
+ *   left_out: number, not_saved: string[]}>}
+ */
+export async function bringCloudCopyBack(workflowId) {
+  return unwrap(apiClient.post(wf(workflowId, "/cloud-copy/bring-back")));
+}
+
+/**
  * Run a workflow card.
  *
  * Exactly ONE source: `picture_ids` ("run what made these"), `saved_recipe_id`
@@ -285,8 +330,8 @@ export async function runWorkflowCard(body) {
 
 /**
  * Upscale pictures (#1868): each one is upscaled in ComfyUI and the result
- * added to the end of its stack. One run per picture, followed as `runWorkflowCard`'s
- * are.
+ * put first in its stack, as its cover. One run per picture, followed as
+ * `runWorkflowCard`'s are.
  *
  * @param {number[]} pictureIds
  * @param {{factor: number, model_sha256: ?string}} upscale
@@ -386,17 +431,22 @@ export async function exportWorkflow(workflowId) {
  * @param {string} workflowId
  * @param {number} [version] - copy this version of its graph (`… (version
  *   N)`), not the current one; the workflow stays on the version it has.
+ * @param {{name?: string, operation?: string}} [copy] - the copy's name, and
+ *   the operation it is to be changed into a workflow for (Clone & edit).
  * @returns {Promise<{name: string, workflow_id: string}>}
  */
-export async function duplicateWorkflow(workflowId, version) {
+export async function duplicateWorkflow(workflowId, version, copy) {
   return unwrap(
     apiClient.post(
       wf(workflowId, "/duplicate"),
-      undefined,
+      copy,
       version != null ? { params: { version } } : undefined,
     ),
   );
 }
+
+/** A named copy's body; none when the server is to name it. */
+const named = (name) => (name ? { name } : undefined);
 
 /**
  * Store a new MANUAL workflow that inpaints with Crop & Stitch (`… (inpaint)`).
@@ -406,10 +456,27 @@ export async function duplicateWorkflow(workflowId, version) {
  * a 422 whose detail says why.
  *
  * @param {string} workflowId
+ * @param {string} [name] - the copy's name, else the server's own.
  * @returns {Promise<{name: string, workflow_id: string}>}
  */
-export async function inpaintCopyWorkflow(workflowId) {
-  return unwrap(apiClient.post(wf(workflowId, "/inpaint-copy")));
+export async function inpaintCopyWorkflow(workflowId, name) {
+  return unwrap(apiClient.post(wf(workflowId, "/inpaint-copy"), named(name)));
+}
+
+/**
+ * Store a new MANUAL workflow Detail face can run (`… (face detailer)`). One
+ * that finds faces itself (the Impact Pack's FaceDetailer) keeps its model,
+ * prompts and sampler settings; any other is converted to inpaint. A graph it
+ * cannot convert is a 422 whose detail says why.
+ *
+ * @param {string} workflowId
+ * @param {string} [name] - the copy's name, else the server's own.
+ * @returns {Promise<{name: string, workflow_id: string}>}
+ */
+export async function faceDetailerCopyWorkflow(workflowId, name) {
+  return unwrap(
+    apiClient.post(wf(workflowId, "/face-detailer-copy"), named(name)),
+  );
 }
 
 /**
@@ -420,10 +487,11 @@ export async function inpaintCopyWorkflow(workflowId) {
  * graph it cannot convert is a 422 whose detail says why.
  *
  * @param {string} workflowId
+ * @param {string} [name] - the copy's name, else the server's own.
  * @returns {Promise<{name: string, workflow_id: string}>}
  */
-export async function sheetCopyWorkflow(workflowId) {
-  return unwrap(apiClient.post(wf(workflowId, "/sheet-copy")));
+export async function sheetCopyWorkflow(workflowId, name) {
+  return unwrap(apiClient.post(wf(workflowId, "/sheet-copy"), named(name)));
 }
 
 /**
@@ -433,10 +501,11 @@ export async function sheetCopyWorkflow(workflowId) {
  * the padding. A graph it cannot convert is a 422 whose detail says why.
  *
  * @param {string} workflowId
+ * @param {string} [name] - the copy's name, else the server's own.
  * @returns {Promise<{name: string, workflow_id: string}>}
  */
-export async function outpaintCopyWorkflow(workflowId) {
-  return unwrap(apiClient.post(wf(workflowId, "/outpaint-copy")));
+export async function outpaintCopyWorkflow(workflowId, name) {
+  return unwrap(apiClient.post(wf(workflowId, "/outpaint-copy"), named(name)));
 }
 
 /**

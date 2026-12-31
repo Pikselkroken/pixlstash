@@ -14,6 +14,9 @@ import ComfyuiHostSection from "./ComfyuiHostSection.vue";
 import ComputeSection from "./ComputeSection.vue";
 import ModelFoldersSection from "./ModelFoldersSection.vue";
 import AiToolkitSetup from "./AiToolkitSetup.vue";
+import HuggingFaceTokenSection from "./HuggingFaceTokenSection.vue";
+import TrainingComputerSection from "./TrainingComputerSection.vue";
+import TrainingOutputSection from "./TrainingOutputSection.vue";
 import PrivacySection from "./PrivacySection.vue";
 import SharingSection from "./SharingSection.vue";
 import ScrapheapSection from "./ScrapheapSection.vue";
@@ -158,7 +161,7 @@ const navGroups = computed(() =>
           // in the Training runs view; the output folder is under Models.
           id: "training",
           icon: "school-outline",
-          label: "AI-toolkit",
+          label: "Training",
           show: !isReadOnly.value,
         },
         {
@@ -446,6 +449,11 @@ watch(
         role="region"
         aria-labelledby="settings-nav-training"
       >
+        <template v-if="settingsTab === 'training'">
+          <TrainingComputerSection />
+          <TrainingOutputSection />
+          <HuggingFaceTokenSection />
+        </template>
         <AiToolkitSetup :open="dialogOpen && settingsTab === 'training'" />
       </div>
       <div
@@ -610,6 +618,14 @@ watch(
   width: 3px;
   border-radius: 0 2px 2px 0;
   background: var(--active-bar);
+}
+
+/* High Contrast replaces every background with Canvas, so the bar vanished
+   and the open pane's item looked like the rest. A system colour is kept. */
+@media (forced-colors: active) {
+  .settings-nav-item__bar {
+    background: Highlight;
+  }
 }
 
 /* A full-width row flush in the nav column: an outset ring would be clipped. */

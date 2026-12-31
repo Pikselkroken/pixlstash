@@ -26,7 +26,7 @@ import { useTasksStore } from "../stores/useTasksStore";
 import { useUserPrefsStore } from "../stores/useUserPrefsStore";
 import { useLightboxWindowStore } from "../stores/useLightboxWindowStore";
 import { isReadOnly } from "../utils/apiClient";
-import TitleBarDowngrade from "./TitleBarDowngrade.vue";
+import TitleBarCredits from "./TitleBarCredits.vue";
 import TitleBarLibraryPicker from "./TitleBarLibraryPicker.vue";
 import TitleBarTasks from "./TitleBarTasks.vue";
 import ProgressOverlay from "./widgets/ProgressOverlay.vue";
@@ -42,8 +42,6 @@ const props = defineProps({
   activeLibraryName: { type: String, default: "" },
   // A Lightbox is open in this window: Detach Lightbox is offered (#3331).
   lightboxOpen: { type: Boolean, default: false },
-  // Dev and rc builds: the release the library can be downgraded to.
-  downgradeTo: { type: String, default: "" },
 });
 
 const emit = defineEmits(["open-settings", "detach-lightbox", "attach-lightbox"]);
@@ -330,12 +328,16 @@ const close = () => desktop?.windowClose?.();
         }}</span>
       </template>
       <template v-else-if="activeLibraryName">
-        <span class="titlebar-divider" aria-hidden="true"></span>
+        <span
+          class="titlebar-divider titlebar-divider--library"
+          aria-hidden="true"
+        ></span>
         <TitleBarLibraryPicker
           :active-library-name="activeLibraryName"
           @open-settings="(tab) => emit('open-settings', tab)"
         />
       </template>
+      <TitleBarCredits v-if="!isReadOnly && !slim" :compact="narrow" />
     </div>
 
     <span v-if="slim" aria-hidden="true"></span>
@@ -477,10 +479,6 @@ const close = () => desktop?.windowClose?.();
         :message="tasksStore.transientProgress.message"
         :percent="tasksStore.transientProgress.percent"
         anchor="inline"
-      />
-      <TitleBarDowngrade
-        v-if="downgradeTo && !isReadOnly && !slim"
-        :version="downgradeTo"
       />
       <TitleBarTasks v-if="!isReadOnly && !slim" :compact="narrow" />
       <!-- The Guide (#2825): what PixlStash can do, and where to click. -->
@@ -634,6 +632,26 @@ const close = () => desktop?.windowClose?.();
      it the column cuts it off rather than painting it over the switch. Only
      across: a focus ring above or below still shows. */
   overflow-x: clip;
+}
+
+/* Comfy Cloud's credits take the wordmark's room: the end group is at its
+   widest just above the fold (1281px). */
+@media (max-width: 1500px) {
+  .titlebar-start:has(.tcc) .titlebar-name {
+    display: none;
+  }
+}
+
+/* Room for the picker and the credits in the narrowest windows. */
+@media (max-width: 1100px) {
+  .titlebar-start {
+    gap: var(--space-2);
+    padding-right: var(--space-2);
+  }
+
+  .titlebar-divider--library {
+    display: none;
+  }
 }
 
 /* Leave room for the native traffic lights on macOS. */
@@ -814,6 +832,21 @@ const close = () => desktop?.windowClose?.();
   color: var(--active-text);
   font-weight: var(--weight-semibold);
   cursor: default;
+}
+
+/* High Contrast drops the wash and the ring, leaving only the weight to tell
+   the current workspace. The system's selected pair, as Segmented does. */
+@media (forced-colors: active) {
+  .titlebar-ws--current {
+    forced-color-adjust: none;
+    background-color: Highlight;
+    color: HighlightText;
+  }
+  /* The global focus outline is Highlight, drawn inside the box, so on this
+     fill it would vanish. HighlightText is the colour that reads on it. */
+  .titlebar-ws--current:focus-visible {
+    outline-color: HighlightText !important;
+  }
 }
 
 /* Visible and tabbable for its explanation, but offers no response. */

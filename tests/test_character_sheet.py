@@ -438,8 +438,8 @@ def test_converting_to_a_sheet_workflow_gives_the_canvas_a_size_of_its_own(laten
 
 def test_a_qwen_image_2_1_edit_takes_the_canvas_side_of_its_switch():
     """Qwen-Image 2.1's template switches between the picture's own latent
-    and an empty canvas, and saves through ``SaveImageAdvanced``, which
-    PixlStash collects nothing from (#2700)."""
+    and an empty canvas, and saves through ``SaveImageAdvanced``, which can
+    write EXR; a sheet is always a PNG (#2700)."""
     graph = {
         "1": {"class_type": "LoadImage", "inputs": {"image": "a.png"}},
         "2": {
@@ -503,7 +503,6 @@ def test_a_klein_edit_sized_from_its_picture_sizes_its_scheduler_too():
     [
         ("FLUX.2 Klein 9B Sheet.json", 0, "large"),
         ("FLUX.2 Klein 9B Sheet from Reference.json", 1, "large"),
-        ("MiniMax H3 Image Sheet (PixlStash).json", 0, "4k"),
         ("MiniMax H3 Image Sheet from Reference (PixlStash).json", 1, "4k"),
         ("Qwen-Image 2.1 Sheet.json", 0, "large"),
         ("Qwen-Image 2.1 Sheet from Reference.json", 1, "large"),
@@ -551,7 +550,6 @@ _H3_IMAGE_OUTPUTS = {
     "name",
     [
         "MiniMax H3 Image T2I (PixlStash).json",
-        "MiniMax H3 Image Sheet (PixlStash).json",
         "MiniMax H3 Image Sheet from Reference (PixlStash).json",
     ],
 )
@@ -587,7 +585,6 @@ def test_the_h3_image_sheets_and_t2i_draw_with_lcm_and_a_run_still_reaches_them(
     "name",
     [
         "MiniMax H3 Image T2I (PixlStash).json",
-        "MiniMax H3 Image Sheet (PixlStash).json",
     ],
 )
 def test_the_h3_image_text_workflows_condition_on_a_blank_picture_never_drawn_from(
@@ -612,7 +609,6 @@ def test_the_h3_image_text_workflows_condition_on_a_blank_picture_never_drawn_fr
 @pytest.mark.parametrize(
     ("graph", "words"),
     [
-        (_edit_graph("literal"), "already draws at a size of its own"),
         # With no picture it is text to image, and the Qwen edit encoder is
         # no CLIP Text Encode.
         (
@@ -649,6 +645,13 @@ def test_a_graph_that_cannot_draw_a_sheet_is_refused_with_its_reason(graph, word
     with pytest.raises(character_sheet.SheetConversionRefused) as refused:
         character_sheet.convert_to_sheet(graph)
     assert words in refused.value.reason
+
+
+def test_a_graph_is_not_refused_for_drawing_at_a_size_of_its_own():
+    """No workflow is refused for what it already is: the copy is the same
+    graph on a sheet's canvas. Whether its model can draw one is the page's."""
+    sheet = character_sheet.convert_to_sheet(_edit_graph("literal"))
+    assert reference_input_count(reduce_api_graph(sheet)) == 1
 
 
 def _t2i_graph(sized: bool = False) -> dict:
@@ -706,6 +709,12 @@ def test_a_text_to_image_copy_reads_its_prompt_as_the_sheets_layout(sized):
     assert not draws_sheet_layout(reduce_api_graph(graph))
 
 
+def test_a_sheet_copy_of_a_sheet_copy_is_the_same_graph():
+    once = character_sheet.convert_to_sheet(_t2i_graph())
+    once["2"]["inputs"]["region_strength"] = 0.5
+    assert character_sheet.convert_to_sheet(once) == once
+
+
 def test_a_text_to_image_copy_saves_with_save_image():
     """The advanced saver is not one PixlStash collects from: a sheet drawn
     through it would never reach the library."""
@@ -728,7 +737,6 @@ def test_a_text_to_image_copy_saves_with_save_image():
             lambda g: g["2"].update(class_type="CLIPTextEncodeSDXL"),
             "encoded by CLIPTextEncodeSDXL",
         ),
-        (lambda g: g["2"].update(class_type=SHEET_LAYOUT_ENCODER), "already draws"),
         # One encoder for both sides: the negative would become regions too.
         (lambda g: g["6"]["inputs"].update(negative=["2", 0]), "are one node"),
         (
@@ -1684,7 +1692,31 @@ def test_prompt_route_hands_out_the_canvas(client):
         f"{API_PREFIX}/character-sheets/prompt",
         json={"kind": "location", "description": "a walled garden", "single": True},
     ).json()
-    assert (wide["width"], wide["height"]) == (2560, 1440)
+    assert (wide["width"], wide["height"]) == (2720, 1536)
+    # The owner's size picks the canvas; 16 is Restore a Frame's own.
+    for megapixels, canvas in ((8, (3840, 2176)), (16, (5440, 3072))):
+        sized = client.post(
+            f"{API_PREFIX}/character-sheets/prompt",
+            json={
+                "kind": "location",
+                "description": "x",
+                "single": True,
+                "megapixels": megapixels,
+            },
+        ).json()
+        assert (sized["width"], sized["height"]) == canvas
+    assert (
+        client.post(
+            f"{API_PREFIX}/character-sheets/prompt",
+            json={
+                "kind": "location",
+                "description": "x",
+                "single": True,
+                "megapixels": 2,
+            },
+        ).status_code
+        == 422
+    )
     assert (
         "wide establishing photograph of one place, a walled garden" in wide["prompt"]
     )
@@ -1858,6 +1890,102 @@ def test_embellish_prepares_the_graph_before_it_is_sent(monkeypatch):
     assert order == [("prepare", "CLIPLoader"), ("submit", "PixlStashClipLoader")]
 
 
+def test_a_stopped_embellish_is_dropped_from_comfyui_and_answers_409(
+    client, monkeypatch
+):
+    dropped = []
+    polls = []
+
+    def history(_base_url, prompt_id):
+        # The owner presses Abort while it is still queued. The ask is kept
+        # under its library: the same id from another library stops nothing.
+        polls.append(prompt_id)
+        (scope,) = [k[0] for k in prompt_llm._asks if k[1] == "ask-1"]
+        assert scope
+        assert prompt_llm.stop("ask-1", scope="another-library") is False
+        assert prompt_llm.stop("ask-1", scope=scope) is True
+        return {}
+
+    monkeypatch.setattr(
+        prompt_llm, "_submit_comfyui_prompt", lambda *_a, **_k: {"prompt_id": "p3"}
+    )
+    monkeypatch.setattr(prompt_llm, "_fetch_comfyui_history", history)
+    monkeypatch.setattr(prompt_llm, "_drop_prompt", lambda *a: dropped.append(a))
+    monkeypatch.setattr(prompt_llm, "POLL_SECONDS", 0)
+    monkeypatch.setattr(
+        workflows_routes, "_read_object_info", lambda *_a, **_k: ({}, None)
+    )
+    loader = {
+        "class_type": "CLIPLoader",
+        "inputs": {"clip_name": "q.safetensors", "type": "krea2"},
+    }
+    resp = client.post(
+        f"{API_PREFIX}/item-sheets/prompt/embellish",
+        json={"loader": loader, "prompt": "a pub", "ask_id": "ask-1"},
+    )
+    assert resp.status_code == 409, resp.text
+    assert polls == ["p3"]
+    assert [d[1] for d in dropped] == ["p3"]
+    # Over: stopping it again stops nothing.
+    again = client.post(f"{API_PREFIX}/item-sheets/prompt/embellish/ask-1/stop")
+    assert again.status_code == 200, again.text
+    assert again.json() == {"stopped": False}
+    bad = client.post(
+        f"{API_PREFIX}/item-sheets/prompt/embellish",
+        json={"loader": loader, "prompt": "a pub", "ask_id": "../x"},
+    )
+    assert bad.status_code == 422
+
+
+def test_an_embellish_stopped_before_it_is_sent_is_taken_back(monkeypatch):
+    dropped = []
+
+    def submit(_base_url, _graph, client_id=None):
+        # A second ask under the same id is refused: it would leave this one
+        # with no way to stop it.
+        with pytest.raises(prompt_llm.PromptLlmUnavailable):
+            prompt_llm.embellish("http://x", loader, "a pub", ask_id="ask-2")
+        prompt_llm.stop("ask-2")
+        return {"prompt_id": "p4"}
+
+    monkeypatch.setattr(prompt_llm, "_submit_comfyui_prompt", submit)
+    monkeypatch.setattr(prompt_llm, "_drop_prompt", lambda *a: dropped.append(a))
+    loader = {
+        "class_type": "CLIPLoader",
+        "inputs": {"clip_name": "q.safetensors", "type": "krea2"},
+    }
+    with pytest.raises(prompt_llm.PromptLlmStopped):
+        prompt_llm.embellish("http://x", loader, "a pub", ask_id="ask-2")
+    assert dropped == [("http://x", "p4")]
+    assert prompt_llm.stop("ask-2") is False
+
+
+@pytest.mark.parametrize("running", [True, False])
+def test_a_stopped_embellish_is_interrupted_only_while_it_runs(monkeypatch, running):
+    posted = []
+    queue = {
+        "queue_running": [[1, "p5" if running else "someone-else", {}]],
+        "queue_pending": [[2, "someone-else" if running else "p5", {}]],
+    }
+    fake = SimpleNamespace(
+        get=lambda *_a, **_k: SimpleNamespace(
+            raise_for_status=lambda: None, json=lambda: queue
+        ),
+        post=lambda url, json=None, **_k: (
+            posted.append((url, json)) or SimpleNamespace(status_code=200, text="")
+        ),
+        RequestException=prompt_llm.requests.RequestException,
+    )
+    monkeypatch.setattr(prompt_llm, "requests", fake)
+    prompt_llm._drop_prompt("http://x", "p5")
+    deleted = ("http://x/queue", {"delete": ["p5"]})
+    # Another's run is never interrupted: an older ComfyUI stops whatever runs.
+    if running:
+        assert posted == [("http://x/interrupt", {"prompt_id": "p5"}), deleted]
+    else:
+        assert posted == [deleted]
+
+
 def test_using_a_sheet_files_six_panels_on_the_character(client, sheet_id):
     character_id = _new_character(client, "Sheet Mira")
     response = client.post(
@@ -1968,6 +2096,53 @@ def test_a_sheet_is_cut_before_its_faces_are_read(tmp_path, monkeypatch):
             ]
         )
     assert unread["cuts_cleanly"] is False
+
+
+def _save_both_depths(image: Image.Image, folder: pathlib.Path, name: str):
+    """*image* saved as 8-bit grey and as 16-bit grey (each value x 256)."""
+    grey = np.asarray(image.convert("L"))
+    eight = folder / f"{name}8.png"
+    sixteen = folder / f"{name}16.png"
+    Image.fromarray(grey).save(eight)
+    Image.fromarray(grey.astype(np.uint16) * 256).save(sixteen)
+    with Image.open(sixteen) as reread:
+        assert reread.mode.startswith("I;16")
+    return str(eight), str(sixteen)
+
+
+def test_a_16_bit_grey_sheet_is_cut_as_its_8_bit_copy(tmp_path):
+    """Pillow clips 16-bit grey to white, and a white sheet is cut on the grid.
+    Each of the three reads must see the dividers, as on the 8-bit copy."""
+    eight, sixteen = _save_both_depths(
+        _sheet([("x", 1900, 0, 1536)]), tmp_path, "character"
+    )
+    expected, _clean = character_sheet._cut_of_file(eight, 0, ())
+    assert expected[4][2] == pytest.approx((1900 - 2) / SHEET_WIDTH)
+    assert character_sheet._cut_of_file(sixteen, 0, ()) == (expected, _clean)
+
+    server = SimpleNamespace(vault=SimpleNamespace(library_picture_path=str))
+
+    def panels(path):
+        sheet = SimpleNamespace(id=1, file_path=path)
+        return [
+            np.asarray(Image.open(io.BytesIO(data)))
+            for data, _ext in character_sheet._cut(server, sheet, [])
+        ]
+
+    for got, want in zip(panels(sixteen), panels(eight), strict=True):
+        assert np.array_equal(got, want)
+
+    eight, sixteen = _save_both_depths(
+        _sheet([("x", 1300, 0, 1536), ("y", 740, 0, 1300), ("y", 800, 1300, 2560)]),
+        tmp_path,
+        "location",
+    )
+    cells, clean, _agreements = character_sheet._item_rank_of_file(eight, 0, "location")
+    assert clean
+    assert character_sheet._item_rank_of_file(sixteen, 0, "location")[:2] == (
+        cells,
+        clean,
+    )
 
 
 def test_a_sheet_cut_by_hand_is_cut_at_its_boxes_exactly(client):
@@ -2442,6 +2617,11 @@ def test_a_reference_cluster_chooses_the_reference_faces(client):
     assert too_many.status_code == 422, too_many.text
 
     cluster_url = f"{API_PREFIX}/characters/{character_id}/reference-cluster"
+    before = [
+        [m["picture_id"] for m in c["members"]]
+        for c in client.get(clusters_url).json()["clusters"]
+    ]
+    assert client.get(clusters_url).json()["reference"] is None
     put = client.put(cluster_url, json={"picture_ids": b_ids})
     assert put.status_code == 200, put.text
     assert put.json()["picture_ids"] == sorted(b_ids)
@@ -2450,10 +2630,29 @@ def test_a_reference_cluster_chooses_the_reference_faces(client):
 
     body = client.get(clusters_url).json()
     assert body["reference_cluster"] == sorted(b_ids)
-    first = body["clusters"][0]
-    assert first["is_reference"] and first["reference_share"] == 1.0
-    assert first["members"][0]["picture_id"] == b_centre
-    assert body["clusters"][1]["similarity_to_reference"] < 0.45
+    # The automatic clusters keep their order and numbers; the reference has
+    # its own entry, ranked round its own centre when none was chosen.
+    assert [[m["picture_id"] for m in c["members"]] for c in body["clusters"]] == before
+    (picked,) = [c for c in body["clusters"] if c["is_reference"]]
+    assert picked["reference_share"] == 1.0
+    (other,) = [c for c in body["clusters"] if not c["is_reference"]]
+    assert other["similarity_to_reference"] < 0.45
+    assert body["reference_centre"] is None
+    saved = body["reference"]
+    assert sorted(m["picture_id"] for m in saved["members"]) == sorted(b_ids)
+    assert saved["members"][0]["picture_id"] == b_centre
+
+    # Picked round another face: the entry ranks round that face.
+    edge = b_ids[-1] if b_ids[-1] != b_centre else b_ids[0]
+    put = client.put(cluster_url, json={"picture_ids": b_ids, "centre": edge})
+    assert put.status_code == 200, put.text
+    body = client.get(clusters_url).json()
+    assert body["reference_centre"] == edge
+    assert body["reference"]["members"][0]["picture_id"] == edge
+    assert body["reference"]["members"][0]["centrality"] == 1.0
+    outside = client.put(cluster_url, json={"picture_ids": b_ids, "centre": a_ids[0]})
+    assert outside.status_code == 422, outside.text
+    assert client.get(clusters_url).json()["reference_centre"] == edge
 
     # A picture without the person's face is refused, and nothing is stored.
     bad = client.put(cluster_url, json={"picture_ids": [b_ids[0], 999999]})

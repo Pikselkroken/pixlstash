@@ -11,9 +11,19 @@ import { useGridStore } from "../stores/useGridStore";
 import { useSortStore } from "../stores/useSortStore";
 import { useFilterStore } from "../stores/useFilterStore";
 import { useSidebarStore } from "../stores/useSidebarStore";
+import { useLightboxWindowStore } from "../stores/useLightboxWindowStore";
 
 const GRID_OPEN_GESTURES = ["double", "single"];
 const VIEWER_WHEEL_ACTIONS = ["zoom", "browse"];
+// The saved sort, as config keys. The detached Lightbox window takes all of it
+// from the main window's `?listing=` (#3886), so it neither loads nor saves it.
+const SORT_CONFIG_KEYS = [
+  "sort",
+  "random_sort_seed",
+  "descending",
+  "similarity_character",
+  "stack_strictness",
+];
 
 /**
  * The user's server-side config: load it once on start, and write UI options
@@ -78,6 +88,10 @@ export function useAppConfig({
   const sortStore = useSortStore();
   const filterStore = useFilterStore();
   const sidebarStore = useSidebarStore();
+  // The detached Lightbox window: its sort is the main window's. Loaded, the
+  // saved sort would replace it; saved, its Random seed would replace the
+  // main window's, and the main window would restart in another order.
+  const sortFromMainWindow = useLightboxWindowStore().isLightboxWindow;
 
   // The last config the server gave us, and the shape the PATCH is built
   // against. Kept here so nothing outside this composable can drift from it.
@@ -116,7 +130,15 @@ export function useAppConfig({
     try {
       const cfg = await getUserConfig();
       const sortValue = cfg.sort_order ?? cfg.sort;
-      if (typeof sortValue === "string" && sortValue) {
+      // A stored seed means the sort is Random; `sort` then holds the last
+      // other one (#3822). The seed goes in after the sort, because switching
+      // to Random draws a new one.
+      if (sortFromMainWindow) {
+        // Set by `?listing=` already.
+      } else if (Number.isInteger(cfg.random_sort_seed)) {
+        sortStore.selectedSort = "RANDOM";
+        sortStore.randomSeed = cfg.random_sort_seed;
+      } else if (typeof sortValue === "string" && sortValue) {
         sortStore.selectedSort = sortValue;
       }
       if (typeof cfg.show_keyboard_hint === "boolean")
@@ -154,7 +176,7 @@ export function useAppConfig({
       if (typeof cfg.theme_mode === "string" && cfg.theme_mode) {
         userPrefsStore.themeMode = cfg.theme_mode;
       }
-      if (typeof cfg.descending === "boolean") {
+      if (!sortFromMainWindow && typeof cfg.descending === "boolean") {
         sortStore.selectedDescending = cfg.descending;
       }
       if (typeof cfg.thumbnail_size_level === "number") {
@@ -176,7 +198,7 @@ export function useAppConfig({
       if (typeof cfg.sidebar_width === "number") {
         userPrefsStore.sidebarWidth = cfg.sidebar_width;
       }
-      if (cfg.stack_strictness != null) {
+      if (!sortFromMainWindow && cfg.stack_strictness != null) {
         sortStore.stackThreshold = String(cfg.stack_strictness);
       }
       config.sort_order = sortValue || sortStore.selectedSort;
@@ -227,8 +249,10 @@ export function useAppConfig({
           : config.stack_strictness;
       const similarityValue =
         cfg.similarity_character ?? cfg.selected_similarity_character;
-      sortStore.selectedSimilarityCharacter =
-        similarityValue ?? sortStore.selectedSimilarityCharacter ?? null;
+      if (!sortFromMainWindow) {
+        sortStore.selectedSimilarityCharacter =
+          similarityValue ?? sortStore.selectedSimilarityCharacter ?? null;
+      }
       const newHiddenTags = Array.isArray(cfg.hidden_tags)
         ? cfg.hidden_tags
         : [];
@@ -240,6 +264,7 @@ export function useAppConfig({
       }
       userPrefsStore.applyTagFilter = Boolean(cfg.apply_tag_filter);
       userPrefsStore.hydrateFontSize(cfg);
+      userPrefsStore.hydrateTagShortcuts(cfg);
       guideStore.hydrate(cfg);
       const rawPt = cfg.smart_score_penalised_tags;
       if (rawPt && typeof rawPt === "object" && !Array.isArray(rawPt)) {
@@ -264,7 +289,8 @@ export function useAppConfig({
       config.selectedSimilarityCharacter =
         sortStore.selectedSimilarityCharacter;
       configSnapshot.value = {
-        sort: sortStore.selectedSort || "",
+        sort: sortValue || "",
+        random_sort_seed: cfg.random_sort_seed ?? null,
         descending: sortStore.selectedDescending,
         columns:
           typeof gridStore.columns === "number" ? gridStore.columns : null,
@@ -305,6 +331,7 @@ export function useAppConfig({
         cfu === true ? true : cfu === false ? false : null;
       userPrefsStore.hydrateTelemetry(cfg);
       userPrefsStore.keepWorkflowOnExport = cfg?.keep_workflow_on_export === true;
+      userPrefsStore.reducedMotionSetting = cfg?.reduced_motion === true;
       if (!userPrefsStore.telemetryConsentPrompted) {
         // On desktop the question is asked by the startup screen, before the
         // app loads, and the answer waits for us here. Applying it is what
@@ -330,7 +357,11 @@ export function useAppConfig({
     if (!configLoaded.value || configLoading.value || configApplying.value)
       return;
     const patch = {};
-    if (sortStore.selectedSort) patch.sort = sortStore.selectedSort;
+    // Random is saved as its seed, never as the sort (#3822): an older build
+    // would reject a stored "RANDOM".
+    const isRandom = sortStore.selectedSort === "RANDOM";
+    if (sortStore.selectedSort && !isRandom) patch.sort = sortStore.selectedSort;
+    patch.random_sort_seed = isRandom ? sortStore.randomSeed : null;
     patch.descending = sortStore.selectedDescending;
     patch.thumbnail_size_level = gridStore.sizeLevel;
     // Keep the legacy `columns` field in sync with the derived count so older
@@ -397,6 +428,10 @@ export function useAppConfig({
       }
     }
 
+    if (sortFromMainWindow) {
+      for (const key of SORT_CONFIG_KEYS) delete patch[key];
+    }
+
     const snapshot = configSnapshot.value || {};
     const changed = Object.fromEntries(
       Object.entries(patch).filter(([key, value]) => snapshot[key] !== value),
@@ -405,11 +440,18 @@ export function useAppConfig({
       return;
     }
 
+    // Before the reply, so a setting changed back meanwhile still differs from
+    // the snapshot and is sent: arrowing past Random in the sort menu (#3822)
+    // must not leave its seed stored.
+    configSnapshot.value = { ...snapshot, ...changed };
     try {
       await patchUserConfig(changed);
-      configSnapshot.value = { ...snapshot, ...changed };
     } catch (e) {
       console.error("Error patching user config:", e);
+      // Not saved: forget these keys, so the next patch sends them again.
+      const kept = { ...configSnapshot.value };
+      for (const key of Object.keys(changed)) delete kept[key];
+      configSnapshot.value = kept;
     }
   }
 
@@ -429,7 +471,11 @@ export function useAppConfig({
     },
   );
   watch(
-    [() => sortStore.selectedSort, () => sortStore.selectedDescending],
+    [
+      () => sortStore.selectedSort,
+      () => sortStore.selectedDescending,
+      () => sortStore.randomSeed,
+    ],
     () => {
       patchConfigUIOptions();
       // No refreshGridVersion() here: the grid's own selection watch already

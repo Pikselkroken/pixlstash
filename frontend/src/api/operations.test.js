@@ -9,6 +9,7 @@ vi.mock("../utils/apiClient", () => ({
 
 import { apiClient } from "../utils/apiClient";
 import {
+  getOperationPictures,
   listOperations,
   getUndoState,
   undoLastOperation,
@@ -69,6 +70,13 @@ describe("api/operations", () => {
     });
   });
 
+  it("getOperationPictures GETs one step's pictures and returns the body", async () => {
+    const body = { picture_count: 9, picture_ids: [3, 2, 1] };
+    apiClient.get.mockResolvedValue({ data: body });
+    expect(await getOperationPictures(12)).toEqual(body);
+    expect(apiClient.get.mock.calls[0][0]).toBe("/operations/12/pictures");
+  });
+
   it("undoLastOperation POSTs with no body when no operation is named", async () => {
     apiClient.post.mockResolvedValue({ data: { picture_count: 2 } });
     const result = await undoLastOperation();
@@ -89,6 +97,14 @@ describe("api/operations", () => {
     const result = await redoOperation();
     expect(apiClient.post).toHaveBeenCalledWith("/operations/redo");
     expect(result).toEqual({ operations: [] });
+  });
+
+  it("redoOperation POSTs the operation id when one is named", async () => {
+    apiClient.post.mockResolvedValue({ data: {} });
+    await redoOperation({ operationId: 7 });
+    expect(apiClient.post).toHaveBeenCalledWith("/operations/redo", {
+      operation_id: 7,
+    });
   });
 
   it("undoOperation POSTs the per-operation undo path", async () => {

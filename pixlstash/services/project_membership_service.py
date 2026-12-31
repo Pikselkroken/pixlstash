@@ -72,6 +72,7 @@ __all__ = [
     "EntityProjectChange",
     "ProjectMembershipReconcileResult",
     "character_project_ids",
+    "picture_fallback_project_id",
     "picture_set_project_ids",
     "reconcile_entity_project_change",
     "reconcile_entity_projects_change",
@@ -428,6 +429,29 @@ def picture_set_project_ids(session: Session, set_id: int) -> list[int]:
         ).all()
         if row is not None
     )
+
+
+def picture_fallback_project_id(session: Session, picture_id: int) -> Optional[int]:
+    """Return the main project a picture falls back to when its own is gone.
+
+    This is the lowest id among the projects the picture is still in. Deleting
+    a project repoints its pictures with this rule, and so does an undo that
+    cannot put back a deleted main project.
+
+    Args:
+        session: A pre-opened session owned by the caller.
+        picture_id: The picture to look up.
+
+    Returns:
+        A project id, or ``None`` when the picture is in no project.
+    """
+    project_id = session.exec(
+        select(PictureProjectMember.project_id)
+        .where(PictureProjectMember.picture_id == int(picture_id))
+        .order_by(PictureProjectMember.project_id.asc())
+        .limit(1)
+    ).first()
+    return int(project_id) if project_id is not None else None
 
 
 def set_character_projects(

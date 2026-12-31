@@ -81,6 +81,25 @@ describe("AppInput", () => {
     w.unmount();
   });
 
+  it("hands focus and blur listeners the native event", async () => {
+    // A Tooltip binds its activator's onFocus and onBlur onto the field. They
+    // read the event (stopPropagation, its target), so an empty emit threw
+    // "Cannot read properties of undefined" on every blur.
+    const onFocus = vi.fn((e) => e.stopPropagation());
+    const onBlur = vi.fn((e) => e.stopPropagation());
+    const w = mount(AppInput, { props: { onFocus, onBlur } });
+    const input = w.find("input");
+    await input.trigger("focus");
+    await input.trigger("blur");
+    expect(onFocus).toHaveBeenCalledTimes(1);
+    expect(onBlur).toHaveBeenCalledTimes(1);
+    for (const spy of [onFocus, onBlur]) {
+      expect(spy.mock.calls[0][0]).toBeInstanceOf(Event);
+      expect(spy.mock.calls[0][0].target).toBe(input.element);
+    }
+    w.unmount();
+  });
+
   it("does not emit enter on the Enter that commits a composition", async () => {
     const w = mount(AppInput);
     for (const init of [{ isComposing: true }, { keyCode: 229 }]) {

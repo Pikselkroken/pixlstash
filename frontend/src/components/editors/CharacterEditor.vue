@@ -94,11 +94,7 @@
                     activator="parent"
                   />
                   <img
-                    :src="
-                      appendShareToken(
-                        `${props.backendUrl}/pictures/thumbnails/${pic.id}.webp`,
-                      )
-                    "
+                    :src="pic.thumbnailSrc"
                     class="ref-picture-thumb"
                     alt="Reference image"
                     loading="lazy"
@@ -190,11 +186,7 @@
       @click="previewPic = null"
     >
       <img
-        :src="
-          appendShareToken(
-            `${props.backendUrl}/pictures/thumbnails/${previewPic.id}.webp`,
-          )
-        "
+        :src="previewPic.thumbnailSrc"
         class="ref-preview-img"
         alt="Reference image, enlarged"
         @click="previewPic = null"
@@ -220,8 +212,9 @@ import {
   getFaceClusters,
   setReferenceCluster,
 } from "../../api/characters";
-import { listPicturesByIds } from "../../api/pictures";
+import { getThumbnails, listPicturesByIds } from "../../api/pictures";
 import { useSubmitGuard } from "../../composables/useSubmitGuard";
+import { useEntityListsStore } from "../../stores/useEntityListsStore";
 import { useNoticeStore } from "../../stores/useNoticeStore";
 import { getEntityProjectIds } from "../../utils/projectMembership";
 import AppDialog from "../widgets/AppDialog.vue";
@@ -238,6 +231,7 @@ import { errorDetail } from "../../utils/apiError";
 // Failures report through the notice surface instead of a blocking native
 // alert() (docs/design/notice-surface.md §1).
 const noticeStore = useNoticeStore();
+const entityLists = useEntityListsStore();
 
 const props = defineProps({
   open: { type: Boolean, default: false },
@@ -345,10 +339,33 @@ async function fetchReferencePictures(characterId, requestId) {
       if (!superseded()) referencePictures.value = [];
       return;
     }
-    const rows = await listPicturesByIds(ids);
+    // The batch thumbnail answer carries each URL's `?v=` cache-buster, so a
+    // rotated picture's tile is fetched again instead of served from cache. An
+    // id it has no URL for (a per-picture read error, or the whole batch
+    // failing) keeps the plain one.
+    const [rows, thumbs] = await Promise.all([
+      listPicturesByIds(ids),
+      getThumbnails(ids).catch((e) => {
+        console.warn("Couldn't read the reference thumbnails", characterId, e);
+        return {};
+      }),
+    ]);
     if (superseded()) return;
     const pics = Array.isArray(rows) ? rows : [];
-    const picsById = new Map(pics.map((p) => [String(p.id), p]));
+    const picsById = new Map(
+      pics.map((p) => [
+        String(p.id),
+        {
+          ...p,
+          thumbnailSrc: appendShareToken(
+            `${props.backendUrl}${
+              thumbs[String(p.id)]?.thumbnail ??
+              `/pictures/thumbnails/${p.id}.webp`
+            }`,
+          ),
+        },
+      ]),
+    );
     referencePictures.value = ids
       .map((id) => picsById.get(String(id)))
       .filter(Boolean);
@@ -625,6 +642,7 @@ async function saveCharacter(charData) {
       );
       return;
     }
+    if (charData.id) entityLists.noteSaved("characters", saved.id, saved);
     // Carries the saved RECORD (with the server-assigned id on create) so hosts
     // can chain follow-up work, e.g. the create-and-assign flows. Existing
     // listeners that ignore the payload are unaffected.

@@ -19,7 +19,6 @@ import hashlib
 import io
 import json
 import os
-import struct
 import shutil
 import sqlite3
 import sys
@@ -28,6 +27,7 @@ import threading
 import time
 import types
 import zipfile
+from pathlib import Path
 
 import psutil
 import pytest
@@ -45,7 +45,7 @@ from pixlstash.services import comfyui_service
 from pixlstash.services.training_service import TrainingService
 from pixlstash.training_plugins.ai_toolkit.adapter import AiToolkitPlugin
 from pixlstash.utils.service.export_utils import ExportUtils
-from tests.utils import ReadRecorder
+from tests.utils import ReadRecorder, write_safetensors
 
 
 # ---------------------------------------------------------------------------
@@ -57,6 +57,7 @@ from tests.utils import ReadRecorder
 _ROOM_24GB = {"vram_mb": 22_800, "ram_mb": 60_000}
 _ROOM_16GB = {"vram_mb": 14_900, "ram_mb": 60_000}
 _PICTURES = {"count": 24}
+_ZIMAGE_REF = presets.preset_ref(presets.shipped_presets()["zimage-turbo"])
 _COUNT_TRAINING_PICTURES = ExportUtils.count_training_pictures
 _TRAINING_COUNTS = ExportUtils.training_counts
 
@@ -91,6 +92,7 @@ class _FakeTrainingService:
         pins=None,
         caption_mode=None,
         quit_comfyui=False,
+        rented=None,
     ):
         if set_id is None and character_id is None:
             raise ValueError("A training run needs a set_id or a character_id.")
@@ -363,7 +365,7 @@ def test_create_job_owner_works():
         assert body["character_id"] == char_id
         assert body["uuid"]
         # The default recipe, resolved for this card: a character is a person.
-        assert body["resolved_profile"]["preset"] == "zimage-turbo@1"
+        assert body["resolved_profile"]["preset"] == _ZIMAGE_REF
         assert body["resolved_profile"]["subject"] == "person"
         assert body["resolved_profile"]["profile"] == "q8"
         call = server.vault.training_service.enqueue_calls[-1]
@@ -1246,6 +1248,7 @@ def test_a_runs_snapshot_reads_back_and_exports_what_it_trained_on():
         r = owner.get(f"/training/jobs/{job_id}/snapshot/export")
         assert r.status_code == 200, r.text
         assert "My_run_dataset.zip" in r.headers["content-disposition"]
+        assert r.headers["x-content-type-options"] == "nosniff"
         with zipfile.ZipFile(io.BytesIO(r.content)) as archive:
             assert sorted(archive.namelist()) == [
                 "image_00001.png",
@@ -1633,6 +1636,7 @@ def test_list_presets_offers_only_what_the_saved_checkout_can_run(tmp_path):
         assert others == {
             "chroma1-base": False,
             "flux2-klein-9b-base": False,
+            "ideogram-4-6": False,
             "krea2-raw": False,
             "minimax-h3-image": False,
             "minimax-h3-image-model": False,
@@ -1999,6 +2003,7 @@ def test_resolve_previews_the_run_and_every_recipes_fit():
                 for pid, label in (
                     ("chroma1-base", "Chroma1 Base"),
                     ("flux2-klein-9b-base", "FLUX.2 Klein 9B Base"),
+                    ("ideogram-4-6", "Ideogram 4.6"),
                     ("krea2-raw", "Krea 2 Raw"),
                     ("minimax-h3-image", "MiniMax H3 · from stills"),
                     ("minimax-h3-image-model", "MiniMax H3 Image"),
@@ -2569,7 +2574,7 @@ def test_create_job_pins_win_and_are_recorded():
         assert values["train.steps"] == {"value": 50, "source": "pinned"}
 
         detail = owner.get(f"/training/jobs/{r.json()['id']}").json()
-        assert detail["preset"] == "zimage-turbo@1"
+        assert detail["preset"] == _ZIMAGE_REF
         assert detail["advanced_pins"] == pins
         assert detail["resolved_profile"]["profile"] == "q8"
     finally:
@@ -2683,10 +2688,10 @@ def test_create_job_refuses_a_set_with_no_pictures():
                 },
             )
             assert r.status_code == 200, r.text
-            assert (
-                server.vault.training_service.enqueue_calls[-1]["caption_mode"]
-                == captions
-            )
+            call = server.vault.training_service.enqueue_calls[-1]
+            assert call["caption_mode"] == captions
+            # On the row too, where Retry reads it.
+            assert call["resolution"]["captions"] == captions
         r = owner.post(
             "/training/jobs",
             json={**body, "subject": "thing", "captions": "booru"},
@@ -2998,75 +3003,21 @@ def test_ai_toolkit_status_reports_the_saved_checkout_and_its_folders():
             "path": os.path.join(repo, "datasets"),
             "writable": True,
         }
-        # Linking the checkout put <repo>/output on the shelf: runs go there.
-        assert status["runs"] == {
-            "path": os.path.realpath(os.path.join(repo, "output")),
-            "run_count": 0,
-            "on_shelf": True,
-        }
-    finally:
-        _teardown(temp_dir, server)
-
-
-def test_linking_a_checkout_puts_its_output_folder_on_the_shelf():
-    """With no ai-toolkit folder on the shelf, saving a checkout creates
-    <repo>/output and registers it as one, so the first run has somewhere to
-    land. Linking another checkout later keeps the folder already there."""
-    temp_dir, owner, server, read_token = _setup(checkout=False)
-    try:
-        repo = _fake_checkout(os.path.join(temp_dir.name, "kit"))
-        output = os.path.join(repo, "output")
-        assert not os.path.exists(output)
-        _save_checkout(owner, repo, _venv_python(repo))
-
-        assert os.path.isdir(output)
-        rows = server.hub.fetchall(
-            "SELECT path FROM model_folder WHERE kind = 'source'"
-        )
-        assert [row["path"] for row in rows] == [os.path.realpath(output)]
-
-        other = _fake_checkout(os.path.join(temp_dir.name, "kit2"))
-        _save_checkout(owner, other, _venv_python(other))
-        rows = server.hub.fetchall(
-            "SELECT path FROM model_folder WHERE kind = 'source'"
-        )
-        assert [row["path"] for row in rows] == [os.path.realpath(output)]
-        assert not os.path.exists(os.path.join(other, "output"))
-    finally:
-        _teardown(temp_dir, server)
-
-
-def test_linking_saves_even_when_the_shelf_folder_cannot_be_added(monkeypatch):
-    """The save is committed before the shelf is touched, so a failure there is
-    logged, not a 500, and the paths read back as saved."""
-    import pixlstash.routes.training as training_routes
-
-    def refuse(*args, **kwargs):
-        raise sqlite3.OperationalError("database is locked")
-
-    monkeypatch.setattr(training_routes, "register_model_folder", refuse)
-    temp_dir, owner, server, read_token = _setup(checkout=False)
-    try:
-        repo = _fake_checkout(os.path.join(temp_dir.name, "kit"))
-        _save_checkout(owner, repo, _venv_python(repo))
-        status = owner.get("/training/ai-toolkit/status").json()
-        assert status["configured"] is True
+        # Linking no longer puts <repo>/output on the shelf (#4581).
+        assert status["runs"]["run_count"] == 0
         assert status["runs"]["on_shelf"] is False
     finally:
         _teardown(temp_dir, server)
 
 
-def test_resaving_the_same_checkout_does_not_put_a_forgotten_folder_back():
-    """Only linking a checkout sets the default. Saving it again (a new Python,
-    say) leaves a shelf the owner emptied alone."""
+def test_linking_a_checkout_puts_nothing_on_the_shelf():
+    """Where trained LoRAs go is Settings › Training's own folder (#4581):
+    linking a checkout neither creates <repo>/output nor registers it."""
     temp_dir, owner, server, read_token = _setup(checkout=False)
     try:
         repo = _fake_checkout(os.path.join(temp_dir.name, "kit"))
-        python = _venv_python(repo)
-        _save_checkout(owner, repo, python)
-        with server.hub.transaction() as conn:
-            conn.execute("DELETE FROM model_folder WHERE kind = 'source'")
-        _save_checkout(owner, repo, python)
+        _save_checkout(owner, repo, _venv_python(repo))
+        assert not os.path.exists(os.path.join(repo, "output"))
         assert (
             server.hub.fetchone("SELECT 1 FROM model_folder WHERE kind = 'source'")
             is None
@@ -3451,11 +3402,7 @@ def test_delete_job_removes_its_dataset_and_work_dir_never_the_shelf_run():
 
 def _whole_checkpoint(path, step):
     """A tensorless safetensors that records its step, as ai-toolkit's do."""
-    header = json.dumps(
-        {"__metadata__": {"training_info": json.dumps({"step": step})}}
-    ).encode()
-    with open(path, "wb") as fh:
-        fh.write(struct.pack("<Q", len(header)) + header)
+    write_safetensors(Path(path), {}, {"training_info": json.dumps({"step": step})})
 
 
 def test_a_stopped_run_is_offered_its_kept_steps_and_trained_longer():

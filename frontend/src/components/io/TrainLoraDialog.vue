@@ -8,9 +8,10 @@
     @close="store.closeDialog()"
     @accept="onStartAsked"
   >
-    <!-- ai-toolkit not configured: Start is blocked, the way out is Settings. -->
+    <!-- ai-toolkit not configured: Start is blocked, the way out is Settings.
+         A rented machine brings its own (#4581). -->
     <div
-      v-if="store.configLoaded && !store.aiToolkitConfigured"
+      v-if="!computer.onVast && store.configLoaded && !store.aiToolkitConfigured"
       class="tld-notice tld-notice--warn"
       role="status"
     >
@@ -274,7 +275,11 @@
       </span>
     </div>
 
-    <div class="tld-field">
+    <!-- #4581: on Vast.ai PixlStash picks the machine, so the quote takes
+         the place of fitting the run to this GPU. -->
+    <ModelLicences :preset="store.selectedPreset" />
+    <RentedQuote v-if="computer.onVast" :run="rentedRun" />
+    <div v-else class="tld-field">
       <div class="tld-label-row">
         <FieldLabel>Fit to this GPU</FieldLabel>
         <PinnedChip :keys="pinnedBy.fit" @unpin="store.unpin" />
@@ -498,7 +503,9 @@
                     :class="{ 'tld-cell--pair': row.keys.length > 1 }"
                   >
                     <template v-for="key in row.keys" :key="key">
-                      <span v-if="!values[key]" class="tld-quiet">—</span>
+                      <span v-if="!values[key]" class="tld-quiet">{{
+                        key === "train.lr" && prodigy ? "Prodigy sets its own" : "—"
+                      }}</span>
                       <v-switch
                         v-else-if="rules[key]?.kind === 'bool'"
                         :model-value="values[key].value"
@@ -696,10 +703,13 @@ import FieldLabel from "../widgets/FieldLabel.vue";
 import Segmented from "../widgets/Segmented.vue";
 import PinnedChip from "./TrainLoraPinnedChip.vue";
 import ComfyQuitConfirm from "./ComfyQuitConfirm.vue";
+import RentedQuote from "./RentedQuote.vue";
+import ModelLicences from "./ModelLicences.vue";
 import { useRouter } from "vue-router";
 import { characterThumbnailUrl } from "../../api/characters";
 import { pictureSetThumbnailUrl } from "../../api/pictureSets";
 import { useEntityListsStore } from "../../stores/useEntityListsStore";
+import { useTrainingComputerStore } from "../../stores/useTrainingComputerStore";
 import { useTrainingRunsStore } from "../../stores/useTrainingRunsStore";
 import { useTrainingStore } from "../../stores/useTrainingStore";
 import { arrowStep, tabStopId } from "../../utils/radioGroup.js";
@@ -739,6 +749,9 @@ import {
 const emit = defineEmits(["started"]);
 
 const store = useTrainingStore();
+// Where the run goes (#4581): the Models sidebar slot sets it.
+const computer = useTrainingComputerStore();
+computer.ensureLoaded();
 const lists = useEntityListsStore();
 const router = useRouter();
 
@@ -819,6 +832,9 @@ const resolution = computed(() => plan.value?.resolution || null);
 // Advanced can be read and pinned; Start waits for a resolution.
 const values = computed(
   () => resolution.value?.values || plan.value?.unfit_values || null,
+);
+const prodigy = computed(
+  () => values.value?.["train.optimizer"]?.value === "prodigy",
 );
 const rules = computed(() => plan.value?.rules || {});
 const derived = computed(() => plan.value?.derived || {});
@@ -1156,7 +1172,11 @@ const presetOptions = computed(() => {
     (plan.value?.presets || []).map((p) => [p.id, p.verdict]),
   );
   return (store.presets || []).map((p) => {
-    const verdict = verdicts[p.id] || (p.offered ? null : "needs_checkout");
+    // On Vast.ai how a recipe fits this computer does not matter; the quote
+    // says what a rented machine can train.
+    const verdict = computer.onVast
+      ? null
+      : verdicts[p.id] || (p.offered ? null : "needs_checkout");
     const chips = verdict ? [VERDICT_LABELS[verdict]] : [];
     // A motion recipe has nothing to learn from a set of stills alone.
     const unusable = store.presetUnusable(p);
@@ -1164,10 +1184,11 @@ const presetOptions = computed(() => {
     return { label: p.label, value: p.id, name: p.label, chips, disabled: unusable };
   });
 });
-const presetVerdict = computed(
-  () =>
-    (plan.value?.presets || []).find((p) => p.id === store.selectedPreset)
-      ?.verdict || null,
+const presetVerdict = computed(() =>
+  computer.onVast
+    ? null
+    : (plan.value?.presets || []).find((p) => p.id === store.selectedPreset)
+        ?.verdict || null,
 );
 const selectedRecipe = computed(() =>
   (store.presets || []).find((p) => p.id === store.selectedPreset),
@@ -1394,20 +1415,43 @@ const checks = computed(() => {
   return out;
 });
 
+/** The run the Vast.ai quote prices, or null until it can be asked. */
+const rentedRun = computed(() => {
+  if (!store.effectiveSubject || !store.dataset || !store.pictureCount) return null;
+  const run = {
+    subject: store.effectiveSubject,
+    effort: store.effort,
+    picture_count: store.pictureCount,
+  };
+  if (store.selectedPreset) run.preset = store.selectedPreset;
+  if (Object.keys(store.allPins).length) run.pins = store.allPins;
+  return run;
+});
+
 /** The first reason Start is unavailable, said in the footer. */
 const blocker = computed(() => {
-  if (store.configLoaded && !store.aiToolkitConfigured)
+  if (!computer.onVast && store.configLoaded && !store.aiToolkitConfigured)
     return "Set up AI-toolkit to train.";
   if (store.pickable && !store.scopeType) return "Pick a person or a set to train on.";
   if (!store.dataset) return store.datasetLoading ? "" : "Nothing to train on.";
   if (store.pictureCount === 0) return "There are no pictures to train on.";
   if (!store.effectiveSubject) return "Say what the set is of.";
   if (!store.triggerWord.trim()) return "Give the LoRA a trigger word.";
-  if (presetVerdict.value === "needs_checkout")
-    return "This AI-toolkit checkout cannot train this model. Update it first.";
   if (store.prompts.length && !store.prompts.some((l) => l.text.trim()))
     return "Keep at least one sample prompt.";
   if (Object.keys(fieldErrors).length) return "Fix the Advanced value marked in red.";
+  if (computer.licenceBlock) return computer.licenceBlock;
+  // #4581: a rented run needs Vast.ai set up and a machine within the terms,
+  // not this computer's GPU plan.
+  if (computer.onVast) {
+    if (!computer.vast?.connected) return "Connect Vast.ai to train there.";
+    if (Array.isArray(computer.vast.countries) && !computer.vast.countries.length)
+      return "Choose where the machine may be in Vast.ai settings.";
+    if (!computer.quotePicked) return "Start needs a machine within your terms.";
+    return "";
+  }
+  if (presetVerdict.value === "needs_checkout")
+    return "This AI-toolkit checkout cannot train this model. Update it first.";
   if (planError.value) return planError.value;
   if (!resolution.value) return "";
   return "";
@@ -1417,6 +1461,8 @@ const footError = computed(() => store.submitError || blocker.value);
 
 /** "About 50 min. Other GPU work pauses while it runs." */
 const footLine = computed(() => {
+  if (computer.onVast)
+    return "PixlStash rents this machine for the run and destroys it when the run ends.";
   if (comfyNeed.value && measuredSeconds.value != null)
     return `About ${formatDuration(measuredSeconds.value)}, once ComfyUI's memory is cleared.`;
   return [timeEstimate(resolution.value), "Other GPU work pauses while it runs."]
@@ -1427,7 +1473,9 @@ const footLine = computed(() => {
 // #2558: the run does not fit beside what a local ComfyUI keeps. Start asks
 // first: clear its memory (sent as "queue": the arbiter unloads ComfyUI for
 // a waiting run once its jobs are done) or quit it.
-const comfyNeed = computed(() => (resolution.value && plan.value?.comfyui) || null);
+const comfyNeed = computed(
+  () => (!computer.onVast && resolution.value && plan.value?.comfyui) || null,
+);
 const measuredSeconds = computed(() => {
   const estimate = resolution.value?.estimate;
   return estimate?.basis === "measured" ? (estimate.seconds ?? null) : null;
@@ -1475,10 +1523,12 @@ function useBeside(fit) {
 const canStart = computed(
   () =>
     !blocker.value &&
-    !!resolution.value &&
-    plan.value?.choicesKey === store.choicesKey &&
+    // On Vast.ai the server resolves the run for the machine it rents.
+    (computer.onVast ||
+      (!!resolution.value &&
+        plan.value?.choicesKey === store.choicesKey &&
+        !store.planLoading)) &&
     !store.datasetLoading &&
-    !store.planLoading &&
     !store.submitting,
 );
 

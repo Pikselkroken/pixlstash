@@ -38,9 +38,30 @@ export function findMatch(name, query) {
   };
 }
 
-// Siblings in the Folders tree: projects, people, sets, the owner's own
-// folders, then Global and Unassigned last, as the layout writes them.
-const KIND_ORDER = { project: 0, character: 1, set: 2, folder: 3, global: 4, unassigned: 5 };
+/**
+ * The folder filter a plain Folders-tree row opens (#3830): its path with the
+ * suffix the server reads as "this folder and every folder below it", so the
+ * grid holds the pictures the row counts.
+ *
+ * @param {string} path - a row's `path`, relative to the library root.
+ * @returns {string}
+ */
+export function folderSubtreePrefix(path) {
+  return `${path}/**`;
+}
+
+const KIND_ORDER = { project: 0, character: 1, set: 2, folder: 3 };
+// Global and Unassigned are not names, so they come last in every order.
+const LAST = { global: 1, unassigned: 2 };
+
+// How siblings in the Folders tree sort; a tie goes by name.
+const FOLDER_ORDERS = {
+  type: (a, b) => KIND_ORDER[a.kind] - KIND_ORDER[b.kind],
+  name: () => 0,
+  count: (a, b) => b.count - a.count,
+  // A folder with no time yet sorts after the dated ones.
+  changed: (a, b) => (b.changedAt ?? 0) - (a.changedAt ?? 0),
+};
 
 /**
  * The Folders tree (#2458): the folders pictures are filed in, as
@@ -61,6 +82,9 @@ const KIND_ORDER = { project: 0, character: 1, set: 2, folder: 3, global: 4, una
  * @param {Array<Object>} opts.sets - non-reference set rows.
  * @param {(key: string) => boolean} opts.isOpen - the remembered expand state.
  * @param {string} [opts.query] - the Find text.
+ * @param {"type"|"name"|"count"|"changed"} [opts.order] - how siblings sort:
+ *   projects, people, sets, then folders; by name; most pictures first; or
+ *   last changed first (`changed_at`).
  * @returns {Array<Object>} rows: `{key, path, kind, depth, projectId, entity,
  *   name, count, childCount, open, match, dim, last, rails}`; `kind` is
  *   project, character, set, folder, global or unassigned, and `rails` the
@@ -73,6 +97,7 @@ export function folderTreeRows({
   sets,
   isOpen,
   query = "",
+  order = "type",
 }) {
   const finding = Boolean((query || "").trim());
   const byId = {
@@ -93,6 +118,7 @@ export function folderTreeRows({
       projectId: folder.project_id ?? null,
       name: folder.name,
       count: folder.count,
+      changedAt: folder.changed_at,
       match:
         kind === "global" || kind === "unassigned"
           ? null
@@ -104,8 +130,11 @@ export function folderTreeRows({
     const parent = cut < 0 ? null : nodes.get(folder.path.slice(0, cut));
     (parent ? parent.children : tops).push(node);
   }
-  const order = (a, b) =>
-    KIND_ORDER[a.kind] - KIND_ORDER[b.kind] || a.name.localeCompare(b.name);
+  const compare = (a, b) =>
+    (LAST[a.kind] ?? 0) - (LAST[b.kind] ?? 0) ||
+    // Both Global or both Unassigned: neither has a place in the type order.
+    (LAST[a.kind] ? 0 : FOLDER_ORDERS[order](a, b)) ||
+    a.name.localeCompare(b.name);
   const held = new Map();
   const holds = (node) => {
     if (!held.has(node)) {
@@ -116,7 +145,7 @@ export function folderTreeRows({
 
   const rows = [];
   const emit = (siblings, depth, rails) => {
-    const shown = (finding ? siblings.filter(holds) : siblings).sort(order);
+    const shown = (finding ? siblings.filter(holds) : siblings).sort(compare);
     shown.forEach((node, i) => {
       const { children, ...row } = node;
       const shownKids = finding ? children.filter(holds) : children;

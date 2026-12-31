@@ -54,6 +54,8 @@ from .tag import (  # noqa: F401
     TAG_ENGINE_SENTINEL_PREFIX,
     TAG_SENTINEL_LIKE_PATTERN,
     TAG_SENTINEL_ESCAPE_CHAR,
+    TAG_SOURCE_HUMAN,
+    TAG_SOURCE_MODEL,
     make_tag_sentinel,
     is_tag_sentinel,
     parse_tag_engine_from_sentinel,
@@ -79,10 +81,13 @@ from .user_token import UserToken  # noqa: F401
 from .video_copy import VideoCopy  # noqa: F401
 from .studio import Scene, SceneTake, StudioFavourite, StudioItem  # noqa: F401
 from .skin_detail import (  # noqa: F401
+    SkinDetailApplied,
     SkinDetailLayer,
+    SkinDetailPaint,
     SkinDetailSet,
     SkinDetailSetLayer,
 )
+from .skin_detail_render import SkinDetailRender  # noqa: F401
 from .guest_session import GuestSession  # noqa: F401
 from .library_settings import LibrarySettings  # noqa: F401
 from .pending_score_invalidation import PendingScoreInvalidation  # noqa: F401

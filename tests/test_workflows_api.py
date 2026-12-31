@@ -98,6 +98,7 @@ from pixlstash.hub.workflow_card_reads import (
     workflow_index,
 )
 from pixlstash.hub import workflow_card_reads
+from pixlstash.hub.schema import apply_migrations
 from pixlstash.hub.workflow_card_reads import (
     _manual_facts_of,
     manual_document,
@@ -123,7 +124,8 @@ from pixlstash.hub import workflow_origin
 from pixlstash.hub import workflow_versions
 from pixlstash.hub import workflow_thumbnails
 from pixlstash.services import (
-    character_sheet,
+    comfy_cloud,
+    comfy_cloud_uploads,
     comfyui_connections,
     comfyui_link_service,
     comfyui_pack_service,
@@ -142,6 +144,7 @@ from pixlstash.services.workflow_run_service import (
     MISSING_NODES,
     Reason,
     apply_prompts,
+    set_expression,
     bypass_missing_loras,
     place_recipe_loras,
     repair,
@@ -221,7 +224,6 @@ from pixlstash.services.comfyui_service import (
 from pixlstash.services.inpaint_conversion import convert_to_inpaint
 from pixlstash.services.outpaint_conversion import (
     FILL_MODEL,
-    convert_to_outpaint,
     fill_outpaint_graph,
 )
 from pixlstash.services.model_shelf_service import people_who_fit, shelf_uuid
@@ -246,6 +248,8 @@ _WORKFLOW_ROUTES = (
     ("POST", "/api/v1/workflows/{workflow_id}/versions/{version}/restore"),
     ("POST", "/api/v1/workflows/{workflow_id}/versions/{version}/opening"),
     ("PUT", "/api/v1/workflows/{workflow_id}/graph"),
+    ("POST", "/api/v1/workflows/{workflow_id}/cloud-copy"),
+    ("POST", "/api/v1/workflows/{workflow_id}/cloud-copy/bring-back"),
     ("GET", "/api/v1/workflows/{workflow_id}/people"),
     ("GET", "/api/v1/workflows/{workflow_id}"),
     ("GET", "/api/v1/workflows/{workflow_id}/pictures"),
@@ -301,6 +305,7 @@ _WORKFLOW_WRITE_ROUTES = (
     # whole library the way the run route does, and write a file.
     ("POST", "/api/v1/workflows/{workflow_id}/duplicate"),
     ("POST", "/api/v1/workflows/{workflow_id}/inpaint-copy"),
+    ("POST", "/api/v1/workflows/{workflow_id}/face-detailer-copy"),
     ("POST", "/api/v1/workflows/{workflow_id}/sheet-copy"),
     ("POST", "/api/v1/workflows/{workflow_id}/outpaint-copy"),
     ("POST", "/api/v1/workflows/{workflow_id}/fixed-copy"),
@@ -1477,7 +1482,7 @@ def _extensions_answer(monkeypatch, answer, loader=None):
     ``GET /object_info/PixlStashCheckpointLoader`` (*loader*; ``{}``, no such
     class, by default)."""
 
-    def fake_get(url, timeout):
+    def fake_get(url, timeout, allow_redirects=True, proxies=None):
         got = answer
         if "/object_info/" in url:
             got = {} if loader is None else loader
@@ -1909,6 +1914,7 @@ def test_a_single_saved_address_upgrades_to_one_current_connection(
                 "gpu": None,
                 "vram_mb": None,
                 "nodes": None,
+                "cloud": False,
                 "link": _UNLINKED,
             }
         ],
@@ -1982,6 +1988,221 @@ def test_a_new_address_in_settings_moves_the_current_connection(
     )
     assert [c["url"] for c in body["connections"]][1:] == [_RENDER_BOX]
     assert _current_url(body) == moved
+
+
+_CLOUD_PATH = f"{API}/comfyui/connections/cloud"
+_CLOUD_KEY = "test-comfy-cloud-key"
+
+
+@pytest.fixture
+def cloud_key(workflow_env, saved_address, tmp_path, monkeypatch):
+    """A Comfy Cloud that accepts ``_CLOUD_KEY`` alone; its key file is here."""
+    monkeypatch.setattr(comfy_cloud, "_key_path", None)
+    comfy_cloud.keep_key_in(str(tmp_path))
+
+    def call(_method, _path, _doing, *, key=None, **_kwargs):
+        if key != _CLOUD_KEY:
+            raise comfy_cloud.CloudRefused("Comfy Cloud did not accept it.", 401)
+
+    monkeypatch.setattr(comfy_cloud, "_call", call)
+    return tmp_path / comfy_cloud.KEY_FILENAME
+
+
+def test_connecting_comfy_cloud_lists_it_and_runs_go_there(workflow_env, cloud_key):
+    r = workflow_env.owner.post(_CLOUD_PATH, json={"api_key": f" {_CLOUD_KEY}\n"})
+    assert r.status_code == 200, r.text
+    assert _current_url(r.json()) == comfy_cloud.URL
+    assert [(c["name"], c["cloud"]) for c in r.json()["connections"]] == [
+        ("This PC", False),
+        ("Comfy Cloud", True),
+    ]
+    assert cloud_key.read_text() == _CLOUD_KEY
+    # The key is on the owner's disk and in no answer, nor in the hub.
+    assert _CLOUD_KEY not in r.text
+    assert _CLOUD_KEY not in json.dumps(_connections(workflow_env))
+    config = workflow_env.owner.get(f"{API}/users/me/config")
+    assert config.json()["comfyui_url"] == comfy_cloud.URL
+    assert _CLOUD_KEY not in config.text
+    assert _CLOUD_KEY not in (
+        workflow_env.server.auth.get_user().comfyui_connections or ""
+    )
+
+    # Clearing the address would leave the key behind; removing it does not.
+    r = workflow_env.owner.patch(f"{API}/users/me/config", json={"comfyui_url": None})
+    assert r.status_code == 409, r.text
+    assert cloud_key.exists()
+    current = _connections(workflow_env)["current"]
+    r = workflow_env.owner.delete(f"{API}/comfyui/connections/{current}")
+    assert r.status_code == 200, r.text
+    assert _current_url(r.json()) == _THIS_PC
+    assert not cloud_key.exists()
+
+
+def test_a_key_comfy_cloud_refuses_changes_nothing(workflow_env, cloud_key):
+    workflow_env.owner.post(_CLOUD_PATH, json={"api_key": _CLOUD_KEY})
+    before = _connections(workflow_env)
+    r = workflow_env.owner.post(_CLOUD_PATH, json={"api_key": "test-wrong-key"})
+    # Not a 401, which signs the client out.
+    assert r.status_code == 400, r.text
+    assert "test-wrong-key" not in r.text
+    assert cloud_key.read_text() == _CLOUD_KEY
+    assert _connections(workflow_env) == before
+
+
+def test_no_key_is_left_behind_when_the_connection_cannot_be_saved(
+    workflow_env, cloud_key, monkeypatch
+):
+    def fail(*_args):
+        raise HTTPException(status_code=503, detail="the hub is busy")
+
+    with monkeypatch.context() as patched:
+        patched.setattr(comfyui_connections, "save", fail)
+        r = workflow_env.owner.post(_CLOUD_PATH, json={"api_key": _CLOUD_KEY})
+    assert r.status_code == 503
+    assert not cloud_key.exists()
+
+
+def test_a_remove_that_fails_keeps_the_key_and_the_uploads(
+    workflow_env, cloud_key, monkeypatch
+):
+    current = workflow_env.owner.post(_CLOUD_PATH, json={"api_key": _CLOUD_KEY}).json()[
+        "current"
+    ]
+    before, stopped = _connections(workflow_env), []
+
+    def fail(*_args):
+        raise HTTPException(status_code=503, detail="the hub is busy")
+
+    path = f"{API}/comfyui/connections/{current}"
+    with monkeypatch.context() as patched:
+        patched.setattr(comfy_cloud_uploads, "stop_uploads", stopped.append)
+        patched.setattr(comfyui_connections, "save", fail)
+        r = workflow_env.owner.delete(path)
+        assert r.status_code == 503, r.text
+        assert cloud_key.read_text() == _CLOUD_KEY
+        assert _connections(workflow_env) == before
+        assert stopped == []
+
+        # A key that cannot be put back runs nothing, and says what failed first.
+        def in_use(_key):
+            raise PermissionError(13, "in use")
+
+        patched.setattr(comfy_cloud, "store_key", in_use)
+        r = workflow_env.owner.delete(path)
+        assert r.status_code == 503, r.text
+        assert stopped == [None]
+    r = workflow_env.owner.delete(path)
+    assert r.status_code == 200, r.text
+    assert not cloud_key.exists()
+
+
+def test_connecting_during_a_remove_leaves_no_key_without_its_connection(
+    workflow_env, cloud_key, monkeypatch
+):
+    """The connect waits for the whole remove, key and row, then connects anew."""
+    owner = workflow_env.owner
+    current = owner.post(_CLOUD_PATH, json={"api_key": _CLOUD_KEY}).json()["current"]
+    real, answers = comfyui_link_service.unlink, []
+    again = threading.Thread(
+        target=lambda: answers.append(
+            owner.post(_CLOUD_PATH, json={"api_key": _CLOUD_KEY})
+        )
+    )
+
+    def unlink(*args, **kwargs):
+        # The key is gone and the row is not: connect again right here.
+        again.start()
+        again.join(1.0)
+        return real(*args, **kwargs)
+
+    monkeypatch.setattr(comfyui_link_service, "unlink", unlink)
+    r = owner.delete(f"{API}/comfyui/connections/{current}")
+    again.join(30)
+    assert r.status_code == 200, r.text
+    assert answers[0].status_code == 200, answers[0].text
+    listed = [c["cloud"] for c in _connections(workflow_env)["connections"]]
+    assert listed == [False, True]
+    assert cloud_key.exists()
+
+
+def test_clearing_the_address_as_cloud_is_connected_leaves_no_lone_key(
+    workflow_env, cloud_key, monkeypatch
+):
+    """Connected between the clear's check and its write: still refused."""
+    owner, real, calls = workflow_env.owner, config_routes.apply_user_config_patch, []
+
+    def patched(user, data):
+        result = real(user, data)
+        calls.append(1)
+        if len(calls) == 1:
+            comfy_cloud.store_key(_CLOUD_KEY)
+            connect = threading.Thread(
+                target=comfyui_connections.save,
+                args=(
+                    workflow_env.server,
+                    user.id,
+                    lambda u: bool(comfyui_connections.add_cloud(u)),
+                ),
+            )
+            connect.start()
+            connect.join(10)
+            assert not connect.is_alive()
+        return result
+
+    monkeypatch.setattr(config_routes, "apply_user_config_patch", patched)
+    r = owner.patch(f"{API}/users/me/config", json={"comfyui_url": None})
+    assert r.status_code == 409, r.text
+    assert _current_url(_connections(workflow_env)) == comfy_cloud.URL
+    assert cloud_key.exists()
+
+
+def test_a_new_address_is_added_beside_comfy_cloud_and_becomes_current(
+    workflow_env, cloud_key
+):
+    """Comfy Cloud's own row is not moved to it, nor does the switch get lost."""
+    r = workflow_env.owner.post(_CLOUD_PATH, json={"api_key": _CLOUD_KEY})
+    assert r.status_code == 200, r.text
+    r = workflow_env.owner.patch(
+        f"{API}/users/me/config", json={"comfyui_url": _RENDER_BOX}
+    )
+    assert r.status_code == 200, r.text
+    body = _connections(workflow_env)
+    urls = [c["url"] for c in body["connections"]]
+    assert comfy_cloud.URL in urls and _RENDER_BOX in urls
+    assert _current_url(body) == _RENDER_BOX
+
+
+def test_comfy_cloud_is_not_added_by_its_address(workflow_env, cloud_key):
+    for url in (comfy_cloud.URL, "https://cloud.comfy.org:443"):
+        r = workflow_env.owner.post(f"{API}/comfyui/connections", json={"url": url})
+        assert r.status_code == 400, r.text
+        r = workflow_env.owner.patch(
+            f"{API}/users/me/config", json={"comfyui_url": url}
+        )
+        assert r.status_code == 400, r.text
+    assert [c["url"] for c in _connections(workflow_env)["connections"]] == [_THIS_PC]
+
+
+def test_connecting_comfy_cloud_is_for_a_local_owner(
+    workflow_env, cloud_key, forwarded_for, monkeypatch
+):
+    """Both directions: a remote owner and a live READ token store nothing, the
+    same owner from this computer does."""
+    server, owner = workflow_env.server, workflow_env.owner
+    assert_real_route(server.api, "POST", _CLOUD_PATH)
+    assert ROUTE_POLICIES[("POST", _CLOUD_PATH)].policy is AccessPolicy.LOCAL_OWNER_ONLY
+    monkeypatch.setitem(server.auth._server_config, "allow_remote_host_ops", False)
+    read = bearer_client(server, mint_read_token(owner, "comfy cloud check"))
+    assert read.get(f"{API}/pictures").status_code == 200, (
+        "the READ token is dead; its refusal below would prove nothing"
+    )
+    body = {"api_key": _CLOUD_KEY}
+    r = owner.post(_CLOUD_PATH, json=body, headers={"X-Forwarded-For": "8.8.8.8"})
+    assert r.status_code == 403, r.text
+    assert read.post(_CLOUD_PATH, json=body).status_code == 403
+    assert not cloud_key.exists()
+    assert owner.post(_CLOUD_PATH, json=body).status_code == 200
+    assert cloud_key.exists()
 
 
 def test_picking_a_listed_address_spelled_differently_does_not_move_the_current(
@@ -2627,6 +2848,7 @@ _COMFYUI_SCOPE_REQUESTS = {
     ("GET", f"{API}/picture_sets"): (f"{API}/picture_sets", None),
     ("GET", f"{API}/characters"): (f"{API}/characters", None),
     ("GET", f"{API}/sort_mechanisms"): (f"{API}/sort_mechanisms", None),
+    ("GET", f"{API}/studio/overview"): (f"{API}/studio/overview", None),
     ("GET", f"{API}/pictures"): (f"{API}/pictures", None),
     ("GET", f"{API}/pictures/count"): (f"{API}/pictures/count", None),
     ("GET", f"{API}/pictures/comfyui_models"): (
@@ -2669,6 +2891,10 @@ _COMFYUI_SCOPE_REQUESTS = {
     ("POST", f"{API}/comfyui/workflows/convert"): (
         f"{API}/comfyui/workflows/convert",
         {},
+    ),
+    ("POST", f"{API}/workflow-operations/{{operation}}/steps"): (
+        f"{API}/workflow-operations/inpaint/steps",
+        {"graph": {}},
     ),
     ("GET", f"{API}/pictures/search"): (f"{API}/pictures/search", None),
     ("GET", f"{API}/pictures/{{id}}/metadata"): (
@@ -2715,6 +2941,13 @@ _COMFYUI_SCOPE_REFUSED = (
     ("DELETE", f"{API}/pictures/{{id}}", f"{API}/pictures/{_NO_ROW}", None),
     ("DELETE", f"{API}/picture_sets/{{id}}", f"{API}/picture_sets/{_NO_ROW}", None),
     ("DELETE", f"{API}/characters/{{id}}", f"{API}/characters/{_NO_ROW}", None),
+    # Beside the steps it may ask for: what each operation's menu lists.
+    (
+        "PUT",
+        f"{API}/workflow-operations/{{operation}}",
+        f"{API}/workflow-operations/inpaint",
+        {},
+    ),
     # Settings.
     ("GET", f"{API}/users/me/config", f"{API}/users/me/config", None),
     ("PATCH", f"{API}/users/me/config", f"{API}/users/me/config", {}),
@@ -2737,6 +2970,14 @@ _COMFYUI_SCOPE_REFUSED = (
     # A sibling of the admitted count, with its policy and its prefix: the
     # admission is that one route, not the listing family.
     ("GET", f"{API}/pictures/stats", f"{API}/pictures/stats", None),
+    # The Studio's overview is admitted, not the Studio: a scene is another
+    # route under the same prefix.
+    (
+        "GET",
+        f"{API}/studio/scenes/{{scene_id}}",
+        f"{API}/studio/scenes/{_NO_ROW}",
+        None,
+    ),
     # The shape of an admitted template (a character's field), another route.
     (
         "GET",
@@ -3588,6 +3829,34 @@ def test_an_ipv6_comfyui_is_routed_over_ipv6_on_the_scheme_port(tmp_path, monkey
     assert url == "https://[fd00::5]:9537"
 
 
+def test_a_network_link_uses_the_address_set_in_the_environment(tmp_path, monkeypatch):
+    """PIXLSTASH_HOST and PIXLSTASH_PORT decide where the server listens, so
+    the config's own address says neither whether another computer can reach it
+    nor on which port."""
+    monkeypatch.delenv("PIXLSTASH_INSTALL_TYPE", raising=False)
+    monkeypatch.setenv("PIXLSTASH_HOST", "0.0.0.0")
+    monkeypatch.setenv("PIXLSTASH_PORT", "61234")
+    monkeypatch.setattr(comfyui_link_service, "_address_toward", lambda h, p: LAN_IPV4)
+    certfile = _self_signed(tmp_path / "cert.pem", LAN_IPV4)
+    config = {
+        "host": "localhost",
+        "port": 9537,
+        "require_ssl": True,
+        "ssl_certfile": certfile,
+    }
+    server = SimpleNamespace(_server_config=config)
+    comfyui = f"http://{LAN_IPV4}:8188/"
+
+    url, _ = comfyui_link_service.link_target(server, "local_network", comfyui)
+    assert url == f"https://{LAN_IPV4}:61234"
+
+    config["host"] = "0.0.0.0"
+    monkeypatch.setenv("PIXLSTASH_HOST", "127.0.0.1")
+    with pytest.raises(comfyui_link_service.LinkRefused) as refused:
+        comfyui_link_service.link_target(server, "local_network", comfyui)
+    assert refused.value.reason == "remote_access_off"
+
+
 def test_the_desktop_needs_remote_access_and_a_password_for_a_network_link(
     tmp_path,
     monkeypatch,
@@ -3597,6 +3866,7 @@ def test_the_desktop_needs_remote_access_and_a_password_for_a_network_link(
     server = SimpleNamespace(
         _server_config={"external_server_enabled": False, "require_ssl": True},
         _external_listener_password_ready=lambda: ready["password"],
+        _external_listener_error=None,
     )
     # No password is reported first: remote access will not bind without one.
     with pytest.raises(comfyui_link_service.LinkRefused) as refused:
@@ -3643,6 +3913,18 @@ def test_the_desktop_needs_remote_access_and_a_password_for_a_network_link(
     assert comfyui_link_service.link_target(
         server, "this_computer", "http://127.0.0.1:8188/"
     ) == ("http://127.0.0.1:9537", None)
+    # Another program holds the configured port: ComfyUI must not be sent there
+    # with its key, and a network link has nothing to reach.
+    server._external_listener_error = "Address already in use"
+    assert comfyui_link_service.link_target(
+        server, "this_computer", "http://127.0.0.1:8188/"
+    ) == ("http://127.0.0.1:61001", None)
+    server._server_config["require_ssl"] = True
+    with pytest.raises(comfyui_link_service.LinkRefused) as refused:
+        comfyui_link_service.link_target(server, "local_network", "http://x:8188/")
+    assert refused.value.reason == "remote_port_unavailable"
+    assert "port 9537" in str(refused.value)
+    assert "Address already in use" in str(refused.value)
 
 
 def test_each_linked_comfyui_here_is_told_once_a_session(monkeypatch):
@@ -6436,6 +6718,31 @@ def test_the_face_detailer_takes_the_runs_prompt_before_the_expression():
     assert graph["pos"]["inputs"]["text"] == "thebaker"
 
 
+@pytest.mark.parametrize(
+    "name", [FACE_DETAILER_FILE, "Krea 2 Face Detailer (PixlStash).json"]
+)
+def test_a_typed_expression_replaces_the_describer(name):
+    """The words take the description's place, and the vision model leaves.
+
+    Wrong if the describer or its own text encoder is still in the graph: it
+    would be loaded, and judged missing, for an answer nothing reads."""
+    with open(
+        os.path.join(comfyui_module.WORKFLOW_BUILTIN_DIR, name), encoding="utf-8"
+    ) as handle:
+        graph = json.load(handle)
+    assert "describe" in graph
+    assert set_expression(graph, "wide grin,\n eyes half closed")
+    assert graph["period"]["inputs"]["string"] == "wide grin, eyes half closed"
+    assert graph["join"]["inputs"]["string_b"] == ["period", 0]
+    assert not {"describe", "trim", "firm", "firmness", "kclip"} & set(graph)
+    # What draws the face is all still there, its own text encoder included.
+    assert {"clip", "crop", "pos", "sample", "save"} <= set(graph)
+    # A workflow that names no such input is left as it was.
+    bare = {k: v for k, v in graph.items() if k != "pixlstash_expression_input"}
+    kept = json.loads(json.dumps(bare))
+    assert not set_expression(bare, "a frown") and bare == kept
+
+
 def test_declared_default_pins_match_the_clients():
     """`DEFAULT_PINS` is what the Run form asks for with no pins stored; the
     seeded pins must keep exactly those, or a built-in's form loses rows."""
@@ -6449,9 +6756,9 @@ def test_declared_default_pins_match_the_clients():
 def test_a_blank_picture_size_is_not_a_size_the_sheet_step_sets(
     workflow_env, tmp_path, monkeypatch
 ):
-    """The H3 Image text sheet hands its conditioning a 32×32 blank picture.
-    The sheet step sets every width and height default to the sheet's size, so
-    wrong if the blank's 32 is offered: it would be drawn at that size."""
+    """The H3 Image T2I hands its conditioning a 32×32 blank picture. The sheet
+    step sets every width and height default to the sheet's size, so wrong if
+    the blank's 32 is offered: it would be drawn at that size."""
     _isolate_workflow_folders(tmp_path, monkeypatch)
     builtin = comfyui_module.WORKFLOW_BUILTIN_DIR
     monkeypatch.setattr(
@@ -6461,7 +6768,7 @@ def test_a_blank_picture_size_is_not_a_size_the_sheet_step_sets(
     )
     owner = workflow_env.owner
     r = owner.post(
-        f"{API}/comfyui/workflows/{quote('MiniMax H3 Image Sheet (PixlStash).json')}/card"
+        f"{API}/comfyui/workflows/{quote('MiniMax H3 Image T2I (PixlStash).json')}/card"
     )
     assert r.status_code == 200, r.text
     sizes = {
@@ -6469,9 +6776,8 @@ def test_a_blank_picture_size_is_not_a_size_the_sheet_step_sets(
         for row in _detail(owner, r.json()["workflow_id"])["card"]["defaults"]
         if row["input_name"] in ("width", "height")
     }
-    # The canvas and the conditioning, both the sheet's size: 4K for H3 Image.
-    width, height = character_sheet.SIZES["4k"]
-    assert sizes == {("width", width), ("height", height)}
+    # The canvas and the conditioning, both the T2I's own 4096 square.
+    assert sizes == {("width", 4096), ("height", 4096)}
     # Listed as one PixlStash ships, so a sheet dialog can offer it first.
     assert _by_key(_cards(owner))[r.json()["workflow_id"]]["built_in"] is True
 
@@ -6568,6 +6874,115 @@ def test_a_built_in_a_release_changed_is_updated_as_a_new_version(
     # Idempotent: the next start finds the copy holding the file.
     comfyui_module.list_builtin_workflows(hub)
     assert len(workflow_versions.list_versions(hub, key)) == 2
+
+
+def test_a_release_that_only_declares_a_type_updates_the_built_in(
+    workflow_env, tmp_path, monkeypatch
+):
+    """The Z-Image Face Detailer was filed before its file declared it a
+    detailer. Wrong if that copy stays an inpaint card ("Not a face detailer"
+    on the Detail face menu), or if a start with nothing new writes a version.
+    """
+    name = "Z-Image Face Detailer (PixlStash).json"
+    path = _shipped_builtin(tmp_path, monkeypatch, name)
+    hub, owner = workflow_env.server.hub, workflow_env.owner
+    declared = json.loads(path.read_text(encoding="utf-8"))
+    older = {k: v for k, v in declared.items() if k != "pixlstash_workflow_type"}
+    path.write_text(json.dumps(older), encoding="utf-8")
+    (key,) = comfyui_module.list_builtin_workflows(hub)
+    assert _by_key(_cards(owner))[key]["type"] == "inpaint"
+
+    path.write_text(json.dumps(declared), encoding="utf-8")
+    comfyui_module.list_builtin_workflows(hub)
+    assert _by_key(_cards(owner))[key]["type"] == "detailer"
+    assert [v["source"] for v in workflow_versions.list_versions(hub, key)] == [
+        workflow_versions.FROM_RELEASE,
+        "builtin",
+    ]
+
+    comfyui_module.list_builtin_workflows(hub)
+    assert len(workflow_versions.list_versions(hub, key)) == 2
+
+    # The owner's save that changes only those keys is theirs: the graph
+    # hashes the same, and the next start must not store the file back.
+    edited = {
+        k: v
+        for k, v in manual_document(hub, key).items()
+        if k != "pixlstash_workflow_type"
+    }
+    comfyui_module.store_over_workflow(hub, key, edited, "mcp", expected_version=2)
+    comfyui_module.list_builtin_workflows(hub)
+    assert [v["source"] for v in workflow_versions.list_versions(hub, key)][0] == "mcp"
+    assert _by_key(_cards(owner))[key]["type"] == "inpaint"
+
+
+def test_a_key_only_release_skips_a_save_made_meanwhile_and_follows_a_revert(
+    workflow_env, tmp_path, monkeypatch
+):
+    """Wrong if an owner's key-only save made while start-up reads the copy is
+    buried under the release, or if the release is withheld once the owner
+    went back to the version filed."""
+    name = "Z-Image Face Detailer (PixlStash).json"
+    path = _shipped_builtin(tmp_path, monkeypatch, name)
+    hub, owner = workflow_env.server.hub, workflow_env.owner
+    declared = json.loads(path.read_text(encoding="utf-8"))
+    older = {k: v for k, v in declared.items() if k != "pixlstash_workflow_type"}
+    path.write_text(json.dumps(older), encoding="utf-8")
+    (key,) = comfyui_module.list_builtin_workflows(hub)
+    path.write_text(json.dumps(declared), encoding="utf-8")
+
+    real_written = comfyui_module._keys_start_up_wrote
+
+    def save_meanwhile(hub_, workflow_id):
+        monkeypatch.setattr(comfyui_module, "_keys_start_up_wrote", real_written)
+        edited = {
+            k: v
+            for k, v in manual_document(hub, key).items()
+            if k != "pixlstash_parameters"
+        }
+        comfyui_module.store_over_workflow(hub, key, edited, "mcp", expected_version=1)
+        return real_written(hub_, workflow_id)
+
+    monkeypatch.setattr(comfyui_module, "_keys_start_up_wrote", save_meanwhile)
+    comfyui_module.list_builtin_workflows(hub)
+    sources = [v["source"] for v in workflow_versions.list_versions(hub, key)]
+    assert sources == ["mcp", "builtin"]
+
+    # The owner's save stays theirs at the next start too.
+    comfyui_module.list_builtin_workflows(hub)
+    assert len(workflow_versions.list_versions(hub, key)) == 2
+
+    # Back to the version filed, the copy is untouched again.
+    with hub.transaction() as conn:
+        workflow_versions.restore_version(conn, key, 1)
+    comfyui_module.list_builtin_workflows(hub)
+    assert workflow_versions.list_versions(hub, key)[0]["source"] == (
+        workflow_versions.FROM_RELEASE
+    )
+    assert _by_key(_cards(owner))[key]["type"] == "detailer"
+
+
+def test_no_shipped_built_in_gets_a_version_at_a_second_start(
+    workflow_env, tmp_path, monkeypatch
+):
+    """Wrong if any shipped file's own keys read as changed against the copy
+    just filed from it: that built-in would gain a version at every start."""
+    hub = workflow_env.server.hub
+    _builtin_folder(
+        tmp_path,
+        monkeypatch,
+        {
+            entry: entry
+            for entry in os.listdir(REAL_BUILTIN_DIR)
+            if entry.endswith(".json")
+        },
+    )
+    filed = comfyui_module.list_builtin_workflows(hub)
+    assert filed
+    comfyui_module.list_builtin_workflows(hub)
+    assert {key: len(workflow_versions.list_versions(hub, key)) for key in filed} == {
+        key: 1 for key in filed
+    }
 
 
 def test_a_built_in_the_owner_edited_keeps_their_graph_after_a_release(
@@ -6678,7 +7093,7 @@ def test_a_built_in_removed_before_the_rename_stays_removed(
     wid = next(
         w
         for w in filed
-        if _by_key(_cards(owner))[w]["name"] == "Sheet-MiniMax-H3-Image"
+        if _by_key(_cards(owner))[w]["name"] == "Sheet-MiniMax-H3-Image-Reference"
     )
     assert owner.delete(f"{API}/workflows/{wid}").status_code == 200
 
@@ -6686,7 +7101,7 @@ def test_a_built_in_removed_before_the_rename_stays_removed(
     assert comfyui_module.list_builtin_workflows(hub) == []
     assert wid not in _by_key(_cards(owner))
     assert not any(
-        card["name"] == "MiniMax H3 Image Sheet (PixlStash)"
+        card["name"] == "MiniMax H3 Image Sheet from Reference (PixlStash)"
         for card in _cards(owner)["cards"]
     )
 
@@ -6748,15 +7163,20 @@ def test_a_built_in_the_owner_edited_keeps_its_graph_through_the_rename(
         "Inpaint-MiniMax-H3-Image-nvfp4-TE.json",
         "Sheet-MiniMax-H3-Image-nvfp4-TE.json",
         "Sheet-MiniMax-H3-Image-Reference-nvfp4-TE.json",
+        "Upscale-2x-RealESRGAN.json",
+        "RealESRGAN Upscale 2x.json",
+        "Sheet-MiniMax-H3-Image.json",
+        "MiniMax H3 Image Sheet (PixlStash).json",
     ],
 )
 def test_a_retired_built_in_is_hidden_once_and_an_unhide_sticks(
     workflow_env, tmp_path, monkeypatch, retired
 ):
     """A retired built-in the owner never edited is hidden when a release stops
-    shipping it: the Edit and the NVFP4 text-encoder twins. Wrong if a later
-    start hides it again over the owner's choice to show it, or if it is hidden
-    before the release retires it."""
+    shipping it: the Edit, the NVFP4 text-encoder twins, and the RealESRGAN
+    upscale and the MiniMax H3 Image text sheet under both their names. Wrong
+    if a later start hides it again over the owner's choice to show it, or if
+    it is hidden before the release retires it."""
     hub, owner = workflow_env.server.hub, workflow_env.owner
     builtin = _builtin_folder(
         tmp_path,
@@ -6769,6 +7189,10 @@ def test_a_retired_built_in_is_hidden_once_and_an_unhide_sticks(
     _fill_builtin_folder(builtin, {})
     assert comfyui_module.list_builtin_workflows(hub) == []
     assert _detail(owner, wid)["hidden"] is True
+    # Hidden in every library on the hub, not only the one open at start-up.
+    with monkeypatch.context() as other:
+        other.setattr(workflow_env.server.vault, "_library_uuid", _h("another"))
+        assert _detail(owner, wid)["hidden"] is True
 
     assert (
         owner.patch(f"{API}/workflows/{wid}", json={"hidden": False}).status_code == 200
@@ -6796,6 +7220,36 @@ def test_a_retired_built_in_the_owner_edited_is_left_on_the_page(
     assert comfyui_module.list_builtin_workflows(hub) == []
     assert _detail(owner, wid)["hidden"] is False
     assert manual_document(hub, wid)["6"]["inputs"]["prompt"] == "the owner's words"
+
+
+def test_a_built_in_retired_in_one_library_is_hidden_in_every_library(
+    workflow_env, tmp_path, monkeypatch
+):
+    """An earlier retire hid the copy only in the library open at start-up and
+    re-keyed its row ``retired:``. Wrong if another library still shows it
+    after the next start."""
+    hub, owner, vault = (
+        workflow_env.server.hub,
+        workflow_env.owner,
+        workflow_env.server.vault,
+    )
+    name = "MiniMax-H3-Image-Edit.json"
+    builtin = _builtin_folder(
+        tmp_path, monkeypatch, {name: "MiniMax H3 Image T2I (PixlStash).json"}
+    )
+    (wid,) = comfyui_module.list_builtin_workflows(hub)
+    workflow_group_writes.set_group_attributes(
+        hub, wid, hidden=True, library_uuid=vault.library_uuid
+    )
+    with hub.transaction() as conn:
+        workflow_origin.move(conn, "builtin", name, f"retired:{name}")
+
+    _fill_builtin_folder(builtin, {})
+    assert comfyui_module.list_builtin_workflows(hub) == []
+    assert _detail(owner, wid)["hidden"] is True
+    with monkeypatch.context() as other:
+        other.setattr(vault, "_library_uuid", _h("another-library"))
+        assert _detail(owner, wid)["hidden"] is True
 
 
 def test_a_built_in_whose_store_fails_on_the_hub_is_logged_and_the_rest_listed(
@@ -7528,6 +7982,26 @@ def test_a_cover_carries_the_stored_crop_rectangle_or_nothing(workflow_env):
             lambda session: write(session, dict.fromkeys(rectangle, None)),
             priority=DBPriority.IMMEDIATE,
         )
+
+
+def test_the_grid_names_the_workflow_each_retired_id_became(workflow_env):
+    """A tab whose socket was down missed the regroup's ``renamed`` map; the
+    grid it re-reads carries the same mapping, so its selection follows."""
+    hub = workflow_env.server.hub
+    with hub.transaction() as conn:
+        conn.execute(
+            "INSERT INTO workflow_id_successor (workflow_id, successor_id) "
+            "VALUES ('auto:test-retired', 'auto:test-heir')"
+        )
+    try:
+        grid = workflow_env.owner.get(f"{API}/workflows").json()
+        assert grid["successors"]["auto:test-retired"] == "auto:test-heir"
+    finally:
+        with hub.transaction() as conn:
+            conn.execute(
+                "DELETE FROM workflow_id_successor "
+                "WHERE workflow_id = 'auto:test-retired'"
+            )
 
 
 def test_a_hidden_card_is_counted_never_listed_and_still_opens(workflow_env):
@@ -8263,6 +8737,7 @@ def test_no_scoped_token_can_write_a_workflow_card(workflow_env):
         ),
         ("POST", f"{API}/workflows/{BUSY_WF}/duplicate", None),
         ("POST", f"{API}/workflows/{BUSY_WF}/inpaint-copy", None),
+        ("POST", f"{API}/workflows/{BUSY_WF}/face-detailer-copy", None),
         ("POST", f"{API}/workflows/{BUSY_WF}/sheet-copy", None),
         ("POST", f"{API}/workflows/{BUSY_WF}/outpaint-copy", None),
         ("POST", f"{API}/workflows/{BUSY_WF}/fixed-copy", None),
@@ -8308,6 +8783,18 @@ _EVERY_WORKFLOW_ROUTE = (
     ),
     ("GET", "/workflows/{workflow_id}/export", f"/workflows/{BUSY_WF}/export", None),
     ("GET", "/workflows/{workflow_id}/graph", f"/workflows/{BUSY_WF}/graph", None),
+    (
+        "POST",
+        "/workflows/{workflow_id}/cloud-copy",
+        f"/workflows/{BUSY_WF}/cloud-copy",
+        None,
+    ),
+    (
+        "POST",
+        "/workflows/{workflow_id}/cloud-copy/bring-back",
+        f"/workflows/{BUSY_WF}/cloud-copy/bring-back",
+        None,
+    ),
     # How a run ended (#1839). The owner's answer is a 404 here, since nobody
     # queued this prompt: reached, which is all the positive control asks.
     ("GET", "/workflows/runs/{prompt_id}", "/workflows/runs/gate-probe", None),
@@ -8399,6 +8886,12 @@ _EVERY_WORKFLOW_ROUTE = (
         "POST",
         "/workflows/{workflow_id}/inpaint-copy",
         f"/workflows/{BUSY_WF}/inpaint-copy",
+        None,
+    ),
+    (
+        "POST",
+        "/workflows/{workflow_id}/face-detailer-copy",
+        f"/workflows/{BUSY_WF}/face-detailer-copy",
         None,
     ),
     (
@@ -14631,6 +15124,325 @@ def test_a_selection_on_a_file_that_is_not_a_picture_is_refused_first(i2i):
     assert i2i.uploads == [] and i2i.submitted == []
 
 
+def _face(box, **own) -> dict:
+    return {
+        "selection": {"steps": [{"tool": "rect", "mode": "new", "box": box}]},
+        **own,
+    }
+
+
+def test_several_faces_are_one_prompt_each_starting_from_the_one_before(i2i):
+    """Three faces are one submission that saves one picture: each pass loads
+    its own mask, and draws on the picture of the pass before it.
+
+    Wrong if three prompts are queued, if a later pass reads the original
+    picture (the faces before it would be lost), or if two faces share a mask.
+    """
+    i2i.graph["3"]["inputs"]["noise_mask"] = ["5", 1]
+    picture = _real_picture(i2i.server, i2i.tmp_path, "faces.png")
+    seen = _uploads_with_pixels(i2i)
+    steps = topology_node_labels(structural_document(i2i.graph))["3"]
+    r = i2i.owner.post(
+        f"{API}/workflows/run",
+        json={
+            "picture_ids": [picture],
+            "target": RUN_WF,
+            "values": [{"slot_label": steps, "input_name": "steps", "value": 11}],
+            "faces": [
+                _face([0, 0, 0.5, 1]),
+                _face(
+                    [0.5, 0, 0.5, 1],
+                    values=[{"slot_label": steps, "input_name": "steps", "value": 22}],
+                ),
+                _face([0.25, 0, 0.5, 1]),
+            ],
+        },
+    )
+    assert r.status_code == 200, r.text
+    assert (r.json()["status"], r.json()["runs"]) == ("success", 1), r.json()
+    assert len(i2i.submitted) == 1
+    graph = i2i.submitted[0]["graph"]
+    masks = [upload["pixels"][0, :, 3] == 0 for upload in seen]
+    assert [list(np.flatnonzero(mask)) for mask in masks] == [
+        list(range(0, 10)),
+        list(range(10, 20)),
+        list(range(5, 15)),
+    ]
+    samplers = ["3", "face2-3", "face3-3"]
+    loaders = ["5", "face2-5", "face3-5"]
+    assert [graph[node]["inputs"]["image"] for node in loaders] == [
+        upload["name"] for upload in seen
+    ]
+    assert [graph[node]["inputs"]["noise_mask"] for node in samplers] == [
+        [loader, 1] for loader in loaders
+    ]
+    assert [graph[node]["inputs"]["latent_image"] for node in samplers] == [
+        ["5", 0],
+        ["3", 0],
+        ["face2-3", 0],
+    ]
+    # A face's own value wins over the request's, for that face alone.
+    assert [graph[node]["inputs"]["steps"] for node in samplers] == [11, 22, 11]
+    # One checkpoint loader for all three, and one picture saved.
+    assert [
+        node
+        for node, held in graph.items()
+        if held["class_type"] == "CheckpointLoaderSimple"
+    ] == ["1"]
+    [saver] = [n for n, held in graph.items() if held["class_type"] == "SaveImage"]
+    assert graph[saver]["inputs"]["images"] == ["face3-3", 0]
+    # What the poller is told: the saved node alone is imported.
+    assert i2i.outputs[0][3] == [saver]
+
+
+def test_several_faces_take_the_skin_detail_drawn_again(i2i, monkeypatch):
+    """Detail faces on a skin-detail result: the poller gets the spec to draw on
+    the one finished picture beside the faces' nodes, and a spec that is not
+    one is refused before any face's picture is uploaded."""
+    i2i.graph["3"]["inputs"]["noise_mask"] = ["5", 1]
+    followed = []
+    monkeypatch.setattr(
+        workflows_routes,
+        "_process_comfyui_outputs",
+        lambda *args, **kwargs: followed.append(kwargs),
+    )
+    body = {
+        "picture_ids": [_real_picture(i2i.server, i2i.tmp_path, "faces-skin.png")],
+        "target": RUN_WF,
+        "faces": [_face([0, 0, 0.5, 1]), _face([0.5, 0, 0.5, 1])],
+    }
+    bad = i2i.owner.post(f"{API}/workflows/run", json={**body, "skin_detail": "[]"})
+    assert bad.status_code == 422, bad.text
+    assert i2i.uploads == [] and i2i.submitted == []
+    spec = {"3": {"set_id": 1}}
+    r = i2i.owner.post(
+        f"{API}/workflows/run", json={**body, "skin_detail": json.dumps(spec)}
+    )
+    assert r.status_code == 200, r.text
+    assert r.json()["status"] == "success", r.json()
+    [kwargs] = followed
+    assert kwargs["skin_detail"] == spec and len(kwargs["face_nodes"]) == 2
+
+
+def test_one_face_that_cannot_run_stops_them_all_before_an_upload(i2i):
+    """Nothing here reads MASK, so every face is refused: one group, the reason
+    said once, nothing uploaded or queued."""
+    picture = _real_picture(i2i.server, i2i.tmp_path, "faces-unread.png")
+    body = {
+        "picture_ids": [picture],
+        "target": RUN_WF,
+        "faces": [_face([0, 0, 0.5, 1]), _face([0.5, 0, 0.5, 1])],
+    }
+    r = i2i.owner.post(f"{API}/workflows/run", json=body)
+    assert r.status_code == 200, r.text
+    assert r.json()["status"] == "refused", r.json()
+    [group] = r.json()["groups"]
+    assert [reason["code"] for reason in group["reasons"]] == ["mask_not_read"]
+    assert i2i.uploads == [] and i2i.submitted == []
+
+
+def test_several_faces_need_a_workflow_that_saves_one_picture(i2i):
+    """With two savers there is no one picture for the next face to start from:
+    refused with the reason, while one face still runs."""
+    i2i.graph["3"]["inputs"]["noise_mask"] = ["5", 1]
+    i2i.graph["9"] = json.loads(json.dumps(i2i.graph["4"]))
+    picture = _real_picture(i2i.server, i2i.tmp_path, "faces-two-savers.png")
+    both = [_face([0, 0, 0.5, 1]), _face([0.5, 0, 0.5, 1])]
+    refused = _preflight(i2i.owner, picture_ids=[picture], target=RUN_WF, faces=both)
+    assert refused["ok"] is False and refused["runs"] == 0, refused
+    [reason] = refused["groups"][0]["reasons"]
+    assert reason["code"] == "faces_not_chained" and "one picture" in reason["message"]
+    one = _preflight(
+        i2i.owner,
+        picture_ids=[picture],
+        target=RUN_WF,
+        selection=both[0]["selection"],
+    )
+    assert one["ok"] is True, one
+
+
+def test_a_face_takes_only_what_its_saved_picture_is_made_from(i2i):
+    """A preview beside the saver is not repeated per face, nor is anything else
+    the saved picture does not come from: it would be written once per face."""
+    i2i.graph["3"]["inputs"]["noise_mask"] = ["5", 1]
+    i2i.graph["8"] = {"class_type": "PreviewImage", "inputs": {"images": ["5", 0]}}
+    info = {**I2I_OBJECT_INFO, "PreviewImage": {"input": {"required": {}}}}
+    i2i.monkeypatch.setattr(
+        workflows_routes,
+        "_read_object_info",
+        lambda url: (json.loads(json.dumps(info)), None),
+    )
+    picture = _real_picture(i2i.server, i2i.tmp_path, "faces-preview.png")
+    r = i2i.owner.post(
+        f"{API}/workflows/run",
+        json={
+            "picture_ids": [picture],
+            "target": RUN_WF,
+            "faces": [_face([0, 0, 0.5, 1]), _face([0.5, 0, 0.5, 1])],
+        },
+    )
+    assert r.json()["status"] == "success", r.text
+    graph = i2i.submitted[0]["graph"]
+    assert [n for n, held in graph.items() if held["class_type"] == "PreviewImage"] == [
+        "face1-done"
+    ]
+
+
+def test_keeping_the_seed_keeps_it_for_every_face(i2i):
+    """`keep` is the picture's own seed on each face, not only the first one's:
+    wrong if a later face samples with the workflow graph's seed."""
+    i2i.graph["3"]["inputs"]["noise_mask"] = ["5", 1]
+    picture = _real_picture(i2i.server, i2i.tmp_path, "faces-keep.png")
+    own = json.loads(json.dumps(i2i.graph))
+    own["3"]["inputs"]["seed"] = 4242
+    i2i.monkeypatch.setattr(
+        workflows_routes,
+        "_load_embedded_api_prompt",
+        lambda *args, **kwargs: (own, []),
+    )
+    r = i2i.owner.post(
+        f"{API}/workflows/run",
+        json={
+            "picture_ids": [picture],
+            "target": RUN_WF,
+            "seed_mode": "keep",
+            # Named, so the run is of this picture and not once per selection.
+            "inputs": [
+                {
+                    "slot_label": _label_of(i2i.graph, "5"),
+                    "input_name": "image",
+                    "picture_id": picture,
+                }
+            ],
+            "faces": [_face([0, 0, 0.5, 1]), _face([0.5, 0, 0.5, 1])],
+        },
+    )
+    assert r.json()["status"] == "success", r.text
+    graph = i2i.submitted[0]["graph"]
+    assert [graph[n]["inputs"]["seed"] for n in ("3", "face2-3")] == [4242, 4242]
+
+
+def test_the_cap_on_runs_counts_every_face(i2i):
+    """Each face is a whole pass: 101 pictures of 2 faces is past the 200 one
+    request starts, and 100 is not."""
+    i2i.graph["3"]["inputs"]["noise_mask"] = ["5", 1]
+    picture = _real_picture(i2i.server, i2i.tmp_path, "faces-many.png")
+    body = {
+        "picture_ids": [picture],
+        "target": RUN_WF,
+        "faces": [_face([0, 0, 0.5, 1]), _face([0.5, 0, 0.5, 1])],
+    }
+    half = workflows_routes.MAX_RUNS_PER_REQUEST // 2
+    url = f"{API}/workflows/run/preflight"
+    assert i2i.owner.post(url, json={**body, "count": half}).status_code == 200
+    r = i2i.owner.post(url, json={**body, "count": half + 1})
+    assert r.status_code == 400 and "2 faces" in r.json()["detail"], r.text
+
+
+def test_a_typed_expression_reaches_the_graph_or_is_flagged(i2i):
+    """The pre-flight says whether the graph takes one; a run writes each
+    face's own, and one the graph has no place for is said, never dropped."""
+    i2i.graph["3"]["inputs"]["noise_mask"] = ["5", 1]
+    picture = _real_picture(i2i.server, i2i.tmp_path, "faces-expression.png")
+    body = {"picture_ids": [picture], "target": RUN_WF}
+    faces = [
+        _face([0, 0, 0.5, 1], expression="wide grin"),
+        _face([0.5, 0, 0.5, 1]),
+    ]
+    [group] = _preflight(i2i.owner, **body, faces=faces)["groups"]
+    assert group["prompt"]["expression_settable"] is False
+    assert {"code": "expression_not_applied"} in group["flags"]
+
+    i2i.graph["3"]["inputs"]["wording"] = "as it is"
+    i2i.graph["pixlstash_expression_input"] = {"node": "3", "input": "wording"}
+    [group] = _preflight(i2i.owner, **body, faces=faces)["groups"]
+    assert group["prompt"]["expression_settable"] is True
+    assert {"code": "expression_not_applied"} not in group["flags"]
+    r = i2i.owner.post(f"{API}/workflows/run", json={**body, "faces": faces})
+    assert r.json()["status"] == "success", r.text
+    graph = i2i.submitted[0]["graph"]
+    assert [graph[node]["inputs"]["wording"] for node in ("3", "face2-3")] == [
+        "wide grin",
+        "as it is",
+    ]
+
+
+@pytest.mark.parametrize(
+    "name", [FACE_DETAILER_FILE, "Krea 2 Face Detailer (PixlStash).json"]
+)
+def test_a_shipped_detailer_runs_several_faces_as_it_declares(i2i, name):
+    """The built-in as filed, through the run route: the prompt goes before the
+    expression, and a typed expression takes the describer's place.
+
+    The file says where both go in its own top-level keys. Wrong if they are
+    lost on the way to the run: the prompt then replaces the joined text, the
+    expression with it, and a typed one has nowhere to go."""
+    workflow = comfyui_module.store_builtin_workflow(
+        i2i.server.hub, name, os.path.join(comfyui_module.WORKFLOW_BUILTIN_DIR, name)
+    )
+    # No ComfyUI to ask: run unchecked, as the owner can choose to.
+    i2i.monkeypatch.setattr(
+        workflows_routes, "_read_object_info", lambda url: (None, "not reachable")
+    )
+    picture = _real_picture(i2i.server, i2i.tmp_path, "faces-shipped.png")
+    body = {
+        "picture_ids": [picture],
+        "target": workflow,
+        "allow_unchecked": True,
+        "prompt": "thebaker, a portrait",
+        "faces": [
+            _face([0, 0, 0.5, 1], expression="wide grin"),
+            _face([0.5, 0, 0.5, 1]),
+        ],
+    }
+    [group] = _preflight(i2i.owner, **body)["groups"]
+    assert group["prompt"]["expression_settable"] is True, group
+    assert group["prompt"]["positive_text"].startswith("Close-up photograph")
+    r = i2i.owner.post(f"{API}/workflows/run", json=body)
+    assert r.json()["status"] == "success", r.text
+    graph = i2i.submitted[0]["graph"]
+    assert not [key for key in graph if key.startswith("pixlstash_")]
+    for node in ("join", "face2-join"):
+        assert graph[node]["inputs"]["string_a"] == "thebaker, a portrait"
+    assert graph["pos"]["inputs"]["text"] == ["join", 0]
+    assert graph["period"]["inputs"]["string"] == "wide grin"
+    assert "describe" not in graph
+    assert graph["face2-period"]["inputs"]["string"] == ["face2-firmness", 0]
+    assert graph["face2-describe"]["class_type"] == "TextGenerateV2"
+    assert graph["face2-crop"]["inputs"]["image"] == ["stitch_face", 0]
+
+
+@pytest.mark.parametrize("taken", ["face2-3", "face1-done"])
+def test_a_workflow_already_using_a_faces_node_name_is_refused(i2i, taken):
+    """The passes' nodes are named ``face<k>-<id>``. A workflow with a node of
+    that name would lose it to the next face's, and run a wrong prompt."""
+    i2i.graph["3"]["inputs"]["noise_mask"] = ["5", 1]
+    # Read by the sampler, so it is in every pass.
+    i2i.graph[taken] = {
+        "class_type": "CheckpointLoaderSimple",
+        "inputs": {"ckpt_name": "realvisxl.safetensors", "which": taken},
+    }
+    i2i.graph["3"]["inputs"]["model"] = [taken, 0]
+    picture = _real_picture(i2i.server, i2i.tmp_path, "faces-named.png")
+    body = {"picture_ids": [picture], "target": RUN_WF}
+    faces = [_face([0, 0, 0.5, 1]), _face([0.5, 0, 0.5, 1])]
+    refused = _preflight(i2i.owner, **body, faces=faces)
+    [reason] = refused["groups"][0]["reasons"]
+    assert reason["code"] == "faces_not_chained" and taken in reason["message"]
+    assert _preflight(i2i.owner, **body, selection=faces[0]["selection"])["ok"]
+
+
+def test_faces_carry_their_own_selections_on_one_picture(i2i):
+    pictures = [_real_picture(i2i.server, i2i.tmp_path, f"f{n}.png") for n in (1, 2)]
+    faces = [_face([0, 0, 0.5, 1])]
+    for body in (
+        {"picture_ids": pictures, "faces": faces},
+        {"picture_ids": pictures[:1], "faces": faces, "selection": LEFT_HALF},
+    ):
+        r = i2i.owner.post(f"{API}/workflows/run", json={"target": RUN_WF, **body})
+        assert r.status_code == 422, r.text
+
+
 def test_a_masked_upload_still_names_the_picture_it_was_made_from():
     """A replay reads what a run loaded off the upload name (`_made_from`); the
     selection's digest on it must not hide the picture's content."""
@@ -14856,13 +15668,15 @@ def test_each_save_node_keeps_its_own_prefix_under_the_stack_tag(i2i):
         "SaveAnimatedWEBP",
         "SaveAnimatedPNG",
         "VHS_VideoCombine",
+        "SaveImageAdvanced",
     ],
 )
 def test_a_graph_that_saves_a_video_runs_and_its_saver_is_tagged(
     i2i, monkeypatch, saver
 ):
     """An image-to-video graph ends in a video saver and in no `SaveImage`: it
-    runs, that saver is the node collected, and its prefix carries the tags."""
+    runs, that saver is the node collected, and its prefix carries the tags.
+    So does a graph that ends in ComfyUI's advanced picture saver."""
     i2i.graph["4"] = {
         "class_type": saver,
         "inputs": {"filename_prefix": f"video/out__wf_{'c' * 32}", "video": ["3", 0]},
@@ -15756,6 +16570,7 @@ def test_the_prompt_lands_in_the_graph_and_not_in_the_stored_document(runnable):
     assert group["prompt"] == {
         "positive_settable": True,
         "negative_settable": False,
+        "expression_settable": False,
         "positive_text": "the saved prompt",
         "enhancer": False,
         "enhancer_on": False,
@@ -16321,6 +17136,313 @@ def _without_lora(names=()):
     return info
 
 
+def test_a_shelf_lora_comfy_cloud_lacks_is_offered_for_upload(runnable):
+    """Picked for a slot, it names the shelf file to send, and one on its way is
+    waited for. A ComfyUI of the owner's own is offered none."""
+    info = _without_lora(["something-else.safetensors"])
+    patch = runnable.monkeypatch
+    patch.setattr(workflows_routes, "_read_object_info", lambda url: (info, None))
+    picked = {"loras": [{"node_id": "2", "sha256": RUN_ADAPTER_DIGEST}]}
+
+    def said(code, **body):
+        group = _preflight(runnable.owner, workflow_id=RUN_WF, **body)["groups"][0]
+        return [m for r in group["reasons"] if r["code"] == code for m in r["models"]]
+
+    assert not any("upload_sha256" in m for m in said("missing_models", **picked))
+
+    patch.setattr(workflows_routes, "_comfyui_url", lambda _user: comfy_cloud.URL)
+    # On the shelf's books, with no file behind it: said, and not offered.
+    [refused] = [
+        m for m in said("missing_models", **picked) if m["file"] == RUN_ADAPTER_FILENAME
+    ]
+    assert "upload_sha256" not in refused
+    assert "model shelf" in refused["upload_refused"]
+    asked = []
+    patch.setattr(comfy_cloud_uploads, "why_not", lambda _hub, sha: asked.append(sha))
+    offered = {
+        "file": RUN_ADAPTER_FILENAME,
+        "folder": "loras",
+        "on_shelf": True,
+        "on_cloud": False,
+        "upload_sha256": RUN_ADAPTER_DIGEST,
+        "upload_unsure": True,
+    }
+    assert offered in said("missing_models", **picked)
+    assert set(asked) == {RUN_ADAPTER_DIGEST}
+    # The workflow's own LoRA is on no shelf here: left out, and not offered.
+    [left_out] = _preflight(runnable.owner, workflow_id=RUN_WF)["groups"][0][
+        "bypassed_loras"
+    ]
+    assert left_out["on_cloud"] is False and "upload_sha256" not in left_out
+
+    def uploading(_file):
+        return {"percent": 40}
+
+    patch.setattr(comfy_cloud_uploads, "running_upload", uploading)
+    patch.setattr(run_service, "running_upload", uploading)
+    coming = said("models_downloading", **picked)
+    assert RUN_ADAPTER_FILENAME in [m["file"] for m in coming]
+    assert all((m["percent"], m["uploading"]) == (40, True) for m in coming)
+    # Not run without the LoRA the owner is sending there.
+    assert [m["file"] for m in said("models_downloading")] == ["add_detail.safetensors"]
+
+
+def test_a_picked_lora_the_slot_already_holds_is_named_missing_once(runnable):
+    """Found missing as the pick and as the graph's own; one notice, one file."""
+    info = _without_lora(["something-else.safetensors"])
+    runnable.monkeypatch.setattr(
+        workflows_routes, "_read_object_info", lambda url: (info, None)
+    )
+    graph = json.loads(json.dumps(RUN_DOCUMENT))
+    graph["2"]["inputs"]["lora_name"] = RUN_ADAPTER_FILENAME
+    runnable.monkeypatch.setattr(
+        workflows_routes,
+        "_load_embedded_api_prompt",
+        lambda server, pid, object_info=None: (graph, []),
+    )
+    payload = _preflight(
+        runnable.owner,
+        workflow_id=RUN_WF,
+        loras=[{"node_id": "2", "sha256": RUN_ADAPTER_DIGEST}],
+    )
+    missing = [
+        reason
+        for reason in payload["groups"][0]["reasons"]
+        if reason["code"] == "missing_models"
+    ]
+    assert [[m["file"] for m in r["models"]] for r in missing] == [
+        [RUN_ADAPTER_FILENAME]
+    ], payload
+
+
+@pytest.mark.parametrize(
+    "refused, allowed, said",
+    [
+        (None, True, {}),
+        (None, None, {"upload_unsure": True}),
+        (comfy_cloud.NO_OWN_MODELS, False, {"upload_needs_plan": True}),
+        ("Gone.", None, {}),
+    ],
+)
+def test_what_the_plan_takes_is_told_apart_from_the_file(
+    monkeypatch, refused, allowed, said
+):
+    monkeypatch.setattr(comfy_cloud, "own_models_allowed", lambda: allowed)
+    model = {"file": "x.safetensors", "folder": "loras"}
+    model |= {"upload_refused": refused} if refused else {"upload_sha256": "a" * 64}
+    before = dict(model)
+    group = SimpleNamespace(
+        reasons=[{"code": "missing_models", "models": [model]}], bypassed_loras=[]
+    )
+    workflows_routes._mark_not_on_cloud([group], None)
+    assert model == before | {"on_cloud": False} | said
+
+
+def test_a_hub_with_the_first_table_of_cloud_copies_gets_its_columns(tmp_path):
+    conn = sqlite3.connect(tmp_path / "hub.db")
+    apply_migrations(conn)
+    conn.execute("DROP TABLE workflow_cloud_copy")
+    conn.execute(
+        "CREATE TABLE workflow_cloud_copy (workflow_id TEXT PRIMARY KEY, "
+        "folder TEXT NOT NULL, name TEXT NOT NULL, seen TEXT NOT NULL, "
+        "version INTEGER, waiting_applied INTEGER NOT NULL DEFAULT 0, "
+        "opening TEXT NOT NULL)"
+    )
+    apply_migrations(conn)
+    columns = {r[1] for r in conn.execute("PRAGMA table_info(workflow_cloud_copy)")}
+    assert {"waiting", "graph", "removed"} <= columns
+    conn.close()
+
+
+@pytest.mark.parametrize(
+    "why", [None, "Your model shelf records no file for that LoRA."]
+)
+def test_a_lora_comfy_cloud_lacks_by_name_says_why_it_cannot_be_sent(
+    runnable, monkeypatch, why
+):
+    """The workflow's own LoRA: offered only when the file can be read here."""
+    hub = SimpleNamespace(
+        fetchall=lambda *_: [{"sha256": RUN_ADAPTER_DIGEST, "present": 1}]
+    )
+    monkeypatch.setattr(comfy_cloud_uploads, "why_not", lambda _hub, _sha: why)
+    model = {"file": RUN_ADAPTER_FILENAME, "folder": "loras"}
+    group = SimpleNamespace(
+        reasons=[{"code": "missing_models", "models": [model]}], bypassed_loras=[]
+    )
+    workflows_routes._mark_not_on_cloud([group], hub)
+    assert model.get("upload_refused") == why
+    assert model.get("upload_sha256") == (None if why else RUN_ADAPTER_DIGEST)
+
+
+@pytest.mark.parametrize("state", ["present", "missing", "unreachable", "removed"])
+def test_a_lora_is_offered_wherever_the_shelf_has_it(runnable, monkeypatch, state):
+    """What the last scan could not reach may be back: the upload looks."""
+    conn = sqlite3.connect(":memory:")
+    conn.row_factory = sqlite3.Row
+    conn.execute("CREATE TABLE model (id, sha256, filename, file_kind)")
+    conn.execute("CREATE TABLE model_file (model_id, state)")
+    conn.execute(
+        "INSERT INTO model VALUES (1, ?, ?, 'adapter')",
+        (RUN_ADAPTER_DIGEST, RUN_ADAPTER_FILENAME),
+    )
+    conn.execute("INSERT INTO model_file VALUES (1, ?)", (state,))
+    hub = SimpleNamespace(fetchall=lambda *args: conn.execute(*args).fetchall())
+    monkeypatch.setattr(comfy_cloud_uploads, "why_not", lambda _hub, _sha: None)
+    model = {"file": RUN_ADAPTER_FILENAME, "folder": "loras"}
+    group = SimpleNamespace(
+        reasons=[{"code": "missing_models", "models": [model]}], bypassed_loras=[]
+    )
+    workflows_routes._mark_not_on_cloud([group], hub)
+    assert ("upload_sha256" in model) is (state != "removed")
+
+    # Another of that name, found by the last scan: that one, or neither.
+    conn.execute(
+        "INSERT INTO model VALUES (2, ?, ?, 'adapter')",
+        ("b" * 64, RUN_ADAPTER_FILENAME),
+    )
+    conn.execute("INSERT INTO model_file VALUES (2, 'present')")
+    model = {"file": RUN_ADAPTER_FILENAME, "folder": "loras"}
+    group.reasons[0]["models"] = [model]
+    workflows_routes._mark_not_on_cloud([group], hub)
+    assert model.get("upload_sha256") == (None if state == "present" else "b" * 64)
+    conn.close()
+
+
+def test_an_added_lora_comfy_cloud_lacks_is_missing_not_uninstallable(loaderless):
+    """The nodes the splice's own sentence asks for cannot be installed on Comfy
+    Cloud: the LoRA is offered for upload there instead."""
+    patch = loaderless.monkeypatch
+    patch.setattr(workflows_routes, "_comfyui_url", lambda _user: comfy_cloud.URL)
+    patch.setattr(comfy_cloud_uploads, "why_not", lambda _hub, _sha: None)
+
+    def said():
+        payload = _preflight(
+            loaderless.owner,
+            workflow_id=RUN_WF,
+            add_loras=[{"sha256": RUN_ADAPTER_DIGEST}],
+        )
+        return {r["code"]: r for r in payload["groups"][0]["reasons"]}
+
+    reasons = said()
+    assert "lora_not_insertable" not in reasons, reasons
+    [model] = reasons["missing_models"]["models"]
+    assert model["file"] == RUN_ADAPTER_FILENAME
+    assert model["upload_sha256"] == RUN_ADAPTER_DIGEST
+
+    patch.setattr(comfy_cloud_uploads, "running_upload", lambda _file: {"percent": 40})
+    [coming] = said()["models_downloading"]["models"]
+    assert (coming["percent"], coming["uploading"]) == (40, True)
+
+
+def test_the_credits_left_are_read_with_the_key_and_only_when_connected(
+    workflow_env, cloud_key, monkeypatch
+):
+    path = f"{API}/comfyui/connections/cloud/credits"
+    # The token in ComfyUI's own settings must not read the balance.
+    assert not auth.comfyui_scope_admits("GET", path)
+    asked = []
+
+    def left():
+        asked.append(1)
+        return 422
+
+    monkeypatch.setattr(comfy_cloud, "credits_left", left)
+    r = workflow_env.owner.get(path)
+    assert r.json() == {"connected": False, "credits": None}, r.text
+    assert asked == [], "asked Comfy Cloud without a connection"
+
+    comfy_cloud.store_key(_CLOUD_KEY)
+    r = workflow_env.owner.get(path)
+    assert r.json() == {"connected": True, "credits": 422}, r.text
+
+    def refuse():
+        raise comfy_cloud.CloudRefused("Comfy Cloud did not answer.")
+
+    monkeypatch.setattr(comfy_cloud, "credits_left", refuse)
+    r = workflow_env.owner.get(path)
+    assert (r.status_code, r.json()) == (200, {"connected": True, "credits": None})
+
+
+def test_only_a_shelf_lora_can_be_uploaded_to_comfy_cloud(runnable, cloud_key):
+    path = f"{API}/comfyui/connections/cloud/loras"
+    owner = runnable.owner
+    # Not connected.
+    r = owner.post(path, json={"sha256": RUN_ADAPTER_DIGEST})
+    assert r.status_code == 409, r.text
+    comfy_cloud.store_key(_CLOUD_KEY)
+    assert owner.post(path, json={"sha256": "0" * 64}).status_code == 404
+    assert owner.post(path, json={"sha256": "/etc/hosts"}).status_code == 422
+    r = owner.post(path, json={"sha256": RUN_ADAPTER_DIGEST, "path": "/etc/hosts"})
+    assert r.status_code == 422, r.text
+    # On the shelf's books, with no file behind it in this library.
+    r = owner.post(path, json={"sha256": RUN_ADAPTER_DIGEST})
+    assert r.status_code == 409, r.text
+    r = owner.post(f"{path}/none-such/cancel")
+    assert r.status_code == 200 and r.json() == {"cancelled": False}
+
+
+def test_a_key_that_cannot_be_put_back_does_not_hide_what_failed(
+    workflow_env, cloud_key, monkeypatch, caplog
+):
+    """The connection's own failure is raised; the key's is in the log."""
+    comfy_cloud.store_key(_CLOUD_KEY)
+    real, stored, ended = comfy_cloud.store_key, [], []
+
+    def store(key):
+        if stored:
+            raise OSError("the disk is full")
+        stored.append(key)
+        real(key)
+
+    def save(*_args):
+        raise RuntimeError("the hub is gone")
+
+    # Only for the request: the fixtures' clean-up saves connections too.
+    with monkeypatch.context() as patched:
+        patched.setattr(comfy_cloud, "store_key", store)
+        patched.setattr(comfy_cloud_uploads, "stop_uploads", ended.append)
+        patched.setattr(comfyui_module.comfyui_connections, "save", save)
+        with pytest.raises(RuntimeError, match="the hub is gone"):
+            workflow_env.owner.post(_CLOUD_PATH, json={"api_key": _CLOUD_KEY})
+    assert "could not be put back" in caplog.text
+    # An upload tied to the key that is gone does not go on.
+    assert ended == [_CLOUD_KEY]
+    assert _CLOUD_KEY not in caplog.text
+
+
+def test_replacing_or_removing_the_cloud_key_ends_its_uploads(
+    workflow_env, cloud_key, monkeypatch
+):
+    stopped = []
+    monkeypatch.setattr(comfy_cloud_uploads, "stop_uploads", stopped.append)
+    r = workflow_env.owner.post(_CLOUD_PATH, json={"api_key": _CLOUD_KEY})
+    assert r.status_code == 200, r.text
+    [cloud] = [c for c in r.json()["connections"] if c["cloud"]]
+    r = workflow_env.owner.delete(f"{API}/comfyui/connections/{cloud['id']}")
+    assert r.status_code == 200, r.text
+    assert stopped == [_CLOUD_KEY, None]
+
+
+def test_an_upload_to_comfy_cloud_is_the_owners_alone(
+    workflow_env, cloud_key, monkeypatch
+):
+    entry = {"id": "u-1", "file": "a.safetensors", "status": "running"}
+    monkeypatch.setattr("pixlstash.routes.config.live_uploads", lambda: [entry])
+    path = f"{API}/comfyui/connections/cloud/loras"
+    progress = f"{API}/workers/progress"
+    assert workflow_env.owner.get(progress).json()["uploads"] == [entry]
+    r = workflow_env.owner.post(
+        f"{API}/users/me/token", json={"scope": "READ", "description": "reader"}
+    )
+    assert r.status_code == 200, r.text
+    guest = TestClient(workflow_env.server.api)
+    guest.headers["Authorization"] = f"Bearer {r.json()['token']}"
+    r = guest.get(progress)
+    assert r.status_code == 200 and r.json()["uploads"] == [], r.text
+    assert guest.post(path, json={"sha256": "0" * 64}).status_code == 403
+    assert guest.post(f"{path}/u-1/cancel").status_code == 403
+
+
 def test_a_missing_lora_is_bypassed_and_the_run_still_happens(runnable):
     """#1463: a LoRA is optional, so its loader leaves the chain.
 
@@ -16857,14 +17979,17 @@ def test_a_seed_node_feeding_two_samplers_keeps_its_refusal():
 def test_a_later_replacement_cannot_strand_an_earlier_ones_seed():
     """Checked on the final graph, not one node at a time.
 
-    KSampler here declares no `control_after_generate` (an older ComfyUI), so
+    KSampler here declares `control_after_generate` off, so
     its seed is only found by the fallback finder - which stops being used the
     moment the second replacement gives `detect_seed_targets` a target of its
     own. Checked alone, each looks safe; together the sampler's seed would
     never be written.
     """
     info = json.loads(json.dumps(SEED_INFO))
-    info["KSampler"]["input"]["required"]["seed"] = ["INT", {"default": 0}]
+    info["KSampler"]["input"]["required"]["seed"] = [
+        "INT",
+        {"default": 0, "control_after_generate": False},
+    ]
     info["Custom Sampler"] = {
         "input": {
             "required": {
@@ -17172,6 +18297,45 @@ def test_a_saved_recipes_own_loras_are_placed_in_the_graphs_slots(runnable):
     inputs = runnable.submitted[0]["graph"]["2"]["inputs"]
     assert inputs["lora_name"] == RUN_ADAPTER_FILENAME, inputs
     assert inputs["strength_model"] == 0.6, inputs
+
+
+@pytest.mark.parametrize(
+    ("stored", "sent"),
+    [((1.0, 1.0), (0.6, 0.6)), ((0.8, 0.3), (0.6, 0.3))],
+    ids=["one-number", "set-apart"],
+)
+def test_a_recipes_lora_strength_reaches_clip_where_the_two_were_one(
+    runnable, stored, sent
+):
+    """A recipe saves one strength, and a stock loader takes two."""
+    graph = json.loads(json.dumps(RUN_DOCUMENT))
+    graph["2"]["inputs"].update(strength_model=stored[0], strength_clip=stored[1])
+    source = run_service.Source(graph=graph, origin=run_service.FROM_FILE)
+    runnable.monkeypatch.setattr(
+        run_service, "resolve_source", lambda *args, **kwargs: (source, None)
+    )
+    r = runnable.owner.post(
+        f"{API}/recipes",
+        json={
+            "name": "a softer lora",
+            "workflow_id": RUN_WF,
+            "prompt": "a cat",
+            "loras": [
+                {
+                    "filename": RUN_ADAPTER_FILENAME,
+                    "sha256": RUN_ADAPTER_DIGEST,
+                    "strength": 0.6,
+                }
+            ],
+        },
+    )
+    assert r.status_code in {200, 201}, r.text
+    run = runnable.owner.post(
+        f"{API}/workflows/run", json={"saved_recipe_id": r.json()["id"]}
+    )
+    assert run.status_code == 200, run.text
+    inputs = runnable.submitted[0]["graph"]["2"]["inputs"]
+    assert (inputs["strength_model"], inputs["strength_clip"]) == sent
 
 
 def test_a_saved_recipes_lora_never_lands_in_a_loader_wired_into_nothing(runnable):
@@ -19103,15 +20267,138 @@ def test_converting_to_inpainting_stores_a_new_workflow_beside_the_original(i2i)
     )
 
 
-def test_converting_an_inpaint_workflow_is_refused_with_its_reason(i2i):
-    """422 with the transform's reason, and nothing is stored."""
-    graph = convert_to_inpaint(_full_i2i_graph())
+def test_a_conversion_that_fails_says_why_and_stores_nothing(i2i):
+    """422 with the transform's reason, and no half-made copy."""
+    graph = _full_i2i_graph()
+    graph["20"] = json.loads(json.dumps(graph["3"]))
+    graph["20"]["inputs"]["latent_image"] = ["3", 0]
+    graph["7"]["inputs"]["samples"] = ["20", 0]
     i2i.graph = graph
     stored = _manual_ids(i2i)
-    r = i2i.owner.post(f"{API}/workflows/{RUN_WF}/inpaint-copy")
+    r = i2i.owner.post(
+        f"{API}/workflows/{RUN_WF}/inpaint-copy", json={"name": "Two passes"}
+    )
     assert r.status_code == 422, r.text
-    assert r.json()["detail"] == "This workflow already inpaints."
+    assert "2 passes" in r.json()["detail"]
     assert _manual_ids(i2i) == stored
+
+
+@pytest.mark.parametrize(
+    "route",
+    [
+        "duplicate",
+        "inpaint-copy",
+        "outpaint-copy",
+        "face-detailer-copy",
+        "sheet-copy",
+    ],
+)
+def test_a_copy_takes_the_name_it_is_given(i2i, route):
+    """The name typed is the copy's, a blank one is as none, and a name past
+    the cap or a key nobody reads is refused before anything is stored."""
+    graph = _full_i2i_graph()
+    if route == "sheet-copy":
+        graph["8"] = {
+            "class_type": "TextEncodeQwenImageEditPlus",
+            "inputs": {"clip": ["1", 1], "image1": ["5", 0], "prompt": "x"},
+        }
+    i2i.graph = graph
+    url = f"{API}/workflows/{RUN_WF}/{route}"
+    r = i2i.owner.post(url, json={"name": "Garden repaint (mine)"})
+    assert r.status_code == 201, r.text
+    assert r.json()["name"] == "Garden repaint (mine)"
+    card = _by_key(_cards(i2i.owner, "?include_one_offs=true"))[r.json()["workflow_id"]]
+    assert card["name"] == "Garden repaint (mine)"
+    unnamed = i2i.owner.post(url).json()["name"]
+    assert i2i.owner.post(url, json={"name": "  "}).json()["name"] == unnamed
+    stored = _manual_ids(i2i)
+    for body in ({"name": "x" * 201}, {"nmae": "typo"}):
+        assert i2i.owner.post(url, json=body).status_code == 422
+    assert _manual_ids(i2i) == stored
+
+
+def test_a_copy_for_a_face_detailer_is_one_once_it_inpaints(i2i):
+    """Only a file says it is a face detailer, and no graph ComfyUI saves can.
+    Wrong if the copy counts as one before it inpaints, if a save from ComfyUI
+    loses what it is, or if a copy for another operation says it."""
+    owner = i2i.owner
+    i2i.graph = _full_i2i_graph()
+    i2i.monkeypatch.setattr(
+        workflows_routes, "_read_object_info", lambda *a, **k: (I2I_OBJECT_INFO, None)
+    )
+    url = f"{API}/workflows/{RUN_WF}/duplicate"
+    made = owner.post(url, json={"operation": "face_detailer"}).json()["workflow_id"]
+    other = owner.post(url, json={"operation": "inpaint"}).json()["workflow_id"]
+
+    def kind(workflow_id):
+        return _by_key(_cards(owner, "?include_one_offs=true"))[workflow_id]["type"]
+
+    assert (kind(made), kind(other)) == ("img2img", "img2img")
+    inpaints = convert_to_inpaint(_full_i2i_graph())
+    for workflow_id in (made, other):
+        r = owner.put(
+            f"{API}/workflows/{workflow_id}/graph",
+            json={"workflow": inpaints, "source": "comfyui"},
+        )
+        assert r.status_code == 200, r.text
+    assert (kind(made), kind(other)) == ("detailer", "inpaint")
+
+
+def test_converting_to_a_face_detailer_stores_one_detail_face_lists(i2i):
+    """A workflow built around FaceDetailer: the copy's card is a detailer, its
+    Run form has the redraw strength, and the original stands."""
+    i2i.graph = {
+        "1": {
+            "class_type": "CheckpointLoaderSimple",
+            "inputs": {"ckpt_name": "realvisxl.safetensors"},
+        },
+        "2": {
+            "class_type": "CLIPTextEncode",
+            "inputs": {"clip": ["1", 1], "text": "a face"},
+        },
+        "5": {"class_type": "LoadImage", "inputs": {"image": "example.png"}},
+        "7": {
+            "class_type": "UltralyticsDetectorProvider",
+            "inputs": {"model_name": "bbox/face_yolov8m.pt"},
+        },
+        "8": {
+            "class_type": "FaceDetailer",
+            "inputs": {
+                "image": ["5", 0],
+                "model": ["1", 0],
+                "clip": ["1", 1],
+                "vae": ["1", 2],
+                "positive": ["2", 0],
+                "negative": ["2", 0],
+                "bbox_detector": ["7", 0],
+                "seed": 5,
+                "steps": 22,
+                "cfg": 6.5,
+                "sampler_name": "euler",
+                "scheduler": "karras",
+                "denoise": 0.45,
+            },
+        },
+        "4": {
+            "class_type": "SaveImage",
+            "inputs": {"filename_prefix": "out", "images": ["8", 0]},
+        },
+    }
+    owner = i2i.owner
+    graph_before = owner.get(f"{API}/workflows/{RUN_WF}/graph").json()
+    r = owner.post(f"{API}/workflows/{RUN_WF}/face-detailer-copy")
+    assert r.status_code == 201, r.text
+    body = r.json()
+    assert body["name"].endswith(" (face detailer)")
+    written = _written(i2i, body)
+    classes = {node["class_type"] for node in written.values() if "class_type" in node}
+    assert "InpaintCropImproved" in classes and "FaceDetailer" not in classes
+    card = _by_key(_cards(owner, "?include_one_offs=true"))[body["workflow_id"]]
+    assert (card["manual"], card["type"]) == (True, "detailer")
+    detail = owner.get(f"{API}/workflows/{body['workflow_id']}").json()["card"]
+    denoise = [d for d in detail["defaults"] if d["input_name"] == "denoise"]
+    assert [d["name"] for d in denoise] == ["Redraw strength"]
+    assert owner.get(f"{API}/workflows/{RUN_WF}/graph").json() == graph_before
 
 
 def test_a_sheet_copy_draws_on_its_own_canvas_and_says_it_takes_a_reference(i2i):
@@ -19273,13 +20560,13 @@ def test_an_extension_on_the_fill_copy_reaches_its_pad(i2i):
     assert (sides, pad["inputs"]["feathering"]) == ([16, 0, 0, 8], 12)
 
 
-def test_converting_an_outpaint_workflow_to_outpainting_is_refused(i2i):
-    i2i.graph = convert_to_outpaint(_full_i2i_graph())
-    stored = _manual_ids(i2i)
+def test_an_inpaint_workflow_converts_to_outpainting(i2i):
+    """No workflow is refused for what it already is."""
+    i2i.graph = convert_to_inpaint(_full_i2i_graph())
     r = i2i.owner.post(f"{API}/workflows/{RUN_WF}/outpaint-copy")
-    assert r.status_code == 422, r.text
-    assert r.json()["detail"] == "This workflow already outpaints."
-    assert _manual_ids(i2i) == stored
+    assert r.status_code == 201, r.text
+    card = _by_key(_cards(i2i.owner, "?include_one_offs=true"))[r.json()["workflow_id"]]
+    assert card["type"] == "outpaint"
 
 
 # ---------------------------------------------------------------------------
@@ -19551,6 +20838,7 @@ def test_a_copy_keeps_the_picture_inputs_its_file_opted_out_of(cloneable, verb):
         graph=json.loads(json.dumps(cloneable.graph)),
         origin=run_service.FROM_FILE,
         bindings=[],
+        hints={"pixlstash_prompt_input": {"node": "5", "input": "text"}},
     )
     cloneable.monkeypatch.setattr(
         run_service, "resolve_source", lambda *args, **kwargs: (source, None)
@@ -19563,6 +20851,7 @@ def test_a_copy_keeps_the_picture_inputs_its_file_opted_out_of(cloneable, verb):
     assert r.status_code == 201, r.text
     written = _written(cloneable, r.json())
     assert written["pixlstash_bindings"] == []
+    assert written["pixlstash_prompt_input"] == {"node": "5", "input": "text"}
 
 
 def test_the_base_slot_is_offered_only_what_its_loader_could_load(cloneable):
@@ -20913,6 +22202,62 @@ def test_the_replacements_go_with_the_checkpoint_and_load_in_the_loader(cloneabl
     assert r.status_code == 409, r.text
 
 
+def test_comfy_clouds_own_checkpoints_are_offered_in_a_missing_ones_place(cloneable):
+    """The shelf has nothing that loads there; what Comfy Cloud lists does, the
+    same family alone, and the name most like the missing one's first."""
+    names = [
+        "krea2_raw_bf16.safetensors",
+        "wan2.2_t2v_high_noise_14B_fp16.safetensors",
+        "krea2_turbo_bf16.safetensors",
+        "krea2_turbo_int8_convrot.safetensors",
+    ]
+    missing = "krea2TurboINTXQuants_int8Mixed.safetensors"
+    graph = json.loads(json.dumps(cloneable.graph))
+    graph["1"]["inputs"]["ckpt_name"] = missing
+    info = json.loads(json.dumps(RUN_OBJECT_INFO))
+    # No file's name, and one that would take seconds to read a family off.
+    odd = ["krea2_\ud800.safetensors", "krea2_" + "a_" * 1000 + ".safetensors"]
+    info["CheckpointLoaderSimple"]["input"]["required"]["ckpt_name"][0] = odd + names
+    patch = cloneable.monkeypatch
+    patch.setattr(
+        workflows_routes,
+        "_load_embedded_api_prompt",
+        lambda server, pid, object_info=None: (graph, []),
+    )
+    patch.setattr(
+        workflows_routes, "_read_object_info", lambda url, cached=False: (info, None)
+    )
+
+    def offered(**params):
+        r = cloneable.owner.get(
+            f"{API}/workflows/{RUN_WF}/model-swap",
+            params={"replacing": missing, **params},
+        )
+        assert r.status_code == 200, r.text
+        return r.json()["replacements"]
+
+    assert not any(c["on_cloud_only"] for c in offered())
+    patch.setattr(workflows_routes, "_comfyui_url", lambda _user: comfy_cloud.URL)
+    found = offered()
+    assert found[0]["filename"] == "krea2_turbo_int8_convrot.safetensors", found
+    assert all(c["on_cloud_only"] and c["id"] is None for c in found)
+    assert {c["filename"] for c in offered(grouped="true")} == set(names)
+
+    # One this library hides is not offered under Comfy Cloud's name.
+    with cloneable.server.hub.transaction() as conn:
+        conn.execute(
+            "UPDATE model SET filename = ? WHERE id = ?",
+            (names[3], cloneable.checkpoint_id),
+        )
+    assert names[3] in {c["filename"] for c in offered()}
+    patch.setattr(
+        workflows_routes,
+        "hidden_model_ids",
+        lambda _hub, _library: {cloneable.checkpoint_id},
+    )
+    assert names[3] not in {c["filename"] for c in offered(grouped="true")}
+
+
 def test_a_replacement_the_loader_cannot_load_is_offered_through_our_loader(
     cloneable,
 ):
@@ -21914,6 +23259,55 @@ def test_a_run_adds_a_lora_in_a_loader_of_its_own(loaderless):
     assert graph["2"]["inputs"]["model"] == [added[0], 0]
 
 
+def test_an_added_loras_strength_reaches_clip_in_its_new_loader(loaderless):
+    """The stock loader's own CLIP default of 1 is not what was asked for."""
+    document = json.loads(json.dumps(LOADERLESS_DOCUMENT))
+    document["5"] = {
+        "class_type": "CLIPTextEncode",
+        "inputs": {"text": "a cat", "clip": ["1", 1]},
+    }
+    document["2"]["inputs"]["positive"] = ["5", 0]
+    info = json.loads(json.dumps(LOADERLESS_OBJECT_INFO))
+    info["CLIPTextEncode"] = {
+        "input": {"required": {"text": ["STRING", {}], "clip": ["CLIP", {}]}},
+        "output": ["CONDITIONING"],
+    }
+    info["LoraLoader"] = {
+        "input": {
+            "required": {
+                "model": ["MODEL", {}],
+                "clip": ["CLIP", {}],
+                "lora_name": [[RUN_ADAPTER_FILENAME], {}],
+                "strength_model": ["FLOAT", {"default": 1.0}],
+                "strength_clip": ["FLOAT", {"default": 1.0}],
+            }
+        },
+        "output": ["MODEL", "CLIP"],
+    }
+    loaderless.monkeypatch.setattr(
+        workflows_routes, "_read_object_info", lambda url: (info, None)
+    )
+    loaderless.monkeypatch.setattr(
+        workflows_routes,
+        "_load_embedded_api_prompt",
+        lambda server, pid, object_info=None: (document, []),
+    )
+    r = loaderless.owner.post(
+        f"{API}/workflows/run",
+        json={
+            "workflow_id": RUN_WF,
+            "add_loras": [{"sha256": RUN_ADAPTER_DIGEST, "strength_model": 0.6}],
+        },
+    )
+    assert r.status_code == 200, r.text
+    added = [
+        node["inputs"]
+        for node in loaderless.submitted[0]["graph"].values()
+        if node["class_type"] == "LoraLoader"
+    ]
+    assert [(i["strength_model"], i["strength_clip"]) for i in added] == [(0.6, 0.6)]
+
+
 def _two_copies() -> dict:
     """LOADERLESS_DOCUMENT twice over: nodes 11 to 13 are a copy of 1 to 3."""
     document = json.loads(json.dumps(LOADERLESS_DOCUMENT))
@@ -22287,6 +23681,103 @@ def test_the_runs_pictures_are_linked_to_the_person(runnable, person_lora):
             project_before,
         )
         assert announced == [EventType.CHANGED_CHARACTERS, EventType.CHANGED_FACES]
+    finally:
+        server.vault.db.run_task(clear)
+        runnable.owner.delete(f"{API}/characters/{other}")
+
+
+def test_an_edit_names_the_face_where_its_source_shows_the_person(
+    runnable, person_lora
+):
+    """Detail face on the smaller of two people: their LoRA's name goes on the
+    face where the source shows them, not on the larger face beside it. A
+    source of another size says nothing about where anyone is."""
+    server, picture_id = runnable.server, runnable.picture_id
+    created = runnable.owner.post(f"{API}/characters", json={"name": "Someone"})
+    assert created.status_code == 200, created.text
+    other = created.json()["character"]["id"]
+    small, large = [100, 100, 200, 200], [600, 100, 900, 400]
+    source_ids: list[int] = []
+    before: dict = {}
+
+    def seed(session, source_size):
+        picture = session.get(Picture, picture_id)
+        before.setdefault(
+            "fields",
+            (
+                picture.width,
+                picture.height,
+                picture.source_picture_id,
+                picture.pending_character_id,
+            ),
+        )
+        source = Picture(
+            file_path=f"source_{len(source_ids)}.png",
+            width=source_size[0],
+            height=source_size[1],
+            deleted=False,
+        )
+        session.add(source)
+        session.commit()
+        source_ids.append(source.id)
+        session.add(
+            Face(
+                picture_id=source.id,
+                face_index=0,
+                character_id=person_lora,
+                bbox=small,
+            )
+        )
+        session.add(
+            Face(picture_id=source.id, face_index=1, character_id=other, bbox=large)
+        )
+        session.exec(delete(Face).where(Face.picture_id == picture_id))
+        picture.width, picture.height = 1000, 500
+        picture.source_picture_id = source.id
+        picture.pending_character_id = person_lora
+        session.add(picture)
+        # The person's face is neither the first nor the largest.
+        session.add(Face(picture_id=picture_id, face_index=0, bbox=large))
+        session.add(Face(picture_id=picture_id, face_index=1, bbox=small))
+        session.commit()
+
+    def faces(session):
+        return {
+            face.face_index: face.character_id
+            for face in session.exec(
+                select(Face).where(Face.picture_id == picture_id)
+            ).all()
+        }
+
+    def clear(session):
+        ids = [picture_id, *source_ids]
+        session.exec(delete(Face).where(Face.picture_id.in_(ids)))
+        picture = session.get(Picture, picture_id)
+        if "fields" in before:
+            # Before the sources go: the picture's source is a foreign key.
+            (
+                picture.width,
+                picture.height,
+                picture.source_picture_id,
+                picture.pending_character_id,
+            ) = before["fields"]
+            session.add(picture)
+        session.flush()
+        session.exec(delete(Picture).where(Picture.id.in_(source_ids)))
+        session.commit()
+
+    try:
+        server.vault.db.run_task(lambda session: seed(session, (1000, 500)))
+        server.vault._process_pending_character_assignments([picture_id]).result(
+            timeout=10
+        )
+        assert server.vault.db.run_task(faces) == {0: None, 1: person_lora}
+
+        server.vault.db.run_task(lambda session: seed(session, (2000, 1000)))
+        server.vault._process_pending_character_assignments([picture_id]).result(
+            timeout=10
+        )
+        assert server.vault.db.run_task(faces) == {0: person_lora, 1: None}
     finally:
         server.vault.db.run_task(clear)
         runnable.owner.delete(f"{API}/characters/{other}")
@@ -23783,6 +25274,49 @@ def test_a_graph_with_its_own_upscale_is_left_alone(upscalable, monkeypatch):
     assert [n["class_type"] for n in graph.values()].count("ImageScaleBy") == 1
 
 
+def test_a_graph_resizing_its_input_still_gets_the_added_upscale(
+    upscalable, monkeypatch
+):
+    """A resize before the sampler fits the input to the model: it is not an
+    upscale of the graph's own, so the run's upscale is added, not dropped."""
+    resized = json.loads(json.dumps(RUN_DOCUMENT))
+    resized["1"]["inputs"]["ckpt_name"] = "realvisxl.safetensors"
+    resized["2"]["inputs"]["lora_name"] = "add_detail.safetensors"
+    resized["6"] = {"class_type": "EmptyImage", "inputs": {"width": 768, "height": 768}}
+    resized["7"] = {
+        "class_type": "ImageScale",
+        "inputs": {"image": ["6", 0], "width": 512, "height": 512},
+    }
+    resized["8"] = {"class_type": "VAEEncode", "inputs": {"pixels": ["7", 0]}}
+    resized["3"]["inputs"]["latent_image"] = ["8", 0]
+    monkeypatch.setattr(
+        workflows_routes,
+        "_load_embedded_api_prompt",
+        lambda server, picture_id, object_info=None: (
+            json.loads(json.dumps(resized)),
+            [],
+        ),
+    )
+    info = {**RUN_OBJECT_INFO, **UPSCALE_OBJECT_INFO}
+    size = {"width": ["INT", {}], "height": ["INT", {}]}
+    info["EmptyImage"] = {"input": {"required": size}, "output": ["IMAGE"]}
+    info["ImageScale"] = {
+        "input": {"required": {"image": ["IMAGE"], **size}},
+        "output": ["IMAGE"],
+    }
+    info["VAEEncode"] = {
+        "input": {"required": {"pixels": ["IMAGE"]}},
+        "output": ["LATENT"],
+    }
+    monkeypatch.setattr(
+        workflows_routes,
+        "_read_object_info",
+        lambda url, **_: (json.loads(json.dumps(info)), None),
+    )
+    graph = _run(upscalable, workflow_id=RUN_WF, upscale={"factor": 1.5})
+    assert _fed(graph, "4")["class_type"] == "ImageScaleBy", graph
+
+
 def test_an_upscale_a_graph_cannot_take_is_refused_not_dropped(upscalable, monkeypatch):
     """A run asked to upscale never comes out at 1x without a word."""
     video = json.loads(json.dumps(RUN_DOCUMENT))
@@ -25072,6 +26606,74 @@ def test_a_run_of_a_workflow_with_twin_loaders_keeps_each_ones_checkpoint(saving
         "realvisxl.safetensors",
         "krea.safetensors",
     )
+
+
+@pytest.mark.parametrize(
+    "verb",
+    [
+        "save",
+        "save-as-new",
+        "duplicate",
+        "duplicate-version",
+        "edit-loras",
+        "edit-loras-over",
+        "graph",
+        "graph-as-new",
+        "extract",
+    ],
+)
+def test_a_face_detailer_is_still_one_after_every_way_to_store_it(saving, verb):
+    """A face detailer's file says what it is and where typed words go.
+
+    Wrong if any of those keys is gone from what was stored: the workflow then
+    lists as an inpaint one, and a typed prompt cuts its describer out."""
+    owner, hub = saving.owner, saving.server.hub
+    said = {
+        "pixlstash_bindings": [],
+        "pixlstash_prompt_input": {"node": "3", "input": "text"},
+        "pixlstash_expression_input": {"node": "3", "input": "text"},
+        "pixlstash_workflow_type": "detailer",
+    }
+    detailer = workflows_routes.store_manual_workflow(
+        hub, "Detailer", {**json.loads(json.dumps(CHAIN_DOCUMENT)), **said}, "import"
+    )
+    url = f"{API}/workflows/{detailer}"
+    weaker = {"entries": [{"node_id": "2", "strength": 0.4}]}
+    edited = json.loads(json.dumps(CHAIN_DOCUMENT))
+    edited["2"]["inputs"]["strength_model"] = 0.4
+    if verb == "extract":
+        recipe = owner.post(
+            f"{API}/recipes", json={"workflow_id": detailer, "name": "A look"}
+        )
+        assert recipe.status_code == 201, recipe.text
+        r = owner.post(f"{API}/recipes/{recipe.json()['id']}/extract-workflow")
+    else:
+        r = {
+            "save": lambda: _save(saving, detailer, changes=SKIP_FIVE),
+            "save-as-new": lambda: _save(
+                saving, detailer, as_new=True, name="Mine", changes=SKIP_FIVE
+            ),
+            "duplicate": lambda: owner.post(f"{url}/duplicate"),
+            "duplicate-version": lambda: owner.post(f"{url}/duplicate?version=1"),
+            "edit-loras": lambda: owner.put(f"{url}/lora-chain", json=weaker),
+            "edit-loras-over": lambda: owner.put(
+                f"{url}/lora-chain", json={**weaker, "overwrite": True}
+            ),
+            "graph": lambda: owner.put(
+                f"{url}/graph", json={"workflow": edited, "source": "comfyui"}
+            ),
+            "graph-as-new": lambda: owner.put(
+                f"{url}/graph",
+                json={"workflow": edited, "source": "comfyui", "as_new": True},
+            ),
+        }[verb]()
+    assert r.status_code in (200, 201), r.text
+    landed = r.json()["workflow_id"]
+    assert (landed == detailer) == (verb in ("save", "edit-loras-over", "graph"))
+    stored = manual_document(hub, landed)
+    if landed == detailer:
+        assert workflow_versions.current_version(hub, detailer) == 2
+    assert {key: stored.get(key) for key in said} == said
 
 
 def test_a_save_refuses_a_change_it_could_not_make(saving):
@@ -27548,6 +29150,16 @@ def test_a_run_loads_a_shelf_model_comfyui_lacks_off_the_shelf(shelf_loaders):
     if kind.downloadable:
         expected["downloadable"] = True
     assert missing() == [expected]
+
+    # Comfy Cloud has no use for a file on this computer: no download is
+    # offered, and one under way is not waited for.
+    with env.monkeypatch.context() as patched:
+        patched.setattr(workflows_routes, "_comfyui_url", lambda _user: comfy_cloud.URL)
+        patched.setattr(
+            run_service, "running_download", lambda *_a, **_k: {"percent": 5}
+        )
+        on_cloud = {k: v for k, v in expected.items() if k != "downloadable"}
+        assert missing() == [{**on_cloud, "on_cloud": False}]
     env.info[kind.pack] = pack_loader
 
     # A ComfyUI that has the file loads it with its own loader.
@@ -28229,11 +29841,11 @@ def test_a_graph_read_with_the_waiting_changes_clears_them(saving):
     assert _changes(saving, saving.manual)["count"] == 0
 
 
-def _with_steps(env, name, steps=20):
+def _with_steps(env, name, steps=20, **inputs):
     """A manual workflow that is CHAIN_DOCUMENT with a step count, and the
     address of that parameter."""
     graph = json.loads(json.dumps(CHAIN_DOCUMENT))
-    graph["3"]["inputs"]["steps"] = steps
+    graph["3"]["inputs"].update(steps=steps, **inputs)
     manual = workflows_routes.store_manual_workflow(
         env.server.hub, name, graph, "import"
     )
@@ -28250,7 +29862,9 @@ def _opened(env, workflow_id, **params) -> dict:
     return r.json()
 
 
-def test_a_parameter_changed_in_a_saved_graph_is_the_workflows_from_then_on(saving):
+def test_a_parameter_changed_in_a_saved_graph_is_the_workflows_from_then_on(
+    saving, caplog
+):
     """Ctrl+S in ComfyUI means one thing: the canvas is the workflow.
 
     Wrong if the next run still uses the value typed in PixlStash (the edit
@@ -28275,11 +29889,21 @@ def test_a_parameter_changed_in_a_saved_graph_is_the_workflows_from_then_on(savi
     assert _run(saving, workflow_id=manual)["3"]["inputs"]["steps"] == 30
 
     # A parameter nobody typed is named the same way.
-    plain, _steps = _with_steps(saving, "Steps read")
+    plain, _steps = _with_steps(saving, "Steps read", sampler_name="euler")
     graph = _opened(saving, plain)["workflow"]
     graph["3"]["inputs"]["steps"] = 12
-    r = _put_graph(saving, plain, graph)
-    assert [(c["was"], c["now"]) for c in r.json()["parameters"]] == [(20, 12)]
+    # Text among them may be a prompt: the log gives its length, the answer it.
+    graph["3"]["inputs"]["sampler_name"] = "a very private portrait"
+    caplog.clear()
+    with caplog.at_level(logging.INFO, logger=workflows_routes.logger.name):
+        r = _put_graph(saving, plain, graph)
+    assert {(c["was"], c["now"]) for c in r.json()["parameters"]} == {
+        (20, 12),
+        ("euler", "a very private portrait"),
+    }
+    assert "from 20 to 12" in caplog.text
+    assert "from text of 5 characters to text of 23 characters" in caplog.text
+    assert "a very private portrait" not in caplog.text
 
 
 def test_a_saved_graph_leaves_the_workflow_its_prompt_and_seed(saving):
@@ -29558,8 +31182,6 @@ def test_a_layout_that_cannot_be_kept_never_fails_the_save(saving):
 
 
 def test_a_hub_failure_while_writing_a_layout_never_fails_the_save(saving):
-    import sqlite3
-
     r = _put_graph(saving, saving.manual, _strength(0.7), editor=_editor())
     assert r.status_code == 200, r.text
 
@@ -30275,7 +31897,7 @@ def test_a_template_that_does_not_convert_is_a_draft_until_comfyui_saves_it(
     assert opened["editor"]["nodes"][0]["type"] == "UNETLoader"
     assert opened["editor"]["extra"]["pixlstash_workflow_id"] == workflow_id
 
-    # A save sent as a new workflow is not the draft's: it is left a draft.
+    # A save sent as a new workflow is one, and the draft is left a draft.
     graph = {
         "1": {"class_type": "UNETLoader", "inputs": {"unet_name": _SHELF_FILENAME}},
         "3": {
@@ -30284,7 +31906,10 @@ def test_a_template_that_does_not_convert_is_a_draft_until_comfyui_saves_it(
         },
     }
     r = _put_graph(workflow_env, workflow_id, graph, as_new=True)
-    assert r.status_code == 409, r.text
+    assert r.status_code == 200, r.text
+    assert r.json()["new_workflow"] is True
+    assert r.json()["workflow_id"] != workflow_id
+    assert _card(owner, r.json()["workflow_id"])["draft"] is False
     assert _card(owner, workflow_id)["draft"] is True
 
     # ComfyUI's save of it is its graph from then on.
@@ -30595,3 +32220,251 @@ def test_the_templates_are_the_owners_alone(
         refused_everywhere("Owner-level")
     finally:
         server.authz._enforcing = previously_enforcing
+
+
+# ── A workflow's copy on Comfy Cloud ─────────────────────────────────────────
+
+
+@pytest.fixture
+def on_cloud(saving):
+    """``saving`` with Comfy Cloud connected; ``files`` is what is saved there."""
+    files = {}
+    patch = saving.monkeypatch
+    patch.setattr(workflows_routes, "_comfyui_url", lambda _user: comfy_cloud.URL)
+    patch.setattr(
+        comfy_cloud,
+        "save_workflow",
+        lambda folder, name, document: files.__setitem__(
+            (folder, name), json.loads(json.dumps(document))
+        ),
+    )
+    patch.setattr(
+        comfy_cloud,
+        "read_workflow",
+        lambda folder, name: json.loads(json.dumps(files.get((folder, name)))),
+    )
+    return SimpleNamespace(files=files, **vars(saving))
+
+
+def _cloud_copy(env, verb="", status=200):
+    r = env.owner.post(f"{API}/workflows/{env.manual}/cloud-copy{verb}")
+    assert r.status_code == status, r.text
+    return r.json()
+
+
+def _versions(env):
+    r = env.owner.get(f"{API}/workflows/{env.manual}/versions")
+    assert r.status_code == 200, r.text
+    return r.json()["versions"]
+
+
+def test_a_workflow_goes_to_comfy_cloud_and_its_changes_come_back(on_cloud):
+    assert _cloud_copy(on_cloud, "/bring-back")["state"] == "none"
+    opened = _cloud_copy(on_cloud)
+    [(folder, name)] = on_cloud.files
+    assert (opened["folder"], opened["unread"]) == (folder, None)
+    assert re.fullmatch(r"PixlStash-[0-9a-f]{8}", folder)
+    [document] = on_cloud.files.values()
+    assert _cloud_copy(on_cloud, "/bring-back")["state"] == "unchanged"
+    before = len(_versions(on_cloud))
+
+    lora = next(n for n in document["nodes"] if n["id"] == 5)
+    assert lora["widgets_values"] == ["Mystery_Style.safetensors", 0.5, 0.5]
+    lora["widgets_values"][1] = 0.25
+    back = _cloud_copy(on_cloud, "/bring-back")
+    assert (back["state"], back["workflow_id"]) == ("saved", on_cloud.manual)
+    assert _graph_of(on_cloud)["5"]["inputs"]["strength_model"] == 0.25
+    assert len(_versions(on_cloud)) == before + 1
+    # Once: the copy as it now is has been read.
+    row = on_cloud.server.hub.fetchone(
+        "SELECT seen FROM workflow_cloud_copy WHERE workflow_id = ?",
+        (on_cloud.manual,),
+    )
+    canvas = workflows_routes._as_a_canvas_writes(document)
+    assert row["seen"] == workflows_routes.workflow_inbox.content_hash(canvas)
+    assert _cloud_copy(on_cloud, "/bring-back")["state"] == "unchanged"
+    assert len(_versions(on_cloud)) == before + 1
+
+    # Saved there and never brought back: opening again does it first.
+    lora["widgets_values"][1] = 0.75
+    assert _cloud_copy(on_cloud)["folder"] == folder
+    assert _graph_of(on_cloud)["5"]["inputs"]["strength_model"] == 0.75
+    assert list(on_cloud.files) == [(folder, name)]
+
+
+def _node(document, node_id):
+    return next(n for n in document["nodes"] if n["id"] == node_id)
+
+
+def test_what_a_workflow_does_not_keep_stays_in_the_copy(on_cloud):
+    """The prompt is a run's: said to be left there, and never written over."""
+    folder = _cloud_copy(on_cloud)["folder"]
+    [document] = on_cloud.files.values()
+    _node(document, 6)["widgets_values"] = ["a dog"]
+    back = _cloud_copy(on_cloud, "/bring-back")
+    assert back["not_saved"] == ["prompt"]
+    opened = _cloud_copy(on_cloud)
+    assert opened["folder"] == folder
+    assert _node(on_cloud.files[next(iter(on_cloud.files))], 6)["widgets_values"] == [
+        "a dog"
+    ]
+
+    # Changed here since: another copy, and that one is as it was.
+    _put_changes(on_cloud, on_cloud.manual, **SKIP_FIVE)
+    other = _cloud_copy(on_cloud)["folder"]
+    assert other != folder
+    assert [name for name, _ in on_cloud.files] == [folder, other]
+    assert _node(next(iter(on_cloud.files.values())), 6)["widgets_values"] == ["a dog"]
+    # Opened again with nothing new on either side: the same one.
+    assert _cloud_copy(on_cloud)["folder"] == other
+
+
+def test_a_save_on_cloud_while_opening_is_not_written_over(on_cloud):
+    _cloud_copy(on_cloud)
+    _put_changes(on_cloud, on_cloud.manual, **SKIP_FIVE)
+    [(first, document)] = on_cloud.files.items()
+    read = comfy_cloud.read_workflow
+
+    def read_then_saved(folder, name):
+        was = read(folder, name)
+        _node(document, 5)["widgets_values"][1] = 0.125
+        return was
+
+    on_cloud.monkeypatch.setattr(comfy_cloud, "read_workflow", read_then_saved)
+    assert _cloud_copy(on_cloud)["folder"] != first[0]
+    assert _node(on_cloud.files[first], 5)["widgets_values"][1] == 0.125
+
+
+def test_changes_made_here_after_opening_keep_waiting(on_cloud):
+    """Bringing a copy back clears only the waiting changes that were in it."""
+    _cloud_copy(on_cloud)
+    _put_changes(on_cloud, on_cloud.manual, **SKIP_FIVE)
+    [document] = on_cloud.files.values()
+    _node(document, 5)["widgets_values"][1] = 0.25
+    assert _cloud_copy(on_cloud, "/bring-back")["state"] == "saved"
+    assert _changes(on_cloud, on_cloud.manual)["waiting"]["skip_loras"]
+
+
+def test_waiting_changes_in_a_copy_are_saved_with_it(on_cloud):
+    _put_changes(on_cloud, on_cloud.manual, **SKIP_FIVE)
+    _cloud_copy(on_cloud)
+    [document] = on_cloud.files.values()
+    assert not [n for n in document["nodes"] if n["id"] == 5 and n["mode"] == 0]
+    _node(document, 2)["widgets_values"][1] = 0.25
+    assert _cloud_copy(on_cloud, "/bring-back")["state"] == "saved"
+    assert _changes(on_cloud, on_cloud.manual)["count"] == 0
+
+
+def test_a_copy_not_there_is_said_and_opened_anew(on_cloud):
+    """Renamed, or on the account connected before: then it comes back again."""
+    first = _cloud_copy(on_cloud)["folder"]
+    [(where, document)] = on_cloud.files.items()
+    on_cloud.files.clear()
+    assert _cloud_copy(on_cloud, "/bring-back")["state"] == "gone"
+    on_cloud.files[where] = document
+    assert _cloud_copy(on_cloud, "/bring-back")["state"] == "unchanged"
+    on_cloud.files.clear()
+    opened = _cloud_copy(on_cloud)
+    assert opened["folder"] != first
+    # The earlier one is no longer read, on whichever account it is.
+    assert opened["new_copy"] is True
+
+
+def test_a_copy_that_is_refused_still_opens(on_cloud):
+    folder = _cloud_copy(on_cloud)["folder"]
+
+    def refuse(*_args):
+        raise comfy_cloud.WorkflowRefused("It has your key in it.")
+
+    on_cloud.monkeypatch.setattr(comfy_cloud, "read_workflow", refuse)
+    _cloud_copy(on_cloud, "/bring-back", status=409)
+    opened = _cloud_copy(on_cloud)
+    assert (opened["folder"], opened["unread"]) == (folder, "It has your key in it.")
+
+
+def test_what_was_not_sent_is_still_here_after_a_round_trip(on_cloud):
+    """A bypassed node Comfy Cloud lacks: its text stays home, and stays."""
+    _cloud_copy(on_cloud)
+    [document] = on_cloud.files.values()
+    layout = json.loads(json.dumps(document))
+    text = "test-secret-value"
+    layout["nodes"].append(
+        {"id": 90, "type": "Gone", "mode": 4, "pos": [0, 900], "inputs": []}
+        | {"outputs": [], "widgets_values": [text]}
+    )
+    graph = _graph_of(on_cloud)
+    graph["5"]["inputs"]["strength_clip"] = 0.75
+    _node(layout, 5)["widgets_values"][2] = 0.75
+    r = on_cloud.owner.put(
+        f"{API}/workflows/{on_cloud.manual}/graph",
+        json={"workflow": graph, "editor": layout},
+    )
+    assert r.status_code == 200, r.text
+
+    opened = _cloud_copy(on_cloud)
+    assert opened["new_copy"] is True
+    document = list(on_cloud.files.values())[-1]
+    assert _node(document, 90)["widgets_values"] == [""]
+    assert text not in json.dumps(document)
+    _node(document, 5)["widgets_values"][1] = 0.25
+    assert _cloud_copy(on_cloud, "/bring-back")["state"] == "saved"
+    kept = on_cloud.owner.get(f"{API}/workflows/{on_cloud.manual}/graph").json()
+    assert _node(kept["editor"], 90)["widgets_values"] == [text]
+
+    # Its node is another one now: stored beside this workflow, not over it.
+    _node(document, 90)["id"] = 91
+    _node(document, 5)["widgets_values"][1] = 0.35
+    back = _cloud_copy(on_cloud, "/bring-back")
+    assert (back["state"], back["kept_apart"]) == ("saved", True)
+    assert back["new_workflow"] is True
+    assert back["workflow_id"] != on_cloud.manual
+    url = f"{API}/workflows/{on_cloud.manual}/graph"
+    assert on_cloud.owner.get(url).json() == kept
+    new = f"{API}/workflows/{back['workflow_id']}/graph"
+    stored = on_cloud.owner.get(new).json()
+    assert text not in json.dumps(stored)
+    assert stored["workflow"]["5"]["inputs"]["strength_model"] == 0.35
+    # The copy is the new one's from here on, and opens no third.
+    _node(document, 5)["widgets_values"][1] = 0.45
+    r = on_cloud.owner.post(
+        f"{API}/workflows/{back['workflow_id']}/cloud-copy/bring-back"
+    )
+    assert r.status_code == 200, r.text
+    assert (r.json()["state"], r.json()["kept_apart"]) == ("saved", False)
+    assert r.json()["workflow_id"] == back["workflow_id"]
+    assert _cloud_copy(on_cloud, "/bring-back")["state"] == "none"
+
+
+def _graph_of(env):
+    r = env.owner.get(f"{API}/workflows/{env.manual}/graph")
+    assert r.status_code == 200, r.text
+    return r.json()["workflow"]
+
+
+def test_a_copy_that_cannot_come_back_yet_is_never_written_over(on_cloud):
+    """Half mended on Comfy Cloud: still a node PixlStash cannot read there."""
+    folder = _cloud_copy(on_cloud)["folder"]
+    [document] = on_cloud.files.values()
+    document["nodes"][0]["type"] = "NotOnComfyCloud"
+    mended = json.loads(json.dumps(document))
+    before = _versions(on_cloud)
+
+    refused = _cloud_copy(on_cloud, "/bring-back", status=409)
+    assert "NotOnComfyCloud" in refused["detail"]
+    opened = _cloud_copy(on_cloud)
+    assert opened["folder"] == folder
+    assert "NotOnComfyCloud" in opened["unread"]
+    assert list(on_cloud.files.values()) == [mended]
+    assert _versions(on_cloud) == before
+
+
+def test_a_workflow_goes_to_comfy_cloud_only_while_it_is_connected(on_cloud):
+    on_cloud.monkeypatch.setattr(
+        workflows_routes, "_comfyui_url", lambda _user: "http://127.0.0.1:8188"
+    )
+    for verb in ("", "/bring-back"):
+        assert "not the ComfyUI" in _cloud_copy(on_cloud, verb, status=409)["detail"]
+        # Nor with the token in ComfyUI's own settings.
+        path = f"{API}/workflows/{on_cloud.manual}/cloud-copy{verb}"
+        assert not auth.comfyui_scope_admits("POST", path)
+    assert on_cloud.files == {}

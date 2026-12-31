@@ -31,7 +31,7 @@ from pixlstash.resources.arbiter import (
     safety_margin_mb,
 )
 from pixlstash.resources.comfyui_tenant import ComfyUIProbe
-from pixlstash.resources.ledger import Ledger, SmiNvml
+from pixlstash.resources.ledger import DeviceReading, Ledger, SmiNvml
 from pixlstash.utils.accelerator import empty_accelerator_cache
 from tests.arbiter_fakes import CARD, TOTAL, FakeCheckpoint, FakeLedger, make
 
@@ -1355,9 +1355,11 @@ def test_comfyui_keeps_the_least_it_held_and_quits_only_its_own_idle_process(
 
 def test_the_ledger_lists_one_cards_processes_without_its_own():
     mb = 1024 * 1024
+    # Counted from our own number: a fixed one is ours now and then.
+    own = os.getpid()
     on_card = {
-        0: [(os.getpid(), 900), (4242, 13254)],
-        1: [(5151, 800), (6161, None)],
+        0: [(own, 900), (own + 1, 13254)],
+        1: [(own + 2, 800), (own + 3, None)],
     }
     nvml = SimpleNamespace(
         nvmlInit=lambda: None,
@@ -1371,9 +1373,9 @@ def test_the_ledger_lists_one_cards_processes_without_its_own():
         NVML_VALUE_NOT_AVAILABLE=-1,
     )
     ledger = Ledger(nvml)
-    assert ledger.processes("GPU-0") == {4242: 13254}
-    assert ledger.processes("GPU-1") == {5151: 800}, "not available is no figure"
-    assert ledger.processes() == {4242: 13254, 5151: 800}
+    assert ledger.processes("GPU-0") == {own + 1: 13254}
+    assert ledger.processes("GPU-1") == {own + 2: 800}, "not available is no figure"
+    assert ledger.processes() == {own + 1: 13254, own + 2: 800}
     assert ledger.own_mb("GPU-0") == 900, "its own figure, only for itself"
     assert ledger.own_mb("GPU-1") is None
 
@@ -1425,6 +1427,48 @@ def test_a_comfyui_on_a_card_a_gb_off_in_size_is_not_on_this_card(monkeypatch):
     assert probe.device() is None
 
 
+def test_a_comfyui_on_a_card_whose_name_only_starts_alike_is_not_on_this_card(
+    monkeypatch,
+):
+    stats = _comfy_stats(TOTAL, TOTAL)
+    stats["devices"][0]["name"] = "cuda:0 Test GPU Ti : cudaMallocAsync"
+    monkeypatch.setattr(comfyui_tenant, "ledger", FakeLedger)
+    monkeypatch.setattr(comfyui_tenant.time, "sleep", lambda s: None)
+    probe = ComfyUIProbe("test-client")
+    probe.watch("http://comfy.invalid")
+    probe._get = lambda path: stats
+    assert probe.device() is None
+
+
+def test_a_comfyui_on_a_card_whose_driver_name_has_extra_spaces_is_on_this_card(
+    monkeypatch,
+):
+    """NVML and torch read the same driver name, and ComfyUI's is collapsed
+    before the compare. A card missed here reads as remote, whose runs are
+    granted unchecked."""
+
+    class SpacedLedger(FakeLedger):
+        def devices(self, max_age_s=1.0, strict=False):
+            return [
+                DeviceReading(
+                    uuid=CARD,
+                    name="Test  GPU ",
+                    total_mb=TOTAL,
+                    used_mb=0,
+                    free_mb=TOTAL,
+                )
+            ]
+
+    stats = _comfy_stats(TOTAL, TOTAL)
+    stats["devices"][0]["name"] = "cuda:0 Test  GPU  : cudaMallocAsync"
+    monkeypatch.setattr(comfyui_tenant, "ledger", SpacedLedger)
+    monkeypatch.setattr(comfyui_tenant.time, "sleep", lambda s: None)
+    probe = ComfyUIProbe("test-client")
+    probe.watch("http://comfy.invalid")
+    probe._get = lambda path: stats
+    assert probe.device() == CARD
+
+
 def test_an_identical_card_elsewhere_is_told_apart_by_a_fresh_second_read(
     monkeypatch,
 ):
@@ -1440,6 +1484,39 @@ def test_an_identical_card_elsewhere_is_told_apart_by_a_fresh_second_read(
     probe.watch("http://comfy.invalid")
     probe._get = lambda path: next(reads, _comfy_stats(TOTAL, TOTAL - 3000))
     assert probe.device() is None
+
+
+@pytest.mark.parametrize("key", ["vram_total", "vram_free", "torch_vram_total"])
+def test_a_comfyui_figure_that_is_no_number_reads_as_missing(monkeypatch, key):
+    """ComfyUI's JSON may carry NaN, which ``int()`` refuses, and
+    GET /compute/gpus asks this probe for ComfyUI's card."""
+    fake = _ProcessLedger({CARD: {4242: 13254}})
+    monkeypatch.setattr(comfyui_tenant, "ledger", lambda: fake)
+    monkeypatch.setattr(comfyui_tenant.time, "sleep", lambda s: None)
+    stats = _comfy_stats(TOTAL, TOTAL)
+    stats["devices"][0][key] = float("nan")
+    probe = ComfyUIProbe("test-client")
+    probe.watch("http://comfy.invalid")
+    probe._get = lambda path: stats
+    if key == "torch_vram_total":
+        probe._mapping, probe._pid = (time.monotonic(), CARD), 4242
+        assert probe.usage_mb() == 13254, "the process's figure, as with none"
+    else:
+        assert probe.device() is None
+
+
+@pytest.mark.parametrize("stats", [["x"], {"devices": {"0": {}}}])
+def test_comfyui_stats_of_another_shape_read_as_unread(monkeypatch, stats):
+    """ComfyUI's answer is outside input: JSON that is not an object, or
+    ``devices`` that is not a list, is no reading, and GET /compute/gpus asks
+    this probe for ComfyUI's card."""
+    monkeypatch.setattr(comfyui_tenant, "ledger", FakeLedger)
+    probe = ComfyUIProbe("test-client")
+    probe.watch("http://comfy.invalid")
+    probe._get = lambda path: stats
+    # Unread, so taken as sharing PixlStash's card, as an unreachable one is.
+    assert probe.device() == CARD
+    assert probe.usage_mb() is None
 
 
 _BUSY_QUEUE = {
@@ -2148,14 +2225,14 @@ def _fake_nvml(calls):
 def _fake_smi(monkeypatch, runs):
     from pixlstash.resources import ledger as ledger_module
 
+    own = os.getpid()
+
     def run(command, **_kwargs):
         runs.append(command[1])
         if command[1].startswith("--query-gpu"):
             out = f"{CARD}, Test GPU, {TOTAL}, {TOTAL - 2300}\n"
         else:
-            out = (
-                f"{CARD}, 4242, 1500\n{CARD}, {os.getpid()}, 200\n{CARD}, 6161, [N/A]\n"
-            )
+            out = f"{CARD}, {own + 1}, 1500\n{CARD}, {own}, 200\n{CARD}, {own + 2}, [N/A]\n"
         return SimpleNamespace(stdout=out)
 
     monkeypatch.setattr(ledger_module.subprocess, "run", run)
@@ -2178,7 +2255,7 @@ def test_the_ledger_reads_nvidia_smi_while_cuda_is_suspended(monkeypatch):
         2300,
         TOTAL - 2300,
     )
-    assert ledger.processes(CARD) == {4242: 1500}, "not its own, nor N/A"
+    assert ledger.processes(CARD) == {os.getpid() + 1: 1500}, "not its own, nor N/A"
     assert calls == [], "NVML itself was never called while suspended"
     # The gpu picker reads through the ledger's binding.
     assert [g["free_mb"] for g in gpu_select.inventory(ledger.nvml())] == [TOTAL - 2300]

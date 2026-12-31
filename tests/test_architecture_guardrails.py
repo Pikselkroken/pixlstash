@@ -182,12 +182,14 @@ def test_services_no_direct_db_calls():
         "pixlstash/services/restore/full_restore.py",  # vault-injection pattern; owns DB-swap lifecycle
         "pixlstash/services/restore/resource_restore.py",  # vault-injection pattern; per-resource upsert
         "pixlstash/services/restore/preview.py",  # vault-injection pattern; restore previews + hash compare
+        "pixlstash/services/restore/schema_upgrade.py",  # vault-injection pattern; two reads of where the live files and folders are, for the scratch copy every restore and preview reads
         "pixlstash/services/comfyui_service.py",  # vault-injection pattern; owns ComfyUI output-import orchestration
         "pixlstash/services/scrapheap_service.py",  # vault-injection pattern; thin wrappers around the *_in_session purge/retention functions
         # The op-log's whole point is that capture -> mutation -> capture ->
         # record run in ONE queued task; the wrapper owning that submission is
         # the atomicity guarantee, not transitional debt.
         "pixlstash/services/operation_log_service.py",  # vault-injection pattern; atomic record-with-mutation task
+        "pixlstash/services/picture_changes_service.py",  # vault-injection pattern; thin read-only wrappers around entity_changes and folder_changes
         # v1.11 Phase 4b. The two vault-taking entry points (picture_layout,
         # move_to_match) exist so the routes do not, and move_to_match owes the
         # same atomicity the op-log wrapper above does: plan, move the files,
@@ -493,9 +495,6 @@ _LABEL_SINK_EXEMPT = {
         "compute an embedding; no persistent label change"
     ),
     # --- New-picture ingest: a not-yet-imported picture cannot be in a locked set ---
-    ("pixlstash/routes/pictures/_import.py", "apply_sidecar_tags"): (
-        "applies sidecar tags to freshly-imported pictures (new pics)"
-    ),
     ("pixlstash/routes/pictures/_library_move.py", "_copy_into"): (
         "score and description carried onto the copy of a picture that is being "
         "created in ANOTHER library (new pic there); the source's own lock is "
@@ -507,20 +506,14 @@ _LABEL_SINK_EXEMPT = {
     ("pixlstash/services/comfyui_service.py", "import_task"): (
         "sentinel Tag on freshly-imported ComfyUI pictures (new pics)"
     ),
-    ("pixlstash/tasks/watch_folder_import_task.py", "insert_pictures"): (
-        "watch-folder import of NEW pictures"
-    ),
-    ("pixlstash/tasks/picture_import_task.py", "insert_pictures"): (
-        "async staging import of NEW pictures (#459) - sentinel Tag on freshly "
-        "created rows that cannot yet be in a locked set"
-    ),
     ("pixlstash/vault.py", "import_default_data"): (
         "logo / default-data import (new pictures)"
     ),
-    # --- Whole-DB snapshot restore rebuilds every row (CSO-named exempt) ---
+    # --- Per-resource restore: the guard lives in its only caller ---
     ("pixlstash/services/restore/resource_restore.py", "_upsert_rows"): (
-        "whole-DB snapshot restore rebuilds all rows; a locked set is itself "
-        "restored from the snapshot, not mutated in place"
+        "reached only from _restore_resource_from_snapshot, whose writer task "
+        "calls _refuse_changes_to_locked_sets (enforce_pictures_not_locked, "
+        "enforce_set_not_locked) before it restores any parent or row"
     ),
     # NB: characters.py::alter_char now SKIPS the description clear for locked pics
     # (keeps character reassignment + text_embedding invalidation), so it is
@@ -903,7 +896,7 @@ def test_all_routes_declare_access_policy(built_app):
 def test_read_blocked_get_paths_name_declared_owner_class_gets():
     """No entry in ``READ_BLOCKED_GET_PATHS`` may be a path nothing declares.
 
-    The frozenset is matched against ``request.url.path`` exactly, so a typo, a
+    The frozenset is matched against the routed path exactly, so a typo, a
     removed route or a route since loosened leaves a string that silently
     protects nothing while reading as protection. Derived from
     ``ROUTE_POLICIES`` one class wider than the §16.3 locality tier, because the
@@ -1134,6 +1127,7 @@ _COMFYUI_PACK_INDIRECT_CALLS = {
     "/api/v1/characters/1/thumbnail": "GET",
     "/api/v1/picture_sets/1/thumbnail": "GET",
     "/api/v1/comfyui/workflows/convert": "POST",
+    "/api/v1/workflow-operations/1/steps": "POST",
     "/api/v1/pictures/likeness-search": "POST",
     "/api/v1/pictures/face-search": "POST",
     "/api/v1/workflows/1/graph": "PUT",
@@ -1863,7 +1857,7 @@ def test_project_references_outside_the_query_chokepoint(built_app):
     2. **READ-reachability, over typed *and* known-opaque project routes.** This is
        the assertion that carries the actual safety argument: the paths yielded by
        the inventory are the same ``/api/v1/…`` strings ``READ_SAFE_POST_PATHS``
-       holds and ``auth.py`` compares ``request.url.path`` against, so a project
+       holds and ``auth.py`` compares the routed path against, so a project
        body field becoming READ-reachable fails here.
     3. Every route with an **opaque** body that a READ token can reach is on a
        hand-vetted list. Nothing can enumerate a ``dict`` body's keys, so this does
@@ -2005,6 +1999,9 @@ _PICTURE_METADATA_FIELDS = {
     "text_score",
     "thumbnail_height",
     "thumbnail_width",
+    # A copy of ``deleted_at``, set while a picture whose file vanished waits in
+    # the Scrapheap: a time, naming no membership, owner, host or path.
+    "vanished_at",
     "width",
     # (B3) The workflow-library keys. Opaque content-addressed digests plus the
     # literal rule version ("v1"): no membership, no ownership, no host or path
@@ -2315,8 +2312,22 @@ def test_authz_gate_keys_by_request_time_route_identity():
 # requirements.txt failed to start the server at all.
 
 
-def _parse_requirements_pins() -> dict:
-    """``{canonical name: pinned version}`` for every ``==`` line."""
+# macOS 14, the one system with dependency lines of its own (OpenCV). Everything
+# not named here keeps the value of the machine that runs the test.
+_MACOS_14 = {
+    "sys_platform": "darwin",
+    "platform_version": "Darwin Kernel Version 23.6.0: root:xnu-10063~1/RELEASE_ARM64",
+}
+
+
+def _parse_requirements_pins(environment: dict | None = None) -> dict:
+    """``{canonical name: pinned version}`` for every ``==`` line.
+
+    Args:
+        environment: Marker values that differ from this machine's. A line whose
+            marker does not match is left out, as pip leaves it out.
+    """
+    from packaging.requirements import Requirement
     from packaging.utils import canonicalize_name
 
     pins = {}
@@ -2325,14 +2336,14 @@ def _parse_requirements_pins() -> dict:
         line = raw.split("#", 1)[0].strip()
         if not line or "==" not in line:
             continue
-        name, _, version = line.partition("==")
-        # Drop any extras marker: ``uvicorn[standard]`` pins the same project.
-        name = name.split("[", 1)[0].strip()
-        pins[canonicalize_name(name)] = version.strip()
+        req = Requirement(line)
+        if req.marker is None or req.marker.evaluate(environment):
+            (pin,) = req.specifier
+            pins[canonicalize_name(req.name)] = pin.version
     return pins
 
 
-def _parse_pyproject_specifiers() -> dict:
+def _parse_pyproject_specifiers(environment: dict | None = None) -> dict:
     """``{canonical name: SpecifierSet}`` for every runtime dependency."""
     import tomli
     from packaging.requirements import Requirement
@@ -2342,19 +2353,21 @@ def _parse_pyproject_specifiers() -> dict:
     specs = {}
     for entry in data["project"]["dependencies"]:
         req = Requirement(entry)
-        specs[canonicalize_name(req.name)] = req.specifier
+        if req.marker is None or req.marker.evaluate(environment):
+            specs[canonicalize_name(req.name)] = req.specifier
     return specs
 
 
-def test_requirements_pins_satisfy_pyproject_specifiers():
+@pytest.mark.parametrize("environment", [None, _MACOS_14], ids=["here", "macos-14"])
+def test_requirements_pins_satisfy_pyproject_specifiers(environment):
     """Every pinned version must satisfy pyproject's declared range.
 
     Both files are hand-maintained, so they drift. When they drift *downward*
     the failure lands on a developer's machine at import time, long after CI
     said the branch was fine.
     """
-    pins = _parse_requirements_pins()
-    specs = _parse_pyproject_specifiers()
+    pins = _parse_requirements_pins(environment)
+    specs = _parse_pyproject_specifiers(environment)
 
     violations = []
     for name, pinned in sorted(pins.items()):
@@ -2370,6 +2383,33 @@ def test_requirements_pins_satisfy_pyproject_specifiers():
         "requirements.txt pins conflict with pyproject.toml:\n  "
         + "\n  ".join(violations)
     )
+
+
+@pytest.mark.parametrize(
+    ("platform_version", "has_fixed_wheel"),
+    [
+        ("#1 SMP PREEMPT_DYNAMIC Fri Dec 5 2026", True),
+        ("10.0.26100", True),
+        ("Darwin Kernel Version 24.6.0: root:xnu-11417~1/RELEASE_ARM64", True),
+        ("Darwin Kernel Version 25.0.0: root:xnu-12377~1/RELEASE_ARM64", True),
+        (_MACOS_14["platform_version"], False),
+    ],
+    ids=["linux", "windows", "macos-15", "macos-26", "macos-14"],
+)
+def test_opencv_floor_carries_the_fixed_ffmpeg(platform_version, has_fixed_wheel):
+    """An upgrade must replace an OpenCV whose FFmpeg has CVE-2026-8461.
+
+    pip leaves a dependency alone while it satisfies the range, so only the
+    floor moves an existing install to a fixed wheel. macOS 14 has no fixed
+    wheel: a floor it cannot meet would end its installs instead.
+    """
+    specifier = _parse_pyproject_specifiers({"platform_version": platform_version})[
+        "opencv-python"
+    ]
+
+    assert specifier.contains("5.1.0.95")
+    # The last release before the fix, which still has a wheel for macOS 14.
+    assert specifier.contains("5.0.0.93") is not has_fixed_wheel
 
 
 def test_fastapi_floor_covers_route_inventory_dependency():
@@ -4055,15 +4095,13 @@ def test_sqlite_connection_string_guardrail_has_teeth():
 # Guardrail: video frames are read through VideoUtils.open_capture (#3267)
 # ---------------------------------------------------------------------------
 
-# open_capture itself, and the openers that read properties, never a frame.
+# open_capture itself, reopen_capture, which makes the same checks, and the
+# openers that read properties, never a frame.
 _DIRECT_CAPTURE_SITES = {
     ("pixlstash/utils/image_processing/video_utils.py", "open_capture"),
+    ("pixlstash/utils/image_processing/video_utils.py", "reopen_capture"),
     ("pixlstash/utils/image_processing/video_utils.py", "describe"),
-    (
-        "pixlstash/utils/image_processing/video_utils.py",
-        "extract_representative_video_frames",
-    ),
-    ("pixlstash/utils/image_processing/image_utils.py", "_frame_count_cached"),
+    ("pixlstash/utils/image_processing/image_utils.py", "_frame_info_cached"),
 }
 
 
@@ -4071,29 +4109,80 @@ _DIRECT_CAPTURE_SITES = {
 _FRAME_READS = {"read", "grab", "retrieve"}
 
 
-def _calls_to(source: str, names: set[str]) -> list[tuple[int, str]]:
-    """Return (line, enclosing function) for every ``name(...)`` or
-    ``x.name(...)`` call to one of ``names``.
+def _last_name(node) -> str | None:
+    """``x`` for both ``x`` and ``y.x``."""
+    return getattr(node, "attr", None) or getattr(node, "id", None)
 
-    Calls are matched by name, so an alias (``VC = cv2.VideoCapture``) is
-    not seen.
+
+def _is_capture_call(node) -> bool:
+    return isinstance(node, ast.Call) and _last_name(node.func) in {
+        "VideoCapture",
+        "open_capture",
+    }
+
+
+def _capture_names(source: str) -> set[str]:
+    """The names a file gives its captures: what it assigns one to, what it
+    annotates as one, and the two names they usually have."""
+    names = {"cap", "capture"}
+    for node in ast.walk(ast.parse(source)):
+        if isinstance(node, ast.Assign) and _is_capture_call(node.value):
+            names |= {_last_name(target) for target in node.targets}
+        elif isinstance(node, (ast.AnnAssign, ast.NamedExpr)):
+            if node.value is not None and _is_capture_call(node.value):
+                names.add(_last_name(node.target))
+        elif isinstance(node, ast.arg) and node.annotation is not None:
+            if "VideoCapture" in ast.unparse(node.annotation):
+                names.add(node.arg)
+    return names - {None}
+
+
+def _calls_to(
+    source: str, names: set[str], receivers: set[str] | None = None
+) -> list[tuple[int, str]]:
+    """Return (line, enclosing function) for every ``name(...)`` or
+    ``x.name(...)`` call to one of ``names``. With ``receivers``, only calls
+    on one of those (``x``) or on a capture just made.
+
+    The enclosing function is the outermost one, so a call in a function
+    nested inside an allowed site counts as the site's own. Calls are
+    matched by name, so an alias (``VC = cv2.VideoCapture``) is not seen.
     """
     hits = []
 
     def visit(node, owner):
         for child in ast.iter_child_nodes(node):
             if isinstance(child, (ast.FunctionDef, ast.AsyncFunctionDef)):
-                visit(child, child.name)
+                visit(child, child.name if owner == "<module>" else owner)
                 continue
-            if isinstance(child, ast.Call) and (
-                getattr(child.func, "attr", None) in names
-                or getattr(child.func, "id", None) in names
-            ):
-                hits.append((child.lineno, owner))
+            if isinstance(child, ast.Call) and _last_name(child.func) in names:
+                on = getattr(child.func, "value", None)
+                if (
+                    receivers is None
+                    or _last_name(on) in receivers
+                    or _is_capture_call(on)
+                ):
+                    hits.append((child.lineno, owner))
             visit(child, owner)
 
     visit(ast.parse(source), "<module>")
     return hits
+
+
+def _video_capture_offenders(rel: str, source: str) -> list[str]:
+    """Return a line for each VideoCapture call and each ``.open(...)`` on a
+    capture outside the allowed sites, and for each frame read inside one."""
+    opens = _calls_to(source, {"VideoCapture"})
+    opens += _calls_to(source, {"open"}, _capture_names(source))
+    return [
+        f"  {rel}:{lineno} opens a capture in {owner}"
+        for lineno, owner in opens
+        if (rel, owner) not in _DIRECT_CAPTURE_SITES
+    ] + [
+        f"  {rel}:{lineno} reads a frame in {owner}"
+        for lineno, owner in _calls_to(source, _FRAME_READS)
+        if (rel, owner) in _DIRECT_CAPTURE_SITES
+    ]
 
 
 def test_video_frames_are_read_through_open_capture():
@@ -4103,20 +4192,11 @@ def test_video_frames_are_read_through_open_capture():
     offenders = []
     for path in sorted(PIXLSTASH_DIR.rglob("*.py")):
         rel = path.relative_to(REPO_ROOT).as_posix()
-        source = path.read_text("utf-8")
-        offenders += [
-            f"  {rel}:{lineno} opens a capture in {owner}"
-            for lineno, owner in _calls_to(source, {"VideoCapture"})
-            if (rel, owner) not in _DIRECT_CAPTURE_SITES
-        ]
-        offenders += [
-            f"  {rel}:{lineno} reads a frame in {owner}"
-            for lineno, owner in _calls_to(source, _FRAME_READS)
-            if (rel, owner) in _DIRECT_CAPTURE_SITES
-        ]
+        offenders += _video_capture_offenders(rel, path.read_text("utf-8"))
     assert not offenders, (
-        "Open a video with VideoUtils.open_capture, which refuses frames "
-        "larger than a picture:\n" + "\n".join(offenders)
+        "Open a video with VideoUtils.open_capture, or again with "
+        "reopen_capture, which refuse frames larger than a picture:\n"
+        + "\n".join(offenders)
     )
 
 
@@ -4127,6 +4207,43 @@ def test_video_capture_guardrail_has_teeth():
     assert not _calls_to("cap = VideoUtils.open_capture(p)", {"VideoCapture"})
     planted = "def describe(cap):\n    cap.grab(), cap.retrieve(), cap.read()\n"
     assert _calls_to(planted, _FRAME_READS) == [(2, "describe")] * 3
+    planted = (
+        "class VideoUtils:\n"
+        "    def describe(cap):\n"
+        "        def peek():\n"
+        "            return cap.grab()\n"
+    )
+    assert _calls_to(planted, _FRAME_READS) == [(4, "describe")]
+    rel = "pixlstash/utils/image_processing/video_utils.py"
+    planted = (
+        "class VideoUtils:\n"
+        "    def open_capture(p):\n"
+        "        return cv2.VideoCapture(p)\n"
+        "    def describe(p):\n"
+        "        cap = cv2.VideoCapture(p)\n"
+        "        return cap.read()\n"
+        "    def first_frame(p):\n"
+        "        return cv2.VideoCapture(p).read()\n"
+    )
+    assert _video_capture_offenders(rel, planted) == [
+        f"  {rel}:8 opens a capture in first_frame",
+        f"  {rel}:6 reads a frame in describe",
+    ]
+    # A capture opens a file through its own ``open`` too.
+    for planted in (
+        "def frame_at(cap, p):\n    return cap.open(p)\n",
+        "def frame_at(clip: cv2.VideoCapture, p):\n    return clip.open(p)\n",
+        "def frame_at(p):\n    clip = cv2.VideoCapture(); clip.open(p)\n",
+        "def frame_at(p):\n    return cv2.VideoCapture().open(p)\n",
+        "def frame_at(self, p):\n    self.capture.open(p)\n",
+    ):
+        assert f"  {rel}:2 opens a capture in frame_at" in _video_capture_offenders(
+            rel, planted
+        ), planted
+    planted = "def load(p):\n    open(p), Image.open(p), p.open(), archive.open(p)\n"
+    assert not _video_capture_offenders(rel, planted)
+    planted = "def reopen_capture(cap, p):\n    return cap.open(p)\n"
+    assert not _video_capture_offenders(rel, planted)
 
 
 # ---------------------------------------------------------------------------
@@ -4222,3 +4339,212 @@ def test_a_new_scoped_row_leaves_library_id_to_the_database():
         session.refresh(merged)
         assert (merged.file_path, merged.library_id) == ("b.png", 1)
     engine.dispose()
+
+
+# ---------------------------------------------------------------------------
+# Guardrail: a hard delete of pictures first clears the links to them (#4493)
+# ---------------------------------------------------------------------------
+# ``picture.source_picture_id`` is a foreign key to ``picture`` with no ON
+# DELETE action, so one picture still naming a deleted row fails the whole
+# delete. Every function that deletes picture rows therefore calls
+# ``clear_links_to_source_pictures`` first.
+#
+# Shapes followed: ``delete(Picture)`` under any import name, ``.delete()`` on
+# ``query(Picture)`` or ``Picture.__table__``, with or without an argument such
+# as ``"fetch"``, a string that starts with
+# ``DELETE FROM picture``, and ``session.delete(x)`` where ``x`` was read with
+# ``select``, ``query`` or ``get`` of ``Picture``, is annotated as ``Picture``,
+# came from such a name through an assignment, a loop or ``append``, or is
+# itself called ``pic``, ``picture`` or the plural. Shapes it does not follow,
+# and so lets through:
+#
+# - a table name put into the SQL at run time;
+# - a row unpacked from a tuple, or handed over by another function without an
+#   annotation, under any other name.
+#
+# Migrations are left out: they run with foreign keys off, and a released one
+# must not change.
+
+_PICTURE_READS = ("select", "query", "get")
+_PICTURE_NAME_RE = re.compile(r"(?:\w+_)?pic(?:ture)?s?")
+_PICTURE_DELETE_SQL_RE = re.compile(
+    r"\s*delete\s+from\s+[\"'`\[]?picture\b", re.IGNORECASE
+)
+
+
+def _picture_delete_sites(source: str) -> list[tuple[int, str, bool]]:
+    """Return ``(lineno, function, cleared)`` for each delete of picture rows.
+
+    ``cleared`` tells whether that function calls
+    ``clear_links_to_source_pictures`` on an earlier line.
+    """
+    if "delete" not in source.lower():
+        return []
+    tree = ast.parse(source)
+    nodes = list(ast.walk(tree))
+    imported_as = {
+        alias.asname: alias.name
+        for node in nodes
+        if isinstance(node, ast.ImportFrom)
+        for alias in node.names
+        if alias.asname
+    }
+
+    def name_of(node) -> str | None:
+        name = getattr(node, "attr", None) or getattr(node, "id", None)
+        return imported_as.get(name, name)
+
+    def is_model(node) -> bool:
+        if name_of(node) == "__table__":
+            node = node.value
+        return name_of(node) == "Picture"
+
+    def holds_pictures(node, held: set[str]) -> bool:
+        if is_model(node):
+            return True
+        if isinstance(node, ast.Name):
+            return node.id in held or bool(_PICTURE_NAME_RE.fullmatch(node.id))
+        return any(
+            isinstance(part, ast.Call)
+            and name_of(part.func) in _PICTURE_READS
+            and any(is_model(arg) for arg in part.args)
+            for part in ast.walk(node)
+        )
+
+    def names_holding_pictures(scopes) -> set[str]:
+        held = set()
+        bindings = []
+        for node in (node for scope in scopes for node in _own_scope_nodes(scope)):
+            if isinstance(node, ast.Assign):
+                bindings += [(target, node.value) for target in node.targets]
+            elif isinstance(node, ast.NamedExpr):
+                bindings.append((node.target, node.value))
+            elif isinstance(node, (ast.For, ast.comprehension)):
+                bindings.append((node.target, node.iter))
+            elif isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute):
+                if node.func.attr == "append":
+                    bindings += [(node.func.value, arg) for arg in node.args]
+            elif isinstance(node, (ast.AnnAssign, ast.arg)) and node.annotation:
+                if any(is_model(part) for part in ast.walk(node.annotation)):
+                    held.add(getattr(node, "arg", None) or name_of(node.target))
+        while (
+            found := {
+                target.id
+                for target, value in bindings
+                if isinstance(target, ast.Name) and holds_pictures(value, held)
+            }
+            - held
+        ):
+            held |= found
+        return held
+
+    sites = []
+    for node in nodes:
+        if isinstance(node, ast.Constant) and isinstance(node.value, str):
+            if not _PICTURE_DELETE_SQL_RE.match(node.value):
+                continue
+            chain = _innermost_enclosing_functions(tree, node.lineno)
+        elif isinstance(node, ast.Call) and name_of(node.func) == "delete":
+            # What is deleted is the argument, or what ``.delete`` is called on.
+            operands = [getattr(node.func, "value", node), *node.args[:1]]
+            chain = _innermost_enclosing_functions(tree, node.lineno)
+            held = names_holding_pictures([tree, *chain])
+            if not any(holds_pictures(operand, held) for operand in operands):
+                continue
+        else:
+            continue
+        function = chain[-1] if chain else tree
+        cleared = any(
+            isinstance(call, ast.Call)
+            and name_of(call.func) == "clear_links_to_source_pictures"
+            and call.lineno < node.lineno
+            for call in _own_scope_nodes(function)
+        )
+        sites.append((node.lineno, getattr(function, "name", "<module>"), cleared))
+    return sorted(sites)
+
+
+def test_every_hard_delete_of_pictures_clears_the_links_to_them():
+    """A picture made from a deleted one would otherwise fail the whole delete."""
+    sites = []
+    clearing = set()
+    for path in sorted(PIXLSTASH_DIR.rglob("*.py")):
+        if PIXLSTASH_DIR / "migrations" in path.parents:
+            continue
+        rel = path.relative_to(REPO_ROOT).as_posix()
+        source = path.read_text("utf-8")
+        sites += [(rel, *site) for site in _picture_delete_sites(source)]
+        if "clear_links_to_source_pictures(" in source:
+            tree = ast.parse(source)
+            clearing |= {
+                (rel, _innermost_enclosing_functions(tree, node.lineno)[-1].name)
+                for node in ast.walk(tree)
+                if isinstance(node, ast.Call)
+                and getattr(node.func, "id", None) == "clear_links_to_source_pictures"
+            }
+    assert sites, "the scan no longer finds any delete of pictures"
+    # A function clears the links because it deletes pictures. So these are the
+    # known sites, and a scan that misses one of them is broken.
+    missed = clearing - {(rel, function) for rel, _line, function, _cleared in sites}
+    assert not missed, f"the scan no longer finds the delete in {sorted(missed)}"
+    offenders = [
+        f"  {rel}:{lineno} in {function}"
+        for rel, lineno, function, cleared in sites
+        if not cleared
+    ]
+    assert not offenders, (
+        "Call clear_links_to_source_pictures (pixlstash/utils/service/"
+        "source_links.py) in the same function, before the delete. Without it "
+        "the delete fails when another picture was made from one of these:\n"
+        + "\n".join(offenders)
+    )
+
+
+@pytest.mark.parametrize(
+    "delete",
+    [
+        "session.execute(sa_delete(Picture).where(Picture.id.in_(ids)))",
+        "session.query(Picture).filter(Picture.id.in_(ids)).delete()",
+        "session.query(Picture).filter(Picture.id.in_(ids)).delete('fetch')",
+        "session.execute(Picture.__table__.delete())",
+        "session.execute(text('DELETE FROM picture WHERE id = 1'))",
+        "session.delete(session.get(Picture, 1))",
+        "row = session.get(Picture, 1); session.delete(row)",
+        "for row in session.exec(select(Picture)).all(): session.delete(row)",
+        "[session.delete(row) for row in rows]",
+        "for row in old_pictures: session.delete(row)",
+        "gone = []; gone.append(rows[0]); gone.append(old_pic); session.delete(gone)",
+        "session.delete(picture)",
+    ],
+)
+def test_the_picture_delete_guardrail_has_teeth(delete):
+    clear = "clear_links_to_source_pictures(session, ids)"
+
+    def cleared(*body: str) -> list[bool]:
+        lines = "".join(f"    {line}\n" for line in body)
+        return [
+            site[-1]
+            for site in _picture_delete_sites(
+                "from sqlalchemy import delete as sa_delete\n"
+                f"def drop(session, ids, rows: list[Picture]):\n{lines}"
+            )
+        ]
+
+    assert cleared(delete) == [False]
+    assert cleared(delete, clear) == [False]
+    assert cleared(clear, delete) == [True]
+
+
+def test_the_picture_delete_guardrail_leaves_other_rows_alone():
+    source = (
+        "@router.delete('/pictures')\n"
+        "def drop(session, ids, pictures: list[Picture]):\n"
+        "    session.query(Tag).filter(Tag.picture_id.in_(ids)).delete('fetch')\n"
+        "    session.exec(delete(Tag).where(Tag.picture_id.in_(ids)))\n"
+        "    session.execute(text('DELETE FROM picture_set'))\n"
+        "    kept = [picture.id for picture in pictures]\n"
+        "    for row in session.exec(select(Tag).where(Tag.picture_id.in_(kept))):\n"
+        "        session.delete(row)\n"
+        "    session.delete(session.get(Face, 1))\n"
+    )
+    assert _picture_delete_sites(source) == []

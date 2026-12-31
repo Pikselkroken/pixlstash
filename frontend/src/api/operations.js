@@ -64,6 +64,19 @@ export async function getUndoState({ signal } = {}) {
 }
 
 /**
+ * Count and preview the pictures one undo step touched, over its whole batch.
+ *
+ * @param {number} operationId - any operation of the step.
+ * @returns {Promise<Object>} the response body: `{ picture_count,
+ *   favourite_count, high_score_count, picture_ids }`, where `picture_ids` is
+ *   at most seven, favourites first and then the highest score.
+ */
+export async function getOperationPictures(operationId, { signal } = {}) {
+  const config = signal ? { signal } : undefined;
+  return unwrap(apiClient.get(`/operations/${operationId}/pictures`, config));
+}
+
+/**
  * Undo the newest reversible operation, or a named one.
  *
  * Restores the recorded *before* state. If the operation belongs to a batch
@@ -83,7 +96,29 @@ export async function undoLastOperation({
   operationId = null,
   signal,
 } = {}) {
-  const url = `/operations/undo`;
+  return postStep(`/operations/undo`, operationId, signal);
+}
+
+/**
+ * Re-apply the most recently undone operation.
+ *
+ * Restores the recorded *after* state of that operation and its whole batch.
+ * Recording any new operation invalidates the redo stack, so redo only ever
+ * replays onto the history it was undone from. 409 when there is nothing to
+ * redo, or another step than the named one is next.
+ *
+ * @param {Object} [options]
+ * @param {number|null} [options.operationId=null] - the step to redo. Sent as a
+ *   body only when given.
+ * @returns {Promise<Object>} the response body:
+ *   `{ operations, picture_ids, picture_count }`.
+ */
+export async function redoOperation({ operationId = null, signal } = {}) {
+  return postStep(`/operations/redo`, operationId, signal);
+}
+
+/** POST an undo or redo, naming the step in a body only when one is given. */
+async function postStep(url, operationId, signal) {
   let res;
   if (operationId === null) {
     res = signal
@@ -95,25 +130,6 @@ export async function undoLastOperation({
       ? await apiClient.post(url, body, { signal })
       : await apiClient.post(url, body);
   }
-  return res.data;
-}
-
-/**
- * Re-apply the most recently undone operation.
- *
- * Restores the recorded *after* state of that operation and its whole batch.
- * Recording any new operation invalidates the redo stack, so redo only ever
- * replays onto the history it was undone from. 409 when there is nothing to
- * redo.
- *
- * @returns {Promise<Object>} the response body:
- *   `{ operations, picture_ids, picture_count }`.
- */
-export async function redoOperation({ signal } = {}) {
-  const url = `/operations/redo`;
-  const res = signal
-    ? await apiClient.post(url, undefined, { signal })
-    : await apiClient.post(url);
   return res.data;
 }
 

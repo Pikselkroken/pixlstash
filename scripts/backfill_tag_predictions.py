@@ -117,6 +117,7 @@ def main() -> None:
                 pictures = vault_db.run_immediate_read_task(
                     MissingTagPredictionFinder._fetch_missing_predictions,
                     fetch_limit,
+                    vault_db.unprocessable_images.active_suppressed_ids(),
                 )
                 if not pictures:
                     break

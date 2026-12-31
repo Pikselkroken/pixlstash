@@ -21,6 +21,7 @@ from pixlstash.resources.ledger import DeviceReading
 from pixlstash.task_runner import TaskCancelledError, TaskRunner
 from pixlstash.tasks.base_task import BaseTask, QueueType, TaskPriority
 from pixlstash.tasks.missing_ocr_finder import MissingOcrFinder
+from pixlstash.tasks.task_type import TaskType
 from pixlstash.vault import Vault
 
 
@@ -548,6 +549,25 @@ def test_an_unload_queued_before_the_setting_is_switched_back_on_is_skipped(runn
     assert unloaded == []
 
 
+def test_the_idle_sweep_runs_with_nothing_polling(monkeypatch, tmp_path):
+    """A server nobody has open releases its models too: from start() to
+    stop() the vault runs the sweep on its own timer, with the workers'
+    progress, and no browser polls it."""
+    monkeypatch.setattr(Vault, "AGGRESSIVE_UNLOAD_INTERVAL", 0.05)
+    swept = []
+    with Vault(image_root=str(tmp_path), disable_background_workers=False) as vault:
+        vault.set_keep_models_in_memory(False)
+        vault._maybe_aggressive_unload = swept.append
+        before = set(threading.enumerate())
+        vault.start()
+        assert _until(lambda: swept), "nothing ran the idle sweep"
+        assert TaskType.TAGGER.value in swept[0], "it swept without progress"
+    left = set(threading.enumerate()) - before
+    assert "idle-model-release" not in {t.name for t in left}, (
+        "the idle timer outlived the vault"
+    )
+
+
 def test_stop_leaves_the_models_to_a_worker_that_outlived_the_wait(monkeypatch):
     """``TaskRunner.stop()`` gives up after 60 s; a flush beside it would crash."""
     released = []
@@ -562,6 +582,7 @@ def test_stop_leaves_the_models_to_a_worker_that_outlived_the_wait(monkeypatch):
             _changed_tags_pending_ids=set(),
             _started=False,
             _task_runner=SimpleNamespace(gpu_worker_alive=lambda alive=alive: alive),
+            _engine_build_lock=threading.Lock(),
             _disable_background_workers=False,
             _engine=SimpleNamespace(close=lambda: released.append("engine")),
             db=None,
@@ -753,4 +774,159 @@ def test_a_task_that_calls_sys_exit_fails_and_its_worker_goes_on(
         assert exiting.error == error
         assert after.status.value == "completed"
     finally:
+        runner.stop()
+
+
+class _HeldAdmission(ResourceArbiter):
+    """Holds the first admission until let through: its task is off the queue
+    but not yet registered as running."""
+
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        self.admitting = threading.Event()
+        self.let_through = threading.Event()
+
+    def try_light(self, *args, **kwargs):
+        if not self.admitting.is_set():
+            self.admitting.set()
+            assert self.let_through.wait(10)
+        return super().try_light(*args, **kwargs)
+
+
+@pytest.mark.parametrize("cancel", ["cancel_pending_tasks", "preempt_gpu", "stop"])
+def test_a_task_cancelled_between_its_queue_and_its_start_never_runs(cancel):
+    arbiter = _HeldAdmission(_NoCard(), usage=lambda: None)
+    runner = TaskRunner(name="cancel-before-start", resource_arbiter=arbiter)
+    endings = []
+    runner.add_task_complete_callback(lambda task, error: endings.append(error))
+    runner.start()
+    task = _QuickGpuTask()
+    stopper = threading.Thread(target=runner.stop)
+    try:
+        runner.submit(task)
+        assert arbiter.admitting.wait(5)
+        if cancel == "stop":
+            stopper.start()
+            assert _until(runner._stop.is_set, 5)
+        elif cancel == "preempt_gpu":
+            runner.preempt_gpu("preempted by ComfyUI 'Portrait'")
+        else:
+            runner.cancel_pending_tasks()
+        arbiter.let_through.set()
+        assert _until(lambda: endings)
+        assert task.started_at is None, "the cancelled task ran"
+        assert task.status.value == "cancelled"
+        assert len(endings) == 1 and type(endings[0]) is TaskCancelledError
+        if cancel != "stop":
+            later = _QuickGpuTask()
+            runner.submit(later)
+            assert _until(lambda: len(endings) == 2)
+            assert later.status.value == "completed", "the next task was refused"
+    finally:
+        arbiter.let_through.set()
+        if stopper.is_alive():
+            stopper.join(10)
+        runner.stop()
+
+
+def test_a_refused_task_ends_cancelled_when_its_lease_will_not_release():
+    """The finders defer pictures over any other ending, so it must be this one."""
+
+    def _boom():
+        raise RuntimeError("test-lease-release-failure")
+
+    class _HeldThenBroken(_HeldAdmission):
+        def try_light(self, *args, **kwargs):
+            self.admitting.set()
+            assert self.let_through.wait(10)
+            return SimpleNamespace(on_cpu=False, release=_boom)
+
+    arbiter = _HeldThenBroken(_NoCard(), usage=lambda: None)
+    runner = TaskRunner(name="refused-release-raises", resource_arbiter=arbiter)
+    endings = []
+    runner.add_task_complete_callback(lambda task, error: endings.append(error))
+    runner.start()
+    try:
+        runner.submit(_QuickGpuTask())
+        assert arbiter.admitting.wait(5)
+        runner.cancel_pending_tasks()
+        arbiter.let_through.set()
+        assert _until(lambda: endings)
+        assert type(endings[0]) is TaskCancelledError, endings
+    finally:
+        arbiter.let_through.set()
+        runner.stop()
+
+
+class _QuickCpuTaskOnTheCard(_QuickGpuTask):
+    """A CPU-queue task that asks for GPU memory, so it runs on the card."""
+
+    @property
+    def queue_type(self):
+        return QueueType.CPU
+
+    def estimated_vram_mb(self):
+        return 512
+
+
+def test_a_cpu_task_leased_before_a_preempt_is_refused_naming_that_preempt():
+    """Granted GPU memory, a CPU-queue task is on the card as soon as it starts:
+    a preempt it missed while it was being admitted refuses it, and the refusal
+    names that preempt rather than a later one. A task admitted after the
+    preempt still runs."""
+    arbiter = _HeldAdmission(_OneCard(), usage=lambda: None)
+    runner = TaskRunner(name="leased-before-preempt", resource_arbiter=arbiter)
+    endings = []
+    runner.add_task_complete_callback(lambda task, error: endings.append(error))
+    runner.start()
+    try:
+        task = _QuickCpuTaskOnTheCard()
+        runner.submit(task)
+        assert arbiter.admitting.wait(5)
+        runner.preempt_gpu("preempted by ComfyUI 'First'")
+        runner.preempt_gpu("preempted by ComfyUI 'Second'")
+        arbiter.let_through.set()
+        assert _until(lambda: endings)
+        assert task.started_at is None, "the task started on the card"
+        assert type(endings[0]) is TaskCancelledError
+        assert "'First'" in str(endings[0]), endings[0]
+
+        later = _QuickCpuTaskOnTheCard()
+        runner.submit(later)
+        assert _until(lambda: len(endings) == 2)
+        assert later.status.value == "completed", "a task after the preempt was refused"
+    finally:
+        arbiter.let_through.set()
+        runner.stop()
+
+
+def test_a_task_preempted_while_refused_is_cancelled_without_its_backoff():
+    """A task whose preempt lands while the arbiter refuses it is cancelled at
+    once, not after waiting out a backoff it can never run after."""
+
+    class _HeldThenRefused(_HeldAdmission):
+        def try_light(self, *args, **kwargs):
+            self.admitting.set()
+            assert self.let_through.wait(10)
+            return None
+
+    arbiter = _HeldThenRefused(_NoCard(), usage=lambda: None)
+    runner = TaskRunner(name="refused-then-preempted", resource_arbiter=arbiter)
+    runner.VRAM_REQUEUE_BASE_S = 60.0
+    endings = []
+    runner.add_task_complete_callback(lambda task, error: endings.append(error))
+    runner.start()
+    try:
+        task = _QuickGpuTask()
+        runner.submit(task)
+        assert arbiter.admitting.wait(5)
+        runner.preempt_gpu("preempted by ComfyUI 'Portrait'")
+        arbiter.let_through.set()
+        assert _until(lambda: endings, 5), "the task waited out its backoff"
+        assert type(endings[0]) is TaskCancelledError
+        assert task.status.value == "cancelled"
+        assert not runner._requeued
+        assert task.id not in runner._requeue_counts
+    finally:
+        arbiter.let_through.set()
         runner.stop()
