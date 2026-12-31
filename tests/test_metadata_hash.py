@@ -476,7 +476,9 @@ def _remove_folder_of_source_picture(session, pic_id):
     folder = ReferenceFolder(folder="/tmp/pixlstash-hash-source", label="source")
     session.add(folder)
     session.flush()
-    source = Picture(file_path="source.jpg", reference_folder_id=folder.id)
+    source = Picture(
+        file_path=f"{folder.folder}/source.jpg", reference_folder_id=folder.id
+    )
     session.add(source)
     session.flush()
     session.get(Picture, pic_id).source_picture_id = source.id
