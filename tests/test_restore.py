@@ -3241,6 +3241,77 @@ def test_compare_hashes_detects_mutation(server):
     assert result["identical_ids"] == []
 
 
+def _give_picture(server, pic_id: int, part: str) -> None:
+    """Give a picture one tag, face, set or project."""
+
+    def _give(session):
+        if part == "tags":
+            session.add(Tag(picture_id=pic_id, tag="dog"))
+        elif part == "faces":
+            session.add(
+                Face(picture_id=pic_id, frame_index=0, face_index=0, bbox=[1, 2, 3, 4])
+            )
+        elif part == "sets":
+            picture_set = PictureSet(name=f"holiday {pic_id}")
+            session.add(picture_set)
+            session.flush()
+            session.add(PictureSetMember(set_id=picture_set.id, picture_id=pic_id))
+        else:
+            project = Project(name=f"holiday {pic_id}")
+            session.add(project)
+            session.flush()
+            session.add(PictureProjectMember(project_id=project.id, picture_id=pic_id))
+        session.commit()
+
+    server.vault.db.run_task(_give)
+
+
+def test_a_restored_picture_compares_right_with_every_snapshot(server):
+    """Going back to a snapshot without tags drops the tags. The stored hash must
+    follow, or the menu offers that snapshot again and greys out the newer one."""
+    _create_file(server, "cmp_back.jpg")
+    pic = _add_picture(server, filename="cmp_back.jpg", description="same")
+    untagged = server.vault.snapshot_service.create_snapshot("MANUAL")
+    _give_picture(server, pic.id, "tags")
+    tagged = server.vault.snapshot_service.create_snapshot("MANUAL")
+
+    service = server.vault.restore_service
+    assert not service.restore_resource(untagged.id, "picture", pic.id).errors
+
+    assert service.compare_hashes(untagged.id, [pic.id])["identical_ids"] == [pic.id]
+    assert service.compare_hashes(tagged.id, [pic.id])["changed_ids"] == [pic.id]
+
+
+@pytest.mark.parametrize("part", ["tags", "faces", "sets", "projects"])
+def test_restore_preview_names_what_the_restore_takes_from_a_picture(server, part):
+    """A restore also replaces the faces, sets and projects of a picture, so the
+    preview must not say that nothing changes."""
+    _create_file(server, "prev_part.jpg")
+    _create_file(server, "prev_same.jpg")
+    pic = _add_picture(server, filename="prev_part.jpg")
+    same = _add_picture(server, filename="prev_same.jpg")
+    for each in (pic, same):
+        _give_picture(server, each.id, part)
+    cp = server.vault.snapshot_service.create_snapshot("MANUAL")
+
+    service = server.vault.restore_service
+    before = service.preview_resource(cp.id, "picture", pic.id)
+    assert before.resources[0].changed_fields == []
+
+    def _take_away(session):
+        for model in (Tag, Face, PictureSetMember, PictureProjectMember):
+            for row in session.exec(select(model).where(model.picture_id == pic.id)):
+                session.delete(row)
+        session.commit()
+
+    server.vault.db.run_task(_take_away)
+
+    one = service.preview_resource(cp.id, "picture", pic.id)
+    assert one.resources[0].changed_fields == [part]
+    full = service.preview_full(cp.id)
+    assert [(r.id, r.changed_fields) for r in full.resources] == [(pic.id, [part])]
+
+
 def test_a_likeness_recalculation_leaves_the_picture_identical_to_its_snapshot(
     server,
 ):

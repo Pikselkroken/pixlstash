@@ -17,6 +17,7 @@ from sqlalchemy import (
     delete as sa_delete,
     inspect as sa_inspect,
     select as sa_select,
+    update as sa_update,
 )
 
 from pixlstash.db_models import (
@@ -1364,6 +1365,14 @@ class ResourceRestoreMixin:
                     session.execute(
                         sa_delete(child_model).where(child_model.picture_id.in_(chunk))
                     )
+            # The hook that keeps ``metadata_hash`` hashed the merged rows with
+            # their old dependents, and it does not see a bulk delete.
+            for chunk in chunked(valid_picture_ids):
+                session.execute(
+                    sa_update(Picture)
+                    .where(Picture.id.in_(chunk))
+                    .values(metadata_hash=None)
+                )
             session.flush()
         for face in snap_rows.get("faces", []):
             session.add(

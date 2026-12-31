@@ -30,6 +30,7 @@ from pixlstash.db_models import (
     Project,
     Tag,
 )
+from pixlstash.db_models.picture_project import PictureProjectMember
 from pixlstash.db_models.snapshot import Snapshot
 from pixlstash.pixl_logging import get_logger
 from pixlstash.services.scrapheap_service import (
@@ -53,6 +54,31 @@ from .schema_upgrade import (
 )
 
 logger = get_logger(__name__)
+
+# What a picture holds in tables of its own, as the metadata hash reads it.
+_PICTURE_PARTS = {
+    "tags": (Tag.picture_id, Tag.tag),
+    "faces": (
+        Face.picture_id,
+        Face.frame_index,
+        Face.face_index,
+        Face.bbox_,
+        Face.character_id,
+    ),
+    "sets": (PictureSetMember.picture_id, PictureSetMember.set_id),
+    "projects": (PictureProjectMember.picture_id, PictureProjectMember.project_id),
+}
+
+
+def _picture_parts(session: Session, picture_ids: list[int]) -> dict[str, set]:
+    """Return the rows of each of ``_PICTURE_PARTS`` that the pictures have."""
+    return {
+        part: {
+            tuple(row)
+            for row in session.exec(select(*cols).where(cols[0].in_(picture_ids)))
+        }
+        for part, cols in _PICTURE_PARTS.items()
+    }
 
 
 class PreviewMixin:
@@ -792,10 +818,10 @@ class PreviewMixin:
                     )
                 )
 
-        # Annotate shown reverts with a "tags" field where the tag sets differ,
-        # and a "(modified)" placeholder when the hash changed but no column /
-        # tag diff is visible (e.g. a face-only edit). Bounded to the shown set.
-        self._annotate_shown_revert_tags(snap_session, shown_reverts)
+        # Name the tags, faces, sets and projects that differ too, and put a
+        # "(modified)" placeholder where the hash changed but no difference is
+        # visible. Bounded to the shown set.
+        self._annotate_shown_reverts(snap_session, shown_reverts)
 
         missing_files = len(missing_ids)
         total_changed = (
@@ -846,13 +872,12 @@ class PreviewMixin:
             "permanently_deleted": permanently_deleted,
         }
 
-    def _annotate_shown_revert_tags(self, snap_session: Session, shown_reverts: list):
-        """Add a ``tags`` change marker (and a ``(modified)`` fallback) to the
-        shown revert previews.
+    def _annotate_shown_reverts(self, snap_session: Session, shown_reverts: list):
+        """Add the changed parts (and a ``(modified)`` fallback) to the shown
+        revert previews.
 
-        ``_diff_picture`` only compares Picture columns; tag changes (and
-        face-only changes, which still flip the metadata hash) wouldn't show.
-        Resolved here for just the shown set so it stays bounded by the cap.
+        ``_diff_picture`` only compares Picture columns. Resolved here for just
+        the shown set so it stays bounded by the cap.
 
         Args:
             snap_session: Read session on the snapshot.
@@ -860,30 +885,13 @@ class PreviewMixin:
         """
         if not shown_reverts:
             return
-        shown_ids = [pid for _, pid in shown_reverts]
-
-        snap_tag_sets: dict[int, set] = {}
-        for _pid, _tag in snap_session.exec(
-            select(Tag.picture_id, Tag.tag).where(Tag.picture_id.in_(shown_ids))
-        ).all():
-            snap_tag_sets.setdefault(_pid, set()).add(_tag)
-
-        def _load_live(session) -> dict:
-            d: dict[int, set] = {}
-            for _pid, _tag in session.exec(
-                select(Tag.picture_id, Tag.tag).where(Tag.picture_id.in_(shown_ids))
-            ).all():
-                d.setdefault(_pid, set()).add(_tag)
-            return d
-
-        live_tag_sets = self._vault.db.run_immediate_read_task(_load_live)
-
+        changed_parts = self._changed_picture_parts(
+            snap_session, [pid for _, pid in shown_reverts]
+        )
         for rp, pid in shown_reverts:
-            if snap_tag_sets.get(pid, set()) != live_tag_sets.get(pid, set()):
-                if "tags" not in rp.changed_fields:
-                    rp.changed_fields.append("tags")
+            rp.changed_fields.extend(changed_parts.get(pid, []))
             if not rp.changed_fields:
-                # Hash differs but nothing visible diffed (e.g. a face edit).
+                # Hash differs (or is missing) but nothing visible diffed.
                 rp.changed_fields.append("(modified)")
 
     def _compute_resource_preview(
@@ -955,7 +963,9 @@ class PreviewMixin:
                 dep_counts = self._picture_dependent_counts(snap_session, resource_id)
                 if exists_in_live:
                     changed.extend(
-                        self._diff_picture_dependents(snap_session, resource_id)
+                        self._changed_picture_parts(snap_session, [resource_id]).get(
+                            resource_id, []
+                        )
                     )
 
             preview.resources.append(
@@ -1084,35 +1094,26 @@ class PreviewMixin:
         ).one()
         return {"faces": face_count or 0, "tags": tag_count or 0}
 
-    def _diff_picture_dependents(
-        self, snap_session: Session, picture_id: int
-    ) -> list[str]:
-        """Return dependent types that differ between snapshot and live.
-
-        Compares the snapshot tag set against the live tag set for the given
-        picture.  Only ``"tags"`` is checked; face rows are system-derived and
-        not included in the diff.
+    def _changed_picture_parts(
+        self, snap_session: Session, picture_ids: list[int]
+    ) -> dict[int, list[str]]:
+        """Return which of ``_PICTURE_PARTS`` differ between snapshot and live.
 
         Args:
             snap_session: Read session on the snapshot.
-            picture_id: Picture primary key.
+            picture_ids: Pictures that exist in both.
 
         Returns:
-            List of changed dependent type names (e.g. ``["tags"]``).
+            The names of the parts that differ (e.g. ``["tags", "sets"]``) by
+            picture id. A picture with no difference has no entry.
         """
-        snap_tags = frozenset(
-            snap_session.exec(select(Tag.tag).where(Tag.picture_id == picture_id)).all()
-        )
-
-        def _get_live_tags(session) -> frozenset:
-            return frozenset(
-                session.exec(select(Tag.tag).where(Tag.picture_id == picture_id)).all()
-            )
-
-        live_tags = self._vault.db.run_immediate_read_task(_get_live_tags)
-        if snap_tags != live_tags:
-            return ["tags"]
-        return []
+        snap = _picture_parts(snap_session, picture_ids)
+        live = self._vault.db.run_immediate_read_task(_picture_parts, picture_ids)
+        changed: dict[int, list[str]] = {}
+        for part in _PICTURE_PARTS:
+            for pid in {row[0] for row in snap[part] ^ live[part]}:
+                changed.setdefault(pid, []).append(part)
+        return changed
 
     def _finalise_preview_summary(self, preview: RestorePreview) -> None:
         """Compute the summary dict on *preview* from its resources list.
