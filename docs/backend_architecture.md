@@ -15858,10 +15858,11 @@ replaced at the next start: `reconcile_on_startup` asks the plugin to
 `resume` a run whose job is on a live machine, then watches it as a live
 run. One that died before its job was made has its machine destroyed.
 While PixlStash runs, the poll loop does the same for a runner that dies
-(`TrainingService._resumed`), at most 3 times an hour. A signal is this
-computer shutting down, not the owner's Stop: once the job is on the machine
-the runner then ends and leaves the machine to the next one
-(`runner._leave`), as it does after a fault of its own.
+(`TrainingService._resumed`), at most 3 times an hour. A runner that will not
+start counts as one of the three and is tried again at the next poll, also at
+start-up. A signal is this computer shutting down, not the owner's Stop: once
+the job is on the machine the runner then ends and leaves the machine to the
+next one (`runner._leave`), as it does after a fault of its own.
 
 **The limit** is by cost or by time (`limit_kind`). By cost, the quote picks
 within `limit_usd`; by time, an estimate within `max_run_hours`. Either is

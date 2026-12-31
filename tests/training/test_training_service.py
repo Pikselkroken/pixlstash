@@ -1494,13 +1494,23 @@ def test_a_polling_run_keeps_its_lease_step_total_and_loss_live(hub, repo_dir):
     ]
 
 
-@pytest.mark.parametrize("deaths", [1, 9])
+@pytest.mark.parametrize(
+    "deaths, failure",
+    [
+        (1, None),
+        (9, None),
+        (2, OSError("no pid")),
+        (2, subprocess.TimeoutExpired("launcher", 60)),
+        (9, subprocess.TimeoutExpired("launcher", 60)),
+    ],
+)
 def test_a_run_that_goes_on_without_its_process_is_picked_up_again(
-    hub, repo_dir, deaths
+    hub, repo_dir, deaths, failure
 ):
     """A rented run whose runner dies is watched by a new one, a few times.
 
-    A runner that keeps dying is let go: the run is reconciled, which ends it.
+    A runner that keeps dying, or will not start, is let go: the run is
+    reconciled, which ends it.
     """
     from types import SimpleNamespace
 
@@ -1531,6 +1541,8 @@ def test_a_run_that_goes_on_without_its_process_is_picked_up_again(
 
         def resume(self, handle):
             self.runners += 1
+            if failure is not None and self.runners <= deaths:
+                raise failure
             handle.pid = 4000 + self.runners
             return True
 
@@ -1560,12 +1572,66 @@ def test_a_run_that_goes_on_without_its_process_is_picked_up_again(
 
     ended = service._poll_until_done(backend, handle, job["uuid"], lease)
 
-    if deaths == 1:
+    if deaths < 9:
         assert (ended.status, backend.reconciled) == ("completed", 0)
-        assert _job_status(hub, job["uuid"]).pid == 4002
+        assert _job_status(hub, job["uuid"]).pid == 4001 + deaths
     else:
         assert (ended.status, backend.reconciled) == ("error", 1)
         assert backend.runners == 1 + training_service_module._MAX_RESUMES
+
+
+def test_a_rented_run_is_watched_when_its_runner_will_not_start_at_start_up(
+    hub, repo_dir, monkeypatch
+):
+    """A failed first try leaves the run to its watcher, which tries again.
+
+    It was left ``running`` with nobody watching while its machine was billed.
+    """
+
+    class _Backend:
+        def handle_for(self, work_dir, job_id, name, pid, training_folder=None):
+            return AiToolkitPlugin.handle_for(
+                work_dir, job_id, name, pid, training_folder=training_folder
+            )
+
+        def is_alive(self, handle):
+            return False
+
+        def resume(self, handle):
+            raise subprocess.TimeoutExpired("launcher", 60)
+
+    service = _make_service(
+        hub,
+        repo_dir,
+        lease=StubLease(),
+        notify=_CapturingNotify(),
+        dataset_builder=_make_dataset_builder(),
+    )
+    monkeypatch.setattr(service, "_make_backend", lambda info: _Backend())
+    watched = []
+    monkeypatch.setattr(
+        service,
+        "_poll_and_finalize_reattached",
+        lambda backend, handle, info, lease: watched.append(info["uuid"]),
+    )
+    training_runs.create_run(
+        hub,
+        library_uuid=_LIBRARY_UUID,
+        uuid="rented",
+        name="rented",
+        set_id=_SET_ID,
+        character_id=None,
+        base_model="m",
+        trigger_word="t",
+        trainer=training_service_module.VastAiToolkitPlugin.name,
+    )
+    training_runs.update_run(
+        hub, "rented", status="running", pid=999_999_999, training_folder=repo_dir
+    )
+
+    service.reconcile_on_startup()
+
+    assert _poll_until(lambda: watched == ["rented"])
 
 
 def test_the_worker_leaves_another_librarys_runs_alone(hub, repo_dir):

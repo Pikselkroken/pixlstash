@@ -30,6 +30,7 @@ import json
 import os
 import re
 import shutil
+import subprocess
 import threading
 import time
 import uuid
@@ -915,11 +916,14 @@ class TrainingService:
             self._unreachable(info, exc)
             return
         handle = self._handle_for_job(backend, info)
-        if _rented(info) and not backend.is_alive(handle) and backend.resume(handle):
-            # Its machine trained on without PixlStash; a new runner picks
-            # it up and the run is watched as a live one from here (#4581).
-            self._update_job(info["uuid"], pid=handle.pid)
-        if backend.is_alive(handle):
+        # Its machine trained on without PixlStash; a new runner picks it up and
+        # the run is watched as a live one from here (#4581).
+        picked_up = (
+            _rented(info)
+            and not backend.is_alive(handle)
+            and self._resumed(backend, handle, info["uuid"], [])
+        )
+        if picked_up or backend.is_alive(handle):
             logger.info(
                 "reconcile: job %s still alive (pid=%s); re-attaching.",
                 info["uuid"],
@@ -1449,12 +1453,13 @@ class TrainingService:
         job_uuid: str,
         resumed_at: list[float],
     ) -> bool:
-        """Whether a run whose process just died is watched by a new one.
+        """Whether a run whose process died is still to be watched.
 
-        A rented run trains on without its runner (#4581), so it is picked up
-        here as at start-up. One that keeps dying is let go after
-        :data:`_MAX_RESUMES` in :data:`_RESUMES_WITHIN_S`; *resumed_at* holds
-        when it was picked up.
+        A rented run trains on without its runner (#4581), so a new one picks it
+        up. One that keeps dying is let go after :data:`_MAX_RESUMES` in
+        :data:`_RESUMES_WITHIN_S`; *resumed_at* holds when each was started. A
+        runner that would not start counts too, and the next poll tries again:
+        letting go ends the machine and what it trained.
         """
         now = time.monotonic()
         recent = [at for at in resumed_at if now - at < _RESUMES_WITHIN_S]
@@ -1468,9 +1473,10 @@ class TrainingService:
         try:
             if not backend.resume(handle):
                 return False
-        except OSError:
-            logger.exception("Job %s could not be picked up again.", job_uuid)
-            return False
+        except (OSError, subprocess.SubprocessError):
+            logger.exception("Job %s: no new process would start.", job_uuid)
+            resumed_at.append(now)
+            return True
         logger.warning(
             "Job %s: its process died; picked up again (pid=%s).", job_uuid, handle.pid
         )
