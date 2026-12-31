@@ -69,6 +69,7 @@ from pixlstash.utils.caption_file_utils import (
     sniff_caption,
 )
 from pixlstash.utils.image_processing.orientation import readable_exif
+from pixlstash.utils.image_processing.transparency import opaque_rgb
 from pixlstash.utils.library_layout import Facet
 from pixlstash.utils.media_files import (
     SUPPORTED_IMAGE_EXTS,
@@ -76,6 +77,7 @@ from pixlstash.utils.media_files import (
     is_hidden_entry,
     is_pixlstash_thumbnail,
     is_supported_media_file,
+    walk_storable,
 )
 from pixlstash.utils.path_utils import require_regular_file
 from pixlstash.utils.reference_folder_validator import (
@@ -500,11 +502,9 @@ class FolderStructureRead:
                 exc,
             )
 
-        # followlinks=False is load-bearing: a symlink loop under a
+        # Not following links is load-bearing: a symlink loop under a
         # caller-supplied path would otherwise walk forever.
-        for dirpath, dirnames, filenames in os.walk(
-            root, followlinks=False, onerror=on_error
-        ):
+        for dirpath, dirnames, filenames in walk_storable(root, onerror=on_error):
             self._checkpoint()
             kept = []
             for name in sorted(dirnames):
@@ -1443,7 +1443,7 @@ def _load_sample(path: str, decode: bool):
             if not decode:
                 return None, day
             img.draft("RGB", (_INFERENCE_MAX_SIDE, _INFERENCE_MAX_SIDE))
-            img = img.convert("RGB")
+            img = opaque_rgb(img)
             longest = max(img.size)
             if longest > _INFERENCE_MAX_SIDE:
                 scale = _INFERENCE_MAX_SIDE / longest

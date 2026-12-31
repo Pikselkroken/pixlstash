@@ -57,6 +57,7 @@ from pixlstash.hub.workflow_group_convert import (
     _core_strip_v2,
     _core_strip_v3,
     _core_strip_v4,
+    _rewrite_addresses,
     convert_card_state,
     dissolve_manual_groups,
     rederive_cores,
@@ -79,7 +80,10 @@ from pixlstash.services.workflow_identity import (
 from pixlstash.tasks.missing_saved_recipe_workflow_finder import (
     MissingSavedRecipeWorkflowFinder,
 )
-from pixlstash.tasks.saved_recipe_convert_task import _core_successor_map
+from pixlstash.tasks.saved_recipe_convert_task import (
+    _core_successor_map,
+    _onto_core_v2,
+)
 from pixlstash.tasks.workflow_card_backfill_finder import WorkflowCardBackfillFinder
 from pixlstash.tasks.workflow_card_backfill_task import FamilyReidentifyTask
 from pixlstash.utils.workflow_ids import WORKFLOW_TAG_KEY
@@ -101,6 +105,9 @@ SPEED_SHA = "5" * 64
 CHARACTER_LORA = "test-character.safetensors"
 OTHER_CHARACTER_LORA = "test-other-character.safetensors"
 SDXL = "sdxl_base.safetensors"
+PRIVATE_TEXT = "a very private portrait"
+# How the log names it.
+PRIVATE_SHOWN = f"text of {len(PRIVATE_TEXT)} characters"
 MANUAL = "a" * 32
 MANUAL_TWO = "b" * 32
 
@@ -244,6 +251,9 @@ def world(tmp_path):
                 (w.a1_key, w.sampler_a1, "steps", "30"),
                 (w.a1_key, w.sampler_a1, "cfg", "5"),
                 (w.a1_key, "no-such-label", "denoise", "0.4"),
+                (w.a1_key, "no-such-label", "text", PRIVATE_TEXT),
+                (w.s_key, w.sampler_s, "scheduler", "karras"),
+                (w.a1_key, w.sampler_a1, "scheduler", PRIVATE_TEXT),
                 (w.d_key, w.detailer, "guide_size", "512"),
             ],
         )
@@ -325,6 +335,7 @@ def _expected(w) -> dict:
                 # The cover's 8 over A1's 30.
                 (w.auto, core_steps, "8"),
                 (w.auto, core_cfg, "5"),
+                (w.auto, f"core:{w.core_sampler}/scheduler", "karras"),
                 # A stage node, kept by slot label: D is on the base topology.
                 (w.auto, f"{w.detailer}/guide_size", "512"),
                 # The cover's structural speed LoRA, at the strength it ran at.
@@ -365,7 +376,15 @@ def test_every_card_state_lands_on_its_workflow_and_a_rerun_changes_nothing(
     # nowhere in the new tables.
     assert "cover-sha" not in json.dumps(first)
     # The untranslatable default and the partial unstack are named in the log.
+    # Text can be a prompt, so it is named by its length: once for that label
+    # and once for the default the cover's own was kept over.
     assert "'0.4'" in caplog.text and "no-such-label" in caplog.text
+    assert f"no-such-label/text (value {PRIVATE_SHOWN})" in caplog.text
+    assert (
+        f"is text of 6 characters on card {world.s_key} and {PRIVATE_SHOWN}"
+        in caplog.text
+    )
+    assert PRIVATE_TEXT not in caplog.text
     assert f"cards ['{world.b1_key}'] were unstacked" in caplog.text
 
     _convert(world.hub)
@@ -919,7 +938,7 @@ def step_8(tmp_path):
                 (w.orphan_id, f"core:{orphan_labels['5']}/steps", "30"),
                 (w.orphan_id, f"core:{orphan_labels['5']}/cfg", "5"),
                 # The orphan is pruned and its topology is not the base: dropped.
-                (w.orphan_id, f"core:{orphan_labels['97']}/text", "left"),
+                (w.orphan_id, f"core:{orphan_labels['97']}/text", PRIVATE_TEXT),
                 # Seed variance is a stage now, on the base topology.
                 (w.sve_id, f"core:{sve_labels['94']}/strength", "0.5"),
                 (w.orphan_id, "lora:" + "5" * 64, "0.7"),
@@ -1000,7 +1019,8 @@ def test_step_8_moves_every_v1_workflow_and_its_state_onto_v2(step_8, caplog):
             (MANUAL_ID, "some-slot/steps", "4"),  # manual: untouched
         ]
     )
-    assert "'30'" in caplog.text and "'left'" in caplog.text
+    assert "'30'" in caplog.text and PRIVATE_SHOWN in caplog.text
+    assert PRIVATE_TEXT not in caplog.text
     assert rows["workflow_group_pins"] == sorted(
         [(flux, json.dumps([steps, cfg])), (qwen, json.dumps([steps]))]
     )
@@ -1942,6 +1962,34 @@ def test_a_split_gives_every_heir_the_gpu_peaks_and_the_run_alone_flag(tmp_path)
         hub.close()
 
 
+def test_a_default_that_gives_way_to_another_is_logged_without_its_text(
+    tmp_path, caplog
+):
+    """Two addresses of one workflow that land on one, and a default the heir
+    has its own of. The value that loses may be a prompt."""
+    hub = HubDatabase(str(tmp_path / "hub.db"))
+    try:
+        with hub.transaction() as conn:
+            conn.executemany(
+                "INSERT INTO workflow_group_default (workflow_id, address, value) "
+                "VALUES (?, ?, ?)",
+                [
+                    ("auto:old", "core:a/text", PRIVATE_TEXT),
+                    ("auto:old", "core:b/text", PRIVATE_TEXT),
+                    ("auto:heir", "core:c/text", "x"),
+                ],
+            )
+            _rewrite_addresses(conn, "auto:old", {"a": "c", "b": "c"}, {})
+            assert "lands on an address another row" in caplog.text
+            assert PRIVATE_SHOWN in caplog.text and PRIVATE_TEXT not in caplog.text
+            caplog.clear()
+            _carry_group_state(conn, "auto:old", "auto:heir")
+        assert "not carried to auto:heir" in caplog.text
+        assert PRIVATE_SHOWN in caplog.text and PRIVATE_TEXT not in caplog.text
+    finally:
+        hub.close()
+
+
 def test_a_carry_contained_in_longer_notes_is_still_written(tmp_path):
     """Only an exact repeat is dropped: "Also named: Foo" is not "...: Foo bar"."""
     hub = HubDatabase(str(tmp_path / "hub.db"))
@@ -2015,7 +2063,9 @@ _OBJECT_INFO = {
 }
 
 
-def test_a_recipe_saved_on_a_checkpoint_b_card_still_runs_on_b(run_env, monkeypatch):
+def test_a_recipe_saved_on_a_checkpoint_b_card_still_runs_on_b(
+    run_env, monkeypatch, caplog
+):
     server = run_env.server
     library = server.vault.library_uuid
     second_a = make_graph(ckpt="sdxl_a.safetensors")
@@ -2059,7 +2109,7 @@ def test_a_recipe_saved_on_a_checkpoint_b_card_still_runs_on_b(run_env, monkeypa
             name="on b",
             workflow_key=b_key,
             prompt="a cat",
-            overrides=json.dumps({f"{sampler}/steps": 12}),
+            overrides=json.dumps({f"{sampler}/steps": 12, "gone/text": PRIVATE_TEXT}),
         )
         session.add(recipe)
         session.commit()
@@ -2080,7 +2130,12 @@ def test_a_recipe_saved_on_a_checkpoint_b_card_still_runs_on_b(run_env, monkeypa
     )
     core = _labels(server.hub, b_run, "1")[1]
     assert stored.workflow_id.startswith("auto:")
-    assert json.loads(stored.overrides) == {f"core:{core_sampler}/steps": 12}
+    assert json.loads(stored.overrides) == {
+        f"core:{core_sampler}/steps": 12,
+        "gone/text": PRIVATE_TEXT,
+    }
+    assert f"override gone/text = {PRIVATE_SHOWN} names no node" in caplog.text
+    assert PRIVATE_TEXT not in caplog.text
     assert json.loads(stored.models) == [
         {"address": f"core:{core}/ckpt_name", "filename": "sdxl_b.safetensors"}
     ]
@@ -2424,6 +2479,28 @@ def test_a_recipe_on_a_v1_workflow_is_refiled_onto_v2_with_its_addresses(run_env
         lambda session: (session.exec(delete(SavedRecipe)), session.commit()),
         priority=DBPriority.IMMEDIATE,
     )
+
+
+def test_an_override_on_a_removed_node_is_logged_without_its_text(caplog):
+    """It may be a prompt. The recipe keeps it, and a model is still named."""
+    overrides = {"core:gone/text": PRIVATE_TEXT, "core:gone/steps": 12}
+    models = json.dumps([{"address": "core:gone/ckpt_name", "filename": SDXL}])
+    update = _onto_core_v2(
+        7,
+        "auto:old",
+        None,
+        "auto:new",
+        overrides,
+        json.dumps(overrides),
+        models,
+        {"gone": None},
+        {},
+    )
+    assert json.loads(update["overrides"]) == overrides
+    assert f"override core:gone/text = {PRIVATE_SHOWN} names a node" in caplog.text
+    assert "override core:gone/steps = 12 names a node" in caplog.text
+    assert f"model core:gone/ckpt_name = '{SDXL}' names a node" in caplog.text
+    assert PRIVATE_TEXT not in caplog.text
 
 
 def test_a_refiled_recipe_keeps_a_stage_address_on_this_librarys_base(run_env):

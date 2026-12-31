@@ -449,6 +449,41 @@ it("exports only the matches of a search narrowed to In text", async () => {
   expect(params.get("query")).toBeNull();
 });
 
+// Members picked from an expanded stack are sent by id and each is exported, in
+// a selection of the whole view too. The view's own query takes a stack's cover
+// alone, so it goes out only while no stack shows more than that.
+describe("pictures picked from an expanded stack", () => {
+  const open = [
+    { id: 1, stack_id: 7, stack_count: 3 },
+    { id: 2, stack_id: 7, stack_count: 3 },
+    { id: 3, stack_id: 7, stack_count: 3 },
+    { id: 4, stack_id: null },
+  ];
+  const closed = [open[0], open[3]];
+
+  it.each([
+    ["some members", open, [2, 3], { covers: 2, all: 3 }, ["2", "3"]],
+    ["the whole view", open, [1, 2, 3, 4], { covers: 4, all: 4 }, ["1", "2", "3", "4"]],
+    ["a whole view with the stack closed", closed, [1, 4], { covers: 2, all: 4 }, null],
+    // The rows still to come are in the view's query and not in the selection.
+    ["a whole view still loading", [...open, { id: null }], [1, 2, 3, 4], { covers: 2, all: 4 }, null],
+  ])("exports what the panel counts: %s", async (_name, rows, picked, count, ids) => {
+    await mountGrid();
+    wrapper.vm.allGridImages = rows;
+    wrapper.vm.selectedImageIds = picked;
+    exportStatus.mockResolvedValue(kinds[0].completed(1));
+
+    expect(wrapper.vm.getExportCount().selectedCount).toEqual(count);
+    await wrapper.vm.exportCurrentViewToZip({});
+
+    const isExport = ([url]) => /^\/pictures\/export(\?|$)/.test(String(url));
+    expect(apiPost.mock.calls.filter(isExport).map(([, body]) => body)).toEqual(
+      ids ? [{ picture_ids: ids }] : [],
+    );
+    expect(apiGet.mock.calls.filter(isExport)).toHaveLength(ids ? 0 : 1);
+  });
+});
+
 it("exports a selection to a folder naming its ids in the body", async () => {
   await mountGrid();
   wrapper.vm.selectedImageIds = [2];

@@ -69,6 +69,18 @@ class OperationPicturesResponse(BaseModel):
     picture_ids: list[int]
 
 
+class UndoSkippedPart(BaseModel):
+    """One kind of part an undo or redo had nothing left to write to."""
+
+    # ``picture`` (deleted for good), ``face`` (no longer exists), or ``set``,
+    # ``project``, ``person`` or ``pending`` (the target was deleted since).
+    kind: str
+    # How many pictures or faces of this kind were skipped.
+    count: int
+    # The deleted sets, projects or people they named; empty for the first two.
+    target_ids: list[int] = []
+
+
 class UndoResultResponse(BaseModel):
     """Which operations were reverted (or replayed) and what they touched."""
 
@@ -82,6 +94,12 @@ class UndoResultResponse(BaseModel):
     # OUT of it. Both are empty for a pure metadata undo.
     scrapheaped_picture_ids: list[int] = []
     restored_picture_ids: list[int] = []
+    # One entry per kind of part with nothing left to write to: a set,
+    # project or person deleted since, or a picture deleted for good. The
+    # restore applies the rest. ``nothing_applied`` is true when that left no
+    # picture changed.
+    skipped: list[UndoSkippedPart] = []
+    nothing_applied: bool = False
 
 
 class UndoRequest(BaseModel):
@@ -89,6 +107,13 @@ class UndoRequest(BaseModel):
 
     # Undo this specific operation instead of the newest reversible one. Its
     # whole batch goes with it - a bulk action is one undoable unit.
+    operation_id: Optional[int] = None
+
+
+class RedoRequest(BaseModel):
+    """Optional body for ``POST /operations/redo``."""
+
+    # The step the caller expects to redo. Refused when another one is next.
     operation_id: Optional[int] = None
 
 
@@ -268,14 +293,18 @@ def create_router(server) -> APIRouter:
             "Restores the recorded *after* state of the most recently undone "
             "operation (and its whole batch). Recording any new operation "
             "invalidates the redo stack, so redo only ever replays onto the "
-            "history it was undone from. 409 when there is nothing to redo."
+            "history it was undone from. 409 when there is nothing to redo, or "
+            "when the body's ``operation_id`` names a step that is not the next "
+            "one to redo."
         ),
         response_model=UndoResultResponse,
     )
-    def redo_operation(request: Request):
+    def redo_operation(request: Request, payload: RedoRequest | None = None):
         try:
             return operation_log_service.redo(
-                server.vault, origin_client_id=_origin(request)
+                server.vault,
+                origin_client_id=_origin(request),
+                operation_id=(payload.operation_id if payload else None),
             )
         except OperationLogError as exc:
             raise HTTPException(status_code=409, detail=exc.detail)
