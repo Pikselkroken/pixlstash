@@ -39,6 +39,7 @@ import gc
 import psutil
 import tracemalloc
 import collections
+import concurrent.futures
 
 import pytest
 from PIL import Image
@@ -338,7 +339,9 @@ def clean_library(request, server, client):
     vault = server.vault
     planner, runner = vault._work_planner, vault._task_runner
     if planner is not None:
-        planner.stop()
+        # Handing over a tag task waits for its model, which took 15-20 s on a
+        # CPU runner.
+        assert planner.stop(timeout_s=120), "the planner is still handing over a task"
     if runner is not None:
         runner.stop()
 
@@ -2604,16 +2607,16 @@ def test_semantic_search(server, client, request):
         for pid in picture_ids
     ]
 
-    for future in description_futures:
-        future.result(timeout=120)
-
-    for future in tag_futures:
-        future.result(timeout=120)
-
-    # Wait for all text embeddings to be processed (futures refreshed post-association)
-    for future in embeddings_futures:
-        result_id = future.result(timeout=80)
-        logging.debug(f"Text embedding processed for picture ID: {result_id}")
+    # No caption starts before every picture has its faces and tags, so a limit
+    # per stage measures how fast the runner is. Fail when nothing finishes.
+    pending = {*description_futures, *tag_futures, *embeddings_futures}
+    while pending:
+        done, pending = concurrent.futures.wait(
+            pending, timeout=120, return_when=concurrent.futures.FIRST_COMPLETED
+        )
+        assert done, f"no picture was processed for 120 s; {len(pending)} results due"
+        for future in done:
+            future.result()
 
     def wait_for_semantic_ready(timeout_s=80, poll_interval=0.5):
         start = time.time()
