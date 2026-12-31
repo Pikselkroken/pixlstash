@@ -495,11 +495,11 @@ def retag_face_crops(vault: "Vault", dry_run: bool = False) -> list[int]:
     Narrower than :func:`reset_pictures_tags` on purpose: that deletes every
     Tag row of unknown origin, and a tag added by hand before ``Tag.source``
     existed has no ledger row to bring it back, so a library-wide reset would
-    lose them. Here
-    only the crop-owned tags (and their non-human predictions) go, and a crop
-    tag a human confirmed stays. The tagger never deletes a tag it did not
-    write, so everything else survives and the retag sentinel makes the
-    background tagger add what the crop now finds.
+    lose them. Here only the crop-owned tags (and their non-human predictions)
+    go. A crop tag a human confirmed stays, and so does one a person added, such
+    as a tag read from a caption file (it has no ledger row). The tagger never
+    deletes a tag it did not write, so everything else survives and the retag
+    sentinel makes the background tagger add what the crop now finds.
 
     Skips soft-deleted pictures and pictures frozen by a locked set. Commits
     per chunk so a large library does not hold the writer for the whole run.
@@ -561,7 +561,10 @@ def retag_face_crops(vault: "Vault", dry_run: bool = False) -> list[int]:
             for row in session.exec(
                 select(Tag).where(Tag.picture_id.in_(chunk), Tag.tag.in_(crop_tags))
             ).all():
-                if (row.picture_id, row.tag) not in human_pos:
+                if (
+                    row.source != TAG_SOURCE_HUMAN
+                    and (row.picture_id, row.tag) not in human_pos
+                ):
                     session.delete(row)
             # A picture already waiting on the tagger keeps its sentinel (and
             # the engine it names); a second one would break the

@@ -85,13 +85,14 @@ def _clear_tags_in_session(
     """Remove the filter-implied tags and record a NEG per removed tag. No commit."""
     removed: list[tuple[int, str, str | None]] = []
     for chunk in chunked(list(picture_ids)):
-        faced = set(
-            session.exec(
-                select(Face.picture_id).where(
-                    Face.picture_id.in_(chunk), Face.face_index != -1
-                )
-            ).all()
-        )
+        checked: set[int] = set()
+        faced: set[int] = set()
+        for pid, face_index in session.exec(
+            select(Face.picture_id, Face.face_index).where(Face.picture_id.in_(chunk))
+        ).all():
+            checked.add(pid)
+            if face_index != -1:
+                faced.add(pid)
         tags_by_pic: dict[int, list[Tag]] = defaultdict(list)
         for tag_row in session.exec(select(Tag).where(Tag.picture_id.in_(chunk))).all():
             tags_by_pic[tag_row.picture_id].append(tag_row)
@@ -103,6 +104,10 @@ def _clear_tags_in_session(
         )
 
         for pid in chunk:
+            if pid not in checked:
+                # Not checked for faces yet, so nothing says its tags are wrong. The
+                # grid filters leave it out for the same reason.
+                continue
             rows = tags_by_pic.get(pid, [])
             strip = tags_to_clear(
                 filters,

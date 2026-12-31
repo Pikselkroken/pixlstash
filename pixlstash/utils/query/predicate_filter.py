@@ -247,10 +247,12 @@ _HAS_REAL_FACE_SQL = (
     "AND face.face_index != -1)"
 )
 
-# The shared no-real-face test (only sentinel faces, ``face_index == -1``).
+# The shared no-real-face test (only sentinel faces, ``face_index == -1``). A
+# picture with no face row at all has not been checked for faces yet, so it does
+# not match: its face tags may well be right.
 _NO_REAL_FACE_SQL = (
-    "NOT EXISTS (SELECT 1 FROM face WHERE face.picture_id = picture.id "
-    "AND face.face_index != -1)"
+    "(EXISTS (SELECT 1 FROM face WHERE face.picture_id = picture.id) "
+    f"AND NOT {_HAS_REAL_FACE_SQL})"
 )
 
 
