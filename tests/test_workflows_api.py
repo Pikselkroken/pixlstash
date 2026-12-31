@@ -7474,6 +7474,57 @@ def test_two_imports_of_one_graph_are_two_workflows(
     assert (cards[first]["name"], cards[second]["name"]) == ("editor", "editor-copy")
 
 
+def test_a_workflow_with_a_cut_character_is_listed_and_run_like_any_other(
+    workflow_env, converting
+):
+    """Half an emoji, from a tool that cut a text in the middle of one.
+
+    JSON can carry it and no answer can: wrong if the list, or a run of the
+    workflow, is a 500.
+    """
+    owner = workflow_env.owner
+
+    def send(method, path, **body):
+        # As a browser sends it: the half escaped.
+        r = owner.request(
+            method,
+            f"{API}{path}",
+            content=json.dumps(body),
+            headers={"content-type": "application/json"},
+        )
+        assert r.status_code == 200, r.text
+        return r.json()
+
+    graph = json.loads(json.dumps(_EDITOR_CONVERTED))
+    graph["1"]["inputs"]["unet_name"] = "cat \ud83d.safetensors"
+    graph["1"]["_meta"] = {"title": "cat \ud83d"}
+    editor = json.loads(json.dumps(_EDITOR_WORKFLOW))
+    editor["nodes"][0]["title"] = "cat \ud83d"
+
+    imported = send("POST", "/comfyui/workflows/import", name="cut", workflow=graph)
+    converted = send(
+        "POST", "/comfyui/workflows/convert", name="ui", workflow=editor, output=graph
+    )
+    saved = send(
+        "POST", "/comfyui/workflows/import", name="saved", workflow=_EDITOR_CONVERTED
+    )
+    graph["3"]["inputs"]["filename_prefix"] = "cat \ud83d"
+    path = f"/workflows/{saved['workflow_id']}/graph"
+    saved = send("PUT", path, workflow=graph, editor=editor)
+
+    ids = [stored["workflow_id"] for stored in (imported, converted, saved)]
+    assert set(ids) <= set(_by_key(_cards(owner)))
+    for workflow_id in ids:
+        assert owner.get(f"{API}/workflows/{workflow_id}").status_code == 200
+        assert owner.get(f"{API}/workflows/{workflow_id}/export").status_code == 200
+        opened = owner.get(f"{API}/workflows/{workflow_id}/graph")
+        assert opened.status_code == 200, opened.text
+        if workflow_id != imported["workflow_id"]:
+            layout = opened.json()["editor"]
+            assert layout["nodes"][0]["title"] == "cat \ufffd"
+        send("POST", "/workflows/run/preflight", workflow_id=workflow_id)
+
+
 def test_a_loader_this_build_does_not_know_leaves_the_row_silent(
     workflow_env, tmp_path, monkeypatch
 ):

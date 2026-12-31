@@ -226,6 +226,30 @@ class TestAdapters:
 
         assert next(iter(models(hub).values()))["display_name"] == "Clementine"
 
+    @pytest.mark.parametrize(
+        "metadata, name",
+        [
+            ({"ss_output_name": "Cat \ud83d"}, "Cat \ufffd"),
+            ({"ss_output_name": "Cat", "ss_tag_frequency": "[" * 40_000}, "Cat"),
+        ],
+        ids=["half-an-emoji", "nested-too-deep"],
+    )
+    def test_one_odd_file_does_not_keep_the_rest_off_the_shelf(
+        self, hub, scanner, tmp_path, metadata, name
+    ):
+        """Wrong if the scan stops at the file: the ones after it are not shelved."""
+        folder = tmp_path / "loras"
+        folder.mkdir()
+        tensors = {"blocks.0.lora_A.weight": tensor_entry([8, 16])}
+        write_safetensors(folder / "a_odd.safetensors", tensors, metadata)
+        write_adapter(folder / "b_good.safetensors", name="Dog")
+        folder_id = register_folder(hub, folder)
+
+        scanner.scan_folder(folder_id, str(folder), "user")
+
+        assert set(located(hub)) == {"a_odd.safetensors", "b_good.safetensors"}
+        assert {m["display_name"] for m in models(hub).values()} == {name, "Dog"}
+
     def test_only_safetensors_files_are_considered(self, hub, scanner, tmp_path):
         folder = tmp_path / "loras"
         folder.mkdir()

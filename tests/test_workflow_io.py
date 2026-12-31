@@ -66,6 +66,7 @@ from pixlstash.utils.comfyui_utilities import (
     rewritten_prompt_input,
 )
 from pixlstash.utils.workflow_ids import WORKFLOW_TAG_KEY, stamp_workflow_id
+from pixlstash.utils.serialization_utils import loads_storable, storable
 from tests.utils import named_pipe
 
 BUILT_IN = (
@@ -1563,6 +1564,50 @@ def test_an_unfileable_or_too_deep_import_is_handled(import_route):
     assert refused.value.status_code == 400
     assert refused.value.detail == "Workflow JSON nests too deeply"
     assert [name for name, _o, _d in _manual(hub).values()] == ["odd"]
+
+
+@pytest.mark.parametrize(
+    "document, kept",
+    [
+        ({"a": "cat"}, {"a": "cat"}),
+        # A whole emoji, however it is written, is left as it is.
+        (r'{"a": "\ud83d\ude00 \u00e9"}', {"a": "\U0001f600 \u00e9"}),
+        # Escaped text that only looks like half of one.
+        (r'{"a": "\\ud83d"}', {"a": r"\ud83d"}),
+        (r'{"a": "cat \ud83d"}', {"a": "cat \ufffd"}),
+        (r'{"\ude00": ["\ud83d!"]}', {"\ufffd": ["\ufffd!"]}),
+        (r'["\ude00\ud83d", 1, 2.5, null, true]', ["\ufffd\ufffd", 1, 2.5, None, True]),
+    ],
+)
+def test_only_half_a_character_is_replaced(document, kept):
+    text = document if isinstance(document, str) else json.dumps(document)
+    assert loads_storable(text) == kept
+    assert storable(json.loads(text)) == kept
+    json.dumps(kept, ensure_ascii=False).encode("utf-8")
+
+
+def test_a_workflow_with_a_cut_character_is_imported_and_can_be_stored(import_route):
+    """By the inbox, which has to know its own file again, and by the route."""
+    call, _user_dir, _built_in, hub = import_route
+    cut, kept = _t2i_graph(), _t2i_graph()
+    cut["2"]["inputs"]["text"] = "a cat \ud83d"
+    kept["2"]["inputs"]["text"] = "a cat \ufffd"
+
+    call.inbox.mkdir()
+    (call.inbox / "cut.json").write_text(json.dumps(cut), encoding="utf-8")
+    assert workflow_inbox.reconcile(str(call.inbox), call.store) == 1
+    assert workflow_inbox.reconcile(str(call.inbox), call.store) == 0
+    ((stored, (_name, _origin, document)),) = _manual(hub).items()
+    assert document == kept
+
+    assert _refused(call, name="again", workflow=cut)["workflow_id"] == stored
+    cut["2"]["inputs"]["text"] = "a dog \ud83d"
+    imported = call(name="dog", workflow=cut)["workflow_id"]
+    assert _manual(hub)[imported][2]["2"]["inputs"]["text"] == "a dog \ufffd"
+
+    # Deleting it takes its inbox file along, or the next start imports it again.
+    call.delete_workflow(stored)
+    assert _inbox_names(call) == []
 
 
 @pytest.mark.parametrize(

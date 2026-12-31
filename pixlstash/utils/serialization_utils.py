@@ -1,6 +1,9 @@
 import base64
 import json
+import re
 from datetime import date, datetime
+from typing import Any
+
 from sqlmodel import SQLModel
 
 # Add import for SQLAlchemy CollectionAdapter
@@ -8,6 +11,49 @@ try:
     from sqlalchemy.orm.collections import CollectionAdapter
 except ImportError:
     CollectionAdapter = None
+
+# An escaped UTF-16 surrogate, which may or may not have its other half beside it.
+_ESCAPED_SURROGATE_RE = re.compile(r"\\u[dD][89a-fA-F]")
+
+
+def storable(document: Any) -> Any:
+    """*document* with each half of a cut character replaced by U+FFFD.
+
+    A JSON escape can spell half of a surrogate pair, which is what a cut emoji
+    or a file name that is not UTF-8 leaves, and ``json.loads`` keeps it. SQLite,
+    a hash and a JSON answer all refuse a string that holds one. JavaScript's
+    ``toWellFormed`` replaces them the same way.
+
+    Args:
+        document: What ``json.loads`` returned. Returned as it is when no
+            string in it is cut.
+
+    Raises:
+        RecursionError: It nests too deeply to write.
+    """
+    plain = json.dumps(document, ensure_ascii=False)
+    try:
+        plain.encode("utf-8")
+    except UnicodeEncodeError:
+        # UTF-16 joins two halves that belong together, so a whole emoji stays.
+        whole = plain.encode("utf-16", "surrogatepass").decode("utf-16", "replace")
+        return json.loads(whole)
+    return document
+
+
+def loads_storable(text: str) -> Any:
+    """``json.loads`` for a file somebody else wrote: see :func:`storable`.
+
+    Args:
+        text: The JSON, itself decoded from valid UTF-8, so only an escape can
+            spell half a character.
+
+    Raises:
+        ValueError: The text is not JSON.
+        RecursionError: It nests too deeply to read.
+    """
+    document = json.loads(text)
+    return storable(document) if _ESCAPED_SURROGATE_RE.search(text) else document
 
 
 def safe_model_dict(obj) -> dict:

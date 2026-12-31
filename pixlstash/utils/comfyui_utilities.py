@@ -6,7 +6,6 @@ component and are used both in API endpoint responses and internally by the
 picture tagger when building text embeddings from ComfyUI generation data.
 """
 
-import json
 import math
 import re
 from functools import lru_cache
@@ -29,6 +28,7 @@ from pixlstash.services.workflow_hash import (
     SHELF_ID_FIELD,
     is_link,
 )
+from pixlstash.utils.serialization_utils import loads_storable
 
 logger = get_logger(__name__)
 
@@ -1334,8 +1334,8 @@ def _workflow_candidate(value: Any) -> dict | None:
             trimmed.startswith("[") and trimmed.endswith("]")
         ):
             try:
-                return json.loads(trimmed)
-            except (json.JSONDecodeError, ValueError):
+                return loads_storable(trimmed)
+            except (ValueError, RecursionError):
                 return None
         return None
     if isinstance(value, dict):

@@ -20,6 +20,7 @@ These tests pin both directions:
 
 from datetime import datetime, timezone
 import io
+import json
 import os
 import tempfile
 import time
@@ -28,6 +29,7 @@ from types import SimpleNamespace
 import pytest
 from fastapi.testclient import TestClient
 from PIL import Image
+from PIL.PngImagePlugin import PngInfo
 from sqlalchemy import update
 from sqlmodel import select
 
@@ -254,6 +256,35 @@ def test_new_file_still_imports_next_to_a_scrapheaped_match(owner_server):
     assert status["failed_count"] == 0, status
     assert _row_count(srv) == 2, "The new file must still become a picture"
     assert len(_picture_ids(srv, deleted=False)) == 2
+
+
+@pytest.mark.parametrize(
+    "import_files", [_staging_import, _one_shot_import], ids=["staged", "one-shot"]
+)
+def test_a_cut_character_in_one_prompt_does_not_fail_the_import(
+    owner_server, import_files
+):
+    """The prompt holds half an emoji, which JSON can escape and SQLite refuses.
+
+    Wrong if the picture beside it is not imported.
+    """
+    srv, client = owner_server
+    files = []
+    for color, text in ((60, "a cat \ud83d"), (90, "a cat")):
+        info = PngInfo()
+        info.add_text(
+            "prompt",
+            json.dumps(
+                {"1": {"class_type": "CLIPTextEncode", "inputs": {"text": text}}}
+            ),
+        )
+        buffer = io.BytesIO()
+        Image.new("RGB", (64, 64), (color, 9, 9)).save(buffer, "PNG", pnginfo=info)
+        files.append((f"{color}.png", buffer.getvalue()))
+
+    import_files(client, files)
+
+    assert _row_count(srv) == 2
 
 
 def test_buckets_are_disjoint_and_sum_to_the_file_total(owner_server):

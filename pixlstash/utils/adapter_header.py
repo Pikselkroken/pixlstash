@@ -40,6 +40,7 @@ from typing import Optional
 
 from pixlstash.pixl_logging import get_logger
 from pixlstash.utils.path_utils import require_regular_file
+from pixlstash.utils.serialization_utils import loads_storable
 
 logger = get_logger(__name__)
 
@@ -351,11 +352,11 @@ def read_safetensors_header(path: str) -> Optional[dict]:
                 len(raw),
             )
             return None
-        header = json.loads(raw)
+        header = loads_storable(raw.decode("utf-8"))
     except (OSError, struct.error) as exc:
         logger.warning("Could not read safetensors header from %s: %s", path, exc)
         return None
-    except (ValueError, UnicodeDecodeError) as exc:
+    except (ValueError, RecursionError) as exc:
         logger.warning(
             "safetensors header in %s is not valid JSON: %s. Treating the file "
             "as undescribed rather than rejecting it.",
@@ -732,8 +733,8 @@ def _trigger_words_from_tag_frequency(raw) -> list[str]:
     """
     if isinstance(raw, str):
         try:
-            raw = json.loads(raw)
-        except ValueError as exc:
+            raw = loads_storable(raw)
+        except (ValueError, RecursionError) as exc:
             logger.warning("ss_tag_frequency is not valid JSON (%s); ignoring.", exc)
             return []
     if not isinstance(raw, dict):
@@ -766,8 +767,8 @@ def _decode_json_object(raw, label: str) -> dict:
         return raw
     if isinstance(raw, str):
         try:
-            decoded = json.loads(raw)
-        except ValueError as exc:
+            decoded = loads_storable(raw)
+        except (ValueError, RecursionError) as exc:
             logger.warning(
                 "Metadata key %r is not valid JSON (%s); ignoring.", label, exc
             )

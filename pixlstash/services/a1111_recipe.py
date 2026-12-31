@@ -70,6 +70,7 @@ from pixlstash.services.workflow_hash import (
     normalized_filename,
     structural_widget_value,
 )
+from pixlstash.utils.serialization_utils import loads_storable
 
 logger = get_logger(__name__)
 
@@ -277,7 +278,7 @@ def _parse_fields(line: str) -> Optional[dict[str, str]]:
     for key, value in _PARAM_RE.findall(line):
         if len(value) > 1 and value[0] == '"' and value[-1] == '"':
             try:
-                value = json.loads(value)
+                value = loads_storable(value)
             except json.JSONDecodeError as exc:
                 logger.debug("Kept A1111 field %r quoted: %s", key, exc)
         fields.setdefault(key, value.strip() if isinstance(value, str) else str(value))

@@ -95,6 +95,7 @@ from pixlstash.utils.known_base_models import (
     modality_of,
     rank,
 )
+from pixlstash.utils.serialization_utils import loads_storable
 from pixlstash.utils.sql_chunking import chunked
 from pixlstash.utils.workflow_ids import MANUAL_PREFIX
 
@@ -498,7 +499,7 @@ def decode_trigger_words(raw: Optional[str]) -> list[str]:
     if not raw:
         return []
     try:
-        decoded = json.loads(raw)
+        decoded = loads_storable(raw)
     except ValueError:
         logger.warning(
             "model.trigger_words is not JSON (%r); serving it as one word.", raw

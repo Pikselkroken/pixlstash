@@ -1478,6 +1478,23 @@ def _add_model(shelf_env, file_kind, filename, sha256, **columns) -> int:
         ).lastrowid
 
 
+def test_a_trigger_word_stored_with_half_an_emoji_does_not_break_the_lists(shelf_env):
+    """An older scan stored one, still escaped. Wrong if a whole list is a 500."""
+    ids = shelf_env.model_ids
+    cut = [ids["alice.safetensors"], ids["base_xl.safetensors"]]
+    with shelf_env.server.hub.transaction() as conn:
+        conn.executemany(
+            "UPDATE model SET trigger_words = ? WHERE id = ?",
+            [(r'["cat \ud83d", "ok"]', model_id) for model_id in cut],
+        )
+
+    r = shelf_env.owner.get(f"{API}/adapters")
+    assert r.status_code == 200, r.text
+    rows = {row["filename"]: row for row in r.json()["adapters"]}
+    assert rows["alice.safetensors"]["trigger_words"] == ["cat \ufffd", "ok"]
+    assert shelf_env.owner.get(f"{API}/checkpoints").status_code == 200
+
+
 def test_hand_made_set_routes_answer_the_owner_and_refuse_tokens(shelf_env):
     """Both directions on every set mutator, each against a route that exists."""
     ids = shelf_env.model_ids
