@@ -245,9 +245,9 @@ def test_a_clip_shorter_than_it_says_is_searched_to_its_end_once(tmp_path, monke
     searched = []
     real = VideoUtils.frame_at
 
-    def counted(cap, target_ms):
+    def counted(cap, file_path, target_ms, **options):
         searched.append(target_ms)
-        return real(cap, target_ms)
+        return real(cap, file_path, target_ms, **options)
 
     monkeypatch.setattr(VideoUtils, "frame_at", counted)
     frames = VideoUtils.extract_storyboard_frames(clip, STORYBOARD_FRAMES)
