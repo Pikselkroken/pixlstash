@@ -1401,7 +1401,7 @@ function exportProject(project) {
 }
 
 function openProjectEditor(project) {
-  projectEditorProject.value = project;
+  projectEditorProject.value = entityLists.currentRow("projects", project);
   projectEditorOpen.value = true;
 }
 
@@ -1463,6 +1463,11 @@ const sortedCharacters = computed(() => {
       a.name.localeCompare(b.name, undefined, { sensitivity: "base" }),
     );
 });
+
+// Until the people list is read, an empty list says nothing about the
+// library. The likeness-sort checks below wait for it, so a sort set before
+// it arrives (the second display's, from its URL) is not dropped.
+const charactersLoaded = computed(() => entityLists.has("characters"));
 
 const selectedCharacterObj = computed(() => {
   if (
@@ -1814,7 +1819,7 @@ const sortModel = computed({
 let characterCreatedHandler = null;
 
 function openCharacterEditor(char = null) {
-  characterEditorCharacter.value = char;
+  characterEditorCharacter.value = entityLists.currentRow("characters", char);
   characterEditorOpen.value = true;
 }
 
@@ -1826,7 +1831,7 @@ function closeCharacterEditor() {
 
 // --- Picture Set Editor ---
 function openSetEditor(set = null) {
-  setEditorSet.value = set;
+  setEditorSet.value = entityLists.currentRow("sets", set);
   setEditorOpen.value = true;
 }
 
@@ -2413,7 +2418,7 @@ function openSidebarCtxMenu(type, item, event) {
     return;
   }
   if (type === "character") {
-    sidebarCtxCharacter.value = item;
+    sidebarCtxCharacter.value = entityLists.currentRow("characters", item);
     sidebarCtxCharacterEl = event?.currentTarget ?? null;
     sidebarCtxSet.value = null;
     sidebarCtxProject.value = null;
@@ -2432,13 +2437,13 @@ function openSidebarCtxMenu(type, item, event) {
     sidebarCtxDeleteIds.value = [];
     if (type === "set") {
       sidebarCtxCharacter.value = null;
-      sidebarCtxSet.value = item;
+      sidebarCtxSet.value = entityLists.currentRow("sets", item);
       sidebarCtxProject.value = null;
       sidebarCtxAllPictures.value = false;
     } else if (type === "project") {
       sidebarCtxCharacter.value = null;
       sidebarCtxSet.value = null;
-      sidebarCtxProject.value = item;
+      sidebarCtxProject.value = entityLists.currentRow("projects", item);
       sidebarCtxAllPictures.value = false;
     } else if (type === "all-pictures") {
       sidebarCtxCharacter.value = null;
@@ -2624,6 +2629,7 @@ async function applySetAppearance(setId, icon, color) {
   if (color !== null) payload.set_color = color;
   try {
     await patchPictureSet(setId, payload);
+    entityLists.noteSaved("sets", setId, payload);
     refreshSidebar();
   } catch (e) {
     console.error("Failed to update set appearance", e);
@@ -2640,6 +2646,7 @@ async function toggleSetLock(set) {
   if (!set?.id) return;
   try {
     await patchPictureSet(set.id, { locked: !set.locked });
+    entityLists.noteSaved("sets", set.id, { locked: !set.locked });
     // An unlocked smart set follows its filter again.
     if (set.smart && set.locked) reloadGridForSmartMembers();
     refreshSidebar();
@@ -4257,8 +4264,12 @@ async function fetchSortOptions() {
       value: opt.key,
     }));
 
-    // Reset sortModel if it is not in the available options
-    if (!sortOptions.value.some((opt) => opt.value === sortModel.value)) {
+    // Reset sortModel if it is not in the available options. Only the likeness
+    // sort waits for the people list.
+    if (
+      (charactersLoaded.value || sortModel.value !== SIMILARITY_SORT_KEY) &&
+      !sortOptions.value.some((opt) => opt.value === sortModel.value)
+    ) {
       sortModel.value = sortOptions.value.length
         ? sortOptions.value[0].value
         : null;
@@ -4896,7 +4907,7 @@ watch(
 watch(
   () => sortModel.value,
   (newSort) => {
-    if (newSort === SIMILARITY_SORT_KEY) {
+    if (newSort === SIMILARITY_SORT_KEY && charactersLoaded.value) {
       // Check if the current similarityCharacter is valid
       if (
         !sortedCharacters.value.some(
@@ -4921,8 +4932,13 @@ watch(
 );
 
 watch(
-  [() => sortedCharacters.value, () => sortStore.selectedSort],
-  ([chars, selectedSort]) => {
+  [
+    () => sortedCharacters.value,
+    () => sortStore.selectedSort,
+    () => charactersLoaded.value,
+  ],
+  ([chars, selectedSort, loaded]) => {
+    if (!loaded) return;
     const hasCharacters = Array.isArray(chars) && chars.length > 0;
     if (!hasCharacters && selectedSort === SIMILARITY_SORT_KEY) {
       sortModel.value = DATE_SORT_KEY;
@@ -4930,8 +4946,10 @@ watch(
       return;
     }
 
+    // The reference may have been restored before the list was read, so it
+    // may name a person who has since been deleted.
     if (hasCharacters && selectedSort === SIMILARITY_SORT_KEY) {
-      if (!similarityCharacterModel.value) {
+      if (!chars.some((char) => char.id === similarityCharacterModel.value)) {
         similarityCharacterModel.value = chars[0].id;
       }
     }
@@ -5086,6 +5104,7 @@ async function toggleCharacterProjectMembership(charId) {
   const membershipPatch = toggleEntityProjectPatch(char, menuProjectId.value);
   try {
     await patchCharacter(charId, membershipPatch);
+    entityLists.noteSaved("characters", charId, membershipPatch);
     const idx = characters.value.findIndex((c) => c.id === charId);
     if (idx !== -1) {
       characters.value[idx] = withEntityProjectIds(
@@ -5106,6 +5125,7 @@ async function toggleSetProjectMembership(setId) {
   const membershipPatch = toggleEntityProjectPatch(set, menuProjectId.value);
   try {
     await patchPictureSet(setId, membershipPatch);
+    entityLists.noteSaved("sets", setId, membershipPatch);
     // A set's projects scope a smart set's filter.
     if (set.smart) reloadGridForSmartMembers();
     const idx = pictureSets.value.findIndex((s) => s.id === setId);

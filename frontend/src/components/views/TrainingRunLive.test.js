@@ -480,6 +480,20 @@ describe("TrainingRunLive", () => {
     }
   });
 
+  it("drops a run's catch-up toast when another run is opened", async () => {
+    const notices = useNoticeStore();
+    const wrapper = await open(
+      payload({ phase: "training", previews: null, fetching: { done: 2, total: 6 } }),
+    );
+    const toasts = () =>
+      notices.notices.filter((n) => n.key === "training-fetching-7");
+    expect(toasts()).toHaveLength(1);
+    getTrainingJobLive.mockReturnValue(new Promise(() => {}));
+    await wrapper.setProps({ jobId: 8 });
+    await flushPromises();
+    expect(toasts()).toHaveLength(0);
+  });
+
   it("keeps an importing run live with nothing to stop", async () => {
     vi.useFakeTimers();
     try {

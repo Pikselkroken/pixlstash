@@ -19,6 +19,7 @@ import uuid
 from datetime import datetime, timezone
 from typing import TYPE_CHECKING, Optional
 
+from fastapi import HTTPException
 from sqlalchemy import bindparam as sa_bindparam, func, update as sa_update
 from sqlmodel import delete, select
 
@@ -210,7 +211,6 @@ class SnapshotService:
         self,
         kind: str,
         label: Optional[str] = None,
-        keep_snapshot_id: Optional[int] = None,
     ) -> Snapshot:
         """Create a full SQLite snapshot of the live vault database.
 
@@ -226,8 +226,6 @@ class SnapshotService:
                 ``'MANUAL'``, or ``'OPPORTUNISTIC'``.
             label: Optional user label (only meaningful for MANUAL
                 snapshots).
-            keep_snapshot_id: A snapshot this run's retention must not remove:
-                the one a restore is about to read.
 
         Returns:
             The newly created ``Snapshot`` row.
@@ -348,10 +346,9 @@ class SnapshotService:
             session.refresh(cp)
             return cp
 
-        # Held from the copy to the row: a full restore lists the Snapshot rows
-        # right after its own safety snapshot and carries only those across
-        # the database swap, so a snapshot still being archived must have its
-        # row by then.
+        # Held from the copy to the row: ``snapshots_containing`` looks through the
+        # listed snapshots, so one still being archived must have its row by
+        # then.
         with self._create_lock:
             try:
                 try:
@@ -390,7 +387,7 @@ class SnapshotService:
                 raise
 
         # --- GFS retention ------------------------------------------------
-        self._apply_gfs_retention(now, keep_snapshot_id)
+        self._apply_gfs_retention(now)
 
         # --- Emit event ---------------------------------------------------
         try:
@@ -674,10 +671,20 @@ class SnapshotService:
 
         Returns:
             True if the snapshot was found and deleted, False otherwise.
+
+        Raises:
+            HTTPException: 409 if a full restore of this snapshot is running;
+                it still needs the snapshot's files.
         """
         vault_root = self._vault.image_root
 
         def _delete(session):
+            if snapshot_id == self._snapshot_id_being_restored():
+                raise HTTPException(
+                    status_code=409,
+                    detail="This snapshot is being restored. Delete it when the "
+                    "restore has ended.",
+                )
             cp = session.get(Snapshot, snapshot_id)
             if cp is None:
                 return False
@@ -1105,9 +1112,21 @@ class SnapshotService:
         }
         return manifest, picture_hashes
 
-    def _apply_gfs_retention(
-        self, now: datetime, keep_snapshot_id: Optional[int] = None
-    ) -> None:
+    def _snapshot_id_being_restored(self) -> Optional[int]:
+        """The snapshot a running full restore reads from, or ``None``.
+
+        The restore takes the skin-detail maps from it after the swap, so it
+        must not be removed before that. Ask on the writer thread: a restore
+        that starts just after the answer waits there for the removal, then
+        finds the archive gone and refuses before it changes anything.
+
+        The id holds for as long as it is needed: the snapshot rows get new ids
+        in the clean-up after the swap, and by then the maps are copied.
+        """
+        job = self._vault.restore_service.get_active_job()
+        return job["snapshot_id"] if job else None
+
+    def _apply_gfs_retention(self, now: datetime) -> None:
         """Prune snapshots beyond GFS retention limits.
 
         Keeps:
@@ -1116,14 +1135,14 @@ class SnapshotService:
         - ``GFS_KEEP_MONTHLY`` most-recent MONTHLY snapshots.
         - ``GFS_KEEP_OPPORTUNISTIC`` most-recent OPPORTUNISTIC snapshots.
         - All MANUAL snapshots (user-curated; user must delete them manually).
+        - The snapshot being restored; a later run removes it as usual.
 
         Args:
             now: Current UTC datetime (used only for logging).
-            keep_snapshot_id: A snapshot to keep even beyond its limit. A
-                later run removes it as usual.
         """
 
         def _prune(session):
+            in_use = self._snapshot_id_being_restored()
             for kind, keep in (
                 ("DAILY", GFS_KEEP_DAILY),
                 ("WEEKLY", GFS_KEEP_WEEKLY),
@@ -1135,7 +1154,7 @@ class SnapshotService:
                     .where(Snapshot.kind == kind)
                     .order_by(Snapshot.created_at.desc())
                 ).all()
-                to_delete = [cp for cp in rows[keep:] if cp.id != keep_snapshot_id]
+                to_delete = [cp for cp in rows[keep:] if cp.id != in_use]
                 for cp in to_delete:
                     vault_root = self._vault.image_root
                     _remove_snapshot_maps(
