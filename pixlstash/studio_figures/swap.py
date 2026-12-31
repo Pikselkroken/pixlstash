@@ -24,8 +24,8 @@ from PIL import Image, ImageDraw
 from scipy.ndimage import gaussian_filter, grey_dilation
 
 from pixlstash.pixl_logging import get_logger
-from pixlstash.utils.image_processing.colour_profile import convert_for_display
 from pixlstash.utils.image_processing.orientation import exif_transposed
+from pixlstash.utils.image_processing.transparency import opaque_rgb
 from pixlstash.utils.insightface_model_utils import (
     DEFAULT_MODEL_PACK,
     ensure_model_pack_available,
@@ -120,7 +120,7 @@ def head_picture(
     Raises:
         ValueError: no face in the picture.
     """
-    im = convert_for_display(exif_transposed(Image.open(path)), source=str(path))
+    im = opaque_rgb(exif_transposed(Image.open(path)), source=str(path))
     found = own_face(face_app().get(np.asarray(im)[:, :, ::-1].copy()), near)
     if found is None:
         raise ValueError(f"No face found in the reference picture {path}.")

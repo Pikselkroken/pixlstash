@@ -28,4 +28,8 @@ def eight_bit(img: Image.Image) -> Image.Image:
     """
     if not img.mode.startswith("I;16"):
         return img
-    return img.convert("I").point(lambda v: v / 256).convert("L")
+    grey = img.convert("I").point(lambda v: v / 256).convert("L")
+    # A PNG's transparent grey is a 16-bit value, so on the scaled picture it
+    # would make a different grey transparent.
+    grey.info.pop("transparency", None)
+    return grey

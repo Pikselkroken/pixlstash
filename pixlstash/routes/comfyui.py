@@ -62,7 +62,11 @@ from pixlstash.utils.comfyui_utilities import (
     find_comfy_workflow,
     summarize_comfy_workflow,
 )
-from pixlstash.services.a1111_recipe import A1111Recipe, reduce_a1111
+from pixlstash.services.a1111_recipe import (
+    A1111Recipe,
+    readable_prompt,
+    reduce_a1111,
+)
 from pixlstash.services.comfyui_recipe_service import (
     collect_node_classes,
     detect_lora_targets,
@@ -2000,7 +2004,9 @@ def _a1111_recipe_payload(recipe: A1111Recipe) -> dict:
         "reason": "a1111",
         "source": "a1111",
         "summary": "A1111 parameters",
-        "positive_prompt": widgets.get("positive", {}).get("text") or None,
+        # Tidied like the stored column, so a recipe saved from the Recipe tab
+        # matches the picture it came from.
+        "positive_prompt": readable_prompt(widgets.get("positive", {}).get("text")),
         "negative_prompt": widgets.get("negative", {}).get("text") or None,
         # `_integer_text` has already refused anything `int()` would, so this
         # cannot raise; belt and braces so the two cannot drift apart, since
