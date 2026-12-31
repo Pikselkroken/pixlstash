@@ -8,7 +8,7 @@ from dataclasses import dataclass
 from datetime import datetime
 
 from enum import Enum, auto, IntEnum
-from sqlalchemy import Float, Index, Select, String, and_, desc, func, or_, text
+from sqlalchemy import Float, Index, Select, String, desc, func, or_, text
 from sqlalchemy.orm import aliased, load_only, selectinload
 from sqlalchemy.sql.elements import ColumnElement
 from sqlalchemy.types import LargeBinary
@@ -21,6 +21,7 @@ from sqlmodel import (
     select,
     Session,
     UTCDateTime,
+    and_,
 )
 from typing import Callable, ClassVar, Optional, List, Union, TYPE_CHECKING
 
