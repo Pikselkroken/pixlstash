@@ -26,6 +26,7 @@ from pixlstash.utils.image_processing.orientation import (
     opens_upright,
     readable_exif,
 )
+from pixlstash.utils.image_processing.transparency import opaque_rgb
 from pixlstash.utils.image_processing.video_utils import VideoUtils
 
 # ML imports (torch / torchvision) are deliberately FUNCTION-LOCAL throughout
@@ -388,7 +389,7 @@ class Florence2Service:
             else:
                 image = Image.open(image_path)
                 image.draft("RGB", (640, 640))
-                image = _resize_to_max_dim(image.convert("RGB"), max_dim=640)
+                image = _resize_to_max_dim(opaque_rgb(image), max_dim=640)
                 caption = self._infer_single(image)
                 if caption:
                     logger.debug("Florence-2 caption: %d characters", len(caption))
@@ -442,7 +443,7 @@ class Florence2Service:
             try:
                 image = Image.open(image_path)
                 image.draft("RGB", (640, 640))
-                return _resize_to_max_dim(image.convert("RGB"), max_dim=640)
+                return _resize_to_max_dim(opaque_rgb(image), max_dim=640)
             except Exception as image_error:
                 logger.error(
                     "Florence-2 failed to load image for batch %s: %s",
@@ -700,7 +701,7 @@ class Florence2Service:
                             if tag in (5, 6, 7, 8) and not opens_upright(image.format):
                                 original = original[::-1]
                             image = exif_transposed(image)
-                        image = image.convert("RGB")
+                        image = opaque_rgb(image)
                         fed = _resize_to_max_dim(image, max_dim)
                         valid_items.append((image_path, original, fed))
                     except Exception as image_error:

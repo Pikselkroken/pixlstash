@@ -10,7 +10,11 @@ from pydantic import BaseModel
 
 from pixlstash.pixl_logging import get_logger
 from pixlstash.services.model_folder_scanner import SHELF_MODEL_SUFFIXES
-from pixlstash.utils.media_files import is_supported_media_file
+from pixlstash.utils.media_files import (
+    is_storable_name,
+    is_supported_media_file,
+    warn_unstorable,
+)
 from pixlstash.utils.reference_folder_validator import validate_reference_folder_path
 from pixlstash.utils.path_utils import resolve_path_within
 
@@ -131,8 +135,11 @@ def _mounts_below(base: str, depth: int) -> list[str]:
     except OSError as exc:
         logger.warning("Cannot list %s for mounted disks: %s", base, exc)
         return []
+    warn_unstorable(base, [c.name for c in children if not is_storable_name(c.name)])
     found = []
     for child in children:
+        if not is_storable_name(child.name):
+            continue
         try:
             is_dir = child.is_dir(follow_symlinks=False)
         except OSError as exc:
@@ -265,6 +272,7 @@ def create_router(server) -> APIRouter:
 
         entries: list[FilesystemEntry] = []
         image_count = 0
+        unstorable: list[str] = []
         for entry in sorted(raw_entries, key=lambda e: e.name.lower()):
             if not show_hidden and entry.name.startswith("."):
                 continue
@@ -303,6 +311,10 @@ def create_router(server) -> APIRouter:
                     continue
             if safe_entry_path == safe_browse_path:
                 continue
+            # The path as well: a folder link can lead to a name of that kind.
+            if not (is_storable_name(entry.name) and is_storable_name(safe_entry_path)):
+                unstorable.append(entry.name)
+                continue
             if is_dir:
                 entries.append(
                     FilesystemEntry(
@@ -334,6 +346,8 @@ def create_router(server) -> APIRouter:
                         is_file=True,
                     )
                 )
+
+        warn_unstorable(safe_browse_path, unstorable)
 
         # Directories first, then files, each by name. A no-op for a listing that
         # holds only directories, which is every listing but the picker's.
