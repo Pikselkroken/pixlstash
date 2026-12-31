@@ -56,7 +56,7 @@ from pixlstash.db_models import (
     PictureSetMember,
     PictureSetProjectMember,
 )
-from pixlstash.db_models.picture_stack import PictureStack
+from pixlstash.db_models import picture_stack
 from pixlstash.db_models.project import Project
 from pixlstash.db_models.reference_folder import ReferenceFolder, ReferenceFolderStatus
 from pixlstash.db_models.snapshot import Snapshot
@@ -3351,7 +3351,7 @@ def test_a_share_visitors_thumbnail_is_built_once_and_never_the_owners(
     shutil.copy(root / "once" / "a.png", root / "once" / "cover.png")
 
     def _add_stack(session):
-        stack = PictureStack()
+        stack = picture_stack.PictureStack()
         session.add(stack)
         session.commit()
         return stack.id
