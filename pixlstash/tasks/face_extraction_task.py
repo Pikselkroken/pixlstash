@@ -1208,23 +1208,30 @@ class FaceExtractionTask(BaseTask):
             for face in faces:
                 if face.picture_id in still_faceless:
                     session.add(face)
-            # The crops go into the faces' transaction. A plain UPDATE is enough:
-            # no crop is part of the metadata hash, and a picture that was purged
-            # matches no row.
-            framed = [
-                {"pid": picture_id} | {f"crop_{key}": crop[key] for key in crop}
-                for picture_id, crop in crops
-                if picture_id in still_faceless
-            ]
             try:
-                if framed:
-                    session.execute(_STORE_SQUARE_CROP, framed)
                 session.commit()
             except IntegrityError:
                 session.rollback()
                 logger.warning(
                     "Bulk face insert failed (IntegrityError) - skipping batch."
                 )
+                return
+
+            # A plain UPDATE is enough: no crop is part of the metadata hash, and a
+            # picture that was purged matches no row.
+            framed = [
+                {"pid": picture_id} | {f"crop_{key}": crop[key] for key in crop}
+                for picture_id, crop in crops
+                if crop and picture_id in still_faceless
+            ]
+            if not framed:
+                return
+            try:
+                session.execute(_STORE_SQUARE_CROP, framed)
+                session.commit()
+            except Exception as exc:
+                session.rollback()
+                logger.warning("Bulk thumbnail crop update failed: %s", exc)
 
         # Errors are logged inside bulk_write. HIGH priority so the task's own
         # completion is not queued behind the LOW writes of other stages.

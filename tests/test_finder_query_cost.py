@@ -48,6 +48,7 @@ from sqlalchemy.orm.exc import DetachedInstanceError
 from sqlmodel import Session, select
 
 from pixlstash.db_models import Character, Face, Picture, PictureStack
+from pixlstash.scoring.character_likeness import select_reference_faces_for_character
 from pixlstash.tasks.base_task import QueueType
 from pixlstash.tasks.image_embedding_task import ImageEmbeddingTask
 from pixlstash.tasks.missing_face_model_refresh_finder import (
@@ -67,7 +68,7 @@ _THUMBNAIL_PROBE = "picture.thumbnail_width is null"
 _SMART_SCORE_PROBE = "picture.smart_score is null"
 _FACE_SELECTIN = "from face where face.picture_id in"
 # In the face refresh pass and in its count for the progress answer.
-_OLD_FACE_MODEL_PROBE = "face.model_pack != ? or face.model_pack is null"
+_OLD_FACE_MODEL_PROBE = "coalesce(face.model_pack, '') < ?"
 
 # LargeBinary / blob columns that must never be dragged off disk by a probe.
 _BLOB_COLUMNS = (
@@ -264,11 +265,12 @@ def test_character_features_rollup_is_served_by_its_partial_index(tmp_path):
 
 @pytest.mark.parametrize("library", ["fresh", "migrated"])
 def test_old_face_model_probes_are_served_by_the_model_pack_index(tmp_path, library):
-    """The face refresh pass and its count in the progress answer read an index.
+    """The face refresh pass and its count in the progress answer seek an index.
 
     Without ``ix_face_model_pack``, or with a ``DISTINCT`` in their filter, both
     walk the whole face table, 2 KB of embedding per row, on every pass and every
-    poll. The other counts of that answer must keep the index they had.
+    poll. Asked for in one ``!=``, they walk the whole index instead. The other
+    counts of that answer must keep the index they had.
     """
     with Vault(image_root=str(tmp_path)) as vault:
         _seed(vault, tmp_path, count=4, with_faces=True)
@@ -290,10 +292,16 @@ def test_old_face_model_probes_are_served_by_the_model_pack_index(tmp_path, libr
         with _StatementRecorder(vault.db._engine, "from face where") as count_rec:
             vault.get_worker_progress()
 
+        def seeks(plan):
+            """The range of the index each step over the faces reads."""
+            steps = [line for line in plan if line.split()[1:2] == ["face"]]
+            index = "SEARCH face USING INDEX ix_face_model_pack "
+            return [line.replace("COVERING ", "").removeprefix(index) for line in steps]
+
+        # No recorded pack or an older one, and a newer one.
+        ranges = ["(<expr><?)", "(<expr>>?)"]
         plan = _explain(vault, finder_rec.only, finder_rec.parameters[0])
-        assert any("ix_face_model_pack" in line for line in plan), (
-            f"the refresh pass is not using its index; plan was {plan}"
-        )
+        assert seeks(plan) == ranges, f"the refresh pass; plan was {plan}"
 
         plans = {
             statement: _explain(vault, statement, parameters)
@@ -301,9 +309,7 @@ def test_old_face_model_probes_are_served_by_the_model_pack_index(tmp_path, libr
         }
         (stale_count,) = [s for s in plans if _OLD_FACE_MODEL_PROBE in s]
         plan = plans.pop(stale_count)
-        assert any("ix_face_model_pack" in line for line in plan), (
-            f"the progress count is not using its index; plan was {plan}"
-        )
+        assert seeks(plan) == ranges, f"the progress count; plan was {plan}"
         assert plans
         for statement, plan in plans.items():
             assert not any("ix_face_model_pack" in line for line in plan), (
@@ -314,10 +320,45 @@ def test_old_face_model_probes_are_served_by_the_model_pack_index(tmp_path, libr
             index_sql = conn.exec_driver_sql(
                 "SELECT sql FROM sqlite_master WHERE name = 'ix_face_model_pack'"
             ).scalar()
+        # Most pictures have no face in them, and those have a row without an
+        # embedding: left in the index, every pass would step over all of them.
         assert index_sql == (
             "CREATE INDEX ix_face_model_pack ON face "
-            "((features IS NOT NULL), model_pack, picture_id)"
+            "(coalesce(model_pack, ''), picture_id) WHERE features IS NOT NULL"
         )
+
+
+def test_reference_faces_of_a_character_do_not_read_the_whole_face_model(tmp_path):
+    """``ix_face_model_pack`` leaves the other queries on ``model_pack`` alone.
+
+    On the plain column SQLite prefers it to the index on ``character_id``.
+    Then finding the reference faces of a character with few rated pictures
+    reads every face of the current model.
+    """
+    with Vault(image_root=str(tmp_path)) as vault:
+        picture_ids = _seed(vault, tmp_path, count=4, with_faces=True)
+        with Session(vault.db._engine) as session:
+            person = Character(name="Ada")
+            session.add(person)
+            session.flush()
+            faces = session.exec(
+                select(Face).where(Face.picture_id.in_(picture_ids))
+            ).all()
+            for face in faces:
+                face.character_id = person.id
+                face.model_pack = "buffalo_l"
+            session.commit()
+            with _StatementRecorder(vault.db._engine, "face.model_pack = ?") as rec:
+                chosen = select_reference_faces_for_character(
+                    session, person.id, model_pack="buffalo_l"
+                )
+        assert len(chosen) == len(faces) > 0
+        assert rec.statements
+        for statement, parameters in zip(rec.statements, rec.parameters, strict=True):
+            plan = _explain(vault, statement, parameters)
+            assert not any("ix_face_model_pack" in step for step in plan), (
+                f"{statement}; plan was {plan}"
+            )
 
 
 def _seed_unassigned_stacks(vault, stacks: int) -> tuple[int, list[int]]:

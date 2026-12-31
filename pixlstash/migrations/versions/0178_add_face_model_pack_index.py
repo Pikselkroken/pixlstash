@@ -21,12 +21,11 @@ __all__ = ["revision", "down_revision", "branch_labels", "depends_on"]
 def upgrade() -> None:
     if not sa.inspect(op.get_bind()).has_table("face"):
         return
-    # ``IF NOT EXISTS``, because the inspector does not list an index that holds
-    # an expression.
     op.create_index(
         "ix_face_model_pack",
         "face",
-        [sa.text("(features IS NOT NULL)"), "model_pack", "picture_id"],
+        [sa.text("coalesce(model_pack, '')"), "picture_id"],
+        sqlite_where=sa.text("features IS NOT NULL"),
         if_not_exists=True,
     )
 

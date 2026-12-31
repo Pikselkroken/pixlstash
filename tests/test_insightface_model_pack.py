@@ -990,6 +990,7 @@ def test_a_picture_with_several_old_faces_is_found_and_counted_once(tmp_path):
         "three_old.jpg": ["buffalo_l", "buffalo_l", None],
         "current.jpg": ["auraface"],
         "one_of_two_old.jpg": ["auraface", "buffalo_l"],
+        "none_recorded.jpg": [None],
         "no_face.jpg": [],
     }
     with Session(engine) as session:
@@ -1016,8 +1017,12 @@ def test_a_picture_with_several_old_faces_is_found_and_counted_once(tmp_path):
             session, set(), MissingFaceModelRefreshFinder.stale_pack_filter("auraface")
         )
 
-        assert [p.file_path for p in found] == ["three_old.jpg", "one_of_two_old.jpg"]
-        assert counted == 2
+        assert [p.file_path for p in found] == [
+            "three_old.jpg",
+            "one_of_two_old.jpg",
+            "none_recorded.jpg",
+        ]
+        assert counted == 3
 
 
 def test_finder_yields_to_face_extraction():

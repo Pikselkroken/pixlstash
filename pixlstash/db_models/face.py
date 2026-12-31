@@ -88,15 +88,17 @@ class Face(LibraryScoped, table=True):
             sqlite_where=text("features IS NOT NULL"),
         ),
         # "Which pictures have a face embedded by another model pack?", asked by
-        # the face refresh and by every progress request. The first column says
-        # whether there is an embedding, so the embedding itself is never read.
-        # It does not start with ``picture_id``: SQLite would then also use it
-        # where ``ix_face_picture_id`` serves today.
+        # the face refresh and by every progress request. Most pictures have no
+        # face in them and keep a row without an embedding, which is why those
+        # are left out. On an expression, so that only a query that writes the
+        # same one uses it: on the plain column SQLite also takes it for the
+        # reference faces of one character (``model_pack = ?``) and reads every
+        # face of the pack. For the same reason ``picture_id`` is not first.
         Index(
             "ix_face_model_pack",
-            text("(features IS NOT NULL)"),
-            "model_pack",
+            text("coalesce(model_pack, '')"),
             "picture_id",
+            sqlite_where=text("features IS NOT NULL"),
         ),
     )
 

@@ -506,40 +506,32 @@ def _store_faces(server, ids, faces_of=lambda pid: (0,)):
     )
 
 
-def test_faces_and_square_crops_are_stored_in_one_commit(server, faceless):
-    """The crops cost one statement, however many pictures the batch has.
+def test_the_square_crops_of_a_batch_are_stored_with_one_statement(server, faceless):
+    """Saving a batch takes as many statements for twelve pictures as for two.
 
     Only the faces are inserted one by one. A crop is no part of the metadata
     hash, so that is worked out once, for the faces.
     """
     engine = server.vault.db._engine
     statements: list[str] = []
-    commits: list[int] = []
 
     def on_statement(conn, cursor, statement, *_rest):
         if not statement.startswith("INSERT INTO face "):
             statements.append(statement)
 
-    def on_commit(conn):
-        commits.append(1)
-
     seen = {}
     for count in (2, 12):
         ids = faceless(count)
         event.listen(engine, "before_cursor_execute", on_statement)
-        event.listen(engine, "commit", on_commit)
         try:
             _store_faces(server, ids).result()
         finally:
             event.remove(engine, "before_cursor_execute", on_statement)
-            event.remove(engine, "commit", on_commit)
         updates = [s for s in statements if s.startswith("UPDATE picture ")]
         seen[count] = len(statements)
-        assert len(commits) == 1
         assert sum("square_crop_side=" in s for s in updates) == 1
         assert sum("metadata_hash=" in s for s in updates) == 1
         statements.clear()
-        commits.clear()
 
         assert [_state(server, pid)["crop"] for pid in ids] == [(100, 0, 300)] * count
 
@@ -564,14 +556,9 @@ def test_a_batch_whose_faces_clash_stores_no_crop_either(server, faceless):
         assert (state["faces"], state["crop"]) == ([], (None, None, None))
 
 
-def test_a_crop_that_cannot_be_stored_leaves_the_pictures_to_be_offered_again(
-    server, faceless
-):
-    """The faces go with the crop, so the next sweep still finds the pictures.
-
-    Stored faces would take them out of face extraction for good, and the
-    crop with them.
-    """
+def test_a_crop_that_cannot_be_stored_leaves_the_faces(server, faceless):
+    """The people a picture was imported with are matched to its faces right after
+    this save, and only once, so the faces must be there."""
     ids = faceless(2)
     engine = server.vault.db._engine
 
@@ -581,14 +568,12 @@ def test_a_crop_that_cannot_be_stored_leaves_the_pictures_to_be_offered_again(
 
     event.listen(engine, "before_cursor_execute", refuse)
     try:
-        with pytest.raises(RuntimeError, match="the crop cannot be stored"):
-            _store_faces(server, ids).result()
+        _store_faces(server, ids).result()
     finally:
         event.remove(engine, "before_cursor_execute", refuse)
-    assert [_state(server, pid)["faces"] for pid in ids] == [[], []]
-
-    _store_faces(server, ids).result()
-    assert [len(_state(server, pid)["faces"]) for pid in ids] == [1, 1]
+    for pid in ids:
+        state = _state(server, pid)
+        assert (len(state["faces"]), state["crop"]) == (1, (None, None, None))
 
 
 # ── the real model, when it is on disk ───────────────────────────────────────
