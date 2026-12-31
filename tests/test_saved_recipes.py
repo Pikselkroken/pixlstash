@@ -30,6 +30,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import logging
 import tempfile
 from datetime import datetime, timezone
 from types import SimpleNamespace
@@ -502,6 +503,17 @@ def test_a_recipe_pins_its_models_and_a_malformed_pin_is_refused(recipe_env):
     assert saved["models"] == models
     listed = recipe_env.owner.get(f"{API}/recipes", params={"workflow_id": WF_AB})
     assert listed.json()[0]["models"] == models
+
+    # A PATCH writes them too: unnamed leaves them, null pins nothing.
+    url = f"{API}/recipes/{saved['id']}"
+    for sent, kept in (
+        ({"name": "x"}, models),
+        ({"models": models[:1]}, models[:1]),
+        ({"models": None}, None),
+    ):
+        r = recipe_env.owner.patch(url, json=sent)
+        assert r.status_code == 200, r.text
+        assert r.json()["models"] == kept
 
     for bad in (
         [{"address": "core:ckpt/ckpt_name"}],
@@ -1776,3 +1788,40 @@ def test_a_picture_with_no_prompt_but_a_lora_is_still_a_look(recipe_env):
         and [row["filename"] for row in look["loras"]] == ["lonely.safetensors"]
         for look in looks
     ), looks
+
+
+_DAMAGED_LORAS = '["a very private name'
+
+
+@pytest.mark.parametrize(
+    "read",
+    [
+        lambda groups: saved_recipe_service.credit_by_recipe([], groups),
+        lambda groups: saved_recipe_service.used_looks(groups, []),
+        lambda _groups: saved_recipe_service.serialize(
+            SavedRecipe(
+                id=7,
+                name="Damaged",
+                prompt="",
+                loras="[]",
+                overrides=_DAMAGED_LORAS,
+                created_at=datetime(2026, 9, 2, tzinfo=timezone.utc),
+            )
+        ),
+    ],
+    ids=["credit", "looks", "saved recipe"],
+)
+def test_a_damaged_column_is_logged_by_length_only(read, caplog):
+    """The log names the row and the sizes, never the prompt or the value."""
+    prompt = "a very private prompt"
+    with caplog.at_level(
+        logging.DEBUG, logger="pixlstash.services.saved_recipe_service"
+    ):
+        read([(prompt, _DAMAGED_LORAS, 1, None)])
+
+    assert f"({len(_DAMAGED_LORAS)} characters)" in caplog.text
+    assert (
+        f"whose prompt has {len(prompt)} characters" in caplog.text
+        or "saved recipe 7" in caplog.text
+    )
+    assert "very private" not in caplog.text

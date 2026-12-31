@@ -78,6 +78,36 @@ describe("folderTreeRows", () => {
     });
   });
 
+  it("sorts every level by the chosen order, Global and Unassigned still last", () => {
+    const at = {
+      Portraits: 5, "Portraits/Refs": 3, "Portraits/Courier": 9,
+      "Portraits/Courier/Golden hour": 9, Global: 50, Unassigned: 60,
+    };
+    const dated = [
+      ...folders.map((f) => ({ ...f, changed_at: at[f.path] ?? null })),
+      { path: "Archive", name: "Archive", kind: "folder", entity_id: null, project_id: null, count: 20, changed_at: 8 },
+    ];
+    const paths = (order, under) =>
+      tree({ folders: dated, order })
+        .map((r) => r.path)
+        .filter((p) => (under ? p.startsWith(under) && p.split("/").length === 2 : !p.includes("/")));
+
+    expect(paths("type")).toEqual(["Portraits", "Archive", "Global", "Unassigned"]);
+    for (const order of ["name", "count", "changed"]) {
+      expect(paths(order)).toEqual(["Archive", "Portraits", "Global", "Unassigned"]);
+    }
+    expect(paths("name", "Portraits/")).toEqual([
+      "Portraits/2024", "Portraits/Courier", "Portraits/Refs",
+    ]);
+    expect(paths("count", "Portraits/")).toEqual([
+      "Portraits/Courier", "Portraits/2024", "Portraits/Refs",
+    ]);
+    // 2024 has no date: after the dated ones.
+    expect(paths("changed", "Portraits/")).toEqual([
+      "Portraits/Courier", "Portraits/Refs", "Portraits/2024",
+    ]);
+  });
+
   it("draws a closed folder without its children", () => {
     expect(keys(tree({ isOpen: (key) => key === "f:Portraits" }))).toEqual([
       "f:Portraits",

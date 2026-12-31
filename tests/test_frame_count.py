@@ -18,6 +18,7 @@ def test_an_animated_gif_counts_its_frames(tmp_path):
     frames = [Image.new("RGB", (8, 8), c) for c in ("red", "green", "blue")]
     frames[0].save(path, save_all=True, append_images=frames[1:], duration=50)
     assert ImageUtils.frame_count(str(path)) == 3
+    assert ImageUtils.video_duration(str(path)) is None
 
 
 def test_a_video_counts_its_frames(tmp_path):
@@ -27,6 +28,7 @@ def test_a_video_counts_its_frames(tmp_path):
         writer.write(np.full((16, 16, 3), i * 40, dtype=np.uint8))
     writer.release()
     assert ImageUtils.frame_count(str(path)) == 5
+    assert ImageUtils.video_duration(str(path)) == 0.5
 
 
 def test_a_missing_or_unreadable_file_is_none(tmp_path):

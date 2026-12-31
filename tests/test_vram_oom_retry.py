@@ -27,6 +27,7 @@ from pixlstash.resources import ledger as ledger_module
 from pixlstash.resources.ledger import Ledger
 from pixlstash.task_runner import TaskRunner
 from pixlstash.tasks.base_task import BaseTask, QueueType, TaskStatus
+from pixlstash.tagger_plugins.joycaption import JoyCaptionPlugin
 from pixlstash.tagger_plugins.wd14 import WD14Service
 from pixlstash.tasks.description_task import DescriptionTask
 from pixlstash.utils.vram_utils import is_vram_oom
@@ -414,6 +415,68 @@ def test_a_wd14_picture_that_runs_out_of_gpu_memory_on_its_own_is_raised():
     assert is_vram_oom(raised.value)
 
 
+class _ChatProcessor:
+    """Just enough of the LLaVA processor for JoyCaption to reach generate()."""
+
+    tokenizer = SimpleNamespace(padding_side="right")
+
+    def apply_chat_template(self, messages, **kwargs):
+        return "prompt"
+
+    def __call__(self, **kwargs):
+        return {}
+
+
+def _joycaption_on_a_full_card(tmp_path):
+    """A JoyCaption whose generate() fails as a full card does, and a picture."""
+
+    def generate(**kwargs):
+        raise _FakeOom()
+
+    picture = tmp_path / "picture.png"
+    Image.new("RGB", (8, 8)).save(picture)
+    plugin = JoyCaptionPlugin()
+    plugin.setup(device="cpu")
+    plugin.service._model = SimpleNamespace(generate=generate)
+    plugin.service._processor = _ChatProcessor()
+    return plugin, str(picture)
+
+
+def test_a_joycaption_tag_batch_that_runs_out_of_gpu_memory_is_raised(tmp_path):
+    """As no tags it would clear the pictures' retag sentinel; raised, they keep it."""
+    plugin, picture = _joycaption_on_a_full_card(tmp_path)
+
+    with pytest.raises(_FakeOom):
+        plugin.tag_images([picture], {})
+
+
+def test_a_joycaption_tag_batch_that_runs_out_of_gpu_memory_mid_pass_ends_it(
+    tmp_path,
+):
+    """A full batch's failure ends the pass, not a bigger batch with more pictures."""
+    plugin, picture = _joycaption_on_a_full_card(tmp_path)
+    batch_sizes = []
+    generate_captions_batch = plugin.service.generate_captions_batch
+
+    def counted(images, prompt, parameters):
+        batch_sizes.append(len(images))
+        return generate_captions_batch(images, prompt, parameters)
+
+    plugin.service.generate_captions_batch = counted
+
+    with pytest.raises(_FakeOom):
+        plugin.tag_images([picture] * 8, {"tag_batch_size": 4})
+    assert batch_sizes == [4]
+
+
+def test_a_joycaption_description_that_runs_out_of_gpu_memory_is_raised(tmp_path):
+    """Raised, for the task runner to retry: as None it is saved as a blank."""
+    plugin, picture = _joycaption_on_a_full_card(tmp_path)
+
+    with pytest.raises(_FakeOom):
+        plugin.generate_descriptions([picture], {})
+
+
 def test_a_wd14_batch_too_large_for_gpu_memory_is_run_in_halves():
     """#3272: a model heavier than the one the batch size was measured on."""
     sizes = []
@@ -473,8 +536,9 @@ class _FakeNvml:
 
 def test_the_notice_names_the_other_process_on_the_card(monkeypatch):
     """ "Another program is probably holding the card" was a guess; name it."""
-    names = {566190: "lms", 566191: "Xorg"}
-    fake = Ledger(_FakeNvml([(os.getpid(), 4338), (566191, 210), (566190, 18432)]))
+    own = os.getpid()
+    names = {own + 1: "lms", own + 2: "Xorg"}
+    fake = Ledger(_FakeNvml([(own, 4338), (own + 2, 210), (own + 1, 18432)]))
     monkeypatch.setattr(ledger_module, "_process_name", names.__getitem__)
     monkeypatch.setattr(task_runner_module, "ledger", lambda: fake)
     task = _OomTask(fail_times=1)

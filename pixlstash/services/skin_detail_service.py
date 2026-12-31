@@ -902,6 +902,7 @@ def _painted(out, img_bgr, person, choice):
         face = G.fit_face(lm.lm68, lm.lm106)
         s_face = A.face_blur(img_bgr, face, layer["draw"]["face_blur"])
         tone = A.freckle_tone(img_bgr, face, layer["draw"], DRAW_CACHE)
+        grey = A.picture_grey(img_bgr, face, DRAW_CACHE)
     except (ValueError, np.linalg.LinAlgError, cv2.error) as exc:
         logger.warning(
             "Skin detail: body freckles of %s left out, face %s (bbox %s) cannot "
@@ -912,7 +913,9 @@ def _painted(out, img_bgr, person, choice):
             exc,
         )
         return out, A.skip_reason(exc)
-    out, _n = P.draw_filled(out, img_bgr, face, layer, marked, strength, s_face, tone)
+    out, _n = P.draw_filled(
+        out, img_bgr, face, layer, marked, strength, s_face, tone, grey
+    )
     return out, None
 
 

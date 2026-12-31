@@ -81,9 +81,14 @@ describe('buildOverlayPipArgs — rocm overlay', () => {
     // and the wrong generation cannot load its CUDA provider. The pin must be a
     // CUDA 13 build (1.27+), from ORT_GPU_PIN.
     assert.equal(ORT_GPU_PIN.cu132, '1.32.0', 'cu132 pin is the verified CUDA-13 PyPI build');
-    assert.ok(args.includes(`onnxruntime-gpu==${ORT_GPU_PIN.cu132}`), 'uses the per-accel CUDA-generation pin');
+    // With the extra: torch's Linux wheel does not bring libcurand, and ORT's
+    // CUDA provider cannot load without it.
     assert.ok(
-      !args.includes('onnxruntime-gpu==1.24.3'),
+      args.includes(`onnxruntime-gpu[cuda]==${ORT_GPU_PIN.cu132}`),
+      "uses the per-accel CUDA-generation pin, with ORT's own CUDA libraries",
+    );
+    assert.ok(
+      !args.some((a) => a.startsWith('onnxruntime-gpu') && a.endsWith('==1.24.3')),
       "the bundle's onnxruntime version must NOT leak into the gpu package pin",
     );
   });
