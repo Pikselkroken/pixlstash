@@ -29,6 +29,7 @@ from pixlstash.db_models.user import User
 from pixlstash.pixl_logging import get_logger
 from pixlstash.routes._helpers import content_disposition
 from pixlstash.utils.http_cache import conditional_file_response
+from pixlstash.utils.image_processing import image_utils
 from pixlstash.utils.image_processing.colour_profile import convert_for_display
 from pixlstash.utils.image_processing.generation_data import strip_generation_data
 from pixlstash.utils.image_processing.image_utils import (
@@ -594,7 +595,7 @@ def register_routes(router, server):
                     st = os.fstat(picture_file.fileno())
                     etag = f'W/"{st.st_size}-{st.st_mtime_ns}-{orientation}'
                     if wm_bytes:
-                        etag += WATERMARK_CACHE_SUFFIX
+                        etag += image_utils.WATERMARK_CACHE_SUFFIX
                         etag += f"-{hashlib.sha256(wm_bytes).hexdigest()[:16]}"
                     else:
                         etag += ORIENTED_CACHE_SUFFIX
