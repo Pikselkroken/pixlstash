@@ -237,6 +237,99 @@ def test_a_lost_answer_to_renting_destroys_what_was_rented(work, vast, monkeypat
     assert vast["destroyed"] == [11]
 
 
+def test_a_failed_answer_to_renting_destroys_a_machine_that_shows_up_late(
+    work, vast, monkeypatch
+):
+    lists = []
+
+    def broken(key, offer_id, *, disk_gb, onstart, label):
+        lists.append("rented")
+        raise vast_ai.VastRefused("test-gateway-timeout", 504)
+
+    def labelled(key, label):
+        lists.append("listed")
+        # Not in the list yet when it is first asked for after the 504.
+        return [11] if lists.count("listed") == 3 else []
+
+    monkeypatch.setattr(vast_ai, "create_instance", broken)
+    monkeypatch.setattr(vast_ai, "instances_labelled", labelled)
+    assert runner.run(work["config"]) == 1
+    assert vast["destroyed"] == [11]
+    assert lists == ["listed", "rented", "listed", "listed"]
+    assert _job_row(work)[1] == "test-gateway-timeout"
+
+
+def test_an_offer_that_is_gone_looks_for_no_machine(work, vast, monkeypatch):
+    listed = []
+
+    def gone(key, offer_id, *, disk_gb, onstart, label):
+        listed.clear()
+        raise vast_ai.VastRefused("test-offer-gone", 410)
+
+    monkeypatch.setattr(vast_ai, "create_instance", gone)
+    monkeypatch.setattr(
+        vast_ai, "instances_labelled", lambda key, label: listed.append(label) or []
+    )
+    assert runner.run(work["config"]) == 1
+    assert listed == []
+
+
+def test_a_machine_that_may_be_rented_is_said_when_vast_cannot_be_asked(
+    work, vast, monkeypatch
+):
+    def down(*args, **kwargs):
+        raise vast_ai.VastRefused("test-no-answer")
+
+    monkeypatch.setattr(vast_ai, "create_instance", down)
+    monkeypatch.setattr(vast_ai, "instances_labelled", down)
+    assert runner.run(work["config"]) == 1
+    status, info = _job_row(work)
+    assert status == "error"
+    assert "Instances page" in info
+
+
+def test_a_key_replaced_mid_run_destroys_the_machine_with_the_new_one(
+    work, vast, monkeypatch
+):
+    destroyed_with = []
+
+    def destroy(key, instance_id):
+        if key == "test-vast-key":
+            raise vast_ai.VastRefused("test-key-refused", 401)
+        destroyed_with.append((key, instance_id))
+
+    def replaced(*args):
+        monkeypatch.setattr(vast_ai, "read_key", lambda: "test-new-key")
+        raise runner.RunFailed("test-no-ssh")
+
+    monkeypatch.setattr(vast_ai, "instance", lambda key, i: {"id": i})
+    monkeypatch.setattr(vast_ai, "destroy_instance", destroy)
+    monkeypatch.setattr(runner, "_connect", replaced)
+    assert runner.run(work["config"]) == 1
+    assert destroyed_with == [("test-new-key", 7)]
+    assert _state(work)["destroyed"] is True
+
+
+def test_another_accounts_key_does_not_pass_for_a_destroyed_machine(
+    work, vast, monkeypatch
+):
+    # That account has no machine 7, and a missing one counts as destroyed.
+    def destroy(key, instance_id):
+        if key == "test-vast-key":
+            raise vast_ai.VastRefused("test-key-refused", 401)
+
+    def replaced(*args):
+        monkeypatch.setattr(vast_ai, "read_key", lambda: "test-other-account")
+        raise runner.RunFailed("test-no-ssh")
+
+    monkeypatch.setattr(vast_ai, "instance", lambda key, i: None)
+    monkeypatch.setattr(vast_ai, "destroy_instance", destroy)
+    monkeypatch.setattr(runner, "_connect", replaced)
+    assert runner.run(work["config"]) == 1
+    assert "Instances page" in _job_row(work)[1]
+    assert _state(work).get("destroyed") is not True
+
+
 def test_the_tunnel_never_reads_the_owners_ssh_config(work, monkeypatch):
     argv = []
 
@@ -333,6 +426,20 @@ def test_the_plugin_destroys_what_a_dead_runner_left(work, vast):
     handle = VastAiToolkitPlugin.handle_for(str(work["dir"]), JOB, "aria")
     VastAiToolkitPlugin().reconcile(handle)
     assert vast["destroyed"] == [9]
+
+
+def test_a_machine_rented_as_the_runner_died_is_destroyed_by_its_label(
+    work, vast, monkeypatch
+):
+    monkeypatch.setattr(
+        vast_ai,
+        "instances_labelled",
+        lambda key, label: [11] if label == f"PixlStash {JOB}" else [],
+    )
+    # Saved before a machine is asked for, so it names none.
+    runner._save_state(str(work["dir"]), {"secret": "test0"})
+    runner.destroy_leftover(str(work["dir"]))
+    assert vast["destroyed"] == [11]
 
 
 def test_stop_only_raises_the_flag_and_returns(work):
@@ -724,6 +831,36 @@ def test_a_vast_blip_while_reconnecting_is_waited_out(work, vast, away, monkeypa
     assert len(connects) == 3
 
 
+def test_a_key_replaced_while_away_is_used_to_reach_the_machine(
+    work, vast, away, monkeypatch
+):
+    monkeypatch.setattr(vast_ai, "read_key", lambda: "test-vast-key")
+    connected_with, destroyed_with = [], []
+
+    def instance(key, i):
+        if DroppingToolkit.dropped and key == "test-vast-key":
+            monkeypatch.setattr(vast_ai, "read_key", lambda: "test-new-key")
+            raise vast_ai.VastRefused("test-key-refused", 401)
+        return dict(away["machine"])
+
+    def connect(order, state, work_dir, key, set_info):
+        connected_with.append(key)
+        return FakeTunnel()
+
+    def destroy(key, i):
+        if key == "test-vast-key":
+            raise vast_ai.VastRefused("test-key-refused", 401)
+        destroyed_with.append(key)
+
+    monkeypatch.setattr(vast_ai, "instance", instance)
+    monkeypatch.setattr(vast_ai, "destroy_instance", destroy)
+    monkeypatch.setattr(runner, "_connect", connect)
+    assert runner.run(work["config"]) == 0
+    assert connected_with == ["test-vast-key", "test-new-key"]
+    assert destroyed_with == ["test-new-key"]
+    assert _job_row(work) == ("completed", "Completed")
+
+
 def test_a_dropped_connection_during_the_upload_is_reconnected(
     work, vast, away, monkeypatch
 ):
@@ -983,6 +1120,92 @@ def test_a_lora_nobody_makes_room_for_is_given_up_after_a_week(work, held):
     status, info = _job_row(work)
     assert status == "error"
     assert "for 7 days" in info and "no room" in info
+
+
+def test_a_restarted_machine_out_of_reach_is_stopped_between_the_tries(
+    work, held, monkeypatch
+):
+    held.free = 0  # one hold, so the machine is started again to collect
+    first, billed = [], []
+
+    def connect(*args):
+        if not first:
+            first.append(True)
+            return FakeTunnel()
+        held.clock.now += 600  # ten minutes for the UI to answer
+        billed.append(600)
+        raise runner.RunFailed("test-no-ssh")
+
+    def on_sleep():
+        if "start" not in held.asked and runner.holding(_job_row(work)[1]):
+            held.free = 100
+        elif held.machine["actual_status"] == "running" and billed:
+            billed.append(runner.RECONNECT_WAIT_S)
+
+    monkeypatch.setattr(runner, "_connect", connect)
+    held.clock.on_sleep = on_sleep
+    began = held.clock.now
+    assert runner.run(work["config"]) == 1
+    waited = held.clock.now - began
+    assert waited == pytest.approx(runner.RECONNECT_GIVE_UP_S, rel=0.01)
+    assert held.asked[-2:] == ["stop", "destroy"]
+    # A week out of reach costs a few tries, not a week of the GPU.
+    assert 5 <= held.asked.count("start") <= 20
+    assert sum(billed) < 4 * 3600
+    assert "for 7 days" in _job_row(work)[1]
+
+
+def test_a_machine_still_training_is_not_stopped_while_it_is_out_of_reach(
+    work, held, monkeypatch
+):
+    DroppingToolkit.dropped = False
+    tries = []
+
+    def connect(*args):
+        tries.append(True)
+        if 1 < len(tries) < 5:
+            raise runner.RunFailed("test-no-ssh")
+        return FakeTunnel()
+
+    monkeypatch.setattr(runner, "Toolkit", DroppingToolkit)
+    monkeypatch.setattr(runner, "_connect", connect)
+    assert runner.run(work["config"]) == 0
+    assert held.asked == ["destroy"]
+    assert _job_row(work) == ("completed", "Completed")
+
+
+def test_a_connection_that_keeps_dropping_stops_the_machine_for_a_while(
+    work, held, monkeypatch
+):
+    drops = []
+
+    class Dropping(FakeToolkit):
+        def download(self, remote_path, local_path):
+            if remote_path.endswith(LORA) and len(drops) < runner.COLLECT_DROPS:
+                drops.append(held.clock.now)
+                raise runner.requests.ConnectionError("test-dropped")
+            super().download(remote_path, local_path)
+
+    monkeypatch.setattr(runner, "Toolkit", Dropping)
+    assert runner.run(work["config"]) == 0
+    assert held.asked == ["stop", "start", "destroy"]
+    assert held.clock.now - drops[-1] >= runner.HOLD_WAIT_S
+    assert _has_lora(work)
+    assert _job_row(work) == ("completed", "Completed")
+
+
+def test_a_running_machine_with_no_way_in_counts_as_billing(monkeypatch):
+    monkeypatch.setattr(runner, "time", Clock())
+    monkeypatch.setattr(runner, "_stopping", False)
+    for status, expected in (
+        ("running", runner.RunFailed),
+        ("loading", runner.NotStarted),
+    ):
+        found = {"actual_status": status}
+        monkeypatch.setattr(vast_ai, "instance", lambda key, i: dict(found))
+        with pytest.raises(runner.RunFailed) as failed:
+            runner._wait_running("test-vast-key", 7, lambda text: None)
+        assert type(failed.value) is expected
 
 
 def test_a_machine_that_will_not_stop_is_asked_again(work, held, monkeypatch):

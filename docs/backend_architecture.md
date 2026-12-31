@@ -15831,18 +15831,22 @@ The runner (`training_plugins/vast_ai/runner.py`):
    turns into the live payload's `fetching` `{done, total}` and the run page
    into a toast, pushed again only when the count moves.
 4. Destroys the machine once it has collected, with the key it was rented
-   with (one removed or replaced since does not keep it alive): done,
-   failed, Stop, or the run's limit. Only a hold, a signal and a fault in the
-   runner itself leave it standing (below). A create whose answer is lost
-   is followed by destroying any machine labelled with the run's id. A
-   machine that cannot be destroyed fails the run with where to destroy it
-   by hand.
+   with: done, failed, Stop, or the run's limit. When Vast.ai refuses that key
+   the stored one is used, here and while reconnecting, but only if it knows
+   the machine (`_newer_key`): a machine missing from another account would
+   pass for a destroyed one. Only a hold, a signal and a fault in the
+   runner itself leave it standing (below). A create that gets no answer or a
+   5xx may have rented one, so any machine labelled with the run's id is
+   destroyed, also one that shows up in the list a little later. The same is
+   done for a runner that died while it rented. A machine that cannot be
+   destroyed fails the run with where to destroy it by hand.
 
-**Holding a finished LoRA** (`runner._hold`). Destroying the machine deletes
-what did not come back, so the runner stops the machine instead (disk kept,
-only its storage billed) and tries again later: when this computer has room
-for the files, checked every minute, or, when room was not the problem, after
-10 minutes, a wait that grows with the time held up to a day. After 7 days
+**Holding a finished LoRA** (`runner._hold`, `Link.rest`). Destroying the
+machine deletes what did not come back, so the runner stops the machine instead
+(disk kept, only its storage billed) and tries again later: when this computer
+has room for the files, checked every minute, or, when room was not the problem,
+after 10 minutes, a wait that grows with the time held up to a day. The same
+wait follows when the connection drops five times while collecting. After 7 days
 (`held_since` in the run's state, so a new runner does not start them again)
 the run is given up. The job's info line says why (`HOLD_INFO`), the plugin's
 `holding` hook turns it into the live payload's `held`, and the run page shows
@@ -15853,7 +15857,9 @@ log or a state file that cannot be written here is only logged.
 `Link.reconnect` waits for the network and Vast for up to 7 days, starts a
 machine its watchdog stopped (`state.restarted`), and reopens the tunnel. A
 restarted machine has finished training, so the runner collects and the run
-is completed if its final LoRA came back. A runner that died (a reboot) is
+is completed if its final LoRA came back. One that is up but cannot be reached
+is stopped again between the tries (`Link.rest`), because it would only bill. A
+machine that may still be training is never stopped. A runner that died (a reboot) is
 replaced at the next start: `reconcile_on_startup` asks the plugin to
 `resume` a run whose job is on a live machine, then watches it as a live
 run. One that died before its job was made has its machine destroyed.
