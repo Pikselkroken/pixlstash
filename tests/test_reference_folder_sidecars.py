@@ -24,10 +24,10 @@ from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
+import sqlalchemy as sa
 from fastapi import HTTPException
 from fastapi.testclient import TestClient
 from PIL import Image
-from sqlalchemy import text
 from sqlmodel import Session, delete, select
 
 from pixlstash.database import DATABASE_ERROR_TEXT
@@ -3515,7 +3515,7 @@ def test_relocate_reference_folder_answers_a_database_failure_without_its_sql(
         if getattr(func, "__name__", "") == "apply_relocation":
             return original_run_task(
                 lambda session: session.execute(
-                    text("UPDATE no_such_table SET folder = :folder"),
+                    sa.text("UPDATE no_such_table SET folder = :folder"),
                     {"folder": str(new_root)},
                 )
             )
