@@ -36,17 +36,25 @@ export const useTrainingComputerStore = defineStore("trainingComputer", () => {
   const onVast = computed(() => current.value === "vastai");
   const huggingface = computed(() => listing.value?.huggingface ?? null);
 
-  async function load() {
-    if (loading.value) return;
+  // One read at a time: a second caller waits for the same answer, so it
+  // never reads the listing before that answer is in.
+  let inFlight = null;
+
+  function load() {
+    if (inFlight) return inFlight;
     loading.value = true;
-    try {
-      listing.value = await getTrainingComputers();
-      error.value = "";
-    } catch (err) {
-      error.value = errorMessage(err, "Where training runs could not be read.");
-    } finally {
-      loading.value = false;
-    }
+    inFlight = (async () => {
+      try {
+        listing.value = await getTrainingComputers();
+        error.value = "";
+      } catch (err) {
+        error.value = errorMessage(err, "Where training runs could not be read.");
+      } finally {
+        loading.value = false;
+        inFlight = null;
+      }
+    })();
+    return inFlight;
   }
 
   function ensureLoaded() {
