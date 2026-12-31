@@ -186,6 +186,7 @@ def test_faulthandler_is_armed_before_the_server_is_built(tmp_path):
         capture_output=True,
         text=True,
         timeout=300,
+        check=False,
     )
 
     assert result.returncode == 0, result.stderr
