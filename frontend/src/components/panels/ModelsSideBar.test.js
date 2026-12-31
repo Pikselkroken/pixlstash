@@ -79,6 +79,7 @@ import SidebarResizeHandle from "./SidebarResizeHandle.vue";
 import { useUserPrefsStore } from "../../stores/useUserPrefsStore";
 import { useLibrariesStore } from "../../stores/useLibrariesStore";
 import { useModelShelfStore } from "../../stores/useModelShelfStore";
+import { useTrainingComputerStore } from "../../stores/useTrainingComputerStore";
 import { useTasksStore } from "../../stores/useTasksStore";
 import { useTrainingStore } from "../../stores/useTrainingStore";
 
@@ -394,6 +395,15 @@ describe("ModelsSideBar", () => {
     expect(verb.classes()).toContain("sidebar-list-item");
     await verb.trigger("click");
     expect(training.openToPick).toHaveBeenCalled();
+    // A time limit is the one in force: hours, not a stale dollar figure.
+    Object.assign(useTrainingComputerStore().listing.vast, {
+      limit_kind: "time",
+      max_run_hours: 8,
+    });
+    await flushPromises();
+    expect(
+      verb.find("[data-testid='models-sidebar-new-run-where']").text(),
+    ).toBe("On Vast.ai · limit 8 h a run");
   });
 
   it("names the live run and its progress on the runs row", async () => {

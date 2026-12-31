@@ -1,7 +1,7 @@
 """Index which model pack embedded each face, for the face refresh.
 
-Revision ID: 0178_add_face_model_pack_index
-Revises: 0177_rebuild_16_bit_grey_picture_data
+Revision ID: 0181_add_face_model_pack_index
+Revises: 0180_merge_reference_sets_and_face_frame_time
 Create Date: 2026-12-28
 """
 
@@ -10,8 +10,8 @@ from typing import Sequence, Union
 import sqlalchemy as sa
 from alembic import op
 
-revision: str = "0178_add_face_model_pack_index"
-down_revision: Union[str, None] = "0177_rebuild_16_bit_grey_picture_data"
+revision: str = "0181_add_face_model_pack_index"
+down_revision: Union[str, None] = "0180_merge_reference_sets_and_face_frame_time"
 branch_labels: Union[str, Sequence[str], None] = None
 depends_on: Union[str, Sequence[str], None] = None
 
