@@ -180,6 +180,20 @@ the file is live while the server runs.
 If the MCP server is not connected, say so and stop. Do not read the file
 instead. Reading the schema or a migration as source code is fine.
 
+## PixlStash is the authority on models
+
+**PixlStash's model shelf says which models exist and where they are.** This
+holds for the app's own code and for you.
+
+- **In code:** look a model up on the shelf (`fetch_model_by_hash`,
+  `fetch_locations`). Do not guess a path, search folders, or keep a second
+  list.
+- **When you answer a question or debug:** ask PixlStash. Never search the disk
+  for model files, and never tell the owner a model is missing because a file
+  search did not find it.
+- **If a file the shelf records cannot be opened,** say where the shelf has it
+  and that it could not be opened there. Do not say the model does not exist.
+
 ## Imports
 
 - Put imports at the top of the file. A local import is only fine to break a
