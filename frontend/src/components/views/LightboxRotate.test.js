@@ -79,6 +79,8 @@ vi.mock("../../utils/apiClient", async () => {
     appendShareToken: (u) => u,
     isReadOnly: ref(false),
     setRequestClientId: vi.fn(),
+    operationBatchHeaders: (batchId) =>
+      batchId ? { headers: { "X-Operation-Batch-Id": batchId } } : undefined,
   };
 });
 

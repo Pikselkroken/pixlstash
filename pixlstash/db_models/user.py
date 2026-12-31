@@ -72,6 +72,8 @@ class User(SQLModel, table=True):
     )
     hidden_tags: Optional[str] = Field(default_factory=lambda: json.dumps([]))
     apply_tag_filter: bool = Field(default=False)
+    # Tags auto-tagging never adds, as a JSON list (#4269). NULL reads as none.
+    undesired_tags: Optional[str] = Field(default=None)
     keep_models_in_memory: bool = Field(default=True)
     max_vram_gb: Optional[float] = Field(default=2.0)
     tagger_settings: Optional[str] = Field(default=None)

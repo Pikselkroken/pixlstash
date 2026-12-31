@@ -259,8 +259,8 @@ def register_routes(router, server):
         export reads the PredicateFilter, set_mode, sort, descending and
         face_cluster through the search; the rest are checked as for the
         listing, all but reference_character_id. The keys that may reach
-        ``Picture.find`` are the listing's, and the task lists only when the
-        export names no ``query`` either.
+        ``Picture.find`` are the listing's, since a search ranks only what the
+        listing returns for the view.
         """
         params = request.query_params
         is_truthy_flag(params.get("only_deleted"))
@@ -292,8 +292,6 @@ def register_routes(router, server):
                     status_code=400,
                     detail="reference_character_id is required for CHARACTER_LIKENESS sort",
                 )
-        if params.get("query"):
-            return
         # The listing's own key check, on the request as the task lists it.
         select_pictures_for_listing(
             server=server,
@@ -343,8 +341,9 @@ def register_routes(router, server):
         include_stack_members: bool = Query(
             False,
             description=(
-                "Export every member of each stack. By default a stack "
-                "exports its cover alone."
+                "Export every member of each stack. By default a stack in "
+                "the view exports its cover alone, and pictures named by "
+                "`id` export as named."
             ),
         ),
     ):
@@ -401,9 +400,12 @@ def register_routes(router, server):
         description=(
             "Queues an asynchronous export task that writes pictures straight "
             "into a folder on the machine running PixlStash, then opens that "
-            "folder in the host file manager. The destination must be an "
-            "empty, writable, existing directory outside every registered "
-            "library, this library's reference folders and its import folders. "
+            "folder in the host file manager. The destination must be a "
+            "writable, existing directory outside every registered library, "
+            "this library's reference folders and its import folders. It may "
+            "already hold files, such as an earlier export: none of them is "
+            "replaced, and new image_NNNNN names continue after the highest "
+            "number in use. "
             "Local owner, on that machine, only - see POST /pictures/export "
             "for a ZIP you can download from anywhere instead."
         ),
@@ -433,8 +435,9 @@ def register_routes(router, server):
         include_stack_members: bool = Query(
             False,
             description=(
-                "Export every member of each stack. By default a stack "
-                "exports its cover alone."
+                "Export every member of each stack. By default a stack in "
+                "the view exports its cover alone, and pictures named by "
+                "`id` export as named."
             ),
         ),
     ):
@@ -469,8 +472,7 @@ def register_routes(router, server):
         # image_root is the vault's own store and every reference folder is
         # scanned, so the copies this writes return as new pictures - and in a
         # reference folder as duplicates of the very pictures just exported.
-        # The empty-destination rule below does not cover it: an empty new
-        # subfolder of the library passes that and is the likeliest way in.
+        # An empty new subfolder of the library is the likeliest way in.
         #
         # An import (watch) folder is the same class and the worst member of
         # it: the watcher imports whatever appears there, a re-encoded export
@@ -491,16 +493,9 @@ def register_routes(router, server):
             # 400 since #1177; the sibling callers answer 409.
             status_code=400,
         )
-        # A folder export writes plain files, unlike a ZIP: a name that
-        # collides with something already in the destination is silently
-        # overwritten (shutil.copy2 / open(..., "w") don't refuse). Requiring
-        # an empty destination turns that into a refusal up front instead of a
-        # data-loss surprise; the picker already offers "New folder" for this.
-        if os.listdir(resolved_destination):
-            raise HTTPException(
-                status_code=409,
-                detail="Destination folder is not empty. Choose or create an empty folder.",
-            )
+        # The folder may already hold files, an earlier export or anything
+        # else (#4574). The export picks names none of them uses and never
+        # replaces a file: see _names_taken_in and _FolderSink(exclusive=True).
 
         principal = require_export_principal(request)
         refuse_a_malformed_filter(request)
