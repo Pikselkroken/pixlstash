@@ -18,12 +18,13 @@ import pytest
 from PIL import Image
 from sqlmodel import Session, select
 
-from pixlstash.db_models import Picture, ReferenceFolder, Tag
+from pixlstash.db_models import Picture, Tag
 from pixlstash.db_models.folder_mapping_commit import (
     STATE_DEFERRED,
     FolderMappingCommit,
 )
 from pixlstash.db_models.library_settings import LibrarySettings
+from pixlstash.db_models.reference_folder import ReferenceFolder
 from pixlstash.db_models.tag import (
     TAG_PENDING_SENTINEL,
     TAG_SOURCE_HUMAN,
