@@ -137,6 +137,22 @@ describe("RentedQuote", () => {
     expect(wrapper.text()).toContain("Asking Vast.ai for a machine");
   });
 
+  it("asks again when the limit turns from cost to time", async () => {
+    setVast({
+      connected: true,
+      countries: ["DE"],
+      limit_usd: 5,
+      limit_kind: "cost",
+      max_run_hours: 4,
+    });
+    await mountQuote();
+    const asked = quoteVast.mock.calls.length;
+    useTrainingComputerStore().listing.vast.limit_kind = "time";
+    await vi.advanceTimersByTimeAsync(700);
+    await flushPromises();
+    expect(quoteVast.mock.calls.length).toBe(asked + 1);
+  });
+
   it("asks to connect before quoting, and asks nothing of Vast.ai", async () => {
     setVast({ connected: false, countries: [], limit_usd: 5 });
     const wrapper = await mountQuote();

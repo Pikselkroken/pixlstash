@@ -627,6 +627,46 @@ def test_the_thumbnail_of_a_photo_stored_on_its_side_is_cut_as_shown():
         gc.collect()
 
 
+def test_the_thumbnail_of_a_transparent_picture_is_laid_over_white():
+    """A face cut from it never shows the colour stored under a clear pixel."""
+    temp_dir, client, server = _setup(workers=False)
+    try:
+        Image.new("RGBA", (400, 400), (255, 0, 0, 0)).save(
+            os.path.join(server.vault.image_root, "cut-out.png")
+        )
+        char_id = client.post("/characters", json={"name": "Cut out"}).json()[
+            "character"
+        ]["id"]
+
+        def _add(session):
+            picture = Picture(
+                file_path="cut-out.png", format="png", width=400, height=400
+            )
+            session.add(picture)
+            session.flush()
+            session.add(
+                Face(
+                    picture_id=picture.id,
+                    frame_index=0,
+                    face_index=0,
+                    character_id=char_id,
+                    bbox=[100, 100, 300, 300],
+                )
+            )
+            session.commit()
+
+        server.vault.db.run_task(_add)
+
+        resp = client.get(f"/characters/{char_id}/thumbnail")
+        assert resp.status_code == 200, resp.text
+        thumb = Image.open(io.BytesIO(resp.content)).convert("RGB")
+        assert min(thumb.getpixel((128, 128))) > 240, thumb.getpixel((128, 128))
+    finally:
+        server.close()
+        temp_dir.cleanup()
+        gc.collect()
+
+
 def test_the_thumbnail_of_a_cmyk_photo_shows_the_colours_its_profile_gives():
     """A face cut from a CMYK picture is in the colours its embedded profile
     gives, as the picture itself shows, and carries no CMYK profile."""
