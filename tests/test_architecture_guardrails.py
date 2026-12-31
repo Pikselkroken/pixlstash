@@ -3071,6 +3071,7 @@ def test_onnxruntime_reports_are_off_before_it_can_load(owners_value, expected):
         cwd=str(REPO_ROOT),
         env=env,
         timeout=60,
+        check=False,
     )
     assert proc.stdout.split() == [expected, "False"], proc.stderr
 
