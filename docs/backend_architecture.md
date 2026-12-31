@@ -10555,6 +10555,13 @@ marked consumed and rows are pruned after `RETENTION_S`: a pair is not unique
 over time, and a row kept for ever would let a genuine owner move between the
 same two folders next month be dismissed as ours.
 
+A row outlives its move, so it does not by itself explain a missing file. A move
+leaves the file at one end or the other throughout. `_separate_our_own_moves`
+therefore waits only while the picture still names the end the newest move
+started from. A picture that names the end it went to has been repointed: with a
+file at neither end, the file was removed afterwards, and the picture goes to the
+Scrapheap like any other.
+
 The reference-folder relocate and move-pictures routes also move files first and
 repoint the rows after, so they journal each file before it moves
 (`open_folder_moves`, reason `folder`). While such a row is open, a scan or a

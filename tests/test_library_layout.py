@@ -10,7 +10,7 @@ import json
 import os
 import time
 import unicodedata
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 
 import pytest
 from fastapi import HTTPException
@@ -3542,6 +3542,30 @@ def test_another_pictures_journal_row_at_the_same_path_is_not_repair_evidence(
     assert session.get(Picture, earlier).file_path == "2024 Shoots/Mira/0005.png"
 
 
+@pytest.mark.parametrize("undone", [False, True])
+def test_a_file_deleted_after_its_move_finished_is_binned(library, undone):
+    """The journal keeps a finished move for RETENTION_S. A picture whose file
+    the owner deletes in that week is a deletion like any other, whether the
+    layout filed it last or an undo put it back."""
+    session, root = library["session"], library["root"]
+    _settled(library)
+    picture_id = _plant(library, "0006.png")
+    result = migration.run_migration_pass(
+        _StubVault(session, root), after_id=0, limit=10
+    )
+    if undone:
+        undo_in_session(session, result["operation_id"], image_root=root)
+        session.commit()
+    picture = session.get(Picture, picture_id)
+    assert (picture.file_path == "0006.png") is undone
+    os.remove(os.path.join(root, picture.file_path))
+
+    result = _purge(library, [picture_id])
+
+    assert (result["purged"], result["deferred"]) == (1, 0)
+    assert session.get(Picture, picture_id).deleted is True
+
+
 def test_a_move_still_in_flight_is_deferred_rather_than_purged(library):
     """A journal row whose other end holds no file either. Something is mid
     flight, or the move failed after the intent was committed; neither is a
@@ -3564,6 +3588,39 @@ def test_a_move_still_in_flight_is_deferred_rather_than_purged(library):
     assert result["deferred"] == 1
     assert session.get(Picture, picture_id) is not None
     assert session.exec(select(DeletedFileLog)).all() == []
+
+
+def test_a_new_move_in_flight_defers_although_an_earlier_one_finished(library):
+    """The newest row is the move that counts: the picture was filed once, and
+    is being filed again when the sweep looks."""
+    session, root = library["session"], library["root"]
+    filed_at = "2024 Shoots/Mira/0007.png"
+    picture_id = _plant(library, filed_at)
+    os.remove(os.path.join(root, filed_at))
+    now = datetime.now(timezone.utc)
+    session.add_all(
+        [
+            PictureMove(
+                picture_id=picture_id,
+                old_path=filed_at,
+                new_path="2025 Shoots/Mira/0007.png",
+                moved_at=now,
+            ),
+            PictureMove(
+                picture_id=picture_id,
+                old_path="0007.png",
+                new_path=filed_at,
+                moved_at=now - timedelta(hours=1),
+            ),
+        ]
+    )
+    session.commit()
+
+    result = _purge(library, [picture_id])
+
+    assert result["purged"] == 0
+    assert result["deferred"] == 1
+    assert session.get(Picture, picture_id).deleted is not True
 
 
 # ---------------------------------------------------------------------------
