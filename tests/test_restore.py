@@ -638,6 +638,18 @@ def test_full_restore_keeps_its_snapshot_until_it_ends(
 
     owner = _owner(server)
     answers = []
+    if removed_by == "a request":
+        # Requests are let in until the restore waits for running tasks, so
+        # this one also comes earlier, with the safety snapshot.
+        make_snapshot = server.vault.snapshot_service.create_snapshot
+
+        def make_and_ask(kind):
+            answers.append(remove())
+            return make_snapshot(kind)
+
+        monkeypatch.setattr(
+            server.vault.snapshot_service, "create_snapshot", make_and_ask
+        )
     _restore_while_a_task_finishes(
         server, task_runner, cp.id, lambda: answers.append(remove())
     )
@@ -654,7 +666,7 @@ def test_full_restore_keeps_its_snapshot_until_it_ends(
     owner = _owner(server)
     answers.append(remove())
     assert listed_id() is None
-    assert answers == ([409, 204] if removed_by == "a request" else [None, None])
+    assert answers == ([409, 503, 204] if removed_by == "a request" else [None, None])
 
 
 def test_full_restore_is_refused_while_a_task_does_not_stop(
