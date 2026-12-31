@@ -186,6 +186,15 @@ def _claim_owner(client) -> None:
     assert response.status_code == 200
 
 
+def _change_password(client, current: str, new: str) -> None:
+    """Change the owner's password through the API."""
+    response = client.post(
+        f"{API_PREFIX}/users/me/auth",
+        json={"current_password": current, "new_password": new},
+    )
+    assert response.status_code == 200, response.text
+
+
 def _create_token(client, **payload) -> dict:
     """Create a token via the owner API and return the response body."""
     response = client.post(f"{API_PREFIX}/users/me/token", json=payload)
@@ -583,6 +592,71 @@ def test_a_token_removed_mid_login_leaves_no_usable_session(server, monkeypatch)
     # not linked to any token.)
     assert server.auth._sessions_by_token_public_id == {}
     assert server.auth._token_public_id_by_session == {}
+
+
+@pytest.mark.parametrize("ending", ["changed", "removed"])
+def test_a_password_replaced_mid_login_leaves_no_usable_session(
+    server, monkeypatch, ending
+):
+    """A password changed or removed during the sign-in window ends the session.
+
+    The password twin of the token test above. The change lands right before
+    the login registers its session: too early to find that session and end
+    it, and too late for any check made earlier in the sign-in to see it.
+    """
+    with TestClient(server.api) as owner:
+        _claim_owner(owner)
+
+        real_register = server.auth._register_session
+        fired = []
+
+        def replace_then_register(*args, **kwargs):
+            fired.append(ending)
+            if ending == "changed":
+                _change_password(owner, "testpassword", "example-new-pw")
+            else:
+                server.auth.remove_password_hash()
+            real_register(*args, **kwargs)
+
+        monkeypatch.setattr(server.auth, "_register_session", replace_then_register)
+
+        with TestClient(server.api) as racer:
+            response = racer.post(
+                f"{API_PREFIX}/login",
+                json={"username": "testuser", "password": "testpassword"},
+            )
+            assert fired, (
+                "the change did not land inside the sign-in window, so this "
+                "test is not exercising what it claims to"
+            )
+            assert response.status_code == 401, response.text
+            assert response.json()["detail"] == "Invalid password"
+            assert "session_id" not in response.cookies
+            assert racer.get(f"{API_PREFIX}/protected").status_code == 401
+
+    assert server.auth.active_session_ids == {}
+
+
+def test_the_new_password_signs_in_right_after_a_change(server):
+    """The current password signs in before and after a change, the old one not."""
+    with TestClient(server.api) as owner, TestClient(server.api) as client:
+        _claim_owner(owner)
+
+        def sign_in(password):
+            answer = client.post(
+                f"{API_PREFIX}/login",
+                json={"username": "testuser", "password": password},
+            )
+            return answer.status_code
+
+        assert sign_in("testpassword") == 200
+        assert client.get(f"{API_PREFIX}/protected").status_code == 200
+
+        _change_password(owner, "testpassword", "example-new-pw")
+        assert client.get(f"{API_PREFIX}/protected").status_code == 401
+        assert sign_in("testpassword") == 401
+        assert sign_in("example-new-pw") == 200
+        assert client.get(f"{API_PREFIX}/protected").status_code == 200
 
 
 # --- A removed token stops authenticating straight away ---------------------
