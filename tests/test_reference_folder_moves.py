@@ -1795,7 +1795,7 @@ def test_dismissing_a_move_clears_the_queue_without_changing_membership(
     assert _pending_review(server, picture_id) is None
 
 
-def test_the_http_routes_round_trip_an_unambiguous_move(server, tmp_path):
+def test_the_http_routes_round_trip_an_unambiguous_move(server, tmp_path, monkeypatch):
     """GET /moves/pending, POST /moves/apply - the wiring, not the classification.
 
     Everything about *what* gets classified is tested at the service level
@@ -1834,10 +1834,21 @@ def test_the_http_routes_round_trip_an_unambiguous_move(server, tmp_path):
     ]
     assert review_ids, body
 
+    announced: list[tuple] = []
+    real_notify = server.vault.notify
+
+    def _capture(event_type, data=None):
+        if isinstance(data, dict) and data.get("fields"):
+            announced.append((data["picture_ids"], data["fields"]))
+        return real_notify(event_type, data)
+
+    monkeypatch.setattr(server.vault, "notify", _capture)
     applied = client.post("/api/v1/moves/apply", json={"review_ids": review_ids})
     assert applied.status_code == 200, applied.text
     assert applied.json()["applied_picture_ids"] == [picture_id]
     assert applied.json()["skipped_moves"] == []
+    # An open set or project in another window re-reads its pictures on this.
+    assert announced == [([picture_id], ["set_ids", "project_ids"])]
 
     picture = server.vault.db.run_task(lambda s: s.get(Picture, picture_id))
     assert picture.project_id == new_project

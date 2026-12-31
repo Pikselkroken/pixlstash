@@ -725,13 +725,16 @@ def register_routes(router, server):
         )
 
         if updated_ids:
+            change = {
+                "picture_ids": updated_ids,
+                "origin_client_id": origin_client_id,
+                "change_kind": "updated",
+            }
+            server.vault.notify(EventType.CHANGED_PICTURES, change)
+            # Named in an event of its own, like `set_ids`: an open project
+            # view in another window gains or loses these pictures.
             server.vault.notify(
-                EventType.CHANGED_PICTURES,
-                {
-                    "picture_ids": updated_ids,
-                    "origin_client_id": origin_client_id,
-                    "change_kind": "updated",
-                },
+                EventType.CHANGED_PICTURES, {**change, "fields": ["project_ids"]}
             )
 
         return {

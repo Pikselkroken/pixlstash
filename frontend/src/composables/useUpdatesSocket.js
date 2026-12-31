@@ -13,6 +13,7 @@ import { useGridStore } from "../stores/useGridStore";
 import { useSortStore } from "../stores/useSortStore";
 import { useFilterStore } from "../stores/useFilterStore";
 import { useSelectionStore } from "../stores/useSelectionStore";
+import { useProjectStore } from "../stores/useProjectStore";
 import { useSearchStore } from "../stores/useSearchStore";
 import { useOperationStore } from "../stores/useOperationStore";
 import { useSnapshotsStore } from "../stores/useSnapshotsStore";
@@ -30,6 +31,7 @@ import { useModelShelfStore } from "../stores/useModelShelfStore";
 import { useWorkflowTemplatesStore } from "../stores/useWorkflowTemplatesStore";
 import { useLightboxWindowStore } from "../stores/useLightboxWindowStore";
 import { useFilterListsStore } from "../stores/useFilterListsStore";
+import { UNASSIGNED_PICTURES_ID } from "../stores/useViewStore";
 import { SKIN_DETAIL_CHANGED_EVENT } from "./useSkinDetail";
 import {
   isFullRestoreRequestInFlight,
@@ -184,6 +186,7 @@ export function useUpdatesSocket({
   const sortStore = useSortStore();
   const filterStore = useFilterStore();
   const selectionStore = useSelectionStore();
+  const projectStore = useProjectStore();
   const searchStore = useSearchStore();
   const operationStore = useOperationStore();
   const snapshotsStore = useSnapshotsStore();
@@ -303,6 +306,26 @@ export function useUpdatesSocket({
     );
   }
 
+  // True when the view picks its pictures by what `fields` names: their sets
+  // (`set_ids`) or their projects (`project_ids`). Unassigned and the Inbox
+  // leave out every picture that is in a set.
+  function viewSelectsOnMembership(fields) {
+    if (
+      fields.includes("project_ids") &&
+      projectStore.projectViewMode === "project"
+    ) {
+      return true;
+    }
+    return (
+      fields.includes("set_ids") &&
+      (selectionStore.selectedSet != null ||
+        selectionStore.selectedSetIds.length > 0 ||
+        String(selectionStore.selectedCharacter) === UNASSIGNED_PICTURES_ID ||
+        filterStore.noSetFilter ||
+        !!selectionStore.selectedFolderFilter?.inbox)
+    );
+  }
+
   function sendUpdatesFilters() {
     if (!updatesSocket) return;
     if (updatesSocket.readyState !== WebSocket.OPEN) return;
@@ -377,6 +400,7 @@ export function useUpdatesSocket({
     wsStore,
     pictureChangeAffectsView,
     viewReadsRatingOrFaces,
+    viewSelectsOnMembership,
     getSelectedSort: () => sortStore.selectedSort,
     reload: fullGridReload,
     refreshSidebar: (flash) => refreshSidebarPicturesDebounced(flash),

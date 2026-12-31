@@ -91,6 +91,7 @@ import { useGridStore } from "../stores/useGridStore";
 import { useFilterStore } from "../stores/useFilterStore";
 import { useSortStore } from "../stores/useSortStore";
 import { useSelectionStore } from "../stores/useSelectionStore";
+import { useProjectStore } from "../stores/useProjectStore";
 import { useWorkflowsStore } from "../stores/useWorkflowsStore";
 import { useModelShelfStore } from "../stores/useModelShelfStore";
 import { useWorkflowTemplatesStore } from "../stores/useWorkflowTemplatesStore";
@@ -1385,6 +1386,37 @@ describe("useUpdatesSocket: which views a rating or a face can change", () => {
     expect(realtimeDeps.viewReadsRatingOrFaces()).toBe(false);
     arrange();
     expect(realtimeDeps.viewReadsRatingOrFaces()).toBe(true);
+  });
+});
+
+describe("useUpdatesSocket: which views pick pictures by set or project", () => {
+  const openProject = () => (useProjectStore().projectViewMode = "project");
+  it.each([
+    ["a set", ["set_ids"], () => (useSelectionStore().selectedSet = 4)],
+    [
+      "several sets",
+      ["set_ids"],
+      () => (useSelectionStore().selectedSetIds = [4, 5]),
+    ],
+    [
+      "Unassigned",
+      ["set_ids"],
+      () => (useSelectionStore().selectedCharacter = "UNASSIGNED"),
+    ],
+    ["in no set", ["set_ids"], () => (useFilterStore().noSetFilter = true)],
+    [
+      "the Inbox",
+      ["set_ids"],
+      () => (useSelectionStore().selectedFolderFilter = { inbox: true }),
+    ],
+    ["a project", ["project_ids"], openProject],
+  ])("%s", (_name, fields, arrange) => {
+    connect();
+    expect(realtimeDeps.viewSelectsOnMembership(fields)).toBe(false);
+    arrange();
+    expect(realtimeDeps.viewSelectsOnMembership(fields)).toBe(true);
+    const other = fields[0] === "set_ids" ? "project_ids" : "set_ids";
+    expect(realtimeDeps.viewSelectsOnMembership([other])).toBe(false);
   });
 });
 

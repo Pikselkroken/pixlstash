@@ -811,7 +811,7 @@ Drag-to-assign:
   `removePictureFromSet` announce each change (`onSetMembershipChange`), and the
   grid patches its rows' `set_ids` from that at once. Any other change to a
   picture's sets (an undo or redo, another window, a smart set's refresh)
-  arrives as a `pictures_changed` event with `fields: ["set_ids"]`, and
+  arrives as a `pictures_changed` event whose `fields` name `set_ids`, and
   `useGridSetTabs.refreshSetIds` re-reads the named cards' sets in one
   `getPictureSetMembership` call.
   A refused row shows the `.not-droppable` state (hatch + `mdi-cancel` glyph +

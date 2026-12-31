@@ -1699,17 +1699,23 @@ def _notify_pictures_changed(
     origin_client_id: Optional[str],
     source: str,
 ) -> None:
-    """Announce a committed split/unstack on the WS envelope (§15)."""
+    """Announce a committed split/unstack on the WS envelope (§15).
+
+    The second event names the stacks, as the stacks routes do (#3681): without
+    it another window keeps the old stack on the screen.
+    """
     if not picture_ids:
         return
+    envelope = {
+        "picture_ids": sorted({int(pid) for pid in picture_ids}),
+        "origin_client_id": origin_client_id,
+        "change_kind": "updated",
+        "source": source,
+    }
+    vault.notify(EventType.CHANGED_PICTURES, envelope)
     vault.notify(
         EventType.CHANGED_PICTURES,
-        {
-            "picture_ids": sorted({int(pid) for pid in picture_ids}),
-            "origin_client_id": origin_client_id,
-            "change_kind": "updated",
-            "source": source,
-        },
+        {**envelope, "fields": ["stack_count", "stack_id"]},
     )
 
 

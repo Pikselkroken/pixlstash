@@ -1000,6 +1000,39 @@ def test_set_membership_undo_and_redo_announce_set_ids(monkeypatch, client, serv
     assert seen == {path: [([picture_id], "tab-1")] for path in seen}
 
 
+def test_project_change_undo_and_redo_announce_project_ids(monkeypatch, client, server):
+    """Joining a project, its undo and its redo each name ``project_ids``.
+
+    Another window showing that project gains or loses the picture, and the
+    plain ``updated`` event beside it only refreshes cards already on screen.
+    """
+    picture_id = _upload(client)
+    project_id = client.post(f"{API}/projects", json={"name": "Shown"}).json()["id"]
+    announced: list[tuple] = []
+    real_notify = server.vault.notify
+
+    def _capture(event_type, data=None):
+        if isinstance(data, dict) and data.get("fields") == ["project_ids"]:
+            announced.append((data["picture_ids"], data["origin_client_id"]))
+        return real_notify(event_type, data)
+
+    monkeypatch.setattr(server.vault, "notify", _capture)
+    headers = {"X-Client-Id": "tab-1"}
+    for method, path, body in (
+        (
+            "PATCH",
+            "pictures/project",
+            {"picture_ids": [picture_id], "project_id": project_id, "mode": "add"},
+        ),
+        ("POST", "operations/undo", None),
+        ("POST", "operations/redo", None),
+    ):
+        announced.clear()
+        resp = client.request(method, f"{API}/{path}", json=body, headers=headers)
+        assert resp.status_code == 200, resp.text
+        assert announced == [([picture_id], "tab-1")], path
+
+
 def test_record_failure_rolls_back_set_membership(monkeypatch, client, server):
     """Membership joins cannot commit without their operation receipt."""
     picture_id = _upload(client)

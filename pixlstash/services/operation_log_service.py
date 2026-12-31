@@ -3245,8 +3245,15 @@ def _emit(
     # A card's set tabs read `set_ids`, which is listing-only like
     # `stack_count` below, so a set change is named in an event of its own.
     # A redo of a claim can put a row back with the smart-set mark alone.
+    # `project_ids` is named with it: another window's open project view gains
+    # or loses these pictures.
+    membership_fields = []
     if facets & {FACET_SETS, FACET_SMART_SETS}:
-        _notify(EventType.CHANGED_PICTURES, updated, "updated", ["set_ids"])
+        membership_fields.append("set_ids")
+    if facets & {FACET_PROJECTS, FACET_PROJECT_ID}:
+        membership_fields.append("project_ids")
+    if membership_fields:
+        _notify(EventType.CHANGED_PICTURES, updated, "updated", membership_fields)
     _notify(EventType.CHANGED_PICTURES, scrapheaped, "removed")
     _notify(EventType.CHANGED_PICTURES, restored, "restored")
     _notify(EventType.CHANGED_PICTURES, stack_siblings, "updated", ["stack_count"])

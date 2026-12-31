@@ -95,9 +95,11 @@ const STACK_FACET_FIELDS = new Set([
 ]);
 
 // `set_ids` is the other listing-only card value: the sets a card draws as
-// tabs. It changes nothing the grid sorts or filters on in its own event, so
-// it gets one batched re-read for every origin, the own tab's undo included.
-const SET_FACET_FIELDS = new Set(["set_ids"]);
+// tabs. They get one batched re-read for every origin, the own tab's undo
+// included. `project_ids` says that pictures joined or left a project; no card
+// draws that. A view that picks its pictures by set or by project can gain and
+// lose cards with either, so there another window's change re-reads the view.
+const MEMBERSHIP_FIELDS = new Set(["set_ids", "project_ids"]);
 
 function isStackUpdatedSortValue(value) {
   return String(value || "").toUpperCase() === "STACK_UPDATED_AT";
@@ -158,6 +160,7 @@ function createSyncScheduler() {
  * @param {Object} deps.wsStore                     useWsStore instance (pill ids + setters).
  * @param {(fields: string[]) => boolean} deps.pictureChangeAffectsView
  * @param {() => boolean} deps.viewReadsRatingOrFaces
+ * @param {(fields: string[]) => boolean} deps.viewSelectsOnMembership
  * @param {() => string} deps.getSelectedSort       Active sort key (e.g. "SMART_SCORE", "DATE_TAKEN").
  * @param {Object} [deps.logger]                    console-like; defaults to console.
  * @param {() => void} [deps.reload]                Full-reload fallback.
@@ -171,6 +174,7 @@ export function useGridRealtimeSync(deps) {
     wsStore,
     pictureChangeAffectsView,
     viewReadsRatingOrFaces,
+    viewSelectsOnMembership,
     getSelectedSort,
     logger = console,
     reload = () => {},
@@ -914,20 +918,34 @@ export function useGridRealtimeSync(deps) {
       return { action: TARGETED, reason: "stack-facet-refresh" };
     }
 
-    // Set-membership-only update: only the cards' tabs change, which an open
-    // lightbox's frozen filmstrip does not draw, so nothing is deferred.
+    const ownOrigin =
+      Boolean(originClientId && myClientId) && originClientId === myClientId;
+
+    // Pictures joined or left a set or a project.
     if (
       changeKind === "updated" &&
       fields.length &&
-      fields.every((field) => SET_FACET_FIELDS.has(field)) &&
+      fields.every((field) => MEMBERSHIP_FIELDS.has(field)) &&
       pictureIds.length
     ) {
-      void grid.refreshSetIds?.(pictureIds);
+      // The acting window updates its own view, and an external change has
+      // raised the pill with the plain `updated` event it comes after.
+      if (source === "ui" && !ownOrigin && viewSelectsOnMembership(fields)) {
+        if (deferWhileLightboxOpen()) {
+          return {
+            action: DEFERRED,
+            reason: "foreign-ui-membership-lightbox-deferred",
+          };
+        }
+        grid.refetchInPlace?.();
+        return { action: RELOAD, reason: "foreign-ui-membership" };
+      }
+      // Only the cards' tabs change, which an open lightbox's frozen filmstrip
+      // does not draw, so nothing is deferred.
+      if (fields.includes("set_ids")) void grid.refreshSetIds?.(pictureIds);
       return { action: TARGETED, reason: "set-facet-refresh" };
     }
 
-    const ownOrigin =
-      Boolean(originClientId && myClientId) && originClientId === myClientId;
     if (
       (changeKind === "removed" || changeKind === "restored") &&
       grid.isScrapheapView?.() === true
