@@ -30,6 +30,7 @@ _IGNORED_EVENTS = frozenset(
         EventType.MODELS_ARRIVED,
         EventType.EXTERNAL_MOVES_PENDING,
         EventType.CHANGED_WORKFLOWS,
+        EventType.CHANGED_COLLECTIONS,
         EventType.CHANGED_TAGS,
         EventType.CLEARED_TAGS,
         EventType.CHANGED_DESCRIPTIONS,

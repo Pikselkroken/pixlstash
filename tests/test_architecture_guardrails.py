@@ -357,6 +357,9 @@ def test_event_types_fully_classified():
             EventType.CHANGED_TAGS.name,
             EventType.CLEARED_TAGS.name,
             EventType.CHANGED_CHARACTERS.name,
+            # The list of sets or projects changed: the sidebar shows them all
+            # whatever the grid's filters are.
+            EventType.CHANGED_COLLECTIONS.name,
             EventType.CHANGED_FACES.name,
             # The active library was replaced underneath every client. Sent to
             # all of them regardless of grid filters, because their picture ids

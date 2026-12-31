@@ -411,6 +411,60 @@ def test_set_membership_changes_announce_set_ids():
         gc.collect()
 
 
+def test_every_set_and_project_change_tells_the_other_windows(
+    set_read_server, monkeypatch
+):
+    """The sidebar of another window lists the sets and the projects, and only
+    these events tell it to read them again. A set here holds no picture, so
+    nothing else is sent for it."""
+    client, server = set_read_server
+    real_notify = server.vault.notify
+    announced = []
+
+    def capture(event_type, data=None):
+        if event_type == EventType.CHANGED_COLLECTIONS:
+            announced.append(data)
+        return real_notify(event_type, data)
+
+    monkeypatch.setattr(server.vault, "notify", capture)
+
+    def step(method, path, body=None, headers=None):
+        announced.clear()
+        resp = client.request(method, f"/api/v1{path}", json=body, headers=headers)
+        return resp, list(announced)
+
+    tab = {"X-Client-Id": "example-tab"}
+    from_tab = [{"source": "ui", "origin_client_id": "example-tab"}]
+    from_script = [{"source": "external", "origin_client_id": None}]
+    for headers, expected in ((tab, from_tab), (None, from_script)):
+        resp, seen = step("POST", "/picture_sets", {"name": "Announced"}, headers)
+        assert (resp.status_code, seen) == (200, expected), resp.text
+        set_path = f"/picture_sets/{resp.json()['picture_set']['id']}"
+        resp, seen = step("PATCH", set_path, {"name": "Announced 2"}, headers)
+        assert (resp.status_code, seen) == (200, expected), resp.text
+        resp, seen = step("DELETE", set_path, None, headers)
+        assert (resp.status_code, seen) == (200, expected), resp.text
+
+        resp, seen = step("POST", "/projects", {"name": "Announced"}, headers)
+        assert (resp.status_code, seen) == (200, expected), resp.text
+        project_path = f"/projects/{resp.json()['id']}"
+        resp, seen = step("PUT", project_path, {"name": "Announced 2"}, headers)
+        assert (resp.status_code, seen) == (200, expected), resp.text
+        resp, seen = step("DELETE", project_path, None, headers)
+        assert (resp.status_code, seen) == (200, expected), resp.text
+
+        # A change that was refused changed no list.
+        for method, path in (
+            ("PATCH", set_path),
+            ("DELETE", set_path),
+            ("PUT", project_path),
+            ("DELETE", project_path),
+        ):
+            body = None if method == "DELETE" else {"name": "Gone"}
+            resp, seen = step(method, path, body, headers)
+            assert (resp.status_code, seen) == (404, []), (method, path, resp.text)
+
+
 def test_new_sets_rotate_default_icon_and_color():
     """A set created without an appearance differs from the previous one (#457).
 

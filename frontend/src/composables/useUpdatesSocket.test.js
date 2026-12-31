@@ -1451,6 +1451,23 @@ describe("useUpdatesSocket: models_arrived", () => {
   });
 });
 
+describe("useUpdatesSocket: a set or project change refreshes the sidebar", () => {
+  it("when another window or a script made it, and not for this window's own", () => {
+    const refreshSidebarDebounced = vi.fn();
+    connect({ refreshSidebarDebounced });
+    useWsStore().clientId = "this-tab";
+
+    receive({ type: "collections_changed", source: "ui", origin_client_id: "this-tab" });
+    expect(refreshSidebarDebounced).not.toHaveBeenCalled();
+
+    receive({ type: "collections_changed", source: "ui", origin_client_id: "other-tab" });
+    expect(refreshSidebarDebounced).toHaveBeenCalledTimes(1);
+
+    receive({ type: "collections_changed", source: "external", origin_client_id: null });
+    expect(refreshSidebarDebounced).toHaveBeenCalledTimes(2);
+  });
+});
+
 describe("useUpdatesSocket: workflows_changed (#1696)", () => {
   afterEach(() => vi.useRealTimers());
 

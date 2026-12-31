@@ -6697,6 +6697,7 @@ when that is felt.
 | `VRAM_OOM`               | ✓ broadcast |
 | `EXTERNAL_MOVES_PENDING` | ✓ broadcast |
 | `CHANGED_WORKFLOWS`      | ✓ broadcast |
+| `CHANGED_COLLECTIONS`    | ✓ broadcast |
 | `MODELS_ARRIVED`         | ✓ broadcast |
 | `RESOURCE_LEASE`         | ✓ broadcast |
 <!-- AUTOGEN:end name="events" -->

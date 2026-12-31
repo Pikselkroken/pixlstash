@@ -598,6 +598,15 @@ export function useUpdatesSocket({
         onCharactersChanged?.();
         // The open Skin detail section re-reads its person (useSkinDetail).
         window.dispatchEvent(new Event(SKIN_DETAIL_CHANGED_EVENT));
+      } else if (payload?.type === "collections_changed") {
+        // A set or a project was created, edited or deleted. The window that
+        // did it has read its lists again already.
+        const isOwn = !!(
+          payload.origin_client_id &&
+          wsStore.clientId &&
+          payload.origin_client_id === wsStore.clientId
+        );
+        if (!isOwn) refreshSidebarDebounced();
       } else if (payload?.type === "tags_changed") {
         const pictureIds = Array.isArray(payload.picture_ids)
           ? payload.picture_ids

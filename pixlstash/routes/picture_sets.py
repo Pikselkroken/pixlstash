@@ -30,6 +30,7 @@ from pixlstash.db_models import (
 )
 from pixlstash.event_types import EventType
 from pixlstash.services import operation_log_service
+from pixlstash.services.collection_events import announce_changed_collections
 from pixlstash.services.comfyui_service import cancel_runs
 from pixlstash.services.layout_move_service import rename_entity_folders
 from pixlstash.services.picture_set_tree import lift_children, validate_parent
@@ -1111,12 +1112,10 @@ def create_router(server) -> APIRouter:
             set_color,
             priority=DBPriority.IMMEDIATE,
         )
+        origin_client_id = getattr(request.state, "origin_client_id", None)
+        announce_changed_collections(server, origin_client_id)
         if smart is not None:
-            refresh_smart_sets(
-                server,
-                [set_dict["id"]],
-                getattr(request.state, "origin_client_id", None),
-            )
+            refresh_smart_sets(server, [set_dict["id"]], origin_client_id)
         return {"status": "success", "picture_set": set_dict}
 
     @router.post(
@@ -1951,6 +1950,7 @@ def create_router(server) -> APIRouter:
         )
         if not success:
             raise HTTPException(status_code=404, detail="Picture set not found")
+        announce_changed_collections(server, origin_client_id)
         # A smart set's members follow its rule, edits, lock and projects; an
         # ordinary set is not selected, so this is one cheap read for it.
         refresh_smart_sets(server, [id], origin_client_id)
@@ -2023,6 +2023,7 @@ def create_router(server) -> APIRouter:
         if deleted is None:
             raise HTTPException(status_code=404, detail="Picture set not found")
         run_keys, member_ids = deleted
+        announce_changed_collections(server, origin_client_id)
         _announce_set_ids(member_ids, origin_client_id)
         server.vault.revoke_share_links("picture_set", [id])
         # A training set still being built takes its sheet runs with it. The
