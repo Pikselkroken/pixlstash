@@ -500,13 +500,15 @@ def _reencode(
         out.thumbnail((max_long_edge, max_long_edge), Image.LANCZOS)
     if watermark_bytes:
         # apply_watermark answers RGB; put the picture's own alpha back so a
-        # transparent area stays transparent.
-        alpha = (
-            out.convert("RGBA").getchannel("A")
-            if keep_alpha
-            and (out.mode in ("RGBA", "LA", "PA") or "transparency" in out.info)
-            else None
-        )
+        # transparent area stays transparent. It then needs the stored colours:
+        # laid over white first, a half-clear pixel would keep that white.
+        alpha = None
+        if keep_alpha and (
+            out.mode in ("RGBA", "LA", "PA") or "transparency" in out.info
+        ):
+            rgba = convert_for_display(out, "RGBA")
+            alpha = rgba.getchannel("A")
+            out = rgba.convert("RGB")
         out = apply_watermark(out, watermark_bytes)
         if alpha is not None:
             out.putalpha(alpha)
