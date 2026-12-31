@@ -364,6 +364,9 @@ describe("ActionReceipt - the action button", () => {
 
     await wrapper.find(".r-btn").trigger("click");
     expect(redo).toHaveBeenCalledTimes(1);
+    expect(redo).toHaveBeenCalledWith({
+      operationId: store.receipt.operationId,
+    });
   });
 });
 
