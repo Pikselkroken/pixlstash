@@ -3991,6 +3991,40 @@ describe("sets from pictures are hidden, never deleted", () => {
     expect(removeWorkflowSetMembers).not.toHaveBeenCalled();
   });
 
+  it("takes the set's own checkpoint out, so the set stops following it", async () => {
+    useOperationStore().setLocalReceiptHost(true);
+    const store = await openOn([livingSet(7)]);
+    const row = { sha256: "a".repeat(64), slot: "checkpoint", label: "base" };
+    setWorkflowSetDeclines.mockReset();
+    removeWorkflowSetMembers.mockReset().mockResolvedValue({ removed: [row] });
+    await store.removeFromHandMadeSet(store.handMadeSets[0], [row.sha256]);
+    expect(removeWorkflowSetMembers).toHaveBeenCalledWith(7, [row.sha256]);
+    // On the removed list its pictures would go on filling the set.
+    expect(setWorkflowSetDeclines).not.toHaveBeenCalled();
+
+    addWorkflowSetMembers.mockReset().mockResolvedValue({ added: [] });
+    await useOperationStore().takeLocalReceiptAction();
+    expect(addWorkflowSetMembers).toHaveBeenCalledWith(7, [row]);
+  });
+
+  it("keeps out any other model the pictures use, also one with a member row", async () => {
+    const other = member({ id: 4, name: "other.st" }, "e".repeat(64));
+    const extra = [
+      // The owner added this one, and the pictures use it too.
+      { ...added, origin: "pictures" },
+      // Only the pictures brought in this second checkpoint.
+      { ...other, slot: "checkpoint", origin: "pictures", stored: false },
+    ];
+    const store = await openOn([livingSet(7, { extra })]);
+    const shas = extra.map((m) => m.sha256);
+    setWorkflowSetDeclines.mockReset().mockResolvedValue({ set: { declined: shas } });
+    removeWorkflowSetMembers.mockReset();
+    await store.removeFromHandMadeSet(store.handMadeSets[0], shas);
+    // Deleting a row would not help: the pictures would bring the model back.
+    expect(setWorkflowSetDeclines).toHaveBeenCalledWith(7, shas);
+    expect(removeWorkflowSetMembers).not.toHaveBeenCalled();
+  });
+
   it("resets from the set as last read, not a stale copy of it", async () => {
     const store = await openOn([livingSet(7, { extra: [added] })]);
     setWorkflowSetDeclines

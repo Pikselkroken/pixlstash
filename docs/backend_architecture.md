@@ -12921,6 +12921,11 @@ like every shelf table), read and written by
   the client's two calls: empty `declined`, delete the added rows. A delete's
   (and a merge's) snapshot carries `declined` and `seen`, so its undo restores
   what was removed and what the owner had already seen.
+
+  A set's own checkpoint is a member row, so removing it deletes that row. A
+  checkpoint row whose digest is on `declined` as well is one the set does not
+  follow: it is not in `checkpoint_ids`, and its pictures bring in no models.
+
 - **New is per set, and only stored as seen.** `PUT .../seen` inserts
   `model_workflow_set_seen` rows (CASCADE with the set); the client sends it
   when the owner leaves a tray that showed a new model. A create with

@@ -2930,6 +2930,53 @@ def test_a_two_checkpoint_set_holds_each_checkpoints_pictures(shelf_env):
         _wipe_recipes(server)
 
 
+def test_a_set_does_not_follow_a_checkpoint_that_was_removed(shelf_env):
+    """A checkpoint on the removed list brings nothing in, so a set moved to
+    another checkpoint holds that one's models only. Taking it off the list
+    makes the set follow it again."""
+    ids = shelf_env.model_ids
+    server = shelf_env.server
+    base, mystery = ids["base_xl.safetensors"], ids["mystery.safetensors"]
+    try:
+        _seed_recipe(
+            server,
+            "rc-old",
+            [("ckpt_name", "base_xl.safetensors"), ("lora_name", "alice.safetensors")],
+        )
+        _seed_recipe(
+            server,
+            "rc-new",
+            [("unet_name", "mystery.safetensors"), ("lora_name", "dana.safetensors")],
+        )
+        _seed_picture(server, "rc-old")
+        _seed_picture(server, "rc-new")
+        made = _new_set(shelf_env, members=[{"model_id": base}])
+        set_id, sha = made["id"], made["members"][0]["sha256"]
+        assert set(_held(_hand_made(shelf_env)[set_id])) == {"Base XL", "Alice"}
+
+        out = _declines(shelf_env, set_id, [sha])["set"]
+        assert (out["incomplete"], out["checkpoint_ids"]) == (True, [])
+        assert out["members"] == []
+        body = shelf_env.owner.get(f"{API}/models/workflow-sets").json()
+        assert all(set_id not in c["covered_by"] for c in body["combinations"])
+
+        r = shelf_env.owner.post(
+            f"{API}/models/workflow-sets/{set_id}/members",
+            json={"members": [{"model_id": mystery, "slot": "checkpoint"}]},
+        )
+        assert r.status_code == 200, r.text
+        moved = _hand_made(shelf_env)[set_id]
+        assert set(_held(moved)) == {"mystery.safetensors", "Dana"}
+        assert (moved["checkpoint_ids"], moved["picture_count"]) == ([mystery], 1)
+
+        both = _declines(shelf_env, set_id, [])["set"]
+        assert set(both["checkpoint_ids"]) == {base, mystery}
+        assert set(_held(both)) == {"Base XL", "Alice", "mystery.safetensors", "Dana"}
+    finally:
+        _wipe_sets(server)
+        _wipe_recipes(server)
+
+
 def test_a_run_only_combination_joins_the_set(shelf_env):
     """#1565: a combination only ComfyUI ran is evidence like any other, so
     the set on its checkpoint covers it and holds its models."""

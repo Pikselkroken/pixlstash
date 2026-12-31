@@ -3397,11 +3397,15 @@ export const useModelShelfStore = defineStore("modelShelf", () => {
     const live = handMadeSets.value.find((s) => s.id === set.id) ?? set;
     const fromPictures = new Set(
       (live.members ?? [])
-        .filter((m) => m.origin === "pictures")
+        .filter(
+          (m) =>
+            m.origin === "pictures" && !(m.slot === "checkpoint" && m.stored),
+        )
         .map((m) => m.sha256),
     );
     // A model the pictures brought in is kept out; anything else is a member
-    // row the owner put there, taken out.
+    // row the owner put there, taken out. The set's own checkpoint is such a
+    // row: the set follows it for as long as the row is there.
     const kept = sha256s.filter((sha) => fromPictures.has(sha));
     const rows = sha256s.filter((sha) => !fromPictures.has(sha));
     const count = sha256s.length;

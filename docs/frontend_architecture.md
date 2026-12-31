@@ -2884,7 +2884,9 @@ the shelf's workflow sets section) and served as `hand_made` on
   never sees it, and the slot picker does not offer it. Removing a member is
   `removeFromHandMadeSet`, which reads the set as last fetched: a model with
   `origin: "pictures"` goes on the removed list through `changeDeclines`, any
-  other is a member row deleted. *Reset to automatic* (on the bar while there
+  other is a member row deleted. The set's own checkpoint is a member row too,
+  whatever its `origin` says, so the set stops following it.
+  *Reset to automatic* (on the bar while there
   are changes, and on the set's menu) is `resetHandMadeSet`: clear the list,
   delete the added rows, one receipt with Undo. The server stores the removed
   list whole, so `changeDeclines` queues its writes and applies each as a

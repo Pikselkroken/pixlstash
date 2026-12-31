@@ -409,7 +409,14 @@ def _shape(entry: dict) -> dict:
         (_member_out(member) for member in entry["members"]),
         key=lambda m: (SLOTS.index(m["slot"]), m["name"].lower(), m["sha256"]),
     )
-    checkpoints = [m for m in members if m["slot"] == SLOT_CHECKPOINT]
+    # A checkpoint the owner removed is one the set no longer follows, also when
+    # its member row is still there.
+    declined = set(entry.get("declined", ()))
+    checkpoints = [
+        m
+        for m in members
+        if m["slot"] == SLOT_CHECKPOINT and m["sha256"] not in declined
+    ]
     return {
         "id": entry["id"],
         "name": entry["name"],
@@ -425,7 +432,7 @@ def _shape(entry: dict) -> dict:
         "history_runs": 0,
         "covers": [],
         "members": members,
-        "declined": sorted(entry.get("declined", ())),
+        "declined": sorted(declined),
         "removed": [],
         "added": 0,
         "automatic": False,
