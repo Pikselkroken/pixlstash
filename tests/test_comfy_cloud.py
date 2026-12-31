@@ -322,13 +322,27 @@ PASSING = [None, (503, {}), (429, {}), (200, b"<html>")]
 def test_a_run_is_followed_through_an_outage(cloud, monkeypatch, answer):
     """It is paid for and goes on there, so it outlasts a ComfyUI's limit."""
     # Room for one of the two outages, so an answer in between must renew it.
-    # Each is waited for twice (0.03 s): the queue check takes the other two.
-    monkeypatch.setattr(comfy_cloud, "UNANSWERED_LIMIT_S", 0.05)
+    # Each is waited for three times (0.07 s): the queue check takes the first
+    # answer of all and the first of the second outage.
+    monkeypatch.setattr(comfy_cloud, "UNANSWERED_LIMIT_S", 0.08)
     cloud.answers[("GET", "/api/v2/jobs/job-1")] = [
         _job("running"),
-        *[answer] * 4,
+        *[answer] * 3,
         _job("running"),
         *[answer] * 4,
+        _job("succeeded", outputs=[_output("asset-1")]),
+    ]
+    images, _ = comfyui_service._wait_for_comfyui_outputs(
+        cloud.origin, "job-1", ["9"], timeout_s=0.0, poll_s=0.01
+    )
+    assert [image["subfolder"] for image in images] == ["asset-1"]
+
+
+def test_a_run_is_followed_when_cloud_refuses_every_second_question(cloud, monkeypatch):
+    """Once it has refused one, the job is asked for once a pass, not twice."""
+    monkeypatch.setattr(comfy_cloud, "UNANSWERED_LIMIT_S", 0.05)
+    cloud.answers[("GET", "/api/v2/jobs/job-1")] = [
+        *[_job("running"), (429, {}, {"Retry-After": "0"})] * 6,
         _job("succeeded", outputs=[_output("asset-1")]),
     ]
     images, _ = comfyui_service._wait_for_comfyui_outputs(
@@ -367,6 +381,31 @@ def test_abort_ends_the_wait_in_an_outage(live):
             live.origin, "job-1", ["9"], timeout_s=0.0, poll_s=0.01
         )
     asked.join()
+
+
+def test_abort_ends_the_asking_for_a_picture(live, monkeypatch):
+    """The owner stops it at the first pause: one more try, and it is stopped."""
+    live.answers[("GET", "/api/v2/jobs/job-1")] = _job(
+        "succeeded", outputs=[_output("asset-1")]
+    )
+    live.answers[("GET", "/api/v2/assets/asset-1/content")] = (503, {})
+    live.answers[("POST", "/api/v2/jobs/job-1/cancel")] = (409, {})
+    monkeypatch.setattr(comfy_cloud, "UNANSWERED_LIMIT_S", 0.05)
+    monkeypatch.setattr(
+        comfy_cloud,
+        "time",
+        SimpleNamespace(sleep=lambda _s: comfyui_service.cancel_runs(["job-1"])),
+    )
+    told = []
+    server = SimpleNamespace(
+        vault=SimpleNamespace(notify=lambda _event, payload: told.append(payload))
+    )
+    comfyui_service._process_comfyui_outputs(
+        server, live.origin, "job-1", None, None, None
+    )
+    assert [payload["stopped"] for payload in told] == [True]
+    assert comfyui_service.run_outcome("job-1")["stopped"]
+    assert len([a for a in live.asked if a.path.endswith("/content")]) == 2
 
 
 @pytest.mark.parametrize("asked_to_wait, pause", [("45", 45.0), ("900", 60.0)])
@@ -432,24 +471,34 @@ def test_a_job_cloud_no_longer_knows_ends_the_wait(live, stopped):
     assert isinstance(ended.value, comfyui_service.ComfyUIRunStopped) is stopped
 
 
+def _hurry(monkeypatch):
+    """A clock for the wait that its own pauses move."""
+    now = [0.0]
+    monkeypatch.setattr(
+        comfyui_service,
+        "time",
+        SimpleNamespace(
+            time=lambda: now[0], sleep=lambda s: now.__setitem__(0, now[0] + s)
+        ),
+    )
+
+
 @pytest.mark.parametrize("answer", [(404, {}), _job("timed_out")])
 def test_a_figure_shoot_gives_up_on_a_run_cloud_has_lost(cloud, monkeypatch, answer):
-    monkeypatch.setattr(comfy_cloud, "UNKNOWN_STATE_LIMIT_S", 0.1)
-    monkeypatch.setattr(shoot, "POLL_SECONDS", 0.01)
-    monkeypatch.setattr(shoot, "CHECK_SECONDS", 0.05)
-    monkeypatch.setattr(shoot, "WAIT_SECONDS", 5)
+    monkeypatch.setattr(comfy_cloud, "UNKNOWN_STATE_LIMIT_S", 0.0)
+    _hurry(monkeypatch)
     cloud.answers[("POST", "/api/v2/jobs")] = _job("queued")
     cloud.answers[("GET", "/api/v2/jobs/job-1")] = answer
     with pytest.raises(RuntimeError, match="no longer says"):
         shoot._run_graph(cloud.origin, GRAPH, "render")
 
 
-def test_a_figure_shoot_reads_a_run_that_ends_as_it_is_checked(cloud, monkeypatch):
-    monkeypatch.setattr(shoot, "POLL_SECONDS", 0.01)
-    monkeypatch.setattr(shoot, "CHECK_SECONDS", 0.0)
+def test_a_figure_shoot_is_followed_through_an_outage(cloud, monkeypatch):
+    _hurry(monkeypatch)
     cloud.answers[("POST", "/api/v2/jobs")] = _job("queued")
     cloud.answers[("GET", "/api/v2/jobs/job-1")] = [
-        *[_job("running")] * 4,
+        _job("running"),
+        *[(503, {})] * 4,
         _job("succeeded", outputs=[_output("asset-1")]),
     ]
     png = io.BytesIO()

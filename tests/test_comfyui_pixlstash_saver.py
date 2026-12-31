@@ -832,7 +832,7 @@ class TestOutputProcessing:
             lambda *a, **kw: (images, pixlstash_ids),
         )
 
-        def fake_download(base_url, entry):
+        def fake_download(base_url, entry, **_kwargs):
             calls["downloads"] += 1
             return b"png-bytes", ".png"
 
@@ -1618,7 +1618,9 @@ class TestTheEndingIsToldAndKept:
             lambda *a, **k: ([{"filename": "out.png"}], None),
         )
         monkeypatch.setattr(
-            comfyui_service, "_download_comfyui_image", lambda *a: (b"png", ".png")
+            comfyui_service,
+            "_download_comfyui_image",
+            lambda *a, **k: (b"png", ".png"),
         )
         monkeypatch.setattr(
             comfyui_service, "_import_comfyui_outputs", lambda *a, **k: ([], [7, 8])
@@ -1748,7 +1750,7 @@ class TestARunOfSeveralFaces:
         )
         files = []
 
-        def download(base_url, entry):
+        def download(base_url, entry, **_kwargs):
             files.append(entry["filename"])
             return b"png-bytes", ".png"
 

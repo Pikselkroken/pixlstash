@@ -1046,7 +1046,7 @@ def _unknown_since(job_id: str, status: str) -> float:
     return since
 
 
-def stop_asked(job_id: str) -> bool:
+def stop_asked(job_id: Optional[str]) -> bool:
     """Whether the owner asked for this job to be stopped."""
     return job_id in _stop_asked
 
@@ -1153,11 +1153,14 @@ def cancel(job_id: str) -> bool:
     return True
 
 
-def download(asset_id: str, patient: bool = True) -> bytes:
+def download(
+    asset_id: str, patient: bool = True, job_id: Optional[str] = None
+) -> bytes:
     """The bytes of one file a job made.
 
     The run is paid for, so an answer that may pass is asked for again as
-    :class:`Patience` says. With *patient* off Cloud is asked once.
+    :class:`Patience` says, or until the owner stops *job_id*. With *patient*
+    off Cloud is asked once.
     """
     if not _is_id(asset_id):
         # A file the graph names by path, which only a ComfyUI of one's own has.
@@ -1171,7 +1174,7 @@ def download(asset_id: str, patient: bool = True) -> bytes:
         except CloudRefused as exc:
             if not patient:
                 raise _as_http(exc) from exc
-            pause = patience.pause(exc)
+            pause = None if stop_asked(job_id) else patience.pause(exc)
             if pause is None:
                 raise HTTPException(
                     status_code=502, detail=f"{exc} {RUN_DONE_THERE}"

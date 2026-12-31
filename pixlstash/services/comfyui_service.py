@@ -1560,7 +1560,10 @@ def _wait_for_comfyui_outputs(
             # up to *timeout_s* after the owner has moved on to the next run.
             cleared = _queue_cleared
             deadline = 0.0
-        if time.time() >= deadline:
+        # Not while the history goes unanswered: what the queue says is only
+        # used with an answered history read, and Comfy Cloud, which reads the
+        # same job for both, would refuse the second as one too many.
+        if time.time() >= deadline and unanswered_since is None:
             if _comfyui_prompt_queued(base_url, prompt_id):
                 deadline = time.time() + timeout_s
             else:
@@ -1698,7 +1701,11 @@ def _emit_comfyui_completed_progress(
 
 
 def _download_comfyui_image(
-    base_url: str, entry: dict, timeout_s: float = 30.0, poll_s: float = 1.0
+    base_url: str,
+    entry: dict,
+    timeout_s: float = 30.0,
+    poll_s: float = 1.0,
+    prompt_id: str | None = None,
 ) -> tuple[bytes, str]:
     """The bytes and the extension of one file ComfyUI holds.
 
@@ -1706,14 +1713,15 @@ def _download_comfyui_image(
     the history read is (:func:`_wait_for_comfyui_outputs`): a busy ComfyUI can
     fail one answer, and giving up on it would throw away a finished picture.
     Any other answer is final. Comfy Cloud is asked again for as long as
-    ``comfy_cloud.Patience`` allows. ``timeout_s=0`` asks either once.
+    ``comfy_cloud.Patience`` allows, or until the owner stops the run
+    *prompt_id*. ``timeout_s=0`` asks either once.
     """
     filename = entry.get("filename")
     subfolder = entry.get("subfolder") or ""
     file_type = entry.get("type") or "output"
     if comfy_cloud.is_cloud(base_url):
         ext = os.path.splitext(filename or "")[1].lower() or ".png"
-        return comfy_cloud.download(subfolder, patient=timeout_s > 0), ext
+        return comfy_cloud.download(subfolder, timeout_s > 0, prompt_id), ext
     params = {
         "filename": filename,
         "subfolder": subfolder,
@@ -2652,7 +2660,9 @@ def _process_comfyui_outputs(
                 return
         entries = []
         for entry in images:
-            img_bytes, ext = _download_comfyui_image(base_url, entry)
+            img_bytes, ext = _download_comfyui_image(
+                base_url, entry, prompt_id=prompt_id
+            )
             if img_bytes:
                 entries.append((img_bytes, ext))
 
@@ -2823,7 +2833,10 @@ def _process_comfyui_outputs(
             "Failed to import ComfyUI outputs of prompt %s: %s", prompt_id, exc
         )
         # An HTTPException's str() is "502: <detail>"; the detail is the sentence.
-        emit_failure(str(getattr(exc, "detail", None) or exc))
+        emit_failure(
+            str(getattr(exc, "detail", None) or exc),
+            stopped=comfy_cloud.stop_asked(prompt_id),
+        )
     finally:
         # Every ending releases the lease: a leaked one keeps the card from
         # every other heavy tenant for the rest of the session.
