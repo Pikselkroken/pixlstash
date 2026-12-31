@@ -1,7 +1,7 @@
 - Fixed: on Linux, one file or folder whose name is not valid text no longer
-  stops the scan of a reference folder, the folder picker or the folder
-  structure page. It is left out, and the log names it.
-- Changed: a picture whose file is missing now stays in the library while a
-  part of its library folder cannot be read, or while a drive below that folder
-  is not mounted. The picture may have been moved there. The log names the part
-  that could not be read.
+  stops the scan of a reference folder, a watch folder, the folder picker or
+  the folder structure page. It is left out, and the log names it.
+- Changed: the start-up cleanup and a restore no longer delete a picture whose
+  file is missing while its library folder holds such a name, a part that
+  cannot be read, or a drive that is not mounted. The picture may only have
+  been renamed or moved there.
