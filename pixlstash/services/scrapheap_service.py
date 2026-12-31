@@ -1861,10 +1861,13 @@ def picture_file_is_gone(
     file_path: str, roots: tuple[str, ...], mount_points: tuple[str, ...] = ()
 ) -> bool:
     """Whether a picture's file was really deleted: it is not there, and its
-    location is reachable (see :func:`file_location_is_unreachable`).
+    location is reachable (see :func:`file_location_is_unreachable`). It is looked
+    for again after its location answered: a share can come back between the two.
     """
-    return not os.path.isfile(file_path) and not file_location_is_unreachable(
-        file_path, roots, mount_points
+    return (
+        not os.path.isfile(file_path)
+        and not file_location_is_unreachable(file_path, roots, mount_points)
+        and not os.path.isfile(file_path)
     )
 
 

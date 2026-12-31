@@ -902,7 +902,7 @@
           @click="openGroup = openGroup === 'move' ? null : 'move'"
         >
           <Tooltip
-            text="Copies the selection into another library and moves it to this library's Scrapheap. Tags, score and description go with it; people, sets, projects and stacks do not."
+            text="Copies the selection into another library and moves it to this library's Scrapheap. Tags, score, heart and description go with it; people, sets, projects and stacks do not."
             activator="parent"
           />
           <v-icon class="ctx-icon">mdi-folder-move-outline</v-icon>
