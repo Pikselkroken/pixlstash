@@ -334,7 +334,13 @@ class TestConsistencyAndSafety:
         [
             pytest.param(["1.png"], id="picture"),
             pytest.param(["projects/3/attachments/brief.png"], id="project-upload"),
-            pytest.param(["training/run.safetensors", "vault.db"], id="unplugged"),
+            pytest.param(
+                ["training/run.safetensors", "vault.db"],
+                id="unplugged",
+                marks=pytest.mark.skipif(
+                    os.name == "nt", reason="Windows does not delete an open database"
+                ),
+            ),
         ],
     )
     def test_picture_purged_between_collection_and_stream_refuses_to_publish(
