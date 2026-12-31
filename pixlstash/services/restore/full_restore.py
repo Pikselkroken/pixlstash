@@ -63,7 +63,11 @@ from ._models import (
     _MIN_PICTURES_FOR_MISSING_RATIO_CHECK,
     failure_detail,
 )
-from .schema_upgrade import snapshot_engine
+from .schema_upgrade import (
+    PICTURE_IDENTITY_FIELDS,
+    _is_same_picture,
+    snapshot_engine,
+)
 
 logger = get_logger(__name__)
 
@@ -493,22 +497,30 @@ class FullRestoreMixin:
             # ``None`` (a picture imported/indexed but not yet hashed). Both the
             # shadow-ghost guard (path membership) and the ledger rescue (content
             # comparison) read this map, so the two decisions share one capture.
-            live_active_rows: list[tuple] = self._vault.db.run_immediate_read_task(
-                lambda s: [
-                    (fp, sha)
-                    for fp, sha in s.exec(
-                        select(Picture.file_path, Picture.pixel_sha).where(
-                            Picture.deleted.is_(False)
-                        )
-                    ).all()
-                    if fp
-                ]
+            # ``live_active_owners`` holds the same pictures' identities, which
+            # tell the ghost guard a picture from another one at its path.
+            owner_columns = (
+                Picture.id,
+                Picture.file_path,
+                *(getattr(Picture, name) for name in PICTURE_IDENTITY_FIELDS),
+            )
+            live_active_rows = self._vault.db.run_immediate_read_task(
+                lambda s: (
+                    s.execute(
+                        sa_select(*owner_columns).where(Picture.deleted.is_(False))
+                    )
+                    .mappings()
+                    .all()
+                )
             )
             live_active_map: dict[str, set] = {}
-            for fp, sha in live_active_rows:
-                key = _resolved_key(fp)
+            live_active_owners: dict[str, list] = {}
+            for row in live_active_rows:
+                key = _resolved_key(row["file_path"])
                 if key is None:
                     continue
+                sha = row["pixel_sha"]
+                live_active_owners.setdefault(key, []).append(row)
                 live_active_map.setdefault(key, set()).add(sha)
 
             logger.info(
@@ -562,8 +574,10 @@ class FullRestoreMixin:
                 report.permanently_deleted_count = len(deleted_ids)
 
                 # Identify resurrected scrapheap ghosts: snapshot ``deleted=True``
-                # rows whose file_path RESOLVES to a LIVE, non-deleted file (a file
-                # re-added after the snapshot). Resurrecting these on top of an
+                # rows whose file_path RESOLVES to the file of ANOTHER live,
+                # non-deleted picture (a file re-added after the snapshot). The same
+                # picture, taken out of the Scrapheap since, is no ghost: it goes
+                # back there with everything it had. Resurrecting a ghost on top of an
                 # active file lets a later "empty scrapheap" hard-delete that live
                 # file - the exact data-loss vector for content added after the
                 # snapshot. Drop the ghost rows (the swap NEVER touches image files,
@@ -576,14 +590,17 @@ class FullRestoreMixin:
                 # fraction of the library.
                 shadow_ids: set[int] = set()
                 if live_active_map:
-                    for pid, fp in session.execute(
-                        sa_select(Picture.id, Picture.file_path).where(
-                            Picture.deleted.is_(True)
+                    for row in session.execute(
+                        sa_select(*owner_columns).where(Picture.deleted.is_(True))
+                    ).mappings():
+                        owners = live_active_owners.get(
+                            _resolved_key(row["file_path"]), []
                         )
-                    ).all():
-                        key = _resolved_key(fp)
-                        if key is not None and key in live_active_map:
-                            shadow_ids.add(pid)
+                        if any(
+                            live["id"] != row["id"] or not _is_same_picture(row, live)
+                            for live in owners
+                        ):
+                            shadow_ids.add(row["id"])
 
                 # Rescue ledger-matched pictures that are CURRENTLY alive and active,
                 # but ONLY when the on-disk content actually matches (content-aware).

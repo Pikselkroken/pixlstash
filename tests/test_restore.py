@@ -6011,6 +6011,118 @@ def test_full_restore_preserves_genuine_scrapheap_picture(server):
     )
 
 
+def _snapshot_with_a_scrapheaped_picture(server, filename="rescued.jpg"):
+    """Snapshot one tagged picture of a set in the Scrapheap; return ids and file."""
+    path = _create_file(server, filename)
+
+    def _do(session):
+        pic = Picture(
+            file_path=filename,
+            pixel_sha="sha_rescued",
+            imported_at=datetime(2026, 1, 2, tzinfo=timezone.utc),
+            deleted=True,
+            deleted_at=datetime(2026, 2, 3, tzinfo=timezone.utc),
+        )
+        picture_set = PictureSet(name="Rescued pictures")
+        session.add_all([pic, picture_set])
+        session.flush()
+        session.add(Tag(picture_id=pic.id, tag="keep me"))
+        session.add(PictureSetMember(set_id=picture_set.id, picture_id=pic.id))
+        session.commit()
+        return pic.id, picture_set.id
+
+    pic_id, set_id = server.vault.db.run_task(_do)
+    snapshot = server.vault.snapshot_service.create_snapshot("MANUAL")
+    return pic_id, set_id, path, snapshot.id
+
+
+@pytest.mark.parametrize("edited_since", [False, True])
+def test_full_restore_puts_a_rescued_picture_back_in_the_scrapheap(
+    server, edited_since
+):
+    """A picture taken out of the Scrapheap since the snapshot is no ghost.
+
+    It is live at its own path, which the ghost guard took for another
+    picture's file: the restore dropped the row with its tags and sets.
+    """
+    pic_id, set_id, path, snapshot_id = _snapshot_with_a_scrapheaped_picture(server)
+    assert scrapheap_service.restore_pictures(server.vault, [pic_id]) == [pic_id]
+    if edited_since:
+        # A rotation rewrites the file in place, so its content hash is new.
+        server.vault.db.run_task(
+            lambda s: (
+                s.execute(
+                    sa_update(Picture)
+                    .where(Picture.id == pic_id)
+                    .values(pixel_sha="sha_rotated")
+                ),
+                s.commit(),
+            )
+        )
+
+    report = server.vault.restore_service.restore_full(snapshot_id)
+    assert not report.errors, f"Restore errors: {report.errors}"
+
+    def _read(session):
+        pic = session.get(Picture, pic_id)
+        return pic and (
+            pic.deleted,
+            [tag.tag for tag in pic.tags],
+            session.exec(
+                select(PictureSetMember.set_id).where(
+                    PictureSetMember.picture_id == pic_id
+                )
+            ).all(),
+        )
+
+    assert server.vault.db.run_immediate_read_task(_read) == (
+        True,
+        ["keep me"],
+        [set_id],
+    )
+    assert os.path.isfile(path)
+
+
+@pytest.mark.parametrize("live_now", ["reused_id", "second_row", "unknown"])
+def test_full_restore_drops_a_scrapheap_row_that_may_be_another_picture(
+    server, live_now
+):
+    """The id alone does not make a live picture the one in the snapshot.
+
+    SQLite gives a deleted row's id to the next picture, and two rows can name
+    one file. Emptying the Scrapheap would delete the file of the other picture.
+    """
+    pic_id, _, path, snapshot_id = _snapshot_with_a_scrapheaped_picture(server)
+
+    def _go_on(session):
+        if live_now == "second_row":
+            pic = session.get(Picture, pic_id)
+            pic.deleted, pic.deleted_at = False, None
+            session.add(Picture(file_path=path, pixel_sha="sha_rescued"))
+        else:
+            session.delete(session.get(Picture, pic_id))
+            session.flush()
+            known = live_now == "reused_id"
+            session.add(
+                Picture(
+                    id=pic_id,
+                    file_path="rescued.jpg",
+                    pixel_sha="sha_rescued" if known else None,
+                    imported_at=datetime.now(timezone.utc) if known else None,
+                )
+            )
+        session.commit()
+
+    server.vault.db.run_task(_go_on)
+
+    report = server.vault.restore_service.restore_full(snapshot_id)
+    assert not report.errors, f"Restore errors: {report.errors}"
+
+    assert _get_picture(server, pic_id) is None
+    assert _empty_scrapheap_via_http(server)["deleted_count"] == 0
+    assert os.path.isfile(path)
+
+
 @pytest.mark.parametrize("ghost_path_kind", ["absolute", "dot_slash", "double_slash"])
 def test_full_restore_ghost_path_drift_does_not_delete_live_file(
     server, ghost_path_kind
