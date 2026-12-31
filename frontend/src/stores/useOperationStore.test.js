@@ -1035,6 +1035,119 @@ describe("useOperationStore - a shortcut never does nothing silently", () => {
   });
 });
 
+describe("useOperationStore - another window changed the stack", () => {
+  const notLatest = {
+    response: {
+      status: 409,
+      data: {
+        detail: {
+          code: "undo_not_latest",
+          message:
+            "This can't be undone on its own: 1 later change came after it.",
+          operation_ids: [10],
+          scrapheap_picture_ids: [],
+        },
+      },
+    },
+  };
+  const theirs = (overrides) =>
+    op({ origin_client_id: OTHER_CLIENT, ...overrides });
+
+  it("never takes back a newer step the window did not show", async () => {
+    const store = await primed([op({ id: 10 })]);
+    undoLastOperation.mockRejectedValueOnce(notLatest);
+    undoLastOperation.mockResolvedValue({ operations: [theirs({ id: 11 })] });
+    serve([theirs({ id: 11 }), op({ id: 10 })]);
+
+    await store.undo();
+
+    expect(undoLastOperation.mock.calls.map(([o]) => o.operationId)).toEqual([
+      10,
+    ]);
+    const notice = useNoticeStore().notices.at(-1);
+    expect(notice.text).toContain("1 later change came after it");
+    expect(notice.action.label).toBe("Show history");
+    // The button now shows that step as someone else's, so the next press may.
+    expect(store.nextUndo.id).toBe(11);
+    expect(store.nextUndoIsExternal).toBe(true);
+    await store.undo();
+    expect(undoLastOperation).toHaveBeenLastCalledWith(
+      expect.objectContaining({ operationId: 11 }),
+    );
+  });
+
+  it("takes back this window's own newer step before its event is read", async () => {
+    const store = await primed([op({ id: 10 })]);
+    undoLastOperation.mockRejectedValueOnce(notLatest);
+    undoLastOperation.mockResolvedValue({ operations: [op({ id: 11 })] });
+    serve([op({ id: 11 }), op({ id: 10 })]);
+
+    await store.undo();
+
+    expect(undoLastOperation.mock.calls.map(([o]) => o.operationId)).toEqual([
+      10, 11,
+    ]);
+    expect(store.receipt).toMatchObject({ mode: "undone", operationId: 11 });
+  });
+
+  it("drops a queued press when another window's step lands before it", async () => {
+    const store = await primed([op({ id: 12 }), op({ id: 11 })]);
+    const first = deferred();
+    undoLastOperation.mockReturnValueOnce(first.promise);
+    undoLastOperation.mockResolvedValue({ operations: [] });
+
+    const undoing = store.undo();
+    store.undo();
+    serve([
+      theirs({ id: 13 }),
+      op({ id: 12, status: "undone" }),
+      op({ id: 11 }),
+    ]);
+    first.resolve({ operations: [op({ id: 12 })] });
+    await undoing;
+    await vi.advanceTimersByTimeAsync(0);
+
+    expect(undoLastOperation).toHaveBeenCalledTimes(1);
+    expect(useNoticeStore().notices.at(-1).text).toBe(
+      "Something else changed after that. The Undo button now shows it.",
+    );
+  });
+
+  it("names a queued press's step from a read made after the first undo", async () => {
+    const store = await primed([op({ id: 12 }), op({ id: 11 })]);
+    const first = deferred();
+    const staleRead = deferred();
+    undoLastOperation.mockReturnValueOnce(first.promise);
+    undoLastOperation.mockResolvedValue({ operations: [op({ id: 11 })] });
+
+    const undoing = store.undo();
+    store.undo();
+    // A read that started before the undo landed is still on its way.
+    getUndoState.mockReturnValueOnce(staleRead.promise);
+    void store.refresh();
+    serve([op({ id: 12, status: "undone" }), op({ id: 11 })]);
+    first.resolve({ operations: [op({ id: 12 })] });
+    await vi.advanceTimersByTimeAsync(0);
+    staleRead.resolve({ can_undo: true, next_undo: op({ id: 12 }) });
+    await undoing;
+    await vi.advanceTimersByTimeAsync(0);
+
+    expect(undoLastOperation.mock.calls.map(([o]) => o.operationId)).toEqual([
+      12, 11,
+    ]);
+  });
+
+  it("redoes the step the window names, or the notice's own", async () => {
+    const store = await primed([op({ id: 10, status: "undone" })]);
+    redoOperation.mockResolvedValue({ operations: [op({ id: 10 })] });
+    await store.redo();
+    await store.redo({ operationId: 9 });
+    expect(redoOperation.mock.calls.map(([o]) => o.operationId)).toEqual([
+      10, 9,
+    ]);
+  });
+});
+
 describe("useOperationStore - failure shapes", () => {
   it("reports a locked picture set as a state, not as an error", async () => {
     const store = await primed([op({ id: 10 })]);
