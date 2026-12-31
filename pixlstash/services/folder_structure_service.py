@@ -69,7 +69,7 @@ from pixlstash.utils.caption_file_utils import (
     sniff_caption,
 )
 from pixlstash.utils.image_processing.orientation import exif_transposed
-from pixlstash.utils.image_processing.pixel_depth import eight_bit
+from pixlstash.utils.image_processing.transparency import opaque_rgb
 from pixlstash.utils.library_layout import Facet
 from pixlstash.utils.media_files import (
     SUPPORTED_IMAGE_EXTS,
@@ -1443,7 +1443,7 @@ def _load_sample(path: str, decode: bool):
             if not decode:
                 return None, day
             img.draft("RGB", (_INFERENCE_MAX_SIDE, _INFERENCE_MAX_SIDE))
-            img = eight_bit(exif_transposed(img)).convert("RGB")
+            img = opaque_rgb(exif_transposed(img))
             longest = max(img.size)
             if longest > _INFERENCE_MAX_SIDE:
                 scale = _INFERENCE_MAX_SIDE / longest
