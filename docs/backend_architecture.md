@@ -14706,7 +14706,7 @@ missing passes and imports it; the same covers a restart during any import. A
 run whose trainer ended while PixlStash was closed gets its previews the same
 way (`_draw_late_previews_and_finalize`, on a thread and a lease of its own). The
 passes are built from the run's pending spec, so a run without one is imported
-as it is. Until `completed_at` lands the run is busy, not finished:
+as it is, and so is a rented run, which draws none on this computer. Until `completed_at` lands the run is busy, not finished:
 `training_runs.delete_run(only_finished=True)` refuses it (the route answers
 409), and the frontend's one predicate, `isBusyJob` in
 `frontend/src/utils/trainingRuns.js`, keeps the run page polling, the runs grid

@@ -986,11 +986,12 @@ class TrainingService:
         """Whether a run found ended at start-up still has previews to draw.
 
         False as well for a run whose spec is gone: a preview pass is built from
-        it, so such a run is imported as it is.
+        it, so such a run is imported as it is. A rented run draws none here.
         """
         job_uuid = info["uuid"]
         return bool(
-            progress.status == "completed"
+            not _rented(info)
+            and progress.status == "completed"
             and progress.final_checkpoint
             and self._resolution(job_uuid).get("previews_deferred")
             and self._undrawn_checkpoints(handle, progress)

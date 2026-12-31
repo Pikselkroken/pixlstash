@@ -2637,9 +2637,14 @@ def test_a_live_run_is_adopted_at_start_up_and_reconciled_on_that_lease(hub, rep
     assert _poll_until(lambda: adopted.release_count == 1)
 
 
-def test_a_run_trained_but_not_imported_before_a_restart_is_imported(hub, repo_dir):
-    """A restart while a finished run draws its previews (or is imported) leaves
-    it completed with no completed_at; the next start's reconcile imports it."""
+@pytest.mark.parametrize("rented", [False, True])
+def test_a_run_trained_but_not_imported_before_a_restart_is_imported(
+    hub, repo_dir, rented
+):
+    """A restart while a finished run is imported leaves it completed with no
+    completed_at; the next start's reconcile imports it. A rented run has no
+    previews to draw here first, so it never asks for this computer's GPU."""
+    lease = StubLease()
     final = os.path.join(repo_dir, "output", "run", "run.safetensors")
     importer = _RecordingImport()
 
@@ -2650,6 +2655,9 @@ def test_a_run_trained_but_not_imported_before_a_restart_is_imported(hub, repo_d
             )
 
         def is_alive(self, handle):
+            return False
+
+        def resume(self, handle):
             return False
 
         def reconcile(self, handle):
@@ -2666,7 +2674,7 @@ def test_a_run_trained_but_not_imported_before_a_restart_is_imported(hub, repo_d
         hub,
         _LIBRARY_UUID,
         os.path.dirname(hub.path),
-        request_gpu=StubLease().request,
+        request_gpu=lease.request,
         import_run=importer,
         settle_cover=_no_settle,
         notify=_CapturingNotify(),
@@ -2680,7 +2688,8 @@ def test_a_run_trained_but_not_imported_before_a_restart_is_imported(hub, repo_d
         base_model="m",
         trigger_word="t",
         template_path="unused.json",
-        resolution=_RESOLUTION,
+        resolution={**_RESOLUTION, "previews_deferred": rented},
+        rented={"offer_id": 1} if rented else None,
     )
     training_runs.update_run(
         hub,
@@ -2691,6 +2700,7 @@ def test_a_run_trained_but_not_imported_before_a_restart_is_imported(hub, repo_d
 
     service.reconcile_on_startup()
 
+    assert lease.acquire_count == 0
     row = _job_status(hub, job["uuid"])
     assert row.status == "completed" and row.completed_at
     assert [call[0] for call in importer.calls] == [os.path.dirname(final)]
