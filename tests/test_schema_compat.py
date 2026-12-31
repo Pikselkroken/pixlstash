@@ -165,6 +165,36 @@ def test_a_newer_vault_with_a_known_floor_opens_as_it_is(vault):
     assert _revision_and_floor(vault) == ([NEWER_REVISION], schema_compat.SCHEMA_FLOOR)
 
 
+def test_a_build_without_the_face_frame_time_still_opens_the_vault(vault):
+    """A face's frame number means what it did, so release 2.1.1 can use a
+    vault that also has the frame's time."""
+    known = set(_alembic_known_revisions()) - {
+        "0179_add_face_frame_ms",
+        "0180_merge_reference_sets_and_face_frame_time",
+        "0181_add_picture_caption_write_owed",
+    }
+    with contextlib.closing(sqlite3.connect(vault)) as conn:
+        assert schema_compat.unknown_revisions(conn, known)
+        assert schema_compat.blocking_revisions(conn, known) == []
+
+
+def test_release_2_1_2_opens_the_vault(vault):
+    """2.1.2 has the reference-set revisions, and none of the revisions that
+    came to develop beside them. This build knows both lines, so 2.1.2 can go
+    on using a vault it migrated."""
+    known = set(_alembic_known_revisions()) - {
+        "0177_rebuild_16_bit_grey_picture_data",
+        "0178_rescan_a1111_pictures_for_their_models",
+        "0179_add_face_frame_ms",
+        "0180_merge_reference_sets_and_face_frame_time",
+        "0181_add_picture_caption_write_owed",
+    }
+    assert "0178_add_character_reference_cluster_set" in known
+    with contextlib.closing(sqlite3.connect(vault)) as conn:
+        assert schema_compat.unknown_revisions(conn, known)
+        assert schema_compat.blocking_revisions(conn, known) == []
+
+
 def test_an_older_build_opening_a_newer_vault_leaves_a_trace(vault):
     _stamp(vault, NEWER_REVISION)
 
