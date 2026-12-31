@@ -19,7 +19,6 @@ import pytest
 
 from pixlstash.db_models import Picture
 from pixlstash.inference.engine import InferenceEngine
-from pixlstash.inference.workflows.description import DescriptionWorkflow
 from pixlstash.resources import ledger
 from pixlstash.resources.arbiter import LeaseState, ResourceArbiter
 from pixlstash.resources.ledger import DeviceReading
@@ -719,6 +718,9 @@ def spilling(request, monkeypatch):
     )
     monkeypatch.setattr(module, "locked_picture_ids", lambda *args: set())
     monkeypatch.setattr(InferenceEngine, "create", staticmethod(load))
+    if task_cls is DescriptionTask:
+        # A spilled caption batch builds its own workflow on the CPU copy.
+        monkeypatch.setattr(module, "DescriptionWorkflow", lambda engine, _root: engine)
     for cls in (TagTask, DescriptionTask):
         monkeypatch.setattr(cls, "_cpu_spillover_engine", None)
         monkeypatch.setattr(cls, "_cpu_spillover_last_used_at", 0.0)
@@ -899,43 +901,6 @@ def test_closing_a_vault_that_never_started_leaves_a_cpu_copy_in_use(
     assert engine.closed_on == [], "closed under the batch that runs on it"
     engine.go_on.set()
     assert batch._done_event.wait(30)
-
-
-def test_a_captioner_kept_past_a_library_switch_reads_the_new_folder(
-    monkeypatch, tmp_path
-):
-    """``Vault.stop`` leaves the copy open when the GPU worker outlived the wait
-    or CUDA is suspended, and the next library's batch then runs on it."""
-    loaded, folders = [], []
-
-    def load(image_root, **_kwargs):
-        loaded.append(InferenceEngine("cpu", *[None] * 7, image_root=image_root))
-        return loaded[-1]
-
-    def caption(workflow, *_args, **_kwargs):
-        folders.append(workflow._image_root)
-        return {}
-
-    monkeypatch.setattr(InferenceEngine, "create", staticmethod(load))
-    monkeypatch.setattr(DescriptionWorkflow, "generate_batch", caption)
-    monkeypatch.setattr(DescriptionTask, "_cpu_spillover_engine", None)
-    monkeypatch.setattr("pixlstash.vault.cuda_checkpoint.suspended", lambda: True)
-    roots = [str(tmp_path / "old"), str(tmp_path / "new")]
-    for root in roots:
-        db = SimpleNamespace(
-            image_root=root,
-            run_task=lambda *args, **kwargs: [],
-            run_immediate_read_task=lambda *args, **kwargs: set(),
-            unprocessable_images=UnprocessableImageRegistry(),
-        )
-        picture = Picture(id=1, file_path="example.png")
-        task = DescriptionTask(db, SimpleNamespace(tagger_settings={}), [picture])
-        task.enable_cpu_spillover()
-        task.run()
-        assert task.status is TaskStatus.COMPLETED, task.error
-        Vault.stop(_started_vault())
-    assert len(loaded) == 1, "the switch did not keep the copy"
-    assert folders == roots
 
 
 def test_a_task_requeued_as_the_runner_stops_is_cancelled_not_stranded():

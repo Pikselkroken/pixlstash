@@ -104,8 +104,6 @@ class DescriptionTask(BaseTask):
                     device="cpu",
                     image_root=image_root,
                 )
-            # A reused engine can come from before a library switch.
-            cls._cpu_spillover_engine.image_root = image_root
             # The configured captioner and its settings, not the defaults.
             cls._cpu_spillover_engine.set_tagger_settings(tagger_settings)
             cls._cpu_spillover_last_used_at = time.perf_counter()
