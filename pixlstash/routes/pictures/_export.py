@@ -362,6 +362,8 @@ def register_routes(router, server):
             "generation": lease.generation,
             "principal": principal,
         }
+        # The request's lease lasts until its background task has ended.
+        server.library_coordinator.name_work(lease, "an export is still running")
 
         from pixlstash.utils.service.export_utils import (
             ExportUtils as PictureServiceUtils,
@@ -511,6 +513,8 @@ def register_routes(router, server):
             "generation": lease.generation,
             "principal": principal,
         }
+        # The request's lease lasts until its background task has ended.
+        server.library_coordinator.name_work(lease, "an export is still running")
 
         from pixlstash.utils.service.export_utils import (
             ExportUtils as PictureServiceUtils,

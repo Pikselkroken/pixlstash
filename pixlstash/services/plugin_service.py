@@ -103,6 +103,7 @@ async def run_plugin_on_pictures(
             status_code=503,
             detail="Library is switching or unavailable. Try again.",
         )
+    server.library_coordinator.name_work(lease, "a picture plugin is still running")
     vault: "Vault" = lease.vault
     pinned = PinnedVaultServer(server, vault)
     plugin_run_id = str(uuid.uuid4())

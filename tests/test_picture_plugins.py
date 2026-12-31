@@ -2743,6 +2743,7 @@ def test_a_cancelled_plugin_run_keeps_its_library_until_the_worker_ends(
     server = _leased_server(lambda event, data: None)
     first_vault = server.vault
     library_b, vault_b = _library_runtime("library-b", lambda event, data: None)
+    named = []
     switched = []
 
     async def scenario():
@@ -2757,6 +2758,7 @@ def test_a_cancelled_plugin_run_keeps_its_library_until_the_worker_ends(
                 await run
         finally:
             server.library_coordinator.release_read(request_lease)
+        named.append(server.library_coordinator.running_work())
         switched.append(
             await asyncio.to_thread(_switch_library, server, library_b, vault_b, 0.2)
         )
@@ -2768,7 +2770,10 @@ def test_a_cancelled_plugin_run_keeps_its_library_until_the_worker_ends(
         release.set()
 
     assert written_to == [first_vault], "the outputs went to the incoming library"
+    # What a refused switch tells the owner to wait for.
+    assert named == ["a picture plugin is still running"]
     assert switched == [False]
+    assert server.library_coordinator.running_work() is None
     # The worker's lease ends with it: the switch goes through now.
     assert _switch_library(server, library_b, vault_b, 0.2)
     assert server.vault is vault_b

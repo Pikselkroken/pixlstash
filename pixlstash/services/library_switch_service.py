@@ -93,12 +93,10 @@ class LibrarySwitchError(LibraryError):
     """A switch was refused or failed, with the session left on its old library."""
 
 
-def _busy_error(busy: str) -> LibrarySwitchError:
-    """The refusal for a switch that *busy* work holds the library against."""
+def _busy_error(busy: str, then: str = "switch") -> LibrarySwitchError:
+    """The refusal while *busy* work holds the library, and what to do *then*."""
     return LibrarySwitchError(
-        f"This library is busy: {busy}. Switching now would leave that work "
-        "writing into the other library, so it waits. Let it finish, or stop "
-        "it, then switch."
+        f"This library is busy: {busy}. Let it finish, or stop it, then {then}."
     )
 
 
@@ -370,10 +368,11 @@ class LibrarySwitchService:
     def _what_is_holding_the_library(self) -> Optional[str]:
         """Name the long-running work a switch is waiting on, when it can be.
 
-        The coordinator counts readers; it does not know what they are. A
-        folder-mapping commit, a one-shot import and a committed upload import
-        are the holders that keep a lease for minutes rather than milliseconds,
-        so they are what an owner is actually waiting on when a switch refuses.
+        A folder-mapping commit, a one-shot import and a committed upload
+        import keep a lease for minutes rather than milliseconds, so they are
+        what an owner is actually waiting on when a switch refuses. So do an
+        export and a picture plugin's run, which name their own lease with the
+        coordinator (``name_work``).
         An upload with staged files holds no lease before its commit, but the
         switch would delete those files with the old library's ``.staging``
         folder, so it counts too until it is committed, cancelled or idle past
@@ -428,7 +427,7 @@ class LibrarySwitchService:
                 <= _STAGING_SESSION_TTL_S * 1000
             ):
                 return "pictures are still being uploaded"
-        return None
+        return self._server.library_coordinator.running_work()
 
     def _swap(self, target: Library) -> Library:
         """Open the target, then retire the current vault. Never the reverse."""
@@ -832,15 +831,16 @@ class LibrarySwitchService:
             if library is None or self._server.vault is None:
                 raise LibrarySwitchError("No library is open.")
             vault_path = library.vault_path
+            # Asked before the drain too, for the reason `switch_to` gives.
+            busy = self._what_is_holding_the_library()
+            if busy:
+                raise _busy_error(busy, "downgrade")
             try:
                 self._server.library_coordinator.begin_switch()
             except RuntimeError as exc:
                 busy = self._what_is_holding_the_library()
                 if busy:
-                    raise LibrarySwitchError(
-                        f"This library is busy: {busy}. Let it finish, or stop "
-                        "it, then downgrade."
-                    ) from exc
+                    raise _busy_error(busy, "downgrade") from exc
                 raise LibrarySwitchError(str(exc)) from exc
             # No cache is cleared: nothing is served again on success, and a
             # failure reopens this same library, whose ids the caches hold.

@@ -24,6 +24,9 @@ class LibraryGenerationCoordinator:
         self.state = SwitchState.READY
         self.generation = 0
         self._readers: dict[int, int] = {}
+        # What the leases kept for minutes are for, keyed by `id()`: leases are
+        # compared by value, and two of one generation are equal.
+        self._work: dict[int, str] = {}
 
     def _coherent(self) -> bool:
         library = self.server.library_registry.active_library()
@@ -59,8 +62,28 @@ class LibraryGenerationCoordinator:
             self._readers[self.generation] = self._readers.get(self.generation, 0) + 1
             return lease
 
+    def name_work(self, lease: LibraryReadLease, work: str) -> None:
+        """Say what *lease* is held for, when that takes longer than a request.
+
+        A switch refuses straight away and names this work, instead of closing
+        admission to wait for it. The name goes when the lease is released.
+
+        Args:
+            lease: A lease that is still held.
+            work: The work as the owner knows it, such as "an export is still
+                running". It completes "This library is busy: …".
+        """
+        with self._condition:
+            self._work[id(lease)] = work
+
+    def running_work(self) -> str | None:
+        """What a lease still held was named for, or ``None``."""
+        with self._condition:
+            return next(iter(self._work.values()), None)
+
     def release_read(self, lease: LibraryReadLease) -> None:
         with self._condition:
+            self._work.pop(id(lease), None)
             remaining = self._readers.get(lease.generation, 0) - 1
             if remaining > 0:
                 self._readers[lease.generation] = remaining
