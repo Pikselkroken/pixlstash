@@ -604,3 +604,14 @@ def test_a_rented_card_is_sized_to_the_memory_a_run_can_use():
     usable = rented_quote.usable_vram_mb(23034)
     assert usable < 22800  # Krea 2's whole-card profile no longer fits it
     assert usable > 20400  # its low-VRAM one still does
+
+
+def test_a_rent_answered_without_a_real_id_is_refused(monkeypatch):
+    # bool is an int in Python: "new_contract": true is no instance.
+    monkeypatch.setattr(
+        vast_ai, "_call", lambda *a, **k: {"success": True, "new_contract": True}
+    )
+    with pytest.raises(vast_ai.VastRefused):
+        vast_ai.create_instance(
+            "test-key", 1, disk_gb=80, onstart="echo", label="test-label"
+        )
