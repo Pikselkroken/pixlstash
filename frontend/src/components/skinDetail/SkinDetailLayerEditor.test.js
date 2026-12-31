@@ -200,7 +200,7 @@ describe("SkinDetailLayerEditor", () => {
     const presets = {
       subtle: { amount: 2, nose: 0.3, uneven: 0.5, edges: 0.5, paler: 0, sizes_mm: [0.25, 1.5], darkness: [0.008, 0.07], colours: [0.3, 1.1] },
       medium: { amount: 20, nose: 0.3, uneven: 0.5, edges: 0.5, paler: 0, sizes_mm: [0.3, 3.5], darkness: [0.03, 0.12], colours: [0.2, 0.8] },
-      full: { amount: 35, nose: 0.3, uneven: 0.5, edges: 0.5, paler: 0, sizes_mm: [0.2, 2], darkness: [0.1, 0.4], colours: [0.8, 2.5] },
+      rich: { amount: 35, nose: 0.3, uneven: 0.5, edges: 0.5, paler: 0, sizes_mm: [0.2, 2], darkness: [0.1, 0.4], colours: [0.8, 2.5] },
     };
     const limits = {
       ...LIMITS,
@@ -220,12 +220,12 @@ describe("SkinDetailLayerEditor", () => {
     const on = () => wrapper.find('[data-testid="skin-layer-presets"] [aria-checked="true"]').attributes("data-testid");
     expect(on()).toBe("skin-layer-preset-medium");
     const labels = wrapper.findAll('[data-testid="skin-layer-presets"] .seg__label').map((b) => b.text());
-    expect(labels).toEqual(["Subtle", "Medium", "Full"]);
+    expect(labels).toEqual(["Subtle", "Medium", "Rich"]);
     // Custom is an icon, so the words fit the side panel; its name is its accessible name.
     const custom = wrapper.get('[data-testid="skin-layer-preset-custom"]');
     expect([custom.attributes("aria-label"), custom.find("i").text()]).toEqual(["Custom", "mdi-tune-variant"]);
-    await wrapper.get('[data-testid="skin-layer-preset-full"]').trigger("click");
-    expect(on()).toBe("skin-layer-preset-full");
+    await wrapper.get('[data-testid="skin-layer-preset-rich"]').trigger("click");
+    expect(on()).toBe("skin-layer-preset-rich");
     const draft = wrapper.emitted("draft").at(-1)[0];
     expect([draft.amount, draft.sizes_mm, draft.darkness, draft.colours]).toEqual([35, [0.2, 2], [0.1, 0.4], [0.8, 2.5]]);
     await wrapper.get('[data-testid="skin-layer-amount"]').setValue(30);

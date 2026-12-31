@@ -1,6 +1,6 @@
 {
   "id": "minimax-h3-image-model",
-  "version": 1,
+  "version": 2,
   "label": "MiniMax H3 Image",
   "requires_arch": "minimax_h3",
   "min_ai_toolkit": "0.13.42",
@@ -27,6 +27,7 @@
     "train.optimizer": "adamw8bit",
     "train.batch_size": 1,
     "save.save_every": 250,
+    "save.max_step_saves_to_keep": 16,
     "sample.sample_every": 250
   },
   "inference_target": "base",
@@ -137,6 +138,7 @@
     "defaults.datasets[*].resolution": "one 1024 bucket. The model card (the ui.tsx notes) says it is trained for 4 MP to 20 MP output and that lower resolutions show more artifacts. 2048 (4 MP) is the floor it was trained at, but its target is 4096 image tokens against 1024 at 1024 (32 px per token), about four times the activations, with more attention cost, and no measured or derived profile seats that inside the owner's 32 GB card. A 2048 bucket would be refused on that card rather than shrunk, so the default stays at the measured envelope of the video recipe's stills at 1024. The owner should compare a LoRA trained at 2048 on a card that fits it once a profile is measured; the artifact risk at 1024 is real",
     "preview.base": "the ui.tsx image entry: 6 sample steps (one output head per sampling step) and guidance 1. The width and height are 1024, not the UI's 2048 default: the preview's memory is not measured at 2048, and a preview is a likeness check, not the output the model is judged on",
     "subject": "heuristic, as for the video recipe: ai-toolkit's caption dropout default is 0.0 and content_or_style is per jobs/process/BaseSDTrainProcess.py. No image-mode subject measurement exists",
+    "defaults.save.max_step_saves_to_keep": "16 saves cover a 4000-step run at one per 250 steps, so ai-toolkit prunes none of them; when the run ends PixlStash drops every other save from its first half (presets.early_saves_to_drop). OmniChar's comparison (training-guides/character-lora-training-comparison.md, one run per setting) had likeness peak at step 1000 on several runs of 1500 to 2000 steps, a step the newest four saves of a long run no longer hold",
     "effort": "carried from the video recipe's stills settings: the same ai-toolkit H3 defaults (lr 1e-4, rank 16, 3000 steps as the cap) and the same 60 / 100 / 150 steps per picture, with floors and caps. No image-mode run has been measured for this model, so these are the video recipe's measured-then-chosen figures, not an image-specific fit. Strong's rank 32 stays inside the profiles' max_rank",
     "hardware_profiles": "derived, not measured: the image checkpoint has no audio stream and decodes stills with its own single-frame VAE, but neither reduction is quantified, so the video recipe's stills figures are kept as an upper bound. Those were measured on an RTX 5090 (32 GB) at 1024, rank 16, batch 1 (training 17.0 GB peak with 60% of layers in RAM, 16.4 GB previewing). Not measured for this model: the first run's real peak is the figure to check, and the probe (§25.20) replaces these seeds with the owner's own measurement",
     "hardware_profiles.q8_offload_60": "derived: the video recipe's measured stills peak (17.0 GB training, 17.2 GB encoding captions at 1024) under its 18.9 GB seed, kept as the upper bound for the image checkpoint",

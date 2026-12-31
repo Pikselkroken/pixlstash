@@ -20,7 +20,7 @@ from PIL import Image
 from sqlmodel import select
 
 from pixlstash.database import DBPriority
-from pixlstash.db_models import Picture, PictureSetMember
+from pixlstash.db_models import Face, Picture, PictureSetMember
 from pixlstash.db_models.studio import Scene
 from pixlstash.routes import workflows as workflow_routes
 from pixlstash.server import Server
@@ -39,6 +39,7 @@ from pixlstash.services.studio import (
 )
 from pixlstash.studio_figures import extra as figure_extra
 from pixlstash.studio_figures import shoot as figure_shoot
+from pixlstash.studio_figures import swap as figure_swap
 from tests.utils import (
     API_PREFIX,
     bearer_client,
@@ -351,6 +352,30 @@ def test_the_reverse_view_takes_the_location_s_reverse_and_the_outfits_backs():
     )
     assert "(picture 1), seen from the same camera viewpoint" in plain["prompt"]
     assert plain["prompt"].startswith("A wide shot")
+
+
+def test_a_reverse_view_the_location_has_no_picture_for_takes_the_fronts():
+    people, outfits, cast = _three_people()
+    umbrella = {31: Item("Red umbrella", "a red stick umbrella", [71, 72, 73, 74])}
+    # Juno: no pose, a LoRA rather than a reference, boxed; the umbrella unheld.
+    scene = _scene(
+        cast=cast[1:2],
+        props=[{"set_id": 31, "state": "open", "box": [0.6, 0.2, 0.2, 0.5]}],
+        camera={"shot": "wide", "view": 1},
+    )
+    one_view = Item(STREET.name, STREET.description, [10])
+    forms = ({}, {"grounded": True}, {"kind": "clip", "picture_tag": "<Picture {n}>"})
+    for location, place in ((one_view, [10]), (None, [])):
+        for form in forms:
+            shot = compose_shot(
+                scene,
+                location=location,
+                people=people,
+                outfits=outfits,
+                props=umbrella,
+                **form,
+            )
+            assert shot["references"] == [*place, 51, 71], (location, form)
 
 
 @pytest.mark.parametrize(
@@ -1105,6 +1130,7 @@ def test_only_stills_are_references_and_views_count_them_first(env, monkeypatch)
     listed = env.client.get(f"{API_PREFIX}/studio/overview").json()
     [location] = [loc for loc in listed["locations"] if loc["id"] == set_id]
     assert location["picture_ids"] == [*stills, ids["video"]]
+    assert location["video_ids"] == [ids["video"]]
     filtered = env.client.get(
         f"{API_PREFIX}/studio/overview", params={"stills_only": True}
     ).json()
@@ -2206,6 +2232,21 @@ def _figure_scene(env, monkeypatch, *, boxed=True):
     return scene["id"], picture_id
 
 
+def _remove_faces(env, picture_id, face_indexes):
+    """Take out the faces a test added to the picture the figure scenes share."""
+
+    def remove(session):
+        for face in session.exec(
+            select(Face).where(
+                Face.picture_id == picture_id, Face.face_index.in_(face_indexes)
+            )
+        ).all():
+            session.delete(face)
+        session.commit()
+
+    env.server.vault.db.run_task(remove, priority=DBPriority.IMMEDIATE)
+
+
 def test_the_figure_route_says_whether_it_can_shoot_and_refuses_until_installed(
     env, monkeypatch
 ):
@@ -2243,6 +2284,41 @@ def test_the_figure_install_runs_for_the_owner_and_never_for_a_read_token(
     assert started == [1]
 
 
+def test_a_figure_shoot_finds_a_small_face_at_the_picture_s_edge(env, monkeypatch):
+    """The stored box of a small face at the edge is rounded up over the person
+    beside them, whose face is then the nearer one to its centre."""
+    scene_id, picture_id = _figure_scene(env, monkeypatch)
+    vault = env.server.vault
+    own, beside = [2, 12, 54, 78], [62, 8, 118, 82]
+
+    def add_face(session):
+        person = session.get(Scene, scene_id).cast[0]["character_id"]
+        session.add(
+            Face(
+                picture_id=picture_id,
+                # The module's figure scenes share one picture.
+                face_index=3,
+                character_id=person,
+                bbox=Face.expand_face_bbox(own, 160, 90, 0.25),
+                detail_bbox=Face.widen_face_bbox(own, 160, 90, 0.25),
+            )
+        )
+        session.commit()
+
+    vault.db.run_task(add_face, priority=DBPriority.IMMEDIATE)
+    try:
+        plan = vault.db.run_immediate_read_task(
+            lambda session: figure_shoot.plan_scene(
+                session, vault, session.get(Scene, scene_id)
+            )
+        )
+    finally:
+        _remove_faces(env, picture_id, [3])
+    [boxes] = plan.cast[0].face_boxes.values()
+    found = [SimpleNamespace(bbox=beside), SimpleNamespace(bbox=own)]
+    assert figure_swap.own_face(found, boxes).bbox == own
+
+
 def test_a_figure_shoot_says_what_the_scene_lacks(env, monkeypatch):
     client = env.client
     scene_id, _picture = _figure_scene(env, monkeypatch, boxed=False)
@@ -2255,10 +2331,41 @@ def test_a_figure_shoot_says_what_the_scene_lacks(env, monkeypatch):
     assert "location" in resp.json()["detail"]
     resp = client.post(f"{API_PREFIX}/studio/scenes/987654/figure-shoot")
     assert resp.status_code == 404, resp.text
+    # The location and one head each must fit in the render's ten pictures.
+    crowded, _picture = _figure_scene(env, monkeypatch)
+    monkeypatch.setattr(
+        workflow_routes, "_read_object_info", lambda *_a, **_k: ({}, None)
+    )
+    monkeypatch.setattr(figure_shoot, "start", lambda *_a, **_k: "job-1")
+    member = client.get(f"{API_PREFIX}/studio/scenes/{crowded}").json()["cast"][0]
+    for count, status in ((9, 200), (10, 422)):
+        resp = client.patch(
+            f"{API_PREFIX}/studio/scenes/{crowded}", json={"cast": [member] * count}
+        )
+        assert resp.status_code == 200, resp.text
+        resp = client.post(f"{API_PREFIX}/studio/scenes/{crowded}/figure-shoot")
+        assert resp.status_code == status, resp.text
+    assert "at most 9 people" in resp.json()["detail"]
 
 
 def test_a_figure_shoot_starts_with_the_scene_and_both_workflows(env, monkeypatch):
     scene_id, picture_id = _figure_scene(env, monkeypatch)
+    # The person's face in their reference picture, beside someone else's,
+    # and once more (a second view of them).
+    box, again = [96, 8, 128, 40], [96, 80, 128, 112]
+
+    def faces(session):
+        person = session.get(Scene, scene_id).cast[0]["character_id"]
+        session.add(Face(picture_id=picture_id, face_index=0, bbox=[8, 8, 72, 72]))
+        session.add(
+            Face(picture_id=picture_id, face_index=1, character_id=person, bbox=box)
+        )
+        session.add(
+            Face(picture_id=picture_id, face_index=2, character_id=person, bbox=again)
+        )
+        session.commit()
+
+    env.server.vault.db.run_task(faces, priority=DBPriority.IMMEDIATE)
     monkeypatch.setattr(
         workflow_routes, "_read_object_info", lambda *_a, **_k: ({}, None)
     )
@@ -2269,7 +2376,10 @@ def test_a_figure_shoot_starts_with_the_scene_and_both_workflows(env, monkeypatc
         return "job-1"
 
     monkeypatch.setattr(figure_shoot, "start", start)
-    resp = env.client.post(f"{API_PREFIX}/studio/scenes/{scene_id}/figure-shoot")
+    try:
+        resp = env.client.post(f"{API_PREFIX}/studio/scenes/{scene_id}/figure-shoot")
+    finally:
+        _remove_faces(env, picture_id, [0, 1, 2])
     assert resp.status_code == 200, resp.text
     assert resp.json() == {"job_id": "job-1"}
     plan = started["plan"]
@@ -2280,5 +2390,135 @@ def test_a_figure_shoot_starts_with_the_scene_and_both_workflows(env, monkeypatc
     assert member.doing == "reading a letter"
     assert member.reference_paths and all(p.is_file() for p in member.reference_paths)
     assert plan.location_path == member.reference_paths[0]
+    assert member.face_boxes == {member.reference_paths[0]: [box, again]}
     assert started["render"]["cn_apply"]["class_type"] == "QwenImageDiffsynthControlnet"
     assert "q_lora" not in started["face"] and "enc" in started["face"]
+
+
+def test_a_figure_shoot_plans_the_outfit_and_prop_pictures_the_camera_sees(
+    env, monkeypatch
+):
+    client = env.client
+    scene_id, _picture = _figure_scene(env, monkeypatch)
+    person = client.get(f"{API_PREFIX}/studio/scenes/{scene_id}").json()["cast"][0][
+        "character_id"
+    ]
+    front, three_quarter = _pictures(env, 2, "figure-outfit")
+    (umbrella,) = _pictures(env, 1, "figure-umbrella")
+    (lamp,) = _pictures(env, 1, "figure-lamp")
+    outfit = _item(client, "outfit")
+    held = _item(client, "prop", description="An umbrella")
+    placed = _item(client, "prop", description="A lamp")
+    for set_id, ids in (
+        (outfit, [front, three_quarter]),
+        (held, [umbrella]),
+        (placed, [lamp]),
+    ):
+        client.post(
+            f"{API_PREFIX}/picture_sets/{set_id}/members", json={"picture_ids": ids}
+        )
+    resp = client.patch(
+        f"{API_PREFIX}/studio/scenes/{scene_id}",
+        json={
+            "cast": [
+                {
+                    "character_id": person,
+                    "box": [0.4, 0.2, 0.2, 0.7],
+                    "outfit_set_id": outfit,
+                    "pose": "turned ¾ to the left",
+                }
+            ],
+            "props": [
+                {"set_id": held, "state": "open", "held_by": person},
+                {"set_id": placed, "box": [0.7, 0.5, 0.2, 0.4]},
+            ],
+        },
+    )
+    assert resp.status_code == 200, resp.text
+    monkeypatch.setattr(
+        workflow_routes, "_read_object_info", lambda *_a, **_k: ({}, None)
+    )
+    started = {}
+    monkeypatch.setattr(
+        figure_shoot, "start", lambda _s, plan, *_a: started.update(plan=plan) or "j"
+    )
+    resp = client.post(f"{API_PREFIX}/studio/scenes/{scene_id}/figure-shoot")
+    assert resp.status_code == 200, resp.text
+    files = env.server.vault.db.run_immediate_read_task(
+        lambda session: {
+            pid: Path(
+                env.server.vault.library_picture_path(
+                    session.get(Picture, pid).file_path
+                )
+            )
+            for pid in (three_quarter, umbrella, lamp)
+        }
+    )
+    plan = started["plan"]
+    assert plan.cast[0].outfit_path == files[three_quarter]
+    first, second = plan.props
+    assert (first.what, first.state, first.path) == (
+        "An umbrella",
+        "open",
+        files[umbrella],
+    )
+    assert first.holder == 0 and first.box is None
+    assert (second.path, second.holder, second.box) == (
+        files[lamp],
+        None,
+        [0.7, 0.5, 0.2, 0.4],
+    )
+
+
+def test_a_figure_shoot_of_a_one_picture_location_reads_the_fronts(env, monkeypatch):
+    """A stored Reverse view the location has no picture for is the Front one,
+    for the outfit and the prop too."""
+    client = env.client
+    scene_id, _picture = _figure_scene(env, monkeypatch)
+    scene_url = f"{API_PREFIX}/studio/scenes/{scene_id}"
+    scene = client.get(scene_url).json()
+    person = scene["cast"][0]["character_id"]
+    outfit_ids = _pictures(env, 4, "reverse-outfit")
+    prop_ids = _pictures(env, 4, "reverse-prop")
+    outfit, prop = _item(client, "outfit"), _item(client, "prop")
+    for set_id, ids in ((outfit, outfit_ids), (prop, prop_ids)):
+        client.post(
+            f"{API_PREFIX}/picture_sets/{set_id}/members", json={"picture_ids": ids}
+        )
+    resp = client.patch(
+        scene_url,
+        json={
+            "camera": {**(scene["camera"] or {}), "view": 1},
+            "cast": [
+                {
+                    "character_id": person,
+                    "box": [0.4, 0.2, 0.2, 0.7],
+                    "outfit_set_id": outfit,
+                }
+            ],
+            "props": [{"set_id": prop, "box": [0.7, 0.5, 0.2, 0.4]}],
+        },
+    )
+    assert resp.status_code == 200, resp.text
+    assert resp.json()["camera"]["view"] == 1
+    started = {}
+    monkeypatch.setattr(
+        workflow_routes, "_read_object_info", lambda *_a, **_k: ({}, None)
+    )
+    monkeypatch.setattr(
+        figure_shoot, "start", lambda _s, plan, *_a: started.update(plan=plan) or "j"
+    )
+    resp = client.post(f"{scene_url}/figure-shoot")
+    assert resp.status_code == 200, resp.text
+    fronts = env.server.vault.db.run_immediate_read_task(
+        lambda session: [
+            Path(
+                env.server.vault.library_picture_path(
+                    session.get(Picture, pid).file_path
+                )
+            )
+            for pid in (outfit_ids[0], prop_ids[0])
+        ]
+    )
+    plan = started["plan"]
+    assert [plan.cast[0].outfit_path, plan.props[0].path] == fronts
