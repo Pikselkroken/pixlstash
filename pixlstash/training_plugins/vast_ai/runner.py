@@ -463,6 +463,7 @@ class Tunnel:
                         f"root@{self.host}",
                         f"mkdir -p {remote_dir} && cat > {remote_dir}/{name}",
                     ],
+                    check=False,
                     stdin=source,
                     capture_output=True,
                     timeout=PUT_TIMEOUT_S,
