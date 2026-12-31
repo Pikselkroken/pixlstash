@@ -186,6 +186,15 @@ def ended(hub, outcome: dict) -> None:
         )
 
 
+def made(hub, library_uuid: str | None) -> set[int]:
+    """The pictures that the runs which ended made in *library_uuid*."""
+    rows = hub.fetchall(
+        "SELECT run_id, picture_ids FROM workflow_run_log WHERE library_uuid IS ?",
+        (library_uuid,),
+    )
+    return {i for row in rows for i in _ids(row)}
+
+
 def offered(hub) -> dict[str, str]:
     """``{batch id: workflow id}`` for every batch a workflow's run set names
     and that set still applies to: made on the workflow's current version, as

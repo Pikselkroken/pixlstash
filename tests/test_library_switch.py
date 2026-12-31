@@ -26,6 +26,7 @@ from sqlmodel import delete, select
 
 from pixlstash.auth import SHARE_LINK_RESET_KEY
 from pixlstash.db_models import Picture
+from pixlstash.event_types import EventType
 from pixlstash.hub import training_runs
 from pixlstash.utils.image_processing.image_utils import THUMBNAIL_DIR_NAME
 from pixlstash.utils.snapshot_compression import (
@@ -2164,6 +2165,49 @@ class TestAFinishedRunAfterASwitch:
             lambda session: session.get(Picture, added)
         )
         assert picture.run_workflow_id == (None if before else "made-by")
+
+    def test_a_picture_added_before_the_restart_is_held_for_a_run_that_holds(
+        self, server, libraries, finish_run, follow_after_restart, monkeypatch
+    ):
+        accepted = datetime.now(timezone.utc).isoformat()
+        [added] = finish_run("to-hold", colour="purple")["picture_ids"]
+        announced = []
+        monkeypatch.setattr(
+            server.vault,
+            "notify",
+            lambda event, *_data: announced.append(event),
+        )
+        outcome = follow_after_restart(
+            "holds", colour="purple", accepted=accepted, hold=True
+        )
+        assert outcome["picture_ids"] == [added]
+        picture = server.vault.db.run_immediate_read_task(
+            lambda session: session.get(Picture, added)
+        )
+        assert picture.deleted
+        assert EventType.PICTURE_IMPORTED not in announced
+
+    def test_a_picture_another_run_made_is_not_the_followed_runs(
+        self, server, libraries, finish_run, follow_after_restart
+    ):
+        """Two equal runs with one seed: the first had ended, so it is filed."""
+        origin, _other = libraries
+        accepted = datetime.now(timezone.utc).isoformat()
+        [first] = finish_run("equal-first", colour="orange")["picture_ids"]
+        run_log.queued(server.hub, "equal", "equal", None, "Run", origin.uuid)
+        run_log.ended(
+            server.hub,
+            {"run_id": "equal", "status": "completed", "picture_ids": [first]},
+        )
+        outcome = follow_after_restart(
+            "equal-second", colour="orange", accepted=accepted, hold=True
+        )
+        assert outcome["status"] == "completed", outcome
+        assert outcome["picture_ids"] == []
+        picture = server.vault.db.run_immediate_read_task(
+            lambda session: session.get(Picture, first)
+        )
+        assert not picture.deleted
 
     def test_ids_a_saver_node_reported_are_not_used_after_a_restart(
         self, libraries, finish_run, follow_after_restart

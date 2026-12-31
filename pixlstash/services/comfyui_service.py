@@ -2386,8 +2386,9 @@ def _process_comfyui_outputs(
 
     *accepted*, an ISO time, is when ComfyUI took a run that an earlier
     process was following (``run_log.follow_again``); ``None`` is now. An output
-    the library already had by then is not one the run made. One added since is:
-    that process stopped before it had filed the picture.
+    the library already had by then is not one the run made. One added since is,
+    unless another run made it: that process stopped before it had filed the
+    picture.
 
     A run that did not fail ends with a ``PLUGIN_PROGRESS`` ``completed`` event
     (``_emit_comfyui_completed_progress``), after the import event and also
@@ -2732,6 +2733,18 @@ def _process_comfyui_outputs(
             reference_folder_id=ref_folder_id,
             source_file_stem=source_file_stem,
         )
+        if accepted and duplicate_ids:
+            # Added by the process that stopped, and perhaps not filed yet.
+            from pixlstash.services import run_log  # it imports this module
+
+            not_its = {
+                *new_ids,
+                *_held_before(pinned_server, duplicate_ids, started),
+                *run_log.made(server.hub, origin_library_uuid),
+            }
+            new_ids += [
+                pid for pid in dict.fromkeys(duplicate_ids) if pid not in not_its
+            ]
         # Only what this run itself imported new may be held: a saver-reported
         # id, or a duplicate, can be a picture the library already had.
         imported_ids = list(new_ids)
@@ -2746,10 +2759,6 @@ def _process_comfyui_outputs(
             # vault would adopt ids belonging to unrelated pictures; the fix is
             # for the node to report its target URL, not a heuristic here.
             new_ids = new_ids + [pid for pid in pixlstash_ids if pid not in new_ids]
-        if accepted and duplicate_ids:
-            # Added by the process that stopped, and perhaps not filed yet.
-            known = {*new_ids, *_held_before(pinned_server, duplicate_ids, started)}
-            new_ids += [pid for pid in dict.fromkeys(duplicate_ids) if pid not in known]
         if run_workflow_id and new_ids:
             _set_run_workflow_id(
                 pinned_server, run_workflow_id, new_ids, run_workflow_version
