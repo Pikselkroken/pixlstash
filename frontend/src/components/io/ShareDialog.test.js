@@ -63,6 +63,12 @@ describe("the remove-metadata box", () => {
     expect((await create(wrapper)).strip_metadata).toBe(true);
   });
 
+  it("is offered for a JPEG that holds a second image", async () => {
+    const wrapper = await dialog({ resourceFormat: "MPO" });
+    expect(stripBox(wrapper).attributes("aria-checked")).toBe("true");
+    expect((await create(wrapper)).strip_metadata).toBe(true);
+  });
+
   it("remembers an untick for the next link", async () => {
     const wrapper = await dialog({ resourceFormat: "png" });
     await stripBox(wrapper).trigger("click");
@@ -79,4 +85,21 @@ describe("the remove-metadata box", () => {
     expect(wrapper.text()).toMatch(/shared exactly as stored/);
     expect((await create(wrapper)).strip_metadata).toBe(false);
   });
+});
+
+// The date field gives a bare day. The server reads a bare day as one in UTC,
+// so the link would end in the afternoon for someone in New York.
+it("ends a link at the end of the chosen day on this device", async () => {
+  vi.stubEnv("TZ", "America/New_York");
+  vi.useFakeTimers({ toFake: ["Date"], now: new Date("2026-03-11T00:00:00Z") });
+  try {
+    const wrapper = await dialog({ resourceType: "picture_set" });
+    const field = wrapper.findComponent({ name: "AppInput" });
+    expect(field.attributes("min")).toBe("2026-03-11");
+    await field.vm.$emit("update:modelValue", "2026-03-10");
+    expect((await create(wrapper)).expires_at).toBe("2026-03-11T03:59:59.000Z");
+  } finally {
+    vi.useRealTimers();
+    vi.unstubAllEnvs();
+  }
 });

@@ -101,7 +101,7 @@ from pydantic import BaseModel, ConfigDict, Field, StringConstraints, model_vali
 
 from pixlstash.db_models.adapter_attachment import ENTITY_CHARACTER, ENTITY_SET
 from pixlstash.pixl_logging import get_logger
-from pixlstash.routes._helpers import content_disposition
+from pixlstash.routes._helpers import content_disposition, shelf_slot
 from pixlstash.services.comfyui_service import probe_comfyui
 from pixlstash.services.model_kind_suggestions import (
     REFILEABLE_KINDS,
@@ -175,7 +175,7 @@ from pixlstash.utils.adapter_header import (
     FILE_UPSCALER,
     FILE_VAE,
 )
-from pixlstash.utils.host_open import open_in_file_manager
+from pixlstash.utils.host_open import show_in_file_manager
 from pixlstash.utils.image_processing.image_utils import ImageUtils
 from pixlstash.utils.known_base_models import (
     SOURCE_CIVITAI,
@@ -2500,8 +2500,7 @@ def create_router(server) -> APIRouter:
                     "on this machine right now."
                 ),
             )
-        # `attachment`, and not because a browser is expected here. Nothing sets
-        # X-Content-Type-Options on this app, so a served file is sniffable; a
+        # `attachment`, and not because a browser is expected here. A
         # disposition of `attachment` is what stops any of these bytes being
         # rendered as a document on our own origin.
         disposition = content_disposition(
@@ -2513,6 +2512,7 @@ def create_router(server) -> APIRouter:
             headers={
                 "Content-Disposition": disposition,
                 "Content-Length": str(row["file_size"]),
+                "X-Content-Type-Options": "nosniff",
             },
         )
 
@@ -2923,7 +2923,9 @@ def create_router(server) -> APIRouter:
             "the curation for a drive that is merely unplugged. Ids that fail "
             "the gate come back under `refused` with a reason rather than "
             "failing the call, because a selection is made against a list that "
-            "may be seconds old."
+            "may be seconds old.\n\n"
+            "A 409 while a move, an import or a delete is running: the import may "
+            "be filling the stack one of these models is in."
         ),
         tags=["model_shelf"],
         response_model=ModelForgetResponse,
@@ -2933,7 +2935,8 @@ def create_router(server) -> APIRouter:
         payload: ModelForgetRequest = Body(...),
     ):
         server.auth.ensure_secure_when_required(request)
-        forgotten, refused = forget_models(server.hub, payload.ids)
+        with shelf_slot():
+            forgotten, refused = forget_models(server.hub, payload.ids)
         logger.info(
             "Shelf forgot %d model(s); %d refused.", len(forgotten), len(refused)
         )
@@ -3465,13 +3468,12 @@ def create_router(server) -> APIRouter:
         "/models/{model_id}/open-location",
         summary="Open a model's folder in the host file manager",
         description=(
-            "Opens the folder holding a `present` copy of the model in the "
-            "file manager of the machine PixlStash runs on - the same gesture "
+            "Shows a `present` copy of the model, selected in its folder, in "
+            "the file manager of the machine PixlStash runs on - the same gesture "
             "as `POST /pictures/{id}/open-location`, and the same red line: it "
             "drives the server's own shell, so it is `LOOPBACK_OWNER_ONLY` "
             "(§16.3.1) and no configuration flag loosens it.\n\n"
-            "The folder rather than the file, because that is what every "
-            "platform can be asked for in one call. The copy is chosen exactly "
+            "The copy is chosen exactly "
             "as `GET /adapters/{sha256}/file` chooses one - the first "
             "`present` copy that is really on disk, through the same "
             "`_present_copy` - so a model whose only copies are `missing` or "
@@ -3500,7 +3502,7 @@ def create_router(server) -> APIRouter:
                     "on this machine right now."
                 ),
             )
-        if not open_in_file_manager(os.path.dirname(path)):
+        if not show_in_file_manager(path):
             # Named rather than swallowed: the usual cause is a headless or
             # containerised server, which has no file manager at all, and the
             # caller's only other clue would be a click that did nothing.

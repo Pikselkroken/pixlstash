@@ -1,7 +1,7 @@
 import { spawn, ChildProcess, execFile, IOType } from 'node:child_process';
 import { createServer } from 'node:net';
 import { get as httpGet } from 'node:http';
-import { createWriteStream, renameSync, statSync, WriteStream } from 'node:fs';
+import { createWriteStream, globSync, renameSync, statSync, WriteStream } from 'node:fs';
 import { mkdir } from 'node:fs/promises';
 import { randomBytes } from 'node:crypto';
 import { join, dirname, delimiter } from 'node:path';
@@ -9,12 +9,17 @@ import { Writable } from 'node:stream';
 import { existsSync } from 'node:fs';
 import { bundledFfmpeg, bundledInterpreter, isDevBackend, serverConfigPath, serverLogPath } from '../config';
 import {
+  isPermissionRepairRequired,
   parsePermissionRepairRequest,
   PermissionRepairRequiredError,
 } from './StartupPermissions';
-import { parseUnusableVaultReport, VaultUnusableError } from './VaultRecovery';
+import { isVaultUnusable, parseUnusableVaultReport, VaultUnusableError } from './VaultRecovery';
 import { SAFE_PATH } from './pythonFlags';
-import { LibraryUnavailableError, parseLibraryUnavailableReport } from './LibraryRecovery';
+import {
+  isLibraryUnavailable,
+  LibraryUnavailableError,
+  parseLibraryUnavailableReport,
+} from './LibraryRecovery';
 
 /**
  * One-shot authorisations carried into a relaunch, each standing for a native
@@ -74,6 +79,20 @@ export function devPythonPath(
 ): string {
   const rest = (existing ?? '').split(separator).filter((entry) => entry && entry !== repoRoot);
   return [repoRoot, ...rest].join(separator);
+}
+
+/**
+ * The PATH entries a Windows GPU overlay needs: every folder of its `nvidia-*`
+ * wheels that holds DLLs. From 2.16 torch's Windows wheel no longer carries the
+ * CUDA DLLs itself. It asks cuda-pathfinder for them, which looks in the
+ * interpreter's own site-packages and then on PATH, never on PYTHONPATH, so an
+ * overlay's DLLs were invisible and `import torch` failed. Found by scanning,
+ * because the folders differ per wheel and CUDA release (`cu13/bin/x86_64`,
+ * `cudnn/bin`). Linux needs nothing here: torch searches sys.path itself.
+ */
+export function overlayDllDirs(overlayDir: string): string[] {
+  const dlls = globSync('nvidia/**/*.dll', { cwd: overlayDir });
+  return [...new Set(dlls.map((dll) => join(overlayDir, dirname(dll))))].sort();
 }
 
 /**
@@ -182,6 +201,79 @@ async function stableLoopbackPort(): Promise<number> {
 }
 
 /**
+ * The backend was still running but had not answered /version when the start
+ * window closed; the caller stops it. A GPU runtime that hangs ends here, so the
+ * overlay fallback treats it like a crash. A library upgrade does not: the
+ * window is held open while one runs (see {@link UpgradeMarkerReader}).
+ */
+export class StartupTimeoutError extends Error {
+  constructor(timeoutMs: number, logPath: string) {
+    super(
+      `PixlStash did not finish starting within ${timeoutMs / 1000} seconds, so it was stopped. ` +
+        'The log shows the last step it reached.' +
+        `\n\nFull log: ${logPath}`,
+    );
+    this.name = 'StartupTimeoutError';
+  }
+}
+
+/**
+ * Whether a failed start may be the GPU overlay's fault, so a CPU retry can
+ * help. A refused file permission or a library that will not open fails the
+ * same way on the CPU, and the retry would throw away the typed error that
+ * offers the user a way out.
+ */
+export function overlayMayBeAtFault(error: unknown): boolean {
+  return (
+    !isPermissionRepairRequired(error) && !isVaultUnusable(error) && !isLibraryUnavailable(error)
+  );
+}
+
+/**
+ * The record the backend prints, on a line of its own, before it upgrades an
+ * existing library (`PIXLSTASH_LIBRARY_UPGRADE=started`) and after
+ * (`...=finished`). See pixlstash/upgrade_notice.py.
+ */
+export const LIBRARY_UPGRADE_PREFIX = 'PIXLSTASH_LIBRARY_UPGRADE=';
+
+/**
+ * The record the backend prints, on a line of its own, when it could not open
+ * the remote access port and serves the window only. The OS error code follows
+ * (`EADDRINUSE`). See `_bind_external_listener` in pixlstash/listeners.py.
+ */
+export const REMOTE_ACCESS_OFF_PREFIX = 'PIXLSTASH_REMOTE_ACCESS_OFF=';
+
+/**
+ * Follows the backend's records on one output stream: the upgrade record and
+ * the remote access one. The output tail cannot: a long upgrade logs enough to
+ * push the record out of it. A chunk can end inside a line, so the unfinished
+ * line is kept for the next chunk, up to a length no record reaches.
+ */
+export class UpgradeMarkerReader {
+  private static readonly MAX_LINE = 4096;
+  private partial = '';
+
+  constructor(
+    private readonly onChange: (upgrading: boolean) => void,
+    private readonly onRemoteAccessOff?: (code: string) => void,
+  ) {}
+
+  push(chunk: Buffer | string): void {
+    const lines = (this.partial + chunk.toString()).split('\n');
+    this.partial = lines.pop() ?? '';
+    if (this.partial.length > UpgradeMarkerReader.MAX_LINE) this.partial = '';
+    for (const line of lines) {
+      const record = line.trim();
+      if (record === `${LIBRARY_UPGRADE_PREFIX}started`) this.onChange(true);
+      else if (record === `${LIBRARY_UPGRADE_PREFIX}finished`) this.onChange(false);
+      else if (record.startsWith(REMOTE_ACCESS_OFF_PREFIX)) {
+        this.onRemoteAccessOff?.(record.slice(REMOTE_ACCESS_OFF_PREFIX.length));
+      }
+    }
+  }
+}
+
+/**
  * Wait until the backend WE started answers /version.
  *
  * A 200 alone is not enough: the port is predictable and released between the
@@ -189,9 +281,20 @@ async function stableLoopbackPort(): Promise<number> {
  * first. Whatever passes this check receives the session cookie and the
  * window with its preload bridge, so it must echo the per-launch nonce that
  * only our child was given in its environment.
+ *
+ * Rejects with a {@link StartupTimeoutError} naming `logPath` once `timeoutMs`
+ * has passed. While `keepWaiting()` is true the deadline moves on with the
+ * clock, so a library upgrade is never cut off and the server still has the
+ * whole window once the upgrade ends.
  */
-export function pollHealth(url: string, timeoutMs: number, nonce: string): Promise<void> {
-  const deadline = Date.now() + timeoutMs;
+export function pollHealth(
+  url: string,
+  timeoutMs: number,
+  nonce: string,
+  logPath: string,
+  keepWaiting: () => boolean = () => false,
+): Promise<void> {
+  let deadline = Date.now() + timeoutMs;
   return new Promise((resolve, reject) => {
     const attempt = () => {
       const req = httpGet(url, (res) => {
@@ -226,8 +329,9 @@ export function pollHealth(url: string, timeoutMs: number, nonce: string): Promi
       req.setTimeout(2000, () => req.destroy());
     };
     const retry = () => {
+      if (keepWaiting()) deadline = Math.max(deadline, Date.now() + timeoutMs);
       if (Date.now() > deadline) {
-        reject(new Error(`Server did not become healthy within ${timeoutMs}ms`));
+        reject(new StartupTimeoutError(timeoutMs, logPath));
         return;
       }
       setTimeout(attempt, 500);
@@ -442,17 +546,35 @@ export class ServerProcess {
   private stopping = false;
   /** Whether the backend was spawned in its own process group (see `start`). */
   private detached = false;
+  private remoteAccessCode: string | null = null;
 
-  constructor(private readonly onExit?: (code: number | null) => void) {}
+  /**
+   * @param onExit Called when the backend dies after a healthy start.
+   * @param onUpgrade Called when the backend starts (true) or ends (false) a
+   *   library upgrade during start-up.
+   */
+  constructor(
+    private readonly onExit?: (code: number | null) => void,
+    private readonly onUpgrade?: (upgrading: boolean) => void,
+  ) {}
 
   get info(): RunningServer | null {
     return this.running;
   }
 
   /**
+   * The OS error code (`EADDRINUSE`, …) that stopped this backend from opening
+   * the remote access port, or null. It then serves the window only.
+   */
+  get remoteAccessError(): string | null {
+    return this.remoteAccessCode;
+  }
+
+  /**
    * Launch the server. In production we always run the bundled interpreter;
    * `overlayDir` (a GPU wheel overlay from BackendManager) is prepended to
-   * PYTHONPATH so its torch/onnxruntime shadow the bundled CPU build. `null`
+   * PYTHONPATH so its torch/onnxruntime shadow the bundled CPU build, and on
+   * Windows its CUDA DLL folders to PATH (see {@link overlayDllDirs}). `null`
    * runs the bundled CPU/Metal env as-is.
    */
   async start(
@@ -479,11 +601,16 @@ export class ServerProcess {
       : overlayDir
         ? [overlayDir, process.env.PYTHONPATH].filter(Boolean).join(delimiter)
         : process.env.PYTHONPATH;
+    const dllDirs =
+      process.platform === 'win32' && overlayDir && !isDevBackend() ? overlayDllDirs(overlayDir) : [];
 
     const ffmpeg = bundledFfmpeg();
     const env = {
       ...process.env,
       PYTHONPATH: pythonPath,
+      // Ahead of the machine's own PATH, so a separately installed CUDA toolkit
+      // cannot supply a mismatched DLL.
+      ...(dllDirs.length ? { PATH: [...dllDirs, process.env.PATH].filter(Boolean).join(delimiter) } : {}),
       PIXLSTASH_HOST: '127.0.0.1',
       // The installer's own LGPL ffmpeg, unless the user pointed at another.
       ...(ffmpeg && !process.env.PIXLSTASH_FFMPEG ? { PIXLSTASH_FFMPEG: ffmpeg } : {}),
@@ -546,6 +673,25 @@ export class ServerProcess {
     this.child.stdout?.on('data', (c) => tail.push(c));
     this.child.stderr?.on('data', (c) => tail.push(c));
 
+    // While the backend says it is upgrading the library, the start window is
+    // held open: stopping an upgrade leaves the library at its old version, so
+    // the next start would only begin it again. A crash still ends the wait at
+    // once (startupCrash below). Quit stops the backend and then exits the app;
+    // a stop() also lets the window close again.
+    let upgrading = false;
+    const onUpgradeRecord = (value: boolean) => {
+      if (value === upgrading) return;
+      upgrading = value;
+      this.onUpgrade?.(value);
+    };
+    const onRemoteAccessOff = (code: string) => {
+      this.remoteAccessCode = code;
+    };
+    const stdoutRecords = new UpgradeMarkerReader(onUpgradeRecord, onRemoteAccessOff);
+    const stderrRecords = new UpgradeMarkerReader(onUpgradeRecord, onRemoteAccessOff);
+    this.child.stdout?.on('data', (c) => stdoutRecords.push(c));
+    this.child.stderr?.on('data', (c) => stderrRecords.push(c));
+
     // If the process dies before it is healthy, reject startup immediately
     // instead of waiting out the health-check window.
     let ready = false;
@@ -571,10 +717,15 @@ export class ServerProcess {
 
     try {
       // The first launch loads torch and runs startup checks; allow a generous
-      // window. /version is auth-excluded so it answers as soon as uvicorn
-      // binds. Race it against an early exit so a crashing backend reports at
-      // once rather than after the full timeout.
-      await Promise.race([pollHealth(`${url}/version`, 120_000, healthNonce), startupCrash]);
+      // window, held open during a library upgrade. /version is auth-excluded
+      // so it answers as soon as uvicorn binds. Race it against an early exit
+      // so a crashing backend reports at once rather than after the full
+      // timeout.
+      const keepWaiting = () => upgrading && !this.exited && !this.stopping;
+      await Promise.race([
+        pollHealth(`${url}/version`, 120_000, healthNonce, serverLogPath(), keepWaiting),
+        startupCrash,
+      ]);
     } catch (e) {
       failStartup = null; // the kill below must not re-reject settled startup
       void this.stop(); // best-effort cleanup; don't delay surfacing the error

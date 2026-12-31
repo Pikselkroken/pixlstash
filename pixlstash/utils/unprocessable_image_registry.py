@@ -143,6 +143,8 @@ class UnprocessableImageRegistry:
         # picture_id -> reads in a row that failed for a reason that clears by
         # itself.
         self._transient_misses: dict[int, int] = {}
+        # Whether the current shortage of file handles has had its warning.
+        self._out_of_handles_reported = False
         # Reads ``(roots, mount_points)`` (see `use_library_locations`), the
         # last answer, and when it was read.
         self._read_library_locations = None
@@ -245,13 +247,30 @@ class UnprocessableImageRegistry:
             return False
         pid = int(picture_id)
         if getattr(error, "errno", None) in _OUT_OF_FILE_HANDLES_ERRNOS:
-            logger.warning(
-                "UnprocessableImageRegistry: %s cannot be read while the server "
-                "is out of file handles (%s); picture id=%s will be read again.",
-                file_path,
-                error,
-                pid,
-            )
+            # Every read of every task fails this way until handles are free,
+            # so one warning per shortage; a read that works ends it.
+            with self._lock:
+                reported = self._out_of_handles_reported
+                self._out_of_handles_reported = True
+            if reported:
+                logger.debug(
+                    "UnprocessableImageRegistry: %s cannot be read while the "
+                    "server is out of file handles (%s); picture id=%s will be "
+                    "read again.",
+                    file_path,
+                    error,
+                    pid,
+                )
+            else:
+                logger.warning(
+                    "UnprocessableImageRegistry: %s cannot be read while the "
+                    "server is out of file handles (%s); picture id=%s will be "
+                    "read again. Until a read works, other reads that fail this "
+                    "way are logged at debug level.",
+                    file_path,
+                    error,
+                    pid,
+                )
             return True
         with self._lock:
             misses = self._transient_misses.get(pid, 0) + 1
@@ -278,6 +297,7 @@ class UnprocessableImageRegistry:
         """Start *picture_id*'s count of failed reads again after a read that worked."""
         with self._lock:
             self._transient_misses.pop(int(picture_id), None)
+            self._out_of_handles_reported = False
 
     def mark_unprocessable(
         self,

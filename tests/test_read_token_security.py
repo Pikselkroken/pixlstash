@@ -111,6 +111,7 @@ from pixlstash.utils.rate_limiter import RateLimitMiddleware
 from pixlstash.utils.service.picture_stats import clear_stats_cache
 from tests.authz_guard import assert_real_route
 from tests.utils import (
+    backdate_token_expiry,
     bearer_client,
     let_next_insert_reuse_id,
     mint_read_token,
@@ -2270,6 +2271,34 @@ class TestResourceScopedReadTokenIsolation:
             f"a grant that carries include_attachments must still open: {r.text}"
         )
 
+    def test_an_attachment_downloads_by_url_token_only_with_the_grant(self, env):
+        """Project Files downloads through a plain link, so a share link's token
+        rides in ``?token=``; the grant decides it there as in a header."""
+        r = env.owner_client.post(
+            f"{API}/projects/{env.project}/attachments",
+            files={"file": ("brief.txt", b"brief", "text/plain")},
+        )
+        assert r.status_code == 200, r.text
+        path = f"{API}/projects/{env.project}/attachments/{r.json()['id']}"
+
+        def download(include_attachments):
+            token = mint_read_token(
+                env.owner_client,
+                f"project token, include_attachments={include_attachments}",
+                resource_type="project",
+                resource_id=env.project,
+                include_attachments=include_attachments,
+            )
+            return TestClient(env.server.api).get(path, params={"token": token})
+
+        try:
+            r = download(include_attachments=True)
+            assert r.status_code == 200 and r.content == b"brief", r.text
+            r = download(include_attachments=False)
+            assert r.status_code == 403, r.text
+        finally:
+            assert env.owner_client.delete(path).status_code == 200
+
     def test_export_cannot_include_out_of_scope_pictures(self, env):
         """GET /pictures/export must not package pictures outside the token's set."""
         scoped = TestClient(env.server.api)
@@ -2377,6 +2406,63 @@ class TestResourceScopedReadTokenIsolation:
             assert r.status_code == 200, r.text
             with zipfile.ZipFile(io.BytesIO(r.content)) as zf:
                 assert zf.namelist(), "the creator's export came back empty"
+
+    def test_only_the_starter_can_cancel_an_export(self, env):
+        """Abort on an export reaches only the export its sender started.
+
+        A share token cannot send the POST at all. The owner cancelling a
+        share token's export gets the unknown-id 404, and that export is
+        still there to download. The owner can cancel the owner's own.
+        """
+        api = env.server.api
+        status_path = f"{API}/pictures/export/status"
+        cancel = f"{API}/pictures/export/cancel/{{task_id}}"
+        assert_real_route(
+            api,
+            "POST",
+            cancel.format(task_id="x"),
+            template=f"{API}/pictures/export/cancel/{{task_id}}",
+        )
+        owner = env.owner_client
+        token_a = bearer_client(env.server, env.token_a)
+
+        def completed_export(client) -> str:
+            r = client.get(f"{API}/pictures/export")
+            assert r.status_code == 200, r.text
+            task_id = r.json()["task_id"]
+            deadline = time.monotonic() + 30
+            while time.monotonic() < deadline:
+                sr = client.get(status_path, params={"task_id": task_id})
+                assert sr.status_code == 200, sr.text
+                if sr.json()["status"] in ("completed", "failed"):
+                    break
+                time.sleep(0.1)
+            assert sr.json()["status"] == "completed", sr.json()
+            return task_id
+
+        owners = completed_export(owner)
+        tokens = completed_export(token_a)
+
+        for task_id in (owners, tokens):
+            r = token_a.post(cancel.format(task_id=task_id))
+            assert r.status_code == 403, r.text
+        unknown = owner.post(
+            cancel.format(task_id="00000000-0000-4000-8000-000000000000")
+        )
+        assert unknown.status_code == 404, unknown.text
+        r = owner.post(cancel.format(task_id=tokens))
+        assert (r.status_code, r.json()) == (unknown.status_code, unknown.json())
+
+        r = token_a.get(f"{API}/pictures/export/download/{tokens}")
+        assert r.status_code == 200, r.text
+        with zipfile.ZipFile(io.BytesIO(r.content)) as zf:
+            assert zf.namelist(), "the share token's export came back empty"
+
+        r = owner.post(cancel.format(task_id=owners))
+        assert r.status_code == 200, r.text
+        assert r.json() == {"status": "completed"}
+        r = owner.get(status_path, params={"task_id": owners})
+        assert r.status_code == 404, r.text
 
     def test_an_export_with_no_starter_is_refused_not_recorded(self, env, monkeypatch):
         """A request that names no starter cannot start an export.
@@ -3448,7 +3534,9 @@ class TestResourceScopedReadTokenIsolation:
         # Positive: in-scope picture still readable (no over-block).
         # Stub the ML helpers so any face-bearing path is deterministic
         # and never touches the GPU.
-        def _fake_select_reference_faces(session, character_id, max_refs=10):
+        def _fake_select_reference_faces(
+            session, character_id, max_refs=10, model_pack=None
+        ):
             return []
 
         def _fake_compute_likeness(reference_faces, candidate_faces):
@@ -3522,7 +3610,7 @@ class TestResourceScopedReadTokenIsolation:
                 patch.object(
                     likeness_module,
                     "select_reference_faces_for_character",
-                    lambda session, character_id, max_refs=10: [],
+                    lambda session, character_id, max_refs=10, model_pack=None: [],
                 ),
                 patch.object(
                     likeness_module,
@@ -3598,7 +3686,7 @@ class TestResourceScopedReadTokenIsolation:
                 patch.object(
                     likeness_module,
                     "select_reference_faces_for_character",
-                    lambda session, character_id, max_refs=10: [],
+                    lambda session, character_id, max_refs=10, model_pack=None: [],
                 ),
                 patch.object(
                     likeness_module,
@@ -5840,17 +5928,23 @@ class TestExpiredToken(_SharedPictureLibrary):
     """
 
     def test_expired_token_is_rejected(self, library_env):
-        past = (datetime.now(timezone.utc) - timedelta(days=1)).isoformat()
+        # Minting refuses a past expiry, so mint one and move it back.
+        soon = (datetime.now(timezone.utc) + timedelta(hours=1)).isoformat()
         r = library_env.owner_client.post(
             f"{API}/users/me/token",
             json={
                 "description": "expired",
                 "scope": "READ",
-                "expires_at": past,
+                "expires_at": soon,
             },
         )
         assert r.status_code == 200, r.text
         expired_token = r.json()["token"]
+        backdate_token_expiry(
+            library_env.server,
+            r.json()["token_id"],
+            datetime.now(timezone.utc) - timedelta(days=1),
+        )
 
         r = TestClient(library_env.server.api).get(
             f"{API}/pictures",

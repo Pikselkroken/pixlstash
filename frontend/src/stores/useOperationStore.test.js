@@ -300,6 +300,27 @@ describe("useOperationStore - refresh and the history split", () => {
     expect(store.hasHistory).toBe(true);
   });
 
+  it("keeps the newest 50 undoable steps when superseded rows fill the log window", async () => {
+    const store = useOperationStore();
+    // The newest 50 rows of the log: 20 a later action superseded, then 30
+    // applied. 30 older applied steps lie past that window.
+    const window = [
+      ...Array.from({ length: 20 }, (_, i) =>
+        op({ id: 100 - i, status: "superseded" }),
+      ),
+      ...Array.from({ length: 30 }, (_, i) => op({ id: 80 - i })),
+    ];
+    const applied = Array.from({ length: 50 }, (_, i) => op({ id: 80 - i }));
+    listOperations.mockImplementation(async ({ status } = {}) =>
+      status === "applied" ? applied : window,
+    );
+    getUndoState.mockResolvedValue({ can_undo: true, can_redo: false });
+    await store.refresh();
+
+    expect(store.historyCount).toBe(50);
+    expect(store.past[49].id).toBe(31);
+  });
+
   it("skips the server entirely in a read-only session", async () => {
     readOnly.value = true;
     const store = useOperationStore();
@@ -747,6 +768,38 @@ describe("useOperationStore - undo and redo", () => {
     expect(store.receipt).toMatchObject({ mode: "did", operationId: 10 });
   });
 
+  it("says on the receipt what an undo or redo could not put back", async () => {
+    const store = await primed([op({ id: 10 })]);
+    undoLastOperation.mockResolvedValue({
+      operations: [op({ id: 10 })],
+      skipped: [{ kind: "set", count: 1, target_ids: [5] }],
+      nothing_applied: true,
+    });
+    serve([op({ id: 10, status: "undone" })]);
+    await store.undo();
+    expect(store.receipt).toMatchObject({
+      mode: "undone",
+      skipped: "Nothing changed: 1 picture was not put back in a deleted set",
+    });
+
+    redoOperation.mockResolvedValue({
+      operations: [op({ id: 10 })],
+      skipped: [
+        { kind: "project", count: 1, target_ids: [3] },
+        { kind: "person", count: 1, target_ids: [4] },
+      ],
+      nothing_applied: false,
+    });
+    serve([op({ id: 10 })]);
+    await store.redo();
+    expect(store.receipt).toMatchObject({
+      mode: "did",
+      skipped:
+        "1 picture was not put back in a deleted project. " +
+        "1 face was not put back on a deleted person",
+    });
+  });
+
   it("undoes one whole bulk action by batch id", async () => {
     const store = await primed([
       op({ id: 11, batch_id: "b1" }),
@@ -812,6 +865,51 @@ describe("useOperationStore - undoTo walks the stack", () => {
     );
   });
 
+  it("says nothing changed only when no step of the walk changed anything", async () => {
+    const store = await primed([op({ id: 13 }), op({ id: 12 })]);
+    undoOperation.mockImplementation(async (id) =>
+      id === 13
+        ? {
+            operations: [op({ id })],
+            skipped: [{ kind: "set", count: 1, target_ids: [5] }],
+            nothing_applied: true,
+          }
+        : { operations: [op({ id })], skipped: [], nothing_applied: false },
+    );
+    serve([op({ id: 13, status: "undone" }), op({ id: 12, status: "undone" })]);
+
+    await store.undoTo(12);
+
+    expect(store.receipt).toMatchObject({
+      steps: 2,
+      skipped: "1 picture was not put back in a deleted set",
+    });
+  });
+
+  // Two steps that each skipped one picture skipped two, so the walk adds the
+  // counts per kind and the deleted sets they named, then words the note once.
+  it("adds up what each step of the walk skipped", async () => {
+    const store = await primed([op({ id: 13 }), op({ id: 12 })]);
+    undoOperation.mockImplementation(async (id) => ({
+      operations: [op({ id })],
+      skipped: [
+        { kind: "set", count: 1, target_ids: [id] },
+        { kind: "face", count: 1, target_ids: [] },
+      ],
+      nothing_applied: true,
+    }));
+    serve([op({ id: 13, status: "undone" }), op({ id: 12, status: "undone" })]);
+
+    await store.undoTo(12);
+
+    expect(store.receipt).toMatchObject({
+      steps: 2,
+      skipped:
+        "Nothing changed: 2 faces no longer exist. " +
+        "2 pictures were not put back in 2 deleted sets",
+    });
+  });
+
   it("ignores a step that is not on the stack", async () => {
     const store = await primed([op({ id: 13 })]);
     expect(await store.undoTo(999)).toBe(0);
@@ -863,7 +961,8 @@ describe("useOperationStore - WebSocket reconciliation", () => {
       await vi.advanceTimersByTimeAsync(50);
     }
     await vi.advanceTimersByTimeAsync(WS_REFRESH_DEBOUNCE_MS);
-    expect(listOperations).toHaveBeenCalledTimes(1);
+    // One re-read: the log window and its applied rows, once each.
+    expect(listOperations).toHaveBeenCalledTimes(2);
   });
 
   it("keeps the window narratable when a background event lands last", async () => {
@@ -936,6 +1035,119 @@ describe("useOperationStore - a shortcut never does nothing silently", () => {
   });
 });
 
+describe("useOperationStore - another window changed the stack", () => {
+  const notLatest = {
+    response: {
+      status: 409,
+      data: {
+        detail: {
+          code: "undo_not_latest",
+          message:
+            "This can't be undone on its own: 1 later change came after it.",
+          operation_ids: [10],
+          scrapheap_picture_ids: [],
+        },
+      },
+    },
+  };
+  const theirs = (overrides) =>
+    op({ origin_client_id: OTHER_CLIENT, ...overrides });
+
+  it("never takes back a newer step the window did not show", async () => {
+    const store = await primed([op({ id: 10 })]);
+    undoLastOperation.mockRejectedValueOnce(notLatest);
+    undoLastOperation.mockResolvedValue({ operations: [theirs({ id: 11 })] });
+    serve([theirs({ id: 11 }), op({ id: 10 })]);
+
+    await store.undo();
+
+    expect(undoLastOperation.mock.calls.map(([o]) => o.operationId)).toEqual([
+      10,
+    ]);
+    const notice = useNoticeStore().notices.at(-1);
+    expect(notice.text).toContain("1 later change came after it");
+    expect(notice.action.label).toBe("Show history");
+    // The button now shows that step as someone else's, so the next press may.
+    expect(store.nextUndo.id).toBe(11);
+    expect(store.nextUndoIsExternal).toBe(true);
+    await store.undo();
+    expect(undoLastOperation).toHaveBeenLastCalledWith(
+      expect.objectContaining({ operationId: 11 }),
+    );
+  });
+
+  it("takes back this window's own newer step before its event is read", async () => {
+    const store = await primed([op({ id: 10 })]);
+    undoLastOperation.mockRejectedValueOnce(notLatest);
+    undoLastOperation.mockResolvedValue({ operations: [op({ id: 11 })] });
+    serve([op({ id: 11 }), op({ id: 10 })]);
+
+    await store.undo();
+
+    expect(undoLastOperation.mock.calls.map(([o]) => o.operationId)).toEqual([
+      10, 11,
+    ]);
+    expect(store.receipt).toMatchObject({ mode: "undone", operationId: 11 });
+  });
+
+  it("drops a queued press when another window's step lands before it", async () => {
+    const store = await primed([op({ id: 12 }), op({ id: 11 })]);
+    const first = deferred();
+    undoLastOperation.mockReturnValueOnce(first.promise);
+    undoLastOperation.mockResolvedValue({ operations: [] });
+
+    const undoing = store.undo();
+    store.undo();
+    serve([
+      theirs({ id: 13 }),
+      op({ id: 12, status: "undone" }),
+      op({ id: 11 }),
+    ]);
+    first.resolve({ operations: [op({ id: 12 })] });
+    await undoing;
+    await vi.advanceTimersByTimeAsync(0);
+
+    expect(undoLastOperation).toHaveBeenCalledTimes(1);
+    expect(useNoticeStore().notices.at(-1).text).toBe(
+      "Something else changed after that. The Undo button now shows it.",
+    );
+  });
+
+  it("names a queued press's step from a read made after the first undo", async () => {
+    const store = await primed([op({ id: 12 }), op({ id: 11 })]);
+    const first = deferred();
+    const staleRead = deferred();
+    undoLastOperation.mockReturnValueOnce(first.promise);
+    undoLastOperation.mockResolvedValue({ operations: [op({ id: 11 })] });
+
+    const undoing = store.undo();
+    store.undo();
+    // A read that started before the undo landed is still on its way.
+    getUndoState.mockReturnValueOnce(staleRead.promise);
+    void store.refresh();
+    serve([op({ id: 12, status: "undone" }), op({ id: 11 })]);
+    first.resolve({ operations: [op({ id: 12 })] });
+    await vi.advanceTimersByTimeAsync(0);
+    staleRead.resolve({ can_undo: true, next_undo: op({ id: 12 }) });
+    await undoing;
+    await vi.advanceTimersByTimeAsync(0);
+
+    expect(undoLastOperation.mock.calls.map(([o]) => o.operationId)).toEqual([
+      12, 11,
+    ]);
+  });
+
+  it("redoes the step the window names, or the notice's own", async () => {
+    const store = await primed([op({ id: 10, status: "undone" })]);
+    redoOperation.mockResolvedValue({ operations: [op({ id: 10 })] });
+    await store.redo();
+    await store.redo({ operationId: 9 });
+    expect(redoOperation.mock.calls.map(([o]) => o.operationId)).toEqual([
+      10, 9,
+    ]);
+  });
+});
+
 describe("useOperationStore - failure shapes", () => {
   it("reports a locked picture set as a state, not as an error", async () => {
     const store = await primed([op({ id: 10 })]);
@@ -949,6 +1161,23 @@ describe("useOperationStore - failure shapes", () => {
     const notice = useNoticeStore().notices.at(-1);
     expect(notice.level).toBe("warning");
     expect(notice.text).toContain("locked");
+  });
+
+  it("reads a structured refusal's sentence, never its object", async () => {
+    const store = await primed([op({ id: 10 })]);
+    undoLastOperation.mockRejectedValue({
+      response: {
+        status: 423,
+        data: { detail: { code: "locked_set", sets: [{ name: "Keepers" }] } },
+      },
+    });
+    serve([op({ id: 10 })]);
+
+    await store.undo();
+
+    const notice = useNoticeStore().notices.at(-1);
+    expect(notice.text).toContain("Keepers");
+    expect(notice.text).not.toContain("[object Object]");
   });
 
   it("retires a receipt that would still offer the action that failed", async () => {
@@ -1131,6 +1360,17 @@ describe("useOperationStore - ghost tiles", () => {
     expect(store.takeCollapsingGhosts()).toEqual([1, 2]);
   });
 
+  it("keeps a picture an undo put back out of a collapse the grid still holds", () => {
+    const store = useOperationStore();
+    store.markGhosted([1, 2]);
+    store.markGhosted([3]);
+    expect(store.collapsingPictureIds).toEqual([1, 2]);
+
+    store.unghostPictures(["2"]);
+    expect(store.takeCollapsingGhosts()).toEqual([1]);
+    expect(store.ghostPictureIds).toEqual([3]);
+  });
+
   it("collapses the set when an unrelated action takes the pill's slot", () => {
     const store = useOperationStore();
     store.markGhosted([5]);
@@ -1280,5 +1520,138 @@ describe("the receipt's second sentence", () => {
     serve([op(KEEP_COVER), op()]);
     await store.refresh();
     expect(store.receipt.note).toBe("");
+  });
+
+  // A rotate of a large selection is several requests under one batch. A
+  // picture event from an early request can narrate the batch before the last
+  // request has answered, so the note arrives for a pill already up.
+  it("reaches a pill its batch already raised", async () => {
+    const ROTATE = { op_type: "pictures.rotate", batch_id: "cli-rot" };
+    const store = await primed([op()]);
+    serve([op({ ...ROTATE, id: 2 }), op()]);
+    await store.refresh();
+    expect(store.receipt.note).toBe("");
+
+    store.noteNextReceipt("pictures.rotate", "3 left as they are.", "cli-rot");
+    await store.refresh();
+    expect(store.receipt.note).toBe("3 left as they are.");
+
+    // A later request of the same batch grows the pill and keeps the note.
+    serve([op({ ...ROTATE, id: 3 }), op({ ...ROTATE, id: 2 }), op()]);
+    await store.refresh();
+    expect(store.receipt.note).toBe("3 left as they are.");
+  });
+});
+
+describe("useOperationStore - an undo that is not the newest step", () => {
+  const refusal = (extra = {}) => ({
+    response: {
+      status: 409,
+      data: {
+        detail: {
+          code: "undo_not_latest",
+          message:
+            "This can't be undone on its own: 2 later changes came after it.",
+          operation_ids: [7, 6],
+          batch_id: "b-1",
+          later_change_count: 2,
+          blocking_operation: op({ id: 9 }),
+          scrapheap_picture_ids: [],
+          ...extra,
+        },
+      },
+    },
+  });
+
+  it("says how to get back and offers History on that step", async () => {
+    const store = await primed([op({ id: 9 }), op({ id: 7, batch_id: "b-1" })]);
+    undoBatch.mockRejectedValue(refusal());
+
+    expect(await store.undoBatchById("b-1")).toBeNull();
+
+    const notice = useNoticeStore().notices.at(-1);
+    expect(notice.level).toBe("warning");
+    expect(notice.text).toBe(
+      "This can't be undone on its own: 2 later changes came after it.",
+    );
+    expect(notice.action.label).toBe("Show history");
+    useNoticeStore().invokeAction(notice.id);
+    expect(store.recoveryRequest).toMatchObject({
+      kind: "history",
+      operationIds: [7, 6],
+    });
+  });
+
+  it("offers the Scrapheap when the step's pictures are still in it", async () => {
+    const store = await primed([op({ id: 9 }), op({ id: 7, batch_id: "b-1" })]);
+    undoBatch.mockRejectedValue(refusal({ scrapheap_picture_ids: [3, 4] }));
+
+    await store.undoBatchById("b-1");
+
+    const notice = useNoticeStore().notices.at(-1);
+    expect(notice.action.label).toBe("Open Scrapheap");
+    useNoticeStore().invokeAction(notice.id);
+    expect(store.recoveryRequest).toMatchObject({ kind: "scrapheap" });
+  });
+
+  it("makes a repeated request a new one", async () => {
+    const store = await primed([op({ id: 9 }), op({ id: 7, batch_id: "b-1" })]);
+    undoBatch.mockRejectedValue(refusal());
+    await store.undoBatchById("b-1");
+    useNoticeStore().invokeAction(useNoticeStore().notices.at(-1).id);
+    const first = store.recoveryRequest;
+    await store.undoBatchById("b-1");
+    useNoticeStore().invokeAction(useNoticeStore().notices.at(-1).id);
+    expect(store.recoveryRequest).not.toBe(first);
+    expect(store.recoveryRequest.seq).toBeGreaterThan(first.seq);
+  });
+
+  it("offers nothing on a plain 409", async () => {
+    await primed([op({ id: 10 })]);
+    const store = useOperationStore();
+    undoLastOperation.mockRejectedValue({
+      response: { status: 409, data: { detail: "Nothing to undo" } },
+    });
+    await store.undo();
+    expect(useNoticeStore().notices.at(-1).action).toBeNull();
+  });
+});
+
+describe("useOperationStore - history card refresh", () => {
+  it("leaves out pictures only a turn touched, and keeps the rest", async () => {
+    const store = await primed([op({ id: 10 })]);
+    undoLastOperation.mockResolvedValue({
+      operations: [
+        op({ id: 10, op_type: "pictures.rotate", target_ids: [1, 2], status: "undone" }),
+        op({ id: 11, op_type: "pictures.score", target_ids: [2, 3], status: "undone" }),
+      ],
+      picture_ids: [1, 2, 3],
+      restored_picture_ids: [],
+      scrapheaped_picture_ids: [],
+    });
+    serve([op({ id: 10, status: "undone" })]);
+    await store.undo();
+
+    // 1 repaints through its own `pixels` event; 2 also had its rating undone.
+    expect(store.lastHistoryChange).toEqual({
+      ids: [2, 3],
+      ratingFields: { 2: ["score"], 3: ["score"] },
+    });
+  });
+
+  it("publishes nothing for the undo of a turn alone", async () => {
+    const store = await primed([op({ id: 10 })]);
+    undoLastOperation.mockResolvedValue({
+      operations: [
+        op({ id: 10, op_type: "pictures.rotate", target_ids: [1], status: "undone" }),
+      ],
+      picture_ids: [1],
+      restored_picture_ids: [],
+      scrapheaped_picture_ids: [],
+    });
+    serve([op({ id: 10, status: "undone" })]);
+    await store.undo();
+
+    expect(store.lastHistoryChange).toBeNull();
   });
 });
