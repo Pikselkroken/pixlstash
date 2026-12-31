@@ -7,6 +7,7 @@ import numpy as np
 import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
+from scipy.cluster.hierarchy import fcluster, linkage
 from sqlalchemy.pool import StaticPool
 from sqlmodel import Session, SQLModel, create_engine, select
 
@@ -93,6 +94,45 @@ def test_past_the_bound_a_sample_is_linked_and_the_rest_join_their_group(
     assert [[pid for pid, _ in c.members] for c in clusters] == [
         [pid for pid, _ in c.members] for c in exact_clusters
     ]
+
+
+@pytest.mark.parametrize("threshold", face_clusters.STRICTNESS.values())
+@pytest.mark.parametrize("count", [2, 3, 5, 120])
+def test_groups_are_those_of_the_cosine_distances(count, threshold):
+    """The linkage takes squared distances, twice the cosine ones, so its cut is
+    at twice the height."""
+    rng = np.random.default_rng(count)
+    looks = rng.standard_normal((4, 512))
+    vectors = looks[np.arange(count) % 4 // 2] + rng.standard_normal((count, 512))
+    vectors += rng.uniform(0, 0.9, (count, 1)) * rng.standard_normal((count, 512))
+    tree = linkage(vectors, method="average", metric="cosine")
+    groups = {}
+    for pid, label in enumerate(fcluster(tree, 1 - threshold, "distance")):
+        groups.setdefault(label, []).append(pid)
+    clusters, unclustered = cluster_faces(list(enumerate(vectors)), threshold)
+    found = [sorted(pid for pid, _ in c.members) for c in clusters]
+    assert sorted([*found, *([pid] for pid in unclustered)]) == sorted(groups.values())
+
+
+def test_equally_close_faces_come_in_the_order_of_their_exact_centrality():
+    """Two faces are equally close to their centre but for the last bits, so a
+    cluster has the very numbers of ``centrality`` and ``centroid``: rounded in
+    another way, the pair would change places."""
+    rng = np.random.default_rng(11)
+    looks = rng.standard_normal((40, 512))
+    faces = [
+        (pid, (looks[pid % 40] + rng.standard_normal(512) * 0.6).astype(np.float32))
+        for pid in range(1, 91)
+    ]
+    embeddings = dict(faces)
+    clusters, _ = cluster_faces(faces)
+    assert len(clusters) == 40
+    for cluster in clusters:
+        ids = sorted(pid for pid, _ in cluster.members)
+        units = face_clusters._unit([embeddings[pid] for pid in ids])
+        scores = zip(ids, centrality(units), strict=True)
+        assert cluster.members == sorted(scores, key=lambda m: (-m[1], m[0]))
+        assert np.array_equal(cluster.centroid, centroid(units))
 
 
 def test_ranked_by_likeness_puts_the_centre_first_and_its_twin_above_others():
@@ -384,6 +424,10 @@ def test_person_clusters_are_recomputed_when_a_face_changes(monkeypatch):
     )
     clusters = face_clusters.person_cluster_ids(None, 99)
     assert [sorted(c) for c in clusters] == [[3, 4, 5], [1, 2]]
+    # The last face, its embedding the same, is on another picture now.
+    faces[4] = face_clusters.PersonFace(6, faces[4].vector, None, None)
+    clusters = face_clusters.person_cluster_ids(None, 99)
+    assert [sorted(c) for c in clusters] == [[3, 4, 6], [1, 2]]
 
 
 def _features(vec):
@@ -448,14 +492,16 @@ def view(monkeypatch):
         return answer.json()
 
     grouped = []
-    real_linkage = face_clusters.linkage
+    real_linked = face_clusters._linked
 
-    def counted_linkage(units, **kwargs):
-        grouped.append(len(units))
-        return real_linkage(units, **kwargs)
+    def counted_linked(vectors, threshold):
+        grouped.append(len(vectors))
+        return real_linked(vectors, threshold)
 
-    monkeypatch.setattr(face_clusters, "linkage", counted_linkage)
-    monkeypatch.setattr(face_clusters, "_PERSON_CLUSTERS", {})
+    monkeypatch.setattr(face_clusters, "_linked", counted_linked)
+    monkeypatch.setattr(face_clusters, "_FEWEST_KEPT", 2)
+    monkeypatch.setattr(face_clusters, "_PERSON_LABELS", {})
+    monkeypatch.setattr(face_clusters, "_PERSON_CLUSTER_IDS", {})
     return SimpleNamespace(engine=engine, vault=vault, get=get, grouped=grouped)
 
 
@@ -505,7 +551,7 @@ def test_kept_groups_answer_as_fresh_ones_whatever_the_reference(
         view.grouped.clear()
         kept = view.get(threshold=threshold, **asked)
         assert view.grouped == []
-        face_clusters._PERSON_CLUSTERS.clear()
+        face_clusters._PERSON_LABELS.clear()
         assert view.get(threshold=threshold, **asked) == kept
         assert view.grouped == [13]
         assert kept["reference_cluster"] == (picked or None)
@@ -562,22 +608,35 @@ def test_a_changed_person_is_grouped_afresh(
     assert _groups(view.get(threshold=APART)) == (clusters, unclustered)
 
 
-def test_a_caller_cannot_change_the_kept_groups(view):
-    faces = face_clusters.read_person(view.vault, 1, "buffalo_l")[0]
-    clusters, unclustered = face_clusters.person_clusters(faces, APART)
-    members = [list(c.members) for c in clusters]
-    centroids = [c.centroid.copy() for c in clusters]
-    for cluster in clusters:
-        cluster.members.reverse()
-        with pytest.raises(ValueError, match="read-only"):
-            cluster.centroid *= 2
-    clusters.pop()
-    unclustered.append(99)
-    again, unclustered = face_clusters.person_clusters(faces, APART)
-    assert [c.members for c in again] == members
-    assert np.array_equal([c.centroid for c in again], centroids)
-    assert unclustered == [13]
-    assert view.grouped == [13]
+def test_only_a_few_bytes_per_face_are_kept(monkeypatch):
+    """The scored groups of a few large people are megabytes. What is kept
+    instead must still hold more groups than a byte counts, and large ids."""
+    monkeypatch.setattr(face_clusters, "_PERSON_LABELS", {})
+    monkeypatch.setattr(face_clusters, "_PERSON_CLUSTER_IDS", {})
+    rng = np.random.default_rng(23)
+    looks = rng.standard_normal((301, 512))
+    vectors = (
+        looks[index // 2] + rng.standard_normal(512) * 0.3 for index in range(601)
+    )
+    faces = [
+        face_clusters.PersonFace(pid, vec.astype(np.float32), None, None)
+        for pid, vec in enumerate(vectors, 70_000)
+    ]
+    monkeypatch.setattr(face_clusters, "read_person", lambda *_: (faces, [], None))
+    fresh, alone = cluster_faces([(face.picture_id, face.vector) for face in faces])
+    assert (len(fresh), alone) == (300, [70_600])
+    members = [c.members for c in fresh]
+    for _ in ("grouped", "from what is kept"):
+        clusters, unclustered = face_clusters.person_clusters(faces)
+        assert [c.members for c in clusters] == members
+        assert unclustered == alone
+        numbered = face_clusters.person_cluster_ids(None, 1)
+        assert numbered == [[pid for pid, _ in group] for group in members]
+    (labels,) = face_clusters._PERSON_LABELS.values()
+    (listed,) = face_clusters._PERSON_CLUSTER_IDS.values()
+    assert labels.nbytes <= 2 * len(faces)
+    # An id a face, and a size for every two faces here.
+    assert listed.nbytes <= 6 * len(faces)
 
 
 def test_groups_are_kept_for_the_last_four_strictnesses(view):
@@ -595,17 +654,81 @@ def test_groups_in_use_stay_when_others_have_to_go(view):
     assert len(view.grouped) == 5
 
 
+def test_looking_at_other_groups_leaves_those_of_an_open_grid(view):
+    """The grid asks again for every batch it scrolls to, however many people or
+    strictnesses the cluster view was opened on meanwhile."""
+    shown = face_clusters.person_cluster_ids(view.vault, 1, APART)
+    for threshold in [0.3, 0.4, 0.5, 0.6]:
+        view.get(threshold=threshold)
+    assert face_clusters.person_cluster_ids(view.vault, 1, APART) == shown
+    assert len(view.grouped) == 5
+
+
+def test_an_open_grid_takes_no_place_of_the_view(view):
+    asked = [0.3, 0.4, 0.5, 0.6]
+    for threshold in asked:
+        view.get(threshold=threshold)
+    face_clusters.person_cluster_ids(view.vault, 1, APART)
+    assert len(view.grouped) == 5
+    for threshold in asked:
+        view.get(threshold=threshold)
+    assert len(view.grouped) == 5
+
+
 def test_two_requests_for_the_same_new_groups_take_one_place(view, monkeypatch):
     for threshold in [0.3, 0.4, 0.5]:
         view.get(threshold=threshold)
 
-    def grouped_meanwhile(faces, threshold):
-        monkeypatch.setattr(face_clusters, "cluster_faces", cluster_faces)
-        face_clusters.person_cluster_ids(view.vault, 1, threshold)
-        return cluster_faces(faces, threshold)
+    real_labels = face_clusters._labels
+    faces, *_ = face_clusters.read_person(view.vault, 1, "buffalo_l")
 
-    monkeypatch.setattr(face_clusters, "cluster_faces", grouped_meanwhile)
+    def grouped_meanwhile(units, picture_ids, threshold):
+        monkeypatch.setattr(face_clusters, "_labels", real_labels)
+        face_clusters.person_clusters(faces, threshold)
+        return real_labels(units, picture_ids, threshold)
+
+    monkeypatch.setattr(face_clusters, "_labels", grouped_meanwhile)
     view.get(threshold=0.6)
     assert len(view.grouped) == 5
     view.get(threshold=0.3)
     assert len(view.grouped) == 5
+
+
+@pytest.mark.parametrize("pids", [[], [5]])
+def test_fewer_than_two_faces_take_no_place(monkeypatch, pids):
+    monkeypatch.setattr(face_clusters, "_PERSON_CLUSTER_IDS", {})
+    faces = [face_clusters.PersonFace(pid, _person(), None, None) for pid in pids]
+    monkeypatch.setattr(face_clusters, "read_person", lambda *_: (faces, [], None))
+    assert face_clusters.person_clusters(faces) == ([], pids)
+    assert face_clusters.person_cluster_ids(None, 1) == []
+    assert not face_clusters._PERSON_CLUSTER_IDS
+
+
+def test_the_view_keeps_nothing_for_a_person_with_few_faces(monkeypatch):
+    """Making the key would only slow the first answer."""
+    monkeypatch.setattr(face_clusters, "_PERSON_LABELS", {})
+    look = _person()
+    faces = [
+        face_clusters.PersonFace(pid, vec, None, None)
+        for pid, vec in _faces_of(look, range(1, face_clusters._FEWEST_KEPT + 1))
+    ]
+    for kept, some in enumerate([faces[:-1], faces]):
+        clusters, unclustered = face_clusters.person_clusters(some)
+        assert [len(c.members) for c in clusters] == [len(some)]
+        assert unclustered == []
+        assert len(face_clusters._PERSON_LABELS) == kept
+
+
+def test_the_grids_first_page_reads_through_the_faces_once(view, monkeypatch):
+    keys = []
+    real_key = face_clusters._groups_key
+
+    def counted_key(faces, threshold):
+        keys.append(real_key(faces, threshold))
+        return keys[-1]
+
+    monkeypatch.setattr(face_clusters, "_groups_key", counted_key)
+    shown = face_clusters.person_cluster_ids(view.vault, 1)
+    assert len(keys) == 1
+    assert face_clusters.person_cluster_ids(view.vault, 1) == shown
+    assert view.grouped == [13]

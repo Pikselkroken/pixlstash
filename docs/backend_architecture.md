@@ -15613,10 +15613,14 @@ translates.
   person ranked by likeness to that picture's face (`ranked_by_likeness`, one
   matrix-vector product), the same member rows; 422 when the picture is not
   one of the person's faces. Nothing is stored. The groups come from
-  `person_clusters`, which keeps the four clusterings used last in memory, keyed
-  on the threshold and a digest of every face's picture id and embedding: the
-  linkage is about 3 s at 5k faces, and a re-centre or going back to an earlier
-  strictness asks for the same groups again.
+  `person_clusters`, which keeps the group label of each face for the four
+  clusterings used last in memory, keyed on the threshold and a hash of every
+  face's picture id and embedding: the linkage grows with the square of the
+  faces, and a re-centre or going back to an earlier strictness asks for the same
+  groups again. A person with fewer than `_FEWEST_KEPT` faces is grouped on every
+  call, which is quick; making the key would slow the first one. Scores, centres
+  and the clusters' order are worked out per call. Keeping them would take
+  megabytes for a few large people.
 - **Seeded from picked pictures** (#2738). `seed=<picture id>`, repeated (at
   most `MAX_SEEDS` = 500), answers `seeded`: a `FaceCluster` whose members are
   every face of the person ranked by likeness to the centroid of the seeds'
@@ -15649,8 +15653,11 @@ translates.
   person's whole library, so a token could otherwise read it through the
   pictures in its scope. The routes' gate policies are unchanged; this is a
   parameter the gate cannot express. Each read re-reads the faces; the
-  clustering is the one `person_clusters` keeps for the view too, because the
-  grid asks once per stream batch.
+  picture ids of the last four clusterings a grid used are kept, because the
+  grid asks once per stream batch. They are kept apart from the view's labels,
+  which the grid starts from when it can: looking at other people in the view
+  does not make an open grid group its person again, and a grid takes none of the
+  view's four places.
 - Not to be confused with the grid's likeness groups
   (`GET /pictures/likeness-groups`), which join near-duplicate pictures.
 
