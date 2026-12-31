@@ -26,6 +26,8 @@ vi.mock("../../api/training", () => ({
 vi.mock("../../api/trainingComputers", async (importOriginal) => ({
   ...(await importOriginal()),
   quoteVast: vi.fn(() => new Promise(() => {})),
+  // No recipe here downloads a gated model: Start waits on nothing.
+  getModelLicences: vi.fn(async () => ({ models: [] })),
 }));
 vi.mock("../../api/config", () => ({
   getUserConfig: vi.fn(async () => ({
