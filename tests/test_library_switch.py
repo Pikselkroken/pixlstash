@@ -15,6 +15,7 @@ import json
 import os
 import sqlite3
 import tempfile
+from datetime import datetime, timezone
 from pathlib import Path
 import threading
 import time
@@ -37,7 +38,7 @@ from pixlstash.hub.registry import (
     read_vault_uuid,
 )
 from pixlstash.server import Server
-from pixlstash.services import comfyui_service, skin_detail_service
+from pixlstash.services import comfyui_service, run_log, skin_detail_service
 from pixlstash.services.library_switch_service import (
     LibrarySwitchError,
     SwitchState,
@@ -1840,18 +1841,11 @@ class TestAFinishedRunAfterASwitch:
                 server.library_switch.switch_to(start.uuid)
 
     @pytest.fixture
-    def finish_run(self, server, monkeypatch):
-        """End a run that was started in the library that is open now.
+    def comfyui_made(self, monkeypatch):
+        """Say what every run has made: one picture of a colour, or none, and
+        the ids a PixlStash saver node reported."""
 
-        The returned function takes what happens before its pictures are ready,
-        and returns the kept outcome.
-        """
-
-        def finish(
-            prompt_id, meanwhile=None, *, colour="teal", saver_ids=None, **kwargs
-        ):
-            origin = server.library_coordinator.acquire_read()
-            server.library_coordinator.release_read(origin)
+        def made(colour, saver_ids=None):
             files = [{"filename": "result.png"}] if colour else []
             monkeypatch.setattr(
                 comfyui_service,
@@ -1863,6 +1857,23 @@ class TestAFinishedRunAfterASwitch:
                 "_download_comfyui_image",
                 lambda *_args, **_kwargs: (_drawn(colour), ".png"),
             )
+
+        return made
+
+    @pytest.fixture
+    def finish_run(self, server, comfyui_made):
+        """End a run that was started in the library that is open now.
+
+        The returned function takes what happens before its pictures are ready,
+        and returns the kept outcome.
+        """
+
+        def finish(
+            prompt_id, meanwhile=None, *, colour="teal", saver_ids=None, **kwargs
+        ):
+            origin = server.library_coordinator.acquire_read()
+            server.library_coordinator.release_read(origin)
+            comfyui_made(colour, saver_ids)
             if meanwhile is not None:
                 meanwhile()
             comfyui_service._process_comfyui_outputs(
@@ -2058,3 +2069,95 @@ class TestAFinishedRunAfterASwitch:
         assert outcome["status"] == "completed", outcome
         assert drawn == ([] if away else [source])
         assert ("skin detail was not applied" in (outcome["message"] or "")) is away
+
+    @pytest.fixture
+    def follow_after_restart(self, server, comfyui_made, monkeypatch):
+        """Start PixlStash anew with a run that ComfyUI finished meanwhile.
+
+        The returned function takes the run's id and what was noted of it, and
+        returns the kept outcome.
+        """
+
+        def restart(run_id, *, colour="teal", saver_ids=None, library=None, **noted):
+            library = library or server.library_registry.active_library()
+            comfyui_made(colour, saver_ids)
+            run_log.queued(server.hub, run_id, run_id, None, "Run", library.uuid)
+            run_log.followed(
+                server.hub,
+                run_id,
+                {
+                    "base_url": "http://comfy.invalid",
+                    "prompt_id": f"prompt-of-{run_id}",
+                    "output_node_ids": None,
+                    "stack_id": None,
+                    "source_picture_id": None,
+                    "origin_library_uuid": library.uuid,
+                    "started": datetime.now(timezone.utc).isoformat(),
+                    **noted,
+                },
+            )
+            monkeypatch.setattr(
+                run_log, "_STARTED", datetime.now(timezone.utc).isoformat()
+            )
+            run_log.follow_again(server)
+            # The run has let go of its library only once its thread has ended.
+            for thread in threading.enumerate():
+                if thread.name == f"follow-{run_id}":
+                    thread.join(60)
+                    assert not thread.is_alive(), "the run never ended"
+            return comfyui_service.run_outcome(run_id)
+
+        return restart
+
+    @pytest.mark.parametrize("away", [False, True], ids=["open", "beside"])
+    def test_a_run_that_outlived_a_restart_goes_into_its_library(
+        self, server, libraries, follow_after_restart, away
+    ):
+        origin, other = libraries
+        if away:
+            server.library_switch.switch_to(other.uuid)
+        outcome = follow_after_restart(f"restart-{away}", library=origin)
+        assert outcome["status"] == "completed", outcome
+        assert len(outcome["picture_ids"]) == 1
+        if away:
+            assert _picture_count(server) == 0
+            server.library_switch.switch_to(origin.uuid)
+        assert _picture_count(server) == 1
+
+    def test_a_run_that_cannot_be_followed_says_so_and_holds_up_no_other(
+        self, server, libraries, follow_after_restart
+    ):
+        """One that a newer PixlStash noted, for example."""
+        origin, _other = libraries
+        run_log.queued(server.hub, "unknown", "unknown", None, "Run", origin.uuid)
+        run_log.followed(server.hub, "unknown", {"from_a_newer_version": 1})
+        assert follow_after_restart("after-unknown")["status"] == "completed"
+        outcome = comfyui_service.run_outcome("unknown")
+        assert outcome["status"] == "failed"
+        assert outcome["message"] == run_log.LOST_MESSAGE
+
+    @pytest.mark.parametrize("before", [False, True], ids=["by-the-run", "earlier"])
+    def test_a_picture_added_before_the_restart_counts_as_the_runs_own(
+        self, libraries, finish_run, follow_after_restart, before
+    ):
+        """PixlStash may have stopped between adding the pictures and noting
+        that the run had ended."""
+        accepted = datetime.now(timezone.utc)
+        finish_run("added", colour="olive")
+        if before:
+            accepted = datetime.now(timezone.utc)
+        outcome = follow_after_restart(
+            f"added-{before}", colour="olive", started=accepted.isoformat()
+        )
+        assert outcome["status"] == "completed", outcome
+        assert ("already has" in (outcome["message"] or "")) is before
+
+    def test_ids_a_saver_node_reported_are_not_used_after_a_restart(
+        self, libraries, finish_run, follow_after_restart
+    ):
+        """Which library was open when the node uploaded is not known."""
+        [mine] = finish_run("saver-before-restart")["picture_ids"]
+        outcome = follow_after_restart("saver", colour=None, saver_ids=[mine])
+        assert outcome["status"] == "failed"
+        assert "PixlStash save node" in outcome["message"]
+        assert not outcome["picture_ids"]

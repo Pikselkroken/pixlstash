@@ -6,6 +6,11 @@ nothing of the run. Here every run PixlStash queues is a row from the moment it
 is queued (:func:`queued`) until it is pruned, settled where every ending is
 recorded (:func:`ended`, told by ``comfyui_service.record_run_outcome``).
 
+ComfyUI and Comfy Cloud go on drawing while PixlStash is closed. So from the
+moment one of them has the run, its row also holds what it takes to follow it
+(:func:`followed`), and the next start takes up every run that had not ended
+(:func:`follow_again`).
+
 A **batch** is what one ``POST /workflows/run`` made of one workflow: its runs
 share a ``batch_id``, the first run's id, and are one Finished row once every
 one of them has ended. The batch a workflow's run set names (``RAN_BY``) is the
@@ -20,13 +25,16 @@ Table in ``hub/schema.py``: ``workflow_run_log``.
 
 from __future__ import annotations
 
+import inspect
 import json
+import threading
 from datetime import datetime, timedelta, timezone
 from typing import Callable
 
 from pixlstash.hub import workflow_versions
 from pixlstash.hub.workflow_group_writes import RAN, RAN_BY, clear_changes
 from pixlstash.pixl_logging import get_logger
+from pixlstash.services import comfyui_service
 
 logger = get_logger(__name__)
 
@@ -35,8 +43,8 @@ KEPT_BATCHES = 10
 #: How long a finished batch is shown: a sitting's runs, not yesterday's.
 KEPT_FOR = timedelta(hours=2)
 
-# A run queued before this process started that never ended was lost with the
-# restart: nothing here will ever record its ending.
+# A run neither queued nor taken up again since this process started is
+# followed by nobody: ComfyUI never had it, so it was lost with the restart.
 _STARTED = datetime.now(timezone.utc).isoformat()
 
 LOST_MESSAGE = (
@@ -67,6 +75,93 @@ def queued(
         _prune(conn)
 
 
+def followed(hub, run_id: str, follow: dict) -> None:
+    """Note what it takes to follow a run that ComfyUI now has: *follow*, plain
+    JSON values, the arguments :func:`follow_again` has after a restart."""
+    with hub.transaction() as conn:
+        conn.execute(
+            "UPDATE workflow_run_log SET follow = ? WHERE run_id = ? "
+            "AND ended_at IS NULL",
+            (json.dumps(follow), run_id),
+        )
+
+
+def follow_again(server) -> None:
+    """Go on following the runs an earlier process was following when it stopped.
+
+    Called once as the server starts. A run that ComfyUI or Comfy Cloud has
+    finished is imported at once, one it no longer has ends as failed, and each
+    has its row in the Tasks tab meanwhile. None of them holds the GPU's lease,
+    and a local one shows no percent.
+    """
+    try:
+        rows = _take_up(server.hub)
+    except Exception:
+        logger.exception(
+            "The run log could not be read, so no run from before the restart "
+            "is followed."
+        )
+        return
+    for run_id, text in rows:
+        try:
+            follow = json.loads(text)
+            # No library this process opened is the opening the run started in.
+            call = inspect.signature(comfyui_service._process_comfyui_outputs).bind(
+                server, **follow, origin_generation=-1
+            )
+            comfyui_service.follow_run(
+                follow["prompt_id"],
+                follow["base_url"],
+                label=follow.get("label"),
+                workflow_id=follow.get("workflow_id"),
+                library_uuid=follow.get("origin_library_uuid"),
+                run_id=run_id,
+                faces=len(follow.get("face_nodes") or []),
+            )
+        except Exception:
+            logger.exception(
+                "Run %s from before the restart cannot be followed: %s", run_id, text
+            )
+            comfyui_service.record_run_outcome(
+                run_id, "failed", message=LOST_MESSAGE, run_id=run_id
+            )
+            continue
+        logger.info(
+            "Following run %s from before the restart (prompt %s at %s)",
+            run_id,
+            follow["prompt_id"],
+            follow["base_url"],
+        )
+        threading.Thread(
+            target=comfyui_service._process_comfyui_outputs,
+            args=call.args,
+            kwargs=call.kwargs,
+            name=f"follow-{run_id}",
+            daemon=True,
+        ).start()
+
+
+def _take_up(hub) -> list[tuple[str, str]]:
+    """``(run id, follow)`` of each run an earlier process was following, oldest
+    first, *follow* the JSON text :func:`followed` wrote.
+
+    Each counts as going from now on, like a run queued in this process, so a
+    second call answers none of them again.
+    """
+    with hub.transaction() as conn:
+        rows = conn.execute(
+            "SELECT run_id, follow FROM workflow_run_log WHERE ended_at IS NULL "
+            "AND follow IS NOT NULL AND queued_at < ? ORDER BY queued_at, run_id",
+            (_STARTED,),
+        ).fetchall()
+        now = _now()
+        conn.executemany(
+            "UPDATE workflow_run_log SET queued_at = ? WHERE run_id = ?",
+            [(now, run_id) for run_id, _follow in rows],
+        )
+    return [(run_id, follow) for run_id, follow in rows]
+
+
 def ended(hub, outcome: dict) -> None:
     """Settle a run's row from how it ended: ``record_run_outcome``'s record
     (``run_id``, ``status``, ``message``, ``picture_ids``). A run nothing
@@ -79,7 +174,7 @@ def ended(hub, outcome: dict) -> None:
     with hub.transaction() as conn:
         conn.execute(
             "UPDATE workflow_run_log SET status = ?, message = ?, "
-            "picture_ids = ?, ended_at = ? WHERE run_id = ? "
+            "picture_ids = ?, ended_at = ?, follow = NULL WHERE run_id = ? "
             "AND status <> 'completed'",
             (
                 outcome.get("status") or "failed",

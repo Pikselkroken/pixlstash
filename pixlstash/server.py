@@ -64,6 +64,7 @@ from pixlstash.services import (
     comfyui_link_service,
     library_settings_service,
     retired_render_sweep,
+    run_log,
     scrapheap_service,
     tag_group_service,
     workflow_ghost_service,
@@ -1630,6 +1631,8 @@ class Server(
         comfyui_connections.forget_unlisted_cloud_key(self.auth.get_user())
         # A link from before the ComfyUI scope (#1811) is held to it.
         comfyui_link_service.narrow_recorded_key(self)
+        # Runs ComfyUI and Comfy Cloud went on with while PixlStash was closed.
+        run_log.follow_again(self)
         # Each linked ComfyUI on this computer is told where PixlStash is, once
         # a session, as soon as it answers.
         threading.Thread(

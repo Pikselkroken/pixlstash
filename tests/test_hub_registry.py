@@ -7,6 +7,7 @@ world-readable.
 """
 
 import io
+import json
 import os
 from pathlib import Path
 import shutil
@@ -30,6 +31,7 @@ from pixlstash.hub.registry import (
 )
 from pixlstash.hub.schema import CURRENT_SCHEMA_VERSION, read_schema_version
 from pixlstash.cli import main as cli_main
+from pixlstash.services import run_log
 from pixlstash.trusted_sqlite import TrustedSQLiteLocation
 from tests.utils import URI_HOSTILE_FOLDER
 
@@ -221,6 +223,24 @@ class TestHubDatabase:
             assert len(row["settings_salt"]) == 32
         assert read_schema_version(upgraded.connection) == 2
         upgraded.close()
+
+    def test_a_hub_from_before_runs_were_followed_keeps_its_run_log(self, tmp_path):
+        path = str(tmp_path / "hub.db")
+        first = HubDatabase(path)
+        run_log.queued(first, "run-old", "run-old", None, "Old", "library")
+        with first.transaction() as conn:
+            conn.execute("ALTER TABLE workflow_run_log DROP COLUMN follow")
+        first.close()
+
+        upgraded = HubDatabase(path)
+        try:
+            row = upgraded.fetchone("SELECT run_id, follow FROM workflow_run_log")
+            assert tuple(row) == ("run-old", None)
+            run_log.followed(upgraded, "run-old", {"prompt_id": "p"})
+            row = upgraded.fetchone("SELECT follow FROM workflow_run_log")
+            assert json.loads(row["follow"]) == {"prompt_id": "p"}
+        finally:
+            upgraded.close()
 
 
 class TestVaultValidation:

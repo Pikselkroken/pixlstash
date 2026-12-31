@@ -2307,6 +2307,7 @@ def _process_comfyui_outputs(
     hold: bool = False,
     skin_detail: dict | None = None,
     face_nodes: list[str] | None = None,
+    started: str | None = None,
 ) -> None:
     """Poll ComfyUI for a prompt's outputs, import them, and say how it ended.
 
@@ -2383,6 +2384,10 @@ def _process_comfyui_outputs(
     PixlStash saver node reports are not used: the node uploads into whichever
     library is open, and an id names another picture there.
 
+    *started*, an ISO time, is when ComfyUI took a run that an earlier
+    process was following (``run_log.follow_again``); ``None`` is now. An output
+    the library already had by then is not one the run made.
+
     A run that did not fail ends with a ``PLUGIN_PROGRESS`` ``completed`` event
     (``_emit_comfyui_completed_progress``), after the import event and also
     when every output was a duplicate. The run's row in the Tasks tab is
@@ -2392,7 +2397,9 @@ def _process_comfyui_outputs(
     # What keeps the run's library open: a read lease, or its own opening.
     origin_hold = ExitStack()
     pinned_server = None
-    started = datetime.now(timezone.utc)
+    started_at = (
+        datetime.fromisoformat(started) if started else datetime.now(timezone.utc)
+    )
     sampler = None
     if vram_lease is not None and vram_lease.device is not None:
         sampler = PeakSampler(
@@ -2683,16 +2690,17 @@ def _process_comfyui_outputs(
         ):
             logger.warning(
                 "The PixlStash saver of prompt %s reported pictures %s, which are "
-                "not used: the library was switched during the run, so they may "
-                "be another library's.",
+                "not used: the library was switched, or PixlStash restarted, during "
+                "the run, so they may be another library's.",
                 prompt_id,
                 pixlstash_ids,
             )
             pixlstash_ids = None
             if not entries:
                 emit_failure(
-                    "The library changed during this run, so PixlStash cannot "
-                    "tell which pictures its PixlStash save node added."
+                    "Another library was opened, or PixlStash was restarted, during "
+                    "this run, so PixlStash cannot tell which pictures the run's "
+                    "PixlStash save node added."
                 )
                 return
 
@@ -2829,7 +2837,7 @@ def _process_comfyui_outputs(
         held = []
         if duplicate_ids:
             try:
-                held = _held_before(pinned_server, duplicate_ids, started)
+                held = _held_before(pinned_server, duplicate_ids, started_at)
             except Exception as exc:
                 # The run is done and its pictures are in: a notice that cannot
                 # be worked out is left unsaid rather than failing the run.

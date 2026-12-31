@@ -198,6 +198,18 @@ def _drive_lifespan(server):
     asyncio.run(_run())
 
 
+def test_a_start_follows_the_runs_of_before_once_the_library_is_open(monkeypatch):
+    """What a run made is imported at once, so the library has to be up first."""
+    seen = []
+    server = _fake_lifespan_server({})
+    server.vault.start = lambda: seen.append("vault")
+    monkeypatch.setattr(
+        "pixlstash.server.run_log.follow_again", lambda started: seen.append(started)
+    )
+    _drive_lifespan(server)
+    assert seen == ["vault", server]
+
+
 def test_lifespan_reports_remote_access_active_with_password(monkeypatch, caplog):
     """With an owner password set, the ready log reports remote access active."""
 
