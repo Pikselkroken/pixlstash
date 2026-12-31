@@ -5762,7 +5762,12 @@ defineExpose({
                     text="Still looking for duplicates. Groups appear as they are found."
                     activator="parent"
                   />
-                  <v-progress-circular indeterminate size="10" width="1.5" />
+                  <v-progress-circular
+                    indeterminate
+                    size="10"
+                    width="1.5"
+                    aria-label="Looking for duplicates"
+                  />
                 </span>
                 <!-- A presence DOT, not a count (owner call, 2026-07-29): the
                      group count moves with the tier gate and the threshold, so it

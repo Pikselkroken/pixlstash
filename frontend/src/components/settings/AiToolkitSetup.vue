@@ -370,6 +370,7 @@ watch(
                 indeterminate
                 size="16"
                 width="2"
+                aria-hidden="true"
               />
               <span>{{ liveText }}</span>
             </p>
@@ -450,7 +451,12 @@ watch(
                 Ready to train
               </span>
               <span v-else-if="checking" class="ait-pip">
-                <v-progress-circular indeterminate size="16" width="2" />
+                <v-progress-circular
+                  indeterminate
+                  size="16"
+                  width="2"
+                  aria-hidden="true"
+                />
                 Checking
               </span>
               <span v-else class="ait-pip ait-pip--bad">

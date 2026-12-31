@@ -455,7 +455,12 @@ function onMenuKey(event, row) {
               </td>
               <td>
                 <span v-if="testing[row.id]" class="cct-st">
-                  <v-progress-circular indeterminate size="14" width="2" />
+                  <v-progress-circular
+                    indeterminate
+                    size="14"
+                    width="2"
+                    aria-hidden="true"
+                  />
                   Testing
                 </span>
                 <span

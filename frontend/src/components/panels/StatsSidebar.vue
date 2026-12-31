@@ -1480,7 +1480,13 @@ function handleResolutionBarClick(label) {
     />
     <template v-else-if="railMode === 'none'">
     <div v-if="loading && !stats" class="stats-loading">
-      <v-progress-circular indeterminate size="24" width="2" color="primary" />
+      <v-progress-circular
+        indeterminate
+        size="24"
+        width="2"
+        color="primary"
+        aria-label="Loading statistics"
+      />
     </div>
 
     <div v-else-if="error" class="stats-error">
@@ -1745,6 +1751,7 @@ function handleResolutionBarClick(label) {
               width="1"
               color="primary"
               class="conf-tag-spinner"
+              aria-label="Loading tag confidence"
             />
             <Tooltip text="Filter by tag" :describe="false">
               <template #activator="{ props: tipProps }">
@@ -1820,6 +1827,7 @@ function handleResolutionBarClick(label) {
           size="24"
           width="2"
           color="primary"
+          aria-label="Loading statistics"
         />
       </div>
       <template v-else-if="picStats">

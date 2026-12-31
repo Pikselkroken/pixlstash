@@ -489,6 +489,7 @@
                       indeterminate
                       size="28"
                       width="3"
+                      aria-hidden="true"
                     />
                     <v-icon v-else size="48" color="grey-lighten-1"
                       >mdi-video-off-outline</v-icon

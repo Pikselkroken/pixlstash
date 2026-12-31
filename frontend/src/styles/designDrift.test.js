@@ -205,6 +205,17 @@ describe("design drift", () => {
     ).toEqual([]);
   });
 
+  // Vuetify gives the spinner role="progressbar", so a screen reader reads it
+  // out. Beside words that say what is loading it is decoration and is hidden;
+  // on its own it carries a name.
+  it("names every Vuetify spinner or hides it from screen readers", () => {
+    expect(
+      hits(/<v-progress-circular\b(?:[^>"']|"[^"]*"|'[^']*')*>/g).filter(
+        (hit) => !/\s(?:aria-hidden="true"|:?aria-label="[^"]+")/.test(hit),
+      ),
+    ).toEqual([]);
+  });
+
   // Every AppButton variant, as quoted literals in either quote style: plain,
   // or inside a `:variant` expression. A variant held in a variable or a `v-bind` object is not seen.
   function appButtonVariants(only) {

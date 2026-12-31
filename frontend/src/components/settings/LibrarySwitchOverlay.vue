@@ -91,7 +91,12 @@ function onClose() {
       tabindex="-1"
     >
       <template v-if="phase === 'switching'">
-        <v-progress-circular indeterminate size="32" width="3" />
+        <v-progress-circular
+          indeterminate
+          size="32"
+          width="3"
+          aria-hidden="true"
+        />
         <p :id="descriptionId">
           PixlStash is finishing or cancelling work, then it will reload this
           window. Keep it open.

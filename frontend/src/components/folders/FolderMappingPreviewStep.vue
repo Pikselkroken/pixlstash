@@ -476,7 +476,13 @@ onUnmounted(() => {
     </p>
 
     <div v-if="committing" class="preview-step__progress">
-      <v-progress-circular indeterminate size="18" width="2" color="accent" />
+      <v-progress-circular
+        indeterminate
+        size="18"
+        width="2"
+        color="accent"
+        aria-hidden="true"
+      />
       <span>
         <template v-if="stage === 'indexing'"
           >indexing pictures - {{ processed }} of {{ total }}</template

@@ -1444,7 +1444,12 @@
           role="status"
           data-testid="rund-adding"
         >
-          <v-progress-circular indeterminate size="12" width="2" />
+          <v-progress-circular
+            indeterminate
+            size="12"
+            width="2"
+            aria-hidden="true"
+          />
           {{
             adding.size === 1
               ? "Found a missing model in your model folders. Adding it to your shelf…"

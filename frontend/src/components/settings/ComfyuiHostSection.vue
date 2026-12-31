@@ -324,7 +324,12 @@ watch(
            announced; one inserted already filled often is not. -->
       <div role="status" class="cf-status">
         <p v-if="state === 'probing'" class="cf-pending" data-testid="comfyui-probing">
-          <v-progress-circular indeterminate size="16" width="2" />
+          <v-progress-circular
+            indeterminate
+            size="16"
+            width="2"
+            aria-hidden="true"
+          />
           Looking for ComfyUI on this computer…
         </p>
       </div>
