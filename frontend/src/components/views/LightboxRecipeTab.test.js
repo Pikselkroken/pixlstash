@@ -1731,6 +1731,34 @@ describe("the lightbox Edit tab", () => {
     expect(redo).not.toHaveBeenCalled();
   });
 
+  it("gets unapplied Edit work back after a reload onto the same picture", async () => {
+    const before = await openOn(7, undefined, configured);
+    await before.findAll(".inspector-tab")[2].trigger("click");
+    before.vm.paint.loadSelection({
+      steps: [{ tool: "rect", mode: "new", box: [0.2, 0.1, 0.4, 0.4] }],
+      refine: { grow: 5, feather: 6, fill_holes: 7 },
+    });
+    before.vm.paint.setTool("crop");
+    before.vm.paint.cropBox.value = [0.1, 0.1, 0.5, 0.5];
+    // As the window keeps it over the reload: JSON in the session storage.
+    const kept = JSON.parse(
+      JSON.stringify({
+        ...before.vm.handoffState(),
+        editDraft: before.vm.editDraft(),
+      }),
+    );
+    before.unmount();
+
+    setActivePinia(createPinia());
+    useSidebarStore().lightboxRailOpen = true;
+    const after = await openOn(7, undefined, configured);
+    after.vm.restoreHandoff(kept);
+    await flush();
+    expect(activeTab(after)).toBe("Edit");
+    expect(after.vm.paint.hasSelection.value).toBe(true);
+    expect(after.vm.editDraft()).toEqual(kept.editDraft);
+  });
+
   it("keeps every filmstrip pick, in the order picked", async () => {
     const wrapper = await openOn(7, [{ id: 7, tags: [], format: "png" }]);
     const filmstrip = wrapper.findComponent({ name: "LightboxFilmstrip" });
