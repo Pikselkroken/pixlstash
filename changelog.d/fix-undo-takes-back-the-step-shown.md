@@ -1,0 +1,1 @@
+- With two windows open, Undo and Redo only act on the step their button shows. If the other window made a newer change, the app says so and does not undo that change unseen.

@@ -75,7 +75,7 @@ from pixlstash.utils.service.filter_helpers import (
     narrow_picture_project_ids,
 )
 from pixlstash.utils.watermark import request_requires_metadata_strip
-from pixlstash.routes._helpers import picture_path_for
+from pixlstash.routes._helpers import open_picture_for
 from pixlstash.utils.query.predicate_filter import _SQLITE_MAX_INT
 from pixlstash.utils.service.scope_table import scope_id_subquery
 from pixlstash.utils.service.smart_score_invalidation import (
@@ -1216,22 +1216,29 @@ def register_routes(router, server):
         pic_dict["colour_shares"] = shares_from_column(pic.colour_shares, pic.id)
 
         embedded_metadata = {}
-        file_path = None
+        pic_dict["frame_count"] = None
+        pic_dict["duration_seconds"] = None
         # A share link that removes metadata (#3143) is not handed the file's
         # EXIF and generation text here either.
         strip = request_requires_metadata_strip(request)
+        file_path = pic.file_path
         try:
-            file_path = picture_path_for(server.vault, request, pic.file_path)
-            if file_path is None:
-                # Refused like a missing file: the same warning, and no metadata.
-                raise FileNotFoundError(f"{pic.file_path} is not a library picture")
-            if not strip:
-                logger.debug(
-                    "[metadata] Extracting embedded metadata for id=%s path=%s",
-                    pic.id,
-                    file_path,
+            with open_picture_for(server.vault, request, file_path) as picture_file:
+                if not strip:
+                    logger.debug(
+                        "[metadata] Extracting embedded metadata for id=%s path=%s",
+                        pic.id,
+                        file_path,
+                    )
+                    embedded_metadata = ImageUtils.extract_embedded_metadata(
+                        file_path, picture_file
+                    )
+                pic_dict["frame_count"] = ImageUtils.frame_count(
+                    file_path, picture_file
                 )
-                embedded_metadata = ImageUtils.extract_embedded_metadata(file_path)
+                pic_dict["duration_seconds"] = ImageUtils.video_duration(
+                    file_path, picture_file
+                )
         except Exception as exc:
             logger.warning(
                 "Failed to read embedded metadata for picture id=%s: %s",
@@ -1241,9 +1248,6 @@ def register_routes(router, server):
 
         if embedded_metadata:
             pic_dict["metadata"] = embedded_metadata
-
-        pic_dict["frame_count"] = ImageUtils.frame_count(file_path)
-        pic_dict["duration_seconds"] = ImageUtils.video_duration(file_path)
 
         if embedded_metadata:
             logger.debug(
