@@ -300,7 +300,12 @@ const runsStatus = computed(() => {
 /** The Train a LoRA row's second line: where the next run goes. */
 const newRunWhere = computed(() => {
   if (!computer.onVast) return "On this computer";
-  const limit = usd(computer.vast?.limit_usd);
+  const vast = computer.vast ?? {};
+  // The limit in force: hours by time, dollars by cost.
+  if (vast.limit_kind === "time" && vast.max_run_hours) {
+    return `On Vast.ai · limit ${vast.max_run_hours} h a run`;
+  }
+  const limit = usd(vast.limit_usd);
   return limit ? `On Vast.ai · limit ${limit} a run` : "On Vast.ai";
 });
 

@@ -26,6 +26,7 @@ logger = get_logger(__name__)
 #: reads, newest first. A suffix retired from ``image_utils`` belongs here.
 RETIRED_RENDER_SUFFIXES = (
     "_oriented-v2",
+    "_watermarked-v5",
     "_watermarked-v4",
     "_watermarked-v3",
     "_watermarked-v2",
