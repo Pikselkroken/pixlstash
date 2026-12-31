@@ -272,7 +272,8 @@ def create_router(server) -> APIRouter:
 
         Any snapshot may be deleted, including the most recent DAILY / WEEKLY /
         MONTHLY one - the GFS scheduler will simply create a fresh snapshot for
-        the current period on its next pass.
+        the current period on its next pass. While a full restore of the
+        snapshot runs, the answer is 409 and nothing is deleted.
 
         Authentication is required.
         """
@@ -281,6 +282,8 @@ def create_router(server) -> APIRouter:
             raise HTTPException(status_code=404, detail="Snapshot not found.")
         try:
             server.vault.snapshot_service.delete_snapshot(snapshot_id)
+        except HTTPException:
+            raise
         except Exception as exc:
             logger.error(
                 "Failed to delete snapshot %d: %s",

@@ -365,6 +365,8 @@ READ_BLOCKED_GET_PATHS: frozenset[str] = frozenset(
         "/api/v1/favourites",
         "/api/v1/insights",
         "/api/v1/libraries",
+        # When each person's and set's pictures last changed.
+        "/api/v1/library/changes",
         # The Folders tree (#2458): the owner's folder names and counts.
         "/api/v1/library/folders",
         # The pictures one Folders-tree folder holds (#3831).
@@ -418,6 +420,8 @@ READ_BLOCKED_GET_PATHS: frozenset[str] = frozenset(
         "/api/v1/comfyui/link",
         # Every ComfyUI address the owner saved (#2167).
         "/api/v1/comfyui/connections",
+        # The balance of the owner's Comfy Cloud account, asked with their key.
+        "/api/v1/comfyui/connections/cloud/credits",
         # Every stored workflow file by name: the workflow library's listing
         # under another path, hidden workflows included.
         "/api/v1/comfyui/workflows",
@@ -440,6 +444,11 @@ READ_BLOCKED_GET_PATHS: frozenset[str] = frozenset(
         # folder are on this machine, and the discovery that finds them.
         "/api/v1/training/ai-toolkit/discover",
         "/api/v1/training/ai-toolkit/status",
+        # Where trained LoRAs go, a host path (#4581).
+        "/api/v1/training/output-folder",
+        # Whether Vast.ai is connected, its credit and the spending limit
+        # (#4581).
+        "/api/v1/training/computers",
     }
 )
 
@@ -1617,6 +1626,28 @@ class AuthService:
             token_public_id,
         )
         raise HTTPException(status_code=401, detail="Invalid token")
+
+    def _confirm_session_password_still_current(
+        self, session_id: str, password_hash: str
+    ) -> None:
+        """Undo a just-registered session if its password changed mid-login.
+
+        The password half of :meth:`_confirm_session_token_still_exists`, and it
+        settles the ordering the same way: a password change or removal commits
+        first and runs :meth:`_clear_all_sessions` after, so that clear ends a
+        session registered before it, and this read sees the new row for one
+        registered later. Every stored hash has its own salt, so an equal hash
+        means the password was not set again in between.
+        """
+        user = self.get_user()
+        if user is not None and user.password_hash == password_hash:
+            return
+        self._forget_session(session_id)
+        self._logger.warning(
+            "Discarded a password session: the password was changed or removed "
+            "while the sign-in was in progress."
+        )
+        raise HTTPException(status_code=401, detail="Invalid password")
 
     def _clear_all_sessions(self) -> None:
         """End every active session, including the seeded desktop session.
@@ -3933,6 +3964,8 @@ class AuthService:
             self._confirm_session_token_still_exists(
                 session_id, session_token_public_id
             )
+        else:
+            self._confirm_session_password_still_current(session_id, user.password_hash)
 
         cookie_samesite = self._server_config.get("cookie_samesite", "Lax")
         cookie_secure = self._server_config.get("cookie_secure", False)
