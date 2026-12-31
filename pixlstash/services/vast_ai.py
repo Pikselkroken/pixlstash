@@ -583,10 +583,19 @@ def start_instance(key: str, instance_id: int) -> None:
     _call("PUT", f"/api/v0/instances/{int(instance_id)}/", key, {"state": "running"})
 
 
+def stop_instance(key: str, instance_id: int) -> None:
+    """Stop the instance and keep its disk. Vast bills only its storage then.
+
+    Raises:
+        VastRefused: as :func:`_call`.
+    """
+    _call("PUT", f"/api/v0/instances/{int(instance_id)}/", key, {"state": "stopped"})
+
+
 def destroy_instance(key: str, instance_id: int) -> None:
     """Destroy the instance and everything on it. Fine when it is gone.
 
-    A stopped instance still bills its storage, so PixlStash never stops one.
+    A stopped instance still bills its storage, so a run always ends here.
 
     Raises:
         VastRefused: as :func:`_call`, other than for an instance already gone.

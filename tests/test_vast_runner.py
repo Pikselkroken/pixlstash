@@ -7,9 +7,11 @@ config's paths are what the machine gets, and the run's files end up where a
 local run's would.
 """
 
+import errno
 import json
 import os
 import sqlite3
+from types import SimpleNamespace
 
 import pytest
 
@@ -844,3 +846,300 @@ def test_a_checkpoint_not_downloadable_yet_is_fetched_again(work, vast, monkeypa
     assert os.path.exists(
         os.path.join(work["handle"]["save_root"], f"{NAME}_000000250.safetensors")
     )
+
+
+# ── a finished LoRA that cannot come home yet ────────────────────────────────
+
+LORA = f"{NAME}.safetensors"
+
+
+class Clock:
+    """Only the runner's own sleeps move it, so a wait of days costs nothing."""
+
+    def __init__(self):
+        self.now = 1_000_000.0
+        self.on_sleep = lambda: None
+
+    def time(self):
+        return self.now
+
+    monotonic = time
+
+    def sleep(self, seconds):
+        self.now += seconds
+        self.on_sleep()
+
+
+@pytest.fixture
+def held(work, vast, monkeypatch):
+    """A finished run on a machine, a disk here with ``free`` bytes left, and
+    everything asked of Vast.ai in order."""
+    clock = Clock()
+    here = SimpleNamespace(
+        clock=clock,
+        free=100,
+        asked=[],
+        machine={"actual_status": "running", "intended_status": "running"},
+    )
+
+    class Toolkit(FakeToolkit):
+        def download(self, remote_path, local_path):
+            if remote_path.endswith(LORA) and here.free < 4:
+                raise OSError(errno.ENOSPC, "test-no-space")
+            super().download(remote_path, local_path)
+
+    def stop(key, i):
+        here.asked.append("stop")
+        here.machine.update(actual_status="exited", intended_status="stopped")
+
+    def start(key, i):
+        here.asked.append("start")
+        here.machine.update(actual_status="running", intended_status="running")
+
+    monkeypatch.setattr(runner, "time", clock)
+    monkeypatch.setattr(runner, "Toolkit", Toolkit)
+    monkeypatch.setattr(runner, "_connect", lambda *a: FakeTunnel())
+    monkeypatch.setattr(
+        runner.shutil, "disk_usage", lambda path: SimpleNamespace(free=here.free)
+    )
+    monkeypatch.setattr(vast_ai, "instance", lambda key, i: dict(here.machine))
+    monkeypatch.setattr(vast_ai, "stop_instance", stop)
+    monkeypatch.setattr(vast_ai, "start_instance", start)
+    monkeypatch.setattr(
+        vast_ai, "destroy_instance", lambda key, i: here.asked.append("destroy")
+    )
+    return here
+
+
+def _has_lora(work) -> bool:
+    return os.path.exists(os.path.join(work["handle"]["save_root"], LORA))
+
+
+def test_a_lora_this_computer_has_no_room_for_waits_on_the_stopped_machine(work, held):
+    held.free = 0
+    seen = []
+
+    def on_sleep():
+        reason = runner.holding(_job_row(work)[1])
+        if reason:
+            seen.append((reason, list(held.asked)))
+        if len(seen) == 90:
+            held.free = 100  # the owner makes room an hour and a half later
+
+    held.clock.on_sleep = on_sleep
+    assert runner.run(work["config"]) == 0
+    # The machine is off while the LoRA waits, and destroyed only after.
+    assert {(reason, *asked) for reason, asked in seen} == {
+        ("This computer has no room for it. It needs 1 MB.", "stop")
+    }
+    assert held.asked == ["stop", "start", "destroy"]
+    assert _has_lora(work)
+    assert _job_row(work) == ("completed", "Completed")
+
+
+def test_a_lora_the_machine_does_not_send_is_asked_for_again_later(
+    work, held, monkeypatch
+):
+    asked_at = []
+
+    class Late(FakeToolkit):
+        def download(self, remote_path, local_path):
+            if remote_path.endswith(LORA):
+                asked_at.append(held.clock.now)
+                if len(asked_at) <= 2 * runner.COLLECT_TRIES:
+                    raise runner.requests.HTTPError("test-not-there-yet")
+            super().download(remote_path, local_path)
+
+    monkeypatch.setattr(runner, "Toolkit", Late)
+    assert runner.run(work["config"]) == 0
+    assert held.asked == ["stop", "start", "stop", "start", "destroy"]
+    # Each hold is at least the first wait: no machine started over and over.
+    first_try, second_try = asked_at[runner.COLLECT_TRIES], asked_at[-1]
+    assert first_try - asked_at[0] >= runner.HOLD_WAIT_S
+    assert second_try - first_try >= runner.HOLD_WAIT_S
+    assert _job_row(work) == ("completed", "Completed")
+
+
+def test_stop_gives_up_a_lora_that_waits_on_the_machine(work, held):
+    held.free = 0
+
+    def on_sleep():
+        if runner.holding(_job_row(work)[1]):
+            AiToolkitPlugin._set_stop_flag(work["handle"]["sqlite_db_path"], JOB)
+
+    held.clock.on_sleep = on_sleep
+    assert runner.run(work["config"]) == 0
+    assert held.asked == ["stop", "destroy"]
+    assert _job_row(work) == ("stopped", "Stopped")
+
+
+def test_a_lora_nobody_makes_room_for_is_given_up_after_a_week(work, held):
+    held.free = 0
+    began = held.clock.now
+    assert runner.run(work["config"]) == 1
+    waited = held.clock.now - began
+    assert waited == pytest.approx(runner.RECONNECT_GIVE_UP_S, abs=600)
+    assert held.asked == ["stop", "destroy"]
+    status, info = _job_row(work)
+    assert status == "error"
+    assert "for 7 days" in info and "no room" in info
+
+
+def test_a_machine_that_will_not_stop_is_asked_again(work, held, monkeypatch):
+    held.free = 0
+    stop, refused = vast_ai.stop_instance, []
+
+    def busy(key, i):
+        if len(refused) < 2:
+            refused.append(i)
+            raise vast_ai.VastRefused("test-busy", 503)
+        stop(key, i)
+        held.free = 100
+
+    monkeypatch.setattr(vast_ai, "stop_instance", busy)
+    assert runner.run(work["config"]) == 0
+    assert refused == [7, 7]
+    assert held.asked == ["stop", "start", "destroy"]
+    assert _has_lora(work)
+
+
+def test_a_preview_or_log_that_cannot_be_saved_does_not_end_the_run(
+    work, held, monkeypatch
+):
+    class NoRoomForPreviews(FakeToolkit):
+        def download(self, remote_path, local_path):
+            if remote_path.endswith(".jpg"):
+                raise OSError(errno.ENOSPC, "test-no-space")
+            super().download(remote_path, local_path)
+
+    monkeypatch.setattr(runner, "Toolkit", NoRoomForPreviews)
+    # A folder where the log file goes: every write to it fails.
+    os.makedirs(work["handle"]["log_path"])
+    assert runner.run(work["config"]) == 0
+    assert held.asked == ["destroy"]
+    assert _has_lora(work)
+
+
+def test_a_failed_download_leaves_no_half_file(work):
+    class Response:
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *exc):
+            return False
+
+        def raise_for_status(self):
+            pass
+
+        def iter_content(self, size):
+            yield b"half"
+            raise runner.requests.ConnectionError("test-dropped")
+
+    toolkit = runner.Toolkit(1, "test0")
+    toolkit.session = SimpleNamespace(get=lambda *a, **k: Response())
+    save_root = work["handle"]["save_root"]
+    with pytest.raises(runner.requests.ConnectionError):
+        toolkit.download(f"{FakeToolkit.remote}/{LORA}", os.path.join(save_root, LORA))
+    assert os.listdir(save_root) == []
+
+
+# ── a signal, a fault, and Stop while the machine is out of reach ────────────
+
+
+def test_a_signal_leaves_the_machine_to_the_next_runner(work, held, monkeypatch):
+    class Training(FakeToolkit):
+        def get(self, path, **params):
+            if path == "/api/jobs":
+                runner._on_signal(15, None)  # this computer shuts down
+                return {"status": "running", "step": 3, "info": "Training"}
+            return super().get(path, **params)
+
+    monkeypatch.setattr(runner, "Toolkit", Training)
+    assert runner.run(work["config"]) == 1
+    assert held.asked == []
+    assert _job_row(work)[0] not in ("error", "stopped", "completed")
+
+    monkeypatch.setattr(runner, "_stopping", False)
+    monkeypatch.setattr(runner, "Toolkit", FakeToolkit)
+    assert runner.run(work["config"]) == 0
+    assert held.asked == ["destroy"]
+    assert _job_row(work) == ("completed", "Completed")
+
+
+def test_a_signal_before_the_job_is_made_destroys_the_machine(work, held, monkeypatch):
+    def connect(*args):
+        runner._on_signal(15, None)
+        runner._check_signal()
+
+    monkeypatch.setattr(runner, "_connect", connect)
+    assert runner.run(work["config"]) == 0
+    assert held.asked == ["destroy"]
+
+
+def test_a_fault_in_the_runner_leaves_the_machine_to_the_next_one(
+    work, held, monkeypatch
+):
+    class Broken(FakeToolkit):
+        def get(self, path, **params):
+            if path == "/api/jobs":
+                raise ValueError("test-bug")
+            return super().get(path, **params)
+
+    monkeypatch.setattr(runner, "Toolkit", Broken)
+    assert runner.run(work["config"]) == 1
+    assert held.asked == []
+    monkeypatch.setattr(runner, "Toolkit", FakeToolkit)
+    assert runner.run(work["config"]) == 0
+    assert held.asked == ["destroy"]
+    assert _has_lora(work)
+
+
+@pytest.mark.parametrize("boots", ["loading", "vast-down"])
+def test_stop_ends_the_wait_for_a_machine_that_does_not_start(
+    work, held, monkeypatch, boots
+):
+    def connect(order, state, work_dir, key, set_info):
+        AiToolkitPlugin._set_stop_flag(work["handle"]["sqlite_db_path"], JOB)
+        return runner._wait_running(key, state["instance_id"], set_info)
+
+    def instance(key, i):
+        if boots == "vast-down":
+            raise vast_ai.VastRefused("test-vast-down", 503)
+        return {"actual_status": "loading"}
+
+    monkeypatch.setattr(runner, "_connect", connect)
+    monkeypatch.setattr(vast_ai, "instance", instance)
+    began = held.clock.now
+    assert runner.run(work["config"]) == 0
+    assert held.clock.now - began < 60
+    assert held.asked == ["destroy"]
+    assert _job_row(work) == ("stopped", "Stopped")
+
+
+@pytest.mark.parametrize("back_after_s", [120, None])
+def test_stop_gives_a_machine_out_of_reach_ten_minutes_to_answer(
+    work, held, monkeypatch, back_after_s
+):
+    DroppingToolkit.dropped = False
+    began = held.clock.now
+
+    def instance(key, i):
+        AiToolkitPlugin._set_stop_flag(work["handle"]["sqlite_db_path"], JOB)
+        if back_after_s is None or held.clock.now - began < back_after_s:
+            raise vast_ai.VastRefused("test-offline")
+        return dict(held.machine)
+
+    class Stoppable(DroppingToolkit):
+        def __init__(self, port, secret):
+            super().__init__(port, secret, status="running")
+
+    monkeypatch.setattr(runner, "Toolkit", Stoppable)
+    monkeypatch.setattr(vast_ai, "instance", instance)
+    assert runner.run(work["config"]) == 0
+    assert held.asked == ["destroy"]
+    assert _job_row(work) == ("stopped", "Stopped")
+    # Back in time, its checkpoints came home; out of reach, it ends anyway.
+    assert _has_lora(work) is (back_after_s is not None)
+    if back_after_s is None:
+        waited = held.clock.now - began
+        assert waited == pytest.approx(runner.STOP_REACH_S, abs=120)

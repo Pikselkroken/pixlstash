@@ -443,6 +443,24 @@ describe("TrainingRunLive", () => {
     }
   });
 
+  it("says that a rented run's LoRA waits on the machine, and that Stop gives it up", async () => {
+    const reason = "This computer has no room for it. It needs 1.2 GB.";
+    const wrapper = await open(
+      payload({ phase: "training", previews: null, held: reason }),
+    );
+    const notice = wrapper.find(".trl-notice--warn");
+    expect(notice.find("b").text()).toBe(
+      "The trained LoRA is still on the rented machine.",
+    );
+    expect(notice.text()).toContain(reason);
+    const confirm = vi.spyOn(window, "confirm").mockReturnValue(false);
+    const stop = wrapper.findAll(".app-btn").find((b) => b.text() === "Stop training");
+    await stop.trigger("click");
+    expect(confirm.mock.calls[0][0]).toContain("is deleted with it");
+    expect(confirm.mock.calls[0][0]).not.toContain("are kept");
+    confirm.mockRestore();
+  });
+
   it("says in a toast while a rented run brings its files back, and drops it after", async () => {
     vi.useFakeTimers();
     try {

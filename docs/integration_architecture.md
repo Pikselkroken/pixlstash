@@ -2592,7 +2592,10 @@ While it brings files back from the machine in a catch-up (after this
 computer slept, and its checkpoints at the end), `GET
 /training/jobs/{id}/live` answers `fetching: {done, total}`, null otherwise
 and for every other trainer; the run page shows it as a toast keyed to the
-run and drops it when `fetching` goes null.
+run and drops it when `fetching` goes null. `held` is a sentence saying why a
+finished LoRA still waits on the stopped machine (this computer has no room
+for it, say), null otherwise; the run page shows it as a warning, and its
+Stop button says that the LoRA is then deleted with the machine.
 
 ## 3. API Client ([apiClient.js](../frontend/src/utils/apiClient.js))
 
