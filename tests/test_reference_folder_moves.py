@@ -1518,6 +1518,42 @@ def test_a_scrapheap_row_does_not_swallow_an_unrelated_new_file(server, tmp_path
     )
 
 
+def test_a_rename_is_followed_although_a_deleted_copy_is_in_the_scrapheap(
+    server, tmp_path
+):
+    """The deleted copy has the same pixels, but its file went away earlier.
+
+    Only the picture whose file went away in this scan can be the renamed one.
+    Read as two candidates, the live picture went to the Scrapheap with its
+    tags, and so did every later copy of it.
+    """
+    folder_dir = str(tmp_path / "refs")
+    folder_id = _make_folder(server, folder_dir)
+    copy = _make_image(os.path.join(folder_dir, "copy.png"), (31, 41, 59))
+    kept = _make_image(os.path.join(folder_dir, "kept.png"), (31, 41, 59))
+    _make_image(os.path.join(folder_dir, "stays.png"), (200, 100, 50))
+    _run_scan(server, folder_id, folder_dir)
+    ids = {p.file_path: p.id for p in _pictures(server, folder_dir)}
+    set_id = _curate(server, ids[kept], f"copy-{ids[kept]}")
+    os.remove(copy)
+    _run_scan(server, folder_id, folder_dir)
+    assert _scrapheap_state(server, ids[copy])[0] is True
+
+    renamed = os.path.join(folder_dir, "sorted", "best.png")
+    os.makedirs(os.path.dirname(renamed))
+    os.rename(kept, renamed)
+    result = _run_scan(server, folder_id, folder_dir)
+
+    assert result["scrapheaped_picture_ids"] == [], result
+    assert result["returned_picture_ids"] == [], result
+    assert [p.id for p in _live(server, folder_dir) if p.file_path == renamed] == [
+        ids[kept]
+    ]
+    state = _curation(server, ids[kept])
+    assert state["set_ids"] == [set_id] and state["tags"] == ["mira"]
+    assert _scrapheap_state(server, ids[copy])[0] is True, "its file is still gone"
+
+
 def test_an_unhashed_unchanged_file_blocks_matching(server, tmp_path):
     """A stable row with no pixel_sha means 'unknown collision', not 'no collision'.
 
