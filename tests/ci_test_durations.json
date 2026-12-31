@@ -1443,7 +1443,7 @@
     "tests/test_except_hygiene_guardrail.py::test_silent_swallow_allowlist_has_no_stale_entries": 2.07,
     "tests/test_export_api.py::test_export_status_unknown_task_returns_404": 7.46,
     "tests/test_export_api.py::test_pictures_export_folder_rejects_missing_destination": 13.44,
-    "tests/test_export_api.py::test_pictures_export_folder_rejects_non_empty_destination": 13.71,
+    "tests/test_export_api.py::test_pictures_export_folder_reuses_a_folder_without_overwriting": 13.71,
     "tests/test_export_api.py::test_pictures_export_folder_reports_when_it_could_not_open": 13.52,
     "tests/test_export_api.py::test_pictures_export_folder_resolves_symlink_before_blocklist_check": 8.3,
     "tests/test_export_api.py::test_pictures_export_folder_writes_files_and_opens_it": 13.48,

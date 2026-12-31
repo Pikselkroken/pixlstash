@@ -1466,6 +1466,7 @@ function handleResolutionBarClick(label) {
       :picture-id="oneId"
       :card="oneCard"
       :score="oneCard ? scoreOf(oneCard) : 0"
+      :readonly="isScrapheapView"
       :favouritable="!isReadOnly && !isScrapheapView"
       :description-highlight="titleHovered && head.fromDescription ? head.title : ''"
       @set-score="(n) => oneCard && emit('set-score', oneCard, n)"
