@@ -27357,7 +27357,7 @@ def test_a_restart_goes_on_following_the_runs_comfyui_has(saving):
     generation = saving.server.library_coordinator.acquire_read()
     saving.server.library_coordinator.release_read(generation)
     assert call["origin_generation"] != generation.generation
-    assert datetime.fromisoformat(call["started"]) < accepted
+    assert datetime.fromisoformat(call["accepted"]) < accepted
     # Known by both its ids and in flight for the Tasks tab, as before.
     for known_as in (going["run_id"], going["prompt_id"]):
         r = saving.owner.get(f"{API}/workflows/runs/{known_as}")
@@ -27371,9 +27371,13 @@ def test_a_restart_goes_on_following_the_runs_comfyui_has(saving):
     # Taken up once, and once more by the next restart if it is still going.
     run_log.follow_again(saving.server)
     assert calls.empty()
+    noted = {k: call[k] for k in call if k not in ("server", "origin_generation")}
+    run_log.followed(hub, going["run_id"], {**noted, "face_nodes": ["4", "5"]})
     restart()
     assert calls.get(timeout=10)["prompt_id"] == going["prompt_id"]
     assert calls.empty()
+    [live] = comfyui_service._live_runs.values()
+    assert live["faces"] == 2
 
     # Its ending settles its row, and what followed it is forgotten.
     comfyui_service.record_run_outcome(

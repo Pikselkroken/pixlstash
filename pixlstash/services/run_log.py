@@ -150,8 +150,8 @@ def _take_up(hub) -> list[tuple[str, str]]:
     """
     with hub.transaction() as conn:
         rows = conn.execute(
-            "SELECT run_id, follow FROM workflow_run_log WHERE ended_at IS NULL "
-            "AND follow IS NOT NULL AND queued_at < ? ORDER BY queued_at, run_id",
+            "SELECT run_id, follow FROM workflow_run_log WHERE follow IS NOT NULL "
+            "AND queued_at < ? ORDER BY queued_at, run_id",
             (_STARTED,),
         ).fetchall()
         now = _now()

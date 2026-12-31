@@ -2307,7 +2307,7 @@ def _process_comfyui_outputs(
     hold: bool = False,
     skin_detail: dict | None = None,
     face_nodes: list[str] | None = None,
-    started: str | None = None,
+    accepted: str | None = None,
 ) -> None:
     """Poll ComfyUI for a prompt's outputs, import them, and say how it ended.
 
@@ -2384,9 +2384,10 @@ def _process_comfyui_outputs(
     PixlStash saver node reports are not used: the node uploads into whichever
     library is open, and an id names another picture there.
 
-    *started*, an ISO time, is when ComfyUI took a run that an earlier
+    *accepted*, an ISO time, is when ComfyUI took a run that an earlier
     process was following (``run_log.follow_again``); ``None`` is now. An output
-    the library already had by then is not one the run made.
+    the library already had by then is not one the run made. One added since is:
+    that process stopped before it had filed the picture.
 
     A run that did not fail ends with a ``PLUGIN_PROGRESS`` ``completed`` event
     (``_emit_comfyui_completed_progress``), after the import event and also
@@ -2397,8 +2398,8 @@ def _process_comfyui_outputs(
     # What keeps the run's library open: a read lease, or its own opening.
     origin_hold = ExitStack()
     pinned_server = None
-    started_at = (
-        datetime.fromisoformat(started) if started else datetime.now(timezone.utc)
+    started = (
+        datetime.fromisoformat(accepted) if accepted else datetime.now(timezone.utc)
     )
     sampler = None
     if vram_lease is not None and vram_lease.device is not None:
@@ -2745,6 +2746,10 @@ def _process_comfyui_outputs(
             # vault would adopt ids belonging to unrelated pictures; the fix is
             # for the node to report its target URL, not a heuristic here.
             new_ids = new_ids + [pid for pid in pixlstash_ids if pid not in new_ids]
+        if accepted and duplicate_ids:
+            # Added by the process that stopped, and perhaps not filed yet.
+            known = {*new_ids, *_held_before(pinned_server, duplicate_ids, started)}
+            new_ids += [pid for pid in dict.fromkeys(duplicate_ids) if pid not in known]
         if run_workflow_id and new_ids:
             _set_run_workflow_id(
                 pinned_server, run_workflow_id, new_ids, run_workflow_version
@@ -2837,7 +2842,7 @@ def _process_comfyui_outputs(
         held = []
         if duplicate_ids:
             try:
-                held = _held_before(pinned_server, duplicate_ids, started_at)
+                held = _held_before(pinned_server, duplicate_ids, started)
             except Exception as exc:
                 # The run is done and its pictures are in: a notice that cannot
                 # be worked out is left unsaid rather than failing the run.

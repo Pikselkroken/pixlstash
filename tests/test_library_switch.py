@@ -2077,6 +2077,12 @@ class TestAFinishedRunAfterASwitch:
         The returned function takes the run's id and what was noted of it, and
         returns the kept outcome.
         """
+        # Another test's server, closed since, may be the one told of endings.
+        monkeypatch.setattr(
+            comfyui_service,
+            "_ending_listener",
+            lambda outcome: run_log.ended(server.hub, outcome),
+        )
 
         def restart(run_id, *, colour="teal", saver_ids=None, library=None, **noted):
             library = library or server.library_registry.active_library()
@@ -2092,7 +2098,7 @@ class TestAFinishedRunAfterASwitch:
                     "stack_id": None,
                     "source_picture_id": None,
                     "origin_library_uuid": library.uuid,
-                    "started": datetime.now(timezone.utc).isoformat(),
+                    "accepted": datetime.now(timezone.utc).isoformat(),
                     **noted,
                 },
             )
@@ -2138,19 +2144,26 @@ class TestAFinishedRunAfterASwitch:
 
     @pytest.mark.parametrize("before", [False, True], ids=["by-the-run", "earlier"])
     def test_a_picture_added_before_the_restart_counts_as_the_runs_own(
-        self, libraries, finish_run, follow_after_restart, before
+        self, server, libraries, finish_run, follow_after_restart, before
     ):
-        """PixlStash may have stopped between adding the pictures and noting
-        that the run had ended."""
+        """PixlStash may have stopped between adding a picture and filing it."""
         accepted = datetime.now(timezone.utc)
-        finish_run("added", colour="olive")
+        [added] = finish_run("added", colour="olive")["picture_ids"]
         if before:
             accepted = datetime.now(timezone.utc)
         outcome = follow_after_restart(
-            f"added-{before}", colour="olive", started=accepted.isoformat()
+            f"added-{before}",
+            colour="olive",
+            accepted=accepted.isoformat(),
+            run_workflow_id="made-by",
         )
         assert outcome["status"] == "completed", outcome
         assert ("already has" in (outcome["message"] or "")) is before
+        assert outcome["picture_ids"] == ([] if before else [added])
+        picture = server.vault.db.run_immediate_read_task(
+            lambda session: session.get(Picture, added)
+        )
+        assert picture.run_workflow_id == (None if before else "made-by")
 
     def test_ids_a_saver_node_reported_are_not_used_after_a_restart(
         self, libraries, finish_run, follow_after_restart

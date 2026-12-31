@@ -10508,7 +10508,7 @@ def create_router(server) -> APIRouter:
                 "stack_id": stack_id,
                 "source_picture_id": source_id,
                 "rejected": rejected,
-                "started": datetime.now(timezone.utc).isoformat(),
+                "accepted": datetime.now(timezone.utc).isoformat(),
             },
         )
         # Before the thread, so a read straight after this answer never finds
