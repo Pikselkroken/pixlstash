@@ -1568,7 +1568,7 @@ class TestTheEndingIsToldAndKept:
             comfyui_service, "_fetch_comfyui_history", lambda *a: history
         )
         monkeypatch.setattr(
-            comfyui_service, "_download_comfyui_image", lambda *a: (b"png", ".png")
+            comfyui_service, "_download_comfyui_image", lambda *a, **k: (b"png", ".png")
         )
         monkeypatch.setattr(
             comfyui_service, "_import_comfyui_outputs", lambda *a, **k: ([40], [])
