@@ -1453,6 +1453,11 @@ describe("useUpdatesSocket: which views pick pictures by set or project", () => 
       () => (useSelectionStore().selectedFolderFilter = { inbox: true }),
     ],
     ["a project", ["project_ids"], openProject],
+    [
+      "a person",
+      ["character_ids"],
+      () => (useSelectionStore().selectedCharacterIds = [7]),
+    ],
   ])("%s", (_name, fields, arrange) => {
     connect();
     expect(realtimeDeps.viewSelectsOnMembership(fields)).toBe(false);
@@ -1460,6 +1465,21 @@ describe("useUpdatesSocket: which views pick pictures by set or project", () => 
     expect(realtimeDeps.viewSelectsOnMembership(fields)).toBe(true);
     const other = fields[0] === "set_ids" ? "project_ids" : "set_ids";
     expect(realtimeDeps.viewSelectsOnMembership([other])).toBe(false);
+  });
+
+  it.each([
+    [
+      "Unassigned",
+      () => (useSelectionStore().selectedCharacter = "UNASSIGNED"),
+    ],
+    [
+      "the Inbox",
+      () => (useSelectionStore().selectedFolderFilter = { inbox: true }),
+    ],
+  ])("%s also leaves out a picture given to a person", (_name, arrange) => {
+    connect();
+    arrange();
+    expect(realtimeDeps.viewSelectsOnMembership(["character_ids"])).toBe(true);
   });
 });
 

@@ -1847,8 +1847,9 @@ def test_the_http_routes_round_trip_an_unambiguous_move(server, tmp_path, monkey
     assert applied.status_code == 200, applied.text
     assert applied.json()["applied_picture_ids"] == [picture_id]
     assert applied.json()["skipped_moves"] == []
-    # An open set or project in another window re-reads its pictures on this.
-    assert announced == [([picture_id], ["set_ids", "project_ids"])]
+    # An open set, project or person in another window re-reads its pictures.
+    fields = ["set_ids", "project_ids", "character_ids"]
+    assert announced == [([picture_id], fields)]
 
     picture = server.vault.db.run_task(lambda s: s.get(Picture, picture_id))
     assert picture.project_id == new_project

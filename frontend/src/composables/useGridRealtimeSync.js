@@ -96,10 +96,12 @@ const STACK_FACET_FIELDS = new Set([
 
 // `set_ids` is the other listing-only card value: the sets a card draws as
 // tabs. They get one batched re-read for every origin, the own tab's undo
-// included. `project_ids` says that pictures joined or left a project; no card
-// draws that. A view that picks its pictures by set or by project can gain and
-// lose cards with either, so there another window's change re-reads the view.
-const MEMBERSHIP_FIELDS = new Set(["set_ids", "project_ids"]);
+// included. `project_ids` says that pictures joined or left a project, and
+// `character_ids` that they were given to or taken from a person; no card draws
+// those. A view that picks its pictures by one of them can gain and lose cards,
+// so there another window's change re-reads the view and an external one offers
+// a refresh.
+const MEMBERSHIP_FIELDS = new Set(["set_ids", "project_ids", "character_ids"]);
 
 function isStackUpdatedSortValue(value) {
   return String(value || "").toUpperCase() === "STACK_UPDATED_AT";
@@ -921,28 +923,29 @@ export function useGridRealtimeSync(deps) {
     const ownOrigin =
       Boolean(originClientId && myClientId) && originClientId === myClientId;
 
-    // Pictures joined or left a set or a project.
+    // Pictures joined or left a set, a project or a person.
     if (
       changeKind === "updated" &&
       fields.length &&
       fields.every((field) => MEMBERSHIP_FIELDS.has(field)) &&
       pictureIds.length
     ) {
-      // The acting window updates its own view, and an external change has
-      // raised the pill with the plain `updated` event it comes after.
-      if (source === "ui" && !ownOrigin && viewSelectsOnMembership(fields)) {
-        if (deferWhileLightboxOpen()) {
-          return {
-            action: DEFERRED,
-            reason: "foreign-ui-membership-lightbox-deferred",
-          };
-        }
+      // The acting window updates its own view.
+      const selects = !ownOrigin && viewSelectsOnMembership(fields);
+      if (selects && deferWhileLightboxOpen()) {
+        return { action: DEFERRED, reason: "membership-lightbox-deferred" };
+      }
+      if (selects && source === "ui") {
         grid.refetchInPlace?.();
         return { action: RELOAD, reason: "foreign-ui-membership" };
       }
-      // Only the cards' tabs change, which an open lightbox's frozen filmstrip
-      // does not draw, so nothing is deferred.
+      // Elsewhere only the cards' tabs change, which an open lightbox's frozen
+      // filmstrip does not draw, so nothing is deferred.
       if (fields.includes("set_ids")) void grid.refreshSetIds?.(pictureIds);
+      if (selects) {
+        enqueueSortPill(pictureIds);
+        return { action: PILL, reason: "external-membership" };
+      }
       return { action: TARGETED, reason: "set-facet-refresh" };
     }
 

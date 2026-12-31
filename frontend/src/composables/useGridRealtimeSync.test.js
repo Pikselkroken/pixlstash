@@ -675,6 +675,7 @@ describe("useGridRealtimeSync: set-membership updates (set_ids)", () => {
     ["set", "set_ids", ["set_ids"]],
     ["project", "project_ids", ["project_ids"]],
     ["project, named with the sets", "project_ids", ["set_ids", "project_ids"]],
+    ["person", "character_ids", ["set_ids", "project_ids", "character_ids"]],
   ])("another window's change re-reads an open %s view", (_name, on, fields) => {
     const h = makeHarness({ selectsOn: [on] });
     const res = h.sync.handleMessage(moved({ fields }));
@@ -683,30 +684,36 @@ describe("useGridRealtimeSync: set-membership updates (set_ids)", () => {
     expect(h.reload).not.toHaveBeenCalled();
   });
 
-  it.each([
-    ["this window's own change", { origin_client_id: MY_ID }],
-    [
-      "an external change, whose plain event raises the pill",
-      { source: "external" },
-    ],
-  ])("%s re-reads the tabs only", (_name, extra) => {
+  it("this window's own change re-reads the tabs only", () => {
     const h = makeHarness({ selectsOn: ["set_ids"] });
-    h.sync.handleMessage(moved(extra));
+    h.sync.handleMessage(moved({ origin_client_id: MY_ID }));
     expect(h.grid.refetchInPlace).not.toHaveBeenCalled();
     expect(h.grid.refreshSetIds).toHaveBeenCalledWith([3, 4]);
   });
 
-  it("waits while the lightbox is open", () => {
+  it.each([
+    ["offers a refresh in an open set", ["set_ids"], [[[3, 4]]]],
+    ["re-reads the tabs only elsewhere", ["project_ids"], []],
+  ])("a script's change %s", (_name, selectsOn, offered) => {
+    const h = makeHarness({ selectsOn });
+    h.sync.handleMessage(moved({ source: "external", origin_client_id: null }));
+    expect(h.wsStore.addSortChangedExternalIds.mock.calls).toEqual(offered);
+    expect(h.grid.refetchInPlace).not.toHaveBeenCalled();
+    expect(h.grid.refreshSetIds).toHaveBeenCalledWith([3, 4]);
+  });
+
+  it.each(["ui", "external"])("waits under the lightbox (%s)", (source) => {
     const h = makeHarness({ selectsOn: ["set_ids"], lightboxOpen: true });
-    const res = h.sync.handleMessage(moved());
+    const res = h.sync.handleMessage(moved({ source }));
     expect(res.action).toBe("deferred");
     expect(h.grid.refetchInPlace).not.toHaveBeenCalled();
+    expect(h.wsStore.addSortChangedExternalIds).not.toHaveBeenCalled();
     expect(h.grid.markLightboxDeferredRefresh).toHaveBeenCalled();
   });
 
-  it("a project change alone draws nothing on a card", () => {
+  it("a project or person change alone draws nothing on a card", () => {
     const h = makeHarness({ selectsOn: ["set_ids"] });
-    h.sync.handleMessage(moved({ fields: ["project_ids"] }));
+    h.sync.handleMessage(moved({ fields: ["project_ids", "character_ids"] }));
     expect(h.grid.refreshSetIds).not.toHaveBeenCalled();
     expect(h.grid.refetchInPlace).not.toHaveBeenCalled();
   });

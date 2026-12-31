@@ -307,8 +307,9 @@ export function useUpdatesSocket({
   }
 
   // True when the view picks its pictures by what `fields` names: their sets
-  // (`set_ids`) or their projects (`project_ids`). Unassigned and the Inbox
-  // leave out every picture that is in a set.
+  // (`set_ids`), their projects (`project_ids`) or their people
+  // (`character_ids`). Unassigned and the Inbox leave out every picture that
+  // is in a set or has a person.
   function viewSelectsOnMembership(fields) {
     if (
       fields.includes("project_ids") &&
@@ -316,13 +317,21 @@ export function useUpdatesSocket({
     ) {
       return true;
     }
-    return (
-      fields.includes("set_ids") &&
-      (selectionStore.selectedSet != null ||
-        selectionStore.selectedSetIds.length > 0 ||
-        String(selectionStore.selectedCharacter) === UNASSIGNED_PICTURES_ID ||
-        filterStore.noSetFilter ||
+    const inSet = fields.includes("set_ids");
+    const hasPerson = fields.includes("character_ids");
+    if (
+      (inSet || hasPerson) &&
+      (String(selectionStore.selectedCharacter) === UNASSIGNED_PICTURES_ID ||
         !!selectionStore.selectedFolderFilter?.inbox)
+    ) {
+      return true;
+    }
+    return (
+      (inSet &&
+        (selectionStore.selectedSet != null ||
+          selectionStore.selectedSetIds.length > 0 ||
+          filterStore.noSetFilter)) ||
+      (hasPerson && selectionStore.selectedCharacterIds.length > 0)
     );
   }
 

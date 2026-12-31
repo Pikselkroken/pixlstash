@@ -2739,7 +2739,7 @@ The backend's [EventType](../pixlstash/event_types.py) enum names are **not** se
 | `source` | `"ui"` \| `"external"` | Coarse origin class. `"ui"` = an attributable owner action through the SPA; `"external"` = work that originated outside the UI (watch/reference folders, external API writes, background ML finishers, externally-run ComfyUI). An emit that names no `source` is `"ui"` when it carries an `origin_client_id` (only the SPA sends `X-Client-Id`, so the id marks an owner action through the app, in any of its windows) and `"external"` otherwise. |
 | `origin_client_id` | `string` \| `null` | The `X-Client-Id` of the originating tab, or `null` for background/external work. **The primary signal** — a tab recognises the echo of its own change by matching this against its own id. |
 | `picture_ids` | `number[]` | Affected picture ids. |
-| `fields` | `string[]` (optional) | Columns that changed (e.g. `["smart_score"]`); drives the silent-vs-sort-changed decision. Omitted for edits that may affect any view (user edits, imports). Six values are **not** columns and name a routing class instead: `detections` and `faces` (card content; a face redetect's event also carries `new_faces`, the count of faces it added), `pixels` (the picture's own bytes were rewritten — see §8.3), `stack_count` (the stack's live member count, derived by the listing endpoint and re-read by its own targeted call), `set_ids` (the sets the picture is in, a listing value re-read the same way) and `project_ids` (the projects the picture is in, which no card shows). See §8.2. |
+| `fields` | `string[]` (optional) | Columns that changed (e.g. `["smart_score"]`); drives the silent-vs-sort-changed decision. Omitted for edits that may affect any view (user edits, imports). Seven values are **not** columns and name a routing class instead: `detections` and `faces` (card content; a face redetect's event also carries `new_faces`, the count of faces it added), `pixels` (the picture's own bytes were rewritten — see §8.3), `stack_count` (the stack's live member count, derived by the listing endpoint and re-read by its own targeted call), `set_ids` (the sets the picture is in, a listing value re-read the same way), `project_ids` (the projects the picture is in) and `character_ids` (the people in it); no card shows the last two. See §8.2. |
 | `change_kind` | `"added"` \| `"updated"` \| `"removed"` \| `"restored"` (optional) | Set at the emit site where cheap (`removed` on deletes is free; `added` is implicit for `picture_imported`). **Omitted entirely when unset** — the SPA infers `added` for `picture_imported` and falls back to `updated` otherwise. `"restored"` is a scrapheap comeback (undo of a move, `POST /pictures/scrapheap/restore`, or the folder scan finding a vanished picture's file back, backend §18.7): the card returns, but the picture is **not** new to the vault, so the sidebar must not raise its NEW marker for it. The value set is a closed allowlist on **both** ends — `WsBroadcasterMixin.CHANGE_KINDS` and `resolveChangeKind` — and each silently degrades an unknown kind (the backend drops the field, the SPA falls back to `updated`), so the two move together or not at all. |
 
 Per-type payload specifics (all carry the envelope fields above):
@@ -2833,19 +2833,20 @@ all of them the origin makes no difference to what has to happen:
   There is no `MAX_TARGETED_UPDATE` escalation here, deliberately: one read is
   not a fetch storm, and the reload it would escalate to is precisely what must
   not happen while a ghost window is open.
-- **Set and project membership** (`set_ids`, `project_ids`) → for `set_ids`,
+- **Membership of a set, project or person** (`set_ids`, `project_ids`,
+  `character_ids`) → for `set_ids`,
   **one batched** `refreshSetIds(ids)` read (`POST /picture_sets/membership`)
   that rewrites the named cards' set tabs, for every origin, so this tab's own
   undo lands too. Only the tabs change, so it is not deferred under an open
-  lightbox. `project_ids` alone changes nothing on a card.
+  lightbox. `project_ids` and `character_ids` change nothing on a card.
 
   A view that picks its pictures by the named membership can also gain and lose
   cards, which no card refresh does. `viewSelectsOnMembership(fields)` answers
-  that: a project view for `project_ids`, and an open set, Unassigned, the "no
-  set" filter or the Inbox for `set_ids`. There, another UI tab re-reads its
-  grid in place (deferred under the lightbox). The acting tab updates its own
-  view, and an external change has already raised the "View changed externally"
-  pill with the plain `updated` event it comes after.
+  that: a project view for `project_ids`, an open set or the "no set" filter for
+  `set_ids`, a person view for `character_ids`, and Unassigned or the Inbox for
+  `set_ids` and `character_ids`. There, another UI tab re-reads its grid in
+  place, and an external change raises the "View changed externally" pill. Both
+  are deferred under the lightbox. The acting tab updates its own view.
 
 All three require **every** named field to be in the class. Mixed fields fall through
 to the ordinary dispatch, so a cover that also gained a score still gets the

@@ -372,38 +372,44 @@ def test_update_and_delete_picture_set():
 
 def test_set_membership_changes_announce_set_ids():
     """Every membership route names the pictures whose ``set_ids`` changed, so a
-    card's set tabs follow a change made in another window."""
+    card's set tabs follow a change made in another window. A script sends no
+    client id, and its change counts as made outside the app."""
     temp_dir, client, server = setup_server_with_temp_db()
     real_notify = server.vault.notify
     try:
         picture_id = _import_one_picture(client)
-        resp = client.post("/picture_sets", json={"name": "Tabs"})
-        set_id = resp.json()["picture_set"]["id"]
         announced = []
 
         def capture(event_type, data=None):
             if isinstance(data, dict) and data.get("fields") == ["set_ids"]:
-                announced.append(data["picture_ids"])
+                source = server._source_from(data)
+                announced.append((data["picture_ids"], source))
             return real_notify(event_type, data)
 
         server.vault.notify = capture
-        # `client.request` gets no automatic API prefix, unlike `client.post`.
-        members = f"/api/v1/picture_sets/{set_id}/members"
-        steps = [
-            ("bulk add", "POST", members, {"picture_ids": [picture_id]}),
-            ("remove", "DELETE", f"{members}/{picture_id}", None),
-            ("replace", "PUT", members, {"picture_ids": [picture_id]}),
-            ("evict", "PUT", members, {"picture_ids": [], "allow_empty": True}),
-            ("add", "POST", f"{members}/{picture_id}", None),
-            ("delete set", "DELETE", f"/api/v1/picture_sets/{set_id}", None),
-        ]
-        seen = {}
-        for label, method, path, body in steps:
-            announced.clear()
-            resp = client.request(method, path, json=body)
-            assert resp.status_code == 200, (label, resp.text)
-            seen[label] = list(announced)
-        assert seen == {label: [[picture_id]] for label, *_ in steps}
+        for name, headers, source in (
+            ("By a script", {}, "external"),
+            ("In a window", {"X-Client-Id": "test-window"}, "ui"),
+        ):
+            resp = client.post("/picture_sets", json={"name": name})
+            # `client.request` gets no automatic API prefix, unlike `client.post`.
+            one_set = f"/api/v1/picture_sets/{resp.json()['picture_set']['id']}"
+            members = f"{one_set}/members"
+            steps = [
+                ("bulk add", "POST", members, {"picture_ids": [picture_id]}),
+                ("remove", "DELETE", f"{members}/{picture_id}", None),
+                ("replace", "PUT", members, {"picture_ids": [picture_id]}),
+                ("evict", "PUT", members, {"picture_ids": [], "allow_empty": True}),
+                ("add", "POST", f"{members}/{picture_id}", None),
+                ("delete set", "DELETE", one_set, None),
+            ]
+            seen = {}
+            for label, method, path, body in steps:
+                announced.clear()
+                resp = client.request(method, path, json=body, headers=headers)
+                assert resp.status_code == 200, (label, resp.text)
+                seen[label] = list(announced)
+            assert seen == {label: [([picture_id], source)] for label, *_ in steps}
     finally:
         server.vault.notify = real_notify
         server.close()

@@ -7,7 +7,8 @@
 - Fixed: a window that shows a set, Unassigned or the Inbox now follows set
   changes made in another window. Before, a picture added to or taken out of
   the open set did not appear or disappear until you loaded the page again. An
-  open project now updates by itself too, where it used to offer Refresh.
+  open project now updates by itself too, where it used to offer Refresh. When
+  a script makes the change, the window offers Refresh.
 - Fixed: stacking, splitting or unstacking pictures on the Duplicates page now
   shows in other open windows. They kept the old stacks until you loaded the
   page again.
