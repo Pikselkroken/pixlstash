@@ -42,7 +42,7 @@ from pixlstash.db_models import (
 )
 from pixlstash.database import _compute_picture_metadata_hash
 from pixlstash.db_models.tag import TAG_PENDING_SENTINEL
-from pixlstash.image_plugins.service import _import_output_images
+from pixlstash.image_plugins import service as image_plugin_service
 from pixlstash.server import Server
 from pixlstash.services import import_dedup_service, scrapheap_service
 from pixlstash.services.comfyui_service import _import_comfyui_outputs
@@ -1294,7 +1294,7 @@ def _import_by(path, srv, client, data, folder) -> None:
     if path == "comfy":
         _import_comfyui_outputs(srv, [(data, ".png")])
     elif path == "plugin":
-        _import_output_images(srv, [(data, ".png")])
+        image_plugin_service._import_output_images(srv, [(data, ".png")])
     elif path == "watch_folder":
         file_path = os.path.join(folder, "same.png")
         with open(file_path, "wb") as handle:
