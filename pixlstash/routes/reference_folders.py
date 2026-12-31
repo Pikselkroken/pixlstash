@@ -733,7 +733,7 @@ def create_router(server) -> APIRouter:
 
     def _sidecars(record: dict) -> list[tuple]:
         """``(field, path, suffix)`` for each file that moves along with the
-        picture in *record*. No row names an XMP file, so its field is ``None``."""
+        picture in *record*. The field is ``None`` for a file no row names."""
         recorded = {key: record.get(key) for key in ("tags_file", "description_file")}
         others = [
             (None, path)
@@ -1822,9 +1822,9 @@ def create_router(server) -> APIRouter:
                     _move_file(sidecar, destination_sidecar)
                 except OSError as exc:
                     # When its name was taken it gets no other: under that one
-                    # it could be read as the XMP file of another picture.
+                    # it could be read as the file of another picture.
                     logger.warning(
-                        "Moved %s but could not carry its XMP file %s to %s (%s).",
+                        "Moved %s but could not carry its file %s to %s (%s).",
                         picture_path,
                         sidecar,
                         destination_sidecar,

@@ -526,8 +526,8 @@ def _sidecar_plan(
     sidecar inside the same root is carried: one pointed anywhere else is not
     this tree's to rearrange.
 
-    The *xmp_files* of other photo programs travel too. No row names them, so
-    their field is ``None``.
+    The *xmp_files* of other photo programs travel too, and so do caption files
+    no row names. Their field is ``None``.
     """
     carried = []
     destination_dir = os.path.dirname(destination)
@@ -2002,8 +2002,9 @@ def restore_location(
             later in its transaction raises. An undo renames the file before the
             transaction commits, and a row left naming a path with no file at it
             is what ``MissingFilePurgeTask`` deletes a picture over.
-        xmp_files: The stored paths of the XMP files that go back with the
-            picture: those the recorded move carried. Any other stays.
+        xmp_files: The stored paths of the XMP and caption files no row names
+            that go back with the picture: those the recorded move carried. Any
+            other stays.
 
     Returns:
         Whether the file was actually moved.

@@ -183,8 +183,9 @@ FACET_ORIENTATION = "orientation"
 # every operation, so a move made by any recorded route is undoable, not only
 # the engine's own.
 FACET_LOCATION = "location"
-# The XMP files of other photo programs that a recorded move carried, as stored
-# paths (:func:`add_xmp_files`). The location's applier takes these with it.
+# The XMP files of other photo programs, and the caption files no row names, that
+# a recorded move carried, as stored paths (:func:`add_xmp_files`). The
+# location's applier takes these with it.
 FACET_XMP_FILES = "xmp_files"
 
 FACETS = (
@@ -563,8 +564,8 @@ def capture_state_in_session(session: Session, picture_ids) -> dict[str, dict]:
 
 
 def add_xmp_files(before: dict[str, dict], after: dict[str, dict], moves) -> None:
-    """Add the XMP files that each of *moves* carried to both snapshots, so an
-    undo or a redo takes these with the picture and no others."""
+    """Add the files no row names that each of *moves* carried to both snapshots,
+    so an undo or a redo takes these with the picture and no others."""
     for move in moves:
         key = str(move.picture_id)
         carried = [

@@ -47,6 +47,7 @@ from pixlstash.services.operation_log_service import (
     redo_in_session,
     undo_in_session,
 )
+from pixlstash.utils.caption_file_utils import xmp_sidecars
 from pixlstash.utils.image_processing.image_utils import (
     ORIENTED_CACHE_SUFFIX,
     WATERMARK_CACHE_SUFFIX,
@@ -1031,6 +1032,60 @@ def test_redo_leaves_the_xmp_files_the_move_did_not_bring(library):
 
     assert os.listdir(new) == ["0412.png"]
     assert sorted(os.listdir(old)) == XMP_FILES
+
+
+@pytest.mark.parametrize("how", ["match", "task", "migration"])
+def test_a_move_its_undo_and_its_redo_carry_caption_files_no_row_names(library, how):
+    """With caption sync off, the default, the rows name no caption file."""
+    session, root = library["session"], library["root"]
+    old = os.path.join(root, "2024 Shoots", "Mira", "2026-08")
+    names = ["0412.caption", "0412.txt", "0412_tags.txt"]
+    for name in names:
+        with open(os.path.join(old, name), "w") as handle:
+            handle.write(name)
+
+    def folder_and_caption_files():
+        picture = session.get(Picture, library["picture_id"])
+        assert (picture.tags_file, picture.description_file) == (None, None)
+        folder = os.path.normpath(
+            os.path.dirname(os.path.join(root, picture.file_path))
+        )
+        return folder, sorted(n for n in os.listdir(folder) if n != "0412.png")
+
+    operation_id = _move_the_picture(library, how)
+    new, captions = folder_and_caption_files()
+    assert (new != old, captions) == (True, names)
+
+    undo_in_session(session, operation_id, image_root=root)
+    assert folder_and_caption_files() == (old, names)
+
+    redo_in_session(session, image_root=root)
+    assert folder_and_caption_files() == (new, names)
+
+
+@pytest.mark.parametrize(
+    "picture, carried",
+    [
+        ("0412.png", ["0412.txt", "0412_caption.txt"]),
+        ("0412_tags.png", ["0412_tags_caption.txt"]),
+    ],
+)
+def test_a_caption_file_two_pictures_could_claim_stays(tmp_path, picture, carried):
+    """``0412_tags.txt`` is the tags of ``0412.png`` or the caption of
+    ``0412_tags.png``."""
+    for name in [
+        "0412.png",
+        "0412.txt",
+        "0412_caption.txt",
+        "0412_tags.png",
+        "0412_tags.txt",
+        "0412_tags_caption.txt",
+    ]:
+        (tmp_path / name).write_text(name)
+
+    found = xmp_sidecars(str(tmp_path / picture), {})
+
+    assert [os.path.basename(path) for path in found] == carried
 
 
 def test_two_pictures_of_one_name_moved_together_leave_their_shared_xmp_files(library):

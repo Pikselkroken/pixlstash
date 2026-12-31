@@ -69,6 +69,7 @@ _KNOWN_SUFFIXES = {
         ".txt",
     ),
 }
+_ALL_KNOWN_SUFFIXES = frozenset().union(*_KNOWN_SUFFIXES.values())
 
 # Filename-suffix patterns that unambiguously indicate a type (matched against
 # the suffix that follows the image stem, e.g. ``_tags.txt``).
@@ -357,8 +358,8 @@ def _has_namesake(path: str, listed: dict) -> bool:
             listed[folder] = {os.path.splitext(n)[1] for n in os.listdir(folder)}
         except OSError as exc:
             logger.warning(
-                "Could not list %s (%s); an XMP file that may be about another "
-                "file than its picture stays where it is.",
+                "Could not list %s (%s); an XMP or caption file that may be about "
+                "another file than its picture stays where it is.",
                 folder,
                 exc,
             )
@@ -380,7 +381,7 @@ def _has_namesake(path: str, listed: dict) -> bool:
         except OSError as exc:
             logger.warning(
                 "Could not compare %s with %s (%s); they count as two files, so "
-                "the XMP file of that name stays where it is.",
+                "the XMP and caption files of that name stay where they are.",
                 stem + ext,
                 path,
                 exc,
@@ -390,26 +391,45 @@ def _has_namesake(path: str, listed: dict) -> bool:
 
 
 def xmp_files_beside(image_path: str) -> list[str]:
-    """The XMP files that other photo programs keep for *image_path*:
-    ``photo.jpg.xmp`` and ``photo.xmp``, as far as they exist."""
-    names = (f"{image_path}.xmp", f"{os.path.splitext(image_path)[0]}.xmp")
+    """The files about *image_path* that a move takes along although no row may
+    name them, as far as they exist.
+
+    These are the XMP files of other photo programs, ``photo.jpg.xmp`` and
+    ``photo.xmp``, and the caption files under every known name. The scan records
+    a caption file only while its type is kept in sync.
+    """
+    stem = os.path.splitext(image_path)[0]
+    names = [f"{image_path}.xmp", f"{stem}.xmp"]
+    names += [stem + suffix for suffix in sorted(_ALL_KNOWN_SUFFIXES)]
     return [path for path in names if os.path.isfile(path)]
 
 
 def xmp_is_ambiguous(xmp_path: str, image_path: str, listed: dict) -> bool:
-    """Whether *xmp_path*, one of the two names of :func:`xmp_files_beside`,
-    could be about another file than *image_path*.
+    """Whether *xmp_path*, one of the names of :func:`xmp_files_beside`, could be
+    about another file than *image_path*.
 
-    ``photo.jpg.xmp`` never is. ``photo.xmp`` is when the picture has a namesake
-    such as ``photo.cr2``. A move asks for the old names before the first picture
-    leaves, and for the new names once every picture has landed, each time with
-    its own *listed* (see :func:`_has_namesake`).
+    ``photo.jpg.xmp`` never is. ``photo.xmp`` and ``photo.txt`` are when the
+    picture has a namesake such as ``photo.cr2``. ``photo_tags.txt`` also is when
+    there are both a ``photo.jpg`` and a ``photo_tags.jpg``. A move asks for the
+    old names before the first picture leaves, and for the new names once every
+    picture has landed, each time with its own *listed* (see
+    :func:`_has_namesake`).
     """
-    return xmp_path != f"{image_path}.xmp" and _has_namesake(image_path, listed)
+    if xmp_path == f"{image_path}.xmp":
+        return False
+    if _has_namesake(image_path, listed):
+        return True
+    stems = {
+        xmp_path.removesuffix(suffix)
+        for suffix in _ALL_KNOWN_SUFFIXES
+        if xmp_path.endswith(suffix)
+    }
+    stems.discard(os.path.splitext(image_path)[0])
+    return any(_has_namesake(f"{stem}.txt", listed) for stem in stems)
 
 
 def xmp_sidecars(image_path: str, listed: dict) -> list[str]:
-    """The XMP files of other photo programs that are to move with a picture."""
+    """The files of :func:`xmp_files_beside` that are to move with a picture."""
     return [
         path
         for path in xmp_files_beside(image_path)

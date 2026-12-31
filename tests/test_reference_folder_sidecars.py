@@ -2912,6 +2912,32 @@ def test_move_keeps_a_file_that_arrives_at_the_sidecar_name(
     )
 
 
+def test_move_takes_the_caption_files_no_row_names(server, tmp_path):
+    """The folder syncs no captions, so the picture's row names none of them."""
+    client = _login_client(server)
+    source_dir, dest_dir, dest_folder_id, _, pic_id, picture = _cat_to_move(
+        server, tmp_path
+    )
+    captions = {
+        "cat.caption": b"a calm cat",
+        "cat.txt": b"a cat",
+        "cat_prompt.txt": b"photo of a cat",
+    }
+    for name, text in captions.items():
+        _write(os.path.join(source_dir, name), text.decode())
+
+    resp = client.post(
+        f"/reference-folders/{dest_folder_id}/move-pictures",
+        json={"picture_ids": [pic_id]},
+    )
+    assert resp.status_code == 200, resp.text
+
+    assert _contents(dest_dir) == {"cat.png": picture, **captions}
+    assert _contents(source_dir) == {}
+    moved = _picture(server, pic_id)
+    assert (moved.tags_file, moved.description_file) == (None, None)
+
+
 def test_move_leaves_an_xmp_file_whose_new_name_is_taken(server, tmp_path, monkeypatch):
     """Under another name, such as ``cat_1.xmp``, it could be read as the XMP
     file of another picture."""

@@ -10366,6 +10366,12 @@ move). They go last, when every picture of the batch has its new name, because
 operation records which ones travelled (`FACET_XMP_FILES`, added by
 `add_xmp_files`).
 
+A caption file no row names travels the same way, under the same rules and in
+the same facet. The scan of the library folder records `tags_file` and
+`description_file` only while caption sync is on, and it is off by default. The
+move does not record them either, so turning sync on later still reads them as
+new files.
+
 - **The claim is `publish_no_clobber`** — the model shelf's single-syscall
   primitive — so a name that appeared since the plan was made is refused rather
   than overwritten. This walks the owner's own library and there is no file in
