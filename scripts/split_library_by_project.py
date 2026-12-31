@@ -1025,9 +1025,17 @@ def main(argv: Optional[List[str]] = None) -> int:
         )
         print("It cannot be undone. Make sure the other half of the split already")
         print("has its own copy of the image root.")
-        answer = input(
-            f"Type the project name ({plan['project']['name']}) to proceed: "
-        )
+        try:
+            answer = input(
+                f"Type the project name ({plan['project']['name']}) to proceed: "
+            )
+        except EOFError:
+            print()
+            logger.error(
+                "No answer could be read, so nothing was deleted. Use --yes to "
+                "skip this question."
+            )
+            return 1
         if answer.strip() != plan["project"]["name"]:
             logger.info("Confirmation did not match. Nothing was deleted.")
             return 1

@@ -7,7 +7,10 @@
  * "Choose a layout…" and for the same reason: the routes are
  * `/server-config/captions`, which address whichever library is *open*.
  * Nothing is written until Save; turning a type on makes the server rescan
- * the library root.
+ * the library root. A type that is off is not read on import either: a
+ * ComfyUI save node writes its prompt to a `.txt` beside the picture, and
+ * that is not a caption. "Also run the tagger" keeps the tagger on pictures
+ * whose tags came from a file.
  */
 import { computed, ref, watch } from "vue";
 import { VCheckbox } from "vuetify/components";
@@ -35,6 +38,7 @@ const loaded = ref(false);
 
 const syncTags = ref(false);
 const syncDescriptions = ref(false);
+const taggerAddsToCaptions = ref(false);
 const tagsSuffix = ref("");
 const descriptionSuffix = ref("");
 const defaults = ref({ tags: "_tags.txt", description: "_description.txt" });
@@ -54,6 +58,7 @@ const descriptionExample = computed(
 function apply(body) {
   syncTags.value = Boolean(body.sync_tags);
   syncDescriptions.value = Boolean(body.sync_descriptions);
+  taggerAddsToCaptions.value = Boolean(body.tagger_adds_to_captions);
   tagsSuffix.value = body.tags_suffix || "";
   descriptionSuffix.value = body.description_suffix || "";
   defaults.value = {
@@ -97,6 +102,7 @@ async function save() {
       await setCaptionSettings({
         syncTags: syncTags.value,
         syncDescriptions: syncDescriptions.value,
+        taggerAddsToCaptions: taggerAddsToCaptions.value,
         tagsSuffix: tagsSuffix.value.trim(),
         descriptionSuffix: descriptionSuffix.value.trim(),
       }),
@@ -142,6 +148,10 @@ watch(
         that file's text replaces what PixlStash holds. The suffix only names
         the files PixlStash creates; an empty file is never created.
       </p>
+      <p class="captions-dlg__sub">
+        While a type is off, its files are not read when pictures are imported,
+        so a prompt saved as a text file does not become tags.
+      </p>
 
       <p v-if="error" class="captions-dlg__error" role="alert">{{ error }}</p>
 
@@ -164,6 +174,13 @@ watch(
           <div class="captions-dlg__hint">
             e.g. <code>{{ tagsExample }}</code>
           </div>
+          <VCheckbox
+            v-model="taggerAddsToCaptions"
+            label="Also run the tagger on pictures that have a tags file"
+            density="compact"
+            hide-details
+            :disabled="loading || saving"
+          />
         </div>
       </div>
 

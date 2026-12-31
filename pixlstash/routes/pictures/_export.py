@@ -26,7 +26,10 @@ from pixlstash.utils.query.predicate_filter import (
     inbox_character_id,
     is_truthy_flag,
 )
-from pixlstash.utils.service.export_utils import EXPORT_OPTION_PARAMS
+from pixlstash.utils.service.export_utils import (
+    EXPORT_CANCEL_LOCK,
+    EXPORT_OPTION_PARAMS,
+)
 from pixlstash.utils.service.filter_helpers import normalize_set_mode
 from pixlstash.utils.service.share_copies import (
     make_share_copies,
@@ -72,6 +75,12 @@ class ExportStatusResponse(BaseModel):
     # only caller that can ever have a folder task is the one that named the
     # folder in the first place and has nothing to learn from it coming back.
     opened: Optional[bool] = None
+
+
+class ExportCancelResponse(BaseModel):
+    # The task's status when the cancel arrived. Same rule as the status
+    # route: no host path, picture id or filename.
+    status: str
 
 
 class ExportSelection(BaseModel):
@@ -250,8 +259,8 @@ def register_routes(router, server):
         export reads the PredicateFilter, set_mode, sort, descending and
         face_cluster through the search; the rest are checked as for the
         listing, all but reference_character_id. The keys that may reach
-        ``Picture.find`` are the listing's, and the task lists only when the
-        export names no ``query`` either.
+        ``Picture.find`` are the listing's, since a search ranks only what the
+        listing returns for the view.
         """
         params = request.query_params
         is_truthy_flag(params.get("only_deleted"))
@@ -283,8 +292,6 @@ def register_routes(router, server):
                     status_code=400,
                     detail="reference_character_id is required for CHARACTER_LIKENESS sort",
                 )
-        if params.get("query"):
-            return
         # The listing's own key check, on the request as the task lists it.
         select_pictures_for_listing(
             server=server,
@@ -334,8 +341,9 @@ def register_routes(router, server):
         include_stack_members: bool = Query(
             False,
             description=(
-                "Export every member of each stack. By default a stack "
-                "exports its cover alone."
+                "Export every member of each stack. By default a stack in "
+                "the view exports its cover alone, and pictures named by "
+                "`id` export as named."
             ),
         ),
     ):
@@ -392,9 +400,12 @@ def register_routes(router, server):
         description=(
             "Queues an asynchronous export task that writes pictures straight "
             "into a folder on the machine running PixlStash, then opens that "
-            "folder in the host file manager. The destination must be an "
-            "empty, writable, existing directory outside every registered "
-            "library, this library's reference folders and its import folders. "
+            "folder in the host file manager. The destination must be a "
+            "writable, existing directory outside every registered library, "
+            "this library's reference folders and its import folders. It may "
+            "already hold files, such as an earlier export: none of them is "
+            "replaced, and new image_NNNNN names continue after the highest "
+            "number in use. "
             "Local owner, on that machine, only - see POST /pictures/export "
             "for a ZIP you can download from anywhere instead."
         ),
@@ -424,8 +435,9 @@ def register_routes(router, server):
         include_stack_members: bool = Query(
             False,
             description=(
-                "Export every member of each stack. By default a stack "
-                "exports its cover alone."
+                "Export every member of each stack. By default a stack in "
+                "the view exports its cover alone, and pictures named by "
+                "`id` export as named."
             ),
         ),
     ):
@@ -460,8 +472,7 @@ def register_routes(router, server):
         # image_root is the vault's own store and every reference folder is
         # scanned, so the copies this writes return as new pictures - and in a
         # reference folder as duplicates of the very pictures just exported.
-        # The empty-destination rule below does not cover it: an empty new
-        # subfolder of the library passes that and is the likeliest way in.
+        # An empty new subfolder of the library is the likeliest way in.
         #
         # An import (watch) folder is the same class and the worst member of
         # it: the watcher imports whatever appears there, a re-encoded export
@@ -482,16 +493,9 @@ def register_routes(router, server):
             # 400 since #1177; the sibling callers answer 409.
             status_code=400,
         )
-        # A folder export writes plain files, unlike a ZIP: a name that
-        # collides with something already in the destination is silently
-        # overwritten (shutil.copy2 / open(..., "w") don't refuse). Requiring
-        # an empty destination turns that into a refusal up front instead of a
-        # data-loss surprise; the picker already offers "New folder" for this.
-        if os.listdir(resolved_destination):
-            raise HTTPException(
-                status_code=409,
-                detail="Destination folder is not empty. Choose or create an empty folder.",
-            )
+        # The folder may already hold files, an earlier export or anything
+        # else (#4574). The export picks names none of them uses and never
+        # replaces a file: see _names_taken_in and _FolderSink(exclusive=True).
 
         principal = require_export_principal(request)
         refuse_a_malformed_filter(request)
@@ -759,5 +763,39 @@ def register_routes(router, server):
         return FileResponse(
             task["file_path"],
             filename=filename,
+            headers={"X-Content-Type-Options": "nosniff"},
             background=BackgroundTask(discard_export, task_id, task),
         )
+
+    @router.post(
+        "/pictures/export/cancel/{task_id}",
+        summary="Cancel export job",
+        description=(
+            "Stops a running export before its next picture. A ZIP export "
+            "removes the part it built; a folder export keeps the files it "
+            "already wrote and does not open the folder. An export that has "
+            "already ended is dropped with its ZIP. A folder export that has "
+            "written every picture is too late to stop and answers completed. "
+            "Only the credential that "
+            "started the export may cancel it; any other gets the 404 an "
+            "unknown task id gets."
+        ),
+        response_model=ExportCancelResponse,
+    )
+    def cancel_export(request: Request, task_id: str):
+        task = owned_export(request, task_id)
+        if task is None:
+            raise HTTPException(status_code=404, detail="Task not found")
+        with EXPORT_CANCEL_LOCK:
+            status = task["status"]
+            # A folder export past its last cancel check is opening the
+            # folder. It runs on, and the status poll or the sweep collects it.
+            too_late = status == "in_progress" and task.get("finishing")
+            if too_late:
+                status = "completed"
+            else:
+                task["cancel_requested"] = True
+        if status != "in_progress" and not too_late:
+            discard_export(task_id, task)
+        logger.info("Export %s... cancel requested while %s", task_id[:8], status)
+        return {"status": status}

@@ -5,8 +5,10 @@ import {
   buildStackReorderedMembers,
   getStackBadgeCount,
   getPictureStackId,
+  indexCardsById,
   moveStackMemberInOrder,
   normalizeStackIdValue,
+  rawRows,
   sortStackMembers,
 } from "../utils/stack.js";
 import { useNoticeStore } from "../stores/useNoticeStore";
@@ -212,7 +214,7 @@ export function useStackOrdering(
 
   function mapGridImages(images) {
     const existingById = new Map(
-      allGridImages.value
+      rawRows(allGridImages.value)
         .filter((img) => img && img.id != null)
         .map((img) => [getPictureId(img.id), img]),
     );
@@ -532,7 +534,9 @@ export function useStackOrdering(
   }
 
   function emitStackStats() {
-    const expandable = collectExpandableStackIds(lastFetchedGridImages.value);
+    const expandable = collectExpandableStackIds(
+      rawRows(lastFetchedGridImages.value),
+    );
     const expandableSet = new Set(expandable);
     let expanded = 0;
     for (const stackId of expandedStackIds.value || []) {
@@ -547,7 +551,9 @@ export function useStackOrdering(
   }
 
   function syncExpandAllStacksFromFetchedImages() {
-    const autoIds = collectExpandableStackIds(lastFetchedGridImages.value);
+    const autoIds = collectExpandableStackIds(
+      rawRows(lastFetchedGridImages.value),
+    );
     const autoIdSet = new Set(autoIds);
     const currentIds = Array.from(expandedStackIds.value || []);
     const nextIds = new Set(currentIds.filter((id) => autoIdSet.has(id)));
@@ -575,10 +581,8 @@ export function useStackOrdering(
    * @returns {Array<Object>}
    */
   function rebuildSource() {
-    const fetched = Array.isArray(lastFetchedGridImages.value)
-      ? lastFetchedGridImages.value
-      : [];
-    const grid = Array.isArray(allGridImages.value) ? allGridImages.value : [];
+    const fetched = rawRows(lastFetchedGridImages.value);
+    const grid = rawRows(allGridImages.value);
     if (!grid.some((img) => img?.id == null)) return fetched;
     const fetchedIds = new Set(fetched.map((img) => getPictureId(img?.id)));
     // Placeholders by the last still-fetched picture before them (null: none).
@@ -751,6 +755,26 @@ export function useStackOrdering(
     );
   }
 
+  /**
+   * Read again the held member lists of the stacks these rows belong to. A
+   * cover that an undo brings back is missing from the list its stack was left
+   * with, and the rebuild would lay it out behind the others.
+   *
+   * @param {Array<Object>} rows - the rows about to join the grid.
+   */
+  async function rereadHeldStacks(rows) {
+    const held = new Set(
+      rows
+        .map(getPictureStackId)
+        .filter((stackId) => expandedStackMembers.value.has(stackId)),
+    );
+    await Promise.all(
+      [...held].map((stackId) =>
+        ensureStackMembersLoaded(stackId, null, { freshRows: [] }),
+      ),
+    );
+  }
+
   async function refreshExpandedStacksAfterFetch() {
     // Every mutation of expandedStackIds assigns a fresh Set, so identity is
     // enough to tell whether an expand/collapse landed during the await below.
@@ -870,9 +894,27 @@ export function useStackOrdering(
     await refreshExpandedStacksAfterFetch();
   }
 
+  /**
+   * Run *close*, then deselect the pictures it took off the grid, so an action
+   * on the selection never reaches a picture the user cannot see.
+   */
+  function closeAndDeselectHidden(close) {
+    const gridIds = () =>
+      new Set(allGridImages.value.map((img) => String(img?.id)));
+    const before = gridIds();
+    close();
+    const after = gridIds();
+    const kept = selectedImageIds.value.filter(
+      (id) => after.has(String(id)) || !before.has(String(id)),
+    );
+    if (kept.length !== selectedImageIds.value.length) {
+      selectedImageIds.value = kept;
+    }
+  }
+
   async function collapseAllStacks() {
     expandedStackIds.value = new Set();
-    rebuildGridImagesFromLastFetch();
+    closeAndDeselectHidden(rebuildGridImagesFromLastFetch);
     await refreshExpandedStacksAfterFetch();
   }
 
@@ -883,7 +925,7 @@ export function useStackOrdering(
       const nextIds = new Set(expandedStackIds.value);
       nextIds.delete(stackId);
       expandedStackIds.value = nextIds;
-      removeExpandedStackMembers(stackId);
+      closeAndDeselectHidden(() => removeExpandedStackMembers(stackId));
       return;
     }
     const nextIds = new Set(expandedStackIds.value);
@@ -1743,13 +1785,9 @@ export function useStackOrdering(
   // 40k-card walk per click is what made switching the selection take seconds
   // in a large library (#3336). ImageGrid keeps its own copy of this index for
   // its own computeds.
-  const gridCardById = computed(() => {
-    const byId = new Map();
-    for (const img of allGridImages.value || []) {
-      if (img?.id != null) byId.set(String(img.id), img);
-    }
-    return byId;
-  });
+  const gridCardById = computed(() =>
+    indexCardsById(rawRows(allGridImages.value)),
+  );
 
   const selectedStackId = computed(() => {
     const ids = Array.isArray(selectedImageIds.value)
@@ -1814,6 +1852,7 @@ export function useStackOrdering(
     // Stack expand / collapse
     rebuildGridImagesFromLastFetch,
     reloadStackMembers,
+    rereadHeldStacks,
     refreshExpandedStacksAfterFetch,
     loadExpandedStacksInView,
     expandAllStacks,

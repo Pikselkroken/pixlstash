@@ -11,6 +11,7 @@ from pixlstash.services.restore import (
     RestoreInProgressError,
     ReusedIdError,
     SafetySnapshotFailedError,
+    failure_detail,
 )
 
 logger = get_logger(__name__)
@@ -22,7 +23,6 @@ _PREVIEW_RESOURCE_LIMIT = 200
 # The context menu fans out N pictures × ~5 recent snapshots; without a cap a
 # 10k-image selection floods the writer queue with metadata-hash backfills.
 _HASH_COMPARE_PICTURE_LIMIT = 1000
-
 
 # ----------------------------------------------------------------------
 # Response models (declared so Scalar renders real 200 bodies, not null)
@@ -235,7 +235,7 @@ def create_router(server) -> APIRouter:
             )
         except Exception as exc:
             logger.error("Failed to create snapshot: %s", exc, exc_info=True)
-            raise HTTPException(status_code=500, detail=str(exc)) from exc
+            raise HTTPException(status_code=500, detail=failure_detail(exc)) from exc
         manifest = server.vault.snapshot_service.load_manifest(cp.id)
         live_schema = server.vault.snapshot_service.get_live_schema_version()
         return _serialize_snapshot(cp, manifest, live_schema)
@@ -271,7 +271,8 @@ def create_router(server) -> APIRouter:
 
         Any snapshot may be deleted, including the most recent DAILY / WEEKLY /
         MONTHLY one - the GFS scheduler will simply create a fresh snapshot for
-        the current period on its next pass.
+        the current period on its next pass. While a full restore of the
+        snapshot runs, the answer is 409 and nothing is deleted.
 
         Authentication is required.
         """
@@ -280,6 +281,8 @@ def create_router(server) -> APIRouter:
             raise HTTPException(status_code=404, detail="Snapshot not found.")
         try:
             server.vault.snapshot_service.delete_snapshot(snapshot_id)
+        except HTTPException:
+            raise
         except Exception as exc:
             logger.error(
                 "Failed to delete snapshot %d: %s",
@@ -287,7 +290,7 @@ def create_router(server) -> APIRouter:
                 exc,
                 exc_info=True,
             )
-            raise HTTPException(status_code=500, detail=str(exc)) from exc
+            raise HTTPException(status_code=500, detail=failure_detail(exc)) from exc
 
     # ------------------------------------------------------------------
     # GET /snapshots/{id}/restore/preview  (full-restore dry-run preview)
@@ -316,7 +319,7 @@ def create_router(server) -> APIRouter:
                 exc,
                 exc_info=True,
             )
-            raise HTTPException(status_code=500, detail=str(exc)) from exc
+            raise HTTPException(status_code=500, detail=failure_detail(exc)) from exc
         cp = server.vault.snapshot_service.get_snapshot(snapshot_id)
         live_schema = server.vault.snapshot_service.get_live_schema_version()
         is_compatible = True
@@ -357,7 +360,7 @@ def create_router(server) -> APIRouter:
                 exc,
                 exc_info=True,
             )
-            raise HTTPException(status_code=500, detail=str(exc)) from exc
+            raise HTTPException(status_code=500, detail=failure_detail(exc)) from exc
         cp = server.vault.snapshot_service.get_snapshot(snapshot_id)
         live_schema = server.vault.snapshot_service.get_live_schema_version()
         is_compatible = True
@@ -395,7 +398,7 @@ def create_router(server) -> APIRouter:
                 exc,
                 exc_info=True,
             )
-            raise HTTPException(status_code=500, detail=str(exc)) from exc
+            raise HTTPException(status_code=500, detail=failure_detail(exc)) from exc
         cp = server.vault.snapshot_service.get_snapshot(snapshot_id)
         live_schema = server.vault.snapshot_service.get_live_schema_version()
         is_compatible = True
@@ -451,7 +454,7 @@ def create_router(server) -> APIRouter:
                 exc,
                 exc_info=True,
             )
-            raise HTTPException(status_code=500, detail=str(exc)) from exc
+            raise HTTPException(status_code=500, detail=failure_detail(exc)) from exc
         return {
             "snapshot_id": report.snapshot_id,
             "resource_type": report.resource_type,
@@ -515,7 +518,7 @@ def create_router(server) -> APIRouter:
                 exc,
                 exc_info=True,
             )
-            raise HTTPException(status_code=500, detail=str(exc)) from exc
+            raise HTTPException(status_code=500, detail=failure_detail(exc)) from exc
         return {
             "snapshot_id": report.snapshot_id,
             "resource_type": report.resource_type,
@@ -572,7 +575,7 @@ def create_router(server) -> APIRouter:
                 exc,
                 exc_info=True,
             )
-            raise HTTPException(status_code=500, detail=str(exc)) from exc
+            raise HTTPException(status_code=500, detail=failure_detail(exc)) from exc
         return result
 
     # ------------------------------------------------------------------
@@ -606,6 +609,10 @@ def create_router(server) -> APIRouter:
         (SQLite reuses a deleted row's id), the response is HTTP 409 with
         ``{"code": "id_reused", "reused": {...}}`` and nothing is written.
 
+        If the restore would change a locked set's row, a picture a locked set
+        holds, or a locked set's members, the response is HTTP 423 with code
+        ``set_locked`` or ``pictures_locked`` and nothing is written.
+
         Authentication is required.
         """
         try:
@@ -637,6 +644,8 @@ def create_router(server) -> APIRouter:
                     "reused": exc.reused,
                 },
             ) from exc
+        except HTTPException:
+            raise
         except Exception as exc:
             logger.error(
                 "Per-resource restore of snapshot %d (%s/%s) failed: %s",
@@ -646,7 +655,7 @@ def create_router(server) -> APIRouter:
                 exc,
                 exc_info=True,
             )
-            raise HTTPException(status_code=500, detail=str(exc)) from exc
+            raise HTTPException(status_code=500, detail=failure_detail(exc)) from exc
         return {
             "snapshot_id": report.snapshot_id,
             "resource_type": report.resource_type,

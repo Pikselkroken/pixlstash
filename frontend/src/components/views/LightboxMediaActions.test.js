@@ -197,8 +197,9 @@ describe("Lightbox local media commands", () => {
     await flush();
 
     expect(event.defaultPrevented).toBe(true);
-    expect(apiGet).toHaveBeenCalledWith("/pictures/7.jpg", {
+    expect(apiGet).toHaveBeenCalledWith("/pictures/7.jpg?original=1", {
       responseType: "blob",
+      timeout: 0,
     });
     expect(anchorClick).toHaveBeenCalledTimes(1);
     expect(document.querySelector("a")?.download).toBe("holiday.jpg");
@@ -332,8 +333,9 @@ describe("Lightbox local media commands", () => {
     download.click();
     const result = await resultPromise;
     expect(result).toBe(true);
-    expect(apiGet).toHaveBeenCalledWith("/pictures/7.jpg", {
+    expect(apiGet).toHaveBeenCalledWith("/pictures/7.jpg?original=1", {
       responseType: "blob",
+      timeout: 0,
     });
     expect(anchorClick).toHaveBeenCalledTimes(1);
     expect(document.querySelector("a")?.href).toBe("blob:media");
@@ -398,8 +400,9 @@ describe("Lightbox local media commands", () => {
     await wrapper.vm.saveMediaAs({ id: 7, format: "jpg", original_file_name: "holiday.jpg" });
     await wrapper.vm.copyMedia({ id: 7, format: "jpg" });
 
-    expect(apiGet).toHaveBeenCalledWith("/pictures/7.jpg", {
+    expect(apiGet).toHaveBeenCalledWith("/pictures/7.jpg?original=1", {
       responseType: "blob",
+      timeout: 0,
     });
     expect(beginMediaSaveAs).toHaveBeenCalledWith("holiday.jpg");
     expect(completeMediaSaveAs).toHaveBeenCalledWith(
@@ -408,5 +411,80 @@ describe("Lightbox local media commands", () => {
     );
     expect(copyPngToClipboard).toHaveBeenCalledWith(expect.any(ArrayBuffer));
     expect(clipboardWrite).not.toHaveBeenCalled();
+  });
+});
+
+describe("Lightbox Extract frame", () => {
+  // jsdom has no requestVideoFrameCallback: the test presents the frames.
+  let presented;
+  beforeEach(() => {
+    presented = [];
+    HTMLVideoElement.prototype.requestVideoFrameCallback = (cb) =>
+      presented.push(cb);
+  });
+  afterEach(() => {
+    delete HTMLVideoElement.prototype.requestVideoFrameCallback;
+  });
+
+  async function openClip() {
+    const wrapper = await openLightbox({ format: "mp4", original_file_name: "clip.mp4" });
+    const video = wrapper.find(".lightbox-video").element;
+    video.dispatchEvent(new Event("loadstart"));
+    return { wrapper, video };
+  }
+
+  function showing(video, seconds) {
+    Object.defineProperty(video, "currentTime", { configurable: true, value: seconds });
+  }
+
+  it("asks for the time from the clip's first frame, as the server counts it", async () => {
+    const { wrapper, video } = await openClip();
+    // A stream whose first frame is stamped 0.5 s, shown at 2 s on its own
+    // timeline: 1.5 s into the clip.
+    presented.at(-1)(0, { mediaTime: 0.5 });
+    await flush();
+    showing(video, 2);
+    wrapper.vm.extractFrame({ id: 7, format: "mp4" });
+
+    const [payload] = wrapper.emitted("run-plugin").at(-1);
+    expect(payload.pluginName).toBe("extract_frame");
+    expect(payload.parameters.time).toBeCloseTo(1.5);
+  });
+
+  it("counts from 0 in a browser that cannot report a frame's time, and logs it", async () => {
+    delete HTMLVideoElement.prototype.requestVideoFrameCallback;
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    try {
+      const { wrapper, video } = await openClip();
+      showing(video, 2);
+      wrapper.vm.extractFrame({ id: 7, format: "mp4" });
+
+      const [payload] = wrapper.emitted("run-plugin").at(-1);
+      expect(payload.pluginName).toBe("extract_frame");
+      expect(payload.parameters.time).toBe(2);
+      expect(warn).toHaveBeenCalledWith(
+        expect.stringContaining("the clip is taken to start at 0 s"),
+      );
+    } finally {
+      warn.mockRestore();
+    }
+  });
+
+  it("extracts nothing before the clip has shown its first frame, and says so", async () => {
+    const { useNoticeStore } = await import("../../stores/useNoticeStore");
+    const noticeStore = useNoticeStore();
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    try {
+      const { wrapper, video } = await openClip();
+      showing(video, 2);
+      wrapper.vm.extractFrame({ id: 7, format: "mp4" });
+
+      expect(wrapper.emitted("run-plugin")).toBeUndefined();
+      expect(noticeStore.notices.at(-1)?.text).toBe(
+        "Couldn't extract the frame. Close and reopen the video, then try again.",
+      );
+    } finally {
+      warn.mockRestore();
+    }
   });
 });

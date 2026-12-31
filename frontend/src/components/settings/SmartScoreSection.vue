@@ -28,6 +28,10 @@ const noticeStore = useNoticeStore();
 const inTurn = useUserPrefsStore().inSmartScoreTurn;
 
 // ── Tag filter (hidden tags) - moved here from Behaviour ──────────────────────
+// True while both lists below are the stored ones. A save replaces a whole
+// list, so it must never start from one a failed read left empty.
+let listsRead = false;
+
 const hiddenTags = ref([]);
 const hiddenTagInput = ref("");
 const hiddenTagsLoading = ref(false);
@@ -80,19 +84,22 @@ async function addHiddenTag() {
   const trimmed = hiddenTagInput.value.trim().toLowerCase();
   if (!trimmed) return;
   hiddenTagInput.value = "";
-  await inTurn(() => {
-    const next = normalizeHiddenTags([...hiddenTags.value, trimmed]);
-    return saveHiddenTags(next);
+  await inTurn(async () => {
+    const ran = await editHiddenTags(() =>
+      saveHiddenTags(normalizeHiddenTags([...hiddenTags.value, trimmed])),
+    );
+    if (!ran) hiddenTagInput.value ||= trimmed;
   });
 }
 
 async function removeHiddenTag(tag) {
-  await inTurn(() => {
-    const next = normalizeHiddenTags(
-      hiddenTags.value.filter((entry) => entry !== tag),
-    );
-    return saveHiddenTags(next);
-  });
+  await inTurn(() =>
+    editHiddenTags(() =>
+      saveHiddenTags(
+        normalizeHiddenTags(hiddenTags.value.filter((entry) => entry !== tag)),
+      ),
+    ),
+  );
 }
 
 async function setApplyTagFilter(value) {
@@ -176,8 +183,8 @@ function serializeSmartScoreTags(entries) {
 async function fetchData() {
   smartScoreTagsLoading.value = true;
   smartScoreTagsError.value = "";
-  smartScoreTagInput.value = "";
   smartScoreTagsSuccess.value = "";
+  listsRead = false;
   try {
     const config = await getUserConfig();
     smartScorePenalisedTags.value = SmartScoreTags(
@@ -187,11 +194,29 @@ async function fetchData() {
     emit("update:hidden-tags", hiddenTags.value);
     applyTagFilter.value = Boolean(config?.apply_tag_filter);
     emit("update:apply-tag-filter", applyTagFilter.value);
-  } catch {
+    listsRead = true;
+  } catch (err) {
+    console.warn("Could not read the smart score settings", err);
     smartScoreTagsError.value = "Failed to load smart score settings.";
   } finally {
     smartScoreTagsLoading.value = false;
   }
+}
+
+/** Run an edit on the stored lists. After a failed read they are read again
+ *  first; false, with nothing saved, when that fails too. */
+async function editLists(edit) {
+  if (!listsRead) await fetchData();
+  if (!listsRead) return false;
+  await edit();
+  return true;
+}
+
+/** `editLists` for the tag filter, which has its own error line. */
+async function editHiddenTags(edit) {
+  const ran = await editLists(edit);
+  if (!ran) hiddenTagsError.value = "Failed to load the tag filter.";
+  return ran;
 }
 
 async function saveSmartScoreTags(nextTags) {
@@ -221,35 +246,39 @@ async function addSmartScoreTag() {
   const trimmed = smartScoreTagInput.value.trim().toLowerCase();
   if (!trimmed) return;
   smartScoreTagInput.value = "";
-  await inTurn(() => {
-    const next = SmartScoreTags([
-      ...smartScorePenalisedTags.value,
-      { tag: trimmed, weight: 3 },
-    ]);
-    return saveSmartScoreTags(next);
+  await inTurn(async () => {
+    const ran = await editLists(() =>
+      saveSmartScoreTags([
+        ...smartScorePenalisedTags.value,
+        { tag: trimmed, weight: 3 },
+      ]),
+    );
+    if (!ran) smartScoreTagInput.value ||= trimmed;
   });
 }
 
 async function removeSmartScoreTag(tag) {
-  await inTurn(() => {
-    const next = SmartScoreTags(
-      smartScorePenalisedTags.value.filter((t) => t.tag !== tag),
-    );
-    return saveSmartScoreTags(next);
-  });
+  await inTurn(() =>
+    editLists(() =>
+      saveSmartScoreTags(
+        smartScorePenalisedTags.value.filter((t) => t.tag !== tag),
+      ),
+    ),
+  );
 }
 
 async function updateSmartScoreTagWeight(tag, weight) {
-  await inTurn(() => {
-    const next = SmartScoreTags(
-      smartScorePenalisedTags.value.map((entry) =>
-        entry.tag === tag
-          ? { ...entry, weight: clampImportance(weight) }
-          : entry,
+  await inTurn(() =>
+    editLists(() =>
+      saveSmartScoreTags(
+        smartScorePenalisedTags.value.map((entry) =>
+          entry.tag === tag
+            ? { ...entry, weight: clampImportance(weight) }
+            : entry,
+        ),
       ),
-    );
-    return saveSmartScoreTags(next);
-  });
+    ),
+  );
 }
 
 onMounted(() => inTurn(fetchData));
@@ -257,7 +286,9 @@ onMounted(() => inTurn(fetchData));
 watch(
   () => props.open,
   (isOpen) => {
-    if (isOpen) inTurn(fetchData);
+    if (!isOpen) return;
+    smartScoreTagInput.value = "";
+    inTurn(fetchData);
   },
 );
 </script>

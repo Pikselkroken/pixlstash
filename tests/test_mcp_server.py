@@ -493,7 +493,7 @@ def test_the_desktop_window_address_is_used_without_remote_access(
     # The positive control: no recorded window, so the configured port.
     assert _resolved_url(monkeypatch, argv) == "http://127.0.0.1:8000"
 
-    mcp_server.record_desktop_window(str(config), "http://127.0.0.1:62811")
+    mcp_server.record_server_address(str(config), "http://127.0.0.1:62811")
     assert _resolved_url(monkeypatch, argv) == "http://127.0.0.1:62811"
 
     # An address the owner names still wins.
@@ -513,11 +513,11 @@ def test_the_desktop_window_is_followed_across_an_app_restart(tmp_path, monkeypa
     config = tmp_path / "server-config.json"
     config.write_text(json.dumps({"port": 8000}), encoding="utf-8")
     argv = ["--server-config", str(config)]
-    mcp_server.record_desktop_window(str(config), "http://127.0.0.1:62811")
+    mcp_server.record_server_address(str(config), "http://127.0.0.1:62811")
 
     used, fetch = _served_fetch(monkeypatch, argv)
     fetch("/pictures/count", {})
-    mcp_server.record_desktop_window(str(config), "http://127.0.0.1:62812")
+    mcp_server.record_server_address(str(config), "http://127.0.0.1:62812")
     fetch("/pictures/count", {})
     fetch("/pictures/count", {})
     assert used == ["http://127.0.0.1:62811", "http://127.0.0.1:62812"]
@@ -525,7 +525,7 @@ def test_the_desktop_window_is_followed_across_an_app_restart(tmp_path, monkeypa
     # An address the owner names is not swapped for the recorded one.
     monkeypatch.setenv("PIXLSTASH_URL", "http://example.test")
     used, fetch = _served_fetch(monkeypatch, argv)
-    mcp_server.record_desktop_window(str(config), "http://127.0.0.1:62813")
+    mcp_server.record_server_address(str(config), "http://127.0.0.1:62813")
     fetch("/pictures/count", {})
     assert used == ["http://example.test"]
 
@@ -537,12 +537,12 @@ def test_a_damaged_desktop_window_file_is_ignored_and_logged(
     monkeypatch.delenv("PIXLSTASH_URL", raising=False)
     config = tmp_path / "server-config.json"
     config.write_text(json.dumps({"port": 8000}), encoding="utf-8")
-    (tmp_path / mcp_server.DESKTOP_WINDOW_FILE).write_text(contents, encoding="utf-8")
+    (tmp_path / mcp_server.SERVER_ADDRESS_FILE).write_text(contents, encoding="utf-8")
 
     with caplog.at_level("WARNING"):
         url = _resolved_url(monkeypatch, ["--server-config", str(config)])
     assert url == "http://127.0.0.1:8000"
-    assert mcp_server.DESKTOP_WINDOW_FILE in caplog.text
+    assert mcp_server.SERVER_ADDRESS_FILE in caplog.text
 
 
 def test_membership_filters_reach_the_listing_as_query_params():
@@ -1337,6 +1337,34 @@ def test_a_connect_ends_with_the_wait_only_when_the_wait_cut_it(
         fetch("/workflows/runs/p1", {}, deadline=deadline)
     assert type(caught.value) is kind
     assert said in str(caught.value)
+
+
+@pytest.mark.parametrize(
+    "tool, arguments, warned",
+    [
+        ("run_workflow", {"workflow_id": WORKFLOW_ID}, True),
+        # Changes nothing, so it is safe to send again.
+        ("preflight_workflow", {"workflow_id": WORKFLOW_ID}, False),
+        ("get_workflow_run", {"prompt_id": "p1"}, False),
+    ],
+)
+def test_an_unanswered_write_says_it_may_have_gone_through(
+    monkeypatch, tool, arguments, warned
+):
+    """A run whose answer is late may be queued: a blind retry runs it twice."""
+
+    def open_(request, timeout):
+        raise TimeoutError("timed out")
+
+    monkeypatch.setattr(
+        mcp_server, "_build_opener", lambda context=None: SimpleNamespace(open=open_)
+    )
+    fetch = mcp_server.http_fetch("http://127.0.0.1:9537", "example-token")
+    result = _write(fetch, tool, **arguments)
+    assert result["isError"] is True, result
+    said = result["content"][0]["text"]
+    assert "did not answer /workflows/run" in said
+    assert ("may still have carried" in said) is warned
 
 
 def test_import_posts_json_through_http_fetch(monkeypatch):

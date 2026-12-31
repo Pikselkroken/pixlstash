@@ -339,7 +339,7 @@ describe("api/pictures", () => {
     const result = await downloadExport("/pictures/export/download/t1");
     expect(apiClient.get).toHaveBeenCalledWith(
       "/pictures/export/download/t1",
-      { responseType: "blob" },
+      { responseType: "blob", timeout: 0 },
     );
     expect(result).toEqual({ blob, filename: "trip.zip" });
   });
@@ -373,10 +373,21 @@ describe("api/pictures", () => {
     });
 
     expect(apiClient.get).toHaveBeenCalledWith(
-      "/pictures/42.jpg?v=pixel-hash",
-      { responseType: "blob" },
+      "/pictures/42.jpg?original=1&v=pixel-hash",
+      { responseType: "blob", timeout: 0 },
     );
     expect(result).toBe(blob);
+  });
+
+  it("downloadPicture asks for the stored bytes, not the browser render", async () => {
+    apiClient.get.mockResolvedValue({ data: new Blob(["scan"]) });
+
+    await downloadPicture(7, "tif");
+
+    expect(apiClient.get).toHaveBeenCalledWith(
+      "/pictures/7.tif?original=1",
+      { responseType: "blob", timeout: 0 },
+    );
   });
 
   it("getAnomalyRegion passes the tag as a query param", async () => {

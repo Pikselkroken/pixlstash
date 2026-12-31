@@ -538,6 +538,8 @@ class _NoCaptionWorkflow:
     takes the task's batch-wide branch instead.
     """
 
+    tagger_settings = {"active_description_plugin": "florence2"}
+
     def __init__(self, per_picture: bool):
         self._per_picture = per_picture
 
@@ -1009,6 +1011,28 @@ def test_the_failed_read_counts_keep_to_the_registry_cap():
     ]
 
     assert retried == [True] * registry.TRANSIENT_MISS_LIMIT
+
+
+def test_a_shortage_of_file_handles_is_warned_about_once(caplog):
+    """During a handle leak every read of every picture fails this way, pass
+    after pass: one warning for the shortage, and one more for the next."""
+    registry = UnprocessableImageRegistry()
+    out_of_handles = OSError(errno.EMFILE, "Too many open files")
+    caplog.set_level(logging.WARNING, logger=UnprocessableImageRegistry.__module__)
+
+    def warnings():
+        return [r.getMessage() for r in caplog.records if r.levelno == logging.WARNING]
+
+    retried = [
+        registry.retry_after_read_error(pid, f"{pid}.png", out_of_handles)
+        for pid in (1, 2, 1)
+    ]
+    assert retried == [True, True, True]
+    assert len(warnings()) == 1 and "1.png" in warnings()[0]
+
+    registry.read_succeeded(3)
+    registry.retry_after_read_error(2, "2.png", out_of_handles)
+    assert len(warnings()) == 2 and "2.png" in warnings()[1]
 
 
 @pytest.mark.skipif(not hasattr(os, "mkfifo"), reason="no named pipes on Windows")

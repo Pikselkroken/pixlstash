@@ -25,6 +25,7 @@ the warm ``tests/test_model_shelf_api.py``.
 
 from __future__ import annotations
 
+import errno
 import hashlib
 import json
 import os
@@ -213,6 +214,30 @@ def test_a_copy_that_does_not_verify_registers_nothing(shelf, monkeypatch):
     assert sorted(os.listdir(shelf["destination_dir"])) == []
 
 
+def test_a_copy_whose_folder_cannot_be_flushed_keeps_the_runs_file(shelf, monkeypatch):
+    """The run's file goes only once the copy's name is on disk, and a failed
+    attempt leaves that name free for the next."""
+    flush = importer_module._fsync_directory
+
+    def refused(path):
+        raise OSError(errno.EINVAL, os.strerror(errno.EINVAL), path)
+
+    monkeypatch.setattr(importer_module, "_fsync_directory", refused)
+    report = RunImporter(shelf["hub"]).import_run(
+        str(shelf["run_dir"]), shelf["destination_id"], steps=[None], delete_source=True
+    )
+
+    assert [outcome.status for outcome in report.outcomes] == [STATUS_FAILED]
+    assert os.path.exists(shelf["run_dir"] / "Clementine.safetensors")
+    assert sorted(os.listdir(shelf["destination_dir"])) == []
+
+    monkeypatch.setattr(importer_module, "_fsync_directory", flush)
+    report = RunImporter(shelf["hub"]).import_run(
+        str(shelf["run_dir"]), shelf["destination_id"], steps=[None], delete_source=True
+    )
+    assert [outcome.status for outcome in report.outcomes] == [STATUS_IMPORTED]
+
+
 # ===========================================================================
 # What an import produces
 # ===========================================================================
@@ -362,6 +387,22 @@ def test_a_subfolder_that_does_not_exist_yet_is_created_for_the_import(shelf):
     assert {outcome.status for outcome in report.outcomes} == {STATUS_IMPORTED}
     assert (subfolder / "Clementine.safetensors").is_file()
     assert_no_dangling_rows(shelf["hub"])
+
+
+def test_a_subfolder_made_for_an_import_from_another_drive_is_flushed(
+    shelf, monkeypatch
+):
+    """The import may delete the run's files next, and the new subfolder's name
+    is all that leads to their copies."""
+    flushed = []
+    monkeypatch.setattr(mover_module, "same_device", lambda *_: False)
+    monkeypatch.setattr(mover_module, "_fsync_directory", flushed.append)
+
+    RunImporter(shelf["hub"]).import_run(
+        str(shelf["run_dir"]), shelf["destination_id"], subfolder="loras"
+    )
+
+    assert flushed == [str(shelf["destination_dir"])]
 
 
 def test_a_refused_subfolder_import_creates_no_folder(shelf, monkeypatch):
@@ -1183,19 +1224,14 @@ def test_choosing_a_step_after_the_import_moves_the_cover_and_the_sets_lora(
     _download_target(shelf)
     held: dict[str, list] = {}
 
-    def fetch(vault, *, sha256=None):
-        return {
-            sha256: [
-                {"entity_type": t, "entity_id": i} for t, i in held.get(sha256, [])
-            ]
-        }
+    def move(vault, entity, old_shas, new_sha):
+        for sha in old_shas:
+            if entity in held.get(sha, []):
+                held[sha] = [e for e in held[sha] if e != entity]
+        if entity not in held.get(new_sha, []):
+            held[new_sha] = held.get(new_sha, []) + [entity]
 
-    def replace(vault, sha256, wanted):
-        held[sha256] = list(wanted)
-        return []
-
-    monkeypatch.setattr(vault_module, "fetch_attachments", fetch)
-    monkeypatch.setattr(vault_module, "replace_attachments", replace)
+    monkeypatch.setattr(vault_module, "move_attachment", move)
     stand_in = SimpleNamespace(_hub=shelf["hub"])
     run = {"id": run_id, "uuid": "run-clementine", "name": "Clementine", "set_id": 7}
     Vault._import_training_run(stand_in, str(shelf["run_dir"]), run)
@@ -1254,19 +1290,14 @@ def test_a_final_already_in_another_stack_is_still_the_sets_lora(
     final_sha = _final_in_another_stack(shelf, final_position)
     held: dict[str, list] = {}
 
-    def fetch(vault, *, sha256=None):
-        return {
-            sha256: [
-                {"entity_type": t, "entity_id": i} for t, i in held.get(sha256, [])
-            ]
-        }
+    def move(vault, entity, old_shas, new_sha):
+        for sha in old_shas:
+            if entity in held.get(sha, []):
+                held[sha] = [e for e in held[sha] if e != entity]
+        if entity not in held.get(new_sha, []):
+            held[new_sha] = held.get(new_sha, []) + [entity]
 
-    def replace(vault, sha256, wanted):
-        held[sha256] = list(wanted)
-        return []
-
-    monkeypatch.setattr(vault_module, "fetch_attachments", fetch)
-    monkeypatch.setattr(vault_module, "replace_attachments", replace)
+    monkeypatch.setattr(vault_module, "move_attachment", move)
     stand_in = SimpleNamespace(_hub=shelf["hub"])
     run = {"id": run_id, "uuid": "run-clementine", "name": "Clementine", "set_id": 7}
 

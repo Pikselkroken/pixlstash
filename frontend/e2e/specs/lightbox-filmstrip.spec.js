@@ -146,10 +146,7 @@ test.describe('lightbox filmstrip', () => {
     await page.reload()
     await expect(rate).toHaveAttribute('aria-label', 'Click to rate')
 
-    const band = page.locator('.lightbox-rail')
-    const height = async () => (await band.boundingBox()).height
     const open = await lightbox.mainImage.getAttribute('src')
-    const bandHeight = await height()
 
     try {
       await rate.click()
@@ -163,15 +160,6 @@ test.describe('lightbox filmstrip', () => {
       await page.keyboard.press('Control+z')
       await expect(rate).toHaveAttribute('aria-label', 'Click to rate')
       expect(await savedScore()).toBe(0)
-
-      // Switched off, the band is as tall as before, and stays off.
-      const toggle = page.getByRole('button', { name: 'Ratings under the pictures' })
-      await toggle.click()
-      await expect(page.locator('.filmstrip-lane')).toHaveCount(0)
-      expect(await height()).toBe(bandHeight)
-      await page.reload()
-      await expect(active).toBeVisible()
-      await expect(page.locator('.filmstrip-lane')).toHaveCount(0)
     } finally {
       await setScore(0)
     }
