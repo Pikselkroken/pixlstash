@@ -8,7 +8,6 @@ from pixlstash.pixl_logging import get_logger
 from pixlstash.server import Server
 from pixlstash.services.scrapheap_service import purge_scrapheap_pictures
 from pixlstash.tasks.likeness_task import LikenessTask
-from pixlstash.tasks.image_embedding_task import ImageEmbeddingTask
 from pixlstash.tasks.missing_likeness_finder import MissingLikenessFinder
 from pixlstash.tasks.task_type import TaskType
 from pixlstash.db_models.picture import LikenessParameter, Picture
@@ -338,7 +337,10 @@ def test_a_queued_picture_that_is_not_ready_lets_the_likeness_finder_rest(tmp_pa
             )
             session.add(picture)
             session.commit()
-            ImageEmbeddingTask._save_results(session, [(picture.id, None, -1.0, None)])
+            # What the embedding task stores for a picture it could not decode.
+            picture.aesthetic_score = -1.0
+            PictureLikenessQueue.enqueue(session, [picture.id])
+            session.commit()
 
         vault.db.run_task(queue_unready)
         assert finder.find_task() is None, "an empty likeness task every turn"
