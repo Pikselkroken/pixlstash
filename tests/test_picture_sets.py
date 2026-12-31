@@ -1060,6 +1060,41 @@ def test_a_rotate_turns_the_set_cover():
         gc.collect()
 
 
+def test_a_sets_cover_shows_a_transparent_picture_over_white():
+    """The cover fan never shows the colour stored under a clear pixel."""
+    temp_dir, client, server = setup_server_with_temp_db(workers=False)
+    try:
+        Image.new("RGBA", (1200, 800), (255, 0, 0, 0)).save(
+            os.path.join(server.vault.image_root, "cut-out.png")
+        )
+
+        def _add(session):
+            picture = Picture(
+                file_path="cut-out.png", format="png", width=1200, height=800
+            )
+            session.add(picture)
+            session.commit()
+            return picture.id
+
+        picture_id = server.vault.db.run_task(_add)
+        set_id = client.post("/picture_sets", json={"name": "Cut out"}).json()[
+            "picture_set"
+        ]["id"]
+        added = client.post(f"/picture_sets/{set_id}/members/{picture_id}")
+        assert added.status_code == 200, added.text
+
+        resp = client.get(f"/picture_sets/{set_id}/thumbnail")
+        assert resp.status_code == 200, resp.text
+        pixels = np.asarray(Image.open(io.BytesIO(resp.content)).convert("RGBA"))
+        r, g, _b, a = (pixels[..., i].astype(int) for i in range(4))
+        assert not ((r - g > 100) & (a > 200)).any(), "the hidden red shows"
+        assert ((r > 240) & (g > 240) & (a > 200)).sum() > 1000
+    finally:
+        server.close()
+        temp_dir.cleanup()
+        gc.collect()
+
+
 def test_a_sets_cover_shows_a_cmyk_photo_in_the_colours_its_profile_gives():
     """The cover fan shows a CMYK picture through its embedded profile, as the
     picture itself shows, not with the inks taken as plain numbers."""

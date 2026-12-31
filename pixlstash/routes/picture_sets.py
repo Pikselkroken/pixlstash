@@ -79,8 +79,8 @@ from pixlstash.scoring import (
     get_smart_score_penalised_tags_from_request,
 )
 from pixlstash.utils.http_cache import conditional_file_response
-from pixlstash.utils.image_processing.colour_profile import convert_for_display
 from pixlstash.utils.image_processing.orientation import exif_transposed
+from pixlstash.utils.image_processing.transparency import opaque_rgb
 from pixlstash.utils.service.scope_table import scope_id_subquery
 from pixlstash.utils.service.smart_set_refresher import (
     refresh_smart_sets,
@@ -1190,9 +1190,9 @@ def create_router(server) -> APIRouter:
     )
     def get_picture_set_thumbnail(id: int, request: Request):
         # 25: the collage records its members' files and their modification
-        # times. (23 kept a CMYK picture's colours, not neon; 22 is the 16-bit
-        # grey fix's, #3924; 20 left a picture whose links lead outside the
-        # library out of a share link's collage.)
+        # times. (24 laid a transparent picture over white; 22 is the 16-bit
+        # grey fix's, #3924, and 23 the CMYK fix's, #4252; 20 left a picture
+        # whose links lead outside the library out of a share link's collage.)
         thumbnail_cache_version = 25
         cache_dir = os.path.join(server.vault.image_root, "tmp", "set_thumbnails")
         os.makedirs(cache_dir, exist_ok=True)
@@ -1339,7 +1339,7 @@ def create_router(server) -> APIRouter:
                 with open_picture_for(server.vault, request, file_path) as picture_file:
                     mtime_ns = os.fstat(picture_file.fileno()).st_mtime_ns
                     sources.append((resolved_paths.get(picture_id), mtime_ns))
-                    img = convert_for_display(
+                    img = opaque_rgb(
                         exif_transposed(Image.open(picture_file)), source=file_path
                     )
             except Exception as exc:

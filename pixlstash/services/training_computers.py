@@ -96,14 +96,17 @@ def read() -> dict:
     if stored.get("default") in COMPUTERS:
         out["default"] = stored["default"]
     vast = stored.get("vast") if isinstance(stored.get("vast"), dict) else {}
-    try:
-        out["vast"].update(check_vast(vast))
-    except ValueError as exc:
-        logger.warning(
-            "The Vast.ai terms in %s are not valid (%s); using the defaults.",
-            _path,
-            exc,
-        )
+    # Key by key: one bad value drops only itself, not the countries beside it.
+    for key, value in vast.items():
+        try:
+            out["vast"].update(check_vast({key: value}))
+        except ValueError as exc:
+            logger.warning(
+                "The Vast.ai term %s in %s is not valid (%s); using the default.",
+                key,
+                _path,
+                exc,
+            )
     return out
 
 
