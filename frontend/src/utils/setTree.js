@@ -155,3 +155,29 @@ export function ancestorsOf(setId, sets) {
   }
   return { setIds, characterId, resolved };
 }
+
+/**
+ * When each person and set last changed, counting the sets under it, so a
+ * parent is as recent as the newest thing in its branch.
+ *
+ * @param {Array<Object>} sets
+ * @param {{characters: Object<string, number>, sets: Object<string, number>}}
+ *   changes - from `listLibraryChanges`.
+ * @returns {{characters: Object<string, number>, sets: Object<string, number>}}
+ */
+export function treeChanges(sets, changes) {
+  const result = { characters: { ...changes.characters }, sets: { ...changes.sets } };
+  for (const { id } of sets) {
+    const when = changes.sets[id];
+    if (!when) continue;
+    const { setIds, characterId } = ancestorsOf(id, sets);
+    for (const up of setIds) result.sets[up] = Math.max(result.sets[up] ?? 0, when);
+    if (characterId != null) {
+      result.characters[characterId] = Math.max(
+        result.characters[characterId] ?? 0,
+        when,
+      );
+    }
+  }
+  return result;
+}
