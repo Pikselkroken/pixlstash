@@ -547,6 +547,7 @@ def create_router(server) -> APIRouter:
             face_ids: list[int] = None,
             picture_ids: list[str] = None,
         ):
+            faces = []
             if picture_ids:
                 for pic_id in picture_ids:
                     pic_faces = Face.find(session, picture_id=pic_id)
@@ -554,28 +555,33 @@ def create_router(server) -> APIRouter:
                         if face.character_id == character_id:
                             face.character_id = None
                             session.add(face)
+                            faces.append(face)
             elif face_ids:
                 for face_id in face_ids:
                     face = session.get(Face, face_id)
                     if face and face.character_id == character_id:
                         face.character_id = None
                         session.add(face)
+                        faces.append(face)
             session.flush()
+            return [face.picture_id for face in faces]
 
         # Unlike the assign above, this handler does not expand to stacks, so the
         # snapshot covers exactly the requested pictures - plus the pictures of a
         # face-id-addressed request, resolved on the mutation's own session.
-        operation_log_service.run_recorded_metadata_task(
-            server.vault,
-            remove_faces_from_character,
-            character_id,
-            face_ids,
-            picture_ids,
-            op_type="characters.unassign",
-            picture_ids=picture_ids,
-            resolve_picture_ids=_picture_ids_for_faces(face_ids),
-            summary="Unassigned pictures from a character",
-            **operation_log_service.request_context(request),
+        unassigned_picture_ids, _operation = (
+            operation_log_service.run_recorded_metadata_task(
+                server.vault,
+                remove_faces_from_character,
+                character_id,
+                face_ids,
+                picture_ids,
+                op_type="characters.unassign",
+                picture_ids=picture_ids,
+                resolve_picture_ids=_picture_ids_for_faces(face_ids),
+                summary="Unassigned pictures from a character",
+                **operation_log_service.request_context(request),
+            )
         )
 
         server.vault.notify(
