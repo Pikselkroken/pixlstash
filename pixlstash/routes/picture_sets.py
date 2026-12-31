@@ -38,6 +38,7 @@ from pixlstash.services.project_membership_service import (
     reconcile_entity_projects_change,
     set_picture_set_projects,
 )
+from pixlstash.services.picture_set_members import replace_members
 from pixlstash.services.set_lock_service import (
     enforce_set_not_locked,
 )
@@ -79,8 +80,8 @@ from pixlstash.scoring import (
     get_smart_score_penalised_tags_from_request,
 )
 from pixlstash.utils.http_cache import conditional_file_response
-from pixlstash.utils.image_processing.colour_profile import convert_for_display
 from pixlstash.utils.image_processing.orientation import exif_transposed
+from pixlstash.utils.image_processing.transparency import opaque_rgb
 from pixlstash.utils.service.scope_table import scope_id_subquery
 from pixlstash.utils.service.smart_set_refresher import (
     refresh_smart_sets,
@@ -1189,10 +1190,10 @@ def create_router(server) -> APIRouter:
         responses={200: {"content": {"image/png": {}}}},
     )
     def get_picture_set_thumbnail(id: int, request: Request):
-        # 23: a CMYK picture keeps the colours its profile gives, not neon. (22
-        # is the 16-bit grey fix's, #3924; 20 left a picture whose links lead
-        # outside the library out of a share link's collage.)
-        thumbnail_cache_version = 23
+        # 24: a transparent picture is laid over white. (22 is the 16-bit grey
+        # fix's, #3924, and 23 the CMYK fix's, #4252; 20 left a picture whose
+        # links lead outside the library out of a share link's collage.)
+        thumbnail_cache_version = 24
         cache_dir = os.path.join(server.vault.image_root, "tmp", "set_thumbnails")
         os.makedirs(cache_dir, exist_ok=True)
         hidden_tags = _get_hidden_tags_from_request(server, request)
@@ -1318,7 +1319,7 @@ def create_router(server) -> APIRouter:
             file_path = path_map.get(picture_id)
             try:
                 with open_picture_for(server.vault, request, file_path) as picture_file:
-                    img = convert_for_display(
+                    img = opaque_rgb(
                         exif_transposed(Image.open(picture_file)), source=file_path
                     )
             except Exception as exc:
@@ -2392,70 +2393,6 @@ def create_router(server) -> APIRouter:
             )
         allow_empty = payload.get("allow_empty", False) is True
 
-        def bulk_replace(session, set_id, picture_ids):
-            picture_set = session.get(PictureSet, set_id)
-            if not picture_set:
-                return None
-            # Membership of a locked set is frozen - no replacement until unlocked.
-            enforce_set_not_locked(
-                session, picture_set, "replace the members of a locked set"
-            )
-            # Sets are atomic for stacks: keep every member of any stack together.
-            picture_ids = expand_picture_ids_to_stacks(session, picture_ids)
-            member_ids: list[int] = []
-            for pic_id in dict.fromkeys(picture_ids):
-                pic = session.get(Picture, pic_id)
-                if pic and not pic.deleted:
-                    member_ids.append(pic_id)
-            existing_members = session.exec(
-                select(PictureSetMember).where(PictureSetMember.set_id == set_id)
-            ).all()
-            # Issue #1580: an empty replacement silently wiped a live set. Refuse
-            # before touching anything unless the caller asked for it by name.
-            if not member_ids and existing_members and not allow_empty:
-                raise HTTPException(
-                    status_code=400,
-                    detail=(
-                        f"Refusing to remove all {len(existing_members)} member(s): "
-                        "PUT replaces the whole set and no valid picture id was "
-                        "given. Pass allow_empty=true to empty the set, or use "
-                        "DELETE /picture_sets/{id}/members/{picture_id} to remove "
-                        "single pictures."
-                    ),
-                )
-            # A smart set's rule rows that stay keep their flag (#2148): a
-            # replace that keeps a picture does not make it the owner's.
-            rule_rows = {m.picture_id for m in existing_members if m.smart_auto}
-            for m in existing_members:
-                session.delete(m)
-            for pic_id in member_ids:
-                session.add(
-                    PictureSetMember(
-                        set_id=set_id,
-                        picture_id=pic_id,
-                        smart_auto=pic_id in rule_rows,
-                    )
-                )
-            old_ids = {m.picture_id for m in existing_members}
-            removed = len(old_ids - set(member_ids))
-            # A smart set keeps the owner's edits over its filter (#2148).
-            record_hand_edit(
-                picture_set,
-                added=set(member_ids) - old_ids,
-                removed=old_ids - set(member_ids),
-            )
-            session.add(picture_set)
-            # Issue #125: propagate to every project the set belongs to, not just
-            # the primary FK.
-            reconcile_entity_projects_change(
-                session,
-                picture_ids=member_ids,
-                ensure_project_ids=picture_set_project_ids(session, set_id),
-                remove_project_ids=[],
-            )
-            session.flush()
-            return {"members": len(member_ids), "removed": removed}
-
         def _current_members(session):
             # A replace-all also EVICTS members the request never named. They must
             # be in the snapshot or undo would re-add the new members and never
@@ -2466,9 +2403,10 @@ def create_router(server) -> APIRouter:
 
         result, operation = operation_log_service.run_recorded_metadata_task(
             server.vault,
-            bulk_replace,
+            replace_members,
             id,
             picture_ids,
+            allow_empty,
             op_type="picture_sets.members.replace",
             picture_ids=picture_ids,
             resolve_picture_ids=_current_members,

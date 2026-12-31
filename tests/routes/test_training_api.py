@@ -2149,16 +2149,30 @@ def test_dataset_counts_and_checks_and_knows_a_reference_set():
         assert out["character"] is None
 
         char_id = _make_character(owner, "Grandad")
-        ref_id = _reference_set_of(server, char_id)
-        assert ref_id is not None
-        # A reference set alone is the character's.
-        r = owner.get("/training/dataset", params={"set_id": ref_id})
+        own_id = _reference_set_of(server, char_id)
+        assert own_id is not None
+        # The person's own hidden set alone is still filed under them, but it
+        # is not their reference: none is picked yet, so there is none.
+        r = owner.get("/training/dataset", params={"set_id": own_id})
         out = r.json()
         assert out["character_id"] == char_id
         assert out["character"]["name"] == "Grandad"
+        assert out["character"]["reference_set_id"] is None
+        assert out["character"]["reference_count"] == 0
+        assert out["character"]["child_set"] is None
+        # A picked reference is a linked set, wherever it sits.
+        ref_id = _make_picture_set(owner, "Grandad picks")
+        r = owner.put(f"/characters/{char_id}/reference-set", json={"set_id": ref_id})
+        assert r.status_code == 200, r.text
+        r = owner.get(
+            "/training/dataset", params={"set_id": ref_id, "character_id": char_id}
+        )
+        out = r.json()
+        assert out["character_id"] == char_id
         assert out["character"]["reference_set_id"] == ref_id
         assert out["character"]["reference_count"] == 3
         assert out["character"]["all_count"] == _PICTURES["count"]
+        assert out["character"]["child_set"] is None
         # The clips a clip recipe adds ride beside each count.
         assert (out["character"]["reference_clips"], out["character"]["all_clips"]) == (
             2,
@@ -2201,14 +2215,18 @@ def test_dataset_counts_and_checks_and_knows_a_reference_set():
         assert r.status_code == 200, r.text
         # A set under the person's reference set is theirs too.
         r = owner.post(
-            "/picture_sets", json={"name": "ref kid", "parent_set_id": ref_id}
+            "/picture_sets", json={"name": "ref kid", "parent_set_id": own_id}
         )
         ref_kid = r.json()["picture_set"]["id"]
         r = owner.get("/training/dataset", params={"set_id": ref_kid})
         assert r.json()["character_id"] == char_id
         assert r.json()["character"]["child_set"]["id"] == ref_kid
-        # The reference set itself is not a child set.
-        r = owner.get("/training/dataset", params={"set_id": ref_id})
+        # The person's own set and their linked reference are no child sets.
+        r = owner.get("/training/dataset", params={"set_id": own_id})
+        assert r.json()["character"]["child_set"] is None
+        r = owner.get(
+            "/training/dataset", params={"set_id": ref_id, "character_id": char_id}
+        )
         assert r.json()["character"]["child_set"] is None
         # A set under an ordinary set is a concept's: no character.
         r = owner.post("/picture_sets", json={"name": "Neon", "parent_set_id": set_id})
