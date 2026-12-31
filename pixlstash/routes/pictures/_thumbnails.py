@@ -35,6 +35,7 @@ from pixlstash.db_models import (
 )
 from pixlstash.pixl_logging import get_logger
 from pixlstash.routes._helpers import open_picture_for, picture_path_for
+from pixlstash.utils.service.filter_helpers import is_resource_scoped_request
 from pixlstash.scoring import (
     get_smart_score_penalised_tags_from_request,
 )
@@ -175,14 +176,17 @@ def register_routes(router, server):
     # server's library switch coordinator without exposing the storage itself.
     server._clear_thumbnail_runtime_cache = clear_thumbnail_runtime_cache
 
-    def picture_file_path(picture_id: int, request: Request) -> str:
-        """The picture's stored path, or 404.
+    def picture_file_path(picture_id: int, request: Request) -> tuple[str, str]:
+        """The picture's stored path and the path to read it at, or 404.
 
         Also 404 when the library refuses the path for *request*
         (``picture_path_for``): every bitmap these routes serve is cached under
         the stored path, so a refused source must not reach its cache either.
         A missing file inside the library still answers its path, so an
-        offline drive keeps its thumbnails.
+        offline drive keeps its thumbnails. The path is checked once here, for
+        the whole request. For the owner it is ``Vault.cached_bitmap_source``,
+        so these routes only compare times with it and read the original
+        through ``open_picture_for``, which checks it again.
         """
 
         def fetch(session: Session):
@@ -196,16 +200,22 @@ def register_routes(router, server):
             return pics[0].file_path if pics else None
 
         file_path = server.vault.db.run_immediate_read_task(fetch)
-        if not file_path or picture_path_for(server.vault, request, file_path) is None:
+        if not file_path:
+            source_path = None
+        elif is_resource_scoped_request(request):
+            source_path = picture_path_for(server.vault, request, file_path)
+        else:
+            source_path = server.vault.cached_bitmap_source(file_path)
+        if source_path is None:
             raise HTTPException(status_code=404, detail="Picture not found")
-        return file_path
+        return file_path, source_path
 
-    def video_file_path(picture_id: int, request: Request) -> str:
-        """The picture's stored path, or 404 when it is not a video."""
-        file_path = picture_file_path(picture_id, request)
+    def video_file_path(picture_id: int, request: Request) -> tuple[str, str]:
+        """:func:`picture_file_path`, or 404 when it is not a video."""
+        file_path, source_path = picture_file_path(picture_id, request)
         if not VideoUtils.is_video_file(file_path):
             raise HTTPException(status_code=404, detail="Picture is not a video")
-        return file_path
+        return file_path, source_path
 
     def generation_lock(
         locks: weakref.WeakValueDictionary[int, asyncio.Lock], picture_id: int
@@ -216,7 +226,7 @@ def register_routes(router, server):
             locks[picture_id] = lock
         return lock
 
-    def discard_stale_thumbnail(picture_id: int, file_path: str, thumb_path: str):
+    def discard_stale_thumbnail(picture_id: int, source_path: str, thumb_path: str):
         """Drop a cached thumbnail whose source file has been rewritten since.
 
         Checked for EVERY picture, not only reference-folder ones. A reference
@@ -229,11 +239,18 @@ def register_routes(router, server):
         back the pre-rotate bitmap, which is why a rotate used to paint the wrong
         way round and only correct itself on a second refresh.
 
+        Args:
+            picture_id: The picture, for the log.
+            source_path: Where its original is read, from :func:`picture_file_path`.
+            thumb_path: The cached bitmap.
+
         Returns:
             Whether the thumbnail was stale (and has now been discarded).
         """
-        source_path = server.vault.library_picture_path(file_path)
-        if not source_path or not os.path.exists(source_path):
+        # A picture whose folder is not here keeps its bitmap, unasked.
+        if server.vault.in_missing_reference_folder(source_path) or not (
+            os.path.exists(source_path)
+        ):
             return False
         try:
             if os.path.getmtime(source_path) <= os.path.getmtime(thumb_path):
@@ -267,7 +284,7 @@ def register_routes(router, server):
         vault = server.vault
         generation = getattr(server, "library_generation", 0)
 
-        file_path = picture_file_path(id, request)
+        file_path, source_path = picture_file_path(id, request)
 
         # Where the bitmap belongs, kept for the in-lock re-check below: a
         # concurrent request that generated it while this one waited writes
@@ -277,7 +294,7 @@ def register_routes(router, server):
         thumb_path = ImageUtils.get_thumbnail_path(vault.image_root, file_path)
         existing = ImageUtils.find_thumbnail(vault.image_root, file_path)
         if existing:
-            if not discard_stale_thumbnail(id, file_path, existing):
+            if not discard_stale_thumbnail(id, source_path, existing):
                 elapsed_ms = (
                     datetime.now(timezone.utc) - started_at
                 ).total_seconds() * 1000.0
@@ -299,7 +316,7 @@ def register_routes(router, server):
             if thumb_path and os.path.exists(thumb_path):
                 # Re-check staleness inside the lock: another request may have
                 # regenerated it while this one waited.
-                if not discard_stale_thumbnail(id, file_path, thumb_path):
+                if not discard_stale_thumbnail(id, source_path, thumb_path):
                     elapsed_ms = (
                         datetime.now(timezone.utc) - started_at
                     ).total_seconds() * 1000.0
@@ -428,7 +445,7 @@ def register_routes(router, server):
     async def get_storyboard(request: Request, id: int):
         vault = server.vault
         generation = getattr(server, "library_generation", 0)
-        file_path = video_file_path(id, request)
+        file_path, source_path = video_file_path(id, request)
         cached = ImageUtils.derived_media_path(
             vault.image_root, file_path, "storyboard"
         )
@@ -437,7 +454,7 @@ def register_routes(router, server):
             return bool(
                 cached
                 and os.path.isfile(cached)
-                and not discard_stale_thumbnail(id, file_path, cached)
+                and not discard_stale_thumbnail(id, source_path, cached)
             )
 
         if fresh_cache():
@@ -510,13 +527,13 @@ def register_routes(router, server):
             )
         vault = server.vault
         generation = getattr(server, "library_generation", 0)
-        file_path = video_file_path(id, request)
+        file_path, source_path = video_file_path(id, request)
         cached = ImageUtils.derived_media_path(vault.image_root, file_path, "waveform")
 
         def read_cached() -> Optional[dict]:
             if not cached or not os.path.isfile(cached):
                 return None
-            if discard_stale_thumbnail(id, file_path, cached):
+            if discard_stale_thumbnail(id, source_path, cached):
                 return None
             try:
                 with open(cached, encoding="utf-8") as handle:
@@ -722,7 +739,7 @@ def register_routes(router, server):
     ) -> tuple[dict, Optional[str], dict]:
         """The copy status, plus the original's path and OpenCV facts for "none"."""
         vault = server.vault
-        file_path = picture_file_path(picture_id, request)
+        file_path, source = picture_file_path(picture_id, request)
         if not VideoUtils.is_video_file(file_path):
             return _copy_answer("unavailable"), None, {}
         if not ffmpeg_executable():
@@ -734,7 +751,6 @@ def register_routes(router, server):
         answer = job_answer((vault.image_root, picture_id))
         if answer is not None:
             return answer, None, {}
-        source = vault.library_picture_path(file_path)
         if fresh_copy(vault, picture_id, source):
             return _copy_answer("ready"), None, {}
         try:
@@ -829,7 +845,7 @@ def register_routes(router, server):
             )
             raise HTTPException(status_code=403, detail=VIDEO_WATERMARK_REFUSAL)
         vault = server.vault
-        source = vault.library_picture_path(video_file_path(id, request))
+        _, source = video_file_path(id, request)
         with copy_jobs_lock:
             job = copy_jobs.get((vault.image_root, id))
             preparing = job is not None and not job.future.done()
