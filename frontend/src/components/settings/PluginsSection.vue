@@ -478,7 +478,7 @@ onBeforeUnmount(() => {
 <style scoped>
 .pl-checked {
   font-size: var(--text-xs);
-  color: rgba(var(--v-theme-on-surface), 0.65);
+  color: rgba(var(--v-theme-on-surface), var(--opacity-text-secondary));
 }
 
 .pl-tools {
@@ -540,7 +540,7 @@ onBeforeUnmount(() => {
 .pl-row__by,
 .pl-row__summary {
   font-size: var(--text-xs);
-  color: rgba(var(--v-theme-on-surface), 0.65);
+  color: rgba(var(--v-theme-on-surface), var(--opacity-text-secondary));
   line-height: var(--leading-snug);
 }
 
