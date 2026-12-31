@@ -529,6 +529,14 @@ Add/remove user tags; bulk clear; confirm or reject model-predicted tags (`TagPr
 
 **The label ledger in bulk (#2675).** `GET /tag_predictions/labels` pages through every `TagPrediction` row carrying a POS or NEG verdict (`tag_prediction_service.list_labels`), so a tool that trains or evaluates a tagger reads the verdicts from the library instead of keeping its own copy. It filters on `tag`, `label_source` (default `human`), `label_state` and `labeled_since`, leaves out pictures on the Scrapheap, and orders by prediction id. `OWNER_ONLY`, and on `READ_BLOCKED_GET_PATHS`. Read-only. Contract: `docs/integration_architecture.md` §2.8. Tests: `tests/test_tag_predictions_api.py`.
 
+**Reopening a tag suggestion.** A reopened answer takes back the tag change and the label it wrote. One
+picture can sit on several cards of the same tag, because two tagged pictures often share their nearest
+untagged picture. So `tag_suggestion_service._reverse_review` first looks for another answered card that gave the
+picture the same label (`_same_answer`). While one stands, the tag and the label stay, and that card takes over
+the source of the removed row. A tag that a person or the tagger put on the picture between the scan and the
+answer is not told apart from the answer's own, so undoing the last answer removes it. Tests:
+`tests/test_reviews_api.py`.
+
 ### `projects.py`, `picture_sets.py`, `stacks.py`
 Standard CRUD; set/stack membership management; stack reordering.
 

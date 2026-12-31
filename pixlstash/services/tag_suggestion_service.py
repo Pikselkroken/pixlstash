@@ -429,12 +429,44 @@ def accept_suggestion(
     return vault.db.run_task(_accept)
 
 
+def _same_answer(
+    session: Session, suggestion: TagSuggestion, picture_id: int, present: bool
+) -> TagSuggestion | None:
+    """Return another answered card that gave this picture the same label, if any.
+
+    One picture can sit on several cards of a tag: two tagged pictures often have the
+    same untagged picture as their nearest twin. Every card counts that still stands
+    and wrote ``present`` on ``picture_id``, as its suspect or as its twin. A control
+    wrote no label, and a dismissal left the tag as it was, so neither counts.
+    """
+    as_suspect, as_twin = ("add", "remove") if present else ("remove", "add")
+    cards = session.exec(
+        select(TagSuggestion).where(
+            or_(
+                (TagSuggestion.picture_id == picture_id)
+                & (TagSuggestion.direction == as_suspect)
+                & TagSuggestion.status.in_(("ACCEPTED", "SWAPPED")),
+                (TagSuggestion.twin_picture_id == picture_id)
+                & (TagSuggestion.direction == as_twin)
+                & TagSuggestion.status.in_(("TWIN_FIXED", "SWAPPED")),
+            ),
+            TagSuggestion.id != suggestion.id,
+            TagSuggestion.control_state.is_(None),
+        )
+    ).all()
+    # Compared here, not in the query: without ANALYZE statistics SQLite would read
+    # every card of the tag instead of the few that name this picture.
+    return next((card for card in cards if card.tag == suggestion.tag), None)
+
+
 def _reverse_review(session: Session, suggestion: TagSuggestion) -> None:
     """Undo a reviewed suggestion's label change and set it back to PENDING (no commit).
 
     ACCEPTED touched the suspect; TWIN_FIXED touched the twin; SWAPPED touched both;
     DISMISSED touched only the ledger. Each path also clears the human ledger entry the
     forward review wrote, so reopening is fully symmetric (no orphan POS/NEG left behind).
+    A picture keeps its label while another answered card gave it the same one
+    (:func:`_same_answer`); the last of those cards to be undone takes it back.
     SKIPPED wrote nothing anywhere, so it matches no branch and just re-pends.
 
     F9b: a PENDING/SKIPPED row that was re-parented over a prior decision
@@ -448,66 +480,21 @@ def _reverse_review(session: Session, suggestion: TagSuggestion) -> None:
     ``prior_*`` intact for a second reopen to peel.)
     """
     tag_value = suggestion.tag
+    # (picture, whether the answer gave it the tag) for each label to take back.
+    on_suspect = (suggestion.picture_id, suggestion.direction == "add")
+    on_twin = (suggestion.twin_picture_id, suggestion.direction == "remove")
+    written = []
     if suggestion.control_state is not None:
         # A control's verdict wrote no label (see accept/dismiss), so there is
         # nothing to reverse - and clearing the ledger here would destroy the
         # earlier human verdict the control was drawn for.
         pass
     elif suggestion.status == "ACCEPTED":
-        pic_id = suggestion.picture_id
-        existing = session.exec(
-            select(Tag).where(Tag.picture_id == pic_id, Tag.tag == tag_value)
-        ).first()
-        if suggestion.direction == "remove" and existing is None:
-            session.add(
-                Tag(
-                    picture_id=pic_id,
-                    tag=tag_value,
-                    source=suggestion.removed_tag_source,
-                )
-            )
-        elif suggestion.direction == "add" and existing is not None:
-            session.delete(existing)
-        clear_human_label(session, pic_id, tag_value)
-        session.flush()
-        recompute_anomaly_tag_uncertainty(session, pic_id)
+        written = [on_suspect]
     elif suggestion.status == "TWIN_FIXED" and suggestion.twin_picture_id:
-        twin_id = suggestion.twin_picture_id
-        existing = session.exec(
-            select(Tag).where(Tag.picture_id == twin_id, Tag.tag == tag_value)
-        ).first()
-        if suggestion.direction == "remove" and existing is not None:
-            session.delete(existing)
-        elif suggestion.direction == "add" and existing is None:
-            session.add(
-                Tag(
-                    picture_id=twin_id,
-                    tag=tag_value,
-                    source=suggestion.removed_tag_source,
-                )
-            )
-        clear_human_label(session, twin_id, tag_value)
-        session.flush()
-        recompute_anomaly_tag_uncertainty(session, twin_id)
+        written = [on_twin]
     elif suggestion.status == "SWAPPED" and suggestion.twin_picture_id:
-        # Reverse the swap: restore the originally-tagged image and re-clear the other.
-        # record=False so undoing doesn't write inverse labels; clear both ledgers.
-        tagged_id = (
-            suggestion.picture_id
-            if suggestion.direction == "remove"
-            else suggestion.twin_picture_id
-        )
-        untagged_id = (
-            suggestion.twin_picture_id
-            if suggestion.direction == "remove"
-            else suggestion.picture_id
-        )
-        _set_tag(
-            session, tagged_id, tag_value, True, record=False, suggestion=suggestion
-        )
-        _set_tag(session, untagged_id, tag_value, False, record=False)
-        clear_human_label(session, tagged_id, tag_value)
-        clear_human_label(session, untagged_id, tag_value)
+        written = [on_suspect, on_twin]
     elif suggestion.status == "DISMISSED":
         # Dismiss recorded a NEG (add) / POS (remove) on the suspect; clear it.
         clear_human_label(session, suggestion.picture_id, tag_value)
@@ -524,6 +511,21 @@ def _reverse_review(session: Session, suggestion: TagSuggestion) -> None:
         suggestion.prior_status = None
         suggestion.prior_reviewed_at = None
         return
+    for picture_id, present in written:
+        other = _same_answer(session, suggestion, picture_id, present)
+        if other is None:
+            clear_human_label(session, picture_id, tag_value)
+            _set_tag(
+                session,
+                picture_id,
+                tag_value,
+                not present,
+                record=False,
+                suggestion=suggestion,
+            )
+        elif not present and other.removed_tag_source is None:
+            # The last answer to be undone puts the row back, with its source.
+            other.removed_tag_source = suggestion.removed_tag_source
     suggestion.removed_tag_source = None
     suggestion.status = "PENDING"
     suggestion.reviewed_at = None
@@ -651,6 +653,9 @@ def _set_tag(
     ledger - ``present`` ⇒ POS, absent ⇒ NEG - so accepting/resolving a suggestion is
     durable supervision. Undo paths pass ``record=False`` and clear the ledger instead.
 
+    An undo also leaves a pending-retag sentinel in place, so a re-tag that was asked
+    for in the meantime still runs.
+
     When ``suggestion`` is given, a forward delete keeps the removed row's source on
     it, and an undo that puts the tag back restores that source.
     """
@@ -658,10 +663,12 @@ def _set_tag(
         select(Tag).where(Tag.picture_id == picture_id, Tag.tag == tag_value)
     ).first()
     if present and existing is None:
-        for t in session.exec(select(Tag).where(Tag.picture_id == picture_id)).all():
-            if is_tag_sentinel(t.tag):
-                session.delete(t)
         if record:
+            for t in session.exec(
+                select(Tag).where(Tag.picture_id == picture_id)
+            ).all():
+                if is_tag_sentinel(t.tag):
+                    session.delete(t)
             source = TAG_SOURCE_HUMAN
         else:
             source = suggestion.removed_tag_source if suggestion is not None else None
