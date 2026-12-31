@@ -468,13 +468,14 @@ class ResourceRestoreMixin:
                     raise RuntimeError("Schema upgrade failed; aborting restore.")
 
                 try:
-                    self._follow_live_files(upgraded_snapshot)
+                    taken_ids = self._follow_live_files(upgraded_snapshot)
                     report = self._restore_resource_from_snapshot(
                         upgraded_snapshot,
                         snapshot_id,
                         resource_type,
                         resource_id,
                         vault_root,
+                        taken_ids,
                         confirm_restore_dependencies=confirm_restore_dependencies,
                     )
                 finally:
@@ -560,14 +561,14 @@ class ResourceRestoreMixin:
 
                 total = RestoreReport(snapshot_id=snapshot_id, resource_type="batch")
                 try:
-                    self._follow_live_files(upgraded_snapshot)
+                    taken_ids = self._follow_live_files(upgraded_snapshot)
                     # Pre-flight: compute the union of parents referenced by
                     # any item in the batch but missing from live. Raise once
                     # for the whole batch if the caller hasn't confirmed -
                     # avoids the "restore item 1, fail on item 2, leave
                     # partial state" trap.
                     union_candidates = self._collect_batch_candidate_parents(
-                        upgraded_snapshot, resources, vault_root
+                        upgraded_snapshot, resources, vault_root, taken_ids
                     )
                     batch_missing = self._vault.db.run_immediate_read_task(
                         lambda session: self._find_missing_parent_ids(
@@ -605,6 +606,7 @@ class ResourceRestoreMixin:
                                 rtype,
                                 rid,
                                 vault_root,
+                                taken_ids,
                                 restored_set_ids=batch_missing.get("picture_sets", ()),
                             )
                             total.missing_files_count += sub.missing_files_count
@@ -655,6 +657,7 @@ class ResourceRestoreMixin:
         resource_type: str,
         resource_id: int,
         vault_root: str,
+        taken_ids: set[int],
         confirm_restore_dependencies: bool = False,
         restored_set_ids: Collection[int] = (),
     ) -> RestoreReport:
@@ -666,6 +669,8 @@ class ResourceRestoreMixin:
             resource_type: Resource type string.
             resource_id: Primary key.
             vault_root: Vault root directory for file existence checks.
+            taken_ids: Pictures whose file is another's now
+                (:meth:`_follow_live_files`); they count as missing.
             restored_set_ids: Sets a batch restored from this snapshot before
                 this item; their locks do not refuse it.
 
@@ -720,7 +725,9 @@ class ResourceRestoreMixin:
                             resolved = ImageUtils.resolve_picture_path(
                                 vault_root, pic.file_path
                             )
-                            if picture_file_is_gone(resolved, roots, mounts):
+                            if pid in taken_ids or picture_file_is_gone(
+                                resolved, roots, mounts
+                            ):
                                 report.missing_files_count += 1
                                 logger.info(
                                     "RestoreService: skipping picture id=%d "
@@ -833,6 +840,7 @@ class ResourceRestoreMixin:
         upgraded_snapshot: str,
         resources: list[dict],
         vault_root: str,
+        taken_ids: set[int],
     ) -> dict[str, list[dict]]:
         """Open the snapshot once and union the candidate parents from
         every item in the batch.
@@ -843,6 +851,7 @@ class ResourceRestoreMixin:
             vault_root: Vault image root (used to skip pictures whose
                 file is missing on disk - those will be dropped by the
                 per-item restore, so their FK refs don't matter).
+            taken_ids: Pictures whose file is another's now, skipped likewise.
 
         Returns:
             ``{"characters": [{...}, ...], "picture_sets": [...],
@@ -895,7 +904,9 @@ class ResourceRestoreMixin:
                                 resolved = ImageUtils.resolve_picture_path(
                                     vault_root, pic.file_path
                                 )
-                                if picture_file_is_gone(resolved, roots, mounts):
+                                if pid in taken_ids or picture_file_is_gone(
+                                    resolved, roots, mounts
+                                ):
                                     continue
                             except Exception as exc:
                                 logger.debug(
@@ -1373,6 +1384,7 @@ class ResourceRestoreMixin:
                     detail_bbox=face.detail_bbox,
                     features=face.features,
                     model_pack=face.model_pack,
+                    frame_ms=face.frame_ms,
                 )
             )
             count += 1

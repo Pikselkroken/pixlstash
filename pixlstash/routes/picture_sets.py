@@ -82,6 +82,7 @@ from pixlstash.scoring import (
 )
 from pixlstash.utils.http_cache import conditional_file_response
 from pixlstash.utils.image_processing.orientation import exif_transposed
+from pixlstash.utils.image_processing.transparency import opaque_rgb
 from pixlstash.utils.service.scope_table import scope_id_subquery
 from pixlstash.utils.service.smart_set_refresher import (
     refresh_smart_sets,
@@ -1190,9 +1191,10 @@ def create_router(server) -> APIRouter:
         responses={200: {"content": {"image/png": {}}}},
     )
     def get_picture_set_thumbnail(id: int, request: Request):
-        # 20: a share link's collage leaves out a picture whose links lead outside
-        # the library.
-        thumbnail_cache_version = 20
+        # 24: a transparent picture is laid over white. (22 is the 16-bit grey
+        # fix's, #3924, and 23 the CMYK fix's, #4252; 20 left a picture whose
+        # links lead outside the library out of a share link's collage.)
+        thumbnail_cache_version = 24
         cache_dir = os.path.join(server.vault.image_root, "tmp", "set_thumbnails")
         os.makedirs(cache_dir, exist_ok=True)
         hidden_tags = _get_hidden_tags_from_request(server, request)
@@ -1318,7 +1320,9 @@ def create_router(server) -> APIRouter:
             file_path = path_map.get(picture_id)
             try:
                 with open_picture_for(server.vault, request, file_path) as picture_file:
-                    img = exif_transposed(Image.open(picture_file)).convert("RGB")
+                    img = opaque_rgb(
+                        exif_transposed(Image.open(picture_file)), source=file_path
+                    )
             except Exception as exc:
                 logger.warning(
                     "Set cover: picture id=%s (%s) could not be read: %s",
