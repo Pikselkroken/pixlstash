@@ -643,3 +643,14 @@ def test_a_rented_run_keeps_its_caption_dropout_on_a_small_card(monkeypatch):
         "value": 0.05,
         "source": "subject",
     }
+
+
+def test_a_rent_answered_without_a_real_id_is_refused(monkeypatch):
+    # bool is an int in Python: "new_contract": true is no instance.
+    monkeypatch.setattr(
+        vast_ai, "_call", lambda *a, **k: {"success": True, "new_contract": True}
+    )
+    with pytest.raises(vast_ai.VastRefused):
+        vast_ai.create_instance(
+            "test-key", 1, disk_gb=80, onstart="echo", label="test-label"
+        )

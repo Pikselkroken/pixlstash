@@ -161,6 +161,7 @@ def create_router(server) -> APIRouter:
                         turn=needs_transpose,
                         watermark=wm_bytes,
                         cache_path=cache_path,
+                        source=pic.file_path,
                     )
                 if strip:
                     # A ValueError (a file that cannot be walked) falls to
