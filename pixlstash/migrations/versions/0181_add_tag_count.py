@@ -16,8 +16,8 @@ The table is filled from the existing rows once. A migration that rebuilds
 ``tag`` or ``picture`` drops these triggers with the table and has to create
 them again.
 
-Revision ID: 0177_add_tag_count
-Revises: 0176_add_character_reference_centre
+Revision ID: 0181_add_tag_count
+Revises: 0180_merge_reference_sets_and_face_frame_time
 Create Date: 2026-12-11
 """
 
@@ -27,8 +27,8 @@ import sqlalchemy as sa
 from alembic import op
 
 # revision identifiers, used by Alembic.
-revision: str = "0177_add_tag_count"
-down_revision: Union[str, None] = "0176_add_character_reference_centre"
+revision: str = "0181_add_tag_count"
+down_revision: Union[str, None] = "0180_merge_reference_sets_and_face_frame_time"
 branch_labels: Union[str, Sequence[str], None] = None
 depends_on: Union[str, Sequence[str], None] = None
 

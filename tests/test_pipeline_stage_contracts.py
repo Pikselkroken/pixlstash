@@ -539,7 +539,7 @@ def test_a_video_frame_below_the_minimum_dimension_never_reaches_the_detector(
     """
     detector = _RecordingDetector()
     task = _clip_task(
-        tmp_path, [(0, np.zeros((512, 1, 3), dtype=np.uint8))], detector=detector
+        tmp_path, [(0, 0.0, np.zeros((512, 1, 3), dtype=np.uint8))], detector=detector
     )
     pic = SimpleNamespace(id=1, file_path="clip.mp4", description="tiny clip")
 
@@ -554,7 +554,7 @@ def test_a_normal_video_frame_still_reaches_the_detector(tmp_path):
     """The positive control: the guard must not swallow a usable frame."""
     detector = _RecordingDetector()
     task = _clip_task(
-        tmp_path, [(0, np.zeros((64, 64, 3), dtype=np.uint8))], detector=detector
+        tmp_path, [(0, 0.0, np.zeros((64, 64, 3), dtype=np.uint8))], detector=detector
     )
     pic = SimpleNamespace(id=3, file_path="clip.mp4", description="ordinary clip")
 
@@ -576,7 +576,7 @@ def _clip_with_failing_runner(tmp_path, monkeypatch, exc, picture_id):
     monkeypatch.setattr(
         "pixlstash.tasks.face_extraction_task.BatchedFaceRunner", _FailingRunner
     )
-    task = _clip_task(tmp_path, [(0, np.zeros((64, 64, 3), dtype=np.uint8))])
+    task = _clip_task(tmp_path, [(0, 0.0, np.zeros((64, 64, 3), dtype=np.uint8))])
     pic = SimpleNamespace(id=picture_id, file_path="clip.mp4", description="clip")
     return task, pic
 
@@ -727,7 +727,7 @@ def test_an_animated_gif_takes_the_video_face_path(tmp_path):
 
     task._preload_images()
     frames, _inv_scale = task._preloaded_images[str(tmp_path / "anim.gif")]
-    assert [index for index, _frame in frames] == [0, 1, 2]
+    assert [index for index, _frame_ms, _frame in frames] == [0, 1, 2]
     task._extract_features([pic])
     assert detector.seen == [(64, 64, 3)] * 3
 

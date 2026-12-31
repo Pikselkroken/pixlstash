@@ -24,6 +24,7 @@ Migration 0155 holds the SQL; a later migration adding an edge copies it.
 ``guest_score.picture_id`` is a declared foreign key from an ``IDENTITY``
 table, which carries no ``library_id``, so it has none. References kept in plain columns rather than declared
 foreign keys (``character.thumbnail_picture_id``,
+``character.reference_set_link_id``, ``character.reference_cluster_set_id``,
 ``character_reference_member.picture_id``, ``studio_favourite.item_id``,
 ``adapter_attachment.entity_id``, ``library_settings.similarity_character``,
 ``picture_move.picture_id``, ``external_move_review.picture_id``, id lists in
