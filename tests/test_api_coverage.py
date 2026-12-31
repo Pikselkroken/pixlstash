@@ -65,7 +65,7 @@ def _patch_twice_on_one_loop(server, client, path, first, second, first_held):
             cookies={"session_id": client.cookies.get("session_id")},
         ) as loop_client:
             earlier = asyncio.ensure_future(loop_client.patch(path, json=first))
-            while not first_held.is_set() and not earlier.done():
+            while not first_held.is_set() and not earlier.done():  # noqa: ASYNC110 - set from a thread
                 await asyncio.sleep(0.01)
             later = await loop_client.patch(path, json=second)
             return await earlier, later
