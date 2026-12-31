@@ -2995,9 +2995,9 @@ def test_an_a1111_picture_handed_back_by_0178_is_read_again(store):
     store.vault.run_task(filed_before_and_handed_back)
     MissingComfyUIExtractionFinder(
         database=store.vault,
-        image_root=store.image_root,
         hub=store.hub,
         library_uuid=LIBRARY,
+        resolve_source=joined_picture_path(store.image_root),
     ).find_task()._run_task()
 
     picture = read_picture(store, picture_id)
