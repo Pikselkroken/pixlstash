@@ -23,6 +23,7 @@ import threading
 import time
 import uuid
 from collections.abc import Callable
+from contextlib import ExitStack
 from datetime import datetime, timezone
 from urllib.parse import urlsplit
 
@@ -46,6 +47,7 @@ from pixlstash.db_models import (
     TAG_PENDING_SENTINEL,
 )
 from pixlstash.event_types import EventType
+from pixlstash.hub.registry import LibraryError, LibraryNotFoundError
 from pixlstash.services.set_lock_service import locked_picture_ids
 from pixlstash.resources import comfyui_tenant
 from pixlstash.resources.arbiter import arbiter
@@ -129,6 +131,9 @@ _queue_cleared = 0
 # ``executing`` and ``progress`` messages to the client the prompt names, so
 # naming this one is how ``_listen_for_progress`` hears them.
 RUN_CLIENT_ID = f"pixlstash-{uuid.uuid4().hex[:12]}"
+# How long a finished run waits to open its own library while a library switch,
+# or a move of pictures between libraries, is going.
+ORIGIN_LIBRARY_WAIT_S = 600
 # What a run that says nothing about itself is called in the Tasks tab.
 RUN_LABEL_FALLBACK = "ComfyUI"
 # How long the listener waits for a message before asking whether any run is
@@ -2369,13 +2374,23 @@ def _process_comfyui_outputs(
     (``_describe_execution_event``), and ``stopped`` is true for a run that was
     interrupted or taken off ComfyUI's queue (``ComfyUIRunStopped``).
 
+    The outputs go into the library the run was started in
+    (*origin_library_uuid*), whichever is open when they arrive. One that was
+    switched away is opened beside the active library for as long as the import
+    takes (``LibrarySwitchService.open_other_library``): it reaches no tab, so
+    only the kept outcome says how the run ended. *origin_generation* is that
+    library's opening at the start. After any other opening, picture ids a
+    PixlStash saver node reports are not used: the node uploads into whichever
+    library is open, and an id names another picture there.
+
     A run that did not fail ends with a ``PLUGIN_PROGRESS`` ``completed`` event
     (``_emit_comfyui_completed_progress``), after the import event and also
     when every output was a duplicate. The run's row in the Tasks tab is
     ``live_runs``, which ``record_run_outcome`` takes it out of just before
     either event; the event is what makes a tab read them again at once.
     """
-    lease = None
+    # What keeps the run's library open: a read lease, or its own opening.
+    origin_hold = ExitStack()
     pinned_server = None
     started = datetime.now(timezone.utc)
     sampler = None
@@ -2488,21 +2503,45 @@ def _process_comfyui_outputs(
         return f"{name} ran out of GPU memory."
 
     def acquire_origin():
+        """``(lease, server)`` when the run's library is the open one, else
+        ``(None, None)``."""
         coordinator = getattr(server, "library_coordinator", None)
         if coordinator is None:
             return None, server
         candidate = coordinator.acquire_read()
         if candidate is None:
             return None, None
-        if (
-            origin_generation is not None and candidate.generation != origin_generation
-        ) or (
-            origin_library_uuid is not None
-            and candidate.library_uuid != origin_library_uuid
-        ):
+        if origin_library_uuid not in (None, candidate.library_uuid):
             coordinator.release_read(candidate)
             return None, None
         return candidate, PinnedVaultServer(server, candidate.vault)
+
+    def hold_origin():
+        """``acquire_origin``, kept until the run is over. A library that is no
+        longer the open one is opened beside it, and has no lease.
+
+        Raises ``LibraryError`` when it cannot be: detached, on a drive that is
+        gone, or held longer than ``ORIGIN_LIBRARY_WAIT_S``.
+        """
+        lease, origin = acquire_origin()
+        if origin is None:
+            if origin_library_uuid is None:
+                raise LibraryNotFoundError("The run does not say which it was.")
+            try:
+                _library, vault = origin_hold.enter_context(
+                    server.library_switch.open_other_library(
+                        origin_library_uuid, wait_s=ORIGIN_LIBRARY_WAIT_S
+                    )
+                )
+                return None, PinnedVaultServer(server, vault)
+            except LibraryError:
+                # The switch waited for may have been the one back to it.
+                lease, origin = acquire_origin()
+                if origin is None:
+                    raise
+        if lease is not None:
+            origin_hold.callback(server.library_coordinator.release_read, lease)
+        return lease, origin
 
     def emit_failure(
         message: str,
@@ -2613,18 +2652,49 @@ def _process_comfyui_outputs(
             if img_bytes:
                 entries.append((img_bytes, ext))
 
-        lease, pinned_server = acquire_origin()
-        if pinned_server is None:
-            logger.info(
-                "Discarding stale ComfyUI outputs for prompt %s after library change",
+        try:
+            lease, pinned_server = hold_origin()
+        except LibraryError as exc:
+            # *exc* can name the library's folder, which a remote owner is not
+            # shown (``GET /libraries``), so only the log has it.
+            logger.error(
+                "%d output(s) of ComfyUI prompt %s are not imported: another "
+                "library is open and the run's own (%s) could not be opened: %s",
+                len(entries),
                 prompt_id,
+                origin_library_uuid,
+                exc,
             )
             record_run_outcome(
                 prompt_id,
                 "failed",
-                message="The library changed before this run's outputs were imported",
+                message=(
+                    "The library changed before this run's pictures were added, "
+                    "and its own library could not be opened to add them. The "
+                    "server log says why."
+                ),
             )
             return
+        beside = lease is None and pinned_server is not server
+        detail_left_out = False
+        if pixlstash_ids and (
+            beside
+            or (lease is not None and origin_generation not in (None, lease.generation))
+        ):
+            logger.warning(
+                "The PixlStash saver of prompt %s reported pictures %s, which are "
+                "not used: the library was switched during the run, so they may "
+                "be another library's.",
+                prompt_id,
+                pixlstash_ids,
+            )
+            pixlstash_ids = None
+            if not entries:
+                emit_failure(
+                    "The library changed during this run, so PixlStash cannot "
+                    "tell which pictures its PixlStash save node added."
+                )
+                return
 
         output_dir: str | None = None
         ref_folder_id: int | None = None
@@ -2692,9 +2762,24 @@ def _process_comfyui_outputs(
             )
             _copy_set_and_project_assignments(pinned_server, source_picture_id, new_ids)
             if skin_detail and not hold and source_picture_id is not None:
-                skin_detail_service.then_on_outputs(
-                    server, pinned_server, source_picture_id, list(new_ids), skin_detail
-                )
+                # It draws on the open library's pictures, which these are not
+                # when their own was opened beside it.
+                if beside:
+                    detail_left_out = True
+                    logger.warning(
+                        "The skin detail is not applied again to outputs %s of "
+                        "prompt %s: their library is not the open one",
+                        new_ids,
+                        prompt_id,
+                    )
+                else:
+                    skin_detail_service.then_on_outputs(
+                        server,
+                        pinned_server,
+                        source_picture_id,
+                        list(new_ids),
+                        skin_detail,
+                    )
         if new_ids and view_context:
             _assign_pictures_to_view_context(
                 pinned_server,
@@ -2759,6 +2844,11 @@ def _process_comfyui_outputs(
         notices = [_duplicates_notice(len(new_ids), len(held))] if held else []
         if unsupported:
             notices.append(_unsupported_notice(unsupported))
+        if detail_left_out:
+            notices.append(
+                "The skin detail was not applied again, because another library "
+                "was open."
+            )
         notice = " ".join(notices) or None
         if failed is not None:
             emit_failure(failed[0], code=failed[1], picture_ids=new_ids)
@@ -2785,8 +2875,7 @@ def _process_comfyui_outputs(
         # Every ending releases the lease: a leaked one keeps the card from
         # every other heavy tenant for the rest of the session.
         settle_vram("failed")
-        if lease is not None:
-            server.library_coordinator.release_read(lease)
+        origin_hold.close()
 
 
 def _is_vram_oom_text(text: str) -> bool:

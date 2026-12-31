@@ -699,7 +699,9 @@ Stack placement for these graphs therefore does **not** come from `build_stack_f
 | Finished, nothing to import | `_process_comfyui_outputs` | what ComfyUI dropped at validation (`rejected`), else `ComfyUI finished without outputs.` | false |
 | Finished, and every file it saved is of a kind no library holds (not in `SUPPORTED_MEDIA_EXTS`: an EXR from `SaveImageAdvanced`) | `_process_comfyui_outputs`, before any download | `PixlStash cannot import .exr files. ...`, with where the files are. Beside a picture that was imported, the run completed and the same sentence is its `notice` | false |
 | Refused at validation (`POST /prompt` answers 400) | `_submit_comfyui_prompt`, before any prompt id exists | no event: the run route answers 502 with `format_prompt_rejection`'s sentence, or, when earlier runs of the batch were queued, `status: "partial"` with it in `error` | - |
-| The library was switched away before the outputs were imported | `_process_comfyui_outputs` | no event (the tabs are on another library): only the kept outcome, `The library changed before this run's outputs were imported` | false |
+| The library was switched away before the outputs were imported, and could not be opened again | `_process_comfyui_outputs` | no event (the tabs are on another library): only the kept outcome, `The library changed before this run's pictures were added, and its own library could not be opened to add them. ...`. The reason is in the log only, because it can name the library's folder | false |
+
+**A run's pictures go into the library it was started in**, whichever is open when they are ready: a Comfy Cloud run was paid for, and another library is no reason to lose it. `_process_comfyui_outputs` compares the library's uuid, not its generation, so a library that was left and opened again still gets them. One that is not open is opened beside the active one for the import (`open_other_library`, "Moving pictures to another library"), after the files are downloaded, and waits up to `ORIGIN_LIBRARY_WAIT_S` for a switch or a move that is going. Its pictures raise no event, since no tab shows that library. Two things are not carried across a switch: picture ids a PixlStash saver node reports (the node uploads into whichever library is open, so after any switch an id can name another picture), and the repeated skin detail, which draws in the open library only and leaves a notice.
 
 The exception's text is cut at `MAX_FAILURE_REASON` (300 characters): a state_dict size mismatch runs to kilobytes, and the sentence is drawn on a card and spoken as part of its name. **PixlStash's own Abort is noticed at once**: `_comfyui_abort` bumps `_queue_cleared` once ComfyUI has cleared its queue (not when the clear was refused or never arrived), and every poller asks the queue on its next pass instead of at its next thirty-second check, so the runs Abort took off the queue are said to have stopped before the owner starts the next one. `ComfyUIRunStopped` (a `RuntimeError`) is what the wait raises for the two stopped endings, and `stopped: true` is how the event tells a run somebody stopped from one a node failed in. The event also carries `workflow_id`, the workflow the run was of (manual or automatic; `run_workflow_id` is only the manual one, for filing pictures), so the failure is shown on that workflow. **Every ending is also kept in memory** (`record_run_outcome`, the newest `MAX_RUN_OUTCOMES` = 500, lost on restart): `running` from the moment `_submit_every` queues the prompt, then `completed` with the picture ids it added, or `failed` with the message. A run still going is the last to be dropped, and each outcome keeps the `library_uuid` it was queued under. `GET /workflows/runs/{prompt_id}` (owner-only, and under the workflow reads' transport rule, `ensure_secure_when_required`) reads it and answers 404 for a prompt nobody queued here and for a run of another library, whose picture ids would name other pictures; it exists because the MCP server is another process and hears no WebSocket event.
 
@@ -6617,9 +6619,11 @@ switch's candidate:
   which are shared with the active library's running tasks. A vault that can
   never run workers skips that release.
 - **It holds the switch lock for as long as it is open.** A switch, or a second
-  move, is refused with 409 rather than opening the same database twice. The
-  request also holds an active-library lease like any other, so a switch cannot
-  retire the source half way through. The lock is the switch's own, so the
+  move, is refused with 409 rather than opening the same database twice. A
+  finished ComfyUI run whose library was switched away opens it the same way,
+  and passes `wait_s` to wait for the lock, since no request is waiting on it. A
+  move's request also holds an active-library lease like any other, so a switch
+  cannot retire the source half way through. The lock is the switch's own, so the
   promotion that ends a first import is refused too while a move runs, and
   reports that the library could not be finished; a library still on its first
   import is never a target, but it can be the source.
