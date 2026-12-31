@@ -17,9 +17,9 @@ outer rule inside the trigger too.
 Pictures from before this migration have no row, and need none: no copy is
 older than the table.
 
-Revision ID: 0177_add_picture_change_journal
-Revises: 0176_add_character_reference_centre
-Create Date: 2026-12-29
+Revision ID: 0180_add_picture_change_journal
+Revises: 0179_add_face_frame_ms
+Create Date: 2026-12-30
 """
 
 from typing import Sequence, Union
@@ -28,8 +28,8 @@ import sqlalchemy as sa
 from alembic import op
 
 # revision identifiers, used by Alembic.
-revision: str = "0177_add_picture_change_journal"
-down_revision: Union[str, None] = "0176_add_character_reference_centre"
+revision: str = "0180_add_picture_change_journal"
+down_revision: Union[str, None] = "0179_add_face_frame_ms"
 branch_labels: Union[str, Sequence[str], None] = None
 depends_on: Union[str, Sequence[str], None] = None
 

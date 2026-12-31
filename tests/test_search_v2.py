@@ -244,7 +244,7 @@ def new_library(path):
 
 def new_journal(engine):
     journal = importlib.import_module(
-        "pixlstash.migrations.versions.0177_add_picture_change_journal"
+        "pixlstash.migrations.versions.0180_add_picture_change_journal"
     )
     with engine.begin() as connection:
         with Operations.context(MigrationContext.configure(connection)):
