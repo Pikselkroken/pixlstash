@@ -226,16 +226,19 @@ def lexically_within(path: str, bases: "Iterable[str]") -> bool:
     if not path:
         return False
     target = os.path.normcase(os.path.normpath(path))
-    for base in bases:
-        if not base:
-            continue
-        for spelling in {os.path.normpath(base), real_path(base)}:
-            root = os.path.normcase(spelling)
-            if not root.endswith(os.sep):
-                root += os.sep
-            if target + os.sep == root or target.startswith(root):
-                return True
-    return False
+    bases = [base for base in bases if base]
+
+    def under(spelling: str) -> bool:
+        root = os.path.normcase(spelling)
+        if not root.endswith(os.sep):
+            root += os.sep
+        return target + os.sep == root or target.startswith(root)
+
+    # Every spelling first, then the resolved forms: resolving reads the disk,
+    # and a path of another computer can take milliseconds to ask about.
+    return any(under(os.path.normpath(base)) for base in bases) or any(
+        under(real_path(base)) for base in bases
+    )
 
 
 def require_regular_file(path: str) -> None:

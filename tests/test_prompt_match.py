@@ -1,5 +1,6 @@
 """Prompt match: the method, the finder, the task, and where the verdict is served."""
 
+import logging
 import tempfile
 from types import SimpleNamespace
 import zlib
@@ -258,6 +259,20 @@ def test_task_scores_the_batch_and_the_metadata_serves_the_verdict(
     assert verdict("off") == (0.0, False)
     assert verdict("syntax_only") == (PROMPT_MATCH_FAILED, None)
     assert verdict("no_prompt") == (None, None)
+
+
+def test_a_prompt_that_cannot_be_scored_is_not_written_to_the_log(
+    server, pictures, caplog
+):
+    due = [Picture(id=pictures["syntax_only"])]
+    with caplog.at_level(logging.DEBUG, logger="pixlstash.tasks.prompt_match_task"):
+        PromptMatchTask(server.vault.db, FakeClip(), due)._run_task()
+
+    assert (
+        f"cannot score picture {pictures['syntax_only']} "
+        "(0 of 13 prompt characters left after cleaning"
+    ) in caplog.text
+    assert "lora:only" not in caplog.text
 
 
 def test_an_encoder_failure_stores_nothing_and_defers_the_batch(server, pictures):
