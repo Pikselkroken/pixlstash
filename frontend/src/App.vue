@@ -595,6 +595,18 @@ watch(
   },
 );
 
+// A shoot that ended was filed in its scene first: the card has new takes, and
+// one shoot less to draw.
+watch(
+  () => wsStore.wsPluginProgress,
+  (wrapped) => {
+    const payload = wrapped?.payload;
+    if (String(payload?.plugin || "").toLowerCase() !== "comfyui") return;
+    if (!["completed", "failed"].includes(payload.status)) return;
+    if (isStudioView.value) studioStore.refreshSoon();
+  },
+);
+
 /**
  * Open the settings dialog. `tab` deep-links to a nav entry (e.g. "scrapheap"
  * from the scrapheap header's "change" link); omitted callers land on Appearance.

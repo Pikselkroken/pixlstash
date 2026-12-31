@@ -11,8 +11,10 @@ tables of their own:
   ``character_id`` or null.
 * ``setting``: ``{weather, time, happening, light}``, what the location is
   doing in this scene.
-* ``runs``: the shoots still drawing, ``[{key, kind, from_picture_id}]``.
-  ``GET /studio/scenes/{id}`` files each one that has ended as takes.
+* ``runs``: the shoots still drawing, ``[{key, kind, from_picture_id}]``. One
+  that has ended is filed as takes (``services/studio_takes.py``) and keeps
+  how it ended under ``ended``, ``{status, message, picture_count}``, until
+  ``GET /studio/scenes/{id}`` has said it.
 
 Replace a JSON value, never mutate it in place: the column does not see it.
 

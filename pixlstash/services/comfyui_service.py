@@ -70,7 +70,7 @@ from pixlstash.services.comfyui_recipe_service import (
 from pixlstash.services.edit_copies import PinnedVaultServer
 from pixlstash.services.face_passes import pass_of
 from pixlstash.services.set_lock_service import drop_locked_set_ids
-from pixlstash.services import skin_detail_service
+from pixlstash.services import skin_detail_service, studio_takes
 from pixlstash.services import vram_history
 from pixlstash.stacking import place_at_stack_front
 from pixlstash.utils.image_processing.image_utils import ImageUtils
@@ -206,7 +206,7 @@ def record_run_outcome(
     library_uuid: str | None = None,
     code: str | None = None,
     run_id: str | None = None,
-) -> None:
+) -> dict:
     """Remember how a followed run stands: ``waiting`` (held for the GPU,
     keyed by its run id), ``running``, ``completed`` or ``failed``. In memory,
     the newest ``MAX_RUN_OUTCOMES``. *code* is ``vram_oom`` for a run that ran
@@ -221,6 +221,8 @@ def record_run_outcome(
     the runs on hearing of one never finds it still listed. It is also
     written to the run log (``on_run_ended``) before it is announced, so the
     Finished row a tab reads on hearing of it is there.
+
+    Returns the outcome, as ``run_outcome`` gives it.
     """
     with _run_outcomes_lock:
         outcome = _record_run_outcome_locked(
@@ -235,7 +237,7 @@ def record_run_outcome(
         )
     listener = _ending_listener
     if listener is None or status in ("running", "waiting"):
-        return
+        return outcome
     try:
         listener(outcome)
     except Exception:
@@ -247,6 +249,7 @@ def record_run_outcome(
             outcome.get("run_id") or prompt_id,
             status,
         )
+    return outcome
 
 
 def _record_run_outcome_locked(
@@ -1664,6 +1667,25 @@ def _emit_comfyui_failure_progress(
     )
 
 
+def _file_in_scene(server, outcome: dict) -> None:
+    """File a run that ended in the Studio scene it was shot for, if any.
+
+    Called before the ending is announced, so a Studio that reads its scenes on
+    hearing of it finds the takes.
+    """
+    try:
+        studio_takes.file_ended_run(server.vault, outcome)
+    except Exception:
+        # The pictures are in the library, and opening the scene files them
+        # for as long as the outcome is remembered: the run still ends.
+        logger.exception(
+            "Run %s ended %s, but could not be filed in its Studio scene. "
+            "Opening the scene files it, unless PixlStash restarts first.",
+            outcome["run_id"] or outcome["prompt_id"],
+            outcome["status"],
+        )
+
+
 def _emit_comfyui_completed_progress(
     server, prompt_id: str, workflow_id: str | None = None, notice: str | None = None
 ) -> None:
@@ -2512,7 +2534,7 @@ def _process_comfyui_outputs(
     ) -> None:
         """Say the run failed: on the library already pinned, else on the
         origin if it is still the current one."""
-        record_run_outcome(
+        outcome = record_run_outcome(
             prompt_id,
             "failed",
             message=message,
@@ -2530,6 +2552,7 @@ def _process_comfyui_outputs(
             )
             return
         try:
+            _file_in_scene(failure_server, outcome)
             _emit_comfyui_failure_progress(
                 failure_server,
                 prompt_id,
@@ -2764,7 +2787,10 @@ def _process_comfyui_outputs(
             emit_failure(failed[0], code=failed[1], picture_ids=new_ids)
             return
         settle_vram("completed")
-        record_run_outcome(prompt_id, "completed", message=notice, picture_ids=new_ids)
+        outcome = record_run_outcome(
+            prompt_id, "completed", message=notice, picture_ids=new_ids
+        )
+        _file_in_scene(pinned_server, outcome)
         _emit_comfyui_completed_progress(pinned_server, prompt_id, workflow_id, notice)
     except ComfyUIRunStopped as exc:
         settle_vram("aborted")

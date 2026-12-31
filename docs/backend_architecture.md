@@ -15964,14 +15964,16 @@ location, each person in an outfit and doing something, with props, taken as
 stills or video clips. Models in `db_models/studio.py`, routes in
 `routes/studio.py` (all `OWNER_ONLY`, and on the READ-token belt by the
 `/api/v1/studio/` prefix and `/api/v1/studio/overview`), the shot in
-`services/studio.py`, migration `0151_add_studio`. The routes run their database
-work through `services/studio_db.py` (`run_read`, `run_write`), with `server.vault`
+`services/studio.py`, the filing of what it made in `services/studio_takes.py`,
+migration `0151_add_studio`. The routes run their database work through
+`services/studio_db.py` (`run_read`, `run_write`), with `server.vault`
 resolved on each call so a library switch is seen. A scene PATCH's `camera` and
 `setting` change only the fields sent.
 
 - **What is stored.** `scene` keeps its cast, props, setting
   (`{weather, time, happening, light}`), camera (`{shot, view, hold}`) and the
-  shoots still drawing (`runs`) as JSON columns the editor replaces whole;
+  shoots still drawing, or ended and not yet told (`runs`), as JSON columns
+  the editor replaces whole;
   `project_id` is one project or none. `scene_take` is a picture a shoot
   made, a `still` or a `clip`, with the still a clip `from_picture_id`
   started from. Both go with their scene and their picture.
@@ -16057,10 +16059,15 @@ resolved on each call so a library switch is seen. A scene PATCH's `camera` and
   which the client sends as the run's `canvas`; the shot does not read them.
 - **The run** is `POST /workflows/run`, started by the client with the
   workflow the owner picked. Its run keys go to `POST
-  /studio/scenes/{id}/runs`, and `GET /studio/scenes/{id}` files each run that
-  has ended (`comfyui_service.run_outcome`) as takes and says how it ended in
-  `ended`. A run the server no longer knows (it restarted) ends as `lost`:
-  its pictures, if any, stay in the library without the scene.
+  /studio/scenes/{id}/runs`. When a run ends, `comfyui_service` files its
+  pictures as takes of the scene that follows it, before it announces the
+  ending (`studio_takes.file_ended_run`), so a shoot is filed whether or not
+  anybody has the scene open and a restart loses nothing of it. How it ended
+  stays on the run under `ended`, and the next `GET /studio/scenes/{id}` says
+  it once in `ended`. A run that ended before its key reached the scene is
+  filed by that read (`comfyui_service.run_outcome`). A run the server no
+  longer knows (it restarted while the run was drawing) ends as `lost`: its
+  pictures, if any, stay in the library without the scene.
 - **More angles of one location** (`services/location_angles.py`): new
   views of exactly the place in one of its pictures. Two built-in workflows
   do the drawing: *MiniMax H3 Location Shots* (image to video, 0.4 MP, 14

@@ -55,6 +55,15 @@ describe("a failed run reaches its workflow", () => {
     );
   });
 
+  // The Studio's cards count a scene's shoots and takes, and nothing else tells
+  // them that a run ended while the scene itself is closed.
+  it("reads the Studio's cards again when a run ends, well or not", () => {
+    const watcher = app.slice(app.indexOf("// A shoot that ended was filed"));
+    expect(watcher).toMatch(
+      /^[^\n]*\n[^\n]*\nwatch\(\s*\(\) => wsStore\.wsPluginProgress,[\s\S]{0,240}if \(!\["completed", "failed"\]\.includes\(payload\.status\)\) return;\s*if \(isStudioView\.value\) studioStore\.refreshSoon\(\);/,
+    );
+  });
+
   it("raises a part-queued batch's reason as a notice", () => {
     expect(app).toMatch(/function onRunStarted\(\{[^}]*error = ""[^}]*\}/);
     expect(app).toMatch(/if \(error\) \{\s*noticeStore\.error\(/);

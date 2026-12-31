@@ -36,14 +36,11 @@ from pixlstash.db_models.studio import (
     StudioItem,
 )
 from pixlstash.pixl_logging import get_logger
-from pixlstash.services import studio, studio_db
+from pixlstash.services import studio, studio_db, studio_takes
 from pixlstash.services.comfyui_service import run_outcome
 from pixlstash.services.workflow_composition import CanvasAspect, CanvasMegapixels
 
 logger = get_logger(__name__)
-
-# What a run that ended leaves the Studio to say; a running one stays.
-_ENDED = ("completed", "failed")
 
 
 class CastMember(BaseModel):
@@ -323,7 +320,11 @@ def create_router(server) -> APIRouter:
             "setting": scene.setting or {},
             "cast": scene.cast or [],
             "props": scene.props or [],
-            "runs": scene.runs or [],
+            # An ending not told yet is told by the next read of the scene.
+            "runs": [
+                {name: value for name, value in run.items() if name != "ended"}
+                for run in scene.runs or []
+            ],
             "takes": [
                 {
                     "picture_id": take.picture_id,
@@ -338,25 +339,34 @@ def create_router(server) -> APIRouter:
             "favourite": ("scene", scene.id) in _favourites(session),
         }
 
-    def _file_ended_runs(session: Session, scene: Scene, library_uuid) -> list[dict]:
-        """File each of the scene's runs that has ended as its takes.
+    def _outcome_of(run: dict, library_uuid) -> dict | None:
+        """What PixlStash knows of a scene's run; None once it has restarted,
+        and for a run of another library."""
+        outcome = run_outcome(run["key"])
+        started_in = (outcome or {}).get("library_uuid")
+        if started_in and started_in != library_uuid:
+            return None
+        return outcome
 
-        A run PixlStash no longer knows (it restarted) ends as ``lost``: its
-        pictures, if it made any, are in the library but not in the scene.
+    def _still_drawing(run: dict, library_uuid) -> bool:
+        outcome = _outcome_of(run, library_uuid)
+        return outcome is not None and outcome["status"] not in studio_takes.ENDED
+
+    def _tell_ended_runs(session: Session, scene: Scene, library_uuid) -> list[dict]:
+        """How each of the scene's runs that has ended did, told once.
+
+        A run is filed as takes when it ends (``studio_takes``). One that ended
+        before the scene was given its key is filed here. A run PixlStash no
+        longer knows (it restarted) ends as ``lost``: its pictures, if it made
+        any, are in the library but not in the scene.
         """
         still: list[dict] = []
         ended: list[dict] = []
-        # A picture is one take, however many runs or reads reach it.
-        filed = set(
-            session.exec(
-                select(SceneTake.picture_id).where(SceneTake.scene_id == scene.id)
-            ).all()
-        )
         for run in scene.runs or []:
-            outcome = run_outcome(run["key"])
-            started_in = (outcome or {}).get("library_uuid")
-            if outcome is not None and started_in and started_in != library_uuid:
-                outcome = None
+            if "ended" in run:
+                ended.append({"key": run["key"], **run["ended"]})
+                continue
+            outcome = _outcome_of(run, library_uuid)
             if outcome is None:
                 logger.warning(
                     "Scene %s's run %s is no longer followed; its takes, if any, "
@@ -366,36 +376,15 @@ def create_router(server) -> APIRouter:
                 )
                 ended.append({"key": run["key"], "status": "lost", "message": None})
                 continue
-            if outcome["status"] not in _ENDED:
+            if outcome["status"] not in studio_takes.ENDED:
                 still.append(run)
                 continue
-            ids = [
-                pid
-                for pid in dict.fromkeys(outcome.get("picture_ids") or [])
-                if pid not in filed and session.get(Picture, pid) is not None
-            ]
-            for pid in ids:
-                filed.add(pid)
-                session.add(
-                    SceneTake(
-                        scene_id=scene.id,
-                        picture_id=pid,
-                        kind=run.get("kind") or "still",
-                        from_picture_id=run.get("from_picture_id"),
-                    )
-                )
-            ended.append(
-                {
-                    "key": run["key"],
-                    "status": outcome["status"],
-                    "message": outcome.get("message"),
-                    "picture_count": len(ids),
-                }
-            )
-        if ended:
-            scene.runs = still
+            ending = studio_takes.file_run(session, scene, run, outcome)
+            ended.append({"key": run["key"], **ending})
             # New takes make it the scene shot last.
             scene.updated_at = datetime.now(timezone.utc)
+        if ended:
+            scene.runs = still
             session.add(scene)
             session.commit()
             session.refresh(scene)
@@ -422,6 +411,7 @@ def create_router(server) -> APIRouter:
         request: Request, project_id: Optional[str] = None, stills_only: bool = False
     ):
         scope = _parse_scope(project_id)
+        library_uuid = request.state.library_lease.library_uuid
 
         def fetch(session: Session):
             favourites = _favourites(session)
@@ -606,7 +596,9 @@ def create_router(server) -> APIRouter:
                         ],
                         "prop_ids": [p.get("set_id") for p in (s.props or [])],
                         "take_count": take_counts.get(s.id, 0),
-                        "running": len(s.runs or []),
+                        "running": sum(
+                            _still_drawing(run, library_uuid) for run in s.runs or []
+                        ),
                         "cover_picture_id": covers.get(s.id),
                         "cover_aspect": aspects.get(covers.get(s.id)),
                         "updated_at": s.updated_at,
@@ -665,11 +657,11 @@ def create_router(server) -> APIRouter:
         "/studio/scenes/{scene_id}",
         summary="One scene and its takes",
         description=(
-            "The scene, newest take first. Each of its shoots that has ended "
-            "since the last read is filed first: a finished run's pictures "
-            "become takes, and `ended` says how each run ended (`completed`, "
-            "`failed`, or `lost` when PixlStash restarted and no longer knows "
-            "it). `runs` are the shoots still drawing."
+            "The scene, newest take first. A shoot's pictures become takes "
+            "when it ends, and `ended` says once how each run that ended "
+            "since the last read did (`completed`, `failed`, or `lost` when "
+            "PixlStash restarted while it ran and no longer knows it). `runs` "
+            "are the shoots still drawing."
         ),
         response_model=SceneResponse,
     )
@@ -678,7 +670,7 @@ def create_router(server) -> APIRouter:
 
         def read(session: Session):
             scene = _scene(session, scene_id)
-            ended = _file_ended_runs(session, scene, library_uuid)
+            ended = _tell_ended_runs(session, scene, library_uuid)
             return _scene_body(session, scene, ended)
 
         return studio_db.run_write(server.vault, read)
@@ -829,8 +821,9 @@ def create_router(server) -> APIRouter:
         summary="Follow a scene's shoots",
         description=(
             "The runs `POST /workflows/run` started for this scene, by the "
-            "`run_id` (or `prompt_id`) it answered with. Reading the scene "
-            "then files each run's pictures as takes once it ends."
+            "`run_id` (or `prompt_id`) it answered with. Each run's pictures "
+            "are filed as takes when it ends. `runs` lists it until "
+            "`GET /studio/scenes/{scene_id}` has said how it ended."
         ),
         response_model=SceneResponse,
     )
