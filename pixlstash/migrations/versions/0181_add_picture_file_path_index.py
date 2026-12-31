@@ -8,8 +8,8 @@ table statistics would otherwise take ``ix_picture_deleted`` for that read.
 Schema-only and additive: no row is touched, and an older build still opens the
 library. Declared on the model too, so the create is guarded on the index name.
 
-Revision ID: 0177_add_picture_file_path_index
-Revises: 0176_add_character_reference_centre
+Revision ID: 0181_add_picture_file_path_index
+Revises: 0180_merge_reference_sets_and_face_frame_time
 Create Date: 2026-12-27
 """
 
@@ -19,8 +19,8 @@ import sqlalchemy as sa
 from alembic import op
 
 # revision identifiers, used by Alembic.
-revision: str = "0177_add_picture_file_path_index"
-down_revision: Union[str, None] = "0176_add_character_reference_centre"
+revision: str = "0181_add_picture_file_path_index"
+down_revision: Union[str, None] = "0180_merge_reference_sets_and_face_frame_time"
 branch_labels: Union[str, Sequence[str], None] = None
 depends_on: Union[str, Sequence[str], None] = None
 
