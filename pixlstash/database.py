@@ -8,12 +8,12 @@ import logging
 import math
 import os
 import shutil
+import sqlite3
 import stat
 import struct
 import threading
 import queue
 import re
-import sqlite3
 import time
 import unicodedata
 import traceback
