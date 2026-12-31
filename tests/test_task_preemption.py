@@ -585,6 +585,7 @@ def test_stop_leaves_the_models_to_a_worker_that_outlived_the_wait(monkeypatch):
             _engine_build_lock=threading.Lock(),
             _disable_background_workers=False,
             _engine=SimpleNamespace(close=lambda: released.append("engine")),
+            vector_cache=SimpleNamespace(close=lambda: None),
             db=None,
         )
         Vault.stop(vault)
