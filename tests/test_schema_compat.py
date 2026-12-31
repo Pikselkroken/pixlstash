@@ -170,8 +170,26 @@ def test_a_build_without_the_face_frame_time_still_opens_the_vault(vault):
     vault that also has the frame's time."""
     known = set(_alembic_known_revisions()) - {
         "0179_add_face_frame_ms",
-        "0180_add_picture_change_journal",
+        "0180_merge_reference_sets_and_face_frame_time",
+        "0181_add_picture_change_journal",
     }
+    with contextlib.closing(sqlite3.connect(vault)) as conn:
+        assert schema_compat.unknown_revisions(conn, known)
+        assert schema_compat.blocking_revisions(conn, known) == []
+
+
+def test_release_2_1_2_opens_the_vault(vault):
+    """2.1.2 has the reference-set revisions, and none of the revisions that
+    came to develop beside them. This build knows both lines, so 2.1.2 can go
+    on using a vault it migrated."""
+    known = set(_alembic_known_revisions()) - {
+        "0177_rebuild_16_bit_grey_picture_data",
+        "0178_rescan_a1111_pictures_for_their_models",
+        "0179_add_face_frame_ms",
+        "0180_merge_reference_sets_and_face_frame_time",
+        "0181_add_picture_change_journal",
+    }
+    assert "0178_add_character_reference_cluster_set" in known
     with contextlib.closing(sqlite3.connect(vault)) as conn:
         assert schema_compat.unknown_revisions(conn, known)
         assert schema_compat.blocking_revisions(conn, known) == []

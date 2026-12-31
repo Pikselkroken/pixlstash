@@ -2332,6 +2332,22 @@ clients see the effect, through `GET /characters/{id}/reference_pictures` and
 the training-set suggestion's likeness. Backend: §25.30 of the backend
 document.
 
+A picked cluster is the person's reference: the answer also carries `set_id`,
+the set `<name> reference` under the person that now holds exactly those
+pictures and is linked as the reference (`[]` unlinks it). `PUT
+/characters/{id}/reference-set` with `{set_id}` links any set instead (the
+reference then follows it, and the cluster is cleared), `null` for automatic;
+404 for no such person or set, 422 for a person's own hidden set,
+`CHANGED_CHARACTERS` on success. A cluster pick on a locked cluster set is a
+423 that stores nothing. `GET /face-clusters` answers the link as
+`reference_set_id`, the cluster's set as `reference_cluster_set_id`, and
+`reference_is_cluster` when the reference is a picked cluster (whichever set
+holds it);
+characters carry them as `reference_set_link_id` and
+`reference_cluster_set_id`, and `GET /training/dataset` answers it as the
+character's `reference_set_id`, so Edit person's Reference menu, the cluster
+view and the Train dialog's "Reference set" all show the same pictures.
+
 ### 2.10 Smart picture sets (#2148)
 
 `POST /picture_sets` with `smart_filter` (the query string the grid sends to
