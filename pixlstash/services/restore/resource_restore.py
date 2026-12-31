@@ -1369,6 +1369,7 @@ class ResourceRestoreMixin:
                     detail_bbox=face.detail_bbox,
                     features=face.features,
                     model_pack=face.model_pack,
+                    frame_ms=face.frame_ms,
                 )
             )
             count += 1
