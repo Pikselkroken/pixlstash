@@ -90,7 +90,7 @@ from pixlstash.utils.service.export_utils import ExportUtils
 from pixlstash.services.training_service import ADOPT_QUIET_S, TrainingService
 from pixlstash.services.comfyui_service import RUN_CLIENT_ID
 from pixlstash.services.stack_detector import set_cover
-from pixlstash.services import mixed_stack_service
+from pixlstash.services import face_clusters, mixed_stack_service
 from pixlstash.hub import training_runs
 from pixlstash.services.run_importer import STATUS_IMPORTED, RunImporter
 from pixlstash.services.model_mover import SHELF_IO_LOCK, publish_no_clobber
@@ -845,9 +845,15 @@ class Vault:
 
         Must be called once after configuration is complete (e.g. from
         ``Server.lifespan``).  Idempotent: subsequent calls are no-ops.
-        When ``disable_background_workers=True`` this method is a no-op.
+        When ``disable_background_workers=True`` it only gives older cluster
+        picks their reference set.
         """
-        if self._disable_background_workers or self._started:
+        if self._started:
+            return
+        # Before any reader or background task asks for a person's reference;
+        # with or without workers, as training reads only the link.
+        face_clusters.link_picked_clusters(self)
+        if self._disable_background_workers:
             return
         # A trainer that outlived the restart gets its card before PixlStash's
         # own GPU workers start, so none of them loads a model under it.

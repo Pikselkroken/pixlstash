@@ -238,6 +238,7 @@ class ReferenceFolderScanFinder(BaseTaskFinder):
                     if other.id != rf.id
                 ),
                 changed_paths=self._take_changed_files(rf.id),
+                path_mapper=self._path_mapper,
             )
 
         return self._root_task(folders, now)
