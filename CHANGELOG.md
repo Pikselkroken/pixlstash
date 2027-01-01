@@ -1,3 +1,166 @@
+# [2.1.2] [Security:Moderate]
+
+## Thank you, @DiddyMoe and @IsoChronus
+
+- **Thank you again to [@DiddyMoe](https://github.com/DiddyMoe)**, who sent
+  110 of the pull requests in this release, and most of the fixes below.
+- **Thank you to [@IsoChronus](https://github.com/IsoChronus)** for 21 pull
+  requests, many of them making large libraries faster.
+
+## New features
+
+- **A person has one reference.** PixlStash picks it until you choose a face
+  cluster or any set in Edit person. Likeness, character sheets, the Studio
+  and training then all use the same pictures.
+- **Undesired Tags** in Settings › Tagging: auto-tagging never adds them,
+  whichever tagger runs. The WD14 tagger no longer hides "male focus", "solo"
+  and "meme" on its own.
+- **Training keeps checkpoints from the whole run**, not only the last four.
+  A LoRA is often best well before the last step. MOSS-Image and small Krea 2
+  runs are shorter.
+- **Export to folder** works on a folder that already has files in it. Nothing
+  there is replaced, and new pictures are numbered on.
+- **Moving a file out of your library** in a file manager now sends the picture
+  to the Scrapheap instead of deleting it. Move the file back and it returns
+  with its tags, score, people and sets.
+- **Restoring a snapshot** keeps pictures whose files moved since, for example
+  after a project was renamed.
+- Retag keeps the tags you added or confirmed and the ones from caption files.
+- The built-in "MiniMax H3 Image Sheet" workflow is retired. The Sheets step
+  uses "MiniMax H3 Image T2I" instead.
+
+## Security
+
+- OpenCV is updated to a release with the fix for CVE-2026-8461 in FFmpeg, in
+  which a crafted video could write outside memory.
+- Reference folders: a link into the library, PixlStash's own folders or a
+  system folder is no longer indexed or served, and a share link reads only
+  the file it checked. A reference folder that holds PixlStash's settings is
+  refused.
+- The desktop app could delete your files when the acceleration packs were
+  moved to a folder that held a folder with a pack's name. That is now refused.
+  The Windows installer no longer deletes files of yours in its install folder.
+- A plugin zip that unpacks to more than 256 MiB is refused before anything is
+  written. Picture descriptions are no longer written to the debug log.
+- Access tokens made through the API follow the app's expiry rules, and the
+  check for which libraries a token may reach is stricter.
+
+## Fixes
+
+- **Power cuts and full disks:** moving models, model folders and reference
+  folders, importing from a watch folder and restoring from the trash now save
+  the copy to disk before the original goes. A library upgrade checks for free
+  space first.
+- **Very large sets and selections:** opening, searching, sorting, exporting,
+  rating, undoing and training on tens of thousands of pictures no longer fail
+  with an error.
+- **Sideways photos** are now read upright for likeness, looks scores and
+  near-duplicates. Segment boxes from upgrades of 1.9 or older are turned the
+  right way.
+- **Search** finds words in descriptions and prompts, tags with a hyphen or an
+  apostrophe, and keeps to every grid filter. A search by picture or face can
+  now be ended.
+- **Undo and redo** keep the tags, sets and projects a picture got later, and
+  update the Scrapheap, smart sets and the Duplicates queue.
+- **Import:** a folder goes where you dropped it, and one damaged picture no
+  longer keeps a zip out. Large videos no longer need their size in memory.
+  Watch folders no longer make two entries for one file.
+- **Filters** keep transparency, every frame of an animation and a video's
+  sound. TIFF pictures show in the lightbox, and ComfyUI WebP pictures show
+  their recipe.
+- **Recipes and workflows:** a saved recipe runs on its own model, a LoRA
+  strength also sets the CLIP strength, and a new seed reaches custom nodes.
+  Copies of a face detailer stay face detailers.
+- **Desktop app:** it starts with older Python packages in your user folder,
+  and with remote access on while its port is busy. It keeps a working GPU
+  pack after a restart, and closing the window quits on a Linux desktop
+  without a tray.
+- **Background work:** a model that cannot load, or one picture it cannot
+  take, no longer holds up the rest. The app no longer freezes for a moment
+  when a GPU task ends.
+- **Keyboard:** Enter works on hearts, stars and menu buttons, focus stays in
+  the lightbox, and video controls no longer take over the lightbox keys.
+  Long menus scroll on a short window.
+- Many smaller fixes to backups and restores, snapshots, share links, the
+  Studio, the Scrapheap, faces, captions and first start.
+
+# [2.1.1] [Security:Moderate]
+
+## Thank you, @DiddyMoe
+
+- **Thank you again to [@DiddyMoe](https://github.com/DiddyMoe)**, who sent
+  119 of the pull requests in this release, and most of the fixes below.
+
+## New features
+
+- **Skin detail:** give a person freckles, moles and blemishes that stay in
+  place on every picture of them, whatever the head turn. Save them as layers
+  and sets. Freckles follow photos of real freckled faces, can cover the neck,
+  chest and arms, and a picture made this way stays editable.
+- **Detail faces:** redraw several faces on one picture in one go, each with
+  its own LoRA and strengths, and type an expression to change it.
+- **Workflows › Operations:** each page links to its guide, lets you select
+  several workflows, and can **Convert** a workflow that does not fit, such as
+  a FaceDetailer workflow for Detail face.
+- **Lightbox:** pictures around the open one load ahead. A small map shows
+  where you are when zoomed in, and can pin a face across pictures. The
+  filmstrip shows and sets ratings.
+- **New keys in the lightbox:** A and D step, X deletes, Q and R toggle a tag
+  you choose, and G adds to the last set. Ctrl+arrows jump between stacks.
+  Hold B to show face and object boxes.
+- **Random sort** shuffles your pictures and keeps the order while you scroll.
+- **Large deletes** show their size in the undo notice, amber from 100
+  pictures and red from 500. Click it to see what went.
+- Sorting keeps the selected picture in place. **Reduced motion** in
+  Settings › Appearance turns off most movement.
+- Caption files are read only when Settings › Libraries › Caption files has
+  that type on. A new switch also runs the tagger on pictures with a tags
+  file.
+- Image plugins can return pictures with transparency.
+- The built-in "RealESRGAN Upscale 2x" workflow is retired. Use Upscale…
+  instead.
+
+## Security
+
+- pillow-heif 1.9.0 and python-multipart 0.0.31 are now required, for upstream
+  fixes. A crafted HEIC picture could crash PixlStash, and a crafted upload
+  could tie up the server.
+- A connection over a 6to4, Teredo or NAT64 address no longer counts as local.
+- A share link no longer follows a symbolic link out of the library, and a
+  read-only share link now says when it shares the whole library.
+- On Windows, a folder typed with a `\\?\` prefix can no longer get past the
+  checks that protect the library folder.
+- The desktop app ignores `ELECTRON_RUN_AS_NODE`, `NODE_OPTIONS` and
+  `--inspect`, so no other program can run its own code under its name.
+
+## Fixes
+
+- **Desktop app:** the NVIDIA GPU pack loads again on Windows, and on Linux
+  every model uses it. A long first start after an update is no longer
+  reported as a GPU failure. `pixlstash libraries backup` works on Windows.
+- **Faces and models:** a failed face scan no longer marks 100 pictures as
+  having no faces, and a busy GPU no longer wipes faces. A model download no
+  longer holds up the other models. A failed caption model load no longer
+  gives pictures empty captions.
+- **Undo:** undoing ratings, hearts, tags, stacks, sets and projects now shows
+  at once, and undo no longer fails when a set or person was deleted since.
+- **Export:** Abort stops the export, long downloads no longer time out, and
+  smaller animated pictures keep every frame.
+- **Import and watch folders:** one unreadable file no longer stops an import,
+  large PNG workflows are imported, and videos keep their own file type. A
+  picture deleted forever stays deleted.
+- **Likeness:** copies with small colour changes, and pictures that finished
+  during a match, are now matched.
+- **Keyboard and accessibility:** Enter works as soon as a dialog opens, focus
+  returns where it came from, Escape closes only the submenu, and Windows High
+  Contrast shows focus and selections.
+- **Studio:** shots wait for the scene's saves, keep capital letters, and pick
+  the right side or ¾ picture of an outfit or prop.
+- **Restore and upgrades:** a failed library upgrade is undone in full, and a
+  restore refuses while PixlStash runs or when it would change a locked set.
+- Many smaller fixes to search, the grid, the lightbox, rotation, renaming on
+  Windows and macOS, plugins, share links and snapshots.
+
 # [2.1.0] [Security:Moderate]
 
 ## Thank you, @DiddyMoe and @Zeks
