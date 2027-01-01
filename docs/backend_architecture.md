@@ -281,6 +281,8 @@ No model download runs under `MODEL_CONSTRUCTION_LOCK`. `from_pretrained_local_f
 
 `utils/vram_utils.empty_cuda_cache()` is the shared cache-flush helper and deliberately asks `loaded_module("torch")` instead of importing: if torch was never imported, the process cannot hold CUDA allocations, so there is nothing to free and importing torch to learn that would cost seconds on every teardown.
 
+`utils/model_utils` sets `USE_HUB_KERNELS=NO` when it is imported, unless the owner set a value: from 5.25 on, `transformers` otherwise fetches compiled layers from the Hub each time a model loads on a graphics card, and a cached model then fails to load without a network.
+
 Code that wants an ML package only if something else already loaded it asks `utils/model_utils.loaded_module(name)`, not `sys.modules`: while another thread is still importing torch, its `sys.modules` entry is the half-built module, and `loaded_module` answers None for it.
 
 Modules **off** the server import path (`tagger_plugins/wd14.py`, `tagger_plugins/joycaption.py`, `image_loading_dataset_prepper.py`) may still import ML at module scope; they are only ever reached through function-local imports. `image_loading_dataset_prepper.py` in particular *must* keep its module-scope `torch`, since it subclasses `torch.utils.data.Dataset`.
@@ -770,6 +772,7 @@ Public guest scoring and shared-link endpoints.
 | GET    | /api/v1/characters/{id}                                                       | characters      | Get character by id                                                   |
 | GET    | /api/v1/characters/{id}/faces                                                 | characters      | List character faces                                                  |
 | PUT    | /api/v1/characters/{id}/reference-cluster                                     | characters      | Set a person's reference cluster                                      |
+| PUT    | /api/v1/characters/{id}/reference-set                                         | characters      | Set a person's reference set                                          |
 | GET    | /api/v1/characters/{id}/reference_pictures                                    | characters      | List reference pictures                                               |
 | GET    | /api/v1/characters/{id}/summary                                               | characters      | Get character category summary                                        |
 | GET    | /api/v1/characters/{id}/{field}                                               | characters      | Get character field                                                   |
@@ -2989,6 +2992,8 @@ alembic upgrade head
 Replaying `0086_add_operation_log` through `0090` is safe because all of them are guarded (they inspect existing tables / columns / indexes before creating anything, and 0090's backfill is `WHERE public_id IS NULL`), so the second pass is a no-op. `tests/test_migrations.py::test_a_pre_splice_dev_database_is_recovered_by_stamping_back_to_0085` is the check on that claim, `::test_0090_replay_does_not_reissue_existing_public_ids` is the check for 0090 specifically, and `::test_the_migration_chain_has_exactly_one_head` pins the splice itself.
 
 **Two revisions numbered 0173, resolved the same way.** `0173_add_undesired_tags` now follows `0173_rescore_text_where_it_scored_zero`. Both keep their ids, because a build refuses a library stamped with an id it does not know. The rescore comes first because it only asks for a recompute: a development library that already took `0173_add_undesired_tags` misses that recompute, while the other order would leave a library without a column the code reads.
+
+**Two revisions numbered 0177, joined by a merge revision.** The reference-set revisions (`0177_add_character_reference_set_link`, `0178_add_character_reference_cluster_set`) ship on the 2.1 line from `main`, so neither their ids nor their parent can move. `0177_rebuild_16_bit_grey_picture_data` came to develop on the same parent, followed by `0178_rescan_a1111_pictures_for_their_models` and `0179_add_face_frame_ms`. A splice would leave a development library that already ran those without the reference columns, so `0180_merge_reference_sets_and_face_frame_time` joins the two heads instead, as `0162_merge_user_preferences` did. A library stamped on either side upgrades through what it missed.
 
 ### 12.2 `usertoken.public_id` — why the token table was *not* rebuilt (0090, #666)
 
@@ -8110,8 +8115,8 @@ whole restore and the operation stays `applied`.
 - **A non-picture operation is not fed to the picture applier.** `_restore` skips
   any operation whose `target_type` is not `TARGET_PICTURE`: its payload is not a
   `{picture_id: facets}` map, and reading its keys as picture ids would corrupt the
-  restore. Such an operation is restored entirely by its hook (the tag-group move, §6.1
-  is the first). It is recorded with `record_payload_operation_in_session`, which
+  restore. Such an operation is restored entirely by its hook (the tag-group move, §6.1,
+  and a person's reference pick, §25.30). It is recorded with `record_payload_operation_in_session`, which
   shares the redo-stack supersession with the picture recorder.
 
 Pinned by `tests/test_operation_log.py::test_a_post_restore_hook_runs_once_per_restore_with_its_whole_batch`
@@ -14546,7 +14551,9 @@ reads that change nothing:
 
 **A character's reference set.** `set_id` and `character_id` together are
 accepted only when the set is that character's reference set, and a reference
-set given alone is resolved to its character (`_scope`). The run is then filed
+set given alone is resolved to its character (`_scope`): the person it sits
+under, else the one person whose reference is linked to it (none when two
+share it, and none for a deleted set). The run is then filed
 under the character (`training_run.character_id`) while the builder reads the
 set's pictures (`_gather_export_pictures` takes the set first), and its subject
 defaults to a person. `TrainingService.enqueue` needs at least one of the two.
@@ -15583,7 +15590,49 @@ translates.
   reused picture id never joins. `reference_cluster_ids` drops an
   id whose picture is deleted or no longer carries the person's face; none left
   means no reference cluster. `is_centre` marks the face it was picked round
-  (at most one; `reference_centre_id`), so the view ranks it against that face.
+  (at most one, and only while the set still holds it; `reference_centre_id`), so the view ranks it against that face.
+- **The person's reference is one thing.** It is automatic (the star rules
+  below) until the owner picks one, and then it is a picture set linked by
+  `Character.reference_set_link_id` (a plain id, like `thumbnail_picture_id`;
+  a deleted set reads as no link, `linked_reference_set_id`). `PUT
+  /characters/{id}/reference-set {set_id}` links any set, clears the
+  reference cluster, and `null` makes it automatic; the reference then
+  follows the set as it changes (its first `MAX_LINKED_REFERENCES`, 5000,
+  pictures with the person's face: every reader puts them in one `IN`). A person's own hidden set
+  is refused (422). A cluster pick is a set too: `PUT
+  /characters/{id}/reference-cluster` keeps the rows above (for the centre),
+  makes the set under the person named `<name> reference` at the first pick
+  and found by `Character.reference_cluster_set_id` after, so a rename makes
+  no second one, hold exactly those pictures (`replace_members` from
+  `services/picture_set_members.py`, recorded and undoable like the set
+  screen's replace) and links it; `[]` unlinks. The pick, the set and the
+  link are one transaction (`pick_cluster_in_session` in one recorded task):
+  a pick refused for a face (422), a locked set (423) or any other failure
+  keeps none of it, so a first pick that fails makes no set. The link and the
+  rows are no picture facet, so the pick records them as a second operation,
+  `characters.reference` (`services/reference_pick.py`), in the same batch; its
+  post-restore hook (§21.3) writes them back, unless the person's reference
+  changed since. The set keeps
+  stacks whole like any set, so the reply names the reference as it stands:
+  the picked pictures and any stack sibling with the person's face.
+  A cluster picked before picks were kept as sets (rows, no link), or whose
+  set was deleted (a link to no set), gets its set once, when the library
+  opens (`link_picked_clusters` in `Vault.start()`, logged, also without
+  background workers), so it is the reference without a new pick.
+  Training only reads the link (`reference_set_for_training`): no read of
+  the reference waits on the writer.
+  `reference_cluster_ids` reads the link first, the person's live faces on the
+  set's pictures, else the rows, so every reader below agrees: likeness and
+  face assignment, Edit person (`GET /characters/{id}/reference_pictures`
+  answers all of a picked reference, 10 automatic ones), sheets, Studio, the
+  cluster view (`reference_set_id` beside `reference_cluster`) and training,
+  whose Train dialog's "Reference set" is the linked set (`GET
+  /training/dataset`; `_scope` accepts it with the person's id though it may
+  sit anywhere). Automatic references are no set, so that option waits for a
+  pick. The hidden `reference_picture_set` is not the reference: it holds the
+  person's own pictures (generated in their view, copied from a source).
+  The link is a cross-object field (`CHARACTER_CROSS_OBJECT_FIELDS`), withheld
+  from a token that cannot see the set.
 - **Steering.** `select_reference_faces_for_character` returns the person's
   faces on the reference cluster, most central first, capped at `max_refs`,
   before its star rules; so sheet ranking, the Sheets step's reference strip,

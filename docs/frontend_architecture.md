@@ -2151,10 +2151,19 @@ the header (0.35 / 0.45 / 0.55, refetched on change, not remembered). Opened
 from the person's sidebar menu (`face-clusters` event, mounted in `App.vue`),
 from *Create a training set…* and from *Edit person*'s *Faces…* button in the
 Reference Images header (each mounting its own); focus goes back to the opener
-on close. *Edit person* also has a *Reference cluster* drop-down under that
-header: *None* or a whole cluster at Normal, set at once (`CharacterEditor.vue`;
-its document Escape/Ctrl+Enter listener stands aside while the faces dialog is
-up).
+on close. *Edit person* also has a *Reference* drop-down under that header:
+*Automatic* at the top; then a *Clusters* group, led by the picked cluster
+itself (`Reference cluster · N pictures`, listed while one is the reference,
+since a trimmed or face-centred pick matches no automatic cluster) above the
+whole clusters at Normal; then a *Sets* group of every picture set (`name · N
+pictures`, read with `listPictureSets` on open, the hidden reference sets and
+the person's own cluster set left out), set at once (`setReferenceCluster` /
+`setReferenceSet`). A linked set shows as picked even when a cluster holds
+most of it (`reference_set_id`). The grid under it shows every picture of a
+picked reference (`CharacterEditor.vue`; its document Escape/Ctrl+Enter
+listener stands aside while the faces dialog is up). The Train dialog's
+*Reference set* is the same set; while the references are automatic it reads
+"none picked yet (Edit person)" and is disabled.
 
 - **Rail** (304px): a `listbox`, Up/Down to move. Under *Saved*: the
   *Reference* row (the response's `reference`, with an olive *Saved* badge),
