@@ -74,7 +74,6 @@
         role="menuitemradio"
         :aria-checked="String(row.current)"
         :disabled="!!row.unsupported"
-        :title="row.unsupported || undefined"
         :data-testid="`workflows-comfyui-row-${row.id}`"
         @click="pick(row)"
       >
