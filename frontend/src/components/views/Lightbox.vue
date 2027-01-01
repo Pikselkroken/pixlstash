@@ -149,8 +149,13 @@
                scroll sideways, so they clip anything drawn in place below.
                Neither is offered in the Scrapheap: the server adds no deleted
                picture to a set or a project, and the grid's menus hide both
-               there too. Nor for one picture of a stack, whose ⋯ says why. -->
-          <Tooltip v-if="groupingOffered" :text="lastSetHint">
+               there too. Both are on the bar for every picture, so filing one
+               is never a hunt; one picture of a stack gets them greyed, with
+               the reason as their tip. Glyphs only, named by aria-labels. -->
+          <Tooltip
+            v-if="image && !isReadOnly && !inScrapheap"
+            :text="stackGroupingLockReason || lastSetHint"
+          >
             <template #activator="{ props: setTipProps }">
               <AddToEntityControl
                 v-bind="withRef(setTipProps, (el) => (addToSetControlRef = el))"
@@ -159,21 +164,30 @@
                 :key="addToSetControlKey"
                 :subject-ids="[image.id]"
                 :include-deleted-members="true"
+                :disabled="!!stackGroupingLockReason"
                 last-set-key="G"
                 :locked-set-ids="lockedSetsStore.lockedSetIds"
                 @added="(payload) => emit('added-to-set', payload)"
               />
             </template>
           </Tooltip>
-          <AddToEntityControl
-            v-if="groupingOffered"
-            type="project"
-            float-menu
-            :subject-ids="[image.id]"
-            :include-deleted-members="true"
-            :expand-stacks="false"
-            @selected="(payload) => emit('set-project', payload)"
-          />
+          <Tooltip
+            v-if="image && !isReadOnly && !inScrapheap"
+            :text="stackGroupingLockReason || 'Set project'"
+          >
+            <template #activator="{ props: projectTipProps }">
+              <AddToEntityControl
+                v-bind="projectTipProps"
+                type="project"
+                float-menu
+                :subject-ids="[image.id]"
+                :include-deleted-members="true"
+                :expand-stacks="false"
+                :disabled="!!stackGroupingLockReason"
+                @selected="(payload) => emit('set-project', payload)"
+              />
+            </template>
+          </Tooltip>
           <!-- Segmentation boxes stay on while this is pressed; starting a
                Segment run presses it (`showSegmentation`). -->
           <AppBarButton
@@ -282,9 +296,10 @@
           aria-keyshortcuts="F"
           @click.stop="toggleFullscreen"
         />
-        <!-- The bar's ⋯, at every width: the view tools that are not always on
-             the bar, whether or not they can act on this picture. Outside the
-             scroller, so its in-place panel is not clipped. -->
+        <!-- The bar's ⋯: only what is not on the bar, so it appears when
+             Segmentation boxes and Compare fold (`@container lbbar`,
+             Lightbox.css). Outside the scroller, so its in-place panel is not
+             clipped. -->
         <TbOverflowMenu v-if="image" class="lightbox-overflow">
           <template #default="{ close }">
             <button
@@ -321,33 +336,6 @@
               />
               <v-icon class="ctx-icon">mdi-compare-horizontal</v-icon>
               <span class="ctx-label-text">Compare the two pictures picked</span>
-            </button>
-            <button
-              v-if="!fullscreen"
-              type="button"
-              class="ctx-item lightbox-overflow-fullscreen"
-              role="menuitem"
-              aria-keyshortcuts="F"
-              @click.stop="
-                close({ focusTrigger: false });
-                toggleFullscreen();
-              "
-            >
-              <v-icon class="ctx-icon">mdi-fullscreen</v-icon>
-              <span class="ctx-label-text">Full screen</span>
-              <kbd class="ctx-shortcut" aria-hidden="true">F</kbd>
-            </button>
-            <button
-              v-if="groupingAllowed && stackGroupingLockReason"
-              type="button"
-              class="ctx-item ctx-item--disabled lightbox-overflow-grouping"
-              role="menuitem"
-              aria-disabled="true"
-            >
-              <Tooltip :text="stackGroupingLockReason" activator="parent" />
-              <v-icon class="ctx-icon">mdi-folder-plus</v-icon>
-              <span class="ctx-label-text">Set and Project</span>
-              <span class="ctx-meta">Unstack first</span>
             </button>
           </template>
         </TbOverflowMenu>
@@ -1993,19 +1981,12 @@ const stackGroupingLockReason = computed(() => {
     ? "Unstack first to change the project or set of an individual stack picture."
     : null;
 });
-// Whether this picture can be put in a set or a project at all, and whether the
-// bar offers it: a stacked picture's ⋯ says "Unstack first" instead.
-const groupingAllowed = computed(
-  () => !!image.value && !isReadOnly.value && !props.inScrapheap,
-);
-const groupingOffered = computed(
-  () => groupingAllowed.value && !stackGroupingLockReason.value,
-);
 const addToSetControlRef = ref(null);
 const entityListsStore = useEntityListsStore();
+// The Set control shows only its glyph, so its tip names it first.
 const lastSetHint = computed(() => {
   const name = entityListsStore.lastUsedSet?.name;
-  return name ? `G adds to ${name}` : "";
+  return name ? `Set. G adds to ${name}` : "Set";
 });
 // Info is the grid rail's one-picture view (`RailPicture`): T, Ctrl+V and the
 // faces panel's focus reach into it.
@@ -4981,7 +4962,7 @@ function addToLastSet() {
   if (props.inScrapheap) return;
   const control = addToSetControlRef.value;
   if (stackGroupingLockReason.value) {
-    // The bar has no Set control for the same reason; its ⋯ says so too.
+    // The Set control is greyed for the same reason, with this as its tooltip.
     noticeStore.info(stackGroupingLockReason.value, { key: "g-stacked" });
   } else if (control?.lastUsedSet) {
     void control.addToLastSet();
@@ -5318,14 +5299,14 @@ const filmstripCurrentIndex = computed(() =>
   image.value ? filmstripIndexById.value.get(String(image.value.id)) : undefined,
 );
 
-// "5 of 111" in the toolbar: the order ← and → walk, which counts a stack
-// opened here member by member. The walk wraps, so one picture is all it
-// takes to have nowhere to go.
+// "5 / 111" in the toolbar, as the stack chip's "2 / 4": the order ← and →
+// walk, which counts a stack opened here member by member. The walk wraps, so
+// one picture is all it takes to have nowhere to go.
 const positionLabel = computed(() => {
   const idx = filmstripCurrentIndex.value;
   const total = filmstripImages.value.length;
   if (!(idx >= 0) || !total) return "";
-  return `${(idx + 1).toLocaleString()} of ${total.toLocaleString()}`;
+  return `${(idx + 1).toLocaleString()} / ${total.toLocaleString()}`;
 });
 const canStep = computed(() => filmstripImages.value.length > 1);
 

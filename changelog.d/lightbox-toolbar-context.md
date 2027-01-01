@@ -1,3 +1,4 @@
-- The picture viewer's toolbar is calmer. It now shows Compare, Set and Project
-  only when you can use them on the open picture. A new ⋯ menu lists the
-  tools that are not on the toolbar.
+- The picture viewer's toolbar is calmer. Set and Project are now icons, and
+  Compare appears once two pictures are picked in the filmstrip. The ⋯ menu
+  shows only on a narrow toolbar, and lists only the tools that are not on
+  it. The picture count reads "5 / 111", like the stack count.

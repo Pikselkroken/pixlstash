@@ -114,10 +114,10 @@ describe("Lightbox filmstrip scrolls independently", () => {
 
   it("says where the picture sits in the view's order", async () => {
     const wrapper = await openLightboxOn(16);
-    expect(wrapper.find(".lightbox-position").text()).toBe("16 of 60");
+    expect(wrapper.find(".lightbox-position").text()).toBe("16 / 60");
     strip(wrapper).vm.$emit("select", 59);
     await flush();
-    expect(wrapper.find(".lightbox-position").text()).toBe("60 of 60");
+    expect(wrapper.find(".lightbox-position").text()).toBe("60 / 60");
   });
 
   it("sizes each thumb to its picture's shape, 2px apart", async () => {

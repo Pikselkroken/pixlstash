@@ -245,24 +245,25 @@ describe("the lightbox toolbar is navigation, filing and view", () => {
     );
   });
 
-  it("offers Set and Project unless the picture is stacked, and then says why", async () => {
+  it("offers Set and Project on every picture, greyed with why on a stacked one", async () => {
     const wrapper = await openMeasured({
-      // Set sits inside its tooltip's activator slot.
+      // Both sit inside their tooltip's activator slot.
       "v-tooltip": { template: "<div><slot name='activator' :props='{}' /></div>" },
     });
     const groupings = () =>
       wrapper.findAll(
         ".lightbox-topbar add-to-entity-control-stub[type='set'], .lightbox-topbar add-to-entity-control-stub[type='project']",
-      ).length;
-    const row = () => wrapper.find(".lightbox-overflow-grouping");
-    expect(groupings()).toBe(2);
-    await wrapper.find(".lightbox-overflow .tbo-trigger").trigger("click");
-    expect(row().exists()).toBe(false);
+      );
+    expect(groupings()).toHaveLength(2);
+    for (const control of groupings()) {
+      expect(control.attributes("disabled")).toBe("false");
+    }
     wrapper.vm.image.stackCount = 3;
     await flush();
-    expect(groupings()).toBe(0);
-    expect(row().attributes("aria-disabled")).toBe("true");
-    expect(row().text()).toContain("Unstack first");
+    expect(groupings()).toHaveLength(2);
+    for (const control of groupings()) {
+      expect(control.attributes("disabled")).toBe("true");
+    }
   });
 });
 
@@ -299,7 +300,6 @@ describe("the lightbox toolbar on a narrow column", () => {
     expect(labels).toEqual([
       "Segmentation boxes",
       "Compare the two pictures picked",
-      "Full screen",
     ]);
     const button = wrapper.find(".lightbox-segmentation-btn");
     const row = panel.find(".lightbox-overflow-segmentation");
@@ -318,10 +318,10 @@ describe("the lightbox toolbar on a narrow column", () => {
     await flush();
     // Nothing picked: the row stays put, greyed.
     expect(wrapper.find(".lightbox-overflow .tbo-panel").exists()).toBe(true);
-
-    await wrapper.find(".lightbox-overflow-fullscreen").trigger("click");
-    await flush();
-    expect(document.documentElement.requestFullscreen).toHaveBeenCalledTimes(1);
+    // Full screen is always on the bar, so the ⋯ does not repeat it.
+    expect(wrapper.find(".lightbox-overflow .tbo-panel").text()).not.toContain(
+      "Full screen",
+    );
   });
 
   it("moves between the ⋯ rows with the arrows, not between pictures", async () => {
@@ -330,10 +330,12 @@ describe("the lightbox toolbar on a narrow column", () => {
     await openMenu(wrapper);
     const rows = wrapper.findAll(".lightbox-overflow .ctx-item");
     expect(document.activeElement).toBe(rows[0].element);
-    // Compare is greyed with nothing picked, so the arrow passes over it.
+    // With a pair picked both rows are live, so the arrow moves to Compare.
+    wrapper.vm.filmstripPicks = ["7", "8"];
+    await flush();
     press("ArrowDown", { target: rows[0].element });
     await flush();
-    expect(document.activeElement).toBe(rows[2].element);
+    expect(document.activeElement).toBe(rows[1].element);
     expect(wrapper.find(".lightbox-position").text()).toBe(before);
   });
 
@@ -353,7 +355,7 @@ describe("the lightbox toolbar on a narrow column", () => {
     expect(wrapper.emitted("close")).toHaveLength(1);
   });
 
-  it("shows the ⋯ at every width, and folds the buttons on a narrow bar", async () => {
+  it("hides each folded button in the rung that shows the ⋯", async () => {
     const { readFileSync } = await import("node:fs");
     const css = readFileSync(
       `${process.cwd()}/src/components/views/Lightbox.css`,
@@ -376,7 +378,8 @@ describe("the lightbox toolbar on a narrow column", () => {
     ]) {
       expect(rung, folded).toContain(folded);
     }
-    expect(block("\n.lightbox-overflow")).toMatch(/display: flex;/);
+    expect(block("\n.lightbox-overflow")).toMatch(/display: none;/);
+    expect(rung).toContain(".lightbox-topbar .lightbox-overflow {");
   });
 
   it("keeps Full screen in sight: outside the scroller, and never folded", async () => {

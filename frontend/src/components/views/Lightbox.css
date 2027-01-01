@@ -141,20 +141,22 @@
 /* The fold ladder (visual-language.md, "The toolbar overflow"). Each rung is
    the bar's content width at which the controls before it stop fitting, so
    at the default window with the rail open only the first rung is taken.
-   The ⋯ is there at every width: it also holds what the bar leaves off while
-   it cannot act on the picture. Rung 1, ≤820px: Compare and Segmentation boxes
-   are in the ⋯ only, and the way back keeps its glyph and drops its words.
-   Rung 2, ≤720px: Set and Project do the same. All are named by their
-   aria-labels. The
-   zoom readout stays (it is the control's value), and so do Full screen,
-   undo and the rail toggle (never folded). */
+   The ⋯ lists only what is not on the bar, so it appears with rung 1.
+   Rung 1, ≤820px: Compare and Segmentation boxes fold into the ⋯, and the
+   way back keeps its glyph and drops its words. Set and Project are glyphs
+   at every width. All are named by their aria-labels. The zoom readout stays
+   (it is the control's value), and so do Full screen, undo and the rail
+   toggle (never folded). */
 .lightbox-overflow {
-  display: flex;
-  flex: none;
+  display: none;
 }
 
 .lightbox-topbar .lightbox-fullscreen-btn {
   flex: none;
+}
+
+.lightbox-topbar :deep(.ate-label) {
+  display: none;
 }
 
 /* The bar's class raises the buttons above the global
@@ -167,11 +169,10 @@
   .lightbox-topbar :deep(.lightbox-back .bar-btn-kbd) {
     display: none;
   }
-}
 
-@container lbbar (max-width: 720px) {
-  .lightbox-topbar :deep(.ate-label) {
-    display: none;
+  .lightbox-topbar .lightbox-overflow {
+    display: flex;
+    flex: none;
   }
 }
 
