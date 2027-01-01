@@ -478,8 +478,9 @@ def _link(server, request: Request, connection: Optional[dict]) -> dict:
         return reply()
     try:
         where, pinned = locate(saved_url)
-        # Nothing is asked of a ComfyUI on another computer (#5396).
-        probe = probe_comfyui(saved_url) if where else None
+        # Nothing is asked of a ComfyUI on another computer (#5396), and the
+        # probe asks the vetted address, so a second lookup cannot steer it.
+        probe = probe_comfyui(pinned) if where else None
     except ValueError as exc:
         steps["reach"] = _step("failed", str(exc))
         return reply()
@@ -489,7 +490,9 @@ def _link(server, request: Request, connection: Optional[dict]) -> dict:
     if not probe["reachable"]:
         steps["reach"] = _step("failed", probe["detail"])
         return reply()
-    comfyui_url = probe["url"]
+    # The address as saved: what the record, the key's label and a later
+    # link of the same ComfyUI go by.
+    comfyui_url = normalize_comfyui_url(saved_url)
     exposed = exposure(where, probe)
     place = {
         "this_computer": "on this computer",
@@ -497,7 +500,7 @@ def _link(server, request: Request, connection: Optional[dict]) -> dict:
     }[where]
     steps["reach"] = _step("done", f"{urlsplit(comfyui_url).netloc} · {place}")
 
-    has_pack = comfyui_can_open_workflows(comfyui_url.rstrip("/"))
+    has_pack = comfyui_can_open_workflows(pinned.rstrip("/"))
     if has_pack is None:
         steps["nodes"] = _step("failed", "ComfyUI did not list its extensions.")
         return reply()
@@ -859,6 +862,9 @@ def _retire_other_computers(server) -> None:
     runs on it are refused. When runs went to it, they move to the first
     connection on this computer, if there is one. Nothing is removed from the
     other computer, and its copy of the key is not cleared: it no longer works.
+
+    Fails closed: a key that could not be revoked keeps its record, so the
+    next start tries again, and one failure does not stop the others.
     """
     for connection_id, record in list(_records(server).items()):
         if not on_another_computer(record.get("comfyui_url")):
@@ -871,9 +877,18 @@ def _retire_other_computers(server) -> None:
             record.get("comfyui_url"),
             public_id,
         )
-        if public_id:
-            _delete_key(server, public_id)
-        _save_record(server, connection_id, None)
+        try:
+            if public_id and not _delete_key(server, public_id):
+                continue
+            _save_record(server, connection_id, None)
+        except Exception:
+            logger.exception(
+                "Could not finish retiring ComfyUI connection %s (token %s); "
+                "its record is kept and the revoke is tried again at the next "
+                "start.",
+                connection_id,
+                public_id,
+            )
     if getattr(server, "hub_engine", None) is None:
         return
     owner = server.auth.get_user()
@@ -906,10 +921,13 @@ def _retire_other_computers(server) -> None:
     comfyui_connections.save(server, owner.id, move_off)
 
 
-def _delete_key(server, public_id: str) -> None:
+def _delete_key(server, public_id: str) -> bool:
     """Revoke a link key with no request to revoke it through (start-up).
 
     By ``public_id``, never by row id: SQLite reuses row ids.
+
+    Returns:
+        Whether the key is gone: False when the revoke failed, logged.
     """
 
     def delete(session) -> bool:
@@ -930,10 +948,11 @@ def _delete_key(server, public_id: str) -> None:
             "under Account > API Tokens.",
             public_id,
         )
-        return
+        return False
     server.auth.end_tokens((public_id,))
     if not deleted:
         logger.info("ComfyUI link token %s was already gone.", public_id)
+    return True
 
 
 def narrow_recorded_key(server) -> None:

@@ -3650,6 +3650,38 @@ def test_start_up_revokes_the_key_of_a_comfyui_on_another_computer(
     assert r.status_code == 200, r.text
 
 
+def test_a_key_that_could_not_be_revoked_is_tried_again_at_the_next_start(
+    workflow_env, comfy_at, monkeypatch
+):
+    """Fails closed: a failed revoke keeps the record, so nothing forgets the
+    live key, and the next start revokes it (#5396)."""
+    server = workflow_env.server
+    elsewhere = f"http://{LAN_IPV4}:8188/"
+    comfy_at(elsewhere, saved_by_older_build=True)
+    connection_id = comfyui_connections.current_id(server.auth.get_user())
+    minted = workflow_env.owner.post(
+        f"{API}/users/me/token", json={"description": "older link", "scope": "ALL"}
+    ).json()
+    record = {
+        "token_public_id": _public_id(server, minted["token_id"]),
+        "comfyui_url": elsewhere,
+        "where": "local_network",
+    }
+    comfyui_link_service._save_record(server, connection_id, record)
+    older = bearer_client(server, minted["token"])
+    real_delete = comfyui_link_service._delete_key
+    monkeypatch.setattr(comfyui_link_service, "_delete_key", lambda *a: False)
+    try:
+        comfyui_link_service.retire_other_computers(server)
+        assert comfyui_link_service.link_record(server, connection_id) == record
+    finally:
+        monkeypatch.setattr(comfyui_link_service, "_delete_key", real_delete)
+    comfyui_link_service.retire_other_computers(server)
+    assert comfyui_link_service.link_record(server, connection_id) == {}
+    assert older.get(f"{API}/pictures").status_code == 401
+    workflow_env.owner.delete(f"{API}/comfyui/connections/{connection_id}")
+
+
 def test_a_comfyui_on_the_docker_host_is_linked_through_loopback(
     workflow_env, comfy_at, monkeypatch
 ):
@@ -3670,6 +3702,10 @@ def test_a_comfyui_on_the_docker_host_is_linked_through_loopback(
     status = workflow_env.owner.get(f"{API}/comfyui/link").json()
     assert status["where"] == "docker_host"
     assert status["pixlstash_url"].startswith("http://127.0.0.1:"), status
+    # Every request went to the address that was vetted, not to a second lookup.
+    assert all(
+        url.startswith(f"http://{PRIVATE_172_IPV4}:8188/") for url in fake.asked
+    ), fake.asked
     # The key went to the address that was vetted, not to a second lookup.
     assert fake.posted and set(fake.posted) == {
         f"http://{PRIVATE_172_IPV4}:8188/settings"
