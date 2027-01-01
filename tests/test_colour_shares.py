@@ -1,5 +1,6 @@
 """Colour shares (#2151): the bucketing, transparent pictures, the stored column, the colour filter and the metadata."""
 
+import errno
 import io
 import json
 import os
@@ -14,7 +15,7 @@ from fastapi.testclient import TestClient
 from PIL import Image
 from sqlmodel import Session, delete, select
 
-from pixlstash.db_models import Picture, PictureStack
+from pixlstash.db_models import Picture, PictureStack, Quality
 from pixlstash.inference.workflows.tagging import tagger_items
 from pixlstash.server import Server
 from pixlstash.services.smart_sets import SmartFilterError, normalise_filter
@@ -22,6 +23,8 @@ from pixlstash.tagger_plugins.florence2 import Florence2Service
 from pixlstash.tagger_plugins.joycaption import JoyCaptionPlugin
 from pixlstash.tasks.colour_shares_task import ColourSharesTask
 from pixlstash.tasks.missing_colour_shares_finder import MissingColourSharesFinder
+from pixlstash.tasks.missing_decode_check_finder import MissingDecodeCheckFinder
+from pixlstash.tasks.missing_thumbnail_finder import MissingThumbnailFinder
 from pixlstash.tasks.task_type import TaskType
 from pixlstash.utils.image_processing.colour_shares import (
     SWATCHES,
@@ -34,6 +37,7 @@ from pixlstash.utils.image_processing.image_utils import ImageUtils
 from pixlstash.utils.image_processing.transparency import opaque_rgb
 from pixlstash.utils.query.predicate_filter import PredicateFilter, parse_colour_entry
 from pixlstash.utils.watermark import apply_watermark
+from pixlstash.vault import Vault
 from tests.cmyk_vectors import assert_shows_through_profile, cmyk_picture, cmyk_profile
 
 BLUE = "#3c66ae"
@@ -587,3 +591,163 @@ def test_a_smart_set_keeps_a_colour_rule_and_refuses_a_bad_one():
     assert normalise_filter("colour=blue%3A10&sort=DATE") == "colour=blue%3A10"
     with pytest.raises(SmartFilterError):
         normalise_filter("colour=mauve%3A10")
+
+
+# ---------------------------------------------------------------------------
+# Pictures added before their kind of file was read with its right colours
+# ---------------------------------------------------------------------------
+
+
+@pytest.fixture(scope="module")
+def old_vault(tmp_path_factory):
+    """A library whose background work only runs when a test asks for it."""
+    with Vault(image_root=str(tmp_path_factory.mktemp("old"))) as vault:
+        yield vault
+
+
+def _save(vault, name: str, image: Image.Image | bytes) -> None:
+    path = ImageUtils.resolve_picture_path(vault.image_root, name)
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    if isinstance(image, Image.Image):
+        image.save(path)
+    else:
+        with open(path, "wb") as handle:
+            handle.write(image)
+
+
+def _add_measured(vault, name: str, **columns) -> int:
+    """A picture row with everything measured, as an older build left it."""
+
+    def add(session: Session) -> int:
+        pic = Picture(
+            file_path=name,
+            **{
+                "decode_version": None,
+                "thumbnail_width": 7,
+                "colour_shares": "[]",
+                "image_embedding": b"old",
+                "smart_score": 0.5,
+                "description": "kept",
+            }
+            | columns,
+        )
+        session.add(pic)
+        session.flush()
+        session.add(Quality(picture_id=pic.id, sharpness=0.5))
+        session.commit()
+        return pic.id
+
+    return vault.db.run_task(add)
+
+
+def _decode_check_finder(vault) -> MissingDecodeCheckFinder:
+    return MissingDecodeCheckFinder(vault.db, vault.library_picture_path)
+
+
+def _check_old_pictures(vault) -> None:
+    _decode_check_finder(vault).find_task()._run_task()
+
+
+def _measured(vault, picture_id: int) -> tuple:
+    def read(session: Session):
+        pic = session.get(Picture, picture_id)
+        sharpness = session.exec(
+            select(Quality.sharpness).where(Quality.picture_id == picture_id)
+        ).one()
+        return (
+            pic.decode_version,
+            pic.description,
+            {
+                value is None
+                for value in (
+                    pic.thumbnail_width,
+                    pic.colour_shares,
+                    pic.image_embedding,
+                    pic.smart_score,
+                    sharpness,
+                )
+            },
+        )
+
+    return vault.db.run_immediate_read_task(read)
+
+
+_RED = Image.new("RGB", (8, 8), (255, 0, 0))
+
+
+@pytest.mark.parametrize(
+    "name, image, read_again",
+    [
+        ("cmyk.jpg", cmyk_picture(cmyk_profile()), True),
+        ("grey16.png", Image.new("I;16", (8, 8), 30000), True),
+        ("clear.png", _hidden_red("RGBA"), True),
+        ("clear-palette.png", _hidden_red("P"), True),
+        ("opaque-alpha.png", _RED.convert("RGBA"), False),
+        ("plain.png", _RED, False),
+        ("broken.png", b"not a picture", False),
+        ("clip.mp4", b"not a video", False),
+        ("gone.png", None, False),
+    ],
+)
+def test_an_old_picture_is_read_again_only_if_its_colours_were_wrong(
+    old_vault, name, image, read_again
+):
+    _save(old_vault, "old/keeps-the-folder-in-use.txt", b"")
+    if image is not None:
+        _save(old_vault, f"old/{name}", image)
+    picture_id = _add_measured(old_vault, f"old/{name}")
+
+    _check_old_pictures(old_vault)
+
+    assert _measured(old_vault, picture_id) == (1, "kept", {read_again})
+    assert _decode_check_finder(old_vault).find_task() is None
+
+
+def test_an_old_picture_gets_a_thumbnail_with_its_right_colours(old_vault):
+    data, profile = cmyk_picture(cmyk_profile()), cmyk_profile()
+    name = "old/redraw.jpg"
+    _save(old_vault, name, data)
+    thumb = ImageUtils.get_thumbnail_path(old_vault.image_root, name)
+    os.makedirs(os.path.dirname(thumb), exist_ok=True)
+    with Image.open(io.BytesIO(data)) as img:
+        img.convert("RGB").save(thumb, format="WEBP")
+    picture_id = _add_measured(old_vault, name)
+
+    _check_old_pictures(old_vault)
+    task = MissingThumbnailFinder(
+        old_vault.db, old_vault.library_picture_path
+    ).find_task()
+    task._run_task()
+
+    assert picture_id in task.params["picture_ids"]
+    with Image.open(thumb) as img:
+        assert_shows_through_profile(img.convert("RGB"), data, profile)
+
+
+def test_a_picture_added_now_is_not_checked(old_vault):
+    _save(old_vault, "old/new.png", _hidden_red("RGBA"))
+
+    def add(session: Session) -> None:
+        session.add(Picture(file_path="old/new.png", thumbnail_width=7))
+        session.commit()
+
+    old_vault.db.run_task(add)
+
+    assert _decode_check_finder(old_vault).find_task() is None
+
+
+def test_an_old_picture_that_cannot_be_read_for_now_is_checked_later(old_vault):
+    _save(old_vault, "old/busy.png", _hidden_red("RGBA"))
+    picture_id = _add_measured(old_vault, "old/busy.png")
+
+    def busy(path):
+        raise OSError(errno.EIO, "the drive does not answer", path)
+
+    finder = MissingDecodeCheckFinder(
+        old_vault.db, old_vault.library_picture_path, open_picture=busy
+    )
+    finder.find_task()._run_task()
+    assert _measured(old_vault, picture_id) == (None, "kept", {False})
+
+    _check_old_pictures(old_vault)
+    assert _measured(old_vault, picture_id) == (1, "kept", {True})

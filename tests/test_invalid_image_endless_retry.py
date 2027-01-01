@@ -44,6 +44,7 @@ from pixlstash.tasks import MissingOrientationFinder, OrientationTask, TaskType
 from pixlstash.tasks.base_task import TaskStatus
 from pixlstash.tasks.colour_shares_task import ColourSharesTask
 from pixlstash.tasks.comfyui_extraction_task import ComfyUIExtractionTask
+from pixlstash.tasks.decode_check_task import DecodeCheckTask
 from pixlstash.tasks.description_task import DescriptionTask
 from pixlstash.tasks.drawn_face_task import DrawnFaceTask
 from pixlstash.tasks.face_extraction_task import FaceExtractionTask
@@ -512,8 +513,13 @@ def unmounted_vault(tmp_path_factory):
         ),
         lambda db, pic: ColourSharesTask(db, [pic]),
         lambda db, pic: DrawnFaceTask(db, None, [pic]),
+        lambda db, pic: DecodeCheckTask(
+            db,
+            [pic],
+            lambda stored: ImageUtils.resolve_picture_path(db.image_root, stored),
+        ),
     ],
-    ids=["thumbnail", "colour-shares", "drawn-faces"],
+    ids=["thumbnail", "colour-shares", "drawn-faces", "decode-check"],
 )
 def test_a_picture_on_an_unmounted_drive_is_held_by_each_stage_that_reads_it(
     unmounted_vault, monkeypatch, make_task, request
