@@ -11,6 +11,7 @@ be destroyed by a timer, only by an explicit human confirmation - together with 
 deadline and the locked-set freeze against current state.
 """
 
+from collections.abc import Sequence
 from datetime import datetime, timezone
 from typing import TYPE_CHECKING
 
@@ -31,18 +32,26 @@ class ScrapheapRetentionPurgeTask(BaseTask):
     Attributes:
         _vault: The owning Vault (DB work-queue, image root, event bus).
         _picture_ids: Ids the finder determined are past their purge deadline.
+        _interrupted_purges: Journals of permanent deletes to finish first.
     """
 
     # Cap on ids per task so one sweep cannot monopolise the DB queue; the
     # finder simply schedules another task on its next cycle.
     BATCH_SIZE = 200
 
-    def __init__(self, vault: "Vault", picture_ids: list[int]) -> None:
+    def __init__(
+        self,
+        vault: "Vault",
+        picture_ids: list[int],
+        interrupted_purges: Sequence[str] = (),
+    ) -> None:
         """Initialise the task.
 
         Args:
             vault: The owning Vault.
             picture_ids: Picture ids that are past their retention deadline.
+            interrupted_purges: Journals of permanent deletes that an earlier
+                run of PixlStash did not finish.
         """
         ids = [int(pid) for pid in (picture_ids or []) if pid is not None]
         super().__init__(
@@ -51,12 +60,16 @@ class ScrapheapRetentionPurgeTask(BaseTask):
         )
         self._vault = vault
         self._picture_ids = ids
+        self._interrupted_purges = interrupted_purges
 
     @property
     def priority(self) -> TaskPriority:
         return TaskPriority.LOW
 
     def _run_task(self):
+        scrapheap_service.finish_interrupted_purges(
+            self._vault, self._interrupted_purges
+        )
         if not self._picture_ids:
             return {"purged": 0, "skipped": 0, "skipped_locked": 0, "retained": 0}
 

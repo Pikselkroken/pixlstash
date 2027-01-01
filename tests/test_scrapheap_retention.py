@@ -40,7 +40,11 @@ from pixlstash.db_models import (
     User,
 )
 from pixlstash.server import Server
-from pixlstash.services import scrapheap_service, workflow_ghost_service
+from pixlstash.services import (
+    purge_journal,
+    scrapheap_service,
+    workflow_ghost_service,
+)
 from pixlstash.tasks import base_task_finder as base_task_finder_module
 from pixlstash.tasks.scrapheap_retention_purge_finder import (
     ScrapheapRetentionPurgeFinder,
@@ -2186,6 +2190,261 @@ def test_successful_removal_keeps_file_removed_true(server, tmp_path):
         "a genuinely destroyed file must stay file_removed=True so restore never "
         "resurrects it"
     )
+
+
+@pytest.fixture
+def interrupted_delete(server, tmp_path, monkeypatch):
+    """Two pictures deleted forever by a PixlStash that stopped before the files.
+
+    The first lies in the library itself, the second in a reference folder. The
+    retention is "never", which must not keep the next start from finishing.
+
+    Yields:
+        ``(stored path, absolute path)`` of each picture.
+    """
+    client = _client(server)
+    (library_id, original), (_, reference_path) = _scrapheap_two(
+        server, tmp_path, client
+    )
+    library_path = shutil.move(
+        original, os.path.join(server.vault.image_root, "interrupted.png")
+    )
+
+    def _into_the_library(session: Session):
+        picture = session.get(Picture, library_id)
+        picture.file_path = "interrupted.png"
+        picture.reference_folder_id = None
+        session.add(picture)
+        session.commit()
+
+    server.vault.db.run_task(_into_the_library)
+    server.vault.set_scrapheap_retention(None, None)
+    with monkeypatch.context() as stopped:
+        stopped.setattr(
+            scrapheap_service,
+            "remove_picture_files_and_reconcile_ledger",
+            lambda *_args: None,
+        )
+        assert _delete_forever(client, False)["deleted_count"] == 2
+    made = [("interrupted.png", library_path), (reference_path, reference_path)]
+    assert all(os.path.isfile(path) for _, path in made)
+    yield made
+    for _, path in made:
+        if os.path.exists(path):
+            os.remove(path)
+    shutil.rmtree(
+        os.path.join(server.vault.image_root, "tmp", "purges"), ignore_errors=True
+    )
+
+
+def test_an_interrupted_delete_forever_is_finished_at_the_next_start(
+    server, interrupted_delete
+):
+    """The rows are gone and the ledger says "destroyed", so it has to be true."""
+    thumbnails = [
+        ImageUtils.get_thumbnail_path(server.vault.image_root, stored)
+        for stored, _ in interrupted_delete
+    ]
+    for thumbnail in thumbnails:
+        os.makedirs(os.path.dirname(thumbnail), exist_ok=True)
+        Image.new("RGB", (8, 8)).save(thumbnail)
+
+    _run_purge_sweep(server)
+
+    for thumbnail in thumbnails:
+        assert not os.path.exists(thumbnail), thumbnail
+    for stored, path in interrupted_delete:
+        assert not os.path.exists(path), path
+        assert _ledger_flags_for(server, stored) == [True]
+    assert purge_journal.leftovers(server.vault.image_root) == []
+
+
+def test_finishing_a_delete_forever_goes_past_a_file_that_is_already_gone(
+    server, interrupted_delete
+):
+    """The run that was stopped had got as far as the first picture."""
+    (stored, removed), (_, left) = interrupted_delete
+    os.remove(removed)
+
+    _run_purge_sweep(server)
+
+    assert not os.path.exists(left)
+    assert _ledger_flags_for(server, stored) == [True]
+
+
+def test_finishing_a_delete_forever_keeps_files_that_are_no_longer_the_pictures(
+    server, interrupted_delete
+):
+    """Other files took the place of the deleted pictures before the next start.
+
+    The cached images still show the deleted pictures, so those do go.
+    """
+    cached = [
+        ImageUtils.get_thumbnail_path(server.vault.image_root, stored)
+        for stored, _ in interrupted_delete
+    ]
+    cached += [
+        ImageUtils.video_copy_path(server.vault.image_root, picture_id)
+        for picture_id, *_ in purge_journal.read(
+            purge_journal.leftovers(server.vault.image_root)[0]
+        )
+    ]
+    for path in cached:
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        with open(path, "wb") as handle:
+            handle.write(b"the deleted picture")
+    for _, path in interrupted_delete:
+        Image.new("RGB", (8, 8), color=(200, 0, 0)).save(path, format="PNG")
+
+    _run_purge_sweep(server)
+
+    for stored, path in interrupted_delete:
+        assert os.path.isfile(path)
+        assert _ledger_flags_for(server, stored) == [False], "it was not removed"
+    assert len(cached) == 4
+    assert not any(os.path.exists(path) for path in cached)
+
+
+def test_finishing_a_delete_forever_keeps_a_file_that_is_added_meanwhile(
+    server, interrupted_delete, monkeypatch
+):
+    """The deleted picture's name is free, and an import takes it as the sweep runs."""
+    (_, path), _ = interrupted_delete
+    os.remove(path)
+    remove_files = scrapheap_service.remove_picture_files
+
+    def _after_an_import(*args, **kwargs):
+        Image.new("RGB", (8, 8), color=(200, 0, 0)).save(path, format="PNG")
+        return remove_files(*args, **kwargs)
+
+    monkeypatch.setattr(scrapheap_service, "remove_picture_files", _after_an_import)
+
+    _run_purge_sweep(server)
+
+    assert os.path.isfile(path)
+
+
+def test_finishing_a_delete_forever_keeps_a_file_the_ledger_calls_kept(
+    server, interrupted_delete
+):
+    """The stopped run could not remove the first file and had written that down."""
+    (stored, kept), (_, left) = interrupted_delete
+    server.vault.db.run_task(
+        scrapheap_service.mark_files_kept_in_session,
+        [DeletedFileLog.hash_path(stored)],
+        {DeletedFileLog.hash_path(stored)},
+    )
+    assert _ledger_flags_for(server, stored) == [False]
+
+    _run_purge_sweep(server)
+
+    assert os.path.isfile(kept)
+    assert not os.path.exists(left)
+
+
+def test_finishing_a_delete_forever_keeps_a_file_a_picture_names_again(
+    server, interrupted_delete
+):
+    """The same picture was added again at its old place before the next start."""
+    (stored, added_again), (_, left) = interrupted_delete
+
+    def _add(session: Session):
+        session.add(Picture(file_path=stored, format="PNG", width=8, height=8))
+        session.commit()
+
+    server.vault.db.run_task(_add)
+
+    _run_purge_sweep(server)
+
+    assert os.path.isfile(added_again)
+    assert not os.path.exists(left)
+
+
+def test_a_delete_forever_that_stopped_before_its_commit_destroys_nothing(
+    server, tmp_path, monkeypatch
+):
+    """The journal is there first, so the pictures in it can still be in the library."""
+    client = _client(server)
+    made = _scrapheap_two(server, tmp_path, client)
+
+    def _stop(*_args, **_kwargs):
+        raise RuntimeError("stopped before the commit")
+
+    with monkeypatch.context() as stopped:
+        stopped.setattr(scrapheap_service, "purge_rows_in_session", _stop)
+        with pytest.raises(RuntimeError, match="stopped before the commit"):
+            scrapheap_service.purge_scrapheap_pictures(server.vault, None, False)
+    assert len(purge_journal.leftovers(server.vault.image_root)) == 1
+
+    _run_purge_sweep(server)
+
+    for picture_id, path in made:
+        assert _get_picture(server, picture_id) is not None
+        assert os.path.isfile(path)
+    assert purge_journal.leftovers(server.vault.image_root) == []
+
+
+def test_a_half_written_purge_journal_does_not_hold_up_the_others(
+    server, interrupted_delete
+):
+    folder = os.path.dirname(purge_journal.leftovers(server.vault.image_root)[0])
+    with open(os.path.join(folder, "0.json.tmp"), "w", encoding="utf-8") as handle:
+        handle.write('[[1, "/some')
+
+    _run_purge_sweep(server)
+
+    assert not any(os.path.exists(path) for _, path in interrupted_delete)
+    assert purge_journal.leftovers(server.vault.image_root) == []
+
+
+def test_a_purge_journal_that_cannot_be_read_now_is_kept(
+    server, interrupted_delete, monkeypatch
+):
+    def _unreadable(_path):
+        raise OSError(errno.EIO, "Input/output error")
+
+    with monkeypatch.context() as broken_disk:
+        broken_disk.setattr(purge_journal, "read", _unreadable)
+        _run_purge_sweep(server)
+    assert all(os.path.isfile(path) for _, path in interrupted_delete)
+
+    _run_purge_sweep(server)
+
+    assert not any(os.path.exists(path) for _, path in interrupted_delete)
+
+
+def test_delete_forever_works_when_its_journal_cannot_be_written(
+    server, tmp_path, monkeypatch
+):
+    """A full disk is a reason to empty the Scrapheap, so it must still work."""
+    client = _client(server)
+    made = _scrapheap_two(server, tmp_path, client)
+
+    def _full(*_args, **_kwargs):
+        raise OSError(errno.ENOSPC, "No space left on device")
+
+    monkeypatch.setattr(purge_journal, "write_json_atomic", _full)
+
+    assert _delete_forever(client, False)["deleted_count"] == 2
+    assert not any(os.path.exists(path) for _, path in made)
+
+
+def test_a_finished_delete_forever_leaves_no_journal(server, tmp_path, monkeypatch):
+    """The names of deleted pictures must not stay on disk."""
+    client = _client(server)
+    _scrapheap_two(server, tmp_path, client)
+    during = []
+    remove_files = scrapheap_service.remove_picture_files
+
+    def _look(*args, **kwargs):
+        during.extend(purge_journal.leftovers(server.vault.image_root))
+        return remove_files(*args, **kwargs)
+
+    monkeypatch.setattr(scrapheap_service, "remove_picture_files", _look)
+
+    assert _delete_forever(client, False)["deleted_count"] == 2
+    assert len(during) == 1, "the journal must be there while the files are removed"
+    assert purge_journal.leftovers(server.vault.image_root) == []
 
 
 def test_failed_removal_corrects_the_ledger_to_file_kept(server, tmp_path, monkeypatch):

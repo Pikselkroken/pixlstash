@@ -122,7 +122,7 @@ from pixlstash.db_models import (
 )
 from pixlstash.event_types import EventType
 from pixlstash.pixl_logging import get_logger
-from pixlstash.services import operation_log_service
+from pixlstash.services import operation_log_service, purge_journal
 from pixlstash.services.layout_move_service import pictures_at_renders
 from pixlstash.services.set_lock_service import locked_picture_ids
 from pixlstash.stacking import normalize_stack_positions
@@ -151,6 +151,7 @@ from pixlstash.utils.path_utils import (
 )
 from pixlstash.utils.service.scope_table import scope_id_subquery
 from pixlstash.utils.service.source_links import clear_links_to_source_pictures
+from pixlstash.utils.sql_chunking import chunked
 
 logger = get_logger(__name__)
 
@@ -231,6 +232,8 @@ class ScrapheapPurgePlan:
     # Target path -> the paths of remaining rows that differ from it only in
     # capitals. On a disk that ignores capitals they name the same file.
     other_spellings: dict[str, list[str]] = field(default_factory=dict)
+    # The purge_journal file that names ``removal_targets`` until they are gone.
+    journal: Optional[str] = None
 
 
 @dataclass
@@ -1443,6 +1446,7 @@ def plan_and_purge_in_session(
     ids: Optional[list[int]],
     include_protected: bool,
     retention_guard: Optional["RetentionGuard"],
+    image_root: str,
 ) -> tuple[ScrapheapPurgePlan, int, set[str], set[int]]:
     """Select, plan and destroy in ONE DB-queue submission.
 
@@ -1494,6 +1498,7 @@ def plan_and_purge_in_session(
     # Before the DELETE: the prompt, the hashes and the paths live on the rows
     # that are about to stop existing.
     candidates = collect_ghost_candidates_in_session(session, plan.picture_ids)
+    plan.journal = purge_journal.write(image_root, plan.removal_targets)
     deleted_count, owned_path_shas, skipped_restored, kept_paths = (
         purge_rows_in_session(session, plan.picture_ids, plan.log_records)
     )
@@ -2013,6 +2018,7 @@ def remove_picture_files(
     mount_points: tuple[str, ...] = (),
     keep: Optional[Callable[[str], bool]] = None,
     other_spellings: Optional[dict[str, list[str]]] = None,
+    interrupted: bool = False,
 ) -> list[str]:
     """Delete the on-disk originals (and thumbnails) for a purged selection.
 
@@ -2039,6 +2045,9 @@ def remove_picture_files(
             it answers ``True`` for is a picture and stays.
         other_spellings: :attr:`ScrapheapPurgePlan.other_spellings`. A file one
             of these names belongs to a remaining picture and stays.
+        interrupted: The purge was decided by an earlier run of PixlStash. A
+            file in the library may be another one by now, so its content is
+            checked too.
 
     Returns:
         ``path_sha`` of every target whose file is NOT confirmed gone - the
@@ -2090,20 +2099,22 @@ def remove_picture_files(
         on_disk = bool(file_path) and os.path.isfile(file_path)
         if (
             on_disk
-            and not path_is_within(file_path, image_root)
+            and (interrupted or not path_is_within(file_path, image_root))
             and not file_is_the_row_picture(file_path, pixel_sha)
         ):
             logger.error(
-                "Delete-forever: keeping the file for picture id=%s at %s. It is a "
-                "reference-folder original whose content does not match the hash "
-                "its row stores (%s), so it may not be the file the row names. The "
-                "row is purged and the file is left in place; the ledger records it "
-                "as kept.",
+                "Delete-forever: keeping the file for picture id=%s at %s. Its "
+                "content does not match the hash its row stores (%s), so it may "
+                "not be the file the row names. The row is purged and the file is "
+                "left in place; the ledger records it as kept.",
                 pic_id,
                 file_path,
                 "no hash stored" if not pixel_sha else "hash differs",
             )
             _unconfirmed(rel_path)
+            ImageUtils.remove_thumbnail(image_root, rel_path, keep, sibling=False)
+            if pic_id is not None:
+                ImageUtils.remove_video_copy(image_root, pic_id)
             continue
         shared_with = next(
             (
@@ -2263,11 +2274,93 @@ def mark_files_kept_in_session(
     return corrected
 
 
+def interrupted_purge_in_session(
+    session: Session, targets: list[purge_journal.RemovalTarget]
+) -> tuple[ScrapheapPurgePlan, set[str]]:
+    """What an interrupted purge still has to remove, judged by the library now.
+
+    A target stays only if no row names its path and the ledger says that its
+    file was destroyed. So nothing is left of a purge that stopped before its
+    commit, and a file the purge kept on purpose stays kept.
+
+    Returns:
+        A plan with the targets that are left, and the ``path_sha`` values of
+        the ledger rows that describe them.
+    """
+    paths = sorted({target[1] for target in targets})
+    named: set[str] = set()
+    destroyed: dict[str, Optional[str]] = {}
+    for group in chunked(paths):
+        named.update(
+            session.exec(select(Picture.file_path).where(Picture.file_path.in_(group)))
+        )
+        destroyed.update(
+            session.exec(
+                select(DeletedFileLog.path_sha, DeletedFileLog.pixel_sha).where(
+                    DeletedFileLog.path_sha.in_(map(DeletedFileLog.hash_path, group)),
+                    DeletedFileLog.file_removed.is_(True),
+                )
+            ).all()
+        )
+    plan = ScrapheapPurgePlan()
+    owned_path_shas: set[str] = set()
+    for target in targets:
+        _, path, _, pixel_sha = target
+        path_sha = DeletedFileLog.hash_path(path)
+        if path in named or path_sha not in destroyed:
+            continue
+        plan.removal_targets.append(target)
+        if destroyed[path_sha] == pixel_sha:
+            owned_path_shas.add(path_sha)
+    plan.other_spellings = other_spellings_in_session(session, plan)
+    return plan, owned_path_shas
+
+
+def finish_interrupted_purges(vault, journals: list[str]) -> None:
+    """Remove the files of permanent deletes that an earlier run did not finish.
+
+    Args:
+        vault: The owning Vault.
+        journals: :func:`purge_journal.leftovers`, listed before this run
+            could start a purge of its own.
+    """
+    for journal in journals:
+        try:
+            targets = purge_journal.read(journal)
+        except OSError as exc:
+            logger.error(
+                "Delete-forever: cannot read %s, so the files an interrupted "
+                "permanent delete left behind stay until the next start: %s",
+                journal,
+                exc,
+            )
+            continue
+        plan, owned_path_shas = vault.db.run_immediate_read_task(
+            interrupted_purge_in_session, targets
+        )
+        logger.info(
+            "Delete-forever: finishing a permanent delete that was interrupted, "
+            "%d of its %d file(s) to check",
+            len(plan.removal_targets),
+            len(targets),
+        )
+        remove_picture_files_and_reconcile_ledger(
+            vault,
+            plan.removal_targets,
+            owned_path_shas,
+            plan.other_spellings,
+            journal,
+            interrupted=True,
+        )
+
+
 def remove_picture_files_and_reconcile_ledger(
     vault,
     targets,
     owned_path_shas: set[str],
     other_spellings: Optional[dict[str, list[str]]] = None,
+    journal: Optional[str] = None,
+    interrupted: bool = False,
 ) -> None:
     """Remove the files, then correct the ledger for anything not confirmed gone.
 
@@ -2277,7 +2370,9 @@ def remove_picture_files_and_reconcile_ledger(
 
     ``owned_path_shas`` comes from the :func:`purge_rows_in_session` call that
     wrote those rows, and bounds the correction to them. ``other_spellings`` is
-    the plan's, passed on to :func:`remove_picture_files`.
+    the plan's, passed on to :func:`remove_picture_files`, as ``interrupted``
+    is. ``journal`` is the plan's too: it is forgotten at the end, so a stop
+    before that leaves it for :func:`finish_interrupted_purges`.
     """
     try:
         reference_roots = vault.reference_folder_roots()
@@ -2324,6 +2419,7 @@ def remove_picture_files_and_reconcile_ledger(
         mount_points,
         lambda stored: pictures is None or stored.casefold() in pictures,
         other_spellings=other_spellings,
+        interrupted=interrupted,
     )
     if unconfirmed:
         vault.db.run_task(
@@ -2332,6 +2428,7 @@ def remove_picture_files_and_reconcile_ledger(
             owned_path_shas,
             priority=DBPriority.IMMEDIATE,
         )
+    purge_journal.forget(journal)
 
 
 # ── Vault wrappers (the thin bridge to the DB work-queue) ─────────────────────
@@ -2391,7 +2488,7 @@ def purge_scrapheap_pictures(
             destroyed too; only an explicit human confirmation sets this.
         schedule_file_removal: Optional deferral hook, called as
             ``schedule_file_removal(remove_picture_files_and_reconcile_ledger,
-            vault, targets, owned_path_shas, other_spellings)`` - the HTTP
+            vault, targets, owned_path_shas, other_spellings, journal)`` - the HTTP
             handler passes ``BackgroundTasks.add_task`` so files are removed
             after the response is sent. ``None`` removes them inline (the
             background-task path, which is already off the event loop). Either
@@ -2415,12 +2512,14 @@ def purge_scrapheap_pictures(
             ids,
             include_protected,
             retention_guard,
+            vault.image_root,
             priority=DBPriority.IMMEDIATE,
         )
     )
-    # Rows + ledger first, files second: a crash between the two leaves orphaned
-    # files that MissingFilePurgeFinder/the reference scan already handle, while
-    # the reverse order would leave rows pointing at destroyed files.
+    # Rows + ledger first, files second: a crash between the two leaves files
+    # that only plan.journal names, and finish_interrupted_purges removes them at
+    # the next start. The reverse order would leave rows pointing at destroyed
+    # files.
     #
     # A picture that left the scrapheap mid-purge was NOT deleted and got no
     # ledger row, so its file must not be removed either - drop its target.
@@ -2501,10 +2600,15 @@ def purge_scrapheap_pictures(
             removal_targets,
             owned_path_shas,
             plan.other_spellings,
+            plan.journal,
         )
     else:
         remove_picture_files_and_reconcile_ledger(
-            vault, removal_targets, owned_path_shas, plan.other_spellings
+            vault,
+            removal_targets,
+            owned_path_shas,
+            plan.other_spellings,
+            plan.journal,
         )
     logger.info(
         "Delete-forever: purged %d, skipped %d protected, skipped %d locked, "
