@@ -8,6 +8,7 @@ import { createPinia, setActivePinia } from "pinia";
 import { flushPromises } from "@vue/test-utils";
 
 import { useGridComfyuiRuns } from "./useGridComfyuiRuns";
+import { useLockedSetsStore } from "../stores/useLockedSetsStore";
 import { useTasksStore } from "../stores/useTasksStore";
 import { getPictureMetadata } from "../api/pictures";
 import { listStackPictures } from "../api/stacks";
@@ -282,6 +283,19 @@ describe("the step to the new picture", () => {
     });
     await finishRunOn(runs, 7, []);
     expect(runs.grid.showRunResult.mock.calls).toEqual([[31, 7, "5"]]);
+  });
+
+  it("offers nothing from a stack with a locked picture, which takes no result in", async () => {
+    useLockedSetsStore().sets = [{ id: 1, name: "Test set", picture_ids: [7] }];
+    listStackPictures.mockResolvedValue([{ id: 7 }, { id: 31 }]);
+    const runs = mountRuns({
+      lightboxOpen: ref(true),
+      lastFetchedGridImages: ref([{ id: 7, stack_id: 5 }]),
+    });
+    // A watch folder imported the run's file first, so the run names none.
+    await finishRunOn(runs, 7, []);
+    expect(listStackPictures).toHaveBeenCalledWith("5");
+    expect(runs.grid.showRunResult).not.toHaveBeenCalled();
   });
 
   it("stays put for a run with no source picture, and for one that failed", async () => {

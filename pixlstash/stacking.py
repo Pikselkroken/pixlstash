@@ -384,8 +384,6 @@ def place_at_stack_front(session: Session, stack_id: int, picture_ids) -> None:
 
     Every edit's result lands here, whichever path imports it: a filter, a
     ComfyUI run, or a watch folder that picks up a run's tagged file first.
-    A result whose original a locked set froze stays out of the stack: there it
-    would be frozen too, and would stand in for the original in that set.
     Does not commit.
     """
     if not stack_id or not picture_ids:
@@ -402,6 +400,8 @@ def place_at_stack_front(session: Session, stack_id: int, picture_ids) -> None:
     # pixlstash.utils.service, so a top-level import is circular.
     from pixlstash.services.set_lock_service import locked_sets_a_stacking_would_grow
 
+    # In the stack of a picture a locked set froze, a result would be frozen
+    # too, and would stand in for its original in that set.
     locked_sets, _ = locked_sets_a_stacking_would_grow(session, picture_ids, stack_id)
     if locked_sets:
         logger.info(

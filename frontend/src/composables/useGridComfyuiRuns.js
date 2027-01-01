@@ -15,6 +15,7 @@ import { getPictureMetadata } from "../api/pictures";
 import { listStackPictures } from "../api/stacks";
 import { getRunOutcome } from "../api/workflows";
 import { runKey, runKeys } from "../utils/gpuMemory";
+import { useLockedSetsStore } from "../stores/useLockedSetsStore";
 import { useTasksStore } from "../stores/useTasksStore";
 
 // What a run PixlStash stopped following is said to have done.
@@ -49,6 +50,7 @@ export function useGridComfyuiRuns({
   refreshSidebar,
 }) {
   const tasksStore = useTasksStore();
+  const lockedSets = useLockedSetsStore();
   // The runs started here that have not ended: run id (a held run has no
   // prompt id yet) -> the one picture the run was made from, or null.
   const active = ref(new Map());
@@ -118,10 +120,11 @@ export function useGridComfyuiRuns({
    * lightbox is open (inserts wait for it to close). The lightbox takes the
    * step itself, since only it knows what the reader is on now.
    *
-   * *madeIds* are the pictures the run says it added. A result can stay out of
-   * the stack (the run was not stacked, or a locked set froze its source), and
-   * then the stack's newest member is an older edit. A run that names none is
-   * read by the stack alone: a watch folder can import its file first.
+   * *madeIds* are the pictures the run says it added. A run can be left
+   * unstacked, and then the stack's newest member is an older edit. A run that
+   * names none is read by the stack alone: a watch folder can import its file
+   * first. A stack with a locked picture takes no result in, so it has none to
+   * offer.
    */
   async function moveLightboxToResult(sourceId, madeIds) {
     if (sourceId == null || !unref(lightboxOpen)) return;
@@ -136,6 +139,7 @@ export function useGridComfyuiRuns({
       if (!stackId) return;
       const members = await listStackPictures(stackId);
       if (!unref(lightboxOpen)) return;
+      if (members?.some?.((member) => lockedSets.isLocked(member?.id))) return;
       const made = new Set((madeIds ?? []).map(String));
       const newest = selectNewestStackMember(
         (Array.isArray(members) ? members : []).filter(
