@@ -104,7 +104,7 @@ _ROTATE_CW_STEP = {1: 6, 2: 7, 3: 8, 4: 5, 5: 2, 6: 3, 7: 4, 8: 1}
 _ROTATE_CCW_STEP = {after: before for before, after in _ROTATE_CW_STEP.items()}
 
 # Extensions whose container we can splice an orientation into.
-_IN_PLACE_EXTENSIONS = {".jpg", ".jpeg", ".png"}
+_IN_PLACE_EXTENSIONS = {".jpg", ".jpeg", ".mpo", ".png"}
 
 _PNG_SIGNATURE = b"\x89PNG\r\n\x1a\n"
 _JPEG_SIGNATURE = b"\xff\xd8"

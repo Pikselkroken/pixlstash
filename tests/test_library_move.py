@@ -131,6 +131,7 @@ def _there(server, other, pixel_sha: str) -> list[dict]:
                 "id": pic.id,
                 "deleted": pic.deleted,
                 "score": pic.score,
+                "favourite": pic.favourite,
                 "description": pic.description,
                 "created_at": pic.created_at,
                 "imported_at": pic.imported_at,
@@ -207,6 +208,7 @@ class TestAMove:
             _png(),
             tags=["harbour", "dusk"],
             score=4,
+            favourite=True,
             description="boats at dusk",
             created_at=taken,
         )
@@ -235,6 +237,7 @@ class TestAMove:
         assert arrived["deleted"] is False
         assert arrived["tags"] == ["dusk", "harbour"]
         assert arrived["score"] == 4
+        assert arrived["favourite"] is True
         assert arrived["description"] == "boats at dusk"
         assert arrived["created_at"].replace(tzinfo=timezone.utc) == taken
         assert arrived["imported_at"] is not None
