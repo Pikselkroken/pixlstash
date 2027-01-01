@@ -213,7 +213,7 @@ describe("Lightbox stack chip", () => {
 
   it("steps through a folded stack, wrapping at either end", async () => {
     const wrapper = await openLightboxOn(2, STACK);
-    expect(chipText(wrapper)).toBe("1 of 3 in this stack");
+    expect(chipText(wrapper)).toBe("1 / 3 in this stack");
     // Washed with the stack's own hue.
     const chip = wrapper.find(".lightbox-stack-chip");
     expect(chip.classes()).toContain("lightbox-stack-chip--tinted");
@@ -228,7 +228,7 @@ describe("Lightbox stack chip", () => {
     expect(activeId(wrapper)).toBe(3);
     // Unfolded, so the member stepped to is on the strip.
     expect(strip(wrapper).props("offsets")).toHaveLength(5);
-    expect(chipText(wrapper)).toBe("2 of 3 in this stack");
+    expect(chipText(wrapper)).toBe("2 / 3 in this stack");
 
     await step(wrapper, 1);
     await step(wrapper, 1);
@@ -238,7 +238,7 @@ describe("Lightbox stack chip", () => {
     await step(wrapper, 0);
     await flush();
     expect(activeId(wrapper)).toBe(4);
-    expect(chipText(wrapper)).toBe("3 of 3 in this stack");
+    expect(chipText(wrapper)).toBe("3 / 3 in this stack");
   });
 
   it("wears the grid's colour for the stack, not one of its own", async () => {

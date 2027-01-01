@@ -223,6 +223,7 @@ describe("the lightbox toolbar is navigation, filing and view", () => {
     }
     expect(bar.find(".lightbox-segmentation-btn").exists()).toBe(true);
     expect(bar.find(".zoom-btn").exists()).toBe(true);
+    expect(bar.find(".lightbox-fullscreen-btn").exists()).toBe(true);
   });
 
   // The bar shows a tool only while it can act on the picture; the ⋯ has them
@@ -377,6 +378,14 @@ describe("the lightbox toolbar on a narrow column", () => {
     }
     expect(block("\n.lightbox-overflow")).toMatch(/display: flex;/);
   });
+
+  it("keeps Full screen in sight: outside the scroller, and never folded", async () => {
+    const wrapper = await openMeasured();
+    const button = wrapper.find(".lightbox-topbar .lightbox-fullscreen-btn");
+    expect(button.element.closest(".lightbox-topbar-tools")).toBeNull();
+    await button.trigger("click");
+    expect(document.documentElement.requestFullscreen).toHaveBeenCalledTimes(1);
+  });
 });
 
 describe("hidden chrome", () => {
@@ -477,11 +486,11 @@ describe("boxes are drawn while asked about or switched on", () => {
     );
   });
 
-  // The top bar's buttons too: Space on the focused zoom or ⋯ button
+  // The top bar's buttons too: Space on the focused zoom or full-screen button
   // presses it, and only Space with focus on the picture hides the chrome.
   it("leaves Space on a focused top-bar button to the button", async () => {
     const wrapper = await openMeasured();
-    for (const selector of [".zoom-btn", ".tbo-trigger"]) {
+    for (const selector of [".zoom-btn", ".lightbox-fullscreen-btn"]) {
       const button = wrapper.find(`.lightbox-topbar ${selector}`).element;
       button.focus({ focusVisible: true });
       const event = press(" ", { target: button });

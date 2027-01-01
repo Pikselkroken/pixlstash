@@ -93,7 +93,7 @@
                 activator="parent"
                 :describe="false"
               />
-              {{ lightboxStackPlace.position + 1 }} of
+              {{ lightboxStackPlace.position + 1 }} /
               {{ lightboxStackPlace.count
               }}<span class="visually-hidden"> in this stack</span>
             </span>
@@ -271,11 +271,20 @@
             </div>
           </v-menu>
         </div>
+        <!-- Full screen (F): the real one, title bar and sidebar gone. In it
+             this bar comes down from the top edge and ends in the way out.
+             Outside the scroller (owner ruling): in sight at every width. -->
+        <AppBarButton
+          v-if="image && !fullscreen"
+          class="lightbox-fullscreen-btn"
+          icon="fullscreen"
+          tooltip="Full screen (F)"
+          aria-keyshortcuts="F"
+          @click.stop="toggleFullscreen"
+        />
         <!-- The bar's ⋯, at every width: the view tools that are not always on
              the bar, whether or not they can act on this picture. Outside the
-             scroller, so its in-place panel is not clipped. Full screen (F)
-             is the real one, title bar and sidebar gone; in it this bar comes
-             down from the top edge and ends in the way out. -->
+             scroller, so its in-place panel is not clipped. -->
         <TbOverflowMenu v-if="image" class="lightbox-overflow">
           <template #default="{ close }">
             <button
