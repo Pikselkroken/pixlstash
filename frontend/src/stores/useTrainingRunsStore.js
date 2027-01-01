@@ -11,7 +11,7 @@ import {
 } from "../api/training";
 import { onSessionReset } from "../utils/apiClient";
 import { errorDetail } from "../utils/apiError";
-import { isBusyJob } from "../utils/trainingRuns.js";
+import { isBusyJob, savesOf } from "../utils/trainingRuns.js";
 import { useModelFoldersStore } from "./useModelFoldersStore";
 import { useNoticeStore } from "./useNoticeStore";
 
@@ -230,9 +230,7 @@ export const useTrainingRunsStore = defineStore("trainingRuns", () => {
     const name = run?.name || "";
     if (name === stepsFilledFor) return;
     stepsFilledFor = name;
-    chosenSteps.value = run
-      ? (run.checkpoints || []).map((cp) => cp.step ?? null)
-      : [];
+    chosenSteps.value = savesOf(run).map((save) => save.step);
   });
 
   /**

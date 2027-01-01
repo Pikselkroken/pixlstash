@@ -14050,6 +14050,11 @@ per kept step, the bare final `<name>.safetensors`, `config.yaml`, and
 the live view's prompt rows depend on it, so a trainer that cannot write it
 needs a reader of its own first.
 
+A model in two parts (Wan 2.2 14B) saves two files per step and two finals,
+with `_high_noise` and `_low_noise` after the step or the name. Both files
+carry that step. An import picks by step, so it takes both, and the step
+picker draws one row per step (`savesOf` in `frontend/src/utils/trainingRuns.js`).
+
 **Still ai-toolkit by name in core.** The arbiter's tenant `AiToolkitProbe`
 (it tracks the trainer's pids and memory), the owner columns and
 `training_run.ai_toolkit_commit`, the progress event's `"plugin": "ai-toolkit"`

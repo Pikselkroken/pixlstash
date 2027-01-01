@@ -514,20 +514,20 @@
             </template>
             <div class="ctx-menu shelf-menu">
               <label
-                v-for="cp in single.checkpoints"
-                :key="cp.filename"
+                v-for="save in saves"
+                :key="save.files[0]"
                 class="ctx-item tr-step"
               >
                 <input
                   v-model="chosenSteps"
                   type="checkbox"
-                  :value="cp.step ?? null"
+                  :value="save.step"
                   :disabled="working"
                 />
                 <span class="ctx-label-text">{{
-                  cp.step === null ? "Final" : `Step ${cp.step}`
+                  save.step === null ? "Final" : `Step ${save.step}`
                 }}</span>
-                <span class="ctx-meta">{{ formatModelSize(cp.size) }}</span>
+                <span class="ctx-meta">{{ saveMeta(save) }}</span>
               </label>
             </div>
           </v-menu>
@@ -702,6 +702,7 @@ import {
   jobStatus,
   progressOf,
   resultModelId,
+  savesOf,
   stepsOf,
 } from "../../utils/trainingRuns.js";
 
@@ -997,10 +998,22 @@ const deleteWarning = computed(
     } will be gone from disk once the files have landed.`,
 );
 
+/** The single picked run's saves: one tick each, whatever files they hold. */
+const saves = computed(() => savesOf(single.value));
+
+/** "292.9 MB", or "2 files · 585.8 MB" for a save in several files. */
+function saveMeta(save) {
+  const size = formatModelSize(save.size);
+  if (save.files.length === 1) return size;
+  return [`${save.files.length} files`, size].filter(Boolean).join(" · ");
+}
+
 /** How many checkpoints the press will actually copy, across every run. */
 const fileTotal = computed(() =>
   single.value
-    ? chosenSteps.value.length
+    ? saves.value
+        .filter((save) => chosenSteps.value.includes(save.step))
+        .reduce((n, save) => n + save.files.length, 0)
     : chosenRuns.value.reduce(
         (n, run) => n + (run.checkpoints || []).length,
         0,
@@ -1021,7 +1034,7 @@ const runCountLabel = computed(() =>
 );
 
 const stepsLabel = computed(() => {
-  const n = chosenSteps.value.length;
+  const n = fileTotal.value;
   const all = (single.value?.checkpoints || []).length;
   return n === all ? "Every checkpoint" : `${n} of ${all} checkpoints`;
 });
@@ -1342,7 +1355,7 @@ async function submit() {
     run,
     steps: single.value
       ? [...chosenSteps.value]
-      : (run.checkpoints || []).map((cp) => cp.step ?? null),
+      : savesOf(run).map((save) => save.step),
   }));
   const imported = [];
   const failed = [];

@@ -269,6 +269,7 @@ import {
   progressOf,
   resultModelId,
   sampleGrid,
+  savesOf,
   stepsOf,
   timeLeft,
 } from "../../utils/trainingRuns.js";
@@ -507,11 +508,15 @@ async function shelve() {
   const cp = lastCp.value;
   const runName = props.card.run?.name;
   if (shelving.value || !cp || !runName) return;
+  // The import takes the save whole, and it can be more than one file.
+  const names = savesOf(props.card.run)
+    .find((save) => save.step === (cp.step ?? null))
+    .files.join(" and ");
   // The same consent the grid's Import asks for, said before the file goes.
   if (
     runsStore.source?.delete_after_import &&
     !window.confirm(
-      `This folder removes what it imports, so ${cp.filename} will leave the run once it is on the shelf. Put it on the shelf?`,
+      `This folder removes what it imports, so ${names} will leave the run once on the shelf. Continue?`,
     )
   ) {
     return;
@@ -526,10 +531,10 @@ async function shelve() {
       steps: [cp.step],
     });
     if ((report?.files || []).some((f) => f.status === "failed")) {
-      notices.push({ level: "warning", text: `Could not put ${cp.filename} on the shelf.` });
+      notices.push({ level: "warning", text: `Could not put ${names} on the shelf.` });
     } else {
       shelved.value = cp.filename;
-      notices.push({ level: "success", text: `Put ${cp.filename} on the shelf.` });
+      notices.push({ level: "success", text: `Put ${names} on the shelf.` });
     }
     // The shelf gained a row and the destination's figures moved; the run
     // folder may have lost the file.
@@ -542,7 +547,7 @@ async function shelve() {
     console.warn(`Could not import ${cp.filename} from training run ${runName}:`, err);
     notices.push({
       level: "error",
-      text: errorDetail(err) || `Could not put ${cp.filename} on the shelf.`,
+      text: errorDetail(err) || `Could not put ${names} on the shelf.`,
     });
   } finally {
     shelving.value = false;

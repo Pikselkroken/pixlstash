@@ -880,6 +880,34 @@ describe("importing the batch", () => {
     });
   });
 
+  it("offers the two files of a two-part model's step as one checkpoint", async () => {
+    // Wan 2.2 saves a high noise and a low noise LoRA at every step.
+    const pair = (stem, step) =>
+      ["high", "low"].map((part) => ({
+        filename: `${stem}_${part}_noise.safetensors`,
+        step,
+        size: 1000,
+      }));
+    const wrapper = await openWith([
+      run("Clementine", {
+        checkpoints: [...pair("Clementine_000000500", 500), ...pair("Clementine", null)],
+      }),
+    ]);
+    await tick(wrapper, "Clementine");
+    const rows = wrapper.findAll(".tr-step");
+    expect(rows.map((row) => row.find(".ctx-label-text").text())).toEqual(["Step 500", "Final"]);
+    expect(rows[0].find(".ctx-meta").text()).toMatch(/^2 files · /);
+    expect(importBtn(wrapper).text()).toContain("4");
+
+    await rows[1].find("input").setValue(false);
+    expect(importBtn(wrapper).text()).toContain("2");
+    importRun.mockResolvedValue({ run_name: "Clementine", files: [] });
+    await importBtn(wrapper).trigger("click");
+    await settle(wrapper);
+
+    expect(importRun.mock.calls[0][0].steps).toEqual([500]);
+  });
+
   it("re-reads the jobs after an import, so Go to model can name what landed", async () => {
     const wrapper = await openWith([run()]);
     await tick(wrapper, "Clementine");

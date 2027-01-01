@@ -478,6 +478,32 @@ describe("the rail's training card", () => {
     expect(wrapper.find('[data-testid="mrr-shelve"]').exists()).toBe(false);
   });
 
+  it("names both files of a two-part model's last checkpoint before it moves them", async () => {
+    importRun.mockResolvedValue({ files: [{ status: "imported" }] });
+    const confirm = vi.spyOn(window, "confirm").mockReturnValue(false);
+    const wrapper = await openRail({
+      card: {
+        ...failedCard,
+        run: {
+          ...failedCard.run,
+          checkpoints: [
+            { step: 500, filename: "old-sailor_000000500_high_noise.safetensors", size: 1 },
+            { step: 500, filename: "old-sailor_000000500_low_noise.safetensors", size: 1 },
+          ],
+        },
+      },
+      open: true,
+    });
+    useTrainingRunsStore().source.delete_after_import = true;
+    await wrapper.find('[data-testid="mrr-shelve"]').trigger("click");
+    await flushPromises();
+    expect(confirm.mock.calls[0][0]).toContain(
+      "old-sailor_000000500_high_noise.safetensors and old-sailor_000000500_low_noise.safetensors",
+    );
+    expect(importRun).not.toHaveBeenCalled();
+    confirm.mockRestore();
+  });
+
   it("offers no checkpoint of a run already on the shelf, or still training", async () => {
     const imported = await openRail(
       { card: failedCard, open: true },
