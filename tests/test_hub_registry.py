@@ -16,9 +16,12 @@ import uuid
 
 import pytest
 
+from pixlstash.database import VaultDatabase
+from pixlstash.hub import registry as registry_module
 from pixlstash.hub.db import HUB_FILE_MODE, HubDatabase
 from pixlstash.hub.engine import HubEngine
 from pixlstash.hub.registry import (
+    TEMP_VAULT_FILENAME,
     ActiveLibraryError,
     ForeignLibraryError,
     LibraryError,
@@ -407,6 +410,71 @@ class TestAttachAndList:
         assert stat.S_IMODE(os.lstat(folder).st_mode) == 0o755
         vault_db = folder / "vault.db"
         assert stat.S_IMODE(os.lstat(vault_db).st_mode) == 0o600
+
+    @pytest.mark.parametrize("pending_import", [True, False])
+    @pytest.mark.parametrize("fails_while", ["building", "registering"])
+    def test_a_create_that_fails_leaves_the_folder_free_for_another_try(
+        self, registry, tmp_path, monkeypatch, fails_while, pending_import
+    ):
+        """A database left behind refuses every later try to add the folder."""
+        folder = tmp_path / "pictures"
+        folder.mkdir()
+        (folder / "holiday.jpg").write_bytes(b"not really a jpeg")
+
+        def fail_part_way(*args, **kwargs):
+            # SQLite's own companion files, where it has not made them already.
+            name = TEMP_VAULT_FILENAME if pending_import else "vault.db"
+            assert (folder / name).exists()
+            for suffix in ("-wal", "-shm", "-journal"):
+                (folder / f"{name}{suffix}").touch()
+            raise sqlite3.OperationalError("database or disk is full")
+
+        with monkeypatch.context() as patch:
+            if fails_while == "building":
+                patch.setattr(VaultDatabase, "__init__", fail_part_way)
+            else:
+                patch.setattr(registry, "_register", fail_part_way)
+            with pytest.raises(sqlite3.OperationalError):
+                registry.create(str(folder), pending_import=pending_import)
+        assert "holiday.jpg" in os.listdir(folder)
+        assert not [name for name in os.listdir(folder) if "vault.db" in name]
+
+        library = registry.create(str(folder), pending_import=pending_import)
+        assert os.path.isfile(library.vault_path)
+
+    def test_a_create_that_fails_once_registered_keeps_the_database(
+        self, registry, tmp_path, monkeypatch
+    ):
+        folder = tmp_path / "pictures"
+
+        def fail_to_read_back(library_id):
+            raise sqlite3.OperationalError("disk I/O error")
+
+        with monkeypatch.context() as patch:
+            patch.setattr(registry, "get", fail_to_read_back)
+            with pytest.raises(sqlite3.OperationalError, match="disk I/O error"):
+                registry.create(str(folder))
+
+        [library] = registry.list_libraries()
+        assert library.path == str(folder)
+        assert os.path.isfile(library.vault_path)
+
+    def test_a_refused_create_keeps_a_database_another_process_made_meanwhile(
+        self, registry, tmp_path, monkeypatch
+    ):
+        folder = tmp_path / "pictures"
+        folder.mkdir()
+        database = folder / TEMP_VAULT_FILENAME
+
+        def other_process_gets_there_first(path):
+            database.write_bytes(b"theirs")
+
+        monkeypatch.setattr(
+            registry_module, "mkdir_private", other_process_gets_there_first
+        )
+        with pytest.raises(LibraryExistsError, match="already being imported"):
+            registry.create(str(folder), pending_import=True)
+        assert database.read_bytes() == b"theirs"
 
     def test_attach_can_be_asked_not_to_enforce_a_unique_name(self, registry, tmp_path):
         """Start-up's own opt-out: a name collision must not refuse a library.
