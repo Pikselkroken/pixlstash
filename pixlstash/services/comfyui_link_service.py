@@ -857,8 +857,8 @@ def _retire_other_computers(server) -> None:
     dropped, whatever the connection list says: the record names its own
     address. The connection stays listed, reads as no longer supported, and
     runs on it are refused. When runs went to it, they move to the first
-    connection on this computer, if there is one. Nothing is asked of, or
-    removed from, the other computer.
+    connection on this computer, if there is one. Nothing is removed from the
+    other computer, and its copy of the key is not cleared: it no longer works.
     """
     for connection_id, record in list(_records(server).items()):
         if not on_another_computer(record.get("comfyui_url")):

@@ -3020,6 +3020,7 @@ def comfyui_place(url: str) -> str | None:
         ValueError: *url* is not a plain http(s) address.
     """
     host = (urlsplit(normalize_comfyui_url(url)).hostname or "").lower()
+    host = host.rstrip(".")
     if host == "localhost":
         return "this_computer"
     if host == DOCKER_HOST_NAME:
@@ -3028,9 +3029,13 @@ def comfyui_place(url: str) -> str | None:
 
         return "docker_host" if Server.running_in_docker() else None
     try:
-        return "this_computer" if ipaddress.ip_address(host).is_loopback else None
+        address = ipaddress.ip_address(host)
     except ValueError:
         return None
+    # Unwrapped by hand: Python before 3.13 reads ::ffff:127.0.0.1 as not loopback.
+    if address.version == 6 and address.ipv4_mapped:
+        address = address.ipv4_mapped
+    return "this_computer" if address.is_loopback else None
 
 
 def on_another_computer(url: str | None) -> bool:

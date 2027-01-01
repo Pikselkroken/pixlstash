@@ -739,13 +739,6 @@ def create_router(server) -> APIRouter:
                 )
             except ValueError as exc:
                 raise HTTPException(status_code=400, detail=str(exc)) from exc
-        comfyui_url = patch_data.get("comfyui_url")
-        if comfyui_url not in ("", None, "null"):
-            # Only a ComfyUI on this computer, or Comfy Cloud (#5396).
-            try:
-                require_this_computer(str(comfyui_url).strip())
-            except ValueError as exc:
-                raise HTTPException(status_code=400, detail=str(exc)) from exc
         reduced_motion = None
         if display_preferences.REDUCED_MOTION_KEY in patch_data:
             require_hub(server, "No hub is attached to keep reduced motion in.")
@@ -787,6 +780,20 @@ def create_router(server) -> APIRouter:
                 ),
             )
 
+        def _refuse_another_computer(user, value) -> None:
+            """Only a ComfyUI on this computer, or Comfy Cloud (#5396). The
+            saved address sent back unchanged passes, so a settings save still
+            works while an older build's address is current."""
+            if value in ("", None, "null"):
+                return
+            new = str(value).strip()
+            if new.rstrip("/").lower() == (user.comfyui_url or "").rstrip("/").lower():
+                return
+            try:
+                require_this_computer(new)
+            except ValueError as exc:
+                raise HTTPException(status_code=400, detail=str(exc)) from exc
+
         def preview_patch(session: Session, user_id: int):
             """Validate the patch and work out which tag weights would change.
 
@@ -801,6 +808,7 @@ def create_router(server) -> APIRouter:
 
             if "comfyui_url" in patch_data:
                 _refuse_orphaning_a_link(user, patch_data["comfyui_url"])
+                _refuse_another_computer(user, patch_data["comfyui_url"])
             old_penalised_tags = _resolved_penalised_tags(
                 user.smart_score_penalised_tags
             )

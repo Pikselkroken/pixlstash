@@ -1701,6 +1701,23 @@ def test_the_probe_recognises_comfyui_and_normalises_the_address(
 
 
 @pytest.mark.parametrize(
+    "url, where",
+    [
+        ("http://localhost:8188/", "this_computer"),
+        ("http://LOCALHOST.:8188/", "this_computer"),
+        ("http://127.0.1.1:8188/", "this_computer"),
+        ("http://[::1]:8188/", "this_computer"),
+        ("http://[::ffff:127.0.0.1]:8188/", "this_computer"),
+        ("http://0.0.0.0:8188/", None),
+        ("http://192.0.2.20:8188/", None),
+        ("http://comfy.example.com:8188/", None),
+    ],
+)
+def test_the_place_of_a_comfyui_is_read_from_its_host_name(url, where):
+    assert comfyui_service.comfyui_place(url) == where
+
+
+@pytest.mark.parametrize(
     "url",
     [
         "https://comfy.example.com:8188",
@@ -3621,6 +3638,13 @@ def test_start_up_revokes_the_key_of_a_comfyui_on_another_computer(
     )
     with pytest.raises(HTTPException):
         comfyui_service._upload_image_to_comfyui(elsewhere.rstrip("/"), __file__)
+    # A settings save sending the current address back unchanged still works
+    # while an older build's address is current.
+    comfy_at(elsewhere, saved_by_older_build=True)
+    r = workflow_env.owner.patch(
+        f"{API}/users/me/config", json={"comfyui_url": elsewhere}
+    )
+    assert r.status_code == 200, r.text
     # The owner can still remove it.
     r = workflow_env.owner.delete(f"{API}/comfyui/connections/{elsewhere_id}")
     assert r.status_code == 200, r.text
