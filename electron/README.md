@@ -23,8 +23,13 @@ artifact we host. Instead:
    package there cannot replace the bundled one. Every Python run the shell
    starts passes it, the CLI and `pixlstash-mcp` included. The installed app
    also takes `PYTHONPATH` and `PYTHONHOME` out of its own environment at start,
-   so a Python setup of the user's does not reach any of these runs. On macOS
-   and Linux it also passes a pipe as file descriptor 3 and sets
+   so a Python setup of the user's does not reach any of these runs. The
+   runtime's own `sitecustomize.py`, written by
+   `scripts/build_desktop_runtime.py`, makes the bundled packages win over those
+   in the user's folder (`~/.local/lib/python3.12/site-packages`). That folder
+   stays in use, last, because pip puts a plugin's packages there when the bundle
+   is read-only. On macOS and Linux the shell also passes a pipe as file
+   descriptor 3 and sets
    `PIXLSTASH_DESKTOP_SHELL_FD=3` (empty on Windows). Nothing is sent over the
    pipe. However the shell ends, a crash included, the kernel closes it, and the
    backend then stops (`pixlstash/listeners.py`). Windows gets no pipe; there
