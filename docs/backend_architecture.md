@@ -11901,6 +11901,13 @@ follows from it.
   no body can empty a model, and one that names a keeper the shelf does not hold
   as `present` is refused (`keeper_not_present`) rather than acted on — removing
   every other copy on the word of one that is not there is a 20 GB redownload.
+- **A copy that changed since the last scan is refused**
+  (`changed_since_scan`). Two copies are one model because a scan hashed them
+  alike. A model trained again under the same name keeps its place among the
+  copies until its folder is scanned again, and until then either file may be
+  the only one of its kind. `_changed_since_scan` compares the size and mtime of
+  the keeper and of every copy to remove with the recorded ones, which is the
+  test the scanner and `open_unchanged` use, so the next scan puts it right.
 - **No row is deleted.** The removed copies keep their `model_file` rows at
   `state = 'removed'`, so the record of *which files were the same model*
   outlives the files. Two existing readers then need no change at all:

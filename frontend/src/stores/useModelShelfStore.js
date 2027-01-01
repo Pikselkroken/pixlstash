@@ -604,6 +604,11 @@ export function mergeReceipt(
       `${modelCount(n)} has two names for one file — a shortcut — so there was nothing to reclaim.`,
   );
   note(
+    "changed_since_scan",
+    (n) =>
+      `${modelCount(n)} ${n === 1 ? "has" : "have"} a copy whose file just changed, so nothing was removed. The shelf is catching up with that folder; try again in a moment.`,
+  );
+  note(
     "not_a_user_folder",
     (n) =>
       `${modelCount(n)} keeps a spare copy in a folder PixlStash manages, which it will not delete from.`,

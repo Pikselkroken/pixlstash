@@ -179,6 +179,19 @@ describe("the keep-one-copy dialog", () => {
     expect(merge).not.toHaveBeenCalled();
   });
 
+  it("says that a file changed since the shelf last read it", async () => {
+    mergeModelCopies.mockResolvedValue({
+      ...CLEAN_PLAN,
+      refused: [{ id: 7, reason: "changed_since_scan" }],
+    });
+    const wrapper = open();
+    await wrapper.findAll('input[type="radio"]')[0].setValue();
+    await new Promise((r) => setTimeout(r, 0));
+
+    expect(wrapper.text()).toContain("may not be the same model any more");
+    expect(confirm(wrapper).attributes("disabled")).toBeDefined();
+  });
+
   it("refuses the press until the dry run has answered", async () => {
     // The warning has to be in front of the reader, so the button cannot be live
     // while the question is still in the air.

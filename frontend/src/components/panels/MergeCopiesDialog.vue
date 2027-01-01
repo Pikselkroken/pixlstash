@@ -177,6 +177,9 @@ const refusal = computed(() => {
   if (reason === "keeper_is_that_copy") {
     return "These two are one file — one is a shortcut to the other. There is nothing to reclaim.";
   }
+  if (reason === "changed_since_scan") {
+    return "One of these files just changed, so they may not be the same model any more. Try again in a moment.";
+  }
   if (reason === "not_a_user_folder") {
     return "One of the other copies is in a folder PixlStash manages. Keep that one instead.";
   }
