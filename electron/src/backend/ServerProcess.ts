@@ -95,50 +95,47 @@ export function overlayDllDirs(overlayDir: string): string[] {
   return [...new Set(dlls.map((dll) => join(overlayDir, dirname(dll))))].sort();
 }
 
-/**
- * The backend's stdio, and the values that tell the backend how to see this
- * process die. Nothing else tells it: a crash or kill skips the quit handlers,
- * a detached backend is not in our process group, and Windows does not end a
- * child with its parent. On macOS and Linux PIXLSTASH_DESKTOP_SHELL_FD names a
- * pipe whose end the kernel closes however we end; on Windows, which gets no
- * pipe, PIXLSTASH_DESKTOP_SHELL_PID names this process for the backend to wait
- * on. The backend stops itself when either says we are gone (listeners.py).
- * The value not in use is explicitly empty, so a parent-shell value never names
- * a descriptor or process the backend was not given.
- */
-export function backendStdio(platform: NodeJS.Platform): {
-  stdio: IOType[];
-  shellFd: string;
-  shellPid: string;
-} {
-  return platform === 'win32'
-    ? { stdio: ['ignore', 'pipe', 'pipe'], shellFd: '', shellPid: String(process.pid) }
-    : { stdio: ['ignore', 'pipe', 'pipe', 'pipe'], shellFd: '3', shellPid: '' };
-}
+/** Where the backend's end of the shell pipe is, on every system. */
+const SHELL_FD = 3;
 
 /**
- * Spawn the backend with the shell pipe where {@link backendStdio} puts it, and
- * tell the backend how to see this process die.
+ * How long `stop()` waits for the backend to stop by itself. A stopping backend
+ * gives open requests 5 s and running work 60 s, so that what it has done is
+ * saved (GRACEFUL_SHUTDOWN_TIMEOUT_S in listeners.py, _STOP_TIMEOUT_S in
+ * task_runner.py), and then closes the library.
  */
+const STOP_TIMEOUT_MS = 90_000;
+
+/**
+ * The backend's stdio: its output, and the shell pipe as file descriptor 3.
+ * Nothing is ever sent over the shell pipe. Its closing is the message, and the
+ * backend then finishes its running work and stops (listeners.py). It closes
+ * when `stop()` asks for that, and the kernel closes it however this process
+ * ends. Nothing else tells the backend: a crash or kill skips the quit handlers,
+ * a detached backend is not in our process group, and Windows neither ends a
+ * child with its parent nor has a signal that asks one to stop.
+ */
+export function backendStdio(): IOType[] {
+  return ['ignore', 'pipe', 'pipe', 'pipe'];
+}
+
+/** Spawn the backend with the shell pipe, and tell it where the pipe is. */
 export function spawnBackend(
   python: string,
   args: string[],
   env: NodeJS.ProcessEnv,
   detached: boolean,
 ): ChildProcess {
-  const { stdio, shellFd, shellPid } = backendStdio(process.platform);
   const child = spawn(python, args, {
-    env: { ...env, PIXLSTASH_DESKTOP_SHELL_FD: shellFd, PIXLSTASH_DESKTOP_SHELL_PID: shellPid },
+    env: { ...env, PIXLSTASH_DESKTOP_SHELL_FD: String(SHELL_FD) },
     detached,
-    stdio,
+    stdio: backendStdio(),
   });
   // Nothing is sent over the shell pipe, but an 'error' on its socket with no
   // listener would throw in the main process.
-  if (shellFd) {
-    child.stdio[Number(shellFd)]?.on('error', (e) =>
-      console.warn(`[backend] shell pipe: ${e.message}`),
-    );
-  }
+  child.stdio[SHELL_FD]?.on('error', (e) =>
+    console.warn(`[backend] shell pipe: ${e.message}`),
+  );
   return child;
 }
 
@@ -740,12 +737,15 @@ export class ServerProcess {
   /**
    * Stop the backend and *await* confirmation its process tree is gone, so a
    * caller (app quit, settings restart, overlay move) can rely on the files
-   * being released before it proceeds. Records the teardown into the server log
-   * so a kill that misbehaves is diagnosable.
+   * being released before it proceeds. A backend that is serving is asked to
+   * stop, and killed only if it does not: a kill loses the work it is doing. One
+   * that is still starting has no work yet and cannot hear the request. Records
+   * the teardown into the server log so a stop that misbehaves is diagnosable.
    */
   async stop(): Promise<void> {
     this.stopping = true;
     const child = this.child;
+    const serving = this.running !== null;
     const stream = this.logStream;
     this.child = null;
     this.running = null;
@@ -753,11 +753,19 @@ export class ServerProcess {
     try {
       if (child && !this.exited) {
         stream?.write(`\n=== ${new Date().toISOString()} stopping backend (pid ${child.pid}) ===\n`);
-        const problem = await killTree(child, this.detached);
-        if (problem) stream?.write(`${problem}\n`);
-        await waitForExit(child, 5000);
+        if (serving) {
+          child.stdio[SHELL_FD]?.destroy();
+          await waitForExit(child, STOP_TIMEOUT_MS);
+        }
+        if (!this.exited) {
+          if (serving) stream?.write(`backend still running after ${STOP_TIMEOUT_MS / 1000}s\n`);
+          stream?.write('killing the backend\n');
+          const problem = await killTree(child, this.detached);
+          if (problem) stream?.write(`${problem}\n`);
+          await waitForExit(child, 5000);
+        }
         stream?.write(
-          `=== backend ${this.exited ? 'stopped cleanly' : 'did NOT confirm exit within 5s'} ===\n`,
+          `=== backend ${this.exited ? 'stopped' : 'did NOT confirm exit within 5s of the kill'} ===\n`,
         );
       }
     } finally {

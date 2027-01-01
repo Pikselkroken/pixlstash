@@ -25,13 +25,16 @@ artifact we host. Instead:
    `sitecustomize.py`, written by `scripts/build_desktop_runtime.py`, makes the
    bundled packages win over those in the user's folder
    (`~/.local/lib/python3.12/site-packages`). That folder stays in use, last,
-   because pip puts a plugin's packages there when the bundle is read-only. On
-   macOS and Linux the shell also passes a pipe as file descriptor 3 and sets
-   `PIXLSTASH_DESKTOP_SHELL_FD=3` (empty on Windows). Nothing is sent over the
-   pipe. However the shell ends, a crash included, the kernel closes it, and the
-   backend then stops (`pixlstash/listeners.py`). Windows gets no pipe; there
-   the shell sets `PIXLSTASH_DESKTOP_SHELL_PID` to its own process id, and the
-   backend stops when that process ends.
+   because pip puts a plugin's packages there when the bundle is read-only.
+
+   The shell also passes a pipe as file descriptor 3 and sets
+   `PIXLSTASH_DESKTOP_SHELL_FD=3`. Nothing is sent over the pipe. To quit, or to
+   restart the backend, the shell closes it, and the backend then finishes its
+   running work and stops (`pixlstash/listeners.py`). The windows close at once;
+   the process waits up to 90 s and only then kills the backend. Opening the app
+   again in that time shows the window at once and starts the new backend when
+   the old one has stopped. However the shell ends, a crash included, the kernel
+   closes the pipe, so the backend stops then too.
 3. The main window injects that token as the `session_id` cookie and loads the
    server URL — opening **straight into the library, no login prompt**. This is
    instant: no download on first run (Macs are GPU-accelerated immediately).

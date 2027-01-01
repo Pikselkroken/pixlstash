@@ -8,7 +8,10 @@ import type * as Backend from '../src/backend/ServerProcess';
 
 const dir = mkdtempSync(join(tmpdir(), 'remote-access-port-'));
 
-/** Answers /version as the real backend does, after what `FAKE_STDERR` says. */
+/**
+ * Answers /version and stops when the shell pipe closes as the real backend does,
+ * after what `FAKE_STDERR` says.
+ */
 const BACKEND = `#!${process.execPath}
 process.stderr.write(process.env.FAKE_STDERR || '');
 require('node:http')
@@ -17,6 +20,10 @@ require('node:http')
     res.end(JSON.stringify({ desktop_nonce: process.env.PIXLSTASH_DESKTOP_HEALTH_NONCE }));
   })
   .listen(Number(process.env.PIXLSTASH_PORT), '127.0.0.1');
+require('node:fs')
+  .createReadStream(null, { fd: Number(process.env.PIXLSTASH_DESKTOP_SHELL_FD) })
+  .resume()
+  .on('end', () => process.exit(0));
 setTimeout(() => process.exit(0), 60_000);
 `;
 

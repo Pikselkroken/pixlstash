@@ -556,7 +556,7 @@ ListenersMixin._run_electron_listeners(stand_in, "0.0.0-test", "127.0.0.1", 0)
 """
 
 
-@pytest.mark.skipif(os.name == "nt", reason="the shell passes the pipe on POSIX only")
+@pytest.mark.skipif(os.name == "nt", reason="pass_fds is POSIX only")
 def test_the_desktop_backend_stops_when_the_shell_is_gone():
     """A shell killed outright runs no quit handler; its pipe closing is the signal."""
     read_end, write_end = os.pipe()
@@ -675,16 +675,19 @@ def test_a_stop_signal_still_closes_the_vault_and_the_hub(
     assert backend.returncode == 0, stderr
 
 
-def test_the_desktop_backend_stops_when_the_shell_process_exits():
-    """On Windows the shell passes no pipe; the backend watches its process id."""
-    shell = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)"])
+@pytest.mark.skipif(os.name == "nt", reason="pass_fds is POSIX only")
+def test_the_desktop_backend_serves_until_the_shell_closes_the_pipe():
+    """The shell closes the pipe to ask for a stop; until then the backend serves."""
+    read_end, write_end = os.pipe()
     backend = subprocess.Popen(
         [sys.executable, "-c", _DESKTOP_LISTENER],
         cwd=REPO_ROOT,
-        env={**os.environ, "PIXLSTASH_DESKTOP_SHELL_PID": str(shell.pid)},
+        env={**os.environ, "PIXLSTASH_DESKTOP_SHELL_FD": str(read_end)},
+        pass_fds=(read_end,),
         stderr=subprocess.PIPE,
         text=True,
     )
+    os.close(read_end)
     output = []
     serving = threading.Event()
 
@@ -698,20 +701,18 @@ def test_the_desktop_backend_stops_when_the_shell_process_exits():
     reader.start()
     try:
         assert serving.wait(30), "".join(output)
-        # A wait that returned at once would stop the backend of every desktop
+        # A watch that returned at once would stop the backend of every desktop
         # start, and the stop below would still pass.
-        time.sleep(2)
+        time.sleep(1)
         assert backend.poll() is None, "".join(output)
-        assert "The desktop shell has gone" not in "".join(output)
-        shell.kill()
-        shell.wait()
-        backend.wait(timeout=15)
-        reader.join(5)
     finally:
-        shell.kill()
-        shell.wait()
-        backend.kill()
-        backend.wait()
+        os.close(write_end)
+        try:
+            backend.wait(timeout=15)
+        except subprocess.TimeoutExpired:
+            backend.kill()
+            backend.wait()
+        reader.join(5)
     assert backend.returncode == 0, "".join(output)
 
 
@@ -825,10 +826,10 @@ def _run_desktop_listeners(monkeypatch):
     ListenersMixin._run_electron_listeners(stand_in, "0.0.0-test", "127.0.0.1", 0)
 
 
-@pytest.mark.skipif(os.name == "nt", reason="the shell passes the pipe on POSIX only")
 def test_a_shell_pipe_the_backend_cannot_read_is_logged(monkeypatch, tmp_path, caplog):
     """Without the watch the backend outlives the shell, so the log must say why."""
-    not_a_pipe = os.open(tmp_path, os.O_RDONLY)  # read() on a folder fails
+    # read() fails on a file opened only for writing
+    not_a_pipe = os.open(tmp_path / "write-only", os.O_WRONLY | os.O_CREAT)
     monkeypatch.setenv("PIXLSTASH_DESKTOP_SHELL_FD", str(not_a_pipe))
     try:
         with caplog.at_level(logging.WARNING, logger="pixlstash.listeners"):
@@ -844,29 +845,3 @@ def test_a_shell_pipe_number_the_backend_cannot_parse_is_logged(monkeypatch, cap
     with caplog.at_level(logging.WARNING, logger="pixlstash.listeners"):
         _run_desktop_listeners(monkeypatch)
     assert "PIXLSTASH_DESKTOP_SHELL_FD='three'" in caplog.text
-
-
-def test_a_process_started_after_the_backend_is_not_taken_for_the_shell(
-    monkeypatch, caplog
-):
-    """Windows reuses process ids: a later process with the shell's id means it went."""
-    later = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)"])
-    monkeypatch.setenv("PIXLSTASH_DESKTOP_SHELL_PID", str(later.pid))
-    try:
-        with caplog.at_level(logging.INFO, logger="pixlstash.listeners"):
-            _run_desktop_listeners(monkeypatch)
-    finally:
-        later.kill()
-        later.wait()
-    assert f"process id {later.pid} now belongs to a newer process" in caplog.text
-    assert "The desktop shell has gone" in caplog.text
-
-
-def test_a_shell_gone_before_the_backend_serves_stops_it(monkeypatch, caplog):
-    """The shell crashed while the backend was still starting."""
-    gone = subprocess.Popen([sys.executable, "-c", "pass"])
-    gone.wait()
-    monkeypatch.setenv("PIXLSTASH_DESKTOP_SHELL_PID", str(gone.pid))
-    with caplog.at_level(logging.WARNING, logger="pixlstash.listeners"):
-        _run_desktop_listeners(monkeypatch)
-    assert "The desktop shell has gone" in caplog.text
