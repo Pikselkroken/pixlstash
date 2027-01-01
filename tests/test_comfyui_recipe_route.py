@@ -1043,9 +1043,44 @@ class TestTheFieldsThatCannotBeRendered:
         single finite number gives nothing rather than something of another
         shape - `strengths` is numbers on both branches or it is absent.
         """
-        for weight in ("inf", "-inf", "nan", "0.8,0.5", "", None, "heavy"):
+        for weight in (
+            "inf",
+            "-inf",
+            "nan",
+            "inf,inf",
+            "0.8,0.5",
+            ",0.8",
+            "",
+            None,
+            "heavy",
+        ):
             assert comfyui_module._a1111_strengths(weight) == {}, weight
         assert comfyui_module._a1111_strengths("0.8") == {"model": 0.8}
+
+    @pytest.mark.parametrize(
+        "second_pass, strengths",
+        [
+            ('Hires prompt: "a cat, sharp eyes <lora:detail:0.8>"', {"model": 0.8}),
+            ('ADetailer prompt: "a face <lora:detail:0.80>"', {"model": 0.8}),
+            ('Hires prompt: "a cat, sharp eyes <lora:detail:0.4>"', {}),
+        ],
+    )
+    def test_an_a1111_lora_repeated_for_a_second_pass_keeps_its_weight(
+        self, second_pass, strengths
+    ):
+        """The second pass names the prompt's LoRA again, mostly at its weight."""
+        recipe = reduce_a1111(
+            {
+                "png": {
+                    "parameters": "a cat <lora:detail:0.8>\n"
+                    "Negative prompt: blurry\n"
+                    "Steps: 20, Sampler: Euler a, CFG scale: 7, Seed: 5, "
+                    f"Size: 512x512, Model: foo, {second_pass}, Version: v1.10.1"
+                }
+            }
+        )
+        (slot,) = comfyui_module._a1111_recipe_payload(recipe)["lora_slots"]
+        assert slot["strengths"] == strengths
 
     def test_an_a1111_prompt_reads_without_the_commas_a_lora_tag_left(self):
         """Removing `<lora:...>` must not leave `, ,` or a trailing comma."""

@@ -1916,23 +1916,27 @@ def _a1111_strengths(value) -> dict:
 
     A1111 writes the weight as text, so it is parsed here to keep ``strengths``
     ONE type across both branches of this route - a client formatting a number
-    must not have to find out that this branch hands it a string. Two cases
-    give nothing rather than something of another shape: the same LoRA used
-    twice in a picture, which ``services/a1111_recipe.py`` records as both
-    weights joined by a comma (reporting either alone would be a claim about
-    which applied), and a non-finite value, which cannot be rendered at all
-    (``allow_nan=False``) and would turn this read into a 500.
+    must not have to find out that this branch hands it a string. The same LoRA
+    named more than once, which ``services/a1111_recipe.py`` records as every
+    weight joined by a comma, gives its weight when they all agree: a
+    ``Hires prompt`` or an ``ADetailer prompt`` field repeats the prompt's tags.
+
+    Two cases give nothing rather than something of another shape: weights that
+    differ (reporting either alone would be a claim about which applied), and a
+    non-finite value, which cannot be rendered at all (``allow_nan=False``) and
+    would turn this read into a 500.
     """
     try:
-        weight = float(value)
+        weights = {float(part) for part in str(value).split(",")}
     except (TypeError, ValueError) as exc:
         # Debug, not a warning: an absent weight, a bare `<lora:name>` and the
-        # comma-joined double use are all ordinary A1111 input, so this fires
-        # on the common case and says nothing is wrong. Logged all the same,
-        # because a silently dropped field is how a parsing change hides.
+        # mix of both are all ordinary A1111 input, so this fires on the common
+        # case and says nothing is wrong. Logged all the same, because a
+        # silently dropped field is how a parsing change hides.
         logger.debug("No A1111 LoRA strength from %r: %s", value, exc)
         return {}
-    return {"model": weight} if math.isfinite(weight) else {}
+    weight = weights.pop()
+    return {"model": weight} if not weights and math.isfinite(weight) else {}
 
 
 def _a1111_setting(value: str):
