@@ -145,9 +145,11 @@ from pixlstash.services.comfyui_service import (
     comfyui_can_open_workflows,
     comfyui_pixlstash_scripts,
     comfyui_shelf_loader_current,
+    OTHER_COMPUTER_DETAIL,
     library_ids_named,
-    normalize_comfyui_url,
+    on_another_computer,
     probe_comfyui,
+    require_this_computer,
     pixlstash_node_refusals,
     swap_pixlstash_savers,
 )
@@ -2340,7 +2342,7 @@ class ComfyUILinkStatus(BaseModel):
     # refused from since start-up.
     bound_address: Optional[str] = None
     refused_from: Optional[str] = None
-    # "other_computer", "listening" or None: see comfyui_link_service.exposure.
+    # "listening" or None: see comfyui_link_service.exposure.
     exposure: Optional[str] = None
     # The key's row in the token list, and whether it works in every library
     # or only one: `PUT /users/me/token/{token_id}/libraries` changes that.
@@ -2376,6 +2378,14 @@ class ComfyUIConnection(BaseModel):
     link: ComfyUILinkStatus = Field(
         default_factory=lambda: ComfyUILinkStatus(linked=False),
         description="This connection's own link key, if it is linked.",
+    )
+    unsupported: Optional[str] = Field(
+        None,
+        description=(
+            "Why PixlStash no longer works with this connection: it is on "
+            "another computer, kept from an older version. Runs on it are "
+            "refused, and it can only be removed. Null otherwise."
+        ),
     )
 
 
@@ -3047,16 +3057,16 @@ def create_router(server) -> APIRouter:
         "/comfyui/link",
         summary="Link the current ComfyUI with a ComfyUI-only token",
         description=(
-            "For a ComfyUI on this computer or the local network, from a local "
-            "owner: mints a token that reaches only the routes the "
+            "For a ComfyUI on this computer (or on the Docker host when "
+            "PixlStash runs in Docker), from a local owner: mints a token that reaches only the routes the "
             "ComfyUI-PixlStash nodes call and works only from ComfyUI's "
             "address (bound by the check), and writes it, with the PixlStash URL "
             "ComfyUI should call (and PixlStash's certificate over HTTPS), into "
             "ComfyUI's settings for the ComfyUI-PixlStash nodes. Then checks "
             "that ComfyUI reaches PixlStash with it. Always 200: `steps` says "
             "how far it got (`reach`, `nodes`, `link`, `check`), and `reason` "
-            "why a step needs the person. A ComfyUI on the local network needs "
-            "remote access on with HTTPS. `exposure` says whether other "
+            "why a step needs the person. Any other address fails `reach` with "
+            "`other_computer`, and nothing is asked of it. `exposure` says whether other "
             "computers can reach that ComfyUI. The token covers the open "
             "library; `PUT /users/me/token/{token_id}/libraries` widens it. "
             "Acts on the current connection; "
@@ -3183,7 +3193,8 @@ def create_router(server) -> APIRouter:
             "where runs are submitted from. 200 whether or not it answered: "
             "`reachable` says which and `detail` why not. `url` is the address "
             "normalised to the form `comfyui_url` is saved in. 400 for an "
-            "address that is not http(s) with a host."
+            "address that is not http(s) with a host, and for one not on this "
+            "computer, which is not asked."
         ),
         response_model=ComfyUIProbeResponse,
     )
@@ -3192,7 +3203,7 @@ def create_router(server) -> APIRouter:
     ):
         server.auth.ensure_secure_when_required(request)
         try:
-            answer = probe_comfyui(payload.url)
+            answer = probe_comfyui(require_this_computer(payload.url))
         except ValueError as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
         answer["can_open_workflows"] = (
@@ -3225,6 +3236,9 @@ def create_router(server) -> APIRouter:
                     **e,
                     "cloud": comfy_cloud.is_cloud(e["url"]),
                     "link": comfyui_link_service.link_status(server, e["id"]),
+                    "unsupported": (
+                        OTHER_COMPUTER_DETAIL if on_another_computer(e["url"]) else None
+                    ),
                 }
                 for e in comfyui_connections.read(user)
             ],
@@ -3253,8 +3267,8 @@ def create_router(server) -> APIRouter:
             "Adds an address, normalised as `POST /comfyui/probe` does, without "
             "switching to it; an address already listed is left as it is. "
             "Nothing is asked of it. 400 for an address that is not http(s) "
-            "with a host, and for Comfy Cloud's, which is connected with a key "
-            "(`POST /comfyui/connections/cloud`)."
+            "with a host, for one not on this computer, and for Comfy Cloud's, "
+            "which is connected with a key (`POST /comfyui/connections/cloud`)."
         ),
         response_model=ComfyUIConnectionList,
     )
@@ -3263,7 +3277,7 @@ def create_router(server) -> APIRouter:
     ):
         server.auth.ensure_secure_when_required(request)
         try:
-            url = normalize_comfyui_url(payload.url)
+            url = require_this_computer(payload.url)
         except ValueError as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
         if comfy_cloud.is_cloud(url):
@@ -3439,8 +3453,9 @@ def create_router(server) -> APIRouter:
             "A new address is normalised as `POST /comfyui/probe` does and is "
             "not probed here. Moving a linked connection revokes its key first, "
             "since the key is bound to the old address; link it again at the new "
-            "one. 400 for an address that is not http(s) with a host, 404 for "
-            "no such connection, 409 when another connection has the address."
+            "one. 400 for an address that is not http(s) with a host or not on "
+            "this computer, 404 for no such connection, 409 when another "
+            "connection has the address."
         ),
         response_model=ComfyUIConnectionList,
     )
@@ -3456,7 +3471,7 @@ def create_router(server) -> APIRouter:
         url = None
         if payload.url is not None:
             try:
-                url = normalize_comfyui_url(payload.url)
+                url = require_this_computer(payload.url)
             except ValueError as exc:
                 raise HTTPException(status_code=400, detail=str(exc)) from exc
         user = server.auth.get_user_for_request(request)

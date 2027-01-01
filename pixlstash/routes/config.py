@@ -43,7 +43,7 @@ from pixlstash.services import (
     tag_shortcuts as tag_shortcut_service,
     vram_history,
 )
-from pixlstash.services.comfyui_service import live_runs
+from pixlstash.services.comfyui_service import live_runs, require_this_computer
 from pixlstash.services.comfy_cloud_uploads import live_uploads
 from pixlstash.services.model_downloads import live_downloads
 from pixlstash.resources.arbiter import arbiter
@@ -737,6 +737,13 @@ def create_router(server) -> APIRouter:
                 random_seed = display_preferences.validate_random_sort_seed(
                     patch_data.pop(display_preferences.RANDOM_SORT_KEY)
                 )
+            except ValueError as exc:
+                raise HTTPException(status_code=400, detail=str(exc)) from exc
+        comfyui_url = patch_data.get("comfyui_url")
+        if comfyui_url not in ("", None, "null"):
+            # Only a ComfyUI on this computer, or Comfy Cloud (#5396).
+            try:
+                require_this_computer(str(comfyui_url).strip())
             except ValueError as exc:
                 raise HTTPException(status_code=400, detail=str(exc)) from exc
         reduced_motion = None
