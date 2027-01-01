@@ -1157,6 +1157,17 @@ def register_routes(router, server):
                     ):
                         if not ids:
                             return []
+                        if (
+                            project_id_value is not None
+                            and session.get(Project, project_id_value) is None
+                        ):
+                            logger.error(
+                                "Import: project %s vanished before association "
+                                "of picture(s) %s",
+                                project_id_value,
+                                ids,
+                            )
+                            project_id_value = None
                         now = datetime.now(timezone.utc)
                         pics = session.exec(
                             select(Picture).where(Picture.id.in_(ids))

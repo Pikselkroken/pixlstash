@@ -162,6 +162,19 @@ def _wait_for_stage(client, staging_id, target=("completed", "failed"), timeout_
     raise AssertionError(f"Staging {staging_id} did not reach {target}: {last}")
 
 
+def _wait_for_import(client, task_id, timeout_s=30):
+    """Poll a one-shot import until it ends; it must end as completed."""
+    deadline = time.time() + timeout_s
+    last = None
+    while time.time() < deadline:
+        r = client.get(f"{API}/pictures/import/status", params={"task_id": task_id})
+        last = r.json()
+        if last.get("status") in ("completed", "failed"):
+            break
+        time.sleep(0.1)
+    assert last.get("status") == "completed", last
+
+
 def test_staging_import_happy_path(owner_server):
     """Open → stream one file → commit → the background task imports it."""
     _srv, client = owner_server
@@ -905,6 +918,55 @@ def test_a_set_locked_during_the_import_gains_no_members(owner_server, monkeypat
 
     imported = _only_picture_id(srv)
     assert (imported is not None, _set_member_ids(srv, set_id)) == (True, set())
+
+
+@pytest.mark.parametrize(
+    "one_shot, creates_with",
+    [(False, "create_picture_from_file"), (True, "create_picture_from_bytes")],
+)
+def test_a_project_deleted_during_the_import_does_not_stop_it(
+    owner_server, monkeypatch, one_shot, creates_with
+):
+    """The project is checked before the files are read, but it can be deleted
+    while they import: every picture is still imported, outside the project."""
+    srv, client = owner_server
+    project_id = srv.vault.db.run_task(_make_project)
+    create_picture = getattr(ImageUtils, creates_with)
+    deletions = []
+
+    def delete_the_project_then_create(*args, **kwargs):
+        if not deletions:
+            deletions.append(client.delete(f"{API}/projects/{project_id}").status_code)
+        return create_picture(*args, **kwargs)
+
+    monkeypatch.setattr(
+        ImageUtils, creates_with, staticmethod(delete_the_project_then_create)
+    )
+    # One database write per picture, so that files are left when it is gone.
+    monkeypatch.setattr(picture_import_task, "_INSERT_BATCH", 1)
+    files = [
+        ("file", (f"p{n}.png", _png_bytes((n, n, 90)), "image/png")) for n in range(3)
+    ]
+    if one_shot:
+        r = client.post(
+            f"{API}/pictures/import",
+            files=files,
+            data={"project_id": str(project_id)},
+        )
+        assert r.status_code == 200, r.text
+        _wait_for_import(client, r.json()["task_id"])
+    else:
+        staging = f"{API}/pictures/import/staging"
+        r = client.post(staging, json={"project_id": project_id})
+        staging = f"{staging}/{r.json()['staging_id']}"
+        assert client.post(f"{staging}/files", files=files).status_code == 200
+        assert client.post(f"{staging}/commit").status_code == 200
+        status = _wait_for_stage(client, r.json()["staging_id"])
+        assert status["stage"] == "completed", status
+
+    assert deletions == [200]
+    projects = srv.vault.db.run_task(lambda s: s.exec(select(Picture.project_id)).all())
+    assert projects == [None] * 3
 
 
 def test_project_id_still_associates(owner_server):

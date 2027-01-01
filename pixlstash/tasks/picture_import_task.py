@@ -15,6 +15,7 @@ from pixlstash.db_models.face import Face
 from pixlstash.db_models.picture import Picture
 from pixlstash.db_models.picture_project import PictureProjectMember
 from pixlstash.db_models.picture_set import PictureSet, PictureSetMember
+from pixlstash.db_models.project import Project
 from pixlstash.event_types import EventType
 from pixlstash.pixl_logging import get_logger
 from pixlstash.scoring import match_faces_to_characters
@@ -722,6 +723,14 @@ class PictureImportTask(BaseTask):
         """Add pictures to the drop target project (mirrors the one-shot
         import's ``apply_import_context``)."""
         if self._project_id is None:
+            return
+        if session.get(Project, self._project_id) is None:
+            logger.error(
+                "PictureImportTask: project %s vanished before association "
+                "(staging_id=%s)",
+                self._project_id,
+                self._staging_id,
+            )
             return
         for pic in pictures:
             member = session.exec(
