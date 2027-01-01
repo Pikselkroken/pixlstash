@@ -1,14 +1,17 @@
-"""Unit tests for the desktop-runtime build script's download integrity check.
+"""Unit tests for the desktop-runtime build script.
 
 These cover the SHA256 verification added to ``fetch_standalone_python`` so a
 truncated / redirect-HTML / tampered CPython tarball is rejected (and never
-cached as valid) instead of failing confusingly later at ``tarfile.open``. No
-network is touched: the download and the published-checksum fetch are stubbed.
+cached as valid) instead of failing confusingly later at ``tarfile.open``, how
+the PixlStash wheel is installed, and which packages the runtime loads first.
+No network is touched: the downloads and pip are stubbed.
 """
 
 import hashlib
 import importlib.util
 import io
+import runpy
+import site
 import sys
 import urllib.error
 from pathlib import Path
@@ -154,3 +157,49 @@ def test_wheel_install_takes_dependencies_from_pypi_and_keeps_torch(
     assert last[last.index("--upgrade-strategy") + 1] == "eager"
     pins = Path(last[last.index("-c") + 1]).read_text().split()
     assert pins == ["torch==2.15.0+cpu", "torchvision==0.29.2+cpu"]
+
+
+@pytest.mark.parametrize("options", [[], ["--reuse-env"]], ids=["full", "reuse-env"])
+@pytest.mark.parametrize("target_os, arch", [("linux", "x64"), ("win", "x64")])
+def test_runtime_loads_its_own_packages_before_the_users(
+    tmp_path, monkeypatch, target_os, arch, options
+):
+    """An old package in the user's folder must not replace a bundled one. The
+    folder stays in use, because pip puts a plugin's packages there."""
+    wheel = tmp_path / "pixlstash-0-py3-none-any.whl"
+    wheel.touch()
+    out = tmp_path / "out"
+    stdlib = out / "python" / ("Lib" if target_os == "win" else "lib/python3.12")
+    stdlib.mkdir(parents=True)
+    for step in ("pip_install", "populate_env", "strip_env", "installed_version"):
+        monkeypatch.setattr(build_desktop_runtime, step, lambda *args: "0")
+    monkeypatch.setattr(
+        build_desktop_runtime,
+        "fetch_standalone_python",
+        lambda *args: stdlib.mkdir(parents=True) or out / "python",
+    )
+    start_files = []
+    monkeypatch.setattr(
+        build_desktop_runtime,
+        "compile_bytecode",
+        lambda *args: start_files.extend(stdlib.glob("sitecustomize.py")),
+    )
+    command = ["build", "--os", target_os, "--arch", arch, "--accel", "cpu"]
+    command += ["--wheel", str(wheel), "--output-dir", str(out), *options]
+    monkeypatch.setattr(sys, "argv", command)
+    build_desktop_runtime.main()
+    assert start_files, "the start file must be there when the bytecode is built"
+
+    overlay, user, linked, bundled = (
+        str(tmp_path / name) for name in ("overlay", "user", "linked", "bundled")
+    )
+    monkeypatch.setattr(site, "getusersitepackages", lambda: user)
+    monkeypatch.setattr(site, "getsitepackages", lambda: [bundled])
+    # "linked" is a folder a .pth file in the user's folder added.
+    monkeypatch.setattr(sys, "path", [overlay, str(stdlib), user, linked, bundled])
+    runpy.run_path(str(start_files[0]))
+    assert sys.path == [overlay, str(stdlib), bundled, user, linked]
+
+    monkeypatch.setattr(sys, "path", [overlay, str(stdlib), bundled])
+    runpy.run_path(str(start_files[0]))
+    assert sys.path == [overlay, str(stdlib), bundled]

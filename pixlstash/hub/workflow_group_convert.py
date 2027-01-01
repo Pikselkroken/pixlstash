@@ -32,6 +32,7 @@ import re
 import sqlite3
 import uuid
 from collections import Counter
+from collections.abc import Sequence
 from datetime import datetime, timezone
 from typing import Callable, Optional
 
@@ -62,7 +63,7 @@ from pixlstash.hub.workflow_cards import (
 )
 from pixlstash.hub.workflow_origin import BUILTIN_ORIGIN
 from pixlstash.hub.workflow_versions import saved_over_ids
-from pixlstash.pixl_logging import get_logger
+from pixlstash.pixl_logging import get_logger, setting_for_log
 from pixlstash.services.comfyui_recipe_service import LORA_DIGEST_FIELD_RE
 from pixlstash.services.model_shelf_service import adapter_digest_index
 from pixlstash.services.workflow_card_service import LORA_ADDRESS_PREFIX
@@ -1406,6 +1407,7 @@ _WORKFLOW_ID_COLUMNS = (
     ("workflow_version", "workflow_id"),
     ("workflow_change", "workflow_id"),
     ("workflow_layout", "workflow_id"),
+    ("workflow_cloud_copy", "workflow_id"),
     ("workflow_thumbnail", "workflow_id"),
     ("workflow_key_successor", "workflow_id"),
     ("workflow_id_successor", "successor_id"),
@@ -1606,6 +1608,14 @@ def _unknowns(families: str) -> int:
     )
 
 
+def _row_for_log(columns: list[str], row: Sequence) -> tuple:
+    """*row* as a log line may hold it: a parameter's value can be a prompt."""
+    return tuple(
+        setting_for_log(held) if column == "value" else held
+        for column, held in zip(columns, row)
+    )
+
+
 def _rewrite_addresses(
     conn: sqlite3.Connection,
     workflow_id: str,
@@ -1633,7 +1643,7 @@ def _rewrite_addresses(
                     "no stage of the new base holds, so it is dropped.",
                     workflow_id,
                     table,
-                    tuple(row),
+                    _row_for_log(columns, row),
                 )
                 continue
             values = list(row)
@@ -1648,7 +1658,7 @@ def _rewrite_addresses(
                     "already holds; the first is kept.",
                     workflow_id,
                     table,
-                    tuple(row),
+                    _row_for_log(columns, row),
                 )
     row = conn.execute(
         "SELECT pins FROM workflow_group_pins WHERE workflow_id = ?", (workflow_id,)
@@ -1759,7 +1769,7 @@ def _carry_group_state(
                 heir,
                 key or "workflow",
                 [
-                    tuple(row)
+                    _row_for_log(columns, row)
                     for row in conn.execute(
                         f"SELECT * FROM {table} WHERE workflow_id = ?", (group,)
                     )
@@ -1804,6 +1814,7 @@ def _carry_group_state(
         ).rowcount
         # Its ComfyUI layout was of that graph too.
         conn.execute("DELETE FROM workflow_layout WHERE workflow_id = ?", (group,))
+        conn.execute("DELETE FROM workflow_cloud_copy WHERE workflow_id = ?", (group,))
         if waiting:
             logger.info(
                 "Workflow %s is retired: the unsaved change(s) waiting on it "
@@ -2159,14 +2170,14 @@ def _convert_workflow(
         )
         if found is None:
             logger.warning(
-                "Workflow %s: card %s's %s at %s/%s (value %r) names no node of "
+                "Workflow %s: card %s's %s at %s/%s (value %s) names no node of "
                 "the workflow, so it is not carried over.",
                 workflow_id,
                 card.workflow_key,
                 what,
                 slot_label,
                 input_name,
-                value,
+                setting_for_log(value),
             )
         return found
 
@@ -2181,13 +2192,13 @@ def _convert_workflow(
                 continue
             if found in defaults and defaults[found][0] != value:
                 logger.info(
-                    "Workflow %s: default %s is %r on card %s and %r on card %s; "
+                    "Workflow %s: default %s is %s on card %s and %s on card %s; "
                     "the first (the cover's, where it has one) is kept.",
                     workflow_id,
                     found,
-                    defaults[found][0],
+                    setting_for_log(defaults[found][0]),
                     defaults[found][1],
-                    value,
+                    setting_for_log(value),
                     card.workflow_key,
                 )
                 continue

@@ -15,6 +15,7 @@ import sqlite3
 import tempfile
 import threading
 import time
+from datetime import datetime, timezone
 from types import SimpleNamespace
 
 import pytest
@@ -753,6 +754,118 @@ class TestATokenThatCoversEveryLibrary:
 
         # The owner's own session may.
         assert _cover(owner, token_id, True).status_code == 200
+
+    @pytest.mark.parametrize("ends", ["signed out", "expired"], ids=["1", "2"])
+    @pytest.mark.parametrize("by_token", [True, False], ids=["token", "password"])
+    def test_the_library_limit_check_uses_the_session_that_was_let_in(
+        self, server, by_token, ends
+    ):
+        """The session is read once, when the request is let in, and the check
+        uses that record."""
+        owner = _owner_client(server)
+        token = _mint(owner)
+        token_id = _token_row(server).id
+        caller = owner
+        if by_token:
+            caller = TestClient(server.api)
+            assert caller.post("/login", json={"token": token}).status_code == 200
+        session_id = caller.cookies["session_id"]
+
+        def _body():
+            assert session_id in server.auth.active_session_ids
+            if ends == "signed out":
+                signed_out = TestClient(server.api).post(
+                    f"{API}/logout", cookies={"session_id": session_id}
+                )
+                assert signed_out.status_code == 200, signed_out.text
+            else:
+                server.auth._expires_at_by_session[session_id] = datetime(
+                    2020, 1, 1, tzinfo=timezone.utc
+                )
+                assert server.auth._session_user_id(session_id) is None
+            assert session_id not in server.auth.active_session_ids
+            yield b'{"all_libraries": true}'
+
+        answer = caller.put(
+            f"{API}/users/me/token/{token_id}/libraries",
+            content=_body(),
+            headers={"Content-Type": "application/json"},
+        )
+        if by_token:
+            assert answer.status_code == 403, answer.text
+            assert "a token cannot" in answer.json()["detail"]
+        else:
+            assert answer.status_code == 200, answer.text
+        assert _token_row(server).all_libraries is not by_token
+
+    def test_the_desktop_window_may_set_the_library_limit(self, server, monkeypatch):
+        """The desktop app's own session is the owner in person, not a token."""
+        owner = _owner_client(server)
+        _mint(owner)
+        token_id = _token_row(server).id
+        monkeypatch.setenv(
+            server.auth.DESKTOP_SESSION_ENV,
+            "test-desktop-session-" + "0" * server.auth.DESKTOP_SESSION_MIN_LEN,
+        )
+        try:
+            window = TestClient(server.api, client=("127.0.0.1", 50000))
+            window.cookies.set("session_id", server.auth.seed_desktop_session())
+            allowed = _cover(window, token_id, True)
+            assert allowed.status_code == 200, allowed.text
+            assert _token_row(server).all_libraries is True
+
+            # The same session from another machine is not let in at all.
+            elsewhere = TestClient(server.api, client=("8.8.8.8", 50000))
+            elsewhere.cookies.set("session_id", window.cookies["session_id"])
+            assert _cover(elsewhere, token_id, False).status_code == 401
+            assert _token_row(server).all_libraries is True
+        finally:
+            server.auth._desktop_session_token = None
+
+    def test_the_library_limit_check_refuses_a_request_without_a_record(self, server):
+        """Nothing recorded about the caller is not the owner in person."""
+        owner = _owner_client(server)
+        _mint(owner)
+        token_id = _token_row(server).id
+        request = SimpleNamespace(
+            state=SimpleNamespace(auth_user_id=server.auth.get_user().id),
+            cookies={},
+        )
+        with pytest.raises(HTTPException) as excinfo:
+            server.auth.set_token_libraries(request, token_id, True)
+        assert excinfo.value.status_code == 403
+        assert _token_row(server).all_libraries is False
+
+    def test_a_session_and_its_library_limit_are_read_together(
+        self, server, other_library
+    ):
+        """The session and its library limit come from the same read."""
+        owner = _owner_client(server)
+        token = _mint(owner)
+        limited = TestClient(server.api)
+        assert limited.post("/login", json={"token": token}).status_code == 200
+        session_id = limited.cookies["session_id"]
+        assert limited.get(f"{API}/pictures").status_code == 200
+        server.auth._library_uuid_by_session[session_id] = other_library
+
+        real_lock = server.auth._session_lock
+
+        class _EndsTheSessionOnRelease:
+            def __enter__(self):
+                return real_lock.__enter__()
+
+            def __exit__(self, *exc):
+                real_lock.__exit__(*exc)
+                server.auth._session_lock = real_lock
+                server.auth._forget_session(session_id)
+
+        server.auth._session_lock = _EndsTheSessionOnRelease()
+        try:
+            answer = limited.get(f"{API}/pictures")
+        finally:
+            server.auth._session_lock = real_lock
+        assert session_id not in server.auth.active_session_ids
+        assert answer.status_code == 403, answer.text
 
     def test_a_login_that_raced_a_pinning_does_not_keep_the_wider_session(self, server):
         """The session a token login registers carries the reach the token had
