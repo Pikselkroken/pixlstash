@@ -2347,6 +2347,36 @@ def test_restore_resource_sets_tag_labels_to_the_snapshots(server, kind):
     assert _tags(server, pic.id) == {"rejected since", "cleared since", "by hand"}
 
 
+def test_restored_tags_stay_when_a_running_tagger_finishes(server):
+    """A tagger that read the picture before the restore tagged what the restore
+    replaced. Wrong if its tags end up beside the restored ones. One that reads
+    the picture after the restore still writes."""
+    _create_file(server, "restored_while_tagged.jpg")
+    pic = _add_picture(server, filename="restored_while_tagged.jpg")
+
+    def _tag_by_hand(session):
+        session.add(Tag(picture_id=pic.id, tag="by hand"))
+        session.commit()
+
+    server.vault.db.run_task(_tag_by_hand)
+    cp = server.vault.snapshot_service.create_snapshot("MANUAL")
+    reset_pictures_tags(server.vault, [pic.id])
+
+    def _write(task, tag):
+        server.vault.db.run_task(
+            task._add_tags_unless_reset, [{"pic_id": pic.id, "tags": [tag]}]
+        )
+
+    running = TagTask(server.vault.db, None, [pic])
+    report = server.vault.restore_service.restore_resource(cp.id, "picture", pic.id)
+    assert not report.errors, f"restore errors: {report.errors}"
+    _write(running, "from the running tagger")
+    assert _tags(server, pic.id) == {"by hand"}
+
+    _write(TagTask(server.vault.db, None, [pic]), "read after the restore")
+    assert _tags(server, pic.id) == {"by hand", "read after the restore"}
+
+
 def test_restore_resource_brings_all_scores_back_when_none_are_left(server):
     """The backfill skips a picture that has any prediction row, so a picture
     without scores gets the snapshot's whole set and not only the labelled ones."""

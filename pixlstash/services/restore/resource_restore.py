@@ -1592,4 +1592,6 @@ class ResourceRestoreMixin:
         # resource comes back fully populated with no regeneration pass.
 
         session.commit()
+        # A tagger still at work on the replaced tags drops what it found.
+        self._vault.db.tag_resets.mark_reset(valid_picture_ids)
         return count

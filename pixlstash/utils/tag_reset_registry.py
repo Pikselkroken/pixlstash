@@ -8,8 +8,8 @@ sentinel with its stale output, and the task the retag asked for then keeps
 those rows as if another writer had added them.
 
 Every writer that replaces a picture's tags *in place of the tagger* - a
-retag reset, and a sidecar replacing them on an existing picture - calls
-:meth:`mark_reset` after its commit. A manual edit does not: a tag the owner
+retag reset, a sidecar replacing them on an existing picture, and a restore from
+a snapshot - calls :meth:`mark_reset` after its commit. A manual edit does not: a tag the owner
 adds or replaces while tagging is pending keeps the #1357 behaviour, where the
 tagger adds its tags beside it. a :class:`TagTask` reads :meth:`current` before its pictures are read
 and drops the write for any picture reset since. Marking after the commit makes
