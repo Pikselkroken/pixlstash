@@ -334,7 +334,8 @@ export function pollHealth(
         reject(new StartupTimeoutError(timeoutMs, logPath));
         return;
       }
-      setTimeout(attempt, 500);
+      // After a crash nobody waits for the answer, so it must not hold the process.
+      setTimeout(attempt, 500).unref();
     };
     attempt();
   });
