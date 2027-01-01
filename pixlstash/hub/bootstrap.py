@@ -544,6 +544,22 @@ def _register_first_library(
     image_root: str,
     name: str = "Library 1",
 ) -> Library:
+    # No library is active, but the hub need not be empty: the sweep above drops
+    # the row of an unfinished import, which was the active one if the app closed
+    # while it was open. This folder's own library is then still registered.
+    # Before the folder is created: a missing one has to reach the recovery
+    # report as missing.
+    folder = resolve_path(image_root)
+    for library in registry.list_libraries():
+        if library.path == folder:
+            logger.info(
+                'No library was active; opening "%s" at %s, which is registered '
+                "already",
+                library.name,
+                library.path,
+            )
+            return library
+
     # Creation only, and it must still raise on a path that is not one: an
     # empty string or an existing *file* has to end start-up here rather than
     # be registered as a library, which is why this is `makedirs_private` (the

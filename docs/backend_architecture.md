@@ -3610,6 +3610,12 @@ left for `_sweep_unfinished_imports`. A process killed between the two steps can
 anything back: starting over in that folder, or `libraries create` and
 `libraries activate`, is the way out then.
 
+*The sweep can leave no active library in a hub that holds some.* The row it
+forgets is the active one when the app closed during the first import of a
+folder that was added later. `_register_first_library` then opens the library
+already registered at `image_root` and registers nothing. It looks before it
+creates the folder, so a missing one still reaches the recovery report.
+
 **A failure about the machine is never turned into that offer**
 (release-review item 27). `_ENVIRONMENTAL_SQLITE_FAILURES` — `database is
 locked`, `disk I/O error`, `unable to open database file`, `database or disk is

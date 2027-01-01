@@ -2928,6 +2928,60 @@ class TestALibraryThisStartRegisteredThatWillNotOpen:
         assert os.listdir(pictures) == ["holiday.jpg"]
         assert self._rows(tmp_path) == {chosen: (True, True)}
 
+    @staticmethod
+    def _stop_while_importing(tmp_path, library_folder):
+        """Leave the hub as closing the app during another folder's import does."""
+        pictures = tmp_path / "pictures"
+        pictures.mkdir()
+        (pictures / "holiday.jpg").write_bytes(b"not really a jpeg")
+        hub = HubDatabase(str(tmp_path / "hub.db"))
+        registry = LibraryRegistry(hub)
+        registry.attach(library_folder, "Library 1")
+        importing = registry.create(str(pictures), "Pictures", pending_import=True)
+        registry.set_active(importing.id)
+        hub.close()
+        return str(pictures)
+
+    def test_an_unfinished_import_gives_way_to_the_library_it_was_added_beside(
+        self, tmp_path
+    ):
+        """The library of ``image_root`` is registered already, so it is opened."""
+        folder = make_vault(str(tmp_path / "library"))
+        pictures = self._stop_while_importing(tmp_path, folder)
+
+        # The second start finds the unfinished import gone and nothing else.
+        for _start in range(2):
+            result = bootstrap_hub(folder, str(tmp_path / "hub.db"))
+            try:
+                assert (result.library.path, result.library.name) == (
+                    folder,
+                    "Library 1",
+                )
+                assert not result.registered_now
+            finally:
+                result.engine.close()
+                result.hub.close()
+
+            assert self._rows(tmp_path) == {folder: (True, True)}
+            assert os.listdir(pictures) == ["holiday.jpg"]
+
+    def test_an_unfinished_import_beside_a_missing_library_reports_it(self, tmp_path):
+        """An unplugged drive reaches the recovery report, not a traceback."""
+        folder = make_vault(str(tmp_path / "library"))
+        # A library that was opened before carries its own id.
+        conn = sqlite3.connect(os.path.join(folder, "vault.db"))
+        conn.execute("UPDATE library_settings SET library_uuid = ?", (GONE_UUID,))
+        conn.commit()
+        conn.close()
+        self._stop_while_importing(tmp_path, folder)
+        shutil.rmtree(folder)
+
+        with pytest.raises(LibraryUnavailableError) as raised:
+            Server(self._config(tmp_path, folder))
+
+        assert raised.value.kind == LibraryUnavailableError.FOLDER_MISSING
+        assert not os.path.exists(folder)
+
     def test_a_replacement_gives_way_to_the_missing_library_again(
         self, tmp_path, monkeypatch
     ):
