@@ -1,6 +1,6 @@
 [project]
 name = "pixlstash"
-version = "2.1.0"
+version = "2.1.2rc1"
 description = "Image library for photographers and creators, with local AI tagging, search, ComfyUI workflows, editing and LoRA training"
 readme = "README.md"
 license = "GPL-3.0-only AND MIT"
@@ -54,7 +54,14 @@ dependencies = [
     "websockets>=11.0",
     "numpy>=2.4.3",
     "pillow>=13.0.0",
-    "opencv-python>=4.13.0.92",
+    # 5.1.0.95 is the first release whose FFmpeg has the fix for CVE-2026-8461
+    # (a video can write outside memory) on Linux, Windows and macOS alike. Its
+    # Mac wheels need macOS 15. macOS 14 (Darwin 23) has no fixed wheel, so it
+    # keeps the old floor: without that line pip would build OpenCV from source
+    # there. The marker matches text because pip 25.0.1, which Python 3.12
+    # ships, stops with InvalidVersion on `platform_release >= "24"` on Linux.
+    "opencv-python>=5.1.0.95; 'Darwin Kernel Version 23.' not in platform_version",
+    "opencv-python>=4.13.0.92; 'Darwin Kernel Version 23.' in platform_version",
     "scipy>=1.17.1",
     "platformdirs>=4.9.4",
     # The OS trash, for the shelf's delete verb. Pure Python, no dependencies of
@@ -79,6 +86,7 @@ dependencies = [
     "urllib3>=2.8.0,<3",
     "accelerate~=1.15",
     "transformers~=5.12",
+    "huggingface_hub>=1.5.0",
     "bitsandbytes>=0.44.0",
     "torch~=2.12",
     "torchvision~=0.27",
@@ -102,7 +110,6 @@ dependencies = [
     # 7.0.0 shares one inotify thread per process, and an exception in any
     # watch's callback kills it: every watcher then goes deaf until restart.
     "watchdog>=4.0.0,<7",
-    "click~=8.1.8",
     "zstandard>=0.23.0",
 ]
 

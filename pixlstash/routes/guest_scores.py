@@ -175,7 +175,8 @@ def create_router(server) -> APIRouter:
         set_cookie: bool = bool(body.get("set_cookie", False))
         # Generate a server-side opaque token now so no user-supplied value
         # ever flows into set_cookie().  Stored in the DB and used as the
-        # cookie value; the client-supplied session_id remains the DB PK.
+        # cookie value, unless the session already has one; the client-supplied
+        # session_id remains the DB PK.
         cookie_token: str | None = secrets.token_urlsafe(32) if set_cookie else None
         raw_scores: Any = body.get("scores", {})
 
@@ -223,8 +224,23 @@ def create_router(server) -> APIRouter:
 
         now = datetime.now(timezone.utc)
 
-        def handle_session(session: Session) -> None:
-            existing = session.get(GuestSession, session_id)
+        # The page makes up a new session_id on each visit; a returning guest's
+        # cookie names the session their earlier scores are in.
+        cookie_session_id = getattr(request.state, "guest_session_id", None)
+
+        def handle_session(session: Session) -> tuple[str, str | None]:
+            """Write the scores; return their session and its cookie value."""
+            sid = session_id
+            if cookie_session_id is not None:
+                returning = session.get(GuestSession, cookie_session_id)
+                # The cookie resolves whatever the token, and another share
+                # link's session is not this guest's to write into.
+                if (
+                    returning is not None
+                    and returning.token_public_id == token_public_id
+                ):
+                    sid = cookie_session_id
+            existing = session.get(GuestSession, sid)
 
             if existing is None:
                 # Brand-new session - check active concurrent limit first
@@ -257,14 +273,14 @@ def create_router(server) -> APIRouter:
                         session.flush()
 
                 # Insert new GuestSession
-                new_session = GuestSession(
-                    session_id=session_id,
+                existing = GuestSession(
+                    session_id=sid,
                     token_public_id=token_public_id,
                     created_at=now,
                     last_active_at=now,
                     cookie_token=cookie_token,
                 )
-                session.add(new_session)
+                session.add(existing)
                 session.flush()
             else:
                 # Returning session - check it belongs to the same token to
@@ -274,10 +290,11 @@ def create_router(server) -> APIRouter:
                         status_code=403,
                         detail="session_id belongs to a different share token",
                     )
-                # Update last_active_at and cookie_token
-                # (user may accept cookies on a later visit).
                 existing.last_active_at = now
-                if cookie_token is not None:
+                # The user may accept cookies on a later visit. A value already
+                # handed out stays: the page can send its next score before
+                # this response arrives, still carrying the cookie it has.
+                if existing.cookie_token is None:
                     existing.cookie_token = cookie_token
 
             # Upsert scores using SQLite INSERT OR REPLACE
@@ -288,19 +305,24 @@ def create_router(server) -> APIRouter:
                         " (session_id, token_public_id, picture_id, score, scored_at)"
                         " VALUES (:sid, :tid, :pid, :score, :scored_at)"
                     ).bindparams(
-                        sid=session_id,
+                        sid=sid,
                         tid=token_public_id,
                         pid=pic_id,
                         score=score_val,
                         scored_at=now.isoformat(),
                     )
                 )
+            return sid, existing.cookie_token
 
-        def _run(session: Session):
-            handle_session(session)
+        def _run(session: Session) -> tuple[str, str | None]:
+            written = handle_session(session)
             session.commit()
+            return written
 
-        server.vault.db.run_task(_run, priority=DBPriority.IMMEDIATE)
+        # From here on, the session the scores went into and its cookie.
+        session_id, cookie_token = server.vault.db.run_task(
+            _run, priority=DBPriority.IMMEDIATE
+        )
 
         # Update in-memory active-session tracker
         server.auth.record_guest_activity(session_id, token_public_id)

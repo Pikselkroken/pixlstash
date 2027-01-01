@@ -19,8 +19,8 @@ project, set and person. **Tag is deliberately not reconciled**: the default
 layout never places by tag, Phase 4c (custom layouts) has not shipped, and a
 tag-typed folder is therefore unreachable through the product today. A future
 layout that uses ``Facet.TAG`` will still classify correctly (the pure
-function does not know the applier's limits) but that one change is skipped
-and logged rather than guessed at.
+function does not know the applier's limits) but a move that changes a tag
+is skipped whole and reported rather than guessed at.
 ponytail: Facet.TAG membership mutation, add when Phase 4c ships a layout
 builder that can actually select it.
 """
@@ -309,7 +309,7 @@ def _resolve_entity_id(
     folder"). A name matching more than one row is exactly the ambiguity that
     section declines to resolve for a rename, and the same refusal is correct
     here: guessing which one the folder meant risks reassigning the wrong
-    entity's pictures, and leaving the change unapplied risks nothing.
+    entity's pictures, and leaving the move unapplied risks nothing.
     """
     model = _FACET_MODELS.get(facet)
     if model is None:
@@ -321,7 +321,7 @@ def _resolve_entity_id(
         return None, f"no {facet.value} has that name"
     logger.warning(
         "External-move reconciliation: %r names %d %s rows; the name "
-        "is not unique, so this change is skipped.",
+        "is not unique, so the move is skipped.",
         name,
         len(rows),
         facet.value,
@@ -529,11 +529,12 @@ def _apply_one(
     removals: tuple[tuple[Facet, str], ...],
     additions: tuple[tuple[Facet, str], ...],
 ) -> tuple[bool, list[str]]:
-    """Apply one move's changes, or none of them when it changes a locked set.
+    """Apply one move's changes, or none of them when it changes a locked set
+    or names an entity :func:`_resolve_entity_id` refuses.
 
     A move out of one set's folder into another's is one change of place:
-    applying only the half the lock allows would leave the picture in both
-    sets, or in neither.
+    applying only the half the lock or the names allow would leave the picture
+    in both sets, or in neither.
 
     Returns:
         ``(changed, reasons)``: whether the picture changed, and one sentence
@@ -547,11 +548,14 @@ def _apply_one(
         ("added", _ADDERS, additions),
     ):
         for facet, name in changes:
-            refused = f'{facet.value.capitalize()} "{name}" was not {verb}'
             entity_id, why = _resolve_entity_id(session, facet, name)
             if entity_id is None:
-                reasons.append(f"{refused}: {why}.")
+                reasons.append(
+                    f'Nothing was changed: {facet.value} "{name}" could not be '
+                    f"{verb}, as {why}."
+                )
                 continue
+            refused = f'{facet.value.capitalize()} "{name}" was not {verb}'
             steps.append((handlers[facet], facet, name, entity_id, refused))
     locked = locked_set_ids(
         session,
@@ -572,9 +576,11 @@ def _apply_one(
                 if facet == Facet.SET and entity_id in locked
             }
         )
-        return False, [
+        reasons.extend(
             f'Nothing was changed: set "{name}" is locked.' for name in locked_names
-        ]
+        )
+    if reasons:
+        return False, reasons
     changed = False
     for handler, _facet, _name, entity_id, refused in steps:
         if handler is _add_person:
@@ -611,10 +617,10 @@ def _apply_or_dismiss(
         ``(changed_picture_ids, skipped)``. ``skipped`` holds one
         ``{"review_id", "reasons"}`` for each review with a change that was
         refused: by :func:`_resolve_entity_id` (a set or person name that is
-        not unique, or a tag), by :func:`_add_person` (no face left for the
-        person), because the move changes a locked set, which refuses all of
-        it, or because the picture is in the Scrapheap. A review that made
-        its other changes is in both lists. The harmless
+        not unique, or a tag) or because the move changes a locked set, either
+        of which refuses all of it, by :func:`_add_person` (no face left for
+        the person), or because the picture is in the Scrapheap. A review that
+        made its other changes is in both lists. The harmless
         ``NONE``/``OFF_LAYOUT`` case has nothing to apply and is never
         skipped. The row is cleared from the queue either way, because it was
         explicitly acted on by id; the caller reports the skip rather than

@@ -1,7 +1,8 @@
 <template>
   <!-- New set and Edit set (design D v2, sections 3 and 5). New set starts empty
-       or as a copy of the set in view, with the next colour in the cycle picked.
-       Edit set renames and recolours; Delete sits at the left of its footer. -->
+       or as a copy of the set in view, and takes the next colour in the cycle:
+       it offers no colour choice. Edit set renames and recolours; Delete sits at
+       the left of its footer. -->
   <AppDialog
     :open="open"
     :title="mode === 'new' ? 'New set' : 'Edit set'"
@@ -33,7 +34,7 @@
           shared until you make one its own.
         </p>
       </fieldset>
-      <fieldset class="skin-set-dialog__group">
+      <fieldset v-if="mode === 'edit'" class="skin-set-dialog__group">
         <legend class="section-label">Colour</legend>
         <div class="skin-set-dialog__swatches" role="radiogroup" aria-label="Colour">
           <button
@@ -88,7 +89,7 @@ const props = defineProps({
   set: { type: Object, default: null },
   // New: the set in view, the copy source. `copy` starts the set as a copy.
   copy: { type: Boolean, default: false },
-  // New: every set of the person, for the next colour in the cycle.
+  // New: every set of the person, for the next colour in the cycle (the set's colour, not chosen).
   sets: { type: Array, default: () => [] },
 });
 
