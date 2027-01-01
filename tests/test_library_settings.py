@@ -410,7 +410,7 @@ class TestTagShortcuts:
 
     def test_neither_key_has_a_tag_by_default(self, server):
         body = _owner(server).get(f"{API}/users/me/config").json()
-        assert body["tag_shortcuts"] == ["", ""]
+        assert body["tag_shortcuts"] == [[], []]
 
     def test_a_patch_round_trips_trimmed(self, server):
         client = _owner(server)
@@ -418,16 +418,36 @@ class TestTagShortcuts:
         response = client.patch(url, json={"tag_shortcuts": [" Portfolio ", "  "]})
         assert response.status_code == 200, response.text
         assert response.json()["updated"] is True
-        assert client.get(url).json()["tag_shortcuts"] == ["Portfolio", ""]
+        assert client.get(url).json()["tag_shortcuts"] == [["Portfolio"], []]
 
-        again = client.patch(url, json={"tag_shortcuts": ["Portfolio", ""]})
+        again = client.patch(url, json={"tag_shortcuts": [["Portfolio"], []]})
         assert again.json()["updated"] is False
 
         # A patch about something else leaves them alone; blanks clear them.
         client.patch(url, json={"font_size": "large"})
-        assert client.get(url).json()["tag_shortcuts"] == ["Portfolio", ""]
-        client.patch(url, json={"tag_shortcuts": ["", ""]})
-        assert client.get(url).json()["tag_shortcuts"] == ["", ""]
+        assert client.get(url).json()["tag_shortcuts"] == [["Portfolio"], []]
+        client.patch(url, json={"tag_shortcuts": ["", []]})
+        assert client.get(url).json()["tag_shortcuts"] == [[], []]
+
+    def test_a_key_holds_several_tags_without_blanks_or_repeats(self, server):
+        client = _owner(server)
+        url = f"{API}/users/me/config"
+        response = client.patch(
+            url,
+            json={"tag_shortcuts": [[" cat ", "", "Dog", "dog", "cat"], ["bird"]]},
+        )
+        assert response.status_code == 200, response.text
+        assert client.get(url).json()["tag_shortcuts"] == [["cat", "Dog"], ["bird"]]
+        client.patch(url, json={"tag_shortcuts": [[], []]})
+
+    def test_a_key_with_one_tag_is_stored_in_the_shape_older_builds_read(self, server):
+        client = _owner(server)
+        client.patch(
+            f"{API}/users/me/config", json={"tag_shortcuts": [["solo"], ["a", "b"]]}
+        )
+        rows = server.hub.fetchall("SELECT tags FROM user_tag_shortcut")
+        assert any(json.loads(row["tags"]) == ["solo", ["a", "b"]] for row in rows)
+        client.patch(f"{API}/users/me/config", json={"tag_shortcuts": [[], []]})
 
     @pytest.mark.parametrize(
         "tags",
@@ -438,9 +458,14 @@ class TestTagShortcuts:
             ["a", "b", "c"],
             ["a", 1],
             ["a", None],
+            [["a", 1], []],
+            [[["a"]], []],
             ["x" * 201, ""],
+            [["ok", "x" * 201], []],
+            [[f"t{i}" for i in range(51)], []],
             ["__tag", ""],
             ["", " __tag:engine"],
+            [["ok", "__tag"], []],
         ],
     )
     def test_anything_else_is_refused_and_saves_nothing(self, server, tags):
@@ -450,17 +475,18 @@ class TestTagShortcuts:
         response = client.patch(url, json={"tag_shortcuts": tags, "font_size": "large"})
         assert response.status_code == 400, response.text
         body = client.get(url).json()
-        assert body["tag_shortcuts"] == ["kept", ""]
+        assert body["tag_shortcuts"] == [["kept"], []]
         assert body["font_size"] == "medium"
 
     def test_a_patch_refused_elsewhere_saves_no_tags(self, server):
         client = _owner(server)
         url = f"{API}/users/me/config"
+        client.patch(url, json={"tag_shortcuts": [[], []]})
         response = client.patch(
             url, json={"tag_shortcuts": ["a", "b"], "no_such_setting": 1}
         )
         assert response.status_code == 400, response.text
-        assert client.get(url).json()["tag_shortcuts"] == ["", ""]
+        assert client.get(url).json()["tag_shortcuts"] == [[], []]
 
 
 class TestFontSize:

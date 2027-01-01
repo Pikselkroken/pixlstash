@@ -680,11 +680,13 @@ import { useTagGroupsStore } from "../../stores/useTagGroupsStore";
 import { useUserPrefsStore } from "../../stores/useUserPrefsStore";
 import { useWsStore } from "../../stores/useWsStore";
 import { useContextMenuAt } from "../../composables/useContextMenuAt";
+import { useConfirm } from "../../composables/useConfirm";
 import { errorDetail } from "../../utils/apiError";
 import { hasNativeCopyContext, isTypingTarget } from "../../utils/dom.js";
 import { formatSentinelTag, isSentinelTag } from "../../utils/tags.js";
 import { chipText, colourKey, NEUTRAL_KEYS } from "../../utils/tagColour.js";
 import { onMenuKeydown } from "../../utils/menuKeyboard.js";
+import { bareLetter } from "../../utils/shortcutKeys.js";
 import { withRecent } from "../../utils/recentValues";
 import { vSubmenuFit } from "../../utils/submenuFit";
 import { useTagShortcuts } from "../../composables/useTagShortcuts";
@@ -1286,10 +1288,11 @@ function onWindowPointerdown(e) {
 }
 
 /**
- * With chips selected, Ctrl+C copies them, Delete removes them and Escape
- * clears them, wherever focus is but a text field. Capture phase, so the
- * grid's and the lightbox's own handlers (Delete sends pictures to the
- * Scrapheap) never see the key.
+ * With chips selected, Ctrl+C copies them, Delete removes them, Escape
+ * clears them, and in the lightbox Q and R take them as the key's tags,
+ * wherever focus is but a text field. Capture phase, so the grid's and the
+ * lightbox's own handlers (Delete sends pictures to the Scrapheap, Q and R
+ * switch the key's tags) never see the key.
  */
 function onWindowKeydown(e) {
   if (!hasSelection.value || e.altKey || hidden()) return;
@@ -1304,13 +1307,55 @@ function onWindowKeydown(e) {
       act = copySelection;
     }
   } else if (!isTypingTarget(e.target)) {
+    const letter = bareLetter(e);
     if (e.key === "Escape") act = clearSelection;
     else if (e.key === "Delete" || e.key === "Backspace") act = removeSelection;
+    else if (
+      (letter === "q" || letter === "r") &&
+      props.tagKeys &&
+      !isReadOnly.value &&
+      // Before they load, the other key would read as empty and be overwritten.
+      userPrefsStore.tagShortcutsLoaded &&
+      keyTagsOfSelection().length
+    ) {
+      act = () => giveSelectionToKey(letter === "q" ? 0 : 1);
+    }
   }
   if (!act) return;
   e.preventDefault();
   e.stopImmediatePropagation();
   void act();
+}
+
+/** The selected applied tags a key can hold: rejected chips are passed over,
+ * as Delete passes them over, and so is a spelling already taken. */
+function keyTagsOfSelection() {
+  const names = selectedApplied()
+    .map((t) => t.name)
+    .filter((name) => !isSentinelTag(name));
+  return names.filter((name, i) => names.findIndex((n) => fold(n) === fold(name)) === i);
+}
+
+/**
+ * Q (0) or R (1) with chips selected: the key takes the selected tags. A key
+ * that holds other tags asks first, because those are dropped from it.
+ */
+async function giveSelectionToKey(index) {
+  const next = keyTagsOfSelection();
+  const held = userPrefsStore.tagShortcuts[index];
+  const key = index ? "R" : "Q";
+  const sameTags = (a, b) => a.map(fold).sort().join("\n") === b.map(fold).sort().join("\n");
+  const quoted = (tags) => tags.map((t) => `“${t}”`).join(", ");
+  if (held.length && !sameTags(held, next)) {
+    const replace = await useConfirm().confirm({
+      title: `Replace the tags for ${key}?`,
+      message: `${key} switches ${quoted(held)} now. It will switch ${quoted(next)} instead.`,
+      confirmLabel: "Replace",
+    });
+    if (!replace) return;
+  }
+  // Kept when the save is refused, to try again.
+  if (await userPrefsStore.setTagShortcut(index, next)) clearSelection();
 }
 
 // ── Detected tags ────────────────────────────────────────────────────────────
@@ -1815,11 +1860,13 @@ const keyRows = computed(() => ({
 const { toggle: switchTag } = useTagShortcuts({
   onApplied(change) {
     emit("tags-applied", change);
-    const known = library.value.some((row) => fold(row.tag) === fold(change.tag));
+    const known = change.tags.every((tag) =>
+      library.value.some((row) => fold(row.tag) === fold(tag)),
+    );
     if (!known) void fetchLibrary({ force: true });
     // Another picture may be open by now; its tags did not change.
     if (!change.pictureIds.includes(pictureIds.value[0])) return;
-    keepInSight([change.tag]);
+    keepInSight(change.tags);
     void refreshSelectionTags();
   },
 });
@@ -1830,7 +1877,7 @@ function onKeyToggle({ tag, pictureId, addOnly }) {
 
 defineExpose({
   focus,
-  /** Q or R with a tag: switch it on the picture the key was pressed on. */
+  /** Q or R with tags: switch them on the picture the key was pressed on. */
   switchTag,
   /** Q or R without one: choose it, and put it on that picture. */
   chooseKeyTag: (index, pictureId) => keyRowsRef.value?.choose(index, pictureId),

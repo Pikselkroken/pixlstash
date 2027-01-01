@@ -5007,13 +5007,13 @@ function addToLastSet() {
   }
 }
 
-/** Q (0) and R (1): switch the key's tag on this picture, wherever the pane is.
- * With no tag yet, the pane opens on the field that chooses one. */
+/** Q (0) and R (1): switch the key's tags on this picture, wherever the pane
+ * is. With no tag yet, the pane opens on the field that chooses one. */
 function pressTagKey(index) {
   if (!userPrefsStore.tagShortcutsLoaded) return;
-  const tag = userPrefsStore.tagShortcuts[index];
-  if (tag) {
-    void railPictureRef.value?.switchTag(image.value.id, tag);
+  const tags = userPrefsStore.tagShortcuts[index];
+  if (tags.length) {
+    void railPictureRef.value?.switchTag(image.value.id, tags);
     return;
   }
   openSidebar();

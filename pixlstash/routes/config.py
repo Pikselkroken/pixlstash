@@ -366,11 +366,11 @@ def create_router(server) -> APIRouter:
         font_size: Optional[str] = Field(
             default=None, description="`small`, `medium` or `large`."
         )
-        tag_shortcuts: Optional[list[str]] = Field(
+        tag_shortcuts: Optional[list[list[str]]] = Field(
             default=None,
             description=(
-                "The tags the lightbox's Q and R keys switch: two strings, Q's "
-                "then R's, blank for a key with no tag."
+                "The tags the lightbox's Q and R keys switch: two lists, Q's "
+                "then R's, empty for a key with no tag."
             ),
         )
 

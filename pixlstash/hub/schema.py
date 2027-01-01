@@ -1876,8 +1876,9 @@ CREATE TABLE IF NOT EXISTS user_vram_preference (
 """
 
 # The tags the lightbox's Q and R keys switch (#3898); see
-# ``services/tag_shortcuts.py``. ``tags`` is a JSON list, Q's and then R's. No
-# row means neither key has a tag.
+# ``services/tag_shortcuts.py``. ``tags`` is a JSON list, Q's and then R's:
+# a string for a key with one tag or none, a list for several. No row means
+# neither key has a tag.
 _V2_USER_TAG_SHORTCUT = """
 CREATE TABLE IF NOT EXISTS user_tag_shortcut (
     user_id  INTEGER PRIMARY KEY,

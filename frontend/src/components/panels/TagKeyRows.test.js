@@ -72,6 +72,22 @@ describe("TagKeyRows", () => {
     expect(wrapper.find(".tag-keys__assign").exists()).toBe(false);
   });
 
+  it("shows a key's tags together, ticked only when the picture has them all", async () => {
+    const wrapper = await mountRows([["bird", "portfolio"], ["bird", "zebra"]]);
+    expect(rows(wrapper)).toEqual([
+      ["bird, portfolio", "true"],
+      ["bird, zebra", "false"],
+    ]);
+    await wrapper.findAll(".tag-keys__switch")[1].trigger("click");
+    expect(wrapper.emitted("toggle")).toEqual([
+      [{ tag: ["bird", "zebra"], pictureId: 7 }],
+    ]);
+    // The field picks one tag: it starts empty rather than joining them.
+    await wrapper.findAll(".tag-keys__edit")[0].trigger("click");
+    await flush();
+    expect(wrapper.find(".tag-keys__input").element.value).toBe("");
+  });
+
   it("puts Assign aside while a tag is typed", async () => {
     const wrapper = await mountRows(["", ""], { typing: true });
     expect(assign(wrapper)).toEqual([]);
@@ -89,7 +105,7 @@ describe("TagKeyRows", () => {
     await input.trigger("keydown", { key: "Enter" });
     await flush();
     expect(patchUserConfig).toHaveBeenCalledWith({
-      tag_shortcuts: ["portfolio", ""],
+      tag_shortcuts: [["portfolio"], []],
     });
     expect(rows(wrapper)).toEqual([["portfolio", "true"]]);
     expect(wrapper.emitted("toggle")).toBeUndefined();
@@ -150,7 +166,7 @@ describe("TagKeyRows", () => {
     await wrapper.find(".tag-keys__edit").trigger("click");
     await wrapper.find(".tag-keys__clear").trigger("click");
     await flush();
-    expect(patchUserConfig).toHaveBeenCalledWith({ tag_shortcuts: ["", "x"] });
+    expect(patchUserConfig).toHaveBeenCalledWith({ tag_shortcuts: [[], ["x"]] });
     expect(assign(wrapper)).toEqual(["Q"]);
   });
 

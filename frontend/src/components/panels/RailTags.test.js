@@ -14,6 +14,7 @@ const bulkRemoveTag = vi.fn(async () => ({}));
 const confirmTagPrediction = vi.fn(async () => ({}));
 const fetchTagSummary = vi.fn();
 const rejectTagPrediction = vi.fn(async () => ({}));
+const patchUserConfig = vi.fn(async () => ({}));
 vi.mock("../../api/tags", () => ({
   bulkFetchTags: (...a) => bulkFetchTags(...a),
   listTagPredictions: (...a) => listTagPredictions(...a),
@@ -36,6 +37,7 @@ vi.mock("../../api/config", () => ({
   getUserConfig: vi.fn(async () => ({
     smart_score_penalised_tags: ["watermark", "red flag"],
   })),
+  patchUserConfig: (...a) => patchUserConfig(...a),
 }));
 vi.mock("../../api/users", () => ({ getPenalisedTags: vi.fn() }));
 vi.mock("../../api/taggers", () => ({ listTaggers: vi.fn(async () => ({})) }));
@@ -1394,7 +1396,7 @@ describe("RailTags: the tags of the lightbox's Q and R (#3898)", () => {
     expect(tick(wrapper)).toBe("true");
     expect(chip(wrapper, "rain").exists()).toBe(true);
     expect(wrapper.emitted("tags-applied")).toEqual([
-      [{ tag: "rain", pictureIds: [1], action: "add" }],
+      [{ tag: "rain", tags: ["rain"], pictureIds: [1], action: "add" }],
     ]);
   });
 
@@ -1420,6 +1422,75 @@ describe("RailTags: the tags of the lightbox's Q and R (#3898)", () => {
     } finally {
       sessionContext.value = null;
     }
+  });
+
+  it("take the selected chips on Q or R, asking before they replace a key's tags", async () => {
+    stored[1] = ["bird", "coat", "rain"];
+    patchUserConfig.mockClear();
+    const ask = vi.spyOn(window, "confirm").mockReturnValue(false);
+    const prefs = useUserPrefsStore();
+    const press = (key) => {
+      const event = new KeyboardEvent("keydown", { key, bubbles: true, cancelable: true });
+      window.dispatchEvent(event);
+      return event;
+    };
+    const select = (wrapper, name) =>
+      chip(wrapper, name).find(".rail-chip__label").trigger("click");
+    const lightbox = vi.fn();
+    window.addEventListener("keydown", lightbox);
+    try {
+      const wrapper = await mountTags([1], { tagKeys: true });
+      await select(wrapper, "bird");
+      await select(wrapper, "coat");
+      // R has no tag: it takes both at once, and the lightbox never sees R.
+      expect(press("r").defaultPrevented).toBe(true);
+      await flush();
+      expect(ask).not.toHaveBeenCalled();
+      expect(lightbox).not.toHaveBeenCalled();
+      expect(prefs.tagShortcuts).toEqual([["rain"], ["bird", "coat"]]);
+      expect(patchUserConfig).toHaveBeenLastCalledWith({
+        tag_shortcuts: [["rain"], ["bird", "coat"]],
+      });
+      expect(wrapper.findAll(".rail-chip--selected")).toHaveLength(0);
+
+      // Q holds "rain": a refusal keeps it, and the selection.
+      await select(wrapper, "bird");
+      press("q");
+      await flush();
+      expect(ask).toHaveBeenCalledTimes(1);
+      expect(ask.mock.calls[0][0]).toContain("“rain”");
+      expect(prefs.tagShortcuts[0]).toEqual(["rain"]);
+      expect(wrapper.findAll(".rail-chip--selected")).toHaveLength(1);
+      ask.mockReturnValue(true);
+      press("q");
+      await flush();
+      expect(prefs.tagShortcuts[0]).toEqual(["bird"]);
+    } finally {
+      ask.mockRestore();
+      window.removeEventListener("keydown", lightbox);
+    }
+  });
+
+  it("leave Q and R to the lightbox until the keys have loaded", async () => {
+    const prefs = useUserPrefsStore();
+    prefs.tagShortcutsLoaded = false;
+    const wrapper = await mountTags([1], { tagKeys: true });
+    await chip(wrapper, "bird").find(".rail-chip__label").trigger("click");
+    const event = new KeyboardEvent("keydown", { key: "r", bubbles: true, cancelable: true });
+    window.dispatchEvent(event);
+    await flush();
+    expect(event.defaultPrevented).toBe(false);
+    expect(prefs.tagShortcuts).toEqual([["rain"], []]);
+  });
+
+  it("leave Q and R alone where the host has no keys", async () => {
+    const wrapper = await mountTags([1]);
+    await chip(wrapper, "bird").find(".rail-chip__label").trigger("click");
+    const event = new KeyboardEvent("keydown", { key: "q", bubbles: true, cancelable: true });
+    window.dispatchEvent(event);
+    await flush();
+    expect(event.defaultPrevented).toBe(false);
+    expect(useUserPrefsStore().tagShortcuts).toEqual([["rain"], []]);
   });
 
   it("do not offer a hidden tag for a key", async () => {
