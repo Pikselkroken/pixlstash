@@ -1,0 +1,67 @@
+name: Approve contributor CI
+
+# Every hour, picks up to two pull requests at random whose CI waits for a
+# maintainer's "Approve and run", and approves it. At 00:00 UTC it picks up to
+# fifty, to clear the day's backlog. Only pushes by a login in the
+# APPROVED_CI_CONTRIBUTORS repository variable (space or comma separated)
+# qualify. Two per hour keeps the runner minutes a full CI run costs in check.
+#
+# The check is on the triggering actor, the account that pushed the commit the
+# run would test, not the PR author: a maintainer edit or a co-author's push
+# is judged on who made it. Nothing here checks out or runs PR code.
+
+permissions: {}
+
+on:
+  workflow_dispatch:
+  schedule:
+    # Off the hour, clear of the other scheduled workflows.
+    - cron: '17 * * * *'
+    # The nightly sweep; COUNT below keys on this exact string.
+    - cron: '0 0 * * *'
+
+concurrency:
+  group: approve-contributor-ci
+  cancel-in-progress: false
+
+jobs:
+  approve:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      actions: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      REPO: ${{ github.repository }}
+      ALLOWED: ${{ vars.APPROVED_CI_CONTRIBUTORS }}
+      COUNT: ${{ github.event.schedule == '0 0 * * *' && 50 || 2 }}
+    steps:
+      - name: Approve CI for random PRs by approved contributors
+        run: |
+          set -euo pipefail
+          allowed=$(tr ',' ' ' <<<"$ALLOWED" | tr '[:upper:]' '[:lower:]' | xargs -n1 | sort -u)
+          if [ -z "$allowed" ]; then
+            echo "::warning::APPROVED_CI_CONTRIBUTORS is empty; nothing to approve."
+            exit 0
+          fi
+
+          # run id <TAB> pusher <TAB> PR key (head repo:branch)
+          gh api --paginate \
+            "repos/$REPO/actions/runs?status=action_required&event=pull_request&per_page=100" \
+            --jq '.workflow_runs[] | [.id, (.triggering_actor.login | ascii_downcase), "\(.head_repository.full_name):\(.head_branch)"] | @tsv' \
+            | awk -F'\t' 'NR==FNR { ok[$1]=1; next } ok[$2]' <(echo "$allowed") - \
+            > runs.tsv
+
+          picked=$(cut -f3 runs.tsv | sort -u | shuf -n "$COUNT")
+          if [ -z "$picked" ]; then
+            echo "No waiting runs from approved contributors."
+            exit 0
+          fi
+
+          # A PR can wait on several workflows; approve all of them.
+          awk -F'\t' 'NR==FNR { want[$1]=1; next } want[$3] { print $1 "\t" $3 }' <(echo "$picked") runs.tsv \
+            | while IFS=$'\t' read -r run_id pr; do
+                echo "Approving run $run_id for $pr"
+                gh api -X POST "repos/$REPO/actions/runs/$run_id/approve" \
+                  || echo "::warning::Could not approve run $run_id for $pr"
+              done

@@ -75,6 +75,7 @@ PRIVILEGED_WORKFLOW_PATHS = tuple(
     REPO_ROOT / ".github" / "workflows" / name
     for name in (
         "ai-review.yml",
+        "approve-contributor-ci.yml",
         "certum-signer-image.yml",
         "dependency-audit.yml",
         "docker-publish.yml",
