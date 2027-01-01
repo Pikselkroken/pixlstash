@@ -5249,11 +5249,11 @@ class TestShareLinkDiesWithItsObject:
         r = self._scoped_get(env, env.token_a, "picture_set", env.set_a)
         assert r.status_code == 200, r.text
 
-    def test_a_person_delete_that_fails_half_way_still_ends_the_persons_links(
+    def test_a_person_delete_that_fails_keeps_the_person_and_the_link(
         self, env, monkeypatch
     ):
-        """The person is committed before the reference set is touched; a
-        failure there must not leave the gone person's link live."""
+        """A failure at the reference set undoes the whole delete, so the link
+        still has its person. The delete that goes through ends the link."""
         import pixlstash.routes.characters as characters_module
 
         owner = env.owner_client
@@ -5273,6 +5273,12 @@ class TestShareLinkDiesWithItsObject:
         )
         with pytest.raises(RuntimeError, match="reference set step fails"):
             owner.delete(f"{API}/characters/{person}")
+        assert env.server.vault.db.run_task(lambda s: s.get(Character, person))
+        assert self._scoped_get(env, link, "character", person).status_code == 200
+
+        monkeypatch.setattr(characters_module, "lift_children", real_lift)
+        r = owner.delete(f"{API}/characters/{person}")
+        assert r.status_code == 200, r.text
         assert env.server.vault.db.run_task(lambda s: s.get(Character, person)) is None
         assert self._scoped_get(env, link, "character", person).status_code == 401
 

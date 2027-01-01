@@ -1090,13 +1090,13 @@ def create_router(server) -> APIRouter:
                 smart=smart,
             )
             session.add(picture_set)
-            session.commit()
-            session.refresh(picture_set)
+            session.flush()
             if project_ids:
                 # Single write path for the join rows and the primary-project FK.
+                # Before the commit: a set whose project is gone is not created.
                 set_picture_set_projects(session, picture_set, project_ids)
-                session.commit()
-                session.refresh(picture_set)
+            session.commit()
+            session.refresh(picture_set)
             created = picture_set.dict()
             created["project_ids"] = picture_set_project_ids(
                 session, int(picture_set.id)

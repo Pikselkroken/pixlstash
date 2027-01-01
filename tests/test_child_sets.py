@@ -10,7 +10,9 @@ import tempfile
 
 import pytest
 from fastapi.testclient import TestClient
+from sqlalchemy import event
 
+from pixlstash.db_models import PictureSet
 from pixlstash.server import Server
 from pixlstash.services import comfyui_service
 from pixlstash.utils.service.filter_helpers import narrow_project_fields
@@ -47,6 +49,30 @@ def _person(client, name):
 def _row(client, set_id):
     rows = client.get("/picture_sets").json()
     return next((s for s in rows if s["id"] == set_id), None)
+
+
+def _names(client, route):
+    return [row["name"] for row in client.get(route).json()]
+
+
+@pytest.fixture
+def broken_set_write():
+    """Make the next write of a set fail, as a full drive does."""
+    added = []
+
+    def fail_on(operation):
+        def fail(_mapper, _connection, _target):
+            raise RuntimeError(f"simulated: the {operation} failed")
+
+        event.listen(PictureSet, f"before_{operation}", fail)
+        added.append((f"before_{operation}", fail))
+
+    def repair():
+        while added:
+            event.remove(PictureSet, *added.pop())
+
+    yield fail_on, repair
+    repair()
 
 
 def test_a_set_is_created_under_a_set_or_a_person(client):
@@ -148,6 +174,53 @@ def test_deleting_a_parent_lifts_its_children_to_the_top(client):
     # SQLite reuses the id: the next person must not inherit the set.
     newcomer = _person(client, "Newcomer")
     assert _row(client, persons_child)["parent_character_id"] != newcomer
+
+
+@pytest.mark.parametrize("route", ["/characters", "/picture_sets"])
+def test_nothing_is_created_in_a_project_that_is_gone(client, route):
+    """Another window can delete the project while the dialog is open."""
+    name = f"Quill {route}"
+    r = client.post(route, json={"name": name, "project_ids": [99999]})
+    assert (r.status_code, r.json()["detail"]) == (404, "Project not found")
+    assert name not in _names(client, route)
+
+    # Trying again without the project makes the first one, not a second.
+    r = client.post(route, json={"name": name})
+    assert r.status_code == 200, r.text
+    assert _names(client, route).count(name) == 1
+
+
+def test_a_person_is_created_with_a_reference_set_or_not_at_all(
+    client, broken_set_write
+):
+    fail_on, repair = broken_set_write
+    fail_on("insert")
+    r = client.post("/characters", json={"name": "Sorrel"})
+    assert r.status_code == 400, r.text
+    assert "Sorrel" not in _names(client, "/characters")
+
+    repair()
+    r = client.post("/characters", json={"name": "Sorrel"})
+    assert r.status_code == 200, r.text
+    assert r.json()["character"]["reference_picture_set_id"] is not None
+
+
+def test_a_person_delete_that_fails_changes_nothing(client, broken_set_write):
+    fail_on, repair = broken_set_write
+    maud = _person(client, "Maud")
+    child = _set(client, "Maud LoRA v1", parent_character_id=maud)
+
+    fail_on("delete")
+    with pytest.raises(RuntimeError, match="the delete failed"):
+        client.delete(f"/characters/{maud}")
+    assert client.get(f"/characters/{maud}").json()["name"] == "Maud"
+    assert _row(client, child)["parent_character_id"] == maud
+
+    repair()
+    r = client.delete(f"/characters/{maud}")
+    assert r.status_code == 200, r.text
+    assert client.get(f"/characters/{maud}").json() is None
+    assert _row(client, child)["parent_character_id"] is None
 
 
 def test_a_scoped_reader_does_not_learn_a_parent():
