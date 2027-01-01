@@ -781,6 +781,21 @@ def test_an_old_picture_the_disk_refuses_waits_for_a_restart(old_vault):
     assert _measured(old_vault, picture_id) == (1, "kept", {True})
 
 
+def test_an_old_picture_without_a_path_for_now_waits_for_a_restart(old_vault):
+    _save(old_vault, "old/unlisted.png", _hidden_red("RGBA"))
+    picture_id = _add_measured(old_vault, "old/unlisted.png")
+    finder = MissingDecodeCheckFinder(old_vault.db, lambda stored: None)
+
+    task = finder.find_task()
+    task._run_task()
+    finder.on_task_complete(task, None)
+
+    assert _measured(old_vault, picture_id) == (None, "kept", {False})
+    assert finder.find_task() is None
+    _check_old_pictures(old_vault)
+    assert _measured(old_vault, picture_id) == (1, "kept", {True})
+
+
 def test_colours_of_a_thumbnail_thrown_away_meanwhile_are_not_kept(
     old_vault, monkeypatch
 ):

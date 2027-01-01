@@ -335,7 +335,8 @@ those three kinds it clears what was measured from the pixels (thumbnail size,
 crop, colour shares, embedding, hash, scores, read text, quality), and the
 finder of each column fills it again. Tags, descriptions and faces stay, since
 a person may have set them. A picture on an unplugged drive stays NULL and is
-looked at once the drive is back. The next repair of this kind adds its files to
+looked at once the drive is back. One whose path cannot be resolved stays NULL
+until the next start. The next repair of this kind adds its files to
 `was_read_wrong` and sets `decode_version` to NULL in its migration.
 
 #### ffmpeg runs as a separate program, never in-process

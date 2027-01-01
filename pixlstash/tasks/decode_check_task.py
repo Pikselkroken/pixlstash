@@ -78,7 +78,22 @@ class DecodeCheckTask(BaseTask):
     def priority(self) -> TaskPriority:
         return TaskPriority.LOW
 
-    def __init__(self, database, pictures: list, resolve_source, open_picture=None):
+    def __init__(
+        self,
+        database,
+        pictures: list,
+        resolve_source,
+        open_picture=None,
+        unresolved: set[int] | None = None,
+    ):
+        """
+        Args:
+            database: The library's database.
+            pictures: The pictures to check.
+            resolve_source: Turns a stored path into the path to open, or None.
+            open_picture: Opens a resolved path for reading.
+            unresolved: Collects the ids of pictures without a path to open.
+        """
         picture_ids = [pic.id for pic in pictures or [] if getattr(pic, "id", None)]
         super().__init__(
             task_type="DecodeCheckTask",
@@ -89,6 +104,7 @@ class DecodeCheckTask(BaseTask):
         # As in ThumbnailGenerationTask: only a file the library holds is read.
         self._resolve_source = resolve_source
         self._open_picture = open_picture or open_resolved
+        self._unresolved = set() if unresolved is None else unresolved
 
     @staticmethod
     def unchecked_filter() -> tuple:
@@ -126,11 +142,15 @@ class DecodeCheckTask(BaseTask):
         """Whether *pic* has to be read again; ``None`` to ask again later.
 
         ``False`` also for a file that no later stage could read again either:
-        a video, a file that is gone or outside the library, a damaged one.
+        a video, a file that is gone, a damaged one.
         """
-        path = self._resolve_source(pic.file_path)
-        if not path or VideoUtils.is_video_file(path):
+        if VideoUtils.is_video_file(pic.file_path):
             return False
+        path = self._resolve_source(pic.file_path)
+        if not path:
+            # Outside the library, or its folders could not be listed just now.
+            self._unresolved.add(pic.id)
+            return None
         registry = self._db.unprocessable_images
         if not os.path.exists(path):
             return None if registry.hold_if_unreachable(pic.id, path) else False

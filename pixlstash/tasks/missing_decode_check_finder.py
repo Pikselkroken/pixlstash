@@ -20,6 +20,8 @@ class MissingDecodeCheckFinder(SimpleMissingFinder):
         super().__init__(database)
         self._resolve_source = resolve_source
         self._open_picture = open_picture
+        # Pictures without a path to open. Asked again after a restart.
+        self._unresolved: set[int] = set()
 
     def finder_name(self) -> str:
         return "MissingDecodeCheckFinder"
@@ -39,7 +41,7 @@ class MissingDecodeCheckFinder(SimpleMissingFinder):
         stmt = without_ids(
             stmt,
             session,
-            self._db.unprocessable_images.active_suppressed_ids(),
+            self._db.unprocessable_images.active_suppressed_ids() | self._unresolved,
             Picture.id,
         )
         return session.exec(stmt.order_by(Picture.id).limit(limit)).all()
@@ -50,4 +52,5 @@ class MissingDecodeCheckFinder(SimpleMissingFinder):
             pictures=pictures,
             resolve_source=self._resolve_source,
             open_picture=self._open_picture,
+            unresolved=self._unresolved,
         )
