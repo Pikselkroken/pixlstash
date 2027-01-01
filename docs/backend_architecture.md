@@ -7597,7 +7597,10 @@ and updates `file_path` on the existing row instead.
   file. The staged import (`PictureImportTask`) therefore saves its rows in
   batches as it goes (`_INSERT_BATCH` pictures or `_INSERT_EVERY_S` seconds),
   not once after a run that can last an hour; while it runs the finders submit
-  no new work (§7, `WorkPlanner.hold`). Every import insert (staged,
+  no new work (§7, `WorkPlanner.hold`). The watch folder import saves the same
+  way (`_SAVE_BATCH`, `_SAVE_EVERY_S`): a copy left without a row by a crash is
+  indexed as a plain picture, without its caption tags, watch folder, workflow
+  id or stack. Every import insert (staged,
   one-shot, watch folder, image plugin, ComfyUI) goes through
   `import_dedup_service.insert_or_adopt_in_session`, which re-checks the paths
   the same way: a file the scan indexed first keeps the scan's row, and the

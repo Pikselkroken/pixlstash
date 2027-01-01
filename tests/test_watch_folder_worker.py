@@ -1557,8 +1557,8 @@ def test_a_link_in_a_watch_folder_to_a_file_inside_it_is_imported(
 def test_two_copies_of_a_new_file_in_one_pass_add_one_picture(
     tmp_path, monkeypatch, caplog
 ):
-    """A pass saves its new pictures after its last file, so the library has
-    none of them while it runs. Wrong if a copy of a file the same pass already
+    """A pass saves its new pictures in batches, so the library has none of a
+    batch's while it reads them. Wrong if a copy of a file the same pass already
     took is added as a second picture, or is left in the folder unexplained."""
     watch = tmp_path / "watch"
     watch.mkdir()
