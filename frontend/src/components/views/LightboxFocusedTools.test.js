@@ -324,6 +324,20 @@ describe("the lightbox toolbar on a narrow column", () => {
     );
   });
 
+  it("leaves focus on the ⋯ after its Compare row, since the ⋯ stays", async () => {
+    const wrapper = await openMeasured();
+    wrapper.vm.filmstripPicks = ["7", "8"];
+    await flush();
+    await openMenu(wrapper);
+    await wrapper.find(".lightbox-overflow-compare").trigger("click");
+    await flush();
+    await flush();
+    expect(wrapper.vm.filmstripPicks).toEqual([]);
+    expect(document.activeElement).toBe(
+      wrapper.find(".lightbox-overflow .tbo-trigger").element,
+    );
+  });
+
   it("moves between the ⋯ rows with the arrows, not between pictures", async () => {
     const wrapper = await openMeasured();
     const before = wrapper.find(".lightbox-position").text();

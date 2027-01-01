@@ -206,7 +206,7 @@
             class="lightbox-compare-btn"
             icon="compare-horizontal"
             tooltip="Compare the two pictures picked"
-            @click.stop="compareFilmstripPicks"
+            @click.stop="compareFilmstripPicks({ focusCanvas: true })"
           />
           <!-- The zoom readout lives ON the control (owner ruling): a live
                whole-percent of natural size beside the retained icon. The
@@ -7039,12 +7039,13 @@ async function compareFilmstrip(ids) {
   return startCompare(beforeId, afterId);
 }
 
-async function compareFilmstripPicks() {
+async function compareFilmstripPicks({ focusCanvas = false } = {}) {
   // Kept on a refusal (a video among them), so a pick can be swapped out.
   if (!(await compareFilmstrip(filmstripPicks.value))) return;
   filmstripPicks.value = [];
-  // The button leaves the bar with the picks: focus must not go with it.
-  lightboxCanvasRef.value?.focus?.();
+  // The bar button leaves the bar with the picks, so focus must not go with
+  // it. The ⋯ row's close() already gave focus back to the ⋯, which stays.
+  if (focusCanvas) lightboxCanvasRef.value?.focus?.();
 }
 
 // The filmstrip's right-click menu: `{x, y, invoker, ids, picked}` while
