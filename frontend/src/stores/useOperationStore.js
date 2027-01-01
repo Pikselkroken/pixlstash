@@ -444,8 +444,10 @@ export const useOperationStore = defineStore("operation", () => {
   // Coalesce overlapping refreshes: WS bursts collapse into one in-flight
   // request plus at most one trailing refetch. A queued call that wanted a
   // receipt keeps it: the refetch narrates if any caller behind it asked to.
+  // A queued caller goes on once that refetch is in, so an undo never names a
+  // step from a read that started before it.
   let inFlight = false;
-  let refetchQueued = false;
+  let queuedReads = [];
   let queuedNarrate = false;
 
   // Every request belongs to exactly one authentication epoch. Reset aborts
@@ -1130,9 +1132,8 @@ export const useOperationStore = defineStore("operation", () => {
   async function refresh({ narrate = true } = {}) {
     if (isReadOnly.value) return;
     if (inFlight) {
-      refetchQueued = true;
       queuedNarrate = queuedNarrate || narrate;
-      return;
+      return new Promise((resolve) => queuedReads.push(resolve));
     }
     inFlight = true;
     const request = beginRequest();
@@ -1172,11 +1173,14 @@ export const useOperationStore = defineStore("operation", () => {
       finishRequest(request);
       if (requestIsCurrent(request)) {
         inFlight = false;
-        if (refetchQueued) {
+        if (queuedReads.length) {
           const narrateNext = narrate || queuedNarrate;
-          refetchQueued = false;
+          const waiting = queuedReads;
+          queuedReads = [];
           queuedNarrate = false;
-          refresh({ narrate: narrateNext });
+          refresh({ narrate: narrateNext }).then(() =>
+            waiting.forEach((resolve) => resolve()),
+          );
         }
       }
     }
@@ -1342,6 +1346,15 @@ export const useOperationStore = defineStore("operation", () => {
     }
   }
 
+  /** A press waited behind an undo, and another window's step landed meanwhile. */
+  function reportNewerStep() {
+    useNoticeStore().push({
+      level: "warning",
+      text: "Something else changed after that. The Undo button now shows it.",
+      key: "operation-undo",
+    });
+  }
+
   /** A notice's own step is no longer the newest, so it cannot go back alone. */
   function reportBuriedStep(error) {
     console.warn("useOperationStore: the notice's step is not the newest", error);
@@ -1351,6 +1364,18 @@ export const useOperationStore = defineStore("operation", () => {
       text: "Something else changed after this. Open History to undo back to it.",
       key: "operation-undo",
     });
+  }
+
+  /**
+   * Did the server refuse *named* only because this window's own newer step
+   * came after it? Its event is debounced, so an undo pressed right after an
+   * action still names the step before it. Another window's newer step is not
+   * ours to take back unseen, so for that the refusal stands.
+   */
+  async function ownStepCameAfter(error, named) {
+    if (error?.response?.data?.detail?.code !== UNDO_NOT_LATEST) return false;
+    await refresh({ narrate: false });
+    return !nextUndoIsExternal.value && nextUndo.value?.id > (named?.id ?? 0);
   }
 
   /**
@@ -1420,9 +1445,11 @@ export const useOperationStore = defineStore("operation", () => {
    * (up to `MAX_QUEUED_STEPS`) rather than dropped, or four of five presses
    * would silently do nothing.
    *
-   * A notice names its own step (`operationId`). A red one can outlive the top
-   * of the stack (another tab, a background file move), and its Undo must never
-   * take back something else: the server refuses a step that is not the newest.
+   * Every press names the step it takes back: a notice its own
+   * (`operationId`), the button and Ctrl+Z the one this window shows. Another
+   * tab or a background file move can put a newer step on top, and an undo must
+   * never take back something this window did not show: the server refuses a
+   * step that is not the newest.
    *
    * @param {Object} [options]
    * @param {number|null} [options.operationId=null]
@@ -1438,16 +1465,23 @@ export const useOperationStore = defineStore("operation", () => {
       reportNothingToDo("undo");
       return null;
     }
-    const target =
+    let target =
       operationId == null
         ? nextUndo.value
         : (operations.value.find((op) => op?.id === operationId) ?? null);
     busy.value = true;
     const request = beginRequest();
-    try {
-      const result = await undoLastOperation({
-        operationId,
+    const send = () =>
+      undoLastOperation({
+        operationId: operationId ?? target?.id ?? null,
         signal: request.controller.signal,
+      });
+    try {
+      const result = await send().catch(async (e) => {
+        if (operationId != null || !(await ownStepCameAfter(e, target))) throw e;
+        if (!requestIsCurrent(request)) throw e;
+        target = nextUndo.value;
+        return send();
       });
       if (!requestIsCurrent(request)) return null;
       // Before the receipt: the raise below would otherwise read as "a pill
@@ -1460,6 +1494,14 @@ export const useOperationStore = defineStore("operation", () => {
       const reverted = target ?? result?.operations?.[0] ?? null;
       if (reverted) {
         await raiseReceipt(reverted, "undone", 1, skippedNote([result]));
+      }
+      if (
+        queuedUndos > 0 &&
+        nextUndoIsExternal.value &&
+        nextUndo.value.id > (reverted?.id ?? 0)
+      ) {
+        queuedUndos = 0;
+        reportNewerStep();
       }
       return result;
     } catch (e) {
@@ -1487,20 +1529,28 @@ export const useOperationStore = defineStore("operation", () => {
   }
 
   /**
-   * Re-apply the most recently undone operation (and its whole batch).
+   * Re-apply the most recently undone operation (and its whole batch). Names
+   * the step like `undo`, so the server refuses when another one is next.
+   *
+   * @param {Object} [options]
+   * @param {number|null} [options.operationId=null] - a notice's own step.
    * @returns {Promise<Object|null>} the API result, or null when it failed.
    */
-  async function redo() {
+  async function redo({ operationId = null } = {}) {
     if (isReadOnly.value || busy.value) return null;
     if (!canRedo.value) {
       reportNothingToDo("redo");
       return null;
     }
-    const target = nextRedo.value;
+    const target =
+      operations.value.find((op) => op?.id === operationId) ?? nextRedo.value;
     busy.value = true;
     const request = beginRequest();
     try {
-      const result = await redoOperation({ signal: request.controller.signal });
+      const result = await redoOperation({
+        operationId: operationId ?? target?.id ?? null,
+        signal: request.controller.signal,
+      });
       if (!requestIsCurrent(request)) return null;
       reloadRestoredDomains(result);
       await refresh({ narrate: false });
@@ -1661,7 +1711,8 @@ export const useOperationStore = defineStore("operation", () => {
     for (const request of activeRequests) request.controller.abort();
     activeRequests.clear();
     inFlight = false;
-    refetchQueued = false;
+    queuedReads.forEach((resolve) => resolve());
+    queuedReads = [];
     queuedNarrate = false;
     busy.value = false;
     dismissReceipt();

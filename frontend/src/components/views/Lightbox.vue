@@ -140,9 +140,12 @@
           <span class="lightbox-topbar-spacer"></span>
 
           <!-- Set and Project float their menus (`float-menu`): the tools
-               scroll sideways, so they clip anything drawn in place below. -->
+               scroll sideways, so they clip anything drawn in place below.
+               Neither is offered in the Scrapheap: the server adds no deleted
+               picture to a set or a project, and the grid's menus hide both
+               there too. -->
           <Tooltip
-            v-if="image && !isReadOnly"
+            v-if="image && !isReadOnly && !inScrapheap"
             :text="stackGroupingLockReason || lastSetHint"
           >
             <template #activator="{ props: setTipProps }">
@@ -161,7 +164,7 @@
             </template>
           </Tooltip>
           <Tooltip
-            v-if="image && !isReadOnly"
+            v-if="image && !isReadOnly && !inScrapheap"
             :text="stackGroupingLockReason || ''"
           >
             <template #activator="{ props: projectTipProps }">
@@ -224,9 +227,10 @@
             @click.stop="toggleFullscreen"
           />
           <!-- Windows of 720px or less have no rail, so the rating comes back
-               here as a menu. -->
+               here as a menu. Not in the Scrapheap: the server rates no
+               deleted picture. -->
           <v-menu
-            v-if="image && railDropped"
+            v-if="image && railDropped && !inScrapheap"
             v-model="starMenuOpen"
             location="bottom end"
             origin="top end"
@@ -459,6 +463,7 @@
                     playsinline
                     :draggable="!isZoomed"
                     @dragstart="handleMediaDragStart"
+                    @loadstart="watchVideoOrigin"
                     @loadedmetadata="handleVideoMetadata"
                     @loadeddata="releaseHolds"
                     @error="handleVideoError"
@@ -600,20 +605,6 @@
                 </button>
               </template>
               <template v-if="lightboxReady && !paintActive">
-                <div
-                  v-if="
-                    boxesAll && !faceBboxes.length && !detectionBboxes.length
-                  "
-                  class="face-bbox-empty"
-                >
-                  No faces or objects found
-                </div>
-                <div
-                  v-else-if="showDetections && !detectionBboxes.length"
-                  class="face-bbox-empty"
-                >
-                  No objects found
-                </div>
                 <div
                   v-for="(face, idx) in faceBboxes"
                   v-show="
@@ -825,6 +816,40 @@
               </div>
             </div>
           </div>
+
+          <!-- No boxes to draw. Outside the transformed media, so the note
+               and its button keep their size and place at every zoom. -->
+          <template v-if="lightboxReady && !paintActive && !compareShown">
+            <div
+              v-if="boxesAll && !faceBboxes.length && !detectionBboxes.length"
+              class="face-bbox-empty"
+            >
+              No faces or objects found
+            </div>
+            <div
+              v-else-if="showDetections && !detectionBboxes.length"
+              class="face-bbox-empty"
+              @dblclick.stop
+            >
+              <template v-if="segmentStartedIds.has(String(image?.id))">
+                Object detection started
+              </template>
+              <template v-else>
+                No objects found
+                <AppButton
+                  v-if="canSegment"
+                  class="lightbox-segment-btn"
+                  size="sm"
+                  on-dark
+                  icon-left="shape-outline"
+                  tooltip="Detect objects and store bounding boxes"
+                  @click.stop="emit('segment', image)"
+                >
+                  Segment
+                </AppButton>
+              </template>
+            </div>
+          </template>
 
           <!-- A skin detail preview being drawn (Edit tab). Styled with the
                preview, in SkinDetailSection. -->
@@ -1242,7 +1267,8 @@
         <template v-if="band !== 'pictures'" #clip>
           <VideoStoryboard
             :src="storyboardSrc"
-            :duration="videoMeta.duration"
+            :length="image?.duration_seconds ?? null"
+            :origin="videoOrigin"
             :media="videoRef"
             :waveform="waveform"
             :clip-length="videoCopy?.duration_seconds ?? null"
@@ -2463,6 +2489,7 @@ function setLightboxImageById(nextId) {
     // the preservation becomes a no-op, which is #1419 again.
     const existingOrientation = image.value?.orientation;
     const existingPixelSha = image.value?.pixel_sha;
+    const existingDuration = image.value?.duration_seconds;
     image.value = {
       ...target,
       // Preserve the existing description when re-setting the same image from filmstrip
@@ -2476,6 +2503,11 @@ function setLightboxImageById(nextId) {
       // Preserve smartScore fetched by fetchLightboxMetadata - grid images don't carry it.
       ...(isSameImage && existingSmartScore != null
         ? { smartScore: existingSmartScore }
+        : {}),
+      // A video's length, which the storyboard seeks by, is only in the
+      // metadata read too, and that read does not run again for the same id.
+      ...(isSameImage && existingDuration != null
+        ? { duration_seconds: existingDuration }
         : {}),
       // Preserve the locally-edited score. `target` here is the frozen navigation
       // snapshot captured on open; the score/heart write-back watcher keeps it
@@ -2624,6 +2656,8 @@ const emit = defineEmits([
   "edit-more-options",
   // Delete / Backspace on the picture on screen (#2346).
   "delete-picture",
+  // The empty Segmentation boxes note's Segment: the grid owns the dialog.
+  "segment",
 ]);
 
 const descriptionPanelRef = ref(null);
@@ -4952,6 +4986,8 @@ function pressSortingKey(key) {
 
 /** G: add to the set last added to, or open the Set menu when there is none. */
 function addToLastSet() {
+  // No Set control there: the server adds no deleted picture to a set.
+  if (props.inScrapheap) return;
   const control = addToSetControlRef.value;
   if (stackGroupingLockReason.value) {
     // The Set control is greyed for the same reason, with this as its tooltip.
@@ -5506,6 +5542,19 @@ function nameFacesFromSkinDetail() {
 const boxesAll = computed(() => boxesHeld.value && !paintActive.value);
 // The toolbar's Segmentation boxes toggle: every detection box, left on.
 const showDetections = ref(false);
+// Detection reads still images only, and the server refuses a deleted one.
+const canSegment = computed(
+  () =>
+    !isReadOnly.value &&
+    !props.inScrapheap &&
+    !!image.value &&
+    !isSupportedVideoFile(getLightboxFormat(image.value)),
+);
+// Pictures a Segment run was started on. The note says "started", not
+// "running": a run that fails sends no signal to take an id out again.
+const segmentStartedIds = ref(new Set());
+// Reopening offers Segment again, also after a run that failed.
+watch(open, () => segmentStartedIds.value.clear());
 
 /** The labels the object detector found, folded for matching against tags. */
 const detectionLabels = computed(
@@ -5640,6 +5689,12 @@ const videoRef = ref(null);
 const lightboxCanvasRef = ref(null);
 const mediaInnerRef = ref(null);
 const videoMeta = ref({ duration: null });
+// The time of the video's first frame on its own timeline: 0 for most clips,
+// later for a stream that starts after 0 s, which the browser keeps (a seek to
+// t shows the frame stamped t). The storyboard's tiles count from it. Null
+// until the loaded clip shows its first frame.
+const videoOrigin = ref(null);
+let videoOriginLoad = 0;
 const videoError = ref(null); // set to MediaError when browser can't play the video
 
 // The lightbox covers the grid, so the keyboard must not stay behind it:
@@ -6033,6 +6088,39 @@ function releaseFrameHold() {
 function releaseHolds() {
   releaseVideoHold();
   releaseFrameHold();
+}
+// Each load of the <video> (a new picture, a copy, a reopen) reads its first
+// shown frame's time. The app does not seek the video before then, so that
+// frame is the clip's first. Neither `currentTime` at load (0) nor `seekable`
+// (from 0) says where the stream starts. A seek from the video's own controls
+// before that frame shows puts the sought frame first, so the time it reports
+// is not the start, and the strip stays unseekable for this load.
+function watchVideoOrigin(event) {
+  const el = event.target;
+  const load = ++videoOriginLoad;
+  videoOrigin.value = null;
+  if (typeof el.requestVideoFrameCallback !== "function") {
+    console.warn(
+      "This browser cannot report a video frame's time; the storyboard shows the clip's frames but does not seek",
+    );
+    return;
+  }
+  let sought = false;
+  const onSeeking = () => {
+    sought = true;
+  };
+  el.addEventListener("seeking", onSeeking, { once: true });
+  el.requestVideoFrameCallback((_now, frame) => {
+    el.removeEventListener("seeking", onSeeking);
+    if (load !== videoOriginLoad) return;
+    if (sought) {
+      console.warn(
+        "The video was sought before its first frame was shown, so where it starts is unknown; the storyboard does not seek until the video loads again",
+      );
+      return;
+    }
+    videoOrigin.value = frame.mediaTime;
+  });
 }
 function captureVideoFrame(el) {
   if (!el || el.readyState < 2 || !el.videoWidth || !el.videoHeight) {
@@ -8003,13 +8091,20 @@ async function fetchLightboxMetadata(imageId, { serverRating = [] } = {}) {
     // The picture's own BYTES, where the server is unconditionally
     // authoritative and this component never holds an optimistic value. The
     // local-wins default above is right for everything the lightbox can edit and
-    // wrong for these: `frame_count` goes stale on an in-place edit, and
-    // `orientation` is what `mediaVersion` builds the cache-buster from, so
+    // wrong for these: `frame_count` and `duration_seconds` go stale on an
+    // in-place edit, and `orientation` is what `mediaVersion` builds the
+    // cache-buster from, so
     // keeping a stale copy leaves `fullImageSrc` pointing at the file the
     // `<img>` has already decoded. An in-place rotate moves it
     // and nothing else, which is exactly the case a local-wins merge would
     // swallow whole.
-    for (const field of ["pixel_sha", "orientation", "frame_count", "file_path"]) {
+    for (const field of [
+      "pixel_sha",
+      "orientation",
+      "frame_count",
+      "duration_seconds",
+      "file_path",
+    ]) {
       if (data[field] !== undefined && data[field] !== null) {
         merged[field] = data[field];
       }
@@ -8659,7 +8754,18 @@ onPictureSignal(smartScoreUpdate, "any", fetchLightboxMetadata);
 // completing in one Vue flush coalesce to the later payload, which can omit the
 // open card. fetchDetections is requestId-deduped and drops a response for a card
 // that is no longer displayed, so a redundant fetch is one cheap call, not a race.
-onPictureSignal(detectionUpdate, "any", fetchDetections);
+let detectionsRead = null;
+onPictureSignal(detectionUpdate, "any", (id) => {
+  detectionsRead = fetchDetections(id);
+});
+
+/** A Segment run answered for these pictures: the note stops saying "started". */
+async function segmentationFinished(ids) {
+  // Boxes first, so the note does not say "No objects found" in between.
+  await nextTick();
+  await detectionsRead;
+  for (const id of ids) segmentStartedIds.value.delete(String(id));
+}
 
 // OCR finished (or was cleared for a re-read) for some pictures. Unlike the
 // detection signal this one is gated on the open picture: a text read is one
@@ -9129,16 +9235,38 @@ function canvasToBlob(canvas, type) {
 /**
  * The frame on screen as a new picture: the built-in `extract_frame` plugin
  * reads it from the original at the video's current time, as a JPEG dated
- * like the video, in this video's stack.
+ * like the video, in this video's stack. The plugin counts that time from the
+ * clip's first frame, so the time sent is from `videoOrigin`; without it the
+ * frame on screen cannot be named, and nothing is extracted. A browser that
+ * never reports a frame's time counts from 0, where most clips start.
  */
 function extractFrame(target = null) {
   const info = mediaActionInfo(target);
   if (info?.mediaKind !== "video") return;
   if (String(info.id) !== String(image.value?.id)) return;
+  const video = videoRef.value;
+  let origin = videoOrigin.value;
+  if (origin === null && video && !("requestVideoFrameCallback" in video)) {
+    console.warn(
+      "Extract frame: this browser cannot report a video frame's time, so the clip is taken to start at 0 s; if it starts later, a later frame is extracted",
+    );
+    origin = 0;
+  }
+  if (origin === null) {
+    console.warn(
+      "Extract frame: the video's first frame time is not known, so the frame on screen cannot be named",
+    );
+    noticeStore.error(
+      "Couldn't extract the frame. Close and reopen the video, then try again.",
+      { key: "extract-lightbox-frame" },
+    );
+    return;
+  }
+  const time = Math.max(0, (video?.currentTime || 0) - origin);
   emit("run-plugin", {
     pluginName: "extract_frame",
     pictureIds: [info.id],
-    parameters: { time: videoRef.value?.currentTime || 0 },
+    parameters: { time },
     stack: true,
   });
 }
@@ -9167,6 +9295,8 @@ watch(editPanelRef, (panel) => {
 function restoreHandoff(state) {
   if (!state) return;
   if (state.tab) chosenSidebarTab.value = state.tab;
+  // Only a reload onto the same picture carries this (`editDraft` below).
+  if (state.editDraft) paint.restoreDraft(state.editDraft);
   pendingInstruction = state.instruction || "";
   if (editPanelRef.value && pendingInstruction) {
     editPanelRef.value.setInstruction(pendingInstruction);
@@ -9179,6 +9309,8 @@ defineExpose({
   currentPicture: () => image.value,
   handoffState,
   restoreHandoff,
+  // The detached window keeps it over a reload onto a new listing.
+  editDraft: () => paint.draftState(),
   saveMedia,
   saveMediaAs,
   copyMedia,
@@ -9192,9 +9324,11 @@ defineExpose({
   // Stacks opened here: a delete of one of their members takes just that one.
   expandedStackIds: () => new Set(lightboxExpandedStackIds.value),
   // A Segment run started: press the toggle so its boxes show when they land.
-  showSegmentation: () => {
+  showSegmentation: (ids = []) => {
     showDetections.value = true;
+    for (const id of ids) segmentStartedIds.value.add(String(id));
   },
+  segmentationFinished,
   restoreRating,
   forgetFilmstripThumbs,
 });
