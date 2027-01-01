@@ -912,10 +912,13 @@
 
 .face-bbox-empty {
   position: absolute;
-  left: 8px;
-  top: 8px;
-  color: rgb(var(--v-theme-dark-surface-error));
-  background: rgba(var(--v-theme-on-dark-surface), 0.12);
+  left: var(--space-6);
+  top: var(--space-6);
+  display: flex;
+  align-items: center;
+  gap: var(--space-3);
+  color: rgb(var(--v-theme-on-dark-surface));
+  background: var(--scrim-photo);
   z-index: var(--z-raised);
   font-size: var(--text-sm);
   padding: var(--space-1) var(--space-3);
