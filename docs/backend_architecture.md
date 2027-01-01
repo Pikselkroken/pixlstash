@@ -7489,6 +7489,15 @@ and updates `file_path` on the existing row instead.
   A row in the scrapheap is left alone, checked at the write: Delete forever
   removes a reference-folder file only while it matches the row's `pixel_sha`,
   so a file saved over a binned one is kept.
+- **A file saved under the name of a binned picture survives Delete forever, in
+  the library too.** The binned row keeps its path, so the scan does not take the
+  new file in, and the purge would remove it in the old picture's place.
+  `ScrapheapPurgePlan.binned_at` carries each row's `deleted_at` to
+  `remove_picture_files`, which keeps a file that was written after that time and
+  whose hash differs from the row's `pixel_sha`. Both are needed: a backup tool
+  writes to a file without changing the picture, and a library row's hash can be
+  out of date. The old picture's thumbnail goes, and its ledger row still says
+  `file_removed=True`, because its own file is gone.
 - **Every thumbnail lives in `image_root/.pixlstash-thumbnails/` (#1164).**
   `ImageUtils.get_thumbnail_path` names it `<stem>_<sha256(stored file_path)[:16]>_thumb.webp`
   for managed and reference pictures alike; the hash is of the STORED path

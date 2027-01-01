@@ -2056,6 +2056,131 @@ def test_delete_forever_removes_a_file_only_purged_pictures_name(server, tmp_pat
 # ── Delete preview counts ─────────────────────────────────────────────────────
 
 
+def _bin_a_picture(server, tmp_path, *, in_library):
+    """Put a picture with a file and a thumbnail in the Scrapheap through the API."""
+    if in_library:
+        rel_path = f"binned-{tmp_path.name}.png"
+        path = os.path.join(server.vault.image_root, rel_path)
+        Image.new("RGB", (8, 8), color=(10, 20, 30)).save(path, format="PNG")
+        pixel_sha = ImageUtils.calculate_hash_from_file_path(path)
+
+        def _insert(session: Session):
+            pic = Picture(
+                file_path=rel_path, pixel_sha=pixel_sha, format="PNG", width=8, height=8
+            )
+            session.add(pic)
+            session.commit()
+            return pic.id
+
+        pic_id = server.vault.db.run_task(_insert)
+    else:
+        pic_id, path = _make_reference_picture(
+            server, str(tmp_path / "refs"), "00001.png", allow_delete=True
+        )
+        rel_path = path
+    # A reference folder with no file left counts as unplugged.
+    (tmp_path / "refs").mkdir(exist_ok=True)
+    (tmp_path / "refs" / "other.txt").write_text("keeps the folder in use")
+    thumbnail = ImageUtils.get_thumbnail_path(server.vault.image_root, rel_path)
+    os.makedirs(os.path.dirname(thumbnail), exist_ok=True)
+    Image.new("RGB", (4, 4)).save(thumbnail, format="WEBP")
+    resp = _client(server).delete(f"/pictures/{pic_id}")
+    assert resp.status_code == 200, resp.text
+    assert os.path.isfile(path), "putting a picture in the Scrapheap keeps its file"
+    return pic_id, rel_path, path, thumbnail
+
+
+@pytest.mark.parametrize("in_library", [True, False], ids=["library", "reference"])
+def test_delete_forever_keeps_a_file_saved_over_a_binned_picture(
+    server, tmp_path, in_library
+):
+    """The owner binned the picture, then saved another one under its name."""
+    pic_id, rel_path, path, thumbnail = _bin_a_picture(
+        server, tmp_path, in_library=in_library
+    )
+    Image.new("RGB", (9, 9), color=(200, 10, 10)).save(path, format="PNG")
+    # Well after the binning, whatever the disk rounds its times to.
+    later = time.time() + 60
+    os.utime(path, (later, later))
+    with open(path, "rb") as handle:
+        saved_over = handle.read()
+
+    result = _delete_forever(_client(server), False, ids=[pic_id])
+
+    assert result["deleted_count"] == 1, result
+    assert _get_picture(server, pic_id) is None
+    with open(path, "rb") as handle:
+        assert handle.read() == saved_over
+    assert not os.path.exists(thumbnail), "the thumbnail shows the deleted picture"
+    # The deleted picture's own content is gone, whatever has its name now.
+    assert _ledger_flags_for(server, rel_path) == [True]
+
+
+@pytest.mark.skipif(os.name == "nt", reason="Windows has no time of last change")
+def test_delete_forever_keeps_an_older_file_moved_over_a_binned_picture(
+    server, tmp_path
+):
+    """A moved file keeps its own modification time, from before the binning."""
+    pic_id, _, path, _ = _bin_a_picture(server, tmp_path, in_library=True)
+    now = datetime.now(timezone.utc)
+    _set_deleted_at(server, pic_id, now - timedelta(minutes=1))
+    Image.new("RGB", (9, 9), color=(200, 10, 10)).save(path, format="PNG")
+    a_day_ago = (now - timedelta(days=1)).timestamp()
+    os.utime(path, (a_day_ago, a_day_ago))
+
+    _delete_forever(_client(server), False, ids=[pic_id])
+
+    assert _get_picture(server, pic_id) is None
+    assert os.path.isfile(path)
+
+
+def test_automatic_emptying_keeps_a_file_saved_over_a_binned_picture(server, tmp_path):
+    """Nobody is there to notice when the retention days run out."""
+    pic_id, _, path, _ = _bin_a_picture(server, tmp_path, in_library=True)
+    _set_deleted_at(server, pic_id, datetime.now(timezone.utc) - timedelta(days=40))
+    Image.new("RGB", (9, 9), color=(200, 10, 10)).save(path, format="PNG")
+
+    _run_purge_sweep(server)
+
+    assert _get_picture(server, pic_id) is None, "the sweep took the picture"
+    assert os.path.isfile(path)
+
+
+@pytest.mark.parametrize("in_library", [True, False], ids=["library", "reference"])
+def test_delete_forever_removes_a_binned_file_that_was_only_touched(
+    server, tmp_path, in_library
+):
+    """A backup or a sync tool may stamp a file again; it is still that picture."""
+    pic_id, rel_path, path, _ = _bin_a_picture(server, tmp_path, in_library=in_library)
+    later = time.time() + 60
+    os.utime(path, (later, later))
+
+    _delete_forever(_client(server), False, ids=[pic_id])
+
+    assert not os.path.exists(path)
+    assert _ledger_flags_for(server, rel_path) == [True]
+
+
+def test_delete_forever_removes_a_library_file_its_stored_hash_no_longer_fits(
+    server, tmp_path
+):
+    """Nothing wrote to the file after it was binned, so it is the row's own."""
+    pic_id, _, path, _ = _bin_a_picture(server, tmp_path, in_library=True)
+
+    def _stale(session: Session):
+        pic = session.get(Picture, pic_id)
+        pic.pixel_sha = "written-by-an-older-version"
+        pic.deleted_at = datetime.now(timezone.utc) + timedelta(seconds=5)
+        session.add(pic)
+        session.commit()
+
+    server.vault.db.run_task(_stale)
+
+    _delete_forever(_client(server), False, ids=[pic_id])
+
+    assert not os.path.exists(path)
+
+
 def _preview(client, ids=None):
     resp = client.post("/pictures/scrapheap/delete-preview", json={"ids": ids})
     assert resp.status_code == 200, resp.text
