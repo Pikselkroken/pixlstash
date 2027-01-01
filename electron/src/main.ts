@@ -1064,6 +1064,7 @@ async function startAndLoad(
   // the new one binds (a restart must not race the old process).
   await serverProcess?.stop();
   await backendStopping;
+  if (quitting) return;
   serverProcess = new ServerProcess(
     (code) => {
       if (!quitting) {
@@ -2620,14 +2621,16 @@ if (cliArgs !== null) {
     // stop can orphan it holding resources\python locked - which then wedges the
     // next over-the-top update at "Installing" (issue #486). Defer the quit once
     // while we tear down, then let it through.
-    if (teardownComplete || !serverProcess) return;
+    if (teardownComplete || (!serverProcess && !backendStopping)) return;
     event.preventDefault();
-    const proc = serverProcess;
-    serverProcess = null;
     // The backend may need a minute to finish its running work. The windows go
     // now, so the app is closed for the person who closed it.
     if (mainWindow) saveWindowState(mainWindow);
     for (const win of BrowserWindow.getAllWindows()) if (!win.isDestroyed()) win.destroy();
+    // Opened and quit again during that wait: it goes on, and ends this quit too.
+    const proc = serverProcess;
+    if (!proc || backendStopping) return;
+    serverProcess = null;
     backendStopping = proc.stop().finally(() => {
       backendStopping = null;
       if (!quitting) return;
