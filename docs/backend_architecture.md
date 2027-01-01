@@ -6463,6 +6463,14 @@ library add and a watch-folder add racing each other cannot both land. The
 lock is in-process: a CLI in another process racing a running server is not
 serialised.
 
+**A first import that is not open does not hold its folder.** The wizard
+registers the import and then switches to it. When that switch is refused, or
+another window switches away later, the row stays behind and no screen shows it.
+`LibraryRegistry.unopened_imports` finds these rows. The verdict leaves them
+out, and `LibrarySwitchService.give_back_unopened_imports` removes the ones on
+the folder being added, under the switch lock. Imports on other folders wait
+for the start-up sweep.
+
 **The two routes that take a path resolve it before they validate it.**
 `validate_reference_folder_path` compares against a literal blocklist, so
 checking the string the caller sent lets `~/link-to-etc` through — and `POST

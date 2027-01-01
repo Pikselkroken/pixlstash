@@ -674,6 +674,26 @@ class LibraryRegistry:
                 overlaps.append(library)
         return overlaps
 
+    def unopened_imports(self, path: str) -> list[Library]:
+        """Return unfinished first imports on the folders of *path* that are not open.
+
+        An import is finished or given back while it is the open library, so one
+        that is not open is in no list and no screen can end it. A folder that
+        already has its ``vault.db`` is not one of these: that import finished
+        and only its mark is left.
+        """
+        resolved = resolve_path(path)
+        return [
+            library
+            for library in self.list_libraries()
+            if library.pending_import_at
+            and not library.is_active
+            and (
+                _is_within(resolved, library.path) or _is_within(library.path, resolved)
+            )
+            and not os.path.isfile(os.path.join(library.path, VAULT_FILENAME))
+        ]
+
     def refuse_overlapping_watch_or_reference_folder(self, folder: str) -> None:
         """Refuse *folder* when it equals, sits inside or contains a watch or
         reference folder of any registered library, detached included (#1223).
