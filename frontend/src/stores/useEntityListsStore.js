@@ -30,6 +30,14 @@
 // character's OWN `project_id`), so one cached response is valid in BOTH
 // sidebar view modes and a mode switch never invalidates it.
 //
+// ── What this window just saved ─────────────────────────────────────────────
+// Between a save and the list read that follows it, the listed row is still the
+// old one. An editor opened then would show the old values, and saving it would
+// write them back. So the code that saves a row notes the saved fields here
+// (`noteSaved`) and the code that opens a menu or an editor asks for the row as
+// it is now (`currentRow`). The list itself is still only ever read from the
+// server, and the first read that starts after the save drops the note.
+//
 // ── Security (see the review on issue #646) ─────────────────────────────────
 // `GET /characters`, `/picture_sets` and `/projects` are `SCOPED_LIST` authz
 // routes: their CONTENT is an authorization decision, filtered to the calling
@@ -90,6 +98,11 @@ export const useEntityListsStore = defineStore("entityLists", () => {
   const fetchedAt = ref(zeroed());
   // kind → a request is in flight (whether or not there is a cache to show).
   const pending = ref(falsed());
+  // The set a Set menu last added pictures to, `{ id, name }` or null: one
+  // value for every Set menu that files pictures, so the grid's and the lightbox's mark the same
+  // set, and the lightbox's G adds to it (#3898). It goes with the lists on a
+  // reset, because another library gives the id to another set.
+  const lastUsedSet = ref(null);
 
   // kind → the in-flight promise, so N callers asking at once cost one request.
   // Deliberately a plain Map: nothing renders off it (mirrors useDedupStore's
@@ -100,6 +113,11 @@ export const useEntityListsStore = defineStore("entityLists", () => {
   // during an in-flight read, that response may predate the mutation/event.
   // Remember one trailing read per kind so the final cache is authoritative.
   const trailingInvalidations = new Set();
+
+  // kind → one `{ id, fields }` note per save this window made since the last
+  // read that started after it, oldest first. A plain object: nothing renders
+  // off it. The arrays are replaced, never changed in place.
+  const saved = { characters: [], sets: [], projects: [] };
 
   // Bumped by reset(). A response tagged with a stale epoch is dropped instead
   // of being written into the cache - otherwise a list fetched under the
@@ -172,6 +190,40 @@ export const useEntityListsStore = defineStore("entityLists", () => {
   }
 
   /**
+   * Remember fields the server just accepted for a row, until the list has them.
+   *
+   * Call it after the save has succeeded, never before.
+   *
+   * @param {string} kind - one of {@link ENTITY_KINDS}.
+   * @param {number} id
+   * @param {object} fields - what was saved, under the row's own field names.
+   */
+  function noteSaved(kind, id, fields) {
+    // Not merged into an older note: a read can replace that one alone.
+    saved[kind] = [...saved[kind], { id: String(id), fields }];
+  }
+
+  /**
+   * A row as it is now: as listed, with what this window saved to it since.
+   *
+   * The caller's own copy may be older than the list. A menu holds the row it
+   * was opened on, and the list can be read while the menu is open.
+   *
+   * @param {string} kind - one of {@link ENTITY_KINDS}.
+   * @param {object|null} row - a row of that list, a draft without an id, or
+   *   null.
+   * @returns {object|null}
+   */
+  function currentRow(kind, row) {
+    if (row?.id == null) return row;
+    const id = String(row.id);
+    const listed = lists.value[kind].find((r) => String(r.id) === id) ?? row;
+    const notes = saved[kind].filter((note) => note.id === id);
+    if (!notes.length) return listed;
+    return Object.assign({}, listed, ...notes.map((note) => note.fields));
+  }
+
+  /**
    * Read one list from the server, de-duplicated while a request is in flight.
    *
    * This is the "revalidate" half of stale-while-revalidate: callers that are
@@ -201,6 +253,8 @@ export const useEntityListsStore = defineStore("entityLists", () => {
     }
 
     const requestEpoch = epoch;
+    // The answer can only be trusted to hold what was saved before the request.
+    const savedBefore = saved[kind];
     pending.value = { ...pending.value, [kind]: true };
     const request = FETCHERS[kind]()
       .then((rows) => {
@@ -214,6 +268,7 @@ export const useEntityListsStore = defineStore("entityLists", () => {
           );
         }
         writeList(kind, Array.isArray(rows) ? rows : []);
+        saved[kind] = saved[kind].filter((note) => !savedBefore.includes(note));
         return lists.value[kind];
       })
       .catch((err) => {
@@ -282,9 +337,11 @@ export const useEntityListsStore = defineStore("entityLists", () => {
     epoch += 1;
     inFlight.clear();
     trailingInvalidations.clear();
+    for (const kind of ENTITY_KINDS) saved[kind] = [];
     lists.value = emptyLists();
     fetchedAt.value = zeroed();
     pending.value = falsed();
+    lastUsedSet.value = null;
   }
 
   // Logout / login / share-token entry / vault switch all funnel through the
@@ -298,6 +355,7 @@ export const useEntityListsStore = defineStore("entityLists", () => {
     lists,
     fetchedAt,
     pending,
+    lastUsedSet,
     // getters
     characters,
     pictureSets,
@@ -306,6 +364,8 @@ export const useEntityListsStore = defineStore("entityLists", () => {
     has,
     isLoading,
     // actions
+    noteSaved,
+    currentRow,
     refresh,
     invalidate,
     reset,

@@ -88,9 +88,11 @@ vi.mock("vue-router", () => ({
 
 
 import { isReadOnly, sessionContext } from "../../utils/apiClient";
+import { useWsStore } from "../../stores/useWsStore";
 import { useSidebarStore } from "../../stores/useSidebarStore";
 import { useSelectionStore } from "../../stores/useSelectionStore";
 import { useFilterStore } from "../../stores/useFilterStore";
+import { useNoticeStore } from "../../stores/useNoticeStore";
 import SideBar from "./SideBar.vue";
 
 const PROJECTS = [
@@ -130,7 +132,7 @@ function projectRequests() {
     .filter((u) => u.includes("/projects"));
 }
 
-function mountSidebar({ docked = false } = {}) {
+function mountSidebar({ docked = false, teleport = false } = {}) {
   const sidebarStore = useSidebarStore();
   sidebarStore.sidebarDocked = docked;
   sidebarStore.sidebarPinned = true;
@@ -142,6 +144,8 @@ function mountSidebar({ docked = false } = {}) {
       config: {
         compilerOptions: { isCustomElement: (tag) => tag.startsWith("v-") },
       },
+      // The context menu is teleported to <body>, which shallow stubs away.
+      ...(teleport ? { stubs: { teleport: false } } : {}),
     },
   });
 }
@@ -427,6 +431,136 @@ describe("the project dropdown under the switch (#2159, #2448)", () => {
   });
 });
 
+describe("the order of the tree", () => {
+  const orderGroup = (wrapper, label) =>
+    wrapper
+      .findComponent({ name: "SidebarOrderMenu" })
+      .props("groups")
+      .find((group) => group.label === label);
+  const heads = (wrapper) =>
+    wrapper
+      .findAll(".sidebar-section-title")
+      .map((head) => head.text())
+      .filter((text) => text !== "Review");
+
+  it("puts Sets over People, in Find too, and remembers it", async () => {
+    apiGet.mockImplementation((url) =>
+      Promise.resolve(
+        String(url).includes("/picture_sets")
+          ? { data: [{ id: 9, name: "Adriatic", picture_count: 2 }] }
+          : respond(url),
+      ),
+    );
+    let wrapper = mountSidebar();
+    await refreshAndSettle(wrapper);
+    expect(heads(wrapper)).toEqual(["People", "Sets"]);
+
+    orderGroup(wrapper, "Order").pick("sets");
+    await flushPromises();
+    expect(heads(wrapper)).toEqual(["Sets", "People"]);
+    // Enter opens the first match drawn: the set, not Ada.
+    wrapper.vm.findQuery = "ad";
+    await flushPromises();
+    wrapper.vm.findMatches[0]();
+    expect(wrapper.emitted("select-set")).toBeTruthy();
+    // Opening a set clears the person with a null; nothing opens Ada.
+    expect(
+      (wrapper.emitted("select-character") ?? []).some(([p]) => p?.id === 1),
+    ).toBe(false);
+    wrapper.unmount();
+
+    wrapper = mountSidebar();
+    await refreshAndSettle(wrapper);
+    expect(heads(wrapper)).toEqual(["Sets", "People"]);
+    // A read-only session has no button to change it back with.
+    isReadOnly.value = true;
+    await flushPromises();
+    expect(wrapper.findComponent({ name: "SidebarOrderMenu" }).exists()).toBe(false);
+    expect(heads(wrapper)).toEqual(["People", "Sets"]);
+    wrapper.unmount();
+  });
+
+  it("asks for the folders' dates only when Recently changed needs them", async () => {
+    const reads = () =>
+      apiGet.mock.calls.filter(([url]) => String(url) === "/library/folders");
+    const wrapper = mountSidebar();
+    await refreshAndSettle(wrapper);
+    wrapper.vm.setTreeMode("folders");
+    await flushPromises();
+    expect(reads().at(-1)[1]?.params?.changed).toBeUndefined();
+
+    expect(orderGroup(wrapper, "Order").options.map((o) => o.id)).toEqual([
+      "type", "name", "count", "changed",
+    ]);
+    orderGroup(wrapper, "Order").pick("changed");
+    await flushPromises();
+    expect(reads().at(-1)[1].params.changed).toBe(true);
+    // Library keeps its own order.
+    wrapper.vm.setTreeMode("library");
+    await flushPromises();
+    expect(orderGroup(wrapper, "Order").value).toBe("people");
+    expect(orderGroup(wrapper, "Within each").value).toBe("name");
+    wrapper.unmount();
+  });
+
+  it("sorts People and Sets by the last change, and reads it again after a tag edit", async () => {
+    let times = { characters: { 1: 10, 2: 20 }, sets: { 7: 10, 8: 20, 9: 30 } };
+    apiGet.mockImplementation((url) => {
+      const u = String(url);
+      if (u.includes("/library/changes")) return Promise.resolve({ data: times });
+      if (u.includes("/picture_sets"))
+        return Promise.resolve({
+          data: [
+            { id: 7, name: "Alps", picture_count: 1 },
+            { id: 8, name: "Bern", picture_count: 1 },
+            { id: 9, name: "Inner", picture_count: 1, parent_set_id: 7 },
+          ],
+        });
+      if (/\/characters(\?|$)/.test(u))
+        return Promise.resolve({
+          data: [{ id: 1, name: "Ada", image_count: 1 }, { id: 2, name: "Bo", image_count: 1 }],
+        });
+      return Promise.resolve(respond(url));
+    });
+    const reads = () =>
+      apiGet.mock.calls.filter(([url]) => String(url) === "/library/changes").length;
+    const wrapper = mountSidebar();
+    await refreshAndSettle(wrapper);
+    const drawn = () => {
+      const [list] = wrapper.vm.libraryBranches;
+      return [
+        list.characters.map((c) => c.name),
+        list.setSections.map((section) => section.root.name),
+      ];
+    };
+    expect(drawn()).toEqual([["Ada", "Bo"], ["Alps", "Bern"]]);
+    expect(reads()).toBe(0);
+
+    orderGroup(wrapper, "Within each").pick("changed");
+    await flushPromises();
+    // Alps leads Bern through the newer set inside it.
+    expect(drawn()).toEqual([["Bo", "Ada"], ["Alps", "Bern"]]);
+
+    vi.useFakeTimers();
+    try {
+      times = { characters: { 1: 40, 2: 20 }, sets: { 7: 10, 8: 50, 9: 30 } };
+      const before = reads();
+      const ws = useWsStore();
+      ws.wsTagUpdate = { key: 1, pictureIds: [5], external: true };
+      await vi.advanceTimersByTimeAsync(1000);
+      expect(reads()).toBe(before);
+      ws.wsTagUpdate = { key: 2, pictureIds: [5], external: false };
+      await vi.advanceTimersByTimeAsync(1000);
+      expect(reads()).toBe(before + 1);
+    } finally {
+      vi.useRealTimers();
+    }
+    await flushPromises();
+    expect(drawn()).toEqual([["Ada", "Bo"], ["Bern", "Alps"]]);
+    wrapper.unmount();
+  });
+});
+
 describe("the Folders tree (#2448, #2458)", () => {
   it("draws the folders pictures are filed in, and remembers the mode", async () => {
     const wrapper = mountSidebar();
@@ -472,6 +606,20 @@ describe("the Folders tree (#2448, #2458)", () => {
     [payload] = wrapper.emitted("select-character").at(-1);
     expect(payload.id).toBe("UNASSIGNED");
     expect(payload.projectContext).toEqual({ mode: "project", projectId: null });
+    wrapper.vm.setTreeMode("library");
+    wrapper.unmount();
+  });
+
+  it("opens the owner's own folder's pictures, sub-folders included (#3830)", async () => {
+    const wrapper = mountSidebar();
+    await refreshAndSettle(wrapper);
+    wrapper.vm.setTreeMode("folders");
+    wrapper.vm.expandTreeKeys(["f:Book", "f:Book/Ada"]);
+    await flushPromises();
+
+    await wrapper.find('[data-testid="sidebar-folder-folder"]').trigger("click");
+    const [payload] = wrapper.emitted("select-folder").at(-1);
+    expect(payload).toEqual({ pathPrefix: "Book/Ada/2024/**", label: "2024" });
     wrapper.vm.setTreeMode("library");
     wrapper.unmount();
   });
@@ -549,6 +697,144 @@ describe("Open in file manager on a Folders row (#2448, #2458)", () => {
     });
     wrapper.vm.setTreeMode("library");
     wrapper.unmount();
+  });
+
+  it("makes a set or a person from a plain folder's pictures (#3831)", async () => {
+    apiGet.mockImplementation((url, config) =>
+      Promise.resolve(
+        url === "/library/folders/pictures"
+          ? {
+              data: {
+                picture_ids: config?.params?.path === "Book/Ada/2024" ? [7, 8] : [],
+              },
+            }
+          : respond(url),
+      ),
+    );
+    const wrapper = mountSidebar({ teleport: true });
+    await refreshAndSettle(wrapper);
+    wrapper.vm.setTreeMode("folders");
+    wrapper.vm.expandTreeKeys(["f:Book", "f:Book/Ada"]);
+    await flushPromises();
+    const row = (key) => wrapper.vm.folderRows.find((r) => r.key === key);
+    const offered = () =>
+      document.body.querySelector('[data-testid="ctx-folder-create-set"]') !== null &&
+      document.body.querySelector('[data-testid="ctx-folder-create-person"]') !== null;
+
+    // A person's row keeps its own menu; only the owner's folder gets these.
+    wrapper.vm.openFolderRowMenu(row("f:Book/Ada"), { clientX: 1, clientY: 1 });
+    await flushPromises();
+    expect(offered()).toBe(false);
+    wrapper.vm.closeSidebarCtxMenu();
+    wrapper.vm.openFolderRowMenu(row("f:Book/Ada/2024"), { clientX: 1, clientY: 1 });
+    await flushPromises();
+    expect(offered()).toBe(true);
+    wrapper.vm.closeSidebarCtxMenu();
+
+    wrapper.vm.createSetFromFolder(row("f:Book/Ada/2024"));
+    expect(wrapper.vm.setEditorSet).toMatchObject({ name: "2024", project_id: 3 });
+    await wrapper.vm.openCreatedSet({ id: 9, name: "2024" });
+    expect(apiPost).toHaveBeenCalledWith("/picture_sets/9/members", {
+      picture_ids: [7, 8],
+    });
+
+    wrapper.vm.createCharacterFromFolder(row("f:Book/Ada/2024"));
+    expect(wrapper.vm.characterEditorCharacter).toMatchObject({
+      id: null,
+      name: "2024",
+      project_id: 3,
+    });
+    await wrapper.vm.characterSaved({ id: 5, name: "2024" });
+    await flushPromises();
+    expect(apiPost).toHaveBeenCalledWith("/characters/5/faces", {
+      picture_ids: [7, 8],
+    });
+
+    // Cancelled, the folder is forgotten: a set made the ordinary way
+    // afterwards is not filled from it.
+    wrapper.vm.createSetFromFolder(row("f:Book/Ada/2024"));
+    wrapper.vm.closeSetEditor();
+    apiPost.mockClear();
+    wrapper.vm.createSet();
+    await wrapper.vm.openCreatedSet({ id: 10, name: "Other" });
+    expect(apiPost).not.toHaveBeenCalled();
+    wrapper.vm.setTreeMode("library");
+    wrapper.unmount();
+  });
+});
+
+describe("a person made from a folder says what was assigned (F1)", () => {
+  // A picture scanned with no face is not assigned, so the notice must not
+  // count it among the person's pictures.
+  async function personFromFolder(answer) {
+    apiGet.mockImplementation((url, config) =>
+      Promise.resolve(
+        url === "/library/folders/pictures"
+          ? {
+              data: {
+                picture_ids: config?.params?.path === "Book/Ada/2024" ? [7, 8] : [],
+              },
+            }
+          : respond(url),
+      ),
+    );
+    apiPost.mockImplementation((url) =>
+      Promise.resolve({
+        data:
+          url === "/characters/5/faces"
+            ? {
+                status: "success",
+                character_id: 5,
+                face_ids: [],
+                assigned_picture_ids: [],
+                pending_picture_ids: [],
+                no_face_picture_ids: [],
+                ...answer,
+              }
+            : {},
+      }),
+    );
+    const wrapper = mountSidebar();
+    await refreshAndSettle(wrapper);
+    wrapper.vm.setTreeMode("folders");
+    wrapper.vm.expandTreeKeys(["f:Book", "f:Book/Ada"]);
+    await flushPromises();
+    const row = wrapper.vm.folderRows.find((r) => r.key === "f:Book/Ada/2024");
+    wrapper.vm.createCharacterFromFolder(row);
+    await wrapper.vm.characterSaved({ id: 5, name: "2024" });
+    await flushPromises();
+    const notice = useNoticeStore().notices.find(
+      (n) => n.key === "sidebar-folder-fill",
+    );
+    wrapper.vm.setTreeMode("library");
+    wrapper.unmount();
+    return notice;
+  }
+
+  it("warns that no face was found when no picture had one", async () => {
+    const notice = await personFromFolder({ no_face_picture_ids: [7, 8] });
+    expect(notice.text).toBe(
+      "Created 2024. No face found in these 2 pictures from “2024”.",
+    );
+    expect(notice.level).toBe("warning");
+  });
+
+  it("counts only the pictures that joined when some had no face", async () => {
+    const notice = await personFromFolder({
+      assigned_picture_ids: [7],
+      no_face_picture_ids: [8],
+    });
+    expect(notice.text).toBe(
+      "Created 2024 with 1 of 2 pictures from “2024”; 1 has no face.",
+    );
+  });
+
+  it("counts a picture still waiting for face detection as assigned", async () => {
+    const notice = await personFromFolder({ pending_picture_ids: [7, 8] });
+    expect(notice.text).toBe(
+      "Created 2024 with 2 pictures from “2024”; 2 pictures wait for face detection.",
+    );
+    expect(notice.level).toBe("success");
   });
 });
 
@@ -638,6 +924,30 @@ describe("a project's move menus", () => {
     expect(document.activeElement).toBe(trigger);
 
     trigger.remove();
+    wrapper.unmount();
+  });
+
+  it("fit the room on their side of a short window", () => {
+    // A 470px window and a + at 200-224: 246px below and 200 above, so it
+    // opens down, capped at 246 - 4 - 8 rather than its 420px.
+    const height = vi.spyOn(window, "innerHeight", "get").mockReturnValue(470);
+    const wrapper = mountSidebar();
+    const trigger = document.createElement("button");
+    trigger.getBoundingClientRect = () => ({ top: 200, bottom: 224, left: 40 });
+
+    wrapper.vm.openSetMoveMenu({ currentTarget: trigger });
+    expect(wrapper.vm.setMenuPos).toEqual({ top: "228px", left: "40px", maxHeight: "234px" });
+
+    // Lower down, 400-424: 46px below and 400 above, so it opens up.
+    trigger.getBoundingClientRect = () => ({ top: 400, bottom: 424, left: 40 });
+    wrapper.vm.openCharacterMoveMenu({ currentTarget: trigger });
+    expect(wrapper.vm.characterMenuPos).toEqual({
+      bottom: "74px",
+      left: "40px",
+      maxHeight: "388px",
+    });
+
+    height.mockRestore();
     wrapper.unmount();
   });
 

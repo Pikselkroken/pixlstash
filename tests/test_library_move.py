@@ -12,6 +12,7 @@ holds a lock and would refuse a second caller.
 
 import io
 import json
+import logging
 import os
 import tempfile
 from datetime import datetime, timezone
@@ -130,6 +131,7 @@ def _there(server, other, pixel_sha: str) -> list[dict]:
                 "id": pic.id,
                 "deleted": pic.deleted,
                 "score": pic.score,
+                "favourite": pic.favourite,
                 "description": pic.description,
                 "created_at": pic.created_at,
                 "imported_at": pic.imported_at,
@@ -206,6 +208,7 @@ class TestAMove:
             _png(),
             tags=["harbour", "dusk"],
             score=4,
+            favourite=True,
             description="boats at dusk",
             created_at=taken,
         )
@@ -234,6 +237,7 @@ class TestAMove:
         assert arrived["deleted"] is False
         assert arrived["tags"] == ["dusk", "harbour"]
         assert arrived["score"] == 4
+        assert arrived["favourite"] is True
         assert arrived["description"] == "boats at dusk"
         assert arrived["created_at"].replace(tzinfo=timezone.utc) == taken
         assert arrived["imported_at"] is not None
@@ -603,6 +607,29 @@ class TestWhatIsLeftBehind:
         assert body["moved_count"] == 1
         assert _here(server, lost).deleted is False
         assert _here(server, fine).deleted is True
+
+    def test_a_picture_stored_outside_the_library_is_not_copied(
+        self, server, owner, other, tmp_path, caplog
+    ):
+        outside = tmp_path / "outside.png"
+        outside.write_bytes(_png())
+        stray = server.vault.db.run_task(_insert, Picture(file_path=str(outside)), [])
+        fine = _add(server, _png())
+
+        with caplog.at_level(logging.WARNING):
+            body = _move(owner, other, [stray, fine]).json()
+
+        assert body["failed"] == [stray]
+        assert body["moved"] == [fine]
+        assert _here(server, stray).deleted is False
+        # An expected refusal: one warning, not an error with a traceback.
+        refused = [
+            record
+            for record in caplog.records
+            if record.name == "pixlstash.routes.pictures._library_move"
+            and f"Could not move picture {stray} " in record.getMessage()
+        ]
+        assert [(r.levelno, r.exc_info) for r in refused] == [(logging.WARNING, None)]
 
     def test_an_id_that_is_not_a_live_picture_is_not_reported_as_moved(
         self, server, owner, other

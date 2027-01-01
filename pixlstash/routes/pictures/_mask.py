@@ -52,4 +52,8 @@ def register_routes(router, server):
             raise HTTPException(
                 status_code=415, detail="This picture cannot be read as an image."
             ) from exc
-        return Response(content=png, media_type="image/png")
+        return Response(
+            content=png,
+            media_type="image/png",
+            headers={"X-Content-Type-Options": "nosniff"},
+        )

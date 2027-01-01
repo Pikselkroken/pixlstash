@@ -8,6 +8,7 @@ import json
 import os
 import tempfile
 
+import numpy as np
 from fastapi.testclient import TestClient
 from PIL import Image
 
@@ -15,6 +16,13 @@ from pixlstash.db_models import Face, Picture
 from pixlstash.routes.characters import _face_thumbnail_crop_box
 from pixlstash.tasks.face_extraction_task import CROP_EXPAND_SCALE
 from pixlstash.server import Server
+from tests.cmyk_vectors import (
+    TOLERANCE,
+    cmyk_picture,
+    cmyk_profile,
+    left_and_right,
+    through_profile,
+)
 from tests.utils import upload_pictures_and_wait
 
 
@@ -609,6 +617,91 @@ def test_the_thumbnail_of_a_photo_stored_on_its_side_is_cut_as_shown():
         gc.collect()
 
 
+def test_the_thumbnail_of_a_transparent_picture_is_laid_over_white():
+    """A face cut from it never shows the colour stored under a clear pixel."""
+    temp_dir, client, server = _setup(workers=False)
+    try:
+        Image.new("RGBA", (400, 400), (255, 0, 0, 0)).save(
+            os.path.join(server.vault.image_root, "cut-out.png")
+        )
+        char_id = client.post("/characters", json={"name": "Cut out"}).json()[
+            "character"
+        ]["id"]
+
+        def _add(session):
+            picture = Picture(
+                file_path="cut-out.png", format="png", width=400, height=400
+            )
+            session.add(picture)
+            session.flush()
+            session.add(
+                Face(
+                    picture_id=picture.id,
+                    frame_index=0,
+                    face_index=0,
+                    character_id=char_id,
+                    bbox=[100, 100, 300, 300],
+                )
+            )
+            session.commit()
+
+        server.vault.db.run_task(_add)
+
+        resp = client.get(f"/characters/{char_id}/thumbnail")
+        assert resp.status_code == 200, resp.text
+        thumb = Image.open(io.BytesIO(resp.content)).convert("RGB")
+        assert min(thumb.getpixel((128, 128))) > 240, thumb.getpixel((128, 128))
+    finally:
+        server.close()
+        temp_dir.cleanup()
+        gc.collect()
+
+
+def test_the_thumbnail_of_a_cmyk_photo_shows_the_colours_its_profile_gives():
+    """A face cut from a CMYK picture is in the colours its embedded profile
+    gives, as the picture itself shows, and carries no CMYK profile."""
+    temp_dir, client, server = _setup(workers=False)
+    try:
+        profile = cmyk_profile()
+        data = cmyk_picture(profile)
+        with open(os.path.join(server.vault.image_root, "print.jpg"), "wb") as fh:
+            fh.write(data)
+        char_id = client.post("/characters", json={"name": "Printed"}).json()[
+            "character"
+        ]["id"]
+
+        def _add(session):
+            picture = Picture(
+                file_path="print.jpg", format="jpg", width=1200, height=800
+            )
+            session.add(picture)
+            session.flush()
+            session.add(
+                Face(
+                    picture_id=picture.id,
+                    frame_index=0,
+                    face_index=0,
+                    character_id=char_id,
+                    bbox=[150, 300, 350, 500],
+                )
+            )
+            session.commit()
+
+        server.vault.db.run_task(_add)
+
+        resp = client.get(f"/characters/{char_id}/thumbnail")
+        assert resp.status_code == 200, resp.text
+        thumb = Image.open(io.BytesIO(resp.content))
+        assert "icc_profile" not in thumb.info
+        got = np.asarray(thumb.convert("RGB"))[96:160, 96:160].reshape(-1, 3)
+        cyan, _magenta = left_and_right(through_profile(data, profile))
+        assert np.abs(got.mean(axis=0) - cyan).max() < TOLERANCE, (got.mean(0), cyan)
+    finally:
+        server.close()
+        temp_dir.cleanup()
+        gc.collect()
+
+
 def test_pinned_thumbnail_picture_overrides_the_automatic_choice():
     """A pinned reference picture decides the crop, and clearing it restores the
     automatic pick. Both directions, because a pin that cannot be undone is its
@@ -702,10 +795,10 @@ def test_pinned_thumbnail_picture_overrides_the_automatic_choice():
 def test_pinning_a_thumbnail_does_not_invalidate_derived_picture_fields():
     """The pin is not identity data.
 
-    Renaming a person nulls the description and text embedding of every picture
-    they appear in, because their name is baked into both. Choosing which
-    existing crop to show is not that, and letting it share the flag deleted
-    hand-written descriptions and queued a library-wide re-derive on one click.
+    Renaming a person nulls the text embedding of every picture they appear in,
+    because their name is baked into it. Choosing which existing crop to show is
+    not that, and letting it share the flag queued a library-wide re-derive on
+    one click.
     """
     temp_dir, client, server = _setup()
     try:
@@ -718,8 +811,10 @@ def test_pinning_a_thumbnail_does_not_invalidate_derived_picture_fields():
         def _seed(session):
             picture = session.get(Picture, pic_id)
             picture.description = "a description somebody typed"
-            picture.text_embedding = b"embedding-bytes"
             session.add(picture)
+            session.commit()
+            # A new description empties the embedding, so seed it afterwards.
+            picture.text_embedding = b"embedding-bytes"
             session.commit()
 
         server.vault.db.run_task(_seed)
@@ -739,15 +834,72 @@ def test_pinning_a_thumbnail_does_not_invalidate_derived_picture_fields():
         assert description == "a description somebody typed"
         assert has_embedding is True
 
-        # The control: a RENAME still throws both away, so the assertion above
-        # is about the pin and not about a wipe that stopped working.
+        # The control: a RENAME still throws the embedding away, so the assertion
+        # above is about the pin and not about a wipe that stopped working. The
+        # description somebody typed stays.
         assert (
             client.patch(f"/characters/{char_id}", json={"name": "Renamed"}).status_code
             == 200
         )
         description, has_embedding = server.vault.db.run_immediate_read_task(_read)
-        assert description is None
+        assert description == "a description somebody typed"
         assert has_embedding is False
+    finally:
+        server.close()
+        temp_dir.cleanup()
+        gc.collect()
+
+
+def test_editing_a_person_keeps_the_captions_of_their_pictures():
+    """No edit of a person deletes a caption, which may be typed text. The text
+    embedding holds the person's name and description, and not their projects."""
+    temp_dir, client, server = _setup(workers=False)
+    try:
+        char_id = client.post("/characters", json={"name": "Anna"}).json()["character"][
+            "id"
+        ]
+        project_id = client.post("/projects", json={"name": "Trip"}).json()["id"]
+
+        def _add(session):
+            picture = Picture(
+                file_path="anna.png",
+                format="png",
+                width=80,
+                height=80,
+                description="a caption somebody typed",
+            )
+            session.add(picture)
+            session.flush()
+            session.add(Face(picture_id=picture.id, face_index=0, character_id=char_id))
+            session.commit()
+            return picture.id
+
+        picture_id = server.vault.db.run_task(_add)
+
+        def _embed(session):
+            session.get(Picture, picture_id).text_embedding = b"embedding-bytes"
+            session.commit()
+
+        def _read(session):
+            picture = session.get(Picture, picture_id)
+            return picture.description, picture.text_embedding is not None
+
+        outcome = {}
+        for edit in (
+            {"name": "Anne"},
+            {"description": "a woman with red hair"},
+            {"project_ids": [project_id]},
+        ):
+            server.vault.db.run_task(_embed)
+            resp = client.patch(f"/characters/{char_id}", json=edit)
+            assert resp.status_code == 200, resp.text
+            outcome[next(iter(edit))] = server.vault.db.run_immediate_read_task(_read)
+
+        assert outcome == {
+            "name": ("a caption somebody typed", False),
+            "description": ("a caption somebody typed", False),
+            "project_ids": ("a caption somebody typed", True),
+        }
     finally:
         server.close()
         temp_dir.cleanup()

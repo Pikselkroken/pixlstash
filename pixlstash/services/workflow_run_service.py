@@ -49,6 +49,8 @@ from pixlstash.services.comfyui_service import (
     pixlstash_node_refusals,
 )
 from pixlstash.services import node_packs
+from pixlstash.services.comfy_cloud_uploads import LORA_FOLDER, running_upload
+from pixlstash.services.face_passes import EXPRESSION_INPUT_KEY, expression_input
 from pixlstash.services.model_downloads import (
     digest_source,
     download_source,
@@ -65,7 +67,9 @@ from pixlstash.services.workflow_hash import (
     structural_document,
 )
 from pixlstash.services.workflow_identity import (
+    DECLARED_TYPE_KEY,
     UPSCALE,
+    declared_workflow_type,
     intermediate_saves,
     model_fix_kind,
     node_addresses,
@@ -125,6 +129,8 @@ LORA_NOT_SKIPPABLE = "lora_not_skippable"
 STAGE_NOT_SKIPPABLE = "stage_not_skippable"
 MASK_NOT_READ = "mask_not_read"
 EXTEND_NOT_READ = "extend_not_read"
+# Several faces on a workflow that cannot run once per face (`face_passes`).
+FACES_NOT_CHAINED = "faces_not_chained"
 MISSING_CHOICES = "missing_choices"
 # A node input ComfyUI requires a link on, with nothing connected: ComfyUI
 # refuses the whole prompt for it, naming a node number and nothing else.
@@ -176,6 +182,8 @@ SEED_NODE_CLASSES = frozenset(
 # the typed words: `{"node": "<id>", "input": "<input>"}`. Every other wired
 # text has its link replaced by the run's prompt.
 PROMPT_INPUT_KEY = "pixlstash_prompt_input"
+# The top-level keys saying where a document takes typed words.
+INPUT_HINTS = (PROMPT_INPUT_KEY, EXPRESSION_INPUT_KEY)
 
 # Text nodes that only hand their own string on, by class_type, to the input
 # holding that string. Same allow-list terms as the seed nodes: WAS's
@@ -579,6 +587,46 @@ def _cut_blank_picture(graph: dict, links: list[tuple[str, str]]) -> None:
     )
 
 
+def _drop_unread(graph: dict, node_id: str) -> None:
+    """Drop *node_id* if no node reads it, then whatever only it read."""
+    pending = [node_id]
+    while pending:
+        current = pending.pop()
+        node = graph.get(current)
+        if not isinstance(node, dict) or any(
+            is_link(value) and str(value[0]) == current
+            for other in graph.values()
+            if isinstance(other, dict)
+            for value in (other.get("inputs") or {}).values()
+        ):
+            continue
+        del graph[current]
+        pending.extend(
+            str(value[0])
+            for value in (node.get("inputs") or {}).values()
+            if is_link(value)
+        )
+
+
+def set_expression(graph: dict, expression: str) -> bool:
+    """Have a face detailer draw *expression*; False where it has no place.
+
+    It takes the place of the description a vision model writes from the face,
+    so that model's nodes, read by nothing now, leave the graph: left in, its
+    loader would be judged as a model the run needs.
+    """
+    target = expression_input(graph)
+    if target is None:
+        return False
+    node_id, name = target
+    inputs = graph[node_id]["inputs"]
+    was = inputs[name]
+    inputs[name] = " ".join(expression.split())
+    if is_link(was):
+        _drop_unread(graph, str(was[0]))
+    return True
+
+
 def _cut_prompt_enhancer(graph: dict, node_id: str, field: str) -> None:
     """Hand the words a prompt enhancer rewrites straight to *node_id*'s *field*.
 
@@ -605,23 +653,7 @@ def _cut_prompt_enhancer(graph: dict, node_id: str, field: str) -> None:
     graph[node_id]["inputs"][field] = deepcopy(words)
     # ponytail: a node still reading the enhancer (a PreviewAny showing its
     # rewrite) keeps it alive and loaded; drop such readers if a graph has one.
-    pending = [head]
-    while pending:
-        current = pending.pop()
-        node = graph.get(current)
-        if not isinstance(node, dict) or any(
-            is_link(value) and str(value[0]) == current
-            for other in graph.values()
-            if isinstance(other, dict)
-            for value in (other.get("inputs") or {}).values()
-        ):
-            continue
-        del graph[current]
-        pending.extend(
-            str(value[0])
-            for value in (node.get("inputs") or {}).values()
-            if is_link(value)
-        )
+    _drop_unread(graph, head)
     (logger.info if head not in graph else logger.warning)(
         "Prompt enhancer cut for this run: encoder %s's %s reads the words "
         "from node %s's %s directly; %s.",
@@ -721,10 +753,30 @@ class Source:
     # import dialog stored says which picture inputs a run may fill: `[]` is a
     # file that opted out of every one. `None` is a file without the key.
     bindings: Optional[list] = None
+    # A document's own :data:`INPUT_HINTS`, which the sanitised graph has lost
+    # too: where a shipped graph that builds its prompt takes typed words.
+    hints: dict = field(default_factory=dict)
+    # The type a document declares (``declared_workflow_type``), lost with the
+    # rest: a face detailer's nodes alone read as inpainting.
+    declared_type: Optional[str] = None
     # The version of a manual workflow's document this graph is
     # (`hub/workflow_versions.py`), recorded on the pictures its run makes.
     # None for every other source.
     workflow_version: Optional[int] = None
+
+    def document_keys(self, *, retyped: bool = False) -> dict:
+        """The document's own keys, to store beside a graph edited from this one.
+
+        ``graph`` has lost them, and a workflow stored without them takes its
+        pictures and typed words elsewhere. *retyped* is a copy made for
+        another operation, which is no longer the type the document declared.
+        """
+        keys = dict(self.hints)
+        if self.bindings is not None:
+            keys[BINDINGS_KEY] = self.bindings
+        if self.declared_type and not retyped:
+            keys[DECLARED_TYPE_KEY] = self.declared_type
+        return keys
 
 
 @dataclass
@@ -800,6 +852,10 @@ def resolve_references(
     return graph, len(forgotten), had_null_seed
 
 
+def _input_hints(document: dict) -> dict:
+    return {key: document[key] for key in INPUT_HINTS if key in document}
+
+
 def resolve_source(
     card,
     *,
@@ -849,6 +905,8 @@ def resolve_source(
             sanitize_prompt_graph(edited),
             FROM_EDIT,
             bindings=bindings if isinstance(bindings, list) else None,
+            hints=_input_hints(edited_document),
+            declared_type=declared_workflow_type(edited_document),
         ), None
     ui_only = False
     if file_document:
@@ -859,6 +917,8 @@ def resolve_source(
                 sanitize_prompt_graph(graph),
                 FROM_FILE,
                 bindings=bindings if isinstance(bindings, list) else None,
+                hints=_input_hints(file_document),
+                declared_type=declared_workflow_type(file_document),
             ), None
         ui_only = True
         logger.info(
@@ -911,6 +971,7 @@ def judge(
     from_file: bool = False,
     shelf_uuid: Optional[str] = None,
     digest_present: Optional[Callable[[str], bool]] = None,
+    downloads_help: bool = True,
 ) -> tuple[list[Reason], dict]:
     """Every reason this graph would not run, and the pre-flight behind them.
 
@@ -933,6 +994,10 @@ def judge(
     a model a ComfyUI-PixlStash loader names by digest alone and the shelf
     lacks is a missing model too (:func:`missing_digest_models`), which the
     loader would otherwise only fail on inside ComfyUI.
+
+    ``downloads_help`` is False for Comfy Cloud: a download lands on this
+    computer, where Cloud cannot load it, so none is offered or waited for. A
+    LoRA being uploaded there is waited for instead (``uploading``).
 
     Returns:
         ``(reasons, preflight)``. ``reasons`` empty means it would run.
@@ -976,17 +1041,23 @@ def judge(
         models += missing_digest_models(graph, digest_present)
     downloading = []
     for model in models:
-        live = running_download(
-            model["file"], model.get("sha256"), folder=model.get("folder")
+        live = (
+            running_download(
+                model["file"], model.get("sha256"), folder=model.get("folder")
+            )
+            if downloads_help
+            else _uploading(model["file"], model.get("folder"))
         )
         if live is not None:
             model["percent"] = live["percent"]
+            if not downloads_help:
+                model["uploading"] = True
             downloading.append(model)
     if downloading:
         # Ahead of the missing ones: it is not missing, only not here yet.
         reasons.append(Reason(MODELS_DOWNLOADING, {"models": downloading}))
         models = [model for model in models if model not in downloading]
-    for model in models:
+    for model in models if downloads_help else []:
         # Only where it is true: `POST /model-downloads` can fetch it, because
         # the template list links a file of this name. For a digest, only
         # where that name's link is the one listed under the digest: a fetch
@@ -1171,6 +1242,33 @@ def with_pack_outdated(
     )
 
 
+def with_models_named_once(reasons: list[Reason]) -> list[Reason]:
+    """*reasons* with one ``missing_models`` and one ``models_downloading`` each.
+
+    A LoRA the owner picked for the slot already holding it is found missing
+    twice: as the picked file, and again as the graph's own.
+    """
+    first: dict[str, Reason] = {}
+    kept: list[Reason] = []
+    for reason in reasons:
+        if reason.code not in (MISSING_MODELS, MODELS_DOWNLOADING):
+            kept.append(reason)
+            continue
+        models: dict[tuple, dict] = {}
+        earlier = first.get(reason.code)
+        for model in [
+            *(earlier.detail.get("models", []) if earlier else []),
+            *reason.detail.get("models", []),
+        ]:
+            key = (model.get("file"), model.get("folder"), model.get("sha256"))
+            models[key] = {**models.get(key, {}), **model}
+        if earlier is None:
+            earlier = first[reason.code] = Reason(reason.code, dict(reason.detail))
+            kept.append(earlier)
+        earlier.detail["models"] = list(models.values())
+    return kept
+
+
 def with_pixlstash_refusals(reasons: list[Reason], nodes: list[dict]) -> list[Reason]:
     """*reasons* with *nodes* added to its one ``pixlstash_nodes`` reason.
 
@@ -1183,7 +1281,14 @@ def with_pixlstash_refusals(reasons: list[Reason], nodes: list[dict]) -> list[Re
     return [*reasons, Reason(PIXLSTASH_NODES, {"nodes": nodes})]
 
 
-def bypass_missing_loras(graph: dict, object_info: dict) -> list[dict]:
+def _uploading(file: str, folder: Optional[str]) -> Optional[dict]:
+    """The running upload of *file* to Comfy Cloud, or None. LoRAs only."""
+    return running_upload(file) if folder == LORA_FOLDER else None
+
+
+def bypass_missing_loras(
+    graph: dict, object_info: dict, downloads_help: bool = True
+) -> list[dict]:
     """Take every LoRA loader whose file this ComfyUI lacks out of *graph*.
 
     **A LoRA is optional and a checkpoint is not** (#1463). Installing a
@@ -1217,6 +1322,9 @@ def bypass_missing_loras(graph: dict, object_info: dict) -> list[dict]:
         graph: The API-format graph, mutated in place.
         object_info: The map this ComfyUI published. Required - with no list of
             what it holds there is no missing file to find.
+        downloads_help: As for :func:`judge`: when False, a LoRA on its way to
+            this computer is as missing as any other, and one on its way to
+            Comfy Cloud is not.
 
     Returns:
         ``[{file, folder, node_id, class_type, field}, …]``, one per missing
@@ -1237,7 +1345,12 @@ def bypass_missing_loras(graph: dict, object_info: dict) -> list[dict]:
         on_its_way = [
             str(entry.get("value"))
             for entry in missing
-            if running_download(str(entry.get("value")), folder="loras") is not None
+            if (
+                running_download(str(entry.get("value")), folder="loras")
+                if downloads_help
+                else _uploading(str(entry.get("value")), "loras")
+            )
+            is not None
         ]
         if on_its_way:
             # The owner put it in and PixlStash is fetching it: a run without
@@ -1245,7 +1358,7 @@ def bypass_missing_loras(graph: dict, object_info: dict) -> list[dict]:
             # `judge`'s MODELS_DOWNLOADING, which refuses until it lands.
             logger.info(
                 "Node %s (%s) keeps its refusal rather than being bypassed: "
-                "%s is still downloading.",
+                "%s is still on its way.",
                 node_id,
                 item.get("class_type"),
                 ", ".join(on_its_way),
@@ -1327,7 +1440,8 @@ def bypass_missing_loras(graph: dict, object_info: dict) -> list[dict]:
                 # ahead without it, but it can still be fetched for the next.
                 **(
                     {"downloadable": True}
-                    if download_source(str(item.get("value"))) is not None
+                    if downloads_help
+                    and download_source(str(item.get("value"))) is not None
                     else {}
                 ),
             }
@@ -1637,11 +1751,13 @@ class Repair:
     ``code`` is the reason it answers, ``report`` the ``RunGroup`` field that
     names what it changed, and ``apply`` the change itself: it mutates the graph
     and returns one entry per thing it did, empty when it did nothing.
+    ``about_files`` is one that also takes :func:`judge`'s ``downloads_help``.
     """
 
     code: str
     report: str
-    apply: Callable[[dict, dict], list[dict]]
+    apply: Callable[..., list[dict]]
+    about_files: bool = False
 
 
 # The repair registry: the one place that decides what "repairable" means. Keyed
@@ -1652,6 +1768,7 @@ REPAIRS: tuple[Repair, ...] = (
         MISSING_MODELS,
         "bypassed_loras",
         bypass_missing_loras,
+        about_files=True,
     ),
     # Text before seed, and the order is load-bearing: the seed repair's
     # rollback restores the graph it was handed, which must already hold the
@@ -1662,7 +1779,11 @@ REPAIRS: tuple[Repair, ...] = (
 
 
 def repair(
-    graph: dict, object_info: dict, reasons: list[Reason]
+    graph: dict,
+    object_info: dict,
+    reasons: list[Reason],
+    *,
+    downloads_help: bool = True,
 ) -> dict[str, list[dict]]:
     """Apply every registered repair whose refusal *reasons* contains.
 
@@ -1679,9 +1800,11 @@ def repair(
     codes = {reason.code for reason in reasons}
     done: dict[str, list[dict]] = {}
     for entry in REPAIRS:
-        done.setdefault(entry.report, []).extend(
-            entry.apply(graph, object_info) if entry.code in codes else []
-        )
+        report = done.setdefault(entry.report, [])
+        if entry.code not in codes:
+            continue
+        extra = {"downloads_help": downloads_help} if entry.about_files else {}
+        report.extend(entry.apply(graph, object_info, **extra))
     return done
 
 

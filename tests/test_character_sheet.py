@@ -7,6 +7,7 @@ import pathlib
 import tempfile
 import time
 from types import SimpleNamespace
+from unittest.mock import patch
 
 import numpy as np
 import pytest
@@ -18,7 +19,12 @@ from pixlstash.db_models import CharacterReferenceMember, Face, Picture
 from pixlstash.server import Server
 from pixlstash.event_types import EventType
 from pixlstash.routes.comfyui import WORKFLOW_BUILTIN_DIR
-from pixlstash.services import character_sheet, comfyui_service, scrapheap_service
+from pixlstash.services import (
+    character_sheet,
+    comfyui_service,
+    face_clusters,
+    scrapheap_service,
+)
 from pixlstash.routes import workflows as workflows_routes
 from pixlstash.services import prompt_llm, workflow_run_service
 from pixlstash.services.comfyui_recipe_service import plan_lora_insertion
@@ -438,8 +444,8 @@ def test_converting_to_a_sheet_workflow_gives_the_canvas_a_size_of_its_own(laten
 
 def test_a_qwen_image_2_1_edit_takes_the_canvas_side_of_its_switch():
     """Qwen-Image 2.1's template switches between the picture's own latent
-    and an empty canvas, and saves through ``SaveImageAdvanced``, which
-    PixlStash collects nothing from (#2700)."""
+    and an empty canvas, and saves through ``SaveImageAdvanced``, which can
+    write EXR; a sheet is always a PNG (#2700)."""
     graph = {
         "1": {"class_type": "LoadImage", "inputs": {"image": "a.png"}},
         "2": {
@@ -503,7 +509,6 @@ def test_a_klein_edit_sized_from_its_picture_sizes_its_scheduler_too():
     [
         ("FLUX.2 Klein 9B Sheet.json", 0, "large"),
         ("FLUX.2 Klein 9B Sheet from Reference.json", 1, "large"),
-        ("MiniMax H3 Image Sheet (PixlStash).json", 0, "4k"),
         ("MiniMax H3 Image Sheet from Reference (PixlStash).json", 1, "4k"),
         ("Qwen-Image 2.1 Sheet.json", 0, "large"),
         ("Qwen-Image 2.1 Sheet from Reference.json", 1, "large"),
@@ -551,7 +556,6 @@ _H3_IMAGE_OUTPUTS = {
     "name",
     [
         "MiniMax H3 Image T2I (PixlStash).json",
-        "MiniMax H3 Image Sheet (PixlStash).json",
         "MiniMax H3 Image Sheet from Reference (PixlStash).json",
     ],
 )
@@ -587,7 +591,6 @@ def test_the_h3_image_sheets_and_t2i_draw_with_lcm_and_a_run_still_reaches_them(
     "name",
     [
         "MiniMax H3 Image T2I (PixlStash).json",
-        "MiniMax H3 Image Sheet (PixlStash).json",
     ],
 )
 def test_the_h3_image_text_workflows_condition_on_a_blank_picture_never_drawn_from(
@@ -612,7 +615,6 @@ def test_the_h3_image_text_workflows_condition_on_a_blank_picture_never_drawn_fr
 @pytest.mark.parametrize(
     ("graph", "words"),
     [
-        (_edit_graph("literal"), "already draws at a size of its own"),
         # With no picture it is text to image, and the Qwen edit encoder is
         # no CLIP Text Encode.
         (
@@ -649,6 +651,13 @@ def test_a_graph_that_cannot_draw_a_sheet_is_refused_with_its_reason(graph, word
     with pytest.raises(character_sheet.SheetConversionRefused) as refused:
         character_sheet.convert_to_sheet(graph)
     assert words in refused.value.reason
+
+
+def test_a_graph_is_not_refused_for_drawing_at_a_size_of_its_own():
+    """No workflow is refused for what it already is: the copy is the same
+    graph on a sheet's canvas. Whether its model can draw one is the page's."""
+    sheet = character_sheet.convert_to_sheet(_edit_graph("literal"))
+    assert reference_input_count(reduce_api_graph(sheet)) == 1
 
 
 def _t2i_graph(sized: bool = False) -> dict:
@@ -706,6 +715,12 @@ def test_a_text_to_image_copy_reads_its_prompt_as_the_sheets_layout(sized):
     assert not draws_sheet_layout(reduce_api_graph(graph))
 
 
+def test_a_sheet_copy_of_a_sheet_copy_is_the_same_graph():
+    once = character_sheet.convert_to_sheet(_t2i_graph())
+    once["2"]["inputs"]["region_strength"] = 0.5
+    assert character_sheet.convert_to_sheet(once) == once
+
+
 def test_a_text_to_image_copy_saves_with_save_image():
     """The advanced saver is not one PixlStash collects from: a sheet drawn
     through it would never reach the library."""
@@ -728,7 +743,6 @@ def test_a_text_to_image_copy_saves_with_save_image():
             lambda g: g["2"].update(class_type="CLIPTextEncodeSDXL"),
             "encoded by CLIPTextEncodeSDXL",
         ),
-        (lambda g: g["2"].update(class_type=SHEET_LAYOUT_ENCODER), "already draws"),
         # One encoder for both sides: the negative would become regions too.
         (lambda g: g["6"]["inputs"].update(negative=["2", 0]), "are one node"),
         (
@@ -1684,7 +1698,31 @@ def test_prompt_route_hands_out_the_canvas(client):
         f"{API_PREFIX}/character-sheets/prompt",
         json={"kind": "location", "description": "a walled garden", "single": True},
     ).json()
-    assert (wide["width"], wide["height"]) == (2560, 1440)
+    assert (wide["width"], wide["height"]) == (2720, 1536)
+    # The owner's size picks the canvas; 16 is Restore a Frame's own.
+    for megapixels, canvas in ((8, (3840, 2176)), (16, (5440, 3072))):
+        sized = client.post(
+            f"{API_PREFIX}/character-sheets/prompt",
+            json={
+                "kind": "location",
+                "description": "x",
+                "single": True,
+                "megapixels": megapixels,
+            },
+        ).json()
+        assert (sized["width"], sized["height"]) == canvas
+    assert (
+        client.post(
+            f"{API_PREFIX}/character-sheets/prompt",
+            json={
+                "kind": "location",
+                "description": "x",
+                "single": True,
+                "megapixels": 2,
+            },
+        ).status_code
+        == 422
+    )
     assert (
         "wide establishing photograph of one place, a walled garden" in wide["prompt"]
     )
@@ -1858,6 +1896,102 @@ def test_embellish_prepares_the_graph_before_it_is_sent(monkeypatch):
     assert order == [("prepare", "CLIPLoader"), ("submit", "PixlStashClipLoader")]
 
 
+def test_a_stopped_embellish_is_dropped_from_comfyui_and_answers_409(
+    client, monkeypatch
+):
+    dropped = []
+    polls = []
+
+    def history(_base_url, prompt_id):
+        # The owner presses Abort while it is still queued. The ask is kept
+        # under its library: the same id from another library stops nothing.
+        polls.append(prompt_id)
+        (scope,) = [k[0] for k in prompt_llm._asks if k[1] == "ask-1"]
+        assert scope
+        assert prompt_llm.stop("ask-1", scope="another-library") is False
+        assert prompt_llm.stop("ask-1", scope=scope) is True
+        return {}
+
+    monkeypatch.setattr(
+        prompt_llm, "_submit_comfyui_prompt", lambda *_a, **_k: {"prompt_id": "p3"}
+    )
+    monkeypatch.setattr(prompt_llm, "_fetch_comfyui_history", history)
+    monkeypatch.setattr(prompt_llm, "_drop_prompt", lambda *a: dropped.append(a))
+    monkeypatch.setattr(prompt_llm, "POLL_SECONDS", 0)
+    monkeypatch.setattr(
+        workflows_routes, "_read_object_info", lambda *_a, **_k: ({}, None)
+    )
+    loader = {
+        "class_type": "CLIPLoader",
+        "inputs": {"clip_name": "q.safetensors", "type": "krea2"},
+    }
+    resp = client.post(
+        f"{API_PREFIX}/item-sheets/prompt/embellish",
+        json={"loader": loader, "prompt": "a pub", "ask_id": "ask-1"},
+    )
+    assert resp.status_code == 409, resp.text
+    assert polls == ["p3"]
+    assert [d[1] for d in dropped] == ["p3"]
+    # Over: stopping it again stops nothing.
+    again = client.post(f"{API_PREFIX}/item-sheets/prompt/embellish/ask-1/stop")
+    assert again.status_code == 200, again.text
+    assert again.json() == {"stopped": False}
+    bad = client.post(
+        f"{API_PREFIX}/item-sheets/prompt/embellish",
+        json={"loader": loader, "prompt": "a pub", "ask_id": "../x"},
+    )
+    assert bad.status_code == 422
+
+
+def test_an_embellish_stopped_before_it_is_sent_is_taken_back(monkeypatch):
+    dropped = []
+
+    def submit(_base_url, _graph, client_id=None):
+        # A second ask under the same id is refused: it would leave this one
+        # with no way to stop it.
+        with pytest.raises(prompt_llm.PromptLlmUnavailable):
+            prompt_llm.embellish("http://x", loader, "a pub", ask_id="ask-2")
+        prompt_llm.stop("ask-2")
+        return {"prompt_id": "p4"}
+
+    monkeypatch.setattr(prompt_llm, "_submit_comfyui_prompt", submit)
+    monkeypatch.setattr(prompt_llm, "_drop_prompt", lambda *a: dropped.append(a))
+    loader = {
+        "class_type": "CLIPLoader",
+        "inputs": {"clip_name": "q.safetensors", "type": "krea2"},
+    }
+    with pytest.raises(prompt_llm.PromptLlmStopped):
+        prompt_llm.embellish("http://x", loader, "a pub", ask_id="ask-2")
+    assert dropped == [("http://x", "p4")]
+    assert prompt_llm.stop("ask-2") is False
+
+
+@pytest.mark.parametrize("running", [True, False])
+def test_a_stopped_embellish_is_interrupted_only_while_it_runs(monkeypatch, running):
+    posted = []
+    queue = {
+        "queue_running": [[1, "p5" if running else "someone-else", {}]],
+        "queue_pending": [[2, "someone-else" if running else "p5", {}]],
+    }
+    fake = SimpleNamespace(
+        get=lambda *_a, **_k: SimpleNamespace(
+            raise_for_status=lambda: None, json=lambda: queue
+        ),
+        post=lambda url, json=None, **_k: (
+            posted.append((url, json)) or SimpleNamespace(status_code=200, text="")
+        ),
+        RequestException=prompt_llm.requests.RequestException,
+    )
+    monkeypatch.setattr(prompt_llm, "requests", fake)
+    prompt_llm._drop_prompt("http://x", "p5")
+    deleted = ("http://x/queue", {"delete": ["p5"]})
+    # Another's run is never interrupted: an older ComfyUI stops whatever runs.
+    if running:
+        assert posted == [("http://x/interrupt", {"prompt_id": "p5"}), deleted]
+    else:
+        assert posted == [deleted]
+
+
 def test_using_a_sheet_files_six_panels_on_the_character(client, sheet_id):
     character_id = _new_character(client, "Sheet Mira")
     response = client.post(
@@ -1968,6 +2102,53 @@ def test_a_sheet_is_cut_before_its_faces_are_read(tmp_path, monkeypatch):
             ]
         )
     assert unread["cuts_cleanly"] is False
+
+
+def _save_both_depths(image: Image.Image, folder: pathlib.Path, name: str):
+    """*image* saved as 8-bit grey and as 16-bit grey (each value x 256)."""
+    grey = np.asarray(image.convert("L"))
+    eight = folder / f"{name}8.png"
+    sixteen = folder / f"{name}16.png"
+    Image.fromarray(grey).save(eight)
+    Image.fromarray(grey.astype(np.uint16) * 256).save(sixteen)
+    with Image.open(sixteen) as reread:
+        assert reread.mode.startswith("I;16")
+    return str(eight), str(sixteen)
+
+
+def test_a_16_bit_grey_sheet_is_cut_as_its_8_bit_copy(tmp_path):
+    """Pillow clips 16-bit grey to white, and a white sheet is cut on the grid.
+    Each of the three reads must see the dividers, as on the 8-bit copy."""
+    eight, sixteen = _save_both_depths(
+        _sheet([("x", 1900, 0, 1536)]), tmp_path, "character"
+    )
+    expected, _clean = character_sheet._cut_of_file(eight, 0, ())
+    assert expected[4][2] == pytest.approx((1900 - 2) / SHEET_WIDTH)
+    assert character_sheet._cut_of_file(sixteen, 0, ()) == (expected, _clean)
+
+    server = SimpleNamespace(vault=SimpleNamespace(library_picture_path=str))
+
+    def panels(path):
+        sheet = SimpleNamespace(id=1, file_path=path)
+        return [
+            np.asarray(Image.open(io.BytesIO(data)))
+            for data, _ext in character_sheet._cut(server, sheet, [])
+        ]
+
+    for got, want in zip(panels(sixteen), panels(eight), strict=True):
+        assert np.array_equal(got, want)
+
+    eight, sixteen = _save_both_depths(
+        _sheet([("x", 1300, 0, 1536), ("y", 740, 0, 1300), ("y", 800, 1300, 2560)]),
+        tmp_path,
+        "location",
+    )
+    cells, clean, _agreements = character_sheet._item_rank_of_file(eight, 0, "location")
+    assert clean
+    assert character_sheet._item_rank_of_file(sixteen, 0, "location")[:2] == (
+        cells,
+        clean,
+    )
 
 
 def test_a_sheet_cut_by_hand_is_cut_at_its_boxes_exactly(client):
@@ -2442,18 +2623,118 @@ def test_a_reference_cluster_chooses_the_reference_faces(client):
     assert too_many.status_code == 422, too_many.text
 
     cluster_url = f"{API_PREFIX}/characters/{character_id}/reference-cluster"
+    before = [
+        [m["picture_id"] for m in c["members"]]
+        for c in client.get(clusters_url).json()["clusters"]
+    ]
+    assert client.get(clusters_url).json()["reference"] is None
+    # A refused first pick makes no set: the set is made once a pick is stored.
+    refused = client.put(cluster_url, json={"picture_ids": [*b_ids, 999999]})
+    assert refused.status_code == 422, refused.text
+    assert refused.json()["detail"]["picture_ids"] == [999999]
+    assert client.get(clusters_url).json()["reference_cluster_set_id"] is None
     put = client.put(cluster_url, json={"picture_ids": b_ids})
     assert put.status_code == 200, put.text
     assert put.json()["picture_ids"] == sorted(b_ids)
     refs = client.get(refs_url).json()["reference_picture_ids"]
     assert set(refs) == set(b_ids) and refs[0] == b_centre
+    # The cluster is the person's reference: a set under them holds exactly it.
+    cluster_set = put.json()["set_id"]
+    members_url = f"{API_PREFIX}/picture_sets/{cluster_set}/members"
+    assert set(client.get(members_url).json()["picture_ids"]) == set(b_ids)
 
     body = client.get(clusters_url).json()
     assert body["reference_cluster"] == sorted(b_ids)
-    first = body["clusters"][0]
-    assert first["is_reference"] and first["reference_share"] == 1.0
-    assert first["members"][0]["picture_id"] == b_centre
-    assert body["clusters"][1]["similarity_to_reference"] < 0.45
+    assert body["reference_set_id"] == cluster_set
+    assert body["reference_is_cluster"] is True
+    dataset_url = f"{API_PREFIX}/training/dataset?character_id={character_id}"
+    trained = client.get(dataset_url).json()["character"]
+    assert trained["reference_set_id"] == cluster_set
+    assert trained["reference_count"] == len(b_ids)
+    # Renamed, the person's next pick reuses the same set, found by id.
+    char_url = f"{API_PREFIX}/characters/{character_id}"
+    client.patch(char_url, json={"name": "Cluster Ida B"})
+    again = client.put(cluster_url, json={"picture_ids": b_ids})
+    assert again.json()["set_id"] == cluster_set
+    assert body["reference_cluster_set_id"] == cluster_set
+    # A locked cluster set refuses the pick, and nothing changes: an automatic
+    # reference stays automatic.
+    reference_set_url = f"{char_url}/reference-set"
+    assert client.put(reference_set_url, json={"set_id": None}).status_code == 200
+    set_url_ = f"{API_PREFIX}/picture_sets/{cluster_set}"
+    assert client.patch(set_url_, json={"locked": True}).status_code == 200
+    try:
+        refused = client.put(cluster_url, json={"picture_ids": a_ids})
+        assert refused.status_code == 423, refused.text
+        assert client.get(clusters_url).json()["reference_cluster"] is None
+    finally:
+        client.patch(set_url_, json={"locked": False})
+    assert client.put(cluster_url, json={"picture_ids": b_ids}).status_code == 200
+
+    def picked_rows(session):
+        return sorted(
+            session.exec(
+                select(CharacterReferenceMember.picture_id).where(
+                    CharacterReferenceMember.character_id == character_id
+                )
+            ).all()
+        )
+
+    def kept_as_it_was():
+        rows = client.server.vault.db.run_immediate_read_task(picked_rows)
+        assert rows == sorted(b_ids)
+        assert set(client.get(members_url).json()["picture_ids"]) == set(b_ids)
+        assert client.get(clusters_url).json()["reference_set_id"] == cluster_set
+
+    # A pick the locked set refuses keeps the earlier pick, its set and link.
+    assert client.patch(set_url_, json={"locked": True}).status_code == 200
+    try:
+        refused = client.put(cluster_url, json={"picture_ids": a_ids})
+        assert refused.status_code == 423, refused.text
+        kept_as_it_was()
+    finally:
+        client.patch(set_url_, json={"locked": False})
+    # So does any other failure, even after the pick is written.
+    broken = RuntimeError("test-cluster-set-failure")
+    with patch.object(face_clusters, "replace_members", side_effect=broken):
+        with pytest.raises(RuntimeError):
+            client.put(cluster_url, json={"picture_ids": a_ids})
+    kept_as_it_was()
+    # The person's own hidden set is never their reference.
+    hidden = client.get(char_url).json()["reference_picture_set_id"]
+    assert hidden is not None
+    refused = client.put(f"{char_url}/reference-set", json={"set_id": hidden})
+    assert refused.status_code == 422, refused.text
+    # The automatic clusters keep their order and numbers; the reference has
+    # its own entry, ranked round its own centre when none was chosen.
+    assert [[m["picture_id"] for m in c["members"]] for c in body["clusters"]] == before
+    (picked,) = [c for c in body["clusters"] if c["is_reference"]]
+    assert picked["reference_share"] == 1.0
+    (other,) = [c for c in body["clusters"] if not c["is_reference"]]
+    assert other["similarity_to_reference"] < 0.45
+    assert body["reference_centre"] is None
+    saved = body["reference"]
+    assert sorted(m["picture_id"] for m in saved["members"]) == sorted(b_ids)
+    assert saved["members"][0]["picture_id"] == b_centre
+
+    # Picked round another face: the entry ranks round that face.
+    edge = b_ids[-1] if b_ids[-1] != b_centre else b_ids[0]
+    put = client.put(cluster_url, json={"picture_ids": b_ids, "centre": edge})
+    assert put.status_code == 200, put.text
+    body = client.get(clusters_url).json()
+    assert body["reference_centre"] == edge
+    assert body["reference"]["members"][0]["picture_id"] == edge
+    assert body["reference"]["members"][0]["centrality"] == 1.0
+    outside = client.put(cluster_url, json={"picture_ids": b_ids, "centre": a_ids[0]})
+    assert outside.status_code == 422, outside.text
+    assert client.get(clusters_url).json()["reference_centre"] == edge
+    # The set is the reference: with the centre taken out of it (an undo of
+    # the pick does the same), the entry has no centre.
+    out = client.delete(f"{members_url}/{edge}")
+    assert out.status_code == 200, out.text
+    assert client.get(clusters_url).json()["reference_centre"] is None
+    client.post(members_url, json={"picture_ids": [edge]})
+    assert client.get(clusters_url).json()["reference_centre"] == edge
 
     # A picture without the person's face is refused, and nothing is stored.
     bad = client.put(cluster_url, json={"picture_ids": [b_ids[0], 999999]})
@@ -2481,12 +2762,160 @@ def test_a_reference_cluster_chooses_the_reference_faces(client):
     finally:
         set_deleted(False)
 
+    # Any set can be the reference, linked: it follows the set, and every
+    # reader agrees: Edit person, the cluster view and training.
+    made = client.post(f"{API_PREFIX}/picture_sets", json={"name": "Ida picks"})
+    picks = made.json()["picture_set"]["id"]
+    picks_url = f"{API_PREFIX}/picture_sets/{picks}/members"
+    client.post(picks_url, json={"picture_ids": a_ids[:3]})
+    set_url = f"{API_PREFIX}/characters/{character_id}/reference-set"
+    linked = client.put(set_url, json={"set_id": picks})
+    assert linked.status_code == 200, linked.text
+    assert set(client.get(refs_url).json()["reference_picture_ids"]) == set(a_ids[:3])
+    # The cap counts pictures with the face: a first member without it takes
+    # no place.
+    first, second, _ = sorted(a_ids[:3])
+
+    def scrap(flag):
+        def run(session):
+            session.get(Picture, first).deleted = flag
+            session.commit()
+
+        client.server.vault.db.run_task(run)
+
+    # It stops reading once the cap is reached: one face read, not three.
+    decoded = []
+
+    def counted(features):
+        decoded.append(features)
+        return face_clusters_vector(features)
+
+    face_clusters_vector = face_clusters.vector
+    with patch.object(face_clusters, "MAX_LINKED_REFERENCES", 1):
+        with patch.object(face_clusters, "vector", counted):
+            capped = client.server.vault.db.run_immediate_read_task(
+                face_clusters.reference_cluster_ids, character_id
+            )
+        assert capped == [first] and len(decoded) == 1
+        scrap(True)
+        try:
+            assert client.get(clusters_url).json()["reference_cluster"] == [second]
+        finally:
+            scrap(False)
+    body = client.get(clusters_url).json()
+    assert body["reference_cluster"] == sorted(a_ids[:3])
+    assert body["reference_set_id"] == picks
+    assert body["reference_is_cluster"] is False
+    assert body["reference_centre"] is None
+    client.post(picks_url, json={"picture_ids": [a_ids[3]]})
+    assert client.get(clusters_url).json()["reference_cluster"] == sorted(a_ids)
+
+    # One undo of a cluster pick brings back the set linked before it, not only
+    # the cluster set's old pictures; one redo makes the pick again.
+    def reference_now():
+        body = client.get(clusters_url).json()
+        return (
+            body["reference_set_id"],
+            body["reference_cluster"],
+            body["reference_is_cluster"],
+            body["reference_centre"],
+        )
+
+    def step(direction):
+        done = client.post(f"{API_PREFIX}/operations/{direction}", json={})
+        assert done.status_code == 200, done.text
+
+    was_linked = (picks, sorted(a_ids), False, None)
+    was_picked = (cluster_set, sorted(a_ids[:2]), True, a_ids[0])
+    repick = {"picture_ids": a_ids[:2], "centre": a_ids[0]}
+    assert client.put(cluster_url, json=repick).status_code == 200
+    assert reference_now() == was_picked
+    step("undo")
+    assert reference_now() == was_linked
+    assert set(client.get(members_url).json()["picture_ids"]) == set(b_ids)
+    step("redo")
+    assert reference_now() == was_picked
+    # Clearing the pick changes no set, and is undone all the same.
+    assert client.put(cluster_url, json={"picture_ids": []}).status_code == 200
+    assert reference_now() == (None, None, False, None)
+    step("undo")
+    assert reference_now() == was_picked
+    # A reference changed after the pick is kept when the pick is undone.
+    assert client.put(set_url, json={"set_id": None}).status_code == 200
+    step("undo")
+    assert reference_now() == (None, None, False, None)
+    assert client.put(set_url, json={"set_id": picks}).status_code == 200
+    assert set(client.get(members_url).json()["picture_ids"]) == set(b_ids)
+    trained = client.get(dataset_url).json()["character"]
+    assert trained["reference_set_id"] == picks and trained["reference_count"] == 4
+    started = client.get(
+        f"{API_PREFIX}/training/dataset?set_id={picks}&character_id={character_id}"
+    )
+    assert started.status_code == 200, started.text
+    assert started.json()["character_id"] == character_id
+    # The linked set alone is filed under its person too, though it is not
+    # under them.
+    alone = client.get(f"{API_PREFIX}/training/dataset?set_id={picks}")
+    assert alone.json()["character_id"] == character_id
+    assert client.put(set_url, json={"set_id": 999999}).status_code == 404
+    automatic = client.put(set_url, json={"set_id": None})
+    assert automatic.status_code == 200, automatic.text
+    body = client.get(clusters_url).json()
+    assert body["reference_cluster"] is None and body["reference_set_id"] is None
+    assert client.get(dataset_url).json()["character"]["reference_set_id"] is None
+
+    # A cluster picked before picks were kept as sets (rows, no link) is the
+    # reference all the same: the library gets its set when it opens. Training
+    # only reads, so asking it first changes nothing.
+    def legacy_pick(session):
+        for pid in b_ids:
+            session.add(
+                CharacterReferenceMember(character_id=character_id, picture_id=pid)
+            )
+        session.commit()
+
+    client.server.vault.db.run_task(legacy_pick)
+    assert client.get(dataset_url).json()["character"]["reference_set_id"] is None
+    assert face_clusters.link_picked_clusters(client.server.vault) == 1
+    assert face_clusters.link_picked_clusters(client.server.vault) == 0
+    trained = client.get(dataset_url).json()["character"]
+    assert trained["reference_set_id"] == cluster_set
+    assert trained["reference_count"] == len(b_ids)
+    assert set(client.get(members_url).json()["picture_ids"]) == set(b_ids)
+    assert client.get(clusters_url).json()["reference_set_id"] == cluster_set
+    # Deleting that set keeps the pick, which readers fall back to: training
+    # gets a new set for it when the library opens again.
+    gone = client.delete(f"{API_PREFIX}/picture_sets/{cluster_set}")
+    assert gone.status_code == 200, gone.text
+    assert client.get(dataset_url).json()["character"]["reference_set_id"] is None
+    # Still linked, but a deleted set names no one.
+    orphan = client.get(f"{API_PREFIX}/training/dataset?set_id={cluster_set}")
+    assert orphan.json()["character_id"] is None, orphan.text
+    assert face_clusters.link_picked_clusters(client.server.vault) == 1
+    renewed = client.get(dataset_url).json()["character"]
+    assert renewed["reference_set_id"] not in (None, cluster_set)
+    assert renewed["reference_count"] == len(b_ids)
+    client.put(cluster_url, json={"picture_ids": b_ids})
+
     cleared = client.put(cluster_url, json={"picture_ids": []})
     assert cleared.json()["picture_ids"] == []
+    assert client.get(clusters_url).json()["reference_set_id"] is None
     assert set(client.get(refs_url).json()["reference_picture_ids"][:4]) == set(a_ids)
     assert (
         client.get(f"{API_PREFIX}/face-clusters?character_id=999999").status_code == 404
     )
+
+    # Sets keep stacks whole: a picked picture's stack sibling with the face
+    # joins the reference, and the reply names it.
+    stacked = client.post(
+        f"{API_PREFIX}/stacks", json={"picture_ids": [a_ids[0], a_ids[1]]}
+    )
+    assert stacked.status_code == 200, stacked.text
+    put = client.put(cluster_url, json={"picture_ids": [a_ids[0]]})
+    assert put.status_code == 200, put.text
+    assert put.json()["picture_ids"] == sorted(a_ids[:2])
+    assert client.get(clusters_url).json()["reference_cluster"] == sorted(a_ids[:2])
+    assert client.put(cluster_url, json={"picture_ids": []}).status_code == 200
 
     # Owner only: a READ token and one scoped to this very person are refused
     # both routes, which the owner reached above (so they resolve).
@@ -2498,6 +2927,8 @@ def test_a_reference_cluster_chooses_the_reference_faces(client):
         guest = bearer_client(client.server, token)
         assert guest.get(clusters_url).status_code == 403, restriction
         refused = guest.put(cluster_url, json={"picture_ids": b_ids})
+        assert refused.status_code == 403, restriction
+        refused = guest.put(set_url, json={"set_id": None})
         assert refused.status_code == 403, restriction
     assert client.get(clusters_url).json()["reference_cluster"] is None
 

@@ -3,14 +3,17 @@ from datetime import datetime, timedelta, timezone
 
 from sqlmodel import Session, select
 
-from pixlstash.db_models import DeletedFileLog, Picture
+from pixlstash.db_models import Picture
 from pixlstash.db_models.picture_move import RETENTION_S, PictureMove
 from pixlstash.pixl_logging import get_logger
+from pixlstash.services.layout_move_service import repoint_moved_pictures
 from pixlstash.services.move_reconciliation_service import (
     record_pending_reviews_in_laid_out_roots,
 )
-from pixlstash.services.scrapheap_service import file_location_is_unreachable
-from pixlstash.services.set_lock_service import locked_picture_ids
+from pixlstash.services.scrapheap_service import (
+    file_location_is_unreachable,
+    scrapheap_vanished_pictures_in_session,
+)
 from pixlstash.tasks.base_task import BaseTask, TaskPriority
 from pixlstash.utils.image_processing.image_utils import ImageUtils
 from pixlstash.utils.sql_chunking import chunked
@@ -19,14 +22,14 @@ logger = get_logger(__name__)
 
 
 class MissingFilePurgeTask(BaseTask):
-    """Low-priority task that removes picture records whose files no longer exist.
+    """Low-priority task that moves pictures whose files no longer exist to the Scrapheap.
 
-    For each picture in the batch whose file is absent from the filesystem the
-    task:
-
-    1. Inserts a row into ``deleted_file_log`` (if one does not already exist
-       for that ``file_path``).
-    2. Deletes the picture row from the ``picture`` table.
+    A picture whose file is absent from a reachable folder, and that PixlStash
+    did not move itself, is soft-deleted into the Scrapheap. Its row, tags,
+    scores, faces and sets stay until the Scrapheap's retention empties it,
+    which writes the ``deleted_file_log`` entry then. A file the owner moved
+    out of the library in a file manager reads exactly like a deleted one, so
+    nothing here may be permanent.
 
     The task operates at ``TaskPriority.LOW`` so it never starves active work.
     """
@@ -40,6 +43,7 @@ class MissingFilePurgeTask(BaseTask):
         revoke_removed=None,
         reference_folder_roots=None,
         reference_folder_mount_points=None,
+        path_mapper=None,
     ):
         """Initialise the task.
 
@@ -48,7 +52,8 @@ class MissingFilePurgeTask(BaseTask):
             pictures: Sequence of picture rows returned by the finder (must
                 expose ``id``, ``file_path``, and ``pixel_sha`` attributes).
             revoke_removed: ``Vault.revoke_share_links``, called the moment
-                pictures are purged, before anything can take their ids.
+                pictures are moved to the Scrapheap. A share link does not
+                follow a picture into the Scrapheap, and the file is gone.
             reference_folder_roots: ``Vault.reference_folder_roots``, read when
                 a file is missing to judge its location (see
                 ``file_location_is_unreachable``). Without it only the image
@@ -57,6 +62,9 @@ class MissingFilePurgeTask(BaseTask):
                 read with the roots, so a drive mounted below a reference
                 folder and unplugged keeps its pictures. Without it no mount
                 point is known.
+            path_mapper: The ``PathMapper`` from the reference folders' stored
+                paths to those of their pictures; see
+                :meth:`_repair_moved_pictures`.
         """
         picture_ids = [p.id for p in (pictures or []) if getattr(p, "id", None)]
         super().__init__(
@@ -68,6 +76,7 @@ class MissingFilePurgeTask(BaseTask):
         self._revoke_removed = revoke_removed
         self._reference_folder_roots = reference_folder_roots
         self._reference_folder_mount_points = reference_folder_mount_points
+        self._path_mapper = path_mapper
 
     @property
     def priority(self) -> TaskPriority:
@@ -94,7 +103,12 @@ class MissingFilePurgeTask(BaseTask):
                 )
 
         if not missing:
-            return {"purged": 0, "repaired": 0, "deferred": 0}
+            return {
+                "purged": 0,
+                "repaired": 0,
+                "deferred": 0,
+                "scrapheaped_picture_ids": [],
+            }
 
         # PixlStash's own recorded moves come before the location check:
         # moving a reference folder's last file out leaves it empty, which
@@ -123,9 +137,10 @@ class MissingFilePurgeTask(BaseTask):
                 logger.warning(
                     "MissingFilePurgeTask: SKIPPING picture %s - its "
                     "location is unreachable (the library folder holding %s, "
-                    "or a link target's folder, is missing or empty; unplugged "
-                    "drive or network share?). Not purging, because the file "
-                    "may still exist.",
+                    "or a link target's folder, is missing or empty, or a "
+                    "folder on its path cannot be read; unplugged drive, "
+                    "network share or permissions?). Not purging, because the "
+                    "file may still exist.",
                     pic.id,
                     resolved,
                 )
@@ -143,7 +158,7 @@ class MissingFilePurgeTask(BaseTask):
         repaired = 0
         if repairs:
             repaired = self._db.run_task(
-                self._repair_moved_pictures, repairs, image_root
+                self._repair_moved_pictures, repairs, image_root, self._path_mapper
             )
             logger.info(
                 "MissingFilePurgeTask: repaired %s picture(s) the layout engine "
@@ -151,8 +166,45 @@ class MissingFilePurgeTask(BaseTask):
                 repaired,
             )
 
+        # The purge rests on the file being absent and its location reachable,
+        # and either can change after the looks above: a file put back at its
+        # path leaves the row unchanged, and a folder unplugged since the
+        # location check makes every file in it read as deleted. Both are
+        # looked at again just before the write is queued. Here rather than
+        # inside the write: a stat on a hung share would hold up every write.
+        still_missing = []
+        unplugged = 0
+        for pic in missing:
+            resolved = resolved_paths[pic.id]
+            if os.path.isfile(resolved):
+                logger.info(
+                    "MissingFilePurgeTask: not purging picture %s - its file is "
+                    "back at %s.",
+                    pic.id,
+                    pic.file_path,
+                )
+                continue
+            if file_location_is_unreachable(resolved, roots, mounts):
+                unplugged += 1
+                continue
+            # A share that came back between the two looks has the file.
+            if not os.path.isfile(resolved):
+                still_missing.append(pic)
+        missing = still_missing
+        if unplugged:
+            logger.warning(
+                "MissingFilePurgeTask: %s picture(s) in this batch became "
+                "unreachable before the purge and were left untouched.",
+                unplugged,
+            )
+
         if not missing:
-            return {"purged": 0, "repaired": repaired, "deferred": deferred}
+            return {
+                "purged": 0,
+                "repaired": repaired,
+                "deferred": deferred,
+                "scrapheaped_picture_ids": [],
+            }
 
         logger.info(
             "MissingFilePurgeTask: found %s missing file(s) in batch of %s - purging.",
@@ -160,14 +212,23 @@ class MissingFilePurgeTask(BaseTask):
             len(self._pictures),
         )
 
-        purged_ids = self._db.run_task(self._purge_pictures, missing, image_root)
-        if self._revoke_removed is not None:
+        purged_ids = self._db.run_task(self._purge_pictures, missing)
+        if self._revoke_removed is not None and purged_ids:
             self._revoke_removed("picture", purged_ids)
+        # A hold judged the file unreadable; the picture is binned now, and a
+        # file that comes back is judged afresh.
         for picture_id in purged_ids:
             self._db.unprocessable_images.discard(picture_id)
         purged = len(purged_ids)
-        logger.info("MissingFilePurgeTask: purged %s picture record(s).", purged)
-        return {"purged": purged, "repaired": repaired, "deferred": deferred}
+        logger.info(
+            "MissingFilePurgeTask: moved %s picture(s) to the Scrapheap.", purged
+        )
+        return {
+            "purged": purged,
+            "repaired": repaired,
+            "deferred": deferred,
+            "scrapheaped_picture_ids": purged_ids,
+        }
 
     def _separate_our_own_moves(self, candidates: list):
         """Split off pictures PixlStash moved itself but never finished recording.
@@ -297,8 +358,16 @@ class MissingFilePurgeTask(BaseTask):
         return rows
 
     @staticmethod
-    def _repair_moved_pictures(session: Session, repairs: list, image_root=None) -> int:
+    def _repair_moved_pictures(
+        session: Session, repairs: list, image_root, path_mapper
+    ) -> int:
         """Repoint each row at the path its file actually reached.
+
+        The journal and the disk were read before this write was queued, and
+        the move may have been undone since. So a row is repointed only while
+        its move is still recorded. The disk is not read again here, where a
+        hung share would hold up every write: whoever puts a file back ends
+        its move, and that takes back a repoint written in between.
 
         **Repointing is only half of what the discovery is worth**, and which
         half depends on the direction. A file found at the journal row's
@@ -321,11 +390,27 @@ class MissingFilePurgeTask(BaseTask):
         for the owner, never an applied change, and finishing the undo is what
         it would have asked anyway.
         """
-        repaired = 0
+        recorded = {
+            (row.picture_id, frozenset((row.old_path, row.new_path)))
+            for row in MissingFilePurgeTask._load_move_journal(
+                session, [picture_id for picture_id, _, _ in repairs]
+            )
+        }
+        landed: list = []
         came_back: list = []
         for picture_id, new_path, came_back_to_our_source in repairs:
             picture = session.get(Picture, picture_id)
             if picture is None:
+                continue
+            move = (picture_id, frozenset((picture.file_path, new_path)))
+            if move not in recorded:
+                logger.info(
+                    "MissingFilePurgeTask: leaving picture %s at %s - its move "
+                    "to %s ended or was undone in the meantime.",
+                    picture_id,
+                    picture.file_path,
+                    new_path,
+                )
                 continue
             logger.info(
                 "MissingFilePurgeTask: repointing picture %s from %s to %s - "
@@ -336,9 +421,8 @@ class MissingFilePurgeTask(BaseTask):
             )
             if came_back_to_our_source and picture.file_path:
                 came_back.append((picture_id, picture.file_path, new_path))
-            picture.file_path = new_path
-            session.add(picture)
-            repaired += 1
+            landed.append((picture, new_path))
+        repoint_moved_pictures(session, landed, path_mapper)
         if came_back:
             queued = record_pending_reviews_in_laid_out_roots(
                 session, came_back, image_root
@@ -351,92 +435,28 @@ class MissingFilePurgeTask(BaseTask):
                     len(queued),
                 )
         session.commit()
-        return repaired
+        return len(landed)
 
     @staticmethod
-    def _purge_pictures(
-        session: Session, pictures: list, image_root: str | None
-    ) -> list[int]:
-        """Delete picture rows and log them to deleted_file_log.
+    def _purge_pictures(session: Session, pictures: list) -> list[int]:
+        """Move pictures whose files are gone into the Scrapheap.
+
+        The row, its tags, scores, faces and sets stay until the Scrapheap's
+        retention empties it, which writes the permanent-deletion ledger then.
+        A file moved out of the library in a file manager looks exactly like a
+        deleted one, and deleting the row here lost all of it for good. See
+        ``scrapheap_vanished_pictures_in_session``.
 
         *pictures* are the rows as the batch read them, before this write was
         queued. A row another writer has since repointed, such as the
-        move-pictures route, may name a live file now, so it is neither deleted
-        nor logged: the ledger entry would bar its old path from being imported
-        again. A row whose file is back at its path, resolved against
-        *image_root* as :meth:`_run_task` resolved it, is kept too, because the
-        purge rested on that file being absent. The next pass judges both as
-        they are.
+        move-pictures route, may name a live file and is left alone. The next
+        pass judges it as it is.
 
         Returns:
-            The ids of the rows deleted.
+            The ids moved into the Scrapheap.
         """
-        purged: list[int] = []
-        now = datetime.now(timezone.utc)
-        locked = locked_picture_ids(session, [pic.id for pic in pictures])
-        if locked:
-            logger.info(
-                "MissingFilePurgeTask: keeping %d vanished picture(s) a locked "
-                "set holds %s",
-                len(locked),
-                sorted(locked),
-            )
-
-        for pic in pictures:
-            if pic.id in locked:
-                continue
-            db_pic = session.get(Picture, pic.id)
-            if db_pic is not None and db_pic.file_path != pic.file_path:
-                logger.info(
-                    "MissingFilePurgeTask: not purging picture %s - it moved "
-                    "from %s to %s after this pass read it.",
-                    pic.id,
-                    pic.file_path,
-                    db_pic.file_path,
-                )
-                continue
-            if os.path.isfile(
-                ImageUtils.resolve_picture_path(image_root, pic.file_path)
-            ):
-                logger.info(
-                    "MissingFilePurgeTask: not purging picture %s - its file is "
-                    "back at %s.",
-                    pic.id,
-                    pic.file_path,
-                )
-                continue
-            # Log the deletion only if not already recorded. The path is stored
-            # as an opaque hash (path_sha), never in cleartext.
-            if pic.file_path:
-                path_sha = DeletedFileLog.hash_path(pic.file_path)
-                already_logged = session.exec(
-                    select(DeletedFileLog).where(DeletedFileLog.path_sha == path_sha)
-                ).first()
-                if not already_logged:
-                    session.add(
-                        DeletedFileLog(
-                            path_sha=path_sha,
-                            pixel_sha=pic.pixel_sha,
-                            deleted_at=now,
-                            # The file is genuinely gone from disk (that is why
-                            # it is being purged), so this is a real permanent
-                            # deletion restore must never resurrect.
-                            file_removed=True,
-                        )
-                    )
-                elif not already_logged.file_removed:
-                    # The path was first logged as file_removed=False (removed
-                    # from the library but the file was deliberately kept). The
-                    # file has now genuinely vanished, so upgrade the stale flag
-                    # to True instead of skipping - the ledger must be truthful,
-                    # not merely rely on restore's separate missing-file net.
-                    # Only ever raise False -> True; never downgrade.
-                    already_logged.file_removed = True
-                    session.add(already_logged)
-
-            if db_pic is not None:
-                session.delete(db_pic)
-                purged.append(int(pic.id))
-
-        session.commit()
-        return purged
+        return scrapheap_vanished_pictures_in_session(
+            session,
+            [(pic.id, pic.file_path) for pic in pictures],
+            "MissingFilePurgeTask",
+        )

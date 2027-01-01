@@ -267,7 +267,7 @@
                   >failed here</span
                 >
                 <span v-else-if="i === coverIndex" class="trl-badge-cover">
-                  <v-icon size="12">mdi-star</v-icon>Cover
+                  <v-icon size="12" :icon="COVER" />Cover
                 </span>
                 <span v-else-if="i === drawingIndex && live.previews">
                   previews {{ live.previews.drawing }} of {{ live.previews.total }}
@@ -689,10 +689,14 @@ import { runSampleUrl } from "../../api/modelImports";
 import SampleMedia from "../widgets/SampleMedia.vue";
 import { useNoticeStore } from "../../stores/useNoticeStore";
 import { useSidebarStore } from "../../stores/useSidebarStore";
+import { useUserPrefsStore } from "../../stores/useUserPrefsStore";
 import { errorDetail } from "../../utils/apiError";
+import { COVER } from "../../utils/iconPaths";
+import { formatUserClock } from "../../utils/utils";
 import { copyText } from "../../utils/clipboard";
 import { isTypingTarget } from "../../utils/dom.js";
 import { gbTenths, pronounOf, roleText } from "../../utils/trainingPlan.js";
+import { reducedMotion } from "../../utils/reducedMotion.js";
 import {
   baseMarkOf,
   failureText,
@@ -713,6 +717,7 @@ const props = defineProps({
   folderId: { type: Number, default: null },
 });
 const emit = defineEmits(["close"]);
+const userPrefs = useUserPrefsStore();
 
 const POLL_MS = 2000;
 
@@ -1146,11 +1151,8 @@ const subline = computed(() => {
   const on = run.continued;
   if (on && LIVE_STATUSES.includes(run.status)) {
     if (on.take) return `from step ${on.from_step.toLocaleString()} · first take kept`;
-    const at = new Date(on.at);
-    if (!Number.isNaN(at.getTime())) {
-      const clockTime = at.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
-      return `trained longer at ${clockTime}`;
-    }
+    const clockTime = formatUserClock(new Date(on.at), userPrefs.dateFormat);
+    if (clockTime) return `trained longer at ${clockTime}`;
   }
   return "";
 });
@@ -1261,6 +1263,39 @@ const notice = computed(() => {
   }
   return null;
 });
+
+// A rented run bringing back what it made while this computer was away, or its
+// checkpoints at the end: a toast says why the page waits. Pushed again only
+// when the count moves (a push on every poll would count up its ×N badge), and
+// dropped when the files are in, the run changes or the page goes.
+const fetchingKey = () => `training-fetching-${props.jobId}`;
+watch(
+  () => {
+    const f = live.value?.fetching;
+    return f ? `${f.done}/${f.total}` : null;
+  },
+  (count, _was, onCleanup) => {
+    const key = fetchingKey();
+    onCleanup(() => {
+      if (key !== fetchingKey()) useNoticeStore().dismissByKey(key);
+    });
+    if (!count) {
+      useNoticeStore().dismissByKey(key);
+      return;
+    }
+    const [done, total] = count.split("/");
+    // A fresh card, not a repeat: a repeat counts up the card's ×N badge.
+    useNoticeStore().dismissByKey(key);
+    useNoticeStore().push({
+      level: "info",
+      key,
+      // Long enough for one large checkpoint on a slow link.
+      timeout: 600000,
+      text: `Bringing back files from the rented machine: ${done} of ${total}.`,
+    });
+  },
+);
+onBeforeUnmount(() => useNoticeStore().dismissByKey(fetchingKey()));
 
 // #2558: the run page's answer to "only quitting ComfyUI makes this fit".
 const quittingComfy = ref(false);
@@ -1382,7 +1417,7 @@ function span(low, high) {
 
 function timeOfDay(iso) {
   if (!iso) return "";
-  return new Date(iso).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
+  return formatUserClock(new Date(iso), userPrefs.dateFormat);
 }
 
 /** The prompt split around its trigger word, which is drawn as a token. */
@@ -1641,7 +1676,10 @@ function followNewest() {
 function scrollToStart() {
   following = false;
   placedAt = null;
-  scrollRef.value?.scrollTo({ left: 0, behavior: "smooth" });
+  scrollRef.value?.scrollTo({
+    left: 0,
+    behavior: reducedMotion.value ? "auto" : "smooth",
+  });
 }
 
 watch([drawingIndex, pitch, () => columns.value.length], () => nextTick(followNewest));

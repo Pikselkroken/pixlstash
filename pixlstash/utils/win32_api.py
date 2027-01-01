@@ -11,12 +11,16 @@ import types
 
 @functools.lru_cache(maxsize=1)
 def win32() -> types.SimpleNamespace:
-    """advapi32 and kernel32 with explicit signatures, resolved on first use.
+    """The DLL functions with explicit signatures, resolved on first use.
+
+    A function returning ``HRESULT`` raises ``OSError`` when it fails.
 
     Raises ``AttributeError`` off Windows, where ``ctypes`` has no ``WinDLL``.
     """
     advapi32 = ctypes.WinDLL("advapi32", use_last_error=True)
     kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    ole32 = ctypes.WinDLL("ole32")
+    shell32 = ctypes.WinDLL("shell32")
     void_p = ctypes.c_void_p
     out_p = ctypes.POINTER(ctypes.c_void_p)
     dword = ctypes.c_uint32
@@ -184,6 +188,28 @@ def win32() -> types.SimpleNamespace:
             ctypes.POINTER(dword),
             ctypes.POINTER(dword),
             ctypes.c_wchar_p,
+            dword,
+        ),
+        CoInitializeEx=bind(ole32, "CoInitializeEx", ctypes.HRESULT, void_p, dword),
+        CoUninitialize=bind(ole32, "CoUninitialize", None),
+        CoTaskMemFree=bind(ole32, "CoTaskMemFree", None, void_p),
+        SHParseDisplayName=bind(
+            shell32,
+            "SHParseDisplayName",
+            ctypes.HRESULT,
+            ctypes.c_wchar_p,
+            void_p,
+            out_p,
+            dword,
+            ctypes.POINTER(dword),
+        ),
+        SHOpenFolderAndSelectItems=bind(
+            shell32,
+            "SHOpenFolderAndSelectItems",
+            ctypes.HRESULT,
+            void_p,
+            ctypes.c_uint,
+            void_p,
             dword,
         ),
     )

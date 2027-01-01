@@ -2736,6 +2736,15 @@ describe("the thumbnail verb", () => {
     const input = wrapper.find('input[type="file"]');
     expect(input.attributes("accept")).toBe("image/png,image/jpeg,image/webp");
   });
+
+  it("keeps the hidden file input out of the Tab order and the reading", async () => {
+    // "Choose a file…" is the way in. The 1 px input itself was an unnamed Tab
+    // stop between the toolbar and the list.
+    const wrapper = await mountShelf([adapter({ id: 1 })]);
+    const input = wrapper.find('input[type="file"]');
+    expect(input.attributes("tabindex")).toBe("-1");
+    expect(input.attributes("aria-hidden")).toBe("true");
+  });
 });
 
 describe("the manual stack verb", () => {
@@ -2829,6 +2838,35 @@ describe("the manual stack verb", () => {
     confirmSpy.mockRestore();
   });
 
+  it("counts every file of a stack before it forgets them or clears their thumbnails", async () => {
+    // Both verbs write the whole stack, so the prompt is about all of
+    // them. Off the cover it said "its file", or did not ask at all.
+    const gone = (id, position) =>
+      adapter({
+        id,
+        stack_id: 7,
+        stack_position: position,
+        icon_sha256: "c".repeat(64),
+        locations: [
+          { state: "missing", folder_id: 1, folder_path: "/m", relpath: `${id}` },
+        ],
+      });
+    const wrapper = await mountShelf([gone(1, 0), gone(2, 1), gone(3, 2)]);
+    useModelShelfStore().selectFromClick(1, { ctrl: true });
+    await wrapper.vm.$nextTick();
+    const confirmSpy = vi.spyOn(window, "confirm").mockReturnValue(false);
+    const said = [];
+    for (const verb of ["forget", "clear-icons"]) {
+      await wrapper.find(`[data-verb="${verb}"]`).trigger("click");
+      await new Promise((resolve) => setTimeout(resolve, 0));
+      said.push(confirmSpy.mock.calls.at(-1)?.[0] ?? "");
+      confirmSpy.mockClear();
+    }
+    confirmSpy.mockRestore();
+    expect(said[0]).toContain("Their files are already gone");
+    expect(said[1]).toContain("Those models go back");
+  });
+
   it("ungroups the selected stacks, one call each", async () => {
     const stacked = (id, sha, stackId, position) =>
       adapter({
@@ -2868,13 +2906,22 @@ describe("the manual stack verb", () => {
     expect(unstackStack).not.toHaveBeenCalled();
 
     confirmSpy.mockReturnValue(true);
-    unstackStack.mockResolvedValue({ released: 2 });
+    const answers = [];
+    unstackStack.mockImplementation(
+      () => new Promise((resolve) => answers.push(resolve)),
+    );
     await ungroup().trigger("click");
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    // The second waits for the first: sent together they refuse each other.
+    expect(unstackStack).toHaveBeenCalledTimes(1);
+    answers[0]({ released: 2 });
     await new Promise((resolve) => setTimeout(resolve, 0));
 
     // One call per STACK, not per selected row: the two selected rows cover
     // two stacks, and a stack is what the verb acts on.
     expect(unstackStack).toHaveBeenCalledTimes(2);
+    answers[1]({ released: 2 });
+    await new Promise((resolve) => setTimeout(resolve, 0));
     expect(unstackStack.mock.calls.map((c) => c[0]).sort()).toEqual([7, 8]);
     confirmSpy.mockRestore();
   });
@@ -4022,6 +4069,44 @@ describe("acting inside a run", () => {
     expect(removeStackMember).toHaveBeenCalledTimes(2);
     expect(removeStackMember).toHaveBeenCalledWith(7, 2);
     expect(removeStackMember).toHaveBeenCalledWith(7, 3);
+    confirmSpy.mockRestore();
+    wrapper.unmount();
+  });
+
+  it("takes files out one at a time, and gives the server's reason once", async () => {
+    // The server refuses a request while another one holds the shelf, so two
+    // sent together would refuse each other.
+    const wrapper = await openRun([member(1, 0), member(2, 1), member(3, 2)]);
+    const store = useModelShelfStore();
+    store.selectFromClick(2, {});
+    store.selectFromClick(3, { ctrl: true });
+    await wrapper.vm.$nextTick();
+    const confirmSpy = vi.spyOn(window, "confirm").mockReturnValue(true);
+    const refusals = [];
+    removeStackMember.mockImplementation(
+      () => new Promise((_, reject) => refusals.push(reject)),
+    );
+    const refuse = () =>
+      refusals.at(-1)({
+        response: { status: 409, data: { detail: "An import is running." } },
+      });
+
+    wrapper
+      .findComponent({ name: "ShelfSelectionBar" })
+      .vm.$emit("remove-from-stack");
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(removeStackMember).toHaveBeenCalledTimes(1);
+    refuse();
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(removeStackMember).toHaveBeenCalledTimes(2);
+    refuse();
+    await new Promise((resolve) => setTimeout(resolve, 0));
+
+    const notice = useNoticeStore().notices.at(-1);
+    expect(notice.level).toBe("error");
+    expect(notice.text).toBe(
+      "Nothing was taken out. 2 files could not be, and the runs are unchanged. An import is running.",
+    );
     confirmSpy.mockRestore();
     wrapper.unmount();
   });

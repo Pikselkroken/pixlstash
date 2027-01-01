@@ -54,8 +54,6 @@ def test_prepare_creates_db_row_and_config(tmp_path):
 
     # Config rendered + written, placeholders gone, overrides applied.
     assert os.path.exists(handle.config_path)
-    import json
-
     with open(handle.config_path, encoding="utf-8") as fh:
         config = json.load(fh)
     assert config["config"]["name"] == "testjob"
@@ -149,8 +147,12 @@ def test_submit_spawns_and_records_pid(tmp_path):
         backend.cancel(handle)
 
 
-def test_full_run_progresses_to_completed(tmp_path):
+def test_full_run_progresses_to_completed(tmp_path, monkeypatch):
     """Polling shows running→completed, advancing step, loss curve, artifacts."""
+    # Held after step 1 until released: a whole run lasts ~90ms, too short to
+    # be sure a poll lands while it is running.
+    release = tmp_path / "release"
+    monkeypatch.setenv("FAKE_RUN_HOLD", str(release))
     backend = make_backend()
     spec = make_spec(tmp_path)
     handle = backend.prepare(spec)
@@ -165,6 +167,7 @@ def test_full_run_progresses_to_completed(tmp_path):
         )
     )
     assert saw_running, "never observed a running snapshot with step >= 1"
+    release.touch()
 
     assert poll_until(lambda: backend.progress(handle).status == "completed")
     progress = backend.progress(handle)

@@ -9,6 +9,7 @@ import { createPinia, setActivePinia } from "pinia";
 const bulkFetchTags = vi.fn();
 const listTagPredictions = vi.fn();
 const addPictureTag = vi.fn(async () => ({}));
+const bulkAddTag = vi.fn(async () => ({}));
 const bulkRemoveTag = vi.fn(async () => ({}));
 const confirmTagPrediction = vi.fn(async () => ({}));
 const fetchTagSummary = vi.fn();
@@ -17,6 +18,7 @@ vi.mock("../../api/tags", () => ({
   bulkFetchTags: (...a) => bulkFetchTags(...a),
   listTagPredictions: (...a) => listTagPredictions(...a),
   addPictureTag: (...a) => addPictureTag(...a),
+  bulkAddTag: (...a) => bulkAddTag(...a),
   bulkRemoveTag: (...a) => bulkRemoveTag(...a),
   confirmTagPrediction: (...a) => confirmTagPrediction(...a),
   rejectTagPrediction: (...a) => rejectTagPrediction(...a),
@@ -52,11 +54,13 @@ vi.mock("../../api/tagGroups", () => ({
 import RailTags from "./RailTags.vue";
 import { listTags } from "../../api/tags";
 import { getUserConfig } from "../../api/config";
-import { notifySessionReset } from "../../utils/apiClient";
+import { notifySessionReset, sessionContext } from "../../utils/apiClient";
 import { useTagClipboardStore } from "../../stores/useTagClipboardStore";
 import { useSidebarStore } from "../../stores/useSidebarStore";
 import { useUserPrefsStore } from "../../stores/useUserPrefsStore";
 import { useOperationStore } from "../../stores/useOperationStore";
+import { useLibrariesStore } from "../../stores/useLibrariesStore";
+import { useWsStore } from "../../stores/useWsStore";
 
 enableAutoUnmount(afterEach);
 
@@ -92,6 +96,7 @@ beforeEach(() => {
   setActivePinia(createPinia());
   for (const fn of [
     addPictureTag,
+    bulkAddTag,
     bulkRemoveTag,
     confirmTagPrediction,
     rejectTagPrediction,
@@ -135,8 +140,8 @@ describe("several pictures' tags", () => {
     const wrapper = await mountTags([1, 2, 3]);
     await chip(wrapper, "photo").find(".rail-chip__label").trigger("click");
     await flush();
-    expect(addPictureTag.mock.calls.map(([id, tag]) => [id, tag])).toEqual([
-      [3, "photo"],
+    expect(bulkAddTag.mock.calls.map(([ids, tag]) => [ids, tag])).toEqual([
+      [[3], "photo"],
     ]);
     // A tag on all of them has nothing to add: its click selects it.
     const man = chip(wrapper, "man").find(".rail-chip__label");
@@ -155,7 +160,7 @@ describe("several pictures' tags", () => {
 
   it("take the next tag while the last is still being written", async () => {
     let finish;
-    addPictureTag.mockImplementation(() => new Promise((r) => (finish = r)));
+    bulkAddTag.mockImplementation(() => new Promise((r) => (finish = r)));
     const wrapper = await mountTags([1, 2, 3]);
     const input = wrapper.find(".rail-tags__input");
     await input.setValue("rain");
@@ -196,13 +201,11 @@ describe("several pictures' tags", () => {
     // Tab completes and writes nothing; Enter then adds it to all.
     await input.trigger("keydown", { key: "Tab" });
     expect(input.element.value).toBe("film grain");
-    expect(addPictureTag).not.toHaveBeenCalled();
+    expect(bulkAddTag).not.toHaveBeenCalled();
     await input.trigger("keydown", { key: "Enter" });
     await flush();
-    expect(addPictureTag.mock.calls.map(([id, tag]) => [id, tag])).toEqual([
-      [1, "film grain"],
-      [2, "film grain"],
-      [3, "film grain"],
+    expect(bulkAddTag.mock.calls.map(([ids, tag]) => [ids, tag])).toEqual([
+      [[1, 2, 3], "film grain"],
     ]);
     expect(document.activeElement).toBe(input.element);
   });
@@ -340,6 +343,20 @@ describe("one picture's tags", () => {
     );
   });
 
+  it("show an undo of this window's own tag edit", async () => {
+    const wrapper = await mountTags([5]);
+    expect(chip(wrapper, "desk").exists()).toBe(true);
+    // Ctrl+Z took "desk" off again. The undo carries this window's origin,
+    // and nothing in the rail re-reads for it but the socket's signal.
+    bulkFetchTags.mockResolvedValue([
+      { id: 5, tags: [{ id: 52, tag: "photo" }, { id: 53, tag: "mine" }] },
+    ]);
+    useWsStore().wsTagUpdate = { key: 1, pictureIds: [5], external: false };
+    await new Promise((r) => setTimeout(r, 260));
+    await flush();
+    expect(chip(wrapper, "desk").exists()).toBe(false);
+  });
+
   it("take T on a locked picture, so the next T still works", async () => {
     const sidebar = useSidebarStore();
     sidebar.tagFieldPending = true;
@@ -437,6 +454,25 @@ describe("selecting tags", () => {
       bulkRemoveTag.mock.calls.map(([, , opts]) => opts?.batchId),
     );
     expect(batches.size).toBe(1);
+  });
+
+  it("removes every selected tag from the picture they were picked on, after a step to another", async () => {
+    const wrapper = await mountTags([5]);
+    for (const name of ["rain", "coat"]) await label(wrapper, name).trigger("click");
+    const answers = [];
+    bulkRemoveTag.mockImplementation(
+      () => new Promise((resolve) => answers.push(resolve)),
+    );
+    press("Delete");
+    await wrapper.setProps({ ids: [6] });
+    while (answers.length) {
+      answers.shift()({});
+      await flush();
+    }
+    expect(bulkRemoveTag.mock.calls.map(([ids, tag]) => [ids, tag])).toEqual([
+      [[5], "coat"],
+      [[5], "rain"],
+    ]);
   });
 
   it("the × of a chip outside the selection removes that chip alone", async () => {
@@ -614,7 +650,7 @@ describe("selecting several pictures' tags", () => {
     await photo.trigger("click", { ctrlKey: true });
     await photo.trigger("click", { shiftKey: true });
     await photo.trigger("click", { metaKey: true });
-    expect(addPictureTag).not.toHaveBeenCalled();
+    expect(bulkAddTag).not.toHaveBeenCalled();
     expect(chip(wrapper, "photo").classes()).toContain("rail-chip--selected");
     await chip(wrapper, "man").find(".rail-chip__label").trigger("click");
     expect(wrapper.find(".rail-tags__selbar").text()).toContain("2 selected");
@@ -1107,6 +1143,128 @@ describe("the library's tag list", () => {
     expect(optionTexts(wrapper)).toEqual(["zebra1Tab"]);
   });
 
+  it("offers the tags last added, newest first, when the field is focused empty (#3366)", async () => {
+    window.localStorage.clear();
+    const libraries = useLibrariesStore();
+    libraries.libraries = [{ uuid: "lib-a", name: "A", is_active: true }];
+    const added = ["alpha", "bravo", "charlie", "delta", "echo", "foxtrot", "golf"];
+    // "gone" is on no picture any more; "man" is on this one already.
+    vi.mocked(listTags).mockResolvedValue([
+      ...added.map((tag) => ({ tag, count: 2 })),
+      { tag: "man", count: 5 },
+    ]);
+    const wrapper = await mountTags([1]);
+    const input = wrapper.find(".rail-tags__input");
+    input.element.focus();
+    for (const tag of ["gone", "man", ...added]) {
+      await input.setValue(tag);
+      await input.trigger("keydown", { key: "Enter" });
+      await flush();
+    }
+    input.element.blur();
+    await flush();
+    expect(wrapper.find('[role="listbox"]').exists()).toBe(false);
+
+    input.element.focus();
+    await flush();
+
+    expect(input.attributes("aria-expanded")).toBe("true");
+    expect(wrapper.find('[role="listbox"]').attributes("aria-label")).toBe(
+      "Recent tags",
+    );
+    // Six, newest first; no Tab to take one, so Tab still leaves the field.
+    expect(optionTexts(wrapper)).toEqual([
+      "golf2",
+      "foxtrot2",
+      "echo2",
+      "delta2",
+      "charlie2",
+      "bravo2",
+    ]);
+
+    // Another library keeps its own list.
+    input.element.blur();
+    libraries.libraries = [{ uuid: "lib-b", name: "B", is_active: true }];
+    input.element.focus();
+    await flush();
+    expect(wrapper.find('[role="listbox"]').exists()).toBe(false);
+  });
+
+  it("forgets the arrowed recent tag once it is added", async () => {
+    window.localStorage.clear();
+    const libraries = useLibrariesStore();
+    libraries.libraries = [{ uuid: "lib-a", name: "A", is_active: true }];
+    vi.mocked(listTags).mockResolvedValue([
+      { tag: "alpha", count: 2 },
+      { tag: "bravo", count: 2 },
+    ]);
+    const wrapper = await mountTags([1]);
+    const input = wrapper.find(".rail-tags__input");
+    input.element.focus();
+    for (const tag of ["alpha", "bravo"]) {
+      await input.setValue(tag);
+      await input.trigger("keydown", { key: "Enter" });
+      await flush();
+    }
+    input.element.blur();
+    await flush();
+    input.element.focus();
+    await flush();
+    bulkAddTag.mockClear();
+
+    await input.trigger("keydown", { key: "ArrowDown" });
+    await input.trigger("keydown", { key: "Enter" });
+    await flush();
+    expect(bulkAddTag).toHaveBeenCalledTimes(1);
+
+    // A second Enter on the empty field adds nothing: the arrowed row is gone.
+    await input.trigger("keydown", { key: "Enter" });
+    await flush();
+    expect(bulkAddTag).toHaveBeenCalledTimes(1);
+    expect(input.attributes("aria-activedescendant")).toBeUndefined();
+  });
+
+  it("keeps the arrowed recent tag when an earlier add lands under it", async () => {
+    window.localStorage.clear();
+    const libraries = useLibrariesStore();
+    libraries.libraries = [{ uuid: "lib-a", name: "A", is_active: true }];
+    vi.mocked(listTags).mockResolvedValue(
+      ["alpha", "bravo", "charlie", "delta"].map((tag) => ({ tag, count: 2 })),
+    );
+    const wrapper = await mountTags([1]);
+    const input = wrapper.find(".rail-tags__input");
+    input.element.focus();
+    for (const tag of ["alpha", "bravo", "charlie"]) {
+      await input.setValue(tag);
+      await input.trigger("keydown", { key: "Enter" });
+      await flush();
+    }
+    // "delta" is still being saved while bravo is arrowed to.
+    let saved;
+    bulkAddTag.mockImplementationOnce(
+      () => new Promise((resolve) => (saved = resolve)),
+    );
+    await input.setValue("delta");
+    await input.trigger("keydown", { key: "Enter" });
+    await flush();
+    expect(optionTexts(wrapper)).toEqual(["charlie2", "bravo2", "alpha2"]);
+    await input.trigger("keydown", { key: "ArrowDown" });
+    await input.trigger("keydown", { key: "ArrowDown" });
+    expect(wrapper.find(".rail-chip--on").text()).toBe("bravo2");
+
+    // The save lands: delta leads the list, and the highlight stays on bravo.
+    saved({});
+    await flush();
+    expect(optionTexts(wrapper)[0]).toBe("delta2");
+    expect(wrapper.find(".rail-chip--on").text()).toBe("bravo2");
+    bulkAddTag.mockClear();
+    await input.trigger("keydown", { key: "Enter" });
+    await flush();
+
+    expect(bulkAddTag).toHaveBeenCalledTimes(1);
+    expect(bulkAddTag.mock.calls[0][1]).toBe("bravo");
+  });
+
   it("marks the new session's anomalies only", async () => {
     bulkFetchTags.mockImplementation(async (ids) =>
       ids.map((id) => ({ id, tags: [{ id: id * 10, tag: "watermark" }] })),
@@ -1168,42 +1326,16 @@ describe("a large selection's tags (#3323)", () => {
     );
     await chip(wrapper, "night").find(".rail-chip__label").trigger("click");
     await flush();
-    expect(addPictureTag).not.toHaveBeenCalled();
+    expect(bulkAddTag).not.toHaveBeenCalled();
     expect(
       chip(wrapper, "night").find(".rail-chip__label").attributes("aria-pressed"),
     ).toBe("true");
   });
 
-  it("asks about the whole selection for a tag the summary missed", async () => {
-    // The first 100 carry it but the summary does not list it, so its own
-    // count (100) understates a removal that reaches all 600.
-    fetchTagSummary.mockResolvedValue({
-      total: 600,
-      tags: [{ tag: "night", count: 550, locked: 0 }],
-    });
+  it("removes without a question: the undo notice says how many (#3858)", async () => {
     const ask = vi.spyOn(window, "confirm").mockReturnValue(false);
     try {
       const wrapper = await mountTags(ids);
-      await chip(wrapper, "output").find(".rail-chip__x").trigger("click");
-      await flush();
-      expect(ask).toHaveBeenCalledTimes(1);
-      expect(bulkRemoveTag).not.toHaveBeenCalled();
-    } finally {
-      ask.mockRestore();
-    }
-  });
-
-  it("asks once before removing, and removes nothing on cancel", async () => {
-    const ask = vi.spyOn(window, "confirm").mockReturnValue(false);
-    try {
-      const wrapper = await mountTags(ids);
-      await chip(wrapper, "output").find(".rail-chip__x").trigger("click");
-      await flush();
-      expect(ask).toHaveBeenCalledTimes(1);
-      expect(bulkRemoveTag).not.toHaveBeenCalled();
-
-      // Two selected chips: still one question, then one request per tag.
-      ask.mockClear().mockReturnValue(true);
       // Ctrl: a part-covered chip's plain click adds it to the rest.
       for (const name of ["output", "night"]) {
         await chip(wrapper, name)
@@ -1212,15 +1344,92 @@ describe("a large selection's tags (#3323)", () => {
       }
       await chip(wrapper, "night").find(".rail-chip__x").trigger("click");
       await flush();
-      expect(ask).toHaveBeenCalledTimes(1);
+      expect(ask).not.toHaveBeenCalled();
       expect(bulkRemoveTag.mock.calls.map(([sent, tag]) => [sent.length, tag])).toEqual(
         [
           [600, "output"],
           [600, "night"],
         ],
       );
+      // One gesture, one undo step, so one notice for both tags.
+      const batches = bulkRemoveTag.mock.calls.map(([, , options]) => options.batchId);
+      expect(new Set(batches).size).toBe(1);
     } finally {
       ask.mockRestore();
     }
+  });
+});
+
+describe("RailTags: the tags of the lightbox's Q and R (#3898)", () => {
+  // One picture's tags as the server has them, per id.
+  let stored;
+  beforeEach(() => {
+    stored = { 1: ["bird"], 2: ["lion"] };
+    bulkFetchTags.mockReset().mockImplementation(async (ids) =>
+      ids.map((id) => ({
+        id,
+        tags: stored[id].map((tag, i) => ({ id: i + 1, tag })),
+      })),
+    );
+    bulkAddTag.mockImplementation(async ([id], tag) => {
+      stored[id] = [...stored[id], tag];
+      return { picture_ids: [id], skipped_locked: [] };
+    });
+    useUserPrefsStore().hydrateTagShortcuts({ tag_shortcuts: ["rain", ""] });
+  });
+  const tick = (wrapper) =>
+    wrapper.find(".tag-keys__switch").attributes("aria-checked");
+
+  it("are shown only where the host has the keys", async () => {
+    const wrapper = await mountTags([1]);
+    expect(wrapper.find(".tag-keys").exists()).toBe(false);
+    expect(wrapper.find(".tag-keys__assign").exists()).toBe(false);
+  });
+
+  it("switch from the row, and the tick and chips follow", async () => {
+    const wrapper = await mountTags([1], { tagKeys: true });
+    expect(tick(wrapper)).toBe("false");
+    await wrapper.find(".tag-keys__switch").trigger("click");
+    await flush();
+    expect(tick(wrapper)).toBe("true");
+    expect(chip(wrapper, "rain").exists()).toBe(true);
+    expect(wrapper.emitted("tags-applied")).toEqual([
+      [{ tag: "rain", pictureIds: [1], action: "add" }],
+    ]);
+  });
+
+  it("change the picture the key was pressed on, after a step to another", async () => {
+    const wrapper = await mountTags([1], { tagKeys: true });
+    const press = wrapper.vm.switchTag(1, "rain");
+    await wrapper.setProps({ ids: [2] });
+    await press;
+    await flush();
+    expect(stored).toEqual({ 1: ["bird", "rain"], 2: ["lion"] });
+    expect(tick(wrapper)).toBe("false");
+    expect(chip(wrapper, "rain").exists()).toBe(false);
+  });
+
+  it("show on a locked picture without switching, and not to a guest", async () => {
+    const wrapper = await mountTags([1], { tagKeys: true, locked: true });
+    expect(wrapper.find(".tag-keys__switch").element.disabled).toBe(true);
+    expect(wrapper.find(".tag-keys__assign").exists()).toBe(false);
+    sessionContext.value = { scope: "READ" };
+    try {
+      await flush();
+      expect(wrapper.find(".tag-keys").exists()).toBe(false);
+    } finally {
+      sessionContext.value = null;
+    }
+  });
+
+  it("do not offer a hidden tag for a key", async () => {
+    const prefs = useUserPrefsStore();
+    prefs.hiddenTags = ["film grain"];
+    prefs.applyTagFilter = true;
+    const wrapper = await mountTags([1], { tagKeys: true });
+    await wrapper.vm.chooseKeyTag(1, 1);
+    const offered = wrapper.findAll(".tag-keys__chip").map((c) => c.text());
+    expect(offered.join()).toContain("filing cabinet");
+    expect(offered.join()).not.toContain("film grain");
   });
 });

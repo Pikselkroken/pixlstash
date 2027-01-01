@@ -23,9 +23,10 @@ import logging
 import os
 import struct
 
+import numpy as np
 import piexif
 import pytest
-from PIL import Image, ImageOps, PngImagePlugin
+from PIL import ExifTags, Image, ImageOps, PngImagePlugin
 
 from pixlstash.utils.image_processing.image_utils import ImageUtils
 from pixlstash.utils.image_processing.orientation import (
@@ -41,7 +42,8 @@ from pixlstash.utils.image_processing.orientation import (
     supports_in_place_rotation,
     write_orientation,
 )
-from tests.utils import exif_that_does_not_write_back
+from pixlstash.utils.image_processing.pixel_depth import eight_bit
+from tests.utils import exif_that_does_not_write_back, two_image_jpeg
 
 # A 3x2 tile with six distinct pixels: asymmetric in both axes and in colour,
 # so all eight dihedral transforms of it are distinguishable from one another.
@@ -240,6 +242,92 @@ def test_jpeg_without_any_exif_still_rotates(tmp_path):
     assert read_orientation(path) == 6
 
 
+def test_jpeg_rotate_keeps_the_exif_pillow_reads_when_piexif_cannot(tmp_path):
+    """The block's ImageDescription has type 129 and its Exif IFD pointer type
+    13: Pillow reads it, piexif refuses it. Wrong if the rotate writes the
+    orientation alone and the camera, date and GPS tags are lost."""
+    exif = piexif.dump(
+        {
+            "0th": {
+                piexif.ImageIFD.Model: b"PixlCam 9000",
+                piexif.ImageIFD.ImageDescription: b"a cat",
+            },
+            "Exif": {piexif.ExifIFD.DateTimeOriginal: b"2026:03:15 14:32:04"},
+            "GPS": {piexif.GPSIFD.GPSLatitudeRef: b"N"},
+        }
+    )
+    for tag, stored, damaged in (
+        (piexif.ImageIFD.ImageDescription, 2, 129),
+        (piexif.ImageIFD.ExifTag, 4, 13),
+    ):
+        exif = exif.replace(
+            struct.pack(">HH", tag, stored), struct.pack(">HH", tag, damaged)
+        )
+    path = tmp_path / "photo.jpg"
+    _tile().save(path, "JPEG", quality=95, exif=exif)
+    with pytest.raises(ValueError):
+        piexif.load(str(path))
+
+    write_orientation(path, 6)
+
+    assert read_orientation(path) == 6
+    with Image.open(path) as handle:
+        kept = handle.getexif()
+    assert kept[piexif.ImageIFD.Model] == "PixlCam 9000"
+    exif_ifd = kept.get_ifd(piexif.ImageIFD.ExifTag)
+    assert exif_ifd[piexif.ExifIFD.DateTimeOriginal] == "2026:03:15 14:32:04"
+    assert kept.get_ifd(piexif.ImageIFD.GPSTag)[piexif.GPSIFD.GPSLatitudeRef] == "N"
+
+
+def _exif_neither_parser_carries(damage: str) -> bytes:
+    """A big-endian EXIF block piexif refuses and Pillow cannot carry through a
+    rotate: it cannot read the first, cannot write the second back, and writes
+    the third larger than an APP1 segment holds."""
+    if damage == "header":
+        return b"Exif\x00\x00XX*\x00\x08\x00\x00\x00"
+    if damage == "pointer-out-of-range":
+        # An Exif IFD pointer of type 16 (LONG8) holding 2**64 - 1.
+        entries = [struct.pack(">HHII", piexif.ImageIFD.ExifTag, 16, 1, 26)]
+        tail = struct.pack(">Q", 2**64 - 1)
+    else:
+        # A Model of type 129, then Exif and GPS pointers to one sub-IFD with a
+        # 40000-byte UserComment, which Pillow writes out once per pointer.
+        entries = [
+            struct.pack(">HHI4s", piexif.ImageIFD.Model, 129, 1, b"\x00" * 4),
+            struct.pack(">HHII", piexif.ImageIFD.ExifTag, 4, 1, 50),
+            struct.pack(">HHII", piexif.ImageIFD.GPSTag, 4, 1, 50),
+        ]
+        tail = (
+            struct.pack(">H", 1)
+            + struct.pack(">HHII", piexif.ExifIFD.UserComment, 7, 40000, 68)
+            + struct.pack(">I", 0)
+            + b"A" * 40000
+        )
+    return (
+        b"Exif\x00\x00MM\x00*\x00\x00\x00\x08"
+        + struct.pack(">H", len(entries))
+        + b"".join(entries)
+        + struct.pack(">I", 0)
+        + tail
+    )
+
+
+@pytest.mark.parametrize("damage", ["header", "pointer-out-of-range", "outgrows-app1"])
+def test_jpeg_whose_exif_neither_parser_carries_rotates_with_a_warning(
+    tmp_path, caplog, damage
+):
+    """Wrong if the rotate fails, or replaces the block's tags with the
+    orientation alone without a warning."""
+    path = tmp_path / "photo.jpg"
+    _tile().save(path, "JPEG", quality=95, exif=_exif_neither_parser_carries(damage))
+
+    with caplog.at_level(logging.WARNING, logger=write_orientation.__module__):
+        write_orientation(path, 6)
+
+    assert read_orientation(path) == 6
+    assert "orientation alone" in caplog.text
+
+
 def test_jpeg_embedded_thumbnail_is_dropped(tmp_path):
     """An EXIF thumbnail is a stale unrotated copy some viewers prefer."""
     path = tmp_path / "thumbed.jpg"
@@ -290,6 +378,27 @@ def test_png_rotate_keeps_comfyui_prompt_and_workflow(png_with_comfy_metadata):
     with Image.open(png_with_comfy_metadata) as handle:
         assert handle.info.get("parameters") == COMFY_PROMPT
         assert handle.info.get("workflow") == COMFY_WORKFLOW
+
+
+def test_png_rotate_keeps_its_other_exif_tags(tmp_path):
+    """Camera model and capture date must survive, as in a JPEG; the date
+    dates the picture."""
+    path = tmp_path / "camera.png"
+    exif = Image.Exif()
+    exif[0x0110] = "PixlCam 9000"
+    exif.get_ifd(ExifTags.IFD.Exif)[ExifTags.Base.DateTimeOriginal] = (
+        "2026:03:15 14:32:04"
+    )
+    _tile().save(path, "PNG", exif=exif)
+    dated = ImageUtils.extract_created_at_from_metadata(path.read_bytes())
+    assert dated is not None
+
+    write_orientation(path, 6)
+
+    with Image.open(path) as handle:
+        assert handle.getexif().get(0x0110) == "PixlCam 9000"
+    assert ImageUtils.extract_created_at_from_metadata(path.read_bytes()) == dated
+    assert read_orientation(path) == 6
 
 
 def test_png_exif_chunk_precedes_the_pixel_data(png_with_comfy_metadata):
@@ -515,6 +624,7 @@ def test_a_failed_write_leaves_the_original_intact_and_no_temp_file(tmp_path):
         ("A.JPG", True),
         ("a.png", True),
         ("a.PNG", True),
+        ("a.mpo", True),
         ("a.webp", False),
         ("a.tif", False),
         ("a.tiff", False),
@@ -562,6 +672,17 @@ def test_a_tiff_opens_upright_whatever_the_case_of_its_format(image_format):
 # ---------------------------------------------------------------------------
 # Import records the orientation, rather than leaving it to the backfill
 # ---------------------------------------------------------------------------
+
+
+def test_a_jpeg_with_a_second_image_imports_as_a_jpeg(tmp_path):
+    """An iPhone portrait: Pillow names it MPO, which no other program reads."""
+    picture = ImageUtils.create_picture_from_bytes(
+        str(tmp_path), two_image_jpeg(), original_file_name="IMG_0001.JPG"
+    )
+
+    assert picture.format == "JPEG"
+    assert picture.file_path.endswith(".jpeg")
+    assert ImageUtils.frame_count(str(tmp_path / picture.file_path)) == 1
 
 
 @pytest.mark.parametrize("stored,expected", [(None, 1), (1, 1), (6, 6), (8, 8)])
@@ -758,6 +879,28 @@ def test_exif_that_does_not_parse_is_dropped_whatever_read_it_first(caplog, cont
 
 
 @pytest.mark.parametrize(
+    "damage", ["header", "does-not-write-back", "offset-too-large"]
+)
+def test_a_png_whose_exif_does_not_parse_or_write_back_still_rotates(tmp_path, damage):
+    """The rotate edits the PNG's own block, which raises for such a one."""
+    path = tmp_path / "picture.png"
+    if damage == "header":
+        path.write_bytes(_png_whose_exif_does_not_parse(damage))
+    elif damage == "does-not-write-back":
+        exif = exif_that_does_not_write_back(1)
+        Image.new("RGB", (80, 60)).save(path, "PNG", exif=exif)
+    else:
+        # The Exif sub-IFD pointer, a LONG8, holds an offset too large to seek to.
+        block = b"II*\x00\x08\x00\x00\x00\x01\x00"
+        block += struct.pack("<HHIIIQ", 0x8769, 16, 1, 26, 0, 2**64 - 1)
+        Image.new("RGB", (80, 60)).save(path, "PNG", exif=block)
+
+    write_orientation(path, 6)
+
+    assert read_orientation(path) == 6
+
+
+@pytest.mark.parametrize(
     "container, orientation",
     [("JPEG", 6), ("JPEG", 6.0), ("PNG", 6)],
     ids=["jpeg", "jpeg-float-orientation", "png-raw-profile"],
@@ -784,3 +927,83 @@ def test_a_picture_whose_exif_does_not_write_back_loads_turned(
     bgr, _ = ImageUtils.load_image_bgr_reduced(str(path), 40)
     assert bgr is not None
     assert bgr.shape[:2] == (40, 30)
+
+
+# ---------------------------------------------------------------------------
+# 16-bit grey pictures load as value / 256, not clipped to white
+# ---------------------------------------------------------------------------
+
+# 40000 / 256 = 156.25, the value cv2 gives for the same file.
+GREY16_VALUE = 40000
+GREY16_EXPECTED = GREY16_VALUE // 256
+
+_GREY16_FILES = {"png": "grey16.png", "tiff": "grey16.tiff", "tiff_be": "grey16be.tiff"}
+
+
+@pytest.fixture(params=sorted(_GREY16_FILES))
+def grey16_path(request, tmp_path):
+    """A uniform 16-bit grey picture: PNG, TIFF or big-endian TIFF."""
+    kind = request.param
+    path = str(tmp_path / _GREY16_FILES[kind])
+    size = (64, 48)
+    if kind == "tiff_be":
+        raw = GREY16_VALUE.to_bytes(2, "big") * (size[0] * size[1])
+        Image.frombytes("I;16B", size, raw).save(path, "TIFF")
+    else:
+        Image.new("I;16", size, GREY16_VALUE).save(path)
+    return path
+
+
+def test_render_thumbnail_scales_16_bit_grey(grey16_path):
+    with Image.open(grey16_path) as img:
+        assert img.mode.startswith("I;16")
+        thumbnail_bytes, _w, _h, _crop = ImageUtils.render_thumbnail(img)
+    with Image.open(io.BytesIO(thumbnail_bytes)) as im:
+        got = np.asarray(im.convert("L")).astype(float)
+    assert abs(got.mean() - GREY16_EXPECTED) <= 1
+
+
+@pytest.mark.parametrize(
+    "load",
+    [
+        ImageUtils.load_image_or_video,
+        lambda p: ImageUtils.load_image_reduced(p, 32),
+        lambda p: ImageUtils.load_image_bgr_reduced(p, 32)[0],
+    ],
+    ids=["load_image_or_video", "load_image_reduced", "load_image_bgr_reduced"],
+)
+def test_shared_loaders_scale_16_bit_grey(grey16_path, load):
+    arr = load(grey16_path)
+    assert arr is not None and arr.dtype == np.uint8
+    assert abs(float(arr.mean()) - GREY16_EXPECTED) <= 1
+
+
+def test_8_bit_pictures_are_unchanged(tmp_path):
+    grey_path = str(tmp_path / "grey8.png")
+    Image.new("L", (64, 48), 156).save(grey_path)
+    rgb_path = str(tmp_path / "rgb8.png")
+    Image.new("RGB", (64, 48), (120, 60, 200)).save(rgb_path)
+
+    with Image.open(grey_path) as img:
+        thumbnail_bytes, _w, _h, _crop = ImageUtils.render_thumbnail(img)
+    with Image.open(io.BytesIO(thumbnail_bytes)) as im:
+        assert abs(float(np.asarray(im.convert("L")).mean()) - 156) <= 1
+    assert abs(float(ImageUtils.load_image_or_video(grey_path).mean()) - 156) <= 1
+    rgb = ImageUtils.load_image_or_video(rgb_path)
+    assert tuple(rgb[0, 0]) == (120, 60, 200)
+
+
+@pytest.mark.parametrize("mode", ["I;16", "I;16L", "I;16B"])
+def test_eight_bit_scales_every_16_bit_grey_mode(mode):
+    values = np.array([[0, 255, 256, GREY16_VALUE, 65535]], dtype=np.uint16)
+    order = ">u2" if mode == "I;16B" else "<u2"
+    img = Image.frombytes(mode, (5, 1), values.astype(order).tobytes())
+    out = eight_bit(img)
+    assert out.mode == "L"
+    assert np.asarray(out).tolist() == [[0, 0, 1, GREY16_EXPECTED, 255]]
+
+
+@pytest.mark.parametrize("mode", ["1", "L", "LA", "P", "RGB", "RGBA", "I", "F"])
+def test_eight_bit_returns_other_modes_untouched(mode):
+    img = Image.new(mode, (4, 4))
+    assert eight_bit(img) is img

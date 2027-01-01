@@ -91,6 +91,24 @@ def test_stop_while_finder_is_working_skips_submission():
     assert planner.inflight_count("TestFinder") == 0
 
 
+def test_a_stop_ends_the_cycle_before_the_next_finder():
+    """stop() waits for the running cycle, so the finders still to come must not
+    each run their query first."""
+    asked = []
+    first, second = _IdleFinder("First"), _IdleFinder("Second")
+    planner = WorkPlanner(task_runner=_NullRunner(), task_finders=[first, second])
+
+    def stop_meanwhile():
+        asked.append("First")
+        planner._stop.set()
+
+    first.find_task = stop_meanwhile
+    second.find_task = lambda: asked.append("Second")
+
+    assert planner._run_finders_once() is False
+    assert asked == ["First"]
+
+
 def test_runner_stop_race_is_quiet_during_planner_shutdown():
     finder = _OneShotFinder()
     planner = None
@@ -203,9 +221,9 @@ def test_planner_thread_survives_concurrent_finder_mutation(caplog):
     deaths = []
     real_run = planner._run
 
-    def watched_run():
+    def watched_run(previous=None):
         try:
-            real_run()
+            real_run(previous)
         except BaseException as exc:  # noqa: BLE001 - the point of the test
             deaths.append(exc)
             raise
@@ -312,17 +330,46 @@ def test_restart_after_a_slow_stop_leaves_the_planner_alive():
         _stopped(planner)
 
 
-def test_start_refuses_to_run_two_loops_over_a_wedged_thread():
-    """A finder that never returns must fail loudly, not double-schedule."""
-    wedged = _IdleFinder("Wedged", find_delay_s=30.0)
-    planner = WorkPlanner(task_runner=_NullRunner(), task_finders=[wedged])
-    planner.STOP_JOIN_TIMEOUT_S = 0.2
+def test_restart_over_a_blocked_thread_never_runs_two_loops(caplog):
+    """A second loop beside a blocked one would submit work twice. A start()
+    that gave up instead would leave background work off until the app
+    restarts, so the work goes on as soon as the blocked finder returns."""
+    blocked = _IdleFinder("Blocked", find_delay_s=30.0)
+    entered = threading.Semaphore(0)
+    inside, most_inside = [], []
+    wait_in_finder = blocked.find_task
+
+    def find_task():
+        inside.append(None)
+        most_inside.append(len(inside))
+        entered.release()
+        try:
+            return wait_in_finder()
+        finally:
+            inside.pop()
+
+    blocked.find_task = find_task
+    planner = WorkPlanner(task_runner=_NullRunner(), task_finders=[blocked])
+    planner.MAX_INTERVAL_S = planner.MIN_INTERVAL_S
+    planner.RESTART_WARN_S = 0.1
     planner.start()
     try:
-        time.sleep(0.05)
-        planner.stop()
-        with pytest.raises(RuntimeError, match="cannot restart"):
-            planner.start()
+        assert entered.acquire(timeout=5)
+        assert planner.stop(timeout_s=0.1) is False
+        planner.start()
+        assert "still busy" in caplog.text
+        deadline = time.monotonic() + 5
+        while "busy with: Blocked" not in caplog.text and time.monotonic() < deadline:
+            time.sleep(0.01)
+        assert "busy with: Blocked" in caplog.text, "nothing says the planner waits"
+        assert not entered.acquire(timeout=0.3), "a second loop asked the finder"
+
+        blocked._release.set()
+        for _ in range(3):
+            assert entered.acquire(timeout=5), "the planner did not go on"
+        assert max(most_inside) == 1
+        assert planner.stop(timeout_s=5) is True
+        assert not planner.is_running()
     finally:
         _stopped(planner)
 
@@ -458,7 +505,7 @@ def test_detach_finders_raises_naming_a_finder_whose_turn_does_not_end():
     planner = WorkPlanner(
         task_runner=_NullRunner(), task_finders={TaskType.TAGGER: finder}
     )
-    planner.STOP_JOIN_TIMEOUT_S = 0.2
+    planner.DETACH_WAIT_S = 0.2
     raised = []
 
     def detach():
@@ -753,6 +800,33 @@ def test_a_detach_during_submit_returns_once_the_task_is_queued():
     finally:
         let_submit.set()
         runner.stop()
+
+
+def test_a_detach_waits_out_a_submit_slower_than_the_stop_join():
+    """A ``submit()`` that waits out a model load is not a stuck planner.
+
+    ``TagTask.on_queued()`` waits inside ``submit()`` for the tagger, which can
+    wait behind a captioner load. A detach that gave up after the stop join
+    failed the test fixtures that quiesce a server (#3802)."""
+    finder = _ClaimingFinder([4, 5])
+    in_submit = threading.Event()
+
+    class _SlowRunner:
+        def submit(self, task):
+            in_submit.set()
+            time.sleep(0.5)
+            return task.id
+
+    planner = WorkPlanner(
+        task_runner=_SlowRunner(), task_finders={TaskType.TAGGER: finder}
+    )
+    planner.STOP_JOIN_TIMEOUT_S = 0.1
+    cycle = threading.Thread(target=planner._run_finders_once, daemon=True)
+    cycle.start()
+    assert in_submit.wait(10)
+
+    assert planner.detach_finders([TaskType.TAGGER]) == {"ClaimingFinder"}
+    cycle.join(10)
 
 
 def test_a_failed_submit_releases_the_claims():

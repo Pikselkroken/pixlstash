@@ -19,9 +19,16 @@ from pixlstash.utils.library_roots import (
     library_folders,
     overlapping_folder,
 )
-from pixlstash.utils.media_files import SUPPORTED_IMAGE_EXTS
+from pixlstash.utils.media_files import (
+    SUPPORTED_IMAGE_EXTS,
+    is_storable_name,
+    warn_unstorable,
+)
 from pixlstash.utils.path_utils import LibraryRootsUnavailable
-from pixlstash.utils.reference_folder_validator import resolve_and_validate_folder_path
+from pixlstash.utils.reference_folder_validator import (
+    folder_unreadable,
+    resolve_and_validate_folder_path,
+)
 
 from .base_task_finder import BaseTaskFinder
 from .watch_folder_import_task import WatchFolderImportTask
@@ -51,25 +58,6 @@ def watch_folder_missing(folder: str) -> bool:
     except OSError as exc:
         logger.debug("Watch folder %s reads as missing: %s", folder, exc)
         return True
-
-
-def _watch_folder_unreadable(resolved: str) -> bool:
-    """Whether the server may not list or enter the folder at *resolved*.
-
-    The folder is opened for listing rather than asked about with
-    ``os.access``: on Windows that reads only the read-only flag, not the
-    folder's access list, and on macOS it does not see a privacy (TCC) denial.
-    ``os.X_OK`` still applies: a folder the server may list but not enter
-    (POSIX ``r`` without ``x``) lists its names, but none of its files can be
-    opened.
-    """
-    try:
-        with os.scandir(resolved):
-            pass
-    except OSError as exc:
-        logger.debug("Watch folder %s cannot be listed: %s", resolved, exc)
-        return True
-    return not os.access(resolved, os.X_OK)
 
 
 def watch_folder_overlap_roots(vault) -> tuple[list[str], tuple[str, ...]] | None:
@@ -113,7 +101,7 @@ def watch_folder_refusal(
         gives them for the path rules.
     """
     resolved, refusal = resolve_and_validate_folder_path(entry.folder)
-    if refusal is None and _watch_folder_unreadable(resolved):
+    if refusal is None and folder_unreadable(resolved):
         refusal = UNREADABLE_WATCH_FOLDER_DETAIL
     if refusal is not None or overlap_roots is None:
         return resolved, refusal
@@ -201,6 +189,9 @@ class MissingWatchFolderImportFinder(BaseTaskFinder):
         # Folder id -> the folders in it the last scan could not list, so the
         # same set is reported once. Only the WorkPlanner thread uses it.
         self._unlisted_by_folder: dict[int, frozenset[str]] = {}
+        # Folder id -> the entries left out for a name that cannot be stored,
+        # reported once like the unlisted folders above.
+        self._unstorable_by_folder: dict[int, frozenset[str]] = {}
 
     def finder_name(self) -> str:
         return "MissingWatchFolderImportFinder"
@@ -239,6 +230,8 @@ class MissingWatchFolderImportFinder(BaseTaskFinder):
         self._refused_by_folder = {}
         unlisted_before = self._unlisted_by_folder
         self._unlisted_by_folder = {}
+        unstorable_before = self._unstorable_by_folder
+        self._unstorable_by_folder = {}
         # Read when the first folder needs them, then kept for the pass.
         overlap_roots = None
         if self._vault is not None:
@@ -283,8 +276,20 @@ class MissingWatchFolderImportFinder(BaseTaskFinder):
             # os.walk skips a folder it cannot list without a word; collect
             # them so the owner learns why its files are not imported.
             unlisted: list[OSError] = []
-            for root, _, files in os.walk(resolved, onerror=unlisted.append):
+            # A name that is not UTF-8 cannot be stored, so it is left out, as
+            # walk_storable does for the other walks (not used here: it logs on
+            # every pass, and the planner runs this one over and over).
+            unstorable: list[str] = []
+            for root, dirs, files in os.walk(resolved, onerror=unlisted.append):
+                unstorable += [
+                    os.path.join(root, n)
+                    for n in dirs + files
+                    if not is_storable_name(n)
+                ]
+                dirs[:] = [n for n in dirs if is_storable_name(n)]
                 for file_name in files:
+                    if not is_storable_name(file_name):
+                        continue
                     file_path = os.path.join(root, file_name)
                     if not self._is_supported_file(file_path):
                         continue
@@ -317,6 +322,11 @@ class MissingWatchFolderImportFinder(BaseTaskFinder):
                         "; ".join(str(error) for error in unlisted),
                     )
                 self._unlisted_by_folder[int(entry.id)] = names
+            if unstorable:
+                names = frozenset(unstorable)
+                if unstorable_before.get(int(entry.id)) != names:
+                    warn_unstorable(folder, unstorable)
+                self._unstorable_by_folder[int(entry.id)] = names
 
             last_checked_updates[int(entry.id)] = now_ts
 

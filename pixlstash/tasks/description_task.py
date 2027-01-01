@@ -11,6 +11,7 @@ from pixlstash.db_models import Picture
 from pixlstash.inference.workflows.description import DescriptionWorkflow
 from pixlstash.pixl_logging import get_logger
 from pixlstash.services.set_lock_service import locked_picture_ids
+from pixlstash.tagger_plugins.registry import plugin_allows_cpu_spillover
 from pixlstash.tasks.base_task import BaseTask, QueueType, TaskPriority
 from pixlstash.utils.image_processing.image_utils import ImageUtils
 from pixlstash.utils.vram_utils import is_vram_oom
@@ -44,6 +45,7 @@ class DescriptionTask(BaseTask):
         pictures: list[Picture],
         engine_override: str | None = None,
         interactive: bool = False,
+        captioner: str | None = None,
     ):
         picture_ids = [pic.id for pic in (pictures or []) if getattr(pic, "id", None)]
         super().__init__(
@@ -59,6 +61,9 @@ class DescriptionTask(BaseTask):
         self._cpu_spillover_enabled = False
         self._engine_override = engine_override
         self._interactive = interactive
+        # The captioner the batch counts for: the one it was handed out for,
+        # then, once it starts, the one the workflow runs.
+        self.captioner = captioner
 
     @property
     def priority(self) -> TaskPriority:
@@ -69,7 +74,12 @@ class DescriptionTask(BaseTask):
         return QueueType.GPU
 
     def allow_cpu_spillover(self) -> bool:
-        return True
+        plugin_name = self._engine_override
+        if plugin_name is None:
+            plugin_name = self._workflow.tagger_settings.get(
+                "active_description_plugin", "florence2"
+            )
+        return plugin_allows_cpu_spillover(plugin_name, self._workflow.tagger_settings)
 
     def enable_cpu_spillover(self) -> None:
         self._cpu_spillover_enabled = True
@@ -214,14 +224,23 @@ class DescriptionTask(BaseTask):
             cpu_spillover_engine = self._acquire_cpu_spillover_engine(
                 self._db.image_root, self._workflow.tagger_settings
             )
-            active_workflow = cpu_spillover_engine.description_workflow
+            # Built for this batch: the engine is shared, also with a batch of
+            # the library that was open before.
+            active_workflow = DescriptionWorkflow(
+                cpu_spillover_engine, self._db.image_root
+            )
+        if self._engine_override is None:
+            # The active captioner can change while the task waits.
+            self.captioner = active_workflow.tagger_settings.get(
+                "active_description_plugin", "florence2"
+            )
 
         descriptions_generated = []
         try:
             # The event is the task's own, not the workflow's: with CPU
-            # spillover the batch runs on a workflow object built fresh on
-            # access (InferenceEngine.description_workflow), so a cancel stored
-            # on the workflow would be set on something nobody is running.
+            # spillover the batch runs on a workflow object built fresh for the
+            # batch, so a cancel stored on the workflow would be set on
+            # something nobody is running.
             batch_results = active_workflow.generate_batch(
                 pictures,
                 engine_override=self._engine_override,
@@ -248,7 +267,10 @@ class DescriptionTask(BaseTask):
                 exc,
                 traceback.format_exc(),
             )
-            batch_results = None
+            # The exception says nothing about these pictures (a captioner
+            # that did not load, a driver error), so nothing is written:
+            # blanking them would exclude them from captioning for good.
+            raise
         finally:
             if cpu_spillover_engine is not None:
                 with self._cpu_spillover_lock:

@@ -453,9 +453,16 @@ class TestFalsePositiveTraps:
 
 
 class TestSaveImageDetection:
-    def test_reports_a_graph_that_writes_an_image(self):
-        graph = {"9": {"class_type": "SaveImage", "inputs": {}}}
-        assert preflight_prompt(graph, {"SaveImage": {}})["has_save_image"] is True
+    @pytest.mark.parametrize("saver", ["SaveImage", "SaveImageAdvanced"])
+    def test_reports_a_graph_that_writes_an_image(self, saver):
+        graph = {"9": {"class_type": saver, "inputs": {}}}
+        assert preflight_prompt(graph, {saver: {}})["has_save_image"] is True
+
+    def test_a_saver_that_reports_no_file_does_not_count(self):
+        # It sends its picture over the websocket: nothing is in the history.
+        graph = {"9": {"class_type": "SaveImageWebsocket", "inputs": {}}}
+        info = {"SaveImageWebsocket": {}}
+        assert preflight_prompt(graph, info)["has_save_image"] is False
 
     def test_reports_a_graph_saved_by_the_pixlstash_node(self):
         # The PixlStash saver uploads into the vault itself instead of writing
@@ -523,6 +530,35 @@ class TestDetectSeedTargets:
         graph = {"3": {"class_type": "KSampler", "inputs": {"seed": 7, "steps": 20}}}
         targets = detect_seed_targets(graph, self.OBJECT_INFO)
         assert [(t["node_id"], t["field"]) for t in targets] == [("3", "seed")]
+
+    def test_a_pack_seed_without_the_flag_is_found_by_its_name(self):
+        # Impact's FaceDetailer and rgthree's Seed declare a bare INT, and
+        # ComfyUI's editor re-rolls them for being called `seed`.
+        info = {
+            **self.OBJECT_INFO,
+            "FaceDetailer": {
+                "input": {"required": {"seed": ["INT", {"max": 2**64 - 1}]}}
+            },
+            "Seed (rgthree)": {
+                "input": {"required": {"seed": ["INT", {"max": 1125899906842624}]}}
+            },
+            "Fixed Noise": {
+                "input": {
+                    "required": {"seed": ["INT", {"control_after_generate": False}]}
+                }
+            },
+        }
+        graph = {
+            "3": {"class_type": "KSampler", "inputs": {"seed": ["9", 0], "steps": 20}},
+            "4": {"class_type": "FaceDetailer", "inputs": {"seed": 7}},
+            "5": {"class_type": "Fixed Noise", "inputs": {"seed": 7}},
+            "9": {"class_type": "Seed (rgthree)", "inputs": {"seed": -1}},
+        }
+        targets = detect_seed_targets(graph, info)
+        assert [(t["node_id"], t["field"]) for t in targets] == [
+            ("4", "seed"),
+            ("9", "seed"),
+        ]
 
     def test_a_plain_int_input_is_not_a_seed(self):
         graph = {"3": {"class_type": "KSampler", "inputs": {"steps": 20}}}
@@ -3292,7 +3328,7 @@ def test_object_info_requests_arriving_together_share_one_get(monkeypatch):
         status_code = 200
         text = json.dumps({"KSampler": {"input": {}}})
 
-    def slow_get(url, timeout=None):
+    def slow_get(url, timeout=None, allow_redirects=True, proxies=None):
         asked.append(url)
         release.wait(5)
         return Answer()
@@ -3336,7 +3372,7 @@ def test_an_object_info_timeout_is_not_said_as_unreachable(monkeypatch, failure,
     """A ComfyUI that accepted the connection and never answered is running:
     telling the owner it could not be reached sends them to the wrong fix."""
 
-    def failing_get(url, timeout=None):
+    def failing_get(url, timeout=None, allow_redirects=True, proxies=None):
         raise failure
 
     monkeypatch.setattr(
@@ -3354,7 +3390,7 @@ def test_a_shutdown_signal_in_the_shared_get_reaches_waiters_as_a_failure(
 
     release = threading.Event()
 
-    def interrupted_get(url, timeout=None):
+    def interrupted_get(url, timeout=None, allow_redirects=True, proxies=None):
         release.wait(5)
         raise KeyboardInterrupt
 

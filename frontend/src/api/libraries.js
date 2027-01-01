@@ -65,7 +65,20 @@ export async function setActiveLibrary(uuid) {
 }
 
 /**
- * Take the open library down to the last release (dev and rc builds only).
+ * The release `downgradeActiveLibrary` takes the library down to, or "" when
+ * this version has none. Read from `GET /version`, which is outside `/api/v1`.
+ *
+ * @returns {Promise<string>}
+ */
+export async function fetchDowngradeTarget() {
+  const response = await fetch("/version");
+  if (!response.ok) return "";
+  const data = await response.json();
+  return typeof data?.downgrade_to === "string" ? data.downgrade_to : "";
+}
+
+/**
+ * Take the open library down to 2.0.4 (every build after it).
  *
  * The server closes the library and keeps it closed until it stops: opening it
  * again here would upgrade it again. A 409 means nothing changed.
@@ -157,11 +170,38 @@ export async function discardLibrary(uuid) {
  * The folders of the library root that pictures are filed in, for the Media
  * sidebar's Folders tree (#2458). Owner only.
  *
+ * @param {{changed?: boolean}} [options] - `changed` to also read when a
+ *   picture in each folder last changed.
  * @returns {Promise<{folders: Array<{path: string, name: string, kind: string,
- *   entity_id: number|null, project_id: number|null, count: number}>}>}
+ *   entity_id: number|null, project_id: number|null, count: number,
+ *   changed_at: number|null}>}>}
  */
-export async function listLibraryFolders() {
-  return unwrap(apiClient.get("/library/folders"));
+export async function listLibraryFolders({ changed = false } = {}) {
+  return unwrap(
+    apiClient.get("/library/folders", changed ? { params: { changed } } : undefined),
+  );
+}
+
+/**
+ * When a picture of each person and set last changed, for the Media sidebar's
+ * Recently changed order. Owner only.
+ *
+ * @returns {Promise<{characters: Object<string, number>,
+ *   sets: Object<string, number>}>} Unix seconds by id.
+ */
+export async function listLibraryChanges() {
+  return unwrap(apiClient.get("/library/changes"));
+}
+
+/**
+ * The pictures filed in one Folders-tree folder and below it (#3831): the
+ * pictures its count counts. Owner only.
+ *
+ * @param {string} path - a `path` from `listLibraryFolders`.
+ * @returns {Promise<{picture_ids: number[]}>}
+ */
+export async function listLibraryFolderPictures(path) {
+  return unwrap(apiClient.get("/library/folders/pictures", { params: { path } }));
 }
 
 /**

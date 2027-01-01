@@ -457,6 +457,16 @@ export function usePaintSelection({ pictureId, dims }) {
     commit({ tool: "invert" });
   }
 
+  /** Puts a saved selection document back as the mark (the body area's Edit area). */
+  function loadSelection(doc) {
+    steps.value = Array.isArray(doc?.steps) ? [...doc.steps] : [];
+    undone.value = [];
+    refineSet = true;
+    for (const key of ["grow", "feather", "fill_holes"]) {
+      refine[key] = Number(doc?.refine?.[key] ?? 0);
+    }
+  }
+
   function undo() {
     if (!steps.value.length) return;
     undone.value = [...undone.value, steps.value[steps.value.length - 1]];
@@ -475,6 +485,47 @@ export function usePaintSelection({ pictureId, dims }) {
     draft.value = null;
     showMask.value = false;
     clearExtension();
+  }
+
+  /**
+   * The Edit work not yet applied, as JSON: the tool in hand, the selection
+   * with its undo, the crop frame and the extension. The detached Lightbox
+   * keeps it over a reload onto a new listing. A gesture still in progress
+   * is not in it.
+   */
+  function draftState() {
+    return {
+      tool: tool.value,
+      mode: mode.value,
+      brushSize: brushSize.value,
+      tolerance: tolerance.value,
+      steps: steps.value,
+      undone: undone.value,
+      refine: { ...refine },
+      refineSet,
+      cropBox: cropBox.value,
+      extension: { ...extension },
+      showMask: showMask.value,
+    };
+  }
+
+  /** Puts back what `draftState` gave, on the picture it was taken on. */
+  function restoreDraft(state) {
+    if (!state) return;
+    // The tool first: taking Extend up drops a selection set before it.
+    tool.value = state.tool ?? null;
+    mode.value = state.mode ?? "new";
+    brushSize.value = Number(state.brushSize ?? brushSize.value);
+    tolerance.value = Number(state.tolerance ?? tolerance.value);
+    steps.value = Array.isArray(state.steps) ? [...state.steps] : [];
+    undone.value = Array.isArray(state.undone) ? [...state.undone] : [];
+    refineSet = Boolean(state.refineSet);
+    Object.assign(refine, state.refine);
+    cropBox.value = Array.isArray(state.cropBox) ? [...state.cropBox] : null;
+    // As it was, not through `setExtension`: the sides were already held to
+    // this picture, whose size may not be known yet.
+    Object.assign(extension, state.extension);
+    showMask.value = Boolean(state.showMask);
   }
 
   // Taking Extend up drops the selection (the key sets `tool` directly, so
@@ -620,10 +671,13 @@ export function usePaintSelection({ pictureId, dims }) {
     setExtension,
     setExtendFeather,
     clearExtension,
+    loadSelection,
     toggleMask,
     invert,
     undo,
     redo,
     clear,
+    draftState,
+    restoreDraft,
   };
 }

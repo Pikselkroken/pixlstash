@@ -41,10 +41,17 @@ class WorkPlanner:
     MIN_INTERVAL_S = 0.05
     MAX_INTERVAL_S = 10.0
     BACKOFF_FACTOR = 1.8
-    # How long stop() waits for the loop thread, how long start() waits for a
-    # previous thread that is still winding down, and how long detach_finders()
-    # waits for a find_task() of a finder it removes.
+    # How long stop() waits for the loop thread unless its caller says otherwise.
     STOP_JOIN_TIMEOUT_S = 5.0
+    # How long detach_finders() waits for a find_task() of a finder it
+    # removes, or the submit() of a task one found. Longer than the join,
+    # because submit() can wait out a model load: TagTask.on_queued() waits
+    # for the tagger, which waits for the engine's model lock while another
+    # task loads the captioner. That took 15-20 s on a CPU CI runner (#3802).
+    DETACH_WAIT_S = 60.0
+    # How long a restarted loop waits for the thread before it until the log
+    # says so. It goes on waiting, and is_running() is True all that time.
+    RESTART_WARN_S = 60.0
 
     @staticmethod
     def work_finders(
@@ -58,6 +65,8 @@ class WorkPlanner:
         reference_folder_mount_points=None,
         *,
         library_picture_path,
+        open_picture=None,
+        own_folders=None,
     ):
         from pixlstash.tasks import TaskType
         from pixlstash.tasks.missing_description_finder import MissingDescriptionFinder
@@ -124,6 +133,8 @@ class WorkPlanner:
             path_mapper=effective_path_mapper,
             image_root=image_root,
             revoke_removed=revoke_share_links,
+            open_picture=open_picture,
+            own_folders=own_folders,
         )
 
         return {
@@ -188,6 +199,7 @@ class WorkPlanner:
                 revoke_removed=revoke_share_links,
                 reference_folder_roots=reference_folder_roots,
                 reference_folder_mount_points=reference_folder_mount_points,
+                path_mapper=effective_path_mapper,
             ),
             TaskType.SNAPSHOT_IDENTITY_SCRUB: MissingSnapshotIdentityScrubFinder(
                 database=database,
@@ -208,6 +220,7 @@ class WorkPlanner:
                 database=database,
                 resolve_source=library_picture_path,
                 notifier=notifier,
+                open_picture=open_picture,
             ),
             TaskType.PIXEL_SHA: MissingPixelShaFinder(
                 database=database,
@@ -295,46 +308,54 @@ class WorkPlanner:
         self._lifecycle_lock = threading.RLock()
 
     def start(self):
+        """Start the loop, also when an earlier stop() did not see it end.
+
+        That stop() gave up waiting on a thread inside a finder or a submit().
+        The new thread waits for it before its first cycle, so two loops never
+        run at once. If the old thread does not notice the stop before it is
+        cleared here, it simply goes on as the loop.
+        """
         with self._lifecycle_lock:
             previous = self._thread
             if previous is not None and previous.is_alive():
                 if not self._stop.is_set():
                     return
-                # A thread that is alive with _stop set is winding down from an
-                # earlier stop() whose bounded join expired. Returning here
-                # would leave _stop set and, once that thread notices it and
-                # exits, the planner permanently dead with is_running() having
-                # answered True at the moment it was asked. Wait it out instead.
-                logger.info(
-                    "WorkPlanner start() found the previous thread still "
-                    "shutting down; waiting for it before restarting."
+                logger.warning(
+                    "WorkPlanner restarts while its previous thread is still "
+                    "busy; background work goes on once that thread is free."
                 )
-                previous.join(timeout=self.STOP_JOIN_TIMEOUT_S)
-                if previous.is_alive():
-                    raise RuntimeError(
-                        "WorkPlanner cannot restart: the previous loop thread "
-                        f"is still alive {self.STOP_JOIN_TIMEOUT_S}s after "
-                        "stop(). A finder is blocked; starting a second loop "
-                        "would double-submit work."
-                    )
             self._stop.clear()
             self._wake.clear()
             self._thread = threading.Thread(
-                target=self._run, name="WorkPlanner", daemon=True
+                target=self._run, args=(previous,), name="WorkPlanner", daemon=True
             )
             self._thread.start()
         with self._lock:
             finder_count = len(self._task_finders)
         logger.debug("WorkPlanner started with %s finders.", finder_count)
 
-    def stop(self):
+    def stop(self, timeout_s: float | None = None) -> bool:
+        """Stop the loop and wait for its thread to end.
+
+        Args:
+            timeout_s: Seconds to wait; ``STOP_JOIN_TIMEOUT_S`` when omitted.
+
+        Returns:
+            True when the thread has ended. False when it is still inside a
+            finder or a ``submit()``: a task it is handing over can then still
+            reach the runner.
+        """
+        if timeout_s is None:
+            timeout_s = self.STOP_JOIN_TIMEOUT_S
         with self._lifecycle_lock:
             self._stop.set()
             self._wake.set()
             if self._thread is not None:
-                self._thread.join(timeout=self.STOP_JOIN_TIMEOUT_S)
+                self._thread.join(timeout=timeout_s)
                 if self._thread.is_alive():
-                    logger.warning("WorkPlanner did not stop within timeout.")
+                    logger.warning("WorkPlanner did not stop within %.1f s.", timeout_s)
+                    return False
+            return True
 
     def is_running(self) -> bool:
         return self._thread is not None and self._thread.is_alive()
@@ -367,8 +388,9 @@ class WorkPlanner:
         so the dependent finder blocked for ever anyway.
 
         Raises:
-            RuntimeError: A `find_task()` of theirs is still running
-                `STOP_JOIN_TIMEOUT_S` later. The finders stay detached.
+            RuntimeError: A `find_task()` of theirs, or the `submit()` of a
+                task one of them found, is still running `DETACH_WAIT_S`
+                later. The finders stay detached.
         """
         removed = set()
         with self._lock:
@@ -388,13 +410,14 @@ class WorkPlanner:
             # could read what the caller changes once this returns.
             if not self._finding_done.wait_for(
                 lambda: not removed.intersection(self._finding),
-                timeout=self.STOP_JOIN_TIMEOUT_S,
+                timeout=self.DETACH_WAIT_S,
             ):
                 searching = ", ".join(sorted(removed.intersection(self._finding)))
                 raise RuntimeError(
-                    f"WorkPlanner detached {searching}, but its find_task() is "
-                    f"still running {self.STOP_JOIN_TIMEOUT_S}s later. A finder "
-                    "is blocked."
+                    f"WorkPlanner detached {searching}, but its find_task(), "
+                    "or the submit() of a task it found, is still running "
+                    f"{self.DETACH_WAIT_S}s later. A finder or the task "
+                    "runner is blocked."
                 )
         return removed
 
@@ -494,7 +517,20 @@ class WorkPlanner:
                     self._notify_all_tasks_complete(finder, finder_name)
         self._wake.set()
 
-    def _run(self):
+    def _run(self, previous: threading.Thread | None = None):
+        if previous is not None:
+            previous.join(timeout=self.RESTART_WARN_S)
+            if previous.is_alive():
+                with self._lock:
+                    busy_with = ", ".join(self._finding) or "no finder"
+                logger.warning(
+                    "WorkPlanner still waits for its previous thread after %.0f s "
+                    "(busy with: %s). No background work is planned until that "
+                    "thread ends.",
+                    self.RESTART_WARN_S,
+                    busy_with,
+                )
+                previous.join()
         while not self._stop.is_set():
             held_for = self._held_for()
             if held_for > 0:
@@ -609,6 +645,9 @@ class WorkPlanner:
         # cycles.  Previously, a single submit + return True meant inflight
         # was always 1 regardless of max_inflight.
         while True:
+            # A query can take seconds, and stop() waits for the cycle to end.
+            if self._stop.is_set():
+                raise _PlannerStopping
             with self._lock:
                 inflight_count = int(self._inflight_by_finder.get(finder_name, 0))
                 # The cycle walks a snapshot, which still holds a finder that
@@ -673,17 +712,18 @@ class WorkPlanner:
             if detached:
                 self._release_unsubmitted(finder, task, "its finder was detached")
                 break
-            if stalled_since is not None:
-                logger.warning(
-                    "[PIPELINE_STALL] %s refilled after %.2fs",
-                    finder_name,
-                    time.perf_counter() - stalled_since,
-                )
-            with self._lock:
-                if task_id:
-                    self._finder_by_task_id[task_id] = finder_name
-
+            # Everything from here runs inside the ``try``, so the ``finally``
+            # takes the name back out of ``_finding`` whatever raises.
             try:
+                if stalled_since is not None:
+                    logger.warning(
+                        "[PIPELINE_STALL] %s refilled after %.2fs",
+                        finder_name,
+                        time.perf_counter() - stalled_since,
+                    )
+                with self._lock:
+                    if task_id:
+                        self._finder_by_task_id[task_id] = finder_name
                 submitted_task_id = self._task_runner.submit(task)
             except Exception as submit_exc:
                 with self._lock:

@@ -55,6 +55,23 @@ TORCH_INDEX = {
     "metal": None,
 }
 
+# Shipped as the runtime's ``sitecustomize``. Python puts the user's own package
+# folder (``~/.local/lib/python3.12/site-packages``) ahead of the bundled one,
+# so an old package there stopped the app from starting. The folder stays in
+# use, last: pip puts a plugin's packages there when the app's own folder is
+# read-only, as in the AppImage and the .deb.
+SITECUSTOMIZE = """\
+\"\"\"Look for packages in the bundled runtime before the user's own folder.\"\"\"
+
+import site
+import sys
+
+if site.getusersitepackages() in sys.path:
+    _user = sys.path.index(site.getusersitepackages())
+    _bundled = site.getsitepackages()
+    sys.path[_user:] = sorted(sys.path[_user:], key=lambda p: p not in _bundled)
+"""
+
 # onnxruntime flavour bundled per accelerator (always the CPU build; the GPU
 # build is added on demand by the desktop app).
 ONNX_PACKAGE = {
@@ -184,6 +201,23 @@ def interpreter(python_dir: Path, target_os: str) -> Path:
     return python_dir / "bin" / "python3"
 
 
+def stdlib_dir(python_dir: Path, target_os: str) -> Path:
+    if target_os == "win":
+        return python_dir / "Lib"
+    major_minor = ".".join(PYTHON_VERSION.split(".")[:2])
+    return python_dir / "lib" / f"python{major_minor}"
+
+
+def write_sitecustomize(python_dir: Path, target_os: str) -> None:
+    """Make the runtime prefer its own packages, however it is started.
+
+    Goes beside the standard library, which Python searches first, so a
+    ``sitecustomize`` of the user's cannot take its place.
+    """
+    target = stdlib_dir(python_dir, target_os) / "sitecustomize.py"
+    target.write_text(SITECUSTOMIZE, encoding="utf-8")
+
+
 def pip_install(py: Path, args: list[str], cache_dir: Path) -> None:
     # A persistent pip cache (not --no-cache-dir) so the multi-hundred-MB torch
     # wheels are downloaded once and reused on every later build. The cache is
@@ -204,9 +238,9 @@ def pip_install(py: Path, args: list[str], cache_dir: Path) -> None:
 def populate_env(py: Path, wheel: Path, accel: str, cache_dir: Path) -> None:
     pip_install(py, ["--upgrade", "pip", "setuptools", "wheel"], cache_dir)
 
-    # 1. torch/torchvision FIRST from the accelerator-specific index, so the
-    #    subsequent wheel install sees the requirement already satisfied and
-    #    does not pull a different build over it.
+    # 1. torch/torchvision FIRST from the accelerator-specific index. Step 3
+    #    holds them to these exact builds, so the wheel install does not pull
+    #    a different build over them.
     torch_args = ["torch", "torchvision"]
     index = TORCH_INDEX[accel]
     if index:
@@ -216,8 +250,20 @@ def populate_env(py: Path, wheel: Path, accel: str, cache_dir: Path) -> None:
     # 2. The matching onnxruntime flavour (CPU; GPU is added on demand).
     pip_install(py, [ONNX_PACKAGE[accel]], cache_dir)
 
-    # 3. The PixlStash wheel + remaining deps from PyPI.
-    pip_install(py, [str(wheel)], cache_dir)
+    # 3. The PixlStash wheel + remaining deps from PyPI. Only torch and
+    #    torchvision may come from the PyTorch index: its copies of their
+    #    dependencies lag PyPI (filelock and setuptools with known
+    #    advisories). So every dependency is re-resolved from PyPI (eager),
+    #    with torch and torchvision held to the exact builds from step 1.
+    pins = cache_dir / "torch-pins.txt"
+    pins.write_text(
+        "".join(f"{d}=={installed_version(py, d)}\n" for d in ("torch", "torchvision"))
+    )
+    pip_install(
+        py,
+        ["--upgrade", "--upgrade-strategy", "eager", "-c", str(pins), str(wheel)],
+        cache_dir,
+    )
 
 
 def installed_version(py: Path, dist: str) -> str:
@@ -259,12 +305,7 @@ def compile_bytecode(py: Path, python_dir: Path, target_os: str) -> None:
     extras (e.g. a Tix8.4.3 demo script with mixed tabs/spaces) that fail
     to compile under Python 3 and are never imported by the app anyway.
     """
-    major_minor = ".".join(PYTHON_VERSION.split(".")[:2])
-    target = (
-        python_dir / "Lib"
-        if target_os == "win"
-        else python_dir / "lib" / f"python{major_minor}"
-    )
+    target = stdlib_dir(python_dir, target_os)
     log(f"precompiling bytecode (compileall): {target}")
     # -s strips the build-time prefix from the paths baked into the .pyc, so
     # tracebacks quote runtime-relative paths instead of the CI checkout the
@@ -441,6 +482,9 @@ def main() -> int:
         py = interpreter(python_dir, args.os)
         populate_env(py, args.wheel, args.accel, cache_dir)
         strip_env(python_dir)
+
+    # Both branches, and before the bytecode cache so it is compiled too.
+    write_sitecustomize(python_dir, args.os)
 
     # Both branches: ship a complete bytecode cache so the interpreter never
     # recompiles from source at launch (strip_env, above, drops whatever

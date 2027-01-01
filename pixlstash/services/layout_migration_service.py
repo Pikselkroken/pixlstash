@@ -173,8 +173,8 @@ def plan_migration(
         if not _same_volume(move, devices):
             # A mount point or a bind mount inside the library. This is not a
             # slow move, it is not a move at all: ``publish_no_clobber`` claims
-            # the destination with ``os.link`` and falls back to ``os.replace``,
-            # and both raise EXDEV across a device. Refusing it in the plan is
+            # the destination with ``os.link`` and falls back to ``os.replace``
+            # (on Windows, ``os.rename``), and each raises EXDEV across a device. Refusing it in the plan is
             # what puts it in ``skipped`` and in the preview's count, instead of
             # letting ``apply_moves`` discover it per file and log it.
             skipped.append((last_id, "destination_other_volume"))
@@ -207,7 +207,8 @@ def _same_volume(move: PlannedMove, devices: dict) -> bool:
     A mount point or a bind mount inside the library puts the destination on
     another filesystem, and there is no slow path to fall back on:
     ``publish_no_clobber`` claims the name with ``os.link`` and then with
-    ``os.replace``, and both raise ``EXDEV`` across a device. So this is not
+    ``os.replace`` (on Windows, ``os.rename``), and each raises ``EXDEV`` across
+    a device. So this is not
     "detect the copy and warn about its cost" - it is detect the move that
     cannot happen, and say so before the run rather than one log line per file
     during it. Copying across the boundary would be a new capability with its
