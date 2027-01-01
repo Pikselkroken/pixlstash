@@ -258,9 +258,46 @@ def test_a_file_staged_on_another_filesystem_than_its_folder_is_written_out(
     assert (library / pic.file_path).read_bytes() == staged.read_bytes()
 
 
-@pytest.mark.parametrize("move", [True, False])
+def test_a_copy_cut_short_leaves_nothing_under_a_picture_name(tmp_path, monkeypatch):
+    """The app ends while an import writes its bytes, so nothing is cleaned up.
+    Wrong if the half-written file has a name that a scan reads as a picture."""
+    library = tmp_path / "library"
+    library.mkdir()
+
+    def cut_short(source, target, *_args):
+        target.write(source.read(40))
+        raise KeyboardInterrupt
+
+    monkeypatch.setattr(image_utils.shutil, "copyfileobj", cut_short)
+    monkeypatch.setattr(model_mover, "discard_partial", lambda _path: None)
+    with pytest.raises(KeyboardInterrupt):
+        ImageUtils.create_picture_from_bytes(str(library), _png_bytes((90, 40, 161)))
+
+    (left,) = os.listdir(library)
+    assert ImageUtils.PARTIAL_PICTURE_NAME.match(left)
+    assert (library / left).stat().st_size == 40
+
+
+def test_a_taken_name_leaves_no_copy_behind(tmp_path):
+    """An edit whose name is taken is tried again under the next one."""
+    taken = tmp_path / "edit.png"
+    taken.write_bytes(b"the owner's")
+
+    with pytest.raises(FileExistsError):
+        ImageUtils.create_picture_from_bytes(
+            str(tmp_path), _png_bytes((90, 41, 160)), picture_uuid="edit.png"
+        )
+
+    assert os.listdir(tmp_path) == ["edit.png"]
+    assert taken.read_bytes() == b"the owner's"
+
+
+@pytest.mark.parametrize(
+    "move, refused_step",
+    [(True, "rename"), (False, "rename"), (False, "write")],
+)
 def test_a_failed_write_or_rename_leaves_no_claimed_file_behind(
-    tmp_path, monkeypatch, move
+    tmp_path, monkeypatch, move, refused_step
 ):
     """A rename refused at the last step (a bind mount of the same drive, a
     virus scan holding the file) or a failed write raises, and the name it
@@ -282,7 +319,7 @@ def test_a_failed_write_or_rename_leaves_no_claimed_file_behind(
             handle.write = refused
         return handle
 
-    if move:
+    if refused_step == "rename":
         monkeypatch.setattr(os, "replace", refused)
     else:
         monkeypatch.setattr(
