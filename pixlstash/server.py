@@ -6,6 +6,7 @@ import sqlite3
 import json
 import re
 import secrets
+import signal
 import socket
 import asyncio
 import threading
@@ -39,9 +40,15 @@ from pixlstash.db_models import (
 
 from pixlstash.auth import AuthService, LoginRequest, uvicorn_forwarded_allow_ips
 from pixlstash.authz import AUTHZ_GATE_ENFORCING, AuthzGate
-from pixlstash.listeners import GRACEFUL_SHUTDOWN_TIMEOUT_S, ListenersMixin, _get_lan_ip
+from pixlstash.listeners import (
+    GRACEFUL_SHUTDOWN_TIMEOUT_S,
+    ListenersMixin,
+    _get_lan_ip,
+    listen_address,
+    local_url,
+)
 from pixlstash.maintenance import MaintenanceMixin
-from pixlstash.mcp_server import record_desktop_window
+from pixlstash.mcp_server import record_server_address
 from pixlstash.openapi_custom import (
     API_DESCRIPTION,
     API_OPENAPI_TAGS,
@@ -52,6 +59,8 @@ from pixlstash.ssl_setup import SslSetupMixin
 from pixlstash.ws.broadcaster import WsBroadcasterMixin
 from pixlstash.pixl_logging import get_logger, uvicorn_log_config
 from pixlstash.services import (
+    comfy_cloud,
+    comfyui_connections,
     comfyui_link_service,
     library_settings_service,
     retired_render_sweep,
@@ -67,6 +76,7 @@ from pixlstash.hub.bootstrap import (
     VAULT_RECREATE_ENV,
     bootstrap_hub,
     registered_vault_path,
+    roll_back_registration,
     set_aside_unusable_vault,
     unusable_vault_from_open_failure,
 )
@@ -170,6 +180,7 @@ from pixlstash.routes.model_files import create_router as create_model_files_rou
 from pixlstash.routes.model_folders import create_router as create_model_folders_router
 from pixlstash.routes.model_folders import register_model_folder
 from pixlstash.services.model_folder_scanner import SOURCE_FOLDER_KIND
+from pixlstash.services import training_output
 from pixlstash.routes.model_imports import create_router as create_model_imports_router
 from pixlstash.routes.model_moves import create_router as create_model_moves_router
 from pixlstash.routes.model_shelf import create_router as create_model_shelf_router
@@ -184,6 +195,9 @@ from pixlstash.routes.share import create_router as create_share_router
 from pixlstash.routes.taggers import create_router as create_taggers_router
 from pixlstash.routes.snapshots import create_router as create_snapshots_router
 from pixlstash.routes.training import create_router as create_training_router
+from pixlstash.routes.training_computers import (
+    create_router as create_training_computers_router,
+)
 from pixlstash.routes.telemetry import create_router as create_telemetry_router
 from pixlstash.routes.resources import create_router as create_resources_router
 from pixlstash.routes.test_hooks import create_router as create_test_hooks_router
@@ -205,6 +219,7 @@ from pixlstash.utils.rate_limiter import RateLimitMiddleware
 from pixlstash.routes._helpers import RequestBodyLimit, SearchUploadLengthMiddleware
 from pixlstash.utils.request_origin import OriginClientMiddleware
 from pixlstash.utils.snapshot_compression import sweep_snapshot_scratch
+from pixlstash.utils.service.caption_utils import stored_undesired_tags
 from pixlstash.utils.service.share_copies import share_copies_root, sweep_share_copies
 from pixlstash.utils.service.smart_set_refresher import SmartSetRefresher
 from pixlstash.services.edit_copies import (
@@ -748,6 +763,7 @@ class Server(
             self._server_config.get("e2e_data_dir")
         ):
             isolate_e2e_data(self._server_config["e2e_data_dir"])
+        comfy_cloud.keep_key_in(os.path.dirname(hub_path))
         self._hub_bootstrap = bootstrap_hub(
             self._server_config["image_root"],
             hub_path,
@@ -868,7 +884,17 @@ class Server(
                 self.hub.path,
             )
 
-        self.vault = self._open_registered_vault()
+        try:
+            self.vault = self._open_registered_vault()
+        except Exception:
+            if self._hub_bootstrap.registered_now:
+                # Still active, it would win over the folder chosen next.
+                roll_back_registration(
+                    self.library_registry,
+                    self._hub_bootstrap.previous,
+                    self._hub_bootstrap.library,
+                )
+            raise
         self._hub_bootstrap.library = (
             self.library_registry.by_uuid(self._hub_bootstrap.library.uuid)
             or self._hub_bootstrap.library
@@ -1256,6 +1282,9 @@ class Server(
             else getattr(self._user, "max_vram_gb", None)
         )
         vault.set_max_vram_usage_gb(effective_vram_gb)
+        vault.set_undesired_tags(
+            stored_undesired_tags(getattr(self._user, "undesired_tags", None))
+        )
         # Initialise tagger_settings from the stored JSON (fills defaults for any
         # missing plugin entries so the engine always has a complete config).
         if self._user is not None:
@@ -1457,6 +1486,9 @@ class Server(
         vault.training_service.set_source_folder_registrar(
             lambda path: register_model_folder(self, path, SOURCE_FOLDER_KIND)
         )
+        vault.training_service.default_output_folder = training_output.default_folder(
+            os.path.dirname(self.server_config_path)
+        )
         return vault
 
     def _active_library_uuid(self):
@@ -1496,21 +1528,7 @@ class Server(
     def run(self):
         self._shutdown_on_lifespan = True
         version = self._get_version()
-        host = self._server_config.get("host", "127.0.0.1")
-        port = self._server_config.get("port", 9537)
-        # Env overrides (honoured by the Docker entrypoint and the Electron
-        # desktop shell, which binds the backend to a free loopback port).
-        # An unset/blank value leaves the config-derived value untouched.
-        host = os.environ.get("PIXLSTASH_HOST", "").strip() or host
-        _port_override = os.environ.get("PIXLSTASH_PORT", "").strip()
-        if _port_override:
-            try:
-                port = int(_port_override)
-            except ValueError:
-                logger.warning(
-                    "Ignoring invalid PIXLSTASH_PORT=%r (not an integer).",
-                    _port_override,
-                )
+        host, port = listen_address(self._server_config)
         # Desktop shell: the window reaches the backend over an ephemeral
         # loopback HTTP port, and remote access (if enabled) is a *second*,
         # independent listener. This needs two bound sockets in one process,
@@ -1519,12 +1537,17 @@ class Server(
             # pixlstash-mcp, started by an agent on this computer, reads this
             # to find the window; the configured port is bound only for remote
             # access.
-            record_desktop_window(self._server_config_path, f"http://{host}:{port}")
+            record_server_address(
+                self._server_config_path, local_url("http", host, port)
+            )
             self._run_electron_listeners(version, host, port)
             return
 
         scheme = "https" if self._server_config.get("require_ssl", False) else "http"
         server_url = f"{scheme}://{host}:{port}"
+        # The config does not name an address set by PIXLSTASH_HOST or
+        # PIXLSTASH_PORT, so pixlstash-mcp could not find this server from it.
+        record_server_address(self._server_config_path, local_url(scheme, host, port))
         self._print_banner(version, [("Server", server_url)])
         uvicorn_kwargs = dict(
             host=host,
@@ -1547,6 +1570,20 @@ class Server(
         # multi-listener path. ``uvicorn.run`` hides that handle.
         listener = uvicorn.Server(uvicorn.Config(self.api, **uvicorn_kwargs))
         self._uvicorn_servers = [listener]
+        # After its own shutdown, uvicorn raises each signal it caught again
+        # under the handler it found. Under the default action SIGTERM, and
+        # SIGBREAK from Ctrl+Break on Windows, would end the process before
+        # ``finally`` runs, so they raise the same KeyboardInterrupt as Ctrl-C.
+        # Like uvicorn, only the main thread may set handlers; elsewhere
+        # uvicorn captures no signal, so there is none to raise again.
+        stop_signals = []
+        if threading.current_thread() is threading.main_thread():
+            stop_signals = [signal.SIGTERM]
+            if hasattr(signal, "SIGBREAK"):
+                stop_signals.append(signal.SIGBREAK)
+        previous_handlers = {
+            sig: signal.signal(sig, signal.default_int_handler) for sig in stop_signals
+        }
         try:
             listener.run()
         except KeyboardInterrupt:
@@ -1554,10 +1591,11 @@ class Server(
             # must not print a traceback. ``uvicorn.run()`` swallows this for
             # exactly that reason; constructing the listener above to keep its
             # handle opts out of that wrapper, so the suppression has to be
-            # repeated here. SIGTERM is unaffected either way: uvicorn captures
-            # it, sets ``should_exit`` and returns normally.
+            # repeated here. SIGTERM and SIGBREAK arrive here too (see above).
             logger.info("Interrupted; shutting down.")
         finally:
+            for sig, handler in previous_handlers.items():
+                signal.signal(sig, handler)
             if getattr(self, "vault", None) is not None:
                 self._close_active_vault()
             self._close_hub()
@@ -1589,6 +1627,7 @@ class Server(
         # The one link record of older builds moves onto its connection, and a
         # removed connection's key is revoked (#2194).
         comfyui_link_service.adopt_single_record(self)
+        comfyui_connections.forget_unlisted_cloud_key(self.auth.get_user())
         # A link from before the ComfyUI scope (#1811) is held to it.
         comfyui_link_service.narrow_recorded_key(self)
         # Each linked ComfyUI on this computer is told where PixlStash is, once
@@ -1605,22 +1644,27 @@ class Server(
             # listener and only apply when it is enabled. Report what is actually
             # serving rather than the config, which previously logged a phantom
             # https://0.0.0.0:<port> URL even with remote access off.
-            loop_host = os.environ.get("PIXLSTASH_HOST", "").strip() or "127.0.0.1"
-            loop_port = os.environ.get(
-                "PIXLSTASH_PORT", ""
-            ).strip() or self._server_config.get("port", 9537)
             logger.info(
-                "PixlStash is ready (desktop window): http://%s:%s/",
-                loop_host,
-                loop_port,
+                "PixlStash is ready (desktop window): %s/",
+                local_url("http", *listen_address(self._server_config)),
             )
             if self._server_config.get("external_server_enabled", False):
                 # Only report remote access as active when the external listener
                 # actually bound. _build_electron_configs refuses to bind it when
                 # the owner has no password (a LAN device could otherwise claim
-                # the empty account); gate this log on the same condition so it
-                # never claims "enabled" for a listener that was refused.
-                if Server._external_listener_password_ready(self):
+                # the empty account), and _bind_external_listener may find its
+                # port held; gate this log on both so it never claims "enabled"
+                # for a listener that is not there.
+                if self._external_listener_error is not None:
+                    logger.warning(
+                        "Remote access is configured but NOT active: port %s "
+                        "could not be opened (%s). Close the program that uses "
+                        "it, or choose another port (Settings → Server), then "
+                        "restart.",
+                        self._server_config.get("port", 9537),
+                        self._external_listener_error,
+                    )
+                elif Server._external_listener_password_ready(self):
                     ext_scheme = (
                         "https"
                         if self._server_config.get("require_ssl", False)
@@ -1639,16 +1683,12 @@ class Server(
                         "Account), then restart, to expose it on the network."
                     )
         else:
-            host = self._server_config.get("host", "127.0.0.1")
-            port = self._server_config.get("port", 9537)
             scheme = (
                 "https" if self._server_config.get("require_ssl", False) else "http"
             )
             logger.info(
-                "PixlStash is ready. Open in your browser: %s://%s:%s/",
-                scheme,
-                host,
-                port,
+                "PixlStash is ready. Open in your browser: %s/",
+                local_url(scheme, *listen_address(self._server_config)),
             )
         yield
         # Shutdown logic - only clear _ws_loop if this lifespan instance set it
@@ -2373,6 +2413,11 @@ class Server(
         )
         self.api.include_router(
             create_training_router(self),
+            prefix=API_V1_PREFIX,
+            dependencies=gate,
+        )
+        self.api.include_router(
+            create_training_computers_router(self),
             prefix=API_V1_PREFIX,
             dependencies=gate,
         )

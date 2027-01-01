@@ -59,15 +59,61 @@ describe("StacksSection", () => {
     expect(w.find("[role=alert]").exists()).toBe(true);
   });
 
-  it("does not let a late load overwrite a save made meanwhile", async () => {
+  it("does not save over a newer order while it reads again", async () => {
+    const w = mountSection();
+    await flushPromises();
     let resolveLoad;
     getUserConfig.mockReturnValue(new Promise((r) => (resolveLoad = r)));
-    const w = mountSection();
+    await w.setProps({ open: false });
+    await w.setProps({ open: true });
     await w.find('[aria-label="Move Star rating up"]').trigger("click");
     await flushPromises();
-    resolveLoad({ stack_cover_order: DEFAULT });
+    expect(patchUserConfig).not.toHaveBeenCalled();
+
+    const stored = ["newest", "stars", "favourite", "smart_score", "resolution"];
+    resolveLoad({ stack_cover_order: stored });
     await flushPromises();
-    expect(labels(w)[0]).toBe("Star rating");
+    expect(labels(w)[0]).toBe("Date");
+    await w.find('[aria-label="Move Star rating up"]').trigger("click");
+    await flushPromises();
+    expect(patchUserConfig).toHaveBeenCalledWith({
+      stack_cover_order: ["stars", "newest", "favourite", "smart_score", "resolution"],
+    });
+  });
+
+  it("does not keep an old order editable when a later read fails", async () => {
+    const w = mountSection();
+    await flushPromises();
+    getUserConfig.mockRejectedValueOnce(new Error("offline"));
+    await w.setProps({ open: false });
+    await w.setProps({ open: true });
+    await flushPromises();
+    await w.find('[aria-label="Move Star rating up"]').trigger("click");
+    await flushPromises();
+    expect(patchUserConfig).not.toHaveBeenCalled();
+    expect(w.find("[role=alert]").text()).toContain("Couldn't read");
+  });
+
+  it("does not save over an order it could not read", async () => {
+    getUserConfig.mockRejectedValueOnce(new Error("offline"));
+    const w = mountSection();
+    await flushPromises();
+    await w.find('[aria-label="Move Star rating up"]').trigger("click");
+    await flushPromises();
+    expect(patchUserConfig).not.toHaveBeenCalled();
+    expect(w.find("[role=alert]").text()).toContain("Couldn't read");
+
+    const stored = ["newest", "stars", "favourite", "smart_score", "resolution"];
+    getUserConfig.mockResolvedValue({ stack_cover_order: stored });
+    await w.setProps({ open: false });
+    await w.setProps({ open: true });
+    await flushPromises();
+    expect(w.find("[role=alert]").exists()).toBe(false);
+    await w.find('[aria-label="Move Star rating up"]').trigger("click");
+    await flushPromises();
+    expect(patchUserConfig).toHaveBeenCalledWith({
+      stack_cover_order: ["stars", "newest", "favourite", "smart_score", "resolution"],
+    });
   });
 
   it("disables the date direction while a save runs", async () => {

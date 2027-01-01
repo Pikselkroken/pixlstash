@@ -27,6 +27,7 @@ from sqlmodel import Session, select
 from pixlstash.database import DBPriority
 from pixlstash.db_models import Face, Picture, Tag
 from pixlstash.db_models.tag import make_tag_sentinel
+from pixlstash.tasks import missing_face_extraction_finder as face_finder_module
 from pixlstash.tasks.face_extraction_task import FaceExtractionTask
 from pixlstash.tasks.layout_move_finder import LayoutMoveFinder
 from pixlstash.tasks.missing_face_extraction_finder import MissingFaceExtractionFinder
@@ -307,9 +308,10 @@ def test_a_face_task_that_raises_leaves_its_pictures_to_the_face_stage(
     """The tag stage keys on a Face row - real or the ``face_index=-1``
     sentinel - because that row is the only thing that means "face extraction
     has run". A task that raises writes neither, so its pictures are not tagged
-    on an unknown face state; they are re-offered to the face stage (the claims
-    come back on the failure path), and - the part the old global barrier got
-    wrong - a sibling whose faces are known is tagged meanwhile."""
+    on an unknown face state; they are re-offered to the face stage once its
+    pause ends (the claims come back on the failure path), and - the part the
+    old global barrier got wrong - a sibling whose faces are known is tagged
+    meanwhile."""
     with Vault(image_root=str(tmp_path)) as vault:
         broken_a, broken_b, sibling = _seed_pending(
             vault, tmp_path, ["a.png", "b.png", "c.png"]
@@ -331,7 +333,13 @@ def test_a_face_task_that_raises_leaves_its_pictures_to_the_face_stage(
             assert _face_rows(vault, pid) == [], "a raise writes no sentinel"
         assert _tag_candidates(vault) == set(), "unknown faces are not tagged"
 
-        # The face stage owns the retry: the same pictures come straight back.
+        # The face stage owns the retry: it pauses, since a raise means the
+        # model did not load, and then the same pictures come back.
+        assert finder.find_task() is None
+        later = time.monotonic() + face_finder_module.RETRY_AFTER_FAILURE_S + 1
+        monkeypatch.setattr(
+            face_finder_module, "time", SimpleNamespace(monotonic=lambda: later)
+        )
         retry = finder.find_task()
         assert retry is not None
         assert set(retry.params["picture_ids"]) == {broken_a, broken_b, sibling}
@@ -531,7 +539,7 @@ def test_a_video_frame_below_the_minimum_dimension_never_reaches_the_detector(
     """
     detector = _RecordingDetector()
     task = _clip_task(
-        tmp_path, [(0, np.zeros((512, 1, 3), dtype=np.uint8))], detector=detector
+        tmp_path, [(0, 0.0, np.zeros((512, 1, 3), dtype=np.uint8))], detector=detector
     )
     pic = SimpleNamespace(id=1, file_path="clip.mp4", description="tiny clip")
 
@@ -546,7 +554,7 @@ def test_a_normal_video_frame_still_reaches_the_detector(tmp_path):
     """The positive control: the guard must not swallow a usable frame."""
     detector = _RecordingDetector()
     task = _clip_task(
-        tmp_path, [(0, np.zeros((64, 64, 3), dtype=np.uint8))], detector=detector
+        tmp_path, [(0, 0.0, np.zeros((64, 64, 3), dtype=np.uint8))], detector=detector
     )
     pic = SimpleNamespace(id=3, file_path="clip.mp4", description="ordinary clip")
 
@@ -568,7 +576,7 @@ def _clip_with_failing_runner(tmp_path, monkeypatch, exc, picture_id):
     monkeypatch.setattr(
         "pixlstash.tasks.face_extraction_task.BatchedFaceRunner", _FailingRunner
     )
-    task = _clip_task(tmp_path, [(0, np.zeros((64, 64, 3), dtype=np.uint8))])
+    task = _clip_task(tmp_path, [(0, 0.0, np.zeros((64, 64, 3), dtype=np.uint8))])
     pic = SimpleNamespace(id=picture_id, file_path="clip.mp4", description="clip")
     return task, pic
 
@@ -719,7 +727,7 @@ def test_an_animated_gif_takes_the_video_face_path(tmp_path):
 
     task._preload_images()
     frames, _inv_scale = task._preloaded_images[str(tmp_path / "anim.gif")]
-    assert [index for index, _frame in frames] == [0, 1, 2]
+    assert [index for index, _frame_ms, _frame in frames] == [0, 1, 2]
     task._extract_features([pic])
     assert detector.seen == [(64, 64, 3)] * 3
 

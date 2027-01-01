@@ -16,7 +16,6 @@ from pixlstash.database import DBPriority
 from pixlstash.db_models.deleted_file_log import DeletedFileLog
 from pixlstash.db_models.import_folder import ImportFolder
 from pixlstash.db_models.picture import Picture
-from pixlstash.db_models.tag import Tag
 from pixlstash.utils.caption_file_utils import (
     SIDECAR_TYPE_DESCRIPTION,
     SIDECAR_TYPE_TAGS,
@@ -30,6 +29,7 @@ from pixlstash.utils.path_utils import (
     is_within,
     open_folder_nofollow,
     open_within,
+    plain_path,
     real_path,
 )
 from pixlstash.utils.sql_chunking import chunked
@@ -45,11 +45,14 @@ from pixlstash.services.library_settings_service import (
     CaptionReadPlan,
     caption_read_plan,
 )
+from pixlstash.services.portable_identity import _fsync_file_and_parent
 from pixlstash.tasks.base_task import BaseTask
 from pixlstash.utils.win32_api import win32
 
 
 logger = get_logger(__name__)
+
+_CHANGED_SINCE_IMPORT = "it was replaced or changed since the import read it"
 
 
 def _resolves_within(path: str, folder: str) -> bool:
@@ -61,12 +64,21 @@ def _resolves_within(path: str, folder: str) -> bool:
     return is_within(real_path(path), folder)
 
 
-def _remove_within(file_path: str, folder: str, imported: tuple[int, int]) -> None:
+def _file_state(info: os.stat_result) -> tuple[int, int, int, int]:
+    """Which file *info* describes, and its size and modification time: a file
+    still being copied stays the same file while its content grows."""
+    return info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns
+
+
+def _remove_within(
+    file_path: str, folder: str, imported: tuple[int, int, int, int]
+) -> None:
     """Remove *file_path*, found under *folder*, if it is still the file that
     was imported, without following a link.
 
-    *imported* is the ``(st_dev, st_ino)`` of the file the import read. A file
-    put in its place since, or a link, is not that file and is not removed.
+    *imported* is the :func:`_file_state` taken before the import read the
+    file. A file put in its place or changed since, or a link, is not what was
+    imported and is not removed.
 
     Each folder from the root down is opened without following a link, and the
     file is checked and removed relative to the last one. *folder* is resolved,
@@ -80,9 +92,15 @@ def _remove_within(file_path: str, folder: str, imported: tuple[int, int]) -> No
     fd = open_folder_nofollow(os.path.join(folder, *inside))
     try:
         name = os.path.basename(file_path)
-        found = os.stat(name, dir_fd=fd, follow_symlinks=False)
-        if (found.st_dev, found.st_ino) != imported:
-            raise OSError("it is no longer the file that was imported")
+        # Opened, not only looked up: an NFS mount can answer a stat with the
+        # size it cached earlier, and asks the server again on an open.
+        opened = os.open(name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=fd)
+        try:
+            found = os.fstat(opened)
+        finally:
+            os.close(opened)
+        if _file_state(found) != imported:
+            raise OSError(_CHANGED_SINCE_IMPORT)
         os.unlink(name, dir_fd=fd)
     finally:
         os.close(fd)
@@ -97,9 +115,11 @@ _FILE_DISPOSITION_INFO = 4
 _INVALID_HANDLE_VALUE = (1 << (8 * ctypes.sizeof(ctypes.c_void_p))) - 1
 
 
-def _remove_by_handle(file_path: str, folder: str, imported: tuple[int, int]) -> None:
+def _remove_by_handle(
+    file_path: str, folder: str, imported: tuple[int, int, int, int]
+) -> None:
     """Delete *file_path* through one handle, checked to be inside *folder* and
-    to be the file *imported* names.
+    to be the file *imported* describes.
 
     Windows has no ``dir_fd``. The handle is opened on the name itself, not
     where a link there leads, and the path it resolves to and the file it is
@@ -126,11 +146,10 @@ def _remove_by_handle(file_path: str, folder: str, imported: tuple[int, int]) ->
         raise
     try:
         resolved = final_path_of_handle(handle)
-        if not is_within(resolved, folder):
+        if not is_within(resolved, plain_path(folder)):
             raise ValueError(f"it now leads to {resolved}, outside {folder}")
-        found = os.fstat(fd)
-        if (found.st_dev, found.st_ino) != imported:
-            raise OSError("it is no longer the file that was imported")
+        if _file_state(os.fstat(fd)) != imported:
+            raise OSError(_CHANGED_SINCE_IMPORT)
         delete = ctypes.c_ubyte(1)
         if not api.SetFileInformationByHandle(
             handle, _FILE_DISPOSITION_INFO, ctypes.byref(delete), ctypes.sizeof(delete)
@@ -366,6 +385,8 @@ class WatchFolderImportTask(BaseTask):
                 continue
             with source:
                 try:
+                    # Before the read, so a write during it counts as a change.
+                    read_state = _file_state(os.fstat(source.fileno()))
                     image_bytes = source.read()
                     pixel_sha = ImageUtils.calculate_hash_from_bytes(
                         image_bytes, file_path
@@ -493,9 +514,15 @@ class WatchFolderImportTask(BaseTask):
                     if stack_id or source_id:
                         stack_assignments.append((pic, stack_id, source_id))
                     if bool(candidate.get("delete_after_import", False)):
-                        opened = os.fstat(source.fileno())
                         delete_paths.append(
-                            (file_path, folder, (opened.st_dev, opened.st_ino))
+                            (
+                                file_path,
+                                folder,
+                                read_state,
+                                ImageUtils.resolve_picture_path(
+                                    self._db.image_root, pic.file_path
+                                ),
+                            )
                         )
                 except ValueError as exc:
                     # The file's content: not a picture, past the pixel limit or
@@ -529,17 +556,31 @@ class WatchFolderImportTask(BaseTask):
             plan = caption_plan()
 
             def insert_pictures(session: Session, pictures: list[Picture]):
-                session.add_all(pictures)
-                session.flush()
+                # A file the library scan indexed while this batch was still
+                # copying keeps the scan's row.
+                fresh = import_dedup_service.insert_or_adopt_in_session(
+                    session, pictures
+                )
+                for pic in fresh:
+                    session.add_all(
+                        plan.tag_rows(pic.id, getattr(pic, "_sidecar_tags", None))
+                    )
+                fresh_ids = {id(pic) for pic in fresh}
                 for pic in pictures:
-                    for tag_str in plan.tags_to_write(
-                        getattr(pic, "_sidecar_tags", None)
-                    ):
-                        session.add(Tag(picture_id=pic.id, tag=tag_str))
+                    sidecar_tags = getattr(pic, "_sidecar_tags", None)
+                    if sidecar_tags and id(pic) not in fresh_ids:
+                        # Adopted: the scan's row could not see the sidecar,
+                        # which stays in the watch folder.
+                        import_dedup_service.add_caption_tags(
+                            session,
+                            pic.id,
+                            sidecar_tags,
+                            keep_pending=plan.tagger_adds_to_captions,
+                        )
                 session.commit()
                 # Saved: a failure from here on must not remove their files.
                 self._unsaved = []
-                for pic in pictures:
+                for pic in fresh:
                     session.refresh(pic)
                 return pictures
 
@@ -583,7 +624,7 @@ class WatchFolderImportTask(BaseTask):
             logger.info("Added %d new pictures from watch folders.", len(imported_ids))
 
             if delete_paths:
-                for file_path, folder, imported in delete_paths:
+                for file_path, folder, imported, copy in delete_paths:
                     # The batch's files are removed once all of it is in, and
                     # by then the watch folder or a folder in it can be a link.
                     file_folder = os.path.dirname(file_path)
@@ -597,6 +638,9 @@ class WatchFolderImportTask(BaseTask):
                         )
                         continue
                     try:
+                        # The library copy may still be only in the page
+                        # cache, and a power cut then would lose both copies.
+                        _fsync_file_and_parent(copy)
                         _remove_within(file_path, folder, imported)
                     except Exception as exc:
                         logger.warning(

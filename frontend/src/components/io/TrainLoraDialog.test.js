@@ -21,6 +21,14 @@ vi.mock("../../api/training", () => ({
   putAiToolkitConfig: vi.fn(),
   resolveTraining: vi.fn(),
 }));
+// The Vast.ai quote is asked for and never answers here; a test says whether
+// it found a machine through the store.
+vi.mock("../../api/trainingComputers", async (importOriginal) => ({
+  ...(await importOriginal()),
+  quoteVast: vi.fn(() => new Promise(() => {})),
+  // No recipe here downloads a gated model: Start waits on nothing.
+  getModelLicences: vi.fn(async () => ({ models: [] })),
+}));
 vi.mock("../../api/config", () => ({
   getUserConfig: vi.fn(async () => ({
     ai_toolkit_repo_path: "/home/me/ai-toolkit",
@@ -54,6 +62,7 @@ vi.mock("vuetify/components", async () => {
 import * as training from "../../api/training";
 import * as config from "../../api/config";
 import * as pictureSets from "../../api/pictureSets";
+import { useTrainingComputerStore } from "../../stores/useTrainingComputerStore";
 import { useTrainingStore } from "../../stores/useTrainingStore";
 import { useNoticeStore } from "../../stores/useNoticeStore";
 import TrainLoraDialog from "./TrainLoraDialog.vue";
@@ -243,6 +252,94 @@ describe("TrainLoraDialog", () => {
     );
     // Nothing was asked of ComfyUI, so nothing is answered (#2558).
     expect(training.createTrainingJob.mock.calls.at(-1)[0]).not.toHaveProperty("comfyui");
+  });
+
+  it("on Vast.ai, quotes in place of Fit to this GPU and asks to connect first (#4581)", async () => {
+    useTrainingComputerStore().listing = {
+      default: "vastai",
+      this: {},
+      vast: { connected: false, countries: [], limit_usd: 5 },
+    };
+    const { wrapper, store } = await openDialog(
+      { type: "character", id: 4, name: "Grandad" },
+      dataset(),
+    );
+    expect(wrapper.find('[data-testid="tld-rented-quote"]').exists()).toBe(true);
+    expect(wrapper.find('[data-testid="tld-fit-readout"]').exists()).toBe(false);
+    expect(startButton(wrapper).attributes("disabled")).toBeDefined();
+    expect(wrapper.find('[data-testid="tld-foot-text"]').text()).toBe(
+      "Connect Vast.ai to train there.",
+    );
+    // This computer's ai-toolkit does not decide what a rented machine trains.
+    store.presets = [{ id: "zimage-turbo", label: "Z-Image Turbo", offered: false }];
+    store.plan = { ...store.plan, presets: [{ id: "zimage-turbo", verdict: "needs_checkout" }] };
+    await flushPromises();
+    expect(wrapper.text()).not.toContain("Needs a newer ai-toolkit");
+  });
+
+  it("on a connected Vast.ai, Start queues the run without a plan for this GPU (#4581)", async () => {
+    useTrainingComputerStore().listing = {
+      default: "vastai",
+      this: {},
+      vast: { connected: true, countries: ["DE"], limit_usd: 5 },
+    };
+    const { wrapper, store } = await openDialog(
+      { type: "character", id: 4, name: "Grandad" },
+      dataset(),
+    );
+    store.plan = null;
+    await flushPromises();
+    // No machine found within the terms yet: Start waits for one.
+    expect(startButton(wrapper).attributes("disabled")).toBeDefined();
+    expect(wrapper.find('[data-testid="tld-foot-text"]').text()).toBe(
+      "Start needs a machine within your terms.",
+    );
+    useTrainingComputerStore().quotePicked = true;
+    await flushPromises();
+    expect(startButton(wrapper).attributes("disabled")).toBeUndefined();
+    expect(wrapper.find('[data-testid="tld-foot-text"]').text()).toContain(
+      "destroys it when the run ends",
+    );
+    await startButton(wrapper).trigger("click");
+    await flushPromises();
+    expect(training.createTrainingJob).toHaveBeenCalledWith(
+      expect.objectContaining({ character_id: 4 }),
+    );
+  });
+
+  it("on Vast.ai, needs no ai-toolkit on this computer (#4581)", async () => {
+    config.getUserConfig.mockResolvedValueOnce({ ai_toolkit_configured: false });
+    useTrainingComputerStore().listing = {
+      default: "vastai",
+      this: {},
+      vast: { connected: true, countries: ["DE"], limit_usd: 5 },
+    };
+    const { wrapper } = await openDialog(
+      { type: "character", id: 4, name: "Grandad" },
+      dataset(),
+    );
+    useTrainingComputerStore().quotePicked = true;
+    await flushPromises();
+    expect(wrapper.text()).not.toContain("AI-toolkit isn't set up yet");
+    expect(startButton(wrapper).attributes("disabled")).toBeUndefined();
+  });
+
+  it("on Vast.ai, still refuses Start while every sample prompt is blank (#4581)", async () => {
+    useTrainingComputerStore().listing = {
+      default: "vastai",
+      this: {},
+      vast: { connected: true, countries: ["DE"], limit_usd: 5 },
+    };
+    const { wrapper, store } = await openDialog(
+      { type: "character", id: 4, name: "Grandad" },
+      dataset(),
+    );
+    store.prompts = [{ text: "  " }];
+    await flushPromises();
+    expect(startButton(wrapper).attributes("disabled")).toBeDefined();
+    expect(wrapper.find('[data-testid="tld-foot-text"]').text()).toBe(
+      "Keep at least one sample prompt.",
+    );
   });
 
   it("asks a set what it is of, and refuses Start until it is answered", async () => {
